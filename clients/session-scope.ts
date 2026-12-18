@@ -237,6 +237,11 @@ class Scope implements SessionScope {
 		this.branch.bump();
 	}
 
+	/** #6296 r4: advance the scope generation for its cleared turn state. */
+	invalidateGeneration(): void {
+		this.life.bump();
+	}
+
 	capture(): LineageHandle {
 		const life = this.life.capture();
 		const branch = this.branch.capture();
@@ -292,6 +297,15 @@ export function retireScope(
 /** `/tree`: the scope's branch epoch moves once; its handles go branch-stale. */
 export function moveBranch(scope: SessionScope): void {
 	(scope as Scope).moveBranch();
+}
+
+/**
+ * #6296 r4 F3: advance a live scope's generation when its turn-state cell is
+ * cleared, so in-flight cascade work that captured the owner scope's
+ * generation before the clear drops instead of re-populating the cell.
+ */
+export function invalidateScopeGeneration(scope: SessionScope): void {
+	(scope as Scope).invalidateGeneration();
 }
 
 /**

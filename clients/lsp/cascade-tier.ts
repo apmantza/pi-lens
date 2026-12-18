@@ -54,7 +54,7 @@ import { logLatency } from "../latency-logger.js";
 import { normalizeMapKey } from "../path-utils.js";
 import { registerQuietWindowTask } from "../quiet-window.js";
 import type { GenerationHandle } from "../generation-guard.js";
-import type { SessionScope } from "../session-scope.js";
+import type { LineageHandle, SessionScope } from "../session-scope.js";
 import type { LSPClientInfo, LSPDiagnostic } from "./client.js";
 import type { LSPService } from "./index.js";
 import { isTsgoLaunchVariant } from "./server-traits.js";
@@ -176,12 +176,14 @@ interface OutstandingTouch {
 	touchedAt: number;
 	/** #6296: the session scope that dispatched the compute this touch belongs to. */
 	owner?: SessionScope;
+	/** #6296 r4: the owner scope's generation captured when dispatched; fences delivery. */
+	ownerGeneration?: LineageHandle;
 }
 
-// Keyed by normalized file path. A later touch for the same file simply
-// replaces the earlier entry (only the most recent touch matters — an
-// older touch's diagnostics, if they ever arrive, are still a strict superset
-// concern the newer touch already re-supersedes via didOpen/didChange).
+// Keyed by normalized file path, or by (owner scope ticket, path) when the
+// touch names an owner. A later touch from the same owner for the same file
+// replaces that owner's earlier entry; a different owner on the same path
+// keeps its own entry so neither owner's late finding is erased (#6296 r4 F1).
 //
 // #1899: the registry is drained in full by every reconcile sweep, but nothing
 // bounded it BETWEEN sweeps. The sweep runs on pi's `agent_settled` quiet
@@ -309,6 +311,9 @@ function readTouchedClient(
 		publishedAt: entry.ts,
 		touchedAt: touch.touchedAt,
 		...(touch.owner ? { owner: touch.owner } : {}),
+		...(touch.ownerGeneration
+			? { ownerGeneration: touch.ownerGeneration }
+			: {}),
 		...(found && { diagnostics: entry.diags }),
 	};
 }
@@ -325,7 +330,9 @@ function deliverResolvedOutcome(
 	guard: DeliveryGuard | undefined,
 ): void {
 	try {
-		const writeGuard = o.owner ? o.owner.capture() : guard;
+		const writeGuard = o.owner
+			? (o.ownerGeneration ?? o.owner.capture())
+			: guard;
 		if (o.outcome === "resolved-found" && o.diagnostics?.length) {
 			const neighbor: ResolvedFoundNeighbor = {
 				filePath: o.filePath,
@@ -334,6 +341,7 @@ function deliverResolvedOutcome(
 				...(o.publishedAt !== undefined ? { publishedAt: o.publishedAt } : {}),
 				...(o.touchedAt !== undefined ? { touchedAt: o.touchedAt } : {}),
 				...(o.owner ? { owner: o.owner } : {}),
+				...(o.ownerGeneration ? { ownerGeneration: o.ownerGeneration } : {}),
 			};
 			const deliver = () => _reconcileOptions.onResolvedFound?.(neighbor);
 			if (writeGuard) writeGuard.guardedWrite(o.filePath, deliver);
@@ -363,27 +371,43 @@ function deliverResolvedOutcome(
  * stale position and both the age prefix walk and the oldest-first eviction
  * would pick the wrong entry.
  */
+function outstandingTouchKey(entry: OutstandingTouch): string {
+	const pathKey = normalizeMapKey(entry.filePath);
+	const ownerId = entry.owner?.scopeId;
+	return ownerId === undefined ? pathKey : `${ownerId}:${pathKey}`;
+}
+
 export function recordOutstandingCascadeTouch(entry: OutstandingTouch): void {
-	const key = normalizeMapKey(entry.filePath);
-	_outstandingTouches.delete(key);
-	// `Date.now()`, not `entry.touchedAt`: the caller samples `touchedAt` before
-	// its notify, so it trails real time, and the age bound is a statement about
-	// the clock rather than about the newest touch's own stamp.
-	pruneExpiredOutstandingTouches(Date.now());
-	const evicted = _outstandingTouches.set(key, entry);
-	for (let i = 0; i < evicted.length; i++) {
-		_evictedSinceLastSweep++;
-		// Bounded by construction: one ledger tally per session, not per
-		// eviction event. The subject is the cap itself rather than the evicted
-		// path — the discriminating fact is "this session overflowed the tier-3
-		// backlog", and per-path subjects would unbound the ledger group.
-		incrementDegradationCount({
-			kind: "cascade-tier3-backlog-evicted",
-			subject: `cap=${MAX_OUTSTANDING_TOUCHES}`,
-			reason:
-				"tier-3 outstanding-touch registry hit its cap before a quiet-window reconcile drained it; the oldest touch was dropped unanswered",
-		});
-	}
+	const withFence: OutstandingTouch =
+		entry.owner && !entry.ownerGeneration
+			? { ...entry, ownerGeneration: entry.owner.capture() }
+			: entry;
+	const insert = () => {
+		const key = outstandingTouchKey(withFence);
+		_outstandingTouches.delete(key);
+		// `Date.now()`, not `entry.touchedAt`: the caller samples `touchedAt` before
+		// its notify, so it trails real time, and the age bound is a statement about
+		// the clock rather than about the newest touch's own stamp.
+		pruneExpiredOutstandingTouches(Date.now());
+		const evicted = _outstandingTouches.set(key, withFence);
+		for (let i = 0; i < evicted.length; i++) {
+			_evictedSinceLastSweep++;
+			// Bounded by construction: one ledger tally per session, not per
+			// eviction event. The subject is the cap itself rather than the evicted
+			// path — the discriminating fact is "this session overflowed the tier-3
+			// backlog", and per-path subjects would unbound the ledger group.
+			incrementDegradationCount({
+				kind: "cascade-tier3-backlog-evicted",
+				subject: `cap=${MAX_OUTSTANDING_TOUCHES}`,
+				reason:
+					"tier-3 outstanding-touch registry hit its cap before a quiet-window reconcile drained it; the oldest touch was dropped unanswered",
+			});
+		}
+	};
+	// The owner scope's generation captured at dispatch is the touch's fence.
+	if (withFence.ownerGeneration)
+		withFence.ownerGeneration.guardedWrite(entry.filePath, insert);
+	else insert();
 }
 
 /**
@@ -526,6 +550,8 @@ export interface ReconcileOutcome {
 	touchedAt?: number;
 	/** #6296: the session scope that dispatched the touch's compute. */
 	owner?: SessionScope;
+	/** #6296 r4: the owner scope's generation captured when dispatched. */
+	ownerGeneration?: LineageHandle;
 }
 
 /**
@@ -577,6 +603,9 @@ export async function reconcileOutstandingCascadeTouches(
 					unresolvedReason: spawned ? "server-mismatch" : "warm-miss",
 					ageMs,
 					...(touch.owner ? { owner: touch.owner } : {}),
+					...(touch.ownerGeneration
+						? { ownerGeneration: touch.ownerGeneration }
+						: {}),
 				});
 				continue;
 			}
@@ -593,6 +622,9 @@ export async function reconcileOutstandingCascadeTouches(
 					unresolvedReason: entry ? "no-publish-since-touch" : "no-publish",
 					ageMs,
 					...(touch.owner ? { owner: touch.owner } : {}),
+					...(touch.ownerGeneration
+						? { ownerGeneration: touch.ownerGeneration }
+						: {}),
 				});
 				continue;
 			}
@@ -606,6 +638,9 @@ export async function reconcileOutstandingCascadeTouches(
 				publishedAt: entry.ts,
 				touchedAt: touch.touchedAt,
 				...(touch.owner ? { owner: touch.owner } : {}),
+				...(touch.ownerGeneration
+					? { ownerGeneration: touch.ownerGeneration }
+					: {}),
 				// #1023: carry the diagnostics so the task can re-surface them.
 				...(found && { diagnostics: entry.diags }),
 			});
@@ -617,6 +652,9 @@ export async function reconcileOutstandingCascadeTouches(
 				unresolvedReason: "error",
 				ageMs,
 				...(touch.owner ? { owner: touch.owner } : {}),
+				...(touch.ownerGeneration
+					? { ownerGeneration: touch.ownerGeneration }
+					: {}),
 			});
 			logLatency({
 				type: "phase",
@@ -648,6 +686,8 @@ export interface ResolvedFoundNeighbor {
 	touchedAt?: number;
 	/** #6296: the session scope that dispatched the touch's compute. */
 	owner?: SessionScope;
+	/** #6296 r4: the owner scope's generation captured when dispatched. */
+	ownerGeneration?: LineageHandle;
 }
 
 export interface CascadeTierReconcileOptions {
@@ -750,7 +790,10 @@ export function registerCascadeTierReconcileTask(
 				evicted: _evictedSinceLastSweep,
 				capacity: MAX_OUTSTANDING_TOUCHES,
 				maxAgeCapMs: OUTSTANDING_TOUCH_MAX_AGE_MS,
-				outcomes: outcomes.map(({ owner: _owner, ...rest }) => rest),
+				outcomes: outcomes.map(
+					({ owner: _owner, ownerGeneration: _ownerGeneration, ...rest }) =>
+						rest,
+				),
 			},
 		});
 		_expiredSinceLastSweep = 0;

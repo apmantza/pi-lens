@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { buildResolvedFoundCascadeRun } from "../../clients/cascade-format.js";
 import {
+	_getOutstandingCascadeTouchesForTests,
 	_resetCascadeTierReconcileRegistrationForTests,
 	_resetOutstandingCascadeTouchesForTests,
 	recordOutstandingCascadeTouch,
@@ -502,6 +503,191 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		expect(secondaryContent).toContain("secondary quiet error");
 		const primaryContent = await endTurn("primary");
 		expect(primaryContent).not.toContain("secondary quiet error");
+	});
+
+	it("keeps both owners' claims when two scopes touch the same neighbour path (#6296 r4 F1)", async () => {
+		const neighbor = path.join(env.tmpDir, "shared-neighbor.ts");
+		fs.writeFileSync(neighbor, "export const shared = 1;\n");
+		const touchedAt = Date.now() - 100;
+		const client = {
+			serverId: "typescript",
+			getAllDiagnostics: () =>
+				new Map([
+					[
+						normalizeMapKey(neighbor),
+						{
+							ts: touchedAt + 50,
+							diags: [
+								{
+									severity: 1,
+									message: "shared neighbor error",
+									range: {
+										start: { line: 0, character: 0 },
+										end: { line: 0, character: 1 },
+									},
+								},
+							],
+						},
+					],
+				]),
+		};
+		registerCascadeTierReconcileTask(
+			() =>
+				({
+					getWarmClientForFile: async () => ({ client }),
+				}) as any,
+			{
+				onResolvedFound: (found) => {
+					const run = buildResolvedFoundCascadeRun(env.tmpDir, found);
+					if (run)
+						runtime.appendCascadeRun(run, found.ownerGeneration ?? found.owner);
+				},
+			},
+		);
+		for (const owner of [runtime.sessionScope, secondary]) {
+			recordOutstandingCascadeTouch({
+				filePath: neighbor,
+				serverId: "typescript",
+				touchedAt,
+				client: new WeakRef(client),
+				owner,
+			} as any);
+		}
+		expect(_getOutstandingCascadeTouchesForTests()).toHaveLength(2);
+		await runQuietWindow({
+			runtime,
+			dbg: () => {},
+			sessionId: "primary-session",
+		});
+		expect(
+			runtime.consumeCascadeRuns(runtime.sessionScope).map((r) => r.filePath),
+		).toEqual([neighbor]);
+		expect(
+			runtime.consumeCascadeRuns(secondary).map((r) => r.filePath),
+		).toEqual([neighbor]);
+		retireScope(runtime.sessionScope, "test");
+	});
+
+	it("drops an active settle's run when clearCascadeState clears its owner generation (#6296 r4 F3)", async () => {
+		const run = runFor(env.tmpDir, "cleared-settle", "cleared settle error");
+		const gate = gatedPromise<CascadeRun>();
+		runtime.appendCascadePromise(
+			gate.promise,
+			runtime.captureSessionGeneration(),
+			run.filePath,
+			"session",
+			secondary.capture(),
+		);
+		const settling = runtime.settleCascadeRuns(
+			1_000,
+			{ generation: secondary.capture() },
+			secondary,
+		);
+		runtime.clearCascadeState(secondary);
+		gate.resolve(run);
+		expect(await settling).toEqual({ settled: 1, timedOut: 0 });
+		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+		const stale = getDegradationSummary().find(
+			(group) => group.kind === "generation-guard-stale-write",
+		);
+		expect(stale?.latestReasons.map((reason) => reason.subject)).toContain(
+			`runtime-session:${run.filePath}`,
+		);
+	});
+
+	it("drops an outstanding touch recorded with a cleared owner's stale generation (#6296 r4 F3)", () => {
+		const staleOwner = secondary.capture();
+		runtime.clearCascadeState(secondary);
+		recordOutstandingCascadeTouch({
+			filePath: path.join(env.tmpDir, "stale-touch.ts"),
+			serverId: "typescript",
+			touchedAt: Date.now() - 10,
+			owner: secondary,
+			ownerGeneration: staleOwner,
+		} as any);
+		expect(_getOutstandingCascadeTouchesForTests()).toEqual([]);
+		const stale = getDegradationSummary().find(
+			(group) => group.kind === "generation-guard-stale-write",
+		);
+		expect(stale?.latestReasons.map((reason) => reason.subject)).toContain(
+			`runtime-session:${path.join(env.tmpDir, "stale-touch.ts")}`,
+		);
+	});
+
+	it("drops a cleared owner's outstanding touch at reconcile delivery (#6296 r4 F3)", async () => {
+		const neighbor = path.join(env.tmpDir, "cleared-neighbor.ts");
+		fs.writeFileSync(neighbor, "export const c = 1;\n");
+		const touchedAt = Date.now() - 100;
+		const warm = {
+			getWarmClientForFile: async () => ({
+				client: {
+					serverId: "typescript",
+					getAllDiagnostics: () =>
+						new Map([
+							[
+								normalizeMapKey(neighbor),
+								{
+									ts: touchedAt + 50,
+									diags: [
+										{
+											severity: 1,
+											message: "cleared neighbor error",
+											range: {
+												start: { line: 0, character: 0 },
+												end: { line: 0, character: 1 },
+											},
+										},
+									],
+								},
+							],
+						]),
+				},
+			}),
+		};
+		registerCascadeTierReconcileTask(() => warm as any, {
+			onResolvedFound: (found) => {
+				const run = buildResolvedFoundCascadeRun(env.tmpDir, found);
+				if (run) runtime.appendCascadeRun(run, found.owner);
+			},
+		});
+		recordOutstandingCascadeTouch({
+			filePath: neighbor,
+			serverId: "typescript",
+			touchedAt,
+			owner: secondary,
+		} as any);
+		runtime.clearCascadeState(secondary);
+		await runQuietWindow({
+			runtime,
+			dbg: () => {},
+			sessionId: "secondary-session",
+		});
+		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+		expect(runtime.consumeCascadeRuns(runtime.sessionScope)).toEqual([]);
+		const stale = getDegradationSummary().find(
+			(group) => group.kind === "generation-guard-stale-write",
+		);
+		expect(stale?.latestReasons.map((reason) => reason.subject)).toContain(
+			`runtime-session:${neighbor}`,
+		);
+	});
+
+	it("clearCascadeState drops pending computes so a cleared scope cannot settle them (#6296 r4 F4)", async () => {
+		const run = runFor(env.tmpDir, "cleared-pending", "cleared pending error");
+		runtime.appendCascadePromise(
+			Promise.resolve(run),
+			runtime.captureSessionGeneration(),
+			run.filePath,
+			"session",
+			secondary,
+		);
+		runtime.appendCascadeRun(run, secondary);
+		runtime.clearCascadeState(secondary);
+		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+		expect(await runtime.settleCascadeRuns(100, {}, secondary)).toEqual({
+			settled: 0,
+			timedOut: 0,
+		});
 	});
 
 	it("quiet window settles a live secondary's pending computes (F5)", async () => {

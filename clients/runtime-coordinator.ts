@@ -48,11 +48,13 @@ import {
 } from "./analysis-root.js";
 import {
 	beginScope,
+	invalidateScopeGeneration,
 	type LineageHandle,
 	nextOrderTurn,
 	retireScope,
 	scopeCell,
 	scopeOfLineage,
+	scopeOfSession,
 	type SessionScope,
 	sessionCell,
 } from "./session-scope.js";
@@ -1471,8 +1473,14 @@ export class RuntimeCoordinator {
 		);
 	}
 
-	/** #6296 F7: clear a scope's cascade cell before its binding goes away. */
+	/**
+	 * #6296 F7/r4 F3: clear a scope's cascade cell before its binding goes away.
+	 * Advancing the scope's generation invalidates in-flight cascade work owned
+	 * by that scope, so a late settle, detached append or reconcile delivery
+	 * cannot re-populate the cleared cell while the scope stays live.
+	 */
 	clearCascadeState(scope: SessionScope): void {
+		invalidateScopeGeneration(scope);
 		const cell = this.turnStateCell(scope, false);
 		if (!cell) return;
 		cell.cascadeRuns = [];
@@ -1480,28 +1488,34 @@ export class RuntimeCoordinator {
 	}
 
 	/**
-	 * #6296: the live scope an append belongs to. A plain GenerationHandle has
-	 * no session, so an unresolvable owner fails closed to the coordinator's
-	 * own scope with one bounded record; a retired owner is dropped with one
-	 * record instead of landing in another session's state.
+	 * #6296: resolve the owner scope and its generation fence for a cascade
+	 * write. The owner's generation is the one fence rule for cascade writes: a
+	 * plain GenerationHandle has no session, so an unresolvable owner fails
+	 * closed to the coordinator's own scope with one bounded record; a retired
+	 * owner is dropped with one record instead of landing in another session's
+	 * state.
 	 */
-	private appendOwnerScope(
+	private resolveCascadeOwner(
 		owner: TurnStateOwner | undefined,
 		site: string,
-	): SessionScope | undefined {
-		const scope =
-			owner === undefined
-				? undefined
-				: "role" in owner
-					? owner
-					: scopeOfLineage(owner);
+	): { scope: SessionScope; fence: GenerationHandle } | undefined {
+		let scope: SessionScope | undefined;
+		let fence: GenerationHandle | undefined;
+		if (owner !== undefined) {
+			if ("role" in owner) {
+				scope = owner;
+			} else {
+				scope = scopeOfLineage(owner);
+				if (scope) fence = owner;
+			}
+		}
 		if (!scope) {
 			recordDegradationOnce({
 				kind: "cascade-owner-unresolved",
 				subject: "runtime-coordinator",
 				reason: `a ${site} append had no resolvable session scope, so it failed closed to the coordinator's own turn state`,
 			});
-			return this._scope;
+			return { scope: this._scope, fence: this._scope.capture() };
 		}
 		if (!scope.isLive()) {
 			recordDegradationOnce({
@@ -1511,13 +1525,19 @@ export class RuntimeCoordinator {
 			});
 			return undefined;
 		}
-		return scope;
+		return { scope, fence: fence ?? scope.capture() };
+	}
+
+	private appendCascadeRunFor(scope: SessionScope, run: CascadeRun): void {
+		this.turnStateCell(scope, true)?.cascadeRuns.push(run);
 	}
 
 	appendCascadeRun(run: CascadeRun, owner?: TurnStateOwner): void {
-		const scope = this.appendOwnerScope(owner, "cascade run");
-		if (!scope) return;
-		this.turnStateCell(scope, true)?.cascadeRuns.push(run);
+		const resolved = this.resolveCascadeOwner(owner, "cascade run");
+		if (!resolved) return;
+		resolved.fence.guardedWrite(run.filePath, () =>
+			this.appendCascadeRunFor(resolved.scope, run),
+		);
 	}
 
 	/**
@@ -1538,40 +1558,43 @@ export class RuntimeCoordinator {
 		owner?: TurnStateOwner,
 	): void {
 		if (!canWriteAnalysisRoot(analysisRootMode)) return;
-		const scope = this.appendOwnerScope(
+		const resolved = this.resolveCascadeOwner(
 			owner ?? (generation as TurnStateOwner),
 			"cascade compute",
 		);
-		if (!scope) return;
-		// A stale admission is dropped on both branches below.
-		if (generation.guardedWrite(filePath, () => true) === undefined) return;
-		const cell = this.turnStateCell(scope, true);
-		if (!cell) return;
-		if (cell.pendingCascadeRuns.length < MAX_PENDING_CASCADE_RUNS) {
-			cell.pendingCascadeRuns.push(p);
-			return;
-		}
-		// Preserve delivery for overflow rather than growing the per-edit array.
-		// The settled run enters the same accumulator off-hook and is therefore
-		// visible to the next turn-end drain.
-		recordDegradationOnce({
-			kind: "cascade-pending-cap",
-			subject: "runtime-coordinator",
-			reason: `deferred cascade admission capped at ${MAX_PENDING_CASCADE_RUNS}`,
-		});
-		// #3512: the reset cannot reach this detached append, so a compute
-		// admitted in one session and settling after a same-cwd replacement is
-		// dropped here instead of landing in the new session's runs.
-		void p
-			.then((run) =>
-				generation.guardedWrite(run.filePath, () =>
-					this.appendCascadeRun(run, scope),
-				),
-			)
-			.catch(() => {
-				// Pipeline promises are normally non-rejecting; preserve the existing
-				// failure sink if a caller violates that contract.
+		if (!resolved) return;
+		const { scope, fence } = resolved;
+		// A stale admission is dropped on both branches below, fenced by the
+		// owner scope's generation rather than the writer's handle.
+		fence.guardedWrite(filePath, () => {
+			const cell = this.turnStateCell(scope, true);
+			if (!cell) return;
+			if (cell.pendingCascadeRuns.length < MAX_PENDING_CASCADE_RUNS) {
+				cell.pendingCascadeRuns.push(p);
+				return;
+			}
+			// Preserve delivery for overflow rather than growing the per-edit array.
+			// The settled run enters the same accumulator off-hook and is therefore
+			// visible to the next turn-end drain.
+			recordDegradationOnce({
+				kind: "cascade-pending-cap",
+				subject: "runtime-coordinator",
+				reason: `deferred cascade admission capped at ${MAX_PENDING_CASCADE_RUNS}`,
 			});
+			// #3512/#6296 r4: the owner generation captured at admission fences
+			// this detached append too, so a cleared or retired owner drops it
+			// instead of landing in another session's runs.
+			void p
+				.then((run) =>
+					fence.guardedWrite(run.filePath, () =>
+						this.appendCascadeRunFor(scope, run),
+					),
+				)
+				.catch(() => {
+					// Pipeline promises are normally non-rejecting; preserve the existing
+					// failure sink if a caller violates that contract.
+				});
+		});
 	}
 
 	/**
@@ -1616,13 +1639,10 @@ export class RuntimeCoordinator {
 		} = {},
 		scope: SessionScope = this._scope,
 	): Promise<{ settled: number; timedOut: number }> {
-		const { generation } = settleOptions;
-		if (
-			generation &&
-			generation.guardedWrite("cascade-settle", () => true) === undefined
-		)
-			return { settled: 0, timedOut: 0 };
 		if (!scope.isLive()) return { settled: 0, timedOut: 0 };
+		const fence = settleOptions.generation ?? scope.capture();
+		if (fence.guardedWrite("cascade-settle", () => true) === undefined)
+			return { settled: 0, timedOut: 0 };
 		const cell = this.turnStateCell(scope, false);
 		const pending = cell?.pendingCascadeRuns;
 		if (!cell || !pending || pending.length === 0)
@@ -1668,15 +1688,14 @@ export class RuntimeCoordinator {
 			]);
 
 			const commit = (subject: string, write: () => void): void => {
-				if (generation) generation.guardedWrite(subject, write);
-				else write();
+				fence.guardedWrite(subject, write);
 			};
 			let settled = 0;
 			let timedOut = 0;
 			for (const entry of tracked) {
 				const { run } = entry;
 				if (entry.done && run) {
-					commit(run.filePath, () => this.appendCascadeRun(run, scope));
+					commit(run.filePath, () => this.appendCascadeRunFor(scope, run));
 					settled += 1;
 				} else {
 					// An unsettled compute has no file yet; the ledger row counts them.
@@ -1860,10 +1879,9 @@ export class RuntimeCoordinator {
 		this._foreignReadGuards.delete(turnSession);
 		this.clearTurnWarnings(turnSession);
 		// #6296: a secondary's cascade runs and pending computes end with it.
-		const turnState = sessionCell<TurnStateCell>(turnSession, TURN_STATE_CELL);
-		if (turnState) {
-			turnState.cascadeRuns = [];
-			turnState.pendingCascadeRuns = [];
+		const cascadeScope = scopeOfSession(turnSession);
+		if (cascadeScope && this.turnStateCell(cascadeScope, false)) {
+			this.clearCascadeState(cascadeScope);
 		}
 	}
 

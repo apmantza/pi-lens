@@ -1974,10 +1974,12 @@ async function dispatchPipelineAnalysis(args: {
 				scheduleWordIndexPersist(dispatchCwd, index, dbg);
 			},
 			sessionGeneration,
-			// #6296: the session whose result this pipeline's cascade belongs to.
+			// #6296: the session whose result this pipeline's cascade belongs to,
+			// with its dispatch-time generation as the cascade fence (r4).
 			cascadeOwnerScope: scopeOfLineage(
 				deps.advisoryScope ?? sessionGeneration,
 			),
+			cascadeOwnerGeneration: deps.advisoryScope ?? sessionGeneration,
 			// #3830: a whole-package fixer's restore ends after this result, so its
 			// loss notice is queued for the session this dispatch belongs to.
 			onFixRunLoss: (notice) =>

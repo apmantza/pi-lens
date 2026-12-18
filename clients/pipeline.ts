@@ -99,7 +99,7 @@ import {
 } from "./file-utils.js";
 import type { FormatService } from "./format-service.js";
 import type { GenerationHandle } from "./generation-guard.js";
-import type { SessionScope } from "./session-scope.js";
+import type { LineageHandle, SessionScope } from "./session-scope.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
 import { getProjectTrustState } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
@@ -396,6 +396,8 @@ export interface PipelineContext {
 	sessionGeneration?: GenerationHandle;
 	/** #6296: the session scope that owns this pipeline's cascade results. */
 	cascadeOwnerScope?: SessionScope;
+	/** #6296 r4: the owner scope's captured generation, the cascade fence. */
+	cascadeOwnerGeneration?: LineageHandle;
 	/**
 	 * #3506: draws a fresh `telemetry.writeIndex` when the bytes this pipeline
 	 * analyses are not the bytes its handler's token was drawn for. #3559: with
@@ -3139,6 +3141,9 @@ async function analysePipeline(
 				sessionGeneration: ctx.sessionGeneration,
 				...(ctx.cascadeOwnerScope
 					? { sessionOwner: ctx.cascadeOwnerScope }
+					: {}),
+				...(ctx.cascadeOwnerGeneration
+					? { sessionOwnerGeneration: ctx.cascadeOwnerGeneration }
 					: {}),
 			})
 				.then((run) => ({ ...run, origin: cascadeOrigin }))

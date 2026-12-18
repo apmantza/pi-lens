@@ -2944,7 +2944,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				},
 				onHeld: () => {
 					for (const run of sectionRuns)
-						runtime.appendCascadeRun(run, turnScope);
+						runtime.appendCascadeRun(run, turnScopeFence);
 				},
 			});
 			// #1446 item 1: proves the cascade section reached `blockerParts` —
@@ -3216,7 +3216,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					delete restored.observedNeighborPaths;
 					if (keep !== "indeterminate") delete restored.indeterminate;
 					if (keep !== "unconfirmed") delete restored.unconfirmed;
-					runtime.appendCascadeRun(restored, turnScope);
+					runtime.appendCascadeRun(restored, turnScopeFence);
 				}
 			},
 		});

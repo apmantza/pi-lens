@@ -44,7 +44,11 @@ import {
 	releasePrimarySession,
 } from "../../clients/session-lifecycle.js";
 import { resetSessionScopedState } from "../../clients/runtime-session.js";
-import { beginScope, retireScope } from "../../clients/session-scope.js";
+import {
+	beginScope,
+	retireScope,
+	scopeOfLineage,
+} from "../../clients/session-scope.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -635,6 +639,11 @@ describe("tool_result advisories follow the caller's advisory scope (#5108 F1)",
 			expect(
 				vi.mocked(runPipeline).mock.lastCall?.[0].cascadeOwnerScope,
 			).not.toBe(runtime.sessionScope);
+			const ownerGeneration =
+				vi.mocked(runPipeline).mock.lastCall?.[0].cascadeOwnerGeneration;
+			expect(ownerGeneration && scopeOfLineage(ownerGeneration)).toBe(
+				secondary,
+			);
 		} finally {
 			vi.mocked(runPipeline).mockReset();
 			retireScope(secondary, "shutdown");
@@ -3236,6 +3245,75 @@ describe("monorepo turn-state cwd alignment", () => {
 			}
 		},
 	);
+
+	it("admits a secondary's cascade after the primary resets under the handler (#6296 r4 F2)", async () => {
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		const run = {
+			filePath: "/proj/secondary-late.ts",
+			result: undefined,
+			neighborCount: 1,
+			diagnosticCount: 1,
+		};
+		resetDegradationLedger();
+		const env = setupTestEnvironment("pi-lens-6296-f2-");
+		const secondary = beginScope({ role: "secondary" });
+		try {
+			const filePath = createTempFile(
+				env.tmpDir,
+				"edit.ts",
+				"export const x = 2;\n",
+			);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.beginTurn();
+			vi.mocked(runPipeline).mockImplementation(async () => {
+				runtime.resetForSession();
+				return {
+					output: "",
+					hasBlockers: false,
+					isError: false,
+					fileModified: false,
+					checkedClean: false,
+					cascadePromise: Promise.resolve(run),
+				};
+			});
+			await handleToolResult({
+				event: {
+					toolName: "edit",
+					input: { path: filePath },
+					details: { diff: "+  1 export const x = 2;" },
+					content: [{ type: "text", text: "ok" }],
+				},
+				getFlag: () => false,
+				dbg: () => {},
+				runtime,
+				cacheManager: {
+					addModifiedRange: () => {},
+					readTurnState: () => ({}),
+				},
+				biomeClient: {},
+				ruffClient: {},
+				testRunnerClient: {},
+				resetLSPService: () => {},
+				agentBehaviorRecord: () => [],
+				formatBehaviorWarnings: () => "",
+				advisoryScope: secondary.capture(),
+			} as any);
+			await runtime.settleCascadeRuns(
+				1_000,
+				{ generation: secondary.capture() },
+				secondary,
+			);
+			expect(
+				runtime.consumeCascadeRuns(secondary).map((r) => r.filePath),
+			).toEqual([run.filePath]);
+			expect(runtime.consumeCascadeRuns(runtime.sessionScope)).toEqual([]);
+		} finally {
+			vi.mocked(runPipeline).mockReset();
+			retireScope(secondary, "shutdown");
+			env.cleanup();
+		}
+	});
 
 	it("drops the cascade of a session-1 handler parked before its dispatch (#3568)", async () => {
 		// The handler waits for the on-demand analysers before it dispatches.

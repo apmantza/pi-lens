@@ -110,7 +110,7 @@ import {
 	isTierAwareCascadeEnabled,
 	recordOutstandingCascadeTouch,
 } from "../lsp/cascade-tier.js";
-import type { SessionScope } from "../session-scope.js";
+import type { LineageHandle, SessionScope } from "../session-scope.js";
 import {
 	type BoundToCurrentDisk,
 	type TouchFileResult,
@@ -1299,6 +1299,8 @@ export async function computeCascadeForFile(
 		sessionGeneration?: GenerationHandle;
 		/** #6296: the dispatching session scope that owns this compute's results. */
 		sessionOwner?: SessionScope;
+		/** #6296 r4: the owner scope's dispatch-time generation capture. */
+		sessionOwnerGeneration?: LineageHandle;
 	} = {},
 ): Promise<CascadeRun> {
 	const reverseDepsTimersToRelease = new Set<string>();
@@ -1322,6 +1324,7 @@ export async function computeCascadeForFile(
 			onWordIndexUpdated,
 			sessionGeneration,
 			sessionOwner,
+			sessionOwnerGeneration,
 		} = options;
 		// #3540: the primary edit's widget order, turn first.
 		const widgetOrder = writeOrderToken(orderTurn, writeSeq);
@@ -2471,8 +2474,15 @@ export async function computeCascadeForFile(
 											touchedAt,
 											client: new WeakRef(touchedClient),
 											...(sessionOwner ? { owner: sessionOwner } : {}),
+											...(sessionOwner
+												? {
+														ownerGeneration:
+															sessionOwnerGeneration ?? sessionOwner.capture(),
+													}
+												: {}),
 										});
-									if (sessionGeneration)
+									if (sessionOwner) recordTouch();
+									else if (sessionGeneration)
 										sessionGeneration.guardedWrite(neighborPath, recordTouch);
 									else recordTouch();
 									noteUnconfirmed(
