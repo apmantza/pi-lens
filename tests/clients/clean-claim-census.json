@@ -105,7 +105,7 @@
 			"`\\n\\nstopped mid-scan (still running in the background, not reflected in this result): ${[ ...abortedIds, ].join( \", \", )}. Not a clean verdict for these — re-run mode=full to pick up their result once it's cached.`",
 			"`\\n\\n⚠ Scan exceeded its ${Math.round((options.wallClockMs ?? 0) / 1000)}s time budget and was stopped — results are partial. `",
 			"\"\\n\\n⚠ Scan cancelled before completion — results are partial. \"",
-			"`${toProjectRelativePath(s.filePath, cwd)}: ${s.uncheckedReason}`",
+			"`${toDisplayPath(toProjectRelativePath(s.filePath, cwd))}: ${s.uncheckedReason}`",
 			"` (${dependencyDemoted} blocking finding${dependencyDemoted === 1 ? \"\" : \"s\"} demoted to [stale] — an imported file changed since; re-run to confirm)`",
 			"` (${footerCapped} demoted finding${footerCapped === 1 ? \"\" : \"s\"} capped after ${DEPENDENCY_DRIFT_MAX_DELIVERIES} unconfirmed deliveries — no longer shown in the pi-lens footer, still listed here; re-run to confirm)`",
 			"`\\n${uncheckedLine}`",

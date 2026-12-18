@@ -31,6 +31,7 @@ import {
 	worktreeBranchName,
 } from "../../scripts/lib/pr-worktree.mjs";
 import { run } from "../../scripts/pr-worktree.mjs";
+import { toDisplayPath } from "../../clients/path-utils.js";
 import { gitFixtureEnv } from "../support/git-fixture-env.js";
 
 const CLI = path.resolve(__dirname, "../../scripts/pr-worktree.mjs");
@@ -423,7 +424,7 @@ describe("pr-worktree CLI open", () => {
 			{ PI_LENS_GH_JSON: PR_HEAD_JSON },
 		);
 		const worktree = path.join(fixture.worktreesRoot, "review-1");
-		expect(stdout.trim()).toBe(worktree);
+		expect(stdout.trim()).toBe(toDisplayPath(worktree));
 		expect(fs.existsSync(worktree)).toBe(true);
 		const link = path.join(worktree, "node_modules");
 		expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
@@ -441,7 +442,7 @@ describe("pr-worktree CLI open", () => {
 			{ PI_LENS_GH_JSON: PR_HEAD_JSON },
 		);
 		const worktree = path.join(fixture.worktreesRoot, "merge-1");
-		expect(stdout.trim()).toBe(worktree);
+		expect(stdout.trim()).toBe(toDisplayPath(worktree));
 		expect(fs.existsSync(worktree)).toBe(true);
 		expect(
 			fixture.git(["show-ref", "--verify", "refs/heads/pr-worktree/merge-1"]),
