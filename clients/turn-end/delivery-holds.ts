@@ -53,6 +53,13 @@ export interface DeliveryHold {
 	 * not committed when the signature dedupe suppresses the turn (#1950 F1).
 	 */
 	skipOnSuppressed?: boolean;
+	/**
+	 * #6296 r6: the `onHeld` restore fences itself on its own captured
+	 * turn-scope cell through `writeCascadeCell`, so `settle` must not skip it
+	 * when the coordinator's session was replaced. Only the two cascade
+	 * restore holds set this; every other callback keeps the session fence.
+	 */
+	onHeldSelfFenced?: boolean;
 }
 
 /** One entry of the composed message: `raw` is what a hold names. */
@@ -129,20 +136,20 @@ export function planDeliveryHolds(args: {
 			let delivered = 0;
 			let held = 0;
 			let dropped = 0;
-			// A session replaced mid-turn owns none of this state any more.
+			// A session replaced mid-turn owns none of this state any more,
+			// except an onHeld restore that carries its own captured-cell fence.
 			const live = isCurrentSession();
 			for (const { hold, reached, keeps } of settled) {
 				if (reached) delivered += 1;
 				else if (keeps) held += 1;
 				else dropped += 1;
-				if (!live) continue;
-				const run = reached
-					? suppressed && hold.skipOnSuppressed
-						? undefined
-						: hold.onDelivered
-					: keeps
-						? hold.onHeld
-						: hold.onDropped;
+				let run: (() => void) | undefined;
+				if (reached)
+					run =
+						suppressed && hold.skipOnSuppressed ? undefined : hold.onDelivered;
+				else if (keeps) run = hold.onHeld;
+				else run = hold.onDropped;
+				if (!live && !(run === hold.onHeld && hold.onHeldSelfFenced)) continue;
 				if (!run) continue;
 				try {
 					run();

@@ -37,6 +37,7 @@ import {
 import { createLensDiagnosticMarkTool } from "../../tools/lens-diagnostic-mark.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	createCaseAliasFixture,
 	removeTempDirSync,
@@ -259,7 +260,7 @@ describe("lens_diagnostics source=lsp honors dispositions (#3088)", () => {
 			.filter((entry) => entry.phase === "lsp_probe_disposition_filter");
 		expect(phases).toHaveLength(1);
 		expect(phases[0]?.metadata).toMatchObject({ suppressed: 1, total: 1 });
-		expect(phases[0]?.filePath).toBe(filePath);
+		expect(phases[0]?.filePath).toBe(normalizeMapKey(filePath));
 	});
 
 	it("reports the widget's retained suppressed count on that same phase", async () => {

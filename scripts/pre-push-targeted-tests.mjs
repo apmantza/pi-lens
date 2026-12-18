@@ -261,8 +261,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #6167: walks clients/, tools/, mcp/ and index.ts for every CR literal
 	// outside `normalizeToLF`, so a new copy of the line-ending fold must arm it.
 	"tests/config/line-ending-owner-census.test.ts",
-	// #6234: walks clients/, tools/, mcp/ and index.ts for every write to an
-	// LSP client's diagnostic evidence outside clients/lsp/diagnostic-evidence.ts.
+	// #6230 I4/#6234: walks the evidence owner for server-identity reads via
+	// the TypeScript checker and refuses production imports of the test-only
+	// evidence writer from clients/lsp/diagnostic-evidence.
 	"tests/config/diagnostic-evidence-write-census.test.ts",
 	// #6206: walks clients/, tools/, mcp/ and index.ts for every import of the
 	// pending pair store, so a new direct write to it must arm the census.

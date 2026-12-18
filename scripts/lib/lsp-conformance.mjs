@@ -54,6 +54,39 @@ export const CELLS = [
  */
 export const MATRIX_SCHEMA = 12;
 
+const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
+
+/**
+ * The idle-eviction window the probe asks the client registry for while it
+ * drives one server. The driver's scratch workspace lives under TMPDIR, which
+ * the registry classifies as an ephemeral checkout (60 s idle eviction), while
+ * one server's measurement can run past 60 s on 6 s windows. Keeping the window
+ * past the per-server bound means the probe's own client is never evicted
+ * mid-measurement and a real server exit still reads as a crash.
+ *
+ * The registry parses PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS with positiveIntEnv
+ * and clamps at Node's largest timer delay, so the computed window is
+ * serialized as an integer capped at that ceiling.
+ */
+export function conformanceIdleEvictMs(perServerMs) {
+	const perServer = Number(perServerMs);
+	return Math.min(
+		MAX_CONFORMANCE_IDLE_EVICT_MS,
+		Math.max(0, Math.ceil(perServer || 0)) + 60_000,
+	);
+}
+
+/**
+ * Set the client registry's idle window for one server's measurement. The probe
+ * calls this before its first dist/ import so the registry reads this window
+ * when it schedules the ephemeral client.
+ */
+export function setConformanceIdleEvictEnv(perServerMs, env = process.env) {
+	env.PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS = String(
+		conformanceIdleEvictMs(perServerMs),
+	);
+}
+
 /**
  * The document texts the driver sends, in order: the first opens the
  * document as version 1, and each later one is a full-text didChange with
@@ -5500,19 +5533,22 @@ function probeContext(input) {
  * capture proves nothing either way.
  *
  * @param {ReadonlyArray<{ id: string, probe: string, kind?: string }>} rules
+ * A crash's cells carry the request the driver was sending when it died
+ * (`exitedAt`); a timeout keeps the master reason.
+ *
  * @param {{ rows?: object[], uri?: string, cleanVersion?: number,
  *   cleanAgainVersion?: number, interrupted?: "timeout" | "crash",
- *   deviationFor?: (ruleId: string) => unknown }} input
+ *   exitedAt?: string, deviationFor?: (ruleId: string) => unknown }} input
  */
 export function serverRuleRows(rules, input) {
-	const { rows, interrupted, deviationFor } = input;
+	const { rows, interrupted, exitedAt, deviationFor } = input;
 	const ctx = probeContext(input);
 	const out = {};
 	for (const rule of rules) {
 		const declared = deviationFor?.(rule.id);
 		let entry;
 		if (rule.probe === "pending") entry = { probe: "pending", cell: "pending" };
-		else if (interrupted)
+		else if (interrupted) {
 			entry = {
 				probe: rule.probe,
 				cell: "inconclusive",
@@ -5520,10 +5556,12 @@ export function serverRuleRows(rules, input) {
 					reason:
 						interrupted === "timeout"
 							? "per-server timeout"
-							: "the probe failed after the server started",
+							: exitedAt
+								? `server exited at ${exitedAt}`
+								: "the probe failed after the server started",
 				},
 			};
-		else if (!rows) entry = { probe: rule.probe, cell: "unavailable" };
+		} else if (!rows) entry = { probe: rule.probe, cell: "unavailable" };
 		else {
 			const probe = PROBES[rule.probe];
 			const { cell, raw } = probe

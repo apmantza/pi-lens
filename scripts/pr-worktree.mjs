@@ -53,6 +53,7 @@ import {
 	worktreeBranchName,
 } from "./lib/pr-worktree.mjs";
 import { parseWorktreeList } from "./lib/worktree-hygiene.mjs";
+import { toDisplayPath } from "./lib/display-path.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 
 const USAGE = [
@@ -314,7 +315,7 @@ function executeOpen(options, io) {
 		}
 		reportMainInstall(mainRoot, stderr);
 	}
-	stdout(plan.path);
+	stdout(toDisplayPath(plan.path));
 	return 0;
 }
 
@@ -480,7 +481,7 @@ function executeClose(options, io) {
 		}
 	}
 	if (plan.branchKept) stderr(plan.branchKept);
-	stdout(worktreePath);
+	stdout(toDisplayPath(worktreePath));
 	return 0;
 }
 

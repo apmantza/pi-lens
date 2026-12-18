@@ -46,7 +46,7 @@ import {
 	findNestedProjectMutationValue,
 	type PiLensProjectConfig,
 } from "./project-lens-config.js";
-import { pathsEqual } from "./path-utils.js";
+import { pathsEqual, toDisplayPath } from "./path-utils.js";
 import { readToolConfig } from "./tool-config.js";
 
 /**
@@ -301,7 +301,7 @@ function reportGlobalConfigShadowing(): void {
 	recordDegradationOnce({
 		kind: "config-location-shadowed",
 		subject: winningPath,
-		reason: `shadowed global config ${shadowedPath}; winning path is the record subject`,
+		reason: `shadowed global config ${toDisplayPath(shadowedPath)}; winning path is the record subject`,
 		metadata: {
 			subsystem: "lens-config",
 			configPath: winningPath,

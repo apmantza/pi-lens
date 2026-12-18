@@ -152,7 +152,7 @@ import {
 	optionSafeTargetArg,
 } from "./tool-policy.js";
 import type { OwnWriteHold } from "./own-write-blockers.js";
-import type { PathSetLike } from "./runtime-coordinator.js";
+import type { CascadeCapture, PathSetLike } from "./runtime-coordinator.js";
 import { exceedsLspSyncLimits } from "./lsp/content-limits.js";
 import { surfaceHandlerCrash } from "./session-event-guard.js";
 import type { DriftDisposition } from "./lsp/document-drift.js";
@@ -393,6 +393,8 @@ export interface PipelineContext {
 	 * is dropped. Absent ⇒ the cascade records unguarded.
 	 */
 	sessionGeneration?: GenerationHandle;
+	/** #6296: the session scope and cascade cell object captured at dispatch. */
+	cascadeOwner?: CascadeCapture;
 	/**
 	 * #3506: draws a fresh `telemetry.writeIndex` when the bytes this pipeline
 	 * analyses are not the bytes its handler's token was drawn for. #3559: with
@@ -3133,7 +3135,7 @@ async function analysePipeline(
 				fileContent,
 				wordIndex: ctx.wordIndex,
 				onWordIndexUpdated: ctx.onWordIndexUpdated,
-				sessionGeneration: ctx.sessionGeneration,
+				...(ctx.cascadeOwner ? { sessionOwner: ctx.cascadeOwner } : {}),
 			})
 				.then((run) => ({ ...run, origin: cascadeOrigin }))
 				.catch((err): import("./cascade-types.js").CascadeRun => {

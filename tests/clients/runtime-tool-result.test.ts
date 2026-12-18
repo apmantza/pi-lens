@@ -44,7 +44,11 @@ import {
 	releasePrimarySession,
 } from "../../clients/session-lifecycle.js";
 import { resetSessionScopedState } from "../../clients/runtime-session.js";
-import { beginScope, retireScope } from "../../clients/session-scope.js";
+import {
+	beginScope,
+	bindSessionId,
+	retireScope,
+} from "../../clients/session-scope.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -611,6 +615,34 @@ describe("tool_result advisories follow the caller's advisory scope (#5108 F1)",
 			}),
 		]);
 		expect(primary).toBeUndefined();
+	});
+
+	it("stamps the pipeline's cascade owner with the caller's advisory scope (#6296)", async () => {
+		resetDegradationLedger();
+		const env = setupTestEnvironment("pi-lens-6296-advisory-owner-");
+		const checkoutRoot = path.join(
+			env.tmpDir,
+			"..",
+			`capture-6296-${process.pid}`,
+		);
+		const { editResult, runtime } = linkedWorktreeEdit(checkoutRoot);
+		const secondary = beginScope({ role: "secondary" });
+		try {
+			vi.mocked(runPipeline).mockResolvedValue(linkedWorktreeResult.clean());
+			await handleToolResult({
+				...(editResult() as object),
+				advisoryScope: secondary.capture(),
+			} as never);
+			const owner = vi.mocked(runPipeline).mock.lastCall?.[0].cascadeOwner;
+			expect(owner?.scope).toBe(secondary);
+			expect(owner?.scope).not.toBe(runtime.sessionScope);
+			expect(owner?.cell).toBeDefined();
+		} finally {
+			vi.mocked(runPipeline).mockReset();
+			retireScope(secondary, "shutdown");
+			env.cleanup();
+			fs.rmSync(checkoutRoot, { recursive: true, force: true });
+		}
 	});
 });
 
@@ -3185,27 +3217,173 @@ describe("monorepo turn-state cwd alignment", () => {
 					.consumeCascadeRuns()
 					.map((r) => r.filePath)
 					.sort();
-				const staleWrites =
+				const retiredSubjects =
 					getDegradationSummary()
-						.find((e) => e.kind === "generation-guard-stale-write")
+						.find((e) => e.kind === "cascade-owner-unresolved")
+						?.latestReasons.map((e) => e.subject) ?? [];
+				const staleCells =
+					getDegradationSummary()
+						.find((e) => e.kind === "cascade-cell-stale")
 						?.latestReasons.map((e) => e.subject) ?? [];
 				console.log(
-					`[LateAdmission ${path_}] delivered=${delivered.filter((f) => f.includes("session-one")).length ? JSON.stringify(delivered.filter((f) => f.includes("session-one"))) : "[]"} own=${delivered.length} staleWrites=${JSON.stringify(staleWrites.map((s) => s.replace(env.tmpDir, "<tmp>")))}`,
+					`[LateAdmission ${path_}] delivered=${delivered.filter((f) => f.includes("session-one")).length ? JSON.stringify(delivered.filter((f) => f.includes("session-one"))) : "[]"} own=${delivered.length} retired=${JSON.stringify(retiredSubjects)} staleCells=${JSON.stringify(staleCells)}`,
 				);
 				expect(delivered).toEqual(ownRuns.map((r) => r.filePath).sort());
-				// Dropped at admission, under the edited file's subject: the
-				// overflow `.then`, whose subject is the run's file, never sees it.
-				expect(staleWrites).toContain(
-					truncateForLedger(`runtime-session:${filePath}`),
-				);
-				expect(staleWrites).not.toContain(
-					truncateForLedger(`runtime-session:${sessionOneRun.filePath}`),
-				);
+				// Dropped at admission: the retired scope's capture never reaches the
+				// cap branch, so no overflow `.then` drops a run-kind record later.
+				expect(retiredSubjects).toContain("runtime-coordinator:retired");
+				expect(staleCells).toEqual([]);
 			} finally {
 				env.cleanup();
 			}
 		},
 	);
+
+	it("admits a secondary's cascade after the primary resets under the handler (#6296 r4 F2)", async () => {
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		const run = {
+			filePath: "/proj/secondary-late.ts",
+			result: undefined,
+			neighborCount: 1,
+			diagnosticCount: 1,
+		};
+		resetDegradationLedger();
+		const env = setupTestEnvironment("pi-lens-6296-f2-");
+		const secondary = beginScope({ role: "secondary" });
+		try {
+			const filePath = createTempFile(
+				env.tmpDir,
+				"edit.ts",
+				"export const x = 2;\n",
+			);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.beginTurn();
+			vi.mocked(runPipeline).mockImplementation(async () => {
+				runtime.resetForSession();
+				return {
+					output: "",
+					hasBlockers: false,
+					isError: false,
+					fileModified: false,
+					checkedClean: false,
+					cascadePromise: Promise.resolve(run),
+				};
+			});
+			await handleToolResult({
+				event: {
+					toolName: "edit",
+					input: { path: filePath },
+					details: { diff: "+  1 export const x = 2;" },
+					content: [{ type: "text", text: "ok" }],
+				},
+				getFlag: () => false,
+				dbg: () => {},
+				runtime,
+				cacheManager: {
+					addModifiedRange: () => {},
+					readTurnState: () => ({}),
+				},
+				biomeClient: {},
+				ruffClient: {},
+				testRunnerClient: {},
+				resetLSPService: () => {},
+				agentBehaviorRecord: () => [],
+				formatBehaviorWarnings: () => "",
+				advisoryScope: secondary.capture(),
+			} as any);
+			await runtime.settleCascadeRuns(
+				1_000,
+				{ generation: secondary.capture() },
+				secondary,
+			);
+			expect(
+				runtime.consumeCascadeRuns(secondary).map((r) => r.filePath),
+			).toEqual([run.filePath]);
+			expect(runtime.consumeCascadeRuns(runtime.sessionScope)).toEqual([]);
+		} finally {
+			vi.mocked(runPipeline).mockReset();
+			retireScope(secondary, "shutdown");
+			env.cleanup();
+		}
+	});
+
+	it("drops a synthetic bash-recovery cascade after a secondary shutdown swaps its cell (#6296 r7 row 25)", async () => {
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		resetDegradationLedger();
+		const env = setupTestEnvironment("pi-lens-6296-r7-synthetic-");
+		const secondary = beginScope({ role: "secondary" });
+		bindSessionId(secondary, "secondary-session-synthetic");
+		try {
+			const first = createTempFile(
+				env.tmpDir,
+				"synthetic-first.ts",
+				"export const a = 1;\n",
+			);
+			const second = createTempFile(
+				env.tmpDir,
+				"synthetic-second.ts",
+				"export const b = 1;\n",
+			);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.beginTurn();
+			let dispatches = 0;
+			vi.mocked(runPipeline).mockImplementation(async (ctx) => {
+				dispatches += 1;
+				if (dispatches === 1)
+					runtime.forgetTurnSession("secondary-session-synthetic");
+				return {
+					output: "",
+					hasBlockers: false,
+					isError: false,
+					fileModified: false,
+					checkedClean: false,
+					cascadePromise: Promise.resolve({
+						filePath: ctx.filePath,
+						result: undefined,
+						neighborCount: 1,
+						diagnosticCount: 1,
+					}),
+				};
+			});
+			await handleToolResult({
+				event: {
+					toolName: "bash",
+					input: {
+						command: `echo x > "${first}"; echo y > "${second}"`,
+					},
+					content: [{ type: "text", text: "bash ok" }],
+				},
+				getFlag: () => false,
+				dbg: () => {},
+				runtime,
+				cacheManager: new CacheManager(false),
+				biomeClient: {},
+				ruffClient: {},
+				resetLSPService: () => {},
+				agentBehaviorRecord: () => [],
+				formatBehaviorWarnings: () => "",
+				readGuard: runtime.readGuard,
+				advisoryScope: secondary.capture(),
+			} as any);
+			expect(dispatches).toBe(2);
+			await runtime.settleCascadeRuns(
+				1_000,
+				{ generation: secondary.capture() },
+				secondary,
+			);
+			expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+			const stale = getDegradationSummary()
+				.find((group) => group.kind === "cascade-cell-stale")
+				?.latestReasons.map((reason) => reason.subject);
+			expect(stale).toContain(`${secondary.scopeId}:cascade compute`);
+		} finally {
+			vi.mocked(runPipeline).mockReset();
+			retireScope(secondary, "shutdown");
+			env.cleanup();
+		}
+	});
 
 	it("drops the cascade of a session-1 handler parked before its dispatch (#3568)", async () => {
 		// The handler waits for the on-demand analysers before it dispatches.
@@ -4901,6 +5079,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6341,6 +6520,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					clearInlineBlockers: () => {},
 				},
 				// #3506 r1 F8: the handler's session capture; this runtime never resets.
+				captureCascadeCell: () => undefined,
 				captureSessionGeneration: () => ({
 					guardedWrite: (_subject: string, write: () => unknown) => write(),
 				}),
@@ -6433,6 +6613,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6509,6 +6690,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6582,6 +6764,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6675,6 +6858,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6764,6 +6948,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6905,6 +7090,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6990,6 +7176,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -7196,6 +7383,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),

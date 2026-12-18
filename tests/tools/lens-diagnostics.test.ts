@@ -3,6 +3,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toDisplayPath, toPosix } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import * as lspConfig from "../../clients/lsp/config.js";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
@@ -371,7 +373,7 @@ describe("lens_diagnostics source and scope routing", () => {
 			sweepDocumentDrift: vi.fn(async () => undefined),
 			touchFile: vi.fn(async () => undefined),
 			getDiagnostics: vi.fn(async () =>
-				tiers.map(([_, message, severity]) => ({
+				tiers.map(([, message, severity]) => ({
 					severity,
 					message: message.replace("SESSION", "LSP"),
 					range: {
@@ -525,7 +527,7 @@ describe("lens_diagnostics source and scope routing", () => {
 			// #4323: the third argument is the config-disabled auxiliaries; this
 			// tool is built without a flag resolver, so nothing is excluded.
 			expect(service.getDiagnostics).toHaveBeenCalledWith(
-				file,
+				toPosix(file),
 				"full",
 				undefined,
 			);
@@ -637,8 +639,8 @@ describe("lens_diagnostics source and scope routing", () => {
 				source: "lsp",
 				scope: "paths",
 			});
-			expect(touchedByScope.get("omitted")).toEqual([fileB]);
-			expect(touchedByScope.get("paths")).toEqual([fileA]);
+			expect(touchedByScope.get("omitted")).toEqual([toPosix(fileB)]);
+			expect(touchedByScope.get("paths")).toEqual([toPosix(fileA)]);
 		} finally {
 			removeTempDirSync(cwd);
 		}
@@ -772,6 +774,28 @@ describe("lens_diagnostics source=lsp compact render", () => {
 		expect(line).toContain("huge.ts");
 		expect(line).toContain("2097153 bytes");
 		expect(line).not.toContain("0 diagnostics");
+	});
+
+	it("renders oversized outcome paths with native separators on win32", () => {
+		const line = withPlatform("win32", () =>
+			render({
+				source: "lsp",
+				totalDiagnostics: 0,
+				filesChecked: 1,
+				cleanFiles: 0,
+				outcomeCounts: { too_large: 1 },
+				outcomes: [
+					{
+						file: "C:/repo/src/huge.ts",
+						outcome: "too_large",
+						reason: "file too large for LSP diagnostics",
+					},
+				],
+			}),
+		);
+		expect(line).toContain("too large");
+		expect(line).toContain("C:\\repo\\src\\huge.ts");
+		expect(line).not.toContain("C:/repo/src/huge.ts");
 	});
 });
 
@@ -924,9 +948,11 @@ describe("lens_diagnostics mode=delta", () => {
 			],
 		});
 
-		const result = await run(makeTool(), { mode: "all" });
-		const text = String(result.content[0].text);
-		expect(text).toContain("cwd=/proj");
+		await withPlatform("win32", async () => {
+			const result = await run(makeTool(), { mode: "all" });
+			const text = String(result.content[0].text);
+			expect(text).toContain(`cwd=${toDisplayPath(path.resolve("/proj/src"))}`);
+		});
 	});
 
 	it("uses the server-owned cwd for the rendered row", async () => {
@@ -952,7 +978,7 @@ describe("lens_diagnostics mode=delta", () => {
 		try {
 			const result = await run(makeTool(), { mode: "all" });
 			expect(String(result.content[0].text)).toContain(
-				"cwd=/proj/server-owned-root",
+				`cwd=${toDisplayPath(path.resolve("/proj/server-owned-root"))}`,
 			);
 		} finally {
 			server.root = originalRoot;
@@ -991,6 +1017,34 @@ describe("lens_diagnostics mode=delta", () => {
 		expect(result.details).toMatchObject({
 			mode: "delta",
 			carriedOverFiles: 1,
+		});
+	});
+
+	it("renders delta file headers with native separators on win32", async () => {
+		const tool = makeTool({
+			"actionable-warnings": {
+				files: [
+					{
+						filePath: "/proj/src/foo.ts",
+						warnings: [
+							{
+								line: 1,
+								rule: "no-unused-vars",
+								tool: "eslint",
+								message: "x is unused",
+							},
+						],
+					},
+				],
+				summary: { warnings: 1 },
+			},
+		});
+		await withPlatform("win32", async () => {
+			const result = await run(tool, { mode: "delta" });
+			const text = String(result.content[0].text);
+
+			expect(text).toContain(`${toDisplayPath("src/foo.ts")}\n`);
+			expect(text).not.toContain("\nsrc/foo.ts\n");
 		});
 	});
 
@@ -1121,11 +1175,15 @@ describe("lens_diagnostics mode=delta", () => {
 			const text = String(result.content[0].text);
 			const blocks = deltaBlocksByHeader(text);
 			expect(
-				blocks["src/a.ts"]?.some((l) => l.includes("a quality nit")),
+				blocks[toDisplayPath("src/a.ts")]?.some((l) =>
+					l.includes("a quality nit"),
+				),
 				text,
 			).toBe(true);
 			expect(
-				blocks["src/b.ts"]?.some((l) => l.includes("a quality nit")),
+				blocks[toDisplayPath("src/b.ts")]?.some((l) =>
+					l.includes("a quality nit"),
+				),
 				text,
 			).toBe(false);
 		} finally {
@@ -1181,11 +1239,15 @@ describe("lens_diagnostics mode=delta", () => {
 			expect(text).toContain("ℹ L1");
 			const blocks = deltaBlocksByHeader(text);
 			expect(
-				blocks["src/a.ts"]?.some((l) => l.includes("a quality nit")),
+				blocks[toDisplayPath("src/a.ts")]?.some((l) =>
+					l.includes("a quality nit"),
+				),
 				text,
 			).toBe(true);
 			expect(
-				blocks["src/b.ts"]?.some((l) => l.includes("a quality nit")),
+				blocks[toDisplayPath("src/b.ts")]?.some((l) =>
+					l.includes("a quality nit"),
+				),
 				text,
 			).toBe(false);
 		} finally {
@@ -1235,11 +1297,13 @@ describe("lens_diagnostics mode=delta", () => {
 			const text = String(result.content[0].text);
 			const headerCount = text
 				.split("\n")
-				.filter((line) => line === "src/a.ts").length;
+				.filter((line) => line === toDisplayPath("src/a.ts")).length;
 			expect(headerCount, text).toBe(1);
 			const blocks = deltaBlocksByHeader(text);
 			expect(
-				blocks["src/a.ts"]?.some((l) => l.includes("a quality nit")),
+				blocks[toDisplayPath("src/a.ts")]?.some((l) =>
+					l.includes("a quality nit"),
+				),
 				text,
 			).toBe(true);
 		} finally {
@@ -1295,7 +1359,7 @@ describe("lens_diagnostics mode=delta", () => {
 			const result = await run(tool, { mode: "delta" }, cwd);
 			const text = String(result.content[0].text);
 			const blocks = deltaBlocksByHeader(text);
-			const aBlock = blocks["src/a.ts"] ?? [];
+			const aBlock = blocks[toDisplayPath("src/a.ts")] ?? [];
 			const actionableIdx = aBlock.findIndex((l) => l.includes("a is unused"));
 			const qualityIdx = aBlock.findIndex((l) => l.includes("a quality nit"));
 			const ageIdx = aBlock.findIndex((l) => l.startsWith("(scanned"));
@@ -1307,7 +1371,7 @@ describe("lens_diagnostics mode=delta", () => {
 			expect(ageIdx, text).toBeGreaterThan(qualityIdx);
 			expect(incompleteIdx, text).toBeGreaterThan(ageIdx);
 			// Both labels render exactly once, and only under a.ts's own header.
-			const bBlock = blocks["src/b.ts"] ?? [];
+			const bBlock = blocks[toDisplayPath("src/b.ts")] ?? [];
 			expect(
 				bBlock.some((l) => l.includes("a quality nit")),
 				text,
@@ -1773,9 +1837,14 @@ describe("lens_diagnostics mode=full", () => {
 			timings: { jscpd: 1 },
 		});
 
-		const result = await run(
-			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
-			{ mode: "full", refreshRunners: "cached" },
+		const result = await withPlatform("win32", () =>
+			run(
+				makeTool(
+					{},
+					{ runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) },
+				),
+				{ mode: "full", refreshRunners: "cached" },
+			),
 		);
 
 		const text = String(result.content[0].text);
@@ -1785,7 +1854,9 @@ describe("lens_diagnostics mode=full", () => {
 		// Before, the summary kept the stored counts while the row was
 		// filtered out, so full mode rendered "2W … 2 warnings" over a single
 		// visible finding — its own counts and rows disagreeing.
-		expect(text).toContain("src/stale.ts  1W");
+		withPlatform("win32", () => {
+			expect(text).toContain(`${toDisplayPath("src/stale.ts")}  1W`);
+		});
 		expect(text).not.toContain("2W");
 	});
 
@@ -1896,8 +1967,8 @@ describe("lens_diagnostics mode=full", () => {
 			authoritativeCoverage: [
 				{
 					runnerId: "opengrep",
-					root: "/proj",
-					files: new Set(["/proj/src/clean.py"]),
+					root: path.resolve("/proj"),
+					files: new Set([path.join(path.resolve("/proj"), "src/clean.py")]),
 				},
 			],
 		});
@@ -1975,8 +2046,8 @@ describe("lens_diagnostics mode=full", () => {
 			authoritativeCoverage: [
 				{
 					runnerId: "opengrep",
-					root: "/proj",
-					files: new Set(["/proj/src/clean.py"]),
+					root: path.resolve("/proj"),
+					files: new Set([path.join(path.resolve("/proj"), "src/clean.py")]),
 				},
 			],
 		});
@@ -2030,8 +2101,8 @@ describe("lens_diagnostics mode=full", () => {
 			authoritativeCoverage: [
 				{
 					runnerId: "opengrep",
-					root: "/proj/nested",
-					files: new Set(["/proj/nested/src.ts"]),
+					root: path.resolve("/proj/nested"),
+					files: new Set([path.join(path.resolve("/proj/nested"), "src.ts")]),
 				},
 			],
 		});
@@ -2084,8 +2155,8 @@ describe("lens_diagnostics mode=full", () => {
 			authoritativeCoverage: [
 				{
 					runnerId: "opengrep",
-					root: "/proj",
-					files: new Set(["/proj/inside-set.ts"]),
+					root: path.resolve("/proj"),
+					files: new Set([path.join(path.resolve("/proj"), "inside-set.ts")]),
 				},
 			],
 		});
@@ -3846,9 +3917,10 @@ describe("lens_diagnostics mode=full", () => {
 
 	it("does not call a lower-order clean result authoritative (#2154)", async () => {
 		mockSummaries.length = 0;
+		const movedFile = path.join(path.resolve("/proj"), "src/moved.ts");
 		mockSummaries.push(
 			sum(
-				"/proj/src/moved.ts",
+				movedFile,
 				{ blocking: 1, errors: 1 },
 				{
 					diagnostics: [
@@ -3870,7 +3942,7 @@ describe("lens_diagnostics mode=full", () => {
 				{
 					runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
 						{
-							filePath: "/proj/src/moved.ts",
+							filePath: movedFile,
 							diagnostics: [],
 							count: 0,
 							writeIndex: 1,
@@ -3891,9 +3963,10 @@ describe("lens_diagnostics mode=full", () => {
 		// uses the bare `<id>`. Same violation, same line — must collapse to ONE in
 		// mode=full, not double-report once the binary is present.
 		mockSummaries.length = 0;
+		const uiFile = path.join(path.resolve("/proj"), "src/ui.ts");
 		mockSummaries.push(
 			sum(
-				"/proj/src/ui.ts",
+				uiFile,
 				{ warnings: 1 },
 				{
 					diagnostics: [
@@ -3912,14 +3985,14 @@ describe("lens_diagnostics mode=full", () => {
 			// cache.js is mocked in this file, so the version constant isn't in scope;
 			// the tool path doesn't validate it (loader is mocked, reconcile is identity).
 			version: PROJECT_DIAGNOSTICS_CACHE_VERSION,
-			cwd: "/proj",
+			cwd: path.resolve("/proj"),
 			tier: "cheap",
 			scannedAt: "2026-01-01T00:00:00.000Z",
 			filesScanned: 1,
 			runners: ["tree-sitter", "fact-rules", "ast-grep-napi"],
 			diagnostics: [
 				{
-					filePath: "/proj/src/ui.ts",
+					filePath: uiFile,
 					line: 5,
 					severity: "warning",
 					semantic: "warning",
@@ -3956,9 +4029,10 @@ describe("lens_diagnostics mode=full", () => {
 		"lists the project scan's messages once whatever the order (%s)",
 		async (_name, messages) => {
 			mockSummaries.length = 0;
+			const uiFile = path.join(path.resolve("/proj"), "src/ui.ts");
 			mockSummaries.push(
 				sum(
-					"/proj/src/ui.ts",
+					uiFile,
 					{ warnings: 1 },
 					{
 						diagnostics: [
@@ -3975,13 +4049,13 @@ describe("lens_diagnostics mode=full", () => {
 			);
 			projectDiagnosticsMocks.loadProjectDiagnosticsSnapshot.mockReturnValue({
 				version: PROJECT_DIAGNOSTICS_CACHE_VERSION,
-				cwd: "/proj",
+				cwd: path.resolve("/proj"),
 				tier: "cheap",
 				scannedAt: "2026-01-01T00:00:00.000Z",
 				filesScanned: 1,
 				runners: ["ast-grep-napi"],
 				diagnostics: messages.map((message) => ({
-					filePath: "/proj/src/ui.ts",
+					filePath: uiFile,
 					line: 5,
 					severity: "warning",
 					semantic: "warning",
@@ -4133,7 +4207,7 @@ describe("lens_diagnostics mode=all", () => {
 			await resolveLspCwdForFile("/proj/notes.txt", "/proj"),
 		).toBeUndefined();
 		expect(await resolveLspCwdForFile("/proj/src/a.ts", "/proj")).toBe(
-			"/proj/src",
+			path.resolve("/proj/src"),
 		);
 	});
 
@@ -4168,7 +4242,7 @@ describe("lens_diagnostics mode=all", () => {
 
 			const result = await run(makeTool(), { mode: "all" });
 			const text = String(result.content[0].text);
-			expect(text).toContain("src/a.ts");
+			expect(text).toContain(toDisplayPath("src/a.ts"));
 			expect(text).not.toContain("empty.txt");
 			expect(seamSpy).toHaveBeenCalledTimes(1);
 			expect(seamSpy.mock.calls[0]?.[0]).toBe("/proj/src/a.ts");
@@ -6116,8 +6190,8 @@ describe("lens_diagnostics scalar path resolution (#4577 M2)", () => {
 			expect((result as { isError?: boolean }).isError).toBeFalsy();
 			// The server was asked about the expanded file — the pre-fix spelling
 			// named `<cwd>/~/proj/tilde.ts`, which does not exist.
-			expect(touchFile.mock.calls[0]?.[0]).toBe(realFile);
-			expect(getDiagnostics.mock.calls[0]?.[0]).toBe(realFile);
+			expect(touchFile.mock.calls[0]?.[0]).toBe(toPosix(realFile));
+			expect(getDiagnostics.mock.calls[0]?.[0]).toBe(toPosix(realFile));
 		} finally {
 			restore();
 			removeTempDirSync(cwd);
@@ -6153,7 +6227,7 @@ describe("lens_diagnostics scalar path resolution (#4577 M2)", () => {
 				[...touchFile.mock.calls, ...getDiagnostics.mock.calls].map(
 					(call) => call[0],
 				),
-			).toContain(realFile);
+			).toContain(toPosix(realFile));
 		} finally {
 			restore();
 			removeTempDirSync(cwd);

@@ -21,8 +21,8 @@
  * {@link recordDroppedRead} its `recordDrop`.
  *
  * Handles hold their scope record by reference, so a retired scope needs no
- * registry lookup, and the process singleton holds two counters and nothing
- * that grows.
+ * registry lookup, and the process singleton holds two counters, plus weak
+ * refs to live scopes (pruned on use) for the quiet-window settle (#6296).
  */
 
 import {
@@ -230,6 +230,7 @@ class Scope implements SessionScope {
 		this.life.bump();
 		// #4965: the id lookup names live scopes only.
 		unbindScope(this);
+		forgetLiveScope(this);
 	}
 
 	moveBranch(): void {
@@ -438,6 +439,7 @@ export function bindSessionId(scope: SessionScope, key: string): void {
 	if (!scope.isLive()) return;
 	(scope as Scope).boundKeys.add(key);
 	sessionIndex().byKey.set(key, scope as Scope);
+	trackLiveScope(scope as Scope);
 }
 
 /**
@@ -457,6 +459,69 @@ export function unbindScope(scope: SessionScope): void {
 /** The live scope bound to `key`, or `undefined` for a session that has none. */
 export function scopeOfSession(key: string): SessionScope | undefined {
 	return sessionIndex().byKey.get(key);
+}
+
+const LIVE_SCOPES_FAMILY = "session-scope.live-registry";
+const LIVE_SCOPES_VERSION = 1;
+
+interface LiveScopeRegistry {
+	readonly refs: Set<WeakRef<Scope>>;
+}
+
+function liveScopeRegistry(): LiveScopeRegistry {
+	return getProcessSingleton(
+		LIVE_SCOPES_FAMILY,
+		LIVE_SCOPES_VERSION,
+		(): LiveScopeRegistry => ({ refs: new Set() }),
+	);
+}
+
+function pruneLiveScopes(registry: LiveScopeRegistry, drop?: Scope): void {
+	for (const ref of registry.refs) {
+		const scope = ref.deref();
+		if (!scope || scope === drop || !scope.isLive()) registry.refs.delete(ref);
+	}
+}
+
+function trackLiveScope(scope: Scope): void {
+	const registry = liveScopeRegistry();
+	pruneLiveScopes(registry);
+	registry.refs.add(new WeakRef(scope));
+}
+
+function forgetLiveScope(scope: Scope): void {
+	pruneLiveScopes(liveScopeRegistry(), scope);
+}
+
+/**
+ * Every live session scope in the process, deduplicated: bound or unbound
+ * from its session key while still held by a member (#6296 F3). A scope that
+ * was never bound has no session to settle. Weak refs keep a scope a test
+ * forgot to retire from being retained; the caller still checks `isLive()`.
+ */
+export function liveSessionScopes(): SessionScope[] {
+	const registry = liveScopeRegistry();
+	pruneLiveScopes(registry);
+	const seen = new Set<Scope>();
+	for (const ref of registry.refs) {
+		const scope = ref.deref();
+		if (scope?.isLive()) seen.add(scope);
+	}
+	return [...seen];
+}
+
+/**
+ * The scope a lineage handle captured, or `undefined` for a plain
+ * `GenerationHandle` (a capture from a `GenerationSource`, not a session).
+ * A consumer holding only a handle reaches its session's cells through this
+ * instead of keeping its own scope table (#6296).
+ */
+export function scopeOfLineage(
+	handle: GenerationHandle | LineageHandle,
+): SessionScope | undefined {
+	return (handle as LineageHandle & { [CAPTURED_SCOPE]?: CapturedScope })[
+		CAPTURED_SCOPE
+	]?.scope;
 }
 
 /**
@@ -591,9 +656,10 @@ export function scopeCell<T>(
 	scope: SessionScope,
 	key: string,
 	init?: () => T,
+	replace = false,
 ): T | undefined {
 	const cells = (scope as Scope).cells;
-	if (!cells.has(key) && init) cells.set(key, init());
+	if (init && (replace || !cells.has(key))) cells.set(key, init());
 	return cells.get(key) as T | undefined;
 }
 

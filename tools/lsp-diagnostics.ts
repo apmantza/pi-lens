@@ -90,7 +90,11 @@ import {
 } from "../clients/lsp/tsserver-sync.js";
 import { convertLspDiagnostics } from "../clients/dispatch/utils/lsp-diagnostics.js";
 import { demoteLanguageServerRows } from "../clients/lsp/inferred-project.js";
-import { normalizeMapKey, resolveHostToolPath } from "../clients/path-utils.js";
+import {
+	normalizeMapKey,
+	resolveHostToolPath,
+	toDisplayPath,
+} from "../clients/path-utils.js";
 import {
 	countRetainedSuppressedRows,
 	isBlocking,
@@ -403,7 +407,7 @@ function assertNever(what: string, value: never): never {
 /** Render the bounded per-file outcomes shared by batch, directory, and fold surfaces. */
 export function renderBatchOutcomeLines(
 	outcomes: readonly BatchOutcomeDetail[],
-	formatFile: (file: string) => string = (file) => file,
+	formatFile: (file: string) => string = toDisplayPath,
 ): string[] {
 	const lines: string[] = [];
 	for (const outcome of outcomes) {
@@ -458,7 +462,7 @@ function lspUnavailableMessage(
 		(health.mergedCount ?? 0) > 0
 			? " Showing stale last-known diagnostics below."
 			: " No diagnostics were collected.";
-	return `LSP unavailable for ${filePath}: ${reason}; ready=${health.serverCountReady ?? 0}/${health.serverCountAttempted ?? 0}.${candidates}.${stale}`;
+	return `LSP unavailable for ${toDisplayPath(filePath)}: ${reason}; ready=${health.serverCountReady ?? 0}/${health.serverCountAttempted ?? 0}.${candidates}.${stale}`;
 }
 
 function boundedPositiveInt(
@@ -828,7 +832,10 @@ export function createLspDiagnosticsTool(
 			} catch {
 				return {
 					content: [
-						{ type: "text" as const, text: `Path not found: ${absPath}` },
+						{
+							type: "text" as const,
+							text: `Path not found: ${toDisplayPath(absPath)}`,
+						},
 					],
 					isError: true,
 					details: {},
@@ -1873,10 +1880,18 @@ async function collectFileDiagnosticResult(
 	try {
 		stat = fs.statSync(file);
 		if (!stat.isFile()) {
-			return { file, diagnostics: [], error: `${file}: not a file` };
+			return {
+				file,
+				diagnostics: [],
+				error: `${toDisplayPath(file)}: not a file`,
+			};
 		}
 	} catch {
-		return { file, diagnostics: [], error: `${file}: path not found` };
+		return {
+			file,
+			diagnostics: [],
+			error: `${toDisplayPath(file)}: path not found`,
+		};
 	}
 
 	// #4638: one resolution per file, shared by the fresh touch below and the
@@ -3123,9 +3138,8 @@ async function expandPathsToFiles(
 		// held files and is not an empty answer.
 		if (collected.eligible === 0) directoriesWithoutFiles.push(directory);
 		for (const file of collected.files) {
-			const key = normalizeMapKey(file);
-			seenFileKeys.add(key);
-			files.push(key);
+			seenFileKeys.add(normalizeMapKey(file));
+			files.push(file);
 		}
 	}
 	if (capped) {
@@ -3227,7 +3241,7 @@ async function runBatchFileDiagnostics(
 	}
 	if (fileErrors.length > 0) lines.push("", "File errors:", ...fileErrors);
 	const outcomeDetails: BatchOutcomeDetail[] = results.map((result) => ({
-		file: result.file,
+		file: normalizeMapKey(result.file),
 		outcome: result.outcome!,
 		reason: batchOutcomeReason(result),
 	}));
@@ -3318,7 +3332,7 @@ async function runBatchFileDiagnostics(
 			unconfirmedFiles: unconfirmed,
 			timedOutFiles: timedOut > 0 ? timedOut : undefined,
 			outcomes: results.map((result) => ({
-				file: result.file,
+				file: normalizeMapKey(result.file),
 				outcome: result.outcome,
 				reason: batchOutcomeReason(result),
 				primaryDiagnosticsCount: result.diagnostics.filter(
@@ -3426,7 +3440,7 @@ function describeDirectoriesWithoutFiles(directories: string[]): {
 	const more = directories.length - listed.length;
 	return {
 		listed,
-		text: `No supported source files found in: ${listed.join(", ")}${more > 0 ? ` (+${more} more)` : ""}`,
+		text: `No supported source files found in: ${listed.map(toDisplayPath).join(", ")}${more > 0 ? ` (+${more} more)` : ""}`,
 	};
 }
 
@@ -3486,13 +3500,13 @@ async function runDirectoryDiagnostics(
 	);
 	const suppressedLine = dispositionSuppressedLine(dispositionSuppressed);
 	const outcomeDetails: BatchOutcomeDetail[] = results.map((result) => ({
-		file: result.file,
+		file: normalizeMapKey(result.file),
 		outcome: result.outcome!,
 		reason: batchOutcomeReason(result),
 	}));
 	const auxiliaryOnlyLine = auxiliaryOnlyFindingsLine(results);
 	const tooLargeLines = renderBatchOutcomeLines(outcomeDetails, (file) =>
-		path.relative(absPath, file),
+		toDisplayPath(path.relative(absPath, file)),
 	);
 
 	const withheldDirectory = mergeWithheld(
@@ -3516,7 +3530,7 @@ async function runDirectoryDiagnostics(
 			(lspHealthWarnings.length === 0 &&
 				outcomeCounts.clean === filesToProcess.length);
 		text = [
-			`Directory: ${absPath}`,
+			`Directory: ${toDisplayPath(absPath)}`,
 			`Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${MAX_FILES})` : ""}`,
 			...(lspHealthWarnings.length > 0
 				? [
@@ -3539,7 +3553,7 @@ async function runDirectoryDiagnostics(
 		].join("\n");
 	} else {
 		const lines: string[] = [
-			`Directory: ${absPath}`,
+			`Directory: ${toDisplayPath(absPath)}`,
 			`Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${MAX_FILES})` : ""}`,
 			`Files with errors: ${new Set(display.map((d) => d.file)).size}`,
 			`Total diagnostics: ${total}`,
@@ -3652,10 +3666,11 @@ function applySeverityFilter<T extends { severity: number }>(
 
 function formatDisplayDiag(d: FileDiag): string {
 	const sevName = SEVERITY_NAMES[d.severity] ?? "unknown";
+	const file = toDisplayPath(d.file);
 	const loc =
 		d.line !== undefined
-			? `${d.file}:${d.line + 1}:${(d.character ?? 0) + 1}`
-			: d.file;
+			? `${file}:${d.line + 1}:${(d.character ?? 0) + 1}`
+			: file;
 	const src = d.source ? `[${d.source}]` : "";
 	const code = d.code ? ` (${d.code})` : "";
 	return `${loc}: ${sevName}${src}${code}: ${d.message}`;

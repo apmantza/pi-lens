@@ -129,6 +129,7 @@ import {
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
+	conformanceIdleEvictMs,
 	DECLARED,
 	evaluation,
 	FLAG_RULES,
@@ -142,6 +143,7 @@ import {
 	probeSequence,
 	renderSummary,
 	runGracefulShutdown,
+	setConformanceIdleEvictEnv,
 	sendPlan,
 	serverFlags,
 	serverRuleRows,
@@ -151,12 +153,14 @@ import {
 	type WireRow,
 	wireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
+import { getLspIdleEvictMsForRoot } from "../../clients/lsp/client-registry.js";
 import { commentFor } from "../../scripts/lib/probe-fixture.mjs";
 import {
 	isFakeLspFixture,
 	LSP_FIXTURES,
 	realServerFixtures,
 } from "../../scripts/smoke-tools.mjs";
+import { setupTestEnvironment } from "../clients/test-utils.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { assertNonEmptyScan, stripSource } from "../support/sweep-kit.js";
 
@@ -1188,6 +1192,96 @@ describe("the matrix row covers the rule list (#6247)", () => {
 						"the probe failed after the server started",
 					);
 			}
+		}
+	});
+
+	it("reads a crashed server's cells as inconclusive and names the request it died at", () => {
+		const rows = wire("typescript-language-server-5.3.0-clean-to-clean");
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		for (const rule of SPEC_RULES) {
+			const probed = (rule.probe as string) !== "pending";
+			expect(row[rule.id].cell, rule.id).toBe(
+				probed ? "inconclusive" : "pending",
+			);
+			if (probed)
+				expect(row[rule.id].raw?.reason, rule.id).toBe(
+					"server exited at textDocument/didClose",
+				);
+		}
+	});
+
+	it("keeps a timeout identical to master: every probed cell inconclusive with the bound reason", () => {
+		const rows = wire("typescript-language-server-5.3.0-clean-to-clean");
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			interrupted: "timeout",
+			exitedAt: "textDocument/didClose",
+		});
+		for (const rule of SPEC_RULES) {
+			const probed = (rule.probe as string) !== "pending";
+			expect(row[rule.id].cell, rule.id).toBe(
+				probed ? "inconclusive" : "pending",
+			);
+			if (probed)
+				expect(row[rule.id].raw?.reason, rule.id).toBe("per-server timeout");
+		}
+	});
+
+	it("serialises the idle window in the registry's accepted integer grammar", () => {
+		expect(conformanceIdleEvictMs(90_000)).toBe(150_000);
+		const fractional = conformanceIdleEvictMs(90_000.1);
+		expect(Number.isInteger(fractional)).toBe(true);
+		expect(fractional).toBeGreaterThan(90_000.1);
+		expect(String(fractional)).toMatch(/^\d+$/);
+		expect(conformanceIdleEvictMs(Number.MAX_SAFE_INTEGER)).toBe(2_147_483_647);
+	});
+
+	it("sets the idle window env the probe applies before its dist imports", () => {
+		const key = "PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS";
+		const previous = process.env[key];
+		try {
+			process.env[key] = "90000.5";
+			setConformanceIdleEvictEnv(90_000);
+			expect(process.env[key]).toBe("150000");
+			process.env[key] = "1e9";
+			setConformanceIdleEvictEnv(90_000.1);
+			expect(process.env[key]).toBe("150001");
+		} finally {
+			if (previous === undefined) delete process.env[key];
+			else process.env[key] = previous;
+		}
+	});
+
+	it("the registry reads the serialised idle window", () => {
+		const { tmpDir, cleanup } = setupTestEnvironment(
+			"pi-lens-conformance-idle-",
+			{ rootMarker: false },
+		);
+		const key = "PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS";
+		const previous = process.env[key];
+		try {
+			fs.mkdirSync(path.join(tmpDir, ".git", "objects"), { recursive: true });
+			fs.writeFileSync(
+				path.join(tmpDir, ".git", "HEAD"),
+				"ref: refs/heads/main\n",
+			);
+			for (const perServerMs of [90_000.1, 90_000] as const) {
+				const expected = conformanceIdleEvictMs(perServerMs);
+				process.env[key] = String(expected);
+				expect(getLspIdleEvictMsForRoot(tmpDir), `${perServerMs}`).toBe(
+					expected,
+				);
+			}
+		} finally {
+			if (previous === undefined) delete process.env[key];
+			else process.env[key] = previous;
+			cleanup();
 		}
 	});
 

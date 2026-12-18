@@ -10,6 +10,7 @@
  * `createMockState`; the JSON-RPC connection is the only double. The wire case
  * is in `integration.test.ts` ("a pull registered after the wait is armed").
  */
+import { _evidenceStateForTests } from "../../../clients/lsp/diagnostic-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	applyDynamicCapabilities,
@@ -92,11 +93,11 @@ function unregister(state: LSPClientState, id = "pull"): void {
 /** What the publish handler does with a publish past its quiet window. */
 function publish(state: LSPClientState): void {
 	const key = normalizeMapKey(FILE);
-	state.evidence.pushDiagnostics.set(key, [FINDING as never]);
-	state.evidence.pushDiagnosticTimestamps.set(key, Date.now());
-	state.evidence.diagnosticsVersionsByPath.set(
+	_evidenceStateForTests(state).pushDiagnostics.set(key, [FINDING as never]);
+	_evidenceStateForTests(state).pushDiagnosticTimestamps.set(key, Date.now());
+	_evidenceStateForTests(state).diagnosticsVersionsByPath.set(
 		key,
-		++state.evidence.diagnosticsVersion,
+		++_evidenceStateForTests(state).diagnosticsVersion,
 	);
 	state.diagnosticEmitter.emit("diagnostics", key);
 }

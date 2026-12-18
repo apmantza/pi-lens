@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import type { CascadeRun } from "./cascade-types.js";
 import { isTestMode } from "./env-utils.js";
 import { getGlobalPiLensLogDir } from "./probe-home-state.js";
 import { createNdjsonLogger } from "./ndjson-logger.js";
@@ -37,6 +38,7 @@ export interface CascadeLogEntry {
 		| "cascade_carry_over_drop" // #1443: late/carried run dropped — superseded by a later write, or the one-turn carry bound lapsed
 		| "cascade_carry_rendered" // #3168 F6: a carried run/coverage advisory actually rendered with its carry label this turn
 		| "cascade_injected" // #1446 item 1: what cascade text actually reached blockerParts this turn
+		| "cascade_delivery" // one bounded record per cascade run: delivered at turn N, or dropped with its reason
 		| "cascade_test_targets"; // #1446 item 2: which tests were suggested for cascade neighbors, including the zero-suggestion case
 	filePath: string;
 	neighborFile?: string;
@@ -94,5 +96,27 @@ export function logCascade(entry: CascadeLogEntry): void {
 		ts: new Date().toISOString(),
 		...entry,
 		filePath: normalizeLoggedPath(entry.filePath),
+	});
+}
+
+/**
+ * One terminal delivery record per cascade run: the shared latch carrier
+ * makes a second terminal path — including one on a shallow copy of the run —
+ * a no-op instead of a duplicate `cascade_delivery` row.
+ */
+export function logCascadeDelivery(
+	run: CascadeRun,
+	reason: string,
+	outcome: "delivered" | "dropped",
+	metadata: NonNullable<CascadeLogEntry["metadata"]> = {},
+): void {
+	const latch = (run.deliveryLatch ??= { recorded: false });
+	if (latch.recorded) return;
+	latch.recorded = true;
+	logCascade({
+		phase: "cascade_delivery",
+		filePath: run.filePath,
+		reason,
+		metadata: { ...metadata, outcome },
 	});
 }

@@ -31,6 +31,7 @@ import {
 	vi,
 } from "vitest";
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
+import { toDisplayPath } from "../../clients/path-utils.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -201,7 +202,9 @@ describe("#3750 an empty result under a server-root fallback", () => {
 			getDegradationSummary()
 				.find((group) => group.kind === "tool-cwd-resolution")
 				?.latestReasons.map((row) => row.reason),
-		).toContain(truncateForLedger(`lsp:server-root-fallback:${file}`));
+		).toContain(
+			truncateForLedger(`lsp:server-root-fallback:${toDisplayPath(file)}`),
+		);
 	});
 
 	it("stays unconfirmed on the second check of the same file (the once-only degradation row does not gate the verdict)", async () => {

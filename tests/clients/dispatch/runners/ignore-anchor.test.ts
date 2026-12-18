@@ -37,6 +37,7 @@ import {
 import yaml from "../../../../clients/deps/js-yaml.js";
 import { cleanResult } from "../../../../clients/dispatch/types.js";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
+import { toPosix } from "../../../../clients/path-utils.js";
 import { setProjectTrustState } from "../../../../clients/project-trust.js";
 import { setupTestEnvironment } from "../../test-utils.js";
 
@@ -339,10 +340,10 @@ describe("anchorPhpstanConfig", () => {
 				env.tmpDir,
 			);
 			expect(result.kind === "rewritten" && result.text).toContain(
-				`- "${present}"\n`,
+				`- ${JSON.stringify(present)}\n`,
 			);
 			expect(result.kind === "rewritten" && result.text).toContain(
-				`- "${env.tmpDir}/not-yet (?)"`,
+				`- ${JSON.stringify(`${env.tmpDir}/not-yet (?)`)}`,
 			);
 		} finally {
 			env.cleanup();
@@ -715,8 +716,8 @@ describe("detekt runner", () => {
 				expect.stringContaining(scratch),
 			]);
 			expect(seen.text).not.toContain("active");
-			expect(seen.text).toContain(`${root}/.claude/**`);
-			expect(seen.text).toContain(`${root}/**/.claude/**`);
+			expect(seen.text).toContain(`${toPosix(root)}/.claude/**`);
+			expect(seen.text).toContain(`${toPosix(root)}/**/.claude/**`);
 			expect(seen.text).not.toContain("'**/.claude/**'");
 			expect(fs.readdirSync(scratch)).toEqual([]);
 		} finally {
@@ -858,8 +859,10 @@ describe("phpstan runner", () => {
 			]);
 			expect(result.status).toBe("succeeded");
 			expect(result.inconclusive).toBeUndefined();
-			expect(seen.text).toContain(`"${path.join(root, "phpstan.neon")}"`);
-			expect(seen.text).toContain(`- "${root}/.claude/**"`);
+			expect(seen.text).toContain(
+				JSON.stringify(path.join(root, "phpstan.neon")),
+			);
+			expect(seen.text).toContain(`- "${toPosix(root)}/.claude/**"`);
 			expect(seen.text).not.toContain('"**/.claude/**"');
 			expect(fs.existsSync(path.dirname(seen.file ?? ""))).toBe(false);
 		} finally {

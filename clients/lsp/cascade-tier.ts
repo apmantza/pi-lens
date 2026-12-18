@@ -49,12 +49,26 @@
 
 import { logCascade } from "../cascade-logger.js";
 import { BoundedFifoMap } from "../bounded-cache.js";
-import { incrementDegradationCount } from "../degradation-ledger.js";
+import {
+	incrementDegradationCount,
+	recordDegradationOnce,
+} from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
 import { normalizeMapKey } from "../path-utils.js";
 import { registerQuietWindowTask } from "../quiet-window.js";
 import type { GenerationHandle } from "../generation-guard.js";
+import type { SessionScope } from "../session-scope.js";
+import {
+	cascadeCellFor,
+	type CascadeCell,
+	type CascadeCapture,
+	writeCascadeCell,
+} from "../runtime-coordinator.js";
 import type { LSPClientInfo, LSPDiagnostic } from "./client.js";
+import {
+	createDiskBindingCache,
+	type StoredDiagnosticBinding,
+} from "./diagnostic-binding.js";
 import type { LSPService } from "./index.js";
 import { isTsgoLaunchVariant } from "./server-traits.js";
 import { TSSERVER_REQUEST_COMMAND } from "./tsserver-sync.js";
@@ -173,12 +187,16 @@ interface OutstandingTouch {
 	 * neighbor A's publish must not "prove" neighbor B clean (#240).
 	 */
 	touchedAt: number;
+	/** #6296: the session scope that dispatched the compute this touch belongs to. */
+	owner?: SessionScope;
+	/** #6296 r5: the owner's cascade cell object captured at dispatch; fences record and delivery. */
+	ownerCell?: CascadeCell;
 }
 
-// Keyed by normalized file path. A later touch for the same file simply
-// replaces the earlier entry (only the most recent touch matters — an
-// older touch's diagnostics, if they ever arrive, are still a strict superset
-// concern the newer touch already re-supersedes via didOpen/didChange).
+// Keyed by normalized file path, or by (owner scope ticket, path) when the
+// touch names an owner. A later touch from the same owner for the same file
+// replaces that owner's earlier entry; a different owner on the same path
+// keeps its own entry so neither owner's late finding is erased (#6296 r4 F1).
 //
 // #1899: the registry is drained in full by every reconcile sweep, but nothing
 // bounded it BETWEEN sweeps. The sweep runs on pi's `agent_settled` quiet
@@ -206,6 +224,19 @@ const OUTSTANDING_TOUCH_MAX_AGE_MS = 15 * 60_000;
 const _outstandingTouches = new BoundedFifoMap<string, OutstandingTouch>(
 	MAX_OUTSTANDING_TOUCHES,
 );
+
+/** #1095: one disk-binding verifier for the touch reads, bounded and memoized
+ * per (file, mtime, size) in `createDiskBindingCache`. */
+const diskBindingCache = createDiskBindingCache();
+
+function entryBoundToCurrentDisk(
+	filePath: string,
+	entry: { binding?: StoredDiagnosticBinding },
+): boolean {
+	return (
+		diskBindingCache.boundToCurrentDisk(filePath, entry.binding ?? {}) !== false
+	);
+}
 
 /** Entries dropped by the age bound since the last sweep reported. */
 let _expiredSinceLastSweep = 0;
@@ -296,6 +327,9 @@ function readTouchedClient(
 	}
 	const entry = all.get(normalizeMapKey(touch.filePath));
 	if (!entry || entry.ts <= touch.touchedAt) return undefined;
+	// #1095/#6162: a publish bound to bytes the file no longer holds is not an
+	// observation of current disk; leave the touch unanswered.
+	if (!entryBoundToCurrentDisk(touch.filePath, entry)) return undefined;
 	const found = entry.diags.length > 0;
 	return {
 		filePath: touch.filePath,
@@ -305,6 +339,8 @@ function readTouchedClient(
 		diagnosticCount: entry.diags.length,
 		publishedAt: entry.ts,
 		touchedAt: touch.touchedAt,
+		...(touch.owner ? { owner: touch.owner } : {}),
+		...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
 		...(found && { diagnostics: entry.diags }),
 	};
 }
@@ -321,6 +357,10 @@ function deliverResolvedOutcome(
 	guard: DeliveryGuard | undefined,
 ): void {
 	try {
+		const ownerTarget: CascadeCapture | undefined =
+			o.owner && o.ownerCell
+				? { scope: o.owner, cell: o.ownerCell }
+				: undefined;
 		if (o.outcome === "resolved-found" && o.diagnostics?.length) {
 			const neighbor: ResolvedFoundNeighbor = {
 				filePath: o.filePath,
@@ -328,9 +368,13 @@ function deliverResolvedOutcome(
 				diagnostics: o.diagnostics,
 				...(o.publishedAt !== undefined ? { publishedAt: o.publishedAt } : {}),
 				...(o.touchedAt !== undefined ? { touchedAt: o.touchedAt } : {}),
+				...(o.owner ? { owner: o.owner } : {}),
+				...(o.ownerCell ? { ownerCell: o.ownerCell } : {}),
 			};
 			const deliver = () => _reconcileOptions.onResolvedFound?.(neighbor);
-			if (guard) guard.guardedWrite(o.filePath, deliver);
+			if (ownerTarget)
+				writeCascadeCell(ownerTarget, "reconcile delivery", deliver);
+			else if (guard) guard.guardedWrite(o.filePath, deliver);
 			else deliver();
 		} else if (o.outcome === "resolved-clean" && o.publishedAt != null) {
 			_reconcileOptions.onResolvedClean?.({
@@ -357,27 +401,53 @@ function deliverResolvedOutcome(
  * stale position and both the age prefix walk and the oldest-first eviction
  * would pick the wrong entry.
  */
+function outstandingTouchKey(entry: OutstandingTouch): string {
+	const pathKey = normalizeMapKey(entry.filePath);
+	const ownerId = entry.owner?.scopeId;
+	return ownerId === undefined ? pathKey : `${ownerId}:${pathKey}`;
+}
+
 export function recordOutstandingCascadeTouch(entry: OutstandingTouch): void {
-	const key = normalizeMapKey(entry.filePath);
-	_outstandingTouches.delete(key);
-	// `Date.now()`, not `entry.touchedAt`: the caller samples `touchedAt` before
-	// its notify, so it trails real time, and the age bound is a statement about
-	// the clock rather than about the newest touch's own stamp.
-	pruneExpiredOutstandingTouches(Date.now());
-	const evicted = _outstandingTouches.set(key, entry);
-	for (let i = 0; i < evicted.length; i++) {
-		_evictedSinceLastSweep++;
-		// Bounded by construction: one ledger tally per session, not per
-		// eviction event. The subject is the cap itself rather than the evicted
-		// path — the discriminating fact is "this session overflowed the tier-3
-		// backlog", and per-path subjects would unbound the ledger group.
-		incrementDegradationCount({
-			kind: "cascade-tier3-backlog-evicted",
-			subject: `cap=${MAX_OUTSTANDING_TOUCHES}`,
-			reason:
-				"tier-3 outstanding-touch registry hit its cap before a quiet-window reconcile drained it; the oldest touch was dropped unanswered",
+	const ownerCell =
+		entry.ownerCell ??
+		(entry.owner ? cascadeCellFor(entry.owner, true) : undefined);
+	const withCell: OutstandingTouch =
+		entry.owner && ownerCell ? { ...entry, ownerCell } : entry;
+	const insert = () => {
+		const key = outstandingTouchKey(withCell);
+		_outstandingTouches.delete(key);
+		// `Date.now()`, not `entry.touchedAt`: the caller samples `touchedAt` before
+		// its notify, so it trails real time, and the age bound is a statement about
+		// the clock rather than about the newest touch's own stamp.
+		pruneExpiredOutstandingTouches(Date.now());
+		const evicted = _outstandingTouches.set(key, withCell);
+		for (let i = 0; i < evicted.length; i++) {
+			_evictedSinceLastSweep++;
+			// Bounded by construction: one ledger tally per session, not per
+			// eviction event. The subject is the cap itself rather than the evicted
+			// path — the discriminating fact is "this session overflowed the tier-3
+			// backlog", and per-path subjects would unbound the ledger group.
+			incrementDegradationCount({
+				kind: "cascade-tier3-backlog-evicted",
+				subject: `cap=${MAX_OUTSTANDING_TOUCHES}`,
+				reason:
+					"tier-3 outstanding-touch registry hit its cap before a quiet-window reconcile drained it; the oldest touch was dropped unanswered",
+			});
+		}
+	};
+	if (withCell.owner && withCell.ownerCell) {
+		writeCascadeCell(
+			{ scope: withCell.owner, cell: withCell.ownerCell },
+			"outstanding touch",
+			insert,
+		);
+	} else if (entry.owner) {
+		recordDegradationOnce({
+			kind: "cascade-owner-unresolved",
+			subject: "runtime-coordinator:retired",
+			reason: `an outstanding touch for scope ${entry.owner.scopeId} was dropped because the session scope retired`,
 		});
-	}
+	} else insert();
 }
 
 /**
@@ -488,6 +558,8 @@ export type UnresolvedReason =
 	| "no-publish"
 	/** An entry exists, but its publish predates the touch — nothing new landed. */
 	| "no-publish-since-touch"
+	/** The entry's content binding no longer matches current disk (#1095/#6162). */
+	| "binding-rejected"
 	/** The client lookup threw. */
 	| "error";
 
@@ -518,6 +590,10 @@ export interface ReconcileOutcome {
 	 * answered content could have been read. Set with `publishedAt`.
 	 */
 	touchedAt?: number;
+	/** #6296: the session scope that dispatched the touch's compute. */
+	owner?: SessionScope;
+	/** #6296 r5: the owner's cascade cell object captured at dispatch. */
+	ownerCell?: CascadeCell;
 }
 
 /**
@@ -568,6 +644,8 @@ export async function reconcileOutstandingCascadeTouches(
 					outcome: "unresolved",
 					unresolvedReason: spawned ? "server-mismatch" : "warm-miss",
 					ageMs,
+					...(touch.owner ? { owner: touch.owner } : {}),
+					...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
 				});
 				continue;
 			}
@@ -583,6 +661,20 @@ export async function reconcileOutstandingCascadeTouches(
 					outcome: "unresolved",
 					unresolvedReason: entry ? "no-publish-since-touch" : "no-publish",
 					ageMs,
+					...(touch.owner ? { owner: touch.owner } : {}),
+					...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
+				});
+				continue;
+			}
+			if (!entryBoundToCurrentDisk(touch.filePath, entry)) {
+				outcomes.push({
+					filePath: touch.filePath,
+					serverId: touch.serverId,
+					outcome: "unresolved",
+					unresolvedReason: "binding-rejected",
+					ageMs,
+					...(touch.owner ? { owner: touch.owner } : {}),
+					...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
 				});
 				continue;
 			}
@@ -595,6 +687,8 @@ export async function reconcileOutstandingCascadeTouches(
 				diagnosticCount: entry.diags.length,
 				publishedAt: entry.ts,
 				touchedAt: touch.touchedAt,
+				...(touch.owner ? { owner: touch.owner } : {}),
+				...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
 				// #1023: carry the diagnostics so the task can re-surface them.
 				...(found && { diagnostics: entry.diags }),
 			});
@@ -605,6 +699,8 @@ export async function reconcileOutstandingCascadeTouches(
 				outcome: "unresolved",
 				unresolvedReason: "error",
 				ageMs,
+				...(touch.owner ? { owner: touch.owner } : {}),
+				...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
 			});
 			logLatency({
 				type: "phase",
@@ -634,6 +730,10 @@ export interface ResolvedFoundNeighbor {
 	publishedAt?: number;
 	/** #4495 round 3: the touch's pre-notify stamp, the run's read bound. */
 	touchedAt?: number;
+	/** #6296: the session scope that dispatched the touch's compute. */
+	owner?: SessionScope;
+	/** #6296 r5: the owner's cascade cell object captured at dispatch. */
+	ownerCell?: CascadeCell;
 }
 
 export interface CascadeTierReconcileOptions {
@@ -736,7 +836,9 @@ export function registerCascadeTierReconcileTask(
 				evicted: _evictedSinceLastSweep,
 				capacity: MAX_OUTSTANDING_TOUCHES,
 				maxAgeCapMs: OUTSTANDING_TOUCH_MAX_AGE_MS,
-				outcomes,
+				outcomes: outcomes.map(
+					({ owner: _owner, ownerCell: _ownerCell, ...rest }) => rest,
+				),
 			},
 		});
 		_expiredSinceLastSweep = 0;

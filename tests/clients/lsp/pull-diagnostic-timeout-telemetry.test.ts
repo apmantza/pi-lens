@@ -20,6 +20,7 @@
  * mock, not a wire-protocol server (matches `pull-diagnostic-identifiers.test.ts`).
  */
 
+import { _evidenceStateForTests } from "../../../clients/lsp/diagnostic-evidence.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { latencyEvents } = vi.hoisted(() => ({
@@ -153,7 +154,10 @@ describe("#1713 pull-diagnostic timeout emits a latency.log record", () => {
 
 	it("carries hadPreviousResultId: true when a prior pull left a resultId", async () => {
 		const state = pullState();
-		state.evidence.pullResultIds.set(TEST_KEY, "prior-result-id");
+		_evidenceStateForTests(state).pullResultIds.set(
+			TEST_KEY,
+			"prior-result-id",
+		);
 		installSendRequest(state, (method) =>
 			method !== "textDocument/diagnostic"
 				? Promise.resolve(undefined)
