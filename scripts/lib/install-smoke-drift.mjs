@@ -212,6 +212,7 @@ const OK_JOB_CONCLUSIONS = /** @type {const} */ (["success", "skipped"]);
  * @property {string | null | undefined} conclusion
  * @property {number} steps  how many steps the job reported (0 = never started)
  * @property {readonly string[]} labels  the runner labels the job asked for
+ * @property {boolean} [noRunner]  #6284 no-runner evidence confirmed the cancel
  */
 
 /**
@@ -238,7 +239,7 @@ export function isUnacquiredMacosLeg(job) {
  *
  * @param {RunJob[]} jobs
  * @param {string | null | undefined} runConclusion
- * @returns {{ name: string, conclusion: string, unacquired: boolean }[]}
+ * @returns {{ name: string, conclusion: string, unacquired: boolean, capacityCancel: boolean }[]}
  */
 export function redJobs(jobs, runConclusion) {
 	const red = jobs
@@ -256,11 +257,17 @@ export function redJobs(jobs, runConclusion) {
 			name: job.name,
 			conclusion: String(job.conclusion),
 			unacquired: isUnacquiredMacosLeg(job),
+			capacityCancel: isUnacquiredMacosLeg(job) && job.noRunner === true,
 		}));
 	if (red.length > 0) return red;
 	if (!jobs.some((job) => job.conclusion === "success")) {
 		return [
-			{ name: "(no job succeeded)", conclusion: "none", unacquired: false },
+			{
+				name: "(no job succeeded)",
+				conclusion: "none",
+				unacquired: false,
+				capacityCancel: false,
+			},
 		];
 	}
 	if (runConclusion !== "success") {
@@ -269,6 +276,7 @@ export function redJobs(jobs, runConclusion) {
 				name: `(run concluded ${String(runConclusion)}, no red job)`,
 				conclusion: String(runConclusion),
 				unacquired: false,
+				capacityCancel: false,
 			},
 		];
 	}
@@ -324,7 +332,7 @@ function causeOf(job) {
 
 /**
  * @param {ReturnType<typeof redJobs>} red
- * @param {{ workflow: string, runUrl?: string | null, attempt: number, day: string }} opts
+ * @param {{ workflow: string, runUrl?: string | null, attempt: number, day: string, escalated?: { name: string, days: string[] }[] }} opts
  * @returns {string}
  */
 export function buildInstallSmokeRedBody(red, opts) {
@@ -336,6 +344,15 @@ export function buildInstallSmokeRedBody(red, opts) {
 		"| --- | --- |",
 		...red.map((job) => `| ${job.name} | ${causeOf(job)} |`),
 		...(opts.runUrl ? ["", `Workflow run: ${opts.runUrl}`] : []),
+		...(opts.escalated && opts.escalated.length > 0
+			? [
+					"",
+					`**No runner for ${opts.escalated[0].days.length} consecutive days:**`,
+					...opts.escalated.map(
+						(job) => `- ${job.name}: ${job.days.join(", ")}`,
+					),
+				]
+			: []),
 		"",
 		"A first attempt whose red jobs are all macOS legs that never got a runner is rerun once before it counts; this notice is for an attempt that stayed red after that, or was red for another reason.",
 		"",

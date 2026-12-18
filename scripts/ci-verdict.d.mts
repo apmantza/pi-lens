@@ -132,6 +132,13 @@ export declare function rerunArgsFor(row: {
 	id?: number | null;
 }): string[] | null;
 
+export declare function readNoRunnerCancel(
+	repository: string,
+	row: { id?: number | string | null; detailsUrl?: string | null },
+	ghExec?: GhExec,
+	timeoutMs?: number,
+): { noRunner: boolean; note: string | null };
+
 export declare function formatRerunHint(row: {
 	name?: string;
 	details_url?: string;

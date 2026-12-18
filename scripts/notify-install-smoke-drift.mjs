@@ -63,6 +63,7 @@
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import * as fs from "node:fs";
+import { readNoRunnerCancel } from "./ci-verdict.mjs";
 import { upsertTrackingIssue } from "./lib/drift-issue.mjs";
 import {
 	buildInstallSmokeDriftBody,
@@ -72,6 +73,7 @@ import {
 	decideAction,
 	decideRunAction,
 	INSTALL_SMOKE_DRIFT_TITLE,
+	isUnacquiredMacosLeg,
 	redSetMarker,
 	SCHEDULED_RED_CREATE_LABELS,
 	SCHEDULED_RED_LOOKUP_LABEL,
@@ -223,12 +225,131 @@ function readRunJobs(repo, runId, attempt) {
 		"--paginate",
 		`repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`,
 		"--jq",
-		".jobs[] | {name, conclusion, labels, steps: (.steps | length)}",
+		".jobs[] | {id, name, conclusion, labels, steps: (.steps | length)}",
 	]);
 	return out
 		.split("\n")
 		.filter((line) => line.trim() !== "")
 		.map((line) => JSON.parse(line));
+}
+
+/** Consecutive calendar days without a runner before a capacity cancel notifies (maintainer decision, #6238). */
+const NO_RUNNER_DAYS = 3;
+
+function utcDayOf(value) {
+	const ms = Date.parse(value ?? "");
+	return Number.isNaN(ms) ? "" : new Date(ms).toISOString().slice(0, 10);
+}
+
+function shiftDay(day, delta) {
+	const d = new Date(`${day}T00:00:00Z`);
+	if (Number.isNaN(d.getTime())) return "";
+	d.setUTCDate(d.getUTCDate() + delta);
+	return d.toISOString().slice(0, 10);
+}
+
+function appendSummary(env, line) {
+	if (env.GITHUB_STEP_SUMMARY)
+		fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);
+}
+
+/**
+ * #6284's no-runner classification, called through the ci-verdict seam rather
+ * than re-derived from the step count. A read failure is not a capacity cancel:
+ * the red set stays an ordinary notice.
+ */
+function makeNoRunnerChecker(repo, warnings) {
+	const cache = new Map();
+	return (runId, job) => {
+		if (!isUnacquiredMacosLeg(job) || job.id == null) return false;
+		const key = `${runId}:${job.id}`;
+		if (cache.has(key)) return cache.get(key);
+		const row = {
+			id: job.id,
+			detailsUrl: `https://github.com/${repo}/actions/runs/${runId}/job/${job.id}`,
+		};
+		const { noRunner, note } = readNoRunnerCancel(repo, row, gh);
+		if (note && !warnings.has(key)) {
+			warnings.add(key);
+			console.log(
+				`::warning::[notify-install-smoke-drift] no-runner evidence unreadable for ${job.name} (run ${runId}): ${note}; treating it as an ordinary red.`,
+			);
+		}
+		const result = noRunner === true;
+		cache.set(key, result);
+		return result;
+	};
+}
+
+function readScheduledRunMap(repo, workflow, currentRunId) {
+	const out = gh([
+		"run",
+		"list",
+		"--repo",
+		repo,
+		"--workflow",
+		workflow,
+		"--event",
+		"schedule",
+		"--branch",
+		"master",
+		"--limit",
+		"14",
+		"--json",
+		"databaseId,createdAt,attempt,conclusion",
+	]);
+	const runs = JSON.parse(out);
+	if (!Array.isArray(runs))
+		throw new Error("gh run list did not return an array");
+	const byDay = new Map();
+	for (const run of runs) {
+		if (String(run.databaseId) === String(currentRunId)) continue;
+		const day = utcDayOf(run.createdAt);
+		if (day && !byDay.has(day)) byDay.set(day, run);
+	}
+	return byDay;
+}
+
+function dayHadNoRunner(
+	repo,
+	runsByDay,
+	jobsCache,
+	checkNoRunner,
+	legName,
+	day,
+) {
+	const run = runsByDay.get(day);
+	if (!run) return false;
+	const runId = String(run.databaseId);
+	const attempt = Number(run.attempt) || 1;
+	const key = `${runId}:${attempt}`;
+	let jobs = jobsCache.get(key);
+	if (!jobs) {
+		jobs = readRunJobs(repo, runId, attempt);
+		jobsCache.set(key, jobs);
+	}
+	const job = jobs.find((candidate) => candidate.name === legName);
+	return job ? checkNoRunner(runId, job) : false;
+}
+
+function noRunnerStreakDays(
+	repo,
+	runsByDay,
+	jobsCache,
+	checkNoRunner,
+	legName,
+	day,
+) {
+	const days = [day];
+	for (let offset = 1; offset <= NO_RUNNER_DAYS; offset++) {
+		const date = shiftDay(day, -offset);
+		if (
+			!dayHadNoRunner(repo, runsByDay, jobsCache, checkNoRunner, legName, date)
+		)
+			break;
+		days.push(date);
+	}
+	return days;
 }
 
 /**
@@ -263,12 +384,13 @@ function mainRun(env) {
 		.slice(0, 10);
 	const runUrl = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${repo}/actions/runs/${runId}`;
 
+	const rawJobs = readRunJobs(repo, runId, attempt);
 	const decision = decideRunAction({
-		jobs: readRunJobs(repo, runId, attempt),
+		jobs: rawJobs,
 		runConclusion: flagValue("--conclusion"),
 		attempt,
 	});
-	const { red } = decision;
+	let { red } = decision;
 	let { action } = decision;
 	const names = red.map((job) => job.name).join("; ");
 	const title = scheduledRedTitle(workflow);
@@ -283,9 +405,30 @@ function mainRun(env) {
 		return 0;
 	}
 
+	const warnings = new Set();
+	const checkNoRunner = makeNoRunnerChecker(repo, warnings);
+	let capacityOnly = false;
+	if (red.length > 0 && red.every((job) => job.unacquired)) {
+		const rawByName = new Map(rawJobs.map((job) => [job.name, job]));
+		red = red.map((job) => {
+			const raw = rawByName.get(job.name);
+			return {
+				...job,
+				capacityCancel: raw ? checkNoRunner(runId, raw) : false,
+			};
+		});
+		capacityOnly = red.every((job) => job.capacityCancel);
+	}
+
 	if (action === "retry") {
 		try {
 			gh(["run", "rerun", runId, "--failed", "--repo", repo]);
+			if (capacityOnly) {
+				appendSummary(
+					env,
+					`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); reran the failed jobs once.`,
+				);
+			}
 			console.log(
 				`[notify-install-smoke-drift] run ${runId}: every red job is a macOS leg that never got a runner (${names}); reran the failed jobs once, no notice yet.`,
 			);
@@ -297,7 +440,42 @@ function mainRun(env) {
 				`::warning::[notify-install-smoke-drift] rerun of ${runId} failed (${e?.message ?? e}); filing the notice instead.`,
 			);
 			action = "file-or-refresh";
+			capacityOnly = false;
 		}
+	}
+
+	if (action === "file-or-refresh" && capacityOnly) {
+		const runsByDay = readScheduledRunMap(repo, workflow, runId);
+		const jobsCache = new Map();
+		const escalated = [];
+		for (const job of red) {
+			const days = noRunnerStreakDays(
+				repo,
+				runsByDay,
+				jobsCache,
+				checkNoRunner,
+				job.name,
+				day,
+			);
+			if (days.length === NO_RUNNER_DAYS) {
+				escalated.push({ name: job.name, days: [...days].reverse() });
+			}
+		}
+		if (escalated.length === 0) {
+			appendSummary(
+				env,
+				`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); no notice (below ${NO_RUNNER_DAYS} consecutive days).`,
+			);
+			console.log(
+				`[notify-install-smoke-drift] run ${runId}: every red job is a macOS leg that never got a runner (${names}); no notice (below ${NO_RUNNER_DAYS} consecutive days).`,
+			);
+			return 0;
+		}
+		appendSummary(
+			env,
+			`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); notice filed (${escalated.map((job) => `${job.name} on ${job.days.join(", ")}`).join("; ")}).`,
+		);
+		opts.escalated = escalated;
 	}
 
 	if (action === "file-or-refresh") {

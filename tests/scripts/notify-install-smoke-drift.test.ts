@@ -395,18 +395,31 @@ describe("notify-install-smoke-drift.mjs against a real (stubbed) gh — round-2
 // CLI against a stub `gh` and reads back which `gh` calls it made.
 
 type StubJob = {
+	id: number;
 	name: string;
 	conclusion: string | null;
 	steps: number;
 	labels: string[];
+	runnerName?: string;
+	status?: string;
+	raw?: Record<string, unknown>;
 };
 
+let nextJobId = 900000;
 const job = (
 	name: string,
 	conclusion: string | null,
 	steps = 5,
 	labels = ["ubuntu-latest"],
-): StubJob => ({ name, conclusion, steps, labels });
+	runnerName?: string,
+): StubJob => ({
+	id: nextJobId++,
+	name,
+	conclusion,
+	steps,
+	labels,
+	...(runnerName !== undefined ? { runnerName } : {}),
+});
 const ok = (name: string) => job(name, "success");
 // What GitHub reports for a macOS leg that never got a runner (runs
 // 48655387993, 49426636794): cancelled, zero steps.
@@ -416,10 +429,21 @@ const unacquired = (name: string) =>
 const RED_TRACKER_TITLE =
 	"install-smoke: a scheduled job failed or was cancelled";
 
+type StubHistoryRun = {
+	databaseId: number;
+	createdAt: string;
+	attempt?: number;
+	conclusion?: string;
+	jobs: StubJob[];
+};
+
 type RunStub = {
 	jobs?: StubJob[];
 	issues?: Array<{ number: number; title: string; body: string }>;
+	history?: StubHistoryRun[];
+	annotations?: Record<string, unknown[]>;
 	failApi?: boolean;
+	failAnnotations?: boolean;
 	failRerun?: boolean;
 };
 
@@ -439,17 +463,34 @@ function stubRunGh(root: string, cfg: RunStub) {
 			`const at = args.indexOf("--body-file");`,
 			`const body = at >= 0 ? fs.readFileSync(args[at + 1], "utf8") : undefined;`,
 			`fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, body }) + "\\n");`,
+			`const allJobs = [...(cfg.jobs ?? []), ...((cfg.history ?? []).flatMap((r) => r.jobs ?? []))];`,
+			`const findJob = (id) => allJobs.find((j) => String(j.id) === String(id));`,
+			`const jobDetail = (j) => j.raw ?? ({ id: j.id, name: j.name, status: j.status ?? "completed", conclusion: j.conclusion, runner_name: j.runnerName ?? (j.steps > 0 ? "GitHub Actions 1" : ""), steps: Array(j.steps).fill({ name: "step" }), labels: j.labels });`,
+			`const annotations = (j) => cfg.annotations?.[String(j.id)] ?? (j.conclusion === "cancelled" && j.steps === 0 && (j.labels ?? []).some((l) => String(l).startsWith("macos")) ? [{ annotation_level: "failure", message: "The job was not acquired by Runner of type hosted even after multiple attempts" }] : []);`,
 			`if (args[0] === "api") {`,
 			`  if (cfg.failApi) { console.error("HTTP 502"); process.exit(1); }`,
-			`  console.log((cfg.jobs ?? []).map((j) => JSON.stringify(j)).join("\\n"));`,
+			`  const path = args.find((a) => a.startsWith("repos/")) ?? "";`,
+			`  if (path.includes("/annotations")) {`,
+			`    if (cfg.failAnnotations) { console.error("HTTP 502"); process.exit(1); }`,
+			`    const id = path.match(/check-runs\\/(\\d+)\\/annotations/)?.[1];`,
+			`    console.log(JSON.stringify(annotations(findJob(id))));`,
+			`  } else if (path.includes("/actions/jobs/")) {`,
+			`    const id = path.match(/actions\\/jobs\\/(\\d+)/)?.[1];`,
+			`    const found = findJob(id);`,
+			`    if (!found) { console.error("HTTP 404"); process.exit(1); }`,
+			`    console.log(JSON.stringify(jobDetail(found)));`,
+			`  } else {`,
+			`    const runId = path.match(/actions\\/runs\\/(\\d+)\\/attempts/)?.[1];`,
+			`    const historyRun = (cfg.history ?? []).find((r) => String(r.databaseId) === runId);`,
+			`    const jobs = historyRun ? historyRun.jobs : (cfg.jobs ?? []);`,
+			`    console.log(jobs.map((j) => JSON.stringify({ id: j.id, name: j.name, conclusion: j.conclusion, labels: j.labels, steps: j.steps })).join("\\n"));`,
+			`  }`,
+			`} else if (args[0] === "run" && args[1] === "list") {`,
+			`  console.log(JSON.stringify((cfg.history ?? []).map((r) => ({ databaseId: r.databaseId, createdAt: r.createdAt, attempt: r.attempt ?? 1, conclusion: r.conclusion ?? "failure" }))));`,
 			`} else if (args[0] === "run") {`,
 			`  if (cfg.failRerun) { console.error("HTTP 403"); process.exit(1); }`,
 			`  console.log("ok");`,
 			`} else if (args[0] === "issue" && args[1] === "list") {`,
-			// GitHub issue search finds nothing for an UNQUOTED phrase shaped
-			// "Name (word): rest" (a real search of closed #6035, 2026-12-16:
-			// unquoted -> [], quoted -> [6035]). The stub models that, so a lookup
-			// that does not quote the phrase never finds its tracker here either.
 			`  const search = args[args.indexOf("--search") + 1] ?? "";`,
 			`  const blind = !search.startsWith('"') && /\\(\\w+\\): /.test(search);`,
 			`  console.log(JSON.stringify(blind ? [] : (cfg.issues ?? [])));`,
@@ -465,6 +506,7 @@ type RunOutcome = {
 	status: number;
 	stdout: string;
 	stderr: string;
+	summary: string;
 	calls: Array<{ args: string[]; body?: string }>;
 };
 
@@ -478,6 +520,7 @@ function runScheduled(
 		run?: string;
 		workflow?: string | null;
 		extra?: string[];
+		summary?: boolean;
 	} = {},
 ): RunOutcome {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-run-gh-"));
@@ -500,10 +543,16 @@ function runScheduled(
 	let status = 0;
 	let stdout = "";
 	let stderr = "";
+	const summaryPath = path.join(root, "summary.md");
+	if (opts.summary) fs.writeFileSync(summaryPath, "");
 	try {
 		stdout = runReal(
 			binDir,
-			{ GITHUB_REPOSITORY: "apmantza/pi-lens", TMPDIR: root },
+			{
+				GITHUB_REPOSITORY: "apmantza/pi-lens",
+				TMPDIR: root,
+				...(opts.summary ? { GITHUB_STEP_SUMMARY: summaryPath } : {}),
+			},
 			argv,
 		);
 	} catch (e) {
@@ -513,13 +562,21 @@ function runScheduled(
 		stderr = String(err.stderr);
 	}
 	const calls = readGhCalls(logFile) as unknown as RunOutcome["calls"];
-	return { status, stdout, stderr, calls };
+	const summary = opts.summary ? fs.readFileSync(summaryPath, "utf8") : "";
+	return { status, stdout, stderr, summary, calls };
 }
 
 function verbs(calls: RunOutcome["calls"]): string[] {
 	return calls
+		.filter(
+			(c) =>
+				!String(c.args[1] ?? "").includes("/annotations") &&
+				!String(c.args[1] ?? "").includes("/actions/jobs/"),
+		)
 		.map((c) => c.args.slice(0, 2).join(" "))
-		.filter((v) => v !== "api --paginate" && v !== "issue list");
+		.filter(
+			(v) => v !== "api --paginate" && v !== "issue list" && v !== "run list",
+		);
 }
 
 const NONE: string[] = [];
@@ -539,11 +596,11 @@ describe("notify-install-smoke-drift.mjs --run (#6238)", () => {
 			["run rerun"],
 		],
 		[
-			"the same cancelled-only mix on attempt 2 files the tracker (the mix the old table ignored)",
+			"the same cancelled-only mix on attempt 2 is below 3 consecutive days: no notice",
 			[ok("a"), unacquired("macos-latest · npm")],
 			2,
 			"failure",
-			["issue create"],
+			NONE,
 		],
 		[
 			"a real failure next to an unacquired macOS leg: no rerun, one notice",
@@ -624,10 +681,13 @@ describe("notify-install-smoke-drift.mjs --run (#6238)", () => {
 	// Recurrence: a clean run that closed a tracker a cancelled run had opened
 	// (round-2 review F1 on the step table); the job table must not close on a
 	// cancelled leg either.
-	it("a run with a cancelled leg never closes an open tracker", () => {
+	it("a run with a cancelled leg that had a runner never closes an open tracker", () => {
 		const out = runScheduled(
 			{
-				jobs: [ok("a"), unacquired("macos-latest · npm")],
+				jobs: [
+					ok("a"),
+					job("macos-latest · npm", "cancelled", 3, ["macos-latest"]),
+				],
 				issues: [{ number: 77, title: RED_TRACKER_TITLE, body: "old" }],
 			},
 			{ attempt: 2 },
@@ -754,16 +814,35 @@ describe("notify-install-smoke-drift.mjs --run, per workflow (#6238)", () => {
 		expect(verbs(out.calls)).toEqual(["run rerun"]);
 	});
 
-	it("grammar-health: the same set on attempt 2 files its OWN tracker, named for the workflow", () => {
+	it("grammar-health: a 3-day no-runner set files its OWN tracker, naming the leg and the days", () => {
+		const leg = "Grammar-load guard (macos-latest)";
+		const dayJobs = () => [
+			job("Grammar-load guard (ubuntu-latest)", "success"),
+			unacquired(leg),
+		];
 		const out = runScheduled(
 			{
-				jobs: [
-					job("Grammar-load guard (ubuntu-latest)", "success"),
-					unacquired("Grammar-load guard (macos-latest)"),
+				jobs: dayJobs(),
+				history: [
+					{
+						databaseId: 7101,
+						createdAt: "2026-12-14T00:11:00Z",
+						attempt: 1,
+						conclusion: "failure",
+						jobs: dayJobs(),
+					},
+					{
+						databaseId: 7102,
+						createdAt: "2026-12-13T00:11:00Z",
+						attempt: 1,
+						conclusion: "failure",
+						jobs: dayJobs(),
+					},
 				],
 			},
-			{ workflow: GRAMMAR, attempt: 2 },
+			{ workflow: GRAMMAR, attempt: 2, summary: true },
 		);
+		expect(verbs(out.calls)).toEqual(["issue create"]);
 		const create = out.calls.find((c) => c.args[1] === "create");
 		expect(create?.args).toContain(GRAMMAR_TITLE);
 		expect(create?.body).toContain(
@@ -772,6 +851,10 @@ describe("notify-install-smoke-drift.mjs --run, per workflow (#6238)", () => {
 		expect(create?.body).toContain(
 			"| Grammar-load guard (macos-latest) | cancelled, no runner",
 		);
+		expect(create?.body).toContain(
+			`${leg}: 2026-12-13, 2026-12-14, 2026-12-15`,
+		);
+		expect(out.summary).toContain("notice filed");
 	});
 
 	// Recurrence: a shared title would let install-smoke's tracker absorb a
@@ -902,5 +985,174 @@ describe("notify-install-smoke-drift.mjs --run, per workflow (#6238)", () => {
 		expect(out.status).toBe(1);
 		expect(out.stderr).toContain("--run needs a numeric run id");
 		expect(out.calls).toEqual([]);
+	});
+});
+
+// ── #6238 remainder: capacity cancels are counted, not noticed ──────────────
+const NOTIFY_FIXTURES = path.join(
+	REPO_ROOT,
+	"tests/fixtures/install-smoke-notify",
+);
+
+function recordedRun(name: string) {
+	const f = JSON.parse(
+		fs.readFileSync(path.join(NOTIFY_FIXTURES, name), "utf8"),
+	) as {
+		jobs: Array<{
+			id: number;
+			name: string;
+			conclusion: string | null;
+			steps: unknown[];
+			labels: string[];
+			runner_name?: string;
+			status?: string;
+		}>;
+		annotations?: Record<string, unknown[]>;
+	};
+	const jobs: StubJob[] = f.jobs.map((j) => ({
+		id: j.id,
+		name: j.name,
+		conclusion: j.conclusion,
+		steps: j.steps.length,
+		labels: j.labels,
+		runnerName: j.runner_name,
+		status: j.status,
+		raw: j as unknown as Record<string, unknown>,
+	}));
+	return { jobs, annotations: f.annotations ?? {} };
+}
+
+describe("notify-install-smoke-drift.mjs capacity cancels (#6238 remainder)", () => {
+	it("a recorded #6275 capacity-cancel set on attempt 2 opens no notice and counts in the summary", () => {
+		const recorded = recordedRun(
+			"grammar-health-run-49851375893-attempt-2.json",
+		);
+		const out = runScheduled(
+			{ jobs: recorded.jobs, annotations: recorded.annotations },
+			{
+				workflow: GRAMMAR,
+				attempt: 2,
+				started: "2026-12-16T16:51:00Z",
+				summary: true,
+			},
+		);
+		expect(out.status).toBe(0);
+		expect(verbs(out.calls)).toEqual(NONE);
+		expect(out.summary).toContain("1 macOS capacity cancel");
+		expect(out.summary).toContain("no notice");
+	});
+
+	it("a recorded #6278 capacity-cancel set on attempt 3 opens no notice and counts in the summary", () => {
+		const recorded = recordedRun(
+			"install-smoke-run-49848116217-attempt-3.json",
+		);
+		const out = runScheduled(
+			{ jobs: recorded.jobs, annotations: recorded.annotations },
+			{
+				attempt: 3,
+				started: "2026-12-17T08:30:26Z",
+				summary: true,
+			},
+		);
+		expect(out.status).toBe(0);
+		expect(verbs(out.calls)).toEqual(NONE);
+		expect(out.summary).toContain("1 macOS capacity cancel");
+	});
+
+	it("a 3-day no-runner leg notifies once, naming the leg and all three days", () => {
+		const leg = "macos-latest · yarn";
+		const dayJobs = () => [ok("ubuntu-latest · npm"), unacquired(leg)];
+		const out = runScheduled(
+			{
+				jobs: dayJobs(),
+				history: [
+					{
+						databaseId: 7201,
+						createdAt: "2026-12-15T00:11:00Z",
+						attempt: 1,
+						conclusion: "failure",
+						jobs: dayJobs(),
+					},
+					{
+						databaseId: 7202,
+						createdAt: "2026-12-14T00:11:00Z",
+						attempt: 1,
+						conclusion: "failure",
+						jobs: dayJobs(),
+					},
+				],
+			},
+			{
+				attempt: 2,
+				started: "2026-12-16T00:11:00Z",
+				summary: true,
+			},
+		);
+		expect(verbs(out.calls)).toEqual(["issue create"]);
+		const create = out.calls.find((c) => c.args[1] === "create");
+		expect(create?.body).toContain(
+			`${leg}: 2026-12-14, 2026-12-15, 2026-12-16`,
+		);
+		expect(out.summary).toContain("notice filed");
+	});
+
+	it("a fourth consecutive no-runner day does not notify again", () => {
+		const leg = "macos-latest · yarn";
+		const dayJobs = () => [ok("ubuntu-latest · npm"), unacquired(leg)];
+		const history = [16, 15, 14].map((day, index) => ({
+			databaseId: 7300 + index,
+			createdAt: `2026-12-${day}T00:11:00Z`,
+			attempt: 1,
+			conclusion: "failure",
+			jobs: dayJobs(),
+		}));
+		const out = runScheduled(
+			{ jobs: dayJobs(), history },
+			{
+				attempt: 2,
+				started: "2026-12-17T00:11:00Z",
+				summary: true,
+			},
+		);
+		expect(verbs(out.calls)).toEqual(NONE);
+		expect(out.summary).toContain("no notice");
+	});
+
+	it("a mixed set (one real failure beside capacity cancels) notifies as before", () => {
+		const out = runScheduled(
+			{
+				jobs: [
+					job("real failure", "failure"),
+					unacquired("macos-latest · yarn"),
+				],
+			},
+			{ attempt: 2, summary: true },
+		);
+		expect(verbs(out.calls)).toEqual(["issue create"]);
+		expect(out.summary).toBe("");
+	});
+
+	it("a macOS cancel with no no-runner annotation still notifies", () => {
+		const cancelled = unacquired("macos-latest · yarn");
+		const out = runScheduled(
+			{
+				jobs: [ok("a"), cancelled],
+				annotations: { [String(cancelled.id)]: [] },
+			},
+			{ attempt: 2 },
+		);
+		expect(verbs(out.calls)).toEqual(["issue create"]);
+	});
+
+	it("unreadable no-runner evidence treats the set as an ordinary red", () => {
+		const out = runScheduled(
+			{
+				jobs: [ok("a"), unacquired("macos-latest · yarn")],
+				failAnnotations: true,
+			},
+			{ attempt: 2 },
+		);
+		expect(verbs(out.calls)).toEqual(["issue create"]);
+		expect(out.stdout).toContain("treating it as an ordinary red");
 	});
 });

@@ -1112,7 +1112,7 @@ function neverStarted(job) {
  * message, is a plain `false` with no job read. A read that throws is `false`
  * with a `note`, never a throw: an unreadable row keeps the superseded reading.
  */
-function readNoRunnerCancel(
+export function readNoRunnerCancel(
 	repository,
 	row,
 	ghExec = gh,

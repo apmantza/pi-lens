@@ -49,12 +49,14 @@ export interface RunJob {
 	conclusion: string | null | undefined;
 	steps: number;
 	labels: readonly string[];
+	noRunner?: boolean;
 }
 
 export interface RedJob {
 	name: string;
 	conclusion: string;
 	unacquired: boolean;
+	capacityCancel?: boolean;
 }
 
 export function isUnacquiredMacosLeg(job: RunJob): boolean;
@@ -82,6 +84,7 @@ export function buildInstallSmokeRedBody(
 		runUrl?: string | null;
 		attempt: number;
 		day: string;
+		escalated?: { name: string; days: string[] }[];
 	},
 ): string;
 
