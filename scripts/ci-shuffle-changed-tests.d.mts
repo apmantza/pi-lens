@@ -38,6 +38,10 @@ export declare function reproCommand(run: {
 	files: string[];
 	flags: string[];
 }): string;
+export declare function vitestEnv(
+	cwd: string,
+	env?: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv;
 export declare const execVitest: ExecVitest;
 export declare function runPlan(
 	plan: ShuffleRun[],
