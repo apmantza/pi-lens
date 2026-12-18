@@ -183,3 +183,31 @@ export function lineTextAt(content: string, line: number): string {
 	const end = content.indexOf("\n", start);
 	return end === -1 ? content.slice(start) : content.slice(start, end);
 }
+
+/**
+ * The text of one 0-based LSP line, without its terminator, recognizing all
+ * three LSP 3.17 line terminators: LF (`\n`), CRLF (`\r\n`) and bare CR
+ * (`\r`).
+ *
+ * LSP positions address lines split on any of those terminators, and a
+ * position clamps to the line's content before the terminator. Keeping this
+ * beside {@link lineTextAt} leaves that function's split-on-LF contract intact
+ * for its existing callers.
+ *
+ * A line past the end of the document is `""`; a negative or non-integer index
+ * is `""`, matching `lineTextAt`.
+ */
+export function lspLineTextAt(content: string, line: number): string {
+	if (!Number.isInteger(line) || line < 0) return "";
+	let start = 0;
+	let current = 0;
+	for (let i = 0; i < content.length; i++) {
+		const code = content.charCodeAt(i);
+		if (code !== 10 && code !== 13) continue;
+		if (current === line) return content.slice(start, i);
+		if (code === 13 && content.charCodeAt(i + 1) === 10) i++;
+		start = i + 1;
+		current++;
+	}
+	return current === line ? content.slice(start) : "";
+}

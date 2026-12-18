@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	failedTestIds,
 	HEAD_GREEN_MESSAGE,
@@ -23,6 +23,18 @@ const FAKE = path.resolve("tests/support/red-on-base-fake-vitest.mjs");
 const REAL_REPORT = path.resolve(
 	"tests/scripts/fixtures/red-on-base-vitest-report.json",
 );
+
+/**
+ * The real red-on-base CLI cuts worktrees, builds the HEAD and base trees
+ * (including build:dist when declared) and runs child vitest processes.
+ * Measured on master at ambient load average 32-37 on Linux: 1.9-4.7 s per
+ * CLI case, with 14 of 38 cases past 60% of the 5 s default; the #6062 dist
+ * case measured 4.0 s and the load-failure case 4.7 s. Eight busy loops pace
+ * the same two-tree work above the default cap, so this file shares the same
+ * 60 s default as prove-diff.test.ts (#6328, #6309).
+ */
+const CLI_SUITE_TIMEOUT_MS = 60_000;
+vi.setConfig({ testTimeout: CLI_SUITE_TIMEOUT_MS });
 
 type TestSpec = {
 	name: string;

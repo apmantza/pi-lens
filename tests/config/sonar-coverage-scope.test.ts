@@ -218,14 +218,42 @@ describe("SonarCloud coverage workflow (#6266)", () => {
 		expect(read(".github/workflows/sonar-coverage.yml")).toMatch(
 			/sonarqube-scan-action@[0-9a-f]{40} # v\d+\.\d+\.\d+/,
 		);
-		// Only the scan step may see the secret besides the token step.
+		// Only the scan and verdict steps may see the secret besides the token step.
 		const holders = (report.steps ?? [])
 			.filter((step) => JSON.stringify(step).includes("secrets.SONAR_TOKEN"))
 			.map((step) => step.name);
 		expect(holders).toEqual([
 			"Check for SONAR_TOKEN and a run that may write",
 			"SonarCloud scan",
+			"Wait for SonarCloud processing verdict",
 		]);
+	});
+
+	// Recurrence (#6266): master run 50022557321 printed ANALYSIS SUCCESSFUL and
+	// EXECUTION SUCCESS, and the job stayed green, while SonarCloud's processing
+	// task AaKDckat8NMy3slmGa-9 FAILED ("The new code period couldn't be
+	// resolved"). The scanner exits 0 once it has sent the report. Waiting on
+	// sonar.qualitygate.wait also fails the step on a red quality gate, which
+	// this advisory workflow keeps out of the verdict.
+	it("waits for the CE processing task without gating on the quality gate", () => {
+		const scan = stepNamed(report, "SonarCloud scan");
+		const verdict = stepNamed(report, "Wait for SonarCloud processing verdict");
+		const steps = report.steps ?? [];
+		expect(steps.indexOf(verdict)).toBe(steps.indexOf(scan) + 1);
+		expect(verdict.if).toBe(
+			"steps.token.outputs.present == 'true' && success()",
+		);
+		expect(verdict.env).toEqual({
+			SONAR_TOKEN: "${{ secrets.SONAR_TOKEN }}",
+		});
+		expect(verdict.run).toBe("node scripts/sonar-processing-verdict.mjs");
+		expect(verdict["continue-on-error"]).not.toBe(true);
+		expect(read("sonar-project.properties")).not.toContain(
+			"sonar.qualitygate.wait",
+		);
+		expect(read(".github/workflows/sonar-coverage.yml")).not.toMatch(
+			/-Dsonar\.qualitygate\.wait|sonar\.qualitygate\.wait\s*[=:]/,
+		);
 	});
 
 	// Recurrence (#6266 F7): the checkouts sit beside the token; a persisted
@@ -349,6 +377,7 @@ describe("sonar-project.properties (#6266)", () => {
 				glob.startsWith("scripts/"),
 			);
 			expect([...shippedScripts].sort(byText)).toEqual([
+				"scripts/lib/bounded-cache.mjs",
 				"scripts/lib/latency-log-phases.mjs",
 				"scripts/lib/process-scan.mjs",
 				"scripts/lib/skills-predicate.mjs",
@@ -361,7 +390,10 @@ describe("sonar-project.properties (#6266)", () => {
 			const tracked = listSourceFiles(ROOT, {
 				extensions: [".ts", ".tsx", ".mts", ".mjs", ".cjs"],
 				skipDeclarations: false,
-				exclude: (file) => /^(?:dist|coverage|reports|grammars)\//.test(file),
+				// Stryker's dry run copies changed files under .stryker-tmp/; neither
+				// tree is tracked source.
+				exclude: (file) =>
+					/^(?:dist|coverage|reports|grammars|\.stryker(?:-tmp)?)\//.test(file),
 			})
 				.map((file) => relativePosix(ROOT, file))
 				.filter((file) => !matchesAny(file, notMain));

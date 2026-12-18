@@ -5,8 +5,10 @@
  */
 
 import { describe, expect, it } from "vitest";
+import * as fc from "fast-check";
 import {
 	ADVERTISED_POSITION_ENCODINGS,
+	characterOffsetFromEncoding,
 	convertCharacterOffset,
 	negotiatePositionEncoding,
 } from "../../../clients/lsp/position-encoding.js";
@@ -67,5 +69,67 @@ describe("convertCharacterOffset (#269)", () => {
 		expect(convertCharacterOffset("utf-8", "café", 99)).toBe(5); // whole line
 		expect(convertCharacterOffset("utf-8", "café", 0)).toBe(0);
 		expect(convertCharacterOffset("utf-8", "café", -3)).toBe(0);
+	});
+});
+
+describe("characterOffsetFromEncoding (#6233 — the inbound inverse)", () => {
+	it("is the identity for utf-16", () => {
+		expect(characterOffsetFromEncoding("utf-16", "café", 4)).toBe(4);
+		expect(characterOffsetFromEncoding("utf-16", "a\u{1F600}b", 3)).toBe(3);
+	});
+
+	it("converts utf-8 byte offsets back to UTF-16 across a multibyte glyph", () => {
+		// "café": é is 1 UTF-16 unit but 2 UTF-8 bytes.
+		expect(characterOffsetFromEncoding("utf-8", "café", 5)).toBe(4); // after é
+		expect(characterOffsetFromEncoding("utf-8", "café", 3)).toBe(3); // before é
+		// "a\u{1F600}b": 'b' is at UTF-16 offset 3, UTF-8 byte 5.
+		expect(characterOffsetFromEncoding("utf-8", "a\u{1F600}b", 5)).toBe(3);
+	});
+
+	it("clamps a mid-sequence utf-8 offset to the code point that contains it", () => {
+		// Byte 2 of "a\u{1F600}b" is inside the emoji (bytes 1-4); the code
+		// point starts at byte 1 = UTF-16 offset 1.
+		expect(characterOffsetFromEncoding("utf-8", "a\u{1F600}b", 2)).toBe(1);
+		// Byte 3 is also inside it.
+		expect(characterOffsetFromEncoding("utf-8", "a\u{1F600}b", 3)).toBe(1);
+	});
+
+	it("clamps past the end of the line and floors at zero", () => {
+		expect(characterOffsetFromEncoding("utf-8", "café", 99)).toBe(4);
+		expect(characterOffsetFromEncoding("utf-8", "", 5)).toBe(0);
+		expect(characterOffsetFromEncoding("utf-8", "café", 0)).toBe(0);
+		expect(characterOffsetFromEncoding("utf-8", "café", -3)).toBe(0);
+	});
+
+	it("converts utf-32 code-point offsets back to UTF-16", () => {
+		// "a\u{1F600}b": code-point offset 2 ('b') is UTF-16 offset 3.
+		expect(characterOffsetFromEncoding("utf-32", "a\u{1F600}b", 2)).toBe(3);
+		expect(characterOffsetFromEncoding("utf-32", "café", 4)).toBe(4);
+		expect(characterOffsetFromEncoding("utf-32", "a\u{1F600}b", 99)).toBe(4);
+	});
+
+	it("round-trips every code-point boundary of a generated line", () => {
+		// The inverse must return exactly the offset the outbound conversion
+		// produced, for every code-point boundary of every generated line.
+		fc.assert(
+			fc.property(
+				fc.string({ minLength: 0, maxLength: 40 }),
+				fc.constantFrom("utf-8", "utf-32"),
+				(line, encoding) => {
+					let utf16 = 0;
+					for (const ch of line) {
+						const wire = convertCharacterOffset(encoding, line, utf16);
+						expect(characterOffsetFromEncoding(encoding, line, wire)).toBe(
+							utf16,
+						);
+						utf16 += ch.length;
+					}
+					const endWire = convertCharacterOffset(encoding, line, line.length);
+					expect(characterOffsetFromEncoding(encoding, line, endWire)).toBe(
+						line.length,
+					);
+				},
+			),
+		);
 	});
 });

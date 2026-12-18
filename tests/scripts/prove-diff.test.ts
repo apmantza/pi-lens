@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	caveatsOf,
 	classifyChanges,
@@ -34,6 +34,19 @@ const REAL_VITEST_REPORT = path.resolve(
 const REAL_MUTATION_REPORT = path.resolve(
 	"tests/fixtures/prove-diff/launch-572.mutation.json",
 );
+
+/**
+ * Every fixture-suite case here cuts real Git trees and runs real builds and
+ * vitest children in them; the revert half plus its HEAD control builds in two
+ * trees. Measured on master at ambient load average 28-38: 1.7-4.7 s for a
+ * one-tree case and 4.65 s for the #6062 dist case; under eight busy loops the
+ * #6254 revert-half tool-failure case took 11.2 s against the 5 s default cap,
+ * and the token-recording sibling timed out at 6.8 s. A 60 s file default
+ * matches the sibling real-spawn suites (#6309) and stays below the harness's
+ * 180 s spawnSync ceiling.
+ */
+const CLI_SUITE_TIMEOUT_MS = 60_000;
+vi.setConfig({ testTimeout: CLI_SUITE_TIMEOUT_MS });
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {

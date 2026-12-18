@@ -1780,6 +1780,38 @@ describe("testDeclarations (#4393)", () => {
 		]);
 	});
 
+	it("reads the whole title of a template that holds a nested template", () => {
+		const source = "it(`outer ${`inner`}`, () => {});";
+		expect(
+			testDeclarations(source).map(({ title, live }) => [title, live]),
+		).toEqual([["outer ${`inner`}", true]]);
+	});
+
+	it("reads a template title whose interpolation holds a string with a brace", () => {
+		const source = 'it(`outer ${"{"} tail`, () => {});';
+		expect(
+			testDeclarations(source).map(({ title, live }) => [title, live]),
+		).toEqual([['outer ${"{"} tail', true]]);
+	});
+
+	it("reads a template title whose interpolation holds a regex with a brace", () => {
+		const source = "it(`outer ${/{/.source} tail`, () => {});";
+		expect(
+			testDeclarations(source).map(({ title, live }) => [title, live]),
+		).toEqual([["outer ${/{/.source} tail", true]]);
+	});
+
+	it("reads a template title whose interpolation holds a comment with a brace", () => {
+		const block = "it(`outer ${/* { */ name} tail`, () => {});";
+		const line = "it(`outer ${// {\nname} tail`, () => {});";
+		expect(
+			testDeclarations(block).map(({ title, live }) => [title, live]),
+		).toEqual([["outer ${/* { */ name} tail", true]]);
+		expect(
+			testDeclarations(line).map(({ title, live }) => [title, live]),
+		).toEqual([["outer ${// {\nname} tail", true]]);
+	});
+
 	it("keeps only the .only declarations of a file that has one", () => {
 		const source = [
 			'it("sibling", () => {});',

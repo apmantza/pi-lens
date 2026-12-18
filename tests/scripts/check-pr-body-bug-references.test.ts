@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	lintLocalPrBody,
+	lintLocalPrBody as lintLocalPrBodyRaw,
 	lintPullRequestEvent,
-	lintPrBody,
+	lintPrBody as lintPrBodyRaw,
 	referencedIssues,
 	resolveBugClosing,
 	resolveBugClosingViaGh,
@@ -11,6 +12,24 @@ import {
 	resolveRefsRemainderTrackers,
 	resolveRefsRemainderTrackersViaGh,
 } from "../../scripts/check-pr-body.mjs";
+const ALIGNMENT_SOURCE = readFileSync(
+	resolve(process.cwd(), "docs/alignment-families.md"),
+	"utf8",
+);
+const lintPrBody = (
+	body: string,
+	options: Parameters<typeof lintPrBodyRaw>[1] = {},
+) => lintPrBodyRaw(body, { alignmentSource: ALIGNMENT_SOURCE, ...options });
+const lintLocalPrBody = (
+	body: string,
+	cwd: Parameters<typeof lintLocalPrBodyRaw>[1],
+	git: Parameters<typeof lintLocalPrBodyRaw>[2],
+	options: Parameters<typeof lintLocalPrBodyRaw>[3] = {},
+) =>
+	lintLocalPrBodyRaw(body, cwd, git, {
+		alignmentSource: ALIGNMENT_SOURCE,
+		...options,
+	});
 
 // Recurrence (#4968): the detection audit of 2026-10-29 found 24 bug-linked PRs
 // merged in one week with no `## Detection` section, because each said
@@ -633,6 +652,7 @@ describe("a PR that only references a bug issue (#4968)", () => {
 				eventFetch(labels, text, liveTitle),
 				{ pull_request: { number: 4968, body: text, title } },
 				() => "",
+				{ alignmentSource: ALIGNMENT_SOURCE },
 			);
 			return {
 				result,

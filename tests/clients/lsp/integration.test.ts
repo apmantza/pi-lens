@@ -34,6 +34,7 @@ import {
 	killProcessTree,
 	createLSPClient,
 } from "../../../clients/lsp/client.js";
+import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
 import { launchLSP } from "../../../clients/lsp/launch.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
@@ -1148,6 +1149,372 @@ describe("LSP Client Integration — UTF-8 position encoding (#269)", () => {
 		expect(sentChar).toBe(Buffer.byteLength("const café = ", "utf8"));
 		expect(sentChar).toBe(14);
 		expect(sentChar).toBeGreaterThan(13);
+	});
+});
+
+describe("LSP Client Integration — inbound diagnostic position encoding (#6233)", () => {
+	// 'value' begins at UTF-16 char 13 but UTF-8 byte 14 (é is 2 bytes).
+	const SRC = "const café = value;\n";
+	let proc: Awaited<ReturnType<typeof launchLSP>> | undefined;
+	let client: Awaited<ReturnType<typeof createLSPClient>> | undefined;
+	let tmpDir: string;
+	let filePath: string;
+
+	async function start(
+		env: Record<string, string>,
+	): Promise<Awaited<ReturnType<typeof createLSPClient>>> {
+		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6233-"));
+		filePath = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(filePath, SRC); // the ingest conversion reads the line from disk
+		proc = await spawnFakeLspServer({
+			cwd: process.cwd(),
+			env: { ...process.env, ...env },
+		});
+		client = await createLSPClient({
+			serverId: "fake-6233",
+			process: proc,
+			root: process.cwd(),
+		});
+		return client;
+	}
+
+	afterEach(async () => {
+		try {
+			if (client) await client.shutdown();
+		} catch {
+			/* ignore */
+		}
+		try {
+			if (proc) await killProcessTree(proc.process, proc.pid);
+		} catch {
+			/* ignore */
+		}
+		client = undefined;
+		proc = undefined;
+		removeTempDirSync(tmpDir);
+	});
+
+	it("stores a UTF-8 server's published range as the UTF-16 column", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			// The server's own UTF-8 byte offset of 'value'.
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:14",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		// The stored range is UTF-16: 'value' sits at UTF-16 offset 13.
+		expect(stored[0].range.start.character).toBe(13);
+		expect(stored[0].range.end.character).toBe(14);
+		// The user-facing column is the UTF-16 column, not the raw wire offset.
+		expect(convertLspDiagnostics(stored, filePath)[0].column).toBe(14);
+	});
+
+	it("sends the server's UTF-8 offset on codeAction, not a doubly shifted column", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:14",
+			FAKE_LSP_CODE_ACTION_ECHO_RANGE: "1",
+			FAKE_LSP_NO_CODE_ACTION_RESOLVE: "1",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		// The dispatch runner reads the STORED range and hands it to codeAction;
+		// do exactly that here.
+		const stored = c.getDiagnostics(filePath)[0];
+		const actions = await c.codeAction(
+			filePath,
+			stored.range.start.line,
+			stored.range.start.character,
+			stored.range.end.line,
+			stored.range.end.character,
+		);
+		expect(actions).toHaveLength(1);
+		const echoed = (actions?.[0] as { data?: { echoRange?: unknown } })?.data
+			?.echoRange as { start: { character: number } } | undefined;
+		// The request carries the server's UTF-8 offset of 'value' (14), once —
+		// not the UTF-16 offset converted a second time (15).
+		expect(echoed?.start.character).toBe(14);
+		// The context hands the stored diagnostics BACK to the server, which
+		// reads them in its own encoding: the stored UTF-16 offset (13)
+		// round-trips to the UTF-8 offset the server sent (14), never the
+		// stored UTF-16 value itself.
+		const echoData = actions?.[0] as {
+			data?: { echoContextChars?: unknown };
+		};
+		expect(echoData.data?.echoContextChars).toEqual([14]);
+	});
+
+	it("converts a UTF-8 server's pulled finding at ingest too", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_PULL_DIAGNOSTIC_POSITION: "0:14",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe(13);
+		expect(stored[0].range.end.character).toBe(14);
+	});
+
+	it("leaves a UTF-16 server's positions unchanged", async () => {
+		const c = await start({
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			// The UTF-16 offset of 'value'; no FAKE_LSP_POSITION_ENCODING, the
+			// historical default.
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:13",
+			FAKE_LSP_CODE_ACTION_ECHO_RANGE: "1",
+			FAKE_LSP_NO_CODE_ACTION_RESOLVE: "1",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe(13);
+		expect(convertLspDiagnostics(stored, filePath)[0].column).toBe(14);
+		const actions = await c.codeAction(filePath, 0, 13, 0, 14);
+		const echoed = (actions?.[0] as { data?: { echoRange?: unknown } })?.data
+			?.echoRange as { start: { character: number } } | undefined;
+		expect(echoed?.start.character).toBe(13);
+		const echoData = actions?.[0] as {
+			data?: { echoContextChars?: unknown };
+		};
+		expect(echoData.data?.echoContextChars).toEqual([13]);
+	});
+
+	it("converts a push against the sent snapshot when disk changes before the answer", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:5",
+			FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS: "150",
+		});
+		const sent = "cafe x\n";
+		fs.writeFileSync(filePath, sent);
+		await c.notify.open(filePath, sent, "typescript");
+		// The server analysed the SENT bytes (all ASCII: wire 5 == UTF-16 5);
+		// the disk now holds a multibyte glyph that would move wire 5 to 4.
+		fs.writeFileSync(filePath, "café x\n");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe(5);
+	});
+
+	it("keeps a raw wire range and records a degradation when no sent snapshot exists", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:7",
+			FAKE_LSP_PUSH_DIAGNOSTIC_UNOPENED_SUFFIX: ".other",
+			FAKE_LSP_CODE_ACTION_ECHO_RANGE: "1",
+			FAKE_LSP_NO_CODE_ACTION_RESOLVE: "1",
+		});
+		// The server publishes for a path this client never sent content for.
+		const unopenedPath = `${filePath}.other`;
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(unopenedPath, 5000);
+		// A readable file on disk must not be consulted for the conversion.
+		fs.writeFileSync(unopenedPath, "café xy\n");
+
+		const stored = c.getDiagnostics(unopenedPath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe(7);
+		expect(stored[0].range.end.character).toBe(8);
+		const actions = await c.codeAction(
+			unopenedPath,
+			stored[0].range.start.line,
+			stored[0].range.start.character,
+			stored[0].range.end.line,
+			stored[0].range.end.character,
+		);
+		const data = actions?.[0]?.data as
+			| {
+					echoRange?: {
+						start: { character: number };
+						end: { character: number };
+					};
+					echoContextChars?: number[];
+			  }
+			| undefined;
+		expect(data?.echoRange?.start.character).toBe(7);
+		expect(data?.echoRange?.end.character).toBe(8);
+		expect(data?.echoContextChars).toEqual([7]);
+		const group = getDegradationSummary().find(
+			(g) => g.kind === "lsp-position-content-missing",
+		);
+		expect(group?.count).toBeGreaterThanOrEqual(1);
+	});
+
+	it("clamps a past-EOL CRLF range against the line without its terminator", async () => {
+		const crlf = "const café = value;\r\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:999",
+		});
+		fs.writeFileSync(filePath, crlf);
+		await c.notify.open(filePath, crlf, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe("const café = value;".length);
+		expect(stored[0].range.end.character).toBe("const café = value;".length);
+	});
+
+	it("reads bare-CR lines when converting inbound positions", async () => {
+		const cr = "aaa\rbbb\r";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "1:2",
+		});
+		fs.writeFileSync(filePath, cr);
+		await c.notify.open(filePath, cr, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.line).toBe(1);
+		expect(stored[0].range.start.character).toBe(2);
+	});
+
+	it("converts hover.range and relatedInformation locations at ingest", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:14",
+			FAKE_LSP_PUSH_DIAGNOSTIC_RELATED: "1",
+			FAKE_LSP_HOVER_POSITION: "0:14",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(
+			stored[0].relatedInformation?.[0].location.range.start.character,
+		).toBe(13);
+		const hover = await c.hover(filePath, 0, 13);
+		expect(hover?.range?.start.character).toBe(13);
+		expect(hover?.range?.end.character).toBe(14);
+	});
+
+	it("clamps an outbound CRLF past-EOL request against the line without its terminator", async () => {
+		const crlf = "abc\r\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, crlf);
+		await c.notify.open(filePath, crlf, "typescript");
+
+		const locations = await c.definition(filePath, 0, 999);
+		// The line text is 'abc' (3 bytes), not 'abc\r' (4).
+		expect(locations[0].range.start.character).toBe(3);
+	});
+
+	it("sends the bare-CR line's UTF-8 offset on outbound requests", async () => {
+		const cr = "aaa\rbbb\r";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, cr);
+		await c.notify.open(filePath, cr, "typescript");
+
+		const locations = await c.definition(filePath, 1, 2);
+		expect(locations[0].range.start.character).toBe(2);
+	});
+
+	it("clamps an outbound utf-32 past-EOL request against the line without its terminator", async () => {
+		const utf32 = "a\u{1F600}b\r\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-32",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, utf32);
+		await c.notify.open(filePath, utf32, "typescript");
+
+		const locations = await c.definition(filePath, 0, 999);
+		// 'a😀b' is three Unicode code points; the CR must not count as a fourth.
+		expect(locations[0].range.start.character).toBe(3);
+	});
+
+	it("converts an outbound navigation request against the sent snapshot, not disk", async () => {
+		const sent = "const cafe = value;\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, sent);
+		await c.notify.open(filePath, sent, "typescript");
+		// A later disk write with a multibyte glyph would shift UTF-16 13 to
+		// UTF-8 14; the server analysed the sent ASCII bytes, so the wire offset
+		// stays 13.
+		fs.writeFileSync(filePath, "const café = value;\n");
+
+		const locations = await c.definition(filePath, 0, 13);
+		expect(locations[0].range.start.character).toBe(13);
+	});
+
+	it("keeps the raw outbound offset and records when the sent snapshot was evicted", async () => {
+		resetDegradationLedger();
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:14",
+			FAKE_LSP_CODE_ACTION_ECHO_RANGE: "1",
+			FAKE_LSP_NO_CODE_ACTION_RESOLVE: "1",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+		const stored = c.getDiagnostics(filePath)[0];
+		expect(stored.range.start.character).toBe(13);
+
+		// Push filePath's snapshot out of the retained-text cap with 128 other
+		// open documents; the stored row must not retain the text on its own.
+		for (let index = 0; index < 128; index++) {
+			const other = path.join(tmpDir, `other-${index}.ts`);
+			fs.writeFileSync(other, SRC);
+			await c.notify.open(other, SRC, "typescript");
+		}
+
+		const actions = await c.codeAction(
+			filePath,
+			stored.range.start.line,
+			stored.range.start.character,
+			stored.range.end.line,
+			stored.range.end.character,
+		);
+		const data = actions?.[0]?.data as
+			| {
+					echoRange?: {
+						start: { character: number };
+						end: { character: number };
+					};
+					echoContextChars?: number[];
+			  }
+			| undefined;
+		// The evicted snapshot keeps the raw stored offsets (13), not the
+		// UTF-8 wire offset (14).
+		expect(data?.echoRange?.start.character).toBe(13);
+		expect(data?.echoContextChars).toEqual([13]);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "lsp-position-content-missing",
+			)?.count,
+		).toBeGreaterThanOrEqual(1);
+		resetDegradationLedger();
 	});
 });
 

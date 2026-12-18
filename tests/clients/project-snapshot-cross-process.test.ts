@@ -68,6 +68,7 @@ import {
 } from "../../clients/project-changes.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { suspendAt } from "./interleaving-kit.js";
+import { moduleImportSpecifier } from "../support/module-import-specifier.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const clientsDir = path.resolve(__dirname, "../../clients");
@@ -104,8 +105,8 @@ function runSibling(
 	body: string,
 ): { pid: number; seq: number } {
 	const script = `
-		const snap = await import(${JSON.stringify(snapshotJs)});
-		const rt = await import(${JSON.stringify(runtimeJs)});
+		const snap = await import(${JSON.stringify(moduleImportSpecifier(snapshotJs))});
+		const rt = await import(${JSON.stringify(moduleImportSpecifier(runtimeJs))});
 		const runtime = new rt.RuntimeCoordinator();
 		runtime.seedProjectSequence(${seed});
 		${body}

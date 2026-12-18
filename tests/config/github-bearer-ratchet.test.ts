@@ -28,7 +28,10 @@ const HELPER = "scripts/lib/github-rest.mjs";
  * Admitting a file here is a decision, not a registration: it needs a reason
  * that names what the helper cannot express.
  */
-export const ALLOWED_BEARER_FILES: Readonly<Record<string, string>> = {};
+export const ALLOWED_BEARER_FILES: Readonly<Record<string, string>> = {
+	"scripts/sonar-processing-verdict.mjs":
+		"calls SonarCloud's CE task API with the Sonar token header; scripts/lib/github-rest.mjs sends GitHub API-version/Accept headers and reads GITHUB_* env, which does not fit SonarCloud",
+};
 
 // Two needles, so a scheme assembled out of sight of the literal
 // (`["Bea", "rer"].join("")`, a `token ${t}` scheme in another module) still

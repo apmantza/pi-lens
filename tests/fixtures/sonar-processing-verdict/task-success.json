@@ -1,0 +1,17 @@
+{
+	"task": {
+		"id": "AaKGmYrfaNQeS-askx16",
+		"type": "REPORT",
+		"componentKey": "apmantza_pi-lens",
+		"componentName": "pi-lens",
+		"analysisId": "AY6-sample-analysis-id",
+		"status": "SUCCESS",
+		"submittedAt": "2026-12-18T00:42:12+0000",
+		"startedAt": "2026-12-18T00:42:13+0000",
+		"executedAt": "2026-12-18T00:42:28+0000",
+		"executionTimeMs": 15000,
+		"errorMessage": null,
+		"logs": false,
+		"organization": "apmantza"
+	}
+}
