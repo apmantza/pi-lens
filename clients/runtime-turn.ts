@@ -1561,11 +1561,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// the ordinary freshness gate and delivery cache can run. Max-cycle cleanup
 	// below intentionally remains a terminal reset; its pending work stays in
 	// the bounded handoff store for the next eligible turn.
-	if (
-		files.length === 0 &&
-		!runtime.hasCascadeRuns(turnScope) &&
-		!isSecondarySession
-	) {
+	if (files.length === 0 && !runtime.hasCascadeRuns() && !isSecondarySession) {
 		// #4698: the one action this turn may still have taken is a disposition
 		// mark, and the policy pass that reconciles the commit-gate latch with it
 		// is below this return. Reconcile it here, BEFORE the record cleanup
@@ -1762,6 +1758,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * and pending computes instead of restoring them to the primary.
 	 */
 	const holdScope = runtime.captureSessionGeneration();
+	const turnScopeFence = turnScope.capture();
 	/**
 	 * #3813/#3901: a parked lane belongs to the session that cut it. The park
 	 * map is the coordinator's, shared by a concurrent secondary (subagent)
@@ -2545,7 +2542,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			cascadeSettleWaitMs(),
 			{
 				trackTurnEndClock: true,
-				generation: holdScope,
+				generation: turnScopeFence,
 			},
 			turnScope,
 		),
@@ -2569,7 +2566,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// run through the reconcile wiring in time for the consume below; silence
 	// stays for the quiet window. Synchronous, and only reads clients the
 	// touches already hold.
-	peekOutstandingCascadeTouches(holdScope);
+	peekOutstandingCascadeTouches(turnScopeFence);
 
 	// Merge accumulated cascade results from all pipeline runs this turn.
 	// Two-pass dedup:
@@ -2578,7 +2575,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	//      that covers it — suppresses stale neighbor state from earlier writes.
 	const t0 = Date.now();
 	const cascadeRuns = (
-		holdScope.guardedWrite("turn-end:cascade-runs", () =>
+		turnScopeFence.guardedWrite("turn-end:cascade-runs", () =>
 			runtime.consumeCascadeRuns(turnScope),
 		) ?? []
 	).filter((run) => {

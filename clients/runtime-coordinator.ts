@@ -650,11 +650,7 @@ export class RuntimeCoordinator {
 		this.wordIndex = null;
 		this._startupScansInFlight.clear();
 		this._cutAdvisoryItems.clear();
-		const outgoingTurnState = this.turnStateCell(previous, false);
-		if (outgoingTurnState) {
-			outgoingTurnState.cascadeRuns = [];
-			outgoingTurnState.pendingCascadeRuns = [];
-		}
+		this.clearCascadeState(previous);
 		this._turnEndCascadeSettleStarts.clear();
 		this._cascadeSessionStats = {
 			runs: 0,
@@ -866,19 +862,7 @@ export class RuntimeCoordinator {
 	beginTurn(sessionId?: string): void {
 		this._turnStarts += 1;
 		const turnSession = this.turnSession(sessionId);
-		if (turnSession !== this._telemetrySessionId) {
-			beginTurnContext(turnSession);
-			// A fresh key strictly between this coordinator's turn and its next
-			// (n / (n + 1) < 1 grows with n): distinct from every other turn's,
-			// and drawn in start order.
-			this._foreignTurns += 1;
-			this._foreignTurnKeys.set(
-				turnSession,
-				this._turnIndex + this._foreignTurns / (this._foreignTurns + 1),
-			);
-			this.clearTurnWarnings(turnSession);
-			return;
-		}
+		const isOwnTurn = turnSession === this._telemetrySessionId;
 		// #1443: runs sitting here at turn_start were appended AFTER the last
 		// turn_end drained them (consumeCascadeRuns) — the quiet-window reconcile's
 		// late re-injection (`onResolvedFound`, clients/lsp/cascade-tier.ts) lands
@@ -889,7 +873,10 @@ export class RuntimeCoordinator {
 		// next turn_end still did not consume is dropped here with a log line
 		// rather than queued forever (a stale finding must not outlive the state
 		// it describes, and an unbounded queue would replay it every turn).
-		const ownTurnState = this.turnStateCell(this._scope, false);
+		// #6296 F6: a secondary's own cell gets the same one-turn carry bound.
+		const ownTurnState = isOwnTurn
+			? this.turnStateCell(this._scope, false)
+			: sessionCell<TurnStateCell>(turnSession, TURN_STATE_CELL);
 		if (ownTurnState) {
 			ownTurnState.cascadeRuns = ownTurnState.cascadeRuns.flatMap((run) => {
 				const carriedTurns = (run.carriedTurns ?? 0) + 1;
@@ -905,6 +892,19 @@ export class RuntimeCoordinator {
 				}
 				return [{ ...run, carriedTurns }];
 			});
+		}
+		if (!isOwnTurn) {
+			beginTurnContext(turnSession);
+			// A fresh key strictly between this coordinator's turn and its next
+			// (n / (n + 1) < 1 grows with n): distinct from every other turn's,
+			// and drawn in start order.
+			this._foreignTurns += 1;
+			this._foreignTurnKeys.set(
+				turnSession,
+				this._turnIndex + this._foreignTurns / (this._foreignTurns + 1),
+			);
+			this.clearTurnWarnings(turnSession);
+			return;
 		}
 		// The turn state's pending computes are deliberately NOT cleared here: a cascade compute
 		// still in flight past last turn_end's settle cap (fresh graph builds have
@@ -1471,6 +1471,14 @@ export class RuntimeCoordinator {
 		);
 	}
 
+	/** #6296 F7: clear a scope's cascade cell before its binding goes away. */
+	clearCascadeState(scope: SessionScope): void {
+		const cell = this.turnStateCell(scope, false);
+		if (!cell) return;
+		cell.cascadeRuns = [];
+		cell.pendingCascadeRuns = [];
+	}
+
 	/**
 	 * #6296: the live scope an append belongs to. A plain GenerationHandle has
 	 * no session, so an unresolvable owner fails closed to the coordinator's
@@ -1739,15 +1747,18 @@ export class RuntimeCoordinator {
 	 * drain and dropped it — burning the one-turn carry allowance on a turn that
 	 * never had a chance to deliver.
 	 */
-	hasCascadeRuns(scope: SessionScope = this._scope): boolean {
+	hasCascadeRuns(): boolean {
 		// Carried, ALREADY-BUILT runs only. Pending (still-settling) computes are
 		// deliberately excluded: a read-only turn that fell through for a pending
 		// run would block on the full settle cap — every turn, forever, when the
 		// compute never resolves (re-review finding F1). A pending run loses
 		// nothing by waiting: settleCascadeRuns re-parks it and the next turn
 		// that actually settles it delivers it.
-		if (!scope.isLive()) return false;
-		return (this.turnStateCell(scope, false)?.cascadeRuns.length ?? 0) > 0;
+		// #6296 F3: the read-only fast path is primary-only; its own scope is
+		// the coordinator's, so this peek answers the coordinator's cell.
+		return (
+			(this.turnStateCell(this._scope, false)?.cascadeRuns.length ?? 0) > 0
+		);
 	}
 
 	/**

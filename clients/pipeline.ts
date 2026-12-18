@@ -99,6 +99,7 @@ import {
 } from "./file-utils.js";
 import type { FormatService } from "./format-service.js";
 import type { GenerationHandle } from "./generation-guard.js";
+import type { SessionScope } from "./session-scope.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
 import { getProjectTrustState } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
@@ -393,6 +394,8 @@ export interface PipelineContext {
 	 * is dropped. Absent ⇒ the cascade records unguarded.
 	 */
 	sessionGeneration?: GenerationHandle;
+	/** #6296: the session scope that owns this pipeline's cascade results. */
+	cascadeOwnerScope?: SessionScope;
 	/**
 	 * #3506: draws a fresh `telemetry.writeIndex` when the bytes this pipeline
 	 * analyses are not the bytes its handler's token was drawn for. #3559: with
@@ -3134,6 +3137,9 @@ async function analysePipeline(
 				wordIndex: ctx.wordIndex,
 				onWordIndexUpdated: ctx.onWordIndexUpdated,
 				sessionGeneration: ctx.sessionGeneration,
+				...(ctx.cascadeOwnerScope
+					? { sessionOwner: ctx.cascadeOwnerScope }
+					: {}),
 			})
 				.then((run) => ({ ...run, origin: cascadeOrigin }))
 				.catch((err): import("./cascade-types.js").CascadeRun => {

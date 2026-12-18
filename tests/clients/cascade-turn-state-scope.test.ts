@@ -9,6 +9,22 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { buildResolvedFoundCascadeRun } from "../../clients/cascade-format.js";
+import {
+	_getOutstandingCascadeTouchesForTests,
+	_resetCascadeTierReconcileRegistrationForTests,
+	_resetOutstandingCascadeTouchesForTests,
+	recordOutstandingCascadeTouch,
+	registerCascadeTierReconcileTask,
+} from "../../clients/lsp/cascade-tier.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
+import {
+	_resetBuiltinQuietWindowRegistrationForTests,
+	_resetQuietWindowEnabledForTests,
+	_resetQuietWindowTasksForTests,
+	registerBuiltinQuietWindowTasks,
+	runQuietWindow,
+} from "../../clients/quiet-window.js";
 import type { CascadeResult, CascadeRun } from "../../clients/cascade-types.js";
 import {
 	getDegradationSummary,
@@ -100,6 +116,11 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 	beforeEach(() => {
 		env = setupTestEnvironment("pi-lens-6296-");
 		resetDegradationLedger();
+		_resetQuietWindowTasksForTests();
+		_resetBuiltinQuietWindowRegistrationForTests();
+		_resetQuietWindowEnabledForTests();
+		_resetCascadeTierReconcileRegistrationForTests();
+		_resetOutstandingCascadeTouchesForTests();
 		runtime = new RuntimeCoordinator();
 		runtime.projectRoot = env.tmpDir;
 		cacheManager = new CacheManager(false);
@@ -375,5 +396,239 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		expect(groups[0]?.latestReasons.map((reason) => reason.subject)).toEqual([
 			"runtime-coordinator",
 		]);
+	});
+
+	it("reconciles a secondary touch's answered turn_end peek into that secondary, not the primary (F1/F4)", async () => {
+		const neighbor = path.join(env.tmpDir, "peek-neighbor.ts");
+		fs.writeFileSync(neighbor, "export const n = 1;\n");
+		registerCascadeTierReconcileTask(
+			() => ({ getWarmClientForFile: async () => undefined }) as any,
+			{
+				onResolvedFound: (found) => {
+					const run = buildResolvedFoundCascadeRun(env.tmpDir, found);
+					if (run) runtime.appendCascadeRun(run, found.owner);
+				},
+			},
+		);
+		const touchedAt = Date.now() - 100;
+		const client = {
+			serverId: "typescript",
+			isAlive: () => true,
+			getAllDiagnostics: () =>
+				new Map([
+					[
+						normalizeMapKey(neighbor),
+						{
+							ts: touchedAt + 50,
+							diags: [
+								{
+									severity: 1,
+									message: "secondary peek error",
+									range: {
+										start: { line: 0, character: 0 },
+										end: { line: 0, character: 1 },
+									},
+								},
+							],
+						},
+					],
+				]),
+		};
+		recordOutstandingCascadeTouch({
+			filePath: neighbor,
+			serverId: "typescript",
+			touchedAt,
+			client: new WeakRef(client),
+			owner: secondary,
+		} as any);
+
+		const secondaryContent = await endTurn("secondary");
+		expect(secondaryContent).toContain("secondary peek error");
+		const primaryContent = await endTurn("primary");
+		expect(primaryContent).not.toContain("secondary peek error");
+	});
+
+	it("reconciles a secondary touch's answered quiet window into that secondary, not the primary (F1)", async () => {
+		const neighbor = path.join(env.tmpDir, "quiet-neighbor.ts");
+		fs.writeFileSync(neighbor, "export const n = 2;\n");
+		registerBuiltinQuietWindowTasks(() => runtime);
+		const touchedAt = Date.now() - 100;
+		const warm = {
+			getWarmClientForFile: async () => ({
+				client: {
+					serverId: "typescript",
+					getAllDiagnostics: () =>
+						new Map([
+							[
+								normalizeMapKey(neighbor),
+								{
+									ts: touchedAt + 50,
+									diags: [
+										{
+											severity: 1,
+											message: "secondary quiet error",
+											range: {
+												start: { line: 0, character: 0 },
+												end: { line: 0, character: 1 },
+											},
+										},
+									],
+								},
+							],
+						]),
+				},
+			}),
+		};
+		registerCascadeTierReconcileTask(() => warm as any, {
+			onResolvedFound: (found) => {
+				const run = buildResolvedFoundCascadeRun(env.tmpDir, found);
+				if (run) runtime.appendCascadeRun(run, found.owner);
+			},
+		});
+		recordOutstandingCascadeTouch({
+			filePath: neighbor,
+			serverId: "typescript",
+			touchedAt,
+			owner: secondary,
+		} as any);
+
+		await runQuietWindow({
+			runtime,
+			dbg: () => {},
+			sessionId: "secondary-session",
+		});
+		const secondaryContent = await endTurn("secondary");
+		expect(secondaryContent).toContain("secondary quiet error");
+		const primaryContent = await endTurn("primary");
+		expect(primaryContent).not.toContain("secondary quiet error");
+	});
+
+	it("quiet window settles a live secondary's pending computes (F5)", async () => {
+		registerBuiltinQuietWindowTasks(() => runtime);
+		const run = runFor(
+			env.tmpDir,
+			"quiet-settle",
+			"quiet secondary pending error",
+		);
+		runtime.appendCascadePromise(
+			Promise.resolve(run),
+			runtime.captureSessionGeneration(),
+			run.filePath,
+			"session",
+			secondary,
+		);
+		await runQuietWindow({
+			runtime,
+			dbg: () => {},
+			sessionId: "secondary-session",
+		});
+		const settled = runtime.consumeCascadeRuns(secondary);
+		expect(settled.map((r) => r.filePath)).toEqual([run.filePath]);
+	});
+
+	it("applies the beginTurn carry bound to a secondary's cell (F6)", async () => {
+		const run = runFor(
+			env.tmpDir,
+			"secondary-carry",
+			"carried secondary error",
+		);
+		runtime.appendCascadeRun({ ...run, carriedTurns: 1 }, secondary);
+		runtime.beginTurn("secondary-session");
+		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+	});
+
+	it("drops appends to a retired scope and records the retired subject (F2)", () => {
+		const run = runFor(env.tmpDir, "retired-append", "retired append error");
+		const pending = runFor(
+			env.tmpDir,
+			"retired-pending",
+			"retired pending error",
+		);
+		retireScope(secondary, "shutdown");
+		runtime.appendCascadeRun(run, secondary);
+		runtime.appendCascadePromise(
+			Promise.resolve(pending),
+			runtime.captureSessionGeneration(),
+			pending.filePath,
+			"session",
+			secondary,
+		);
+		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+		const groups = getDegradationSummary().filter(
+			(group) => group.kind === "cascade-owner-unresolved",
+		);
+		expect(groups).toHaveLength(1);
+		expect(groups[0]?.latestReasons.map((reason) => reason.subject)).toEqual([
+			"runtime-coordinator:retired",
+		]);
+	});
+
+	it("drops a pending re-park when the settle scope retires mid-await and records it (F2)", async () => {
+		const never = new Promise<CascadeRun>(() => {});
+		runtime.appendCascadePromise(
+			never,
+			runtime.captureSessionGeneration(),
+			path.join(env.tmpDir, "never.ts"),
+			"session",
+			secondary,
+		);
+		const settling = runtime.settleCascadeRuns(
+			0,
+			{ generation: runtime.captureSessionGeneration() },
+			secondary,
+		);
+		retireScope(secondary, "shutdown");
+		expect(await settling).toEqual({ settled: 0, timedOut: 1 });
+		const groups = getDegradationSummary().filter(
+			(group) => group.kind === "cascade-owner-unresolved",
+		);
+		expect(groups[0]?.latestReasons.map((reason) => reason.subject)).toEqual([
+			"runtime-coordinator:retired",
+		]);
+	});
+
+	it("fences a secondary turn-end settle with the secondary's scope, not the coordinator's (F8)", async () => {
+		const run = runFor(env.tmpDir, "fence-settle", "fence settle error");
+		const seen: number[] = [];
+		const origSettle = runtime.settleCascadeRuns.bind(runtime);
+		runtime.settleCascadeRuns = ((...args: Parameters<typeof origSettle>) => {
+			const generation = args[1]?.generation;
+			if (generation)
+				seen.push((generation as { scopeId?: number }).scopeId ?? 0);
+			return origSettle(...args);
+		}) as typeof runtime.settleCascadeRuns;
+		runtime.appendCascadePromise(
+			Promise.resolve(run),
+			runtime.captureSessionGeneration(),
+			run.filePath,
+			"session",
+			secondary,
+		);
+		const content = await endTurn("secondary");
+		expect(content).toContain("fence settle error");
+		expect(seen).toEqual([secondary.scopeId]);
+	});
+
+	it("clears a disposed scope's cascade cell before its binding is gone (F7)", () => {
+		const run = runFor(env.tmpDir, "disposed", "disposed error");
+		runtime.appendCascadeRun(run, secondary);
+		runtime.clearCascadeState(secondary);
+		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+		expect(_getOutstandingCascadeTouchesForTests()).toEqual([]);
+	});
+
+	it("fences a secondary turn-end consume with the secondary's scope across a primary reset (F8)", async () => {
+		const run = runFor(env.tmpDir, "fence-consume", "fence consume error");
+		runtime.appendCascadeRun(run, secondary);
+		const origSettle = runtime.settleCascadeRuns.bind(runtime);
+		runtime.settleCascadeRuns = (async (
+			...args: Parameters<typeof origSettle>
+		) => {
+			const result = await origSettle(...args);
+			runtime.resetForSession();
+			return result;
+		}) as typeof runtime.settleCascadeRuns;
+		const content = await endTurn("secondary");
+		expect(content).toContain("fence consume error");
 	});
 });

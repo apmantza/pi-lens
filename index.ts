@@ -936,6 +936,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 		// a repeat finds nothing left to clear.
 		injectionLedger.clearSession(member.sessionId);
 		if (!member.scope) return;
+		// #6296 F7: a disposed member's cascade cell dies with it, before the
+		// binding goes away and no id lookup can find the scope again.
+		runtime.clearCascadeState(member.scope);
 		if (liveSessionMembers.some(isLiveSessionMember)) unbindScope(member.scope);
 		else retireScope(member.scope, "disposed");
 	};
@@ -4304,7 +4307,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// #1443: the appended run outlives this turn's consumption —
 			// `beginTurn` carries it into the next turn_end exactly once instead
 			// of wiping it (which used to dead-end this whole delivery path).
-			if (run) runtime.appendCascadeRun(run);
+			// #6296 F1/F4: the run belongs to the scope that dispatched the
+			// touch, never the coordinator while that owner is live.
+			if (run) runtime.appendCascadeRun(run, neighbor.owner);
 		},
 		// #1444 (issue impact #2): the mirror case — the neighbour published
 		// CLEAN after the skipped in-lane wait. The in-lane path reconciles that

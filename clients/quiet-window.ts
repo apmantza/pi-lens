@@ -40,6 +40,7 @@ import { logLatency } from "./latency-logger.js";
 import { sampleProcesses } from "./resource-sampler.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
+import { liveSessionScopes, type SessionScope } from "./session-scope.js";
 import {
 	_resetQuietWindowEnabledForTests,
 	isQuietWindowEnabled,
@@ -225,9 +226,23 @@ export function registerBuiltinQuietWindowTasks(
 
 	registerQuietWindowTask("cascade_carry_over_settle", async (context) => {
 		const runtime = getRuntime();
-		await runtime.settleCascadeRuns(quietWindowWaitMs(), {
-			generation: context?.sessionGeneration,
-		});
+		const scopes = new Set<SessionScope>([
+			runtime.sessionScope,
+			...liveSessionScopes(),
+		]);
+		for (const scope of scopes) {
+			if (!scope.isLive()) continue;
+			await runtime.settleCascadeRuns(
+				quietWindowWaitMs(),
+				{
+					generation:
+						scope === runtime.sessionScope && context?.sessionGeneration
+							? context.sessionGeneration
+							: scope.capture(),
+				},
+				scope,
+			);
+		}
 	});
 
 	registerQuietWindowTask("instance_registry_heartbeat", async () => {

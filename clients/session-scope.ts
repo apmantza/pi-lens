@@ -459,6 +459,13 @@ export function scopeOfSession(key: string): SessionScope | undefined {
 	return sessionIndex().byKey.get(key);
 }
 
+/** Every live scope bound to a session key, deduplicated (#6296). */
+export function liveSessionScopes(): SessionScope[] {
+	const seen = new Set<Scope>();
+	for (const scope of sessionIndex().byKey.values()) seen.add(scope);
+	return [...seen];
+}
+
 /**
  * The scope a lineage handle captured, or `undefined` for a plain
  * `GenerationHandle` (a capture from a `GenerationSource`, not a session).

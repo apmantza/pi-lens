@@ -54,6 +54,7 @@ import { logLatency } from "../latency-logger.js";
 import { normalizeMapKey } from "../path-utils.js";
 import { registerQuietWindowTask } from "../quiet-window.js";
 import type { GenerationHandle } from "../generation-guard.js";
+import type { SessionScope } from "../session-scope.js";
 import type { LSPClientInfo, LSPDiagnostic } from "./client.js";
 import type { LSPService } from "./index.js";
 import { isTsgoLaunchVariant } from "./server-traits.js";
@@ -173,6 +174,8 @@ interface OutstandingTouch {
 	 * neighbor A's publish must not "prove" neighbor B clean (#240).
 	 */
 	touchedAt: number;
+	/** #6296: the session scope that dispatched the compute this touch belongs to. */
+	owner?: SessionScope;
 }
 
 // Keyed by normalized file path. A later touch for the same file simply
@@ -305,6 +308,7 @@ function readTouchedClient(
 		diagnosticCount: entry.diags.length,
 		publishedAt: entry.ts,
 		touchedAt: touch.touchedAt,
+		...(touch.owner ? { owner: touch.owner } : {}),
 		...(found && { diagnostics: entry.diags }),
 	};
 }
@@ -321,6 +325,7 @@ function deliverResolvedOutcome(
 	guard: DeliveryGuard | undefined,
 ): void {
 	try {
+		const writeGuard = o.owner ? o.owner.capture() : guard;
 		if (o.outcome === "resolved-found" && o.diagnostics?.length) {
 			const neighbor: ResolvedFoundNeighbor = {
 				filePath: o.filePath,
@@ -328,9 +333,10 @@ function deliverResolvedOutcome(
 				diagnostics: o.diagnostics,
 				...(o.publishedAt !== undefined ? { publishedAt: o.publishedAt } : {}),
 				...(o.touchedAt !== undefined ? { touchedAt: o.touchedAt } : {}),
+				...(o.owner ? { owner: o.owner } : {}),
 			};
 			const deliver = () => _reconcileOptions.onResolvedFound?.(neighbor);
-			if (guard) guard.guardedWrite(o.filePath, deliver);
+			if (writeGuard) writeGuard.guardedWrite(o.filePath, deliver);
 			else deliver();
 		} else if (o.outcome === "resolved-clean" && o.publishedAt != null) {
 			_reconcileOptions.onResolvedClean?.({
@@ -518,6 +524,8 @@ export interface ReconcileOutcome {
 	 * answered content could have been read. Set with `publishedAt`.
 	 */
 	touchedAt?: number;
+	/** #6296: the session scope that dispatched the touch's compute. */
+	owner?: SessionScope;
 }
 
 /**
@@ -568,6 +576,7 @@ export async function reconcileOutstandingCascadeTouches(
 					outcome: "unresolved",
 					unresolvedReason: spawned ? "server-mismatch" : "warm-miss",
 					ageMs,
+					...(touch.owner ? { owner: touch.owner } : {}),
 				});
 				continue;
 			}
@@ -583,6 +592,7 @@ export async function reconcileOutstandingCascadeTouches(
 					outcome: "unresolved",
 					unresolvedReason: entry ? "no-publish-since-touch" : "no-publish",
 					ageMs,
+					...(touch.owner ? { owner: touch.owner } : {}),
 				});
 				continue;
 			}
@@ -595,6 +605,7 @@ export async function reconcileOutstandingCascadeTouches(
 				diagnosticCount: entry.diags.length,
 				publishedAt: entry.ts,
 				touchedAt: touch.touchedAt,
+				...(touch.owner ? { owner: touch.owner } : {}),
 				// #1023: carry the diagnostics so the task can re-surface them.
 				...(found && { diagnostics: entry.diags }),
 			});
@@ -605,6 +616,7 @@ export async function reconcileOutstandingCascadeTouches(
 				outcome: "unresolved",
 				unresolvedReason: "error",
 				ageMs,
+				...(touch.owner ? { owner: touch.owner } : {}),
 			});
 			logLatency({
 				type: "phase",
@@ -634,6 +646,8 @@ export interface ResolvedFoundNeighbor {
 	publishedAt?: number;
 	/** #4495 round 3: the touch's pre-notify stamp, the run's read bound. */
 	touchedAt?: number;
+	/** #6296: the session scope that dispatched the touch's compute. */
+	owner?: SessionScope;
 }
 
 export interface CascadeTierReconcileOptions {
@@ -736,7 +750,7 @@ export function registerCascadeTierReconcileTask(
 				evicted: _evictedSinceLastSweep,
 				capacity: MAX_OUTSTANDING_TOUCHES,
 				maxAgeCapMs: OUTSTANDING_TOUCH_MAX_AGE_MS,
-				outcomes,
+				outcomes: outcomes.map(({ owner: _owner, ...rest }) => rest),
 			},
 		});
 		_expiredSinceLastSweep = 0;
