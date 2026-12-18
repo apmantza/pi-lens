@@ -4,4 +4,4 @@ audience: user
 area: tools
 ---
 
-- **Windows diagnostic notices now show native file paths.** The unavailable-language-server notice renders through the shared display-path module while internal diagnostic keys stay POSIX. (refs #6122)
+- **Windows diagnostic output now shows native file paths.** LSP missing-path notices, directory headers, finding locations, and lens diagnostics delta file headers render through the shared display-path module while internal diagnostic keys stay POSIX. (refs #6122)

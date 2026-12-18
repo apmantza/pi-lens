@@ -4,7 +4,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { gatedPromise } from "../support/fault-injection.js";
-import { removeTempDirSync } from "../clients/test-utils.js";
+import {
+	removeTempDirSync,
+	setupTestEnvironment,
+} from "../clients/test-utils.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 
 const mocked = vi.hoisted(() => ({
@@ -46,7 +49,11 @@ vi.mock("../../clients/widget-state.js", () => ({
 }));
 
 import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
-import { toDisplayPath, toPosix } from "../../clients/path-utils.js";
+import {
+	normalizeMapKey,
+	toDisplayPath,
+	toPosix,
+} from "../../clients/path-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
 import { type LSPServerInfo } from "../../clients/lsp/server.js";
@@ -169,6 +176,115 @@ describe("lsp_diagnostics tool", () => {
 			});
 		} finally {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
+
+	it("renders the missing-path message under its native display path on win32", async () => {
+		const env = setupTestEnvironment("pi-lens-lsp-diag-missing-win32-");
+		try {
+			const missing = path.join(env.tmpDir, "missing.ts");
+			await withPlatform("win32", async () => {
+				const result = (await createLspDiagnosticsTool().execute(
+					"diag-missing-win32",
+					{ path: missing, severity: "all" },
+					new AbortController().signal,
+					null,
+					{ cwd: env.tmpDir },
+				)) as any;
+				const text = String(result.content[0]?.text);
+
+				expect(text).toBe(
+					`Path not found: ${toDisplayPath(normalizeMapKey(missing))}`,
+				);
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("renders the clean directory header under its native display path on win32", async () => {
+		answerTouches();
+		const env = setupTestEnvironment("pi-lens-lsp-diag-dir-win32-clean-");
+		try {
+			const cleanDir = path.join(env.tmpDir, "clean");
+			fs.mkdirSync(cleanDir, { recursive: true });
+			fs.writeFileSync(path.join(cleanDir, "clean.ts"), "const value = 1;\n");
+			await withPlatform("win32", async () => {
+				const clean = (await createLspDiagnosticsTool().execute(
+					"diag-dir-win32-clean",
+					{ path: cleanDir, severity: "all", concurrency: 2 },
+					new AbortController().signal,
+					null,
+					{ cwd: env.tmpDir },
+				)) as any;
+				const cleanText = String(clean.content[0]?.text);
+				expect(clean.details?.totalDiagnostics).toBe(0);
+				expect(cleanText).toContain(
+					`Directory: ${toDisplayPath(normalizeMapKey(cleanDir))}`,
+				);
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("renders the findings directory header and finding path natively on win32", async () => {
+		answerTouches();
+		const env = setupTestEnvironment("pi-lens-lsp-diag-dir-win32-findings-");
+		try {
+			const mixedDir = path.join(env.tmpDir, "mixed");
+			fs.mkdirSync(path.join(mixedDir, "sub"), { recursive: true });
+			fs.writeFileSync(
+				path.join(mixedDir, "sub", "bad.ts"),
+				"const value: number = 'oops';\n",
+			);
+			await withPlatform("win32", async () => {
+				const mixed = (await createLspDiagnosticsTool().execute(
+					"diag-dir-win32-mixed",
+					{ path: mixedDir, severity: "all", concurrency: 2 },
+					new AbortController().signal,
+					null,
+					{ cwd: env.tmpDir },
+				)) as any;
+				const mixedText = String(mixed.content[0]?.text);
+				expect(mixed.details?.totalDiagnostics).toBeGreaterThan(0);
+				expect(mixedText).toContain(
+					`Directory: ${toDisplayPath(normalizeMapKey(mixedDir))}`,
+				);
+				expect(mixedText).toContain(`${toDisplayPath("sub/bad.ts")}:1:`);
+				expect(mixedText).not.toContain("sub/bad.ts:");
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("renders batch finding locations under their native display path on win32", async () => {
+		answerTouches();
+		const env = setupTestEnvironment("pi-lens-lsp-diag-batch-win32-");
+		try {
+			const file = path.join(env.tmpDir, "sub", "bad.ts");
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(file, "const value: number = 'oops';\n");
+			await withPlatform("win32", async () => {
+				const result = (await createLspDiagnosticsTool().execute(
+					"diag-batch-win32",
+					{ paths: [file], severity: "all" },
+					new AbortController().signal,
+					null,
+					{ cwd: env.tmpDir },
+				)) as any;
+				const text = String(result.content[0]?.text);
+
+				expect(text).toContain(`${toDisplayPath(normalizeMapKey(file))}:1:`);
+				expect(text).not.toContain(`${normalizeMapKey(file)}:1:`);
+				// Internal outcome keys stay POSIX.
+				expect(result.details?.outcomes?.[0]?.file).toBe(
+					toPosix(normalizeMapKey(file)),
+				);
+			});
+		} finally {
+			env.cleanup();
 		}
 	});
 

@@ -1441,7 +1441,7 @@ function getDeltaFileGroup(
 	let group = groups.get(key);
 	if (!group) {
 		group = {
-			rel: toProjectRelativePath(filePath, cwd),
+			rel: toDisplayPath(toProjectRelativePath(filePath, cwd)),
 			actionableLines: [],
 			qualityLines: [],
 			projectLines: [],

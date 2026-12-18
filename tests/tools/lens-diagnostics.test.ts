@@ -1020,6 +1020,34 @@ describe("lens_diagnostics mode=delta", () => {
 		});
 	});
 
+	it("renders delta file headers with native separators on win32", async () => {
+		const tool = makeTool({
+			"actionable-warnings": {
+				files: [
+					{
+						filePath: "/proj/src/foo.ts",
+						warnings: [
+							{
+								line: 1,
+								rule: "no-unused-vars",
+								tool: "eslint",
+								message: "x is unused",
+							},
+						],
+					},
+				],
+				summary: { warnings: 1 },
+			},
+		});
+		await withPlatform("win32", async () => {
+			const result = await run(tool, { mode: "delta" });
+			const text = String(result.content[0].text);
+
+			expect(text).toContain(`${toDisplayPath("src/foo.ts")}\n`);
+			expect(text).not.toContain("\nsrc/foo.ts\n");
+		});
+	});
+
 	it("formats actionable warnings from cache", async () => {
 		const tool = makeTool({
 			"actionable-warnings": {
