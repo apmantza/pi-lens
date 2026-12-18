@@ -388,6 +388,11 @@ describe("#6296 slice 2 turn state belongs to its session scope", () => {
 		expect(
 			cascadeCellFor(runtime.sessionScope, false)?.cutAdvisoryItems.size ?? 0,
 		).toBe(0);
+		expect(
+			getDegradationSummary()
+				.find((group) => group.kind === "cascade-cell-stale")
+				?.latestReasons.map((reason) => reason.subject),
+		).toContain(`${secondary.scopeId}:turn-end:${lane}`);
 	});
 
 	it("records an unresolvable turn-state owner at the coordinator fallback per site", () => {

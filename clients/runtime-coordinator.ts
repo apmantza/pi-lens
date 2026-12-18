@@ -404,6 +404,8 @@ export interface CascadeCell {
 export interface CascadeCapture {
 	readonly scope: SessionScope;
 	readonly cell: CascadeCell;
+	/** The scope's session-life handle at capture, so a stale capture names its retired drop through the generation guard. */
+	readonly life?: GenerationHandle;
 }
 
 const TURN_STATE_CELL = "turn-state";
@@ -1167,11 +1169,16 @@ export class RuntimeCoordinator {
 	 * lineage handle to one). Absent, this coordinator's own scope. A retired
 	 * owner is dropped with one record instead of landing in another session's
 	 * cell; the record's subject carries the site and cause, so one once-key
-	 * does not swallow another site's miss.
+	 * does not swallow another site's miss. A stale dispatch capture (retired
+	 * scope or replaced cell) drops with one record naming the lane when it
+	 * carries a payload: the generation guard's `runtime-session:turn-end:<lane>`
+	 * row for a retired scope, or the cascade cell guard's
+	 * `<scopeId>:turn-end:<lane>` row for a replaced cell.
 	 */
 	private turnStateCellFor(
 		owner: TurnStateOwner | undefined,
 		site: string,
+		dropped: { lane?: string; hasPayload: boolean } = { hasPayload: true },
 	): CascadeCell | undefined {
 		let scope: SessionScope | undefined;
 		if (owner === undefined) {
@@ -1179,10 +1186,32 @@ export class RuntimeCoordinator {
 		} else if ("role" in owner) {
 			scope = owner;
 		} else if ("cell" in owner) {
-			return owner.scope.isLive() &&
+			if (
+				owner.scope.isLive() &&
 				cascadeCellFor(owner.scope, false) === owner.cell
-				? owner.cell
-				: undefined;
+			)
+				return owner.cell;
+			if (dropped.hasPayload) {
+				const subject = dropped.lane
+					? `turn-end:${dropped.lane}`
+					: `${TURN_STATE_CELL}:${site}`;
+				if (!owner.scope.isLive()) {
+					// The generation guard owns the stale-write record; its subject is
+					// `runtime-session:<subject>`, as the #4161 suites assert.
+					if (owner.life) owner.life.guardedWrite(subject, () => undefined);
+					else
+						recordDegradationOnce({
+							kind: "session-scope-lookup-missed",
+							subject: `${TURN_STATE_CELL}:${site}:retired`,
+							reason: `a turn-state ${site} named a retired session scope, so it was dropped instead of landing in another session's turn state`,
+						});
+				} else {
+					// A live scope whose cell was swapped: the cascade cell guard owns
+					// the stale-cell record; its subject is `<scopeId>:<subject>`.
+					writeCascadeCell(owner, subject, () => {});
+				}
+			}
+			return undefined;
 		} else {
 			scope = scopeOfLineage(owner);
 		}
@@ -1609,7 +1638,7 @@ export class RuntimeCoordinator {
 			return undefined;
 		}
 		const cell = cascadeCellFor(scope, true);
-		return cell ? { scope, cell } : undefined;
+		return cell ? { scope, cell, life: scope.capture() } : undefined;
 	}
 
 	/** Capture the owner's cascade cell at dispatch (handler/turn entry). */
@@ -1812,7 +1841,10 @@ export class RuntimeCoordinator {
 		items: readonly unknown[],
 		owner?: TurnStateOwner,
 	): string[] {
-		const cell = this.turnStateCellFor(owner, "cut-advisory");
+		const cell = this.turnStateCellFor(owner, "cut-advisory", {
+			lane,
+			hasPayload: items.length > 0,
+		});
 		if (!cell) return [];
 		cell.cutAdvisoryItems.delete(lane);
 		if (items.length === 0) return [];
@@ -1821,7 +1853,14 @@ export class RuntimeCoordinator {
 
 	/** Remove and return a lane's parked items: they are offered once. */
 	takeCutAdvisoryItems<T>(lane: string, owner?: TurnStateOwner): T[] {
-		const cell = this.turnStateCellFor(owner, "cut-advisory");
+		const hasPayload =
+			owner !== undefined && "cell" in owner
+				? owner.cell.cutAdvisoryItems.has(lane)
+				: true;
+		const cell = this.turnStateCellFor(owner, "cut-advisory", {
+			lane,
+			hasPayload,
+		});
 		if (!cell) return [];
 		const items = cell.cutAdvisoryItems.get(lane);
 		cell.cutAdvisoryItems.delete(lane);
