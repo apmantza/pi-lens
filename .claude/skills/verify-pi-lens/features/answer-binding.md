@@ -9,20 +9,27 @@ Scenario: `scripts/scenarios/lsp-answer-binding.mjs`.
 
 - A receipt answers no send made after it arrived (tinymist publishes a
   didOpen up to three times, the last about 380 ms later).
-- An in-order send is never credited as lost at the wait budget; an answer
-  slower than the next send reads unconfirmed.
-- A version-less receipt pairs to the send ordinal current when it arrives; an
+- An in-order send is never credited as lost at the wait budget. A
+  version-less receipt pairs to the send ordinal current when it arrives; an
   older owed send stays unanswered without making the receipt unattributed.
+  A late answer arriving after a later send therefore pairs to that later send
+  and can settle it: the `BacklogBurst` residual, an earlier edit's answer
+  arriving after the touch send settling the touch.
+- Only a receipt stored before a later send (a preserved older pairing) or a
+  declared out-of-order or republish mark reads unattributed.
 - A finding whose send binding is unattributed is listed but settles no wait,
   and a refused empty answer does not clear the silence check.
 
 ## How to get to it (user POV)
 
 An agent writes a file whose check takes longer than the wait (a large typst
-or markdown document), then writes it again. No check reads "confirmed
-clean" for dirty bytes, and an earlier write's finding never settles a later
-check's wait; it may stay listed while that check reads "check timed out",
-the safe verdict (I1).
+or markdown document), then writes it again. On the current-answer paths no
+check reads "confirmed clean" for dirty bytes, and an unattributed earlier
+write's finding never settles a later check's wait; it may stay listed while
+that check reads "check timed out", the safe verdict (I1). A version-less
+answer arriving after the later send pairs to that send (the `BacklogBurst`
+residual), so an earlier edit's late answer can settle the later check; only a
+preserved older receipt or a declared mark reads unattributed.
 
 ## Driving it with the MCP layer
 

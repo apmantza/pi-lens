@@ -111,6 +111,7 @@ the counterexample.
 | `BacklogFencedCoalesce` | pass (#6230) | pass | 330 | |
 | `BacklogCoalesceSettles` | violated NeverSettledClean (witness) | violated NeverSettledClean | 231 | |
 | `MutBacklogOff` | violated FreshClean | violated FreshClean | 188 | |
+| `MutBacklogFindingSettles` | violated FreshFinding | violated FreshFinding | 214 | |
 
 Every `Fence = TRUE` config sets `ReplyFirst = TRUE`; the others set it
 `FALSE` (it only restricts the server, so their verdicts are unchanged).
@@ -289,9 +290,13 @@ timer re-checks `answerStored`). `Backlog = TRUE` models that: `sentC` and
   fence drops the pre-reply publishes, so only the coalesced touch-content
   answer arrives.
 - `MutBacklogFindingSettles` (the pre-L2 I1 shortcut) violates `FreshFinding`:
-  the earlier edit's finding settles the touch (under arrival pairing its
-  late publish pairs to the touch send; a preserved pre-send pairing also
-  reaches the mutant).
+  with `Preserve = TRUE` and `Fence = TRUE` a pre-send finding survives in the
+  debounce timer, and the touch send makes its paired send older, so it reads
+  unattributed. The as-built rule (`Mutant = "none"`) passes `FreshFinding`
+  (475 distinct states); `findingSettles` lets that unattributed finding settle
+  the touch and violates it (214 distinct states). The arrival-pairing
+  `FreshFinding` residual stays in `BacklogBurst`'s invariant list: an earlier
+  edit's finding arriving after the touch send pairs to the touch send.
 - Residual, still `UnfencedVersionless`: a server that may publish again for
   content it already answered (`OncePerRead = FALSE`) defeats the binding.
   The model's other configs keep that server, so their verdicts are

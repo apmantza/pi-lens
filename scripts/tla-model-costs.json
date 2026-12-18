@@ -1414,7 +1414,7 @@
     "formal/lsp-diagnostics-freshness/FenceLate.cfg": 1009,
     "formal/lsp-diagnostics-freshness/FenceNoClear.cfg": 5518,
     "formal/lsp-diagnostics-freshness/FenceSkipped.cfg": 2702,
-    "formal/lsp-diagnostics-freshness/MutBacklogFindingSettles.cfg": 144,
+    "formal/lsp-diagnostics-freshness/MutBacklogFindingSettles.cfg": 214,
     "formal/lsp-diagnostics-freshness/MutBacklogOff.cfg": 188,
     "formal/lsp-diagnostics-freshness/MutDeclinedPrimaryFallbackAlways.cfg": 5,
     "formal/lsp-diagnostics-freshness/MutDeclinedPrimaryFallbackClean.cfg": 12,
