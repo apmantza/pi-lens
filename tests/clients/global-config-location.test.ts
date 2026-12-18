@@ -23,6 +23,7 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
+import { toPosix } from "../../clients/path-utils.js";
 import { removeTempDirSync } from "./test-utils.js";
 import { useConfigPath } from "../support/global-config.js";
 
@@ -72,6 +73,18 @@ function writeLegacyConfig(home: string): string {
 	fs.mkdirSync(path.join(home, ".pi-lens"), { recursive: true });
 	fs.writeFileSync(path.join(home, ".pi-lens", "config.json"), "{}");
 	return path.join(home, ".pi-lens", "config.json");
+}
+
+/**
+ * Build a stat failure that exists on both POSIX and Windows: a
+ * self-referential symlink. A file where a directory belongs fails with
+ * ENOTDIR on POSIX but ENOENT on Windows, which the resolver honestly reads
+ * as absent; the symlink loop fails with a non-ENOENT errno on both, driving
+ * the production probe-error retention path.
+ */
+function writeSelfReferentialSymlink(filePath: string): void {
+	fs.mkdirSync(path.dirname(filePath), { recursive: true });
+	fs.symlinkSync(path.basename(filePath), filePath, "file");
 }
 
 function agentDirFixture(home: string): {
@@ -187,12 +200,14 @@ describe("global config location resolution", () => {
 		);
 		expect(group?.count).toBe(1);
 		// The ledger keeps the first 200 characters of a field, so the expected
-		// values are the stored forms (#6040).
+		// values are the stored forms (#6040). The subject is the posix path
+		// identity; the user-facing reason may render it natively, so fold the
+		// spelling before comparing.
 		expect(group?.latestReasons[0]?.subject).toBe(
-			truncateForLedger(legacyPath),
+			truncateForLedger(toPosix(legacyPath)),
 		);
-		expect(group?.latestReasons[0]?.reason).toContain(
-			truncateForLedger(`shadowed global config ${globalConfigPath}`),
+		expect(toPosix(group?.latestReasons[0]?.reason ?? "")).toContain(
+			truncateForLedger(`shadowed global config ${toPosix(globalConfigPath)}`),
 		);
 		expect(fs.existsSync(path.join(maintainerHome, ".pi-lens"))).toBe(
 			realHomeConfigBefore,
@@ -227,12 +242,14 @@ describe("global config location resolution", () => {
 		expect(group?.count).toBe(1);
 		expect(group?.latestReasons[0]?.subject).toBe(
 			truncateForLedger(
-				fs.realpathSync(path.join(realHome, ".pi-lens", "config.json")),
+				toPosix(
+					fs.realpathSync(path.join(realHome, ".pi-lens", "config.json")),
+				),
 			),
 		);
-		expect(group?.latestReasons[0]?.reason).toContain(
+		expect(toPosix(group?.latestReasons[0]?.reason ?? "")).toContain(
 			truncateForLedger(
-				`shadowed global config ${fs.realpathSync(path.join(realAgent, "extensions", "pi-lens.json"))}`,
+				`shadowed global config ${toPosix(fs.realpathSync(path.join(realAgent, "extensions", "pi-lens.json")))}`,
 			),
 		);
 		expect(group?.latestReasons[0]?.reason).not.toContain("home-alias");
@@ -325,10 +342,12 @@ describe("degraded global config reads are retained and reported (#3251 review H
 	it("a legacy probe failure does NOT silently select an existing agent-dir config", () => {
 		const home = makeTempHome();
 		adoptHomeEnv(home);
-		// The reviewer's exact probe: `home/.pi-lens` is a FILE, so the legacy
-		// probe (statSync) fails with ENOTDIR, while the agent-dir config
-		// EXISTS and would silently take over under absorb-as-absent semantics.
-		fs.writeFileSync(path.join(home, ".pi-lens"), "not a directory");
+		// The reviewer's exact probe: the legacy config path is unstatable, so
+		// the legacy probe (statSync) fails, while the agent-dir config EXISTS
+		// and would silently take over under absorb-as-absent semantics. The
+		// fixture uses a self-referential symlink because a file at
+		// `home/.pi-lens` produces ENOTDIR on POSIX but ENOENT on Windows.
+		writeSelfReferentialSymlink(path.join(home, ".pi-lens", "config.json"));
 		const { globalConfigPath } = agentDirFixture(home);
 		fs.mkdirSync(path.dirname(globalConfigPath), { recursive: true });
 		fs.writeFileSync(
@@ -361,15 +380,15 @@ describe("degraded global config reads are retained and reported (#3251 review H
 			truncateForLedger(path.join(home, ".pi-lens", "config.json")),
 		);
 		// The reason names the error CLASS, never the message (#2431/#2451):
-		// statSync's ENOTDIR is a plain Error, so the class is "Error".
+		// statSync's ELOOP is a plain Error, so the class is "Error".
 		expect(group?.latestReasons[0]?.reason).toContain("(Error)");
 	});
 
 	it("keeps the fixed probe diagnostic with a 200-character path (#3704/#3696)", () => {
-		const home = path.join(makeTempHome(), `home-${"x".repeat(180)}`);
+		const home = path.join(makeTempHome(), `home-${"x".repeat(150)}`);
 		fs.mkdirSync(home, { recursive: true });
 		adoptHomeEnv(home);
-		fs.writeFileSync(path.join(home, ".pi-lens"), "not a directory");
+		writeSelfReferentialSymlink(path.join(home, ".pi-lens", "config.json"));
 		resetGlobalConfigLocationCache();
 
 		loadPiLensGlobalConfig();
@@ -385,11 +404,14 @@ describe("degraded global config reads are retained and reported (#3251 review H
 	it("an agent-dir probe failure retains the agent identity rather than falling to the canonical default", () => {
 		const home = makeTempHome();
 		adoptHomeEnv(home);
-		// `home/agent` is a FILE: the agent-dir path is unstatable (ENOTDIR),
-		// while the legacy probe answers clean-absent. The agent identity is
-		// retained; the read of it reports the failure.
-		fs.writeFileSync(path.join(home, "agent"), "not a directory");
-		process.env.PI_CODING_AGENT_DIR = path.join(home, "agent");
+		// The agent-dir path is unstatable (self-referential symlink), while
+		// the legacy probe answers clean-absent. The agent identity is retained;
+		// the read of it reports the failure.
+		const agentDir = path.join(home, "agent");
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		writeSelfReferentialSymlink(
+			path.join(agentDir, "extensions", "pi-lens.json"),
+		);
 		resetGlobalConfigLocationCache();
 
 		expect(resolveGlobalConfigLocation()).toEqual({
@@ -412,7 +434,7 @@ describe("degraded global config reads are retained and reported (#3251 review H
 			truncateForLedger(path.join(home, "agent", "extensions", "pi-lens.json")),
 		);
 		// The reason names the error CLASS, never the message (#2431/#2451):
-		// statSync's ENOTDIR is a plain Error, so the class is "Error".
+		// statSync's ELOOP is a plain Error, so the class is "Error".
 		expect(group?.latestReasons[0]?.reason).toContain("(Error)");
 	});
 
