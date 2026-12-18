@@ -450,7 +450,9 @@ function readHistory(file) {
 
 function serializeDay(day) {
 	const tests = {};
-	for (const file of [...day.tests.keys()].sort()) {
+	for (const file of [...day.tests.keys()].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	)) {
 		const entry = day.tests.get(file);
 		tests[file] = {
 			runs: entry.runs,
@@ -467,7 +469,9 @@ function serializeDay(day) {
 		lane: day.lane,
 		newestRecordedAt: day.newestRecordedAt,
 		heads: day.heads,
-		parts: [...day.parts].sort(),
+		parts: [...day.parts].sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		),
 		tests,
 	});
 }
@@ -514,7 +518,9 @@ function summarize(days) {
 			}
 		}
 	}
-	const files = [...perFile.keys()].sort();
+	const files = [...perFile.keys()].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 	return {
 		rowCount,
 		files: files.map((file) => {
@@ -537,7 +543,9 @@ function summarize(days) {
 				flake: acc.passHeads.has(headSha),
 			}));
 		}),
-		heads: [...allHeads].sort(),
+		heads: [...allHeads].sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		),
 	};
 }
 

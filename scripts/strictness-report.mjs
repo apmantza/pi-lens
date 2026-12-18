@@ -83,7 +83,9 @@ function table(summary) {
 		summary.flatMap(({ counts }) => Object.keys(counts)),
 	);
 	const rows = [...directories]
-		.sort()
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		)
 		.map(
 			(directory) =>
 				`| ${directory} | ${summary[0].counts[directory] ?? 0} | ${summary[1].counts[directory] ?? 0} |`,

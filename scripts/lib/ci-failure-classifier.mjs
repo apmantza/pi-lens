@@ -336,8 +336,9 @@ function findNetworkUnreachableEvidence(log) {
 			return { family: "npm-net", text: netMatch[0].trim() };
 		}
 	}
-	for (const infraLine of log.matchAll(CI_INFRA_LINE)) {
-		return { family: "ci-infra", text: infraLine[0].trim() };
+	const infraMatch = log.match(CI_INFRA_LINE);
+	if (infraMatch) {
+		return { family: "ci-infra", text: infraMatch[0].trim() };
 	}
 	const retryMatch = NPM_RETRY_ATTEMPT_LINE.exec(log);
 	if (retryMatch) {

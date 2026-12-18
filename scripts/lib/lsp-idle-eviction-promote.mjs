@@ -135,7 +135,9 @@ export function selectPromotions(state, hold, rows) {
 	const qualified = new Set(rows.filter(qualifies).map((row) => row.serverId));
 	const promote = [];
 	const skipped = [];
-	for (const serverId of Object.keys(state).sort()) {
+	for (const serverId of Object.keys(state).sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	)) {
 		const entry = state[serverId];
 		const nights = entry.nights;
 		if (!isSettledPair(entry)) {
@@ -393,7 +395,9 @@ export function planPromotions({
 	if (!hold) {
 		return none(
 			Object.keys(state)
-				.sort()
+				.sort((a, b) =>
+					String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+				)
 				.map((serverId) => ({
 					serverId,
 					reason:
@@ -522,7 +526,9 @@ export function renderPromotionBody(promoted, skipped, runUrl) {
 		trailer: [
 			`<!-- idle-evict-set: ${promoted
 				.map((p) => p.serverId)
-				.sort()
+				.sort((a, b) =>
+					String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+				)
 				.join(",")} -->`,
 		],
 	});

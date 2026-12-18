@@ -82,7 +82,10 @@ export function main(
 		);
 		return 1;
 	}
-	writeFileSync(skipFile, `${[...skipped].sort().join("\n")}\n`);
+	writeFileSync(
+		skipFile,
+		`${[...skipped].sort((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)).join("\n")}\n`,
+	);
 	const json = flag("--json");
 	if (json !== undefined)
 		writeFileSync(json, `${JSON.stringify(counts, null, 2)}\n`);

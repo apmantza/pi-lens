@@ -305,7 +305,9 @@ export function redSetMarker(red, day) {
 		.update(
 			red
 				.map((job) => job.name)
-				.sort()
+				.sort((a, b) =>
+					String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+				)
 				.join("\n"),
 		)
 		.digest("hex")

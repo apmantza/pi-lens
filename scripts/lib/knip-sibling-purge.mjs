@@ -91,5 +91,7 @@ export function purgeCompiledSiblings(repoRoot, deps = {}) {
 			purged.push(jsRelPath);
 		}
 	}
-	return purged.sort();
+	return purged.sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }

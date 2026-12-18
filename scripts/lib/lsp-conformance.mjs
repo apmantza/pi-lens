@@ -1428,7 +1428,11 @@ export function classifySaveAfterChangeOrder(
 	// handled before the change applies the range to the wrong text, which
 	// gives other starts.
 	const distinct = (p) =>
-		JSON.stringify([...new Set(p.ranges.map(String))].sort());
+		JSON.stringify(
+			[...new Set(p.ranges.map(String))].sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			),
+		);
 	const sameStarts = distinct(settled) === distinct(expected);
 	// r3 V1: a duplicate judges no set, so `sameSet` carries nothing for the
 	// didSaveOvertakesChange subject to read.

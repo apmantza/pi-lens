@@ -537,7 +537,12 @@ export function judgeCensus({
 			}
 		}
 	const members = [...found.values()].flat();
-	const base = { members, stale: stale.sort() };
+	const base = {
+		members,
+		stale: stale.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		),
+	};
 	if (red) return { code: 1, kind: "red", ...base, lines };
 	if (unproven) return { code: 3, kind: "unproven", ...base, lines };
 	const total = new Set(census.flatMap((record) => record.files)).size;

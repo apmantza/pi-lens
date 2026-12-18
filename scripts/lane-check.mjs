@@ -113,7 +113,9 @@ function governanceFiles(root) {
 			...listing("tests/clients", (name) => words.test(name)),
 			...listing("tests/config", () => true),
 		]),
-	].sort();
+	].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 const git = (root, args) =>
@@ -184,7 +186,9 @@ export function main(argv = process.argv.slice(2)) {
 		unproven(`could not compute the changed set against ${BASE}`);
 	const changed = [
 		...new Set([...(committed ?? []), ...(uncommitted ?? [])]),
-	].sort();
+	].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 
 	const targeted = run(root, process.execPath, [
 		"scripts/pre-push-targeted-tests.mjs",

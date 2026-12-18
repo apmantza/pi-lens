@@ -122,7 +122,9 @@ for (const fx of fixtures) {
 // #4512: what each server ran (version, install source), read after the
 // installs above.
 const provenance = await resolveFixtureProvenance(fixtures, installer);
-for (const [lang, p] of [...provenance].sort())
+for (const [lang, p] of [...provenance].sort((a, b) =>
+	String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+))
 	console.error(`[${lang}] install=${p.install} version=${p.version ?? "—"}`);
 
 console.log("\nDiagnostic-mode matrix (affirmative-clean-signal first cut)\n");

@@ -48,5 +48,7 @@ export function walkFiles(root, accept, onVanishedDirectory) {
 			return accept(entry, entryPath) ? [entryPath] : [];
 		});
 	};
-	return walk(root).sort();
+	return walk(root).sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }

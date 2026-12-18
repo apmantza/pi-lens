@@ -77,7 +77,9 @@ for (const d of allDiagnostics) {
 	byRule.get(rule).push(d);
 }
 
-for (const [rule, diags] of [...byRule.entries()].sort()) {
+for (const [rule, diags] of [...byRule.entries()].sort((a, b) =>
+	String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+)) {
 	console.log(`\n── ${rule} (${diags.length}) ──`);
 	for (const d of diags.sort((a, b) =>
 		a.filePath + a.line < b.filePath + b.line ? -1 : 1,
