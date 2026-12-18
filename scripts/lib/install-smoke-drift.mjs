@@ -212,7 +212,6 @@ const OK_JOB_CONCLUSIONS = /** @type {const} */ (["success", "skipped"]);
  * @property {string | null | undefined} conclusion
  * @property {number} steps  how many steps the job reported (0 = never started)
  * @property {readonly string[]} labels  the runner labels the job asked for
- * @property {boolean} [noRunner]  #6284 no-runner evidence confirmed the cancel
  */
 
 /**
@@ -239,7 +238,7 @@ export function isUnacquiredMacosLeg(job) {
  *
  * @param {RunJob[]} jobs
  * @param {string | null | undefined} runConclusion
- * @returns {{ name: string, conclusion: string, unacquired: boolean, capacityCancel: boolean }[]}
+ * @returns {{ name: string, conclusion: string, unacquired: boolean }[]}
  */
 export function redJobs(jobs, runConclusion) {
 	const red = jobs
@@ -257,17 +256,11 @@ export function redJobs(jobs, runConclusion) {
 			name: job.name,
 			conclusion: String(job.conclusion),
 			unacquired: isUnacquiredMacosLeg(job),
-			capacityCancel: isUnacquiredMacosLeg(job) && job.noRunner === true,
 		}));
 	if (red.length > 0) return red;
 	if (!jobs.some((job) => job.conclusion === "success")) {
 		return [
-			{
-				name: "(no job succeeded)",
-				conclusion: "none",
-				unacquired: false,
-				capacityCancel: false,
-			},
+			{ name: "(no job succeeded)", conclusion: "none", unacquired: false },
 		];
 	}
 	if (runConclusion !== "success") {
@@ -276,7 +269,6 @@ export function redJobs(jobs, runConclusion) {
 				name: `(run concluded ${String(runConclusion)}, no red job)`,
 				conclusion: String(runConclusion),
 				unacquired: false,
-				capacityCancel: false,
 			},
 		];
 	}
