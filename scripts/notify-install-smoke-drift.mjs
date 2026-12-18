@@ -94,8 +94,13 @@ const STEP_NAMES = /** @type {const} */ ([
 const argv = process.argv.slice(2);
 const dryRun = argv.includes("--dry-run");
 
-function gh(args) {
-	return execFileSync("gh", args, { encoding: "utf8" });
+function gh(args, { timeoutMs } = {}) {
+	const options = { encoding: "utf8" };
+	if (timeoutMs) {
+		options.timeout = timeoutMs;
+		options.killSignal = "SIGTERM";
+	}
+	return execFileSync("gh", args, options);
 }
 
 /**
@@ -371,10 +376,12 @@ function noRunnerStreak(
  * `--run <id> --attempt <n> --workflow <name> --conclusion <c> [--started <iso>]`
  * (#6238, #6293): judge a finished SCHEDULED run of the named workflow (any
  * workflow `.github/workflows/install-smoke-notify.yml` lists) from its job
- * conclusions, the mode that file calls. Returns the exit code. Unlike the
- * step-outcome mode, failing to read or write is the verdict here (nothing
- * else reports a run this notifier could not judge), so it exits 1 and the
- * notify run itself goes red.
+ * conclusions, the mode that file calls. `--started` is the run's creation
+ * time (`workflow_run.created_at`), the same basis history uses for
+ * `createdAt`; `run_started_at` resets on a rerun and shifts the day. Returns
+ * the exit code. Unlike the step-outcome mode, failing to read or write is
+ * the verdict here (nothing else reports a run this notifier could not
+ * judge), so it exits 1 and the notify run itself goes red.
  */
 function mainRun(env) {
 	const runId = flagValue("--run");
@@ -393,8 +400,8 @@ function mainRun(env) {
 		);
 		return 1;
 	}
-	const started = Date.parse(flagValue("--started") ?? "");
-	const day = new Date(Number.isNaN(started) ? Date.now() : started)
+	const createdAt = Date.parse(flagValue("--started") ?? "");
+	const day = new Date(Number.isNaN(createdAt) ? Date.now() : createdAt)
 		.toISOString()
 		.slice(0, 10);
 	const runUrl = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${repo}/actions/runs/${runId}`;
@@ -438,6 +445,16 @@ function mainRun(env) {
 	if (action === "retry") {
 		try {
 			gh(["run", "rerun", runId, "--failed", "--repo", repo]);
+		} catch (e) {
+			// A retry that never started must not swallow the notice: no second
+			// attempt will exist to report this run.
+			console.log(
+				`::warning::[notify-install-smoke-drift] rerun of ${runId} failed (${e?.message ?? e}); filing the notice instead.`,
+			);
+			action = "file-or-refresh";
+			capacityOnly = false;
+		}
+		if (action === "retry") {
 			if (capacityOnly) {
 				appendSummary(
 					env,
@@ -448,14 +465,6 @@ function mainRun(env) {
 				`[notify-install-smoke-drift] run ${runId}: every red job is a macOS leg that never got a runner (${names}); reran the failed jobs once, no notice yet.`,
 			);
 			return 0;
-		} catch (e) {
-			// A retry that never started must not swallow the notice: no second
-			// attempt will exist to report this run.
-			console.log(
-				`::warning::[notify-install-smoke-drift] rerun of ${runId} failed (${e?.message ?? e}); filing the notice instead.`,
-			);
-			action = "file-or-refresh";
-			capacityOnly = false;
 		}
 	}
 
@@ -497,10 +506,6 @@ function mainRun(env) {
 				);
 				return 0;
 			}
-			appendSummary(
-				env,
-				`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); notice filed (${escalated.map((job) => `${job.name} on ${job.days.join(", ")}`).join("; ")}).`,
-			);
 			opts.escalated = escalated;
 		}
 	}
@@ -520,6 +525,12 @@ function mainRun(env) {
 			unchangedMarker: redSetMarker(red, day),
 			gh,
 		});
+		if (opts.escalated && opts.escalated.length > 0) {
+			appendSummary(
+				env,
+				`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); notice filed (${opts.escalated.map((job) => `${job.name} on ${job.days.join(", ")}`).join("; ")}).`,
+			);
+		}
 		const issue = result.issueNumber ? ` #${result.issueNumber}` : "";
 		console.log(
 			`[notify-install-smoke-drift] red set (${names}): tracking issue ${result.action}${issue}.`,

@@ -190,7 +190,7 @@ describe("install-smoke-notify.yml (#6238)", () => {
 
 	// Recurrence: an argument dropped here reaches the notifier as a missing
 	// value; the attempt decides the retry, the conclusion decides the close.
-	it("hands the notifier the run id, attempt, workflow name, conclusion and start day through env, not inline", () => {
+	it("hands the notifier the run id, attempt, workflow name, conclusion and creation day through env, not inline", () => {
 		const step = job?.steps?.find((s) =>
 			s.run?.includes("notify-install-smoke-drift.mjs"),
 		);
@@ -205,13 +205,15 @@ describe("install-smoke-notify.yml (#6238)", () => {
 			RUN_ATTEMPT: "${{ github.event.workflow_run.run_attempt }}",
 			RUN_WORKFLOW: "${{ github.event.workflow_run.name }}",
 			RUN_CONCLUSION: "${{ github.event.workflow_run.conclusion }}",
-			RUN_STARTED_AT: "${{ github.event.workflow_run.run_started_at }}",
+			RUN_CREATED_AT: "${{ github.event.workflow_run.created_at }}",
 		});
+		expect(step?.env).not.toHaveProperty("RUN_STARTED_AT");
 		for (const name of [
 			"RUN_ID",
 			"RUN_ATTEMPT",
 			"RUN_WORKFLOW",
 			"RUN_CONCLUSION",
+			"RUN_CREATED_AT",
 		]) {
 			expect(step?.run).toContain(`"$${name}"`);
 		}

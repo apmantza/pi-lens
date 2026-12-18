@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 const REPO_ROOT = path.resolve(
@@ -446,6 +446,8 @@ type RunStub = {
 	failAnnotations?: boolean;
 	failAnnotationsFor?: Array<number | string>;
 	failRerun?: boolean;
+	failIssueCreate?: boolean;
+	slowAnnotationsMs?: number;
 };
 
 function stubRunGh(root: string, cfg: RunStub) {
@@ -474,6 +476,7 @@ function stubRunGh(root: string, cfg: RunStub) {
 			`  if (path.includes("/annotations")) {`,
 			`    const id = path.match(/check-runs\\/(\\d+)\\/annotations/)?.[1];`,
 			`    if (cfg.failAnnotations || (cfg.failAnnotationsFor ?? []).some((bad) => String(bad) === id)) { console.error("HTTP 502"); process.exit(1); }`,
+			`    if (cfg.slowAnnotationsMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, cfg.slowAnnotationsMs);`,
 			`    console.log(JSON.stringify(annotations(findJob(id))));`,
 			`  } else if (path.includes("/actions/jobs/")) {`,
 			`    const id = path.match(/actions\\/jobs\\/(\\d+)/)?.[1];`,
@@ -495,6 +498,9 @@ function stubRunGh(root: string, cfg: RunStub) {
 			`  const search = args[args.indexOf("--search") + 1] ?? "";`,
 			`  const blind = !search.startsWith('"') && /\\(\\w+\\): /.test(search);`,
 			`  console.log(JSON.stringify(blind ? [] : (cfg.issues ?? [])));`,
+			`} else if (args[0] === "issue" && args[1] === "create") {`,
+			`  if (cfg.failIssueCreate) { console.error("HTTP 500"); process.exit(1); }`,
+			`  console.log("ok");`,
 			`} else console.log("ok");`,
 			"",
 		].join("\n"),
@@ -522,6 +528,8 @@ function runScheduled(
 		workflow?: string | null;
 		extra?: string[];
 		summary?: boolean;
+		summaryAsDirectory?: boolean;
+		env?: Record<string, string>;
 	} = {},
 ): RunOutcome {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-run-gh-"));
@@ -544,7 +552,9 @@ function runScheduled(
 	let status = 0;
 	let stdout = "";
 	let stderr = "";
-	const summaryPath = path.join(root, "summary.md");
+	const summaryPath = opts.summaryAsDirectory
+		? root
+		: path.join(root, "summary.md");
 	if (opts.summary) fs.writeFileSync(summaryPath, "");
 	try {
 		stdout = runReal(
@@ -552,7 +562,10 @@ function runScheduled(
 			{
 				GITHUB_REPOSITORY: "apmantza/pi-lens",
 				TMPDIR: root,
-				...(opts.summary ? { GITHUB_STEP_SUMMARY: summaryPath } : {}),
+				...(opts.summary || opts.summaryAsDirectory
+					? { GITHUB_STEP_SUMMARY: summaryPath }
+					: {}),
+				...opts.env,
 			},
 			argv,
 		);
@@ -1051,7 +1064,7 @@ describe("notify-install-smoke-drift.mjs capacity cancels (#6238 remainder)", ()
 			{ jobs: recorded.jobs, annotations: recorded.annotations },
 			{
 				attempt: 3,
-				started: "2026-12-17T08:30:26Z",
+				started: "2026-12-16T16:36:03Z",
 				summary: true,
 			},
 		);
@@ -1289,6 +1302,138 @@ describe("notify-install-smoke-drift.mjs capacity cancels (#6238 remainder)", ()
 		);
 		expect(verbs(out.calls)).toEqual(NONE);
 		expect(out.summary).toContain("below 3 consecutive days");
+	});
+
+	it("aborts a stalled no-runner annotation read at the shared 60s timeout and files the ordinary notice", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-timeout-"));
+		tempDirs.push(root);
+		const preload = path.join(root, "gh-timeout-probe.mjs");
+		const optionsLog = path.join(root, "gh-options.jsonl");
+		fs.writeFileSync(
+			preload,
+			[
+				`import { appendFileSync } from "node:fs";`,
+				`import { syncBuiltinESMExports } from "node:module";`,
+				`import childProcess from "node:child_process";`,
+				`const original = childProcess.execFileSync;`,
+				`childProcess.execFileSync = function (file, args, options) {`,
+				`  const annotations = Array.isArray(args) && args.some((a) => String(a).includes("/annotations"));`,
+				`  if (file === "gh" && annotations && options && typeof options.timeout === "number") {`,
+				`    appendFileSync(process.env.NOTIFY_GH_OPTIONS_LOG, JSON.stringify({ timeout: options.timeout, killSignal: options.killSignal }) + "\\n");`,
+				`    options = { ...options, timeout: 250 };`,
+				`  }`,
+				`  return original.call(this, file, args, options);`,
+				`};`,
+				`syncBuiltinESMExports();`,
+				"",
+			].join("\n"),
+		);
+		const out = runScheduled(
+			{
+				jobs: [ok("a"), unacquired("macos-latest · yarn")],
+				slowAnnotationsMs: 1500,
+			},
+			{
+				attempt: 2,
+				env: {
+					NODE_OPTIONS: `--import ${pathToFileURL(preload).href}`,
+					NOTIFY_GH_OPTIONS_LOG: optionsLog,
+				},
+			},
+		);
+		expect(verbs(out.calls)).toEqual(["issue create"]);
+		expect(out.stdout).toContain("treating the set as an ordinary red notice");
+		expect(fs.existsSync(optionsLog)).toBe(true);
+		const seen = fs
+			.readFileSync(optionsLog, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		expect(seen[0]).toEqual({ timeout: 60_000, killSignal: "SIGTERM" });
+	});
+
+	it("a cross-midnight rerun uses the run creation day, not the rerun start day", () => {
+		const leg = "macos-latest · yarn";
+		const dayJobs = () => [ok("ubuntu-latest · npm"), unacquired(leg)];
+		const out = runScheduled(
+			{
+				jobs: dayJobs(),
+				history: [
+					{
+						databaseId: 7501,
+						createdAt: "2026-12-14T00:11:00Z",
+						attempt: 1,
+						conclusion: "failure",
+						jobs: dayJobs(),
+					},
+					{
+						databaseId: 7502,
+						createdAt: "2026-12-13T00:11:00Z",
+						attempt: 1,
+						conclusion: "failure",
+						jobs: dayJobs(),
+					},
+				],
+			},
+			{
+				attempt: 2,
+				started: "2026-12-15T23:50:00Z",
+				summary: true,
+			},
+		);
+		expect(verbs(out.calls)).toEqual(["issue create"]);
+		const create = out.calls.find((c) => c.args[1] === "create");
+		expect(create?.body).toContain(
+			`${leg}: 2026-12-13, 2026-12-14, 2026-12-15`,
+		);
+		expect(out.summary).toContain("notice filed");
+	});
+
+	it("a summary write failure after an accepted rerun does not file a notice", () => {
+		const out = runScheduled(
+			{ jobs: [ok("a"), unacquired("macos-latest · npm")] },
+			{ attempt: 1, summaryAsDirectory: true },
+		);
+		expect(verbs(out.calls)).toEqual(["run rerun"]);
+		expect(out.stdout).not.toContain("filing the notice instead");
+		expect(out.status).toBe(1);
+		expect(out.stderr).toContain("EISDIR");
+	});
+
+	it("a failed notice delivery does not record notice filed in the summary", () => {
+		const leg = "macos-latest · yarn";
+		const dayJobs = () => [ok("ubuntu-latest · npm"), unacquired(leg)];
+		const out = runScheduled(
+			{
+				jobs: dayJobs(),
+				history: [
+					{
+						databaseId: 7601,
+						createdAt: "2026-12-15T00:11:00Z",
+						attempt: 1,
+						conclusion: "failure",
+						jobs: dayJobs(),
+					},
+					{
+						databaseId: 7602,
+						createdAt: "2026-12-14T00:11:00Z",
+						attempt: 1,
+						conclusion: "failure",
+						jobs: dayJobs(),
+					},
+				],
+				failIssueCreate: true,
+			},
+			{
+				attempt: 2,
+				started: "2026-12-16T00:11:00Z",
+				summary: true,
+			},
+		);
+		expect(out.status).toBe(1);
+		expect(verbs(out.calls)).toEqual(["issue create"]);
+		expect(out.stderr).toContain("could not judge the run");
+		expect(out.summary).not.toContain("notice filed");
 	});
 
 	it("a below-threshold capacity-cancel set leaves an open tracker untouched", () => {

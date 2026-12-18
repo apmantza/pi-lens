@@ -106,8 +106,10 @@ jobs:
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RUN_WORKFLOW: ${{ github.event.workflow_run.name }}
           RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          RUN_STARTED_AT: ${{ github.event.workflow_run.run_started_at }}
+          # The run's creation day, the same basis the notifier's history uses;
+          # run_started_at resets on a rerun and would shift the day.
+          RUN_CREATED_AT: ${{ github.event.workflow_run.created_at }}
         run: >-
           node scripts/notify-install-smoke-drift.mjs
           --run "$RUN_ID" --attempt "$RUN_ATTEMPT" --workflow "$RUN_WORKFLOW"
-          --conclusion "$RUN_CONCLUSION" --started "$RUN_STARTED_AT"
+          --conclusion "$RUN_CONCLUSION" --started "$RUN_CREATED_AT"
