@@ -217,11 +217,10 @@ export class WireObserver {
 		if (typeof m.method === "string") {
 			const method = messageMethod(message);
 			if (m.id !== undefined && m.id !== null) {
+				const id = messageId(message);
 				const pending: PendingOutbound = {
 					method,
-					...(messageId(message) !== undefined && {
-						id: messageId(message),
-					}),
+					...(id !== undefined ? { id } : {}),
 					counted: false,
 					bound: false,
 				};
@@ -316,7 +315,11 @@ export class WireObserver {
 		this.outboundByPromise.set(promise, pending);
 		void promise.then(
 			() => this.settleOutboundResolved(pending),
-			(error: unknown) => this.settleOutboundRejected(pending, error),
+			(error: unknown) => {
+				// none: the caller already observes this request rejection; this only
+				// classifies its wire outcome before the caller handles it.
+				this.settleOutboundRejected(pending, error);
+			},
 		);
 		return pending;
 	}
@@ -385,7 +388,7 @@ export class WireObserver {
 		});
 	}
 
-	snapshot(): WireSummary {
+	summary(): WireSummary {
 		return {
 			serverId: this.options.serverId,
 			root: this.options.root,
@@ -405,6 +408,7 @@ export class WireObserver {
 	private takeUnbound(method: string): PendingOutbound {
 		for (let i = this.unboundOutbound.length - 1; i >= 0; i--) {
 			const candidate = this.unboundOutbound[i];
+			if (candidate === undefined) continue;
 			if (!candidate.bound && candidate.method === method) {
 				candidate.bound = true;
 				this.unboundOutbound.splice(i, 1);
@@ -554,7 +558,7 @@ export class WireObserver {
 const observersByConnection = new WeakMap<MessageConnection, WireObserver>();
 
 /** Internal hand-off used by the real-wire regression test. */
-const WIRE_SUMMARY_SYMBOL = Symbol.for("pi-lens.lsp-wire-summary");
+const WIRE_SUMMARY_PROPERTY = "piLensWireSummary";
 
 export function createWireObserver(options: WireObserverOptions): WireObserver {
 	return new WireObserver(options);
@@ -589,7 +593,11 @@ export function observeMessageWriter(
 				const method = messageMethod(message);
 				void Promise.resolve(result).then(
 					() => observer.observeOutboundNotificationSettled(method, true),
-					() => observer.observeOutboundNotificationSettled(method, false),
+					() => {
+						// none: the write failure already reaches the caller; this only
+						// settles the counter as unknown.
+						observer.observeOutboundNotificationSettled(method, false);
+					},
 				);
 			} else if (!isRequest) {
 				observer.observeOutbound(message);
@@ -685,8 +693,8 @@ export function observeConnection(
 			return connection.onNotification(type as never, wrappedHandler as never);
 		},
 	}) as MessageConnection;
-	Object.defineProperty(wrapped, WIRE_SUMMARY_SYMBOL, {
-		value: () => observer.snapshot(),
+	Object.defineProperty(wrapped, WIRE_SUMMARY_PROPERTY, {
+		value: () => observer.summary(),
 	});
 	observersByConnection.set(wrapped, observer);
 	return wrapped;
@@ -712,5 +720,5 @@ export function finishWireObserver(connection: MessageConnection): void {
 export function wireSummaryFor(
 	connection: MessageConnection,
 ): WireSummary | undefined {
-	return observersByConnection.get(connection)?.snapshot();
+	return observersByConnection.get(connection)?.summary();
 }

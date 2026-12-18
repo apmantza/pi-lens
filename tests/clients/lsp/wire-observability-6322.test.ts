@@ -37,7 +37,7 @@ describe("LSP wire observer (#6322)", () => {
 			"textDocument/hover",
 			"bogus",
 		);
-		expect(observer.snapshot().methods["textDocument/hover"]).toEqual({
+		expect(observer.summary().methods["textDocument/hover"]).toEqual({
 			"outbound.request.unknown": 1,
 		});
 	});
@@ -78,7 +78,7 @@ describe("LSP wire observer (#6322)", () => {
 		for (let i = 0; i < MAX_WIRE_METHODS + 10; i++) {
 			observer.recordOutcome("inbound", "notification", `m/${i}`, "handled");
 		}
-		const methods = Object.keys(observer.snapshot().methods);
+		const methods = Object.keys(observer.summary().methods);
 		expect(methods.length).toBe(MAX_WIRE_METHODS + 1);
 		expect(methods).toContain("<overflow>");
 		expect(
