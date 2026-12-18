@@ -19,6 +19,7 @@ import type {
 	MessageReader,
 	MessageWriter,
 } from "../deps/vscode-jsonrpc.js";
+import { BoundedFifoMap } from "../bounded-cache.js";
 import { logLatency, type LatencyEntry } from "../latency-logger.js";
 
 export type WireDirection = "inbound" | "outbound";
@@ -87,6 +88,12 @@ export interface WireSummary {
 
 /** Bound on distinct methods retained per client session. */
 export const MAX_WIRE_METHODS = 256;
+
+/** Bounded FIFO cap on in-flight/timed-out outbound request entries. */
+export const MAX_PENDING_OUTBOUND_REQUESTS = 256;
+
+/** Bounded FIFO cap on unanswered inbound request entries. */
+export const MAX_PENDING_INBOUND_REQUESTS = 256;
 
 const OVERFLOW_METHOD = "<overflow>";
 const UNKNOWN_METHOD = "<unknown>";
@@ -171,13 +178,19 @@ export class WireObserver {
 	private readonly seenMethods = new Set<string>();
 	private total = 0;
 	private finished = false;
-	private readonly outboundById = new Map<string, PendingOutbound>();
+	private readonly outboundById = new BoundedFifoMap<string, PendingOutbound>(
+		MAX_PENDING_OUTBOUND_REQUESTS,
+	);
 	private readonly outboundByPromise = new WeakMap<
 		Promise<unknown>,
 		PendingOutbound
 	>();
 	private readonly unboundOutbound: PendingOutbound[] = [];
-	private readonly inboundRequests = new Map<string, PendingInboundRequest>();
+	private readonly inboundRequests = new BoundedFifoMap<
+		string,
+		PendingInboundRequest
+	>(MAX_PENDING_INBOUND_REQUESTS);
+	private readonly overflowRecorded = new Set<"outbound" | "inbound">();
 	private readonly notifications = new Map<string, "client" | "builtin">();
 	private readonly emit: ((entry: LatencyEntry) => void) | undefined;
 
@@ -224,8 +237,10 @@ export class WireObserver {
 					counted: false,
 					bound: false,
 				};
-				if (pending.id !== undefined)
-					this.outboundById.set(pending.id, pending);
+				if (pending.id !== undefined) {
+					const evicted = this.outboundById.set(pending.id, pending);
+					if (evicted.length > 0) this.recordPendingOverflow("outbound");
+				}
 				this.unboundOutbound.push(pending);
 				if (this.unboundOutbound.length > MAX_WIRE_METHODS) {
 					this.unboundOutbound.splice(
@@ -285,7 +300,10 @@ export class WireObserver {
 		const method = messageMethod(message);
 		if (m.id !== undefined && m.id !== null) {
 			const id = messageId(message);
-			if (id !== undefined) this.inboundRequests.set(id, { method, id });
+			if (id !== undefined) {
+				const evicted = this.inboundRequests.set(id, { method, id });
+				if (evicted.length > 0) this.recordPendingOverflow("inbound");
+			}
 			return;
 		}
 		const registered = this.notifications.get(method);
@@ -493,7 +511,6 @@ export class WireObserver {
 			pending,
 			classifyWireOutcome("outbound", "request", outcome),
 		);
-		if (pending.id !== undefined) this.outboundById.delete(pending.id);
 	}
 
 	private recordOutboundOutcome(
@@ -509,6 +526,9 @@ export class WireObserver {
 			"request",
 			classifyWireOutcome("outbound", "request", outcome),
 		);
+		if (outcome !== "timed-out" && pending.id !== undefined) {
+			this.outboundById.delete(pending.id);
+		}
 	}
 
 	private transitionOutbound(
@@ -522,9 +542,41 @@ export class WireObserver {
 		const fromKey = `outbound.request.${from}`;
 		const toKey = `outbound.request.${to}`;
 		const current = map?.get(fromKey) ?? 0;
-		if (current > 0) map?.set(fromKey, current - 1);
+		if (current <= 1) map?.delete(fromKey);
+		else map?.set(fromKey, current - 1);
 		if (map) map.set(toKey, (map.get(toKey) ?? 0) + 1);
 		pending.outcome = to;
+		if (pending.id !== undefined) this.outboundById.delete(pending.id);
+	}
+
+	private recordPendingOverflow(map: "outbound" | "inbound"): void {
+		if (this.finished || this.overflowRecorded.has(map)) return;
+		this.overflowRecorded.add(map);
+		const metadata = {
+			serverId: this.options.serverId,
+			map,
+			cap:
+				map === "outbound"
+					? MAX_PENDING_OUTBOUND_REQUESTS
+					: MAX_PENDING_INBOUND_REQUESTS,
+		};
+		if (this.emit) {
+			this.emit({
+				type: "phase",
+				phase: "lsp_wire_pending_overflow",
+				filePath: this.options.root,
+				durationMs: 0,
+				metadata,
+			});
+		} else {
+			logLatency({
+				type: "phase",
+				phase: "lsp_wire_pending_overflow",
+				filePath: this.options.root,
+				durationMs: 0,
+				metadata,
+			});
+		}
 	}
 
 	private boundedMethod(method: string): string {
@@ -585,9 +637,6 @@ export class WireObserver {
 }
 
 const observersByConnection = new WeakMap<MessageConnection, WireObserver>();
-
-/** Internal hand-off used by the real-wire regression test. */
-const WIRE_SUMMARY_PROPERTY = "piLensWireSummary";
 
 export function createWireObserver(options: WireObserverOptions): WireObserver {
 	return new WireObserver(options);
@@ -722,9 +771,6 @@ export function observeConnection(
 			return connection.onNotification(type as never, wrappedHandler as never);
 		},
 	}) as MessageConnection;
-	Object.defineProperty(wrapped, WIRE_SUMMARY_PROPERTY, {
-		value: () => observer.summary(),
-	});
 	observersByConnection.set(wrapped, observer);
 	return wrapped;
 }

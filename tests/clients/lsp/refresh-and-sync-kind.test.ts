@@ -32,6 +32,7 @@ import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { wireSummaryFor } from "../../../clients/lsp/wire-observability.js";
 import {
 	createWorkspaceDiagnosticsCacheContext,
 	loadWorkspaceDiagnosticsCache,
@@ -2024,6 +2025,8 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 				FAKE_LSP_SYNC_KIND: "2", // Incremental
 				FAKE_LSP_ECHO_DID_CHANGE: "1",
 				FAKE_LSP_REFRESH_ON_OPEN: "1",
+				FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
+				FAKE_LSP_WORKSPACE_DIAGNOSTIC_DELAY_MS: "400",
 			},
 		});
 		const client = await createLSPClient({
@@ -2059,20 +2062,8 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 			expect(change.text).toBe("const x = 1;\nconst y = 2;\n");
 			// #6322: the real server sent workspace/diagnostic/refresh and the
 			// re-pull's outbound outcome reached the connection's wire counters.
-			type WireSummary = {
-				methods: Record<string, Record<string, number>>;
-			};
-			const summaryOf = (): WireSummary | undefined => {
-				const getter = (
-					client.connection as unknown as Record<
-						string,
-						(() => WireSummary) | undefined
-					>
-				).piLensWireSummary;
-				return getter?.();
-			};
 			await waitFor(
-				() => summaryOf()?.methods ?? {},
+				() => wireSummaryFor(client.connection).methods,
 				(methods) =>
 					(methods["workspace/diagnostic/refresh"]?.[
 						"inbound.request.handled"
@@ -2081,6 +2072,29 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 						0) >= 1,
 				{ timeoutMs: 5000 },
 			);
+			// #6322 F1: a pull that times out records timed-out on the inner
+			// request promise, then transitions when the late answer arrives.
+			await client.requestWorkspaceDiagnostics(100);
+			const timedOut = wireSummaryFor(client.connection).methods[
+				"workspace/diagnostic"
+			];
+			expect(timedOut?.["outbound.request.timed-out"]).toBe(1);
+			expect(
+				timedOut?.["outbound.request.late-answer-discarded"],
+			).toBeUndefined();
+			await waitFor(
+				() =>
+					wireSummaryFor(client.connection).methods["workspace/diagnostic"] ??
+					{},
+				(methods) =>
+					(methods["outbound.request.late-answer-discarded"] ?? 0) >= 1,
+				{ timeoutMs: 5000 },
+			);
+			expect(
+				wireSummaryFor(client.connection).methods["workspace/diagnostic"]?.[
+					"outbound.request.timed-out"
+				],
+			).toBeUndefined();
 			await client.shutdown();
 			const summaryRecords = getRecentLoggedPhases(5).filter(
 				(record) =>

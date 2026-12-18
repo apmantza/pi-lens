@@ -2750,9 +2750,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/session-roots.ts": 1,
 	"lsp/spawn-history.ts": 1,
 	"lsp/watch-queue.ts": 1,
-	// #6322: per-connection observer WeakMap + wire summary symbol; see
+	// #6322: per-connection observer WeakMap and bounded pending maps; see
 	// EXEMPT_SESSION_STATE_FILES.
-	"lsp/wire-observability.ts": 8,
+	"lsp/wire-observability.ts": 9,
 	// #4322: `RELEASED_OLDER_CACHE_VERSIONS`, an import-time constant set the
 	// scan cannot tell from state (1 -> 2). Exempted above, never written.
 	"lsp/workspace-diagnostics-cache.ts": 1,
