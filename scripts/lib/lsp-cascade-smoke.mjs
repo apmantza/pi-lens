@@ -107,6 +107,10 @@ export const CASCADE_FIXTURES = [
 		neighbours: ["b.py", "c.py"],
 		edit: { from: "(x: int) -> int", to: "(x: str) -> str" },
 		expectFindings: "reportArgumentType|Argument of type",
+		// Unmeasured row until the nightly records python: bounded so the lane
+		// stays under the tool-smoke step cap with one extra fixture.
+		warmDeadlineMs: 45_000,
+		conclusiveDeadlineMs: 30_000,
 	},
 	{
 		lang: "java",
