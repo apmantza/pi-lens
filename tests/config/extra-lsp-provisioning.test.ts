@@ -249,7 +249,7 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 	it("bounds the opam install inside the provisioning step", () => {
 		const step = extraStep();
 		const run = String(step.run);
-		const match = run.match(/timeout --kill-after=\d+s (\d+)m bash -e -s -- /);
+		const match = run.match(/timeout --kill-after=\d+s (\d+)m bash -e -c /);
 		expect(match, "opam install needs an inner timeout").not.toBeNull();
 		const opamMinutes = Number(match?.[1]);
 		expect(opamMinutes).toBeGreaterThan(0);
@@ -328,28 +328,19 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 		}
 	});
 
-	// lane: ubuntu-24.04 Unit tests; runProvision spawns bash with a POSIX PATH
-	// and the provisioning step itself runs only on ubuntu-24.04, not Windows.
-	it.skipIf(process.platform === "win32")(
-		"degrades each install failure to a warning and never exits non-zero",
-		() => {
-			const result = runProvision({
-				sudo: "fail",
-				unzip: "fail",
-				tar: "fail",
-			});
-			expect(result.status, result.stderr).toBe(0);
-			expect(result.warnings).toHaveLength(4);
-			for (const server of ["elixir-ls", "Lean", "ocaml-lsp-server", "shuck"]) {
-				const matching = result.warnings.filter((line) =>
-					line.startsWith(`::warning::${server}`),
-				);
-				expect(matching, `one warning for ${server}`).toHaveLength(1);
-				expect(matching[0]).toMatch(/\(exit \d+\)/);
-			}
-			expect(result.binFiles).toEqual([]);
-		},
-	);
+	it("degrades each install failure to a warning and never exits non-zero", () => {
+		const result = runProvision({ sudo: "fail", unzip: "fail", tar: "fail" });
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.warnings).toHaveLength(4);
+		for (const server of ["elixir-ls", "Lean", "ocaml-lsp-server", "shuck"]) {
+			const matching = result.warnings.filter((line) =>
+				line.startsWith(`::warning::${server}`),
+			);
+			expect(matching, `one warning for ${server}`).toHaveLength(1);
+			expect(matching[0]).toMatch(/\(exit \d+\)/);
+		}
+		expect(result.binFiles).toEqual([]);
+	});
 
 	describe.skipIf(process.platform === "win32")(
 		"provisioning under bash -e walks the state table (#6247 F1)",
