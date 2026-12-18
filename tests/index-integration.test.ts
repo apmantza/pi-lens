@@ -2174,7 +2174,12 @@ describe("index.ts integration", () => {
 			fs.writeFileSync(sourceFile, "one\ntwo\nthree\nfour\nfive\n");
 
 			vi.doMock("../clients/runtime-coordinator.js", () => ({
+				cascadeCellFor: () => undefined,
+				writeCascadeCell: () => false,
 				RuntimeCoordinator: class {
+					captureCascadeCell() {
+						return undefined;
+					}
 					projectRoot = tmpDir;
 					turnIndex = 0;
 					complexityBaselines = new Map();
@@ -2285,7 +2290,12 @@ describe("index.ts integration", () => {
 			fs.writeFileSync(sourceFile, "function foo() {\n\treturn 1;\n}\n");
 
 			vi.doMock("../clients/runtime-coordinator.js", () => ({
+				cascadeCellFor: () => undefined,
+				writeCascadeCell: () => false,
 				RuntimeCoordinator: class {
+					captureCascadeCell() {
+						return undefined;
+					}
 					projectRoot = tmpDir;
 					turnIndex = 0;
 					complexityBaselines = new Map();
@@ -2408,7 +2418,12 @@ describe("index.ts integration", () => {
 			);
 
 			vi.doMock("../clients/runtime-coordinator.js", () => ({
+				cascadeCellFor: () => undefined,
+				writeCascadeCell: () => false,
 				RuntimeCoordinator: class {
+					captureCascadeCell() {
+						return undefined;
+					}
 					projectRoot = tmpDir;
 					turnIndex = 0;
 					complexityBaselines = new Map();
@@ -2546,7 +2561,12 @@ describe("index.ts integration", () => {
 			fs.writeFileSync(sourceFile, "export const value = 1;\n");
 
 			vi.doMock("../clients/runtime-coordinator.js", () => ({
+				cascadeCellFor: () => undefined,
+				writeCascadeCell: () => false,
 				RuntimeCoordinator: class {
+					captureCascadeCell() {
+						return undefined;
+					}
 					projectRoot = tmpDir;
 					turnIndex = 0;
 					complexityBaselines = new Map();
@@ -2663,7 +2683,12 @@ describe("index.ts integration", () => {
 			fs.writeFileSync(notesFile, "plain text\n");
 
 			vi.doMock("../clients/runtime-coordinator.js", () => ({
+				cascadeCellFor: () => undefined,
+				writeCascadeCell: () => false,
 				RuntimeCoordinator: class {
+					captureCascadeCell() {
+						return undefined;
+					}
 					projectRoot = tmpDir;
 					turnIndex = 0;
 					complexityBaselines = new Map();
@@ -2775,7 +2800,12 @@ describe("index.ts integration", () => {
 			fs.writeFileSync(turnStateFile, '{"files":{}}\n');
 
 			vi.doMock("../clients/runtime-coordinator.js", () => ({
+				cascadeCellFor: () => undefined,
+				writeCascadeCell: () => false,
 				RuntimeCoordinator: class {
+					captureCascadeCell() {
+						return undefined;
+					}
 					projectRoot = tmpDir;
 					turnIndex = 0;
 					complexityBaselines = new Map();
@@ -2881,7 +2911,12 @@ describe("index.ts integration", () => {
 		"lens-health command reports crash, latency, diagnostics, and slop telemetry",
 		async () => {
 			vi.doMock("../clients/runtime-coordinator.js", () => ({
+				cascadeCellFor: () => undefined,
+				writeCascadeCell: () => false,
 				RuntimeCoordinator: class {
+					captureCascadeCell() {
+						return undefined;
+					}
 					projectRoot = tmpDir;
 					getCrashEntries() {
 						return [[path.join(tmpDir, "src", "boom.ts"), 3]];
