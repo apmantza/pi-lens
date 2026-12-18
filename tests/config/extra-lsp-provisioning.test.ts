@@ -6,7 +6,6 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
-	readdirSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -18,6 +17,12 @@ import yaml from "../../clients/deps/js-yaml.js";
 const ROOT = resolve(import.meta.dirname, "../..");
 const WORKFLOW = resolve(ROOT, ".github/workflows/tool-smoke.yml");
 const LINK_NAMES = ["elixir-ls", "lake", "lean", "ocamllsp", "shuck"] as const;
+const PAYLOAD_DIRS = [
+	"elixir-ls-v0.31.1",
+	"lean-4.37.1-linux",
+	"ocamllsp-1.21.0",
+	"shuck-v0.2.13",
+] as const;
 
 function loadWorkflow(): any {
 	return yaml.load(readFileSync(WORKFLOW, "utf8"));
@@ -179,7 +184,7 @@ function runProvision(
 				.split("\n")
 				.filter((line) => line.startsWith("::warning::")),
 			binFiles: LINK_NAMES.filter((name) => existsSync(join(bin, name))),
-			extraDirs: existsSync(extra) ? readdirSync(extra) : [],
+			extraDirs: PAYLOAD_DIRS.filter((name) => existsSync(join(extra, name))),
 			binPath: bin,
 			githubPath: existsSync(githubPath)
 				? readFileSync(githubPath, "utf8")
