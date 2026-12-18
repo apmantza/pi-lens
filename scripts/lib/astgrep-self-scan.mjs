@@ -626,8 +626,161 @@ function hookExportSummary(absFile, napi, state) {
 	return summary;
 }
 
-function relativeSpecifierPrefix(node) {
-	return /^\s*\(*\s*["'`]\.\.?\//.test(node.text());
+function sameNode(a, b) {
+	if (!a || !b) return false;
+	const ar = a.range();
+	const br = b.range();
+	return ar.start.index === br.start.index && ar.end.index === br.end.index;
+}
+
+function nodeContainsRange(outer, inner) {
+	const or = outer.range();
+	const ir = inner.range();
+	return or.start.index <= ir.start.index && or.end.index >= ir.end.index;
+}
+
+/** True when a dynamic import()/require() call sits in a TypeScript type
+ * position (`typeof import(...)`, `x: import(...).T`, `x as import(...).T`)
+ * and so acquires no runtime binding. */
+function isTypePosition(node) {
+	let current = node;
+	let parent = node.parent();
+	while (parent) {
+		const kind = parent.kind();
+		if (
+			kind === "type_annotation" ||
+			kind === "type_query" ||
+			kind === "type_arguments" ||
+			kind === "type_alias_declaration" ||
+			kind === "interface_declaration" ||
+			kind === "type_parameter" ||
+			kind === "type_parameters" ||
+			kind === "extends_type_clause" ||
+			kind === "implements_clause"
+		) {
+			return true;
+		}
+		if (kind === "as_expression" || kind === "satisfies_expression") {
+			const first = parent.children().find((child) => child.isNamed());
+			if (!first || !nodeContainsRange(first, current)) return true;
+		}
+		current = parent;
+		parent = current.parent();
+	}
+	return false;
+}
+
+function unwrapParenthesized(node) {
+	let current = node;
+	let parent = current.parent();
+	while (parent && parent.kind() === "parenthesized_expression") {
+		current = parent;
+		parent = current.parent();
+	}
+	return { node: current, parent };
+}
+
+function staticObjectPattern(pattern) {
+	for (const child of pattern.children()) {
+		const kind = child.kind();
+		if (kind.includes("rest") || kind.includes("spread")) return false;
+		if (kind === "shorthand_property_identifier_pattern") continue;
+		if (kind === "object_assignment_pattern") {
+			const key = child.field("key") ?? child.field("left");
+			if (
+				key &&
+				(key.kind() === "identifier" ||
+					key.kind() === "property_identifier" ||
+					staticStringValue(key) !== undefined)
+			) {
+				continue;
+			}
+			return false;
+		}
+		if (kind === "pair_pattern") {
+			const key = child.field("key");
+			if (
+				key &&
+				(key.kind() === "identifier" ||
+					key.kind() === "property_identifier" ||
+					staticStringValue(key) !== undefined)
+			) {
+				continue;
+			}
+			return false;
+		}
+	}
+	return true;
+}
+
+/** Rows 4 and 5 of the acquisition state table: a literal dynamic
+ * import()/require() result is acquired only by destructuring static keys
+ * (row 4) or reading one static non-computed member (row 5). Every other use
+ * is refused (row 6). */
+function dynamicAcquisitionForm(call, isImport) {
+	let valueNode;
+	if (isImport) {
+		let awaitedOperand = call;
+		let parent = awaitedOperand.parent();
+		while (parent && parent.kind() === "parenthesized_expression") {
+			awaitedOperand = parent;
+			parent = awaitedOperand.parent();
+		}
+		if (!parent || parent.kind() !== "await_expression") return "other";
+		valueNode = parent;
+	} else {
+		valueNode = call;
+	}
+	const unwrapped = unwrapParenthesized(valueNode);
+	valueNode = unwrapped.node;
+	const consumer = unwrapped.parent;
+	if (!consumer) return "other";
+	if (consumer.kind() === "member_expression") {
+		const object = consumer.field("object");
+		const property = consumer.field("property");
+		if (
+			object &&
+			sameNode(object, valueNode) &&
+			property &&
+			property.kind() === "property_identifier"
+		) {
+			return "member";
+		}
+		return "other";
+	}
+	if (consumer.kind() === "variable_declarator") {
+		const value = consumer.field("value");
+		const name = consumer.field("name");
+		if (
+			value &&
+			sameNode(value, valueNode) &&
+			name &&
+			name.kind() === "object_pattern" &&
+			staticObjectPattern(name)
+		) {
+			return "destructure";
+		}
+		return "other";
+	}
+	if (consumer.kind() === "assignment_expression") {
+		const right = consumer.field("right");
+		const left = consumer.field("left");
+		const innerLeft =
+			left && left.kind() === "parenthesized_expression"
+				? left.children().find((child) => child.isNamed())
+				: left;
+		if (
+			right &&
+			sameNode(right, valueNode) &&
+			innerLeft &&
+			innerLeft.kind() === "object_pattern" &&
+			staticObjectPattern(innerLeft)
+		) {
+			return "destructure";
+		}
+		return "other";
+	}
+	return "other";
 }
 
 function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
@@ -656,144 +809,93 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 	};
 	for (const { abs, rel } of files) {
 		const sourceText = fs.readFileSync(abs, "utf8");
-		if (
-			!/\bimport\s*\*\s+as\s+\w+\s+from\s*["']\.\.?\//.test(sourceText) &&
-			!/\b(?:import|require)\s*\(\s*[^)]*["'`]\.\.?\//.test(sourceText)
-		) {
-			continue;
-		}
+		const hasStaticRelativeImport =
+			/\bimport\s+\*\s+as\s+\w+\s+from\s*["']\.\.?\//.test(sourceText) ||
+			/\bimport\s+[A-Za-z_$][\w$]*\s*(?:,|\s+from\s*["']\.\.?\/)/.test(
+				sourceText,
+			);
+		const hasDynamicCall = /\b(?:import|require(?:\.resolve)?)\s*\(/.test(
+			sourceText,
+		);
+		if (!hasStaticRelativeImport && !hasDynamicCall) continue;
 		const fileRoot = parseSourceText(napi, abs, sourceText);
 		if (!fileRoot) continue;
-		const namespaceLocals = new Set();
 		for (const stmt of fileRoot.children()) {
 			if (stmt.kind() !== "import_statement") continue;
-			const namespaceNode = descendantsOfKind(stmt, "namespace_import")[0];
-			if (!namespaceNode) continue;
-			const binding = namespaceNode
-				.children()
-				.find((child) => child.kind() === "identifier");
 			const spec = staticStringValue(stmt.field("source"));
-			if (!binding || !spec || !isRelativeSpecifier(spec)) continue;
+			if (spec === undefined || !isRelativeSpecifier(spec)) continue;
+			const clause = stmt
+				.children()
+				.find((child) => child.kind() === "import_clause");
+			if (!clause) continue;
+			const hasNamespace =
+				descendantsOfKind(clause, "namespace_import").length > 0;
+			const hasDefault = clause
+				.children()
+				.some((child) => child.kind() === "identifier");
+			if (!hasNamespace && !hasDefault) continue;
 			const target = resolveRelativeSource(abs, spec);
-			const summary = target
-				? hookExportSummary(target, napi, state)
-				: undefined;
-			if (summary && summary.hooks.size > 0) {
-				namespaceLocals.add(binding.text());
+			if (!target) {
+				pushFinding(
+					rel,
+					stmt,
+					"Static import with a literal relative specifier that resolves to no file in the tree is refused as unrecognized.",
+				);
+				continue;
 			}
-		}
-		const aliasLocals = new Set(namespaceLocals);
-		let changed = true;
-		while (changed) {
-			changed = false;
-			for (const decl of descendantsOfKind(fileRoot, "variable_declarator")) {
-				const nameNode = decl.field("name");
-				const valueNode = decl.field("value");
-				if (
-					nameNode?.kind() !== "identifier" ||
-					!valueNode ||
-					valueNode.kind() !== "identifier" ||
-					!aliasLocals.has(valueNode.text()) ||
-					aliasLocals.has(nameNode.text())
-				) {
-					continue;
-				}
-				aliasLocals.add(nameNode.text());
-				changed = true;
+			const summary = hookExportSummary(target, napi, state);
+			if (summary.hooks.size > 0) {
+				pushFinding(
+					rel,
+					stmt,
+					"Static namespace or default import of a relative module that exports a test-only hook is refused.",
+				);
 			}
 		}
 		walkNodes(fileRoot, (node) => {
-			const kind = node.kind();
-			if (kind === "call_expression") {
-				const fn = node.field("function");
-				const isImport = fn?.kind() === "import";
-				const isRequire =
-					fn?.kind() === "identifier" && fn.text() === "require";
-				if (!isImport && !isRequire) return;
-				const args = node.field("arguments");
-				const firstArg = args?.children().find((child) => child.isNamed());
-				if (!firstArg) return;
-				const spec = staticStringValue(firstArg);
-				if (spec !== undefined) {
-					if (!isRelativeSpecifier(spec)) return;
-					const target = resolveRelativeSource(abs, spec);
-					const summary = target
-						? hookExportSummary(target, napi, state)
-						: undefined;
-					if (!summary || (summary.hooks.size > 0 && !summary.ordinary)) {
-						pushFinding(
-							rel,
-							node,
-							"Dynamic import()/require() of a relative module that exports a test-only hook is refused.",
-						);
-					}
-				} else if (relativeSpecifierPrefix(firstArg)) {
-					pushFinding(
-						rel,
-						node,
-						"Unresolvable relative dynamic import()/require() is refused as unrecognized.",
-					);
-				}
+			if (node.kind() !== "call_expression") return;
+			const fn = node.field("function");
+			if (!fn) return;
+			const isImport = fn.kind() === "import";
+			const isRequire = fn.kind() === "identifier" && fn.text() === "require";
+			const isRequireResolve =
+				(fn.kind() === "member_expression" &&
+					fn.text() === "require.resolve") ||
+				(fn.kind() === "identifier" && fn.text() === "require.resolve");
+			if (!isImport && !isRequire && !isRequireResolve) return;
+			if (isTypePosition(node)) return;
+			const args = node.field("arguments");
+			const firstArg =
+				args?.children().find((child) => child.isNamed()) ?? undefined;
+			const spec = staticStringValue(firstArg);
+			if (spec === undefined) {
+				pushFinding(
+					rel,
+					node,
+					"Dynamic import()/require()/require.resolve() with a non-literal specifier is refused as unrecognized.",
+				);
 				return;
 			}
-			if (kind === "subscript_expression") {
-				const object = node.field("object");
-				const index = node.field("index");
-				if (
-					object?.kind() === "identifier" &&
-					aliasLocals.has(object.text()) &&
-					staticStringValue(index) === undefined
-				) {
-					pushFinding(
-						rel,
-						node,
-						"Computed key on a module namespace object that exports a test-only hook is refused as unrecognized.",
-					);
-				}
+			if (!isRelativeSpecifier(spec)) return;
+			const target = resolveRelativeSource(abs, spec);
+			if (!target) {
+				pushFinding(
+					rel,
+					node,
+					"Dynamic import()/require()/require.resolve() with a literal relative specifier that resolves to no file in the tree is refused as unrecognized.",
+				);
 				return;
 			}
-			if (kind === "pair_pattern") {
-				const computed = node
-					.children()
-					.find((child) => child.kind() === "computed_property_name");
-				if (!computed) return;
-				const keyNode = computed.children().find((child) => child.isNamed());
-				if (!keyNode || staticStringValue(keyNode) !== undefined) return;
-				let parent = node.parent();
-				let sourceNode;
-				while (parent) {
-					if (parent.kind() === "variable_declarator") {
-						sourceNode = parent.field("value");
-						break;
-					}
-					if (parent.kind() === "assignment_expression") {
-						sourceNode = parent.field("right");
-						break;
-					}
-					if (
-						[
-							"function_declaration",
-							"method_definition",
-							"arrow_function",
-							"statement_block",
-							"expression_statement",
-						].includes(parent.kind())
-					) {
-						break;
-					}
-					parent = parent.parent();
-				}
-				if (
-					sourceNode?.kind() === "identifier" &&
-					aliasLocals.has(sourceNode.text())
-				) {
-					pushFinding(
-						rel,
-						node,
-						"Computed destructuring key from a module namespace object that exports a test-only hook is refused as unrecognized.",
-					);
-				}
-			}
+			const summary = hookExportSummary(target, napi, state);
+			if (summary.hooks.size === 0) return;
+			if (isRequireResolve) return;
+			const form = dynamicAcquisitionForm(node, isImport);
+			if (form === "destructure" || form === "member") return;
+			pushFinding(
+				rel,
+				node,
+				"Dynamic import()/require() result of a relative module that exports a test-only hook is refused unless acquired by static destructuring or one static member.",
+			);
 		});
 	}
 	return findings;

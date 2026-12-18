@@ -3,8 +3,48 @@
 	"allowed": [
 		{
 			"signature": "no-production-test-only-export-import::clients/agent-nudge.ts::ce667be0bc4d#0",
-			"head": "_resetAgentNudgeEnabledForTests,",
+			"head": "_resetAgentNudgeEnabledForTests as resetAgentNudgeEnabledForTests,",
 			"reason": "Existing pre-#6329 production import: the exported test-only reset hook `_resetAgentNudgeForTests` composes `_resetAgentNudgeEnabledForTests` from env-utils; not reachable from production runtime. New production imports of any `_*ForTests` name are refused."
+		},
+		{
+			"signature": "no-production-test-only-export-import::clients/deps/ast-grep-napi.ts::7cc3cb3194b8#0",
+			"head": "import(pathToFileURL(entry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::clients/deps/web-tree-sitter.ts::7cc3cb3194b8#0",
+			"head": "import(pathToFileURL(entry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::clients/dispatch/lazy.ts::c05a6e759d1a#0",
+			"head": "import(\"./integration.js\")",
+			"reason": "Existing shared lazy loader returns the full dispatch integration namespace to many callers; destructuring one acquisition set would change the lazy API. New dynamic acquisitions of hook modules must destructure static keys or read one static member (rows 4-5)."
+		},
+		{
+			"signature": "no-production-test-only-export-import::clients/dispatch/runners/index.ts::205f550919f9#0",
+			"head": "import biomeCheckJsonRunner from \"./biome-check.js\";",
+			"reason": "Existing pre-#6329 default import of a runner module that also exports a test-only reset hook; the default binding acquires only the runner's default export, never the hook. New default or namespace imports of hook modules are refused (row 2)."
+		},
+		{
+			"signature": "no-production-test-only-export-import::clients/dispatch/runners/index.ts::250e11b03ac0#0",
+			"head": "import spotbugsRunner from \"./spotbugs.js\";",
+			"reason": "Existing pre-#6329 default import of a runner module that also exports a test-only reset hook; the default binding acquires only the runner's default export, never the hook. New default or namespace imports of hook modules are refused (row 2)."
+		},
+		{
+			"signature": "no-production-test-only-export-import::clients/formatters-lazy.ts::594638fd8d93#0",
+			"head": "import(\"./formatters.js\")",
+			"reason": "Existing shared lazy loader returns the full formatter module namespace to many callers; destructuring one acquisition set would change the lazy API. New dynamic acquisitions of hook modules must destructure static keys or read one static member (rows 4-5)."
+		},
+		{
+			"signature": "no-production-test-only-export-import::clients/install-diagnostics.ts::08f4e406c696#0",
+			"head": "require.resolve(specifier)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::clients/install-diagnostics.ts::7d9e56ff858c#0",
+			"head": "require.resolve(name)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
 		},
 		{
 			"signature": "no-production-test-only-export-import::clients/instance-registry.ts::9148bc1ddfd7#0",
@@ -28,18 +68,403 @@
 		},
 		{
 			"signature": "no-production-test-only-export-import::clients/quiet-window.ts::45227325349b#0",
-			"head": "_resetQuietWindowEnabledForTests,",
+			"head": "export { _resetQuietWindowEnabledForTests } from \"./quiet-window-config.js\";",
 			"reason": "Existing pre-#6329 production import/re-export: the module re-exports `_resetQuietWindowEnabledForTests` for tests; no production runtime caller. New production imports or re-exports of any `_*ForTests` name are refused."
 		},
 		{
 			"signature": "no-production-test-only-export-import::clients/recent-touches.ts::ce667be0bc4d#0",
-			"head": "_resetAgentNudgeEnabledForTests,",
+			"head": "_resetAgentNudgeEnabledForTests as resetAgentNudgeEnabledForTests,",
 			"reason": "Existing pre-#6329 production import: the exported test-only reset hook `_resetRecentTouchesForTests` composes `_resetAgentNudgeEnabledForTests` from env-utils; not reachable from production runtime. New production imports of any `_*ForTests` name are refused."
 		},
 		{
 			"signature": "no-production-test-only-export-import::clients/sgconfig.ts::56742eec1232#0",
-			"head": "_resetRuleCorpusCycleFingerprintsForTests,",
+			"head": "_resetRuleCorpusCycleFingerprintsForTests as resetRuleCorpusCycleFingerprintsForTests,",
 			"reason": "Existing pre-#6329 production import: the exported test-only reset hook `_resetBaselineSgconfigForTests` clears the cycle-fingerprint memo via `_resetRuleCorpusCycleFingerprintsForTests`; not reachable from production runtime. New production imports of any `_*ForTests` name are refused."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/bench-lsp.mjs::e711d4c4e13f#0",
+			"head": "import(pathToFileURL(path.join(repoRoot, rel)).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/bench-snapshot-persist.mjs::209e8e88e937#0",
+			"head": "import(snapshotUrl)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/bench-word-index-replacement.mjs::02dc1399b6bd#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/bench-word-index-replacement.mjs::73641cf498be#0",
+			"head": "import(wordIndexUrl)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/characterize-lsp.mjs::e711d4c4e13f#0",
+			"head": "import(pathToFileURL(path.join(repoRoot, rel)).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/hot-path-sample.mjs::2600c27a2da3#0",
+			"head": "import(pathToFileURL(path.join(tree, rel)).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/install-selftest.mjs::08f4e406c696#0",
+			"head": "require.resolve(specifier)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/install-selftest.mjs::4255d4fc08f9#0",
+			"head": "require.resolve(`${tool.packageName}/package.json`)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/install-selftest.mjs::4f37b0966c42#0",
+			"head": "import(url.href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/install-selftest.mjs::57d8d66d3333#0",
+			"head": "require.resolve(spec)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/install-selftest.mjs::878b9e413a53#0",
+			"head": "import(installerUrl)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/lib/lsp-fixture-session-guard.mjs::7cc3cb3194b8#0",
+			"head": "import(pathToFileURL(entry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/lib/lsp-fixture-workspace.mjs::b4c72b827b6f#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/measure-lsp-idle-eviction.mjs::e711d4c4e13f#0",
+			"head": "import(pathToFileURL(path.join(repoRoot, rel)).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/probe-clean-signal.mjs::e711d4c4e13f#0",
+			"head": "import(pathToFileURL(path.join(repoRoot, rel)).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/probe-lsp-conformance.mjs::e711d4c4e13f#0",
+			"head": "import(pathToFileURL(path.join(repoRoot, rel)).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/probe-save-verdict.mjs::e711d4c4e13f#0",
+			"head": "import(pathToFileURL(path.join(repoRoot, rel)).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/scan-fact-rules.mjs::aff59a6fae13#0",
+			"head": "import(\"../clients/dispatch/integration.js\")",
+			"reason": "Existing side-effect registration load; it acquires no binding and cannot convert to a row 4/5 acquisition without changing the script's bootstrap. New acquisitions of hook modules are refused (row 6)."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/server-capabilities.mjs::e711d4c4e13f#0",
+			"head": "import(pathToFileURL(path.join(repoRoot, rel)).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-availability-lifecycle.mjs::5e3d5a62f706#0",
+			"head": "import(pathToFileURL(distEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-availability-lifecycle.mjs::761501a766a4#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-availability-lifecycle.mjs::94352d8e48e6#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-availability-lifecycle.mjs::b18029b171bd#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-availability-lifecycle.mjs::c76d47f7bc9d#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-gitleaks-scratch-exclusion.mjs::0230977be55e#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-gitleaks-scratch-exclusion.mjs::5e3d5a62f706#0",
+			"head": "import(pathToFileURL(distEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-psscriptanalyzer-classification.mjs::94352d8e48e6#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-psscriptanalyzer-classification.mjs::b1471f517079#0",
+			"head": "import(runnerEntry)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-sg-no-bash.mjs::1905c5d938cc#0",
+			"head": "import(pathToFileURL(path.join(repoRoot, \"dist\", \"clients\", name)).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::0b52646305b9#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::0f53a5bec653#0",
+			"head": "import(pathToFileURL(strategiesEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::0f5ee2aa1f78#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::230765b41f04#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::23fbe285938c#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::27ca8b5d9c50#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::297b97991782#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::30b814a82db5#0",
+			"head": "import(pathToFileURL(helpersEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::398235e7eab3#0",
+			"head": "import(pathToFileURL(configEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::398235e7eab3#1",
+			"head": "import(pathToFileURL(configEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::398235e7eab3#2",
+			"head": "import(pathToFileURL(configEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::398235e7eab3#3",
+			"head": "import(pathToFileURL(configEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::40d59271a78d#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::43f9ba22d38d#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::49ba0385d22e#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::51bc965f2eb6#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::51bc965f2eb6#1",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::51bc965f2eb6#2",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::543bfdfece14#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::5d2603ca702e#0",
+			"head": "import(pathToFileURL(installerEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::5d2603ca702e#1",
+			"head": "import(pathToFileURL(installerEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::5d2603ca702e#2",
+			"head": "import(pathToFileURL(installerEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::5d2603ca702e#3",
+			"head": "import(pathToFileURL(installerEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::5d2603ca702e#4",
+			"head": "import(pathToFileURL(installerEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::5e3d5a62f706#0",
+			"head": "import(pathToFileURL(distEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::6b2fd65796fa#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::6df31e3e9f00#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::7cc3cb3194b8#0",
+			"head": "import(pathToFileURL(entry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::7cc3cb3194b8#1",
+			"head": "import(pathToFileURL(entry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::93f3477f407b#0",
+			"head": "import(pathToFileURL(formattersEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::97f40679be2e#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::a1550b8fee34#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::a7dbf9cac911#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::a8223efaddb8#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::adada3f4561c#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::b29d325529b8#0",
+			"head": "import(pathToFileURL(ruffEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::b994ca1a5280#0",
+			"head": "import(pathToFileURL(fmtEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::c6a0c1bd79eb#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::d5a10ca20b3f#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::eabd1b8f8794#0",
+			"head": "import(pathToFileURL(lspEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::eabd1b8f8794#1",
+			"head": "import(pathToFileURL(lspEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::eabd1b8f8794#2",
+			"head": "import(pathToFileURL(lspEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::ee2c15badef1#0",
+			"head": "import(pathToFileURL(biomeEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::f5ce8cd987c5#0",
+			"head": "import(pathToFileURL(cacheManagerEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::fd5591beffdb#0",
+			"head": "import(pathToFileURL(pipelineEntry).href)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/smoke-tools.mjs::fede625f879a#0",
+			"head": "import(",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/warm-loader-cache.mjs::08f4e406c696#0",
+			"head": "require.resolve(specifier)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
+		},
+		{
+			"signature": "no-production-test-only-export-import::scripts/warm-loader-cache.mjs::bc4600a023fd#0",
+			"head": "import(url)",
+			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
 		},
 		{
 			"signature": "turn-count-wait::tests/clients/background-write-drains.test.ts::180566965726#0",

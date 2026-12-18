@@ -2674,7 +2674,8 @@ export async function handleSessionStart(
 					// Dynamic imports keep the warmup pipeline off the hot
 					// startup path — these modules don't load until the timer
 					// fires, well after the TUI is interactive.
-					const startupScanModule = await import("./startup-scan.js");
+					const { isStartupScanVerdictFresh, resolveStartupScanContextAsync } =
+						await import("./startup-scan.js");
 					const languageProfileModule = await import("./language-profile.js");
 					const warmupSnapshotRoot = resolveSnapshotRoot(warmupCwd);
 
@@ -2708,17 +2709,13 @@ export async function handleSessionStart(
 						: null;
 					const cachedVerdict = cachedSnapshot?.startupScan;
 					let scan: StartupScanContext;
-					if (
-						cachedVerdict &&
-						startupScanModule.isStartupScanVerdictFresh(cachedVerdict)
-					) {
+					if (cachedVerdict && isStartupScanVerdictFresh(cachedVerdict)) {
 						scan = { ...cachedVerdict, cwd: path.resolve(warmupCwd) };
 						warmupDbg(
 							`warmup: scan-context reused from cache (canWarm=${scan.canWarmCaches}${scan.reason ? `, reason=${scan.reason}` : ""})`,
 						);
 					} else {
-						scan =
-							await startupScanModule.resolveStartupScanContextAsync(warmupCwd);
+						scan = await resolveStartupScanContextAsync(warmupCwd);
 						logLatency({
 							type: "phase",
 							phase: "session_start_scan_context_compute",

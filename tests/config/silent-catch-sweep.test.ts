@@ -1039,10 +1039,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :1085
 	"clients/read-guard.ts": {
 		silent: 10,
-		sites: "9f53bb32862de912",
+		sites: "9385661ab2a768dd",
 		reason: PRE_RULE,
-	}, // :296, :383, :395, :565, :582, :870, :1894, :2606, :2641, :2900 (#5920:
-	// 11 -> 10, the snapshot compare's handler left with its function)
+	}, // :298, :385, :397, :567, :584, :901, :1927, :2639, :2674, :2933 (#6329 r4:
+	// same 10 silent catches; the private currentContentMatchesBinding wrapper owns
+	// the catch that used to sit in the renamed _currentContentMatchesBindingForTests)
 	"clients/recent-touches.ts": {
 		silent: 5,
 		sites: "a65426ec4ca7ffeb",

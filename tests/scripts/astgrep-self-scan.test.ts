@@ -1056,46 +1056,152 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 		expect(findings.map((f) => f.line)).toEqual([1]);
 	});
 
-	it("row 4: refuses an unresolvable computed key on a hook-exporting namespace", async () => {
+	it("row 2: refuses static namespace and default imports of a hook module", async () => {
+		// F9 probes: Reflect.get, Object.entries and spread over a hook
+		// namespace all need the namespace object, which acquisition row 2
+		// refuses at the import statement.
 		const findings = await scanProductionScratch({
 			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
-			"clients/use.ts": [
+			"clients/ns-reflect.ts": [
 				'import * as m from "./hook.js";',
-				'const key = "secretHookForTests";',
-				"export const a = m[key];",
-				'export const b = m["_" + "secretHookForTests"];',
-				"export const { [key]: c } = m;",
+				"export const a = Reflect.get(m, key);",
+				"",
+			].join("\n"),
+			"clients/ns-entries.ts": [
+				'import * as m from "./hook.js";',
+				"export const a = Object.entries(m);",
+				"",
+			].join("\n"),
+			"clients/ns-spread.ts": [
+				'import * as m from "./hook.js";',
+				"export const a = { ...m };",
+				"",
+			].join("\n"),
+			"clients/default.ts": [
+				'import m from "./hook.js";',
+				"export const a = m;",
 				"",
 			].join("\n"),
 			"clients/plain.ts": "export const ordinary = 1;\n",
-			"clients/use-plain.ts": [
+			"clients/ns-plain.ts": [
 				'import * as p from "./plain.js";',
-				'const key = "ordinary";',
-				"export const a = p[key];",
+				"export const a = Reflect.get(p, key);",
 				"",
 			].join("\n"),
 		});
-		expect(findings.map((f) => f.line)).toEqual([3, 4, 5]);
+		expect(findings.map((f) => `${f.text.split("\n")[0]}`).sort()).toEqual(
+			[
+				'import * as m from "./hook.js";',
+				'import * as m from "./hook.js";',
+				'import * as m from "./hook.js";',
+				'import m from "./hook.js";',
+			].sort(),
+		);
 	});
 
-	it("row 5: refuses dynamic import()/require() of a relative module exporting a hook", async () => {
+	it("row 4: admits static destructuring of a dynamic hook module result", async () => {
+		const findings = await scanProductionScratch({
+			"clients/hook.ts":
+				"export const ordinary = 1;\nexport const _secretHookForTests = 2;\n",
+			"clients/use.ts": [
+				'const { ordinary } = await import("./hook.js");',
+				'const { ordinary: alias } = require("./hook.js");',
+				"let destructured = 0;",
+				'({ ordinary: destructured } = await import("./hook.js"));',
+				"export { ordinary, alias, destructured };",
+				"",
+			].join("\n"),
+			"clients/rest.ts": [
+				'const { ...all } = await import("./hook.js");',
+				"export { all };",
+				"",
+			].join("\n"),
+		});
+		expect(findings.map((f) => f.line)).toEqual([1]);
+	});
+
+	it("row 5: admits one static non-computed member, refuses other uses", async () => {
+		const findings = await scanProductionScratch({
+			"clients/hookplus.ts": [
+				"export const ordinary = 1;",
+				"export const _secretHookForTests = 2;",
+				"",
+			].join("\n"),
+			"clients/member.ts": [
+				'export const a = (await import("./hookplus.js")).ordinary;',
+				'export const b = require("./hookplus.js").ordinary;',
+				"",
+			].join("\n"),
+			"clients/mixed-assigned.ts": [
+				"export const load = async () => {",
+				'  const m = await import("./hookplus.js");',
+				'  const k = "_secret" + "HookForTests";',
+				"  return m[k]();",
+				"};",
+				"",
+			].join("\n"),
+			"clients/mixed-require.ts": [
+				'const m = require("./hookplus.js");',
+				"export { m };",
+				"",
+			].join("\n"),
+			"clients/then.ts": [
+				'export const load = () => import("./hookplus.js").then((m) => m.ordinary);',
+				"",
+			].join("\n"),
+		});
+		expect(findings.map((f) => f.line)).toEqual([1, 1, 2]);
+	});
+
+	it("row 8: refuses non-literal specifiers fail closed", async () => {
+		const findings = await scanProductionScratch({
+			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
+			"clients/indirect.ts": [
+				'const spec = "./hook.js";',
+				"export const a = import(spec);",
+				"export const b = require(spec);",
+				'const p = require.resolve("./hook.js");',
+				"export const c = require(p);",
+				"",
+			].join("\n"),
+			"clients/template.ts": [
+				"export const a = import(`./${name}.js`);",
+				'export const b = require("./hook.js" + suffix);',
+				"",
+			].join("\n"),
+			"clients/plain.ts": "export const ordinary = 1;\n",
+			"clients/literal-plain.ts": [
+				'export const a = async () => (await import("./plain.js")).ordinary;',
+				"",
+			].join("\n"),
+		});
+		expect(findings.map((f) => f.line)).toEqual([1, 2, 2, 3, 5]);
+	});
+
+	it("row 9: refuses an unresolved relative literal and admits a bare package", async () => {
 		const findings = await scanProductionScratch({
 			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
 			"clients/dyn.ts": [
-				'export const load = () => import("./hook.js");',
-				'export const loadNow = () => require("./hook.js");',
 				'export const missing = () => import("./missing.js");',
 				'export const external = () => import("node:fs");',
 				"",
 			].join("\n"),
-			"clients/plain.ts": "export const ordinary = 1;\n",
-			"clients/dyn-plain.ts": [
-				'export const load = () => import("./plain.js");',
-				'export const loadNow = () => require("./plain.js");',
+		});
+		expect(findings.map((f) => f.line)).toEqual([1]);
+	});
+
+	it("row 10: resolves re-export star chains transitively", async () => {
+		const findings = await scanProductionScratch({
+			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
+			"clients/barrel.ts": 'export * from "./hook.js";\n',
+			"clients/barrel2.ts": 'export * from "./barrel.js";\n',
+			"clients/use.ts": [
+				'import * as m from "./barrel2.js";',
+				"export const a = m;",
 				"",
 			].join("\n"),
 		});
-		expect(findings.map((f) => f.line)).toEqual([1, 2, 3]);
+		expect(findings.map((f) => f.line)).toEqual([1]);
 	});
 
 	it("row 6: ignores comments that mention the token", async () => {
