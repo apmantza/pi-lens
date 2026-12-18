@@ -304,6 +304,8 @@ export type DegradationKind =
 	 */
 	| "cache-usage-attribution-stale"
 	| "cascade-budget-override-disarmed"
+	/** `cascade-owner-unresolved`: #6296: a cascade run or pending compute had no live session scope owner, so it failed closed to the coordinator's turn state or was dropped instead of landing in another session's cell. Subject is `runtime-coordinator` for the fallback and `runtime-coordinator:retired` for the drop; recorded once per subject. */
+	| "cascade-owner-unresolved"
 	/** `cascade-pending-cap`: Deferred cascade admission reached its bounded in-memory queue. */
 	| "cascade-pending-cap"
 	/** `cascade-pending-neighbors-evicted`: #4487: the pending neighbour-error record reached its cap. */

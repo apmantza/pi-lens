@@ -171,7 +171,6 @@ const COORDINATOR_FIELDS: Readonly<Record<string, "reset" | string>> = {
 	_autofixDemotedThisTurn: "reset",
 	_cachedExports: "reset",
 	_callWrites: "reset",
-	_cascadeRuns: "reset",
 	_cascadeSessionStats: "reset",
 	_complexityBaselines: "reset",
 	_coordinatorId:
@@ -200,7 +199,6 @@ const COORDINATOR_FIELDS: Readonly<Record<string, "reset" | string>> = {
 		"kept: a monotonic token source; restarting it would let an old settle's token match a new one",
 	_partialApplies:
 		"kept: keyed by one call's own input object, so an entry dies with that call and no session can read another's; a call in flight across a reset still reports what its host edit wrote (#5120)",
-	_pendingCascadeRuns: "reset",
 	_pendingDeferredMutations: "reset",
 	_pipelineCrashCounts: "reset",
 	_projectRoot: "kept: the project, not the conversation (design A14)",

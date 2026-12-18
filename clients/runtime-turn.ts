@@ -1382,6 +1382,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const cwd = ctxCwd ?? process.cwd();
 	const isSecondarySession = deps.sessionScope?.role === "secondary";
 	const sessionRole = isSecondarySession ? "secondary" : "primary";
+	// #6296: the turn's own session scope. The coordinator's for the primary
+	// and the MCP route, the secondary's own for a concurrent subagent. Its
+	// turn-state cell owns this turn's cascade runs and pending computes.
+	const turnScope = deps.sessionScope ?? runtime.sessionScope;
 	const allowProjectWideFindings = admitsProjectWideFindings(sessionRole);
 	// A positively classified secondary reads its id-scoped durable partition;
 	// any other caller reads the envelope, or its own partition when another
@@ -1557,7 +1561,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// the ordinary freshness gate and delivery cache can run. Max-cycle cleanup
 	// below intentionally remains a terminal reset; its pending work stays in
 	// the bounded handoff store for the next eligible turn.
-	if (files.length === 0 && !runtime.hasCascadeRuns() && !isSecondarySession) {
+	if (
+		files.length === 0 &&
+		!runtime.hasCascadeRuns(turnScope) &&
+		!isSecondarySession
+	) {
 		// #4698: the one action this turn may still have taken is a disposition
 		// mark, and the policy pass that reconciles the commit-gate latch with it
 		// is below this return. Reconcile it here, BEFORE the record cleanup
@@ -1738,20 +1746,21 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * #4161/#4168: identity follows the store's owner, each taken here, at
 	 * entry. `turnScope` is the activation's scope (the coordinator's for the
 	 * primary and on the MCP route, its own for a concurrent secondary): it
-	 * owns the late dead-code scan cell (#4154). `holdScope` is the
-	 * coordinator's scope: it owns the hold stores (the cascade runs and
-	 * parked computes, the park map, and the module-level late-auxiliary and
-	 * runner stores), which a concurrent secondary shares with the primary
-	 * (#3613). A session replaced mid-turn owns none of the held state any
-	 * more, and that is judged at every access, not here: the hold stores are
-	 * drained after awaits that a replacement can land in, so a drain or a
-	 * write-back runs through `holdScope.guardedWrite` and nothing is drained
-	 * once the coordinator's scope has ended (one counted
-	 * `generation-guard-stale-write` row per store or lane). A secondary's own
-	 * end therefore fences only its cell: what it drained from the shared
-	 * stores is restored at settle for the primary, as on master (#4168 R2-F1).
+	 * owns the late dead-code scan cell (#4154) and, since #6296, its own
+	 * turn-state cell holding its cascade runs and pending computes. `holdScope`
+	 * is the coordinator's scope: it fences the coordinator-held stores (the
+	 * park map and the module-level late-auxiliary and runner stores) and the
+	 * coordinator's own replacement, which a concurrent secondary shares with
+	 * the primary (#3613). A session replaced mid-turn owns none of the held
+	 * state any more, and that is judged at every access, not here: the hold
+	 * stores are drained after awaits that a replacement can land in, so a
+	 * drain or a write-back runs through `holdScope.guardedWrite` and nothing
+	 * is drained once the coordinator's scope has ended (one counted
+	 * `generation-guard-stale-write` row per store or lane). A secondary's
+	 * own end never drains the primary's cascade cell (#6296); its own cell is
+	 * checked live by the coordinator, so a retired secondary drops its runs
+	 * and pending computes instead of restoring them to the primary.
 	 */
-	const turnScope = deps.sessionScope ?? runtime.sessionScope;
 	const holdScope = runtime.captureSessionGeneration();
 	/**
 	 * #3813/#3901: a parked lane belongs to the session that cut it. The park
@@ -2532,10 +2541,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const cascadeSettleStart = Date.now();
 	const cascadeSettleSignal = deps.signal;
 	const { settled, timedOut } = (await bounded(
-		runtime.settleCascadeRuns(cascadeSettleWaitMs(), {
-			trackTurnEndClock: true,
-			generation: holdScope,
-		}),
+		runtime.settleCascadeRuns(
+			cascadeSettleWaitMs(),
+			{
+				trackTurnEndClock: true,
+				generation: holdScope,
+			},
+			turnScope,
+		),
 		{
 			ms: HOOK_WALL_BUDGET_MS.turn_end,
 			signal: cascadeSettleSignal,
@@ -2566,7 +2579,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const t0 = Date.now();
 	const cascadeRuns = (
 		holdScope.guardedWrite("turn-end:cascade-runs", () =>
-			runtime.consumeCascadeRuns(),
+			runtime.consumeCascadeRuns(turnScope),
 		) ?? []
 	).filter((run) => {
 		const originSeq = run.origin?.projectSeq;
@@ -2933,7 +2946,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					}
 				},
 				onHeld: () => {
-					for (const run of sectionRuns) runtime.appendCascadeRun(run);
+					for (const run of sectionRuns)
+						runtime.appendCascadeRun(run, turnScope);
 				},
 			});
 			// #1446 item 1: proves the cascade section reached `blockerParts` —
@@ -3205,7 +3219,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					delete restored.observedNeighborPaths;
 					if (keep !== "indeterminate") delete restored.indeterminate;
 					if (keep !== "unconfirmed") delete restored.unconfirmed;
-					runtime.appendCascadeRun(restored);
+					runtime.appendCascadeRun(restored, turnScope);
 				}
 			},
 		});

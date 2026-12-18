@@ -386,6 +386,9 @@ export const SESSION_STORE_REGISTRY: Readonly<
  * - `turn-warnings`: `clients/runtime-coordinator.ts` (per-turn actionable and
  *   code-quality warnings; two uses, one for the coordinator's own scope, one
  *   for a concurrent session found by id)
+ * - `turn-state`: `clients/runtime-coordinator.ts` (the session's cascade runs
+ *   and pending computes; two uses, one on a scope and one by session id in
+ *   `forgetTurnSession`, #6296)
  * - `read-guard`, `lazy-tool-memory`, `dead-code-late-scans`,
  *   `knip-carried-files`: the declared stores and turn-end cells of #3609
  */
@@ -393,7 +396,12 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	"clients/cache-observability.ts": ["cache-observability"],
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
 	"clients/read-guard-branch.ts": ["read-guard"],
-	"clients/runtime-coordinator.ts": ["turn-warnings", "turn-warnings"],
+	"clients/runtime-coordinator.ts": [
+		"turn-state",
+		"turn-state",
+		"turn-warnings",
+		"turn-warnings",
+	],
 	"clients/runtime-turn.ts": ["dead-code-late-scans", "knip-carried-files"],
 	"clients/tool-set-policy.ts": ["lazy-tool-memory"],
 	"index.ts": ["ident:READ_GUARD_CELL"],
@@ -2319,7 +2327,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"runtime-coordinator.ts": {
 		ownerKey: "session",
 		sessionSeamException:
-			"RuntimeCoordinator is built once per extension instance and shared by concurrent primaries, so its remaining per-turn and per-session fields answer for whichever session wrote last; turn-warnings and the read guard already moved onto scope cells",
+			"RuntimeCoordinator is built once per extension instance and shared by concurrent primaries, so its remaining per-turn and per-session fields answer for whichever session wrote last; turn-warnings, the read guard and the #6296 cascade turn-state cell already moved onto scope cells, and slices 2-3 move the rest under #6296",
 		reason:
 			"per-turn and per-session working state of the runtime coordinator instance",
 	},
@@ -2857,7 +2865,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #5998: 33 -> 34 for _ownWritesRunning, a count each running own writer
 	// releases when it ends, so a session reset has nothing to clear.
 	// #5999 (S2): 34 -> 29, the blocker store moved to blocker-ledger.ts.
-	"runtime-coordinator.ts": 29,
+	// #6296: 29 -> 27, _cascadeRuns and _pendingCascadeRuns moved onto the
+	// per-session turn-state cell.
+	"runtime-coordinator.ts": 27,
 	// #2060: 3 -> 5 for GIT_INTEGRATION_SUBCOMMANDS and
 	// GIT_GLOBAL_OPTIONS_WITH_VALUE — command-shape vocabulary, not state.
 	"runtime-tool-result.ts": 3,

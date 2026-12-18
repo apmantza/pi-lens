@@ -5237,6 +5237,7 @@ export async function handleToolResult(
 			writeSession,
 			filePath,
 			analysisRootMode,
+			advisoryScope,
 		);
 	}
 

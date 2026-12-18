@@ -52,6 +52,7 @@ import {
 	nextOrderTurn,
 	retireScope,
 	scopeCell,
+	scopeOfLineage,
 	type SessionScope,
 	sessionCell,
 } from "./session-scope.js";
@@ -383,6 +384,26 @@ function newTurnWarningsCell(): TurnWarningsCell {
 	return { actionable: new Map(), codeQuality: new Map() };
 }
 
+/**
+ * #6296: the cascade work one session's turn produced. A cell on the session's
+ * scope (the coordinator's own scope for the primary and the MCP route, the
+ * secondary's scope for a subagent), so a turn end drains its own runs and
+ * pending computes only and the cell dies with its scope.
+ */
+interface TurnStateCell {
+	cascadeRuns: CascadeRun[];
+	pendingCascadeRuns: Promise<CascadeRun>[];
+}
+
+const TURN_STATE_CELL = "turn-state";
+
+function newTurnStateCell(): TurnStateCell {
+	return { cascadeRuns: [], pendingCascadeRuns: [] };
+}
+
+/** What an append may name as its session owner. */
+type TurnStateOwner = SessionScope | LineageHandle;
+
 export class RuntimeCoordinator {
 	// #6192: `process.cwd()` is a placeholder until a session start binds the
 	// root; `_projectRootBound` says whether one has.
@@ -399,7 +420,6 @@ export class RuntimeCoordinator {
 	private _pipelineCrashCounts = new PathKeyedMap<number>(normalizeMapKey);
 	private _cachedExports = new Map<string, string>();
 	private _startupScansInFlight = new Map<StartupTaskName, number>();
-	private _cascadeRuns: CascadeRun[] = [];
 	// #3813/#3901: items an item-bearing turn-end advisory showed and the cap
 	// cut (knip, dead-code, call-graph impact), keyed by lane. Parked once,
 	// taken once; see `parkCutAdvisoryItems`.
@@ -408,10 +428,11 @@ export class RuntimeCoordinator {
 	);
 	private _turnEndCascadeSettleStarts = new Map<number, number>();
 	private _nextCascadeSettleToken = 0;
-	// Cascade computes are kicked off unawaited by the pipeline (#450); their
-	// promises park here until turn_end drains them via settleCascadeRuns. Each is
-	// guaranteed non-rejecting by the pipeline's .catch.
-	private _pendingCascadeRuns: Promise<CascadeRun>[] = [];
+	// #6296: cascade runs and pending computes live on each session scope's
+	// turn-state cell, not on the coordinator-wide fields they replaced.
+	// `_turnEndCascadeSettleStarts` stays coordinator-wide: it is the shared
+	// settle deadline that any in-flight compute reads, not a taken or cleared
+	// record; entries are removed in settle's finally.
 	private _cascadeSessionStats: CascadeSessionStats = {
 		runs: 0,
 		diagnosticsSurfaced: 0,
@@ -628,9 +649,12 @@ export class RuntimeCoordinator {
 		this._cachedExports.clear();
 		this.wordIndex = null;
 		this._startupScansInFlight.clear();
-		this._cascadeRuns = [];
 		this._cutAdvisoryItems.clear();
-		this._pendingCascadeRuns = [];
+		const outgoingTurnState = this.turnStateCell(previous, false);
+		if (outgoingTurnState) {
+			outgoingTurnState.cascadeRuns = [];
+			outgoingTurnState.pendingCascadeRuns = [];
+		}
 		this._turnEndCascadeSettleStarts.clear();
 		this._cascadeSessionStats = {
 			runs: 0,
@@ -865,21 +889,24 @@ export class RuntimeCoordinator {
 		// next turn_end still did not consume is dropped here with a log line
 		// rather than queued forever (a stale finding must not outlive the state
 		// it describes, and an unbounded queue would replay it every turn).
-		this._cascadeRuns = this._cascadeRuns.flatMap((run) => {
-			const carriedTurns = (run.carriedTurns ?? 0) + 1;
-			if (carriedTurns > 1) {
-				logCascade({
-					phase: "cascade_carry_over_drop",
-					filePath: run.filePath,
-					neighborCount: run.neighborCount,
-					diagnosticCount: run.diagnosticCount,
-					metadata: { carriedTurns, turnIndex: this._turnIndex },
-				});
-				return [];
-			}
-			return [{ ...run, carriedTurns }];
-		});
-		// _pendingCascadeRuns is deliberately NOT cleared here: a cascade compute
+		const ownTurnState = this.turnStateCell(this._scope, false);
+		if (ownTurnState) {
+			ownTurnState.cascadeRuns = ownTurnState.cascadeRuns.flatMap((run) => {
+				const carriedTurns = (run.carriedTurns ?? 0) + 1;
+				if (carriedTurns > 1) {
+					logCascade({
+						phase: "cascade_carry_over_drop",
+						filePath: run.filePath,
+						neighborCount: run.neighborCount,
+						diagnosticCount: run.diagnosticCount,
+						metadata: { carriedTurns, turnIndex: this._turnIndex },
+					});
+					return [];
+				}
+				return [{ ...run, carriedTurns }];
+			});
+		}
+		// The turn state's pending computes are deliberately NOT cleared here: a cascade compute
 		// still in flight past last turn_end's settle cap (fresh graph builds have
 		// measured up to ~19s) must surface on the NEXT turn_end, not be dropped —
 		// pre-#450 those findings were always awaited, never lost. Session reset
@@ -1432,8 +1459,57 @@ export class RuntimeCoordinator {
 		return this._cachedExports;
 	}
 
-	appendCascadeRun(run: CascadeRun): void {
-		this._cascadeRuns.push(run);
+	/** The turn-state cell of `scope`, created on first write; never shared. */
+	private turnStateCell(
+		scope: SessionScope,
+		create: boolean,
+	): TurnStateCell | undefined {
+		return scopeCell<TurnStateCell>(
+			scope,
+			TURN_STATE_CELL,
+			create ? newTurnStateCell : undefined,
+		);
+	}
+
+	/**
+	 * #6296: the live scope an append belongs to. A plain GenerationHandle has
+	 * no session, so an unresolvable owner fails closed to the coordinator's
+	 * own scope with one bounded record; a retired owner is dropped with one
+	 * record instead of landing in another session's state.
+	 */
+	private appendOwnerScope(
+		owner: TurnStateOwner | undefined,
+		site: string,
+	): SessionScope | undefined {
+		const scope =
+			owner === undefined
+				? undefined
+				: "role" in owner
+					? owner
+					: scopeOfLineage(owner);
+		if (!scope) {
+			recordDegradationOnce({
+				kind: "cascade-owner-unresolved",
+				subject: "runtime-coordinator",
+				reason: `a ${site} append had no resolvable session scope, so it failed closed to the coordinator's own turn state`,
+			});
+			return this._scope;
+		}
+		if (!scope.isLive()) {
+			recordDegradationOnce({
+				kind: "cascade-owner-unresolved",
+				subject: "runtime-coordinator:retired",
+				reason: `a ${site} append named a retired session scope, so it was dropped instead of landing in another session's turn state`,
+			});
+			return undefined;
+		}
+		return scope;
+	}
+
+	appendCascadeRun(run: CascadeRun, owner?: TurnStateOwner): void {
+		const scope = this.appendOwnerScope(owner, "cascade run");
+		if (!scope) return;
+		this.turnStateCell(scope, true)?.cascadeRuns.push(run);
 	}
 
 	/**
@@ -1442,18 +1518,29 @@ export class RuntimeCoordinator {
 	 * same-cwd replacement's reset, so a capture taken here would name the new
 	 * session; it is therefore required. `filePath` is the edited file the
 	 * compute belongs to, the subject of a dropped admission's ledger row.
+	 * #6296: `owner` names the session whose turn-state cell holds the compute;
+	 * absent, the generation handle's captured scope answers, and a plain
+	 * handle has no owner and fails closed to the coordinator's scope.
 	 */
 	appendCascadePromise(
 		p: Promise<CascadeRun>,
 		generation: GenerationHandle,
 		filePath: string,
 		analysisRootMode: AnalysisRootMode = "session",
+		owner?: TurnStateOwner,
 	): void {
 		if (!canWriteAnalysisRoot(analysisRootMode)) return;
+		const scope = this.appendOwnerScope(
+			owner ?? (generation as TurnStateOwner),
+			"cascade compute",
+		);
+		if (!scope) return;
 		// A stale admission is dropped on both branches below.
 		if (generation.guardedWrite(filePath, () => true) === undefined) return;
-		if (this._pendingCascadeRuns.length < MAX_PENDING_CASCADE_RUNS) {
-			this._pendingCascadeRuns.push(p);
+		const cell = this.turnStateCell(scope, true);
+		if (!cell) return;
+		if (cell.pendingCascadeRuns.length < MAX_PENDING_CASCADE_RUNS) {
+			cell.pendingCascadeRuns.push(p);
 			return;
 		}
 		// Preserve delivery for overflow rather than growing the per-edit array.
@@ -1469,7 +1556,9 @@ export class RuntimeCoordinator {
 		// dropped here instead of landing in the new session's runs.
 		void p
 			.then((run) =>
-				generation.guardedWrite(run.filePath, () => this.appendCascadeRun(run)),
+				generation.guardedWrite(run.filePath, () =>
+					this.appendCascadeRun(run, scope),
+				),
 			)
 			.catch(() => {
 				// Pipeline promises are normally non-rejecting; preserve the existing
@@ -1517,16 +1606,20 @@ export class RuntimeCoordinator {
 			 */
 			generation?: GenerationHandle | undefined;
 		} = {},
+		scope: SessionScope = this._scope,
 	): Promise<{ settled: number; timedOut: number }> {
-		const pending = this._pendingCascadeRuns;
-		if (pending.length === 0) return { settled: 0, timedOut: 0 };
 		const { generation } = settleOptions;
 		if (
 			generation &&
 			generation.guardedWrite("cascade-settle", () => true) === undefined
 		)
 			return { settled: 0, timedOut: 0 };
-		this._pendingCascadeRuns = [];
+		if (!scope.isLive()) return { settled: 0, timedOut: 0 };
+		const cell = this.turnStateCell(scope, false);
+		const pending = cell?.pendingCascadeRuns;
+		if (!cell || !pending || pending.length === 0)
+			return { settled: 0, timedOut: 0 };
+		cell.pendingCascadeRuns = [];
 		const settleToken = settleOptions.trackTurnEndClock
 			? ++this._nextCascadeSettleToken
 			: undefined;
@@ -1575,13 +1668,24 @@ export class RuntimeCoordinator {
 			for (const entry of tracked) {
 				const { run } = entry;
 				if (entry.done && run) {
-					commit(run.filePath, () => this.appendCascadeRun(run));
+					commit(run.filePath, () => this.appendCascadeRun(run, scope));
 					settled += 1;
 				} else {
 					// An unsettled compute has no file yet; the ledger row counts them.
-					commit("cascade-pending", () =>
-						this._pendingCascadeRuns.push(entry.promise),
-					);
+					commit("cascade-pending", () => {
+						if (!scope.isLive()) {
+							recordDegradationOnce({
+								kind: "cascade-owner-unresolved",
+								subject: "runtime-coordinator:retired",
+								reason:
+									"a cascade pending compute settled for a retired session scope, so it was dropped instead of landing in another session's turn state",
+							});
+							return;
+						}
+						this.turnStateCell(scope, true)?.pendingCascadeRuns.push(
+							entry.promise,
+						);
+					});
 					timedOut += 1;
 				}
 			}
@@ -1615,9 +1719,12 @@ export class RuntimeCoordinator {
 		return (items ?? []) as T[];
 	}
 
-	consumeCascadeRuns(): CascadeRun[] {
-		const runs = this._cascadeRuns;
-		this._cascadeRuns = [];
+	consumeCascadeRuns(scope: SessionScope = this._scope): CascadeRun[] {
+		if (!scope.isLive()) return [];
+		const cell = this.turnStateCell(scope, false);
+		if (!cell) return [];
+		const runs = cell.cascadeRuns;
+		cell.cascadeRuns = [];
 		return runs;
 	}
 
@@ -1632,14 +1739,15 @@ export class RuntimeCoordinator {
 	 * drain and dropped it — burning the one-turn carry allowance on a turn that
 	 * never had a chance to deliver.
 	 */
-	hasCascadeRuns(): boolean {
+	hasCascadeRuns(scope: SessionScope = this._scope): boolean {
 		// Carried, ALREADY-BUILT runs only. Pending (still-settling) computes are
 		// deliberately excluded: a read-only turn that fell through for a pending
 		// run would block on the full settle cap — every turn, forever, when the
 		// compute never resolves (re-review finding F1). A pending run loses
 		// nothing by waiting: settleCascadeRuns re-parks it and the next turn
 		// that actually settles it delivers it.
-		return this._cascadeRuns.length > 0;
+		if (!scope.isLive()) return false;
+		return (this.turnStateCell(scope, false)?.cascadeRuns.length ?? 0) > 0;
 	}
 
 	/**
@@ -1746,6 +1854,12 @@ export class RuntimeCoordinator {
 		this._foreignReadGuards.get(turnSession)?.releaseFileTime();
 		this._foreignReadGuards.delete(turnSession);
 		this.clearTurnWarnings(turnSession);
+		// #6296: a secondary's cascade runs and pending computes end with it.
+		const turnState = sessionCell<TurnStateCell>(turnSession, TURN_STATE_CELL);
+		if (turnState) {
+			turnState.cascadeRuns = [];
+			turnState.pendingCascadeRuns = [];
+		}
 	}
 
 	/** #484: the per-run diagnostics/autofix/format collector (accumulates

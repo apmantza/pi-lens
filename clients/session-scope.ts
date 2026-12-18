@@ -460,6 +460,20 @@ export function scopeOfSession(key: string): SessionScope | undefined {
 }
 
 /**
+ * The scope a lineage handle captured, or `undefined` for a plain
+ * `GenerationHandle` (a capture from a `GenerationSource`, not a session).
+ * A consumer holding only a handle reaches its session's cells through this
+ * instead of keeping its own scope table (#6296).
+ */
+export function scopeOfLineage(
+	handle: GenerationHandle | LineageHandle,
+): SessionScope | undefined {
+	return (handle as LineageHandle & { [CAPTURED_SCOPE]?: CapturedScope })[
+		CAPTURED_SCOPE
+	]?.scope;
+}
+
+/**
  * The cell `cellKey` of the session `key` names, created by `init` on first
  * use. `undefined` when the session has no live scope: a read finds nothing,
  * and a write (`init` given) is dropped and counted once per store, because a

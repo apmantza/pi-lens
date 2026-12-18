@@ -1,0 +1,379 @@
+/**
+ * #6296: cascade runs and pending computes live on a per-session turn-state
+ * cell (`clients/session-scope.ts` scope cells), so a turn end drains its own
+ * session's work only. The defect: a secondary (subagent) turn end drained and
+ * rendered the primary's cascade runs and settled the primary's pending
+ * computes; the primary's next turn end saw neither.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CacheManager } from "../../clients/cache-manager.js";
+import type { CascadeResult, CascadeRun } from "../../clients/cascade-types.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import type { Diagnostic } from "../../clients/dispatch/types.js";
+import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
+import {
+	beginScope,
+	bindSessionId,
+	retireScope,
+	type SessionScope,
+} from "../../clients/session-scope.js";
+import { setupTestEnvironment } from "./test-utils.js";
+
+const EMPTY_KNIP = {
+	success: true,
+	issues: [],
+	unusedExports: [],
+	unusedFiles: [],
+	unusedDeps: [],
+	unlistedDeps: [],
+	summary: "skipped",
+};
+
+function diagnostic(filePath: string, message: string): Diagnostic {
+	return {
+		id: `lsp:test:${message}`,
+		message,
+		filePath,
+		line: 1,
+		column: 1,
+		severity: "error",
+		semantic: "blocking",
+		tool: "lsp",
+		rule: "cascade:test",
+	};
+}
+
+function cascadeResult(
+	primary: string,
+	neighbor: string,
+	message: string,
+): CascadeResult {
+	const neighborBase = path.basename(neighbor);
+	return {
+		filePath: primary,
+		impact: {
+			filePath: primary,
+			changedSymbols: [],
+			directImporters: [neighbor],
+			directCallers: [],
+			neighborFiles: [neighbor],
+			riskFlags: [],
+		},
+		neighbors: [
+			{
+				filePath: neighbor,
+				reason: "imports",
+				diagnostics: [diagnostic(neighbor, message)],
+				lspTouched: false,
+			},
+		],
+		formatted: `Cascade errors in 1 dependent file\n${neighborBase}: ${message}`,
+	};
+}
+
+function runFor(dir: string, name: string, message: string): CascadeRun {
+	const primary = path.join(dir, `${name}.ts`);
+	const neighbor = path.join(dir, `${name}-dep.ts`);
+	fs.writeFileSync(primary, "export const primary = 1;\n");
+	fs.writeFileSync(neighbor, "import { primary } from './primary';\n");
+	return {
+		filePath: primary,
+		result: cascadeResult(primary, neighbor, message),
+		neighborCount: 1,
+		diagnosticCount: 1,
+	};
+}
+
+describe("#6296 cascade turn state belongs to its session scope", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+	let runtime: RuntimeCoordinator;
+	let cacheManager: CacheManager;
+	let secondary: SessionScope;
+
+	beforeEach(() => {
+		env = setupTestEnvironment("pi-lens-6296-");
+		resetDegradationLedger();
+		runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		cacheManager = new CacheManager(false);
+		secondary = beginScope({ role: "secondary" });
+		bindSessionId(secondary, "secondary-session");
+	});
+
+	afterEach(() => {
+		env.cleanup();
+	});
+
+	async function endTurn(
+		role: "primary" | "secondary" | "unscoped",
+		scope?: SessionScope,
+	): Promise<string> {
+		await handleTurnEnd({
+			ctxCwd: env.tmpDir,
+			getFlag: () => false,
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			knipClient: {
+				ensureAvailable: async () => false,
+				analyze: async () => EMPTY_KNIP,
+			},
+			deadCodeClients: [],
+			depChecker: { ensureAvailable: async () => false },
+			testRunnerClient: { getTestRunTarget: () => null },
+			resetLSPService: () => {},
+			resetFormatService: () => {},
+			sessionId:
+				role === "primary"
+					? "primary-session"
+					: role === "secondary"
+						? "secondary-session"
+						: "mcp-session",
+			...(role === "secondary" && {
+				sessionScope: scope ?? secondary,
+			}),
+		} as any);
+		return (
+			consumeTurnEndFindings(
+				cacheManager,
+				env.tmpDir,
+				runtime,
+				role === "primary"
+					? "primary-session"
+					: role === "secondary"
+						? "secondary-session"
+						: undefined,
+			)?.messages?.[0]?.content ?? ""
+		);
+	}
+
+	it("delivers the primary's cascade run only to the primary's turn end", async () => {
+		const run = runFor(env.tmpDir, "primary", "primary cascade error");
+		runtime.appendCascadeRun(run, runtime.sessionScope);
+
+		const secondaryContent = await endTurn("secondary");
+		expect(secondaryContent).not.toContain("primary cascade error");
+
+		const primaryContent = await endTurn("primary");
+		expect(primaryContent).toContain("primary cascade error");
+	});
+
+	it("settles and delivers the primary's pending compute only to the primary's turn end", async () => {
+		const run = runFor(env.tmpDir, "pending", "primary pending error");
+		runtime.appendCascadePromise(
+			Promise.resolve(run),
+			runtime.captureSessionGeneration(),
+			run.filePath,
+		);
+
+		const secondaryContent = await endTurn("secondary");
+		expect(secondaryContent).not.toContain("primary pending error");
+
+		const touched = path.join(env.tmpDir, "pending-touched.ts");
+		fs.writeFileSync(touched, "export const pending = 1;\n");
+		runtime.bumpFileSeq(touched);
+		cacheManager.addModifiedRange(
+			touched,
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"primary-session",
+		);
+		const primaryContent = await endTurn("primary");
+		expect(primaryContent).toContain("primary pending error");
+	});
+
+	it("settles and delivers a secondary's own pending compute only to that secondary", async () => {
+		const run = runFor(env.tmpDir, "sub", "secondary pending error");
+		runtime.appendCascadePromise(
+			Promise.resolve(run),
+			runtime.captureSessionGeneration(),
+			run.filePath,
+			"session",
+			secondary,
+		);
+
+		const primaryContent = await endTurn("primary");
+		expect(primaryContent).not.toContain("secondary pending error");
+
+		const secondaryContent = await endTurn("secondary");
+		expect(secondaryContent).toContain("secondary pending error");
+	});
+
+	it("keeps another live secondary's run out of a secondary turn end", async () => {
+		const other = beginScope({ role: "secondary" });
+		bindSessionId(other, "other-secondary-session");
+		const own = runFor(env.tmpDir, "own", "own secondary error");
+		const foreign = runFor(env.tmpDir, "foreign", "other secondary error");
+		runtime.appendCascadeRun(own, secondary);
+		runtime.appendCascadeRun(foreign, other);
+
+		const secondaryContent = await endTurn("secondary");
+		expect(secondaryContent).toContain("own secondary error");
+		expect(secondaryContent).not.toContain("other secondary error");
+
+		await handleTurnEnd({
+			ctxCwd: env.tmpDir,
+			getFlag: () => false,
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			knipClient: {
+				ensureAvailable: async () => false,
+				analyze: async () => EMPTY_KNIP,
+			},
+			deadCodeClients: [],
+			depChecker: { ensureAvailable: async () => false },
+			testRunnerClient: { getTestRunTarget: () => null },
+			resetLSPService: () => {},
+			resetFormatService: () => {},
+			sessionId: "other-secondary-session",
+			sessionScope: other,
+		} as any);
+		const otherContent =
+			consumeTurnEndFindings(
+				cacheManager,
+				env.tmpDir,
+				runtime,
+				"other-secondary-session",
+			)?.messages?.[0]?.content ?? "";
+		expect(otherContent).toContain("other secondary error");
+		retireScope(other, "shutdown");
+	});
+
+	it("lets an unscoped (MCP) turn end take the coordinator's state and not a live secondary's", async () => {
+		const own = runFor(env.tmpDir, "coordinator", "coordinator error");
+		const sub = runFor(env.tmpDir, "live-sub", "live secondary error");
+		runtime.appendCascadeRun(own, runtime.sessionScope);
+		runtime.appendCascadeRun(sub, secondary);
+
+		const unscopedContent = await endTurn("unscoped");
+		expect(unscopedContent).toContain("coordinator error");
+		expect(unscopedContent).not.toContain("live secondary error");
+
+		const secondaryContent = await endTurn("secondary");
+		expect(secondaryContent).toContain("live secondary error");
+		expect(secondaryContent).not.toContain("coordinator error");
+	});
+
+	it("drops the coordinator's runs and pending computes on resetForSession", async () => {
+		const run = runFor(env.tmpDir, "reset-run", "reset run error");
+		const pending = runFor(env.tmpDir, "reset-pending", "reset pending error");
+		runtime.appendCascadeRun(run, runtime.sessionScope);
+		runtime.appendCascadePromise(
+			Promise.resolve(pending),
+			runtime.captureSessionGeneration(),
+			pending.filePath,
+		);
+
+		runtime.resetForSession();
+
+		expect(runtime.consumeCascadeRuns()).toEqual([]);
+		expect(await runtime.settleCascadeRuns(0)).toEqual({
+			settled: 0,
+			timedOut: 0,
+		});
+		const content = await endTurn("primary");
+		expect(content).not.toContain("reset run error");
+		expect(content).not.toContain("reset pending error");
+	});
+
+	it("drops a secondary's runs and pending computes on retireScope", async () => {
+		const run = runFor(env.tmpDir, "retire-run", "retired run error");
+		const pending = runFor(
+			env.tmpDir,
+			"retire-pending",
+			"retired pending error",
+		);
+		runtime.appendCascadeRun(run, secondary);
+		runtime.appendCascadePromise(
+			Promise.resolve(pending),
+			runtime.captureSessionGeneration(),
+			pending.filePath,
+			"session",
+			secondary,
+		);
+
+		retireScope(secondary, "shutdown");
+
+		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+		expect(await runtime.settleCascadeRuns(0, {}, secondary)).toEqual({
+			settled: 0,
+			timedOut: 0,
+		});
+		const primaryContent = await endTurn("primary");
+		expect(primaryContent).not.toContain("retired run error");
+		expect(primaryContent).not.toContain("retired pending error");
+	});
+
+	it("drops a secondary's runs and pending computes on forgetTurnSession", async () => {
+		const run = runFor(env.tmpDir, "forget-run", "forgotten run error");
+		const pending = runFor(
+			env.tmpDir,
+			"forget-pending",
+			"forgotten pending error",
+		);
+		runtime.appendCascadeRun(run, secondary);
+		runtime.appendCascadePromise(
+			Promise.resolve(pending),
+			runtime.captureSessionGeneration(),
+			pending.filePath,
+			"session",
+			secondary,
+		);
+
+		runtime.forgetTurnSession("secondary-session");
+
+		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+		expect(await runtime.settleCascadeRuns(0, {}, secondary)).toEqual({
+			settled: 0,
+			timedOut: 0,
+		});
+	});
+
+	it("fails an ownerless append closed to the coordinator scope and records it once", async () => {
+		const direct = runFor(env.tmpDir, "ownerless", "ownerless run error");
+		const promised = runFor(
+			env.tmpDir,
+			"ownerless-pending",
+			"ownerless pending error",
+		);
+		// No owner: the run fails closed to the coordinator's turn state.
+		runtime.appendCascadeRun(direct);
+		const bareHandle = {
+			generation: 1,
+			isCurrent: () => true,
+			guardedWrite: <T>(_subject: string, write: () => T): T => write(),
+		};
+		runtime.appendCascadePromise(
+			Promise.resolve(promised),
+			bareHandle,
+			promised.filePath,
+		);
+		runtime.appendCascadeRun(runFor(env.tmpDir, "ownerless-2", "second"));
+
+		const secondaryContent = await endTurn("secondary");
+		expect(secondaryContent).not.toContain("ownerless run error");
+		expect(secondaryContent).not.toContain("ownerless pending error");
+
+		const primaryContent = await endTurn("primary");
+		expect(primaryContent).toContain("ownerless run error");
+		expect(primaryContent).toContain("ownerless pending error");
+
+		const groups = getDegradationSummary().filter(
+			(group) => group.kind === "cascade-owner-unresolved",
+		);
+		expect(groups).toHaveLength(1);
+		expect(groups[0]?.count).toBe(1);
+		expect(groups[0]?.latestReasons.map((reason) => reason.subject)).toEqual([
+			"runtime-coordinator",
+		]);
+	});
+});
