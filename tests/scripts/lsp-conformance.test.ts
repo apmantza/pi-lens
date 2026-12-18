@@ -6045,7 +6045,7 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		).toMatchObject({ cell: "n/a" });
 	});
 
-	it("probePosition picks an identifier, not the comment or whitespace at 0:0", () => {
+	it("probePosition picks an identifier, not a comment or whitespace at the zero position", () => {
 		const pos = probePosition("// comment\nfn main() {\n}\n");
 		expect(pos.line).toBe(1);
 		expect(pos.character).toBeGreaterThan(0);
