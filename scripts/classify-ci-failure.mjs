@@ -15,7 +15,6 @@
 
 import { appendFileSync } from "node:fs";
 import { runClassifier } from "./lib/ci-failure-classifier.mjs";
-import { flattenLogLine } from "./lib/log-line.mjs";
 import { githubFetcher } from "./lib/github-rest.mjs";
 
 // #2668 review F2: an unrecognized flag (a typo, or a workflow/CLI rename
@@ -137,6 +136,19 @@ async function main() {
 	console.log(flattenLogLine(result.commentBody));
 	// #4382: one annotation line when the sticky comment could not be written.
 	if (result.commentWarning) console.log(`::warning::${result.commentWarning}`);
+}
+
+/** Collapse line breaks and control characters so echoed log text stays one line. */
+function flattenLogLine(value) {
+	let out = "";
+	for (const character of value) {
+		const code = character.codePointAt(0) ?? 0;
+		out +=
+			code < 32 || code === 127 || code === 0x2028 || code === 0x2029
+				? " "
+				: character;
+	}
+	return out;
 }
 
 main().catch((error) => {

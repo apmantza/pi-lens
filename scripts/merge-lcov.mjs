@@ -375,10 +375,10 @@ export function parseArgs(argv) {
 	const flags = { "--root": "root", "--shards": "shardsDir", "--out": "out" };
 	for (let index = 0; index < argv.length; index += 2) {
 		const key = flags[argv[index]];
+		const value = argv[index + 1];
 		if (!key) throw new Error(`unknown argument ${argv[index]}`);
-		if (index + 1 >= argv.length)
-			throw new Error(`${argv[index]} needs a value`);
-		options[key] = argv[index + 1];
+		if (value === undefined) throw new Error(`${argv[index]} needs a value`);
+		options[key] = value;
 	}
 	for (const [flag, key] of Object.entries(flags))
 		if (options[key] === null) throw new Error(`${flag} is required`);
