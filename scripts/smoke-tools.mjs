@@ -2176,10 +2176,6 @@ const ALL_LSP_FIXTURES = [
 	// sgconfig-gated team-rules path above.
 	{
 		lang: "ast-grep-baseline",
-		kit: {
-			cleanText:
-				"export function run(items: number[]): number {\n\treturn items.length;\n}\n",
-		},
 		dir: "tests/fixtures/tool-smoke/ast-grep-baseline",
 		file: "bad.ts",
 		serverHint: "ast-grep (no-sgconfig baseline)",

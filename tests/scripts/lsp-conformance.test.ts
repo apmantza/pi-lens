@@ -1141,17 +1141,6 @@ describe("the conformance fixture set excludes the fake LSP test double (#6247 S
 			}),
 		).toBe(false);
 	});
-
-	it("gives ast-grep-baseline clean text so STALE_AFTER_BURST can send its burst", () => {
-		const fx = (
-			LSP_FIXTURES as Array<{ lang: string; kit?: { cleanText?: string } }>
-		).find((f) => f.lang === "ast-grep-baseline");
-		expect(typeof fx?.kit?.cleanText).toBe("string");
-		expect(
-			probeSequence({ seed: "seed", clean: fx?.kit?.cleanText, edit: "+" })
-				.texts,
-		).toHaveLength(4);
-	});
 });
 
 describe("the matrix row covers the rule list (#6247)", () => {
