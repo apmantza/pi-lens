@@ -40,6 +40,7 @@ import {
 	retireScope,
 	type SessionScope,
 } from "../../clients/session-scope.js";
+import { gatedPromise } from "../support/fault-injection.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const EMPTY_KNIP = {
@@ -413,7 +414,6 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		const touchedAt = Date.now() - 100;
 		const client = {
 			serverId: "typescript",
-			isAlive: () => true,
 			getAllDiagnostics: () =>
 				new Map([
 					[
@@ -564,7 +564,7 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 	});
 
 	it("drops a pending re-park when the settle scope retires mid-await and records it (F2)", async () => {
-		const never = new Promise<CascadeRun>(() => {});
+		const never = gatedPromise<CascadeRun>().promise;
 		runtime.appendCascadePromise(
 			never,
 			runtime.captureSessionGeneration(),

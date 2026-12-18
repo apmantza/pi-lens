@@ -387,8 +387,8 @@ export const SESSION_STORE_REGISTRY: Readonly<
  *   code-quality warnings; two uses, one for the coordinator's own scope, one
  *   for a concurrent session found by id)
  * - `turn-state`: `clients/runtime-coordinator.ts` (the session's cascade runs
- *   and pending computes; two uses, one on a scope and one by session id in
- *   `forgetTurnSession`, #6296)
+ *   and pending computes; three uses: a scope read/write, the secondary
+ *   carry in `beginTurn`, and session id in `forgetTurnSession`, #6296)
  * - `read-guard`, `lazy-tool-memory`, `dead-code-late-scans`,
  *   `knip-carried-files`: the declared stores and turn-end cells of #3609
  */
@@ -397,6 +397,7 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
 	"clients/read-guard-branch.ts": ["read-guard"],
 	"clients/runtime-coordinator.ts": [
+		"turn-state",
 		"turn-state",
 		"turn-state",
 		"turn-warnings",
