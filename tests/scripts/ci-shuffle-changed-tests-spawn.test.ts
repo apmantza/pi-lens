@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execVitest, run } from "../../scripts/ci-shuffle-changed-tests.mjs";
+import { runCli as runSkipCensus } from "../../scripts/check-skip-census.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { gitExecFileSync, gitFixtureEnv } from "../support/git-fixture-env.js";
 
@@ -222,4 +223,156 @@ describe("the changed-test shuffle job over a real vitest (#4397)", () => {
 			"tests/renamed.test.ts",
 		]);
 	}, 60_000);
+});
+
+describe("skip census over a real vitest report (#6122 round 6)", () => {
+	// The run result is the evidence for every spelling F5-F16: a real vitest
+	// run marks each one skipped in its JSON report whatever source form
+	// produced it, and the census refuses each unlisted skip. A census with the
+	// exact rows admits the same report.
+	it("surfaces every F5-F16 spelling as a skipped test and refuses each unlisted one", () => {
+		const project = path.join(env.tmpDir, "skip-census-project");
+		fs.mkdirSync(path.join(project, "tests", "scripts"), { recursive: true });
+		fs.writeFileSync(
+			path.join(project, "vitest.config.mjs"),
+			'export default { test: { include: ["tests/**/*.test.ts"] } };\n',
+		);
+		fs.writeFileSync(
+			path.join(project, "tests", "scripts", "helper.ts"),
+			'export { it as api } from "vitest";\n',
+		);
+		const spellings = [
+			"F1 literal skip",
+			"F5 alias skipIf true",
+			"F7 computed skipIf",
+			"F10 destructured skipIf call",
+			"F10 helper computed value read call",
+			"F12 default value binding",
+			"F13 escaped namespace computed call",
+			"F14 optional known-good call",
+			"F15 shadowed process condition",
+			"F16 options skip",
+			"F todo",
+		];
+		fs.writeFileSync(
+			path.join(project, "tests", "scripts", "skips.test.ts"),
+			[
+				'import * as v from "vite\\u0073t";',
+				'import { api } from "./helper.js";',
+				'const key = "skipIf";',
+				'v.it.skip("F1 literal skip", () => {});',
+				"const t = v.it;",
+				't.skipIf(true)("F5 alias skipIf true", () => {});',
+				'v.it["skipIf"](true)("F7 computed skipIf", () => {});',
+				"const { skipIf } = v.it;",
+				'skipIf.call(v.it, true)("F10 destructured skipIf call", () => {});',
+				"const f = api[key];",
+				'f.call(api, true)("F10 helper computed value read call", () => {});',
+				"const { t: defaulted = v.it } = {};",
+				'const gate = defaulted["skipIf"];',
+				'gate.call(defaulted, true)("F12 default value binding", () => {});',
+				"const register = v.it;",
+				"const g = register[key];",
+				'g.call(register, true)("F13 escaped namespace computed call", () => {});',
+				'v.it.skipIf?.(true)("F14 optional known-good call", () => {});',
+				'{ const process = { platform: "linux" }; v.it.skipIf(process.platform === "linux")("F15 shadowed process condition", () => {}); }',
+				'v.it("F16 options skip", { skip: true }, () => {});',
+				'v.it.todo("F todo");',
+				'v.it.each([1, 2])("duplicate passing title", (n) => v.expect(n).toBeGreaterThan(0));',
+				"",
+			].join("\n"),
+		);
+		const reportPath = path.join(project, "vitest-results.json");
+		const outcome = execVitest(
+			{
+				files: ["tests/scripts/skips.test.ts"],
+				flags: [
+					"--configLoader",
+					"runner",
+					"--reporter=json",
+					`--outputFile=${reportPath}`,
+				],
+			},
+			{ cwd: project, timeoutMs: 60_000, env: nestedEnv() },
+		);
+		expect(outcome.status, outcome.output).toBe(0);
+		const report = JSON.parse(fs.readFileSync(reportPath, "utf8")) as {
+			testResults: Array<{
+				assertionResults: Array<{ title: string; status: string }>;
+			}>;
+		};
+		const skipped = report.testResults
+			.flatMap((entry) => entry.assertionResults)
+			.filter((test) => ["skipped", "pending", "todo"].includes(test.status))
+			.map((test) => test.title)
+			.sort();
+		expect(skipped).toEqual([...spellings].sort());
+		expect(
+			report.testResults
+				.flatMap((entry) => entry.assertionResults)
+				.filter(
+					(test) =>
+						test.title === "duplicate passing title" &&
+						test.status === "passed",
+				),
+		).toHaveLength(2);
+
+		const emptyCensus = path.join(project, "empty-census.json");
+		fs.writeFileSync(emptyCensus, JSON.stringify({ schema: 1, rows: [] }));
+		const refusedLines: string[] = [];
+		const refused = runSkipCensus(
+			[
+				"--lane",
+				"linux",
+				"--report",
+				reportPath,
+				"--census",
+				emptyCensus,
+				"--shard",
+				"fixture",
+				"--root",
+				project,
+			],
+			{ log: (line) => refusedLines.push(String(line)) },
+		);
+		expect(refused).toBe(1);
+		for (const title of spellings)
+			expect(refusedLines.join("\n")).toContain(` > ${title}`);
+		expect(refusedLines.join("\n")).toContain("unlisted skip [linux]");
+
+		const admittedCensus = path.join(project, "admitted-census.json");
+		fs.writeFileSync(
+			admittedCensus,
+			JSON.stringify({
+				schema: 1,
+				rows: spellings.map((title) => ({
+					file: "tests/scripts/skips.test.ts",
+					title,
+					lane: "linux",
+					reason:
+						"#6122: fixture skip spelling exercised by the census witness",
+				})),
+			}),
+		);
+		const admittedLines: string[] = [];
+		const admitted = runSkipCensus(
+			[
+				"--lane",
+				"linux",
+				"--report",
+				reportPath,
+				"--census",
+				admittedCensus,
+				"--shard",
+				"fixture",
+				"--root",
+				project,
+			],
+			{ log: (line) => admittedLines.push(String(line)) },
+		);
+		expect(admitted, admittedLines.join("\n")).toBe(0);
+		expect(admittedLines.join("\n")).toContain(
+			"skip-census: clean (linux, fixture;",
+		);
+	}, 90_000);
 });

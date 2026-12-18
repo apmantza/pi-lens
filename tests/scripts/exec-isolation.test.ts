@@ -9,6 +9,7 @@ import {
 	execRunnerOf,
 	readLockedToolVersion,
 } from "../../scripts/lib/exec-isolation.mjs";
+import { relativeInside } from "../../clients/path-utils.js";
 
 // #2590, #2593: shared isolation for `npm exec --package <spec>` spawns
 // whose dependency resolution must never see the project's own tree — see
@@ -35,10 +36,8 @@ describe("createIsolatedExecPrefix (#2590, #2593)", () => {
 			// which also sits outside root's ancestry on every platform this runs
 			// on today — not a property mkdtemp itself guarantees (see the header
 			// comment on createIsolatedExecPrefix in scripts/lib/exec-isolation.mjs).
-			const fromRoot = path.relative(root, prefix);
-			expect(fromRoot.startsWith("..")).toBe(true);
-			const toRoot = path.relative(prefix, root);
-			expect(toRoot.startsWith("..")).toBe(true);
+			expect(relativeInside(root, prefix)).toBeUndefined();
+			expect(relativeInside(prefix, root)).toBeUndefined();
 		} finally {
 			fs.rmSync(prefix, { recursive: true, force: true });
 		}
@@ -52,7 +51,7 @@ describe("createIsolatedExecPrefix (#2590, #2593)", () => {
 			const tmp = fs.realpathSync(os.tmpdir());
 			for (const dir of [first, second]) {
 				const real = fs.realpathSync(dir);
-				expect(real === tmp || !path.relative(tmp, real).startsWith("..")).toBe(
+				expect(real === tmp || relativeInside(tmp, real) !== undefined).toBe(
 					true,
 				);
 			}

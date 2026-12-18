@@ -8,6 +8,7 @@ import {
 	SPLIT_ENTRIES,
 } from "../../scripts/bundle-dist.mjs";
 import { createIsolatedExecPrefix } from "../../scripts/lib/exec-isolation.mjs";
+import { relativeInside } from "../../clients/path-utils.js";
 
 // #2590: `npm exec --package esbuild@<ESBUILD_VERSION>` resolves against the
 // FULL project dependency tree (libnpmexec's `missingFromTree` queries
@@ -83,7 +84,7 @@ describe("buildEsbuildExecInvocation (#2594 review F2)", () => {
 			expect(prefixIndex).toBeGreaterThanOrEqual(0);
 			const prefixArg = argv[prefixIndex + 1];
 			expect(prefixArg).not.toBe(root);
-			expect(path.relative(root, prefixArg ?? "").startsWith("..")).toBe(true);
+			expect(relativeInside(root, prefixArg ?? "")).toBeUndefined();
 		} finally {
 			fs.rmSync(execPrefix, { recursive: true, force: true });
 		}
