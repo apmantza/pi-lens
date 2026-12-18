@@ -10,6 +10,12 @@ export type Cell =
 
 export const CELLS: Cell[];
 export const MATRIX_SCHEMA: number;
+/** Fixtures the conformance driver may measure as servers (#6247 S2): a
+ *  fixture whose custom server runs the fake LSP test double is excluded. */
+export function conformanceFixtures<F>(
+	fixtures: ReadonlyArray<F>,
+	isFake: (fx: F) => boolean,
+): F[];
 export function probeSequence(texts: {
 	seed: string;
 	clean?: string;

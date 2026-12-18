@@ -733,7 +733,7 @@ export function isFakeLspFixture(fx) {
 	});
 }
 
-const ALL_LSP_FIXTURES = [
+const LSP_FIXTURES = [
 	{
 		lang: "typescript",
 		// #5949: the first full row of the phase grid, on the classic server
@@ -2240,8 +2240,6 @@ const ALL_LSP_FIXTURES = [
 		expectSourceMatch: "compile|jedi",
 	},
 ];
-
-const LSP_FIXTURES = ALL_LSP_FIXTURES.filter((fx) => !isFakeLspFixture(fx));
 
 /**
  * Formatter fixtures (--format): a deliberately mis-formatted but otherwise

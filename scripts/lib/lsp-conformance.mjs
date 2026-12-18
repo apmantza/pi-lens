@@ -5488,6 +5488,23 @@ function probeContext(input) {
 }
 
 /**
+ * Fixtures the conformance driver may measure as servers (#6247 S2). A
+ * fixture whose custom server runs the repository's fake LSP test double is
+ * not a language server, so its custom server id never becomes a matrix row.
+ * The predicate lives with the fixture table (`isFakeLspFixture` in
+ * `scripts/smoke-tools.mjs`) and is passed in so this pure module keeps no
+ * `dist/` import.
+ *
+ * @template F
+ * @param {ReadonlyArray<F>} fixtures
+ * @param {(fx: F) => boolean} isFake
+ * @returns {F[]}
+ */
+export function conformanceFixtures(fixtures, isFake) {
+	return fixtures.filter((fx) => !isFake(fx));
+}
+
+/**
  * One server's matrix row per rule, in `rules` order. A `pending` rule reads
  * `pending`; a probed rule reads its probe's cell, or `unavailable` when the
  * server was not measured (`rows` undefined). `declared` is the server's

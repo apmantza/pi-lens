@@ -74,6 +74,7 @@ import {
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
+	conformanceFixtures,
 	DECLARED,
 	driveFileOperationProbes,
 	editCommandProbe,
@@ -205,7 +206,9 @@ const previous = readPrevious(flagValue("--previous", undefined));
 withScratchHome();
 const imp = (rel) => import(pathToFileURL(path.join(repoRoot, rel)).href);
 
-const { LSP_FIXTURES, runFixtureSetup } = await imp("scripts/smoke-tools.mjs");
+const { isFakeLspFixture, LSP_FIXTURES, runFixtureSetup } = await imp(
+	"scripts/smoke-tools.mjs",
+);
 const { getLSPService, resetLSPService } = await imp(
 	"dist/clients/lsp/index.js",
 );
@@ -273,9 +276,10 @@ function probeServerId(fx, servers) {
 }
 
 fs.mkdirSync(outDir, { recursive: true });
-const fixtures = langs.length
+const selected = langs.length
 	? LSP_FIXTURES.filter((f) => langs.includes(f.lang))
 	: [...LSP_FIXTURES];
+const fixtures = conformanceFixtures(selected, isFakeLspFixture);
 const servers = {};
 
 /**
