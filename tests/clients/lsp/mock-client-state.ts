@@ -55,6 +55,7 @@ export function createMockState(
 ): LSPClientState {
 	const diagnosticEmitter = new EventEmitter();
 	diagnosticEmitter.setMaxListeners(50);
+	const evidence = createDiagnosticEvidence();
 	const state: LSPClientState = {
 		isConnected: true,
 		isDestroyed: false,
@@ -66,7 +67,9 @@ export function createMockState(
 		lastError: undefined,
 		connection: createMockConnection(),
 		// #6234: the evidence fields, built as createLSPClient builds them.
-		evidence: createDiagnosticEvidence(),
+		get evidence() {
+			return evidence;
+		},
 		pullFailureHistory: [],
 		// #5895 r7: mirrors createLSPClient's own initial state literal — REQUIRED
 		// (like the #1669 openDocumentUris note below), so a test exercises the

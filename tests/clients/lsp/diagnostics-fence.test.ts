@@ -144,7 +144,7 @@ async function primed(h: Harness, versioned: boolean): Promise<void> {
 async function replay(
 	h: Harness,
 	options: { versionedStale: boolean; baseline: boolean },
-): Promise<{ waitedMs: number; result: LSPDiagnostic[] | undefined }> {
+): Promise<{ waitedMs: number; result: readonly LSPDiagnostic[] | undefined }> {
 	const baseline = diagnosticsVersionForPath(h.state, KEY);
 	const touch = handleNotifyOpen(h.state, FILE, "content 1", "typescript");
 	await vi.advanceTimersByTimeAsync(0);

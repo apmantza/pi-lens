@@ -6,6 +6,23 @@
  * runtime-session, runtime-turn, or warm-attach here.
  */
 
-export * from "./capability-snapshot.js";
-export * from "./classification.js";
-export * from "./strategies.js";
+export type { LSPCapabilitySnapshot } from "./capability-snapshot.js";
+export {
+	classifyServerWaitTier,
+	resolvePrimaryServerForWaitPolicy,
+	classifyCascadeWaitTier,
+	judgeSilence,
+} from "./classification.js";
+export type {
+	CascadeWaitTier,
+	SilentServer,
+	SilenceCheck,
+} from "./classification.js";
+export {
+	resolveAstGrepNativeExe,
+	SERVER_DIAGNOSTIC_STRATEGIES,
+	OVERRIDE_STRATEGY_FIELDS,
+	measuredQuietWindowMs,
+	getStrategy,
+} from "./strategies.js";
+export type { DiagnosticStrategy } from "./strategies.js";
