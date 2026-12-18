@@ -1424,8 +1424,8 @@ describe("ast_grep_search tool", () => {
 			);
 			const text = String(result.content[0].text);
 			expect(text).toContain("2 files, 3 matches:");
-			expect(text).toContain("src/a.ts (2): L1:5, L10:3");
-			expect(text).toContain("src/b.ts (1): L5:1");
+			expect(text).toContain(`${toDisplayPath("src/a.ts")} (2): L1:5, L10:3`);
+			expect(text).toContain(`${toDisplayPath("src/b.ts")} (1): L5:1`);
 			expect(text).not.toContain("FULL-BODY-OUTPUT");
 			expect(formatMatches).not.toHaveBeenCalled();
 			expect(result.details).toMatchObject({ groupByFile: true });
