@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { moduleImportSpecifier } from "../../support/module-import-specifier.js";
 
 const execFileAsync = promisify(execFile);
 const scratchDirs: string[] = [];
@@ -80,12 +81,12 @@ async function runInstaller(
 	preseed?: (root: string) => void,
 ): Promise<InstallerResult & { log: string }> {
 	if (preseed) preseed(home);
-	const program = `import(${JSON.stringify(path.resolve("clients/installer/index.js"))}).then(async m => {
+	const program = `import(${JSON.stringify(moduleImportSpecifier(path.resolve("clients/installer/index.js")))}).then(async m => {
   const installed = await m.installTool("ruff");
   const resolved = await m.getToolPath("ruff");
   const statuses = await m.getAllToolStatuses(["ruff"]);
-  const summary = (await import(${JSON.stringify(path.resolve("clients/degradation-ledger.js"))})).getDegradationSummary();
-  const { flushSessionStartLog } = await import(${JSON.stringify(path.resolve("clients/sessionstart-logger.js"))});
+  const summary = (await import(${JSON.stringify(moduleImportSpecifier(path.resolve("clients/degradation-ledger.js")))})).getDegradationSummary();
+  const { flushSessionStartLog } = await import(${JSON.stringify(moduleImportSpecifier(path.resolve("clients/sessionstart-logger.js")))});
   await flushSessionStartLog();
   console.log(JSON.stringify({ installed, resolved, reason: m.getInstallFailureReason("ruff"), statuses, summary }));
 }).catch(error => { console.error(error); process.exitCode = 1; });`;
