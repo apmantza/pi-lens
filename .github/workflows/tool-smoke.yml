@@ -35,6 +35,8 @@ on:
 env:
   npm_config_fetch_retries: 5
   npm_config_fetch_retry_maxtimeout: 120000
+  pnpm_config_fetch_retries: 5
+  pnpm_config_fetch_retry_maxtimeout: 120000
 
 jobs:
   test-history-rollup:
@@ -261,7 +263,15 @@ jobs:
     # moves to 3000 s (50 min) and its step bound to 55 min (3000 + 90 + 5 =
     # 3095 s = 51m35s); 51m19s + 55 min = 106m19s, so the job bound moves to
     # 115 (keeping the same 8m41s margin).
-    timeout-minutes: 115
+    # #6247 night 2: four previously unavailable servers (elixir, lean,
+    # ocaml, shuck) measure inside the same 60-fixture loop; each adds at most
+    # --per-server-seconds 90 (4 x 90 = 360 s) but the 3000 s budget still
+    # stops the loop at the same point, so the step bound stays 55 min.
+    # Provisioning cold build measured 4m10s (OCaml 5.2.1 + ocaml-lsp-server
+    # 1.21.0, podman ubuntu:24.04), plus downloads and Elixir pre-install, so
+    # its bound is 25 min; 51m19s + 25 min + 55 min = 131m19s, and 140 keeps
+    # the existing 8m41s margin.
+    timeout-minutes: 140
     permissions:
       contents: read
       # #5949: the clean-gate step reads the phase grid's cited issue states.
@@ -433,6 +443,187 @@ jobs:
         with:
           mode: restore
           prefix: tool-smoke-tools
+
+      # #6247 night 2: provision four more language servers under the cached
+      # managed tool tree (`$PI_LENS_HOME/tools/extra-lsps`, with symlinks in
+      # `$PI_LENS_HOME/bin`; tool_tree caches both paths). Expert already uses
+      # the installer's managed path; elixir-ls, Lean, ocamllsp and shuck have
+      # no registry entry today. nixd is deliberately not provisioned: it has
+      # no release asset and is a C++/Meson project, so no pinned install path
+      # exists here. Versions are pinned: elixir-ls v0.31.1, Lean v4.37.1,
+      # ocaml-lsp-server 1.21.0 on OCaml 5.2.1 (1.22+ needs OCaml 5.3/5.4),
+      # shuck v0.2.13. Each release asset goes through the fetch-verified helper
+      # (SHA256 checked before use, cache hit checked too); each install
+      # failure emits a warning naming the server and leaves it unavailable,
+      # never a failed job. The 25-minute bound is sized from the measured 4m10s
+      # cold OCaml build plus downloads and the Elixir Mix.install pre-warm.
+      - name: Download and verify elixir-ls v0.31.1
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/fetch-verified
+        with:
+          tool: elixir-ls
+          version: v0.31.1
+          url: https://github.com/elixir-lsp/elixir-ls/releases/download/v0.31.1/elixir-ls-v0.31.1.zip
+          sha256: bac08322ea3698157eb2373bb5b65e38c15df9dd41e1c06f142f874367fa472f
+          path: ${{ runner.temp }}/elixir-ls-v0.31.1.zip
+
+      - name: Download and verify Lean v4.37.1
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/fetch-verified
+        with:
+          tool: lean
+          version: v4.37.1
+          url: https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.zip
+          sha256: 989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c
+          path: ${{ runner.temp }}/lean-4.37.1-linux.zip
+
+      - name: Download and verify shuck v0.2.13
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/fetch-verified
+        with:
+          tool: shuck
+          version: v0.2.13
+          url: https://github.com/ewhauser/shuck/releases/download/v0.2.13/shuck-cli-x86_64-unknown-linux-gnu.tar.xz
+          sha256: b181785d342bf263ca89e4f79d8edec2983de8d451f310e7823b23f3716f6383
+          path: ${{ runner.temp }}/shuck-v0.2.13.tar.xz
+
+      - name: Provision extra LSP servers (elixir-ls, lean, ocamllsp, shuck)
+        id: extra_lsps
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
+          set -uo pipefail
+          bin="$PI_LENS_HOME/bin"
+          extra="$PI_LENS_HOME/tools/extra-lsps"
+          if ! mkdir -p "$bin" "$extra"; then
+            echo "::warning::could not create extra LSP directories under $PI_LENS_HOME"
+          fi
+          if [ -n "${GITHUB_PATH:-}" ]; then
+            echo "$bin" >> "$GITHUB_PATH" || echo "::warning::could not append $bin to GITHUB_PATH"
+          fi
+          if [ -n "${GITHUB_ENV:-}" ]; then
+            echo "MIX_INSTALL_DIR=$extra/elixir-ls-v0.31.1/mix-installs" >> "$GITHUB_ENV" || echo "::warning::could not append MIX_INSTALL_DIR to GITHUB_ENV"
+          fi
+
+          # One install -> warn -> link path for every extra server (#6247 F1/F2):
+          # provision_server <label> <install-timeout> <marker> <payload-dir> <link-names...> --- <install-cmd...> --- <publish-cmd...>
+          provision_server() {
+            local label="$1" budget="$2" marker="$3" payload="$4"
+            shift 4
+            local links=() install=() publish=() name rc=0
+            while [ "$#" -gt 0 ] && [ "$1" != "---" ]; do
+              links+=("$1")
+              shift
+            done
+            if [ "$#" -gt 0 ]; then shift; fi
+            while [ "$#" -gt 0 ] && [ "$1" != "---" ]; do
+              install+=("$1")
+              shift
+            done
+            if [ "$#" -gt 0 ]; then shift; fi
+            publish=("$@")
+            if [ ! -x "$marker" ]; then
+              timeout --kill-after=30s "$budget" "${install[@]}" || rc=$?
+              if [ "$rc" -ne 0 ]; then
+                echo "::warning::${label} install failed (exit $rc)"
+                rm -rf "${payload:?}" || true
+                for name in "${links[@]}"; do rm -f "$bin/$name"; done
+                return 0
+              fi
+            fi
+            if [ ! -x "$marker" ]; then
+              echo "::warning::${label} binary missing after unpack"
+              for name in "${links[@]}"; do rm -f "$bin/$name"; done
+              return 0
+            fi
+            rc=0
+            timeout --kill-after=15s 30s "${publish[@]}" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::${label} link or version check failed (exit $rc); leaving it unavailable"
+              for name in "${links[@]}"; do rm -f "$bin/$name"; done
+            fi
+            return 0
+          }
+
+          read -r -d '' ELIXIR_INSTALL <<'ELIXIR_INSTALL_EOF' || true
+          unzip -q -o "$1" -d "$2"
+          chmod +x "$2/language_server.sh" "$2/launch.sh"
+          echo "" | MIX_INSTALL_DIR="$3" elixir "$2/quiet_install.exs"
+          ELIXIR_INSTALL_EOF
+          read -r -d '' ELIXIR_PUBLISH <<'ELIXIR_PUBLISH_EOF' || true
+          set -o pipefail
+          rm -f "$2/elixir-ls"
+          v="$(cat "$1/VERSION")"
+          r="$(elixir --version | tail -1)"
+          ln -sf "$1/language_server.sh" "$2/elixir-ls"
+          echo "elixir-ls version $v (elixir $r)"
+          ELIXIR_PUBLISH_EOF
+          read -r -d '' LEAN_PUBLISH <<'LEAN_PUBLISH_EOF' || true
+          rm -f "$2/lake" "$2/lean"
+          "$1/bin/lake" --version
+          ln -sf "$1/bin/lake" "$2/lake"
+          ln -sf "$1/bin/lean" "$2/lean"
+          LEAN_PUBLISH_EOF
+          read -r -d '' OCAML_PUBLISH <<'OCAML_PUBLISH_EOF' || true
+          rm -f "$2/ocamllsp"
+          "$1/ocamllsp" --version
+          ln -sf "$1/ocamllsp" "$2/ocamllsp"
+          OCAML_PUBLISH_EOF
+          read -r -d '' SHUCK_INSTALL <<'SHUCK_INSTALL_EOF' || true
+          mkdir -p "$1"
+          tar -xJf "$2" -C "$1" --strip-components=1
+          SHUCK_INSTALL_EOF
+          read -r -d '' SHUCK_PUBLISH <<'SHUCK_PUBLISH_EOF' || true
+          rm -f "$2/shuck"
+          "$1/shuck" --version
+          ln -sf "$1/shuck" "$2/shuck"
+          SHUCK_PUBLISH_EOF
+
+          provision_server "elixir-ls v0.31.1" 4m \
+            "$extra/elixir-ls-v0.31.1/language_server.sh" \
+            "$extra/elixir-ls-v0.31.1" elixir-ls --- \
+            bash -e -c "$ELIXIR_INSTALL" _ \
+              "$RUNNER_TEMP/elixir-ls-v0.31.1.zip" "$extra/elixir-ls-v0.31.1" "$extra/elixir-ls-v0.31.1/mix-installs" --- \
+            bash -e -c "$ELIXIR_PUBLISH" _ \
+              "$extra/elixir-ls-v0.31.1" "$bin"
+
+          provision_server "Lean v4.37.1" 1m \
+            "$extra/lean-4.37.1-linux/bin/lake" \
+            "$extra/lean-4.37.1-linux" lake lean --- \
+            unzip -q -o "$RUNNER_TEMP/lean-4.37.1-linux.zip" -d "$extra" --- \
+            bash -e -c "$LEAN_PUBLISH" _ \
+              "$extra/lean-4.37.1-linux" "$bin"
+
+          export OPAMROOT="$RUNNER_TEMP/opam-root"
+          provision_server "ocaml-lsp-server 1.21.0" 14m \
+            "$extra/ocamllsp-1.21.0/ocamllsp" \
+            "$extra/ocamllsp-1.21.0" ocamllsp --- \
+            bash -e -s -- "$extra/ocamllsp-1.21.0" --- \
+            bash -e -c "$OCAML_PUBLISH" _ \
+              "$extra/ocamllsp-1.21.0" "$bin" <<'OPAM_INSTALL'
+          set -uo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes opam m4 make gcc
+          opam init --bare --disable-sandboxing -y
+          opam repository set-url default https://opam.ocaml.org
+          opam switch create 5.2.1 ocaml-base-compiler.5.2.1 -y
+          eval "$(opam env)"
+          opam install -y ocaml-lsp-server.1.21.0
+          mkdir -p "$1"
+          cp "$(opam var bin)/ocamllsp" "$1/ocamllsp"
+          OPAM_INSTALL
+
+          provision_server "shuck v0.2.13" 1m \
+            "$extra/shuck-v0.2.13/shuck" \
+            "$extra/shuck-v0.2.13" shuck --- \
+            bash -e -c "$SHUCK_INSTALL" _ \
+              "$extra/shuck-v0.2.13" "$RUNNER_TEMP/shuck-v0.2.13.tar.xz" --- \
+            bash -e -c "$SHUCK_PUBLISH" _ \
+              "$extra/shuck-v0.2.13" "$bin"
+          ls -l "$bin" || true
 
       # `id:` + a captured log (#2723): this is one of the six steps whose
       # outcome can actually turn the job red (no continue-on-error), so the
@@ -1027,6 +1218,10 @@ jobs:
       # 3000 s (50 min) inside a 55-minute step bound (3000 + 90 + 5 = 3095 s
       # = 51m35s). A budget overrun still writes the partial matrix and exits
       # 1 (report-only via continue-on-error) so it never passes as green.
+      # #6247 night 2: the four now-provisioned servers (elixir, lean, ocaml,
+      # shuck) add up to 4 x 90 = 360 s inside the same 3000 s budget (the
+      # loop still stops at 3000 s, below the 55-minute step cap), so the bound
+      # does not move.
       - name: LSP conformance matrix (report-only)
         id: lsp_conformance
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}

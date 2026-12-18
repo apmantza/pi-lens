@@ -25,10 +25,20 @@ import {
 	seededDiagnosticFound,
 } from "../../scripts/lib/lsp-production-budgets.mjs";
 import {
+	LSP_FIXTURES,
 	loadProductionBudgets,
+	productionBudgetPopulation,
 	runBudgetIssues,
 	runLspBudgets,
 } from "../../scripts/smoke-tools.mjs";
+
+describe("productionBudgetPopulation", () => {
+	it("keeps lua-custom-provenance out of the production-budget population (#6247 CR6)", () => {
+		expect(
+			productionBudgetPopulation(LSP_FIXTURES).map((f) => f.lang),
+		).not.toContain("lua-custom-provenance");
+	});
+});
 
 describe("productionBudgetMs", () => {
 	it("reads the tighter of the strategy wait and the dispatch ceiling", () => {

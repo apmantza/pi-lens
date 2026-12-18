@@ -80,7 +80,9 @@ import {
 	evaluation,
 	fileOperationProbePlan,
 	flagEvidence,
+	lastSentText,
 	MATRIX_SCHEMA,
+	probePosition,
 	probeRequestWindowMs,
 	probeSequence,
 	renderSummary,
@@ -531,7 +533,8 @@ async function probeFixture(fx, entry, bound) {
 					? { text }
 					: {}),
 			});
-		for (const step of sendPlan(sequence)) {
+		const plan = sendPlan(sequence);
+		for (const step of plan) {
 			const { method, version, text, range, after } = step;
 			if (step.incremental && !incremental) continue;
 			if (method === "textDocument/didSave") await save(text);
@@ -628,7 +631,7 @@ async function probeFixture(fx, entry, bound) {
 					ms,
 				),
 			);
-		const pos = { line: 0, character: 0 };
+		const pos = probePosition(lastSentText(plan, incremental));
 		const req = (method, params) => {
 			const p = connection.sendRequest(method, params).catch(() => {});
 			settle(p);
