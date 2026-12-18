@@ -1078,6 +1078,10 @@ describe("LSP Client Integration — cold start", () => {
 		await expect(
 			launchLSP(process.execPath, ["--nonexistent-flag"], {
 				cwd: process.cwd(),
+				// Node's own startup plus the bad-flag exit takes ~47ms on this
+				// host, racing the 50ms default window under load; match the
+				// bad-binary test's explicit 500ms window.
+				startupFailureWindowMs: 500,
 			}),
 		).rejects.toThrow();
 	});
