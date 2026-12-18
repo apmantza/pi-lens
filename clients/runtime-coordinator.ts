@@ -1166,7 +1166,8 @@ export class RuntimeCoordinator {
 	 * #6296: resolve the turn-state cell of `owner` (the session scope, or a
 	 * lineage handle to one). Absent, this coordinator's own scope. A retired
 	 * owner is dropped with one record instead of landing in another session's
-	 * cell.
+	 * cell; the record's subject carries the site and cause, so one once-key
+	 * does not swallow another site's miss.
 	 */
 	private turnStateCellFor(
 		owner: TurnStateOwner | undefined,
@@ -1188,7 +1189,7 @@ export class RuntimeCoordinator {
 		if (!scope) {
 			recordDegradationOnce({
 				kind: "session-scope-lookup-missed",
-				subject: TURN_STATE_CELL,
+				subject: `${TURN_STATE_CELL}:${site}:unresolved`,
 				reason: `a turn-state ${site} had no resolvable session scope, so it failed closed to the coordinator's own turn state`,
 			});
 			scope = this._scope;
@@ -1196,7 +1197,7 @@ export class RuntimeCoordinator {
 		if (!scope.isLive()) {
 			recordDegradationOnce({
 				kind: "session-scope-lookup-missed",
-				subject: TURN_STATE_CELL,
+				subject: `${TURN_STATE_CELL}:${site}:retired`,
 				reason: `a turn-state ${site} named a retired session scope, so it was dropped instead of landing in another session's turn state`,
 			});
 			return undefined;
@@ -1209,7 +1210,7 @@ export class RuntimeCoordinator {
 		kind: MutationKind,
 		owner?: TurnStateOwner,
 	): { autofixMode: "immediate" | "deferred" } {
-		const cell = this.turnStateCellFor(owner, "mutation receipt");
+		const cell = this.turnStateCellFor(owner, "mutation-receipt");
 		if (!cell)
 			return { autofixMode: kind === "edit" ? "deferred" : "immediate" };
 		if (kind === "write") {
@@ -1230,13 +1231,9 @@ export class RuntimeCoordinator {
 
 	/** #6296: record the file a tool_result just reported for `owner`'s turn. */
 	recordReportedThisTurn(filePath: string, owner?: TurnStateOwner): void {
-		this.turnStateCellFor(owner, "reported file")?.reportedThisTurn.add(
+		this.turnStateCellFor(owner, "reported-file")?.reportedThisTurn.add(
 			filePath,
 		);
-	}
-
-	get reportedThisTurn(): Set<string> {
-		return cascadeCellFor(this._scope, true)!.reportedThisTurn;
 	}
 
 	nextWriteIndex(): number {
@@ -1815,7 +1812,7 @@ export class RuntimeCoordinator {
 		items: readonly unknown[],
 		owner?: TurnStateOwner,
 	): string[] {
-		const cell = this.turnStateCellFor(owner, "cut advisory");
+		const cell = this.turnStateCellFor(owner, "cut-advisory");
 		if (!cell) return [];
 		cell.cutAdvisoryItems.delete(lane);
 		if (items.length === 0) return [];
@@ -1824,7 +1821,7 @@ export class RuntimeCoordinator {
 
 	/** Remove and return a lane's parked items: they are offered once. */
 	takeCutAdvisoryItems<T>(lane: string, owner?: TurnStateOwner): T[] {
-		const cell = this.turnStateCellFor(owner, "cut advisory");
+		const cell = this.turnStateCellFor(owner, "cut-advisory");
 		if (!cell) return [];
 		const items = cell.cutAdvisoryItems.get(lane);
 		cell.cutAdvisoryItems.delete(lane);

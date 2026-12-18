@@ -1745,16 +1745,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * owns the late dead-code scan cell (#4154) and, since #6296, its own
 	 * turn-state cell holding its cascade runs and pending computes. `holdScope`
 	 * is the coordinator's scope: it fences the coordinator-held stores (the
-	 * park map and the module-level late-auxiliary and runner stores) and the
-	 * coordinator's own replacement, which a concurrent secondary shares with
-	 * the primary (#3613). A session replaced mid-turn owns none of the held
-	 * state any more, and that is judged at every access, not here: the hold
-	 * stores are drained after awaits that a replacement can land in, so a
-	 * drain or a write-back runs through `holdScope.guardedWrite` and nothing
-	 * is drained once the coordinator's scope has ended (one counted
-	 * `generation-guard-stale-write` row per store or lane). A secondary's
-	 * own end never drains the primary's cascade cell (#6296); its own cell is
-	 * checked live by the coordinator, so a retired secondary drops its runs
+	 * module-level late-auxiliary and runner stores) and the coordinator's own
+	 * replacement, which a concurrent secondary shares with the primary (#3613).
+	 * A session replaced mid-turn owns none of the held state any more, and that
+	 * is judged at every access, not here: the hold stores are drained after
+	 * awaits that a replacement can land in, so a drain or a write-back runs
+	 * through `holdScope.guardedWrite` and nothing is drained once the
+	 * coordinator's scope has ended (one counted `generation-guard-stale-write`
+	 * row per store or lane). The turn-state cell's own writes (park/take,
+	 * cascade runs and pending computes) use `turnScopeFence`, so a live
+	 * secondary keeps its state across the primary's reset (#6296), and a
+	 * secondary's own end never drains the primary's cascade cell; its own cell
+	 * is checked live by the coordinator, so a retired secondary drops its runs
 	 * and pending computes instead of restoring them to the primary.
 	 */
 	const holdScope = runtime.captureSessionGeneration();
@@ -1764,13 +1766,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * #3813/#3901: a parked lane belongs to the session that cut it, on that
 	 * session's turn-state cell (`turnScope`), not a coordinator-wide map. A
 	 * secondary neither takes nor shows the primary's parked items, and its
-	 * lanes cannot evict the primary's; `holdScope` fences only the
-	 * coordinator session's end.
+	 * lanes cannot evict the primary's; `turnScopeFence` fences park and take
+	 * to the owning session, so a live secondary still takes after the primary
+	 * resets.
 	 */
 	const carryLane = (...parts: string[]): string => parts.join(":");
 	/** #3901/#4161: a lane's parked items, taken once, by its own session. */
 	const takeParked = <T>(lane: string): T[] =>
-		holdScope.guardedWrite(`turn-end:${lane}`, () =>
+		turnScopeFence.guardedWrite(`turn-end:${lane}`, () =>
 			runtime.takeCutAdvisoryItems<T>(lane, turnScope),
 		) ?? [];
 	/**
@@ -1800,6 +1803,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		return {
 			part,
 			canHold: () => fresh.length > 0,
+			onHeldSelfFenced: true,
 			onHeld: () => {
 				for (const evicted of runtime.parkCutAdvisoryItems(
 					lane,

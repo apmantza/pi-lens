@@ -5413,13 +5413,7 @@ export async function handleToolResult(
 		result: output ? "completed" : "no_output",
 	});
 
-	const recordReported = (runtime as Partial<RuntimeCoordinator>)
-		.recordReportedThisTurn;
-	if (recordReported) recordReported.call(runtime, filePath, advisoryScope);
-	else
-		(runtime as { reportedThisTurn?: Set<string> }).reportedThisTurn?.add(
-			filePath,
-		);
+	runtime.recordReportedThisTurn(filePath, advisoryScope);
 
 	// --- The ONE authoritative-attachment decision (#1590) ---
 	// Everything downstream — the attached block, the telemetry row, the nudge
