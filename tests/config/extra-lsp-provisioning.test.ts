@@ -400,6 +400,8 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 		expect(run).toContain('"$1/ocamllsp" --version');
 		expect(run).toContain("elixir --version");
 		expect(run).toContain("quiet_install.exs");
+		expect(run).toContain('bash -e -s -- "$extra/ocamllsp-1.21.0"');
+		expect(run).toContain("<<'OPAM_INSTALL'");
 	});
 
 	it("keeps payloads inside the cached PI_LENS_HOME/tools tree and verifies checksums", () => {
