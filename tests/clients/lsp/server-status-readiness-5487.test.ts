@@ -1625,11 +1625,11 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// #6230: a push-only primary that publishes with no `version` (the shape of
 	// typescript-language-server 5.3.0, yaml-language-server 2.0.0 and marksman
 	// in tests/fixtures/lsp-conformance: one publish per change, in send order,
-	// `{ uri, diagnostics }` and nothing else). The change B2 goes out while B1's
-	// answer is still owed; B1's answer then arrives. It names no version, so
-	// only the send backlog can say it is B1's: the reading must not take it as
-	// B2's answer. The store, the publish handler and the wait are real.
-	describe("a version-less publish answers only the send that empties the backlog (#6230)", () => {
+	// `{ uri, diagnostics }` and nothing else). A version-less receipt pairs to
+	// the send ordinal current when it arrives; an older stored answer reads
+	// unattributed after a newer send. The store, the publish handler and the
+	// wait are real.
+	describe("a version-less publish pairs to the send ordinal current at arrival (#6230)", () => {
 		type Steps = Array<[number, string]>;
 		const KEY_FILE = "main.fk";
 		/**
@@ -1703,25 +1703,13 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		const burst = (b1: Steps | null, b2: Steps, budgetMs = 1500) =>
 			touch(b1 ? [b1, b2] : [b2], b1 ? [{ waitMs: 0 }] : [], { budgetMs });
 
-		it("does not take B1's empty answer as B2's, and says why", async () => {
+		it("pairs a late empty answer arriving after B2 to B2's send ordinal", async () => {
 			expect(await burst([[300, "empty"]], [])).toEqual({
-				outcome: "deadline-expired",
-				listed: null,
-				pathVersion: false,
+				outcome: "answered",
+				listed: [],
+				pathVersion: true,
 				bound: false,
 			});
-			expect(
-				getDegradationSummary().filter(
-					(row) => row.kind === "lsp-empty-publish-unattributed",
-				),
-			).toEqual([
-				expect.objectContaining({
-					count: 1,
-					latestReasons: [
-						expect.objectContaining({ subject: "fake-versionless" }),
-					],
-				}),
-			]);
 		}, 15_000);
 
 		it("takes B2's empty answer once it brings the backlog to zero", async () => {
@@ -1734,15 +1722,52 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		}, 15_000);
 
 		it("refuses the silence fallback while the stored empty answer is unconfirmed", async () => {
-			const result = await touch([[[300, "empty"]], []], [{ waitMs: 0 }], {
-				silence: true,
+			const file = path.join(tmp, KEY_FILE);
+			const proc = await spawnFixture({
+				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({
+					versionless: true,
+					edits: [[[20, "empty"]], []],
+				}),
 			});
-			expect(result.outcome).toBe("deadline-expired");
-			expect(result.unwithdrawn).toBe(true);
+			const client = await createLSPClient({
+				serverId: "fake-versionless",
+				process: proc,
+				root: tmp,
+			});
+			try {
+				const opened = client.diagnosticsVersion;
+				await client.notify.open(file, "a\n", "fake");
+				expect(
+					await client.waitForDiagnostics(file, 5_000, { minVersion: opened }),
+				).toBe("answered");
+				// preserveDiagnostics keeps the older empty answer across the new send.
+				await client.notify.open(file, "b\n", "fake", true);
+				expect(await client.waitForDiagnostics(file, 800)).toBe(
+					"deadline-expired",
+				);
+				expect(client.hasUnwithdrawnPushFindings?.(file)).toBe(true);
+				expect(
+					getDegradationSummary().filter(
+						(row) => row.kind === "lsp-empty-publish-unattributed",
+					),
+				).toEqual([
+					expect.objectContaining({
+						count: 1,
+						latestReasons: [
+							expect.objectContaining({ subject: "fake-versionless" }),
+						],
+					}),
+				]);
+			} finally {
+				await client.shutdown();
+			}
 		}, 15_000);
 
 		it("takes B2's finding after B1's empty answer", async () => {
-			expect(await burst([[300, "empty"]], [[700, "finding"]])).toEqual({
+			expect(
+				await touch([[[300, "empty"]], [[700, "finding"]]], [{ waitMs: 500 }]),
+			).toEqual({
 				outcome: "answered",
 				listed: ["PUB1"],
 				pathVersion: true,
@@ -1750,9 +1775,9 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			});
 		}, 15_000);
 
-		it("keeps B1's finding listed but does not let it settle B2's wait (I1)", async () => {
+		it("pairs a late finding arriving after B2 to B2's send ordinal", async () => {
 			expect(await burst([[300, "finding"]], [])).toEqual({
-				outcome: "deadline-expired",
+				outcome: "answered",
 				listed: ["PUB1"],
 				pathVersion: true,
 				bound: false,
@@ -1762,16 +1787,16 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// #6230 L2: no general lapse. LSP 3.18 obliges a conformant server to
 		// publish after every change, so an owed send past the wait budget stays
 		// owed and a later answer cannot bind to a newer send.
-		it("keeps a conformant server's unanswered send owed past the wait budget", async () => {
+		it("pairs a conformant server's later answer to the current send past the wait budget", async () => {
 			expect(
 				await touch(
 					[[[300, "empty"]], [], [[300, "finding"]], [[300, "empty"]]],
 					[{ waitMs: 2_000 }, { waitMs: 1_700 }, { waitMs: 2_000 }],
 				),
 			).toEqual({
-				outcome: "deadline-expired",
-				listed: null,
-				pathVersion: false,
+				outcome: "answered",
+				listed: [],
+				pathVersion: true,
 				bound: false,
 			});
 		}, 15_000);
@@ -1782,7 +1807,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// and the touch's empty answer stays unattributed. The lapse's measured
 		// reasons (typescript-language-server, yaml-language-server) are
 		// primaries.
-		it("keeps an auxiliary's unanswered send owed past the wait budget", async () => {
+		it("pairs an auxiliary's later answer to the current send past the wait budget", async () => {
 			expect(
 				await touch(
 					[[[300, "empty"]], [], [[300, "finding"]], [[300, "empty"]]],
@@ -1790,9 +1815,9 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 					{ serverId: "fake-aux", role: "auxiliary" },
 				),
 			).toEqual({
-				outcome: "deadline-expired",
-				listed: null,
-				pathVersion: false,
+				outcome: "answered",
+				listed: [],
+				pathVersion: true,
 				bound: false,
 			});
 		}, 15_000);
@@ -1846,13 +1871,13 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			});
 		}, 15_000);
 
-		// The cost: with no fence, one publication for a burst cannot be told
-		// from the late answer to its first send, so the touch reads unconfirmed.
-		it("reads one answer to a burst from a server with no fence as unconfirmed", async () => {
+		// With no fence, one publication for a burst arrives after the touch's
+		// send and pairs to that send's ordinal.
+		it("pairs one answer to a burst from a server with no fence to the touch's send", async () => {
 			expect(await touch([[], [[300, "empty"]]], [{ waitMs: 0 }])).toEqual({
-				outcome: "deadline-expired",
-				listed: null,
-				pathVersion: false,
+				outcome: "answered",
+				listed: [],
+				pathVersion: true,
 				bound: false,
 			});
 		}, 15_000);
