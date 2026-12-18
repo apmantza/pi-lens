@@ -434,7 +434,9 @@ export function selectMutationTests({
 	// the sort below is stable, so this pre-order is the tie-break.
 	const byPathHash = pool
 		.map((test) => `${sha256(test)}\0${test}`)
-		.sort()
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		)
 		.map((entry) => entry.slice(entry.indexOf("\0") + 1));
 	// A null answer (no probe, or a failed one) is not 0: only a proven zero drops.
 	const candidates = byPathHash.filter(
@@ -526,7 +528,9 @@ export function fingerprintPaths({ changedFiles, mutatedFiles, keptTests }) {
 				(file) => !mutated.has(file) && !IGNORED_FOR_FINGERPRINT.test(file),
 			),
 		]),
-	].sort();
+	].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 /**
@@ -536,7 +540,9 @@ export function fingerprintEntries(entries) {
 	return sha256(
 		entries
 			.map(([label, content]) => `${label}\0${sha256(content)}`)
-			.sort()
+			.sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			)
 			.join("\n"),
 	);
 }
@@ -604,7 +610,9 @@ export function buildFingerprint({
 export function changedFingerprintInputs(previous, current) {
 	return [...new Set([...Object.keys(previous), ...Object.keys(current)])]
 		.filter((label) => previous[label] !== current[label])
-		.sort();
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		);
 }
 
 /**

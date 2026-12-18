@@ -118,7 +118,7 @@ function writeFixtureGh(binDir, mode) {
 	} else {
 		throw new Error(`unknown fixture mode ${mode}`);
 	}
-	if (!isWindows) fs.chmodSync(posixPath, 0o755);
+	if (!isWindows) fs.chmodSync(posixPath, 0o700);
 }
 
 /**

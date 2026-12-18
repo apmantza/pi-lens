@@ -167,7 +167,9 @@ export function sunsetDue(map, today) {
 		latest.set(move.family, Math.max(at, latest.get(move.family) ?? 0));
 	}
 	const rows = [];
-	for (const family of [...GATED_FAMILIES].sort()) {
+	for (const family of [...GATED_FAMILIES].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	)) {
 		const since = Math.max(started, latest.get(family) ?? 0);
 		const due = since + afterDays * DAY_MS;
 		if (today.getTime() < due) continue;

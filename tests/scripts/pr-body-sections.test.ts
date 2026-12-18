@@ -18,7 +18,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { lintLocalPrBody } from "../../scripts/check-pr-body.mjs";
+import { lintLocalPrBody as lintLocalPrBodyRaw } from "../../scripts/check-pr-body.mjs";
+const ALIGNMENT_SOURCE = readFileSync(
+	resolve(process.cwd(), "docs/alignment-families.md"),
+	"utf8",
+);
 import { loadCoverageMap } from "../../scripts/lib/tla-coverage.mjs";
 import {
 	parseChangedList,
@@ -120,12 +124,13 @@ function lint(body: string, files: Fixture[], title: string) {
 						.join("\n");
 		throw new Error("git is not available in this test");
 	}) as never;
-	return lintLocalPrBody(body, process.cwd(), git, {
+	return lintLocalPrBodyRaw(body, process.cwd(), git, {
 		title,
 		headFiles: new Map(files.map((file) => [file.path, postImage(file)])),
 		bugClosing: false,
 		bugReferenced: false,
 		refsRemainderTrackers: [],
+		alignmentSource: ALIGNMENT_SOURCE,
 	});
 }
 

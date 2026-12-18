@@ -38,6 +38,7 @@ import {
 	writeBaseline,
 } from "../../scripts/lib/astgrep-self-scan.mjs";
 import { setProjectTrustState } from "../../clients/project-trust.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import {
 	expectPlantedStaleRow,
 	rowsWithoutLiveMember,
@@ -49,6 +50,18 @@ import {
 // the project. This file tests the tool, not trust, so it adopts trust the way
 // the maintenance hosts do; the trust rule has its own suite.
 setProjectTrustState("trusted");
+
+/**
+ * Whole-tree self-scan cases spawn the real CLI wrapper (or run the same scan
+ * in-process): both walk the tracked clients/ and tests/ trees. On master's
+ * shard 1 the wrapper case measured 2,100 / 3,219 / 4,101 ms (jobs
+ * 154858317715, 154820697346, 154810371896) and timed out at the 5 s default
+ * three times on #6324 (jobs 154828657638, 154861728651); locally the same case
+ * measured 868 ms idle, and under eight busy loops pinned to one CPU took
+ * 61.4 s wall and timed out against the 5000 ms default. At the 120 s budget
+ * the loaded green run took 53.2 s. Only the whole-tree cases carry that
+ * budget; the synthetic/unit cases stay at the project default (#6328, #6331).
+ */
 
 const WRAPPER_PATH = path.join(
 	repoRoot(),
@@ -124,19 +137,27 @@ d("pi-lens self-scan (#1718)", () => {
 		expect(selfScanRuleIds().length).toBeGreaterThan(0);
 	});
 
-	it("clients/ + tests/ scan has no untriaged finding", async () => {
-		const result = await runSelfScan();
-		const baseline = loadBaseline();
-		const untriaged = result.findings.filter(
-			(f) => !baseline.has(findingSignature(f)),
-		);
-		expect(untriaged, JSON.stringify(untriaged, null, 2)).toEqual([]);
-	});
+	it(
+		"clients/ + tests/ scan has no untriaged finding",
+		{ timeout: scaledTestTimeout(120_000) },
+		async () => {
+			const result = await runSelfScan();
+			const baseline = loadBaseline();
+			const untriaged = result.findings.filter(
+				(f) => !baseline.has(findingSignature(f)),
+			);
+			expect(untriaged, JSON.stringify(untriaged, null, 2)).toEqual([]);
+		},
+	);
 
-	it("scans a nonzero file count (a dead scan must not read as clean)", async () => {
-		const result = await runSelfScan();
-		expect(result.scannedFileCount).toBeGreaterThan(0);
-	});
+	it(
+		"scans a nonzero file count (a dead scan must not read as clean)",
+		{ timeout: scaledTestTimeout(120_000) },
+		async () => {
+			const result = await runSelfScan();
+			expect(result.scannedFileCount).toBeGreaterThan(0);
+		},
+	);
 
 	// ── Mutation-proof probe: the scan itself must actually CATCH the shape
 	// it claims to, on synthetic source outside pi-lens's own tree, so this
@@ -247,10 +268,14 @@ d("pi-lens self-scan (#1718)", () => {
 	// ── Wrapper-process coverage (#1729 review round): exercises the actual
 	// CLI entry point via execFileSync, not just the lib function it calls. ──
 	describe("CLI wrapper process exit codes", () => {
-		it("exits 0 on the real clients/ + tests/ scan", () => {
-			const run = runWrapper([]);
-			expect(run.status, run.stdout + run.stderr).toBe(0);
-		});
+		it(
+			"exits 0 on the real clients/ + tests/ scan",
+			{ timeout: scaledTestTimeout(120_000) },
+			() => {
+				const run = runWrapper([]);
+				expect(run.status, run.stdout + run.stderr).toBe(0);
+			},
+		);
 
 		it("exits NONZERO when ast-grep itself fails (a broken sgconfig)", () => {
 			const run = runWrapper([], {
@@ -451,18 +476,22 @@ d("pi-lens self-scan (#1718)", () => {
 	// admitted, so a new hit with the same signature would pass silently. Only
 	// the governance suite asserted this (planted row: the wrapper printed
 	// "46 finding(s) ... (47 allowed entries)" and exited 0).
-	it("every self-scan baseline row has a live finding", async () => {
-		const result = await runSelfScan({});
-		const tracked = trackedSelfScanFileSet(
-			repoRoot(),
-			suiteByName("self-scan").scanPaths,
-		);
-		const live = new Set(
-			findingSignatures(findingsInTrackedFiles(result.findings, tracked)),
-		);
-		expect(rowsWithoutLiveMember(loadBaseline(), live)).toEqual([]);
-		expect(result.scannedFileCount).toBeGreaterThan(1000);
-	});
+	it(
+		"every self-scan baseline row has a live finding",
+		{ timeout: scaledTestTimeout(120_000) },
+		async () => {
+			const result = await runSelfScan({});
+			const tracked = trackedSelfScanFileSet(
+				repoRoot(),
+				suiteByName("self-scan").scanPaths,
+			);
+			const live = new Set(
+				findingSignatures(findingsInTrackedFiles(result.findings, tracked)),
+			);
+			expect(rowsWithoutLiveMember(loadBaseline(), live)).toEqual([]);
+			expect(result.scannedFileCount).toBeGreaterThan(1000);
+		},
+	);
 });
 
 // #3886 r3: the wrapper passes the directory roots CI uses -- never a file
@@ -840,19 +869,25 @@ d("governance suite: turn-count-wait (#4865)", () => {
 		expect(out).toMatch(/PASS awaited-loop-wait /);
 	});
 
-	it("the tree has no untriaged member, and every baseline row has a reason and a live member", async () => {
-		const result = await runSelfScan({ suite: governance });
-		const tracked = trackedSelfScanFileSet(repoRoot(), governance.scanPaths);
-		const findings = findingsInTrackedFiles(result.findings, tracked);
-		const signatures = findingSignatures(findings, governance);
-		// loadBaseline throws on a row without a reason.
-		const baseline = loadBaseline(repoRoot(), governance);
-		const untriaged = findings.filter((_f, i) => !baseline.has(signatures[i]));
-		expect(untriaged, JSON.stringify(untriaged, null, 2)).toEqual([]);
-		const live = new Set(signatures);
-		expect(rowsWithoutLiveMember(baseline, live)).toEqual([]);
-		expect(result.scannedFileCount).toBeGreaterThan(1000);
-	});
+	it(
+		"the tree has no untriaged member, and every baseline row has a reason and a live member",
+		{ timeout: scaledTestTimeout(120_000) },
+		async () => {
+			const result = await runSelfScan({ suite: governance });
+			const tracked = trackedSelfScanFileSet(repoRoot(), governance.scanPaths);
+			const findings = findingsInTrackedFiles(result.findings, tracked);
+			const signatures = findingSignatures(findings, governance);
+			// loadBaseline throws on a row without a reason.
+			const baseline = loadBaseline(repoRoot(), governance);
+			const untriaged = findings.filter(
+				(_f, i) => !baseline.has(signatures[i]),
+			);
+			expect(untriaged, JSON.stringify(untriaged, null, 2)).toEqual([]);
+			const live = new Set(signatures);
+			expect(rowsWithoutLiveMember(baseline, live)).toEqual([]);
+			expect(result.scannedFileCount).toBeGreaterThan(1000);
+		},
+	);
 
 	it("flags the pre-#4852 cells and an aliased pump through the real scan", async () => {
 		const { lines, scanned } = await scanScratch(

@@ -537,13 +537,13 @@ export function resolveDiffRange(
 // `PI_LENS_HOME` stays the machine-state parent for a probe that pins it.
 // `PI_LENS_PREPUSH_TMPDIR` is the operator escape hatch, and the lever a probe
 // uses to reproduce the unpinned behaviour.
-export function resolvePrePushTmpRoot(env = process.env) {
+export function resolvePrePushTmpRoot(env = process.env, pathImpl = path) {
 	const explicit = env.PI_LENS_PREPUSH_TMPDIR?.trim();
-	if (explicit) return path.resolve(explicit);
+	if (explicit) return pathImpl.resolve(explicit);
 	const override = env.PI_LENS_HOME?.trim();
 	return override
-		? path.join(path.resolve(override), "prepush-tmp")
-		: path.join(os.homedir(), ".local", "share", "pi-lens-prepush");
+		? pathImpl.join(pathImpl.resolve(override), "prepush-tmp")
+		: pathImpl.join(os.homedir(), ".local", "share", "pi-lens-prepush");
 }
 
 /** Create the temp root and answer its kernel-real path. */
@@ -772,7 +772,9 @@ export function selectTargetedTests(changed, allTests, options = {}) {
 		}
 		for (const test of excludedCiOnly) selected.delete(test);
 	}
-	excludedCiOnly.sort();
+	excludedCiOnly.sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 
 	const unmatched = changed.filter(
 		(file) => !file.endsWith(".test.ts") && perFile.get(file).size === 0,
@@ -930,7 +932,11 @@ function alreadyPassed(heads, selected) {
 	} catch {
 		return null;
 	}
-	const want = [...selected].sort().join("\n");
+	const want = [...selected]
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		)
+		.join("\n");
 	const timestamps = [];
 	for (const { head } of heads) {
 		const record = readPrePushRecord(commonDir, head);
@@ -939,7 +945,9 @@ function alreadyPassed(heads, selected) {
 			record.treeBound !== true ||
 			record.selected
 				.map(({ file }) => file)
-				.sort()
+				.sort((a, b) =>
+					String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+				)
 				.join("\n") !== want
 		)
 			return null;

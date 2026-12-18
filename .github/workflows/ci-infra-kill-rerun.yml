@@ -135,10 +135,13 @@ jobs:
           fi
           output="$(node scripts/classify-ci-failure.mjs "${args[@]}")"
           printf '%s\n' "$output"
+          # #6324 F1: the verdict comes from the classifier's GITHUB_OUTPUT,
+          # never a grep over stdout, where untrusted failure text is echoed.
+          verdict="$(grep '^verdict=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-)"
           if [[ -n "$PR_NUMBER" ]]; then
-            if grep -q -- '-> infra-' <<<"$output"; then
+            if [[ "$verdict" == "infra" ]]; then
               gh pr edit "$PR_NUMBER" --add-label 'ci:infra' --remove-label 'ci:real'
-            elif grep -q -- '^CI failure classifier skipped:.*only advisory jobs failed' <<<"$output"; then
+            elif [[ "$verdict" == "advisory-only" ]]; then
               # #3801: a run that failed only on advisory jobs (an older head's
               # heavy gate or CodeQL leg) is neither infra nor a real
               # failure of the change: neither verdict label, and any stale one is

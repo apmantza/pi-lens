@@ -62,7 +62,9 @@ function extractVitestFailureIds(log) {
 		const id = `${project ? `${project}::` : ""}${file}${testName ? ` › ${testName.replace(/\s+/g, " ")}` : ""}`;
 		ids.add(id);
 	}
-	return [...ids].sort();
+	return [...ids].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 // A structural summary line: `Tests` followed by a count and a word (or

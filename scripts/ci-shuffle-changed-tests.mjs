@@ -146,13 +146,30 @@ function vitestEntry() {
  * @param {{ cwd: string, timeoutMs: number, env?: NodeJS.ProcessEnv }} options
  * @returns {{ status: number | null, output: string, timedOut: boolean }}
  */
+/**
+ * The child Vitest inherits the job environment, but a bare `node script`
+ * start does not put `node_modules/.bin` on PATH the way `npm test` does.
+ * Spawned devDependency CLIs (`ast-grep` in astgrep-self-scan.test.ts) resolve
+ * through that entry, so prepend the repo's local bin once (#6334 r1 F5).
+ */
+export function vitestEnv(cwd, env = process.env) {
+	const localBin = path.join(cwd, "node_modules", ".bin");
+	const pathKey =
+		Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+	const existing = env[pathKey] ?? "";
+	return {
+		...env,
+		[pathKey]: existing ? `${localBin}${path.delimiter}${existing}` : localBin,
+	};
+}
+
 export function execVitest(run, { cwd, timeoutMs, env = process.env }) {
 	const result = spawnSync(
 		process.execPath,
 		[vitestEntry(), "run", ...run.files, ...run.flags],
 		{
 			cwd,
-			env,
+			env: vitestEnv(cwd, env),
 			encoding: "utf8",
 			timeout: timeoutMs,
 			killSignal: "SIGKILL",

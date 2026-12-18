@@ -363,6 +363,10 @@ export function classifyCallHierarchyTwoStep(
 	ctx?: { capabilities?: Record<string, unknown> },
 ): CellResult;
 export function probeRequestWindowMs(measuredSpanMs: number): number;
+export function probePosition(text: string): {
+	line: number;
+	character: number;
+};
 
 export type Agreement =
 	| "conforms"
@@ -436,6 +440,7 @@ export interface SendStep {
 	symbols?: true;
 }
 export function sendPlan(sequence: ProbeSequence): SendStep[];
+export function lastSentText(plan: SendStep[], incremental: boolean): string;
 export interface Evaluated {
 	measured: number;
 	expected: number;

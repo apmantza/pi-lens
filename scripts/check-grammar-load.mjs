@@ -70,7 +70,9 @@ async function main() {
 		await import("../clients/grammar-source.js");
 	const { grammarWasmFiles, runtimeExports, unresolvedImports } =
 		await import("../clients/grammar-wasm-imports.js");
-	const languages = Object.keys(LANGUAGE_TO_GRAMMAR).sort();
+	const languages = Object.keys(LANGUAGE_TO_GRAMMAR).sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 
 	console.error(
 		`[grammar-load-check] Node ${process.version} on ${process.platform}/${process.arch} — checking ${languages.length} grammars\n`,

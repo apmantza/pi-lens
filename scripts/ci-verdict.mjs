@@ -545,7 +545,9 @@ function formatTriggerScopeNote(
 			needsTriggerScope({ check_runs: [run] }, requiredChecks),
 	);
 	if (unclassified.length === 0) return null;
-	const names = [...new Set(unclassified.map((run) => run.name))].sort();
+	const names = [...new Set(unclassified.map((run) => run.name))].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 	const why = readError
 		? `the workflow-run read failed: ${readError}`
 		: "no workflow run matched";
@@ -763,7 +765,9 @@ export function computeVerdict(
 	const requiredRows = requiredChecks.map(buildRow);
 	const discoveredNames = [...byName.keys()]
 		.filter((name) => !requiredNameSet.has(name))
-		.sort();
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		);
 	const rows = [...requiredRows, ...discoveredNames.map(buildRow)];
 
 	// Only the required rows can be legitimately "absent" -- discovered rows
@@ -1157,7 +1161,9 @@ export async function readJobTimeCaps(root) {
 	const dir = join(root, ".github", "workflows");
 	const files = readdirSync(dir)
 		.filter((file) => /\.ya?ml$/.test(file))
-		.sort();
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		);
 	const yaml = (await import("../clients/deps/js-yaml.js")).default;
 	const { escapeRegExp } = await import("../clients/string-utils.js");
 	const entries = [];

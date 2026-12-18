@@ -154,9 +154,11 @@ describe("LSP method census (#6247)", () => {
 			expect(sites.length).toBeGreaterThan(50);
 			expect([...wrappers].sort()).toEqual([
 				["navRequest", 1],
+				["onNotification", 0],
 				["safeSendNotification", 1],
 				["safeSendRequest", 1],
 				["sendFenced", 3],
+				["sendRequest", 0],
 			]);
 		},
 	);

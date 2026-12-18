@@ -275,7 +275,13 @@ describe("analyzeFileFresh", () => {
 		);
 		const outcome = await analyzeFileFresh(worker, "/x/app.ts", "/x");
 		expect(outcome.result).toBeUndefined();
-		expect(outcome.error).toContain("worker exited null");
+		// POSIX reports signal death as status null; Windows TerminateProcess
+		// reports an exit code, so the worker-died error still excludes a result.
+		if (process.platform === "win32") {
+			expect(outcome.error).toMatch(/worker exited \d+/);
+		} else {
+			expect(outcome.error).toContain("worker exited null");
+		}
 	});
 
 	it("reports an interpreter that cannot start", async () => {

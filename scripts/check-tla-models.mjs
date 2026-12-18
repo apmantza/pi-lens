@@ -186,7 +186,9 @@ export function listModelConfigs(root) {
 			if (file.endsWith(".cfg")) configs.push(path.join(abs, file));
 		}
 	}
-	return configs.sort();
+	return configs.sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 /**

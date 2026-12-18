@@ -55,6 +55,10 @@ vi.mock("node:child_process", async (importOriginal) => ({
 // an exact-count pin: a tree that grows a family the map never learns.
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const map = loadCoverageMap(REPO_ROOT);
+const ALIGNMENT_SOURCE = fs.readFileSync(
+	path.join(REPO_ROOT, "docs", "alignment-families.md"),
+	"utf8",
+);
 
 // #5330: the 2026-11-04 marker audit missed three large state machines because
 // it ranked prose markers instead of the helpers that actually retain state.
@@ -1213,6 +1217,7 @@ describe("TLA+ coverage in the PR-body lint (#3802)", () => {
 				: READ_GUARD_DIFF;
 		const result = lintLocalPrBody(BASE_BODY, REPO_ROOT, git as never, {
 			headFiles: READ_GUARD_HEAD_FILES,
+			alignmentSource: ALIGNMENT_SOURCE,
 		});
 		expect(result.valid).toBe(false);
 		expect(result.errors.join(" ")).toContain("formal/read-guard/");
@@ -1237,6 +1242,7 @@ describe("TLA+ coverage in the PR-body lint (#3802)", () => {
 		const body = `${BASE_BODY}\n\n${DECLARATIONS}`;
 		const result = lintLocalPrBody(body, REPO_ROOT, spyGit(calls) as never, {
 			headFiles: READ_GUARD_HEAD_FILES,
+			alignmentSource: ALIGNMENT_SOURCE,
 		});
 		expect(result.valid).toBe(true);
 		expect(calls.filter((args) => args[0] === "grep")).toEqual([]);
@@ -1248,6 +1254,7 @@ describe("TLA+ coverage in the PR-body lint (#3802)", () => {
 		const body = `${BASE_BODY}\n\nSee \`tool-cwd-resolution\`.\n${DECLARATIONS}`;
 		lintLocalPrBody(body, REPO_ROOT, spyGit(calls) as never, {
 			headFiles: READ_GUARD_HEAD_FILES,
+			alignmentSource: ALIGNMENT_SOURCE,
 		});
 		const grep = calls.find((args) => args[0] === "grep") ?? [];
 		expect(grep).toContain("tool-cwd-resolution");
@@ -1326,7 +1333,9 @@ describe("lintTlaCoverage seam (#3802)", () => {
 							"@@ -1,0 +1,1 @@",
 							"+// touched",
 						].join("\n");
-			lintLocalPrBody(BASE_BODY, REPO_ROOT, git as never);
+			lintLocalPrBody(BASE_BODY, REPO_ROOT, git as never, {
+				alignmentSource: ALIGNMENT_SOURCE,
+			});
 			expect(warn.mock.calls.flat().join("\n")).toContain(
 				"TLA+ note: clients/lsp/client.ts",
 			);

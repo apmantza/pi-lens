@@ -1867,6 +1867,13 @@
       "execFileSync:git via tests/scripts/check-pr-body-bot-block.test.ts:121"
     ]
   },
+  "scripts/check-pr-body-class-sweep.test.ts": {
+    "reason": "The alignment rule reader reads docs/alignment-families.md from the PR base via real git (merge-base and show) the way lintLocalPrBody does; a committed-head fixture and base fixture need real git, or a stub where the test names one. Three git calls on the first cache miss per process (merge-base, base show, HEAD show), cached per root after.",
+    "routes": [
+      "execFileSync:git via tests/scripts/check-pr-body-class-sweep.test.ts:86",
+      "execFileSync:git via tests/scripts/check-pr-body-class-sweep.test.ts:111"
+    ]
+  },
   "scripts/check-pr-body-compliance.test.ts": {
     "reason": "starts real `git` child process(es) (execFileSync), called from the file itself (tests/scripts/check-pr-body-compliance.test.ts:15), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

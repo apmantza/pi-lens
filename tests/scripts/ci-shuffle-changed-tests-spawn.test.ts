@@ -123,6 +123,32 @@ describe("the changed-test shuffle job over a real vitest (#4397)", () => {
 		expect(outcome.status).toBeNull();
 	}, 60_000);
 
+	// Recurrence (#6334 verify r2 F7): execVitest dropped the job's
+	// node_modules/.bin from the child PATH, so a spawned devDependency CLI
+	// (`ast-grep` in astgrep-self-scan.test.ts) failed under the shuffle job
+	// only. The child vitest itself reports the PATH it was started with.
+	it("starts the child vitest with the checkout's node_modules/.bin first on PATH", () => {
+		const expected = path.join(env.tmpDir, "node_modules", ".bin");
+		fs.writeFileSync(
+			path.join(env.tmpDir, "tests", "child-path.test.ts"),
+			[
+				'import path from "node:path";',
+				'it("sees the local bin first", () => {',
+				'\tconst key = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";',
+				'\tconst first = (process.env[key] ?? "").split(path.delimiter)[0];',
+				`\texpect(first).toBe(${JSON.stringify(expected)});`,
+				"});",
+				"",
+			].join("\n"),
+		);
+		const outcome = execVitest(
+			{ files: ["tests/child-path.test.ts"], flags: [] },
+			{ cwd: env.tmpDir, timeoutMs: 60_000, env: nestedEnv() },
+		);
+		expect(outcome.output).toContain("1 passed");
+		expect(outcome.status).toBe(0);
+	}, 90_000);
+
 	// Recurrence (#4456 r1 F1): the step's DEFAULT added list
 	// (`changedFiles(range, { diffFilter: "A" })`) had no test; a renamed option
 	// key survived, and a dropped filter makes `added` every changed file so the

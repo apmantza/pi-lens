@@ -3,7 +3,12 @@
  * rationale. The runtime values live on the `./node` subpath (v9 `exports` map);
  * the connection type comes from the package root.
  */
-export type { MessageConnection } from "vscode-jsonrpc";
+export type {
+	Message,
+	MessageConnection,
+	MessageReader,
+	MessageWriter,
+} from "vscode-jsonrpc";
 export {
 	CancellationTokenSource,
 	createMessageConnection,
