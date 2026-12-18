@@ -21,6 +21,7 @@ import {
 	MAX_PENDING_OUTBOUND_REQUESTS,
 	MAX_WIRE_METHODS,
 	observeConnection,
+	observeMessageWriter,
 	wireSummaryFor,
 } from "../../../clients/lsp/wire-observability.js";
 import type { LatencyEntry } from "../../../clients/latency-logger.js";
@@ -458,6 +459,324 @@ describe("LSP wire observer (#6322)", () => {
 		const firstSeenRecord = firstSeen[0];
 		if (!firstSeenRecord) throw new Error("missing first-seen record");
 		expect((firstSeenRecord.metadata as { method: string }).method).toBe(key);
+	});
+});
+
+interface PendingMapView {
+	entriesArray(): Array<[string, unknown]>;
+}
+
+function pendingKeys(
+	observer: ReturnType<typeof createWireObserver>,
+	field: "inboundRequests" | "outboundById",
+): string[] {
+	const map = (
+		observer as unknown as Record<string, PendingMapView | undefined>
+	)[field];
+	return map?.entriesArray().map(([key]) => key) ?? [];
+}
+
+function openWrappedConnection() {
+	const { observer } = records();
+	let lastId = 1;
+	let resolveRequest: ((value: unknown) => void) | undefined;
+	const handlers = new Map<string, (...args: unknown[]) => unknown>();
+	const writer = observeMessageWriter(
+		{ write: () => Promise.resolve() } as never,
+		observer,
+	);
+	const rawConnection = {
+		sendRequest(method: string, params: unknown) {
+			const id = lastId++;
+			void writer.write({
+				jsonrpc: "2.0",
+				id,
+				method,
+				params,
+			} as never);
+			return new Promise((resolve) => {
+				resolveRequest = resolve;
+			});
+		},
+		onNotification(type: string, handler: (...args: unknown[]) => unknown) {
+			handlers.set(type, handler);
+			return { dispose() {} };
+		},
+	};
+	const connection = observeConnection(rawConnection as never, observer);
+	return {
+		connection,
+		observer,
+		handlers,
+		writer,
+		settlePending() {
+			const id = lastId - 1;
+			observer.observeInbound({
+				jsonrpc: "2.0",
+				id,
+				result: { ok: true },
+			} as never);
+			resolveRequest?.(null);
+		},
+	};
+}
+
+describe("LSP wire observer value normalization (#6325 F12/F13)", () => {
+	const LONG_METHOD = `m/${"x".repeat(255)}`;
+	const LONG_NOTIFICATION = `n/${"y".repeat(255)}`;
+	const LONG_REQUEST = `r/${"z".repeat(255)}`;
+
+	it("keeps a 257-char outbound request method in one bounded bucket", async () => {
+		const { connection, observer, settlePending } = openWrappedConnection();
+		const pending = connection.sendRequest(LONG_METHOD, {});
+		settlePending();
+		await pending;
+		await Promise.resolve();
+		observer.finish();
+		const summary = observer.summary();
+		const keys = Object.keys(summary.methods);
+		expect(keys).toHaveLength(1);
+		const key = keys[0] ?? "";
+		expect(key.length).toBeLessThanOrEqual(256);
+		expect(key.endsWith("<truncated>")).toBe(true);
+		expect(summary.total).toBe(2);
+		expect(summary.methods[key]).toEqual({
+			"inbound.response.result": 1,
+			"outbound.request.answered": 1,
+		});
+	});
+
+	it("keeps a 257-char inbound notification method in one bounded bucket", () => {
+		const { connection, observer, handlers } = openWrappedConnection();
+		connection.onNotification(LONG_NOTIFICATION, () => {});
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			method: LONG_NOTIFICATION,
+		} as never);
+		handlers.get(LONG_NOTIFICATION)?.({});
+		observer.finish();
+		const summary = observer.summary();
+		const keys = Object.keys(summary.methods);
+		expect(keys).toHaveLength(1);
+		const key = keys[0] ?? "";
+		expect(key.length).toBeLessThanOrEqual(256);
+		expect(key.endsWith("<truncated>")).toBe(true);
+		expect(summary.total).toBe(1);
+		expect(summary.methods[key]).toEqual({
+			"inbound.notification.handled": 1,
+		});
+	});
+
+	it("keeps a 257-char inbound request method in one bounded bucket", () => {
+		const { observer } = records();
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			id: "long-in",
+			method: LONG_REQUEST,
+		} as never);
+		observer.observeOutbound({
+			jsonrpc: "2.0",
+			id: "long-in",
+			result: null,
+		} as never);
+		observer.finish();
+		const summary = observer.summary();
+		const keys = Object.keys(summary.methods);
+		expect(keys).toHaveLength(1);
+		const key = keys[0] ?? "";
+		expect(key.length).toBeLessThanOrEqual(256);
+		expect(key.endsWith("<truncated>")).toBe(true);
+		expect(summary.total).toBe(2);
+		expect(summary.methods[key]).toEqual({
+			"outbound.response.result": 1,
+			"inbound.request.handled": 1,
+		});
+	});
+
+	it("keeps a 257-char outbound notification method in one bounded bucket", async () => {
+		const { writer, observer } = openWrappedConnection();
+		await writer.write({
+			jsonrpc: "2.0",
+			method: LONG_NOTIFICATION,
+			params: {},
+		} as never);
+		await Promise.resolve();
+		observer.finish();
+		const summary = observer.summary();
+		const keys = Object.keys(summary.methods);
+		expect(keys).toHaveLength(1);
+		const key = keys[0] ?? "";
+		expect(key.length).toBeLessThanOrEqual(256);
+		expect(key.endsWith("<truncated>")).toBe(true);
+		expect(summary.total).toBe(1);
+		expect(summary.methods[key]).toEqual({
+			"outbound.notification.sent": 1,
+		});
+	});
+
+	it("normalizes method names at recordOutcome and outbound notification settlement", () => {
+		const { observer } = records();
+		observer.recordOutcome("inbound", "notification", LONG_METHOD, "handled");
+		observer.observeOutboundNotificationSettled(LONG_METHOD, true);
+		const summary = observer.summary();
+		const keys = Object.keys(summary.methods);
+		expect(keys).toHaveLength(1);
+		const key = keys[0] ?? "";
+		expect(key.length).toBeLessThanOrEqual(256);
+		expect(key.endsWith("<truncated>")).toBe(true);
+		expect(summary.total).toBe(2);
+		expect(summary.methods[key]).toEqual({
+			"inbound.notification.handled": 1,
+			"outbound.notification.sent": 1,
+		});
+	});
+
+	it("bounds long string request ids in both pending maps and still correlates them", () => {
+		const { observer } = records();
+		const longInboundId = `id-${"a".repeat(200_000)}`;
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			id: longInboundId,
+			method: "test/long-inbound",
+		} as never);
+		const inboundKeys = pendingKeys(observer, "inboundRequests");
+		expect(inboundKeys).toHaveLength(1);
+		expect(inboundKeys[0]?.length).toBeLessThanOrEqual(256);
+		expect(inboundKeys[0]?.endsWith("<truncated>")).toBe(true);
+		observer.observeOutbound({
+			jsonrpc: "2.0",
+			id: longInboundId,
+			result: null,
+		} as never);
+		expect(observer.summary().methods["test/long-inbound"]).toEqual({
+			"inbound.request.handled": 1,
+			"outbound.response.result": 1,
+		});
+
+		const longOutboundId = `out-${"b".repeat(200_000)}`;
+		observer.observeOutbound({
+			jsonrpc: "2.0",
+			id: longOutboundId,
+			method: "test/long-outbound",
+		} as never);
+		const outboundKeys = pendingKeys(observer, "outboundById");
+		expect(outboundKeys).toHaveLength(1);
+		expect(outboundKeys[0]?.length).toBeLessThanOrEqual(256);
+		expect(outboundKeys[0]?.endsWith("<truncated>")).toBe(true);
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			id: longOutboundId,
+			result: null,
+		} as never);
+		expect(observer.summary().methods["test/long-outbound"]).toEqual({
+			"inbound.response.result": 1,
+			"outbound.request.answered": 1,
+		});
+	});
+
+	it("counts a truncated inbound id collision as unknown for both without merging", () => {
+		const { observer } = records();
+		const prefix = `id-${"c".repeat(300)}`;
+		const firstId = `${prefix}-first`;
+		const secondId = `${prefix}-second`;
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			id: firstId,
+			method: "test/collide-first",
+		} as never);
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			id: secondId,
+			method: "test/collide-second",
+		} as never);
+		const summary = observer.summary();
+		expect(summary.total).toBe(2);
+		expect(summary.methods["test/collide-first"]).toEqual({
+			"inbound.request.unknown": 1,
+		});
+		expect(summary.methods["test/collide-second"]).toEqual({
+			"inbound.request.unknown": 1,
+		});
+		expect(pendingKeys(observer, "inboundRequests")).toHaveLength(0);
+		observer.observeOutbound({
+			jsonrpc: "2.0",
+			id: firstId,
+			result: null,
+		} as never);
+		const after = observer.summary();
+		expect(after.total).toBe(3);
+		expect(after.methods["<unknown>"]).toEqual({
+			"outbound.response.result": 1,
+		});
+	});
+
+	it("counts a truncated outbound id collision as unknown for both without double settlement", async () => {
+		const { observer } = records();
+		const prefix = `out-${"d".repeat(300)}`;
+		const firstId = `${prefix}-first`;
+		const secondId = `${prefix}-second`;
+		observer.observeOutbound({
+			jsonrpc: "2.0",
+			id: firstId,
+			method: "test/collide-out-first",
+		} as never);
+		observer.observeOutbound({
+			jsonrpc: "2.0",
+			id: secondId,
+			method: "test/collide-out-second",
+		} as never);
+		const summary = observer.summary();
+		expect(summary.total).toBe(2);
+		expect(summary.methods["test/collide-out-first"]).toEqual({
+			"outbound.request.unknown": 1,
+		});
+		expect(summary.methods["test/collide-out-second"]).toEqual({
+			"outbound.request.unknown": 1,
+		});
+		expect(pendingKeys(observer, "outboundById")).toHaveLength(0);
+		const firstPromise = Promise.resolve(null);
+		const secondPromise = Promise.resolve(null);
+		observer.bindOutboundRequest("test/collide-out-first", firstPromise);
+		observer.bindOutboundRequest("test/collide-out-second", secondPromise);
+		await Promise.all([firstPromise, secondPromise]);
+		await Promise.resolve();
+		expect(observer.summary().total).toBe(2);
+	});
+
+	it("bounds retained request id bytes under 256 long ids", () => {
+		const { observer } = records();
+		for (let i = 0; i < MAX_PENDING_INBOUND_REQUESTS; i++) {
+			observer.observeInbound({
+				jsonrpc: "2.0",
+				id: `id-${i}-${"z".repeat(10_000)}`,
+				method: "test/long-in",
+			} as never);
+		}
+		const inboundKeys = pendingKeys(observer, "inboundRequests");
+		expect(inboundKeys).toHaveLength(MAX_PENDING_INBOUND_REQUESTS);
+		expect(
+			Math.max(...inboundKeys.map((key) => key.length)),
+		).toBeLessThanOrEqual(256);
+		expect(
+			inboundKeys.reduce((total, key) => total + key.length, 0),
+		).toBeLessThanOrEqual(MAX_PENDING_INBOUND_REQUESTS * 256);
+
+		const { observer: outboundObserver } = records();
+		for (let i = 0; i < MAX_PENDING_OUTBOUND_REQUESTS; i++) {
+			outboundObserver.observeOutbound({
+				jsonrpc: "2.0",
+				id: `out-${i}-${"z".repeat(10_000)}`,
+				method: "test/long-out",
+			} as never);
+		}
+		const outboundKeys = pendingKeys(outboundObserver, "outboundById");
+		expect(outboundKeys).toHaveLength(MAX_PENDING_OUTBOUND_REQUESTS);
+		expect(
+			Math.max(...outboundKeys.map((key) => key.length)),
+		).toBeLessThanOrEqual(256);
+		expect(
+			outboundKeys.reduce((total, key) => total + key.length, 0),
+		).toBeLessThanOrEqual(MAX_PENDING_OUTBOUND_REQUESTS * 256);
 	});
 });
 

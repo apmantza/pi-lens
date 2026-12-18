@@ -98,7 +98,8 @@ export const MAX_PENDING_INBOUND_REQUESTS = 256;
 const OVERFLOW_METHOD = "<overflow>";
 const UNKNOWN_METHOD = "<unknown>";
 const MAX_WIRE_METHOD_LENGTH = 256;
-const TRUNCATED_METHOD_MARKER = "<truncated>";
+const MAX_WIRE_ID_LENGTH = 256;
+const TRUNCATED_MARKER = "<truncated>";
 
 export interface WireObserverOptions {
 	serverId: string;
@@ -120,18 +121,25 @@ interface PendingInboundRequest {
 	id?: string;
 }
 
-function messageMethod(message: Message): string {
-	const method = (message as { method?: unknown }).method;
+function normalizeMethod(method: unknown): string {
 	if (typeof method !== "string" || method.length === 0) return UNKNOWN_METHOD;
 	if (method.length <= MAX_WIRE_METHOD_LENGTH) return method;
-	return `${method.slice(0, MAX_WIRE_METHOD_LENGTH - TRUNCATED_METHOD_MARKER.length)}${TRUNCATED_METHOD_MARKER}`;
+	return `${method.slice(0, MAX_WIRE_METHOD_LENGTH - TRUNCATED_MARKER.length)}${TRUNCATED_MARKER}`;
+}
+
+function messageMethod(message: Message): string {
+	return normalizeMethod((message as { method?: unknown }).method);
+}
+
+function normalizeId(id: unknown): string | undefined {
+	if (typeof id !== "number" && typeof id !== "string") return undefined;
+	const key = `${typeof id}:${id}`;
+	if (key.length <= MAX_WIRE_ID_LENGTH) return key;
+	return `${key.slice(0, MAX_WIRE_ID_LENGTH - TRUNCATED_MARKER.length)}${TRUNCATED_MARKER}`;
 }
 
 function messageId(message: Message): string | undefined {
-	const id = (message as { id?: unknown }).id;
-	if (typeof id === "number" || typeof id === "string")
-		return `${typeof id}:${id}`;
-	return undefined;
+	return normalizeId((message as { id?: unknown }).id);
 }
 
 function messageIsResponse(message: Message): boolean {
@@ -211,7 +219,7 @@ export class WireObserver {
 		rawOutcome: unknown,
 	): void {
 		this.addCount(
-			method,
+			normalizeMethod(method),
 			direction,
 			kind,
 			classifyWireOutcome(direction, kind, rawOutcome),
@@ -219,7 +227,7 @@ export class WireObserver {
 	}
 
 	registerNotification(method: string): void {
-		this.notifications.set(method, "client");
+		this.notifications.set(normalizeMethod(method), "client");
 	}
 
 	observeOutbound(message: Message): void {
@@ -241,12 +249,21 @@ export class WireObserver {
 					bound: false,
 				};
 				if (pending.id !== undefined) {
-					const evicted = this.outboundById.set(pending.id, pending);
-					if (evicted.length > 0) {
-						for (const [, entry] of evicted) {
-							this.recordOutboundOutcome(entry, "unknown");
+					const existing = this.outboundById.get(pending.id);
+					if (existing !== undefined) {
+						this.outboundById.delete(pending.id);
+						if (!existing.counted) {
+							this.recordOutboundOutcome(existing, "unknown");
 						}
-						this.recordPendingOverflow("outbound");
+						this.recordOutboundOutcome(pending, "unknown");
+					} else {
+						const evicted = this.outboundById.set(pending.id, pending);
+						if (evicted.length > 0) {
+							for (const [, entry] of evicted) {
+								this.recordOutboundOutcome(entry, "unknown");
+							}
+							this.recordPendingOverflow("outbound");
+						}
 					}
 				}
 				this.unboundOutbound.push(pending);
@@ -309,6 +326,14 @@ export class WireObserver {
 		if (m.id !== undefined && m.id !== null) {
 			const id = messageId(message);
 			if (id !== undefined) {
+				const existing = this.inboundRequests.get(id);
+				if (existing !== undefined) {
+					this.inboundRequests.delete(id);
+					const outcome = classifyWireOutcome("inbound", "request", "unknown");
+					this.addCount(existing.method, "inbound", "request", outcome);
+					this.addCount(method, "inbound", "request", outcome);
+					return;
+				}
 				const evicted = this.inboundRequests.set(id, { method, id });
 				if (evicted.length > 0) {
 					for (const [, request] of evicted) {
@@ -347,7 +372,7 @@ export class WireObserver {
 		method: string,
 		promise: Promise<unknown>,
 	): PendingOutbound {
-		const pending = this.takeUnbound(method);
+		const pending = this.takeUnbound(normalizeMethod(method));
 		this.outboundByPromise.set(promise, pending);
 		void promise.then(
 			() => this.settleOutboundResolved(pending),
@@ -372,7 +397,7 @@ export class WireObserver {
 
 	observeOutboundNotificationSettled(method: string, ok: boolean): void {
 		this.addCount(
-			method,
+			normalizeMethod(method),
 			"outbound",
 			"notification",
 			classifyWireOutcome("outbound", "notification", ok ? "sent" : "unknown"),
@@ -384,7 +409,7 @@ export class WireObserver {
 		outcome: "handled" | "handler-error",
 	): void {
 		this.addCount(
-			method,
+			normalizeMethod(method),
 			"inbound",
 			"notification",
 			classifyWireOutcome("inbound", "notification", outcome),
@@ -605,21 +630,19 @@ export class WireObserver {
 	}
 
 	private addCount(
-		rawMethod: string,
+		method: string,
 		direction: WireDirection,
 		kind: WireKind,
 		outcome: WireOutcome,
 	): void {
 		if (this.finished) return;
-		const method = this.boundedMethod(
-			rawMethod.length > 0 ? rawMethod : UNKNOWN_METHOD,
-		);
-		let map = this.counts.get(method);
+		const bounded = this.boundedMethod(method);
+		let map = this.counts.get(bounded);
 		if (!map) {
 			map = new Map();
-			this.counts.set(method, map);
-			if (!this.seenMethods.has(method)) {
-				this.seenMethods.add(method);
+			this.counts.set(bounded, map);
+			if (!this.seenMethods.has(bounded)) {
+				this.seenMethods.add(bounded);
 				if (this.emit) {
 					this.emit({
 						type: "phase",
@@ -628,7 +651,7 @@ export class WireObserver {
 						durationMs: 0,
 						metadata: {
 							serverId: this.options.serverId,
-							method,
+							method: bounded,
 							direction,
 							kind,
 						},
@@ -641,7 +664,7 @@ export class WireObserver {
 						durationMs: 0,
 						metadata: {
 							serverId: this.options.serverId,
-							method,
+							method: bounded,
 							direction,
 							kind,
 						},
