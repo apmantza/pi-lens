@@ -46,6 +46,8 @@ vi.mock("../../clients/widget-state.js", () => ({
 }));
 
 import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
+import { toDisplayPath, toPosix } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
 import { type LSPServerInfo } from "../../clients/lsp/server.js";
 import {
@@ -150,19 +152,21 @@ describe("lsp_diagnostics tool", () => {
 		fs.writeFileSync(file, "plain text\n");
 
 		try {
-			const result = (await createLspDiagnosticsTool().execute(
-				"diag-unserved",
-				{ path: file },
-				new AbortController().signal,
-				null,
-				{ cwd: tmpDir },
-			)) as any;
-			const text = String(result.content[0]?.text);
+			await withPlatform("win32", async () => {
+				const result = (await createLspDiagnosticsTool().execute(
+					"diag-unserved",
+					{ path: file },
+					new AbortController().signal,
+					null,
+					{ cwd: tmpDir },
+				)) as any;
+				const text = String(result.content[0]?.text);
 
-			expect(text).toContain(
-				`LSP unavailable for ${file}: no language server handles this file; ready=0/0.`,
-			);
-			expect(text).not.toContain("no LSP server configured");
+				expect(text).toContain(
+					`LSP unavailable for ${toDisplayPath(file)}: no language server handles this file; ready=0/0.`,
+				);
+				expect(text).not.toContain("no LSP server configured");
+			});
 		} finally {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
@@ -209,7 +213,7 @@ describe("lsp_diagnostics tool", () => {
 			expect(result.details?.totalDiagnostics).toBe(1);
 			expect(String(result.content[0]?.text)).toContain("from incumbent");
 			expect(mocked.attachedDiagnostics).toHaveBeenCalledWith(
-				file,
+				toPosix(file),
 				"const value = 1;\n",
 				321,
 				"sweep",
@@ -349,7 +353,7 @@ describe("lsp_diagnostics tool", () => {
 			expect(
 				(mocked.service as { touchFile: ReturnType<typeof vi.fn> }).touchFile,
 			).toHaveBeenCalledWith(
-				file,
+				toPosix(file),
 				"const value = 1;\n",
 				expect.objectContaining({ source: "lsp_diagnostics", saved: true }),
 			);
@@ -460,7 +464,7 @@ describe("lsp_diagnostics tool", () => {
 				{ cwd: tmpDir },
 			)) as any;
 			expect(normalized.details?.outcomes?.[0]?.file).toBe(
-				path.normalize(file),
+				toPosix(path.normalize(file)),
 			);
 
 			const overCap = (await tool.execute(
@@ -516,7 +520,7 @@ describe("lsp_diagnostics tool", () => {
 				result.details?.outcomeCounts.clean,
 			);
 			expect(result.details?.outcomes.map((entry: any) => entry.file)).toEqual(
-				files,
+				files.map(toPosix),
 			);
 			expect(String(result.content[0]?.text)).toContain("Outcomes:");
 		} finally {
@@ -1382,7 +1386,7 @@ describe("lsp_diagnostics tool", () => {
 				)) as any;
 
 				expect((mocked.service as any).getSentSettings).toHaveBeenCalledWith(
-					file,
+					toPosix(file),
 				);
 				expect(result.details?.totalDiagnostics).toBe(1);
 				const text = String(result.content[0]?.text);
@@ -1803,7 +1807,7 @@ describe("lsp_diagnostics tool", () => {
 					file,
 				]);
 				expect(touchFile).toHaveBeenCalledWith(
-					file,
+					toPosix(file),
 					"# Example\n",
 					expect.objectContaining({ clientScope: "all" }),
 				);
@@ -2386,7 +2390,7 @@ describe("lsp_diagnostics tool", () => {
 				expect(reconcileScanDiagnosticsMock).toHaveBeenCalledTimes(1);
 				const [filePath, diags, confirmed, writeIndex] =
 					reconcileScanDiagnosticsMock.mock.calls[0];
-				expect(filePath).toBe(bad);
+				expect(filePath).toBe(toPosix(bad));
 				expect(confirmed).toBe(true);
 				expect(writeIndex).toBe(1);
 				expect(diags).toEqual([
@@ -2623,7 +2627,7 @@ describe("lsp_diagnostics tool", () => {
 				expect(reconcileScanDiagnosticsMock).toHaveBeenCalledTimes(1);
 				const [filePath, diags, confirmed] =
 					reconcileScanDiagnosticsMock.mock.calls[0];
-				expect(filePath).toBe(clean);
+				expect(filePath).toBe(toPosix(clean));
 				expect(confirmed).toBe(true);
 				expect(diags).toEqual([]);
 			} finally {
@@ -2654,7 +2658,7 @@ describe("lsp_diagnostics tool", () => {
 				const reconciledPaths = reconcileScanDiagnosticsMock.mock.calls.map(
 					(call) => call[0],
 				);
-				expect(reconciledPaths.sort()).toEqual([bad, good].sort());
+				expect(reconciledPaths.sort()).toEqual([bad, good].map(toPosix).sort());
 			} finally {
 				removeTempDirSync(tmpDir);
 			}
@@ -3030,7 +3034,7 @@ describe("lsp_diagnostics tool", () => {
 
 				expect(result.isError).toBeUndefined();
 				expect(touchFile).toHaveBeenCalledWith(
-					clean,
+					toPosix(clean),
 					"const value = 1;\n",
 					expect.objectContaining({ clientScope: "all" }),
 				);
@@ -3701,7 +3705,7 @@ describe("lsp_diagnostics auxiliary-only unconfirmed reason (#5943)", () => {
 			filePath.endsWith(".rs") ? [fallbackServer] : [typescriptServer],
 		);
 		(mocked.service as any).touchFile = vi.fn(async (filePath: string) => {
-			if (filePath === auxFile) {
+			if (filePath === toPosix(auxFile)) {
 				return {
 					diags: [],
 					inconclusive: false,

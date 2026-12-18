@@ -462,7 +462,7 @@ function lspUnavailableMessage(
 		(health.mergedCount ?? 0) > 0
 			? " Showing stale last-known diagnostics below."
 			: " No diagnostics were collected.";
-	return `LSP unavailable for ${filePath}: ${reason}; ready=${health.serverCountReady ?? 0}/${health.serverCountAttempted ?? 0}.${candidates}.${stale}`;
+	return `LSP unavailable for ${toDisplayPath(filePath)}: ${reason}; ready=${health.serverCountReady ?? 0}/${health.serverCountAttempted ?? 0}.${candidates}.${stale}`;
 }
 
 function boundedPositiveInt(
