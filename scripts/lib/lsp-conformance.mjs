@@ -4193,8 +4193,12 @@ export function classifyCodeActionResolve(rows, { capabilities } = {}) {
 
 /** #6279 slice 5: whether workspace.fileOperations names a file operation. */
 function fileOperationDeclared(capabilities, operation) {
-	const fo = capabilities?.workspace?.fileOperations;
-	return isRecord(fo) && fo[operation] !== undefined && fo[operation] !== false;
+	const fileOps = capabilities?.workspace?.fileOperations;
+	return (
+		isRecord(fileOps) &&
+		fileOps[operation] !== undefined &&
+		fileOps[operation] !== false
+	);
 }
 
 /**
