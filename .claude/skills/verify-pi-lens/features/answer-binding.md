@@ -45,21 +45,31 @@ directory from SKILL.md's Launch.
 - **Goal, `slow-answer`:** tinymist (version-less); a clean write whose
   compile outlasts its wait, then a slow dirty write. The clean write's late
   answer pairs with the dirty write's send, so the dirty check may read
-  "confirmed clean" (the `BacklogBurst` residual); otherwise it reads timed out
-  or its own finding.
+  "confirmed clean" only when A read timed out (`skipped`); when A already read
+  "confirmed clean" before B's send, B's confirmed clean fails as a stale
+  pre-send clean. B's finding must be B's own.
+- **Goal, `slow-answer-versioned`:** jedi (publishes-versioned); the same dirty
+  B check against a versioned server. B must never read "confirmed clean", and
+  a finding B reports must be B's own.
 - **Goal, `burst-finding`:** tinymist (version-less); a dirty and a clean write
-  checked at once. The dirty write's finding arriving after the clean write's
-  send pairs with that send, so the clean check may read that finding as its
-  answer (the `BacklogBurst` `FreshFinding` residual); otherwise it reads timed
-  out or its own clean answer.
+  checked at once. The fixture finding must appear in A's or B's output text
+  (a lost finding fails), and B may read that finding as its answer (the
+  `BacklogBurst` `FreshFinding` residual).
+- **Goal, `burst-finding-versioned`:** jedi (publishes-versioned); the same
+  burst against a versioned server. The fixture finding must appear in A's or
+  B's output text, and B must not report A's finding as its verdict; a retained
+  finding beside B's own clean answer stays allowed.
 - **Goal, `silence-refused`:** marksman (silent on clean, version-less); a
   clean write answered only after the dirty write was sent. The late clean
   answer pairs with the dirty write's send, so the dirty check may read
-  "confirmed clean" (the `BacklogBurst` residual); a preserved older answer
-  still refuses the silence fallback.
+  "confirmed clean" only when A read timed out (`skipped`); when A already read
+  "confirmed clean" before B's send, B must time out or report its own dirty
+  finding, and a timed-out B records `lsp-empty-publish-unattributed` for the
+  unconfirmed stored answer so a silence fallback confirming dirty bytes fails.
 
-The no-confirmed-clean goal holds only for versioned servers; for these
-version-less drives the scenario asserts the arrival-allowed verdict.
+The no-confirmed-clean goal holds for versioned servers (`slow-answer-versioned`
+and `burst-finding-versioned`); the version-less drives assert the arrival
+residual and its precondition.
 
 Knobs: `VERIFY_TYPST_LOOP` (16000000; tinymist compiles about 1.5 s per 10
 million), `VERIFY_TYPST_LOOP_MEDIUM`, `VERIFY_TYPST_LOOP_SMALL`,
@@ -70,9 +80,15 @@ million), `VERIFY_TYPST_LOOP_MEDIUM`, `VERIFY_TYPST_LOOP_SMALL`,
 - `silence-refused` writes `~/.pi-lens/config.json` with
   `lsp.queryMaxFileLines: 40000` under the drive's pinned HOME: the probe tool
   refuses a document over 5000 lines otherwise.
-- The expectation is that each check lands on an arrival-allowed verdict
-  (answered, reported, or timed out); see the Goals for the version-less
-  residual.
+- Each variant rejects a wrong outcome: `slow-answer` refuses a dirty B that
+  reads "confirmed clean" when A read clean before its send, and on the
+  versioned server refuses "confirmed clean" outright; `burst-finding` refuses
+  a lost fixture finding and on the versioned server refuses B reporting A's
+  finding; `silence-refused` refuses B's "confirmed clean" when A already read
+  clean, refuses a stale or false-clean preserved older answer, and requires
+  `lsp-empty-publish-unattributed` when the unconfirmed stored answer times
+  out. A drive that cannot reach a variant's precondition (for example a
+  versioned server that never publishes a version) is inconclusive, not PASS.
 - The compile times are host-dependent: on a faster host raise the loop knobs
   until the A check reads "check timed out".
 - `burst-finding` is load-sensitive: at host load 12.6 the clean B's own
