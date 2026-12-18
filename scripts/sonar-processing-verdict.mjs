@@ -24,6 +24,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { flattenLogLine } from "./lib/log-line.mjs";
 
 export const REPORT_TASK_PATH = ".scannerwork/report-task.txt";
 export const POLL_INTERVAL_MS = 10_000;
@@ -211,17 +212,23 @@ export async function runProcessingVerdict({
 		const id = task.id ?? reportTask.ceTaskId;
 		if (outcome === "success") {
 			log(
-				`sonar-processing-verdict: CE task ${id} SUCCESS (quality gate is advisory and not checked)`,
+				flattenLogLine(
+					`sonar-processing-verdict: CE task ${id} SUCCESS (quality gate is advisory and not checked)`,
+				),
 			);
 			return 0;
 		}
 		errorLog(
-			`::error::sonar-processing-verdict: CE task ${id} ${task.status}: ${task.errorMessage ?? "no errorMessage reported"}`,
+			flattenLogLine(
+				`::error::sonar-processing-verdict: CE task ${id} ${task.status}: ${task.errorMessage ?? "no errorMessage reported"}`,
+			),
 		);
 		return 1;
 	} catch (error) {
 		if (error instanceof VerdictFailure) {
-			errorLog(`::error::sonar-processing-verdict: ${error.message}`);
+			errorLog(
+				flattenLogLine(`::error::sonar-processing-verdict: ${error.message}`),
+			);
 			return 1;
 		}
 		throw error;

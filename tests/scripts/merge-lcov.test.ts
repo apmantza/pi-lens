@@ -424,4 +424,11 @@ describe("merge-lcov (#6266)", () => {
 		expect(() => parseArgs(["--bogus", "x"])).toThrow(/unknown argument/);
 		expect(() => parseArgs(["--root"])).toThrow(/needs a value/);
 	});
+
+	it("refuses a flag with no value at the end of argv", () => {
+		expect(() => parseArgs(["--root"])).toThrow("--root needs a value");
+		expect(() => parseArgs(["--shards", "s", "--out"])).toThrow(
+			"--out needs a value",
+		);
+	});
 });
