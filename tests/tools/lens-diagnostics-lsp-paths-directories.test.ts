@@ -450,7 +450,7 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 		}
 	});
 
-	it("renders a batch too-large outcome under its normalized POSIX key", async () => {
+	it("renders a batch too-large outcome under its native display path and normalized record key", async () => {
 		const env = setupTestEnvironment("pi-lens-3965-batch-too-large-");
 		const ws = env.tmpDir;
 		try {
@@ -463,6 +463,12 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 				`${"x".repeat(RUNTIME_CONFIG.pipeline.lspMaxFileBytes + 1)}\n`,
 			);
 			const service = makeService([]);
+			const tooLargeLine = (result: ToolResult) =>
+				text(result)
+					.split("\n")
+					.find((line) =>
+						line.includes(": file too large for LSP diagnostics"),
+					);
 			await withPlatform("win32", async () => {
 				const result = await runTool(service, ws, {
 					source: "lsp",
@@ -470,10 +476,28 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 					severity: "all",
 				});
 				expect(result.details.outcomeCounts?.too_large).toBe(1);
-				expect(text(result)).toContain(
-					`${normalizeMapKey(file)}: file too large for LSP diagnostics`,
+				expect(result.details.outcomes).toEqual([
+					expect.objectContaining({
+						file: normalizeMapKey(file),
+						outcome: "too_large",
+					}),
+				]);
+				const line = tooLargeLine(result);
+				expect(line).toContain(
+					`${toDisplayPath(normalizeMapKey(file))}: file too large for LSP diagnostics`,
 				);
+				expect(line).not.toContain("/");
 			});
+			// The render source stays the normalized record key on the host
+			// platform too, so reverting that key to the raw scan path reds here.
+			const hostResult = await runTool(service, ws, {
+				source: "lsp",
+				paths: [dir],
+				severity: "all",
+			});
+			expect(tooLargeLine(hostResult)).toContain(
+				`${toDisplayPath(normalizeMapKey(file))}: file too large for LSP diagnostics`,
+			);
 		} finally {
 			env.cleanup();
 		}
@@ -505,6 +529,9 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 						outcome: "too_large",
 					}),
 				]);
+				expect(text(result)).toContain(
+					`${toDisplayPath(path.relative(normalizeMapKey(dir), normalizeMapKey(file)))}: file too large for LSP diagnostics`,
+				);
 			});
 		} finally {
 			env.cleanup();

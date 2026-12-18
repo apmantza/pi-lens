@@ -775,6 +775,28 @@ describe("lens_diagnostics source=lsp compact render", () => {
 		expect(line).toContain("2097153 bytes");
 		expect(line).not.toContain("0 diagnostics");
 	});
+
+	it("renders oversized outcome paths with native separators on win32", () => {
+		const line = withPlatform("win32", () =>
+			render({
+				source: "lsp",
+				totalDiagnostics: 0,
+				filesChecked: 1,
+				cleanFiles: 0,
+				outcomeCounts: { too_large: 1 },
+				outcomes: [
+					{
+						file: "C:/repo/src/huge.ts",
+						outcome: "too_large",
+						reason: "file too large for LSP diagnostics",
+					},
+				],
+			}),
+		);
+		expect(line).toContain("too large");
+		expect(line).toContain("C:\\repo\\src\\huge.ts");
+		expect(line).not.toContain("C:/repo/src/huge.ts");
+	});
 });
 
 // ── schema ────────────────────────────────────────────────────────────────────

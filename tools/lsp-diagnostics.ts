@@ -407,7 +407,7 @@ function assertNever(what: string, value: never): never {
 /** Render the bounded per-file outcomes shared by batch, directory, and fold surfaces. */
 export function renderBatchOutcomeLines(
 	outcomes: readonly BatchOutcomeDetail[],
-	formatFile: (file: string) => string = (file) => file,
+	formatFile: (file: string) => string = toDisplayPath,
 ): string[] {
 	const lines: string[] = [];
 	for (const outcome of outcomes) {
@@ -3503,7 +3503,7 @@ async function runDirectoryDiagnostics(
 	}));
 	const auxiliaryOnlyLine = auxiliaryOnlyFindingsLine(results);
 	const tooLargeLines = renderBatchOutcomeLines(outcomeDetails, (file) =>
-		path.relative(absPath, file),
+		toDisplayPath(path.relative(absPath, file)),
 	);
 
 	const withheldDirectory = mergeWithheld(
