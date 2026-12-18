@@ -6,9 +6,13 @@
  * this file unit-tests the standalone policy module.
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { setupTestEnvironment } from "../test-utils.js";
 import { getStrategy } from "../../../clients/lsp/wait-policy/strategies.js";
 
 const getServersForFileWithConfig = vi.fn();
@@ -825,6 +829,61 @@ describe("registerCascadeTierReconcileTask", () => {
 			serverId: "typescript",
 			publishedAt: PUBLISH_TS,
 		});
+	});
+
+	it("does not deliver a reconcile answer whose content binding no longer matches disk", async () => {
+		const env = setupTestEnvironment("cascade-reconcile-binding-");
+		try {
+			const filePath = path.join(env.tmpDir, "neighbor.ts");
+			const before = "const value = 1;\n";
+			fs.writeFileSync(filePath, before);
+			const onResolvedFound = vi.fn();
+			const onResolvedClean = vi.fn();
+			const warm = {
+				client: {
+					serverId: "typescript",
+					getAllDiagnostics: vi.fn().mockReturnValue(
+						new Map([
+							[
+								normalizeMapKey(filePath),
+								{
+									diags: [{ message: "stale error", severity: 1 }],
+									ts: PUBLISH_TS,
+									binding: { contentHash: hashDiagnosticContent(before) },
+								},
+							],
+						]),
+					),
+				},
+			};
+			mod.registerCascadeTierReconcileTask(
+				() =>
+					({ getWarmClientForFile: vi.fn().mockResolvedValue(warm) }) as any,
+				{ onResolvedFound, onResolvedClean },
+			);
+			mod.recordOutstandingCascadeTouch({
+				filePath,
+				serverId: "typescript",
+				touchedAt: TOUCH_TS,
+			});
+			fs.writeFileSync(filePath, "const value = 2;\n");
+			const task = registerQuietWindowTask.mock
+				.calls[0][1] as () => Promise<void>;
+			await task();
+
+			expect(onResolvedFound).not.toHaveBeenCalled();
+			expect(onResolvedClean).not.toHaveBeenCalled();
+			expect(logCascade).toHaveBeenCalledWith(
+				expect.objectContaining({
+					phase: "cascade_tier3_reconcile",
+					metadata: expect.objectContaining({
+						unresolvedByReason: { "binding-rejected": 1 },
+					}),
+				}),
+			);
+		} finally {
+			env.cleanup();
+		}
 	});
 
 	// #240 doctrine: an UNRESOLVED touch is not a clean answer, so it must never
