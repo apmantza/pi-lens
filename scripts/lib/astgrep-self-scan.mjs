@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { safeSpawnAsync } from "../../clients/safe-spawn.js";
+import { safeSpawn, safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { escapeRegExp } from "../../clients/string-utils.js";
 import { gitExecFileSync } from "./git-fixture-env.mjs";
 
@@ -271,7 +271,11 @@ export async function runSelfScan({
 	}
 
 	let allFindings = findings;
-	if (suite === SUITES.governance && ids.includes(TEST_ONLY_EXPORT_RULE_ID)) {
+	if (
+		suite === SUITES.governance &&
+		ids.includes(TEST_ONLY_EXPORT_RULE_ID) &&
+		scanPathsMayContainProductionSources(root, scanPaths)
+	) {
 		const napi = await import("@ast-grep/napi");
 		allFindings = [
 			...findings,
@@ -311,59 +315,101 @@ const SOURCE_EXTENSIONS = new Set([
 	".cjs",
 ]);
 
-/** The npm pack file list (package.json `files`, including negations), or
- * null when the manifest is unreadable so every script stays in scope. */
-function shippedPackEntries(root) {
-	try {
-		const pkg = JSON.parse(
-			fs.readFileSync(path.join(root, "package.json"), "utf8"),
-		);
-		return Array.isArray(pkg.files) ? pkg.files : null;
-	} catch {
-		return null;
-	}
-}
+const PACK_TIMEOUT_MS = 60_000;
+const PACK_FAILURE_PREFIX =
+	"[astgrep-self-scan] npm pack --dry-run --json --ignore-scripts failed (";
 
-function shippedEntryMatches(rel, entry) {
-	const pattern = entry.endsWith("/") ? `${entry}**` : entry;
-	let regex = "^";
-	for (let i = 0; i < pattern.length; i++) {
-		const ch = pattern[i];
-		if (ch === "*" && pattern[i + 1] === "*") {
-			regex += ".*";
-			i++;
-		} else if (ch === "*") {
-			regex += "[^/]*";
-		} else if (ch === "?") {
-			regex += "[^/]";
-		} else if (".+^${}()|[]\\".includes(ch)) {
-			regex += `\\${ch}`;
-		} else {
-			regex += ch;
+/**
+ * Rows 18 and 21: the shipped file set comes from `npm pack --dry-run --json
+ * --ignore-scripts` (the platform's own answer; prepack/prepare never run),
+ * computed once per scan. A failed command or unreadable JSON returns null,
+ * which keeps every script in scope and prints one stderr line naming the
+ * failure.
+ */
+function shippedPackFileSet(root) {
+	// npm sets npm_execpath when this scan runs under `npm run`; invoke that
+	// CLI through node so a PATH shim in a git hook cannot turn it into a
+	// different executable.
+	const npmCli = process.env.npm_execpath;
+	const result = safeSpawn(
+		npmCli ? process.execPath : "npm",
+		npmCli
+			? [npmCli, "pack", "--dry-run", "--json", "--ignore-scripts"]
+			: ["pack", "--dry-run", "--json", "--ignore-scripts"],
+		{ cwd: root, env: process.env, timeout: PACK_TIMEOUT_MS },
+	);
+	const fail = (reason) => {
+		process.stderr.write(
+			`${PACK_FAILURE_PREFIX}${reason}); fail closed: every file under clients/, tools/, mcp/, scripts/, index.ts is in scope.\n`,
+		);
+		return null;
+	};
+	if (result.error) return fail(String(result.error.message ?? result.error));
+	if (result.failure === "timeout")
+		return fail(`timed out after ${PACK_TIMEOUT_MS}ms`);
+	if (result.status !== 0) {
+		const detail = String(result.stderr ?? "")
+			.trim()
+			.replace(/\s+/g, " ")
+			.slice(0, 300);
+		return fail(
+			`exit ${result.status ?? "unknown"}${detail ? `: ${detail}` : ""}`,
+		);
+	}
+	let parsed;
+	try {
+		parsed = JSON.parse(String(result.stdout ?? ""));
+	} catch (e) {
+		return fail(`unreadable JSON: ${e?.message ?? e}`);
+	}
+	const files = new Set();
+	for (const entry of Array.isArray(parsed) ? parsed : []) {
+		for (const file of Array.isArray(entry?.files) ? entry.files : []) {
+			if (typeof file?.path === "string")
+				files.add(file.path.replace(/\\/g, "/"));
 		}
 	}
-	return new RegExp(`${regex}$`).test(rel);
+	if (files.size === 0) return fail("reported no files");
+	return files;
 }
 
-function isShippedScript(root, rel, entries) {
-	if (entries === null) return true;
-	let matched = false;
-	for (const raw of entries) {
-		if (typeof raw !== "string") return true;
-		const negated = raw.startsWith("!");
-		const entry = negated ? raw.slice(1) : raw;
-		if (shippedEntryMatches(rel, entry)) matched = !negated;
+const GENERATED_JS_SOURCE_EXTENSION = new Map([
+	[".js", ".ts"],
+	[".jsx", ".tsx"],
+	[".mjs", ".mts"],
+	[".cjs", ".cts"],
+]);
+
+function generatedSourceTwin(rel) {
+	const ext = path.posix.extname(rel).toLowerCase();
+	const sourceExt = GENERATED_JS_SOURCE_EXTENSION.get(ext);
+	return sourceExt ? `${rel.slice(0, -ext.length)}${sourceExt}` : undefined;
+}
+
+/** Row 18: the pack list plus each listed generated `.js` mapped to its
+ * tracked `.ts` source. A null pack list (row 21) leaves every script in
+ * scope. */
+function shippedScriptScope(root, shippedFiles, tracked) {
+	if (shippedFiles === null) return null;
+	const scope = new Set(shippedFiles);
+	for (const listed of shippedFiles) {
+		const source = generatedSourceTwin(listed);
+		if (!source) continue;
+		const isTracked =
+			tracked === undefined
+				? fs.existsSync(path.join(root, source))
+				: tracked.has(source);
+		if (isTracked) scope.add(source);
 	}
-	return matched;
+	return scope;
 }
 
-function isProductionSourcePath(rel, root, packEntries) {
+function isProductionSourcePath(rel, shippedScope) {
 	const normalized = rel.replace(/\\/g, "/");
 	if (normalized === "index.ts") return true;
 	if (normalized.startsWith("scripts/")) {
-		if (isShippedScript(root, normalized, packEntries)) return true;
-		const jsTwin = normalized.replace(/\.ts$/, ".js");
-		return jsTwin !== normalized && isShippedScript(root, jsTwin, packEntries);
+		if (shippedScope === null) return true;
+		return shippedScope.has(normalized);
 	}
 	return ["clients", "tools", "mcp"].some((rootDir) =>
 		normalized.startsWith(`${rootDir}/`),
@@ -377,9 +423,8 @@ function mayContainProductionSources(rel) {
 	return PRODUCTION_ROOTS.includes(first) || normalized === "index.ts";
 }
 
-function collectProductionSourceFiles(root, scanPaths) {
+function collectProductionSourceFiles(root, scanPaths, shippedScope, tracked) {
 	const files = [];
-	const packEntries = shippedPackEntries(root);
 	const walk = (abs, rel) => {
 		if (!mayContainProductionSources(rel)) return;
 		let stat;
@@ -397,7 +442,7 @@ function collectProductionSourceFiles(root, scanPaths) {
 		if (!stat.isFile()) return;
 		const normalized = rel.replace(/\\/g, "/");
 		if (
-			isProductionSourcePath(normalized, root, packEntries) &&
+			isProductionSourcePath(normalized, shippedScope) &&
 			SOURCE_EXTENSIONS.has(path.extname(normalized).toLowerCase())
 		) {
 			const twin = normalized.replace(/\.[cm]?jsx?$/, (ext) =>
@@ -409,7 +454,15 @@ function collectProductionSourceFiles(root, scanPaths) {
 							? ".cts"
 							: ".ts",
 			);
-			if (twin !== normalized && fs.existsSync(path.join(root, twin))) {
+			// Row 19: skip a generated .js twin only when git does not track it.
+			// A tracked .js is authoritative, and an unknown tracked set fails
+			// closed to scanning it.
+			if (
+				twin !== normalized &&
+				fs.existsSync(path.join(root, twin)) &&
+				tracked !== undefined &&
+				!tracked.has(normalized)
+			) {
 				return;
 			}
 			files.push({ abs, rel: normalized });
@@ -418,6 +471,7 @@ function collectProductionSourceFiles(root, scanPaths) {
 	for (const scanPath of scanPaths) {
 		const abs = path.resolve(root, scanPath);
 		const rel = path.relative(root, abs).replace(/\\/g, "/");
+
 		walk(abs, rel === "." ? "" : rel);
 	}
 	return files;
@@ -785,6 +839,186 @@ function staticObjectPattern(pattern) {
 	return true;
 }
 
+const NODE_MODULE_SPECIFIERS = new Set(["module", "node:module"]);
+
+function isNodeModuleSpecifier(specifier) {
+	return specifier !== undefined && NODE_MODULE_SPECIFIERS.has(specifier);
+}
+
+function nodeRangeKey(node) {
+	const range = node.range();
+	return `${range.start.index}:${range.end.index}`;
+}
+
+function firstNamedChild(node) {
+	return node?.children().find((child) => child.isNamed());
+}
+
+function unparenthesized(node) {
+	let current = node;
+	while (current?.kind() === "parenthesized_expression") {
+		current = firstNamedChild(current);
+	}
+	return current;
+}
+
+/** Row 17: an expression yielding Node's `module` namespace -- a namespace or
+ * default import binding, a literal require()/import() of the builtin, or a
+ * binding to either. */
+function isNodeModuleNamespaceNode(node, namespaceBindings) {
+	const target = unparenthesized(node);
+	if (!target) return false;
+	if (target.kind() === "identifier" && namespaceBindings.has(target.text())) {
+		return true;
+	}
+	if (target.kind() === "await_expression") {
+		return isNodeModuleNamespaceNode(
+			firstNamedChild(target),
+			namespaceBindings,
+		);
+	}
+	if (target.kind() !== "call_expression") return false;
+	const fn = target.field("function");
+	if (!fn) return false;
+	const specifier = staticStringValue(
+		firstNamedChild(target.field("arguments")),
+	);
+	if (!isNodeModuleSpecifier(specifier)) return false;
+	return (
+		(fn.kind() === "identifier" && fn.text() === "require") ||
+		fn.kind() === "import"
+	);
+}
+
+function createRequireMemberKey(node) {
+	if (node.kind() === "member_expression") {
+		const property = node.field("property");
+		return property?.kind() === "property_identifier" &&
+			property.text() === "createRequire"
+			? "createRequire"
+			: undefined;
+	}
+	if (node.kind() === "subscript_expression") {
+		return staticStringValue(node.field("index")) === "createRequire"
+			? "createRequire"
+			: undefined;
+	}
+	return undefined;
+}
+
+function isCreateRequireMemberOnModule(node, namespaceBindings) {
+	if (!node || createRequireMemberKey(node) === undefined) return false;
+	return isNodeModuleNamespaceNode(node.field("object"), namespaceBindings);
+}
+
+/** Row 17: the local names bound to node:module's `createRequire` export and
+ * to the node:module namespace, resolved from the module specifier -- never
+ * from the local identifier text -- plus the declaration nodes themselves. */
+function collectCreateRequireBindings(fileRoot) {
+	const createRequireBindings = new Set();
+	const namespaceBindings = new Set();
+	const declarationRanges = new Set();
+	const markDeclaration = (node) => {
+		if (node) declarationRanges.add(nodeRangeKey(node));
+	};
+
+	for (const stmt of fileRoot.children()) {
+		if (stmt.kind() !== "import_statement") continue;
+		if (stmt.children().some((child) => child.kind() === "type")) continue;
+		if (!isNodeModuleSpecifier(staticStringValue(stmt.field("source")))) {
+			continue;
+		}
+		const clause = stmt
+			.children()
+			.find((child) => child.kind() === "import_clause");
+		if (!clause) continue;
+		for (const importSpec of descendantsOfKind(clause, "import_specifier")) {
+			const imported = importSpec.field("name")?.text() ?? "";
+			const local = importSpec.field("alias")?.text() ?? imported;
+			if (imported === "createRequire") {
+				createRequireBindings.add(local);
+				markDeclaration(importSpec.field("name"));
+				markDeclaration(importSpec.field("alias"));
+			}
+		}
+		for (const namespaceImport of descendantsOfKind(
+			clause,
+			"namespace_import",
+		)) {
+			const local = firstNamedChild(namespaceImport);
+			if (local?.kind() === "identifier") namespaceBindings.add(local.text());
+		}
+		const defaultImport = clause
+			.children()
+			.find((child) => child.kind() === "identifier");
+		if (defaultImport) namespaceBindings.add(defaultImport.text());
+	}
+
+	let changed = true;
+	while (changed) {
+		changed = false;
+		walkNodes(fileRoot, (node) => {
+			if (node.kind() !== "variable_declarator") return;
+			const name = node.field("name");
+			const value = node.field("value");
+			if (!name || !value) return;
+			if (name.kind() === "identifier") {
+				if (isNodeModuleNamespaceNode(value, namespaceBindings)) {
+					if (!namespaceBindings.has(name.text())) {
+						namespaceBindings.add(name.text());
+						changed = true;
+					}
+				} else if (isCreateRequireMemberOnModule(value, namespaceBindings)) {
+					if (!createRequireBindings.has(name.text())) {
+						createRequireBindings.add(name.text());
+						markDeclaration(name);
+						changed = true;
+					}
+				}
+				return;
+			}
+			if (
+				name.kind() !== "object_pattern" ||
+				!isNodeModuleNamespaceNode(value, namespaceBindings)
+			) {
+				return;
+			}
+			for (const child of name.children()) {
+				if (!child.isNamed()) continue;
+				if (
+					child.kind() === "shorthand_property_identifier_pattern" &&
+					child.text() === "createRequire"
+				) {
+					if (!createRequireBindings.has("createRequire")) {
+						createRequireBindings.add("createRequire");
+						changed = true;
+					}
+					markDeclaration(child);
+					continue;
+				}
+				if (child.kind() !== "pair_pattern") continue;
+				const key = child.field("key");
+				const keyName =
+					key?.kind() === "identifier" || key?.kind() === "property_identifier"
+						? key.text()
+						: staticStringValue(key);
+				if (keyName !== "createRequire") continue;
+				const local = child.field("value");
+				if (local?.kind() === "identifier") {
+					if (!createRequireBindings.has(local.text())) {
+						createRequireBindings.add(local.text());
+						changed = true;
+					}
+					markDeclaration(local);
+				}
+				markDeclaration(key);
+			}
+		});
+	}
+
+	return { createRequireBindings, namespaceBindings, declarationRanges };
+}
+
 /** Rows 4 and 5 of the acquisition state table: a literal dynamic
  * import()/require() result is acquired only by destructuring static keys
  * (row 4) or reading one static non-computed member (row 5). Every other use
@@ -886,8 +1120,42 @@ function defaultHookExportViolation(stmt, absFile, napi, state) {
 	return hasDefault && TEST_ONLY_NAME.test(stmt.text());
 }
 
+function scanTouchesScripts(root, scanPaths) {
+	return scanPaths.some((scanPath) => {
+		const rel = path
+			.relative(root, path.resolve(root, scanPath))
+			.replace(/\\/g, "/");
+		return !rel || rel === "scripts" || rel.startsWith("scripts/");
+	});
+}
+
+function scanPathsMayContainProductionSources(root, scanPaths) {
+	return scanPaths.some((scanPath) => {
+		const rel = path
+			.relative(root, path.resolve(root, scanPath))
+			.replace(/\\/g, "/");
+		return mayContainProductionSources(rel === "." ? "" : rel);
+	});
+}
+
 function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
-	const files = collectProductionSourceFiles(root, scanPaths);
+	if (!scanPathsMayContainProductionSources(root, scanPaths)) return [];
+	const tracked = trackedSelfScanFileSet(root, [
+		"clients",
+		"tools",
+		"scripts",
+		"mcp",
+		"index.ts",
+	]);
+	const shippedScope = scanTouchesScripts(root, scanPaths)
+		? shippedScriptScope(root, shippedPackFileSet(root), tracked)
+		: new Set();
+	const files = collectProductionSourceFiles(
+		root,
+		scanPaths,
+		shippedScope,
+		tracked,
+	);
 	const state = { cache: new Map(), visiting: new Set() };
 	const findings = [];
 	const pushFinding = (rel, node, message) => {
@@ -919,6 +1187,8 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 		if (!mayAcquire) continue;
 		const fileRoot = parseSourceText(napi, abs, sourceText);
 		if (!fileRoot) continue;
+		const { createRequireBindings, namespaceBindings, declarationRanges } =
+			collectCreateRequireBindings(fileRoot);
 		const handledStrings = new Set();
 		const markString = (node) => {
 			if (!node) return;
@@ -927,6 +1197,26 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 		};
 		for (const stmt of fileRoot.children()) {
 			if (stmt.kind() === "export_statement") {
+				const source = staticStringValue(stmt.field("source"));
+				if (isNodeModuleSpecifier(source)) {
+					const clause = stmt
+						.children()
+						.find((child) => child.kind() === "export_clause");
+					let forwardsCreateRequire = !clause;
+					if (clause) {
+						for (const spec of descendantsOfKind(clause, "export_specifier")) {
+							const imported = spec.field("name")?.text() ?? spec.text();
+							if (imported === "createRequire") forwardsCreateRequire = true;
+						}
+					}
+					if (forwardsCreateRequire) {
+						pushFinding(
+							rel,
+							stmt,
+							"Re-export of node:module createRequire is refused in production scope (row 17).",
+						);
+					}
+				}
 				if (defaultHookExportViolation(stmt, abs, napi, state)) {
 					pushFinding(
 						rel,
@@ -972,68 +1262,90 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 			}
 		}
 		walkNodes(fileRoot, (node) => {
-			if (node.kind() === "identifier" && node.text() === "require") {
-				if (isTypePosition(node)) return;
-				const parent = node.parent();
-				if (!parent) return;
-				const range = node.range();
-				const isCallFn =
-					parent.kind() === "call_expression" &&
-					parent.field("function") &&
-					sameNode(parent.field("function"), node);
-				if (isCallFn) return;
-				const isMemberObject =
-					parent.kind() === "member_expression" &&
-					parent.field("object") &&
-					sameNode(parent.field("object"), node);
-				if (isMemberObject) {
-					// require.resolve is handled by the loader rows; every other
-					// member use is refused by the member_expression branch.
+			if (node.kind() === "identifier") {
+				if (
+					!isTypePosition(node) &&
+					createRequireBindings.has(node.text()) &&
+					!declarationRanges.has(nodeRangeKey(node))
+				) {
+					const parent = node.parent();
+					const isCallee =
+						parent?.kind() === "call_expression" &&
+						sameNode(parent.field("function"), node);
+					pushFinding(
+						rel,
+						isCallee ? parent : node,
+						"createRequire reached through its module export binding is refused in production scope (row 17).",
+					);
 					return;
 				}
-				void range;
-				pushFinding(
-					rel,
-					node,
-					"require alias or non-call reference is refused (row 13).",
-				);
+				if (node.text() === "require") {
+					if (isTypePosition(node)) return;
+					const parent = node.parent();
+					if (!parent) return;
+					const range = node.range();
+					const isCallFn =
+						parent.kind() === "call_expression" &&
+						parent.field("function") &&
+						sameNode(parent.field("function"), node);
+					if (isCallFn) return;
+					const isMemberObject =
+						parent.kind() === "member_expression" &&
+						parent.field("object") &&
+						sameNode(parent.field("object"), node);
+					if (isMemberObject) {
+						// require.resolve is handled by the loader rows; every other
+						// member use is refused by the member_expression branch.
+						return;
+					}
+					void range;
+					pushFinding(
+						rel,
+						node,
+						"require alias or non-call reference is refused (row 13).",
+					);
+				}
 				return;
 			}
-			if (node.kind() === "member_expression") {
-				const text = node.text();
-				if (text === "module.require" || text === "globalThis.require") {
+			if (
+				node.kind() === "member_expression" ||
+				node.kind() === "subscript_expression"
+			) {
+				if (isCreateRequireMemberOnModule(node, namespaceBindings)) {
+					const parent = node.parent();
+					const isCallee =
+						parent?.kind() === "call_expression" &&
+						sameNode(parent.field("function"), node);
 					pushFinding(
 						rel,
-						node,
-						"require reached by anything but a bare global call is refused (row 13).",
+						isCallee ? parent : node,
+						"createRequire reached through its module export binding is refused in production scope (row 17).",
 					);
 					return;
 				}
-				if (/^require\.(?:call|apply|bind)\b/.test(text)) {
-					pushFinding(
-						rel,
-						node,
-						"require reached through call/apply/bind is refused (row 13).",
-					);
-					return;
+				if (node.kind() === "member_expression") {
+					const text = node.text();
+					if (text === "module.require" || text === "globalThis.require") {
+						pushFinding(
+							rel,
+							node,
+							"require reached by anything but a bare global call is refused (row 13).",
+						);
+						return;
+					}
+					if (/^require\.(?:call|apply|bind)\b/.test(text)) {
+						pushFinding(
+							rel,
+							node,
+							"require reached through call/apply/bind is refused (row 13).",
+						);
+						return;
+					}
 				}
 			}
 			if (node.kind() !== "call_expression") return;
 			const fn = node.field("function");
 			if (!fn) return;
-			if (
-				(fn.kind() === "identifier" && fn.text() === "createRequire") ||
-				(fn.kind() === "member_expression" &&
-					(fn.field("property")?.text() === "createRequire" ||
-						fn.text().endsWith(".createRequire")))
-			) {
-				pushFinding(
-					rel,
-					node,
-					"createRequire() loader is refused in production scope (row 13).",
-				);
-				return;
-			}
 			const isImport = fn.kind() === "import";
 			const isRequire = fn.kind() === "identifier" && fn.text() === "require";
 			const isRequireResolve =

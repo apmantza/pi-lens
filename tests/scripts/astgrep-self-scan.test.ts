@@ -1018,6 +1018,7 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 	async function scanProductionScratch(
 		files: Record<string, string>,
 		scanPaths = ["clients"],
+		setup?: (root: string) => void,
 	) {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-gov-token-"));
 		try {
@@ -1026,6 +1027,7 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 				fs.mkdirSync(path.dirname(abs), { recursive: true });
 				fs.writeFileSync(abs, source, "utf-8");
 			}
+			setup?.(root);
 			const result = await runSelfScan({
 				root,
 				suite: governance,
@@ -1035,6 +1037,7 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 			});
 			return result.findings
 				.map((f) => ({
+					file: String(f.file ?? ""),
 					line: (f.range?.start?.line ?? -1) + 1,
 					text: String(f.text ?? ""),
 				}))
@@ -1331,10 +1334,29 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 		expect(findings.map((f) => f.line)).toEqual([1]);
 	});
 
-	it("row 15/16: scans only shipped scripts and fails closed without a manifest", async () => {
+	function gitFixture(root: string, ...args: string[]): string {
+		return String(
+			gitExecFileSync(
+				[
+					"-c",
+					"user.name=t",
+					"-c",
+					"user.email=t@example.com",
+					"-c",
+					"commit.gpgsign=false",
+					...args,
+				],
+				{ cwd: root, encoding: "utf8" },
+			),
+		).trim();
+	}
+
+	it("row 15/16/18/21: scans only the npm pack shipped scripts and fails closed without a manifest", async () => {
 		const shipped = await scanProductionScratch(
 			{
 				"package.json": JSON.stringify({
+					name: "fixture",
+					version: "1.0.0",
 					files: ["scripts/shipped.mjs", "!scripts/excluded.mjs"],
 				}),
 				"scripts/shipped.mjs": "export const a = import(spec);\n",
@@ -1351,6 +1373,97 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 			["scripts"],
 		);
 		expect(failClosed.map((f) => f.text)).toEqual(["import(spec)"]);
+	});
+
+	it("row 17: resolves createRequire by its module export binding, never the local name", async () => {
+		const findings = await scanProductionScratch({
+			"clients/alias-create-require.ts": [
+				'import { createRequire as cr } from "node:module";',
+				"const load = cr(import.meta.url);",
+				"export { load };",
+				"",
+			].join("\n"),
+			"clients/namespace-create-require.ts": [
+				'import * as moduleApi from "module";',
+				"export const load = moduleApi.createRequire(import.meta.url);",
+				"",
+			].join("\n"),
+			"clients/required-create-require.ts":
+				'export const load = require("module").createRequire(import.meta.url);\n',
+			"clients/destructured-create-require.ts": [
+				'const { createRequire: make } = require("node:module");',
+				"export const load = make(import.meta.url);",
+				"",
+			].join("\n"),
+			"clients/local-name-control.ts": [
+				"function createRequire(): number {",
+				"  return 1;",
+				"}",
+				"export const value = createRequire();",
+				"",
+			].join("\n"),
+			"clients/named-builtin-control.ts": [
+				'import { isBuiltin } from "node:module";',
+				'export const isFs = isBuiltin("node:fs");',
+				"export const namespaceApi = isBuiltin;",
+				"",
+			].join("\n"),
+		});
+		expect(
+			findings
+				.map((f) => `${f.file}:${f.line}:${f.text.split("\n")[0]}`)
+				.sort(),
+		).toEqual([
+			"clients/alias-create-require.ts:2:cr(import.meta.url)",
+			"clients/destructured-create-require.ts:2:make(import.meta.url)",
+			"clients/namespace-create-require.ts:2:moduleApi.createRequire(import.meta.url)",
+			'clients/required-create-require.ts:1:require("module").createRequire(import.meta.url)',
+		]);
+	});
+
+	it("row 19: a tracked .js is authoritative; an untracked generated twin is skipped", async () => {
+		const trackedFindings = await scanProductionScratch(
+			{
+				"package.json": JSON.stringify({
+					name: "fixture",
+					version: "1.0.0",
+					files: ["scripts/shipped.js"],
+				}),
+				"scripts/shipped.ts": "export const ok = 1;\n",
+				"scripts/shipped.js": "export const a = import(spec);\n",
+			},
+			["scripts"],
+			(root) => {
+				gitFixture(root, "init", "-q");
+				gitFixture(
+					root,
+					"add",
+					"package.json",
+					"scripts/shipped.ts",
+					"scripts/shipped.js",
+				);
+				gitFixture(root, "commit", "-q", "-m", "tracked twin");
+			},
+		);
+		expect(trackedFindings.map((f) => f.text)).toEqual(["import(spec)"]);
+		const generatedFindings = await scanProductionScratch(
+			{
+				"package.json": JSON.stringify({
+					name: "fixture",
+					version: "1.0.0",
+					files: ["scripts/shipped.js"],
+				}),
+				"scripts/shipped.ts": "export const ok = 1;\n",
+				"scripts/shipped.js": "export const a = import(spec);\n",
+			},
+			["scripts"],
+			(root) => {
+				gitFixture(root, "init", "-q");
+				gitFixture(root, "add", "package.json", "scripts/shipped.ts");
+				gitFixture(root, "commit", "-q", "-m", "generated twin untracked");
+			},
+		);
+		expect(generatedFindings).toEqual([]);
 	});
 });
 
