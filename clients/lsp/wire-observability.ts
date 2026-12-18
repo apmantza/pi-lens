@@ -746,8 +746,13 @@ export function finishWireObserver(connection: MessageConnection): void {
 }
 
 /** Per-method outcome counts for one connection, for tests and the nightly probe. */
-export function wireSummaryFor(
-	connection: MessageConnection,
-): WireSummary | undefined {
-	return observersByConnection.get(connection)?.summary();
+export function wireSummaryFor(connection: MessageConnection): WireSummary {
+	return (
+		observersByConnection.get(connection)?.summary() ?? {
+			serverId: "",
+			root: "",
+			total: 0,
+			methods: {},
+		}
+	);
 }

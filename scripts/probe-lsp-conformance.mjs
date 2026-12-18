@@ -909,7 +909,7 @@ async function probeFixture(fx, entry, bound) {
 		const init = entry.rows.INITIALIZE_RAW;
 		entry.serverInfo = init?.raw?.serverInfo ?? undefined;
 		entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
-		entry.wireCounts = wireSummaryFor(client.connection)?.methods ?? {};
+		entry.wireCounts = wireSummaryFor(client.connection).methods;
 		entry.wire = `${entry.serverId}.jsonl`;
 		const kept = artifactRows(rows, relUri, [
 			watchedUri,
