@@ -1,0 +1,2478 @@
+{
+	"schema": 1,
+	"comment": "Exact skipped-test census for the lanes whose vitest JSON reports check-skip-census.mjs reads (#6122). Every row names a test that skipped in a real report of its lane; another skip, a stale row, or a missing/empty report refuses.",
+	"rows": [
+		{
+			"file": "tests/clients/actionable-warnings.test.ts",
+			"title": "actionable-warning-state.json migration (#1816 — pre-fix id back-compat) > honors and migrates a suppression recorded under the pre-#1816 id for a mis-cased path form",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/actionable-warnings.test.ts",
+			"title": "id path-form stability (#1816 — #533 class swept into the warning stores) > computes the same id for a raw mis-cased path form and its normalized form",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/cascade-classic-ts-live.test.ts",
+			"title": "cascade over a real classic TypeScript server (#1712, #4485) [skipped: PI_LENS_INTEGRATION is not 1] > lists each broken importer at the first cascade and still at the third",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: PI_LENS_INTEGRATION is not 1"
+		},
+		{
+			"file": "tests/clients/code-quality-warnings.test.ts",
+			"title": "id path-form stability (#1816 — #533 class swept into the warning stores) > computes the same id for a raw mis-cased path form and its normalized form",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/dead-code-client.test.ts",
+			"title": "PythonDeadCodeClient.analyze (integration, real vulture) > finds the unused symbols in the fixture project",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dependency-checker-scan-project-cycles.test.ts",
+			"title": "DependencyChecker.scanProject reads madge's cycle array (#3428) > finds a scanned cycle when the scanned root spells its drive letter in lower case (#2556)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ast-grep-playground-verify.test.ts",
+			"title": "playground-verify-rule.mjs (headless CDP) > reports a genuine match for a JSX snippet the rule is written to catch",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ast-grep-playground-verify.test.ts",
+			"title": "playground-verify-rule.mjs (headless CDP) > rule with no match in the caller's code reports 0 (not an error)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ast-grep-playground-verify.test.ts",
+			"title": "playground-verify-rule.mjs (headless CDP) > smoke: loads the playground and reports a known-good rule's match count against the caller's code",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/bound-path-windows-shim.test.ts",
+			"title": "Windows .cmd shim binding for bound-path autofix (#5851) > binds and executes the same .cmd shim for probe and write",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/elixir-parser.test.ts",
+			"title": "elixir-check output parser (parseElixirOutput) > matches paths case-insensitively on win32 (lowercase drive letter)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/helm-render-iac-real-binary.test.ts",
+			"title": "helm-render runIacPass (integration, real trivy binary, #1757) > flags the seeded privileged container in a rendered manifest",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "credo analyses a project whose ignore glob names its own ancestor > tool available > keeps a file inside the project's own ignored .claude/ directory ignored",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "credo analyses a project whose ignore glob names its own ancestor > tool available > names the findings with the absolute dispatched path",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "credo analyses a project whose ignore glob names its own ancestor > tool available > reports the findings the control layout reports",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "credo check params with a files.exclude… > tool available > keeps what the project's own ignore names ignored, in both layouts",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "credo check params with a files.exclude… > tool available > reports under the ignored ancestor what the control layout reports",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "credo check params with string entries … > tool available > keeps what the project's own ignore names ignored, in both layouts",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "credo check params with string entries … > tool available > reports under the ignored ancestor what the control layout reports",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "credo files.excluded regex naming the p… > tool available > answers under the ignored ancestor as in the control layout",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "credo files.excluded regexes anchored a… > tool available > keeps what the project's own ignore names ignored, in both layouts",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "credo files.excluded regexes anchored a… > tool available > reports under the ignored ancestor what the control layout reports",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "detekt analyses a project whose ignore glob names its own ancestor > tool available > keeps a file inside the project's own ignored .claude/ directory ignored",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "detekt analyses a project whose ignore glob names its own ancestor > tool available > names the findings with the absolute dispatched path",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "detekt analyses a project whose ignore glob names its own ancestor > tool available > reports the findings the control layout reports",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "detekt config holding a value detekt re… > tool available > answers under the ignored ancestor as in the control layout",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "detekt with an ignore it cannot anchor > never reports the file clean under an ignored ancestor",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "phpstan analyses a project whose ignore glob names its own ancestor > tool available > keeps a file inside the project's own ignored .claude/ directory ignored",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "phpstan analyses a project whose ignore glob names its own ancestor > tool available > names the findings with the absolute dispatched path",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "phpstan analyses a project whose ignore glob names its own ancestor > tool available > reports the findings the control layout reports",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "phpstan excludePaths with a plain entry… > tool available > keeps what the project's own ignore names ignored, in both layouts",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "phpstan excludePaths with a plain entry… > tool available > reports under the ignored ancestor what the control layout reports",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "phpstan ignoreErrors with a wildcard pa… > tool available > keeps what the project's own ignore names ignored, in both layouts",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-anchor-real.test.ts",
+			"title": "phpstan ignoreErrors with a wildcard pa… > tool available > reports under the ignored ancestor what the control layout reports",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts",
+			"title": "markdownlint keeps the absolute argument for a file outside the project > markdownlint-cli2 available > spawns the absolute path it has no relative spelling for",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts",
+			"title": "markdownlint lints a project whose ignore glob names its own ancestor > markdownlint-cli2 available > hands the CLI the `src/a.md` relative to the spawn cwd, never the absolute path",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts",
+			"title": "markdownlint lints a project whose ignore glob names its own ancestor > markdownlint-cli2 available > names the findings with the absolute dispatched path",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts",
+			"title": "markdownlint lints a project whose ignore glob names its own ancestor > markdownlint-cli2 available > reports the findings the control layout reports",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts",
+			"title": "markdownlint lints a root-level file named :a.md > markdownlint-cli2 available > reports the findings instead of reading the name as a modifier",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts",
+			"title": "markdownlint lints a root-level file named !a.md > markdownlint-cli2 available > reports the findings instead of reading the name as a modifier",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts",
+			"title": "markdownlint lints a root-level file named #a.md > markdownlint-cli2 available > reports the findings instead of reading the name as a modifier",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts",
+			"title": "vale lints a project whose ignore glob names its own ancestor > vale available > hands the CLI the `src/v.md` relative to the spawn cwd, never the absolute path",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts",
+			"title": "vale lints a project whose ignore glob names its own ancestor > vale available > names the findings with the absolute dispatched path",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts",
+			"title": "vale lints a project whose ignore glob names its own ancestor > vale available > reports the findings the control layout reports",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts",
+			"title": "vale lints a root-level file named -a.md > vale available > reports the findings instead of reading the name as a modifier",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/lsp-real-runner-console-channel.test.ts",
+			"title": "LSP dispatch runner — real server (#873) > attaches real quick-fix suggestions to blocking diagnostics",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/lsp-real-runner-console-channel.test.ts",
+			"title": "LSP dispatch runner — real server (#873) > drops stale primary diagnostics after a current-content timeout (#4231)",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/lsp-real-runner-console-channel.test.ts",
+			"title": "LSP dispatch runner — real server (#873) > maps a genuine server error to a 1-indexed blocking diagnostic",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/lsp-real-runner-console-channel.test.ts",
+			"title": "LSP dispatch runner — real server (#873) > reports confirmed clean only after the real server attaches",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/shuck-lsp-smoke.test.ts",
+			"title": "shuck builtin LSP — real binary smoke (#3968) > honors `# shellcheck disable=SC…` alias directives server-side",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/shuck-lsp-smoke.test.ts",
+			"title": "shuck builtin LSP — real binary smoke (#3968) > negotiates a textDocumentSync capability with no save option on the live client",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/runners/shuck-lsp-smoke.test.ts",
+			"title": "shuck builtin LSP — real binary smoke (#3968) > publishes the seeded zsh defect with native rule identity through the real wire",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/dispatch/seed-content-mode-5621.test.ts",
+			"title": "#5621 a seed of bytes not on disk leaves no copy beside the file when every lane takes content (real ruff) > judges the commit gate's staged blob with no copy beside the file at any moment",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/dispatch/seed-content-mode-5621.test.ts",
+			"title": "#5621 a seed of bytes not on disk leaves no copy beside the file when every lane takes content (real ruff) > seeds the credited write's HEAD finding with no copy beside the file at any moment",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/dispatch/seed-content-mode-5621.test.ts",
+			"title": "#5621 content mode and path mode give the same findings > eslint: the given bytes give the findings a file holding them gives",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/dispatch/seed-content-mode-5621.test.ts",
+			"title": "#5621 content mode and path mode give the same findings > ruff: the given bytes give the findings a file holding them gives",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/dispatch/trivy-config-real-binary.test.ts",
+			"title": "trivy-config runner (integration, real trivy binary) > flags the seeded world-readable S3 bucket in main.tf",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/finding-identity.test.ts",
+			"title": "finding-identity > relativeFile canonicalizes a raw mis-cased path form to the same relative path as its normalized form",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/formatter-template-preserve.test.ts",
+			"title": "unconfigured template files survive the formatter drain (#2384) > explicit prettier config still reformats an HTML file",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/formatter-template-preserve.test.ts",
+			"title": "unconfigured template files survive the formatter drain (#2384) > real prettier reinterprets HTML and YAML template markers",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/formatter-template-preserve.test.ts",
+			"title": "unconfigured template files survive the formatter drain (#2384) > selection is empty and template bytes are untouched for unconfigured html",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/formatter-template-preserve.test.ts",
+			"title": "unconfigured template files survive the formatter drain (#2384) > selection is empty and template bytes are untouched for unconfigured yaml",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/installer/installer-lifecycle.integration.test.ts",
+			"title": "installer process lifecycle (#945) > kills a fake npm's complete Windows process tree on timeout",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/markdownlint-verify-2045.test.ts",
+			"title": "managed markdownlint verification (#2045) > proves the old real probe and corrected production verification",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/installer/npm-package-entry-verify-2722.test.ts",
+			"title": "package-entry verification — scoped package with a bare bin string a… (#2722) > matches a bin key whose case differs from the shim on disk",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > @prisma/language-server (@prisma/language-server) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > @prisma/language-server: binaryName \"prisma-language-server\" is a real bin of @prisma/language-server",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > @vue/language-server (@vue/language-server) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > @vue/language-server: binaryName \"vue-language-server\" is a real bin of @vue/language-server",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > ast-grep (@ast-grep/cli) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > ast-grep: binaryName \"ast-grep\" is a real bin of @ast-grep/cli",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > bash-language-server (bash-language-server) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > bash-language-server: binaryName \"bash-language-server\" is a real bin of bash-language-server",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > biome (@biomejs/biome) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > biome: binaryName \"biome\" is a real bin of @biomejs/biome",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > dockerfile-language-server-nodejs (dockerfile-language-server-nodejs) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > dockerfile-language-server-nodejs: binaryName \"docker-langserver\" is a real bin of dockerfile-language-server-nodejs",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > fish-lsp (fish-lsp) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > fish-lsp: binaryName \"fish-lsp\" is a real bin of fish-lsp",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > htmlhint (htmlhint) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > htmlhint: binaryName \"htmlhint\" is a real bin of htmlhint",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > intelephense (intelephense) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > intelephense: binaryName \"intelephense\" is a real bin of intelephense",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > jscpd (jscpd) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > jscpd: binaryName \"jscpd\" is a real bin of jscpd",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > knip (knip) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > knip: binaryName \"knip\" is a real bin of knip",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > madge (madge) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > madge: binaryName \"madge\" is a real bin of madge",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > markdownlint (markdownlint-cli2) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > markdownlint: binaryName \"markdownlint-cli2\" is a real bin of markdownlint-cli2",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > oxfmt (oxfmt) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > oxfmt: binaryName \"oxfmt\" is a real bin of oxfmt",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > oxlint (oxlint) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > oxlint: binaryName \"oxlint\" is a real bin of oxlint",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > prettier (prettier) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > prettier: binaryName \"prettier\" is a real bin of prettier",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > pyright (pyright) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > pyright: binaryName \"pyright\" is a real bin of pyright",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > registry has at least one npm-strategy tool to check (sanity)",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > resolvesOnNpmRegistry rejects a genuinely nonexistent package name (HTTP 404 branch)",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > resolvesOnNpmRegistry rejects the historically-dead #2638 package name directly",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > stylelint (stylelint) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > stylelint: binaryName \"stylelint\" is a real bin of stylelint",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > svelte-language-server (svelte-language-server) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > svelte-language-server: binaryName \"svelteserver\" is a real bin of svelte-language-server",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > typescript (typescript) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > typescript-language-server (typescript-language-server) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > typescript-language-server: binaryName \"typescript-language-server\" is a real bin of typescript-language-server",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > typescript: binaryName \"tsc\" is a real bin of typescript",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > vscode-css-languageserver (vscode-langservers-extracted) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > vscode-css-languageserver: binaryName \"vscode-css-language-server\" is a real bin of vscode-langservers-extracted",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > vscode-html-languageserver-bin (vscode-langservers-extracted) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > vscode-html-languageserver-bin: binaryName \"vscode-html-language-server\" is a real bin of vscode-langservers-extracted",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > vscode-json-language-server (vscode-langservers-extracted) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > vscode-json-language-server: binaryName \"vscode-json-language-server\" is a real bin of vscode-langservers-extracted",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > yaml-language-server (yaml-language-server) resolves on npmjs.org",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/installer/registry-resolve.integration.test.ts",
+			"title": "managed npm tool packages resolve on the real registry (#2638) > yaml-language-server: binaryName \"yaml-language-server\" is a real bin of yaml-language-server",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/instance-reaper-backstop.test.ts",
+			"title": "#1857: cost containment > a negative age column reads as unknown, not as an ancient process",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/instance-reaper-backstop.test.ts",
+			"title": "#1857: cost containment > the Windows enumeration filters on image-name equality and computes age in-shell",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/instance-reaper-pid-reuse.test.ts",
+			"title": "#3538 review round 4: a start means the same to every reader > [R4-F1] a reader in another time namespace leaves a live owner's server alone, and still reaps a dead owner's",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/instance-reaper-pid-reuse.test.ts",
+			"title": "#3538/#3539 review round 1: identity is only judged where it means something > [F1] a live session's server in another pid namespace is never reaped, whatever pid its tag names",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/language-policy-cache.test.ts",
+			"title": "language policy cache > re-resolves after pi writes the global config with a lower-case drive letter (#2556)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/cascade-rust-references-position-5559.integration.test.ts",
+			"title": "rust-analyzer finds a pub fn's consumers at the graph position (#5559) [skipped: the rust-analyzer on PATH is a rustup proxy with no toolchain component] > returns both consumers at the position the review graph records for `pub fn alpha`",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: the rust-analyzer on PATH is a rustup proxy with no toolchain component"
+		},
+		{
+			"file": "tests/clients/lsp/clangd-lazy-indexing.test.ts",
+			"title": "clangd lazy TU indexing > workspaceSymbol returns results after an LSP operation on main.cpp",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/created-module-classic-ts-live.test.ts",
+			"title": "a module created in-session over a real classic TypeScript server (#5835) [skipped: PI_LENS_INTEGRATION is not 1] > module absent on disk: 2307, and an unrelated creation reloads nothing",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: PI_LENS_INTEGRATION is not 1"
+		},
+		{
+			"file": "tests/clients/lsp/created-module-classic-ts-live.test.ts",
+			"title": "a module created in-session over a real classic TypeScript server (#5835) [skipped: PI_LENS_INTEGRATION is not 1] > module created and synced while the importer holds the miss: no 2307 on the next check",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: PI_LENS_INTEGRATION is not 1"
+		},
+		{
+			"file": "tests/clients/lsp/created-module-classic-ts-live.test.ts",
+			"title": "a module created in-session over a real classic TypeScript server (#5835) [skipped: PI_LENS_INTEGRATION is not 1] > module created behind pi-lens, importer re-checked: no 2307",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: PI_LENS_INTEGRATION is not 1"
+		},
+		{
+			"file": "tests/clients/lsp/created-module-classic-ts-live.test.ts",
+			"title": "a module created in-session over a real classic TypeScript server (#5835) [skipped: PI_LENS_INTEGRATION is not 1] > module created, importer created after: no 2307 and no project reload",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: PI_LENS_INTEGRATION is not 1"
+		},
+		{
+			"file": "tests/clients/lsp/created-module-classic-ts-live.test.ts",
+			"title": "a module created in-session over a real classic TypeScript server (#5835) [skipped: PI_LENS_INTEGRATION is not 1] > never-opened importer edited after the module was created: first answer has no 2307 and no project reload",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: PI_LENS_INTEGRATION is not 1"
+		},
+		{
+			"file": "tests/clients/lsp/created-module-classic-ts-live.test.ts",
+			"title": "a module created in-session over a real classic TypeScript server (#5835) [skipped: PI_LENS_INTEGRATION is not 1] > never-opened importer existing before module creation and sync: first answer has no 2307",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: PI_LENS_INTEGRATION is not 1"
+		},
+		{
+			"file": "tests/clients/lsp/created-module-classic-ts-live.test.ts",
+			"title": "a module created in-session over a real classic TypeScript server (#5835) [skipped: PI_LENS_INTEGRATION is not 1] > never-opened importer existing before module creation behind pi-lens: first answer has no 2307",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: PI_LENS_INTEGRATION is not 1"
+		},
+		{
+			"file": "tests/clients/lsp/crossfile-classic-ts-live.test.ts",
+			"title": "cross-file behaviour over a real classic TypeScript server (#1712, #1621, #1668, #1677) [skipped: PI_LENS_INTEGRATION is not 1] > applies the server's willRenameFiles edit to the importer, so the project compiles under the new name",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: PI_LENS_INTEGRATION is not 1"
+		},
+		{
+			"file": "tests/clients/lsp/crossfile-classic-ts-live.test.ts",
+			"title": "cross-file behaviour over a real classic TypeScript server (#1712, #1621, #1668, #1677) [skipped: PI_LENS_INTEGRATION is not 1] > never sends workspace/didRenameFiles to a server that did not register it",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: PI_LENS_INTEGRATION is not 1"
+		},
+		{
+			"file": "tests/clients/lsp/crossfile-classic-ts-live.test.ts",
+			"title": "cross-file behaviour over a real classic TypeScript server (#1712, #1621, #1668, #1677) [skipped: PI_LENS_INTEGRATION is not 1] > reports a deleted dependency as a missing module after the type-3 watched-files event [skipped: needs the client's relative-pattern claim AND tsserver.useClientFileWatcher from the classic spawn; without the claim a classic wrapper drops every watched-files event pi-lens sends, and without the flag tsserver's own polling answers (#1712)]",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: PI_LENS_INTEGRATION is not 1"
+		},
+		{
+			"file": "tests/clients/lsp/launch.test.ts",
+			"title": "lsp launch > bypasses .ps1 to .cmd sibling on Windows",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/launch.test.ts",
+			"title": "lsp launch > bypasses .ps1 to direct node execution when .cmd sibling is missing",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/launch.test.ts",
+			"title": "lsp launch > rejects immediately for an invalid .cmd shim without spawning",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/launch.test.ts",
+			"title": "lsp launch > resolves bare commands through where before spawning",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/launch.test.ts",
+			"title": "lsp launch > treats delayed shell-backed startup failure as launch failure",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/lean-real-smoke.test.ts",
+			"title": "Lean LSP real-process smoke > publishes a Lean type error for a .lean document opened with language id lean",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/npm-cmd-shim-5694.test.ts",
+			"title": "resolveNpmCmdShim (#5694) > keeps cmd.exe when the child's PATH answers node with a script",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/npm-cmd-shim-5694.test.ts",
+			"title": "resolveNpmCmdShim (#5694) > runs the node.exe the child's PATH answers when none sits beside the shim",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/opengrep-offline-findings-4765.integration.test.ts",
+			"title": "an offline Opengrep spawn (#4765) [skipped: no opengrep binary: set PI_LENS_TEST_OPENGREP_BIN, or put opengrep on PATH or at ~/.pi-lens/bin] > the real refresh validates and swaps in a pack the real binary accepts [skipped: semgrep.dev unreachable, --validate fetches its rule lints]",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: no opengrep binary: set PI_LENS_TEST_OPENGREP_BIN, or put opengrep on PATH or at ~/.pi-lens/bin"
+		},
+		{
+			"file": "tests/clients/lsp/opengrep-offline-findings-4765.integration.test.ts",
+			"title": "an offline Opengrep spawn (#4765) [skipped: no opengrep binary: set PI_LENS_TEST_OPENGREP_BIN, or put opengrep on PATH or at ~/.pi-lens/bin] > with a refreshed pack in the cache, reports the planted finding with the network cut",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: no opengrep binary: set PI_LENS_TEST_OPENGREP_BIN, or put opengrep on PATH or at ~/.pi-lens/bin"
+		},
+		{
+			"file": "tests/clients/lsp/opengrep-offline-findings-4765.integration.test.ts",
+			"title": "an offline Opengrep spawn (#4765) [skipped: no opengrep binary: set PI_LENS_TEST_OPENGREP_BIN, or put opengrep on PATH or at ~/.pi-lens/bin] > with no pack at all, an offline spawn is recorded as a failed config load, not a clean scan",
+			"lane": "linux",
+			"reason": "#6122: skipped on linux: no opengrep binary: set PI_LENS_TEST_OPENGREP_BIN, or put opengrep on PATH or at ~/.pi-lens/bin"
+		},
+		{
+			"file": "tests/clients/lsp/pyright-settings-effect-4758.integration.test.ts",
+			"title": "pyright applies pi-lens settings (#4758) > keeps a user's python.analysis override working after the builder's keys are merged under it",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/pyright-settings-effect-4758.integration.test.ts",
+			"title": "pyright applies pi-lens settings (#4758) > reports no unused import without the override (control for the strict case)",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/pyright-settings-effect-4758.integration.test.ts",
+			"title": "pyright applies pi-lens settings (#4758) > resolves a package through the interpreter pi-lens detected (python.pythonPath)",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/python-root-config-5978.integration.test.ts",
+			"title": "pyright reads the repo config when a nested requirements.txt sits nearer (#5978) > applies a report override from the repo's pyrightconfig.json",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/python-root-config-5978.integration.test.ts",
+			"title": "pyright reads the repo config when a nested requirements.txt sits nearer (#5978) > keeps a nested project's own venv under a root config that names none",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/python-root-config-5978.integration.test.ts",
+			"title": "pyright reads the repo config when a nested requirements.txt sits nearer (#5978) > resolves a package installed in the config's venv",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/python-root-config-5978.integration.test.ts",
+			"title": "pyright reads the repo config when a nested requirements.txt sits nearer (#5978) > still flags an import that resolves nowhere (the server answers)",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/terraform-ls-tfvars-language-id.test.ts",
+			"title": "terraform-ls .tfvars language id > reports `Unexpected attribute` when a .tfvars is announced as terraform",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/terraform-ls-tfvars-language-id.test.ts",
+			"title": "terraform-ls .tfvars language id > reports nothing when a .tfvars is announced as terraform-vars and edited clean",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/terraform-ls-tfvars-language-id.test.ts",
+			"title": "terraform-ls .tfvars language id > still reports a genuine vars error under terraform-vars",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/terraform-ls-tfvars-language-id.test.ts",
+			"title": "terraform-ls .tfvars language id > still validates a .tf module under the terraform id",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/typescript-classic-repair.integration.test.ts",
+			"title": "live classic TypeScript repair (#1436) > force-reinstalls the pinned compiler once and lands a usable classic launch",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/typescript-classic-repair.integration.test.ts",
+			"title": "live classic TypeScript repair (#1436) > never touches the managed tree when installs are disallowed",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/typescript-native-vitest.integration.test.ts",
+			"title": "live native TS7 Vitest diagnostics > keeps Vitest Mock typing clean and surfaces the control error",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/unheld-module-pyright-4742.integration.test.ts",
+			"title": "a closed module changed by a HEAD move reaches a live pyright (#4742) > clears the unknown-attribute findings on the importer after git checkout fills the module",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/unheld-module-pyright-4742.integration.test.ts",
+			"title": "a closed module changed by a HEAD move reaches a live pyright (#4742) > clears the unknown-import finding on the importer after git checkout adds the module",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/lsp/windows-server-containment-5694.test.ts",
+			"title": "a Windows language server ends with its pi host (#5694) > ends a server launched from a spaced .exe path when the host is killed",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/windows-server-containment-5694.test.ts",
+			"title": "a Windows language server ends with its pi host (#5694) > ends a server launched from a spaced .exe path when the host is processExiting",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/windows-server-containment-5694.test.ts",
+			"title": "a Windows language server ends with its pi host (#5694) > ends a server launched from an npm .cmd shim when the host is killed",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/windows-server-containment-5694.test.ts",
+			"title": "a Windows language server ends with its pi host (#5694) > ends a server launched from an npm .cmd shim when the host is processExiting",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/windows-startup-repair.test.ts",
+			"title": "Windows LSP startup repair classification (#4263) > does not repair an extensionless explicit command whose .exe is present",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/lsp/windows-startup-repair.test.ts",
+			"title": "Windows LSP startup repair classification (#4263) > refuses a bare .cmd command in the cwd of a root not admitted for project code (#5674)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > applies the package-owned fallback config when the project has none",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > autofix applies a module.exports .markdownlint.cjs in a trusted project",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > autofix does not fix a sibling named by config globs",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > autofix does not treat the target name as a glob",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > autofix honors a parent CLI2 config without a Node package",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > autofix honors a parent config ignore with nested rules",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > autofix honors gitignore settings",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > autofix preserves negative config globs",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > autofix preserves the project ignore list",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > autofix stage still fixes the same file",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > autofix uses a PATH command without a Node package declaration",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > autofix with a Node lockfile preserves negative config globs",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > does not expand a parent-relative directory as a glob",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > does not load a project config without trust, with a trusted control (AFCMK)",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > does not load project config on the lockfile route without trust",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > does not load the host config during the PATH probe",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > does not use a dynamic CLI2 options file for PATH autofix",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > follows an edit of a .markdownlint-cli2.cjs between two lints",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > preserves negative globs from a YAML config",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > rechecks config globs after the file hold",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > rechecks project trust after the file hold",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > rechecks trust after the file hold on the lockfile route",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > reports the same findings, lines and paths as the CLI over parent and nested configs",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/markdownlint-no-fix-real.test.ts",
+			"title": "a diagnostics-only markdownlint pass never writes the file (#5119) > runner keeps the bytes and still reports MD009 under a project fix: true",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/path-utils-win32-absolute.test.ts",
+			"title": "isFullyQualified on the native host (#1506) > rejects the bare POSIX literal and accepts the host-resolved form",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeEphemeralMapKey (refs #191) > is case-insensitive on win32 semantics (matches this suite's Windows CI target)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/pipeline.test.ts",
+			"title": "Pipeline > inlineBlockerLines (#1641) > still captures lines when the blocker's path differs from ctx.filePath only by drive-letter case (win32)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/read-guard-path-normalization.test.ts",
+			"title": "ReadGuard path-key normalization (zero_read false-block regression) > folds Windows path casing so cased read forms match lower-cased edits",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/read-guard-path-normalization.test.ts",
+			"title": "ReadGuard pendingCreations key (#3163 existence-straddle) > win32 mixed-case basename > injects the creation read for a mixed-case basename on win32",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/review-graph.service.test.ts",
+			"title": "review graph service > case-variant workspace clears invalidate the source-path memo, on win32 only (#2072 F5)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/review-graph/aliased-cwd.test.ts",
+			"title": "review graph with a project root spelled differently from the canonical keys (#4101) > keeps the import edge when cwd is a junction to the real root",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/ruff-s-config-precedence.test.ts",
+			"title": "ruff S rules vs config-first precedence (#1757, real ruff) > a project-local ruff config that doesn't select S overrides the bundled S rules",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/ruff-s-config-precedence.test.ts",
+			"title": "ruff S rules vs config-first precedence (#1757, real ruff) > bundled core.toml (no project config) flags S105 on a hardcoded password",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/ruff-target-version-real.test.ts",
+			"title": "a diagnostics-only ruff pass never writes the file (#5119) > autofix pre-check counts the fixable finding, then check --fix still fixes",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/ruff-target-version-real.test.ts",
+			"title": "a diagnostics-only ruff pass never writes the file (#5119) > runner keeps the bytes and reports F401 under fix = true and fix-only = true",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/ruff-target-version-real.test.ts",
+			"title": "a diagnostics-only ruff pass never writes the file (#5119) > runner keeps the bytes and still reports F401 under fix = true",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/ruff-target-version-real.test.ts",
+			"title": "ruff autofix agrees with the project's syntax level (#4638) > agrees with ruff's nested config discovery (#4638 r3 N1)",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/ruff-target-version-real.test.ts",
+			"title": "ruff autofix agrees with the project's syntax level (#4638) > agrees with ruff's own same-directory config choice",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/ruff-target-version-real.test.ts",
+			"title": "ruff autofix agrees with the project's syntax level (#4638) > applies and reports the fix when the project's level allows it",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/ruff-target-version-real.test.ts",
+			"title": "ruff autofix agrees with the project's syntax level (#4638) > fixes at the level the same-directory config selects",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/ruff-target-version-real.test.ts",
+			"title": "ruff autofix agrees with the project's syntax level (#4638) > reports no fix when the project's level forbids it",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/clients/runtime-tool-result.test.ts",
+			"title": "the read-guard refresh tells the edited file by identity (#2556) > does not whole-file stamp the edited file when changedFiles spells its drive in lower case",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution — deprecated sync safeSpawn (#817) > a .cmd shim still executes through the pinned cmd.exe wrapper, args with spaces round-trip",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution — deprecated sync safeSpawn (#817) > a \"%\"-bearing arg targeting a .cmd shim is rejected loudly, nothing spawned",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution — deprecated sync safeSpawn (#817) > an unresolvable command returns an ENOENT-shaped error",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution — deprecated sync safeSpawn (#817) > resolves a bare command via PATH+PATHEXT and spawns the .exe directly, no shell:true",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution — deprecated sync safeSpawn (#817) > sync safeSpawn resolves a command from its overridden PATH (#2023: System32 may be absent)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution — deprecated sync safeSpawn (#817) > the same %/quote arg passes through literally to a direct .exe spawn",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution + direct spawn (#817) > (a) resolves a bare command via PATH+PATHEXT and spawns the .exe directly, no cmd.exe involved",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution + direct spawn (#817) > (a2) resolves Knip's managed .cmd from the caller environment (PATH/Path)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution + direct spawn (#817) > (a3) passes the canonical absolute cwd used for drive-relative resolution to the child",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution + direct spawn (#817) > (b) a .cmd shim still executes through the pinned cmd.exe wrapper, args with spaces round-trip",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution + direct spawn (#817) > (b2) #2023: a .cmd shim still runs when the child PATH cannot resolve System32 (chcp is pinned)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution + direct spawn (#817) > (c) an arg containing \"%\" targeting a .cmd shim is rejected loudly, nothing spawned",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution + direct spawn (#817) > (c) an arg containing a literal quote targeting a .cmd shim is rejected loudly, nothing spawned",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution + direct spawn (#817) > (d) the same %/quote args pass through literally to a direct .exe spawn (array args are safe)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution + direct spawn (#817) > (e) an unresolvable command returns an ENOENT-shaped error (today's tool-not-installed detection)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/safe-spawn-windows-command.test.ts",
+			"title": "Windows command resolution + direct spawn (#817) > (f) resolver cache: second resolve of the same command is a cache hit, reset hook clears it",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "Windows lookups under untrusted pi trust (#4530 F13) > drops a project PATH entry, so PATHEXT never resolves the project's .cmd",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "Windows lookups under untrusted pi trust (#4530 F13) > refuses the launcher's cwd-first search for an unresolved bare command",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/test-runner-cache-roots.test.ts",
+			"title": "TestRunnerClient project-root caches (#2048) > shares caches across a confirmed Windows separator and case alias",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/tool-agreement-node.test.ts",
+			"title": "pnpm importer key reads the root by identity (#2556 refutation pin) > agrees when the root spells its drive letter in lower case",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/turn-scenarios.test.ts",
+			"title": "turn-simulation harness seed scenarios (#1635 item 1) > advisory-provenance-file-set (#1630 (analysis section); no fix issue of its own yet) — a whole-graph advisory kept validating as \"current\" because provenance only captured the declaring file, never the consumer set whose change made the claim false [pending: unfixed — provenance validates only the captured file set, so a change outside it cannot be seen]",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/word-index-path-divergence.test.ts",
+			"title": "word-index build/update key convergence (#1025 item #2) > case-divergent build vs edit forms collapse to one entry (case-insensitive FS)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/word-index.test.ts",
+			"title": "buildWordIndexQueryFilter (#1450) > file: is case-insensitive on a case-insensitive FS (win32)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/config/nightly-evaluated-floors.test.ts",
+			"title": "nightly evaluated floors are measured, not guessed (#4514) > characterize-lsp > holds a doc floor in the same band where the doc count is the same unit",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/config/nightly-evaluated-floors.test.ts",
+			"title": "nightly evaluated floors are measured, not guessed (#4514) > probe-clean-signal > holds a doc floor in the same band where the doc count is the same unit",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/config/test-env-restore-sweep.test.ts",
+			"title": "#4589 test-env-restore ratchet > regenerates the baseline",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/config/test-server-teardown-sweep.test.ts",
+			"title": "#4589 server-teardown ratchet > regenerates the baseline",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/config/vi-mock-export-sweep.test.ts",
+			"title": "#2281 whole-module vi.mock export ratchet > regenerates the baseline",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF ends with its MCP host on Windows (#5699) > ends the server and drops the host's row when the client closes stdin",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF ends with its MCP host on Windows (#5699) > ends the server when the host is sent SIGKILL",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF ends with its MCP host on Windows (#5699) > ends the server when the host is sent SIGTERM",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/mcp/stale-json-advisory.smoke.test.ts",
+			"title": "stale JSON-cell advisory (#5159, real spawn) > stale: an lsp_navigation envelope parses in block 0 and the advisory rides a trailing block",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/mcp/turn-end-route.smoke.test.ts",
+			"title": "warm turn-end IPC route (real spawn) > accepts a turn-end request whose cwd differs from the workspace root only in case",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/pi-15-host-contract.test.ts",
+			"title": "pi 1.5 tool contracts (#5199) > delivers pi-schema validation wording unchanged to the agent (requires resolved pi 1.5.x)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF ends with a pi quit on Windows (#5699) > drops pi's row when a heartbeat holds the lock at quit (#6081)",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF ends with a pi quit on Windows (#5699) > drops pi's row when its heartbeat holds the lock past the quit deadline (#6081)",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF ends with a pi quit on Windows (#5699) > ends the server and drops pi's row when pi quits",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF ends with a pi quit on Windows (#5699) > ends the server and keeps a crashed pi's row after LSP start",
+			"lane": "linux",
+			"reason": "#6122: real-tool or opt-in integration case skipped on linux; its dependency is absent on the runner"
+		},
+		{
+			"file": "tests/scripts/changelog.test.ts",
+			"title": "repo CHANGELOG.md contract > every v3.* git tag has a non-empty CHANGELOG section",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/check-pr-body-bug-references.test.ts",
+			"title": "Refs remainder alignment (#5326) > pins the land.sh remainder expression when the orchestrator script is present",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/mutate-not-run.test.ts",
+			"title": "mutation not-run fixture case one",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/mutate-not-run.test.ts",
+			"title": "mutation not-run fixture case two",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > reaps under the registered argv when the listing itself fails (#2486's own reason)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > scopes the orphan sweep to the stopped agent's own tree, never a sibling's (#2501)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/rekey-hook-await-exemptions.test.ts",
+			"title": "CLI entry point (bare node, no TypeScript feature) > runs against the live tree via a bare `node` process without a module-resolution error",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/language-policy-cache.test.ts",
+			"title": "language policy cache > re-resolves after pi writes the global config through a link and a dot-dot segment (#2556)",
+			"lane": "win32",
+			"reason": "#2556: symlink and dot-dot global-config fixture is POSIX-only"
+		},
+		{
+			"file": "tests/clients/lsp/launch.test.ts",
+			"title": "lsp launch > isCmdShimValid > returns true when the shim file exists but is unreadable",
+			"lane": "win32",
+			"reason": "#817/#5305: POSIX process-group and chmod fixture is skipped on win32"
+		},
+		{
+			"file": "tests/clients/lsp/launch.test.ts",
+			"title": "lsp launch > spawns LSP servers in their own process group on POSIX",
+			"lane": "win32",
+			"reason": "#817/#5305: POSIX process-group and chmod fixture is skipped on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "createProjectRelativePathResolver answers what toProjectRelativePath does (#1449) > agrees on an in-root file, an aliased root, an outside file and a relative spelling",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: dot segments fold into the canonical key (#3184) > a UNC-shaped root keeps its leading double slash on POSIX",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > a case-variant symlink to a different directory never collapses two real files onto one key",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > a case-variant symlink whose target is its own sibling resolves through it",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > a case-variant symlink with no colliding sibling keys under a path that exists",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > a symlinked prefix with a mis-cased tail keys by its identity: the link resolved and the on-disk casing (the macOS /var/folders shape)",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > POSIX relative existing and empty keys keep their prior contract",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > two genuinely distinct files on a case-sensitive filesystem keep two keys",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "toProjectRelativePath: root spelled differently from the canonical key (#4101) > relativizes a canonical key against a root that differs by case alone",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "toProjectRelativePath: root spelled differently from the canonical key (#4101) > relativizes a file spelled with the alias against a canonical root",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/read-guard-path-normalization.test.ts",
+			"title": "ReadGuard pendingCreations key (#3163 existence-straddle) > POSIX case-variant parent > injects the creation read for a case-variant announced parent",
+			"lane": "win32",
+			"reason": "#3163: POSIX case-variant parent fixture needs a case-sensitive filesystem"
+		},
+		{
+			"file": "tests/clients/read-guard-path-normalization.test.ts",
+			"title": "ReadGuard pendingCreations key (#3163 existence-straddle) > POSIX case-variant parent > injects the creation read when the announced file already existed",
+			"lane": "win32",
+			"reason": "#3163: POSIX case-variant parent fixture needs a case-sensitive filesystem"
+		},
+		{
+			"file": "tests/clients/read-guard-path-normalization.test.ts",
+			"title": "ReadGuard pendingCreations key (#3163 existence-straddle) > POSIX case-variant parent > keeps a just-created file editable across an idle window when mtime is unreliable",
+			"lane": "win32",
+			"reason": "#3163: POSIX case-variant parent fixture needs a case-sensitive filesystem"
+		},
+		{
+			"file": "tests/clients/review-graph/aliased-cwd.test.ts",
+			"title": "review graph with a project root spelled differently from the canonical keys (#4101) > keeps a tsconfig-paths alias edge when cwd is a symlink to the real root on POSIX",
+			"lane": "win32",
+			"reason": "#4101: POSIX case-alias and symlink cwd fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/review-graph/aliased-cwd.test.ts",
+			"title": "review graph with a project root spelled differently from the canonical keys (#4101) > keeps a tsconfig-paths alias edge when the key differs from cwd by case alone",
+			"lane": "win32",
+			"reason": "#4101: POSIX case-alias and symlink cwd fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/review-graph/aliased-cwd.test.ts",
+			"title": "review graph with a project root spelled differently from the canonical keys (#4101) > keeps the import edge when cwd is a symlink to the real root on POSIX",
+			"lane": "win32",
+			"reason": "#4101: POSIX case-alias and symlink cwd fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/review-graph/aliased-cwd.test.ts",
+			"title": "review graph with a project root spelled differently from the canonical keys (#4101) > keeps the import edge when the key differs from cwd by case alone",
+			"lane": "win32",
+			"reason": "#4101: POSIX case-alias and symlink cwd fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/runtime-tool-result.test.ts",
+			"title": "the read-guard refresh tells the edited file by identity (#2556) > stamps a side-effect file the pipeline names through a link and a dot-dot segment",
+			"lane": "win32",
+			"reason": "#2556: symlink and dot-dot side-effect path fixture is POSIX-only"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A5: a `which` answer that links into the project is no answer",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A5: a formatter's `which` answer that links into the project is no answer",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A5/A11: a formatter selection made under untrusted trust is re-made after a trust grant",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A5/A11: a selection a detection writes after a trust grant answers for the old trust",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A6: the LSP launcher drops project entries that are not bin layouts",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A6: the LSP launcher refuses a global link into the project",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A6: the LSP launcher's child does not inherit project search-path entries",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A9: the installer does not report a project binary as an installed tool",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A9: the memoized spawnability answer is kept per trust answer",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F1/I5: refuses a linked worktree's bin dir and lets the global entry answer",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F2/I8: judges `link/..` where the kernel resolves it, not lexically",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F3/I1: a PATH that loses every entry is removed, never emptied (an empty PATH searches the cwd)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F3/I10: an absent PATH stays absent, so the system default path answers",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F4/I9: pi-lens's own data dir is never project bytes, even under the session root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F5/I6: node_modules linked to the main checkout is the session repository's, from a worktree session",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > I2/I3: a relative or empty entry is the child's cwd, judged there",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > I4: an ancestor's hoisted bin dir below HOME is the session repository's",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > I7/A1: a POSIX name holding a backslash is a lookup, judged like any other",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > I7/A1: refuses a global entry that links into the project, by the link's target",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > I7/A9: the installer reads a POSIX name holding a backslash as a lookup",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > F6: a trusted project's LSP launch keeps its own search-path entries",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > F6/A12/A13: a trusted project (and every MCP host, which latches trusted) runs its own entry",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I11: a session at HOME owns nothing, so HOME's own tool dirs stay usable",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I12: a dotfiles checkout rooted at HOME does not make HOME's tool dirs project bytes",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I12/V4: HOME as a linked worktree of the session repository keeps HOME's tool dirs",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I13/V2: a POSIX directory name holding a backslash is judged as itself, in either PATH order",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I15/A2: a file the caller names is not a lookup",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I15/A2: a relative path the caller names is not searched for",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > A11: a probe a later read joined after a trust change still answers for the old trust",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > A11: a verdict whose probe straddled a trust change answers for the old trust",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > A11: every availability verdict is dropped when pi's trust answer changes",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F10/A11: a Java probe that a trust flip crosses is discarded, not served",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F10/A11: Java resolves again after a trust flip",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F11: distinct refused session roots require separately judged manager probes",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the npm global-bin query runs from HOME under trusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the npm global-bin query runs from HOME under unknown trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the npm global-bin query runs from HOME under untrusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the pnpm global-bin query runs from HOME under trusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the pnpm global-bin query runs from HOME under unknown trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the pnpm global-bin query runs from HOME under untrusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the yarn global-bin query runs from HOME under trusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the yarn global-bin query runs from HOME under unknown trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the yarn global-bin query runs from HOME under untrusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F8/A4: a trusted lookup answers from HOME, so the redirected answer is served under neither trust",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F8/A4: project configuration cannot redirect the global-bin query (trusted)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F8/A4: project configuration cannot redirect the global-bin query (untrusted)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F9/A3: a global bin dir entry that links into the project is refused, one row per target",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > I8/A3: govulncheck's $GOBIN candidate that links into the project is refused",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > I8/A3: rust-clippy's ~/.cargo/bin candidate that links into the project is refused",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > I8/A3: the installer's npm-global candidate that links into the project is refused",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > I8/A3: the installer's Python user-base candidate that links into the project is refused",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > I8/A3: the LSP's $GOPATH/bin candidate that links into the project is refused",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > biome-client refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > biome-formatter refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > global-dirs refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > launch refuses an adopted manager even when host trust is trusted",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > launch refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > node-tool refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > prettier-formatter refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > prisma refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F1: an unscoped warm answer cannot bypass a later root refusal",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F1: default discovery and its warm cache never execute a session manager",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F1: identical PATH views still separate executable identity by root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: biome-client refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: biome-formatter refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: global-dirs refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: launch refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: node-tool refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: prettier-formatter refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: prisma refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: test-runner refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F6: a scoped absence cannot suppress a later outside manager",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F6: concurrent root views do not share finder absence",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F6: discovery scopes the finder and still runs an outside manager",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R5: node-tool refuses a global tool linked into the scan root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R5: the installer never runs a global link into an unadmitted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > refuses a PATH directory link by identity and still probes an outside manager",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > test-runner refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/config/global-dir-probe-redirect.test.ts",
+			"title": "getGlobalPiLensLogDir probe-home redirect (#2506) > resolves a symlinked TMPDIR to its real target before the containment check",
+			"lane": "win32",
+			"reason": "#2516: symlinked TMPDIR fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a cancelled job with every census output success stays clean: a failure outside the census files nothing",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output census that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output census that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output clean_signal that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output clean_signal that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output docs_diff that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output docs_diff that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output idle_measurement that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output idle_measurement that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output idle_promote that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output idle_promote that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output lsp_matrix that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output lsp_matrix that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output seed_matrix that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output seed_matrix that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output server_capabilities that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output server_capabilities that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a failure before the census leaves every output unset and still files, with job=failure on the Outcomes line",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a failure job with every census output success stays clean: a failure outside the census files nothing",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a green job with every census output success stays clean",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > keeps the job verdict on the drift body's Outcomes line for context",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/vi-mock-export-sweep.test.ts",
+			"title": "#2281 whole-module vi.mock export ratchet > regenerates the baseline",
+			"lane": "win32",
+			"reason": "#2281: baseline regeneration case runs only when VI_MOCK_EXPORT_REGEN is set"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP socket teardown under a long TMPDIR (#4353) > a server start leaves an unrelated regular file at the bound name alone",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP socket teardown under a long TMPDIR (#4353) > a server started after a killed one clears the stale truncated socket and listens",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP socket teardown under a long TMPDIR (#4353) > McpHarness.dispose() removes the server's socket when the bound path was truncated",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP socket teardown under a long TMPDIR (#4353) > servers for two workspaces that share a bound name neither bind it nor serve each other",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a claim lock that cannot be written leaves a killed server's socket unreclaimed",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a claim lock that cannot be written still binds a free socket and records the failure",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a killed server's socket is reclaimed by the next start",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a lockless server whose listen fails records the listen failure in its reason",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a second server leaves the first server's live socket, so the first keeps its hooks before and after the second exits",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a server's clean exit leaves a socket file it did not bind",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a socket the dial cannot judge is kept",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a start over a killed server's socket reclaims it only under the claim lock",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a taken name the server cannot reclaim is recorded as held",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > another user's claim lock directory does not stop a server binding a free socket",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > ends the fresh worker's server and drops its row when the worker exits",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > ends the server and drops the host's row when the client closes stdin",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > ends the server and keeps the row when the host crashes after LSP start",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > ends the server on stdin end with the instance registry switched off",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > ends the server when the host is sent SIGTERM",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > exits the fresh worker past a stalled registry write and records the abandoned join",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > lands a spawned command's late row removal before the worker's exit (#5831)",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > reaps a SIGKILLed host's server at the next MCP host's start",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > drops pi's row when a heartbeat holds the lock at quit (#6081)",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > drops pi's row when its heartbeat holds the lock past the quit deadline (#6081)",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > ends the server and drops pi's row when pi quits",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > ends the server and keeps a crashed pi's row after LSP start",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > keeps a crashed pi's row for the next session's vanished marker",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > keeps an unconfirmed quit's row for the next session to reap",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "liveProcessCwds (#3694 F6) > returns every cwd it read, as comparable keys, once it has seen itself",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "liveProcessCwds (#3694 F6) > returns null when the scan cannot see its own cwd (hidepid, foreign pid namespace, EACCES)",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "liveProcessCwds (#3694 F6) > sees this very process through the real /proc",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > honours PI_LENS_PRUNE_PROC_ROOT only under Vitest (#3694 round 3)",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > keeps a merged clean tree that a live process is using, and never kills that process (#3694 F1)",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > keeps a pushed, unmerged agent tree that a live process is using (#3694 F1)",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > still reaps the stopped agent's own tree, and its leftover process, on SubagentStop (#3694 F5)",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		}
+	]
+}

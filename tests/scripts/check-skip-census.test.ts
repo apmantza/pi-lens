@@ -1,0 +1,371 @@
+// The skip census judges one lane's real vitest JSON report against exact
+// (file, title, lane, reason) rows (#6122 round 6). Every case drives the
+// committed CLI with real files: a skipped test with no row, a row whose test
+// did not skip in a file the shard ran, a missing or empty report, and a
+// malformed census are each refused; a row for a file the shard did not run is
+// not judged.
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runCli } from "../../scripts/check-skip-census.mjs";
+import { setupTestEnvironment } from "../clients/test-utils.js";
+import {
+	parseCensus,
+	readReport,
+	judgeReport,
+} from "../../scripts/lib/skip-census.mjs";
+
+let env: ReturnType<typeof setupTestEnvironment>;
+beforeEach(() => {
+	env = setupTestEnvironment("pi-lens-skip-census-");
+});
+afterEach(() => env.cleanup());
+
+type Row = { file: string; title: string; lane: string; reason: string };
+
+let fileCounter = 0;
+function writeJson(value: unknown, name = `f${fileCounter++}.json`): string {
+	const target = path.join(env.tmpDir, name);
+	writeFileSync(
+		target,
+		typeof value === "string" ? value : JSON.stringify(value),
+	);
+	return target;
+}
+
+function censusFile(rows: Row[]) {
+	return writeJson({
+		schema: 1,
+		comment: "fixture census",
+		rows,
+	});
+}
+
+function reportFile(
+	files: Array<{
+		file: string;
+		tests: Array<{ title: string; status: string; ancestors?: string[] }>;
+	}>,
+) {
+	return writeJson({
+		testResults: files.map((entry) => ({
+			name: entry.file,
+			status: "passed",
+			assertionResults: entry.tests.map((test) => ({
+				title: test.title,
+				status: test.status,
+				ancestorTitles: test.ancestors ?? [],
+			})),
+		})),
+	});
+}
+
+function run(argv: string[]) {
+	const lines: string[] = [];
+	const code = runCli(argv, { log: (line) => lines.push(String(line)) });
+	return { code, lines, out: lines.join("\n") };
+}
+
+const ROW: Row = {
+	file: "tests/scripts/probe.test.ts",
+	title: "suite > a known skip",
+	lane: "linux",
+	reason: "#6122: fixture skip is admitted on the linux lane",
+};
+
+describe("skip census refusals (#6122 round 6)", () => {
+	it("admits an exact skipped row and ignores a row for a file the shard did not run", () => {
+		const report = reportFile([
+			{
+				file: "/home/runner/work/pi-lens/pi-lens/tests/scripts/probe.test.ts",
+				tests: [
+					{ title: "a known skip", status: "skipped", ancestors: ["suite"] },
+					{ title: "a passing case", status: "passed", ancestors: ["suite"] },
+				],
+			},
+		]);
+		const census = censusFile([
+			ROW,
+			{
+				file: "tests/scripts/other-shard.test.ts",
+				title: "other > not run here",
+				lane: "linux",
+				reason: "#6122: row belongs to a file this shard did not run",
+			},
+		]);
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			census,
+			"--shard",
+			"shard-1/5",
+		]);
+		expect(result.out).not.toContain("stale census row");
+		expect(result.out).not.toContain("unlisted skip");
+		expect(result.code).toBe(0);
+		expect(result.out).toContain("skip-census: clean (linux, shard-1/5;");
+	});
+
+	it("refuses an unlisted skipped test, naming its file and full title", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [
+					{
+						title: "a new skip",
+						status: "skipped",
+						ancestors: ["suite"],
+					},
+				],
+			},
+		]);
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			censusFile([ROW]),
+			"--shard",
+			"shard-2/5",
+		]);
+		expect(result.code).toBe(1);
+		expect(result.out).toContain(
+			"unlisted skip [linux] tests/scripts/probe.test.ts > suite > a new skip",
+		);
+		expect(result.out).toContain("skip-census: refused");
+	});
+
+	it("refuses a stale census row when its file ran and the test did not skip", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [
+					{ title: "a known skip", status: "passed", ancestors: ["suite"] },
+				],
+			},
+		]);
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			censusFile([ROW]),
+			"--shard",
+			"shard-3/5",
+		]);
+		expect(result.code).toBe(1);
+		expect(result.out).toContain(
+			"stale census row [linux] tests/scripts/probe.test.ts > suite > a known skip",
+		);
+	});
+
+	it("refuses a stale census row whose test left the report of a file the shard ran", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [{ title: "only a pass", status: "passed" }],
+			},
+		]);
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			censusFile([ROW]),
+		]);
+		expect(result.code).toBe(1);
+		expect(result.out).toContain("stale census row [linux]");
+	});
+
+	it("does not judge a linux row against the win32 lane", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [{ title: "a pass", status: "passed" }],
+			},
+		]);
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([ROW]),
+		]);
+		expect(result.code).toBe(0);
+	});
+
+	it("normalizes a Windows report path to the repo-relative posix spelling", () => {
+		const report = reportFile([
+			{
+				file: "D:\\a\\pi-lens\\pi-lens\\tests\\scripts\\probe.test.ts",
+				tests: [
+					{ title: "a known skip", status: "skipped", ancestors: ["suite"] },
+				],
+			},
+		]);
+		const row = { ...ROW, lane: "win32" };
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([row]),
+		]);
+		expect(result.code).toBe(0);
+		expect(result.out).toContain("skip-census: clean (win32,");
+	});
+
+	it("fails closed when the report is missing, unreadable or empty", () => {
+		const missing = path.join(env.tmpDir, "does-not-exist.json");
+		const census = censusFile([ROW]);
+		const missingResult = run([
+			"--lane",
+			"linux",
+			"--report",
+			missing,
+			"--census",
+			census,
+			"--shard",
+			"shard-4/5",
+		]);
+		expect(missingResult.code).toBe(1);
+		expect(missingResult.out).toContain("shard-4/5: report not found:");
+
+		const unreadable = writeJson("{not json");
+		const unreadableResult = run([
+			"--lane",
+			"linux",
+			"--report",
+			unreadable,
+			"--census",
+			census,
+			"--shard",
+			"shard-4/5",
+		]);
+		expect(unreadableResult.code).toBe(1);
+		expect(unreadableResult.out).toContain("shard-4/5: report cannot be read:");
+
+		for (const empty of [
+			{ testResults: [] },
+			{ testResults: [{ name: "tests/a.test.ts", assertionResults: [] }] },
+		]) {
+			const emptyReport = writeJson(empty);
+			const emptyResult = run([
+				"--lane",
+				"linux",
+				"--report",
+				emptyReport,
+				"--census",
+				census,
+				"--shard",
+				"shard-4/5",
+			]);
+			expect(emptyResult.code).toBe(1);
+			expect(emptyResult.out).toContain("shard-4/5: report is empty");
+		}
+	});
+
+	it("refuses a malformed census instead of reading it as an empty one", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [{ title: "a pass", status: "passed" }],
+			},
+		]);
+		const malformed = writeJson({
+			schema: 1,
+			rows: [{ ...ROW, reason: "no issue number" }],
+		});
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			malformed,
+		]);
+		expect(result.code).toBe(1);
+		expect(result.out).toContain("census refused:");
+	});
+
+	it("returns a usage error for missing flags or an unknown lane", () => {
+		expect(run([]).code).toBe(2);
+		expect(
+			run(["--lane", "macos", "--report", writeJson({ testResults: [] })]).code,
+		).toBe(2);
+	});
+});
+
+describe("skip census parsing", () => {
+	it("accepts exact rows and refuses duplicates, unknown keys, and missing issue reasons", () => {
+		expect(parseCensus({ schema: 1, rows: [ROW] }).errors).toEqual([]);
+		const errors = parseCensus({
+			schema: 1,
+			extra: true,
+			rows: [
+				ROW,
+				ROW,
+				{ ...ROW, file: "tests/scripts/two.test.ts", reason: "short" },
+				{ ...ROW, file: "tests/scripts/three.test.ts", bogus: 1 },
+			],
+		}).errors;
+		expect(errors.join("\n")).toContain('unknown top-level key "extra"');
+		expect(errors.join("\n")).toContain("duplicate row");
+		expect(errors.join("\n")).toContain("at least 20 characters");
+		expect(errors.join("\n")).toContain('unknown key "bogus"');
+	});
+
+	it("treats skipped, pending and todo as skipped statuses", () => {
+		const report = {
+			testResults: [
+				{
+					name: "tests/scripts/x.test.ts",
+					assertionResults: [
+						{ title: "a", status: "skipped", ancestorTitles: [] },
+						{ title: "b", status: "pending", ancestorTitles: [] },
+						{ title: "c", status: "todo", ancestorTitles: [] },
+						{ title: "d", status: "passed", ancestorTitles: [] },
+					],
+				},
+			],
+		};
+		expect(readReport(report).skipped?.map((s) => s.title)).toEqual([
+			"a",
+			"b",
+			"c",
+		]);
+		const verdict = judgeReport({
+			report,
+			lane: "linux",
+			census: [
+				{
+					file: "tests/scripts/x.test.ts",
+					title: "a",
+					lane: "linux",
+					reason: "#6122: fixture row",
+				},
+				{
+					file: "tests/scripts/x.test.ts",
+					title: "b",
+					lane: "linux",
+					reason: "#6122: fixture row",
+				},
+				{
+					file: "tests/scripts/x.test.ts",
+					title: "c",
+					lane: "linux",
+					reason: "#6122: fixture row",
+				},
+			],
+		});
+		expect(verdict.findings).toEqual([]);
+	});
+});

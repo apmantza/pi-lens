@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+/**
+ * scripts/check-skip-census.mjs (#6122 round 6): gate one lane's skipped tests
+ * against the exact census (`scripts/skip-census.json`).
+ *
+ * The rule lives in `scripts/lib/skip-census.mjs`. This file reads the report
+ * and census from disk, prints every finding, and exits non-zero on refusal.
+ *
+ * Exit codes: 0 clean; 1 refused (unlisted skip, stale row, missing or
+ * unreadable report, empty report, missing or malformed census); 2 usage error.
+ *
+ * Usage:
+ *   node scripts/check-skip-census.mjs --lane <linux|win32> --report <file>
+ *     [--census <path>] [--shard <label>] [--root <dir>]
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+	formatSummary,
+	judgeReport,
+	parseCensus,
+	SKIP_CENSUS_LANES,
+	SkipCensusError,
+} from "./lib/skip-census.mjs";
+import { isMainModule } from "./lib/is-main-module.mjs";
+
+const ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..");
+export const DEFAULT_CENSUS_RELATIVE = "scripts/skip-census.json";
+
+function parseArgs(argv, defaultRoot = ROOT) {
+	const options = {
+		report: undefined,
+		lane: undefined,
+		census: undefined,
+		shard: undefined,
+		root: defaultRoot,
+	};
+	let index = 0;
+	const valueOf = (flag) => {
+		const value = argv[index];
+		if (value === undefined || value.startsWith("--"))
+			throw new SkipCensusError(`${flag} requires a value`);
+		index += 1;
+		return value;
+	};
+	while (index < argv.length) {
+		const arg = argv[index];
+		index += 1;
+		switch (arg) {
+			case "--report":
+				options.report = valueOf("--report");
+				break;
+			case "--lane":
+				options.lane = valueOf("--lane");
+				break;
+			case "--census":
+				options.census = valueOf("--census");
+				break;
+			case "--shard":
+				options.shard = valueOf("--shard");
+				break;
+			case "--root":
+				options.root = path.resolve(valueOf("--root"));
+				break;
+			default:
+				throw new SkipCensusError(`unknown argument: ${arg}`);
+		}
+	}
+	if (!options.report) throw new SkipCensusError("--report is required");
+	if (!options.lane) throw new SkipCensusError("--lane is required");
+	if (!SKIP_CENSUS_LANES.includes(options.lane))
+		throw new SkipCensusError(
+			`--lane must be one of ${SKIP_CENSUS_LANES.join(", ")}`,
+		);
+	options.census = path.resolve(
+		options.root,
+		options.census ?? DEFAULT_CENSUS_RELATIVE,
+	);
+	options.report = path.resolve(options.root, options.report);
+	options.shard = options.shard ?? options.lane;
+	return options;
+}
+
+export function runCli(argv, { log = console.log, root = ROOT } = {}) {
+	let options;
+	try {
+		options = parseArgs(argv, root);
+	} catch (error) {
+		log(
+			`skip-census: usage error: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		);
+		return 2;
+	}
+
+	const fail = (message) => {
+		log(
+			`skip-census: refused (${options.lane}, ${options.shard}; 1 finding(s))`,
+		);
+		log(message);
+		return 1;
+	};
+
+	let censusValue;
+	try {
+		censusValue = JSON.parse(fs.readFileSync(options.census, "utf8"));
+	} catch (error) {
+		return fail(
+			`${options.shard}: census ${path.relative(options.root, options.census)} cannot be read: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		);
+	}
+	const parsedCensus = parseCensus(censusValue);
+
+	if (!fs.existsSync(options.report))
+		return fail(`${options.shard}: report not found: ${options.report}`);
+	let report;
+	try {
+		report = JSON.parse(fs.readFileSync(options.report, "utf8"));
+	} catch (error) {
+		return fail(
+			`${options.shard}: report cannot be read: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		);
+	}
+
+	const verdict = judgeReport({
+		report,
+		lane: options.lane,
+		census: parsedCensus.rows,
+		label: options.shard,
+		censusErrors: parsedCensus.errors,
+	});
+	for (const finding of verdict.findings) log(finding);
+	log(formatSummary(verdict, { clean: verdict.findings.length === 0 }));
+	return verdict.findings.length === 0 ? 0 : 1;
+}
+
+if (isMainModule(import.meta.url)) {
+	process.exitCode = runCli(process.argv.slice(2));
+}

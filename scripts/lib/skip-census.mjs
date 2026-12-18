@@ -1,0 +1,218 @@
+// scripts/lib/skip-census.mjs (#6122 round 6): the rule behind
+// `scripts/check-skip-census.mjs`.
+//
+// The skip gate judges the RUN RESULT, never a source spelling. Every skipped
+// test a lane's vitest JSON report carries must match one exact census row
+// `{ file, title, lane, reason }`; a row whose test did not skip in a report
+// that ran its file is stale; an unreadable or empty report is refused because
+// a run that measured nothing is never a pass.
+//
+// Pure: no fs, process or network access. The CLI reads the files and prints
+// the verdict; tests drive this module over real vitest JSON reports and plain
+// fixtures.
+
+import { normalizeTestFile } from "../test-history-rollup.mjs";
+
+export const CENSUS_SCHEMA = 1;
+export const SKIP_CENSUS_LANES = Object.freeze(["linux", "win32"]);
+export const MIN_REASON_LENGTH = 20;
+
+export class SkipCensusError extends Error {}
+
+const ROW_KEYS = new Set(["file", "title", "lane", "reason"]);
+const TOP_KEYS = new Set(["schema", "comment", "rows"]);
+const FILE_PATTERN = /^tests\/(?:[\w.-]+\/)*[\w.-]+\.test\.tsx?$/;
+const SKIPPED_STATUSES = new Set(["skipped", "pending", "todo"]);
+
+function isNonEmptyString(value) {
+	return typeof value === "string" && value.trim().length > 0;
+}
+
+export function testTitle(assertion) {
+	return [...(assertion?.ancestorTitles ?? []), assertion?.title ?? ""].join(
+		" > ",
+	);
+}
+
+/**
+ * Validate a census document. Never throws: `errors` lists every refusal and
+ * `rows` holds the parsed rows. A malformed census is a refusal at the caller,
+ * not a skip silently admitted.
+ */
+export function parseCensus(value) {
+	const errors = [];
+	const rows = [];
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		return { rows, errors: ["census is not a JSON object"] };
+	for (const key of Object.keys(value))
+		if (!TOP_KEYS.has(key)) errors.push(`unknown top-level key "${key}"`);
+	if (value.schema !== CENSUS_SCHEMA)
+		errors.push(
+			`census schema is ${JSON.stringify(value.schema)}, expected ${CENSUS_SCHEMA}`,
+		);
+	if (value.comment !== undefined && !isNonEmptyString(value.comment))
+		errors.push("`comment` must be a non-empty string when present");
+	if (!Array.isArray(value.rows)) {
+		errors.push("census `rows` is not an array");
+		return { rows, errors };
+	}
+	const seen = new Set();
+	for (const [index, row] of value.rows.entries()) {
+		const label = `row ${index + 1}`;
+		if (!row || typeof row !== "object" || Array.isArray(row)) {
+			errors.push(`${label}: not an object`);
+			continue;
+		}
+		const problems = [];
+		for (const key of Object.keys(row))
+			if (!ROW_KEYS.has(key)) problems.push(`unknown key "${key}"`);
+		if (typeof row.file !== "string" || !FILE_PATTERN.test(row.file))
+			problems.push(
+				"`file` must be a repo-relative posix path to a tests/**/*.test.ts(x) file",
+			);
+		if (!isNonEmptyString(row.title))
+			problems.push("`title` must be a non-empty string");
+		if (!SKIP_CENSUS_LANES.includes(row.lane))
+			problems.push(`\`lane\` must be one of ${SKIP_CENSUS_LANES.join(", ")}`);
+		if (
+			!isNonEmptyString(row.reason) ||
+			row.reason.trim().length < MIN_REASON_LENGTH ||
+			!/#\d+/.test(row.reason)
+		)
+			problems.push(
+				`\`reason\` must name an issue (#N) and be at least ${MIN_REASON_LENGTH} characters`,
+			);
+		if (problems.length === 0) {
+			const id = `${row.lane}\0${row.file}\0${row.title}`;
+			if (seen.has(id)) problems.push("duplicate row");
+			seen.add(id);
+		}
+		if (problems.length > 0) {
+			const name = isNonEmptyString(row.file) ? row.file : label;
+			errors.push(`${name}: ${problems.join("; ")}`);
+			continue;
+		}
+		rows.push({
+			file: row.file,
+			title: row.title,
+			lane: row.lane,
+			reason: row.reason,
+		});
+	}
+	return { rows, errors };
+}
+
+/**
+ * Read one lane's vitest JSON report. Returns the per-file test statuses and
+ * the skipped assertions it carries; `error` is set when the report is not a
+ * readable vitest report or measured zero tests (row 5).
+ */
+export function readReport(report) {
+	if (!report || typeof report !== "object" || Array.isArray(report))
+		return { error: "report is not a JSON object" };
+	if (!Array.isArray(report.testResults))
+		return { error: "report has no testResults array" };
+	const files = new Map();
+	const skipped = [];
+	let assertions = 0;
+	for (const result of report.testResults) {
+		if (!result || typeof result !== "object") continue;
+		const rawName = typeof result.name === "string" ? result.name : "";
+		if (!rawName) continue;
+		const file = normalizeTestFile(rawName);
+		const tests = files.get(file) ?? new Map();
+		files.set(file, tests);
+		const list = Array.isArray(result.assertionResults)
+			? result.assertionResults
+			: [];
+		for (const assertion of list) {
+			if (!assertion || typeof assertion !== "object") continue;
+			if (typeof assertion.title !== "string") continue;
+			assertions += 1;
+			const title = testTitle(assertion);
+			const status = assertion.status;
+			tests.set(title, status);
+			if (SKIPPED_STATUSES.has(status)) skipped.push({ file, title, status });
+		}
+	}
+	if (files.size === 0) return { error: "report is empty (no test files)" };
+	if (assertions === 0)
+		return { error: "report is empty (no test assertions)" };
+	return { files, skipped };
+}
+
+/**
+ * Judge one report against the census for `lane`.
+ *
+ * `files` is the set of test files the shard ran. A census row for this lane is
+ * stale only when its file appears in the report and its title is not skipped
+ * there (row 6: a file the shard did not run cannot judge its rows).
+ */
+export function judgeReport({
+	report,
+	lane,
+	census,
+	label = "report",
+	censusErrors = [],
+}) {
+	const findings = [];
+	const result = {
+		lane,
+		label,
+		findings,
+		unlisted: [],
+		stale: [],
+		skippedCount: 0,
+		fileCount: 0,
+		censusRows: census.length,
+	};
+	if (!SKIP_CENSUS_LANES.includes(lane)) {
+		findings.push(`unknown lane ${JSON.stringify(lane)}`);
+		return result;
+	}
+	for (const error of censusErrors) findings.push(`census refused: ${error}`);
+	if (findings.length > 0) return result;
+
+	const parsed = readReport(report);
+	if (parsed.error) {
+		findings.push(`${label}: ${parsed.error}`);
+		return result;
+	}
+	result.fileCount = parsed.files.size;
+	result.skippedCount = parsed.skipped.length;
+
+	const rowsByKey = new Map();
+	for (const row of census) {
+		if (row.lane !== lane) continue;
+		rowsByKey.set(`${row.file}\0${row.title}`, row);
+	}
+	for (const skip of parsed.skipped) {
+		if (!rowsByKey.has(`${skip.file}\0${skip.title}`)) {
+			const line = `unlisted skip [${lane}] ${skip.file} > ${skip.title}`;
+			result.unlisted.push(line);
+			findings.push(line);
+		}
+	}
+	const skippedByFile = new Map();
+	for (const skip of parsed.skipped) {
+		const set = skippedByFile.get(skip.file) ?? new Set();
+		set.add(skip.title);
+		skippedByFile.set(skip.file, set);
+	}
+	for (const row of census) {
+		if (row.lane !== lane) continue;
+		if (!parsed.files.has(row.file)) continue;
+		if (skippedByFile.get(row.file)?.has(row.title)) continue;
+		const line = `stale census row [${lane}] ${row.file} > ${row.title}`;
+		result.stale.push(line);
+		findings.push(line);
+	}
+	return result;
+}
+
+export function formatSummary(verdict, { clean }) {
+	const counts = `${verdict.fileCount} files, ${verdict.skippedCount} skipped, ${verdict.censusRows} census rows`;
+	if (clean)
+		return `skip-census: clean (${verdict.lane}, ${verdict.label}; ${counts})`;
+	return `skip-census: refused (${verdict.lane}, ${verdict.label}; ${counts}; ${verdict.findings.length} finding(s))`;
+}
