@@ -245,10 +245,6 @@
 			"shape": "esm-drive-import"
 		},
 		{
-			"file": "tests/clients/project-snapshot-cross-process.test.ts",
-			"shape": "esm-drive-import"
-		},
-		{
 			"file": "tests/clients/lsp/session-root-class-2657.test.ts",
 			"shape": "file-lock",
 			"intermittent": true
