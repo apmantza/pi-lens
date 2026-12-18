@@ -18,6 +18,7 @@
  */
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { toPosix } from "../clients/path-utils.js";
 import { MAX_RETAINED_ENTRIES } from "../clients/context-injection-ledger.js";
 import {
 	AUTOMATION_FRAMING,
@@ -441,7 +442,9 @@ describe.each([
 				const rows = await cappedRows(handle, rowsBefore);
 				expect(rows).toHaveLength(1);
 				expect(rows[0]?.count).toBe(1);
-				expect(String(rows[0]?.subject)).toContain(path.join("src", "bad.ts"));
+				expect(String(rows[0]?.subject)).toContain(
+					toPosix(path.join("src", "bad.ts")),
+				);
 				expect(handle.errors).toEqual([]);
 			},
 			LONG_SESSION_TIMEOUT_MS,
@@ -571,7 +574,9 @@ describe.each([
 				await run(handle, 10);
 				const rows = await cappedRows(handle, rowsBefore);
 				expect(rows).toHaveLength(1);
-				expect(String(rows[0]?.subject)).toContain(path.join("src", "bad.ts"));
+				expect(String(rows[0]?.subject)).toContain(
+					toPosix(path.join("src", "bad.ts")),
+				);
 				expect(handle.errors).toEqual([]);
 			},
 			LONG_SESSION_TIMEOUT_MS,
@@ -626,7 +631,7 @@ describe.each([
 				// record of the session, so a marked blocker (policy-suppressed) at its
 				// 3rd delivery was counted collapsed and wrote a cap row for a blocker
 				// the agent is no longer told about.
-				const bad = path.join("src", "bad.ts");
+				const bad = toPosix(path.join("src", "bad.ts"));
 				const { handle } = await openCell(
 					`capmarkrow-${tag}`,
 					flags,
@@ -689,13 +694,15 @@ describe("#5240: retained injections (--lens-retain-injections)", () => {
 			);
 			// Retained, the original delivery is re-sent unchanged, once per request.
 			const request = handle.requests[LISTENING_PROMPTS] as PiProviderRequest;
-			expect(JSON.stringify(request).split(bad).length - 1).toBe(1);
+			const requestText = injections(request).join("\n");
+			expect(requestText.split(bad).length - 1).toBe(1);
 			// A new blocker is a changed set: delivered, and carried by the last
 			// request alongside the first.
 			expect(naming(handle, second)).toBeGreaterThan(0);
 			const last = handle.requests.at(-1) as PiProviderRequest;
-			expect(JSON.stringify(last)).toContain(second);
-			expect(JSON.stringify(last)).toContain(bad);
+			const lastText = injections(last).join("\n");
+			expect(lastText).toContain(second);
+			expect(lastText).toContain(bad);
 			expect(handle.errors).toEqual([]);
 		},
 		LONG_SESSION_TIMEOUT_MS,
