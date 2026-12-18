@@ -1,0 +1,153 @@
+// flake-shape: in-process-mock — the send ledger runs through the real client state, publish handler and wait; only the JSON-RPC transport is a double
+/**
+ * #6230 L2: the per-path send ledger binds a version-less publish to its send
+ * ordinal. The wait and the stored reading consume the same reading.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	clientWaitForDiagnostics,
+	diagnosticsVersionForPath,
+	handleNotifyChange,
+	handleNotifyOpen,
+	type LSPClientState,
+	type LSPDiagnostic,
+	setupIncomingHandlers,
+} from "../../../clients/lsp/client.js";
+import { readStoredAnswer } from "../../../clients/lsp/diagnostic-evidence.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { createMockState } from "./mock-client-state.js";
+
+const FILE = "/project/src/ledger.ts";
+const KEY = normalizeMapKey(FILE);
+const URI = `file://${FILE}`;
+const QUIET_MS = 150;
+const WAIT_MS = 2_000;
+const FINDING: LSPDiagnostic = {
+	severity: 1,
+	message: "ledger finding",
+	range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+};
+
+type Publish = (params: {
+	uri: string;
+	diagnostics?: LSPDiagnostic[];
+	version?: number;
+}) => void;
+
+function harness(): { state: LSPClientState; publish: Publish } {
+	const state = createMockState();
+	setupIncomingHandlers(state, {});
+	const calls = vi.mocked(state.connection.onNotification).mock
+		.calls as unknown as Array<[string, Publish]>;
+	const publish = calls.find(
+		(call) => call[0] === "textDocument/publishDiagnostics",
+	)?.[1] as Publish;
+	return { state, publish };
+}
+
+async function open(state: LSPClientState, content: string): Promise<void> {
+	await handleNotifyOpen(state, FILE, content, "plaintext");
+}
+
+describe("#6230 L2 send ledger", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	it("does not let B1's finding settle B2's wait", async () => {
+		const { state, publish } = harness();
+		await open(state, "b0");
+		await handleNotifyChange(state, FILE, "b1");
+		await handleNotifyChange(state, FILE, "b2");
+		publish({ uri: URI, diagnostics: [FINDING] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "finding",
+			pushBinding: "unattributed",
+		});
+		const wait = clientWaitForDiagnostics(state, FILE, WAIT_MS);
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		expect(await wait).toBe("deadline-expired");
+	});
+
+	it("reads an older stored version-less answer as unattributed after a newer send", async () => {
+		const { state, publish } = harness();
+		await open(state, "b0");
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "clean",
+			basis: "attributed",
+		});
+		const baseline = diagnosticsVersionForPath(state, KEY);
+		// preserveDiagnostics keeps the older stored answer across the resync.
+		await handleNotifyOpen(state, FILE, "b2", "plaintext", true);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "unconfirmed",
+			rule: "PUBLISH_VERSION",
+			reason: "unattributed",
+		});
+		const wait = clientWaitForDiagnostics(state, FILE, WAIT_MS, {
+			minVersion: baseline,
+		});
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		expect(await wait).toBe("deadline-expired");
+	});
+
+	it("does not count a receipt against a send made after it arrived", async () => {
+		const { state, publish } = harness();
+		await open(state, "b0");
+		await handleNotifyChange(state, FILE, "b1");
+		publish({ uri: URI, diagnostics: [] });
+		// The receipt is still in its quiet window when B2 is sent; the
+		// preserveDiagnostics resync keeps that window alive across the send.
+		await handleNotifyOpen(state, FILE, "b2", "plaintext", true);
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "unconfirmed",
+			rule: "PUBLISH_VERSION",
+			reason: "unattributed",
+		});
+	});
+
+	it("does not credit a send as lost at the wait budget", async () => {
+		const { state, publish } = harness();
+		await open(state, "b0");
+		await handleNotifyChange(state, FILE, "b1");
+		// B1's answer is slower than the wait budget; B2 is sent, then B1's
+		// answer arrives.
+		const first = clientWaitForDiagnostics(state, FILE, 2_000);
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(await first).toBe("deadline-expired");
+		await handleNotifyChange(state, FILE, "b2");
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "unconfirmed",
+			rule: "PUBLISH_VERSION",
+			reason: "unattributed",
+		});
+	});
+
+	it("settles a wait on a fresh pulled finding beside an unattributed push", async () => {
+		const { state, publish } = harness();
+		await open(state, "b0");
+		await handleNotifyChange(state, FILE, "b1");
+		await handleNotifyChange(state, FILE, "b2");
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		const minVersion = diagnosticsVersionForPath(state, KEY);
+		const pulled = [FINDING];
+		const { storePullSourceDiagnostics, stampPullAnswer } =
+			await import("../../../clients/lsp/diagnostic-evidence.js");
+		storePullSourceDiagnostics(state, KEY, undefined, pulled);
+		stampPullAnswer(state, KEY, pulled, false);
+		const wait = clientWaitForDiagnostics(state, FILE, WAIT_MS, { minVersion });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await wait).toBe("answered");
+	});
+});

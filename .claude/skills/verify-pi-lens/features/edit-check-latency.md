@@ -12,7 +12,8 @@ which publication answers which send. Scenario:
 - A version-less publication answers the latest send only when the send
   backlog attributes it (#6230 PUBLISH_VERSION).
 - A clean-to-clean change that typescript-language-server and marksman never
-  answer lapses after the server's wait budget.
+  answer stays unconfirmed past the server's wait budget (#6230 L2: no general
+  lapse; skipped or coalesced answers read unconfirmed).
 - yaml-language-server and intelephense publish once for a burst of two
   sends; the diagnostics fence's reply proves the publication answers the
   latest one.

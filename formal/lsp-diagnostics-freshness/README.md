@@ -269,8 +269,10 @@ dropped or replaced publication counts, and an empty answer that does not
 stand disarms the quiet window (the code's timer re-checks `answerStored`).
 
 - `FreshClean`: a wait that settled reads no empty answer computed for older
-  content. Findings for older content may still settle it (I1), so
-  `FreshResult` is not the invariant here.
+  content. `FreshFinding`: a wait that settled reads no finding computed for
+  older content either — since #6230 L2 an unattributed finding is listed but
+  settles no wait. `FreshResult` is not the invariant here because a finding
+  the send binding attributes may stand.
 - `PreOwed = TRUE`: the touch is the second edit of a burst; the first
   edit's answer is still owed. `OncePerRead = TRUE`: the server answers
   each content it reads once, in order (taplo and docker-langserver were
@@ -283,6 +285,8 @@ stand disarms the quiet window (the code's timer re-checks `answerStored`).
   shows its pass is not vacuous: an empty answer does settle there.
   `MutReadThroughAtSend` (the send, not the fence reply, marks every send
   read) violates `FreshClean`.
+- `MutBacklogFindingSettles` (the pre-L2 I1 shortcut) violates `FreshFinding`:
+  the earlier edit's unattributed finding settles the touch.
 - Residual, still `UnfencedVersionless`: a server that may publish again for
   content it already answered (`OncePerRead = FALSE`) defeats any count.
   The model's other configs keep that server, so their verdicts are

@@ -159,9 +159,10 @@ ClearVars == /\ cache' = Empty
 \* `n` is the publication count with this one.
 Unattributed(p, n) == Backlog /\ p.dv = NONE /\ multi /\ sentC - n > 0 /\ ~readThru
 
-\* The stored answer stands (readStoredAnswer): a finding always (I1); an
-\* empty one unless PUBLISH_VERSION refuses it.
-Stands(ne, un) == ne \/ ~un
+\* The stored answer settles a wait (readStoredAnswer, #6230 L2): a findings
+\* still listed (I1), but neither a finding nor an empty version-less answer
+\* settles while its send binding is unattributed.
+Stands(ne, un) == ~un \/ (Mutant = "findingSettles" /\ ne)
 
 \* Store + emit (client.ts, setupIncomingHandlers): cache the publish, record its version
 \* (only when it carries one), bump the stamp, and run the waiter's
@@ -248,7 +249,7 @@ RunnerFinish ==
 \* unversioned empty answer cannot say which content it is for, and a wait
 \* with no baseline cannot say the version is the current one's (a dependency
 \* change does not move it; `DependencyAnswer.tla`, mutant "versionClause").
-StoredAnswer == cache.has /\ (cache.ne \/ (MinV # NONE /\ docVerRec # NONE /\ ~unattr))
+StoredAnswer == cache.has /\ ~unattr /\ (cache.ne \/ (MinV # NONE /\ docVerRec # NONE))
 
 \* clientWaitForDiagnostics entry: the early return, or register the
 \* listener, in one synchronous tick (client.ts, clientWaitForDiagnostics).
@@ -397,6 +398,11 @@ NoFreshDropped == ~(Fence /\ fencing /\ pubs # << >> /\ Head(pubs).k = "pub"
 \* for older content. A finding for older content may settle it: findings
 \* stand (I1), so FreshResult does not hold where Backlog is the only guard.
 FreshClean == (w = "read" /\ how = "settled" /\ result.has /\ ~result.ne)
+                  => result.cv >= 1
+
+\* #6230 L2: an unattributed finding is listed but settles no wait, so a
+\* settled finding was computed for the touch's content or newer.
+FreshFinding == (w = "read" /\ how = "settled" /\ result.has /\ result.ne)
                   => result.cv >= 1
 
 \* Witness: no wait settles on an empty answer. Violated where the fence's

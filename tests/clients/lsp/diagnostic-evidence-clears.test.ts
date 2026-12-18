@@ -111,14 +111,9 @@ const ROWS: Readonly<Record<string, Row>> = {
 		retract: "drop",
 	},
 	analyzedVersions: { ...K, resync: "drop" },
-	// #3482: a dropped pending receipt still counts as an answer.
-	publicationStoreCountsByPath: {
-		...K,
-		resync: "bump",
-		retainedClose: "bump",
-	},
+	// #6230 L2: the send ledger spans every clear.
+	sendLedgers: K,
 	expectedPublicationsBeyondSends: K,
-	answerableSends: K,
 };
 
 const finding = (message: string): LSPDiagnostic => ({
@@ -197,14 +192,19 @@ function seed(options: { openQ: boolean }): Seeded {
 		(evidence.documentPullRequestedPaths ??= new Set()).add(p);
 		evidence.diagnosticsVersionsByPath.set(p, 5);
 		(evidence.analyzedVersions ??= new Map()).set(p, 2);
-		evidence.publicationStoreCountsByPath.set(p, 0);
 		evidence.expectedPublicationsBeyondSends.set(p, 1);
-		evidence.answerableSends.set(p, {
-			hashes: new Set(["h"]),
-			lastSentAt: 0,
-			presumedLost: 0,
-			unattributed: false,
+		evidence.sendLedgers.set(p, {
+			answered: 0,
+			credited: true,
 			readThrough: false,
+			lapsed: false,
+			ambiguous: false,
+			lastSentAt: 0,
+			storedAnswer: {
+				kind: "versionless",
+				pairedSend: 3,
+				unattributed: false,
+			},
 		});
 	}
 	evidence.diagnosticsVersion = 7;

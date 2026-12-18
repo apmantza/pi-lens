@@ -1648,6 +1648,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				budgetMs = 1500,
 				versionless = true,
 				role = undefined as "auxiliary" | undefined,
+				silence = false,
 			} = {},
 		) {
 			const file = path.join(tmp, KEY_FILE);
@@ -1690,6 +1691,9 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 					listed: entry?.diags.map((d) => d.code ?? "") ?? null,
 					pathVersion: client.getDiagnosticsVersionForPath(file) > minVersion,
 					bound: client.getDiagnosticBinding(file) !== undefined,
+					...(silence && {
+						unwithdrawn: client.hasUnwithdrawnPushFindings?.(file),
+					}),
 				};
 			} finally {
 				await client.shutdown();
@@ -1729,6 +1733,14 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			});
 		}, 15_000);
 
+		it("refuses the silence fallback while the stored empty answer is unconfirmed", async () => {
+			const result = await touch([[[300, "empty"]], []], [{ waitMs: 0 }], {
+				silence: true,
+			});
+			expect(result.outcome).toBe("deadline-expired");
+			expect(result.unwithdrawn).toBe(true);
+		}, 15_000);
+
 		it("takes B2's finding after B1's empty answer", async () => {
 			expect(await burst([[300, "empty"]], [[700, "finding"]])).toEqual({
 				outcome: "answered",
@@ -1738,30 +1750,28 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			});
 		}, 15_000);
 
-		it("keeps B1's finding: a finding is never withheld (I1)", async () => {
+		it("keeps B1's finding listed but does not let it settle B2's wait (I1)", async () => {
 			expect(await burst([[300, "finding"]], [])).toEqual({
-				outcome: "answered",
+				outcome: "deadline-expired",
 				listed: ["PUB1"],
 				pathVersion: true,
 				bound: false,
 			});
 		}, 15_000);
 
-		// Measured: typescript-language-server 5.3.0 publishes nothing for a
-		// clean-to-clean change (tests/fixtures/lsp-conformance), so that send
-		// stays owed. Once the server's wait budget (DEFAULT_STRATEGY's 1500
-		// ms aggregate here) passes with no answer, the next send presumes it
-		// will not come, and later answers are attributed again.
-		it("presumes a send unanswered for the wait budget will not be answered", async () => {
+		// #6230 L2: no general lapse. LSP 3.18 obliges a conformant server to
+		// publish after every change, so an owed send past the wait budget stays
+		// owed and a later answer cannot bind to a newer send.
+		it("keeps a conformant server's unanswered send owed past the wait budget", async () => {
 			expect(
 				await touch(
 					[[[300, "empty"]], [], [[300, "finding"]], [[300, "empty"]]],
 					[{ waitMs: 2_000 }, { waitMs: 1_700 }, { waitMs: 2_000 }],
 				),
 			).toEqual({
-				outcome: "answered",
-				listed: [],
-				pathVersion: true,
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
 				bound: false,
 			});
 		}, 15_000);

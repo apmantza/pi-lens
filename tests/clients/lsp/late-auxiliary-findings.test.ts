@@ -1272,7 +1272,8 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			expect(counts(file)).toEqual({ sent: 1, published: 0 });
 
 			scanner.receive(file, [diag(0, "received")]);
-			expect(counts(file)).toEqual({ sent: 1, published: 0 });
+			// #6230 L2: a publication is credited at receipt, not at store time.
+			expect(counts(file)).toEqual({ sent: 1, published: 1 });
 			vi.advanceTimersByTime(300);
 			expect(counts(file)).toEqual({ sent: 1, published: 1 });
 			// #3482 r1 F1: a surplus while nothing is outstanding (opengrep's
@@ -1289,9 +1290,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			scanner.receive(file, [diag(0, "at close")]);
 			await closeDocument(scanner.state, file);
 			expect(counts(file)).toEqual({ sent: 2, published: 2 });
-			expect(scanner.state.evidence.publicationStoreCountsByPath.has(key)).toBe(
-				true,
-			);
+			expect(scanner.state.evidence.sendLedgers.has(key)).toBe(true);
 
 			// The didChange fallback open starts a lifetime too.
 			scanner.receive(other, []);
@@ -1814,18 +1813,18 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			scanner.receive(unopened, [diag(0, "never opened")]);
 			scanner.rulesRefreshed();
 			expect(counts(counted)).toEqual({ sent: 1, published: 0 });
-			expect(counts(first)).toEqual({ sent: 1, published: -1 });
+			// #6230 L2: credited at receipt (1), taken back once for the refresh (0).
+			expect(counts(first)).toEqual({ sent: 1, published: 0 });
 			expect(
-				scanner.state.evidence.publicationStoreCountsByPath.has(
-					normalizeMapKey(unopened),
-				),
+				scanner.state.evidence.sendLedgers.has(normalizeMapKey(unopened)),
 			).toBe(false);
 			vi.advanceTimersByTime(300);
 		} finally {
 			vi.useRealTimers();
 		}
-		// The flushed receipts count; each republish then restores its path.
-		expect(counts(counted)).toEqual({ sent: 1, published: 1 });
+		// #6230 L2: the receipt was credited at receipt and taken back once by
+		// the refresh; its store adds nothing, and the republish restores it.
+		expect(counts(counted)).toEqual({ sent: 1, published: 0 });
 		expect(counts(first)).toEqual({ sent: 1, published: 0 });
 		scanner.publish(first, [diag(0, "republish")]);
 		expect(counts(first)).toEqual({ sent: 1, published: 1 });
