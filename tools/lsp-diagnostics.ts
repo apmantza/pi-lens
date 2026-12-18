@@ -90,7 +90,11 @@ import {
 } from "../clients/lsp/tsserver-sync.js";
 import { convertLspDiagnostics } from "../clients/dispatch/utils/lsp-diagnostics.js";
 import { demoteLanguageServerRows } from "../clients/lsp/inferred-project.js";
-import { normalizeMapKey, resolveHostToolPath } from "../clients/path-utils.js";
+import {
+	normalizeMapKey,
+	resolveHostToolPath,
+	toDisplayPath,
+} from "../clients/path-utils.js";
 import {
 	countRetainedSuppressedRows,
 	isBlocking,
@@ -403,7 +407,7 @@ function assertNever(what: string, value: never): never {
 /** Render the bounded per-file outcomes shared by batch, directory, and fold surfaces. */
 export function renderBatchOutcomeLines(
 	outcomes: readonly BatchOutcomeDetail[],
-	formatFile: (file: string) => string = (file) => file,
+	formatFile: (file: string) => string = toDisplayPath,
 ): string[] {
 	const lines: string[] = [];
 	for (const outcome of outcomes) {
@@ -1873,10 +1877,18 @@ async function collectFileDiagnosticResult(
 	try {
 		stat = fs.statSync(file);
 		if (!stat.isFile()) {
-			return { file, diagnostics: [], error: `${file}: not a file` };
+			return {
+				file,
+				diagnostics: [],
+				error: `${toDisplayPath(file)}: not a file`,
+			};
 		}
 	} catch {
-		return { file, diagnostics: [], error: `${file}: path not found` };
+		return {
+			file,
+			diagnostics: [],
+			error: `${toDisplayPath(file)}: path not found`,
+		};
 	}
 
 	// #4638: one resolution per file, shared by the fresh touch below and the
@@ -3123,9 +3135,8 @@ async function expandPathsToFiles(
 		// held files and is not an empty answer.
 		if (collected.eligible === 0) directoriesWithoutFiles.push(directory);
 		for (const file of collected.files) {
-			const key = normalizeMapKey(file);
-			seenFileKeys.add(key);
-			files.push(key);
+			seenFileKeys.add(normalizeMapKey(file));
+			files.push(file);
 		}
 	}
 	if (capped) {
@@ -3227,7 +3238,7 @@ async function runBatchFileDiagnostics(
 	}
 	if (fileErrors.length > 0) lines.push("", "File errors:", ...fileErrors);
 	const outcomeDetails: BatchOutcomeDetail[] = results.map((result) => ({
-		file: result.file,
+		file: normalizeMapKey(result.file),
 		outcome: result.outcome!,
 		reason: batchOutcomeReason(result),
 	}));
@@ -3318,7 +3329,7 @@ async function runBatchFileDiagnostics(
 			unconfirmedFiles: unconfirmed,
 			timedOutFiles: timedOut > 0 ? timedOut : undefined,
 			outcomes: results.map((result) => ({
-				file: result.file,
+				file: normalizeMapKey(result.file),
 				outcome: result.outcome,
 				reason: batchOutcomeReason(result),
 				primaryDiagnosticsCount: result.diagnostics.filter(
@@ -3426,7 +3437,7 @@ function describeDirectoriesWithoutFiles(directories: string[]): {
 	const more = directories.length - listed.length;
 	return {
 		listed,
-		text: `No supported source files found in: ${listed.join(", ")}${more > 0 ? ` (+${more} more)` : ""}`,
+		text: `No supported source files found in: ${listed.map(toDisplayPath).join(", ")}${more > 0 ? ` (+${more} more)` : ""}`,
 	};
 }
 
@@ -3486,13 +3497,13 @@ async function runDirectoryDiagnostics(
 	);
 	const suppressedLine = dispositionSuppressedLine(dispositionSuppressed);
 	const outcomeDetails: BatchOutcomeDetail[] = results.map((result) => ({
-		file: result.file,
+		file: normalizeMapKey(result.file),
 		outcome: result.outcome!,
 		reason: batchOutcomeReason(result),
 	}));
 	const auxiliaryOnlyLine = auxiliaryOnlyFindingsLine(results);
 	const tooLargeLines = renderBatchOutcomeLines(outcomeDetails, (file) =>
-		path.relative(absPath, file),
+		toDisplayPath(path.relative(absPath, file)),
 	);
 
 	const withheldDirectory = mergeWithheld(

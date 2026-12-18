@@ -23,7 +23,8 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
-import { toPosix } from "../../clients/path-utils.js";
+import { toDisplayPath, toPosix } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { removeTempDirSync } from "./test-utils.js";
 import { useConfigPath } from "../support/global-config.js";
 
@@ -192,22 +193,27 @@ describe("global config location resolution", () => {
 		const realAgentDir = process.env.PI_CODING_AGENT_DIR;
 		resetGlobalConfigLocationCache();
 
-		loadPiLensGlobalConfig();
-		loadPiLensGlobalConfig();
+		withPlatform("win32", () => {
+			loadPiLensGlobalConfig();
+			loadPiLensGlobalConfig();
+		});
+		const shownGlobalConfig = withPlatform("win32", () =>
+			toDisplayPath(globalConfigPath),
+		);
 
 		const group = getDegradationSummary().find(
 			(candidate) => candidate.kind === "config-location-shadowed",
 		);
 		expect(group?.count).toBe(1);
 		// The ledger keeps the first 200 characters of a field, so the expected
-		// values are the stored forms (#6040). The subject is the posix path
-		// identity; the user-facing reason may render it natively, so fold the
-		// spelling before comparing.
+		// values are the stored forms (#6040). The subject is the internal posix
+		// path identity; the reason is display text rendered natively through
+		// toDisplayPath (#6336), so it keeps native separators.
 		expect(group?.latestReasons[0]?.subject).toBe(
 			truncateForLedger(toPosix(legacyPath)),
 		);
-		expect(toPosix(group?.latestReasons[0]?.reason ?? "")).toContain(
-			truncateForLedger(`shadowed global config ${toPosix(globalConfigPath)}`),
+		expect(group?.latestReasons[0]?.reason).toContain(
+			truncateForLedger(`shadowed global config ${shownGlobalConfig}`),
 		);
 		expect(fs.existsSync(path.join(maintainerHome, ".pi-lens"))).toBe(
 			realHomeConfigBefore,
@@ -247,9 +253,9 @@ describe("global config location resolution", () => {
 				),
 			),
 		);
-		expect(toPosix(group?.latestReasons[0]?.reason ?? "")).toContain(
+		expect(group?.latestReasons[0]?.reason).toContain(
 			truncateForLedger(
-				`shadowed global config ${toPosix(fs.realpathSync(path.join(realAgent, "extensions", "pi-lens.json")))}`,
+				`shadowed global config ${toDisplayPath(fs.realpathSync(path.join(realAgent, "extensions", "pi-lens.json")))}`,
 			),
 		);
 		expect(group?.latestReasons[0]?.reason).not.toContain("home-alias");

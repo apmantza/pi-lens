@@ -16,11 +16,18 @@ import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import {
+	normalizeMapKey,
+	toDisplayPath,
+	toPosix,
+} from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
+import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
 
 type ToolResult = {
 	isError?: boolean;
@@ -135,9 +142,11 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			expect(result.details.mode).toBe("batch");
 			expect(result.details.filesChecked).toBe(3);
 			expect(result.details.outcomeCounts?.failed).toBe(0);
-			expect(findingFiles(result)).toEqual([bad, nestedBad].sort());
+			expect(findingFiles(result)).toEqual(
+				[toPosix(bad), toPosix(nestedBad)].sort(),
+			);
 			// A sibling outside the requested directory is not scanned.
-			expect(checkedFiles(result)).not.toContain(sibling);
+			expect(checkedFiles(result).map(toPosix)).not.toContain(toPosix(sibling));
 			// The pre-fix under-scan: the directory itself was "checked" and
 			// rejected, and its subtree was never reached.
 			expect(text(result)).not.toContain("not a file");
@@ -170,7 +179,9 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 
 			expect(result.details.filesChecked).toBe(2);
 			expect(result.details.outcomeCounts?.failed).toBe(0);
-			expect(findingFiles(result)).toEqual([inDir, outside].sort());
+			expect(findingFiles(result)).toEqual(
+				[toPosix(inDir), toPosix(outside)].sort(),
+			);
 		} finally {
 			env.cleanup();
 		}
@@ -191,8 +202,10 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			});
 
 			expect(result.details.outcomeCounts?.failed).toBe(0);
-			expect(checkedFiles(result)).toEqual([app]);
-			expect(checkedFiles(result)).not.toContain(vendored);
+			expect(checkedFiles(result).map(toPosix)).toEqual([toPosix(app)]);
+			expect(checkedFiles(result).map(toPosix)).not.toContain(
+				toPosix(vendored),
+			);
 
 			// Naming the excluded directory ITSELF is the owner's existing rule —
 			// the walker never ignore-tests its own root, the same "an explicitly
@@ -203,7 +216,7 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 				paths: [path.join(ws, "node_modules", "pkg")],
 				severity: "all",
 			});
-			expect(checkedFiles(namedRoot)).toEqual([vendored]);
+			expect(checkedFiles(namedRoot).map(toPosix)).toEqual([toPosix(vendored)]);
 		} finally {
 			env.cleanup();
 		}
@@ -257,15 +270,19 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			const missing = path.join(ws, "gone.ts");
 			const service = makeService([]);
 
-			const result = await runTool(service, ws, {
-				source: "lsp",
-				paths: [missing],
-				severity: "all",
-			});
+			await withPlatform("win32", async () => {
+				const result = await runTool(service, ws, {
+					source: "lsp",
+					paths: [missing],
+					severity: "all",
+				});
 
-			expect(result.details.filesChecked).toBe(1);
-			expect(result.details.outcomeCounts?.failed).toBe(1);
-			expect(text(result)).toContain(`${missing}: path not found`);
+				expect(result.details.filesChecked).toBe(1);
+				expect(result.details.outcomeCounts?.failed).toBe(1);
+				expect(text(result)).toContain(
+					`${toDisplayPath(missing)}: path not found`,
+				);
+			});
 		} finally {
 			env.cleanup();
 		}
@@ -340,7 +357,9 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			expect(result.details.filesChecked).toBe(100);
 			expect(result.details.capped).toBe(true);
 			expect(
-				checkedFiles(result).filter((file) => file.startsWith(dir)),
+				checkedFiles(result)
+					.map(toPosix)
+					.filter((file) => file.startsWith(toPosix(dir))),
 			).toHaveLength(1);
 			expect(text(result)).toContain("(capped at 100)");
 		} finally {
@@ -379,6 +398,169 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 		}
 	});
 
+	it("hands the raw scan path to the server while recording its normalized map key", async () => {
+		const env = setupTestEnvironment("pi-lens-3965-raw-scan-");
+		const ws = env.tmpDir;
+		try {
+			// POSIX permits a backslash in a filename; Windows uses the native
+			// separator, so the raw scan path differs from the normalized key there
+			// too.
+			const name = path.sep === "\\" ? "raw-scan.ts" : "odd\\raw-scan.ts";
+			const dir = path.join(ws, "src");
+			const file = path.join(dir, name);
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(file, "const value: number = 'bad';\n");
+			const touched: string[] = [];
+			const touchFile = vi.fn(async (filePath: string) => {
+				touched.push(filePath);
+				return {
+					diags: [
+						{
+							severity: 1 as const,
+							message: "finding in raw scan",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 1 },
+							},
+							source: "ts",
+							serverId: "typescript",
+						},
+					],
+					confirmation: "confirmed" as const,
+				};
+			});
+			const service = makeLspServiceDouble({
+				touchFile,
+				getDiagnostics: vi.fn(async () => []),
+				getDiagnosticsHealth: vi.fn(() => undefined),
+				getCapabilitySnapshots: vi.fn(async () => []),
+			});
+			await withPlatform("win32", async () => {
+				const result = await runTool(service, ws, {
+					source: "lsp",
+					paths: [dir],
+					severity: "all",
+				});
+				expect(result.details.outcomeCounts?.failed).toBe(0);
+				expect(touched).toEqual([file]);
+				expect(findingFiles(result)).toEqual([normalizeMapKey(file)]);
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("renders a batch too-large outcome under its native display path and normalized record key", async () => {
+		const env = setupTestEnvironment("pi-lens-3965-batch-too-large-");
+		const ws = env.tmpDir;
+		try {
+			const name = path.sep === "\\" ? "huge.ts" : "odd\\huge.ts";
+			const dir = path.join(ws, "src");
+			const file = path.join(dir, name);
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(
+				file,
+				`${"x".repeat(RUNTIME_CONFIG.pipeline.lspMaxFileBytes + 1)}\n`,
+			);
+			const service = makeService([]);
+			const tooLargeLine = (result: ToolResult) =>
+				text(result)
+					.split("\n")
+					.find((line) =>
+						line.includes(": file too large for LSP diagnostics"),
+					);
+			await withPlatform("win32", async () => {
+				const result = await runTool(service, ws, {
+					source: "lsp",
+					paths: [dir],
+					severity: "all",
+				});
+				expect(result.details.outcomeCounts?.too_large).toBe(1);
+				expect(result.details.outcomes).toEqual([
+					expect.objectContaining({
+						file: normalizeMapKey(file),
+						outcome: "too_large",
+					}),
+				]);
+				const line = tooLargeLine(result);
+				expect(line).toContain(
+					`${toDisplayPath(normalizeMapKey(file))}: file too large for LSP diagnostics`,
+				);
+				expect(line).not.toContain("/");
+			});
+			// The render source stays the normalized record key on the host
+			// platform too, so reverting that key to the raw scan path reds here.
+			const hostResult = await runTool(service, ws, {
+				source: "lsp",
+				paths: [dir],
+				severity: "all",
+			});
+			expect(tooLargeLine(hostResult)).toContain(
+				`${toDisplayPath(normalizeMapKey(file))}: file too large for LSP diagnostics`,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("records a scalar directory too-large outcome under its normalized POSIX key", async () => {
+		const env = setupTestEnvironment("pi-lens-3965-dir-too-large-");
+		const ws = env.tmpDir;
+		try {
+			const name = path.sep === "\\" ? "huge.ts" : "odd\\huge.ts";
+			const dir = path.join(ws, "src");
+			const file = path.join(dir, name);
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(
+				file,
+				`${"x".repeat(RUNTIME_CONFIG.pipeline.lspMaxFileBytes + 1)}\n`,
+			);
+			const service = makeService([]);
+			await withPlatform("win32", async () => {
+				const result = await runTool(service, ws, {
+					source: "lsp",
+					path: dir,
+					severity: "all",
+				});
+				expect(result.details.outcomeCounts?.too_large).toBe(1);
+				expect(result.details.outcomes).toEqual([
+					expect.objectContaining({
+						file: normalizeMapKey(file),
+						outcome: "too_large",
+					}),
+				]);
+				expect(text(result)).toContain(
+					`${toDisplayPath(path.relative(normalizeMapKey(dir), normalizeMapKey(file)))}: file too large for LSP diagnostics`,
+				);
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("drops a directory file already named explicitly when the spellings differ", async () => {
+		const env = setupTestEnvironment("pi-lens-3965-key-overlap-");
+		const ws = env.tmpDir;
+		try {
+			const name = path.sep === "\\" ? "dup.ts" : "odd\\dup.ts";
+			const dir = path.join(ws, "src");
+			const file = path.join(dir, name);
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(file, "const value: number = 'bad';\n");
+			const service = makeService([file]);
+			await withPlatform("win32", async () => {
+				const result = await runTool(service, ws, {
+					source: "lsp",
+					paths: [dir, file],
+					severity: "all",
+				});
+				expect(result.details.filesChecked).toBe(1);
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("keeps explicit duplicate entries and checks an overlapping file once", async () => {
 		const env = setupTestEnvironment("pi-lens-3965-overlap-");
 		const ws = env.tmpDir;
@@ -401,10 +583,12 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			});
 			expect(overlap.details.filesChecked).toBe(2);
 			expect(overlap.details.outcomeCounts?.failed).toBe(0);
-			expect(checkedFiles(overlap).filter((file) => file === bad)).toHaveLength(
-				1,
-			);
-			expect(findingFiles(overlap)).toEqual([bad]);
+			expect(
+				checkedFiles(overlap)
+					.map(toPosix)
+					.filter((file) => file === toPosix(bad)),
+			).toHaveLength(1);
+			expect(findingFiles(overlap)).toEqual([toPosix(bad)]);
 		} finally {
 			env.cleanup();
 		}
@@ -426,7 +610,7 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			});
 
 			expect(result.details.filesChecked).toBe(1);
-			expect(findingFiles(result)).toEqual([py]);
+			expect(findingFiles(result)).toEqual([toPosix(py)]);
 		} finally {
 			env.cleanup();
 		}
@@ -453,11 +637,11 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			});
 
 			expect(result.details.filesChecked).toBe(1);
-			expect(result.details.directoriesWithoutFiles).toEqual([empty]);
+			expect(result.details.directoriesWithoutFiles).toEqual([toPosix(empty)]);
 			expect(text(result)).toContain(
 				`No supported source files found in: ${empty}`,
 			);
-			expect(findingFiles(result)).toEqual([bad]);
+			expect(findingFiles(result)).toEqual([toPosix(bad)]);
 
 			// Bounded: five named, the rest counted, one line.
 			const manyEmpty = Array.from({ length: 6 }, (_, index) => {
