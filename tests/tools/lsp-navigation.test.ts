@@ -32,7 +32,7 @@ import {
 	getRecentLoggedPhases,
 } from "../../clients/latency-logger.js";
 import { hashDiagnosticContent } from "../../clients/lsp/diagnostic-binding.js";
-import { normalizeMapKey } from "../../clients/path-utils.js";
+import { normalizeMapKey, toDisplayPath } from "../../clients/path-utils.js";
 import { readChangesSince } from "../../clients/project-changes.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { isJsonCell } from "../../tools/render-compact.js";
@@ -3021,7 +3021,7 @@ describe("lsp_navigation default text view", () => {
 			line: 1,
 			character: 1,
 		});
-		expect(text).toBe("tools/lsp-navigation-text.ts:1:1");
+		expect(text).toBe(`${toDisplayPath("tools/lsp-navigation-text.ts")}:1:1`);
 	});
 
 	it("builds one display resolver per render and retains none", () => {

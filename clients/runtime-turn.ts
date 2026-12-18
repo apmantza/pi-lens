@@ -47,7 +47,12 @@ import {
 } from "./turn-end-deliveries.js";
 import { cascadeSettleWaitMs } from "./cascade-budget.js";
 import { logCascade } from "./cascade-logger.js";
-import { isUnderDir, normalizeMapKey, pathsEqual } from "./path-utils.js";
+import {
+	isUnderDir,
+	normalizeMapKey,
+	pathsEqual,
+	toDisplayPath,
+} from "./path-utils.js";
 import { TEST_RUNNER_MAX_PERSISTED_TARGETS } from "./deferred-test-targets.js";
 import { beginTurnDeferrals, commitTestRunRecord } from "./test-run-record.js";
 import { compareOrdinal } from "./string-utils.js";
@@ -2155,7 +2160,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		if (!hasEntries(advisoryKept)) continue;
 		const lines = advisoryKept.map(
 			(finding) =>
-				`  ${displayPath}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`,
+				`  ${toDisplayPath(displayPath)}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`,
 		);
 		// #1616 suppressed-bucket rule: a delivery that still has something to
 		// say states what it dropped, once per delivery.
@@ -2363,11 +2368,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// indented so `clients/git-guard.ts` parses it as section body. Built
 		// from the rows the policy kept (#5788 round 3 R3-3): a row the agent
 		// marked is out of the block, so it is out of the note too.
-		const note = unconfirmedBlockerNote(policy.keptDiagnostics, displayPath, {
+		const shownPath = toDisplayPath(displayPath);
+		const note = unconfirmedBlockerNote(policy.keptDiagnostics, shownPath, {
 			on: "its latest write",
 			host,
 		});
-		const replayPart = `Unresolved from this turn — ${displayPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`;
+		const replayPart = `Unresolved from this turn — ${shownPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`;
 		// @delivery-surface: runtime-turn:unresolved-inline-blocker
 		blockerParts.push(replayPart);
 		// #4617: the replay is about this file, which a no-write turn did not
@@ -2384,7 +2390,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				fullDeliveries: runtime.blockers.peekBlockerFullDeliveryCount(bPath),
 			}).shown === "collapse"
 		)
-			cappedBlockerText.set(replayPart, cappedBlockerLine(displayPath));
+			cappedBlockerText.set(replayPart, cappedBlockerLine(shownPath));
 	};
 
 	// Re-surface inline blockers from this turn that the agent didn't fix.
@@ -2445,7 +2451,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				retirementNote = driftCapNote(runtime.blockers, bPath, driftAxis);
 			}
 			const advisoryPart =
-				`${STALE_LINE_MARKER} ${displayPath}${suppressedByDispositionNote(policy.suppressed)}:\n${degraded.body}` +
+				`${STALE_LINE_MARKER} ${toDisplayPath(displayPath)}${suppressedByDispositionNote(policy.suppressed)}:\n${degraded.body}` +
 				(retirementNote ? `\n${retirementNote}` : "");
 			// @delivery-surface: runtime-turn:unresolved-inline-blocker
 			advisoryParts.push(advisoryPart);
@@ -2880,7 +2886,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				const testLines = testSuggestions
 					.slice(0, 5)
 					.map(
-						(s) => `  ${toRunnerDisplayPath(cwd, s.testFile)} (${s.runner})`,
+						(s) =>
+							`  ${toDisplayPath(toRunnerDisplayPath(cwd, s.testFile))} (${s.runner})`,
 					);
 				let testSection = `🧪 Likely tests for affected neighbors:\n${testLines.join("\n")}`;
 				if (testSuggestions.length > 5) {
@@ -3072,7 +3079,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			.reverse()
 			.map(
 				(pending) =>
-					`  • ${toRunnerDisplayPath(cwd, pending.entry.filePath)}: ${pending.errors} error(s) unresolved (${pendingAge(pending.entry.checkedAt)})`,
+					`  • ${toDisplayPath(toRunnerDisplayPath(cwd, pending.entry.filePath))}: ${pending.errors} error(s) unresolved (${pendingAge(pending.entry.checkedAt)})`,
 			);
 		unresolvedShown = lines.length;
 		const more = unresolvedNeighbors.length - lines.length;
@@ -3087,7 +3094,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	if (changedShown.length > 0) {
 		const lines = changedShown.map(
 			(entry) =>
-				`  • ${toRunnerDisplayPath(cwd, entry.filePath)}: ${entry.errorCount} error(s) changed since checked (${pendingAge(entry.checkedAt)}), not re-checked`,
+				`  • ${toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath))}: ${entry.errorCount} error(s) changed since checked (${pendingAge(entry.checkedAt)}), not re-checked`,
 		);
 		const more = changedNeighbors.length - changedShown.length;
 		if (more > 0) lines.push(`  ... and ${more} more neighbor file(s)`);
@@ -3242,7 +3249,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			for (const r of runs) {
 				const detail = r.indeterminate?.detail ?? frame.fallbackDetail(r);
 				const files = byDetail.get(detail) ?? [];
-				const display = toRunnerDisplayPath(cwd, r.filePath);
+				const display = toDisplayPath(toRunnerDisplayPath(cwd, r.filePath));
 				files.push(display);
 				runPathOf.set(display, r.filePath);
 				byDetail.set(detail, files);
@@ -3488,8 +3495,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						raw: new Map<string, string>(),
 					};
 					bucket.waitMs = Math.max(bucket.waitMs, group.waitMs);
-					const primaryDisplay = toRunnerDisplayPath(cwd, run.filePath);
-					const neighborDisplay = toRunnerDisplayPath(cwd, neighborPath);
+					const primaryDisplay = toDisplayPath(
+						toRunnerDisplayPath(cwd, run.filePath),
+					);
+					const neighborDisplay = toDisplayPath(
+						toRunnerDisplayPath(cwd, neighborPath),
+					);
 					bucket.primaries.add(primaryDisplay);
 					bucket.paths.set(nk, neighborDisplay);
 					bucket.raw.set(primaryDisplay, run.filePath);
@@ -3764,7 +3775,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// relative to the session.
 			const displayPath = (issue: KnipIssue): string =>
 				issue.file
-					? toRunnerDisplayPath(cwd, resolveRunnerPath(scanRoot, issue.file))
+					? toDisplayPath(
+							toRunnerDisplayPath(cwd, resolveRunnerPath(scanRoot, issue.file)),
+						)
 					: "(unknown)";
 
 			const blockerIssues = knipDeliverable.kept.filter(

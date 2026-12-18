@@ -33,6 +33,7 @@
 import { SYMBOL_KIND_NAMES } from "../clients/lsp-document-symbols.js";
 import {
 	createProjectRelativePathResolver,
+	toDisplayPath,
 	uriToDiskPath,
 } from "../clients/path-utils.js";
 import { SEVERITY_NAMES } from "./lsp-diagnostics.js";
@@ -95,7 +96,7 @@ type Display = {
 function createDisplay(cwd: string): Display {
 	const resolveDisplay = createProjectRelativePathResolver(cwd);
 	const file = (filePath: string): string =>
-		resolveDisplay(filePath) || filePath;
+		toDisplayPath(resolveDisplay(filePath) || filePath);
 	return { file, uri: (uri: string) => file(uriToDiskPath(uri)) };
 }
 

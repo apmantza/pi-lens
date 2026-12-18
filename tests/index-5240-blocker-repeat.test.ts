@@ -18,6 +18,7 @@
  */
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { toPosix } from "../clients/path-utils.js";
 import { MAX_RETAINED_ENTRIES } from "../clients/context-injection-ledger.js";
 import {
 	AUTOMATION_FRAMING,
@@ -441,7 +442,9 @@ describe.each([
 				const rows = await cappedRows(handle, rowsBefore);
 				expect(rows).toHaveLength(1);
 				expect(rows[0]?.count).toBe(1);
-				expect(String(rows[0]?.subject)).toContain(path.join("src", "bad.ts"));
+				expect(String(rows[0]?.subject)).toContain(
+					toPosix(path.join("src", "bad.ts")),
+				);
 				expect(handle.errors).toEqual([]);
 			},
 			LONG_SESSION_TIMEOUT_MS,
@@ -571,7 +574,9 @@ describe.each([
 				await run(handle, 10);
 				const rows = await cappedRows(handle, rowsBefore);
 				expect(rows).toHaveLength(1);
-				expect(String(rows[0]?.subject)).toContain(path.join("src", "bad.ts"));
+				expect(String(rows[0]?.subject)).toContain(
+					toPosix(path.join("src", "bad.ts")),
+				);
 				expect(handle.errors).toEqual([]);
 			},
 			LONG_SESSION_TIMEOUT_MS,
@@ -626,7 +631,7 @@ describe.each([
 				// record of the session, so a marked blocker (policy-suppressed) at its
 				// 3rd delivery was counted collapsed and wrote a cap row for a blocker
 				// the agent is no longer told about.
-				const bad = path.join("src", "bad.ts");
+				const bad = toPosix(path.join("src", "bad.ts"));
 				const { handle } = await openCell(
 					`capmarkrow-${tag}`,
 					flags,
