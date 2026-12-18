@@ -527,7 +527,11 @@ async function probeFixture(fx, entry, bound) {
 		connection.sendNotification = (method, params) =>
 			trackSend(method, () => rawNotify(method, params));
 		connection.sendRequest = (method, params, token) =>
-			trackSend(method, () => rawRequest(method, params, token));
+			trackSend(method, () =>
+				token === undefined
+					? rawRequest(method, params)
+					: rawRequest(method, params, token),
+			);
 		const pause = { wait: waitMs, drain: drainMs };
 		// #6279 slice 2: what the server declared decides the save's text, the
 		// ranged step and the symbols request. zizmor registers its didSave
@@ -589,6 +593,7 @@ async function probeFixture(fx, entry, bound) {
 		const plan = sendPlan(sequence);
 		for (const step of plan) {
 			const { method, version, text, range, after } = step;
+			const pullAfterStep = step.pullsAfter !== false;
 			if (step.incremental && !incremental) continue;
 			if (method === "textDocument/didSave") await save(text);
 			else
@@ -608,12 +613,13 @@ async function probeFixture(fx, entry, bound) {
 					.sendRequest("textDocument/documentSymbol", { textDocument: { uri } })
 					.catch(() => {});
 			if (
-				method === "textDocument/didOpen" ||
-				method === "textDocument/didChange"
+				pullAfterStep &&
+				(method === "textDocument/didOpen" ||
+					method === "textDocument/didChange")
 			)
 				await pullProbe.pullDocument(uri);
 			for (const pauseName of after) await bound.sleep(pause[pauseName]);
-			await pullProbe.repullOnRefresh(uri);
+			if (pullAfterStep) await pullProbe.repullOnRefresh(uri);
 		}
 		// #6279 slice 3, CANCEL_REQUEST: a documentSymbol request cancelled as
 		// it goes; its response, if any, is read off the wire up to shutdown.

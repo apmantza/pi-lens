@@ -491,6 +491,8 @@ export interface SendStep {
 	saveAfter?: true;
 	/** A documentSymbol request follows, where the server provides one. */
 	symbols?: true;
+	/** #6247 S3 B9: false on the burst's older change, which defers pulls. */
+	pullsAfter?: boolean;
 }
 export function sendPlan(sequence: ProbeSequence): SendStep[];
 export function lastSentText(plan: SendStep[], incremental: boolean): string;
