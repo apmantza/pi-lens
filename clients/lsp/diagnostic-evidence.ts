@@ -550,7 +550,6 @@ export interface StoredAnswerStamp {
 	readonly kind: "versionless" | "versioned";
 	readonly pairedSend?: number;
 	readonly unattributed: boolean;
-	readonly version?: number;
 }
 
 export interface PathSendLedger {
@@ -1323,7 +1322,6 @@ export function storePushAnswer(
 		} else {
 			ledger.storedAnswer = {
 				kind: "versioned",
-				version: docVersion,
 				unattributed: false,
 			};
 		}
