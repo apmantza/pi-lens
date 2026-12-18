@@ -97,6 +97,7 @@ import {
 	splitRules,
 	syncKind,
 	tallyCells,
+	trackConnectionRequests,
 	visitFixtures,
 	watchedControlWindowMs,
 	wireRow,
@@ -513,7 +514,6 @@ async function probeFixture(fx, entry, bound) {
 		});
 		const { connection } = client;
 		const rawNotify = connection.sendNotification.bind(connection);
-		const rawRequest = connection.sendRequest.bind(connection);
 		const trackSend = (method, run) => {
 			lastDriverSend = method;
 			try {
@@ -525,8 +525,7 @@ async function probeFixture(fx, entry, bound) {
 		};
 		connection.sendNotification = (method, params) =>
 			trackSend(method, () => rawNotify(method, params));
-		connection.sendRequest = (method, params, token) =>
-			trackSend(method, () => rawRequest(method, params, token));
+		trackConnectionRequests(connection, trackSend);
 		const pause = { wait: waitMs, drain: drainMs };
 		// #6279 slice 2: what the server declared decides the save's text, the
 		// ranged step and the symbols request. zizmor registers its didSave
