@@ -203,6 +203,14 @@ import {
 } from "../path-utils.js";
 import { LspRequestTimeoutError } from "./request-timeout-error.js";
 import { writeLspCrashStack } from "./crash-output.js";
+import {
+	createWireObserver,
+	finishWireObserver,
+	markOutboundRequestOutcome,
+	observeConnection,
+	observeMessageReader,
+	observeMessageWriter,
+} from "./wire-observability.js";
 
 // Opt-in publishDiagnostics trace (PILENS_PUB_DEBUG=1) — read once, negligible
 // hot-path cost. Surfaces each server's publish behavior (version + count) to
@@ -1946,6 +1954,7 @@ function disposeClientConnection(state: LSPClientState): void {
 	// above, means a crash that never re-attaches still frees its retained
 	// text instead of pinning it for the rest of the process lifetime.
 	activeLspClientSet().delete(state);
+	finishWireObserver(state.connection);
 	try {
 		state.connection.dispose();
 	} catch {
@@ -4430,6 +4439,14 @@ async function requestPullWithRetrigger<T>(args: {
 			if (awaited === PULL_ABORTED) return { status: "aborted", attempt };
 			report = awaited as T | undefined;
 		} catch (error) {
+			if (isPullTimeoutError(error, effectiveTimeoutMs)) {
+				// #6322: the pull's own deadline is a timed-out wire request.
+				markOutboundRequestOutcome(
+					args.state.connection,
+					requestPromise,
+					"timed-out",
+				);
+			}
 			// none: the caller records the failed pull through `recordPullFailure`;
 			// returning the error lets it read timeout telemetry and settlement.
 			return { status: "failed", attempt, error };
@@ -8615,9 +8632,18 @@ export async function createLSPClient(options: {
 	const reader = new StreamMessageReader(lspProcess.stdout);
 	// #5169: no onPartialMessage consumer; prevent the ref’d timer from arming.
 	reader.partialMessageTimeout = 0;
-	const connection = createMessageConnection(
-		reader,
-		new StreamMessageWriter(lspProcess.stdin),
+	// #6322: one bounded wire observer wraps every inbound/outbound JSON-RPC
+	// message at the connection seam; no handler writes its own counter.
+	const wireObserver = createWireObserver({ serverId, root });
+	const connection = observeConnection(
+		createMessageConnection(
+			observeMessageReader(reader, wireObserver),
+			observeMessageWriter(
+				new StreamMessageWriter(lspProcess.stdin),
+				wireObserver,
+			),
+		),
+		wireObserver,
 	);
 	attachWireTap(connection, { serverId, root });
 
@@ -9773,6 +9799,13 @@ async function safeSendRequest<T>(
 				const sent = Promise.resolve(send());
 				const reply = await Promise.race([sent, released]);
 				if (reply === RELEASED_ON_ABORT || reply === RELEASED_ON_TIMEOUT) {
+					// #6322: the wire observer records our own deadline decision on
+					// this request, not a per-handler counter.
+					markOutboundRequestOutcome(
+						connection,
+						sent,
+						reply === RELEASED_ON_TIMEOUT ? "timed-out" : "cancelled",
+					);
 					// The abandoned request may still settle (a server that ignores the
 					// cancel, or answers it): observe it so its rejection is never
 					// unhandled, and tell the caller's hook about a late timeout answer.

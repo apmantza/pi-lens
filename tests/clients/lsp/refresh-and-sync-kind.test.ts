@@ -2015,6 +2015,61 @@ describe("createWorkspaceDiagnosticsCacheContext.lookup() honors a mid-sweep cle
 // real wire shape of the resulting `didChange` — proof the negotiation seam
 // itself, not just `buildContentChanges` in isolation, drives production.
 describe("negotiateSyncKind through the real createLSPClient init path (#1669 review F5)", () => {
+	it("counts an inbound workspace/diagnostic/refresh and the re-pull's outbound outcome", async () => {
+		const proc = await spawnFakeLspServer({
+			cwd: process.cwd(),
+			env: {
+				...process.env,
+				FAKE_LSP_REFRESH_ON_OPEN: "1",
+			},
+		});
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-wire-count-"));
+		const filePath = path.join(root, "app.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		const client = await createLSPClient({
+			serverId: "fake-refresh-wire",
+			process: proc,
+			root,
+		});
+		type WireSummary = {
+			methods: Record<string, Record<string, number>>;
+		};
+		const summaryOf = (): WireSummary | undefined => {
+			const getter = (
+				client.connection as unknown as Record<
+					symbol,
+					(() => WireSummary) | undefined
+				>
+			)[Symbol.for("pi-lens.lsp-wire-summary")];
+			return getter?.();
+		};
+		try {
+			await client.notify.open(filePath, "const x = 1;\n", "typescript");
+			await vi.waitFor(
+				() => {
+					const methods = summaryOf()?.methods ?? {};
+					expect(
+						methods["workspace/diagnostic/refresh"]?.[
+							"outbound.response.result"
+						],
+					).toBeGreaterThanOrEqual(1);
+					expect(
+						methods["workspace/diagnostic/refresh"]?.[
+							"inbound.request.handled"
+						],
+					).toBeGreaterThanOrEqual(1);
+					expect(
+						methods["textDocument/diagnostic"]?.["outbound.request.answered"],
+					).toBeGreaterThanOrEqual(1);
+				},
+				{ timeout: 5000 },
+			);
+		} finally {
+			await client.shutdown().catch(() => {});
+			await killProcessTree(proc.process, proc.pid).catch(() => {});
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	}, 15_000);
 	it("a server advertising Incremental sync gets a ranged didChange on the wire", async () => {
 		const proc = await spawnFakeLspServer({
 			cwd: process.cwd(),
