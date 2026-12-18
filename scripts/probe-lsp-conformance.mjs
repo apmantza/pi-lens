@@ -697,8 +697,8 @@ async function probeFixture(fx, entry, bound) {
 			})();
 			settle(hierarchy, probeRequestWindowMs(maxSpan) * 2);
 		}
-		const fo = cap.workspace?.fileOperations;
-		const fileOpPlan = fo
+		const fileOps = cap.workspace?.fileOperations;
+		const fileOpPlan = fileOps
 			? fileOperationProbePlan(cap)
 			: {
 					sends: { willRename: false, didRename: false, didCreate: false },

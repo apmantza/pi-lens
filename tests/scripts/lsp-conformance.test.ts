@@ -5864,13 +5864,13 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 				caCaps,
 			).agreement,
 		).toBe("client-fault");
-		const foCaps = {
+		const fileOpsCaps = {
 			workspace: {
 				fileOperations: { didCreate: [{ pattern: { glob: "**/*" } }] },
 			},
 		};
-		const foRows = [
-			...initRows(foCaps),
+		const fileOpsRows = [
+			...initRows(fileOpsCaps),
 			rowAt(2, "send-notification", {
 				method: "workspace/didCreateFiles",
 				params: { files: [] },
@@ -5879,8 +5879,10 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 		expect(
 			judgeRow(
 				{ id: "FILE_OPERATION_NOTICES", kind: "spec" },
-				classifyFileOperationNotices(foRows, { capabilities: foCaps }),
-				foCaps,
+				classifyFileOperationNotices(fileOpsRows, {
+					capabilities: fileOpsCaps,
+				}),
+				fileOpsCaps,
 			).agreement,
 		).toBe("client-fault");
 		const execCaps = { executeCommandProvider: { commands: ["a"] } };
