@@ -84,6 +84,7 @@ import {
 	MATRIX_SCHEMA,
 	probePosition,
 	probeRequestWindowMs,
+	renameProbePosition,
 	probeSequence,
 	renderSummary,
 	runGracefulShutdown,
@@ -632,6 +633,27 @@ async function probeFixture(fx, entry, bound) {
 				),
 			);
 		const pos = probePosition(lastSentText(plan, incremental));
+		// #6247 slice S8: where the server supports prepareRename, ask whether
+		// the position is renameable and use its range start for the rename.
+		let renamePos = pos;
+		if (
+			provider(cap.renameProvider) &&
+			typeof cap.renameProvider === "object" &&
+			cap.renameProvider.prepareProvider === true
+		) {
+			let prepared;
+			const prep = connection
+				.sendRequest("textDocument/prepareRename", {
+					textDocument: { uri },
+					position: pos,
+				})
+				.then((result) => {
+					prepared = result;
+				})
+				.catch(() => {});
+			await settleWithin(prep, probeWindowMs);
+			renamePos = renameProbePosition(prepared, pos);
+		}
 		const req = (method, params) => {
 			const p = connection.sendRequest(method, params).catch(() => {});
 			settle(p);
@@ -661,14 +683,19 @@ async function probeFixture(fx, entry, bound) {
 		if (provider(cap.documentSymbolProvider))
 			req("textDocument/documentSymbol", { textDocument: { uri } });
 		if (provider(cap.workspaceSymbolProvider))
-			req("workspace/symbol", {
-				query: path.basename(absFile, path.extname(absFile)),
-			});
+			settle(
+				connection
+					.sendRequest("workspace/symbol", {
+						query: path.basename(absFile, path.extname(absFile)),
+					})
+					.catch(() => {}),
+				probeWindowMs * 2,
+			);
 		if (provider(cap.renameProvider))
 			req("textDocument/rename", {
 				textDocument: { uri },
-				position: pos,
-				newName: "conformanceProbeRename",
+				position: renamePos,
+				newName: "conformance_probe_rename",
 			});
 		if (provider(cap.codeActionProvider))
 			settle(client.codeAction(absFile, 0, 0, 0, 1).catch(() => undefined));

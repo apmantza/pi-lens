@@ -68,6 +68,7 @@ export interface WireRow {
 	resultShape?: Record<string, unknown>;
 	resultEdit?: Record<string, unknown>;
 	errorCode?: number;
+	errorMessage?: string;
 	result?: { capabilities: Record<string, unknown>; serverInfo?: unknown };
 	/** #6247: on the client's `initialize` request. */
 	declares?: {
@@ -367,6 +368,10 @@ export function probePosition(text: string): {
 	line: number;
 	character: number;
 };
+export function renameProbePosition(
+	prepareResult: unknown,
+	fallback: { line: number; character: number },
+): { line: number; character: number };
 
 export type Agreement =
 	| "conforms"

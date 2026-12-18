@@ -268,6 +268,12 @@ export function wireRow(record, { t0, workspaceUri }) {
 		});
 	if (message.error && typeof message.error.code === "number")
 		row.errorCode = message.error.code;
+	// #6247 slice S8: keep the refusal message (bounded), so a classifier can
+	// judge spec-allowed refusals instead of reading every error as a fault.
+	if (message.error && typeof message.error.message === "string")
+		row.errorMessage = message.error.message
+			.replaceAll(workspaceUri, "file:///workspace")
+			.slice(0, 300);
 	// #6279 slice 2: a ranged change (SAVE_AFTER_CHANGE_ORDER sends one), and
 	// the kind of each work-done progress report (WORKDONE_PROGRESS_READY).
 	if (
@@ -1906,20 +1912,57 @@ function cancelledRequestIds(rows) {
 }
 
 /**
- * #6247 F1: LSP 3.18 permits an error response only where its response section
- * allows a refusal. `textDocument/rename` says: "error: code and message set in
- * case when rename could not be performed for any reason. Examples include:
- * there is nothing at given `position` to rename (like a space), given symbol
- * does not support renaming by the server or the code is invalid (e.g. does not
- * compile)." RequestFailed (-32803) is the code for "A request failed but it
- * was syntactically correct, e.g the method name was known and the parameters
- * were valid." Protocol faults (-32601, -32602, -32603) are never answers.
+ * #6247 F1, slice S8: LSP 3.18 permits an error response only where its
+ * response section allows a refusal. `textDocument/rename`
+ * (#textDocument_rename) says: "error: code and message set in case when
+ * rename could not be performed for any reason. Examples include: there is
+ * nothing at given `position` to rename (like a space), given symbol does not
+ * support renaming by the server or the code is invalid (e.g. does not
+ * compile)." Its `RenameParams.newName` says: "If the given name is not valid,
+ * the request must return a ResponseError with an appropriate message set."
+ * `textDocument/prepareRename` (#textDocument_prepareRename) says: "result:
+ * PrepareRenameResult | null ... If null is returned then it is deemed that a
+ * 'textDocument/rename' request is not valid at the given position", and
+ * "error: code and message set in case the element can't be renamed."
+ *
+ * The other shape rules' response sections allow an error only "in case an
+ * exception happens during the request"; that is not a semantic refusal, so
+ * they fail closed on every error. Protocol faults are never answers.
+ *
+ * RequestFailed (-32803) stays allowed for legacy rename logs that predate
+ * the message capture; otherwise the message must match one of the spec's
+ * named refusal conditions. Anything unmatched is inconclusive, never yes.
  */
-const SPEC_ALLOWED_REFUSALS = new Map([
-	["textDocument/rename", new Set([-32803])],
+const SPEC_ALLOWED_REFUSAL_MESSAGES = new Map([
+	[
+		"textDocument/rename",
+		[
+			/\bnot (?:a )?valid name\b/i,
+			/\binvalid (?:new )?name\b/i,
+			/\b(?:nothing|no (?:symbol|identifier|element))\b.*\b(?:rename|renameable|at (?:the )?(?:given )?position)\b/i,
+			/\b(?:cannot|can't|can not|unable to|could not)\s+rename\b/i,
+			/\brename\b.*\b(?:not (?:available|possible|supported|allowed|renameable)|unsupported)\b/i,
+			/\b(?:symbol|element|position)\b.*\b(?:not renameable|not supported|does not support)\b/i,
+			/\bambiguous\b/i,
+		],
+	],
+	[
+		"textDocument/prepareRename",
+		[
+			/\b(?:nothing|no (?:symbol|identifier|element))\b/i,
+			/\b(?:cannot|can't|can not|unable to|could not)\s+(?:be )?rename/i,
+			/\bnot renameable\b/i,
+			/\brename\b.*\b(?:not (?:available|possible|supported|allowed)|unsupported)\b/i,
+		],
+	],
 ]);
-function specAllowedRefusal(method, errorCode) {
-	return SPEC_ALLOWED_REFUSALS.get(method)?.has(errorCode) === true;
+function specAllowedRefusal(method, errorCode, errorMessage) {
+	if (method === "textDocument/rename" && errorCode === -32803) return true;
+	const patterns = SPEC_ALLOWED_REFUSAL_MESSAGES.get(method);
+	return (
+		typeof errorMessage === "string" &&
+		patterns?.some((pattern) => pattern.test(errorMessage)) === true
+	);
 }
 
 /**
@@ -4160,6 +4203,28 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 	let errored = 0;
 	let refused = 0;
 	let unchecked = 0;
+	const prepareRefusalAt = (renameIndex) => {
+		const last = [...rows.entries()]
+			.reverse()
+			.find(
+				([i, r]) =>
+					i < renameIndex &&
+					clientSend(r) &&
+					r.kind === "request" &&
+					r.method === "textDocument/prepareRename",
+			);
+		if (!last) return false;
+		const [pi, preq] = last;
+		const pres = responseTo(rows, preq.id, pi);
+		if (!pres) return false;
+		if (pres.errorCode !== undefined)
+			return specAllowedRefusal(
+				"textDocument/prepareRename",
+				pres.errorCode,
+				pres.errorMessage,
+			);
+		return pres.resultNull === true;
+	};
 	for (const [i, req] of requests) {
 		const res = responseTo(rows, req.id, i);
 		if (!res) {
@@ -4167,7 +4232,11 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 			continue;
 		}
 		if (res.errorCode !== undefined) {
-			if (specAllowedRefusal(req.method, res.errorCode)) refused += 1;
+			if (
+				specAllowedRefusal(req.method, res.errorCode, res.errorMessage) ||
+				prepareRefusalAt(i)
+			)
+				refused += 1;
 			else errored += 1;
 			continue;
 		}
@@ -4210,7 +4279,8 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 			cell: "n/a",
 			raw: {
 				...raw,
-				reason: "rename refused with the spec-allowed RequestFailed (-32803)",
+				reason:
+					"rename refused at a position LSP 3.18 deems not renameable or with a spec-allowed refusal message",
 			},
 		};
 	if (checked === 0)
@@ -4596,6 +4666,17 @@ export function probePosition(text) {
 		}
 	}
 	return { line: 0, character: 0 };
+}
+
+/**
+ * #6247 slice S8: the LSP 3.18 PrepareRenameResult range.start when the server
+ * supports prepareRename and says the position is renameable, else `fallback`.
+ */
+export function renameProbePosition(prepareResult, fallback) {
+	if (!isRecord(prepareResult)) return fallback;
+	const range = isRange(prepareResult) ? prepareResult : prepareResult.range;
+	if (isRange(range)) return range.start;
+	return fallback;
 }
 
 export const PROBES = {

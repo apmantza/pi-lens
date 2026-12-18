@@ -116,6 +116,7 @@ import {
 	classifyRepublishOnChange,
 	classifySaveAfterChangeOrder,
 	probePosition,
+	renameProbePosition,
 	classifyResendIdentical,
 	classifyResourceOperationOrder,
 	classifyServerStatusReady,
@@ -5941,10 +5942,15 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 	});
 	const response = (t: number, id: number, result: unknown): WireRow =>
 		rowAt(t, "receive-response", { id, result });
-	const error = (t: number, id: number, errorCode: number): WireRow =>
+	const error = (
+		t: number,
+		id: number,
+		errorCode: number,
+		message = "x",
+	): WireRow =>
 		rowAt(t, "receive-response", {
 			id,
-			error: { code: errorCode, message: "x" },
+			error: { code: errorCode, message },
 		});
 	const range = {
 		start: { line: 0, character: 0 },
@@ -6116,7 +6122,7 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		).toMatchObject({ cell: "inconclusive", raw: { callErrored: 1 } });
 	});
 
-	it("accepts only the LSP 3.18 rename refusal RequestFailed (-32803), never as a shape answer", () => {
+	it("keeps legacy RequestFailed (-32803) rename refusals n/a and unmatched errors inconclusive", () => {
 		const caps = { renameProvider: true };
 		expect(
 			classifyRenameResult(
@@ -6150,6 +6156,92 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 				{ capabilities: caps },
 			),
 		).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+	});
+
+	it("judges a rename refusal only with prepareRename null or a spec-allowed message", () => {
+		const caps = { renameProvider: true };
+		const withPrepare = (result: unknown) => [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			response(3, 1, result),
+			request(4, 2, "textDocument/rename"),
+			error(5, 2, -32600, "rename is not available here: AmbiguousResolution"),
+		];
+		expect(
+			classifyRenameResult(withPrepare(null), { capabilities: caps }),
+		).toMatchObject({ cell: "n/a", raw: { refused: 1, errored: 0 } });
+		const prepareNullUnmatched = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			response(3, 1, null),
+			request(4, 2, "textDocument/rename"),
+			error(5, 2, -32603, "internal parser crashed"),
+		];
+		expect(
+			classifyRenameResult(prepareNullUnmatched, { capabilities: caps }),
+		).toMatchObject({ cell: "n/a", raw: { refused: 1, errored: 0 } });
+		expect(
+			classifyRenameResult(
+				[
+					...initRows(caps),
+					request(2, 1, "textDocument/rename"),
+					error(3, 1, -32602, "conformanceProbeRename is not a valid name"),
+				],
+				{ capabilities: caps },
+			),
+		).toMatchObject({ cell: "n/a", raw: { refused: 1, errored: 0 } });
+		expect(
+			classifyRenameResult(
+				[
+					...initRows(caps),
+					request(2, 1, "textDocument/rename"),
+					error(3, 1, -32603, "internal parser crashed"),
+				],
+				{ capabilities: caps },
+			),
+		).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+		const range = {
+			start: { line: 2, character: 7 },
+			end: { line: 2, character: 11 },
+		};
+		expect(renameProbePosition({ range }, { line: 0, character: 0 })).toEqual({
+			line: 2,
+			character: 7,
+		});
+		expect(renameProbePosition(range, { line: 0, character: 0 })).toEqual({
+			line: 2,
+			character: 7,
+		});
+		expect(renameProbePosition(null, { line: 0, character: 0 })).toEqual({
+			line: 0,
+			character: 0,
+		});
+		expect(
+			renameProbePosition({ defaultBehavior: true }, { line: 0, character: 0 }),
+		).toEqual({ line: 0, character: 0 });
+	});
+
+	it("wireRow keeps the refusal message, bounded and workspace-relative", () => {
+		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
+		const row = wireRow(
+			{
+				type: "receive-response",
+				timestamp: 5,
+				message: {
+					id: 1,
+					error: {
+						code: -32098,
+						message: "no feature at file:///tmp/ws/bad.tf " + "x".repeat(400),
+					},
+				},
+			},
+			opts,
+		);
+		expect(row.errorCode).toBe(-32098);
+		expect(row.errorMessage).toMatch(
+			/^no feature at file:\/\/\/workspace\/bad\.tf /,
+		);
+		expect(row.errorMessage?.length).toBe(300);
 	});
 
 	it("probePosition uses the text the server holds after skipped incremental steps", () => {
