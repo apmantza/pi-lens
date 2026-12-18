@@ -10,10 +10,11 @@ export type Cell =
 
 export const CELLS: Cell[];
 export const MATRIX_SCHEMA: number;
-export function conformanceIdleEvictMs(
+export function conformanceIdleEvictMs(perServerMs: number): number;
+export function setConformanceIdleEvictEnv(
 	perServerMs: number,
-	priorEnv?: string,
-): number;
+	env?: Record<string, string | undefined>,
+): void;
 export function probeSequence(texts: {
 	seed: string;
 	clean?: string;

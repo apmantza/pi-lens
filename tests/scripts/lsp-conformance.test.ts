@@ -143,6 +143,7 @@ import {
 	probeSequence,
 	renderSummary,
 	runGracefulShutdown,
+	setConformanceIdleEvictEnv,
 	sendPlan,
 	serverFlags,
 	serverRuleRows,
@@ -1173,24 +1174,31 @@ describe("the matrix row covers the rule list (#6247)", () => {
 	});
 
 	it("serialises the idle window in the registry's accepted integer grammar", () => {
-		expect(conformanceIdleEvictMs(90_000, undefined)).toBe(150_000);
-		const fractional = conformanceIdleEvictMs(90_000.1, undefined);
+		expect(conformanceIdleEvictMs(90_000)).toBe(150_000);
+		const fractional = conformanceIdleEvictMs(90_000.1);
 		expect(Number.isInteger(fractional)).toBe(true);
 		expect(fractional).toBeGreaterThan(90_000.1);
 		expect(String(fractional)).toMatch(/^\d+$/);
-		expect(conformanceIdleEvictMs(Number.MAX_SAFE_INTEGER, undefined)).toBe(
-			2_147_483_647,
-		);
+		expect(conformanceIdleEvictMs(Number.MAX_SAFE_INTEGER)).toBe(2_147_483_647);
 	});
 
-	it("keeps a larger valid operator idle window and ignores an invalid one", () => {
-		expect(conformanceIdleEvictMs(90_000, "200000")).toBe(200_000);
-		expect(conformanceIdleEvictMs(90_000, "200000ms")).toBe(200_000);
-		expect(conformanceIdleEvictMs(90_000, "1e9")).toBe(150_000);
-		expect(conformanceIdleEvictMs(90_000, "90000.5")).toBe(150_000);
+	it("sets the idle window env the probe applies before its dist imports", () => {
+		const key = "PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS";
+		const previous = process.env[key];
+		try {
+			process.env[key] = "90000.5";
+			setConformanceIdleEvictEnv(90_000);
+			expect(process.env[key]).toBe("150000");
+			process.env[key] = "1e9";
+			setConformanceIdleEvictEnv(90_000.1);
+			expect(process.env[key]).toBe("150001");
+		} finally {
+			if (previous === undefined) delete process.env[key];
+			else process.env[key] = previous;
+		}
 	});
 
-	it("the registry reads the serialised idle window, fractional and exponent presets included", () => {
+	it("the registry reads the serialised idle window", () => {
 		const { tmpDir, cleanup } = setupTestEnvironment(
 			"pi-lens-conformance-idle-",
 			{ rootMarker: false },
@@ -1203,17 +1211,12 @@ describe("the matrix row covers the rule list (#6247)", () => {
 				path.join(tmpDir, ".git", "HEAD"),
 				"ref: refs/heads/main\n",
 			);
-			for (const [perServerMs, prior] of [
-				[90_000.1, undefined],
-				[90_000, "1e9"],
-				[90_000, "200000ms"],
-			] as const) {
-				const expected = conformanceIdleEvictMs(perServerMs, prior);
+			for (const perServerMs of [90_000.1, 90_000] as const) {
+				const expected = conformanceIdleEvictMs(perServerMs);
 				process.env[key] = String(expected);
-				expect(
-					getLspIdleEvictMsForRoot(tmpDir),
-					`${perServerMs} ${prior}`,
-				).toBe(expected);
+				expect(getLspIdleEvictMsForRoot(tmpDir), `${perServerMs}`).toBe(
+					expected,
+				);
 			}
 		} finally {
 			if (previous === undefined) delete process.env[key];

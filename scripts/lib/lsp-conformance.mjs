@@ -55,7 +55,6 @@ export const CELLS = [
 export const MATRIX_SCHEMA = 12;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
-const IDLE_EVICT_ENV_GRAMMAR = /^(\d+)(?:\s*ms)?$/;
 
 /**
  * The idle-eviction window the probe asks the client registry for while it
@@ -65,26 +64,27 @@ const IDLE_EVICT_ENV_GRAMMAR = /^(\d+)(?:\s*ms)?$/;
  * past the per-server bound means the probe's own client is never evicted
  * mid-measurement and a real server exit still reads as a crash.
  *
- * The registry parses PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS with positiveIntEnv,
- * which accepts plain digits or a trailing `ms` and clamps at Node's largest
- * timer delay, so the computed window is serialized as an integer. A valid
- * operator value at least as large as the computed one is preserved; a
- * fractional or exponent spelling the registry would refuse is replaced.
+ * The registry parses PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS with positiveIntEnv
+ * and clamps at Node's largest timer delay, so the computed window is
+ * serialized as an integer capped at that ceiling.
  */
-export function conformanceIdleEvictMs(perServerMs, priorEnv) {
+export function conformanceIdleEvictMs(perServerMs) {
 	const perServer = Number(perServerMs);
-	const computed = Math.min(
+	return Math.min(
 		MAX_CONFORMANCE_IDLE_EVICT_MS,
 		Math.max(0, Math.ceil(perServer || 0)) + 60_000,
 	);
-	const match =
-		typeof priorEnv === "string"
-			? IDLE_EVICT_ENV_GRAMMAR.exec(priorEnv.trim())
-			: null;
-	const prior = match ? Number(match[1]) : NaN;
-	if (Number.isSafeInteger(prior) && prior > computed)
-		return Math.min(MAX_CONFORMANCE_IDLE_EVICT_MS, prior);
-	return computed;
+}
+
+/**
+ * Set the client registry's idle window for one server's measurement. The probe
+ * calls this before its first dist/ import so the registry reads this window
+ * when it schedules the ephemeral client.
+ */
+export function setConformanceIdleEvictEnv(perServerMs, env = process.env) {
+	env.PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS = String(
+		conformanceIdleEvictMs(perServerMs),
+	);
 }
 
 /**

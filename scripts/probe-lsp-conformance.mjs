@@ -74,7 +74,6 @@ import {
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
-	conformanceIdleEvictMs,
 	DECLARED,
 	driveFileOperationProbes,
 	editCommandProbe,
@@ -91,6 +90,7 @@ import {
 	saveKind,
 	sendPlan,
 	serverFlags,
+	setConformanceIdleEvictEnv,
 	serverRuleRows,
 	settleWithin,
 	splitRules,
@@ -152,11 +152,7 @@ const perServerMs = Number(flagValue("--per-server-seconds", "90")) * 1000;
 // The fixture workspace sits under TMPDIR, which the client registry treats as
 // an ephemeral checkout with a 60 s idle eviction window; one server's probe
 // sequence runs past that, so keep the window past the per-server bound.
-const probeIdleEvictMs = conformanceIdleEvictMs(
-	perServerMs,
-	process.env.PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS,
-);
-process.env.PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS = String(probeIdleEvictMs);
+setConformanceIdleEvictEnv(perServerMs);
 const CLIENT_WAIT_MS = 30000;
 // #6247 slice 3: the edit command's bound, and the settle on each side of
 // it (typescript-language-server 5.3.0 answers organizeImports within 2 s of
