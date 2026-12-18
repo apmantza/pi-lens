@@ -1,0 +1,5 @@
+projectKey=apmantza_pi-lens
+serverUrl=https://sonarcloud.io
+dashboardUrl=https://sonarcloud.io/dashboard?id=apmantza_pi-lens&branch=master
+ceTaskId=AaKDckat8NMy3slmGa-9
+ceTaskUrl=https://sonarcloud.io/api/ce/task?id=AaKDckat8NMy3slmGa-9
