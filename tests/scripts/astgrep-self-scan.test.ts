@@ -12,7 +12,7 @@
 // is not on PATH the whole describe is skipped. `npm test`/`npm run` put
 // node_modules/.bin on PATH, which is how the CLI resolves in CI and locally
 // without a global install.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -49,6 +49,20 @@ import {
 // the project. This file tests the tool, not trust, so it adopts trust the way
 // the maintenance hosts do; the trust rule has its own suite.
 setProjectTrustState("trusted");
+
+/**
+ * Whole-tree self-scan cases spawn the real CLI wrapper (or run the same scan
+ * in-process): both walk the tracked clients/ and tests/ trees. On master's
+ * shard 1 the wrapper case measured 2,100 / 3,219 / 4,101 ms (jobs
+ * 154858317715, 154820697346, 154810371896) and timed out at the 5 s default
+ * three times on #6324 (jobs 154828657638, 154861728651); locally the same case
+ * measured 868 ms idle and passed 61.4 s wall under eight busy loops pinned to
+ * one CPU while the default cap was still 5 s. A 120 s file default is about
+ * twice that loaded run and 29x the slowest shard reading, matching the
+ * sibling real-spawn suite budgets (#6328, #6309, #6331).
+ */
+const SELF_SCAN_SUITE_TIMEOUT_MS = 120_000;
+vi.setConfig({ testTimeout: SELF_SCAN_SUITE_TIMEOUT_MS });
 
 const WRAPPER_PATH = path.join(
 	repoRoot(),

@@ -229,7 +229,7 @@ import {
 	stableOccurrenceKey,
 } from "../support/sweep-kit.js";
 import { cookedIdentifier, cookedString } from "../support/cooked-literal.js";
-import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -2675,13 +2675,13 @@ describe("#4590 env PATH composition", () => {
 			).toEqual([]);
 		},
 		// The walk is the work: ~2,350 files read and parsed, each by one structural
-		// query (~5.7 s on the authoring box, of which 2.3 s is the parse; the
-		// filtered walk this replaced took 3.4 s). The ceiling is load-bearing, not
-		// decorative: the Windows lane runs the same work about seven times slower
-		// — 23.9 s for the FILTERED census of the first head that carried one
-		// (#4600 F3) — so the old 5 s default could not pass there and the shared
-		// `TREE_WALK_TIMEOUT_MS` (30 s, scaled by the lane: 90 s on Windows) is what a
-		// pathological runner hits instead of hanging the shard.
-		TREE_WALK_TIMEOUT_MS,
+		// query. On the reporting host it passed 65/65 alone in 25.4 s at load
+		// average 26, leaving under 5 s of margin on the old 30 s ceiling, and timed
+		// out at 30 s in the parallel governance batch at load average 30 (#6328).
+		// Locally on master the case measured 14.5 s in a loaded run and timed out
+		// at 30 s under eight busy loops pinned to one CPU. A 120 s lane-scaled
+		// ceiling (360 s on Windows, which runs the census about seven times slower,
+		// #4600 F3) is 4.7x the failing host's loaded reading and 2.4x its margin.
+		scaledTestTimeout(120_000),
 	);
 });
