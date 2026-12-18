@@ -3861,6 +3861,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 				// bridge and the direct LSP path all ask ONE question.
 				isRecordable: (candidate) =>
 					isRecordableProjectPath(candidate, runtime.projectRoot),
+				projectRoot: cwd,
 				signal: ctx?.signal,
 				dbg,
 			});
