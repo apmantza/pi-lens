@@ -42,6 +42,7 @@ const OWNER_IMPORTS: ReadonlyArray<{ from: string; typeOnly: boolean }> = [
 	{ from: "../bounded-telemetry.js", typeOnly: false },
 	{ from: "../degradation-ledger.js", typeOnly: false },
 	{ from: "../latency-logger.js", typeOnly: false },
+	{ from: "../process-singletons.js", typeOnly: false },
 	{ from: "./pending-aux-coverage.js", typeOnly: false },
 	{ from: "./client.js", typeOnly: true },
 	{ from: "./diagnostic-binding.js", typeOnly: true },

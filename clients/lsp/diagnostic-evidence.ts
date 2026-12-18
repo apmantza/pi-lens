@@ -11,6 +11,7 @@
  */
 
 import { emitBounded } from "../bounded-telemetry.js";
+import { getProcessSingleton } from "../process-singletons.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
 import type { LSPClientState, LSPDiagnostic } from "./client.js";
@@ -67,31 +68,38 @@ export interface DiagnosticEvidence {
 	readonly pendingDiagnostics: ReadonlyMap<string, PendingReceipt>;
 	readonly diagnosticDocVersions: ReadonlyMap<string, number>;
 	readonly diagnosticBindings: ReadonlyMap<string, StoredDiagnosticBinding>;
-	readonly nonEmptyAnswerPhases?: ReadonlyMap<string, string>;
-	readonly ownNoticeEchoes?: ReadonlyMap<string, Readonly<OwnNoticeEcho>>;
-	readonly unwithdrawnPushFindings?: ReadonlySet<string>;
-	readonly answeredUnder?: ReadonlyWeakMap<LSPDiagnostic[], number | undefined>;
+	readonly nonEmptyAnswerPhases: ReadonlyMap<string, string> | undefined;
+	readonly ownNoticeEchoes:
+		| ReadonlyMap<string, Readonly<OwnNoticeEcho>>
+		| undefined;
+	readonly unwithdrawnPushFindings: ReadonlySet<string> | undefined;
+	readonly answeredUnder:
+		| ReadonlyWeakMap<LSPDiagnostic[], number | undefined>
+		| undefined;
 	readonly documentPullDiagnostics: ReadonlyMap<string, LSPDiagnostic[]>;
 	readonly documentPullDiagnosticTimestamps: ReadonlyMap<string, number>;
-	readonly documentPullDiagnosticsBySource?: ReadonlyMap<
-		string,
-		ReadonlyMap<string, LSPDiagnostic[]>
-	>;
+	readonly documentPullDiagnosticsBySource:
+		| ReadonlyMap<string, ReadonlyMap<string, LSPDiagnostic[]>>
+		| undefined;
 	readonly pullResultIds: ReadonlyMap<string, string>;
-	readonly pullGenerations?: ReadonlyMap<string, number>;
-	readonly pullRequestSequences?: ReadonlyMap<string, number>;
-	readonly lastPullRequestSequence?: number;
-	readonly abandonedPullRequests?: ReadonlyMap<string, Promise<unknown>>;
+	readonly pullGenerations: ReadonlyMap<string, number> | undefined;
+	readonly pullRequestSequences: ReadonlyMap<string, number> | undefined;
+	readonly lastPullRequestSequence: number | undefined;
+	readonly abandonedPullRequests:
+		| ReadonlyMap<string, Promise<unknown>>
+		| undefined;
 	readonly workspacePullResultCache: ReadonlyMap<
 		string,
 		Readonly<WorkspacePullResult>
 	>;
-	readonly pullAnswerVersions?: ReadonlyWeakMap<LSPDiagnostic[], number>;
-	readonly documentPullOutcome?: "answered" | "failed";
-	readonly documentPullRequestedPaths?: ReadonlySet<string>;
+	readonly pullAnswerVersions:
+		| ReadonlyWeakMap<LSPDiagnostic[], number>
+		| undefined;
+	readonly documentPullOutcome: "answered" | "failed" | undefined;
+	readonly documentPullRequestedPaths: ReadonlySet<string> | undefined;
 	readonly diagnosticsVersion: number;
 	readonly diagnosticsVersionsByPath: ReadonlyMap<string, number>;
-	readonly analyzedVersions?: ReadonlyMap<string, number>;
+	readonly analyzedVersions: ReadonlyMap<string, number> | undefined;
 	readonly publicationStoreCountsByPath: ReadonlyMap<string, number>;
 	readonly expectedPublicationsBeyondSends: ReadonlyMap<string, number>;
 	readonly answerableSends: ReadonlyMap<
@@ -106,7 +114,12 @@ export interface DiagnosticEvidence {
 	>;
 }
 
-const EVIDENCE_STATE = Symbol.for("pi-lens.lsp.diagnostic-evidence.state");
+const evidenceStateKey = getProcessSingleton<{ readonly key: symbol }>(
+	"lsp-diagnostic-evidence-state",
+	1,
+	() => ({ key: Symbol("pi-lens.lsp.diagnostic-evidence.state") }),
+);
+const EVIDENCE_STATE = evidenceStateKey.key;
 
 /** The mutable state behind one client's read-only evidence view. The key is
  *  process-wide so a reloaded module copy still finds the same record. */
@@ -115,7 +128,7 @@ function dataOf(state: LSPClientState): EvidenceState {
 	// defines this private symbol record on it; no other producer exists.
 	return (state.evidence as unknown as { [EVIDENCE_STATE]: EvidenceState })[
 		EVIDENCE_STATE
-	];
+	]!;
 }
 
 /** The evidence a new client starts with: the same values `createLSPClient`'s
