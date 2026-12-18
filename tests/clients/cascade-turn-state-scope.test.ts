@@ -369,6 +369,44 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		});
 	});
 
+	it("clears the departing primary's cascade cell on forgetTurnSession while a secondary stays live (#6296 r7 row 24)", async () => {
+		runtime.beginTurn();
+		const run = runFor(env.tmpDir, "departing-primary", "departing primary");
+		const pending = runFor(
+			env.tmpDir,
+			"departing-primary-pending",
+			"departing primary pending",
+		);
+		runtime.appendCascadeRun(run, runtime.sessionScope);
+		runtime.appendCascadePromise(
+			Promise.resolve(pending),
+			runtime.captureSessionGeneration(),
+			pending.filePath,
+			"session",
+			runtime.sessionScope,
+		);
+		const secondaryRun = runFor(env.tmpDir, "live-secondary", "live secondary");
+		runtime.appendCascadeRun(secondaryRun, secondary);
+		const primaryHold = runtime.sessionScope.capture();
+
+		runtime.forgetTurnSession(runtime.telemetrySessionId);
+		unbindScope(runtime.sessionScope);
+
+		expect(runtime.sessionScope.isLive()).toBe(true);
+		expect(primaryHold.isCurrent()).toBe(true);
+		expect(runtime.consumeCascadeRuns(runtime.sessionScope)).toEqual([]);
+		expect(
+			await runtime.settleCascadeRuns(0, {}, runtime.sessionScope),
+		).toEqual({
+			settled: 0,
+			timedOut: 0,
+		});
+		expect(
+			runtime.consumeCascadeRuns(secondary).map((r) => r.filePath),
+		).toEqual([secondaryRun.filePath]);
+		retireScope(runtime.sessionScope, "test");
+	});
+
 	it("fails an ownerless append closed to the coordinator scope and records it once", async () => {
 		const direct = runFor(env.tmpDir, "ownerless", "ownerless run error");
 		const promised = runFor(

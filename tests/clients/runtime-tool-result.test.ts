@@ -44,7 +44,11 @@ import {
 	releasePrimarySession,
 } from "../../clients/session-lifecycle.js";
 import { resetSessionScopedState } from "../../clients/runtime-session.js";
-import { beginScope, retireScope } from "../../clients/session-scope.js";
+import {
+	beginScope,
+	bindSessionId,
+	retireScope,
+} from "../../clients/session-scope.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -3297,6 +3301,83 @@ describe("monorepo turn-state cwd alignment", () => {
 				runtime.consumeCascadeRuns(secondary).map((r) => r.filePath),
 			).toEqual([run.filePath]);
 			expect(runtime.consumeCascadeRuns(runtime.sessionScope)).toEqual([]);
+		} finally {
+			vi.mocked(runPipeline).mockReset();
+			retireScope(secondary, "shutdown");
+			env.cleanup();
+		}
+	});
+
+	it("drops a synthetic bash-recovery cascade after a secondary shutdown swaps its cell (#6296 r7 row 25)", async () => {
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		resetDegradationLedger();
+		const env = setupTestEnvironment("pi-lens-6296-r7-synthetic-");
+		const secondary = beginScope({ role: "secondary" });
+		bindSessionId(secondary, "secondary-session-synthetic");
+		try {
+			const first = createTempFile(
+				env.tmpDir,
+				"synthetic-first.ts",
+				"export const a = 1;\n",
+			);
+			const second = createTempFile(
+				env.tmpDir,
+				"synthetic-second.ts",
+				"export const b = 1;\n",
+			);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.beginTurn();
+			let dispatches = 0;
+			vi.mocked(runPipeline).mockImplementation(async (ctx) => {
+				dispatches += 1;
+				if (dispatches === 1)
+					runtime.forgetTurnSession("secondary-session-synthetic");
+				return {
+					output: "",
+					hasBlockers: false,
+					isError: false,
+					fileModified: false,
+					checkedClean: false,
+					cascadePromise: Promise.resolve({
+						filePath: ctx.filePath,
+						result: undefined,
+						neighborCount: 1,
+						diagnosticCount: 1,
+					}),
+				};
+			});
+			await handleToolResult({
+				event: {
+					toolName: "bash",
+					input: {
+						command: `echo x > "${first}"; echo y > "${second}"`,
+					},
+					content: [{ type: "text", text: "bash ok" }],
+				},
+				getFlag: () => false,
+				dbg: () => {},
+				runtime,
+				cacheManager: new CacheManager(false),
+				biomeClient: {},
+				ruffClient: {},
+				resetLSPService: () => {},
+				agentBehaviorRecord: () => [],
+				formatBehaviorWarnings: () => "",
+				readGuard: runtime.readGuard,
+				advisoryScope: secondary.capture(),
+			} as any);
+			expect(dispatches).toBe(2);
+			await runtime.settleCascadeRuns(
+				1_000,
+				{ generation: secondary.capture() },
+				secondary,
+			);
+			expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+			const stale = getDegradationSummary()
+				.find((group) => group.kind === "cascade-cell-stale")
+				?.latestReasons.map((reason) => reason.subject);
+			expect(stale).toContain(`${secondary.scopeId}:cascade compute`);
 		} finally {
 			vi.mocked(runPipeline).mockReset();
 			retireScope(secondary, "shutdown");

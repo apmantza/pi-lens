@@ -879,6 +879,13 @@ interface ToolResultDeps {
 	_withheldEvidence?: WithheldEvidence;
 	/** Internal (#3568): synthetic dispatch inherits the parent's session. */
 	_sessionGeneration?: LineageHandle;
+	/**
+	 * Internal (#6296 r7): the cascade owner captured once at the outer handler
+	 * entry. Synthetic bash-recovery and debounce re-entries carry it so a
+	 * shutdown's cell swap between entry and re-entry fences the late
+	 * admission instead of recapturing the replacement cell.
+	 */
+	_cascadeOwner?: CascadeCapture;
 	/** Internal (#3525): the debounce re-entry keeps its call's stamp decision. */
 	_ownWriteStamp?: OwnWriteStamp;
 	/**
@@ -2587,7 +2594,8 @@ export async function handleToolResult(
 	const writeSession =
 		deps._sessionGeneration ?? runtime.captureSessionGeneration();
 	const advisoryScope = deps.advisoryScope ?? writeSession;
-	const cascadeOwner = runtime.captureCascadeCell(advisoryScope);
+	const cascadeOwner =
+		deps._cascadeOwner ?? runtime.captureCascadeCell(advisoryScope);
 	// #3650: the tool_result path question has one owner
 	// (`readToolResultPathField`); no fallback cascade is open-coded here.
 	const rawFilePath = readToolResultPathField(event);
@@ -3792,6 +3800,9 @@ export async function handleToolResult(
 				// path changed in this call's window; any other was named by it.
 				_withheldEvidence: isOpaque ? "changed" : "named",
 				_sessionGeneration: writeSession,
+				// #6296 r7: the outer entry's cell capture, never the replacement
+				// cell a shutdown may have swapped in while this re-entry queued.
+				_cascadeOwner: cascadeOwner,
 				// #6009: past the cap the path is recorded and not analysed.
 				_dispatchCapped: cappedWriteSet.has(wp),
 			});
@@ -4786,6 +4797,8 @@ export async function handleToolResult(
 				...deps,
 				// #3596 G: the re-entry keeps the session this handler entered in.
 				_sessionGeneration: writeSession,
+				// #6296 r7: the debounce re-entry keeps the cell captured here.
+				_cascadeOwner: cascadeOwner,
 				_autofixMode: autofixMode,
 				_ownWriteStamp: { ...ownWriteStamp, preWriteBinding: undefined },
 				_telemetryParticipantIds: [readGuardCorrelationId],

@@ -1890,16 +1890,21 @@ export class RuntimeCoordinator {
 	 */
 	forgetTurnSession(sessionId: string | undefined): void {
 		const turnSession = this.turnSession(sessionId);
+		// #6296 r7: a departing session's cascade runs and pending computes end
+		// with it, including the coordinator's own (primary) scope when the
+		// primary shuts down beside a live secondary; the cell swap leaves the
+		// scope generation and every other session's cell untouched.
+		const cascadeScope =
+			scopeOfSession(turnSession) ??
+			(turnSession === this._telemetrySessionId ? this._scope : undefined);
+		if (cascadeScope && cascadeCellFor(cascadeScope, false)) {
+			this.clearCascadeState(cascadeScope);
+		}
 		if (turnSession === this._telemetrySessionId) return;
 		this._foreignTurnKeys.delete(turnSession);
 		this._foreignReadGuards.get(turnSession)?.releaseFileTime();
 		this._foreignReadGuards.delete(turnSession);
 		this.clearTurnWarnings(turnSession);
-		// #6296: a secondary's cascade runs and pending computes end with it.
-		const cascadeScope = scopeOfSession(turnSession);
-		if (cascadeScope && cascadeCellFor(cascadeScope, false)) {
-			this.clearCascadeState(cascadeScope);
-		}
 	}
 
 	/** #484: the per-run diagnostics/autofix/format collector (accumulates
