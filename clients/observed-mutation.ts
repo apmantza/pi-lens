@@ -1538,14 +1538,8 @@ async function scanTrackedIncrementally(
 			for (let step = Math.min(steps, window); step < window; step += 1) {
 				const filePath = tracked[(startCursor + step) % total];
 				if (filePath === undefined) continue;
-				let key: string;
-				try {
-					key = normalizeMapKey(path.resolve(filePath));
-				} catch {
-					continue;
-				}
-				if (args.isRecordable?.(key) === false) continue;
-				unscanned.push(key);
+				if (args.isRecordable?.(filePath) === false) continue;
+				unscanned.push(filePath);
 			}
 			// One past the in-flight file: its stat is the one that did not return.
 			return {
