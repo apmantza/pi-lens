@@ -30,7 +30,10 @@ import {
 	noteServerShowMessage,
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
-import { retainFindingsOnClose } from "../../../clients/lsp/diagnostic-evidence.js";
+import {
+	_evidenceStateForTests,
+	retainFindingsOnClose,
+} from "../../../clients/lsp/diagnostic-evidence.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { evidenceFields } from "../../support/diagnostic-evidence-fields.js";
 import { createMockState } from "./mock-client-state.js";
@@ -147,7 +150,7 @@ function seed(options: { openQ: boolean }): Seeded {
 		string,
 		{ push: LSPDiagnostic[]; pull: LSPDiagnostic[] }
 	>();
-	const evidence = state.evidence;
+	const evidence = _evidenceStateForTests(state);
 	for (const p of [P, Q]) {
 		const push = p === P ? [] : [finding("q push")];
 		const pull = [finding(`${p} pull`)];

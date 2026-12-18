@@ -4,6 +4,7 @@
  * `textDocumentSync.change` kind honored on outgoing `didChange`.
  */
 
+import { _evidenceStateForTests } from "../../../clients/lsp/diagnostic-evidence.js";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -54,7 +55,7 @@ describe("workspace/diagnostic/refresh handler (#1669)", () => {
 	it("registers a handler that replies null and clears workspacePullResultCache", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-refresh-"));
 		const state = createMockState({ root });
-		state.evidence.workspacePullResultCache.set(TEST_KEY, {
+		_evidenceStateForTests(state).workspacePullResultCache.set(TEST_KEY, {
 			uri: `file://${TEST_FILE}`,
 			resultId: "stale-result-id",
 			diagnostics: [],
@@ -1204,8 +1205,11 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 		});
 		state.openDocuments.add(TEST_KEY);
 		state.openDocumentUris!.set(TEST_KEY, pathToFileURL(TEST_FILE).href);
-		state.evidence.pullResultIds.set(TEST_KEY, "stale-result-id");
-		state.evidence.documentPullDiagnostics.set(TEST_KEY, [
+		_evidenceStateForTests(state).pullResultIds.set(
+			TEST_KEY,
+			"stale-result-id",
+		);
+		_evidenceStateForTests(state).documentPullDiagnostics.set(TEST_KEY, [
 			{
 				message: "stale",
 				severity: 1,
@@ -1215,10 +1219,10 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 				},
 			} as any,
 		]);
-		state.evidence.diagnosticBindings.set(TEST_KEY, {
+		_evidenceStateForTests(state).diagnosticBindings.set(TEST_KEY, {
 			contentHash: "stale-hash",
 		});
-		state.evidence.diagnosticsVersionsByPath.set(TEST_KEY, 5);
+		_evidenceStateForTests(state).diagnosticsVersionsByPath.set(TEST_KEY, 5);
 
 		vi.mocked(state.connection.sendRequest).mockResolvedValue({
 			kind: "full",
@@ -1423,7 +1427,10 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 		const state = createMockState(); // default workspaceDiagnosticsSupport.mode = "push-only"
 		state.openDocuments.add(TEST_KEY);
 		state.openDocumentUris!.set(TEST_KEY, pathToFileURL(TEST_FILE).href);
-		state.evidence.pullResultIds.set(TEST_KEY, "stale-result-id");
+		_evidenceStateForTests(state).pullResultIds.set(
+			TEST_KEY,
+			"stale-result-id",
+		);
 
 		setupIncomingHandlers(state, {});
 		const calls = vi.mocked(state.connection.onRequest).mock

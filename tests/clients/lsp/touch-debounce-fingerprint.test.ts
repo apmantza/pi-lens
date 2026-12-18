@@ -12,6 +12,7 @@
  * boundary). Only the server registry and client construction are doubled.
  */
 
+import { _evidenceStateForTests } from "../../../clients/lsp/diagnostic-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import fc from "fast-check";
@@ -378,7 +379,7 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		const { service, texts, state } = await setup();
 		const touch = { diagnostics: "none" as const, source: "test" };
 		await service.touchFile(FILE, A, touch);
-		state.evidence.pushDiagnostics.set(FILE, []);
+		_evidenceStateForTests(state).pushDiagnostics.set(FILE, []);
 		vi.stubEnv("PI_LENS_LSP_NOTIFY_BUDGET_MS", "50");
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => {
