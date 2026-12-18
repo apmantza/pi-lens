@@ -200,17 +200,9 @@
 			"shape": "backslash-expectation"
 		},
 		{
-			"file": "tests/tools/lens-diagnostics-lsp-dispositions.test.ts",
-			"shape": "backslash-expectation"
-		},
-		{
 			"file": "tests/tools/lsp-diagnostics-root-fallback-3750.test.ts",
 			"shape": "backslash-expectation",
 			"intermittent": true
-		},
-		{
-			"file": "tests/tools/lsp-diagnostics.test.ts",
-			"shape": "backslash-expectation"
 		},
 		{
 			"file": "tests/scripts/mutate.test.ts",
