@@ -179,7 +179,7 @@ export class WireObserver {
 	private readonly unboundOutbound: PendingOutbound[] = [];
 	private readonly inboundRequests = new Map<string, PendingInboundRequest>();
 	private readonly notifications = new Map<string, "client" | "builtin">();
-	private readonly emit?: (entry: LatencyEntry) => void;
+	private readonly emit: ((entry: LatencyEntry) => void) | undefined;
 
 	constructor(private readonly options: WireObserverOptions) {
 		this.emit = options.emit;
