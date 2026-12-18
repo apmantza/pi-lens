@@ -396,10 +396,15 @@ async function measureSilencePhases({
 		},
 	].filter((column) => column.window !== undefined);
 	// A window that published is its own proof; only the empty ones need more.
-	for (const column of columns)
-		if (column.window.closed > 0)
-			result[column.key] = column.window.pubs.slice(0, column.window.closed);
-	const empty = columns.filter((column) => column.window.closed === 0);
+	for (const column of columns) {
+		const window = column.window;
+		if (!window) continue;
+		if (window.closed > 0)
+			result[column.key] = window.pubs.slice(0, window.closed);
+	}
+	const empty = columns.filter(
+		(column) => column.window !== undefined && column.window.closed === 0,
+	);
 	if (empty.length > 0) {
 		const gap = await controlGap();
 		if (gap !== undefined)
@@ -410,6 +415,7 @@ async function measureSilencePhases({
 			// document that landed at any point before this reads as late.
 			for (const column of empty) {
 				const { window, repeat } = column;
+				if (!window) continue;
 				if (typeof repeat === "string")
 					notes.push(
 						`silence not proven, the ${column.label} repeat ${repeat}`,

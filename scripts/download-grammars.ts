@@ -366,7 +366,9 @@ async function regenerateManifest(): Promise<void> {
 	}
 	const sorted = Object.fromEntries(
 		Object.keys(grammars)
-			.sort()
+			.sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			)
 			.map((k) => [k, grammars[k]]),
 	);
 	const manifest: GrammarManifest = {

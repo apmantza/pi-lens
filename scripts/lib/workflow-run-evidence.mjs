@@ -390,7 +390,9 @@ export function evaluateWorkflowRunEvidence({
 }) {
 	const lines = blankComments(body).split(/\r?\n/);
 	const errors = [];
-	for (const file of [...new Set(changedFiles)].sort()) {
+	for (const file of [...new Set(changedFiles)].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	)) {
 		if (!WORKFLOW_PATH.test(file)) continue;
 		const text = readWorkflow(file);
 		if (text === null) continue;

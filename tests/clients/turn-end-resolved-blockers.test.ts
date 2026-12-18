@@ -36,6 +36,8 @@ import {
 	cancelLSPIdleReset,
 	handleTurnEnd,
 } from "../../clients/runtime-turn.js";
+import { toDisplayPath } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const EMPTY_KNIP_RESULT = {
@@ -172,6 +174,28 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				"Resolved this turn: a.ts (2 blocker(s) cleared by the 5th write)",
 			);
 			expect(resolvedBlockerFileCounts()).toEqual([1]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("renders a resolved blocker's nested path natively on win32", async () => {
+		const env = setupTestEnvironment("pi-lens-3218-native-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "session-3218" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const target = path.join(env.tmpDir, "src", "a.ts");
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			seedResolvedBlocker(runtime, cacheManager, env.tmpDir, target);
+
+			const content = await withPlatform("win32", () =>
+				runTurnEnd(runtime, cacheManager, env.tmpDir),
+			);
+
+			expect(content).toContain("Resolved this turn: src\\a.ts ");
+			expect(content).not.toContain("Resolved this turn: src/a.ts");
 		} finally {
 			env.cleanup();
 		}
@@ -1174,7 +1198,9 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				for (let index = 0; index < 3; index += 1) {
 					expect(content).toContain(blockerSection(`blocked-${index}.ts`, 3));
 				}
-				expect(content).toContain("Resolved this turn: src/module-0/");
+				expect(content).toContain(
+					`Resolved this turn: ${toDisplayPath("src/module-0/")}`,
+				);
 				expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
 			} finally {
 				env.cleanup();
@@ -1208,11 +1234,15 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 
 				expect(messages[0]).not.toContain("(truncated)");
 				expect(messages[0]).toContain(blockerSection("wide.ts", 3, pad));
-				expect(messages[0]).toContain("Resolved this turn: src/module-0/");
+				expect(messages[0]).toContain(
+					`Resolved this turn: ${toDisplayPath("src/module-0/")}`,
+				);
 				// Each file is named once across the turn_ends that follow.
 				for (let index = 0; index < 10; index += 1) {
 					expect(
-						messages.filter((text) => text.includes(`src/module-${index}/`)),
+						messages.filter((text) =>
+							text.includes(toDisplayPath(`src/module-${index}/`)),
+						),
 					).toHaveLength(1);
 				}
 				expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);

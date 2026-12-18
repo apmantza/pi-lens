@@ -338,7 +338,11 @@ export function p90CapReport({
 	// The window is every SELECTED run, not the runs that happened to contribute
 	// a sample: the label says how many runs the p90 was read over (CodeRabbit
 	// thread on #4825, F5).
-	const days = runs.map((run) => String(run.created_at).slice(0, 10)).sort();
+	const days = runs
+		.map((run) => String(run.created_at).slice(0, 10))
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		);
 	const window = {
 		runs: runs.length,
 		from: days[0],
@@ -370,7 +374,9 @@ export function p90CapReport({
 		warnings,
 		unmeasuredProducers: [...producerNames]
 			.filter((name) => !byName.has(name))
-			.sort(),
+			.sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			),
 		measuredContexts: [
 			...new Set([...byName.values()].map((group) => group.context)),
 		],

@@ -118,7 +118,9 @@ export function selectCoverageTests(
 	);
 	const tests = picked.selected
 		.filter((test) => SOURCE_REASONS.has(picked.selectionReasons.get(test)))
-		.sort();
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		);
 	const byReason = { changed: 0, mirror: 0, import: 0 };
 	for (const test of tests) byReason[picked.selectionReasons.get(test)] += 1;
 	// The pre-push selector removes the CI-only tier for its budget; a line only
@@ -126,7 +128,9 @@ export function selectCoverageTests(
 	// matched a source (governance and history picks are not measured anyway).
 	const ciOnlyLeftOut = (picked.excludedCiOnly ?? [])
 		.filter((test) => SOURCE_REASONS.has(picked.selectionReasons.get(test)))
-		.sort();
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		);
 	return {
 		tests,
 		byReason,
@@ -195,7 +199,9 @@ export function intersectDiffCoverage({
 	const files = [];
 	const missing = [];
 	let covered = 0;
-	for (const file of [...sources].sort()) {
+	for (const file of [...sources].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	)) {
 		if (unmeasured.has(file)) {
 			missing.push({ file, reason: unmeasured.get(file) });
 			continue;

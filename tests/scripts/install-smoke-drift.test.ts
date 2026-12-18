@@ -422,6 +422,25 @@ describe("redSetMarker (#6238)", () => {
 			redSetMarker(a, "2026-12-16"),
 		);
 	});
+
+	// #6324 F3: identity hashes must not depend on the host locale. Code-unit
+	// order puts uppercase before lowercase; localeCompare reorders them.
+	it("hashes mixed-case job names in code-unit order, not locale order", async () => {
+		const { createHash } = await import("node:crypto");
+		const key = createHash("sha256")
+			.update(["B", "Z", "a", "b"].join("\n"))
+			.digest("hex")
+			.slice(0, 12);
+		const red = [{ name: "b" }, { name: "a" }, { name: "Z" }, { name: "B" }];
+		expect(redSetMarker(red, "2026-12-15")).toBe(
+			`<!-- scheduled-red set=${key} day=2026-12-15 -->`,
+		);
+		const localeKey = createHash("sha256")
+			.update(["a", "B", "b", "Z"].join("\n"))
+			.digest("hex")
+			.slice(0, 12);
+		expect(key).not.toBe(localeKey);
+	});
 });
 
 describe("one tracker per scheduled workflow (#6238, review F1 on #6260)", () => {

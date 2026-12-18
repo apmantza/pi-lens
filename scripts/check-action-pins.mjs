@@ -310,7 +310,9 @@ export async function workflowFiles(root = ROOT) {
 	}
 	await walk(join(root, ".github", "workflows"));
 	await walk(join(root, ".github", "actions"));
-	return found.sort();
+	return found.sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 export async function resolveGithubTag(

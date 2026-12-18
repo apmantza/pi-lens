@@ -60,9 +60,21 @@ export function compareFailureSets(previous, current) {
 	const oldSet = new Set(previous);
 	const newSet = new Set(current);
 	return {
-		fixed: [...oldSet].filter((id) => !newSet.has(id)).sort(),
-		newFailures: [...newSet].filter((id) => !oldSet.has(id)).sort(),
-		unchanged: [...oldSet].filter((id) => newSet.has(id)).sort(),
+		fixed: [...oldSet]
+			.filter((id) => !newSet.has(id))
+			.sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			),
+		newFailures: [...newSet]
+			.filter((id) => !oldSet.has(id))
+			.sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			),
+		unchanged: [...oldSet]
+			.filter((id) => newSet.has(id))
+			.sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			),
 	};
 }
 

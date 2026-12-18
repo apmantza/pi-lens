@@ -274,7 +274,7 @@ async function regenerateManifest() {
         console.error(`  hashed ${g}`);
     }
     const sorted = Object.fromEntries(Object.keys(grammars)
-        .sort()
+        .sort((a, b) => String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)
         .map((k) => [k, grammars[k]]));
     const manifest = {
         package: PACKAGE,

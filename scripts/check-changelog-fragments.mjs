@@ -84,7 +84,9 @@ export function addedChangelogFragments({
 					/^\.changelog\/[^/]+\.md$/.test(file) &&
 					file !== ".changelog/README.md",
 			)
-			.sort();
+			.sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			);
 	} catch {
 		return null;
 	}
