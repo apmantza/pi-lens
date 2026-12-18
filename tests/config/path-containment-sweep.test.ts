@@ -246,11 +246,6 @@ const BASELINE: Readonly<Record<string, string>> = {
 	"tests/clients/worker-home-pin-hermeticity.test.ts#under": `${DOTDOT_NAME} A test-local containment helper over \`path.resolve\`d, case-folded spellings (the macOS home-case probe); folding it onto \`isUnderDir\` would follow links and change what the cell measures.`,
 	"tests/index-3190-inline-blocker-deleted-path-witness.test.ts#scrub": `${DOTDOT_NAME} The witness derives a \`~\` form only for a path inside the probe home; a directory named \`..foo\` reads as outside, so the scrub falls back to its never-matching sentinel and the cell fails loudly.`,
 	"tests/index-3290-actionable-warnings-witness.test.ts#tildeProbeHome": `${DOTDOT_NAME} The same home-relative probe in the actionable-warnings witness: a \`..foo\` directory reads as outside and the cell fails loudly instead of publishing a wrong \`~\` path.`,
-	"tests/scripts/build-dist-tsc.test.ts#falls back to the isolated npm-exec path, unchanged, when no local binary is given": `${CROSS_DRIVE} An assertion on the primitive's own answer for a temp prefix (\`expect(path.relative(root, prefix).startsWith("..")).toBe(true)\`): it states where the fixture sits and derives no containment decision.`,
-	"tests/scripts/bundle-dist.test.ts#spawns with cwd: root and a --prefix pointing outside root": `${CROSS_DRIVE} The same assertion in the sibling spawn cell: the prefix must be outside \`root\`, and a cross-drive absolute \`rel\` fails the cell rather than acting on a wrong answer.`,
-	"tests/scripts/exec-isolation.test.ts#creates a fresh directory under the OS temp dir on every call": `${CROSS_DRIVE} Asserts the helper's own output is outside the tmp root by the primitive's answer; a wrong containment fails the cell instead of acting on it.`,
-	"tests/scripts/exec-isolation.test.ts#returns a fresh, empty directory that is neither the project root, an ancestor of it, nor a descendant of it": `${CROSS_DRIVE} Asserts the created prefix is outside the project root in both directions (\`fromRoot\` and \`toRoot\`), by the primitive's own answer.`,
-	"tests/scripts/exec-isolation.test.ts#returns a fresh, empty directory that is neither the project root, an ancestor of it, nor a descendant of it#2": `${CROSS_DRIVE} The ordinal row for the second arm in the same cell (\`toRoot\`), which the census keys separately so one row never excuses two sites.`,
 };
 
 interface Occurrence {
@@ -356,8 +351,8 @@ describe("path containment sweep (#2556)", () => {
 				// A DEAD-SCAN floor, not a population pin: a detector that stopped
 				// matching reads here, while the population itself is held by the
 				// shrink-only audit below (a lost site reds as a stale row, which is
-				// exact where a floor is only a lower bound). Live: 21 sites.
-				minFlagged: 14,
+				// exact where a floor is only a lower bound). Live: 13 sites.
+				minFlagged: 13,
 				minReasonLength: 80,
 				remediation:
 					"Fold the test onto clients/path-utils.ts (isUnderDir for two spellings or identities, isWithinForm for two paths already in one form), or add a baseline row `<file>#<anchor>` naming the reason it stays. Refs #2556.",

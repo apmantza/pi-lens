@@ -15,8 +15,9 @@
 #    IMPORTANT: typos-lsp ignores the `[files]` section below entirely
 #    (`files.*` globs are CLI-only per clients/typos-config.ts's own
 #    comment) — CHANGELOG.md, the vendored CodeRabbit pack, and the other
-#    excludes below still surface as ADVISORY LSP findings. Only
-#    `[default.extend-words]` (dictionary tuning) reaches this lane.
+#    excludes below still surface as ADVISORY LSP findings. Only the
+#    `[default]` dictionary tuning (`extend-words` / `extend-identifiers`)
+#    reaches this lane.
 #
 # 2. typos-cli (clients/dispatch/runners/spellcheck.ts) — INERT here. The
 #    runner only checks whether a `typos` binary is on PATH; there is no
@@ -159,6 +160,10 @@ glyh = "glyh"
 # (tests/clients/installer/opengrep-windows-zip-5624.test.ts), not the word "she".
 seh = "seh"
 
+# Exact-identifier tuning — reaches BOTH lanes (typos-lsp and typos-cli).
 [default.extend-identifiers]
-# Wire-report key retained for existing conformance artifacts (refs #6247).
+# Result-shape wire field in the LSP conformance JSONL artifact written by
+# scripts/probe-lsp-conformance.mjs (`resultShape.symbolInformations`, #6279
+# slice 5); renaming the key would break that artifact schema. Allowlist the
+# exact identifier (the LSP type name), not a global word.
 symbolInformations = "symbolInformations"

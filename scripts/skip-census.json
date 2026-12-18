@@ -1,0 +1,1116 @@
+{
+	"schema": 1,
+	"comment": "Exact skipped-test census for the lanes whose vitest JSON reports check-skip-census.mjs reads (#6122). The linux lane judges only skipped tests under tests/scripts/** (the #6122 population) and refuses a linux row outside that scope; the win32 lane judges every skipped test the Windows unit cell reports. Every row names a test that skipped in a real report of its lane; another in-scope skip, a stale or out-of-scope row, or a missing/empty report refuses.",
+	"rows": [
+		{
+			"file": "tests/scripts/changelog.test.ts",
+			"title": "repo CHANGELOG.md contract > every v3.* git tag has a non-empty CHANGELOG section",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/check-pr-body-bug-references.test.ts",
+			"title": "Refs remainder alignment (#5326) > pins the land.sh remainder expression when the orchestrator script is present",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/mutate-not-run.test.ts",
+			"title": "mutation not-run fixture case one",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/mutate-not-run.test.ts",
+			"title": "mutation not-run fixture case two",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > reaps under the registered argv when the listing itself fails (#2486's own reason)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > scopes the orphan sweep to the stopped agent's own tree, never a sibling's (#2501)",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/scripts/rekey-hook-await-exemptions.test.ts",
+			"title": "CLI entry point (bare node, no TypeScript feature) > runs against the live tree via a bare `node` process without a module-resolution error",
+			"lane": "linux",
+			"reason": "#6122: platform- or environment-gated case skipped on the linux unit lane report"
+		},
+		{
+			"file": "tests/clients/language-policy-cache.test.ts",
+			"title": "language policy cache > re-resolves after pi writes the global config through a link and a dot-dot segment (#2556)",
+			"lane": "win32",
+			"reason": "#2556: symlink and dot-dot global-config fixture is POSIX-only"
+		},
+		{
+			"file": "tests/clients/lsp/launch.test.ts",
+			"title": "lsp launch > isCmdShimValid > returns true when the shim file exists but is unreadable",
+			"lane": "win32",
+			"reason": "#817/#5305: POSIX process-group and chmod fixture is skipped on win32"
+		},
+		{
+			"file": "tests/clients/lsp/launch.test.ts",
+			"title": "lsp launch > spawns LSP servers in their own process group on POSIX",
+			"lane": "win32",
+			"reason": "#817/#5305: POSIX process-group and chmod fixture is skipped on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "createProjectRelativePathResolver answers what toProjectRelativePath does (#1449) > agrees on an in-root file, an aliased root, an outside file and a relative spelling",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: dot segments fold into the canonical key (#3184) > a UNC-shaped root keeps its leading double slash on POSIX",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > a case-variant symlink to a different directory never collapses two real files onto one key",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > a case-variant symlink whose target is its own sibling resolves through it",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > a case-variant symlink with no colliding sibling keys under a path that exists",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > a symlinked prefix with a mis-cased tail keys by its identity: the link resolved and the on-disk casing (the macOS /var/folders shape)",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > POSIX relative existing and empty keys keep their prior contract",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "normalizeFilePath: POSIX adopts on-disk casing (#3098, the live half of #1024) > two genuinely distinct files on a case-sensitive filesystem keep two keys",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "toProjectRelativePath: root spelled differently from the canonical key (#4101) > relativizes a canonical key against a root that differs by case alone",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "toProjectRelativePath: root spelled differently from the canonical key (#4101) > relativizes a file spelled with the alias against a canonical root",
+			"lane": "win32",
+			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
+		},
+		{
+			"file": "tests/clients/read-guard-path-normalization.test.ts",
+			"title": "ReadGuard pendingCreations key (#3163 existence-straddle) > POSIX case-variant parent > injects the creation read for a case-variant announced parent",
+			"lane": "win32",
+			"reason": "#3163: POSIX case-variant parent fixture needs a case-sensitive filesystem"
+		},
+		{
+			"file": "tests/clients/read-guard-path-normalization.test.ts",
+			"title": "ReadGuard pendingCreations key (#3163 existence-straddle) > POSIX case-variant parent > injects the creation read when the announced file already existed",
+			"lane": "win32",
+			"reason": "#3163: POSIX case-variant parent fixture needs a case-sensitive filesystem"
+		},
+		{
+			"file": "tests/clients/read-guard-path-normalization.test.ts",
+			"title": "ReadGuard pendingCreations key (#3163 existence-straddle) > POSIX case-variant parent > keeps a just-created file editable across an idle window when mtime is unreliable",
+			"lane": "win32",
+			"reason": "#3163: POSIX case-variant parent fixture needs a case-sensitive filesystem"
+		},
+		{
+			"file": "tests/clients/review-graph/aliased-cwd.test.ts",
+			"title": "review graph with a project root spelled differently from the canonical keys (#4101) > keeps a tsconfig-paths alias edge when cwd is a symlink to the real root on POSIX",
+			"lane": "win32",
+			"reason": "#4101: POSIX case-alias and symlink cwd fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/review-graph/aliased-cwd.test.ts",
+			"title": "review graph with a project root spelled differently from the canonical keys (#4101) > keeps a tsconfig-paths alias edge when the key differs from cwd by case alone",
+			"lane": "win32",
+			"reason": "#4101: POSIX case-alias and symlink cwd fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/review-graph/aliased-cwd.test.ts",
+			"title": "review graph with a project root spelled differently from the canonical keys (#4101) > keeps the import edge when cwd is a symlink to the real root on POSIX",
+			"lane": "win32",
+			"reason": "#4101: POSIX case-alias and symlink cwd fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/review-graph/aliased-cwd.test.ts",
+			"title": "review graph with a project root spelled differently from the canonical keys (#4101) > keeps the import edge when the key differs from cwd by case alone",
+			"lane": "win32",
+			"reason": "#4101: POSIX case-alias and symlink cwd fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/runtime-tool-result.test.ts",
+			"title": "the read-guard refresh tells the edited file by identity (#2556) > stamps a side-effect file the pipeline names through a link and a dot-dot segment",
+			"lane": "win32",
+			"reason": "#2556: symlink and dot-dot side-effect path fixture is POSIX-only"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A5: a `which` answer that links into the project is no answer",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A5: a formatter's `which` answer that links into the project is no answer",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A5/A11: a formatter selection made under untrusted trust is re-made after a trust grant",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A5/A11: a selection a detection writes after a trust grant answers for the old trust",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A6: the LSP launcher drops project entries that are not bin layouts",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A6: the LSP launcher refuses a global link into the project",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A6: the LSP launcher's child does not inherit project search-path entries",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A9: the installer does not report a project binary as an installed tool",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > A9: the memoized spawnability answer is kept per trust answer",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F1/I5: refuses a linked worktree's bin dir and lets the global entry answer",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F2/I8: judges `link/..` where the kernel resolves it, not lexically",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F3/I1: a PATH that loses every entry is removed, never emptied (an empty PATH searches the cwd)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F3/I10: an absent PATH stays absent, so the system default path answers",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F4/I9: pi-lens's own data dir is never project bytes, even under the session root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > F5/I6: node_modules linked to the main checkout is the session repository's, from a worktree session",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > I2/I3: a relative or empty entry is the child's cwd, judged there",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > I4: an ancestor's hoisted bin dir below HOME is the session repository's",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > I7/A1: a POSIX name holding a backslash is a lookup, judged like any other",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > I7/A1: refuses a global entry that links into the project, by the link's target",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "bare lookups under untrusted pi trust (#4530) > I7/A9: the installer reads a POSIX name holding a backslash as a lookup",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > F6: a trusted project's LSP launch keeps its own search-path entries",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > F6/A12/A13: a trusted project (and every MCP host, which latches trusted) runs its own entry",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I11: a session at HOME owns nothing, so HOME's own tool dirs stay usable",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I12: a dotfiles checkout rooted at HOME does not make HOME's tool dirs project bytes",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I12/V4: HOME as a linked worktree of the session repository keeps HOME's tool dirs",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I13/V2: a POSIX directory name holding a backslash is judged as itself, in either PATH order",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I15/A2: a file the caller names is not a lookup",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "cells the rule leaves admitted (#4530) > I15/A2: a relative path the caller names is not searched for",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > A11: a probe a later read joined after a trust change still answers for the old trust",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > A11: a verdict whose probe straddled a trust change answers for the old trust",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > A11: every availability verdict is dropped when pi's trust answer changes",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F10/A11: a Java probe that a trust flip crosses is discarded, not served",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F10/A11: Java resolves again after a trust flip",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F11: distinct refused session roots require separately judged manager probes",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the npm global-bin query runs from HOME under trusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the npm global-bin query runs from HOME under unknown trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the npm global-bin query runs from HOME under untrusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the pnpm global-bin query runs from HOME under trusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the pnpm global-bin query runs from HOME under unknown trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the pnpm global-bin query runs from HOME under untrusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the yarn global-bin query runs from HOME under trusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the yarn global-bin query runs from HOME under unknown trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F14/A5: the yarn global-bin query runs from HOME under untrusted trust (#5632)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F8/A4: a trusted lookup answers from HOME, so the redirected answer is served under neither trust",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F8/A4: project configuration cannot redirect the global-bin query (trusted)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F8/A4: project configuration cannot redirect the global-bin query (untrusted)",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > F9/A3: a global bin dir entry that links into the project is refused, one row per target",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > I8/A3: govulncheck's $GOBIN candidate that links into the project is refused",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > I8/A3: rust-clippy's ~/.cargo/bin candidate that links into the project is refused",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > I8/A3: the installer's npm-global candidate that links into the project is refused",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > I8/A3: the installer's Python user-base candidate that links into the project is refused",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager global lookups (#4530) > I8/A3: the LSP's $GOPATH/bin candidate that links into the project is refused",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > biome-client refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > biome-formatter refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > global-dirs refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > launch refuses an adopted manager even when host trust is trusted",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > launch refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > node-tool refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > prettier-formatter refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > prisma refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F1: an unscoped warm answer cannot bypass a later root refusal",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F1: default discovery and its warm cache never execute a session manager",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F1: identical PATH views still separate executable identity by root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: biome-client refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: biome-formatter refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: global-dirs refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: launch refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: node-tool refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: prettier-formatter refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: prisma refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F2/F5: test-runner refuses a manager file link into an adopted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F6: a scoped absence cannot suppress a later outside manager",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F6: concurrent root views do not share finder absence",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R3 F6: discovery scopes the finder and still runs an outside manager",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R5: node-tool refuses a global tool linked into the scan root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > R5: the installer never runs a global link into an unadmitted root",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > refuses a PATH directory link by identity and still probes an outside manager",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "package-manager probe root trust (#5689) > test-runner refuses the absolute in-root pnpm then permits admitted code",
+			"lane": "win32",
+			"reason": "#4530: POSIX path and trust fixtures skip on win32"
+		},
+		{
+			"file": "tests/config/global-dir-probe-redirect.test.ts",
+			"title": "getGlobalPiLensLogDir probe-home redirect (#2506) > resolves a symlinked TMPDIR to its real target before the containment check",
+			"lane": "win32",
+			"reason": "#2516: symlinked TMPDIR fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a cancelled job with every census output success stays clean: a failure outside the census files nothing",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output census that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output census that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output clean_signal that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output clean_signal that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output docs_diff that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output docs_diff that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output idle_measurement that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output idle_measurement that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output idle_promote that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output idle_promote that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output lsp_matrix that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output lsp_matrix that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output seed_matrix that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output seed_matrix that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output server_capabilities that is skipped is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a census output server_capabilities that is unset is not clean, even under a failed job",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a failure before the census leaves every output unset and still files, with job=failure on the Outcomes line",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a failure job with every census output success stays clean: a failure outside the census files nothing",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > a green job with every census output success stays clean",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/lsp-capability-refresh-workflow.test.ts",
+			"title": "census tracker clean verdict reads the census outputs, not the job verdict (#5676) > keeps the job verdict on the drift body's Outcomes line for context",
+			"lane": "win32",
+			"reason": "#5676: POSIX bash tracker fixture skips on win32"
+		},
+		{
+			"file": "tests/config/vi-mock-export-sweep.test.ts",
+			"title": "#2281 whole-module vi.mock export ratchet > regenerates the baseline",
+			"lane": "win32",
+			"reason": "#2281: baseline regeneration case runs only when VI_MOCK_EXPORT_REGEN is set"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP socket teardown under a long TMPDIR (#4353) > a server start leaves an unrelated regular file at the bound name alone",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP socket teardown under a long TMPDIR (#4353) > a server started after a killed one clears the stale truncated socket and listens",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP socket teardown under a long TMPDIR (#4353) > McpHarness.dispose() removes the server's socket when the bound path was truncated",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP socket teardown under a long TMPDIR (#4353) > servers for two workspaces that share a bound name neither bind it nor serve each other",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a claim lock that cannot be written leaves a killed server's socket unreclaimed",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a claim lock that cannot be written still binds a free socket and records the failure",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a killed server's socket is reclaimed by the next start",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a lockless server whose listen fails records the listen failure in its reason",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a second server leaves the first server's live socket, so the first keeps its hooks before and after the second exits",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a server's clean exit leaves a socket file it did not bind",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a socket the dial cannot judge is kept",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a start over a killed server's socket reclaims it only under the claim lock",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > a taken name the server cannot reclaim is recorded as held",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/harness-socket-teardown.test.ts",
+			"title": "MCP workspace socket ownership across servers on one project (#5986) > another user's claim lock directory does not stop a server binding a free socket",
+			"lane": "win32",
+			"reason": "#4353/#5986: Unix-socket teardown and ownership blocks skip on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > ends the fresh worker's server and drops its row when the worker exits",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > ends the server and drops the host's row when the client closes stdin",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > ends the server and keeps the row when the host crashes after LSP start",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > ends the server on stdin end with the instance registry switched off",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > ends the server when the host is sent SIGTERM",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > exits the fresh worker past a stalled registry write and records the abandoned join",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > lands a spawned command's late row removal before the worker's exit (#5831)",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/mcp/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with its MCP host (#5699) > reaps a SIGKILLed host's server at the next MCP host's start",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF host teardown fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > drops pi's row when a heartbeat holds the lock at quit (#6081)",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > drops pi's row when its heartbeat holds the lock past the quit deadline (#6081)",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > ends the server and drops pi's row when pi quits",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > ends the server and keeps a crashed pi's row after LSP start",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > keeps a crashed pi's row for the next session's vanished marker",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/real-harness/lsp-host-exit-5699.test.ts",
+			"title": "a language server that ignores EOF and SIGTERM ends with a pi quit (#5699) > keeps an unconfirmed quit's row for the next session to reap",
+			"lane": "win32",
+			"reason": "#5699: POSIX stdin/EOF pi quit fixture skips on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "liveProcessCwds (#3694 F6) > returns every cwd it read, as comparable keys, once it has seen itself",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "liveProcessCwds (#3694 F6) > returns null when the scan cannot see its own cwd (hidepid, foreign pid namespace, EACCES)",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "liveProcessCwds (#3694 F6) > sees this very process through the real /proc",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > honours PI_LENS_PRUNE_PROC_ROOT only under Vitest (#3694 round 3)",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > keeps a merged clean tree that a live process is using, and never kills that process (#3694 F1)",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > keeps a pushed, unmerged agent tree that a live process is using (#3694 F1)",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/scripts/prune-agent-worktrees.test.ts",
+			"title": "SubagentStop hook, end to end (#2486) > still reaps the stopped agent's own tree, and its leftover process, on SubagentStop (#3694 F5)",
+			"lane": "win32",
+			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > degrades each install failure to a warning and never exits non-zero",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 1: every successful server reports its version and lands on PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 3: a download that unpacks no binary warns once per server",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (elixir): a hanging install warns once with its deadline and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (lean): a hanging install warns once with its deadline and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (ocamllsp): a hanging install warns once with its deadline and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (shuck): a hanging install warns once with its deadline and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (elixir): a failed install warns once, removes the payload and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (lean): a failed install warns once, removes the payload and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (ocamllsp): a failed install warns once, removes the payload and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (shuck): a failed install warns once, removes the payload and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (elixir): a binary whose version check fails warns once with its exit code and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (lean): a binary whose version check fails warns once with its exit code and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (ocamllsp): a binary whose version check fails warns once with its exit code and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (shuck): a binary whose version check fails warns once with its exit code and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (elixir): a failing ln -sf warns once with its exit code and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (lean): a failing ln -sf warns once with its exit code and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (ocamllsp): a failing ln -sf warns once with its exit code and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (shuck): a failing ln -sf warns once with its exit code and stays off PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 5: an opam build failure warns once and leaves ocamllsp unavailable",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 5: an opam timeout warns once instead of failing the step",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		}
+	]
+}

@@ -83,6 +83,7 @@ const CELLS: Record<string, Cell> = {
 	// read a shard artifact the scratch CWD does not have, so the cell keeps to the
 	// parser's answer.
 	"check-test-timeout-headroom.mjs": {},
+	"check-skip-census.mjs": {},
 	"check-tla-models.mjs": {},
 	"ci-changed-files.mjs": {},
 	"ci-diff-coverage.mjs": {},

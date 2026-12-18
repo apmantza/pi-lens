@@ -11,6 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { join, resolve } from "node:path";
 import * as yaml from "js-yaml";
 import { describe, expect, it } from "vitest";
@@ -159,11 +160,15 @@ describe("ci-verdict CLI — the final exit line on every reachable exit path (#
 					"",
 				].join("\n"),
 			);
-			const result = spawnSync(process.execPath, ["--import", preload, cli], {
-				encoding: "utf8",
-				env: cleanEnv(),
-				timeout: 30_000,
-			});
+			const result = spawnSync(
+				process.execPath,
+				["--import", pathToFileURL(preload).href, cli],
+				{
+					encoding: "utf8",
+					env: cleanEnv(),
+					timeout: 30_000,
+				},
+			);
 			expect(lastLine(result.stdout)).toBe("ci-verdict: exit 1 (error)");
 			expect(result.status).toBe(EXIT_FAILURE);
 		} finally {

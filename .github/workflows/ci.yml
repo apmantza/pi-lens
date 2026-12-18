@@ -1002,6 +1002,17 @@ jobs:
           PI_LENS_TEST_TIMEOUT_SCALE: '3'
         run: node scripts/check-test-timeout-headroom.mjs --report "${RUNNER_TEMP}/vitest-results.json"
 
+      # #6122: the skipped-test census. Vitest's JSON report already states which
+      # tests did not run, whatever source spelling produced the skip, so the
+      # gate judges the run result against exact (file, title, lane, reason)
+      # rows. A missing or empty report, an unlisted skip, or a stale row for a
+      # file this shard ran refuses this step (row 5 of the state table).
+      - name: Skip census
+        if: always()
+        env:
+          PI_LENS_SKIP_CENSUS_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: node scripts/check-skip-census.mjs --lane linux --report "${RUNNER_TEMP}/vitest-results.json" --shard "$PI_LENS_SKIP_CENSUS_SHARD"
+
       # Listener input for #3215. The default reporter remains explicit above,
       # so this adds a file reporter in the same invocation and preserves the
       # existing result sections and npm/vitest exit status. Vitest also emits
@@ -1232,7 +1243,7 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t FILES < "$RUNNER_TEMP/windows-vitest-files.txt"
-          node_modules/.bin/vitest run "${FILES[@]}" --configLoader runner 2>&1 | tee "$RUNNER_TEMP/windows-vitest.log"
+          node_modules/.bin/vitest run "${FILES[@]}" --configLoader runner --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/windows-vitest-results.json" 2>&1 | tee "$RUNNER_TEMP/windows-vitest.log"
 
       - name: Record Windows Vitest outcome
         # #3926: a failed checkout leaves no repository, so the summary must not
@@ -1274,6 +1285,13 @@ jobs:
           # the narrowed #5182 subset must still clear it.
           executed="$(node scripts/lib/windows-vitest-failure-count.mjs "$RUNNER_TEMP/windows-vitest.log" --executed 2>/dev/null || true)"
           node scripts/assert-evaluated.mjs --count "windows-vitest=${executed}" --floor 1260
+
+      # #6122: the same run-result skip census on the Windows unit lane, whose
+      # JSON report the run step above writes. A missing report fails closed.
+      - name: Skip census
+        if: always()
+        shell: bash
+        run: node scripts/check-skip-census.mjs --lane win32 --report "$RUNNER_TEMP/windows-vitest-results.json" --shard windows-unit
 
   # Simulates pi's real install path: a `git:` install runs `npm install
   # --omit=dev`, which triggers `prepare` → `build:dist` FROM SOURCE with the
