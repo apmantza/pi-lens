@@ -27,7 +27,6 @@ import { fileURLToPath } from "node:url";
 import { safeSpawn } from "../../clients/safe-spawn.js";
 import { escapeRegExp } from "../../clients/string-utils.js";
 import { gitExecFileSync } from "./git-fixture-env.mjs";
-import { BoundedFifoMap } from "./bounded-cache.mjs";
 
 const SELF_SCAN_CATEGORY = "pi-lens-self-scan";
 
@@ -325,94 +324,51 @@ const SOURCE_EXTENSIONS = new Set([
 	".cjs",
 ]);
 
-const PACK_TIMEOUT_MS = 60_000;
-const PACK_FAILURE_PREFIX =
-	"[astgrep-self-scan] npm pack --dry-run --json --ignore-scripts failed (";
-
-const PACK_SET_CACHE_MAX = 8;
-const packFileSetCache = new BoundedFifoMap(PACK_SET_CACHE_MAX);
-
-/** The npm invocation for the pack manifest. npm_execpath may name npx (when
- * the scan runs under `npx vitest`), which would misinterpret `pack` as a
- * package; use npm's own CLI only, deriving the sibling npm-cli.js from an
- * npx path when present. */
-function resolveNpmPackInvocation(args) {
-	const npmCli = process.env.npm_execpath;
-	const base = npmCli ? path.basename(npmCli) : "";
-	if (npmCli && /^npm(?:-cli)?(?:\.[cm]?js|\.cmd|\.ps1)?$/i.test(base)) {
-		return { command: process.execPath, args: [npmCli, ...args] };
-	}
-	if (npmCli && /^npx(?:-cli)?(?:\.[cm]?js|\.cmd|\.ps1)?$/i.test(base)) {
-		const sibling = path.join(path.dirname(npmCli), "npm-cli.js");
-		if (fs.existsSync(sibling)) {
-			return { command: process.execPath, args: [sibling, ...args] };
-		}
-	}
-	return { command: "npm", args };
-}
-
-/**
- * Rows 18 and 21: the shipped file set comes from `npm pack --dry-run --json
- * --ignore-scripts` (the platform's own answer; prepack/prepare never run),
- * computed once per root per process. A failed command or unreadable JSON
- * returns null, which keeps every script in scope and prints one stderr line
- * naming the failure.
- */
-function shippedPackFileSet(root) {
-	const cacheKey = path.resolve(root);
-	if (packFileSetCache.has(cacheKey)) return packFileSetCache.get(cacheKey);
-	const result = computeShippedPackFileSet(root);
-	packFileSetCache.set(cacheKey, result);
-	return result;
-}
-
-function computeShippedPackFileSet(root) {
-	// npm sets npm_execpath when this scan runs under an npm script; invoke a
-	// real npm CLI through node so a PATH shim in a git hook cannot turn it
-	// into a different executable.
-	const invocation = resolveNpmPackInvocation([
-		"pack",
-		"--dry-run",
-		"--json",
-		"--ignore-scripts",
-	]);
-	const result = safeSpawn(invocation.command, invocation.args, {
-		cwd: root,
-		env: process.env,
-		timeout: PACK_TIMEOUT_MS,
-	});
+/** Rows 22-26: read package metadata without running package lifecycles.
+ * dist's bundles combine index.ts, clients/, tools/ and mcp/; those source
+ * roots are always production scope below. Only the known bundle output
+ * forms may bypass the literal tracked-file/directory mapping. */
+function shippedManifestFileSet(root) {
 	const fail = (reason) => {
 		process.stderr.write(
-			`${PACK_FAILURE_PREFIX}${reason}); fail closed: every file under clients/, tools/, mcp/, scripts/, index.ts is in scope.\n`,
+			`[astgrep-self-scan] package.json scope failed (${reason}); fail closed: every file under clients/, tools/, mcp/, scripts/, index.ts is in scope.\n`,
 		);
 		return null;
 	};
-	if (result.error) return fail(String(result.error.message ?? result.error));
-	if (result.failure === "timeout")
-		return fail(`timed out after ${PACK_TIMEOUT_MS}ms`);
-	if (result.status !== 0) {
-		const detail = String(result.stderr ?? "")
-			.trim()
-			.replace(/\s+/g, " ")
-			.slice(0, 300);
-		return fail(
-			`exit ${result.status ?? "unknown"}${detail ? `: ${detail}` : ""}`,
-		);
-	}
-	let parsed;
+	let pkg;
 	try {
-		parsed = JSON.parse(String(result.stdout ?? ""));
+		pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 	} catch (e) {
-		return fail(`unreadable JSON: ${e?.message ?? e}`);
+		return fail(`unreadable manifest: ${e?.message ?? e}`);
 	}
-	const files = new Set();
-	for (const entry of Array.isArray(parsed) ? parsed : []) {
-		for (const file of Array.isArray(entry?.files) ? entry.files : []) {
-			if (typeof file?.path === "string")
-				files.add(file.path.replace(/\\/g, "/"));
-		}
+	if (!Array.isArray(pkg?.files)) return fail("files is not an array");
+	const files = new Set(["package.json", "README.md", "LICENSE"]);
+	// npm also ships main and bin entry points even when files omits them.
+	const alwaysShipped = [
+		pkg.main,
+		...(typeof pkg.bin === "string" ? [pkg.bin] : Object.values(pkg.bin ?? {})),
+	].filter((value) => value !== undefined);
+	for (const value of [...pkg.files, ...alwaysShipped]) {
+		if (typeof value !== "string") return fail("non-string files entry");
+		const entry = value.replace(/^\.\//, "").replace(/\/$/, "");
+		if (
+			entry === "dist/index.js" ||
+			entry === "dist/chunk-*.js" ||
+			/^dist\/mcp\/[a-z-]+\.js$/.test(entry) ||
+			entry === "dist/workers" ||
+			entry === "dist/probes"
+		)
+			continue;
+		// Literal files and directories only; an unfamiliar pattern widens scope.
+		if (
+			!/^[a-zA-Z0-9_./-]+$/.test(entry) ||
+			entry.startsWith("/") ||
+			entry.split("/").includes("..") ||
+			!fs.existsSync(path.join(root, entry))
+		)
+			return fail(`unrecognized entry: ${value}`);
+		files.add(entry);
 	}
-	if (files.size === 0) return fail("reported no files");
 	return files;
 }
 
@@ -429,9 +385,8 @@ function generatedSourceTwin(rel) {
 	return sourceExt ? `${rel.slice(0, -ext.length)}${sourceExt}` : undefined;
 }
 
-/** Row 18: the pack list plus each listed generated `.js` mapped to its
- * tracked `.ts` source. A null pack list (row 21) leaves every script in
- * scope. */
+/** Map shipped generated scripts to their tracked TypeScript sources.
+ * A null manifest scope leaves every script in scope. */
 function shippedScriptScope(root, shippedFiles, tracked) {
 	if (shippedFiles === null) return null;
 	const scope = new Set(shippedFiles);
@@ -452,7 +407,9 @@ function isProductionSourcePath(rel, shippedScope) {
 	if (normalized === "index.ts") return true;
 	if (normalized.startsWith("scripts/")) {
 		if (shippedScope === null) return true;
-		return shippedScope.has(normalized);
+		return [...shippedScope].some(
+			(entry) => normalized === entry || normalized.startsWith(`${entry}/`),
+		);
 	}
 	return ["clients", "tools", "mcp"].some((rootDir) =>
 		normalized.startsWith(`${rootDir}/`),
@@ -1211,7 +1168,7 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 		"index.ts",
 	]);
 	const shippedScope = scanTouchesScripts(root, scanPaths)
-		? shippedScriptScope(root, shippedPackFileSet(root), tracked)
+		? shippedScriptScope(root, shippedManifestFileSet(root), tracked)
 		: new Set();
 	const files = collectProductionSourceFiles(
 		root,
