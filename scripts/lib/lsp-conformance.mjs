@@ -54,6 +54,9 @@ export const CELLS = [
  */
 export const MATRIX_SCHEMA = 12;
 
+const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
+const IDLE_EVICT_ENV_GRAMMAR = /^(\d+)(?:\s*ms)?$/;
+
 /**
  * The idle-eviction window the probe asks the client registry for while it
  * drives one server. The driver's scratch workspace lives under TMPDIR, which
@@ -61,9 +64,27 @@ export const MATRIX_SCHEMA = 12;
  * one server's measurement can run past 60 s on 6 s windows. Keeping the window
  * past the per-server bound means the probe's own client is never evicted
  * mid-measurement and a real server exit still reads as a crash.
+ *
+ * The registry parses PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS with positiveIntEnv,
+ * which accepts plain digits or a trailing `ms` and clamps at Node's largest
+ * timer delay, so the computed window is serialized as an integer. A valid
+ * operator value at least as large as the computed one is preserved; a
+ * fractional or exponent spelling the registry would refuse is replaced.
  */
-export function conformanceIdleEvictMs(perServerMs) {
-	return Math.max(0, Number(perServerMs) || 0) + 60_000;
+export function conformanceIdleEvictMs(perServerMs, priorEnv) {
+	const perServer = Number(perServerMs);
+	const computed = Math.min(
+		MAX_CONFORMANCE_IDLE_EVICT_MS,
+		Math.max(0, Math.ceil(perServer || 0)) + 60_000,
+	);
+	const match =
+		typeof priorEnv === "string"
+			? IDLE_EVICT_ENV_GRAMMAR.exec(priorEnv.trim())
+			: null;
+	const prior = match ? Number(match[1]) : NaN;
+	if (Number.isSafeInteger(prior) && prior > computed)
+		return Math.min(MAX_CONFORMANCE_IDLE_EVICT_MS, prior);
+	return computed;
 }
 
 /**
@@ -5512,9 +5533,8 @@ function probeContext(input) {
  * capture proves nothing either way.
  *
  * @param {ReadonlyArray<{ id: string, probe: string, kind?: string }>} rules
- * A crash or timeout keeps the cells already answerable from the partial
- * rows captured before it; only the cells still inconclusive are voided and
- * name the request the driver was sending (`exitedAt`) when it saw the death.
+ * A crash's cells carry the request the driver was sending when it died
+ * (`exitedAt`); a timeout keeps the master reason.
  *
  * @param {{ rows?: object[], uri?: string, cleanVersion?: number,
  *   cleanAgainVersion?: number, interrupted?: "timeout" | "crash",
@@ -5528,7 +5548,7 @@ export function serverRuleRows(rules, input) {
 		const declared = deviationFor?.(rule.id);
 		let entry;
 		if (rule.probe === "pending") entry = { probe: "pending", cell: "pending" };
-		else if (interrupted && (!rows || interrupted === "timeout")) {
+		else if (interrupted) {
 			entry = {
 				probe: rule.probe,
 				cell: "inconclusive",
@@ -5544,17 +5564,9 @@ export function serverRuleRows(rules, input) {
 		} else if (!rows) entry = { probe: rule.probe, cell: "unavailable" };
 		else {
 			const probe = PROBES[rule.probe];
-			let { cell, raw } = probe
+			const { cell, raw } = probe
 				? probe(rows, ctx)
 				: { cell: "inconclusive", raw: { reason: "unknown probe" } };
-			if (interrupted && cell === "inconclusive") {
-				raw = {
-					...raw,
-					reason: exitedAt
-						? `server exited at ${exitedAt}`
-						: "the probe failed after the server started",
-				};
-			}
 			entry = { probe: rule.probe, cell, raw };
 		}
 		if (rule.probe !== "pending")
