@@ -6,7 +6,9 @@
  *
  * The #6234 write census that lived here was removed by the scope update
  * (defect shape 33): the evidence fields are private behind named operations,
- * so `tsc` holds the write boundary and no source census ships.
+ * so `tsc` holds the write boundary. The one boundary `tsc` cannot hold is the
+ * test-only writer export `_evidenceStateForTests`, so a static guard below
+ * refuses every production import, re-export and dynamic import of it.
  */
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,8 +23,12 @@ import {
 } from "../support/evidence-owner-census.js";
 import {
 	assertNonEmptyScan,
+	lineOf,
 	listSourceFiles,
+	matchingCloseIndex,
 	readWalkedFile,
+	relativePosix,
+	stripSource,
 } from "../support/sweep-kit.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
@@ -33,6 +39,257 @@ const root = path.resolve(
 
 const OWNER_FILE = "clients/lsp/diagnostic-evidence.ts";
 const ownerSource = readWalkedFile(path.join(root, OWNER_FILE)) ?? "";
+
+const EVIDENCE_MODULE = "diagnostic-evidence";
+const EVIDENCE_MODULE_SPECIFIER =
+	/(?:^|\/)diagnostic-evidence(?:\.[cm]?[jt]s)?$/;
+const TEST_ONLY_EXPORT = /^_[A-Za-z0-9]*ForTests$/;
+
+/** Do two module specifiers name the diagnostics evidence owner module? */
+function namesEvidenceModule(specifier: string): boolean {
+	return EVIDENCE_MODULE_SPECIFIER.test(specifier);
+}
+
+/** Every test-only writer the evidence owner exports, read from its source. */
+function evidenceWriterExports(source: string): Set<string> {
+	const code = stripSource(source, { strings: "blank" });
+	const names = new Set<string>();
+	for (const match of code.matchAll(
+		/\bexport\s+(?:async\s+)?(?:function\*?|const|let|var|class)\s+(_[A-Za-z0-9]*ForTests)\b/g,
+	)) {
+		const name = match[1];
+		if (name && TEST_ONLY_EXPORT.test(name)) names.add(name);
+	}
+	for (const match of code.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
+		const body = match[1] ?? "";
+		for (const raw of body.split(",")) {
+			const part = raw.trim().replace(/^type\s+/, "");
+			if (!part) continue;
+			const [imported = "", local] = part
+				.split(/\s+as\s+/)
+				.map((name) => name.trim());
+			for (const name of [imported, local]) {
+				if (name && TEST_ONLY_EXPORT.test(name)) names.add(name);
+			}
+		}
+	}
+	return names;
+}
+
+/** Index just past the `import`/`export` statement starting at `start`. */
+function statementEnd(text: string, start: number): number {
+	let quote: string | undefined;
+	let braces = 0;
+	let parens = 0;
+	for (let i = start; i < text.length; i++) {
+		const ch = text[i] ?? "";
+		if (quote) {
+			if (ch === "\\") {
+				i++;
+				continue;
+			}
+			if (ch === quote) quote = undefined;
+			continue;
+		}
+		if (ch === '"' || ch === "'" || ch === "`") {
+			quote = ch;
+			continue;
+		}
+		if (ch === "{") braces++;
+		else if (ch === "}") braces--;
+		else if (ch === "(") parens++;
+		else if (ch === ")") parens--;
+		else if (ch === ";" && braces <= 0 && parens <= 0) return i;
+		else if (ch === "\n" && braces <= 0 && parens <= 0) {
+			const rest = text.slice(i + 1);
+			const next = rest.match(/^\s*([A-Za-z_$*{,'"`])/)?.[1] ?? "";
+			const continues =
+				next === "*" ||
+				next === "{" ||
+				next === "}" ||
+				next === "," ||
+				next === "'" ||
+				next === '"' ||
+				next === "`" ||
+				(next === "f" && /^\s*from\b/.test(rest));
+			if (!continues) return i;
+		}
+	}
+	return text.length;
+}
+
+interface StaticClause {
+	readonly clause: string;
+	readonly specifier: string;
+	readonly sideEffect: boolean;
+}
+
+/** The module specifier of a static import or export-from statement. */
+function staticClause(
+	statement: string,
+	masked: string,
+	keyword: "import" | "export",
+): StaticClause | undefined {
+	for (const from of statement.matchAll(/\bfrom\s*(['"])([^'"]+)\1/g)) {
+		const at = from.index ?? 0;
+		if (masked.slice(at, at + 4) !== "from") continue;
+		return {
+			clause: statement.slice(keyword.length, at),
+			specifier: from[2] ?? "",
+			sideEffect: false,
+		};
+	}
+	if (keyword !== "import" || masked.slice(0, 6) !== "import") return undefined;
+	const bare = /^import\s*(['"])([^'"]+)\1/.exec(statement);
+	if (!bare) return undefined;
+	return { clause: "", specifier: bare[2] ?? "", sideEffect: true };
+}
+
+/** Imported, exported or local names spelled in an import/export clause. */
+function clauseNames(clause: string): string[] {
+	const names: string[] = [];
+	const braces = /\{([\s\S]*?)\}/.exec(clause);
+	if (braces) {
+		for (const raw of (braces[1] ?? "").split(",")) {
+			const part = raw.trim().replace(/^type\s+/, "");
+			if (!part) continue;
+			const [imported = "", local] = part
+				.split(/\s+as\s+/)
+				.map((name) => name.trim());
+			if (imported) names.push(imported);
+			if (local) names.push(local);
+		}
+	}
+	const outside = clause.replace(/\{[\s\S]*?\}/, " ");
+	if (/\*/.test(outside)) names.push("*");
+	const defaultName = outside
+		.trim()
+		.replace(/^type\s+/, "")
+		.match(/^([A-Za-z_$][\w$]*)/);
+	if (defaultName?.[1]) names.push(defaultName[1]);
+	return names;
+}
+
+/**
+ * Every form in one production source that reaches the test-only evidence
+ * writer: a static import or export-from of a writer export (or the whole
+ * namespace), a dynamic `import()` whose string literal names the evidence
+ * module, and any non-literal `import()` argument in a file that names the
+ * module path (fail closed).
+ */
+function evidenceWriterImportHits(
+	rel: string,
+	source: string,
+	writers: ReadonlySet<string>,
+): string[] {
+	const hits: string[] = [];
+	const commentsKept = stripSource(source, { strings: "keep" });
+	const blanked = stripSource(source, { strings: "blank" });
+	const at = (index: number, what: string) =>
+		hits.push(`${rel}:${lineOf(source, index)} ${what}`);
+	const namesModulePath = commentsKept.includes(EVIDENCE_MODULE);
+
+	for (const match of commentsKept.matchAll(/\b(import|export)\b/g)) {
+		const keyword = match[1];
+		if (keyword !== "import" && keyword !== "export") continue;
+		const index = match.index ?? 0;
+		if (blanked.slice(index, index + keyword.length) !== keyword) continue;
+		if (keyword === "import") {
+			const rest = commentsKept.slice(index + keyword.length);
+			if (/^\s*[.(]/.test(rest)) continue;
+		}
+		const end = statementEnd(commentsKept, index + keyword.length);
+		const parsed = staticClause(
+			commentsKept.slice(index, end),
+			blanked.slice(index, end),
+			keyword,
+		);
+		if (!parsed || parsed.sideEffect || !namesEvidenceModule(parsed.specifier))
+			continue;
+		const names = clauseNames(parsed.clause);
+		if (!names.some((name) => name === "*" || writers.has(name))) continue;
+		at(
+			index,
+			keyword === "import"
+				? "imports the test-only evidence writer"
+				: "re-exports the test-only evidence writer",
+		);
+	}
+
+	for (const match of blanked.matchAll(/\bimport\s*\(/g)) {
+		const index = match.index ?? 0;
+		if (blanked.slice(0, index).trimEnd().endsWith(".")) continue;
+		const open = index + match[0].length - 1;
+		const close = matchingCloseIndex(commentsKept, open, "(", ")", {
+			quoteAware: true,
+		});
+		if (close < 0) {
+			at(index, "dynamic import with an unclosed argument");
+			continue;
+		}
+		const arg = commentsKept.slice(open + 1, close);
+		const literal = /^\s*(?:"([^"\n]*)"|'([^'\n]*)')\s*$/.exec(arg);
+		if (literal) {
+			const specifier = literal[1] ?? literal[2] ?? "";
+			if (namesEvidenceModule(specifier))
+				at(index, "dynamically imports the evidence module");
+			continue;
+		}
+		if (namesModulePath)
+			at(
+				index,
+				"dynamic import with a non-literal argument in a file naming the evidence module",
+			);
+	}
+	return hits;
+}
+
+const PRODUCTION_SCAN_ROOTS: ReadonlyArray<{
+	readonly dir: string;
+	readonly floor: number;
+}> = [
+	{ dir: "clients", floor: 500 },
+	{ dir: "tools", floor: 10 },
+	{ dir: "mcp", floor: 5 },
+	{ dir: "scripts", floor: 150 },
+];
+
+const PRODUCTION_SOURCE_EXTENSIONS = [
+	".ts",
+	".mts",
+	".cts",
+	".js",
+	".mjs",
+	".cjs",
+] as const;
+
+const PRODUCTION_ROOT_FILES = [
+	"index.ts",
+	"extension-build-guard.mjs",
+	"i18n.ts",
+] as const;
+
+function productionSourceFiles(): string[] {
+	const files: string[] = [];
+	for (const file of PRODUCTION_ROOT_FILES) {
+		const absolute = path.join(root, file);
+		const source = readWalkedFile(absolute);
+		if (source === undefined || source.trim().length === 0)
+			throw new Error(`missing or blank production file: ${file}`);
+		assertNonEmptyScan(file, source.length, 1);
+		files.push(absolute);
+	}
+	for (const { dir, floor } of PRODUCTION_SCAN_ROOTS) {
+		const found = listSourceFiles(path.join(root, dir), {
+			extensions: PRODUCTION_SOURCE_EXTENSIONS,
+			skipDeclarations: true,
+			skipTests: true,
+		});
+		assertNonEmptyScan(`${dir}/`, found.length, floor);
+		files.push(...found);
+	}
+	return files;
+}
 
 function kindOf(node: SgNode | null | undefined): string {
 	return node ? String(node.kind()) : "";
@@ -567,5 +824,128 @@ describe("the evidence owner reads no server identity (#6230 I4, #6291)", () => 
 		expect(read(plantPath("refused.commented"))).toEqual(read(REFUSED_COPY));
 		expect(read(plantPath("admitted.commented"))).toEqual(read(ADMITTED_COPY));
 		expect(read(REFUSED_COPY).length).toBeGreaterThanOrEqual(REFUSED.length);
+	});
+});
+
+describe("no production file imports the test-only evidence writer (#6234)", () => {
+	const writers = evidenceWriterExports(
+		readWalkedFile(path.join(root, OWNER_FILE)) ?? "",
+	);
+
+	it("reads the test-only writer exports to guard", () => {
+		assertNonEmptyScan("test-only evidence writer exports", writers.size, 1);
+		expect(writers.has("_evidenceStateForTests")).toBe(true);
+	});
+
+	it(
+		"imports the test-only evidence writer nowhere outside tests/",
+		() => {
+			const files = productionSourceFiles();
+			assertNonEmptyScan("production source files", files.length, 700);
+			const hits: string[] = [];
+			for (const file of files) {
+				const rel = relativePosix(root, file);
+				if (rel === OWNER_FILE) continue;
+				const source = readWalkedFile(file);
+				if (source === undefined) continue;
+				hits.push(...evidenceWriterImportHits(rel, source, writers));
+			}
+			expect(hits, hits.join("\n")).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it.each([
+		[
+			"a named static import",
+			'import { _evidenceStateForTests } from "./diagnostic-evidence.js";',
+			"imports the test-only evidence writer",
+		],
+		[
+			"an aliased static import",
+			'import { _evidenceStateForTests as keep } from "./diagnostic-evidence.js";',
+			"imports the test-only evidence writer",
+		],
+		[
+			"a namespace static import",
+			'import * as evidence from "./diagnostic-evidence.js";',
+			"imports the test-only evidence writer",
+		],
+		[
+			"a named export-from",
+			'export { _evidenceStateForTests } from "./diagnostic-evidence.js";',
+			"re-exports the test-only evidence writer",
+		],
+		[
+			"a wildcard export-from",
+			'export * from "./diagnostic-evidence.js";',
+			"re-exports the test-only evidence writer",
+		],
+		[
+			"a dynamic import with a literal specifier",
+			'const evidence = await import("./diagnostic-evidence.js");',
+			"dynamically imports the evidence module",
+		],
+		[
+			"a computed dynamic import in a file naming the module path",
+			'const specifier = "./diagnostic-evidence.js";\nconst evidence = await import(specifier);',
+			"dynamic import with a non-literal argument",
+		],
+		[
+			"a dynamic import through a bound value",
+			'const specifier = "./lsp/" + "diagnostic-evidence.js";\nconst load = () => import(specifier);',
+			"dynamic import with a non-literal argument",
+		],
+		[
+			"an alias reached through a namespace binding",
+			'import * as evidence from "./diagnostic-evidence.js";\nconst write = evidence._evidenceStateForTests;',
+			"imports the test-only evidence writer",
+		],
+	])("refuses %s", (_label, source, expected) => {
+		const hits = evidenceWriterImportHits(
+			"clients/lsp/probe.ts",
+			source,
+			writers,
+		);
+		expect(hits.join("\n")).toContain(expected);
+	});
+
+	it.each([
+		[
+			"a comment naming the writer and module",
+			'// import { _evidenceStateForTests } from "./diagnostic-evidence.js";\nexport const x = 1;',
+		],
+		[
+			"a string literal spelling an import",
+			"export const text = 'import { _evidenceStateForTests } from \"./diagnostic-evidence.js\"';",
+		],
+		[
+			"a read-only static import of another export",
+			'import { createDiagnosticEvidence } from "./diagnostic-evidence.js";\nexport { createDiagnosticEvidence };',
+		],
+		[
+			"a type-only static import of a public type",
+			'import type { DiagnosticEvidence } from "./diagnostic-evidence.js";\nexport type E = DiagnosticEvidence;',
+		],
+		[
+			"a side-effect import of the evidence module",
+			'import "./diagnostic-evidence.js";\nexport const x = 1;',
+		],
+		[
+			"a static import of another module",
+			'import { _evidenceStateForTests } from "./other-module.js";\nexport { _evidenceStateForTests };',
+		],
+		[
+			"a dynamic import of another module",
+			'const other = await import("./other-module.js");\nexport { other };',
+		],
+		[
+			"a computed dynamic import in a file that never names the module path",
+			'const specifier = "./other-module.js";\nconst other = await import(specifier);\nexport { other };',
+		],
+	])("admits %s", (_label, source) => {
+		expect(
+			evidenceWriterImportHits("clients/lsp/probe.ts", source, writers),
+		).toEqual([]);
 	});
 });

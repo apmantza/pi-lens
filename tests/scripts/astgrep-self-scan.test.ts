@@ -22,13 +22,11 @@ import { safeSpawn } from "../../clients/safe-spawn.js";
 import { envFor, gitExecFileSync } from "../../scripts/lib/git-fixture-env.mjs";
 import { copyFixtureGitHelper } from "../support/fixture-git-copy.js";
 import { removeTempDirSync } from "../clients/test-utils.js";
-import { withEnv } from "../support/with-env.js";
 import {
 	findingSignature,
 	findingSignatures,
 	findingsInTrackedFiles,
 	findUnreasonedIgnores,
-	HOST_GLOBALS,
 	loadBaseline,
 	repoRoot,
 	runRuleTests,
@@ -52,25 +50,6 @@ import {
 // the project. This file tests the tool, not trust, so it adopts trust the way
 // the maintenance hosts do; the trust rule has its own suite.
 setProjectTrustState("trusted");
-
-/** One shared git fixture helper: keeps the real-process-spawn census at its
- * baseline while giving each describe the same configured git command. */
-function runGitFixture(root: string, ...args: string[]): string {
-	return String(
-		gitExecFileSync(
-			[
-				"-c",
-				"user.name=t",
-				"-c",
-				"user.email=t@example.com",
-				"-c",
-				"commit.gpgsign=false",
-				...args,
-			],
-			{ cwd: root, encoding: "utf8" },
-		),
-	).trim();
-}
 
 /**
  * Whole-tree self-scan cases spawn the real CLI wrapper (or run the same scan
@@ -347,7 +326,7 @@ d("pi-lens self-scan (#1718)", () => {
 			const NO_BASE_ENV = { GITHUB_BASE_REF: "" };
 
 			function git(dir: string, ...args: string[]): string {
-				return runGitFixture(dir, ...args);
+				return String(gitExecFileSync(args, { cwd: dir })).trim();
 			}
 
 			function commit(dir: string, message: string): string {
@@ -531,7 +510,20 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 	});
 
 	function git(root: string, ...args: string[]): string {
-		return runGitFixture(root, ...args);
+		return String(
+			gitExecFileSync(
+				[
+					"-c",
+					"user.name=t",
+					"-c",
+					"user.email=t@example.com",
+					"-c",
+					"commit.gpgsign=false",
+					...args,
+				],
+				{ cwd: root, encoding: "utf8" },
+			),
+		).trim();
 	}
 
 	function put(root: string, rel: string, content: string) {
@@ -588,7 +580,6 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 		for (const rel of [
 			"scripts/run-astgrep-pi-lens.mjs",
 			"scripts/lib/astgrep-self-scan.mjs",
-			"scripts/lib/bounded-cache.mjs",
 		])
 			put(root, rel, fs.readFileSync(path.join(repoRoot(), rel), "utf8"));
 		// The helper resolves the maintenance policy relative to its own module, so
@@ -878,49 +869,25 @@ d("governance suite: turn-count-wait (#4865)", () => {
 		expect(out).toMatch(/PASS awaited-loop-wait /);
 	});
 
-	// Row 30: the real-tree governance scan runs in CI as
-	// `npm run astgrep:self-scan` in its own process; the in-process napi
-	// whole-tree pass is replaced by the synthetic CLI cell below.
-	it("the CLI wrapper exits NONZERO on a planted test-only acquisition in a temp tree", () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-gov-cli-"));
-		try {
-			fs.writeFileSync(
-				path.join(dir, "package.json"),
-				JSON.stringify({
-					name: "fixture",
-					version: "1.0.0",
-					files: ["dist/index.js"],
-				}),
-				"utf-8",
+	it(
+		"the tree has no untriaged member, and every baseline row has a reason and a live member",
+		{ timeout: scaledTestTimeout(120_000) },
+		async () => {
+			const result = await runSelfScan({ suite: governance });
+			const tracked = trackedSelfScanFileSet(repoRoot(), governance.scanPaths);
+			const findings = findingsInTrackedFiles(result.findings, tracked);
+			const signatures = findingSignatures(findings, governance);
+			// loadBaseline throws on a row without a reason.
+			const baseline = loadBaseline(repoRoot(), governance);
+			const untriaged = findings.filter(
+				(_f, i) => !baseline.has(signatures[i]),
 			);
-			fs.mkdirSync(path.join(dir, "clients"));
-			fs.writeFileSync(
-				path.join(dir, "clients", "hook.ts"),
-				"export const _secretHookForTests = 1;\n",
-				"utf-8",
-			);
-			fs.writeFileSync(
-				path.join(dir, "clients", "use.ts"),
-				'export const x = load("./" + "hook.js");\n',
-				"utf-8",
-			);
-			fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
-			fs.symlinkSync(
-				path.join(repoRoot(), "scripts", "governance-rules"),
-				path.join(dir, "scripts", "governance-rules"),
-				"dir",
-			);
-			const run = runWrapper(
-				["--suite", "governance", path.join(dir, "clients")],
-				{ PI_LENS_SELF_SCAN_ROOT: dir },
-				dir,
-			);
-			expect(run.status, run.stdout + run.stderr).not.toBe(0);
-			expect(run.stderr).toMatch(/no-production-test-only-export-import/);
-		} finally {
-			removeTempDirSync(dir);
-		}
-	});
+			expect(untriaged, JSON.stringify(untriaged, null, 2)).toEqual([]);
+			const live = new Set(signatures);
+			expect(rowsWithoutLiveMember(baseline, live)).toEqual([]);
+			expect(result.scannedFileCount).toBeGreaterThan(1000);
+		},
+	);
 
 	it("flags the pre-#4852 cells and an aliased pump through the real scan", async () => {
 		const { lines, scanned } = await scanScratch(
@@ -1031,647 +998,6 @@ d("governance suite: turn-count-wait (#4865)", () => {
 		} finally {
 			removeTempDirSync(root);
 		}
-	});
-});
-
-// F4 #6329: one case per row of the gate's state table, through the real
-// governance scan (ast-grep rule + self-scan semantic row implementation).
-d("governance suite: no-production-test-only-export-import state table", () => {
-	const governance = suiteByName("governance");
-	const GOVERNANCE_SGCONFIG = path.join(
-		repoRoot(),
-		"scripts",
-		"governance-rules",
-		"sgconfig.yml",
-	);
-
-	/** Replays CI's lifecycle prefix if the gate ever invokes npm again. */
-	async function withNpmLifecycleTrap<T>(
-		fn: (probe: { argvFile: string }) => Promise<T>,
-	): Promise<T> {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-fake-npm-"));
-		const argvFile = path.join(dir, "argv.json");
-		const npmCli = path.join(dir, "npm-cli.js");
-		fs.writeFileSync(
-			npmCli,
-			[
-				'import * as fs from "node:fs";',
-				"fs.writeFileSync(process.env.FAKE_NPM_ARGV_FILE, JSON.stringify(process.argv));",
-				`process.stdout.write("[setup-git-hooks] skipped (CI is set).\\n" + JSON.stringify([{files:[{path:"scripts/shipped.mjs"}]}]));`,
-			].join("\n"),
-			"utf8",
-		);
-		const restore = withEnv({
-			npm_execpath: npmCli,
-			FAKE_NPM_ARGV_FILE: argvFile,
-		});
-		try {
-			return await fn({ argvFile });
-		} finally {
-			restore();
-			removeTempDirSync(dir);
-		}
-	}
-
-	async function scanProductionScratch(
-		files: Record<string, string>,
-		scanPaths = ["clients"],
-		setup?: (root: string) => void,
-	) {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-gov-token-"));
-		try {
-			for (const [rel, source] of Object.entries(files)) {
-				const abs = path.join(root, rel);
-				fs.mkdirSync(path.dirname(abs), { recursive: true });
-				fs.writeFileSync(abs, source, "utf-8");
-			}
-			setup?.(root);
-			const result = await runSelfScan({
-				root,
-				suite: governance,
-				scanPaths,
-				ruleIds: selfScanRuleIds(repoRoot(), governance),
-				sgConfigPath: GOVERNANCE_SGCONFIG,
-			});
-			return result.findings
-				.map((f) => ({
-					file: String(f.file ?? ""),
-					line: (f.range?.start?.line ?? -1) + 1,
-					text: String(f.text ?? ""),
-				}))
-				.sort((a, b) => a.line - b.line);
-		} finally {
-			removeTempDirSync(root);
-		}
-	}
-
-	it("row 1: admits the owning declaration in its module", async () => {
-		const findings = await scanProductionScratch({
-			"clients/hooks.ts": [
-				"export function _resetHookForTests(): void {}",
-				"export const _seedHookForTests = 1;",
-				"class Hooks { _methodHookForTests(): void {} }",
-				"",
-			].join("\n"),
-		});
-		expect(findings).toEqual([]);
-	});
-
-	it("row 2: refuses any other identifier occurrence of the token", async () => {
-		const findings = await scanProductionScratch({
-			"clients/use.ts": "export const keep = _secretHookForTests;\n",
-		});
-		expect(findings.map((f) => f.line)).toEqual([1]);
-	});
-
-	it("row 3: refuses string, template and computed-key literal text", async () => {
-		const findings = await scanProductionScratch({
-			"clients/literals.ts": [
-				'export const text = "_secretHookForTests";',
-				"export const template = `_secretHookForTests`;",
-				'export const { ["_secretHookForTests"]: keep } = {} as Record<string, number>;',
-				"",
-			].join("\n"),
-		});
-		expect(findings.map((f) => f.line)).toEqual([1, 2, 3]);
-	});
-
-	it("row 3 r2 miss: refuses template-literal subscripts", async () => {
-		const findings = await scanProductionScratch({
-			"clients/template.ts":
-				"export const value = ({} as Record<string, number>)[`_secretHookForTests`];\n",
-		});
-		expect(findings.map((f) => f.line)).toEqual([1]);
-	});
-
-	it("row 3 r2 miss: refuses computed-string destructuring keys", async () => {
-		const findings = await scanProductionScratch({
-			"clients/computed.ts":
-				'export const { ["_secretHookForTests"]: keep } = {} as Record<string, number>;\n',
-		});
-		expect(findings.map((f) => f.line)).toEqual([1]);
-	});
-
-	it("row 2: refuses static namespace and default imports of a hook module", async () => {
-		// F9 probes: Reflect.get, Object.entries and spread over a hook
-		// namespace all need the namespace object, which acquisition row 2
-		// refuses at the import statement.
-		const findings = await scanProductionScratch({
-			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
-			"clients/ns-reflect.ts": [
-				'import * as m from "./hook.js";',
-				"export const a = Reflect.get(m, key);",
-				"",
-			].join("\n"),
-			"clients/ns-entries.ts": [
-				'import * as m from "./hook.js";',
-				"export const a = Object.entries(m);",
-				"",
-			].join("\n"),
-			"clients/ns-spread.ts": [
-				'import * as m from "./hook.js";',
-				"export const a = { ...m };",
-				"",
-			].join("\n"),
-			"clients/default.ts": [
-				'import m from "./hook.js";',
-				"export const a = m;",
-				"",
-			].join("\n"),
-			"clients/plain.ts": "export const ordinary = 1;\n",
-			"clients/ns-plain.ts": [
-				'import * as p from "./plain.js";',
-				"export const a = Reflect.get(p, key);",
-				"",
-			].join("\n"),
-		});
-		expect(findings.map((f) => `${f.text.split("\n")[0]}`).sort()).toEqual(
-			[
-				'import * as m from "./hook.js";',
-				'import * as m from "./hook.js";',
-				'import * as m from "./hook.js";',
-				'import m from "./hook.js";',
-			].sort(),
-		);
-	});
-
-	it("row 4: admits static destructuring of a dynamic hook module result", async () => {
-		const findings = await scanProductionScratch({
-			"clients/hook.ts":
-				"export const ordinary = 1;\nexport const _secretHookForTests = 2;\n",
-			"clients/use.ts": [
-				'const { ordinary } = await import("./hook.js");',
-				'const { ordinary: alias } = require("./hook.js");',
-				"let destructured = 0;",
-				'({ ordinary: destructured } = await import("./hook.js"));',
-				"export { ordinary, alias, destructured };",
-				"",
-			].join("\n"),
-			"clients/rest.ts": [
-				'const { ...all } = await import("./hook.js");',
-				"export { all };",
-				"",
-			].join("\n"),
-		});
-		expect(findings.map((f) => f.line)).toEqual([1]);
-	});
-
-	it("row 5: admits one static non-computed member, refuses other uses", async () => {
-		const findings = await scanProductionScratch({
-			"clients/hookplus.ts": [
-				"export const ordinary = 1;",
-				"export const _secretHookForTests = 2;",
-				"",
-			].join("\n"),
-			"clients/member.ts": [
-				'export const a = (await import("./hookplus.js")).ordinary;',
-				'export const b = require("./hookplus.js").ordinary;',
-				"",
-			].join("\n"),
-			"clients/mixed-assigned.ts": [
-				"export const load = async () => {",
-				'  const m = await import("./hookplus.js");',
-				'  const k = "_secret" + "HookForTests";',
-				"  return m[k]();",
-				"};",
-				"",
-			].join("\n"),
-			"clients/mixed-require.ts": [
-				'const m = require("./hookplus.js");',
-				"export { m };",
-				"",
-			].join("\n"),
-			"clients/then.ts": [
-				'export const load = () => import("./hookplus.js").then((m) => m.ordinary);',
-				"",
-			].join("\n"),
-		});
-		expect(findings.map((f) => f.line)).toEqual([1, 1, 2]);
-	});
-
-	it("row 8: refuses non-literal specifiers fail closed", async () => {
-		const findings = await scanProductionScratch({
-			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
-			"clients/indirect.ts": [
-				'const spec = "./hook.js";',
-				"export const a = import(spec);",
-				"export const b = require(spec);",
-				'const p = require.resolve("./hook.js");',
-				"export const c = require(p);",
-				"",
-			].join("\n"),
-			"clients/template.ts": [
-				"export const a = import(`./${name}.js`);",
-				'export const b = require("./hook.js" + suffix);',
-				"",
-			].join("\n"),
-			"clients/plain.ts": "export const ordinary = 1;\n",
-			"clients/literal-plain.ts": [
-				'export const a = async () => (await import("./plain.js")).ordinary;',
-				"",
-			].join("\n"),
-		});
-		expect(findings.map((f) => f.line)).toEqual([1, 1, 2, 2, 2, 3, 5]);
-	});
-
-	it("row 9: refuses an unresolved relative literal and admits a bare package", async () => {
-		const findings = await scanProductionScratch({
-			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
-			"clients/dyn.ts": [
-				'export const missing = () => import("./missing.js");',
-				'export const external = () => import("node:fs");',
-				"",
-			].join("\n"),
-		});
-		expect(findings.map((f) => f.line)).toEqual([1]);
-	});
-
-	it("row 10: resolves re-export star chains transitively", async () => {
-		const findings = await scanProductionScratch({
-			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
-			"clients/barrel.ts": 'export * from "./hook.js";\n',
-			"clients/barrel2.ts": 'export * from "./barrel.js";\n',
-			"clients/use.ts": [
-				'import * as m from "./barrel2.js";',
-				"export const a = m;",
-				"",
-			].join("\n"),
-		});
-		expect(findings.map((f) => f.line)).toEqual([1]);
-	});
-
-	it("row 6: ignores comments that mention the token", async () => {
-		const findings = await scanProductionScratch({
-			"clients/comment.ts": [
-				'// import { _secretHookForTests } from "./hook.js";',
-				"/* const x = `_secretHookForTests`; */",
-				"export const ordinary = 1;",
-				"",
-			].join("\n"),
-		});
-		expect(findings).toEqual([]);
-	});
-
-	it("row 7: tests/ is out of scope", async () => {
-		const findings = await scanProductionScratch(
-			{
-				"tests/use.test.ts":
-					'import { _secretHookForTests } from "../clients/hook.js";\n',
-			},
-			["tests"],
-		);
-		expect(findings).toEqual([]);
-	});
-
-	it("row 12: refuses a default-exported hook and its re-export chains", async () => {
-		const findings = await scanProductionScratch({
-			"clients/defhook.ts":
-				"export default function _secretHookForTests(): void {}\n",
-			"clients/barrel-default.ts": 'export { default } from "./defhook.js";\n',
-			"clients/barrel-default2.ts":
-				'export { default } from "./barrel-default.js";\n',
-			"clients/importer.ts":
-				'import f from "./barrel-default2.js";\nexport { f };\n',
-			"clients/named-default.ts":
-				'import { default as f } from "./defhook.js";\nexport { f };\n',
-		});
-		const lines = findings.map(
-			(f) => `${(f as { line?: number }).line ?? ""}:${f.text.split("\n")[0]}`,
-		);
-		expect(
-			lines.filter((line) => line.includes("export default function")),
-		).toHaveLength(1);
-		expect(
-			findings.filter((f) => f.text.startsWith("export { default }")).length,
-		).toBe(2);
-		expect(
-			findings.filter((f) => f.text.startsWith("import ")).length,
-		).toBeGreaterThanOrEqual(2);
-	});
-
-	it("row 13: refuses require aliases, module.require, createRequire and call/apply", async () => {
-		const findings = await scanProductionScratch({
-			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
-			"clients/alias.ts": "const r = require;\nexport { r };\n",
-			"clients/module-require.ts":
-				'export const m = module.require("./hook.js");\n',
-			"clients/global-require.ts":
-				'export const m = globalThis.require("./hook.js");\n',
-			"clients/create-require.ts": [
-				'import { createRequire } from "node:module";',
-				"const req = createRequire(import.meta.url);",
-				"export { req };",
-				"",
-			].join("\n"),
-			"clients/require-call.ts":
-				'export const m = require.call(null, "./hook.js");\n',
-		});
-		expect(
-			findings.filter((f) => f.text === "const r = require;").length,
-		).toBeGreaterThanOrEqual(1);
-		expect(findings.filter((f) => f.text === "module.require")).toHaveLength(1);
-		expect(
-			findings.filter((f) => f.text === "globalThis.require"),
-		).toHaveLength(1);
-		expect(
-			findings.filter((f) => f.text.includes("createRequire")).length,
-		).toBeGreaterThanOrEqual(1);
-		expect(findings.filter((f) => f.text === "require.call")).toHaveLength(1);
-	});
-
-	it("row 14: refuses a hook-resolving literal passed to an unknown call", async () => {
-		const findings = await scanProductionScratch({
-			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
-			"clients/plain.ts": "export const ordinary = 1;\n",
-			"clients/consume.ts": [
-				'export const a = load("./hook.js");',
-				'export const b = load("./plain.js");',
-				"",
-			].join("\n"),
-		});
-		expect(findings.map((f) => f.line)).toEqual([1]);
-	});
-
-	it("row 29: a loader argument is admitted only as one string literal, everything else hits", async () => {
-		const findings = await scanProductionScratch({
-			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
-			"clients/plain.ts": "export const ordinary = 1;\n",
-			"clients/literal.ts": 'export const x = load("./hook.js");\n',
-			"clients/plainCall.ts": 'export const x = load("./plain.js");\n',
-			"clients/hostGlobal.ts":
-				"export function clone(value: unknown) { return structuredClone(value); }\n",
-			"clients/concat.ts": 'export const x = load("./" + "hook.js");\n',
-			"clients/computed.ts": [
-				'import * as path from "node:path";',
-				'export const x = load(path["join"](".", "hook.js"));',
-				"",
-			].join("\n"),
-			"clients/alias.ts": [
-				'import * as path from "node:path";',
-				"const p = path;",
-				'export const x = load(p.join(".", "hook.js"));',
-				"",
-			].join("\n"),
-			"clients/requireJoin.ts":
-				'export const x = load(require("node:path").join(".", "hook.js"));\n',
-			"clients/ternaryIds.ts":
-				"export function f(cond: boolean, a: string, b: string) { return load(cond ? a : b); }\n",
-			"clients/imported.ts": [
-				'import { HOOK_PATH } from "./paths.js";',
-				"export const x = load(HOOK_PATH);",
-				"",
-			].join("\n"),
-			"clients/paths.ts":
-				'export const HOOK_PATH = [".", "hook.js"].join("/");\n',
-			"clients/arrayJoin.ts":
-				'export const x = load([".", "hook.js"].join("/"));\n',
-			"clients/returnArrow.ts": [
-				"const make = (name: string) => `./${name}.js`;",
-				'export const x = load(make("hook"));',
-				"",
-			].join("\n"),
-			"clients/returnCwd.ts": [
-				'function hookPath() { return process.cwd() + "/clients/hook.js"; }',
-				"export const x = load(hookPath());",
-				"",
-			].join("\n"),
-			"clients/templatePrefix.ts": [
-				'const base = "./";',
-				"export const x = load(`${base}hook.js`);",
-				"",
-			].join("\n"),
-			"clients/templateDynamic.ts":
-				"export const x = load((r: any, name: string) => r(`./${name}.js`));\n",
-		});
-		expect(findings.filter((f) => f.file === "clients/plainCall.ts")).toEqual(
-			[],
-		);
-		expect(findings.filter((f) => f.file === "clients/hostGlobal.ts")).toEqual(
-			[],
-		);
-		expect(
-			[
-				...new Set(
-					findings
-						.map((f) => f.file)
-						.filter(
-							(file) =>
-								file !== "clients/plainCall.ts" &&
-								file !== "clients/hostGlobal.ts",
-						),
-				),
-			].sort(),
-		).toEqual(
-			[
-				"clients/alias.ts",
-				"clients/arrayJoin.ts",
-				"clients/computed.ts",
-				"clients/concat.ts",
-				"clients/imported.ts",
-				"clients/literal.ts",
-				"clients/requireJoin.ts",
-				"clients/returnArrow.ts",
-				"clients/returnCwd.ts",
-				"clients/templateDynamic.ts",
-				"clients/templatePrefix.ts",
-				"clients/ternaryIds.ts",
-			].sort(),
-		);
-		// clients/hook.ts declares the hook (admitted); paths.ts has no loader call.
-		expect(findings.filter((f) => f.file === "clients/paths.ts")).toEqual([]);
-	});
-
-	it("row 29: every checked-in exempt host global is a real Node global", () => {
-		expect(
-			HOST_GLOBALS.filter((name: string) => !Object.hasOwn(globalThis, name)),
-		).toEqual([]);
-	});
-
-	function gitFixture(root: string, ...args: string[]): string {
-		return runGitFixture(root, ...args);
-	}
-
-	it("row 22/24: lifecycle-prefixed npm output cannot widen scope or start npm", async () => {
-		await withNpmLifecycleTrap(async ({ argvFile }) => {
-			const findings = await scanProductionScratch(
-				{
-					"package.json": JSON.stringify({ files: ["scripts/shipped.mjs"] }),
-					"scripts/shipped.mjs": "export const a = import(spec);\n",
-					"scripts/dev.mjs": "export const b = import(spec);\n",
-				},
-				["scripts"],
-			);
-			expect(findings.map((f) => f.file)).toEqual(["scripts/shipped.mjs"]);
-			expect(fs.existsSync(argvFile)).toBe(false);
-		});
-	});
-
-	it("row 23/24: scopes exact scripts, directories and compiled source twins", async () => {
-		const findings = await scanProductionScratch(
-			{
-				"package.json": JSON.stringify({
-					files: [
-						"dist/index.js",
-						"dist/chunk-*.js",
-						"dist/mcp/server.js",
-						"dist/workers/",
-						"dist/probes/",
-						"scripts/shipped.mjs",
-						"scripts/lib/",
-						"scripts/generated.js",
-					],
-				}),
-				"scripts/shipped.mjs": "export const a = import(spec);\n",
-				"scripts/lib/nested.mjs": "export const b = import(spec);\n",
-				"scripts/generated.js": "export const ok = 1;\n",
-				"scripts/generated.ts": "export const c = import(spec);\n",
-				"scripts/dev.mjs": "export const d = import(spec);\n",
-				"clients/core.ts": "export const e = import(spec);\n",
-				"tools/core.ts": "export const f = import(spec);\n",
-				"mcp/core.ts": "export const g = import(spec);\n",
-				"index.ts": "export const h = import(spec);\n",
-			},
-			["scripts", "clients", "tools", "mcp", "index.ts"],
-			(root) => {
-				gitFixture(root, "init", "-q");
-				gitFixture(root, "add", ".");
-			},
-		);
-		expect(findings.map((f) => f.file).sort()).toEqual([
-			"clients/core.ts",
-			"index.ts",
-			"mcp/core.ts",
-			"scripts/generated.ts",
-			"scripts/lib/nested.mjs",
-			"scripts/shipped.mjs",
-			"tools/core.ts",
-		]);
-	});
-
-	it("row 22: main and bin scripts ship even outside files", async () => {
-		const findings = await scanProductionScratch(
-			{
-				"package.json": JSON.stringify({
-					files: [],
-					main: "./scripts/main.mjs",
-					bin: { tool: "scripts/bin.mjs" },
-				}),
-				"scripts/main.mjs": "export const a = import(spec);\n",
-				"scripts/bin.mjs": "export const b = import(spec);\n",
-				"scripts/dev.mjs": "export const c = import(spec);\n",
-			},
-			["scripts"],
-		);
-		expect(findings.map((f) => f.file).sort()).toEqual([
-			"scripts/bin.mjs",
-			"scripts/main.mjs",
-		]);
-	});
-
-	it.each([
-		["absent", undefined],
-		["malformed", "{"],
-		["missing files", "{}"],
-		["non-array files", '{"files":null}'],
-		["non-string entry", '{"files":[null]}'],
-		["unknown glob", '{"files":["scripts/*.mjs"]}'],
-		["unknown path", '{"files":["scripts/missing.mjs"]}'],
-		["root directory", '{"files":["."]}'],
-		["dot segment", '{"files":["scripts/."]}'],
-		["repeated separator", '{"files":["scripts//"]}'],
-	])("row 25: %s manifest fails closed", async (_name, manifest) => {
-		const findings = await scanProductionScratch(
-			{
-				...(manifest === undefined ? {} : { "package.json": manifest }),
-				"scripts/dev.mjs": "export const a = import(spec);\n",
-			},
-			["scripts"],
-		);
-		expect(findings.map((f) => f.text)).toEqual(["import(spec)"]);
-	});
-
-	it("row 17: resolves createRequire by its module export binding, never the local name", async () => {
-		const findings = await scanProductionScratch({
-			"clients/alias-create-require.ts": [
-				'import { createRequire as cr } from "node:module";',
-				"const load = cr(import.meta.url);",
-				"export { load };",
-				"",
-			].join("\n"),
-			"clients/namespace-create-require.ts": [
-				'import * as moduleApi from "module";',
-				"export const load = moduleApi.createRequire(import.meta.url);",
-				"",
-			].join("\n"),
-			"clients/required-create-require.ts":
-				'export const load = require("module").createRequire(import.meta.url);\n',
-			"clients/destructured-create-require.ts": [
-				'const { createRequire: make } = require("node:module");',
-				"export const load = make(import.meta.url);",
-				"",
-			].join("\n"),
-			"clients/local-name-control.ts": [
-				"function createRequire(): number {",
-				"  return 1;",
-				"}",
-				"export const value = createRequire();",
-				"",
-			].join("\n"),
-			"clients/named-builtin-control.ts": [
-				'import { isBuiltin } from "node:module";',
-				'export const isFs = isBuiltin("node:fs");',
-				"export const namespaceApi = isBuiltin;",
-				"",
-			].join("\n"),
-		});
-		expect(
-			findings
-				.map((f) => `${f.file}:${f.line}:${f.text.split("\n")[0]}`)
-				.sort(),
-		).toEqual([
-			"clients/alias-create-require.ts:2:cr(import.meta.url)",
-			"clients/destructured-create-require.ts:2:make(import.meta.url)",
-			"clients/namespace-create-require.ts:2:moduleApi.createRequire(import.meta.url)",
-			'clients/required-create-require.ts:1:require("module").createRequire(import.meta.url)',
-		]);
-	});
-
-	it("row 19: a tracked .js is authoritative; an untracked generated twin is skipped", async () => {
-		const manifest = {
-			"package.json": JSON.stringify({
-				name: "fixture",
-				version: "1.0.0",
-				files: ["scripts/shipped.js"],
-			}),
-			"scripts/shipped.ts": "export const ok = 1;\n",
-			"scripts/shipped.js": "export const a = import(spec);\n",
-		};
-		const trackedFindings = await scanProductionScratch(
-			manifest,
-			["scripts"],
-			(root) => {
-				gitFixture(root, "init", "-q");
-				gitFixture(
-					root,
-					"add",
-					"package.json",
-					"scripts/shipped.ts",
-					"scripts/shipped.js",
-				);
-				gitFixture(root, "commit", "-q", "-m", "tracked twin");
-			},
-		);
-		expect(trackedFindings.map((f) => f.text)).toEqual(["import(spec)"]);
-		const generatedFindings = await scanProductionScratch(
-			manifest,
-			["scripts"],
-			(root) => {
-				gitFixture(root, "init", "-q");
-				gitFixture(root, "add", "package.json", "scripts/shipped.ts");
-				gitFixture(root, "commit", "-q", "-m", "generated twin untracked");
-			},
-		);
-		expect(generatedFindings).toEqual([]);
 	});
 });
 

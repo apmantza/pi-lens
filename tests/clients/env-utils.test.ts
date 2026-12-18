@@ -151,7 +151,7 @@ describe("lazyEnvNumber", () => {
 		process.env[ENV_NAME] = "123";
 		// No reset yet — still the memoized fallback.
 		expect(knob.get()).toBe(42);
-		knob.reset();
+		knob._resetForTests();
 		expect(knob.get()).toBe(123);
 	});
 

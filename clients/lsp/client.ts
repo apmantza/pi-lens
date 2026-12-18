@@ -139,6 +139,7 @@ import {
 	datePullAnswer,
 	type DiagnosticEvidence,
 	diagnosticsPublishedAtForPath,
+	type ReadonlyDiagnostic,
 	dropPendingReceipt,
 	emptyAnswerStands,
 	expectSaveRescan,
@@ -5215,7 +5216,7 @@ export async function clientRequestWorkspaceDiagnostics(
 								...(state.evidence.documentPullDiagnostics.get(
 									normalizedPath,
 								) ?? []),
-							],
+							] as LSPDiagnostic[],
 							contentHash:
 								state.evidence.diagnosticBindings.get(normalizedPath)
 									?.contentHash,
@@ -5246,7 +5247,7 @@ export async function clientRequestWorkspaceDiagnostics(
 				}
 				out.push({
 					filePath,
-					diagnostics: [...prior.diagnostics],
+					diagnostics: [...prior.diagnostics] as LSPDiagnostic[],
 					contentHash: prior.contentHash,
 				});
 				continue;
@@ -5673,9 +5674,9 @@ export async function clientWaitForDiagnostics(
 	// #6114: a pull can land between the caller's send and this wait. Without
 	// a caller baseline only a pull accepted during the wait is new.
 	const pullBaseline = minVersion ?? state.evidence.diagnosticsVersion;
-	const fresh = (answer: readonly LSPDiagnostic[]) =>
+	const fresh = (answer: readonly ReadonlyDiagnostic[]) =>
 		(state.evidence.pullAnswerVersions?.get(answer) ?? 0) > pullBaseline;
-	const freshPullAnswer = (): readonly LSPDiagnostic[] | undefined => {
+	const freshPullAnswer = (): readonly ReadonlyDiagnostic[] | undefined => {
 		const union = state.evidence.documentPullDiagnostics.get(normalizedPath);
 		if (!union) return undefined;
 		if (union.length === 0)

@@ -405,5 +405,14 @@ function _assertReadonlyDiagnosticElements(state: LSPClientState): void {
 		// @ts-expect-error diagnostic message is readonly on the public view
 		pulled.message = "changed";
 	}
+	const related = pushed?.relatedInformation?.[0];
+	if (related) {
+		// @ts-expect-error relatedInformation is a readonly array on the public view
+		pushed.relatedInformation.splice(0, 1);
+		// @ts-expect-error related-information message is readonly on the public view
+		related.message = "changed";
+		// @ts-expect-error related-information range is readonly on the public view
+		related.location.range.start.line = 1;
+	}
 }
 void _assertReadonlyDiagnosticElements;

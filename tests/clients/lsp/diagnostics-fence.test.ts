@@ -17,7 +17,10 @@
  * `clientWaitForDiagnostics`) over `createMockState`; the JSON-RPC connection is
  * the only double, and its sends are held with gates.
  */
-import { _evidenceStateForTests } from "../../../clients/lsp/diagnostic-evidence.js";
+import {
+	_evidenceStateForTests,
+	type ReadonlyDiagnostic,
+} from "../../../clients/lsp/diagnostic-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { logLatency } = vi.hoisted(() => ({ logLatency: vi.fn() }));
@@ -144,7 +147,10 @@ async function primed(h: Harness, versioned: boolean): Promise<void> {
 async function replay(
 	h: Harness,
 	options: { versionedStale: boolean; baseline: boolean },
-): Promise<{ waitedMs: number; result: readonly LSPDiagnostic[] | undefined }> {
+): Promise<{
+	waitedMs: number;
+	result: readonly ReadonlyDiagnostic[] | undefined;
+}> {
 	const baseline = diagnosticsVersionForPath(h.state, KEY);
 	const touch = handleNotifyOpen(h.state, FILE, "content 1", "typescript");
 	await vi.advanceTimersByTimeAsync(0);

@@ -3020,10 +3020,10 @@ function activateExtension(hostPi: ExtensionAPI) {
 					// overlapping and starving `warmup_language_profile`. It now fires on
 					// an unref'd timer well after warmup, under a machine-wide cooldown.
 					scheduleUntrackedOrphanSweep(undefined, {
-						getServers: async () => {
-							const { LSP_SERVERS } = await import("./clients/lsp/server.js");
-							return LSP_SERVERS;
-						},
+						getServers: () =>
+							import("./clients/lsp/server.js").then(
+								({ LSP_SERVERS }) => LSP_SERVERS,
+							),
 					});
 					// #449 slice 2 (prototype): machine-wide LSP budget check. Reads the
 					// same registry, decides locally whether THIS session should skip
@@ -4520,16 +4520,16 @@ function activateExtension(hostPi: ExtensionAPI) {
 					classifyOwnedSessionEmission(ctx, getStableSessionId(ctx)) ===
 						"primary"
 				) {
-					void (async () => {
-						const { releaseWordIndexMemoAtSettle } =
-							await import("./clients/word-index.js");
-						releaseWordIndexMemoAtSettle(settledIndex);
-					})().catch((err) =>
-						surfaceHandlerCrash("word_index_memo_release", err, {
-							dbg,
-							rethrow: false,
-						}),
-					);
+					void import("./clients/word-index.js")
+						.then(({ releaseWordIndexMemoAtSettle }) =>
+							releaseWordIndexMemoAtSettle(settledIndex),
+						)
+						.catch((err) =>
+							surfaceHandlerCrash("word_index_memo_release", err, {
+								dbg,
+								rethrow: false,
+							}),
+						);
 				}
 			}
 			const cwd = ctx?.cwd;

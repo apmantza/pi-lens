@@ -570,16 +570,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"only failure path is a counted dbg record (#5702).",
 		owner: "#5702",
 	},
-	"clients/runtime-session.ts#handleSessionStart:12bbbd25~877d5ba7": {
-		family: "hook-await",
-		site: "session_start",
-		reason:
-			"`handleSessionStart`'s own body: startup-scan context, " +
-			"language profile, word index, LSP config load and the two warm " +
-			"ignitions, awaited in sequence with no aggregate bound. This " +
-			"IS the 5000ms budget's contents.",
-		owner: "#2523 slice 2",
-	},
 	"clients/runtime-session.ts#handleSessionStart:2a60d0e5~dbbbc4f4": {
 		family: "hook-await",
 		site: "session_start",
@@ -629,6 +619,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"IS the 5000ms budget's contents.",
 		owner: "#2523 slice 2",
 	},
+	"clients/runtime-session.ts#handleSessionStart:709d55d3~8ab15d67": {
+		family: "hook-await",
+		site: "session_start",
+		reason:
+			"`handleSessionStart`'s own body: startup-scan context, " +
+			"language profile, word index, LSP config load and the two warm " +
+			"ignitions, awaited in sequence with no aggregate bound. This " +
+			"IS the 5000ms budget's contents.",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-session.ts#handleSessionStart:76793e0f~10f7b86c": {
 		family: "hook-await",
 		site: "session_start",
@@ -639,7 +639,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"IS the 5000ms budget's contents.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-session.ts#handleSessionStart:80aec108~b2a2f9c7": {
+	"clients/runtime-session.ts#handleSessionStart:78322ab0~6c959e54": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -649,7 +649,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"IS the 5000ms budget's contents.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-session.ts#handleSessionStart:957b92e7~81d62699": {
+	"clients/runtime-session.ts#handleSessionStart:957b92e7~45615f2b": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -1819,16 +1819,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"enforces it today.",
 		owner: "#2523 slice 2",
 	},
-	"index.ts#activateExtension:3d5354fa~46e6e4bb": {
-		family: "hook-await",
-		site: "off-hook",
-		reason:
-			"Fire-and-forget untracked orphan sweep's `getServers` loader: the " +
-			"scheduled sweep runs after session_start and is not awaited by the hook. " +
-			"The lazy module load is unbounded as before; #6329 moved it from `.then` " +
-			"to an awaited destructure without adding a hook await.",
-		owner: "#2523 slice 2",
-	},
 	"index.ts#activateExtension:3e43f4ed~4e890232": {
 		family: "hook-await",
 		site: "session_start",
@@ -1943,16 +1933,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"(index.ts:3138). Its `getAutofixClients` closure is the " +
 			"`loadBootstrapClients()` #2523 names under agent_settled; " +
 			"runtime-agent-end.ts:347 is the consumer.",
-		owner: "#2523 slice 2",
-	},
-	"index.ts#activateExtension:c7a37098~e07cc136": {
-		family: "hook-await",
-		site: "off-hook",
-		reason:
-			"Session-settle word-index memo release: the fire-and-forget async IIFE " +
-			"runs after the settle handler returns, so no hook budget applies. The " +
-			"lazy module load is unbounded as before; #6329 moved it from `.then` to " +
-			"an awaited destructure without adding a hook await.",
 		owner: "#2523 slice 2",
 	},
 	"index.ts#activateExtension:d628f09d~02fe26af": {

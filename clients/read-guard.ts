@@ -569,7 +569,7 @@ export function captureReadContentBinding(
 	}
 }
 
-function currentContentMatchesBinding(
+export function _currentContentMatchesBindingForTests(
 	filePath: string,
 	binding: ReadContentBinding,
 ): boolean {
@@ -586,12 +586,7 @@ function currentContentMatchesBinding(
 	}
 }
 
-export function _currentContentMatchesBindingForTests(
-	filePath: string,
-	binding: ReadContentBinding,
-): boolean {
-	return currentContentMatchesBinding(filePath, binding);
-}
+const currentContentMatchesBinding = _currentContentMatchesBindingForTests;
 
 // Adaptive relocation window (findRelocation). A globally-unique hash-sequence
 // match always wins; when the content is duplicated elsewhere, we fall back to

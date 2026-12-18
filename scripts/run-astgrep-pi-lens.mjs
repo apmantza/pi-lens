@@ -75,9 +75,6 @@ const diffBase =
 		? `origin/${process.env.GITHUB_BASE_REF}`
 		: undefined);
 const sgConfigOverride = process.env.PI_LENS_SELF_SCAN_SGCONFIG || undefined;
-// Test-only override (the CLI wrapper test scans a temp tree): point the
-// suite's root, rules and baseline at an explicit directory.
-const root = process.env.PI_LENS_SELF_SCAN_ROOT || undefined;
 
 function reportAdvisory(advisory) {
 	let reported = advisory;
@@ -112,7 +109,7 @@ async function main() {
 	let ruleIds;
 	try {
 		suite = suiteByName(suiteName);
-		ruleIds = selfScanRuleIds(root, suite);
+		ruleIds = selfScanRuleIds(undefined, suite);
 	} catch (e) {
 		console.error(String(e?.message ?? e));
 		process.exit(1);
@@ -126,7 +123,6 @@ async function main() {
 	const startedAt = Date.now();
 	try {
 		result = await runSelfScan({
-			root,
 			suite,
 			ruleIds,
 			// Directory roots, the same invocation CI uses -- never a file list
@@ -148,7 +144,7 @@ async function main() {
 	const tracked =
 		explicitScanPaths || updateBaseline
 			? undefined
-			: trackedSelfScanFileSet(root, suite.scanPaths);
+			: trackedSelfScanFileSet(undefined, suite.scanPaths);
 	const findings = findingsInTrackedFiles(result.findings, tracked);
 
 	// Shape 10: an empty finding list must be distinguishable from a scan that
@@ -172,7 +168,7 @@ async function main() {
 
 	const signatures = findingSignatures(findings, suite);
 	if (updateBaseline) {
-		const p = writeBaseline(signatures, root, suite, findings);
+		const p = writeBaseline(signatures, undefined, suite, findings);
 		console.log(
 			`[astgrep-self-scan] wrote ${signatures.length} allowed finding(s) to ${p}`,
 		);
@@ -181,7 +177,7 @@ async function main() {
 
 	let baseline;
 	try {
-		baseline = loadBaseline(root, suite);
+		baseline = loadBaseline(undefined, suite);
 	} catch (e) {
 		console.error(String(e?.message ?? e));
 		process.exit(1);
@@ -212,8 +208,7 @@ async function main() {
 			offenders = await findUnreasonedIgnores(
 				explicitScanPaths
 					? scanPathArgs
-					: filesMentioningIgnore(root, suite.scanPaths),
-				root,
+					: filesMentioningIgnore(undefined, suite.scanPaths),
 			);
 		} catch (e) {
 			console.error(

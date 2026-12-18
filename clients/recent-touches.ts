@@ -35,7 +35,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { commitDurableStoreAsync } from "./durable-store.js";
 import {
-	_resetAgentNudgeEnabledForTests as resetAgentNudgeEnabledForTests,
+	_resetAgentNudgeEnabledForTests,
 	isAgentNudgeEnabled,
 } from "./env-utils.js";
 import { getProjectDataDir } from "./file-utils.js";
@@ -87,7 +87,7 @@ function recentTouchesPath(cwd: string): string {
 
 /** Test-only: reset all module state between test files/cases. */
 export function _resetRecentTouchesForTests(): void {
-	resetAgentNudgeEnabledForTests();
+	_resetAgentNudgeEnabledForTests();
 	_lastSeenMtimeMs = undefined;
 	_lastSeenSizeBytes = undefined;
 	_lastConsumedCursor.clear();

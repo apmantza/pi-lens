@@ -85,7 +85,7 @@ const _envBase = lazyEnvNumber(
  * subsequent call re-reads the env var (matching the `_resetForTests`
  * convention used across `env-utils.ts` consumers). */
 export function _resetProjectScaleBaseForTests(): void {
-	_envBase.reset();
+	_envBase._resetForTests();
 }
 
 /**

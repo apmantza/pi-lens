@@ -34,7 +34,7 @@ interface EvidenceState {
 	nonEmptyAnswerPhases?: Map<string, string>;
 	ownNoticeEchoes?: Map<string, OwnNoticeEcho>;
 	unwithdrawnPushFindings?: Set<string>;
-	answeredUnder?: WeakMap<readonly LSPDiagnostic[], number | undefined>;
+	answeredUnder?: WeakMap<readonly ReadonlyDiagnostic[], number | undefined>;
 	documentPullDiagnostics: Map<string, LSPDiagnostic[]>;
 	documentPullDiagnosticTimestamps: Map<string, number>;
 	documentPullDiagnosticsBySource?: Map<string, Map<string, LSPDiagnostic[]>>;
@@ -44,7 +44,7 @@ interface EvidenceState {
 	lastPullRequestSequence?: number;
 	abandonedPullRequests?: Map<string, Promise<unknown>>;
 	workspacePullResultCache: Map<string, WorkspacePullResult>;
-	pullAnswerVersions?: WeakMap<readonly LSPDiagnostic[], number>;
+	pullAnswerVersions?: WeakMap<readonly ReadonlyDiagnostic[], number>;
 	documentPullOutcome?: "answered" | "failed";
 	documentPullRequestedPaths?: Set<string>;
 	diagnosticsVersion: number;
@@ -73,10 +73,28 @@ export interface ReadonlyDiagnostic {
 	readonly code?: string | number;
 	readonly source?: string;
 	readonly serverId?: string;
-	readonly relatedInformation?: NonNullable<
-		LSPDiagnostic["relatedInformation"]
-	>;
+	readonly relatedInformation?: readonly {
+		readonly location: {
+			readonly uri: string;
+			readonly range: {
+				readonly start: {
+					readonly line: number;
+					readonly character: number;
+				};
+				readonly end: {
+					readonly line: number;
+					readonly character: number;
+				};
+			};
+		};
+		readonly message: string;
+	}[];
 }
+
+/** A cached workspace pull result as the read-only view exposes it. */
+export type WorkspacePullResultView = Readonly<
+	Omit<WorkspacePullResult, "diagnostics">
+> & { readonly diagnostics: readonly ReadonlyDiagnostic[] };
 
 /** One client's diagnostic evidence, exposed read-only at `state.evidence`. */
 export interface DiagnosticEvidence {
@@ -94,7 +112,7 @@ export interface DiagnosticEvidence {
 		| undefined;
 	readonly unwithdrawnPushFindings: ReadonlySet<string> | undefined;
 	readonly answeredUnder:
-		| ReadonlyWeakMap<readonly LSPDiagnostic[], number | undefined>
+		| ReadonlyWeakMap<readonly ReadonlyDiagnostic[], number | undefined>
 		| undefined;
 	readonly documentPullDiagnostics: ReadonlyMap<
 		string,
@@ -113,12 +131,10 @@ export interface DiagnosticEvidence {
 		| undefined;
 	readonly workspacePullResultCache: ReadonlyMap<
 		string,
-		Readonly<Omit<WorkspacePullResult, "diagnostics">> & {
-			readonly diagnostics: readonly ReadonlyDiagnostic[];
-		}
+		WorkspacePullResultView
 	>;
 	readonly pullAnswerVersions:
-		| ReadonlyWeakMap<readonly LSPDiagnostic[], number>
+		| ReadonlyWeakMap<readonly ReadonlyDiagnostic[], number>
 		| undefined;
 	readonly documentPullOutcome: "answered" | "failed" | undefined;
 	readonly documentPullRequestedPaths: ReadonlySet<string> | undefined;
@@ -1367,7 +1383,7 @@ export function clearPullStateOnRefresh(state: LSPClientState): void {
 export function stampPullAnswer(
 	state: LSPClientState,
 	normalizedPath: string,
-	answer: readonly LSPDiagnostic[],
+	answer: readonly ReadonlyDiagnostic[],
 	complete: boolean,
 ): void {
 	bumpDiagnosticsVersion(state, normalizedPath);
@@ -1455,11 +1471,12 @@ export function notePullFailed(state: LSPClientState): void {
 export function renewWorkspacePullResultId(
 	state: LSPClientState,
 	normalizedPath: string,
-	prior: WorkspacePullResult,
+	prior: WorkspacePullResultView,
 	resultId: string,
 ): void {
 	dataOf(state).workspacePullResultCache.set(normalizedPath, {
 		...prior,
+		diagnostics: prior.diagnostics as LSPDiagnostic[],
 		resultId,
 	});
 }

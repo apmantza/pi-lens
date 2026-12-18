@@ -262,8 +262,8 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// outside `normalizeToLF`, so a new copy of the line-ending fold must arm it.
 	"tests/config/line-ending-owner-census.test.ts",
 	// #6230 I4/#6234: walks the evidence owner for server-identity reads via
-	// the TypeScript checker; the #6234 evidence write census was removed
-	// because private fields now hold that boundary in tsc.
+	// the TypeScript checker and refuses production imports of the test-only
+	// evidence writer from clients/lsp/diagnostic-evidence.
 	"tests/config/diagnostic-evidence-write-census.test.ts",
 	// #6206: walks clients/, tools/, mcp/ and index.ts for every import of the
 	// pending pair store, so a new direct write to it must arm the census.

@@ -324,8 +324,8 @@ export function positiveIntEnv(
  *
  * `get()` reads `process.env[envName]` through {@link positiveIntEnv} the
  * first time it's called, memoizes the result (or `fallback` when the env var
- * is unset or refused), and returns the memo on every subsequent call. `reset()` clears the memo so a test can flip the env var and
- * observe a fresh read (matching the existing test-reset convention).
+ * is unset or refused), and returns the memo on every subsequent call. `_resetForTests()` clears the memo so a test can flip the env var and
+ * observe a fresh read (matching the existing `_resetForTests` convention).
  *
  * Deliberately does NOT touch `process.env` until `get()` is first called —
  * that's the entire point of the lazy pattern: importing a module must never
@@ -335,20 +335,20 @@ export function positiveIntEnv(
  * ```ts
  * const _ttl = lazyEnvNumber("PI_LENS_STARTUP_SCAN_VERDICT_TTL_MS", DEFAULT_TTL_MS);
  * export const getStartupScanVerdictTtlMs = _ttl.get;
- * export const _resetStartupScanVerdictTtlForTests = _ttl.reset;
+ * export const _resetStartupScanVerdictTtlForTests = _ttl._resetForTests;
  * ```
  */
 export function lazyEnvNumber(
 	envName: string,
 	fallback: number,
-): { get(): number; reset(): void } {
+): { get(): number; _resetForTests(): void } {
 	let memo: number | undefined;
 	return {
 		get(): number {
 			memo ??= positiveIntEnv(envName, fallback);
 			return memo;
 		},
-		reset(): void {
+		_resetForTests(): void {
 			memo = undefined;
 		},
 	};
