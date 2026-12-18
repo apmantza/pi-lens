@@ -4,11 +4,12 @@
 // did not skip in a file the shard ran, a missing or empty report, and a
 // malformed census are each refused; a row for a file the shard did not run is
 // not judged.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../../scripts/check-skip-census.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
+import { expectPlantedStaleRow } from "../support/baseline-staleness.js";
 import {
 	parseCensus,
 	readReport,
@@ -367,5 +368,40 @@ describe("skip census parsing", () => {
 			],
 		});
 		expect(verdict.findings).toEqual([]);
+	});
+});
+
+describe("skip census baseline owner (#5072)", () => {
+	it("plants a stale row no committed row carries and the census names it", () => {
+		const committed = JSON.parse(
+			readFileSync(
+				path.resolve(import.meta.dirname, "../../scripts/skip-census.json"),
+				"utf8",
+			),
+		) as { rows: Row[] };
+		const row = committed.rows[0];
+		expect(row, "the committed census has at least one row").toBeDefined();
+		const plantedFile = "tests/scripts/zz-planted-skip-census.test.ts";
+		const reportPath = reportFile([
+			{
+				file: plantedFile,
+				tests: [{ title: "only a pass", status: "passed" }],
+			},
+		]);
+		const verdict = judgeReport({
+			report: JSON.parse(readFileSync(reportPath, "utf8")),
+			lane: row.lane,
+			census: [{ ...row, file: plantedFile, title: "planted > stale row" }],
+		});
+		expect(
+			committed.rows.some((entry) => entry.file === plantedFile),
+			"the planted row is absent from the committed census",
+		).toBe(false);
+		expect(verdict.stale.join("\n")).toContain(plantedFile);
+		expectPlantedStaleRow({
+			baseline: "scripts/skip-census.json",
+			rowKey: plantedFile,
+			verdict: verdict.stale,
+		});
 	});
 });
