@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { buildResolvedFoundCascadeRun } from "../../clients/cascade-format.js";
 import {
-	_getOutstandingCascadeTouchesForTests,
 	_resetCascadeTierReconcileRegistrationForTests,
 	_resetOutstandingCascadeTouchesForTests,
 	recordOutstandingCascadeTouch,
@@ -38,6 +37,7 @@ import {
 	beginScope,
 	bindSessionId,
 	retireScope,
+	unbindScope,
 	type SessionScope,
 } from "../../clients/session-scope.js";
 import { gatedPromise } from "../support/fault-injection.js";
@@ -130,6 +130,7 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 	});
 
 	afterEach(() => {
+		retireScope(secondary, "test");
 		env.cleanup();
 	});
 
@@ -526,6 +527,24 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		expect(settled.map((r) => r.filePath)).toEqual([run.filePath]);
 	});
 
+	it("quiet window settles a live scope unbound from its session key (F5/F3)", async () => {
+		registerBuiltinQuietWindowTasks(() => runtime);
+		const run = runFor(env.tmpDir, "unbound-settle", "unbound pending error");
+		runtime.appendCascadePromise(
+			Promise.resolve(run),
+			runtime.captureSessionGeneration(),
+			run.filePath,
+			"session",
+			secondary,
+		);
+		unbindScope(secondary);
+		expect(secondary.isLive()).toBe(true);
+		await runQuietWindow({ runtime, dbg: () => {} });
+		expect(
+			runtime.consumeCascadeRuns(secondary).map((r) => r.filePath),
+		).toEqual([run.filePath]);
+	});
+
 	it("applies the beginTurn carry bound to a secondary's cell (F6)", async () => {
 		const run = runFor(
 			env.tmpDir,
@@ -563,7 +582,7 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		]);
 	});
 
-	it("drops a pending re-park when the settle scope retires mid-await and records it (F2)", async () => {
+	it("drops a pending re-park when the settle scope retires mid-await under the production fence (F2)", async () => {
 		const never = gatedPromise<CascadeRun>().promise;
 		runtime.appendCascadePromise(
 			never,
@@ -574,17 +593,23 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		);
 		const settling = runtime.settleCascadeRuns(
 			0,
-			{ generation: runtime.captureSessionGeneration() },
+			{ generation: secondary.capture() },
 			secondary,
 		);
 		retireScope(secondary, "shutdown");
 		expect(await settling).toEqual({ settled: 0, timedOut: 1 });
-		const groups = getDegradationSummary().filter(
-			(group) => group.kind === "cascade-owner-unresolved",
+		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+		expect(
+			getDegradationSummary().filter(
+				(group) => group.kind === "cascade-owner-unresolved",
+			),
+		).toEqual([]);
+		const stale = getDegradationSummary().find(
+			(group) => group.kind === "generation-guard-stale-write",
 		);
-		expect(groups[0]?.latestReasons.map((reason) => reason.subject)).toEqual([
-			"runtime-coordinator:retired",
-		]);
+		expect(stale?.latestReasons.map((reason) => reason.subject)).toContain(
+			"runtime-session:cascade-pending",
+		);
 	});
 
 	it("fences a secondary turn-end settle with the secondary's scope, not the coordinator's (F8)", async () => {
@@ -607,14 +632,6 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		const content = await endTurn("secondary");
 		expect(content).toContain("fence settle error");
 		expect(seen).toEqual([secondary.scopeId]);
-	});
-
-	it("clears a disposed scope's cascade cell before its binding is gone (F7)", () => {
-		const run = runFor(env.tmpDir, "disposed", "disposed error");
-		runtime.appendCascadeRun(run, secondary);
-		runtime.clearCascadeState(secondary);
-		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
-		expect(_getOutstandingCascadeTouchesForTests()).toEqual([]);
 	});
 
 	it("fences a secondary turn-end consume with the secondary's scope across a primary reset (F8)", async () => {

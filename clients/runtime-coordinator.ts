@@ -1680,16 +1680,10 @@ export class RuntimeCoordinator {
 					settled += 1;
 				} else {
 					// An unsettled compute has no file yet; the ledger row counts them.
+					// The generation fence above is the production drop for a retired
+					// scope (every caller passes its own capture), so no inner retired
+					// branch is needed here (#6296 F2).
 					commit("cascade-pending", () => {
-						if (!scope.isLive()) {
-							recordDegradationOnce({
-								kind: "cascade-owner-unresolved",
-								subject: "runtime-coordinator:retired",
-								reason:
-									"a cascade pending compute settled for a retired session scope, so it was dropped instead of landing in another session's turn state",
-							});
-							return;
-						}
 						this.turnStateCell(scope, true)?.pendingCascadeRuns.push(
 							entry.promise,
 						);

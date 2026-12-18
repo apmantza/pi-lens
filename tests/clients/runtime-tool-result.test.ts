@@ -612,6 +612,36 @@ describe("tool_result advisories follow the caller's advisory scope (#5108 F1)",
 		]);
 		expect(primary).toBeUndefined();
 	});
+
+	it("stamps the pipeline's cascade owner with the caller's advisory scope (#6296)", async () => {
+		resetDegradationLedger();
+		const env = setupTestEnvironment("pi-lens-6296-advisory-owner-");
+		const checkoutRoot = path.join(
+			env.tmpDir,
+			"..",
+			`capture-6296-${process.pid}`,
+		);
+		const { editResult, runtime } = linkedWorktreeEdit(checkoutRoot);
+		const secondary = beginScope({ role: "secondary" });
+		try {
+			vi.mocked(runPipeline).mockResolvedValue(linkedWorktreeResult.clean());
+			await handleToolResult({
+				...(editResult() as object),
+				advisoryScope: secondary.capture(),
+			} as never);
+			expect(vi.mocked(runPipeline).mock.lastCall?.[0].cascadeOwnerScope).toBe(
+				secondary,
+			);
+			expect(
+				vi.mocked(runPipeline).mock.lastCall?.[0].cascadeOwnerScope,
+			).not.toBe(runtime.sessionScope);
+		} finally {
+			vi.mocked(runPipeline).mockReset();
+			retireScope(secondary, "shutdown");
+			env.cleanup();
+			fs.rmSync(checkoutRoot, { recursive: true, force: true });
+		}
+	});
 });
 
 it("a linked-worktree result settling after a replacement records nothing in the new session", async () => {
