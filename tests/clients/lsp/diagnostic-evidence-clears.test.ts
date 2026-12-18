@@ -389,3 +389,21 @@ describe("the evidence store's clears drop their named subsets (#6234)", () => {
 		}
 	});
 });
+
+// The public evidence view types diagnostic elements recursively readonly, so
+// an outside write to a stored diagnostic fails tsc (no source census needed).
+function _assertReadonlyDiagnosticElements(state: LSPClientState): void {
+	const pushed = state.evidence.pushDiagnostics.get("x")?.[0];
+	if (pushed) {
+		// @ts-expect-error diagnostic message is readonly on the public view
+		pushed.message = "changed";
+		// @ts-expect-error diagnostic range is readonly on the public view
+		pushed.range.start.line = 1;
+	}
+	const pulled = state.evidence.documentPullDiagnostics.get("x")?.[0];
+	if (pulled) {
+		// @ts-expect-error diagnostic message is readonly on the public view
+		pulled.message = "changed";
+	}
+}
+void _assertReadonlyDiagnosticElements;

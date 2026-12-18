@@ -67,9 +67,9 @@
 			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
 		},
 		{
-			"signature": "no-production-test-only-export-import::clients/install-diagnostics.ts::c4d0cf241a1b#0",
-			"head": "require",
-			"reason": "Existing pre-#6329 `const require = createRequire(import.meta.url)` binding in a shipped script or diagnostic module; row 13 refuses new require aliases, this pre-existing package-resolution binding stays."
+			"signature": "no-production-test-only-export-import::clients/install-diagnostics.ts::e310387da120#0",
+			"head": "const require = createRequire(import.meta.url);",
+			"reason": "Existing pre-#6329 `const require = createRequire(import.meta.url)` binding in a shipped script or diagnostic module; row 13 refuses new require aliases, this pre-existing package-resolution binding stays (signature binds to its enclosing declaration)."
 		},
 		{
 			"signature": "no-production-test-only-export-import::clients/installer/index.ts::450616186901#0",
@@ -157,9 +157,9 @@
 			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
 		},
 		{
-			"signature": "no-production-test-only-export-import::scripts/install-selftest.mjs::c4d0cf241a1b#0",
-			"head": "require",
-			"reason": "Existing pre-#6329 `const require = createRequire(import.meta.url)` binding in a shipped script or diagnostic module; row 13 refuses new require aliases, this pre-existing package-resolution binding stays."
+			"signature": "no-production-test-only-export-import::scripts/install-selftest.mjs::e310387da120#0",
+			"head": "const require = createRequire(import.meta.url);",
+			"reason": "Existing pre-#6329 `const require = createRequire(import.meta.url)` binding in a shipped script or diagnostic module; row 13 refuses new require aliases, this pre-existing package-resolution binding stays (signature binds to its enclosing declaration)."
 		},
 		{
 			"signature": "no-production-test-only-export-import::scripts/warm-loader-cache.mjs::08f4e406c696#0",
@@ -177,9 +177,9 @@
 			"reason": "Existing dynamic loader call with a non-literal specifier (computed path or file URL for a probe/smoke script, or a package-resolution helper); it is not a static relative module specifier and converting would rewrite its path-selection. New non-literal specifiers are refused (row 8); only this pre-#6329 site stays."
 		},
 		{
-			"signature": "no-production-test-only-export-import::scripts/warm-loader-cache.mjs::c4d0cf241a1b#0",
-			"head": "require",
-			"reason": "Existing pre-#6329 `const require = createRequire(import.meta.url)` binding in a shipped script or diagnostic module; row 13 refuses new require aliases, this pre-existing package-resolution binding stays."
+			"signature": "no-production-test-only-export-import::scripts/warm-loader-cache.mjs::e310387da120#0",
+			"head": "const require = createRequire(import.meta.url);",
+			"reason": "Existing pre-#6329 `const require = createRequire(import.meta.url)` binding in a shipped script or diagnostic module; row 13 refuses new require aliases, this pre-existing package-resolution binding stays (signature binds to its enclosing declaration)."
 		},
 		{
 			"signature": "turn-count-wait::tests/clients/background-write-drains.test.ts::180566965726#0",

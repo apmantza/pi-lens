@@ -24,9 +24,10 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { safeSpawn, safeSpawnAsync } from "../../clients/safe-spawn.js";
+import { safeSpawn } from "../../clients/safe-spawn.js";
 import { escapeRegExp } from "../../clients/string-utils.js";
 import { gitExecFileSync } from "./git-fixture-env.mjs";
+import { BoundedFifoMap } from "./bounded-cache.mjs";
 
 const SELF_SCAN_CATEGORY = "pi-lens-self-scan";
 
@@ -166,7 +167,11 @@ async function spawnAstGrep(args, root, timeoutMs = SELF_SCAN_TIMEOUT_MS) {
 			)
 			.join(path.delimiter);
 	}
-	return safeSpawnAsync("ast-grep", args, {
+	// The governance scan parses production files through @ast-grep/napi, so
+	// the process can hold several GB of native parse trees by the time a
+	// following scan spawns ast-grep. Node's async spawn forks and copies that
+	// address space (~6 s at 3.7 GB RSS); the sync spawn does not.
+	return safeSpawn("ast-grep", args, {
 		cwd: root,
 		env,
 		timeout: timeoutMs,
@@ -218,13 +223,18 @@ export async function runSelfScan({
 	);
 	const elapsedMs = Date.now() - startedAt;
 	const stderrText = result.stderr ?? "";
-	if (result.failure === "timeout") {
+	if (result.failure === "timeout" || result.error?.code === "ETIMEDOUT") {
 		throw new Error(
 			`[astgrep-self-scan] ast-grep scan timed out after ${timeoutMs}ms (elapsed ${elapsedMs}ms) -- treating as a FAILED scan, not a clean one. stderr:\n${stderrText}`,
 		);
 	}
 	if (result.error) {
 		throw result.error;
+	}
+	if (result.signal) {
+		throw new Error(
+			`[astgrep-self-scan] ast-grep scan killed by signal: ${result.signal} -- treating as a FAILED scan, not a clean one. stderr:\n${stderrText}`,
+		);
 	}
 	// ast-grep scan exits 1 only when the scan completed and found error-level
 	// diagnostics; every other nonzero status is a CLI, config or rule error.
@@ -319,25 +329,58 @@ const PACK_TIMEOUT_MS = 60_000;
 const PACK_FAILURE_PREFIX =
 	"[astgrep-self-scan] npm pack --dry-run --json --ignore-scripts failed (";
 
+const PACK_SET_CACHE_MAX = 8;
+const packFileSetCache = new BoundedFifoMap(PACK_SET_CACHE_MAX);
+
+/** The npm invocation for the pack manifest. npm_execpath may name npx (when
+ * the scan runs under `npx vitest`), which would misinterpret `pack` as a
+ * package; use npm's own CLI only, deriving the sibling npm-cli.js from an
+ * npx path when present. */
+function resolveNpmPackInvocation(args) {
+	const npmCli = process.env.npm_execpath;
+	const base = npmCli ? path.basename(npmCli) : "";
+	if (npmCli && /^npm(?:-cli)?(?:\.[cm]?js|\.cmd|\.ps1)?$/i.test(base)) {
+		return { command: process.execPath, args: [npmCli, ...args] };
+	}
+	if (npmCli && /^npx(?:-cli)?(?:\.[cm]?js|\.cmd|\.ps1)?$/i.test(base)) {
+		const sibling = path.join(path.dirname(npmCli), "npm-cli.js");
+		if (fs.existsSync(sibling)) {
+			return { command: process.execPath, args: [sibling, ...args] };
+		}
+	}
+	return { command: "npm", args };
+}
+
 /**
  * Rows 18 and 21: the shipped file set comes from `npm pack --dry-run --json
  * --ignore-scripts` (the platform's own answer; prepack/prepare never run),
- * computed once per scan. A failed command or unreadable JSON returns null,
- * which keeps every script in scope and prints one stderr line naming the
- * failure.
+ * computed once per root per process. A failed command or unreadable JSON
+ * returns null, which keeps every script in scope and prints one stderr line
+ * naming the failure.
  */
 function shippedPackFileSet(root) {
-	// npm sets npm_execpath when this scan runs under `npm run`; invoke that
-	// CLI through node so a PATH shim in a git hook cannot turn it into a
-	// different executable.
-	const npmCli = process.env.npm_execpath;
-	const result = safeSpawn(
-		npmCli ? process.execPath : "npm",
-		npmCli
-			? [npmCli, "pack", "--dry-run", "--json", "--ignore-scripts"]
-			: ["pack", "--dry-run", "--json", "--ignore-scripts"],
-		{ cwd: root, env: process.env, timeout: PACK_TIMEOUT_MS },
-	);
+	const cacheKey = path.resolve(root);
+	if (packFileSetCache.has(cacheKey)) return packFileSetCache.get(cacheKey);
+	const result = computeShippedPackFileSet(root);
+	packFileSetCache.set(cacheKey, result);
+	return result;
+}
+
+function computeShippedPackFileSet(root) {
+	// npm sets npm_execpath when this scan runs under an npm script; invoke a
+	// real npm CLI through node so a PATH shim in a git hook cannot turn it
+	// into a different executable.
+	const invocation = resolveNpmPackInvocation([
+		"pack",
+		"--dry-run",
+		"--json",
+		"--ignore-scripts",
+	]);
+	const result = safeSpawn(invocation.command, invocation.args, {
+		cwd: root,
+		env: process.env,
+		timeout: PACK_TIMEOUT_MS,
+	});
 	const fail = (reason) => {
 		process.stderr.write(
 			`${PACK_FAILURE_PREFIX}${reason}); fail closed: every file under clients/, tools/, mcp/, scripts/, index.ts is in scope.\n`,
@@ -850,6 +893,26 @@ function nodeRangeKey(node) {
 	return `${range.start.index}:${range.end.index}`;
 }
 
+/** The smallest enclosing declaration/statement, so a baseline signature binds
+ * to the construct that contains a bare `require` alias, not its identifier
+ * text alone (CodeRabbit: an alias with the same `require` text could reuse
+ * another declaration's exemption). */
+function enclosingDeclaration(node) {
+	let current = node;
+	while (current) {
+		const kind = current.kind();
+		if (
+			kind.endsWith("_statement") ||
+			kind === "lexical_declaration" ||
+			kind === "variable_declaration"
+		) {
+			return current;
+		}
+		current = current.parent();
+	}
+	return node;
+}
+
 function firstNamedChild(node) {
 	return node?.children().find((child) => child.isNamed());
 }
@@ -1263,10 +1326,12 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 		}
 		walkNodes(fileRoot, (node) => {
 			if (node.kind() === "identifier") {
+				const identifierText = node.text();
 				if (
-					!isTypePosition(node) &&
-					createRequireBindings.has(node.text()) &&
-					!declarationRanges.has(nodeRangeKey(node))
+					createRequireBindings.size > 0 &&
+					createRequireBindings.has(identifierText) &&
+					!declarationRanges.has(nodeRangeKey(node)) &&
+					!isTypePosition(node)
 				) {
 					const parent = node.parent();
 					const isCallee =
@@ -1279,7 +1344,7 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 					);
 					return;
 				}
-				if (node.text() === "require") {
+				if (identifierText === "require") {
 					if (isTypePosition(node)) return;
 					const parent = node.parent();
 					if (!parent) return;
@@ -1301,7 +1366,7 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 					void range;
 					pushFinding(
 						rel,
-						node,
+						enclosingDeclaration(node),
 						"require alias or non-call reference is refused (row 13).",
 					);
 				}
@@ -1311,7 +1376,12 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 				node.kind() === "member_expression" ||
 				node.kind() === "subscript_expression"
 			) {
-				if (isCreateRequireMemberOnModule(node, namespaceBindings)) {
+				if (
+					createRequireMemberKey(node) === "createRequire" &&
+					(namespaceBindings.size > 0 ||
+						node.field("object")?.kind() === "call_expression") &&
+					isCreateRequireMemberOnModule(node, namespaceBindings)
+				) {
 					const parent = node.parent();
 					const isCallee =
 						parent?.kind() === "call_expression" &&

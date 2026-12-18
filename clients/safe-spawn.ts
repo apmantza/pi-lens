@@ -3402,6 +3402,7 @@ export function safeSpawn(
 		stdout: result.stdout?.toString() || "",
 		stderr: result.stderr?.toString() || "",
 		status: result.status,
+		...(result.signal ? { signal: result.signal } : {}),
 		error: result.error,
 		...(spawnFailure ? { failure: "spawn" as const, spawnFailure } : {}),
 	};

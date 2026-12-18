@@ -580,6 +580,7 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 		for (const rel of [
 			"scripts/run-astgrep-pi-lens.mjs",
 			"scripts/lib/astgrep-self-scan.mjs",
+			"scripts/lib/bounded-cache.mjs",
 		])
 			put(root, rel, fs.readFileSync(path.join(repoRoot(), rel), "utf8"));
 		// The helper resolves the maintenance policy relative to its own module, so
@@ -1015,6 +1016,64 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 		"sgconfig.yml",
 	);
 
+	/** A node-script npm pack double: the unit cases must not spawn real npm.
+	 * `npxAlias` points npm_execpath at an npx-cli.js whose sibling npm-cli.js
+	 * exists, proving the resolver picks npm rather than running npx. */
+	async function withFakeNpm<T>(
+		options: {
+			files?: string[];
+			exitCode?: number;
+			stderr?: string;
+			npxAlias?: boolean;
+		},
+		fn: (probe: { argvFile: string }) => Promise<T>,
+	): Promise<T> {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-fake-npm-"));
+		const argvFile = path.join(dir, "argv.json");
+		const stub = (mode: string, exitCode: number) =>
+			[
+				'import * as fs from "node:fs";',
+				`fs.writeFileSync(process.env.FAKE_NPM_ARGV_FILE, JSON.stringify({ mode: ${JSON.stringify(mode)}, argv: process.argv.slice(2), cwd: process.cwd() }));`,
+				`if (${exitCode} !== 0) { process.stderr.write(process.env.FAKE_NPM_STDERR ?? "fake npm failure"); process.exit(${exitCode}); }`,
+				'process.stdout.write(process.env.FAKE_NPM_PACK_JSON ?? "[]");',
+				"",
+			].join("\n");
+		const npmCli = path.join(dir, "npm-cli.js");
+		fs.writeFileSync(npmCli, stub("npm", options.exitCode ?? 0), "utf8");
+		if (options.npxAlias) {
+			fs.writeFileSync(path.join(dir, "npx-cli.js"), stub("npx", 97), "utf8");
+		}
+		const keys = [
+			"npm_execpath",
+			"FAKE_NPM_ARGV_FILE",
+			"FAKE_NPM_PACK_JSON",
+			"FAKE_NPM_EXIT_CODE",
+			"FAKE_NPM_STDERR",
+		] as const;
+		const previous = new Map<string, string | undefined>(
+			keys.map((key) => [key, process.env[key]]),
+		);
+		process.env.npm_execpath = options.npxAlias
+			? path.join(dir, "npx-cli.js")
+			: npmCli;
+		process.env.FAKE_NPM_ARGV_FILE = argvFile;
+		process.env.FAKE_NPM_PACK_JSON = JSON.stringify([
+			{ files: (options.files ?? []).map((file) => ({ path: file })) },
+		]);
+		process.env.FAKE_NPM_EXIT_CODE = String(options.exitCode ?? 0);
+		process.env.FAKE_NPM_STDERR = options.stderr ?? "";
+		try {
+			return await fn({ argvFile });
+		} finally {
+			for (const key of keys) {
+				const value = previous.get(key);
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			removeTempDirSync(dir);
+		}
+	}
+
 	async function scanProductionScratch(
 		files: Record<string, string>,
 		scanPaths = ["clients"],
@@ -1309,7 +1368,7 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 				'export const m = require.call(null, "./hook.js");\n',
 		});
 		expect(
-			findings.filter((f) => f.text === "require").length,
+			findings.filter((f) => f.text === "const r = require;").length,
 		).toBeGreaterThanOrEqual(1);
 		expect(findings.filter((f) => f.text === "module.require")).toHaveLength(1);
 		expect(
@@ -1352,25 +1411,47 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 	}
 
 	it("row 15/16/18/21: scans only the npm pack shipped scripts and fails closed without a manifest", async () => {
-		const shipped = await scanProductionScratch(
+		let invocation: { mode: string; argv: string[]; cwd: string } | undefined;
+		const shipped = await withFakeNpm(
 			{
-				"package.json": JSON.stringify({
-					name: "fixture",
-					version: "1.0.0",
-					files: ["scripts/shipped.mjs", "!scripts/excluded.mjs"],
-				}),
-				"scripts/shipped.mjs": "export const a = import(spec);\n",
-				"scripts/excluded.mjs": "export const b = import(spec);\n",
-				"scripts/dev-probe.mjs": "export const c = import(spec);\n",
+				files: ["package.json", "scripts/shipped.mjs"],
+				npxAlias: true,
 			},
-			["scripts"],
+			async ({ argvFile }) => {
+				const findings = await scanProductionScratch(
+					{
+						"package.json": JSON.stringify({
+							name: "fixture",
+							version: "1.0.0",
+							files: ["scripts/shipped.mjs", "!scripts/excluded.mjs"],
+						}),
+						"scripts/shipped.mjs": "export const a = import(spec);\n",
+						"scripts/excluded.mjs": "export const b = import(spec);\n",
+						"scripts/dev-probe.mjs": "export const c = import(spec);\n",
+					},
+					["scripts"],
+				);
+				invocation = JSON.parse(fs.readFileSync(argvFile, "utf8"));
+				return findings;
+			},
 		);
+		expect(invocation?.mode).toBe("npm");
+		expect(invocation?.argv).toEqual([
+			"pack",
+			"--dry-run",
+			"--json",
+			"--ignore-scripts",
+		]);
 		expect(shipped.map((f) => f.text)).toEqual(["import(spec)"]);
-		const failClosed = await scanProductionScratch(
-			{
-				"scripts/dev-probe.mjs": "export const c = import(spec);\n",
-			},
-			["scripts"],
+		const failClosed = await withFakeNpm(
+			{ exitCode: 254, stderr: "missing manifest" },
+			() =>
+				scanProductionScratch(
+					{
+						"scripts/dev-probe.mjs": "export const c = import(spec);\n",
+					},
+					["scripts"],
+				),
 		);
 		expect(failClosed.map((f) => f.text)).toEqual(["import(spec)"]);
 	});
@@ -1422,46 +1503,39 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 	});
 
 	it("row 19: a tracked .js is authoritative; an untracked generated twin is skipped", async () => {
-		const trackedFindings = await scanProductionScratch(
-			{
-				"package.json": JSON.stringify({
-					name: "fixture",
-					version: "1.0.0",
-					files: ["scripts/shipped.js"],
+		const manifest = {
+			"package.json": JSON.stringify({
+				name: "fixture",
+				version: "1.0.0",
+				files: ["scripts/shipped.js"],
+			}),
+			"scripts/shipped.ts": "export const ok = 1;\n",
+			"scripts/shipped.js": "export const a = import(spec);\n",
+		};
+		const trackedFindings = await withFakeNpm(
+			{ files: ["package.json", "scripts/shipped.js"] },
+			() =>
+				scanProductionScratch(manifest, ["scripts"], (root) => {
+					gitFixture(root, "init", "-q");
+					gitFixture(
+						root,
+						"add",
+						"package.json",
+						"scripts/shipped.ts",
+						"scripts/shipped.js",
+					);
+					gitFixture(root, "commit", "-q", "-m", "tracked twin");
 				}),
-				"scripts/shipped.ts": "export const ok = 1;\n",
-				"scripts/shipped.js": "export const a = import(spec);\n",
-			},
-			["scripts"],
-			(root) => {
-				gitFixture(root, "init", "-q");
-				gitFixture(
-					root,
-					"add",
-					"package.json",
-					"scripts/shipped.ts",
-					"scripts/shipped.js",
-				);
-				gitFixture(root, "commit", "-q", "-m", "tracked twin");
-			},
 		);
 		expect(trackedFindings.map((f) => f.text)).toEqual(["import(spec)"]);
-		const generatedFindings = await scanProductionScratch(
-			{
-				"package.json": JSON.stringify({
-					name: "fixture",
-					version: "1.0.0",
-					files: ["scripts/shipped.js"],
+		const generatedFindings = await withFakeNpm(
+			{ files: ["package.json", "scripts/shipped.js"] },
+			() =>
+				scanProductionScratch(manifest, ["scripts"], (root) => {
+					gitFixture(root, "init", "-q");
+					gitFixture(root, "add", "package.json", "scripts/shipped.ts");
+					gitFixture(root, "commit", "-q", "-m", "generated twin untracked");
 				}),
-				"scripts/shipped.ts": "export const ok = 1;\n",
-				"scripts/shipped.js": "export const a = import(spec);\n",
-			},
-			["scripts"],
-			(root) => {
-				gitFixture(root, "init", "-q");
-				gitFixture(root, "add", "package.json", "scripts/shipped.ts");
-				gitFixture(root, "commit", "-q", "-m", "generated twin untracked");
-			},
 		);
 		expect(generatedFindings).toEqual([]);
 	});
