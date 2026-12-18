@@ -3,4 +3,4 @@ section: Fixed
 audience: internal
 ---
 
-- The ast-grep self-scan suite and the env PATH composition census now carry measured 120 s suite/case budgets instead of the 5 s default and the undersized 30 s ceiling. (refs #6328)
+- Wall-clock budgets now come from loaded measurements: the five whole-tree ast-grep self-scan cases get 120 s, the env PATH composition census 240 s, and the pi-mock child-vitest case 60 s; the other self-scan cases keep the 5 s default. The changed-test shuffle job starts its child vitest with the checkout's `node_modules/.bin` on PATH. (refs #6328)
