@@ -50,9 +50,12 @@ export const CELLS = [
  * night is not compared cell by cell with a corrected one. 12 (#6247 remainder)
  * judges unexercised optional diagnostic refresh as n/a only without pull
  * diagnostics, so earlier verdicts are not carried forward as repeated
- * evidence.
+ * evidence. 13 (#6247 S3) adds the probe's pulls after opens, changes,
+ * watched events and refresh requests, the pull reports' classifier branches
+ * and raw fields (`pulls`, `pull`), so schema-12 nights are never compared
+ * cell by cell with one.
  */
-export const MATRIX_SCHEMA = 12;
+export const MATRIX_SCHEMA = 13;
 
 /**
  * The document texts the driver sends, in order: the first opens the
@@ -696,7 +699,7 @@ function initializeReply(rows) {
  * at row `until` (#6279 CR-3: a post-close unregistration does not rewrite
  * the mode in force during an earlier interval).
  */
-function isPullServer(capabilities, rows, until = rows.length) {
+export function isPullServer(capabilities, rows, until = rows.length) {
 	if (capabilities?.diagnosticProvider) return true;
 	const live = new Set();
 	for (const row of rows.slice(0, until)) {
@@ -708,6 +711,54 @@ function isPullServer(capabilities, rows, until = rows.length) {
 		}
 	}
 	return live.size > 0;
+}
+
+/**
+ * The probe's pull driver (#6247 S3): one path for every pull the driver
+ * sends. A pull is sent only while `isPullServer` (the shared predicate) says
+ * the server has pull diagnostics live, and each fresh
+ * `workspace/diagnostic/refresh` request triggers one repull. `rows` reads the
+ * server's wire rows seen so far, so a registration that arrives after the
+ * `initialize` reply is live for the pulls that follow it.
+ */
+export function createPullProbe({ capabilities, rows, sendPull }) {
+	const seenRefreshes = new Set();
+	const active = () => isPullServer(capabilities, rows());
+	const pullDocument = async (uri) => {
+		if (!active()) return false;
+		await sendPull(uri);
+		return true;
+	};
+	const repullOnRefresh = async (uri) => {
+		if (!active()) return;
+		for (const row of rows()) {
+			if (
+				row.dir !== "recv" ||
+				row.kind !== "request" ||
+				row.method !== "workspace/diagnostic/refresh" ||
+				seenRefreshes.has(row.id)
+			)
+				continue;
+			seenRefreshes.add(row.id);
+			await pullDocument(uri);
+		}
+	};
+	const watchPull = async (uri) => {
+		await pullDocument(uri);
+		await repullOnRefresh(uri);
+	};
+	const controlPulls = async (uri, waitControlWindow) => {
+		await pullDocument(uri);
+		await waitControlWindow();
+		await pullDocument(uri);
+	};
+	return {
+		isPull: active,
+		pullDocument,
+		repullOnRefresh,
+		watchPull,
+		controlPulls,
+	};
 }
 
 /** The textDocumentSync kind a server declared: none | full | incremental. */
@@ -839,23 +890,65 @@ export function sendWindows(rows, uri) {
 	return windows;
 }
 
-/** A pull reply that carried a report (full or unchanged). */
-function pullReport(p) {
+/**
+ * A pull pair's report kind when the answer is well formed, or null.
+ * A full report needs a pull field captured from an items array (a count and
+ * starts), and an unchanged report needs the request's previous result id.
+ */
+function pullAnswerKind(p) {
+	const kind = p?.reply?.report?.kind;
+	if (kind === "full") {
+		const pull = p.reply.pull;
+		return isRecord(pull) &&
+			Number.isInteger(pull.count) &&
+			pull.count >= 0 &&
+			Array.isArray(pull.ranges) &&
+			pull.ranges.every(
+				(r) =>
+					Array.isArray(r) &&
+					r.length === 2 &&
+					Number.isInteger(r[0]) &&
+					Number.isInteger(r[1]),
+			)
+			? "full"
+			: null;
+	}
+	if (kind === "unchanged")
+		return p?.request?.previousResultId === true ? "unchanged" : null;
+	return null;
+}
+
+/** A pull pair whose report the gate cannot validate. */
+function pullMalformed(p) {
+	const kind = p?.reply?.report?.kind;
 	return (
-		p?.reply?.report?.kind === "full" || p?.reply?.report?.kind === "unchanged"
+		(kind === "full" || kind === "unchanged") && pullAnswerKind(p) === null
 	);
 }
 
-/** The pull answers in one send window, in publish-shaped entries. */
+/** Whether any pull pair in these send windows is malformed. */
+function pullMalformedIn(windows) {
+	return (windows ?? []).some((w) =>
+		(w?.pulls ?? []).some((p) => pullMalformed(p)),
+	);
+}
+
+/** The validated pull answers in one send window, publish-shaped. */
 function windowPullAnswers(w) {
-	return (w?.pulls ?? []).filter(pullReport).map((p) => ({
-		index: p.index,
-		t: p.t,
-		version: w.version ?? null,
-		count: p.reply.pull?.count ?? null,
-		ranges: p.reply.pull?.ranges ?? [],
-		kind: p.reply.report.kind,
-	}));
+	return (w?.pulls ?? []).flatMap((p) => {
+		const kind = pullAnswerKind(p);
+		if (kind === null) return [];
+		return [
+			{
+				index: p.index,
+				t: p.t,
+				version: w.version ?? null,
+				count: p.reply.pull?.count ?? null,
+				ranges: p.reply.pull?.ranges ?? [],
+				kind,
+			},
+		];
+	});
 }
 
 /**
@@ -908,8 +1001,10 @@ function stepAnswers(w, windows, publishes) {
 function pushPrerequisite(windows, rows, capabilities) {
 	const publishes = windows.reduce((n, w) => n + w.publishes.length, 0);
 	if (publishes > 0) return undefined;
-	if (isPullServer(capabilities, rows))
+	if (isPullServer(capabilities, rows)) {
+		if (windows.some((w) => w.pulls.length > 0)) return undefined;
 		return { cell: "n/a", raw: { reason: "pull server, no publish" } };
+	}
 	return {
 		cell: "inconclusive",
 		raw: { reason: "no publish for the document", sends: windows.length },
@@ -1060,6 +1155,8 @@ export function classifyRepublishOnChange(
 	const latencies = changes
 		.map((w) => answersOf(w).at(-1)?.t - w.t)
 		.filter(Number.isFinite);
+	if (pull && pullMalformedIn(windows))
+		return { cell: "inconclusive", raw: { reason: "malformed pull report" } };
 	return {
 		cell:
 			confirmed.length > 0
@@ -1142,6 +1239,8 @@ export function classifyResendIdentical(
 	const lastAnswered = pull
 		? windowPullAnswers(windows[at - 1]).length > 0
 		: answersTo(windows[at - 1], publishes).length > 0;
+	if (pull && pullMalformedIn(windows))
+		return { cell: "inconclusive", raw: { reason: "malformed pull report" } };
 	const raw = { sent: resendVersion, answers: answers.length, lastAnswered };
 	if (!lastAnswered)
 		return {
@@ -1405,6 +1504,11 @@ export function classifyStaleAfterBurst(
 							: fenceHolds(rows, newer, uri, isStale),
 				},
 	};
+	if (pull && pullMalformedIn(windows))
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "malformed pull report" },
+		};
 	if (!clean)
 		return {
 			cell: "inconclusive",
@@ -1452,9 +1556,10 @@ export function classifyStaleAfterBurst(
  * was live after the save. `inconclusive` otherwise. A late answer to the
  * re-send lands in the save's window too; the re-send gets a full wait first.
  *
- * A pull server answers a change through the pull, which the probe never
- * sends (rust-analyzer pushes only its cargo check, on save), so a silent
- * change there is not measured: `changeAnswered` is null.
+ * A pull server answers a change through the probe's diagnostic pull after
+ * each change; `changeAnswered` reads that pull's report, and a save-window
+ * pull repeating the last pre-save report is a refresh repull, not a
+ * save-added answer.
  */
 export function classifySaveChangesAnswer(
 	rows,
@@ -1483,8 +1588,25 @@ export function classifySaveChangesAnswer(
 						"pull server: the change was not measured through a diagnostic pull",
 				},
 			};
+		if (pullMalformedIn(windows))
+			return {
+				cell: "inconclusive",
+				raw: {
+					changeAnswered: null,
+					savePublishes: 0,
+					confirmed: false,
+					reason: "pull server: a pull report is malformed",
+				},
+			};
 		const changeAnswered = windowPullAnswers(changeWindow).length > 0;
-		const savePublishes = windowPullAnswers(windows[at]).length;
+		const lastPreSave = windows
+			.slice(0, at)
+			.flatMap((w) => windowPullAnswers(w))
+			.at(-1);
+		const savePublishes = windowPullAnswers(windows[at]).filter(
+			(answer) =>
+				lastPreSave === undefined || setKey(answer) !== setKey(lastPreSave),
+		).length;
 		const confirmed = windows
 			.slice(at + 1)
 			.some((w) => windowPullAnswers(w).length > 0);
@@ -2369,8 +2491,9 @@ export function classifyPullRelatedDocuments(rows, { uri }) {
  * server that provides no pull diagnostics has none to refresh, so an
  * unexercised request there is `n/a`. On a pull server "Servers can use it"
  * does not require a request after a change, so zero requests is unexercised
- * and stays `inconclusive`. Observed requests stay inconclusive: the raw
- * driver does not exercise the client's repull handler.
+ * and stays `inconclusive`. An observed request reads `yes` only when its
+ * reply arrived and the probe sent a validated pull after it; a missing reply
+ * or repull stays `inconclusive`.
  */
 export function classifyDiagnosticRefresh(rows) {
 	const refreshes = rows.filter(
@@ -2454,8 +2577,7 @@ export function classifyDiagnosticRefresh(rows) {
 				(pull) =>
 					pull.index > request.index &&
 					(replyAt < 0 || pull.index > replyAt) &&
-					(pull.reply?.report?.kind === "full" ||
-						pull.reply?.report?.kind === "unchanged"),
+					pullAnswerKind({ request: pull.row, reply: pull.reply }) !== null,
 			);
 		}).length;
 		const raw = {
@@ -2857,6 +2979,7 @@ export function classifyWatchedFilesNotice(
 	const pullDuringWatch =
 		isPullServer(capabilities, rows, open) ||
 		isPullServer(capabilities, rows, end);
+	let malformedPull = false;
 	const pullRequestsIn = (from, to, targetUri) =>
 		[...rows.entries()]
 			.filter(
@@ -2877,8 +3000,9 @@ export function classifyWatchedFilesNotice(
 						r.id === request.id,
 				);
 				const reply = replyIndex < 0 ? undefined : rows[replyIndex];
-				return reply &&
-					(reply.report?.kind === "full" || reply.report?.kind === "unchanged")
+				const pair = { request, reply };
+				if (reply && pullMalformed(pair)) malformedPull = true;
+				return pullAnswerKind(pair) !== null
 					? {
 							index: replyIndex,
 							t: reply.t,
@@ -2996,6 +3120,11 @@ export function classifyWatchedFilesNotice(
 		...(pullDuringWatch ? { pull: true } : {}),
 		...(freshControlAnswered !== null ? { freshControlAnswered } : {}),
 	};
+	if (malformedPull)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "malformed pull report in the watched window" },
+		};
 	if (createdOpen === "silent" || echo === true) return { cell: "no", raw };
 	if (createdOpen === "answered") return { cell: "yes", raw };
 	return {
@@ -5056,7 +5185,7 @@ export const DECLARED = {
 	},
 	DIAGNOSTIC_REFRESH: {
 		measures:
-			"the workspace/diagnostic/refresh requests a server sent; the optional request is n/a only without pull diagnostics; an unexercised pull server or observed request does not exercise the client's repull handler",
+			"the workspace/diagnostic/refresh requests a server sent; the optional request is n/a only without pull diagnostics; an observed request conforms only with its reply and a validated pull after it",
 		observe: (raw) => ({ refreshes: raw.refreshes ?? null }),
 	},
 	SERVER_CANCELLED_RETRIGGER: {

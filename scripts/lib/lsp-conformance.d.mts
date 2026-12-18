@@ -181,6 +181,26 @@ export interface SendWindow {
 }
 
 export function sendWindows(rows: WireRow[], uri: string): SendWindow[];
+export function isPullServer(
+	capabilities: Record<string, unknown> | undefined,
+	rows: WireRow[],
+	until?: number,
+): boolean;
+export interface PullProbe {
+	isPull(): boolean;
+	pullDocument(uri: string): Promise<boolean>;
+	repullOnRefresh(uri: string): Promise<void>;
+	watchPull(uri: string): Promise<void>;
+	controlPulls(
+		uri: string,
+		waitControlWindow: () => Promise<void> | void,
+	): Promise<void>;
+}
+export function createPullProbe(input: {
+	capabilities: Record<string, unknown> | undefined;
+	rows: () => WireRow[];
+	sendPull: (uri: string) => Promise<void> | void;
+}): PullProbe;
 export function classifyInitializeRaw(rows: WireRow[]): CellResult;
 /** How the driver's edit command ended (#6276 r1 C5). */
 export interface EditProbeOutcome {
