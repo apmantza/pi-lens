@@ -65,6 +65,7 @@ function isAbsolutePathSpelling(value) {
 function normalizeRelativeReportPath(relativePath, rawName) {
 	const segments = relativePath.split("/");
 	if (
+		/^[A-Za-z]:/.test(relativePath) ||
 		segments.length === 0 ||
 		segments.some(
 			(segment) => segment === "" || segment === "." || segment === "..",
@@ -91,8 +92,7 @@ function resolveReportFile(rawName, root) {
 		};
 	const posixRoot =
 		posixRootRaw === "/" ? "/" : posixRootRaw.replace(/\/+$/, "");
-	const caseInsensitive =
-		/^[A-Za-z]:\//.test(posixName) || /^[A-Za-z]:\//.test(posixRoot);
+	const caseInsensitive = /^(?:[A-Za-z]:\/|\/\/)/.test(posixRoot);
 	const compareName = caseInsensitive ? posixName.toLowerCase() : posixName;
 	const compareRoot = caseInsensitive ? posixRoot.toLowerCase() : posixRoot;
 	const prefix = compareRoot === "/" ? "/" : `${compareRoot}/`;
@@ -244,9 +244,12 @@ export function readReport(report, options = {}) {
 					error: `report assertion ${file} > ${title} has ${seen}; expected passed, failed, skipped, pending or todo`,
 				};
 			}
-			if (tests.has(title))
+			if (
+				tests.has(title) &&
+				(SKIPPED_STATUSES.has(status) || SKIPPED_STATUSES.has(tests.get(title)))
+			)
 				return {
-					error: `report file ${file} has colliding assertion titles ${JSON.stringify(title)}; each assertion must have a distinct joined title`,
+					error: `report file ${file} has colliding assertion titles ${JSON.stringify(title)}; identities involving a skip must have distinct joined titles`,
 				};
 			assertions += 1;
 			tests.set(title, status);

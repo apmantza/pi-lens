@@ -278,6 +278,7 @@ describe("skip census over a real vitest report (#6122 round 6)", () => {
 				'{ const process = { platform: "linux" }; v.it.skipIf(process.platform === "linux")("F15 shadowed process condition", () => {}); }',
 				'v.it("F16 options skip", { skip: true }, () => {});',
 				'v.it.todo("F todo");',
+				'v.it.each([1, 2])("duplicate passing title", (n) => v.expect(n).toBeGreaterThan(0));',
 				"",
 			].join("\n"),
 		);
@@ -306,6 +307,15 @@ describe("skip census over a real vitest report (#6122 round 6)", () => {
 			.map((test) => test.title)
 			.sort();
 		expect(skipped).toEqual([...spellings].sort());
+		expect(
+			report.testResults
+				.flatMap((entry) => entry.assertionResults)
+				.filter(
+					(test) =>
+						test.title === "duplicate passing title" &&
+						test.status === "passed",
+				),
+		).toHaveLength(2);
 
 		const emptyCensus = path.join(project, "empty-census.json");
 		fs.writeFileSync(emptyCensus, JSON.stringify({ schema: 1, rows: [] }));

@@ -19,7 +19,7 @@
  *
  * Exit codes: 0 clean; 1 refused (unlisted skip, stale or out-of-scope row,
  * missing or unreadable report, malformed report entry, report file outside
- * the run root, colliding assertion identities, invalid report status, empty
+ * the run root, colliding skip identities, invalid report status, empty
  * report, missing or malformed census); 2 usage error.
  *
  * Usage:

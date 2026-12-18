@@ -840,3 +840,147 @@ describe("skip census baseline owner (#5072)", () => {
 		});
 	});
 });
+
+describe("skip census ambiguity and path forms (#6122 round 9)", () => {
+	it("admits duplicate identities only when no member skipped", () => {
+		for (const statuses of [
+			["passed", "passed"],
+			["failed", "passed"],
+			["passed", "failed"],
+		]) {
+			const report = reportFile([
+				{
+					file: ROW.file,
+					tests: statuses.map((status) => ({ title: "same", status })),
+				},
+			]);
+			const result = run([
+				"--lane",
+				"linux",
+				"--report",
+				report,
+				"--census",
+				censusFile([]),
+			]);
+			expect(result.code, result.out).toBe(0);
+			expect(result.out).toContain("1 files, 0 skipped, 0 census rows");
+		}
+	});
+
+	it("refuses every skip collision in either order even with one admitting row", () => {
+		for (const skipped of ["skipped", "pending", "todo"]) {
+			for (const statuses of [
+				["passed", skipped],
+				[skipped, "passed"],
+				[skipped, skipped],
+				["failed", skipped],
+				[skipped, "failed"],
+			]) {
+				const report = reportFile([
+					{
+						file: ROW.file,
+						tests: statuses.map((status) => ({ title: ROW.title, status })),
+					},
+				]);
+				const result = run([
+					"--lane",
+					"linux",
+					"--report",
+					report,
+					"--census",
+					censusFile([ROW]),
+				]);
+				expect(result.code, `${statuses}: ${result.out}`).toBe(1);
+				expect(result.out).toContain("colliding assertion titles");
+				expect(result.out).toContain(ROW.file);
+				expect(result.out).toContain(ROW.title);
+			}
+		}
+	});
+
+	it("refuses drive-relative and non-normalized report names", () => {
+		for (const file of [
+			"C:tests/scripts/a.test.ts",
+			"C:..",
+			"c:",
+			"tests/../scripts/a.test.ts",
+			"./tests/scripts/a.test.ts",
+			"tests//scripts/a.test.ts",
+		]) {
+			const report = reportFile(
+				[{ file, tests: [{ title: "hidden skip", status: "skipped" }] }],
+				"D:/repo",
+			);
+			const result = run([
+				"--lane",
+				"linux",
+				"--report",
+				report,
+				"--census",
+				censusFile([]),
+			]);
+			expect(result.code, `${file}: ${result.out}`).toBe(1);
+			expect(result.out).toContain(
+				"is not a normalized path relative to the run root",
+			);
+			expect(result.out).toContain(file);
+		}
+	});
+
+	it("folds drive and UNC containment case while keeping posix containment exact", () => {
+		for (const [root, file, contained] of [
+			["D:/Repo", "d:/repo/tests/scripts/probe.test.ts", true],
+			[
+				"//Server/Share/Repo",
+				"//server/share/repo/tests/scripts/probe.test.ts",
+				true,
+			],
+			[
+				"\\\\Server\\Share\\Repo",
+				"\\\\server\\share\\repo\\tests\\scripts\\probe.test.ts",
+				true,
+			],
+			[
+				"//Server/Share/Repo",
+				"//server/share/repository/tests/scripts/probe.test.ts",
+				false,
+			],
+			[
+				"//Server/Share/Repo",
+				"//server/other/repo/tests/scripts/probe.test.ts",
+				false,
+			],
+			["D:/Repo", "d:/repository/tests/scripts/probe.test.ts", false],
+			["/Repo", "/repo/tests/scripts/probe.test.ts", false],
+			["/Repo", "/Repo/tests/scripts/probe.test.ts", true],
+		] as const) {
+			const report = reportFile(
+				[
+					{
+						file,
+						tests: [
+							{
+								title: "a known skip",
+								ancestors: ["suite"],
+								status: "skipped",
+							},
+						],
+					},
+				],
+				root,
+			);
+			const result = run([
+				"--lane",
+				"win32",
+				"--report",
+				report,
+				"--census",
+				censusFile([{ ...ROW, lane: "win32" }]),
+			]);
+			expect(result.code, `${root}: ${result.out}`).toBe(contained ? 0 : 1);
+			expect(result.out).toContain(
+				contained ? "1 files, 1 skipped, 1 census rows" : "is outside root",
+			);
+		}
+	});
+});
