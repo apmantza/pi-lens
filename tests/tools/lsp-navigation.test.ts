@@ -32,6 +32,7 @@ import {
 	getRecentLoggedPhases,
 } from "../../clients/latency-logger.js";
 import { hashDiagnosticContent } from "../../clients/lsp/diagnostic-binding.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import { normalizeMapKey, toDisplayPath } from "../../clients/path-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
 import { readChangesSince } from "../../clients/project-changes.js";
@@ -1958,7 +1959,7 @@ describe("lsp_navigation tool", () => {
 					.filter((group) => group.kind === "adopted-root-writer-skipped")
 					.flatMap((group) => group.latestReasons)
 					.map((row) => row.subject),
-			).toEqual([`${fileVendor}:lsp-edit`]);
+			).toEqual([truncateForLedger(`${fileVendor}:lsp-edit`)]);
 			expect(
 				Object.keys(cacheManager.readTurnState(tmpDir).files ?? {}),
 			).toEqual([]);
