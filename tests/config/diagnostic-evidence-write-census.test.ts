@@ -104,6 +104,38 @@ function nodeName(node: unknown): string | undefined {
 	return literalString(node);
 }
 
+/** Do any of the tree's string literals or template quasis name the module? */
+function astNamesEvidenceModule(program: AstNode): boolean {
+	let names = false;
+	const visit = (node: AstNode): void => {
+		if (names) return;
+		if (node.type === "Literal" && typeof node.value === "string") {
+			if (node.value.includes(EVIDENCE_MODULE)) {
+				names = true;
+				return;
+			}
+		} else if (node.type === "TemplateElement") {
+			const value = node.value as { raw?: unknown; cooked?: unknown };
+			for (const part of [value?.raw, value?.cooked]) {
+				if (typeof part === "string" && part.includes(EVIDENCE_MODULE)) {
+					names = true;
+					return;
+				}
+			}
+		}
+		for (const [key, child] of Object.entries(node)) {
+			if (key === "parent") continue;
+			if (Array.isArray(child)) {
+				for (const item of child) if (astNode(item)) visit(item);
+			} else if (astNode(child)) {
+				visit(child);
+			}
+		}
+	};
+	visit(program);
+	return names;
+}
+
 /**
  * Every form in one production source that reaches the test-only evidence
  * writer, read from the parsed syntax tree (escapes, quoted names and
@@ -111,7 +143,7 @@ function nodeName(node: unknown): string | undefined {
  * export-from of a writer export by its original name, a namespace import or
  * wildcard re-export, a dynamic `import()` whose first argument is a literal
  * naming the evidence module, and any form the walk cannot classify in a file
- * whose text names the module (fail closed).
+ * whose string literals or template quasis name the module (fail closed).
  */
 function evidenceWriterImportHits(
 	rel: string,
@@ -121,19 +153,21 @@ function evidenceWriterImportHits(
 	const hits: string[] = [];
 	const at = (index: number, what: string) =>
 		hits.push(`${rel}:${lineOf(source, index)} ${what}`);
-	const namesModulePath = source.includes(EVIDENCE_MODULE);
 
 	let parsed: ReturnType<typeof parseSync>;
 	try {
 		parsed = parseSync(rel, source);
 	} catch {
-		if (namesModulePath) at(0, "unparseable source naming the evidence module");
+		at(0, "unparseable source");
 		return hits;
 	}
 	if (parsed.errors.length > 0) {
-		if (namesModulePath) at(0, "unparseable source naming the evidence module");
+		at(0, "unparseable source");
 		return hits;
 	}
+	const namesModulePath = astNamesEvidenceModule(
+		parsed.program as unknown as AstNode,
+	);
 
 	const visit = (node: AstNode): void => {
 		switch (node.type) {
@@ -258,7 +292,7 @@ function evidenceWriterImportHits(
 						"dynamic import with a non-literal argument in a file naming the evidence module",
 					);
 				}
-				return;
+				break;
 			}
 			case "TSImportEqualsDeclaration": {
 				if (node.importKind === "type") return;
@@ -293,6 +327,7 @@ function evidenceWriterImportHits(
 
 		if (
 			/Import|Export/.test(node.type) &&
+			node.type !== "ImportExpression" &&
 			node.type !== "ImportSpecifier" &&
 			node.type !== "ImportDefaultSpecifier" &&
 			node.type !== "ImportNamespaceSpecifier" &&
@@ -1032,9 +1067,24 @@ describe("no production file imports the test-only evidence writer (#6234)", () 
 			"imports the test-only evidence writer",
 		],
 		[
+			"a literal evidence import nested in another import's options",
+			'export async function f() {\n  return import("node:fs", {\n    with: (await import("./lsp/diagnostic-evidence.js"), {}),\n  });\n}',
+			"dynamically imports the evidence module",
+		],
+		[
+			"a string literal naming the module beside a non-literal dynamic import",
+			'const target = await import(specifier);\nconst name = "./lsp/diagnostic-evidence.js";',
+			"dynamic import with a non-literal argument",
+		],
+		[
+			"a template quasi naming the module beside a non-literal dynamic import",
+			"const target = await import(specifier);\nconst name = `./lsp/diagnostic-evidence.js`;",
+			"dynamic import with a non-literal argument",
+		],
+		[
 			"an unparseable file naming the evidence module",
 			'import { from "./diagnostic-evidence.js";',
-			"unparseable source naming the evidence module",
+			"unparseable source",
 		],
 	])("refuses %s", (_label, source, expected) => {
 		const hits = evidenceWriterImportHits(
@@ -1077,6 +1127,10 @@ describe("no production file imports the test-only evidence writer (#6234)", () 
 		[
 			"a computed dynamic import in a file that never names the module path",
 			'const specifier = "./other-module.js";\nconst other = await import(specifier);\nexport { other };',
+		],
+		[
+			"a comment naming the module beside an unrelated non-literal dynamic import",
+			'// diagnostic-evidence is not imported here\n/* nor here: diagnostic-evidence */\nconst specifier = "./other-module.js";\nconst other = await import(specifier);\nexport { other };',
 		],
 		[
 			"an import and re-export aliasing a public export to the writer name",
