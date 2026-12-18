@@ -27,6 +27,7 @@ import {
 } from "../../clients/degradation-ledger.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
 
 type ToolResult = {
 	isError?: boolean;
@@ -443,6 +444,67 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 				expect(result.details.outcomeCounts?.failed).toBe(0);
 				expect(touched).toEqual([file]);
 				expect(findingFiles(result)).toEqual([normalizeMapKey(file)]);
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("renders a batch too-large outcome under its normalized POSIX key", async () => {
+		const env = setupTestEnvironment("pi-lens-3965-batch-too-large-");
+		const ws = env.tmpDir;
+		try {
+			const name = path.sep === "\\" ? "huge.ts" : "odd\\huge.ts";
+			const dir = path.join(ws, "src");
+			const file = path.join(dir, name);
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(
+				file,
+				`${"x".repeat(RUNTIME_CONFIG.pipeline.lspMaxFileBytes + 1)}\n`,
+			);
+			const service = makeService([]);
+			await withPlatform("win32", async () => {
+				const result = await runTool(service, ws, {
+					source: "lsp",
+					paths: [dir],
+					severity: "all",
+				});
+				expect(result.details.outcomeCounts?.too_large).toBe(1);
+				expect(text(result)).toContain(
+					`${normalizeMapKey(file)}: file too large for LSP diagnostics`,
+				);
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("records a scalar directory too-large outcome under its normalized POSIX key", async () => {
+		const env = setupTestEnvironment("pi-lens-3965-dir-too-large-");
+		const ws = env.tmpDir;
+		try {
+			const name = path.sep === "\\" ? "huge.ts" : "odd\\huge.ts";
+			const dir = path.join(ws, "src");
+			const file = path.join(dir, name);
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(
+				file,
+				`${"x".repeat(RUNTIME_CONFIG.pipeline.lspMaxFileBytes + 1)}\n`,
+			);
+			const service = makeService([]);
+			await withPlatform("win32", async () => {
+				const result = await runTool(service, ws, {
+					source: "lsp",
+					path: dir,
+					severity: "all",
+				});
+				expect(result.details.outcomeCounts?.too_large).toBe(1);
+				expect(result.details.outcomes).toEqual([
+					expect.objectContaining({
+						file: normalizeMapKey(file),
+						outcome: "too_large",
+					}),
+				]);
 			});
 		} finally {
 			env.cleanup();

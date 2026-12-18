@@ -174,6 +174,9 @@ export const INSTALL_PATHS = [
 	// Shared bounded-cache implementation compiled into dist by tsconfig.dist.json
 	// and imported by the bare-Node PR-body check (#5076).
 	"scripts/lib/bounded-cache.mjs",
+	// Shared display-path helper compiled into dist by tsconfig.dist.json and
+	// imported by clients/path-utils.ts and scripts/pr-worktree.mjs.
+	"scripts/lib/display-path.mjs",
 	"scripts/download-grammars.js",
 	"scripts/grammars.lock.json",
 	"scripts/setup-git-hooks.mjs",
