@@ -6199,127 +6199,209 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 });
 
 describe("spec-bounded inconclusive cells (#6247 remainder)", () => {
-	it("marks an optional refresh not exercised as n/a, never yes", () => {
-		const rows = wire("pyright-1.1.414-6279s3")
-			.filter((r) => r.method !== "workspace/diagnostic/refresh")
-			.map((r) =>
-				r.declares
-					? { ...r, declares: { ...r.declares, refreshSupport: true } }
-					: r,
-			);
-		expect(classifyDiagnosticRefresh(rows)).toMatchObject({
-			cell: "n/a",
-			raw: {
-				refreshes: 0,
-				reason:
-					"optional workspace/diagnostic/refresh was not exercised in this log",
-			},
-		});
-	});
-	it("names the missing client repull when a refresh was observed", () => {
-		const rows = wire("pyright-1.1.414-6279s3").map((r) =>
+	const withRefreshSupport = (rows: WireRow[]) =>
+		rows.map((r) =>
 			r.declares
 				? { ...r, declares: { ...r.declares, refreshSupport: true } }
 				: r,
 		);
-		expect(classifyDiagnosticRefresh(rows)).toMatchObject({
-			cell: "inconclusive",
-			raw: {
-				reason:
-					"refresh requests observed; the raw driver does not exercise the client's repull handler",
-			},
-		});
-		expect(classifyDiagnosticRefresh(rows).raw?.refreshes).toBeGreaterThan(0);
+	const withoutRefreshRequests = (rows: WireRow[]) =>
+		rows.filter(
+			(r) => !(r.dir === "recv" && r.method === "workspace/diagnostic/refresh"),
+		);
+
+	it("marks an optional refresh not exercised as n/a when the server provides no pull diagnostics", () => {
+		const rows = withRefreshSupport(
+			withoutRefreshRequests(wire("clangd-22.1.0-6279s2")),
+		);
+		expect(classifyInitializeRaw(rows).raw?.diagnosticProvider).toBeNull();
+		expect(
+			rows.some(
+				(r) =>
+					r.method === "client/registerCapability" &&
+					JSON.stringify(r.registrations ?? {}).includes(
+						"textDocument/diagnostic",
+					),
+			),
+		).toBe(false);
+		const row = classifyDiagnosticRefresh(rows);
+		expect(row).toMatchObject({ cell: "n/a", raw: { refreshes: 0 } });
+		expect(row.raw?.reason).toMatch(/no pull diagnostics/);
+	});
+	it("keeps a pull server's unexercised refresh inconclusive with a named reason", () => {
+		const dynamic = withRefreshSupport(
+			withoutRefreshRequests(wire("pyright-1.1.414-6279s3")),
+		);
+		const staticPull = withRefreshSupport(
+			withoutRefreshRequests(wire("rust-analyzer-1.100.0-6279s3")),
+		);
+		expect(classifyInitializeRaw(dynamic).raw?.diagnosticProvider).toBeNull();
+		expect(
+			dynamic.some(
+				(r) =>
+					r.method === "client/registerCapability" &&
+					JSON.stringify(r.registrations ?? {}).includes(
+						"textDocument/diagnostic",
+					),
+			),
+		).toBe(true);
+		expect(
+			classifyInitializeRaw(staticPull).raw?.diagnosticProvider,
+		).not.toBeNull();
+		for (const rows of [dynamic, staticPull]) {
+			const row = classifyDiagnosticRefresh(rows);
+			expect(row).toMatchObject({
+				cell: "inconclusive",
+				raw: { refreshes: 0 },
+			});
+			expect(row.raw?.reason).toMatch(/pull diagnostics/);
+			expect(row.raw?.reason).toMatch(/no workspace\/diagnostic\/refresh/);
+		}
+	});
+	it("keeps an unexercised refresh inconclusive when the initialize reply is absent", () => {
+		const base = withoutRefreshRequests(wire("clangd-22.1.0-6279s2"));
+		const request = base.find(
+			(r) => r.dir === "send" && r.method === "initialize",
+		);
+		const rows = withRefreshSupport(
+			base.filter(
+				(r) =>
+					!(r.dir === "recv" && r.kind === "response" && r.id === request?.id),
+			),
+		);
+		const row = classifyDiagnosticRefresh(rows);
+		expect(row).toMatchObject({ cell: "inconclusive", raw: { refreshes: 0 } });
+		expect(row.raw?.reason).toMatch(/initialize/);
+	});
+	it("names the missing client repull when a refresh was observed", () => {
+		const rows = withRefreshSupport(wire("pyright-1.1.414-6279s3"));
+		const row = classifyDiagnosticRefresh(rows);
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw?.refreshes).toBeGreaterThan(0);
+		expect(row.raw?.reason).toMatch(/refresh requests observed/);
+		expect(row.raw?.reason).toMatch(/repull/);
 	});
 	it("does not judge refresh handling when the client never declared support", () => {
-		expect(
-			classifyDiagnosticRefresh(wire("pyright-1.1.414-6279s3")),
-		).toMatchObject({
-			cell: "n/a",
-			raw: {
-				reason:
-					"the client does not declare workspace.diagnostics.refreshSupport",
-			},
-		});
+		const row = classifyDiagnosticRefresh(wire("pyright-1.1.414-6279s3"));
+		expect(row.cell).toBe("n/a");
+		expect(row.raw?.reason).toMatch(/does not declare/);
 	});
-	it("prints why an unconfirmed republish remains inconclusive", () => {
+	it("does not judge refresh handling when the log has no initialize request", () => {
+		const row = classifyDiagnosticRefresh([]);
+		expect(row).toMatchObject({ cell: "n/a", raw: { refreshes: 0 } });
+		expect(row.raw?.reason).toMatch(/does not declare/);
+	});
+	it("names the missing confirmation when unconfirmed republish silence remains inconclusive", () => {
 		const original = wire("typescript-language-server-5.3.0-clean-to-clean");
 		const firstPublish = original.find((r) => r.method === PUBLISH_METHOD);
 		const rows = original.filter(
 			(r) => r.method !== PUBLISH_METHOD || r === firstPublish,
 		);
 		const row = cells(rows, 5).REPUBLISH_ON_CHANGE;
-		expect(row).toMatchObject({
-			cell: "inconclusive",
-			raw: {
-				reason:
-					"unanswered changes lack a later answered change to confirm silence, or have only unversioned publishes",
-			},
-		});
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({ silentAfter: [] });
+		const unconfirmed = row.raw?.unconfirmedSilent;
+		expect(Array.isArray(unconfirmed)).toBe(true);
+		expect((unconfirmed as unknown[]).length).toBeGreaterThan(0);
+		expect(row.raw?.reason).toMatch(/unanswered changes/);
+		expect(row.raw?.reason).toMatch(/confirm silence/);
 	});
-	it("prints why an identical resend with no prior answer remains inconclusive", () => {
+	it("names the preceding unanswered change when an identical resend got no answer", () => {
 		const original = wire("typescript-language-server-5.3.0-clean-to-clean");
 		const firstPublish = original.find((r) => r.method === PUBLISH_METHOD);
 		const rows = original.filter(
 			(r) => r.method !== PUBLISH_METHOD || r === firstPublish,
 		);
-		expect(
-			classifyResendIdentical(rows, {
-				uri: opened(rows),
-				capabilities: { textDocumentSync: 2 },
-				resendVersion: 4,
-			}),
-		).toMatchObject({
-			cell: "inconclusive",
-			raw: {
-				reason:
-					"the preceding change was not answered; resend silence cannot be attributed",
-			},
+		const row = classifyResendIdentical(rows, {
+			uri: opened(rows),
+			capabilities: { textDocumentSync: 2 },
+			resendVersion: 4,
 		});
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({ answers: 0, lastAnswered: false });
+		expect(row.raw?.reason).toMatch(/preceding change was not answered/);
+		expect(row.raw?.reason).toMatch(/silence/);
 	});
-	it("prints why a silent save cannot confirm liveness", () => {
+	it("names the re-send answer that cannot be attributed when only the preceding change was unanswered", () => {
+		const original = wire("typescript-language-server-5.3.0-resend");
+		const lastChange = original.findIndex(
+			(r) => r.method === "textDocument/didChange" && r.version === 4,
+		);
+		const resend = original.findIndex(
+			(r) => r.method === "textDocument/didChange" && r.version === 5,
+		);
+		const rows = original.filter(
+			(r, i) => !(i > lastChange && i < resend && r.method === PUBLISH_METHOD),
+		);
+		const row = classifyResendIdentical(rows, {
+			uri: opened(rows),
+			capabilities: { textDocumentSync: 2 },
+			resendVersion: 5,
+		});
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({ answers: 1, lastAnswered: false });
+		expect(row.raw?.reason).toMatch(/preceding change was not answered/);
+		expect(row.raw?.reason).toMatch(/re-send answer/);
+		expect(row.raw?.reason).not.toMatch(/silence/);
+	});
+	it("names the missing later publish when a silent save cannot confirm liveness", () => {
 		const rows = wire("typos-lsp-0.1.59-6279s2-unconfirmed");
-		expect(
-			serverRuleRows(rules, {
-				rows,
-				uri: opened(rows),
-				...probeSequence({ seed: "seed", edit: "+" }),
-			}).SAVE_CHANGES_ANSWER,
-		).toMatchObject({
-			cell: "inconclusive",
-			raw: {
-				reason:
-					"no later publish confirms the server remained live after didSave",
-			},
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...probeSequence({ seed: "seed", edit: "+" }),
+		}).SAVE_CHANGES_ANSWER;
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({
+			changeAnswered: true,
+			savePublishes: 0,
+			confirmed: false,
 		});
+		expect(row.raw?.reason).toMatch(/no later publish confirms/);
+		expect(row.raw?.reason).toMatch(/didSave/);
 	});
-	it("prints why a pull server's silent change is not a save-policy measurement", () => {
+	it("names the unmeasured pull when a pull server's silent change is not a save-policy measurement", () => {
 		const rows = wire("rust-analyzer-ci-49952482867");
-		expect(
-			serverRuleRows(rules, { rows, uri: opened(rows), ...withCleanSequence() })
-				.SAVE_CHANGES_ANSWER,
-		).toMatchObject({
-			cell: "inconclusive",
-			raw: {
-				reason:
-					"pull server: the change was not measured through a diagnostic pull",
-			},
-		});
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withCleanSequence(),
+		}).SAVE_CHANGES_ANSWER;
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({ changeAnswered: null });
+		expect(row.raw?.reason).toMatch(/pull server/);
+		expect(row.raw?.reason).toMatch(/not measured/);
 	});
-	it("prints why an unanswered change and silent save prove neither policy outcome", () => {
+	it("names both unanswered change and silent didSave when neither policy outcome is proven", () => {
 		const rows = wire("typos-lsp-0.1.59-6279s2-unconfirmed").filter(
 			(r) => r.method !== PUBLISH_METHOD || r.version === 1,
 		);
-		expect(
-			serverRuleRows(rules, {
-				rows,
-				uri: opened(rows),
-				...probeSequence({ seed: "seed", edit: "+" }),
-			}).SAVE_CHANGES_ANSWER,
-		).toMatchObject({
-			cell: "inconclusive",
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...probeSequence({ seed: "seed", edit: "+" }),
+		}).SAVE_CHANGES_ANSWER;
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({
+			changeAnswered: false,
+			savePublishes: 0,
+			confirmed: false,
+		});
+		expect(row.raw?.reason).toMatch(/neither the preceding change nor didSave/);
+	});
+	it("reads a save silence confirmed by a later publish as yes with its raw fields", () => {
+		const rows = wire("clangd-22.1.0-6279s2");
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withCleanSequence(),
+		}).SAVE_CHANGES_ANSWER;
+		expect(row).toMatchObject({
+			cell: "yes",
 			raw: {
-				reason: "neither the preceding change nor didSave produced a publish",
+				changeAnswered: true,
+				savePublishes: 0,
+				confirmed: true,
 			},
 		});
 	});
@@ -6329,6 +6411,9 @@ describe("spec-bounded inconclusive cells (#6247 remainder)", () => {
 		).REPUBLISH_ON_CHANGE;
 		expect(row.cell).toBe("no");
 		expect(row.raw?.reason).toBeUndefined();
+		const yes = cells(wire("ast-grep-6279s3")).REPUBLISH_ON_CHANGE;
+		expect(yes.cell).toBe("yes");
+		expect(yes.raw?.reason).toBeUndefined();
 		expect(
 			cells(wire("marksman-2026-02-08"), 3).REPUBLISH_ON_CHANGE.raw?.reason,
 		).toBeUndefined();

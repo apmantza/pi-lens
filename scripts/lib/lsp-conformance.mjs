@@ -48,8 +48,9 @@ export const CELLS = [
  * cell with one. 11 (#6315 review) adds the call-hierarchy item field
  * (`callItem`/`callItems`) and the empty-edit result shape, so a schema-10
  * night is not compared cell by cell with a corrected one. 12 (#6247 remainder)
- * judges unexercised optional diagnostic refresh as n/a, so earlier verdicts
- * are not carried forward as repeated evidence.
+ * judges unexercised optional diagnostic refresh as n/a only without pull
+ * diagnostics, so earlier verdicts are not carried forward as repeated
+ * evidence.
  */
 export const MATRIX_SCHEMA = 12;
 
@@ -1072,7 +1073,9 @@ export function classifyResendIdentical(
 			raw: {
 				...raw,
 				reason:
-					"the preceding change was not answered; resend silence cannot be attributed",
+					answers.length > 0
+						? "the preceding change was not answered; the re-send answer cannot be attributed"
+						: "the preceding change was not answered; resend silence cannot be attributed",
 			},
 		};
 	return { cell: answers.length > 0 ? "yes" : "no", raw };
@@ -2242,10 +2245,13 @@ export function classifyPullRelatedDocuments(rows, { uri }) {
  * with `workspace/diagnostic/refresh` where the client declared
  * `workspace.diagnostics.refreshSupport`. pi-lens declares it since #6231;
  * a log whose initialize predates the declaration reads `n/a`.
- * LSP 3.18 #diagnostic_refresh says servers can ask for a refresh; it does
- * not require one after a change. No request in this capture is `n/a`
- * (unexercised, not proof the server never uses it). Observed requests stay
- * inconclusive: the raw driver does not exercise the client's repull handler.
+ * LSP 3.18 #diagnostic_refresh: "Note that this event is global and will
+ * force the client to refresh all pulled diagnostics currently shown." A
+ * server that provides no pull diagnostics has none to refresh, so an
+ * unexercised request there is `n/a`. On a pull server "Servers can use it"
+ * does not require a request after a change, so zero requests is unexercised
+ * and stays `inconclusive`. Observed requests stay inconclusive: the raw
+ * driver does not exercise the client's repull handler.
  */
 export function classifyDiagnosticRefresh(rows) {
 	const refreshes = rows.filter(
@@ -2254,17 +2260,46 @@ export function classifyDiagnosticRefresh(rows) {
 			r.kind === "request" &&
 			r.method === "workspace/diagnostic/refresh",
 	).length;
-	if (initializeRequest(rows)?.declares?.refreshSupport === true)
+	if (initializeRequest(rows)?.declares?.refreshSupport === true) {
+		const capabilities = classifyInitializeRaw(rows).capabilities;
+		const pull = isPullServer(capabilities, rows);
+		if (refreshes === 0) {
+			if (!pull && capabilities === undefined)
+				return {
+					cell: "inconclusive",
+					raw: {
+						reason:
+							"the initialize reply is missing, so whether the server provides pull diagnostics is unknown",
+						refreshes: 0,
+					},
+				};
+			if (!pull)
+				return {
+					cell: "n/a",
+					raw: {
+						reason:
+							"the server provides no pull diagnostics; workspace/diagnostic/refresh does not apply",
+						refreshes: 0,
+					},
+				};
+			return {
+				cell: "inconclusive",
+				raw: {
+					reason:
+						"the server provides pull diagnostics but sent no workspace/diagnostic/refresh in this capture",
+					refreshes: 0,
+				},
+			};
+		}
 		return {
-			cell: refreshes === 0 ? "n/a" : "inconclusive",
+			cell: "inconclusive",
 			raw: {
 				reason:
-					refreshes === 0
-						? "optional workspace/diagnostic/refresh was not exercised in this log"
-						: "refresh requests observed; the raw driver does not exercise the client's repull handler",
+					"refresh requests observed; the raw driver does not exercise the client's repull handler",
 				refreshes,
 			},
 		};
+	}
 	return {
 		cell: "n/a",
 		raw: {
@@ -4801,7 +4836,7 @@ export const DECLARED = {
 	},
 	DIAGNOSTIC_REFRESH: {
 		measures:
-			"the workspace/diagnostic/refresh requests a server sent; the optional request is n/a when unexercised; observed requests do not exercise the client's repull handler",
+			"the workspace/diagnostic/refresh requests a server sent; the optional request is n/a only without pull diagnostics; an unexercised pull server or observed request does not exercise the client's repull handler",
 		observe: (raw) => ({ refreshes: raw.refreshes ?? null }),
 	},
 	SERVER_CANCELLED_RETRIGGER: {
