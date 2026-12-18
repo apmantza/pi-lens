@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { Lang, parse, type SgNode } from "@ast-grep/napi";
 import { describe, expect, it, vi } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 import {
@@ -61,23 +62,27 @@ const POSIX_ONLY_SKIP_ADMISSIONS: Readonly<Record<string, string>> = {
 	"tests/scripts/stryker-diff.test.ts":
 		"#3856: real Stryker fixtures run on the ubuntu mutation lane",
 	"tests/scripts/test-smells-check.test.ts":
-		"#3927: symlink fixture on an unreadable diff-named file",
+		"#5856: symlink fixture on an unreadable diff-named file",
 	"tests/scripts/with-memory-watch.test.ts":
 		"#3141: mkfifo kernel FIFO fixture is POSIX-only",
 };
 
-const POSIX_ONLY_GATE_PATTERN =
-	/(?:it|describe)\.(?:skipIf|runIf)\(\s*process\.platform\s*(?:===|!==)\s*["']\s*["']\s*\)/g;
-
 // Known-good skip forms: exactly `it|test|describe.skipIf(process.platform ===
 // "win32")`. The repo has no named platform helper to admit beside it. Every
-// other skip form is refused unless it is one of the reasoned, shrink-only
-// site exemptions below; the detector admits the good shape and fails closed
-// on any spelling it does not know.
-const KNOWN_GOOD_SKIP_CALLEES = new Set(["it", "test", "describe"]);
-const KNOWN_GOOD_SKIP_CONDITION =
-	/^\s*process\.platform\s*===\s*["']win32["']\s*$/;
-const SKIP_TOKEN_PATTERN = /(?<![\w$])(skipIf|runIf|skip)\b/g;
+// other skip/todo/only/skipIf call form, computed member key, and API alias is
+// refused unless it is one of the reasoned, shrink-only site exemptions below.
+// The detector parses TypeScript once and fails closed on anything it does not
+// recognize.
+const TRACKED_TEST_API_NAMES = new Set(["it", "test", "describe", "vi"]);
+const ADMITTED_TEST_API_NAMES = new Set(["it", "test", "describe"]);
+const SKIP_CALLEE_NAMES = new Set([
+	"skip",
+	"skipIf",
+	"runIf",
+	"only",
+	"fails",
+	"todo",
+]);
 
 // Existing maintainer-script skips outside the known-good platform form, each
 // admitted by exact `(file, form)` content identity with its reason.
@@ -188,17 +193,9 @@ const SKIP_FORM_EXEMPTIONS: ReadonlyArray<{
 		file: "tests/scripts/test-smells-check.test.ts",
 		form: 'it.skipIf(mode === "spawn failure" && process.platform === "win32")',
 		reason:
-			"#3927: on win32 the spawn-failure probe reports unavailable without POSIX shell errors",
+			"#5856: on win32 the spawn-failure probe reports unavailable without POSIX shell errors",
 	},
 ];
-
-function isPosixOnlyGate(match: string, rawSpan: string): boolean {
-	if (!/["']win32["']/.test(rawSpan)) return false;
-	return (
-		(match.includes("skipIf") && match.includes("===")) ||
-		(match.includes("runIf") && match.includes("!=="))
-	);
-}
 
 type Step = { name?: string; run?: string; shell?: string };
 
@@ -261,22 +258,134 @@ function libraryGates(): Array<{ file: string; line: number }> {
 	return gates;
 }
 
-function posixOnlySkipGateCounts(): Map<string, number> {
-	const found = new Map<string, number>();
-	for (const { file: absolute, source: raw } of walkedTestSources()) {
-		const file = relativePosix(ROOT, absolute);
-		if (!file.startsWith("tests/scripts/")) continue;
-		const stripped = stripSource(raw);
-		for (const match of stripped.matchAll(POSIX_ONLY_GATE_PATTERN)) {
-			const offset = match.index ?? 0;
-			if (
-				!isPosixOnlyGate(match[0], raw.slice(offset, offset + match[0].length))
-			)
-				continue;
-			found.set(file, (found.get(file) ?? 0) + 1);
-		}
+function isSkipMemberName(name: string): boolean {
+	return (
+		SKIP_CALLEE_NAMES.has(name) ||
+		name.startsWith("skip") ||
+		name.startsWith("todo")
+	);
+}
+
+function normalizeForm(text: string): string {
+	return text.replace(/\s+/g, " ").trim();
+}
+
+function nodeLine(node: SgNode): number {
+	return node.range().start.line + 1;
+}
+
+function literalStringValue(
+	node: SgNode | null | undefined,
+): string | undefined {
+	if (!node || String(node.kind()) !== "string") return undefined;
+	const text = node.text();
+	const quote = text[0];
+	if ((quote !== '"' && quote !== "'") || text.at(-1) !== quote)
+		return undefined;
+	const inner = text.slice(1, -1);
+	if (inner.includes("\\") || inner.includes("\n") || inner.includes("\r"))
+		return undefined;
+	return inner;
+}
+
+function isDirectCallee(node: SgNode): boolean {
+	const parent = node.parent();
+	if (!parent || String(parent.kind()) !== "call_expression") return false;
+	const callee = parent.field("function");
+	if (!callee) return false;
+	const nodeRange = node.range();
+	const calleeRange = callee.range();
+	return (
+		nodeRange.start.index === calleeRange.start.index &&
+		nodeRange.end.index === calleeRange.end.index
+	);
+}
+
+function baseIdentifierName(
+	node: SgNode | null | undefined,
+): string | undefined {
+	if (!node) return undefined;
+	const kind = String(node.kind());
+	if (kind === "identifier") return node.text();
+	if (kind === "parenthesized_expression") {
+		const children = node.namedChildren();
+		return children.length === 1 ? baseIdentifierName(children[0]) : undefined;
 	}
-	return found;
+	return undefined;
+}
+
+function isProcessPlatformMember(node: SgNode | null | undefined): boolean {
+	if (!node || String(node.kind()) !== "member_expression") return false;
+	if (
+		node.children().some((child) => String(child.kind()) === "optional_chain")
+	)
+		return false;
+	const object = node.field("object");
+	const property = node.field("property");
+	return (
+		!!object &&
+		!!property &&
+		String(object.kind()) === "identifier" &&
+		object.text() === "process" &&
+		String(property.kind()) === "property_identifier" &&
+		property.text() === "platform"
+	);
+}
+
+function isWin32PlatformCondition(node: SgNode): boolean {
+	if (String(node.kind()) !== "binary_expression") return false;
+	if (node.field("operator")?.text() !== "===") return false;
+	return (
+		isProcessPlatformMember(node.field("left")) &&
+		literalStringValue(node.field("right")) === "win32"
+	);
+}
+
+function parameterNames(parameters: SgNode): string[] {
+	const names: string[] = [];
+	const collect = (node: SgNode) => {
+		const kind = String(node.kind());
+		if (
+			kind === "identifier" ||
+			kind === "shorthand_property_identifier_pattern"
+		) {
+			names.push(node.text());
+			return;
+		}
+		for (const child of node.children()) {
+			if (String(child.kind()) === "type_annotation") continue;
+			collect(child);
+		}
+	};
+	if (String(parameters.kind()) === "formal_parameters") {
+		for (const parameter of parameters.namedChildren()) collect(parameter);
+	} else if (String(parameters.kind()) === "identifier") {
+		names.push(parameters.text());
+	} else {
+		collect(parameters);
+	}
+	return names;
+}
+
+function isShadowedByParameter(node: SgNode, name: string): boolean {
+	let current = node.parent();
+	while (current) {
+		const kind = String(current.kind());
+		if (
+			kind === "function_declaration" ||
+			kind === "function_expression" ||
+			kind === "generator_function_declaration" ||
+			kind === "generator_function" ||
+			kind === "arrow_function" ||
+			kind === "method_definition"
+		) {
+			const parameters =
+				current.field("parameters") ?? current.field("parameter");
+			if (parameters && parameterNames(parameters).includes(name)) return true;
+		}
+		current = current.parent();
+	}
+	return false;
 }
 
 type SkipSite = {
@@ -286,80 +395,423 @@ type SkipSite = {
 	knownGood: boolean;
 };
 
-function previousIdentifier(
-	stripped: string,
-	index: number,
-): { name: string; start: number } | undefined {
-	let cursor = index - 1;
-	while (cursor >= 0 && /\s/.test(stripped[cursor] ?? "")) cursor--;
-	if (stripped[cursor] !== ".") return undefined;
-	cursor--;
-	while (cursor >= 0 && /\s/.test(stripped[cursor] ?? "")) cursor--;
-	const end = cursor + 1;
-	while (cursor >= 0 && /[\w$]/.test(stripped[cursor] ?? "")) cursor--;
-	const start = cursor + 1;
-	const name = stripped.slice(start, end);
-	return name ? { name, start } : undefined;
+type IdentifierAliasRecord = {
+	names: string[];
+	sourceIdent: string;
+	form: string;
+	line: number;
+};
+
+type MemberAliasRecord = {
+	names: string[];
+	form: string;
+	line: number;
+};
+
+type ParameterRecord = {
+	name: string;
+	line: number;
+};
+
+function patternNames(pattern: SgNode): string[] {
+	const names: string[] = [];
+	const collect = (node: SgNode) => {
+		const kind = String(node.kind());
+		if (
+			kind === "identifier" ||
+			kind === "shorthand_property_identifier_pattern"
+		) {
+			names.push(node.text());
+			return;
+		}
+		for (const child of node.children()) collect(child);
+	};
+	collect(pattern);
+	return names;
 }
 
-function matchingCloseParen(stripped: string, open: number): number {
-	let depth = 0;
-	for (let index = open; index < stripped.length; index++) {
-		if (stripped[index] === "(") depth++;
-		else if (stripped[index] === ")") {
-			depth--;
-			if (depth === 0) return index;
+function isStringMemberAccess(node: SgNode): boolean {
+	const kind = String(node.kind());
+	if (kind === "member_expression") {
+		const property = node.field("property")?.text();
+		return !!property && isSkipMemberName(property);
+	}
+	if (kind === "subscript_expression") {
+		const key = literalStringValue(node.field("index"));
+		return key !== undefined && isSkipMemberName(key);
+	}
+	return false;
+}
+
+function isKnownGoodPlatformSkipCall(
+	call: SgNode,
+	aliasNames: ReadonlySet<string>,
+): boolean {
+	const callee = call.field("function");
+	const argumentsNode = call.field("arguments");
+	if (!callee || !argumentsNode) return false;
+	const calleeKind = String(callee.kind());
+	let object: SgNode | null | undefined;
+	let member: string | undefined;
+	if (calleeKind === "member_expression") {
+		if (
+			callee
+				.children()
+				.some((child) => String(child.kind()) === "optional_chain")
+		)
+			return false;
+		object = callee.field("object");
+		member = callee.field("property")?.text();
+	} else if (calleeKind === "subscript_expression") {
+		if (
+			callee
+				.children()
+				.some((child) => String(child.kind()) === "optional_chain")
+		)
+			return false;
+		object = callee.field("object");
+		member = literalStringValue(callee.field("index"));
+	} else {
+		return false;
+	}
+	if (!object || String(object.kind()) !== "identifier") return false;
+	const base = object.text();
+	if (!ADMITTED_TEST_API_NAMES.has(base) || aliasNames.has(base)) return false;
+	if (member !== "skipIf") return false;
+	if (isShadowedByParameter(object, base)) return false;
+	const passed = argumentsNode.namedChildren();
+	if (passed.length !== 1) return false;
+	const condition = passed[0];
+	return !!condition && isWin32PlatformCondition(condition);
+}
+
+function analyzeSkipSites(file: string, raw: string): SkipSite[] {
+	const root = parse(Lang.TypeScript, raw).root();
+	const calls: SgNode[] = [];
+	const memberExpressions: SgNode[] = [];
+	const subscriptExpressions: SgNode[] = [];
+	const identifierAliases: IdentifierAliasRecord[] = [];
+	const memberAliases: MemberAliasRecord[] = [];
+	const parameters: ParameterRecord[] = [];
+	const recordParameter = (nameNode: SgNode) => {
+		const name = nameNode.text();
+		if (TRACKED_TEST_API_NAMES.has(name))
+			parameters.push({ name, line: nodeLine(nameNode) });
+	};
+
+	const visit = (node: SgNode) => {
+		const kind = String(node.kind());
+		if (kind === "call_expression") calls.push(node);
+		if (kind === "member_expression" && !isDirectCallee(node))
+			memberExpressions.push(node);
+		if (kind === "subscript_expression") subscriptExpressions.push(node);
+		if (kind === "formal_parameters") {
+			for (const child of node.namedChildren()) {
+				const collectParameters = (parameter: SgNode) => {
+					const parameterKind = String(parameter.kind());
+					if (parameterKind === "identifier") {
+						recordParameter(parameter);
+						return;
+					}
+					for (const nested of parameter.children()) {
+						if (String(nested.kind()) === "type_annotation") continue;
+						collectParameters(nested);
+					}
+				};
+				collectParameters(child);
+			}
+		}
+		if (
+			kind === "arrow_function" ||
+			kind === "function_expression" ||
+			kind === "function_declaration" ||
+			kind === "method_definition"
+		) {
+			const single = node.field("parameter");
+			if (single && String(single.kind()) === "identifier")
+				recordParameter(single);
+		}
+		if (kind === "variable_declarator") {
+			const name = node.field("name");
+			const value = node.field("value");
+			if (name && value) {
+				const nameKind = String(name.kind());
+				const valueKind = String(value.kind());
+				if (nameKind === "identifier") {
+					if (valueKind === "identifier") {
+						identifierAliases.push({
+							names: [name.text()],
+							sourceIdent: value.text(),
+							form: normalizeForm(node.text()),
+							line: nodeLine(node),
+						});
+					} else if (isStringMemberAccess(value)) {
+						memberAliases.push({
+							names: [name.text()],
+							form: normalizeForm(value.text()),
+							line: nodeLine(value),
+						});
+					}
+				} else if (
+					nameKind === "object_pattern" ||
+					nameKind === "array_pattern"
+				) {
+					const names = patternNames(name);
+					if (valueKind === "identifier") {
+						identifierAliases.push({
+							names,
+							sourceIdent: value.text(),
+							form: normalizeForm(node.text()),
+							line: nodeLine(node),
+						});
+					} else if (isStringMemberAccess(value)) {
+						memberAliases.push({
+							names,
+							form: normalizeForm(node.text()),
+							line: nodeLine(node),
+						});
+					}
+				}
+			}
+		}
+		if (kind === "assignment_expression") {
+			const left = node.field("left");
+			const right = node.field("right");
+			if (left && right) {
+				const leftKind = String(left.kind());
+				const rightKind = String(right.kind());
+				if (leftKind === "identifier") {
+					if (rightKind === "identifier") {
+						identifierAliases.push({
+							names: [left.text()],
+							sourceIdent: right.text(),
+							form: normalizeForm(node.text()),
+							line: nodeLine(node),
+						});
+					} else if (isStringMemberAccess(right)) {
+						memberAliases.push({
+							names: [left.text()],
+							form: normalizeForm(node.text()),
+							line: nodeLine(node),
+						});
+					}
+				} else if (
+					(leftKind === "object_pattern" || leftKind === "array_pattern") &&
+					rightKind === "identifier"
+				) {
+					identifierAliases.push({
+						names: patternNames(left),
+						sourceIdent: right.text(),
+						form: normalizeForm(node.text()),
+						line: nodeLine(node),
+					});
+				}
+			}
+		}
+		if (kind === "import_specifier") {
+			const identifiers = node
+				.children()
+				.filter((child) => String(child.kind()) === "identifier");
+			if (identifiers.length >= 2) {
+				const imported = identifiers[0]?.text() ?? "";
+				const local = identifiers.at(-1)?.text() ?? imported;
+				if (TRACKED_TEST_API_NAMES.has(imported) || isSkipMemberName(imported))
+					memberAliases.push({
+						names: [local],
+						form: normalizeForm(node.text()),
+						line: nodeLine(node),
+					});
+			} else if (
+				identifiers.length === 1 &&
+				isSkipMemberName(identifiers[0]?.text() ?? "")
+			) {
+				memberAliases.push({
+					names: [],
+					form: normalizeForm(node.text()),
+					line: nodeLine(node),
+				});
+			}
+		}
+		if (kind === "export_specifier") {
+			const identifiers = node
+				.children()
+				.filter((child) => String(child.kind()) === "identifier");
+			const exported = identifiers[0]?.text() ?? "";
+			if (TRACKED_TEST_API_NAMES.has(exported) || isSkipMemberName(exported))
+				memberAliases.push({
+					names:
+						identifiers.length >= 2
+							? [identifiers.at(-1)?.text() ?? exported]
+							: [],
+					form: normalizeForm(node.text()),
+					line: nodeLine(node),
+				});
+		}
+		for (const child of node.children()) visit(child);
+	};
+	visit(root);
+
+	const aliasNames = new Set<string>();
+	for (const record of memberAliases)
+		for (const name of record.names) aliasNames.add(name);
+	const resolvedIdentifierAliases = new Set<IdentifierAliasRecord>();
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (const record of identifierAliases) {
+			if (resolvedIdentifierAliases.has(record)) continue;
+			if (
+				!TRACKED_TEST_API_NAMES.has(record.sourceIdent) &&
+				!aliasNames.has(record.sourceIdent)
+			)
+				continue;
+			resolvedIdentifierAliases.add(record);
+			for (const name of record.names)
+				if (!aliasNames.has(name)) {
+					aliasNames.add(name);
+					changed = true;
+				}
 		}
 	}
-	return -1;
+
+	const sites: SkipSite[] = [];
+	const addSite = (line: number, form: string, knownGood = false) => {
+		sites.push({ file, line, form, knownGood });
+	};
+	for (const record of resolvedIdentifierAliases)
+		addSite(record.line, record.form);
+	for (const record of memberAliases) addSite(record.line, record.form);
+	for (const parameter of parameters) {
+		if (
+			parameter.name === "it" ||
+			parameter.name === "describe" ||
+			parameter.name === "vi"
+		)
+			addSite(parameter.line, parameter.name);
+	}
+
+	for (const node of memberExpressions) {
+		const object = node.field("object");
+		const base = baseIdentifierName(object);
+		const property = node.field("property")?.text() ?? "";
+		const trackedBase =
+			!!base && (TRACKED_TEST_API_NAMES.has(base) || aliasNames.has(base));
+		if (
+			(trackedBase && isSkipMemberName(property)) ||
+			SKIP_CALLEE_NAMES.has(property)
+		)
+			addSite(nodeLine(node), normalizeForm(node.text()));
+	}
+	for (const node of subscriptExpressions) {
+		const base = baseIdentifierName(node.field("object"));
+		const trackedBase =
+			!!base && (TRACKED_TEST_API_NAMES.has(base) || aliasNames.has(base));
+		const key = literalStringValue(node.field("index"));
+		if (trackedBase && key === undefined) {
+			addSite(nodeLine(node), normalizeForm(node.text()));
+		} else if (
+			key !== undefined &&
+			isSkipMemberName(key) &&
+			!isDirectCallee(node)
+		) {
+			addSite(nodeLine(node), normalizeForm(node.text()));
+		}
+	}
+	for (const call of calls) {
+		const callee = call.field("function");
+		if (!callee) continue;
+		if (isKnownGoodPlatformSkipCall(call, aliasNames)) {
+			addSite(nodeLine(call), normalizeForm(call.text()), true);
+			continue;
+		}
+		const calleeKind = String(callee.kind());
+		if (calleeKind === "member_expression") {
+			const property = callee.field("property")?.text() ?? "";
+			if (isSkipMemberName(property))
+				addSite(nodeLine(call), normalizeForm(call.text()));
+		} else if (calleeKind === "subscript_expression") {
+			const key = literalStringValue(callee.field("index"));
+			if (key !== undefined && isSkipMemberName(key))
+				addSite(nodeLine(call), normalizeForm(call.text()));
+		} else if (calleeKind === "identifier") {
+			if (SKIP_CALLEE_NAMES.has(callee.text()))
+				addSite(nodeLine(call), normalizeForm(call.text()));
+		}
+	}
+
+	const seen = new Set<string>();
+	return sites
+		.filter((site) => {
+			const key = `${site.line}\0${site.form}\0${site.knownGood}`;
+			if (seen.has(key)) return false;
+			seen.add(key);
+			return true;
+		})
+		.sort(
+			(first, second) =>
+				first.line - second.line || first.form.localeCompare(second.form),
+		);
 }
 
 function skipSitesInSource(file: string, raw: string): SkipSite[] {
-	const stripped = stripSource(raw);
-	const sites: SkipSite[] = [];
-	for (const match of stripped.matchAll(SKIP_TOKEN_PATTERN)) {
-		const token = match[1] ?? "";
-		const index = match.index ?? 0;
-		const tokenEnd = index + token.length;
-		const receiver = previousIdentifier(stripped, index);
-		let cursor = tokenEnd;
-		while (cursor < stripped.length && /\s/.test(stripped[cursor] ?? ""))
-			cursor++;
-		const isCall = stripped[cursor] === "(";
-		if (!isCall && !receiver) continue;
-		let end = tokenEnd;
-		let knownGood = false;
-		if (isCall) {
-			const open = cursor;
-			const close = matchingCloseParen(stripped, open);
-			end = (close < 0 ? stripped.length - 1 : close) + 1;
-			if (
-				token === "skipIf" &&
-				receiver &&
-				KNOWN_GOOD_SKIP_CALLEES.has(receiver.name) &&
-				close >= 0
-			) {
-				knownGood = KNOWN_GOOD_SKIP_CONDITION.test(raw.slice(open + 1, close));
-			}
-		}
-		const start = receiver?.start ?? index;
-		const form = raw.slice(start, end).replace(/\s+/g, " ").trim();
-		sites.push({
-			file,
-			line: raw.slice(0, index).split("\n").length,
-			form,
-			knownGood,
-		});
-	}
-	return sites;
+	return analyzeSkipSites(file, raw);
 }
 
-function unrecognizedSkipSitesInSources(
+let maintainerScriptAnalyses:
+	| Array<{ file: string; sites: SkipSite[] }>
+	| undefined;
+
+function analyzedMaintainerScripts(): Array<{
+	file: string;
+	sites: SkipSite[];
+}> {
+	maintainerScriptAnalyses ??= walkedTestSources()
+		.map(({ file: absolute, source }) => ({
+			file: relativePosix(ROOT, absolute),
+			source,
+		}))
+		.filter(({ file }) => file.startsWith("tests/scripts/"))
+		.map(({ file, source }) => ({
+			file,
+			sites: analyzeSkipSites(file, source),
+		}));
+	return maintainerScriptAnalyses;
+}
+
+function posixOnlyGateFilesFromAnalyses(
+	analyses: ReadonlyArray<{ file: string; sites: SkipSite[] }>,
+): string[] {
+	const found = new Set<string>();
+	for (const { file, sites } of analyses) {
+		for (const site of sites) {
+			if (!site.knownGood) continue;
+			found.add(file);
+		}
+	}
+	return [...found].sort();
+}
+
+function posixOnlyGateFilesInSources(
 	sources: ReadonlyArray<{ file: string; source: string }>,
 ): string[] {
+	return posixOnlyGateFilesFromAnalyses(
+		sources.map(({ file, source }) => ({
+			file,
+			sites: analyzeSkipSites(file, source),
+		})),
+	);
+}
+
+function posixOnlySkipGateFiles(): string[] {
+	return posixOnlyGateFilesFromAnalyses(analyzedMaintainerScripts());
+}
+
+function unrecognizedSkipSitesFromAnalyses(
+	analyses: ReadonlyArray<{ file: string; sites: SkipSite[] }>,
+): string[] {
 	const found: string[] = [];
-	for (const { file, source } of sources) {
-		for (const site of skipSitesInSource(file, source)) {
+	for (const { sites } of analyses) {
+		for (const site of sites) {
 			if (site.knownGood) continue;
 			const admitted = SKIP_FORM_EXEMPTIONS.some(
 				(row) => row.file === site.file && row.form === site.form,
@@ -370,29 +822,45 @@ function unrecognizedSkipSitesInSources(
 	return found;
 }
 
+function unrecognizedSkipSitesInSources(
+	sources: ReadonlyArray<{ file: string; source: string }>,
+): string[] {
+	return unrecognizedSkipSitesFromAnalyses(
+		sources.map(({ file, source }) => ({
+			file,
+			sites: analyzeSkipSites(file, source),
+		})),
+	);
+}
+
 function unrecognizedSkipSites(): string[] {
-	return unrecognizedSkipSitesInSources(
-		walkedTestSources()
-			.map(({ file: absolute, source }) => ({
-				file: relativePosix(ROOT, absolute),
-				source,
-			}))
-			.filter(({ file }) => file.startsWith("tests/scripts/")),
+	return unrecognizedSkipSitesFromAnalyses(analyzedMaintainerScripts());
+}
+
+function staleSkipFormExemptionsFromAnalyses(
+	analyses: ReadonlyArray<{ file: string; sites: SkipSite[] }>,
+): string[] {
+	const present = new Set<string>();
+	for (const { sites } of analyses)
+		for (const site of sites) present.add(`${site.file}\0${site.form}`);
+	return SKIP_FORM_EXEMPTIONS.filter(
+		(row) => !present.has(`${row.file}\0${row.form}`),
+	).map((row) => `${row.file}: ${row.form}`);
+}
+
+function staleSkipFormExemptionsInSources(
+	sources: ReadonlyArray<{ file: string; source: string }>,
+): string[] {
+	return staleSkipFormExemptionsFromAnalyses(
+		sources.map(({ file, source }) => ({
+			file,
+			sites: analyzeSkipSites(file, source),
+		})),
 	);
 }
 
 function staleSkipFormExemptions(): string[] {
-	const present = new Set<string>();
-	for (const { file: absolute, source: raw } of walkedTestSources()) {
-		const file = relativePosix(ROOT, absolute);
-		if (!file.startsWith("tests/scripts/")) continue;
-		for (const site of skipSitesInSource(file, raw)) {
-			present.add(`${site.file}\0${site.form}`);
-		}
-	}
-	return SKIP_FORM_EXEMPTIONS.filter(
-		(row) => !present.has(`${row.file}\0${row.form}`),
-	).map((row) => `${row.file}: ${row.form}`);
+	return staleSkipFormExemptionsFromAnalyses(analyzedMaintainerScripts());
 }
 
 function detectedWin32GateFiles(): string[] {
@@ -414,7 +882,7 @@ describe("win32 gate lane governance (#2536)", () => {
 	it(
 		"admits every POSIX-only skip gate in maintainer-script tests with a reason",
 		() => {
-			const found = [...posixOnlySkipGateCounts().keys()].sort();
+			const found = posixOnlySkipGateFiles();
 			assertNonEmptyScan(
 				"posix-only skip gate scan",
 				found.length + Object.keys(POSIX_ONLY_SKIP_ADMISSIONS).length,
@@ -450,17 +918,25 @@ describe("win32 gate lane governance (#2536)", () => {
 	);
 
 	it(
-		"admits the known-good win32 platform skip form, including through each",
+		"admits the known-good win32 platform skip form and records its file in the census",
 		() => {
 			for (const body of [
 				'it.skipIf(process.platform === "win32")("case", () => {});',
 				'describe.skipIf(process.platform === "win32")("suite", () => {});',
 				'test.skipIf(process.platform === "win32")("case", () => {});',
 				'it.skipIf(process.platform === "win32").each([1])("case", () => {});',
+				'it["skipIf"](process.platform === "win32")("case", () => {});',
+				'it\n  .skipIf(process.platform === "win32")("case", () => {});',
 			]) {
 				const sites = skipSitesInSource("tests/scripts/zz-probe.test.ts", body);
 				expect(sites, body).toHaveLength(1);
 				expect(sites[0]?.knownGood, body).toBe(true);
+				expect(
+					posixOnlyGateFilesInSources([
+						{ file: "tests/scripts/zz-probe.test.ts", source: body },
+					]),
+					body,
+				).toEqual(["tests/scripts/zz-probe.test.ts"]);
 			}
 		},
 		TREE_WALK_TIMEOUT_MS,
@@ -471,9 +947,9 @@ describe("win32 gate lane governance (#2536)", () => {
 		() => {
 			const body = [
 				'// it.skipIf(true)("comment", () => {});',
-				'/* describe.skip("block", () => {}); */',
-				'const inString = "it.skip(true)";',
-				"const inTemplate = `skipIf(true)`;",
+				'/* describe.skip("block", () => {}); const t = it; t.skip("x", () => {}); */',
+				'const inString = "it.skip(true); it[\\"skip\\"](true); test.todo(\\"x\\");";',
+				"const inTemplate = `skipIf(true) it[\"skip\"](true) test.todo('x')`;",
 			].join("\n");
 			expect(skipSitesInSource("tests/scripts/zz-probe.test.ts", body)).toEqual(
 				[],
@@ -594,6 +1070,149 @@ describe("win32 gate lane governance (#2536)", () => {
 					},
 				]),
 			).toEqual(["tests/scripts/zz-probe.test.ts:1: it.skipIf(1)"]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses every todo, only, runIf, fails, and skip variant call form",
+		() => {
+			const cases: Array<[string, string]> = [
+				['it.todo("case");', 'it.todo("case")'],
+				['test.todo("case");', 'test.todo("case")'],
+				['it.only("case", () => {});', 'it.only("case", () => {})'],
+				['test.fails("case", () => {});', 'test.fails("case", () => {})'],
+				['it.runIf(true)("case", () => {});', "it.runIf(true)"],
+				['it.skip("case", () => {});', 'it.skip("case", () => {})'],
+				[
+					'describe.skip("suite", () => {});',
+					'describe.skip("suite", () => {})',
+				],
+				['it["skip"]("case", () => {});', 'it["skip"]("case", () => {})'],
+				['it["skipIf"](true)("case", () => {});', 'it["skipIf"](true)'],
+				['it.skipLater("case", () => {});', 'it.skipLater("case", () => {})'],
+				['it?.skipIf(true)("case", () => {});', "it?.skipIf(true)"],
+				[
+					'it.skipIf(process.platform == "win32")("case", () => {});',
+					'it.skipIf(process.platform == "win32")',
+				],
+				[
+					'it.skipIf("win32" === process.platform)("case", () => {});',
+					'it.skipIf("win32" === process.platform)',
+				],
+				[
+					'it.skipIf(process.platform === "win32" || false)("case", () => {});',
+					'it.skipIf(process.platform === "win32" || false)',
+				],
+				['it.skipIf(!false)("case", () => {});', "it.skipIf(!false)"],
+			];
+			for (const [body, expected] of cases) {
+				expect(refusedInProbe(body), body).toContain(expected);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses a computed element access on the test API and its aliases",
+		() => {
+			const cases: Array<[string, string]> = [
+				['it[key](true)("case", () => {});', "it[key]"],
+				['test["skip" + "If"](true)("case", () => {});', 'test["skip" + "If"]'],
+				['it[`skipIf`](true)("case", () => {});', "it[`skipIf`]"],
+				["vi[key](true);", "vi[key]"],
+				['const t = it;\nt[key](true)("case", () => {});', "t[key]"],
+			];
+			for (const [body, expected] of cases) {
+				expect(refusedInProbe(body), body).toContain(expected);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses aliases of the test API and of skip or todo members",
+		() => {
+			const cases: Array<[string, string[]]> = [
+				[
+					'const t = it;\nt.skip("case", () => {});',
+					["t = it", 't.skip("case", () => {})'],
+				],
+				[
+					'const u = it;\nconst t = u;\nt.skip("case", () => {});',
+					["u = it", "t = u"],
+				],
+				[
+					'const skipIf = it.skipIf;\nskipIf(true)("case", () => {});',
+					["it.skipIf", "skipIf(true)"],
+				],
+				[
+					'const { skipIf } = it;\nskipIf(true)("case", () => {});',
+					["{ skipIf } = it", "skipIf(true)"],
+				],
+				[
+					'const { skipIf: s } = it;\ns(true)("case", () => {});',
+					["{ skipIf: s } = it"],
+				],
+				["const todos = it.todo;", ["it.todo"]],
+				['export { it as testApi } from "vitest";', ["it as testApi"]],
+				['export { it } from "vitest";', ["it"]],
+				["function wrap(it) { return it; }", ["it"]],
+				[
+					'const wrap = (it) => it.skipIf(true)("case", () => {});',
+					["it", "it.skipIf(true)"],
+				],
+				[
+					'import { it as t } from "vitest";\nt.skip("case", () => {});',
+					["it as t"],
+				],
+			];
+			for (const [body, expected] of cases) {
+				const refused = refusedInProbe(body);
+				for (const form of expected) expect(refused, body).toContain(form);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"records a new known-good skip file in the discovery census so admission refuses it",
+		() => {
+			for (const body of [
+				'test.skipIf(process.platform === "win32")("case", () => {});',
+				'it\n  .skipIf(process.platform === "win32")("case", () => {});',
+				'it["skipIf"](process.platform === "win32")("case", () => {});',
+			]) {
+				const file = "tests/scripts/zz-probe.test.ts";
+				expect(
+					posixOnlyGateFilesInSources([{ file, source: body }]),
+					body,
+				).toEqual([file]);
+				expect(Object.hasOwn(POSIX_ONLY_SKIP_ADMISSIONS, file), body).toBe(
+					false,
+				);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"drops a stale skip-form exemption row when its site leaves the source",
+		() => {
+			const stale = staleSkipFormExemptionsInSources([]);
+			expect(stale).toHaveLength(SKIP_FORM_EXEMPTIONS.length);
+			expect(stale).toContain(
+				'tests/scripts/mutate-not-run.test.ts: it.skip("mutation not-run fixture case one", () => { expect(true).toBe(true); })',
+			);
+			const kept = staleSkipFormExemptionsInSources([
+				{
+					file: "tests/scripts/astgrep-self-scan.test.ts",
+					source: "const d = cond ? describe : describe.skip;",
+				},
+			]);
+			expect(kept).not.toContain(
+				"tests/scripts/astgrep-self-scan.test.ts: describe.skip",
+			);
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
