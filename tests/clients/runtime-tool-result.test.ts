@@ -1983,6 +1983,13 @@ describe("bash grep searchReads registration", () => {
 	});
 
 	it("does not mark a content-identical opaque rewrite as authored", async () => {
+		// #6328 sibling: this fixture exercises read-guard authorship after an
+		// opaque rewrite, not the unrelated analyzers. Tool_call's pre-edit linter
+		// capture and tool_result's complexity delta run here with full flags,
+		// though the assertion reads neither; skip both so the case keeps its
+		// real bash spawn and fits the default 5 s lane.
+		const skipUnrelatedAnalyzers = (flag: string) =>
+			flag === "no-delta" || flag === "no-complexity";
 		const env = setupTestEnvironment("pi-lens-2802-opaque-noop-");
 		try {
 			const filePath = path.join(env.tmpDir, "unchanged.ts");
@@ -2001,7 +2008,7 @@ describe("bash grep searchReads registration", () => {
 					},
 					ctx: { cwd: env.tmpDir },
 					lensEnabled: true,
-					getFlag: () => false,
+					getFlag: skipUnrelatedAnalyzers,
 					dbg: () => {},
 					runtime,
 					cacheManager: new CacheManager(false),
@@ -2028,7 +2035,7 @@ describe("bash grep searchReads registration", () => {
 					content: result.content,
 					details: result.details,
 				},
-				getFlag: () => false,
+				getFlag: skipUnrelatedAnalyzers,
 				dbg: () => {},
 				runtime,
 				cacheManager: new CacheManager(false),
