@@ -563,7 +563,6 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 			"clients/project-trust.js",
 			"clients/safe-spawn.js",
 			"clients/string-utils.js",
-			"clients/path-utils.js",
 		]) {
 			fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
 			fs.symlinkSync(path.join(repoRoot(), rel), path.join(root, rel));

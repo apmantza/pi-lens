@@ -26,7 +26,6 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { escapeRegExp } from "../../clients/string-utils.js";
-import { isUnderDir } from "../../clients/path-utils.js";
 import { gitExecFileSync } from "./git-fixture-env.mjs";
 
 const SELF_SCAN_CATEGORY = "pi-lens-self-scan";
@@ -352,8 +351,6 @@ function collectProductionSourceFiles(root, scanPaths) {
 	};
 	for (const scanPath of scanPaths) {
 		const abs = path.resolve(root, scanPath);
-		const resolvedRoot = path.resolve(root);
-		if (abs !== resolvedRoot && !isUnderDir(abs, resolvedRoot)) continue;
 		const rel = path.relative(root, abs).replace(/\\/g, "/");
 		walk(abs, rel === "." ? "" : rel);
 	}
