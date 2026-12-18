@@ -309,10 +309,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue:
 			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
 	},
-	"fallow-lsp (auxiliary)|auxiliary:fallow": {
-		verdict: "lost-path",
-		issue: "#6173 fallow auxiliary finding misses its budget on a judged touch",
-	},
 	// Run 49412838944 triage (round 5): the same servers waited out their
 	// budget in both completed runs (49384701349, 49412838944), so the
 	// RUNNER-MARGIN rows are settled under #6175 — every warm-clean cell
