@@ -129,7 +129,6 @@ import {
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
-	conformanceFixtures,
 	DECLARED,
 	evaluation,
 	FLAG_RULES,
@@ -153,9 +152,13 @@ import {
 	wireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
 import { commentFor } from "../../scripts/lib/probe-fixture.mjs";
-import { isFakeLspFixture, LSP_FIXTURES } from "../../scripts/smoke-tools.mjs";
+import {
+	isFakeLspFixture,
+	LSP_FIXTURES,
+	realServerFixtures,
+} from "../../scripts/smoke-tools.mjs";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
-import { assertNonEmptyScan } from "../support/sweep-kit.js";
+import { assertNonEmptyScan, stripSource } from "../support/sweep-kit.js";
 
 function wire(name: string): WireRow[] {
 	const { rows, skipped } = readNdjsonRows<WireRow & Record<string, unknown>>(
@@ -1111,6 +1114,16 @@ describe("the artifact's wire log (#6247)", () => {
 
 describe("the conformance fixture set excludes the fake LSP test double (#6247 S2)", () => {
 	it("drops lua-custom-provenance so no matrix row names emmylua for the fake", () => {
+		const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+		const source = stripSource(
+			fs.readFileSync(
+				path.join(repoRoot, "scripts", "probe-lsp-conformance.mjs"),
+				"utf8",
+			),
+		);
+		expect(source).toMatch(/\brealServerFixtures\(\)/);
+		expect(source).not.toMatch(/\bLSP_FIXTURES\b/);
+		expect(source).not.toMatch(/\bisFakeLspFixture\b/);
 		const full = LSP_FIXTURES as Array<{
 			lang: string;
 			customServer?: { id?: string; args?: unknown[] };
@@ -1118,7 +1131,7 @@ describe("the conformance fixture set excludes the fake LSP test double (#6247 S
 		expect(
 			full.find((f) => f.lang === "lua-custom-provenance")?.customServer?.id,
 		).toBe("emmylua");
-		const kept = conformanceFixtures(full, isFakeLspFixture);
+		const kept = realServerFixtures();
 		expect(kept.map((f) => f.lang)).not.toContain("lua-custom-provenance");
 		expect(kept.map((f) => f.customServer?.id)).not.toContain("emmylua");
 		expect(kept.map((f) => f.lang)).toContain("typescript");

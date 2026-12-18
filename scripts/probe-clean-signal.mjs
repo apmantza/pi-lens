@@ -40,7 +40,7 @@
  *     on both, never yes/no or publishes/silent.
  * Classification lives in scripts/lib/clean-signal.mjs (pure, unit-tested).
  *
- * Enumerates the same LSP_FIXTURES as characterize-lsp.mjs, one isolated temp
+ * Enumerates the same real-server fixtures as characterize-lsp.mjs, one isolated temp
  * workspace per server, hard per-server timeout so a wedged server can't eat the
  * nightly, always exits 0. Auxiliary servers (ast-grep, opengrep, zizmor, typos)
  * are probed via their with-auxiliary touch path — keeping the ast-grep coverage
@@ -119,7 +119,7 @@ const imp = (rel) => import(pathToFileURL(path.join(repoRoot, rel)).href);
 // (the flag is read once at module load).
 process.env.PILENS_PUB_DEBUG = "1";
 
-const { LSP_FIXTURES } = await imp("scripts/smoke-tools.mjs");
+const { realServerFixtures } = await imp("scripts/smoke-tools.mjs");
 const { getLSPService, resetLSPService } = await imp(
 	"dist/clients/lsp/index.js",
 );
@@ -253,8 +253,8 @@ const probeFixture = createProbeFixture({
 	sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 });
 const fixtures = langs.length
-	? LSP_FIXTURES.filter((f) => langs.includes(f.lang))
-	: LSP_FIXTURES;
+	? realServerFixtures().filter((f) => langs.includes(f.lang))
+	: realServerFixtures();
 
 const rows = [];
 

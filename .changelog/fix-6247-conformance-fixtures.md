@@ -3,4 +3,4 @@ section: Fixed
 audience: internal
 ---
 
-- **Conformance probe stops counting the fake LSP fixture as a server.** The conformance fixture selection excludes lua-custom-provenance's fake custom server, while the nightly clean gate keeps the fixture as its custom-primary provenance row. (refs #6247)
+- **Real-server probes stop counting the fake LSP fixture as a server.** The conformance probe, server-capability inventory, and clean-signal probe select their fixtures through `realServerFixtures()`, while the nightly clean gate keeps lua-custom-provenance as its custom-primary provenance row; the generated docs drop the fake emmylua rows and the lua-custom-provenance silentOnClean drift warning. (refs #6247)

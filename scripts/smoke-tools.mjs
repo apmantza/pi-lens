@@ -2242,6 +2242,17 @@ const LSP_FIXTURES = [
 ];
 
 /**
+ * The real-server fixture population (#6247 S2): `LSP_FIXTURES` minus the
+ * repository's fake LSP test double (`lua-custom-provenance`). Every consumer
+ * that publishes or judges real-server data reads this selector and nothing
+ * else; the smoke gate and phase grid keep the full list because the fake
+ * custom server is the #2776 provenance regression they drive.
+ */
+export function realServerFixtures() {
+	return LSP_FIXTURES.filter((fx) => !isFakeLspFixture(fx));
+}
+
+/**
  * Formatter fixtures (--format): a deliberately mis-formatted but otherwise
  * valid file per language. The expected `formatter` (by name, per
  * `listAllFormatters()`) must be selected by `getFormattersForFile` and, when

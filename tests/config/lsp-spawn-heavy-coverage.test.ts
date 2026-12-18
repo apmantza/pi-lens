@@ -264,7 +264,7 @@ const SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
 	"tests/scripts/process-scan.test.ts":
 		"names the fake LSP fixture only inside synthetic `ps`/CIM listing text used to pin the #2435 process-table parsers (moved here from the prune-agent-worktrees suite by PR #2438 review round 3, F2); it does list the real process table, but spawns no LSP child and asserts no wire timing",
 	"tests/scripts/lsp-conformance.test.ts":
-		"imports the fixture list and conformance selection only; its fake-server path strings are isFakeLspFixture assertions, and it spawns no LSP child (strace: node workers only)",
+		"imports the fixture list and real-server selector only; its fake-server path strings are isFakeLspFixture assertions, and it spawns no LSP child (strace: node workers only)",
 };
 
 /** The full scan and audit, over a chosen exemption map (the test below plants a stale one). */
