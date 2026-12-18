@@ -1761,20 +1761,17 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const turnScopeFence = turnScope.capture();
 	const turnCascade = runtime.captureCascadeCell(turnScope) ?? turnScope;
 	/**
-	 * #3813/#3901: a parked lane belongs to the session that cut it. The park
-	 * map is the coordinator's, shared by a concurrent secondary (subagent)
-	 * activation that runs this function on the process-singleton runtime, so
-	 * its key carries the turn's own session id, the one the deferred-test list
-	 * is keyed by. A secondary neither takes nor shows the primary's parked
-	 * items; `holdScope` fences only the session's end.
+	 * #3813/#3901: a parked lane belongs to the session that cut it, on that
+	 * session's turn-state cell (`turnScope`), not a coordinator-wide map. A
+	 * secondary neither takes nor shows the primary's parked items, and its
+	 * lanes cannot evict the primary's; `holdScope` fences only the
+	 * coordinator session's end.
 	 */
-	const carryScope = sessionId ?? runtime.telemetrySessionId;
-	const carryLane = (...parts: string[]): string =>
-		[carryScope, ...parts].join(":");
+	const carryLane = (...parts: string[]): string => parts.join(":");
 	/** #3901/#4161: a lane's parked items, taken once, by its own session. */
 	const takeParked = <T>(lane: string): T[] =>
 		holdScope.guardedWrite(`turn-end:${lane}`, () =>
-			runtime.takeCutAdvisoryItems<T>(lane),
+			runtime.takeCutAdvisoryItems<T>(lane, turnScope),
 		) ?? [];
 	/**
 	 * #3813/#3901: the hold for an item-bearing advisory whose producer has no
@@ -1804,7 +1801,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			part,
 			canHold: () => fresh.length > 0,
 			onHeld: () => {
-				for (const evicted of runtime.parkCutAdvisoryItems(lane, fresh)) {
+				for (const evicted of runtime.parkCutAdvisoryItems(
+					lane,
+					fresh,
+					turnScope,
+				)) {
 					recordDropped(
 						`${evicted} evicted: more lanes had cut items parked than the carry bound keeps`,
 					);

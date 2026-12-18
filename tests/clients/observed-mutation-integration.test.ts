@@ -1660,7 +1660,11 @@ describe("#2449 review round 4 — the observed-settle return skips only duplica
 			).toEqual(["agent-tool:patch_retry", "agent-tool:patch_retry"]);
 
 			// And the three non-duplicated steps ran anyway.
-			expect(receiptSpy).toHaveBeenCalledWith(toPosix(filePath), "edit");
+			expect(receiptSpy).toHaveBeenCalledWith(
+				toPosix(filePath),
+				"edit",
+				expect.objectContaining({ scopeId: runtime.sessionScope.scopeId }),
+			);
 			expect(appliedSpy).toHaveBeenCalled();
 			expect(runtime.cachedExports.has("staleName")).toBe(false);
 

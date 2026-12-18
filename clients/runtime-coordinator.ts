@@ -386,15 +386,19 @@ function newTurnWarningsCell(): TurnWarningsCell {
 }
 
 /**
- * #6296: the cascade work one session's turn produced. A cell on the session's
- * scope (the coordinator's own scope for the primary and the MCP route, the
- * secondary's scope for a subagent), so a turn end drains its own runs and
- * pending computes only and the cell dies with its scope. Its object identity
- * is the one cascade fence: `clearCascadeState` swaps in a fresh cell object.
+ * #6296: the per-turn state one session's turn produced. A cell on the
+ * session's scope (the coordinator's own scope for the primary and the MCP
+ * route, the secondary's scope for a subagent), so a turn end drains its own
+ * work only and the cell dies with its scope. The cascade object identity is
+ * the one cascade fence: `clearCascadeState` swaps in a fresh cell object.
  */
 export interface CascadeCell {
 	cascadeRuns: CascadeRun[];
 	pendingCascadeRuns: Promise<CascadeRun>[];
+	writtenThisTurn: PathKeyedMap<true>;
+	autofixDemotedThisTurn: PathKeyedMap<true>;
+	reportedThisTurn: Set<string>;
+	cutAdvisoryItems: BoundedFifoMap<string, unknown[]>;
 }
 
 export interface CascadeCapture {
@@ -405,7 +409,16 @@ export interface CascadeCapture {
 const TURN_STATE_CELL = "turn-state";
 
 function newTurnStateCell(): CascadeCell {
-	return { cascadeRuns: [], pendingCascadeRuns: [] };
+	return {
+		cascadeRuns: [],
+		pendingCascadeRuns: [],
+		writtenThisTurn: new PathKeyedMap<true>(normalizeMapKey),
+		autofixDemotedThisTurn: new PathKeyedMap<true>(normalizeMapKey),
+		reportedThisTurn: new Set<string>(),
+		cutAdvisoryItems: new BoundedFifoMap<string, unknown[]>(
+			MAX_CUT_ADVISORY_LANES,
+		),
+	};
 }
 
 /** The current cascade cell on `scope`, created or replaced on request. */
@@ -472,12 +485,6 @@ export class RuntimeCoordinator {
 	private _pipelineCrashCounts = new PathKeyedMap<number>(normalizeMapKey);
 	private _cachedExports = new Map<string, string>();
 	private _startupScansInFlight = new Map<StartupTaskName, number>();
-	// #3813/#3901: items an item-bearing turn-end advisory showed and the cap
-	// cut (knip, dead-code, call-graph impact), keyed by lane. Parked once,
-	// taken once; see `parkCutAdvisoryItems`.
-	private readonly _cutAdvisoryItems = new BoundedFifoMap<string, unknown[]>(
-		MAX_CUT_ADVISORY_LANES,
-	);
 	private _turnEndCascadeSettleStarts = new Map<number, number>();
 	private _nextCascadeSettleToken = 0;
 	// #6296: cascade runs and pending computes live on each session scope's
@@ -511,11 +518,6 @@ export class RuntimeCoordinator {
 	private readonly _fixedThisTurn = new PathKeyedMap<Set<number>>(
 		normalizeMapKey,
 	);
-	private readonly _writtenThisTurn = new PathKeyedMap<true>(normalizeMapKey);
-	private readonly _autofixDemotedThisTurn = new PathKeyedMap<true>(
-		normalizeMapKey,
-	);
-	private readonly _reportedThisTurn = new Set<string>();
 	private _mutationReceipts: MutationReceipt[] = [];
 	private _droppedMutationReceipts = 0;
 	private _projectRulesScan: RuleScanResult = {
@@ -706,7 +708,6 @@ export class RuntimeCoordinator {
 				turn: this._turnIndex,
 			});
 		}
-		this._cutAdvisoryItems.clear();
 		this.clearCascadeState(previous);
 		this._turnEndCascadeSettleStarts.clear();
 		this._cascadeSessionStats = {
@@ -715,9 +716,6 @@ export class RuntimeCoordinator {
 			coldSnapshotTouches: 0,
 		};
 		this._fixedThisTurn.clear();
-		this._writtenThisTurn.clear();
-		this._autofixDemotedThisTurn.clear();
-		this._reportedThisTurn.clear();
 		this._mutationReceipts = [];
 		this._droppedMutationReceipts = 0;
 		// #3613, #4965: the outgoing session's per-turn records live on the scope
@@ -952,6 +950,9 @@ export class RuntimeCoordinator {
 				}
 				return [{ ...run, carriedTurns }];
 			});
+			ownTurnState.writtenThisTurn.clear();
+			ownTurnState.autofixDemotedThisTurn.clear();
+			ownTurnState.reportedThisTurn.clear();
 		}
 		if (!isOwnTurn) {
 			beginTurnContext(turnSession);
@@ -986,9 +987,6 @@ export class RuntimeCoordinator {
 		this._writeOrderTurn = nextOrderTurn();
 		beginTurnContext(this._telemetrySessionId);
 		this._writeIndex = 0;
-		this._reportedThisTurn.clear();
-		this._writtenThisTurn.clear();
-		this._autofixDemotedThisTurn.clear();
 	}
 
 	/**
@@ -1164,28 +1162,81 @@ export class RuntimeCoordinator {
 	 * an edit-shaped tool pi-lens does not name still demotes this file to the
 	 * deferred pass, which is the safe timing.
 	 */
+	/**
+	 * #6296: resolve the turn-state cell of `owner` (the session scope, or a
+	 * lineage handle to one). Absent, this coordinator's own scope. A retired
+	 * owner is dropped with one record instead of landing in another session's
+	 * cell.
+	 */
+	private turnStateCellFor(
+		owner: TurnStateOwner | undefined,
+		site: string,
+	): CascadeCell | undefined {
+		let scope: SessionScope | undefined;
+		if (owner === undefined) {
+			scope = this._scope;
+		} else if ("role" in owner) {
+			scope = owner;
+		} else if ("cell" in owner) {
+			return owner.scope.isLive() &&
+				cascadeCellFor(owner.scope, false) === owner.cell
+				? owner.cell
+				: undefined;
+		} else {
+			scope = scopeOfLineage(owner);
+		}
+		if (!scope) {
+			recordDegradationOnce({
+				kind: "session-scope-lookup-missed",
+				subject: TURN_STATE_CELL,
+				reason: `a turn-state ${site} had no resolvable session scope, so it failed closed to the coordinator's own turn state`,
+			});
+			scope = this._scope;
+		}
+		if (!scope.isLive()) {
+			recordDegradationOnce({
+				kind: "session-scope-lookup-missed",
+				subject: TURN_STATE_CELL,
+				reason: `a turn-state ${site} named a retired session scope, so it was dropped instead of landing in another session's turn state`,
+			});
+			return undefined;
+		}
+		return cascadeCellFor(scope, true);
+	}
+
 	recordMutationToolReceipt(
 		filePath: string,
 		kind: MutationKind,
+		owner?: TurnStateOwner,
 	): { autofixMode: "immediate" | "deferred" } {
+		const cell = this.turnStateCellFor(owner, "mutation receipt");
+		if (!cell)
+			return { autofixMode: kind === "edit" ? "deferred" : "immediate" };
 		if (kind === "write") {
-			this._writtenThisTurn.set(filePath, true);
-		} else if (this._writtenThisTurn.has(filePath)) {
-			this._autofixDemotedThisTurn.set(filePath, true);
+			cell.writtenThisTurn.set(filePath, true);
+		} else if (cell.writtenThisTurn.has(filePath)) {
+			cell.autofixDemotedThisTurn.set(filePath, true);
 			// A later edit establishes a new final state that must be eligible for
 			// the deferred pass even if the preceding write was fixed immediately.
 			this._fixedThisTurn.delete(filePath);
 		}
 		return {
 			autofixMode:
-				kind === "edit" || this._autofixDemotedThisTurn.has(filePath)
+				kind === "edit" || cell.autofixDemotedThisTurn.has(filePath)
 					? "deferred"
 					: "immediate",
 		};
 	}
 
+	/** #6296: record the file a tool_result just reported for `owner`'s turn. */
+	recordReportedThisTurn(filePath: string, owner?: TurnStateOwner): void {
+		this.turnStateCellFor(owner, "reported file")?.reportedThisTurn.add(
+			filePath,
+		);
+	}
+
 	get reportedThisTurn(): Set<string> {
-		return this._reportedThisTurn;
+		return cascadeCellFor(this._scope, true)!.reportedThisTurn;
 	}
 
 	nextWriteIndex(): number {
@@ -1759,16 +1810,24 @@ export class RuntimeCoordinator {
 	 * the lane's earlier entry. Returns the lane evicted to stay within
 	 * `MAX_CUT_ADVISORY_LANES`, if any.
 	 */
-	parkCutAdvisoryItems(lane: string, items: readonly unknown[]): string[] {
-		this._cutAdvisoryItems.delete(lane);
+	parkCutAdvisoryItems(
+		lane: string,
+		items: readonly unknown[],
+		owner?: TurnStateOwner,
+	): string[] {
+		const cell = this.turnStateCellFor(owner, "cut advisory");
+		if (!cell) return [];
+		cell.cutAdvisoryItems.delete(lane);
 		if (items.length === 0) return [];
-		return this._cutAdvisoryItems.set(lane, [...items]).map(([key]) => key);
+		return cell.cutAdvisoryItems.set(lane, [...items]).map(([key]) => key);
 	}
 
 	/** Remove and return a lane's parked items: they are offered once. */
-	takeCutAdvisoryItems<T>(lane: string): T[] {
-		const items = this._cutAdvisoryItems.get(lane);
-		this._cutAdvisoryItems.delete(lane);
+	takeCutAdvisoryItems<T>(lane: string, owner?: TurnStateOwner): T[] {
+		const cell = this.turnStateCellFor(owner, "cut advisory");
+		if (!cell) return [];
+		const items = cell.cutAdvisoryItems.get(lane);
+		cell.cutAdvisoryItems.delete(lane);
 		return (items ?? []) as T[];
 	}
 
