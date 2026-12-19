@@ -916,7 +916,7 @@ function buildCoverageNotice(
 		// #5258 r2: a slow primary reads the same on every write until its answer
 		// lands, so the line prints once per file per session (push surface only).
 		// The key is never deleted: a file that is slow again later stays quiet.
-		const inFlightKey = `in-flight:${ctx.kind}:${ctx.filePath}`;
+		const inFlightKey = `${sessionKey}in-flight:${ctx.kind}:${ctx.filePath}`;
 		const repeat = dedupe && coverageNoticeSeen.has(inFlightKey);
 		if (dedupe) coverageNoticeSeen.add(inFlightKey);
 		return {
@@ -1066,8 +1066,8 @@ function buildCoverageNotice(
 			...new Set(relevant.flatMap((r) => r.disabledPrimaryServerIds ?? [])),
 		].sort((a, b) => Number(a > b) - Number(a < b));
 		const onceKeys = [
-			...disabledIds.map((id) => `disabled-primary:${id}`),
-			...deniedRunnerIds.map((id) => `disabled-runner:${id}`),
+			...disabledIds.map((id) => `${sessionKey}disabled-primary:${id}`),
+			...deniedRunnerIds.map((id) => `${sessionKey}disabled-runner:${id}`),
 		];
 		if (dedupe) {
 			if (onceKeys.every((key) => coverageNoticeSeen.has(key)))

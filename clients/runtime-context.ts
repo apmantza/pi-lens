@@ -10,6 +10,11 @@ import {
 import type { TestRunnerFindingsCache } from "./project-diagnostics/runner-adapters/runner-findings.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
+	type SessionScope,
+	scopeCell,
+	scopeOfSession,
+} from "./session-scope.js";
+import {
 	readDeliverySlot,
 	updateDeliverySlot,
 	type StagedTurnEnd,
@@ -238,17 +243,97 @@ export function waitingTurnEnd(
 	};
 }
 
+const DEFERRED_SKIP_NOTICED = "deferred-runner-skip-noticed";
+
+/**
+ * #6145 / #6368 T6: deferred-runner skip lines this session's reading request
+ * acknowledged, keyed by runner and cause. Committed from a staged record's
+ * `skipCauses` at delivery acknowledgement (`settleWaiting`), never at compose;
+ * bounded by the closed runner and cause vocabularies.
+ */
+export function deferredSkipNoticedOf(scope: SessionScope): Set<string> {
+	return scopeCell(
+		scope,
+		DEFERRED_SKIP_NOTICED,
+		() => new Set<string>(),
+	) as Set<string>;
+}
+
+/** Read the acknowledged skip-cause cell without creating it. */
+export function hasDeferredSkipNoticed(
+	scope: SessionScope,
+	key: string,
+): boolean {
+	return (
+		scopeCell<Set<string>>(scope, DEFERRED_SKIP_NOTICED)?.has(key) === true
+	);
+}
+
+/** Commit acknowledged skip-cause keys through the scope's own fence. */
+export function commitDeferredSkipCauses(
+	scope: SessionScope,
+	keys: readonly string[],
+	subject: string,
+): void {
+	if (keys.length === 0) return;
+	scope.capture().guardedWrite(subject, () => {
+		const noticed = deferredSkipNoticedOf(scope);
+		for (const key of keys)
+			if (typeof key === "string" && key.length > 0) noticed.add(key);
+	});
+}
+
+function addresseeScope(
+	runtime: RuntimeCoordinator | undefined,
+	sessionId: string | undefined,
+	address: string | undefined,
+): SessionScope | undefined {
+	const key = address ?? sessionId;
+	const direct = key === undefined ? undefined : scopeOfSession(key);
+	if (direct) return direct;
+	if (sessionId !== undefined && sessionId !== address) {
+		const bySession = scopeOfSession(sessionId);
+		if (bySession) return bySession;
+	}
+	// The coordinator's own scope owns the primary turn end, the MCP route and
+	// a host with no stable session id (the scope's lookup key is role-scoped).
+	if (
+		runtime &&
+		(sessionId === undefined || sessionId === runtime.telemetrySessionId)
+	)
+		return runtime.sessionScope;
+	return undefined;
+}
+
 /**
  * Settle a message the reader takes, in the record and in its slot. Both hold
  * for this process even when the slot's file cannot be written
- * (`updateDeliverySlot`), so the reader may deliver it.
+ * (`updateDeliverySlot`), so the reader may deliver it. Taking the message is
+ * the acknowledgement that commits any deferred-runner skip causes it carried
+ * (`#6368 T6`); a peek and an unread expiry commit nothing.
  */
 function settleWaiting(
 	cacheManager: CacheManager,
 	cwd: string,
 	persisted: Partial<TurnEndFindingsCache> | undefined,
 	address: string | undefined,
+	ack?: {
+		skipCauses?: readonly string[] | undefined;
+		runtime?: RuntimeCoordinator | undefined;
+		sessionId?: string | undefined;
+		addressee?: string | undefined;
+	},
 ): void {
+	if (ack?.skipCauses && ack.skipCauses.length > 0) {
+		const addressee = ack.addressee ?? address;
+		const scope = addresseeScope(ack.runtime, ack.sessionId, addressee);
+		if (scope)
+			commitDeferredSkipCauses(
+				scope,
+				ack.skipCauses,
+				`turn-end:deferred-skip-cause-ack:${addressee ?? ack.sessionId ?? "own"}`,
+			);
+	}
 	if (persisted) settleStagedTurnEnd(cacheManager, cwd, persisted);
 	// A reader that names no session takes any record: the addressee's copy goes.
 	const addressee = persisted?.deliverTo ?? address;
@@ -310,7 +395,12 @@ export function consumeTurnEndFindings(
 	if (message.repeat === true && !repeat.atPromptTail) return;
 	const validation = validateAdvisoryProvenance(message, cwd, runtime);
 	logProvenanceDecision(validation, message.provenance, "turn-end", cwd);
-	settleWaiting(cacheManager, cwd, persisted, address ?? sessionId);
+	settleWaiting(cacheManager, cwd, persisted, address ?? sessionId, {
+		skipCauses: message.skipCauses,
+		runtime,
+		sessionId,
+		addressee: address ?? sessionId,
+	});
 	if (validation.allFilesDeleted) return;
 	// Marked, fixed or retired since it was staged: nothing is left to repeat.
 	// #5999 S1: not when the coordinator took a new session since (a primary's
@@ -463,10 +553,16 @@ export function acknowledgeTurnEndFindings(
 	cwd: string,
 	sessionId?: string,
 	address?: string,
+	runtime?: RuntimeCoordinator,
 ): void {
 	const waiting = waitingTurnEnd(cacheManager, cwd, sessionId, address);
 	if (!waiting) return;
-	settleWaiting(cacheManager, cwd, waiting.persisted, address ?? sessionId);
+	settleWaiting(cacheManager, cwd, waiting.persisted, address ?? sessionId, {
+		skipCauses: waiting.message.skipCauses,
+		runtime,
+		sessionId,
+		addressee: address ?? sessionId,
+	});
 }
 
 export function acknowledgeTestFindings(

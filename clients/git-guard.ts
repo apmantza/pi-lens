@@ -96,6 +96,13 @@ export interface TurnEndFindingsCache {
 				shown: "full" | "collapsed";
 		  }>
 		| undefined;
+	/**
+	 * #6145 / #6368 T6: deferred-runner skip cause keys (`runnerId` NUL cause)
+	 * the staged message rendered. The request that takes the message commits
+	 * them to its session scope; an unread expiry or a peek commits nothing.
+	 * Absent on every shape released before #6368.
+	 */
+	skipCauses?: string[] | undefined;
 	testFailures?: boolean;
 	testFailureContent?: string;
 	testFailureFiles?: string[];
@@ -1685,6 +1692,7 @@ export function planStagedCommit(
 function isTurnEndFindingsCache(value: unknown): value is TurnEndFindingsCache {
 	if (!value || typeof value !== "object") return false;
 	const record = value as Partial<TurnEndFindingsCache>;
+	const skipCauses = (value as Partial<TurnEndFindingsCache>).skipCauses;
 	return (
 		typeof record.content === "string" &&
 		typeof record.hasBlockers === "boolean" &&
@@ -1709,6 +1717,9 @@ function isTurnEndFindingsCache(value: unknown): value is TurnEndFindingsCache {
 			typeof record.affectedFilesTruncated === "boolean") &&
 		(record.blockingFiles === undefined ||
 			Array.isArray(record.blockingFiles)) &&
+		(skipCauses === undefined ||
+			(Array.isArray(skipCauses) &&
+				skipCauses.every((key) => typeof key === "string"))) &&
 		wellFormedStamp(record.blockerWrittenAt) &&
 		carriesWellFormedBlockers(record)
 	);

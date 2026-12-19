@@ -46,7 +46,12 @@ import { getProcessSingleton } from "./process-singletons.js";
 /** What a reader takes from a staged turn-end message, wherever it is staged. */
 export type StagedTurnEnd = Pick<
 	TurnEndFindingsCache,
-	"content" | "provenance" | "repeat" | "repeatBodies" | "blockerDeliveries"
+	| "content"
+	| "provenance"
+	| "repeat"
+	| "repeatBodies"
+	| "blockerDeliveries"
+	| "skipCauses"
 >;
 
 /** The content key of the last full delivery, and the session it was told to. */
@@ -110,7 +115,8 @@ function isStaged(part: unknown): boolean {
 			part.blockerDeliveries,
 			(item) =>
 				isFields(item) && isText(item.filePath) && isText(item.displayPath),
-		)
+		) &&
+		isListOf(part.skipCauses, isText)
 	);
 }
 

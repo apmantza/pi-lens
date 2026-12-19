@@ -654,6 +654,7 @@ async function runTurnEndNowImpl(
 				cwd,
 				reader,
 				MCP_DELIVERY_ADDRESS,
+				ctx.runtime,
 			);
 			acknowledgeTestFindings(ctx.cacheManager, cwd);
 		},
@@ -779,6 +780,7 @@ function runTurnEndForIpcNow(cwd: string): Promise<TurnEndDelivery> {
 							cwd,
 							reader,
 							MCP_DELIVERY_ADDRESS,
+							ctx.runtime,
 						);
 						acknowledgeTestFindings(ctx.cacheManager, cwd);
 					},

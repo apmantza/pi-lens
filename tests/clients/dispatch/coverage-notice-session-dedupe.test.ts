@@ -219,3 +219,41 @@ describe("coverage notice is explained once per kind and cause (#6145)", () => {
 		}
 	});
 });
+
+describe("coverage notice once-keys carry the dispatch session (#6368 T1/T2)", () => {
+	it("gives a concurrent secondary its own still-running line for a file the primary reported in flight (T1)", async () => {
+		const deferred: RunnerResult = {
+			status: "deferred",
+			diagnostics: [],
+			semantic: "none",
+		};
+		const primary = await dispatch("shared-inflight.ts", deferred, {
+			sessionId: "session-primary",
+		});
+		const secondary = await dispatch("shared-inflight.ts", deferred, {
+			sessionId: "session-secondary",
+		});
+		const reason =
+			"the primary check is still running (findings arrive at turn end if it lands)";
+		expect(primary.verdict).toEqual({ checked: false, reason });
+		expect(secondary.verdict).toEqual({ checked: false, reason });
+	});
+
+	it("gives a concurrent secondary its own disabled-primary notice (T2)", async () => {
+		const disabled: RunnerResult = {
+			status: "skipped",
+			diagnostics: [],
+			semantic: "none",
+			primaryUnavailableCause: "disabled",
+			disabledPrimaryServerIds: ["jsts-ls"],
+		};
+		const primary = await dispatch("disabled-a.ts", disabled, {
+			sessionId: "session-primary",
+		});
+		const secondary = await dispatch("disabled-b.ts", disabled, {
+			sessionId: "session-secondary",
+		});
+		expect(primary.output).toContain("lsp.disabledServers");
+		expect(secondary.output).toContain("lsp.disabledServers");
+	});
+});

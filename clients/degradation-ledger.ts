@@ -462,6 +462,14 @@ export type DegradationKind =
 	/** `deferred-format-unsettled`: A deferred formatter outlived its bounded drain and has no clean result. */
 	| "deferred-format-unsettled"
 	/**
+	 * `deferred-runner-note-dropped`: #6368 T3/T5: the turn-end cap cut a fileless
+	 * deferred-runner failed or skipped note and its hold could no longer replay
+	 * it (the turn scope retired or the pending entry's session handle is stale),
+	 * so it was not counted or promised as held. Counted; subject is
+	 * `<runnerId>:<cause>`, a closed runner-and-cause vocabulary.
+	 */
+	| "deferred-runner-note-dropped"
+	/**
 	 * `demoted-finding-retired`: A demoted finding was RETIRED from a delivery store instead of being
 	 * re-served (#1944). Raised when the cited file shrank past the
 	 * coordinates the finding is pinned to, so no re-run can ever confirm it.

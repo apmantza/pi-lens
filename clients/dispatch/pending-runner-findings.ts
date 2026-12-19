@@ -28,10 +28,11 @@ export interface PendingRunnerFindings {
 	 * (`requeueRunnerFindings`). A crash note re-rendered here reports evidence
 	 * an EARLIER turn captured, so the composing turn stamps it carried (never
 	 * current) whatever mechanism delayed it. Absent for a failure the current
-	 * turn's own drain settled, which is this turn's news. The value is the
-	 * owning session's turn key (`RuntimeCoordinator.turnKey`), never another
-	 * session's: a concurrent secondary's turns do not move the coordinator's
-	 * `turnIndex` (review V1).
+	 * turn's own drain settled, which is this turn's news. The value is a
+	 * process-monotone turn boundary (`nextOrderTurn`, which `resetForSession`
+	 * never restarts), so a later turn end always compares strictly greater
+	 * across a primary reset; the per-session restartable `turnKey` never
+	 * touches this field (#6368 T4).
 	 */
 	carriedFromTurnKey?: number;
 	/**
@@ -193,8 +194,9 @@ export async function drainPendingRunnerFindings(
 	currentSession?: GenerationHandle,
 	currentSessionId?: string,
 	/**
-	 * #4617: the draining session's own turn key (`turnKey(currentSessionId)`),
-	 * stamped on every entry of that session it leaves waiting (review V1).
+	 * #4617 / #6368 T4: the process-monotone turn boundary value this drain
+	 * draws (`nextOrderTurn`), stamped on every entry it leaves waiting so a
+	 * later turn end on the same clock reads it as carried.
 	 */
 	turnKey?: number,
 ): Promise<PendingRunnerFindings[]> {

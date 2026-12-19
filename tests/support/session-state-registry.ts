@@ -397,17 +397,17 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	"clients/cache-observability.ts": ["cache-observability"],
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
 	"clients/read-guard-branch.ts": ["read-guard"],
+	"clients/runtime-context.ts": [
+		"deferred-runner-skip-noticed",
+		"deferred-runner-skip-noticed",
+	],
 	"clients/runtime-coordinator.ts": [
 		"turn-state",
 		"turn-state",
 		"turn-warnings",
 		"turn-warnings",
 	],
-	"clients/runtime-turn.ts": [
-		"dead-code-late-scans",
-		"deferred-runner-skip-noticed",
-		"knip-carried-files",
-	],
+	"clients/runtime-turn.ts": ["dead-code-late-scans", "knip-carried-files"],
 	"clients/tool-set-policy.ts": ["lazy-tool-memory"],
 	"index.ts": ["ident:READ_GUARD_CELL"],
 };
