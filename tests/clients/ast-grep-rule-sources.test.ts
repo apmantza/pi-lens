@@ -21,6 +21,7 @@ import {
 	relativePosix,
 	stripSource,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 import { removeTempDirSync } from "./test-utils.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
@@ -215,38 +216,42 @@ function scanTree(): { scanned: number; hits: Hit[] } {
 }
 
 describe("ast-grep rule-directory list census (#6385)", () => {
-	it("refuses every private layout beside the owner, with reasoned admissions", () => {
-		const { scanned, hits } = scanTree();
-		assertNonEmptyScan("ast-grep rule-directory census files", scanned, 200);
-		const byKey = new Map<string, number>();
-		for (const hit of hits) {
-			const key = `${hit.file}|${hit.token}`;
-			byKey.set(key, (byKey.get(key) ?? 0) + 1);
-		}
-		const failures: string[] = [];
-		for (const [key, count] of byKey) {
-			const admission = ADMISSIONS[key];
-			if (!admission) {
-				failures.push(
-					`unadmitted private ast-grep rule layout ${key} (${count}): ${hits
-						.filter((h) => `${h.file}|${h.token}` === key)
-						.map((h) => `L${h.line}: ${h.text}`)
-						.join(" | ")}`,
-				);
-			} else if (admission.count !== count) {
-				failures.push(
-					`stale admission ${key}: expected ${admission.count} got ${count}`,
-				);
+	it(
+		"refuses every private layout beside the owner, with reasoned admissions",
+		() => {
+			const { scanned, hits } = scanTree();
+			assertNonEmptyScan("ast-grep rule-directory census files", scanned, 200);
+			const byKey = new Map<string, number>();
+			for (const hit of hits) {
+				const key = `${hit.file}|${hit.token}`;
+				byKey.set(key, (byKey.get(key) ?? 0) + 1);
 			}
-		}
-		for (const key of Object.keys(ADMISSIONS)) {
-			if (!byKey.has(key))
-				failures.push(`stale admission ${key}: no live site`);
-			if ((ADMISSIONS[key]?.reason.length ?? 0) < 12)
-				failures.push(`admission ${key} needs a reason`);
-		}
-		expect(failures).toEqual([]);
-	});
+			const failures: string[] = [];
+			for (const [key, count] of byKey) {
+				const admission = ADMISSIONS[key];
+				if (!admission) {
+					failures.push(
+						`unadmitted private ast-grep rule layout ${key} (${count}): ${hits
+							.filter((h) => `${h.file}|${h.token}` === key)
+							.map((h) => `L${h.line}: ${h.text}`)
+							.join(" | ")}`,
+					);
+				} else if (admission.count !== count) {
+					failures.push(
+						`stale admission ${key}: expected ${admission.count} got ${count}`,
+					);
+				}
+			}
+			for (const key of Object.keys(ADMISSIONS)) {
+				if (!byKey.has(key))
+					failures.push(`stale admission ${key}: no live site`);
+				if ((ADMISSIONS[key]?.reason.length ?? 0) < 12)
+					failures.push(`admission ${key} needs a reason`);
+			}
+			expect(failures).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	const plants: ReadonlyArray<readonly [string, string]> = [
 		[
