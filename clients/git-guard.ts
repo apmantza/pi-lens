@@ -2686,7 +2686,112 @@ function unattributedRecordRemedy(
 	const probe = diagnosticsTool
 		? `run ${diagnosticsTool} source=lsp on it`
 		: "run the LSP diagnostics probe on it";
-	return `The record holds blockers pi-lens cannot attribute to one file (a cascade, knip, trivy or secrets report), so no write of one file clears them now. Fix what they name, re-check each file (write it, or ${probe}), and end the turn: this session's next turn end replaces them.`;
+	return `The record holds blockers pi-lens cannot attribute to one file (a cascade, knip, trivy or secrets report), so no write of one file clears them now. Fix what they name, re-check each file (write it, or ${probe}), and end the turn: this session's next turn end replaces them. A fresh clean project scan (knip, trivy or a secrets lane) clears the section it covers in the same step.`;
+}
+
+/** The project-lane source a rendered blocker paragraph belongs to. */
+export function projectLaneSourceOf(
+	paragraph: string,
+): "knip" | "trivy" | "secrets" | undefined {
+	const first = paragraph.split("\n", 1)[0] ?? "";
+	if (
+		first.startsWith("🔴 New unresolved imports/deps in modified code (Knip):")
+	)
+		return "knip";
+	if (first.startsWith("🔴 STOP — CRITICAL dependency CVEs (trivy,"))
+		return "trivy";
+	if (first.startsWith("🔴 STOP — hardcoded secrets detected."))
+		return "secrets";
+	return undefined;
+}
+
+function dropProjectLaneParagraphs(
+	text: string,
+	sources: ReadonlySet<string>,
+): { text: string; dropped: number } {
+	const paragraphs = text.split("\n\n");
+	const kept = paragraphs.filter((paragraph) => {
+		const source = projectLaneSourceOf(paragraph);
+		return !(source !== undefined && sources.has(source));
+	});
+	return {
+		text: kept.join("\n\n"),
+		dropped: paragraphs.length - kept.length,
+	};
+}
+
+/**
+ * #5790: retire freshly clean project-lane rows (knip, trivy, secrets) from the
+ * held commit record and resync the gate in the same step. A failed or
+ * timed-out scan is never in `sources`, so it retires nothing.
+ */
+export function retireProjectLaneBlockersAndResyncGuard(args: {
+	runtime: RuntimeCoordinator;
+	cacheManager: CacheManager;
+	cwd: string;
+	sources: readonly string[];
+	lensGuardEnabled: boolean;
+}): { retired: string[]; dropped: number } {
+	if (!args.lensGuardEnabled) return { retired: [], dropped: 0 };
+	const stored = storedRecord(args.cacheManager, args.cwd)?.fields;
+	if (!isTurnEndFindingsCache(stored)) return { retired: [], dropped: 0 };
+	const wanted = new Set(args.sources);
+	if (wanted.size === 0) return { retired: [], dropped: 0 };
+	const retired = new Set<string>();
+	let dropped = 0;
+	const partitions: BlockerPartition[] = [];
+	for (const partition of recordPartitions(stored)) {
+		const removed = dropProjectLaneParagraphs(partition.blockerContent, wanted);
+		if (removed.dropped > 0) {
+			dropped += removed.dropped;
+			for (const paragraph of partition.blockerContent.split("\n\n")) {
+				const source = projectLaneSourceOf(paragraph);
+				if (source !== undefined && wanted.has(source)) retired.add(source);
+			}
+		}
+		if (removed.text.length === 0) continue;
+		partitions.push({
+			...partition,
+			blockerContent: removed.text,
+		});
+	}
+	if (dropped === 0) return { retired: [], dropped: 0 };
+	const fields = blockerPartitionFields(partitions);
+	const testFailures = stored.testFailures === true;
+	const contentParts = [
+		fields.blockerContent,
+		testFailures ? stored.testFailureContent : undefined,
+	]
+		.filter((value): value is string => !!value)
+		.join("\n\n");
+	const hasBlockers = partitions.length > 0 || testFailures;
+	if (!hasBlockers) {
+		settleGuardRecord(args.runtime, args.cacheManager, args.cwd, stored);
+		logRecordRetired(args.cwd, "write", "no_blocker");
+	} else {
+		const owner = fields.owner ?? stored.sessionId;
+		settleGuardRecord(args.runtime, args.cacheManager, args.cwd, stored, {
+			...stored,
+			content: contentParts || stored.content,
+			blockerContent: fields.blockerContent,
+			blockingFiles: fields.blockingFiles,
+			carriedBlockers: fields.carriedBlockers,
+			blockerWrittenAt: fields.blockerWrittenAt,
+			hasBlockers,
+			sessionId: owner,
+			consumed: stored.consumed === true,
+			deliverTo: undefined,
+		});
+	}
+	logLatency({
+		type: "phase",
+		toolName: "git-guard",
+		filePath: args.cwd,
+		phase: "project_lane_blockers_retired",
+		durationMs: 0,
+		metadata: { sources: [...retired].sort(), dropped },
+	});
+	return { retired: [...retired].sort(), dropped };
 }
 
 export function unknown(
