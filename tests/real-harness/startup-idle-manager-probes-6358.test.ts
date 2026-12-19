@@ -10,10 +10,15 @@
  *
  * This is the design's red-first startup witness: a real pi child in RPC mode
  * with no prompt or RPC request, a pinned home and one-file Git repository,
- * and the appendix spawn-counting preload. The extension case must start Git
- * tracked discovery (the startup scan's real work) and no manager discovery;
- * the no-extension control starts nothing at all. A failed host load or early
- * exit fails the case instead of reading as zero starts.
+ * and the appendix spawn-counting preload. The fixture pins the project trust
+ * store to deny the scratch repo, so the design's unapproved idle posture
+ * holds on every host (a trusted repo would start the dominant-language LSP
+ * prewarm, whose Python resolution demands global-bin lookup in the same
+ * window — real demand owned by later slices, not the removed prime). The
+ * extension case must start Git tracked discovery (the startup scan's real
+ * work) and no manager discovery; the no-extension control starts nothing at
+ * all. A failed host load or early exit fails the case instead of reading as
+ * zero starts.
  *
  * Does not prove: Windows/macOS startup counts (Linux is the measured lane), or
  * that a later real tool lookup resolves global bins (the demand case in
@@ -36,7 +41,7 @@ const EXTENSION_ENTRY = path.join(REPO_ROOT, "index.js");
 const PRELOAD = pathToFileURL(
 	path.join(
 		REPO_ROOT,
-		"tests/fixtures/real-harness/startup-idle-manager-probes-6358/preload.mjs",
+		"tests/fixtures/startup-idle-manager-probes-6358/preload.mjs",
 	),
 ).href;
 const PI_ENTRY = (() => {
@@ -194,6 +199,15 @@ async function runIdle(
 	])
 		fs.mkdirSync(path.join(dir, leaf), { recursive: true });
 	const traceFile = path.join(dir, "spawns.ndjson");
+	// Deterministic idle posture: pi trusts a project with no trust-requiring
+	// resources unless the trust store says otherwise, so without this denial
+	// the scratch repo is trusted on CI (where no ancestor ~/.agents/skills
+	// exists) and the dominant-language Python LSP prewarm starts. The design's
+	// idle witness is the unapproved fixture; the trusted LSP case is separate.
+	fs.writeFileSync(
+		path.join(dir, "pi", "trust.json"),
+		JSON.stringify({ [repo]: false }),
+	);
 	const startedAt = Date.now();
 	const args = [
 		"--import",
