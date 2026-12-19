@@ -62,11 +62,17 @@ release PR:
 `release.yml`'s `post-publish` job `needs: publish-npm`. It runs three cells,
 `post-publish · npm`, `· pnpm` and `· bun`, each with the latest pi
 (`@earendil-works/pi-coding-agent@latest`). A cell runs
-`scripts/post-publish-check.mjs`: it sets pi's `npmCommand` to the manager,
-runs pi's own installer, `pi install npm:pi-lens@<version>`, and passes only if
-`pi list` shows that exact spec, the installed `package.json` says that version,
-and `scripts/rpc-load-check.mjs` shows pi loading pi-lens through start, warm-up
-and a first turn. The matrix has no `exclude`: a skipped cell is not a green one.
+`scripts/post-publish-check.mjs`: it first polls
+`npm view pi-lens@<version> version` every 30 s for up to 30 min until npm
+serves that exact version (4.7.0's registry lag was 10 min, #6364), then sets
+pi's `npmCommand` to the manager, runs pi's own installer,
+`pi install npm:pi-lens@<version>`, and passes only if `pi list` shows that
+exact spec, the installed `package.json` says that version, and
+`scripts/rpc-load-check.mjs` shows pi loading pi-lens through start, warm-up
+and a first turn. A wait that reaches the cap reports its own `registry-timeout`
+outcome and skips the install; the job's 60-minute cap holds that wait and the
+three 8-minute command bounds. The matrix has no `exclude`: a skipped cell is
+not a green one.
 
 **Recurrence it covers:** a published artifact that does not load. The cells
 before the publish judge the commit and a tarball packed from it; the package
@@ -83,12 +89,14 @@ notifier job runs only on a red result and costs at most 1 minute.
 
 **On a red:** `post-publish-notify` opens one issue per version, titled
 `release: published pi-lens@<version> does not install and load`, labelled
-`priority:p1` and `area:installer`. The package is already on npm and cannot be
-republished, so the job cannot stop it, only name it.
+`priority:p1` and `area:installer`. The body names a `registry-timeout` as a
+registry timeout, not an install failure, from the outcome files the cells
+upload. The package is already on npm and cannot be republished, so the job
+cannot stop it, only name it.
 
 1. Open the run from the issue and read each red `post-publish` cell's log: its
-   four lines (`install`, `registered`, `version`, `pi-loads`) say which step
-   failed.
+   outcome lines (`registry-timeout`, `install`, `registered`, `version`,
+   `pi-loads`) say which step failed.
 2. Re-run only the red cells once. A cell that passes on the re-run was a
    registry or runner blip: close the issue and say so in it. Nothing retries a
    cell for you.

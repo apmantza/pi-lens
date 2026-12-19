@@ -5,7 +5,9 @@ export function buildPostPublishIssueBody(args: {
 	version: string;
 	result: string;
 	runUrl?: string | null;
+	timeoutCells?: string[];
 }): string;
+export function timeoutCellsFromOutcomes(outcomes?: unknown[]): string[];
 export function main(
 	env?: NodeJS.ProcessEnv,
 	gh?: (args: string[]) => string,

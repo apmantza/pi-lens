@@ -21,7 +21,9 @@
  *
  * Required env: POST_PUBLISH_RESULT (`needs.post-publish.result`),
  * PUBLISHED_VERSION (`needs.prepare.outputs.version`).
- * Optional: GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID (the run link).
+ * Optional: GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID (the run link),
+ * and POST_PUBLISH_OUTCOMES_DIR (the downloaded post-publish outcome files, so
+ * a registry timeout is named as a timeout rather than only as a red matrix).
  *
  *   node scripts/notify-post-publish.mjs
  *
@@ -57,13 +59,24 @@ function nameVersion(raw) {
 }
 
 /** The issue body. Pure string building. */
-export function buildPostPublishIssueBody({ version, result, runUrl }) {
+export function buildPostPublishIssueBody({
+	version,
+	result,
+	runUrl,
+	timeoutCells = [],
+}) {
 	const lines = [
 		`The post-publish check of \`pi-lens@${version}\` did not pass (matrix result: \`${result || "none"}\`).`,
 		"",
 		"`release.yml` installs the version `publish-npm` just released with the latest pi, through pi's own installer, under npm, pnpm and Bun, and requires that pi loads it. At least one of those cells did not. The package is already on npm, so users who install it can hit the same failure.",
 		"",
 	];
+	if (timeoutCells.length > 0) {
+		lines.push(
+			`Registry timeout: npm did not serve \`pi-lens@${version}\` within the wait cap before the install ran in ${timeoutCells.join(", ")}. This is a registry timeout, not an install failure.`,
+			"",
+		);
+	}
 	if (runUrl) lines.push(`Workflow run: ${runUrl}`, "");
 	lines.push(
 		'What to do: open the run, read each red `post-publish` cell, and follow `docs/pi-lens-release.md` "Post-publish check". Re-run only the red cells first; a cell that passes on the re-run was a registry or runner blip and needs no fix.',
@@ -83,6 +96,41 @@ function realGh(args) {
 	return execFileSync("gh", args, { encoding: "utf8" });
 }
 
+/** Read every outcome file the matrix jobs uploaded. A malformed one is skipped: the matrix result still files the issue. */
+function readPostPublishOutcomes(dir) {
+	if (!dir) return [];
+	let entries;
+	try {
+		entries = fs.readdirSync(dir, { recursive: true });
+	} catch {
+		return [];
+	}
+	const outcomes = [];
+	for (const entry of entries) {
+		if (!String(entry).endsWith(".json")) continue;
+		try {
+			const row = JSON.parse(
+				fs.readFileSync(path.join(dir, String(entry)), "utf8"),
+			);
+			if (row && typeof row === "object") outcomes.push(row);
+		} catch {
+			// A malformed hand-off must not stop the issue from filing.
+		}
+	}
+	return outcomes;
+}
+
+/** Cell names whose outcome file reads `registry-timeout`, sorted and unique. */
+export function timeoutCellsFromOutcomes(outcomes) {
+	return [
+		...new Set(
+			(outcomes ?? [])
+				.filter((o) => o?.outcome === "registry-timeout")
+				.map((o) => (typeof o.pm === "string" && o.pm ? o.pm : "unknown")),
+		),
+	].sort();
+}
+
 /**
  * @param {NodeJS.ProcessEnv} env
  * @param {(args: string[]) => string} [gh]  the GitHub API boundary, injectable
@@ -96,7 +144,15 @@ export function main(env = process.env, gh = realGh) {
 	}
 	const version = nameVersion(env.PUBLISHED_VERSION);
 	const runUrl = workflowRunUrl(env);
-	const body = buildPostPublishIssueBody({ version, result, runUrl });
+	const timeoutCells = timeoutCellsFromOutcomes(
+		readPostPublishOutcomes(env.POST_PUBLISH_OUTCOMES_DIR),
+	);
+	const body = buildPostPublishIssueBody({
+		version,
+		result,
+		runUrl,
+		timeoutCells,
+	});
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pilens-post-publish-"));
 	const bodyFile = path.join(dir, "body.md");
 	fs.writeFileSync(bodyFile, body);
@@ -106,7 +162,7 @@ export function main(env = process.env, gh = realGh) {
 			label: POST_PUBLISH_LABELS,
 			body,
 			bodyFile,
-			comment: `Still red: the post-publish check of pi-lens@${version} failed again (matrix result: ${result || "none"}).${runUrl ? ` ${runUrl}` : ""}`,
+			comment: `Still red: the post-publish check of pi-lens@${version} failed again (matrix result: ${result || "none"}).${timeoutCells.length ? ` Registry timeout in: ${timeoutCells.join(", ")}.` : ""}${runUrl ? ` ${runUrl}` : ""}`,
 			gh,
 		});
 		const issue = action.issueNumber ? ` #${action.issueNumber}` : "";

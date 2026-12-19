@@ -76,6 +76,8 @@ describe("notify-post-publish (#6239)", () => {
 			work,
 			run: (command, args) => {
 				if (command === "git") return { status: 0, stdout: "", stderr: "" };
+				if (command === "npm" && args[0] === "view")
+					return { status: 0, stdout: "4.6.3\n", stderr: "" };
 				if (args[0] === "install") {
 					// What pi's installer leaves behind: the published version.
 					const dir = path.join(
@@ -117,6 +119,54 @@ describe("notify-post-publish (#6239)", () => {
 		// The tracker lookup carries the same labels, so it finds only p1 issues.
 		const list = calls[0].args;
 		expect(list[list.indexOf("--label") + 1]).toBe(POST_PUBLISH_LABELS);
+	});
+
+	it("names a registry timeout as a timeout, not an install failure", () => {
+		const root = scratch();
+		const outcomes = path.join(root, "outcomes", "post-publish-outcome-npm");
+		fs.mkdirSync(outcomes, { recursive: true });
+		fs.writeFileSync(
+			path.join(outcomes, "post-publish-outcome.json"),
+			JSON.stringify({
+				pm: "npm",
+				version: "4.6.3",
+				outcome: "registry-timeout",
+			}),
+		);
+		const { gh, calls } = fakeGh();
+		const result = main(
+			{
+				...run("failure"),
+				POST_PUBLISH_OUTCOMES_DIR: path.join(root, "outcomes"),
+			},
+			gh,
+		);
+		expect(result.action).toBe("created");
+		const create = calls.find((c) => c.args[1] === "create");
+		expect(create?.body).toContain("Registry timeout");
+		expect(create?.body).toContain("not an install failure");
+	});
+
+	it("names a registry timeout in the refresh comment too", () => {
+		const root = scratch();
+		const outcomes = path.join(root, "outcomes", "post-publish-outcome-pnpm");
+		fs.mkdirSync(outcomes, { recursive: true });
+		fs.writeFileSync(
+			path.join(outcomes, "post-publish-outcome.json"),
+			JSON.stringify({ pm: "pnpm", outcome: "registry-timeout" }),
+		);
+		const { gh, calls } = fakeGh([
+			{ number: 77, title: postPublishIssueTitle("4.6.3") },
+		]);
+		const result = main(
+			{
+				...run("failure"),
+				POST_PUBLISH_OUTCOMES_DIR: path.join(root, "outcomes"),
+			},
+			gh,
+		);
+		expect(result).toEqual({ action: "updated", issueNumber: 77 });
+		expect(calls[2].args.join(" ")).toContain("Registry timeout in: pnpm");
 	});
 
 	it("refreshes the open issue for the same version instead of filing a second", () => {

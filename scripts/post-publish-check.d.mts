@@ -3,6 +3,26 @@ import type { Outcome, Run } from "./git-install-smoke.mjs";
 export type PostPublishPm = "npm" | "pnpm" | "bun";
 export const POST_PUBLISH_PMS: readonly PostPublishPm[];
 export const PUBLISHED_VERSION: RegExp;
+export const REGISTRY_WAIT_TIMEOUT_MS: number;
+export const REGISTRY_POLL_INTERVAL_MS: number;
+export const REGISTRY_TIMEOUT_ENV: string;
+export const REGISTRY_INTERVAL_ENV: string;
+export function waitForRegistryVersion(args: {
+	version: string;
+	run: Run;
+	cwd: string;
+	env?: Record<string, string>;
+	timeoutMs?: number;
+	intervalMs?: number;
+	sleep?: (ms: number) => void;
+	now?: () => number;
+}): {
+	status: "available" | "timeout";
+	polls: number;
+	waitedMs: number;
+	timeoutMs?: number;
+	detail?: string;
+};
 export function listsPublishedSpec(output: string, version: string): boolean;
 export function judge(version: string, facts: unknown): Outcome[];
 export function collectFacts(args: {
@@ -12,4 +32,4 @@ export function collectFacts(args: {
 	work: string;
 	run?: Run;
 }): Record<string, unknown>;
-export function main(argv?: string[]): number;
+export function main(argv?: string[], run?: Run): number;
