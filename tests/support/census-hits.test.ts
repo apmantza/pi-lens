@@ -531,6 +531,7 @@ describe("STATE_6399_R3 rows S01-S20", () => {
 			[
 				"const g = globalThis; const a = g.process.env.HOME;",
 				"const p = globalThis.process; const a = p.env.HOME;",
+				"const a = other.process.env.HOME;",
 				'Reflect.get(globalThis, "process");',
 				'Reflect.get(process, "env");',
 				'Object.getOwnPropertyDescriptor(globalThis, "process");',
