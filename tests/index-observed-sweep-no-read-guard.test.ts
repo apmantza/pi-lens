@@ -313,7 +313,11 @@ describe("#4535 slice 3: the settled sweep publishes what it finds", () => {
 		resetWorkspaceDiagnosticsCacheSession(0);
 		resetLSPService();
 		const service = makeLspServiceDouble({
-			getOpenDocumentPaths: () => [normalizeMapKey(path.join(tmp, "swept.ts"))],
+			// #6354 shuffle seed 424: this factory survives resetLSPService.
+			// Match production's workspace scope instead of leaking this file
+			// into a later session's tracked window.
+			getOpenDocumentPaths: (cwd: string) =>
+				cwd === tmp ? [normalizeMapKey(path.join(tmp, "swept.ts"))] : [],
 			getTrackedContent: () => ({ hash: "the-bytes-the-server-holds" }),
 			resyncHeldPrimaries: async (
 				paths: readonly string[],
@@ -504,9 +508,7 @@ describe("#6213 the settled sweep skip record names unscanned files relative to 
 		const metadata = records[0]?.metadata as
 			| Record<string, unknown>
 			| undefined;
-		expect(metadata?.unscannedFiles).toBe(
-			"src/target.ts, +1 not yet classified",
-		);
+		expect(metadata?.unscannedFiles).toBe("src/target.ts");
 		const primary = await runObservedSettledSweep({
 			turnIndex: 3,
 			projectRoot: primaryRoot,
