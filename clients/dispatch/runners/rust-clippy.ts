@@ -20,7 +20,7 @@ import { cleanResult, findingsResult, hasEntries } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
-import { spawnTimedOut } from "./utils/spawn-outcome.js";
+import { classifyRunOutcome, spawnTimedOut } from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
 	faultIfCutShort,
@@ -181,9 +181,17 @@ const rustClippyRunner: RunnerDefinition = {
 			};
 		}
 
+		const outcome = classifyRunOutcome({ result, output: raw });
+		if (allDiagnostics.length === 0 && outcome.kind !== "ran") {
+			const skipped = skipUnlessToolRan("rust-clippy", {
+				result,
+				output: raw,
+			});
+			if (skipped) return skipped;
+		}
 		if (
 			allDiagnostics.length === 0 &&
-			!(result.status === 0 && hasRecognizedCargoOutput)
+			!(outcome.status === 0 && hasRecognizedCargoOutput)
 		) {
 			// Non-parseable output
 			return {

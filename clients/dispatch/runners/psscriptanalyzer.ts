@@ -10,6 +10,7 @@ import { safeSpawnAsync, type SpawnResult } from "../../safe-spawn.js";
 import { scannerReportParentDir } from "../../scanner-temp-root.js";
 import { probeToolAsync } from "../../tool-probe.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import type {
 	Diagnostic,
 	DispatchContext,
@@ -500,7 +501,12 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 			// erroring run (#1540 primary gap) must both produce a recorded,
 			// legible availability_decision -- never a silent "clean" read of
 			// empty stdout, and never a silent skip.
-			if (result.status === null) {
+			const runOutcome = classifyRunOutcome({
+				result,
+				output: result.stdout ?? "",
+				exitCodes: { ran: [] },
+			});
+			if (runOutcome.kind === "did-not-run") {
 				const classified = classifyProbeFailure(result, { hostStallMs });
 				let { outcome, cause } = classified;
 				// A `spawn UNKNOWN`/EMFILE/crash never ran the script, so it is not
@@ -528,7 +534,7 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 				return faultSkip("did-not-run");
 			}
 
-			if (result.status !== 0) {
+			if (runOutcome.kind !== "ran") {
 				const stderrText = result.stderr ?? "";
 				// Require the SecurityError/UnauthorizedAccess pairing that a real
 				// script-load block produces, not a bare "unauthorizedaccess"

@@ -36,6 +36,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { classifyRunOutcome } from "./dispatch/runners/utils/spawn-outcome.js";
 import { formatToolFailure } from "./dispatch/runners/utils/tool-failure.js";
 import { LEDGER_FIELD_MAX } from "./ledger-bounds.js";
 import type { SpawnFailureKind, SpawnResult } from "./safe-spawn.js";
@@ -177,9 +178,15 @@ export async function runReportScan<TResult>(
 
 		const stderr = result.stderr ?? "";
 		if (!fs.existsSync(reportPath)) {
-			// Shape 10: a CLI that stopped with a non-zero exit before writing its
-			// report did not scan, so it is not a clean scan.
-			if (result.status !== 0) {
+			// Shape 10: the shared outcome owner decides whether the missing report
+			// means the tool ran (clean exit, nothing to write) or never completed
+			// (timeout, signal, spawn error), or exited nonzero before writing it.
+			const outcome = classifyRunOutcome({
+				result,
+				reportMissing: true,
+				output: "",
+			});
+			if (outcome.kind !== "ran") {
 				const reason = formatToolFailure({
 					tool: toolName,
 					status: result.status,
@@ -197,7 +204,7 @@ export async function runReportScan<TResult>(
 					status: result.status,
 					signal: result.signal,
 					stderr,
-					summary: reason,
+					summary: `${reason} [${outcome.kind}]`,
 				});
 			}
 			return spec.fail({
