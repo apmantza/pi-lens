@@ -717,6 +717,10 @@ export interface AnswerBacklog {
 	/** The stored publication may answer a send older than the latest, so it
 	 *  is no answer for the latest bytes. */
 	unattributed: boolean;
+	/** #6230: every receipt of an ambiguous version-less burst has arrived,
+	 *  so waiting cannot repair attribution; one fresh send of the latest
+	 *  content is owed. Derived only here; every reader consumes this verdict. */
+	recoveryOwed: boolean;
 }
 
 function owedSendsForPath(
@@ -783,13 +787,19 @@ export function answerBacklogForPath(
 	normalizedPath: string,
 ): AnswerBacklog {
 	const reading = readStoredAnswer(state, normalizedPath);
+	const owedSends = owedSendsForPath(state, normalizedPath);
+	const unattributed =
+		(reading.kind === "unconfirmed" &&
+			reading.rule === "PUBLISH_VERSION" &&
+			reading.reason === "unattributed") ||
+		(reading.kind === "finding" && reading.pushBinding === "unattributed");
 	return {
-		owedSends: owedSendsForPath(state, normalizedPath),
-		unattributed:
-			(reading.kind === "unconfirmed" &&
-				reading.rule === "PUBLISH_VERSION" &&
-				reading.reason === "unattributed") ||
-			(reading.kind === "finding" && reading.pushBinding === "unattributed"),
+		owedSends,
+		unattributed,
+		// #6230: the terminal burst state. A fresh send has zero prior debt
+		// (`noteAnswerableSend` clears `ambiguous`), so the send itself is the
+		// transition waiting can never make.
+		recoveryOwed: unattributed && owedSends === 0,
 	};
 }
 

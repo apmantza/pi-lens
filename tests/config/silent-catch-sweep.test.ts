@@ -436,10 +436,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :625
 	"clients/dispatch/runners/spotbugs.ts": {
-		silent: 4,
-		sites: "bec7217f87913f67",
+		silent: 3,
+		sites: "22720a8339a9d894",
 		reason: PRE_RULE,
-	}, // :64, :76, :274, :300
+	}, // :65, :77, :275
 	"clients/dispatch/runners/tree-sitter.ts": {
 		silent: 3,
 		sites: "99292046b77db9b0",

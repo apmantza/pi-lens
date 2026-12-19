@@ -5,6 +5,7 @@ import {
 	GovulncheckClient,
 	parseGovulncheckJson,
 } from "../../clients/govulncheck-client.js";
+import * as safeSpawn from "../../clients/safe-spawn.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 describe("parseGovulncheckJson (#132)", () => {
@@ -258,6 +259,39 @@ describe("GovulncheckClient de-dupe guard (#585 prerequisite)", () => {
 
 			const [a, b] = await Promise.all([first, second]);
 			expect(a).toBe(b);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps a timeout message with partial output and bounds the summary", async () => {
+		const env = setupTestEnvironment("pi-lens-govulncheck-timeout-");
+		try {
+			fs.writeFileSync(
+				path.join(env.tmpDir, "go.mod"),
+				"module example.com/demo\n\ngo 1.21\n",
+			);
+			const message = `Process timed out after 30000ms: ${"z".repeat(300)}`;
+			const client = new GovulncheckClient(false);
+			vi.spyOn(client, "ensureAvailable").mockResolvedValue(true);
+			const spawnSpy = vi.spyOn(safeSpawn, "safeSpawnAsync").mockResolvedValue({
+				status: null,
+				stdout: '{"progress":{}}',
+				stderr: "stderr noise",
+				error: new Error(message),
+				failure: "timeout",
+			});
+			try {
+				const result = await client.analyze(env.tmpDir);
+				expect(result.success).toBe(false);
+				const suffix = " (did-not-run)";
+				expect(result.summary).toBe(
+					`${message.slice(0, 200 - suffix.length - 1)}…${suffix}`,
+				);
+				expect(result.summary?.length).toBe(200);
+			} finally {
+				spawnSpy.mockRestore();
+			}
 		} finally {
 			env.cleanup();
 		}

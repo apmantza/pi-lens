@@ -6424,6 +6424,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	let lateAuxExpired = 0;
 	let lateAuxCeilingExhausted = 0;
 	let lateAuxAnswered = 0;
+	let lateAuxRecovered = 0;
+	let lateAuxRecoveryFailed = 0;
 	let lateAuxNotifyStallDemoted = 0;
 	// #3813: what the turn-end holds did with pairs the cap cut, after the drain's
 	// own row above was already logged (see `settleHolds`).
@@ -6470,6 +6472,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						diags: LSPDiagnostic[];
 						publishedAt?: number;
 						progressActive?: boolean;
+						answerRecoveryOwed?: boolean;
 						notifyStallDemoted?: boolean;
 						demotedAt?: number;
 					}
@@ -6511,9 +6514,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				// hidden on an I/O error (shape 48).
 				let lateAuxContentRead = false;
 				let lateAuxContentValue: string | undefined;
+				let lateAuxContentReadStamp: number | undefined;
 				const readLateAuxContent = (): string | undefined => {
 					if (!lateAuxContentRead) {
 						lateAuxContentRead = true;
+						lateAuxContentReadStamp = performance.now();
 						try {
 							lateAuxContentValue = fs.readFileSync(lateAuxPath, "utf-8");
 						} catch {
@@ -6577,6 +6582,54 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							});
 						}
 						continue;
+					}
+					// #6230: every receipt of an ambiguous version-less burst has
+					// arrived, so waiting cannot repair attribution. Owe one fresh
+					// send of the latest content through the service's notify seam;
+					// the content-read failure skips the send and the pair stays on
+					// its existing re-arm/expiry path.
+					if (cachedEntry.answerRecoveryOwed === true) {
+						const recoveryContent = readLateAuxContent();
+						const recoveryReadStamp = lateAuxContentReadStamp;
+						if (
+							recoveryContent !== undefined &&
+							recoveryReadStamp !== undefined
+						) {
+							try {
+								const recovered = await bounded(
+									service.recoverUnattributedAnswer(
+										lateAuxPath,
+										pair.serverId,
+										recoveryContent,
+										recoveryReadStamp,
+									),
+									{
+										ms: Math.max(1, lateObserverDeadline - Date.now()),
+										signal: deps.signal,
+										hook: "turn_end",
+										label: "recoverUnattributedAnswer",
+									},
+								);
+								if (recovered === true) lateAuxRecovered += 1;
+							} catch (err) {
+								lateAuxRecoveryFailed += 1;
+								incrementDegradationCount({
+									kind: "late-auxiliary-recovery-failed",
+									subject: `late-auxiliary:${pair.serverId}`,
+									reason:
+										"recovery notify send rejected; pair settled on its re-arm path",
+								});
+								dbg(`turn_end: late-auxiliary recovery failed: ${err}`);
+								const settled = settleLateAux(pair);
+								countLateAuxSettlement(settled);
+								if (settled === "rearmed" && lateAuxStuckPairs.length < 20)
+									lateAuxStuckPairs.push({
+										filePath: pair.filePath,
+										serverId: pair.serverId,
+									});
+								continue;
+							}
+						}
 					}
 					const rawDiags = cachedEntry.diags;
 					// #3482: a version-less publish after the mark can still be an
@@ -6964,6 +7017,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				expired: lateAuxExpired,
 				ceilingExhausted: lateAuxCeilingExhausted,
 				answered: lateAuxAnswered,
+				recovered: lateAuxRecovered,
+				recoveryFailed: lateAuxRecoveryFailed,
 				dispositionSuppressed: lateAuxDispositionSuppressed,
 				auxSuppressed: lateAuxAuxSuppressed,
 				notifyStallDemoted: lateAuxNotifyStallDemoted,

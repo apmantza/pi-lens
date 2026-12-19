@@ -2900,6 +2900,15 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"dependency was sent); a missing signal is an explicit " +
 			"standalone-harness case.",
 	},
+	"call:clients/runtime-turn.ts#handleTurnEnd:2b57f8b9~404f0b0f": {
+		work: "outlives:recovery notify send (the abandoned send settles on the client's notify queue; the pair is already settled and rearmed)",
+		signal:
+			"`deps.signal` — the live `turn_end` ctx.signal in the pi host, optional " +
+			"only in the standalone MCP adapter and unit harnesses. The same shared " +
+			"late-drain deadline (HOOK_WALL_BUDGET_MS.turn_end from the drain's start) " +
+			"bounds every recovery send, so a missing abort provenance still caps the " +
+			"loop at one turn_end budget rather than once per pair.",
+	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:2b57f8b9~67c7ff0d": {
 		work: "pure-read",
 		signal:

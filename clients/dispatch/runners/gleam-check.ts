@@ -11,9 +11,15 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
-import { faultResult, findingsResult, hasEntries } from "../types.js";
+import {
+	faultResult,
+	faultSkip,
+	findingsResult,
+	hasEntries,
+} from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { faultIfCutShort, finishParsedRun } from "./utils/tool-failure.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import { semanticFor } from "../types.js";
 
 const gleam = createAvailabilityChecker("gleam", ".exe");
@@ -156,17 +162,22 @@ const gleamCheckRunner: RunnerDefinition = {
 			timeout: 30000,
 		});
 
-		const diagnostics = parseGleamOutput(
-			`${result.stderr || ""}\n${result.stdout || ""}`,
-			ctx.filePath,
-			cwd,
-		);
+		const rawOutput = `${result.stderr || ""}\n${result.stdout || ""}`;
+		const outcome = classifyRunOutcome({ result, output: rawOutput });
+		const diagnostics = parseGleamOutput(rawOutput, ctx.filePath, cwd);
 		// #4130: a check cut short is a fault whatever it printed, including
 		// nothing at all.
 		const cutShort = faultIfCutShort(result, diagnostics);
 		if (cutShort) return cutShort;
 		if (!hasEntries(diagnostics)) {
-			if (result.status && result.status !== 0) {
+			if (outcome.kind !== "ran") {
+				return faultSkip(
+					outcome.kind === "rejected-invocation"
+						? "rejected-invocation"
+						: "did-not-run",
+				);
+			}
+			if (outcome.status !== 0) {
 				const message =
 					firstOutputLine(result) ||
 					"gleam check exited non-zero without structured diagnostics";
