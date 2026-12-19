@@ -6,8 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // #2626 review round 2, F4 pattern: wrap node:fs via vi.mock (a bare
 // vi.spyOn cannot redefine a node: built-in's ESM export), default to the
 // REAL implementation, and override for a single call in the EACCES cases.
+const actualFs = vi.hoisted(() => ({
+	readdirSync: undefined as unknown as typeof import("node:fs").readdirSync,
+}));
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
+	actualFs.readdirSync = actual.readdirSync;
 	return {
 		...actual,
 		existsSync: vi.fn(actual.existsSync),
@@ -272,5 +276,85 @@ describe("checkAstGrepRulesHealth", () => {
 			status: "unreadable",
 			fsErrorCode: "EACCES",
 		});
+	});
+
+	it("reports unreadable when a nested source directory is unreadable (EACCES)", () => {
+		const dir = freshRuleDir();
+		writeYaml(dir, "ok.yml", "ok");
+		writeYaml(dir, path.join("typescript", "hidden.yml"), "hidden");
+		const nested = path.join(dir, "typescript");
+		vi.mocked(fs.readdirSync).mockImplementation(((
+			dirPath: fs.PathLike,
+			options?: unknown,
+		) => {
+			if (String(dirPath) === nested) {
+				throw Object.assign(new Error("permission denied"), {
+					code: "EACCES",
+				});
+			}
+			return actualFs.readdirSync(dirPath as never, options as never);
+		}) as unknown as typeof fs.readdirSync);
+
+		expect(checkAstGrepRulesHealth([sourceOf(dir)])).toEqual({
+			status: "unreadable",
+			fsErrorCode: "EACCES",
+		});
+	});
+
+	it("logs one failure when a nested rule directory is unreadable", () => {
+		const root = freshRuleDir();
+		const home = freshRuleDir();
+		const previous = process.env.PI_LENS_HOME;
+		process.env.PI_LENS_HOME = home;
+		try {
+			writeYaml(
+				root,
+				path.join("rules", "ast-grep-rules", "rules", "ok.yml"),
+				"ok",
+			);
+			const nested = path.join(
+				root,
+				"rules",
+				"ast-grep-rules",
+				"rules",
+				"typescript",
+			);
+			writeYaml(
+				root,
+				path.join(
+					"rules",
+					"ast-grep-rules",
+					"rules",
+					"typescript",
+					"hidden.yml",
+				),
+				"hidden",
+			);
+			vi.mocked(fs.readdirSync).mockImplementation(((
+				dirPath: fs.PathLike,
+				options?: unknown,
+			) => {
+				if (String(dirPath) === nested) {
+					throw Object.assign(new Error("permission denied"), {
+						code: "EACCES",
+					});
+				}
+				return actualFs.readdirSync(dirPath as never, options as never);
+			}) as unknown as typeof fs.readdirSync);
+			const logs: string[] = [];
+			const manager = new AstGrepRuleManager(root, (msg) => logs.push(msg));
+
+			const loaded = manager.loadRuleDescriptions();
+
+			expect(
+				logs.filter((line) =>
+					line.startsWith("Failed to load rule descriptions"),
+				),
+			).toHaveLength(1);
+			expect(loaded.has("hidden")).toBe(false);
+		} finally {
+			if (previous === undefined) delete process.env.PI_LENS_HOME;
+			else process.env.PI_LENS_HOME = previous;
+		}
 	});
 });

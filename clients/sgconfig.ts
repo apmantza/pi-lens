@@ -130,20 +130,27 @@ export function getAstGrepRuleSources(
 	return resolved;
 }
 
-function findYamlFiles(dir: string): string[] {
+function findYamlFiles(
+	dir: string,
+	onReadError?: (error: NodeJS.ErrnoException) => void,
+): string[] {
 	const files: string[] = [];
 	let entries: fs.Dirent[];
 	try {
 		entries = fs
 			.readdirSync(dir, { withFileTypes: true })
 			.sort((a, b) => a.name.localeCompare(b.name));
-	} catch {
+	} catch (error) {
+		// none: a receiver decides (snapshot keeps readable files; health and rule
+		// descriptions get the throw and classify the directory unreadable).
+		if (!onReadError) throw error;
+		onReadError(error as NodeJS.ErrnoException);
 		return files;
 	}
 	for (const entry of entries) {
 		const full = path.join(dir, entry.name);
 		if (entry.isDirectory()) {
-			files.push(...findYamlFiles(full));
+			files.push(...findYamlFiles(full, onReadError));
 		} else if (entry.isFile() && /\.ya?ml$/i.test(entry.name)) {
 			files.push(full);
 		}
@@ -196,7 +203,7 @@ function snapshotRuleSource(source: AstGrepRuleSource): RuleSourceSnapshot {
 
 	const hash = createHash("sha256");
 	const files: RuleSourceSnapshot["files"] = [];
-	for (const file of findYamlFiles(source.dir)) {
+	for (const file of findYamlFiles(source.dir, () => {})) {
 		const relativePath = path.relative(source.dir, file);
 		hash.update(relativePath);
 		hash.update("\0");
@@ -273,7 +280,9 @@ export function getAstGrepRuleFingerprint(
 		root,
 		(fingerprintRoot) =>
 			sourceFingerprint(
-				getAstGrepRuleSources(fingerprintRoot).map(snapshotRuleSource),
+				getAstGrepRuleSources(fingerprintRoot)
+					.filter((source) => source.exists)
+					.map(snapshotRuleSource),
 			),
 		options.force,
 	);
@@ -353,7 +362,9 @@ export function resolveBaselineSgconfig(
 		return cached.path;
 	}
 
-	const sources = getAstGrepRuleSources(root).map(snapshotRuleSource);
+	const sources = getAstGrepRuleSources(root)
+		.filter((source) => source.exists)
+		.map(snapshotRuleSource);
 	if (sources.length === 0) return undefined;
 
 	const dir = path.join(scannerReportParentDir(), "pi-lens-ast-grep");

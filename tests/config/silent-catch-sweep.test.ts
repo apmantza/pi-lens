@@ -1154,10 +1154,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :171, :579, :608, :904, :1108
 	"clients/sgconfig.ts": {
-		silent: 8,
-		sites: "6ac3bd66dcd5fd60",
+		silent: 7,
+		sites: "d2af56a1780a0268",
 		reason: PRE_RULE,
-	}, // :136, :168, :204, :397, :416, :439, :468, :472
+	}, // :183, :219, :416, :435, :458, :487, :491 (8 -> 7, #6385: owner walk reports or rethrows read errors)
 	"clients/single-flight.ts": {
 		silent: 1,
 		sites: "323b6e99c61f2f5f",
