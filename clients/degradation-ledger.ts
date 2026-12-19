@@ -1047,6 +1047,13 @@ export type DegradationKind =
 	 */
 	| "late-auxiliary-held-dropped"
 	/**
+	 * `late-auxiliary-recovery-failed`: #6230: the recovery notify send for an
+	 * ambiguous version-less burst rejected. The pair is settled on its re-arm
+	 * path and remaining pairs continue; counted with subject
+	 * `late-auxiliary:<serverId>`.
+	 */
+	| "late-auxiliary-recovery-failed"
+	/**
 	 * `late-primary-probe-failed`: #6174 r14: the commit-gate absorb could not read a late primary pair's
 	 * cached diagnostics (the probe rejected). The pair stays pending for turn
 	 * end, so nothing is lost, but without this row a gate that could not read

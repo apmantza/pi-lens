@@ -6425,6 +6425,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	let lateAuxCeilingExhausted = 0;
 	let lateAuxAnswered = 0;
 	let lateAuxRecovered = 0;
+	let lateAuxRecoveryFailed = 0;
 	let lateAuxNotifyStallDemoted = 0;
 	// #3813: what the turn-end holds did with pairs the cap cut, after the drain's
 	// own row above was already logged (see `settleHolds`).
@@ -6513,9 +6514,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				// hidden on an I/O error (shape 48).
 				let lateAuxContentRead = false;
 				let lateAuxContentValue: string | undefined;
+				let lateAuxContentReadStamp: number | undefined;
 				const readLateAuxContent = (): string | undefined => {
 					if (!lateAuxContentRead) {
 						lateAuxContentRead = true;
+						lateAuxContentReadStamp = performance.now();
 						try {
 							lateAuxContentValue = fs.readFileSync(lateAuxPath, "utf-8");
 						} catch {
@@ -6587,13 +6590,45 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// its existing re-arm/expiry path.
 					if (cachedEntry.answerRecoveryOwed === true) {
 						const recoveryContent = readLateAuxContent();
-						if (recoveryContent !== undefined) {
-							const recovered = await service.recoverUnattributedAnswer(
-								lateAuxPath,
-								pair.serverId,
-								recoveryContent,
-							);
-							if (recovered) lateAuxRecovered += 1;
+						const recoveryReadStamp = lateAuxContentReadStamp;
+						if (
+							recoveryContent !== undefined &&
+							recoveryReadStamp !== undefined
+						) {
+							try {
+								const recovered = await bounded(
+									service.recoverUnattributedAnswer(
+										lateAuxPath,
+										pair.serverId,
+										recoveryContent,
+										recoveryReadStamp,
+									),
+									{
+										ms: Math.max(1, lateObserverDeadline - Date.now()),
+										signal: deps.signal,
+										hook: "turn_end",
+										label: "recoverUnattributedAnswer",
+									},
+								);
+								if (recovered === true) lateAuxRecovered += 1;
+							} catch (err) {
+								lateAuxRecoveryFailed += 1;
+								incrementDegradationCount({
+									kind: "late-auxiliary-recovery-failed",
+									subject: `late-auxiliary:${pair.serverId}`,
+									reason:
+										"recovery notify send rejected; pair settled on its re-arm path",
+								});
+								dbg(`turn_end: late-auxiliary recovery failed: ${err}`);
+								const settled = settleLateAux(pair);
+								countLateAuxSettlement(settled);
+								if (settled === "rearmed" && lateAuxStuckPairs.length < 20)
+									lateAuxStuckPairs.push({
+										filePath: pair.filePath,
+										serverId: pair.serverId,
+									});
+								continue;
+							}
 						}
 					}
 					const rawDiags = cachedEntry.diags;
@@ -6983,6 +7018,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				ceilingExhausted: lateAuxCeilingExhausted,
 				answered: lateAuxAnswered,
 				recovered: lateAuxRecovered,
+				recoveryFailed: lateAuxRecoveryFailed,
 				dispositionSuppressed: lateAuxDispositionSuppressed,
 				auxSuppressed: lateAuxAuxSuppressed,
 				notifyStallDemoted: lateAuxNotifyStallDemoted,

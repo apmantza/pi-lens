@@ -1688,15 +1688,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 	// round: the occurrence key's trailing hash moved `360b2af5` → `e4101d9d`
 	// because the govulncheck lane's `collect` now precedes this await; the
 	// site, the bound and the reason are unchanged.)
-	"clients/runtime-turn.ts#handleTurnEnd:a2e2258a~f01e622c": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"#6230: `recoverUnattributedAnswer` performs one bounded notify " +
-			"send on the already-open client after the cached read, as the " +
-			"drain's fresh-send recovery for an ambiguous version-less burst.",
-		owner: "#6230",
-	},
 	"clients/runtime-turn.ts#handleTurnEnd:bfc0f48e~e4101d9d": {
 		family: "hook-await",
 		site: "turn_end",
@@ -2908,6 +2899,15 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"(#4528 r1 F1: a 500 ms cut let a dependent be checked before its " +
 			"dependency was sent); a missing signal is an explicit " +
 			"standalone-harness case.",
+	},
+	"call:clients/runtime-turn.ts#handleTurnEnd:2b57f8b9~404f0b0f": {
+		work: "outlives:recovery notify send (the abandoned send settles on the client's notify queue; the pair is already settled and rearmed)",
+		signal:
+			"`deps.signal` — the live `turn_end` ctx.signal in the pi host, optional " +
+			"only in the standalone MCP adapter and unit harnesses. The same shared " +
+			"late-drain deadline (HOOK_WALL_BUDGET_MS.turn_end from the drain's start) " +
+			"bounds every recovery send, so a missing abort provenance still caps the " +
+			"loop at one turn_end budget rather than once per pair.",
 	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:2b57f8b9~67c7ff0d": {
 		work: "pure-read",

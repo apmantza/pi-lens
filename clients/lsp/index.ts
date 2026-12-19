@@ -2518,6 +2518,7 @@ export class LSPService {
 		filePath: string,
 		serverId: string,
 		content: string,
+		readStamp: number,
 	): Promise<boolean> {
 		if (this.checkDestroyed()) return false;
 		for (const server of getServersForFileWithConfig(filePath)) {
@@ -2530,7 +2531,6 @@ export class LSPService {
 			const key = `${server.id}:${normalizeMapKey(root)}`;
 			const client = this.state.clients.get(key);
 			if (!client?.isAlive()) return false;
-			const readStamp = performance.now();
 			const sent =
 				(await client.notify.open(
 					filePath,

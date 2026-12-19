@@ -77,9 +77,9 @@ import {
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { answerBacklogForPath } from "../../../clients/lsp/diagnostic-evidence.js";
-import { getServerById } from "../../../clients/lsp/server.js";
 import {
 	_setServersForFileForTests,
+	getServersForFileWithConfig,
 	resetLSPConfigStateForTests,
 } from "../../../clients/lsp/config.js";
 import {
@@ -1361,7 +1361,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 		service: LSPService,
 		scanner: ReturnType<typeof armOpengrep>,
 		file: string,
-		server: NonNullable<ReturnType<typeof getServerById>>,
+		server: ReturnType<typeof getServersForFileWithConfig>[number],
 	): Promise<void> {
 		const root = await (
 			service as unknown as {
@@ -1439,10 +1439,11 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			const scanner = armOpengrep(env.tmpDir);
 			// The process double exposes the real handler's evidence and answer
 			// ledger. The service and turn-end admission decisions run unchanged.
-			const serverDef = getServerById("opengrep") as NonNullable<
-				ReturnType<typeof getServerById>
-			>;
-			await wireRealClient(service, scanner, file, serverDef);
+			const serverDef = getServersForFileWithConfig(file).find(
+				(entry) => entry.id === "opengrep",
+			);
+			expect(serverDef).toBeDefined();
+			await wireRealClient(service, scanner, file, serverDef!);
 			readCachedDiagnosticsForServers.mockImplementation(
 				service.readCachedDiagnosticsForServers.bind(service),
 			);
@@ -1543,18 +1544,306 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 		}
 	});
 
+	it("6369: recovery uses the content read stamp so newer content stays", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-readstamp-");
+		const previousTestMode = process.env.PI_LENS_TEST_MODE;
+		process.env.PI_LENS_TEST_MODE = "0";
+		const service = new LSPService(undefined, env.tmpDir);
+		try {
+			const sessionId = "late-aux-readstamp";
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "stamped.ts");
+			const key = normalizeMapKey(file);
+			const scanner = armOpengrep(env.tmpDir);
+			const serverDef = getServersForFileWithConfig(file).find(
+				(entry) => entry.id === "opengrep",
+			);
+			expect(serverDef).toBeDefined();
+			await wireRealClient(service, scanner, file, serverDef!);
+			readCachedDiagnosticsForServers.mockImplementation(
+				service.readCachedDiagnosticsForServers.bind(service),
+			);
+			recoverUnattributedAnswer.mockImplementation(
+				service.recoverUnattributedAnswer.bind(service),
+			);
+			const registry = (
+				service as unknown as {
+					clientRegistry: {
+						resolveServerRoot: (
+							server: typeof serverDef,
+							target: string,
+						) => Promise<string | undefined>;
+					};
+				}
+			).clientRegistry;
+			const realResolve = registry.resolveServerRoot.bind(registry);
+			let resolveCalls = 0;
+			let enteredRecovery!: () => void;
+			const atRecovery = new Promise<void>((resolve) => {
+				enteredRecovery = resolve;
+			});
+			let releaseRecovery!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				releaseRecovery = resolve;
+			});
+			registry.resolveServerRoot = async (server, target) => {
+				const root = await realResolve(server, target);
+				resolveCalls += 1;
+				if (resolveCalls === 2) {
+					enteredRecovery();
+					await gate;
+				}
+				return root;
+			};
+			await touchAndMark(scanner, file, V1, Date.now() - 20_000);
+			await touchAndMark(scanner, file, V2, Date.now() - 10_000);
+			scanner.publish(file, [diag(0, "6369 current finding")]);
+			scanner.publish(file, [diag(11, "6369 superseded finding")]);
+			expect(answerBacklogForPath(scanner.state, key)).toEqual({
+				owedSends: 0,
+				unattributed: true,
+				recoveryOwed: true,
+			});
+			vi.mocked(scanner.state.connection.sendNotification).mockClear();
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				sessionId,
+			);
+			const draining = handleTurnEnd(
+				makeDeps(runtime, cacheManager, env.tmpDir),
+			);
+			await atRecovery;
+			const V3 = "export const v = 3;\n";
+			writeAt(file, V3, Date.now());
+			const newerReadStamp = performance.now();
+			await handleNotifyOpen(
+				scanner.state,
+				file,
+				V3,
+				"ts",
+				false,
+				true,
+				false,
+				newerReadStamp,
+			);
+			releaseRecovery();
+			await draining;
+			expect(publicationCountsForPath(scanner.state, key).sent).toBe(3);
+			expect(scanner.state.sentReadStamps.get(key)).toBe(newerReadStamp);
+		} finally {
+			if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
+			else process.env.PI_LENS_TEST_MODE = previousTestMode;
+			(
+				service as unknown as { state: { clients: Map<string, unknown> } }
+			).state.clients.clear();
+			await service.shutdown();
+			env.cleanup();
+		}
+	});
+
+	it("6369: a recovery rejection settles each pair and continues the rest", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-recover-fail-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-recover-fail" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const first = path.join(env.tmpDir, "src", "first.ts");
+			const second = path.join(env.tmpDir, "src", "second.ts");
+			registerEdit(env, "late-recover-fail", cacheManager, first);
+			registerEdit(env, "late-recover-fail", cacheManager, second);
+			markPendingAuxiliaryCoverage(first, ["opengrep"], Date.now() - 1000);
+			markPendingAuxiliaryCoverage(second, ["opengrep"], Date.now() - 1000);
+			readCachedDiagnosticsForServers.mockResolvedValue(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							publishedAt: undefined,
+							answerRecoveryOwed: true,
+						},
+					],
+				]),
+			);
+			recoverUnattributedAnswer.mockRejectedValue(
+				new Error("non-stream notification send failed"),
+			);
+			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
+			expect(recoverUnattributedAnswer).toHaveBeenCalledTimes(2);
+			expect(pendingAuxiliaryCoverageSize()).toBe(2);
+			expect(lateAuxRecord()?.metadata).toMatchObject({
+				recovered: 0,
+				recoveryFailed: 2,
+				rearmed: 2,
+			});
+			expect(
+				getDegradationSummary().find(
+					(entry) => entry.kind === "late-auxiliary-recovery-failed",
+				)?.count,
+			).toBe(2);
+			expect(
+				drainPendingAuxiliaryCoverage()
+					.map((pair) => pair.filePath)
+					.sort(),
+			).toEqual([first, second].sort());
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("6369: a wedged recovery stops at the drain deadline and settles every pair", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-recover-deadline-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-recover-deadline" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const first = path.join(env.tmpDir, "src", "d1.ts");
+			const second = path.join(env.tmpDir, "src", "d2.ts");
+			registerEdit(env, "late-recover-deadline", cacheManager, first);
+			registerEdit(env, "late-recover-deadline", cacheManager, second);
+			markPendingAuxiliaryCoverage(first, ["opengrep"], Date.now() - 1000);
+			markPendingAuxiliaryCoverage(second, ["opengrep"], Date.now() - 1000);
+			readCachedDiagnosticsForServers.mockResolvedValue(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							publishedAt: undefined,
+							answerRecoveryOwed: true,
+						},
+					],
+				]),
+			);
+			let entered!: () => void;
+			const started = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			vi.useFakeTimers();
+			recoverUnattributedAnswer.mockImplementation(() => {
+				entered();
+				return new Promise<boolean>(() => {});
+			});
+			try {
+				let settled = false;
+				const drain = handleTurnEnd({
+					...makeDeps(runtime, cacheManager, env.tmpDir),
+					signal: new AbortController().signal,
+				}).then(() => {
+					settled = true;
+				});
+				await started;
+				await vi.advanceTimersByTimeAsync(3100);
+				expect(settled).toBe(true);
+				await drain;
+				expect(recoverUnattributedAnswer).toHaveBeenCalledTimes(2);
+				expect(pendingAuxiliaryCoverageSize()).toBe(2);
+				expect(lateAuxRecord()?.metadata).toMatchObject({
+					recovered: 0,
+					rearmed: 2,
+				});
+				const group = getDegradationSummary().find(
+					(entry) => entry.kind === "hook-await-exceeded",
+				);
+				expect(group?.latestReasons.at(-1)?.subject).toBe(
+					"turn_end:recoverUnattributedAnswer",
+				);
+			} finally {
+				vi.useRealTimers();
+			}
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("6369: an aborted turn stops waiting for recovery and settles the pair", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-recover-abort-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-recover-abort" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "abort.ts");
+			registerEdit(env, "late-recover-abort", cacheManager, file);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1000);
+			readCachedDiagnosticsForServers.mockResolvedValue(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							publishedAt: undefined,
+							answerRecoveryOwed: true,
+						},
+					],
+				]),
+			);
+			let entered!: () => void;
+			const started = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			const controller = new AbortController();
+			vi.useFakeTimers();
+			recoverUnattributedAnswer.mockImplementation(() => {
+				entered();
+				return new Promise<boolean>(() => {});
+			});
+			try {
+				let settled = false;
+				const drain = handleTurnEnd({
+					...makeDeps(runtime, cacheManager, env.tmpDir),
+					signal: controller.signal,
+				}).then(() => {
+					settled = true;
+				});
+				await started;
+				controller.abort();
+				await vi.advanceTimersByTimeAsync(1);
+				expect(settled).toBe(true);
+				await drain;
+				expect(recoverUnattributedAnswer).toHaveBeenCalledTimes(1);
+				expect(pendingAuxiliaryCoverageSize()).toBe(1);
+				expect(lateAuxRecord()?.metadata).toMatchObject({
+					recovered: 0,
+					rearmed: 1,
+				});
+				expect(
+					getDegradationSummary().some(
+						(entry) => entry.kind === "hook-await-exceeded",
+					),
+				).toBe(false);
+			} finally {
+				vi.useRealTimers();
+			}
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("6369: recovers the same burst under a non-opengrep auxiliary id", async () => {
 		const env = setupTestEnvironment("pi-lens-late-aux-custom-");
 		const service = new LSPService(undefined, env.tmpDir);
+		const customTemplate = getServersForFileWithConfig(
+			path.join(env.tmpDir, "src", "custom.ts"),
+		).find((entry) => entry.id === "opengrep");
+		expect(customTemplate).toBeDefined();
 		const customServer = {
-			...(getServerById("opengrep") as NonNullable<
-				ReturnType<typeof getServerById>
-			>),
+			...customTemplate!,
 			id: "custom-aux",
 			name: "Custom Aux",
 			deviations: undefined,
 		};
-		_setServersForFileForTests(() => [customServer]);
+		_setServersForFileForTests(() => [
+			customServer as NonNullable<typeof customTemplate>,
+		]);
 		try {
 			const sessionId = "late-aux-custom";
 			const runtime = new RuntimeCoordinator();
@@ -1609,10 +1898,11 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 	it("6369: recovers a primary pair whose state declares the out-of-order burst", async () => {
 		const env = setupTestEnvironment("pi-lens-late-primary-recover-");
 		const service = new LSPService(undefined, env.tmpDir);
-		const tsServer = getServerById("typescript") as NonNullable<
-			ReturnType<typeof getServerById>
-		>;
-		_setServersForFileForTests(() => [tsServer]);
+		const tsServer = getServersForFileWithConfig(
+			path.join(env.tmpDir, "src", "primary.ts"),
+		).find((entry) => entry.id === "typescript");
+		expect(tsServer).toBeDefined();
+		_setServersForFileForTests(() => [tsServer!]);
 		try {
 			const sessionId = "late-primary-recover";
 			const runtime = new RuntimeCoordinator();
@@ -1629,7 +1919,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 					emptyUntilAnalyzed: false,
 				},
 			});
-			await wireRealClient(service, scanner, file, tsServer);
+			await wireRealClient(service, scanner, file, tsServer!);
 			readCachedDiagnosticsForServers.mockImplementation(
 				service.readCachedDiagnosticsForServers.bind(service),
 			);
