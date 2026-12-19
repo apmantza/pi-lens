@@ -1688,6 +1688,15 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 	// round: the occurrence key's trailing hash moved `360b2af5` → `e4101d9d`
 	// because the govulncheck lane's `collect` now precedes this await; the
 	// site, the bound and the reason are unchanged.)
+	"clients/runtime-turn.ts#handleTurnEnd:a2e2258a~f01e622c": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"#6230: `recoverUnattributedAnswer` performs one bounded notify " +
+			"send on the already-open client after the cached read, as the " +
+			"drain's fresh-send recovery for an ambiguous version-less burst.",
+		owner: "#6230",
+	},
 	"clients/runtime-turn.ts#handleTurnEnd:bfc0f48e~e4101d9d": {
 		family: "hook-await",
 		site: "turn_end",

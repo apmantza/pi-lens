@@ -2438,6 +2438,9 @@ export class LSPService {
 				progressActive?: boolean;
 				/** #6094 r13 (Db3): a newer publish waits in the client's quiet window. */
 				publishPending?: boolean;
+				/** #6230: an ambiguous version-less burst has no owed sends left,
+				 *  so one fresh send of the latest content is owed. */
+				answerRecoveryOwed: boolean;
 				/** The client was removed by notify-stall teardown and may be replaced. */
 				notifyStallDemoted?: boolean;
 				/** When the demoted client generation was removed. */
@@ -2452,6 +2455,7 @@ export class LSPService {
 				publishedAt?: number;
 				progressActive?: boolean;
 				publishPending?: boolean;
+				answerRecoveryOwed: boolean;
 				notifyStallDemoted?: boolean;
 				demotedAt?: number;
 			}
@@ -2471,6 +2475,7 @@ export class LSPService {
 				if (demotedAt !== undefined) {
 					out.set(server.id, {
 						diags: [],
+						answerRecoveryOwed: false,
 						notifyStallDemoted: true,
 						demotedAt,
 					});
@@ -2484,8 +2489,8 @@ export class LSPService {
 			// #6041: a publication the client could not attribute may be an
 			// earlier send's answer, so it is no answer for the marked bytes: the
 			// pair reads as still waiting (#6060 review F9).
-			const unattributed =
-				client.getAnswerBacklogForPath?.(filePath)?.unattributed === true;
+			const backlog = client.getAnswerBacklogForPath?.(filePath);
+			const unattributed = backlog?.unattributed === true;
 			out.set(server.id, {
 				diags: unattributed ? [] : (entry?.diags ?? []),
 				publishedAt: unattributed ? undefined : entry?.ts,
@@ -2494,9 +2499,63 @@ export class LSPService {
 				progressActive: client.hasActiveProgress?.() === true,
 				// #6094 r13 (Db3): the stored answer is about to be replaced.
 				publishPending: client.hasPendingPublication?.(filePath) === true,
+				// #6230: the verdict is derived once by answerBacklogForPath;
+				// this read only carries it to the drain.
+				answerRecoveryOwed: backlog?.recoveryOwed === true,
 			});
 		}
 		return out;
+	}
+
+	/**
+	 * #6230: one fresh send of the latest content after an ambiguous
+	 * version-less burst's answer debt reached zero. The client's ordinary
+	 * notify seam sends the bytes and clears the ambiguous mark because a send
+	 * with zero prior debt restarts pairing; the answer debtor self-caps the
+	 * recovery at one outstanding send. Read-only readers never call this.
+	 */
+	async recoverUnattributedAnswer(
+		filePath: string,
+		serverId: string,
+		content: string,
+	): Promise<boolean> {
+		if (this.checkDestroyed()) return false;
+		for (const server of getServersForFileWithConfig(filePath)) {
+			if (server.id !== serverId) continue;
+			const root = await this.clientRegistry.resolveServerRoot(
+				server,
+				filePath,
+			);
+			if (!root) return false;
+			const key = `${server.id}:${normalizeMapKey(root)}`;
+			const client = this.state.clients.get(key);
+			if (!client?.isAlive()) return false;
+			const readStamp = performance.now();
+			let sent = false;
+			try {
+				sent =
+					(await client.notify.open(
+						filePath,
+						content,
+						lspLanguageIdForFile(filePath),
+						false,
+						true,
+						true,
+						readStamp,
+					)) === true;
+			} catch {
+				sent = false;
+			}
+			logLatency({
+				type: "phase",
+				phase: "lsp_aux_pair_recovery",
+				filePath,
+				durationMs: 0,
+				metadata: { serverId: server.id, sent },
+			});
+			return sent;
+		}
+		return false;
 	}
 
 	/** Record a fast answer observed by the turn-end late-results path. */

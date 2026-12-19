@@ -6424,6 +6424,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	let lateAuxExpired = 0;
 	let lateAuxCeilingExhausted = 0;
 	let lateAuxAnswered = 0;
+	let lateAuxRecovered = 0;
 	let lateAuxNotifyStallDemoted = 0;
 	// #3813: what the turn-end holds did with pairs the cap cut, after the drain's
 	// own row above was already logged (see `settleHolds`).
@@ -6470,6 +6471,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						diags: LSPDiagnostic[];
 						publishedAt?: number;
 						progressActive?: boolean;
+						answerRecoveryOwed?: boolean;
 						notifyStallDemoted?: boolean;
 						demotedAt?: number;
 					}
@@ -6577,6 +6579,22 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							});
 						}
 						continue;
+					}
+					// #6230: every receipt of an ambiguous version-less burst has
+					// arrived, so waiting cannot repair attribution. Owe one fresh
+					// send of the latest content through the service's notify seam;
+					// the content-read failure skips the send and the pair stays on
+					// its existing re-arm/expiry path.
+					if (cachedEntry.answerRecoveryOwed === true) {
+						const recoveryContent = readLateAuxContent();
+						if (recoveryContent !== undefined) {
+							const recovered = await service.recoverUnattributedAnswer(
+								lateAuxPath,
+								pair.serverId,
+								recoveryContent,
+							);
+							if (recovered) lateAuxRecovered += 1;
+						}
 					}
 					const rawDiags = cachedEntry.diags;
 					// #3482: a version-less publish after the mark can still be an
@@ -6964,6 +6982,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				expired: lateAuxExpired,
 				ceilingExhausted: lateAuxCeilingExhausted,
 				answered: lateAuxAnswered,
+				recovered: lateAuxRecovered,
 				dispositionSuppressed: lateAuxDispositionSuppressed,
 				auxSuppressed: lateAuxAuxSuppressed,
 				notifyStallDemoted: lateAuxNotifyStallDemoted,

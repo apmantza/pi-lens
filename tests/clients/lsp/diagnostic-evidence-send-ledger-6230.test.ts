@@ -305,6 +305,34 @@ describe("#6230 L2 send ledger", () => {
 		});
 	});
 
+	it("keeps a versioned no-change edit on the version check without recovery", async () => {
+		const { state, publish } = harness();
+		await open(state, "b0");
+		publish({ uri: URI, version: 0, diagnostics: [FINDING] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "finding",
+			pushBinding: "current",
+		});
+		// Re-sending the same bytes with diagnostics preserved advances the
+		// document version; the old stamped answer is older-version, not
+		// unattributed, and the ledger adds no ambiguity mark.
+		await handleNotifyOpen(state, FILE, "b0", "plaintext", true);
+		expect(publicationCountsForPath(state, KEY)).toEqual({
+			sent: 2,
+			published: 1,
+		});
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "finding",
+			pushBinding: "older-version",
+		});
+		expect(answerBacklogForPath(state, KEY)).toEqual({
+			owedSends: 1,
+			unattributed: false,
+			recoveryOwed: false,
+		});
+	});
+
 	it("does not owe recovery for a versioned answer", async () => {
 		const { state, publish } = harness();
 		await open(state, "b0");
