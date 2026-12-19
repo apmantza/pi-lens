@@ -957,18 +957,6 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 			"missing-confirmation",
 		],
 		[
-			"timeout without reason",
-			{
-				...observedTrace,
-				metadata: {
-					diagnosticsTimedOut: true,
-					confirmation: "inconclusive",
-					primaryAnswered: false,
-				},
-			},
-			"missing-inconclusiveReason",
-		],
-		[
 			"missing identity",
 			{ ...observedTrace, sampleConfig: "" },
 			"missing-identity",
@@ -977,6 +965,19 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 		const row = classifyTouchTraceRow(input);
 		expect(row.evidence).toBe("inconclusive");
 		expect(row.inconclusiveReason).toBe(reason);
+		expect(row.stage).toBeNull();
+	});
+	it("keeps timeout-no-reason evidence inconclusive", () => {
+		const row = classifyTouchTraceRow({
+			...observedTrace,
+			metadata: {
+				diagnosticsTimedOut: true,
+				confirmation: "inconclusive",
+				primaryAnswered: false,
+			},
+		});
+		expect(row.evidence).toBe("inconclusive");
+		expect(row.inconclusiveReason).toBe("missing-inconclusiveReason");
 		expect(row.stage).toBeNull();
 	});
 	it("records the timeout stage from the evidence owner's reason", () => {
