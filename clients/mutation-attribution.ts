@@ -122,6 +122,8 @@ interface ToolObservation {
 	unverifiable: number;
 	/** Whether the persisted file already carries this tool. */
 	persisted: boolean;
+	/** A write attempt with a real root failed; the next observation retries. */
+	persistPending?: boolean;
 }
 
 interface AttributionState {
@@ -199,11 +201,17 @@ function isPersistedEntry(entry: unknown): entry is PersistedAttributionEntry {
 	);
 }
 
+function hasAttributionVersion(
+	value: Partial<PersistedAttributionFile> | undefined,
+): value is PersistedAttributionFile {
+	return value?.version === MUTATION_ATTRIBUTION_FILE_VERSION;
+}
+
 function readPersisted(cwd: string): PersistedAttributionFile | undefined {
 	try {
 		const raw = fs.readFileSync(attributionFilePath(cwd), "utf-8");
 		const parsed = JSON.parse(raw) as Partial<PersistedAttributionFile>;
-		if (parsed?.version !== MUTATION_ATTRIBUTION_FILE_VERSION) return undefined;
+		if (!hasAttributionVersion(parsed)) return undefined;
 		if (!Array.isArray(parsed.tools)) return undefined;
 		return {
 			version: MUTATION_ATTRIBUTION_FILE_VERSION,
@@ -274,7 +282,8 @@ export function isProvisionalLearnedAttribution(toolName: string): boolean {
 	if (!observation || observation.persisted) return false;
 	return (
 		observation.mutating > 0 &&
-		observation.mutating < PERSIST_AFTER_OBSERVATIONS
+		(observation.mutating < PERSIST_AFTER_OBSERVATIONS ||
+			observation.persistPending === true)
 	);
 }
 
@@ -340,6 +349,8 @@ export function noteObservedMutation(
 	) {
 		persisted = persistAttribution(toolName, cwd, observation.mutating);
 		observation.persisted = persisted;
+		observation.persistPending =
+			!persisted && (cwd ?? state().primedCwd) !== undefined;
 	}
 	return { observations: observation.mutating, persisted };
 }
@@ -403,7 +414,10 @@ export function noteObservedUnverifiable(toolName: string): void {
 	observation.cleanRun = 0;
 }
 
-const ATTRIBUTION_SHAPE = jsonObjectStore<PersistedAttributionFile>([]);
+const ATTRIBUTION_SHAPE = {
+	...jsonObjectStore<PersistedAttributionFile>([]),
+	recoverFaults: ["unparseable", "wrong-shape"] as const,
+};
 
 function persistAttribution(
 	toolName: string,
@@ -422,15 +436,28 @@ function persistAttribution(
 					version: MUTATION_ATTRIBUTION_FILE_VERSION,
 					tools: [],
 				}),
-				validate: (parsed) =>
-					ATTRIBUTION_SHAPE.validate(parsed) as
-						| PersistedAttributionFile
-						| undefined,
+				validate: (parsed) => {
+					const value = ATTRIBUTION_SHAPE.validate(parsed) as
+						| Partial<PersistedAttributionFile>
+						| undefined;
+					if (!value) return undefined;
+					if (!hasAttributionVersion(value))
+						throw new TypeError("mutation attribution wrong file format");
+					if (!Array.isArray(value.tools))
+						throw new TypeError("mutation attribution tools is not an array");
+					return value as PersistedAttributionFile;
+				},
+				recoverFaults: ATTRIBUTION_SHAPE.recoverFaults,
 			},
 			merge: (existing) => {
-				const tools = (existing.tools ?? []).filter(
-					(entry) => entry.name !== toolName,
-				);
+				const tools = (existing.tools ?? [])
+					.filter(isPersistedEntry)
+					.filter((entry) => entry.name !== toolName)
+					.map((entry) => ({
+						name: entry.name,
+						observations: entry.observations,
+						lastSeen: typeof entry.lastSeen === "number" ? entry.lastSeen : 0,
+					}));
 				tools.push({ name: toolName, observations, lastSeen: Date.now() });
 				// Oldest-first drop keeps the cap honest without a second data structure.
 				tools.sort((a, b) => a.lastSeen - b.lastSeen);
@@ -444,7 +471,6 @@ function persistAttribution(
 			retryMs: 10,
 			timeoutMessage: "timed out acquiring mutation attribution store lock",
 			onContention: "throw",
-			recoverFaults: ["unparseable", "wrong-shape"],
 		});
 		state().fromDisk?.add(toolName);
 		return true;

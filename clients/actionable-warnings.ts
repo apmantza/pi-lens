@@ -1805,16 +1805,38 @@ export function publishActionableWarningsReport(
 		shape: {
 			// SAFETY: `empty()` reaches only `merge`, which treats it as an absent report.
 			empty: () => undefined as unknown as ActionableWarningsReport,
-			validate: jsonObjectStore<ActionableWarningsReport>([]).validate,
+			validate: (parsed) => {
+				const value = jsonObjectStore<ActionableWarningsReport>([]).validate(
+					parsed,
+				) as Partial<ActionableWarningsReport>;
+				if (value.files !== undefined) {
+					if (!Array.isArray(value.files))
+						throw new TypeError("actionable warnings files is not an array");
+					for (const entry of value.files) {
+						if (
+							!entry ||
+							typeof entry !== "object" ||
+							typeof entry.filePath !== "string" ||
+							!Array.isArray(entry.warnings)
+						)
+							throw new TypeError(
+								"actionable warnings file entry is malformed",
+							);
+					}
+				}
+				return value as ActionableWarningsReport;
+			},
+			recoverFaults: ["unparseable", "wrong-shape"],
 		},
 		merge: (current) => {
 			merged = mergeActionableWarningsReports({
-				persisted:
-					current && Object.keys(current).length > 0 ? current : undefined,
+				...(current && Object.keys(current).length > 0
+					? { persisted: current }
+					: {}),
 				incoming: report,
 				origin,
-				getFileSeq: opts.getFileSeq,
-				dbg: opts.dbg,
+				...(opts.getFileSeq ? { getFileSeq: opts.getFileSeq } : {}),
+				...(opts.dbg ? { dbg: opts.dbg } : {}),
 			});
 			return merged.report;
 		},
@@ -1823,7 +1845,6 @@ export function publishActionableWarningsReport(
 		retryMs: 10,
 		timeoutMessage: "timed out acquiring actionable warnings report lock",
 		onContention: "throw",
-		recoverFaults: ["unparseable", "wrong-shape"],
 		afterWriteLocked: () => {
 			writeFileAtomic(
 				metaPath,

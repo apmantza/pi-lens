@@ -2,9 +2,17 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { CacheManager } from "./cache-manager.js";
 import { writeFileAtomic } from "./atomic-write.js";
-import { commitDurableStore } from "./durable-store.js";
+import {
+	commitDurableStore,
+	DURABLE_STORE_DELETE,
+	DURABLE_STORE_SKIP,
+} from "./durable-store.js";
 import { getProjectDataDir } from "./file-utils.js";
-import type { TurnEndFindingsCache } from "./git-guard.js";
+import {
+	TURN_END_FINDINGS_SHAPE,
+	type StoredRecord,
+	type TurnEndFindingsCache,
+} from "./git-guard.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import {
 	joinProvenance,
@@ -389,32 +397,21 @@ function settleStagedTurnEnd(
 	const markConsumed =
 		data.hasBlockers === true && typeof data.sessionId === "string";
 	fs.mkdirSync(dir, { recursive: true });
-	let write = false;
-	commitDurableStore<Record<string, unknown>>({
+	commitDurableStore<StoredRecord>({
 		path: dataPath,
-		shape: {
-			empty: () => ({}),
-			validate: (parsed) =>
-				typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-					? (parsed as Record<string, unknown>)
-					: undefined,
-		},
+		shape: TURN_END_FINDINGS_SHAPE,
 		merge: (current) => {
-			if (JSON.stringify(current) !== JSON.stringify(data)) {
-				write = false;
-				return current;
-			}
-			write = true;
-			return markConsumed ? { ...(current as object), consumed: true } : {};
+			if (JSON.stringify(current) !== JSON.stringify(data))
+				return DURABLE_STORE_SKIP;
+			return markConsumed
+				? { ...current, consumed: true }
+				: DURABLE_STORE_DELETE;
 		},
 		serialize: (value) => JSON.stringify(value, null, 2),
 		waitMs: 2_000,
 		retryMs: 10,
 		timeoutMessage: "timed out acquiring turn-end findings lock",
 		onContention: "throw",
-		recoverFaults: ["unparseable", "wrong-shape"],
-		skipWriteWhen: () => !write,
-		deleteWhen: (value) => !markConsumed && Object.keys(value).length === 0,
 		afterWriteLocked: () => {
 			if (!markConsumed) return;
 			writeFileAtomic(
@@ -530,6 +527,43 @@ export interface SessionStartGuidanceRecord {
 	sessionId?: string | undefined;
 }
 
+const SESSION_START_GUIDANCE_SHAPE = {
+	empty: (): SessionStartGuidanceRecord => ({ content: "" }),
+	validate: (parsed: unknown) =>
+		typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+			? (parsed as SessionStartGuidanceRecord)
+			: undefined,
+	recoverFaults: ["unparseable", "wrong-shape"] as const,
+};
+
+/** Publish session-start guidance through the same locked store the consumer uses. */
+export function writeSessionStartGuidance(
+	cwd: string,
+	guidance: SessionStartGuidanceRecord,
+): void {
+	const dir = path.join(getProjectDataDir(cwd), "cache");
+	const dataPath = path.join(dir, "session-start-guidance.json");
+	const metaPath = path.join(dir, "session-start-guidance.meta.json");
+	fs.mkdirSync(dir, { recursive: true });
+	commitDurableStore<SessionStartGuidanceRecord>({
+		path: dataPath,
+		shape: SESSION_START_GUIDANCE_SHAPE,
+		merge: () => guidance,
+		serialize: (value) => JSON.stringify(value, null, 2),
+		waitMs: 2_000,
+		retryMs: 10,
+		timeoutMessage: "timed out acquiring session-start guidance lock",
+		onContention: "throw",
+		afterWriteLocked: () => {
+			writeFileAtomic(
+				metaPath,
+				JSON.stringify({ timestamp: new Date().toISOString() }, null, 2),
+				{ bestEffort: false },
+			);
+		},
+	});
+}
+
 /**
  * Take the guidance the reading session's own `session_start` wrote. `reader`
  * names the request's session (`sessionId`) and the process coordinator's id
@@ -582,22 +616,12 @@ export function consumeSessionStartGuidance(
 	const dataPath = path.join(dir, "session-start-guidance.json");
 	const metaPath = path.join(dir, "session-start-guidance.meta.json");
 	fs.mkdirSync(dir, { recursive: true });
-	let write = false;
 	commitDurableStore<SessionStartGuidanceRecord>({
 		path: dataPath,
-		shape: {
-			empty: () => ({ content: "" }),
-			validate: (parsed) =>
-				typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-					? (parsed as SessionStartGuidanceRecord)
-					: undefined,
-		},
+		shape: SESSION_START_GUIDANCE_SHAPE,
 		merge: (current) => {
-			if (JSON.stringify(current) !== JSON.stringify(guidance.data)) {
-				write = false;
-				return current;
-			}
-			write = true;
+			if (JSON.stringify(current) !== JSON.stringify(guidance.data))
+				return DURABLE_STORE_SKIP;
 			return { content: "" };
 		},
 		serialize: (value) => JSON.stringify(value, null, 2),
@@ -605,8 +629,6 @@ export function consumeSessionStartGuidance(
 		retryMs: 10,
 		timeoutMessage: "timed out acquiring session-start guidance lock",
 		onContention: "throw",
-		recoverFaults: ["unparseable", "wrong-shape"],
-		skipWriteWhen: () => !write,
 		afterWriteLocked: () => {
 			writeFileAtomic(
 				metaPath,

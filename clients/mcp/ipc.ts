@@ -879,6 +879,7 @@ export function recordTurnEndOutcome(
 			path: pathForStatus,
 			shape: {
 				empty: () => ({ ran: 0, skipped: 0, failed: 0 }),
+				recoverFaults: ["unparseable", "wrong-shape"],
 				validate: (parsed) => {
 					const value = shape.validate(parsed) as Partial<TurnEndStatus>;
 					return {
@@ -907,21 +908,32 @@ export function recordTurnEndOutcome(
 				},
 			},
 			merge: (previous) => {
+				const newer = (prior: string | undefined): boolean =>
+					prior === undefined || now >= prior;
 				if ("failed" in outcome)
 					return {
 						...previous,
 						failed: previous.failed + 1,
-						lastFailureOperation: outcome.operation,
-						lastFailureReason: outcome.reason,
-						lastFailureAt: now,
+						...(newer(previous.lastFailureAt)
+							? {
+									lastFailureOperation: outcome.operation,
+									lastFailureReason: outcome.reason,
+									lastFailureAt: now,
+								}
+							: {}),
 					};
 				return outcome.ran
-					? { ...previous, ran: previous.ran + 1, lastRunAt: now }
+					? {
+							...previous,
+							ran: previous.ran + 1,
+							...(newer(previous.lastRunAt) ? { lastRunAt: now } : {}),
+						}
 					: {
 							...previous,
 							skipped: previous.skipped + 1,
-							lastSkipReason: outcome.reason,
-							lastSkipAt: now,
+							...(newer(previous.lastSkipAt)
+								? { lastSkipReason: outcome.reason, lastSkipAt: now }
+								: {}),
 						};
 			},
 			serialize: (value) => `${JSON.stringify(value)}\n`,
@@ -930,7 +942,6 @@ export function recordTurnEndOutcome(
 			timeoutMessage: "timed out acquiring turn-end status lock",
 			onContention: "skip-log",
 			logContention: () => {},
-			recoverFaults: ["unparseable", "wrong-shape"],
 		});
 	} catch {
 		// telemetry only — a read-only tmpdir must not break the Stop hook

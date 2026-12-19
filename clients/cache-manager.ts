@@ -18,7 +18,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { getProjectDataDir } from "./file-utils.js";
 import { writeFileAtomic } from "./atomic-write.js";
-import { commitDurableStore, jsonObjectStore } from "./durable-store.js";
+import {
+	commitDurableStore,
+	DURABLE_STORE_SKIP,
+	jsonObjectStore,
+} from "./durable-store.js";
 import {
 	type OwnJsonFault,
 	readJsonCache,
@@ -143,6 +147,7 @@ const TURN_STATE_STORE = {
 		lastUpdated: new Date().toISOString(),
 	}),
 	validate: jsonObjectStore<TurnState>(["files", "sessions"]).validate,
+	recoverFaults: ["unparseable", "wrong-shape"] as const,
 };
 
 export const MCP_TURN_STATE_OWNER_ID = `mcp-${process.pid}`;
@@ -517,15 +522,13 @@ export class CacheManager {
 	 * itself cannot infer that this session is concurrent from persisted state.
 	 */
 	ensureSecondaryTurnStatePartition(cwd: string, sessionId: string): void {
-		let write = false;
 		const dir = getLensDir(cwd);
 		fs.mkdirSync(dir, { recursive: true });
 		commitDurableStore<TurnState>({
 			path: getTurnStatePath(cwd),
 			shape: TURN_STATE_STORE,
 			merge: (envelope) => {
-				if (envelope.sessions?.[sessionId]) return envelope;
-				write = true;
+				if (envelope.sessions?.[sessionId]) return DURABLE_STORE_SKIP;
 				const secondary: TurnState = {
 					...DEFAULT_TURN_STATE,
 					files: {},
@@ -549,8 +552,6 @@ export class CacheManager {
 			retryMs: 10,
 			timeoutMessage: "timed out acquiring turn-state lock",
 			onContention: "throw",
-			recoverFaults: ["unparseable", "wrong-shape"],
-			skipWriteWhen: () => !write,
 		});
 	}
 
@@ -610,7 +611,6 @@ export class CacheManager {
 					partitionFilesKept?: number;
 			  }
 			| undefined;
-		let write = false;
 		const dir = getLensDir(cwd);
 		fs.mkdirSync(dir, { recursive: true });
 		commitDurableStore<TurnState>({
@@ -632,7 +632,7 @@ export class CacheManager {
 						? "empty"
 						: undefined;
 				if (arm === undefined) {
-					if (adopted === undefined) return envelope;
+					if (adopted === undefined) return DURABLE_STORE_SKIP;
 					const own = adopted.sessions[sessionId];
 					const now = new Date().toISOString();
 					const partition: TurnState = {
@@ -649,7 +649,6 @@ export class CacheManager {
 						},
 					};
 					const { departed: _departed, ...live } = partition;
-					write = true;
 					result = {
 						from: adopted.from,
 						arm: "partition",
@@ -693,7 +692,6 @@ export class CacheManager {
 								...partitionFiles,
 							}
 						: { from: owner?.id, arm, filesKept, ...partitionFiles };
-				write = true;
 				return {
 					...base,
 					lastUpdated: now,
@@ -711,8 +709,6 @@ export class CacheManager {
 			retryMs: 10,
 			timeoutMessage: "timed out acquiring turn-state lock",
 			onContention: "throw",
-			recoverFaults: ["unparseable", "wrong-shape"],
-			skipWriteWhen: () => !write,
 		});
 		return result;
 	}
@@ -788,7 +784,6 @@ export class CacheManager {
 	 * replay as before (#4751).
 	 */
 	departTurnStatePartition(cwd: string, sessionId: string): void {
-		let write = false;
 		const dir = getLensDir(cwd);
 		fs.mkdirSync(dir, { recursive: true });
 		commitDurableStore<TurnState>({
@@ -796,9 +791,8 @@ export class CacheManager {
 			shape: TURN_STATE_STORE,
 			merge: (envelope) => {
 				const partition = envelope.sessions?.[sessionId];
-				if (partition === undefined) return envelope;
+				if (partition === undefined) return DURABLE_STORE_SKIP;
 				const { [sessionId]: _left, ...others } = envelope.sessions ?? {};
-				write = true;
 				return {
 					...envelope,
 					lastUpdated: new Date().toISOString(),
@@ -813,8 +807,6 @@ export class CacheManager {
 			retryMs: 10,
 			timeoutMessage: "timed out acquiring turn-state lock",
 			onContention: "throw",
-			recoverFaults: ["unparseable", "wrong-shape"],
-			skipWriteWhen: () => !write,
 		});
 	}
 
@@ -861,23 +853,6 @@ export class CacheManager {
 						path: getTurnStatePath(cwd),
 						shape: TURN_STATE_STORE,
 						merge: (current) => {
-							const sessionIds = new Set([
-								...Object.keys(current.sessions ?? {}),
-								...Object.keys(next.sessions ?? {}),
-							]);
-							const sessions: Record<string, TurnStatePartition> = {};
-							for (const id of sessionIds) {
-								const left = current.sessions?.[id];
-								const right = next.sessions?.[id];
-								if (left && right)
-									sessions[id] = {
-										...left,
-										...right,
-										files: this.mergeTurnFiles(left.files, right.files),
-									};
-								else if (right) sessions[id] = right;
-								else if (left) sessions[id] = left;
-							}
 							const merged: TurnState = {
 								...current,
 								...next,
@@ -888,6 +863,8 @@ export class CacheManager {
 								),
 								lastUpdated: new Date().toISOString(),
 							};
+							// Sibling partitions stay exactly as the locked read found them.
+							const sessions = { ...current.sessions };
 							if (Object.keys(sessions).length > 0) merged.sessions = sessions;
 							else delete merged.sessions;
 							return merged;
@@ -897,23 +874,20 @@ export class CacheManager {
 						retryMs: 10,
 						timeoutMessage: "timed out acquiring turn-state lock",
 						onContention: "throw",
-						recoverFaults: ["unparseable", "wrong-shape"],
 					});
 				}
 			},
 			remove: () => {
 				if (!isSecondary || sessionId === undefined) return;
-				let write = false;
 				const dir = getLensDir(cwd);
 				fs.mkdirSync(dir, { recursive: true });
 				commitDurableStore<TurnState>({
 					path: getTurnStatePath(cwd),
 					shape: TURN_STATE_STORE,
 					merge: (current) => {
-						if (!current.sessions?.[sessionId]) return current;
+						if (!current.sessions?.[sessionId]) return DURABLE_STORE_SKIP;
 						const { [sessionId]: _retired, ...remaining } =
 							current.sessions ?? {};
-						write = true;
 						return {
 							...current,
 							lastUpdated: new Date().toISOString(),
@@ -925,8 +899,6 @@ export class CacheManager {
 					retryMs: 10,
 					timeoutMessage: "timed out acquiring turn-state lock",
 					onContention: "throw",
-					recoverFaults: ["unparseable", "wrong-shape"],
-					skipWriteWhen: () => !write,
 				});
 			},
 		};
@@ -970,7 +942,6 @@ export class CacheManager {
 			retryMs: 10,
 			timeoutMessage: "timed out acquiring turn-state lock",
 			onContention: "throw",
-			recoverFaults: ["unparseable", "wrong-shape"],
 		});
 	}
 
@@ -1087,17 +1058,22 @@ export class CacheManager {
 		if (
 			Object.keys(sessions).length !== Object.keys(envelope.sessions).length
 		) {
-			return commitDurableStore<TurnState>({
-				path: statePath,
-				shape: TURN_STATE_STORE,
-				merge: (locked) => prune(locked),
-				serialize: (value) => JSON.stringify(value, null, 2),
-				waitMs: 2_000,
-				retryMs: 10,
-				timeoutMessage: "timed out acquiring turn-state lock",
-				onContention: "throw",
-				recoverFaults: ["unparseable", "wrong-shape"],
-			});
+			try {
+				return commitDurableStore<TurnState>({
+					path: statePath,
+					shape: TURN_STATE_STORE,
+					merge: (locked) => prune(locked),
+					serialize: (value) => JSON.stringify(value, null, 2),
+					waitMs: 2_000,
+					retryMs: 10,
+					timeoutMessage: "timed out acquiring turn-state lock",
+					onContention: "throw",
+				});
+			} catch {
+				// none: pruning is cleanup; a lock timeout or unreadable store
+				// leaves the file as-is and the caller gets the filtered view.
+				return { ...envelope, sessions };
+			}
 		}
 		return envelope;
 	}
@@ -1120,7 +1096,6 @@ export class CacheManager {
 			retryMs: 10,
 			timeoutMessage: "timed out acquiring turn-state lock",
 			onContention: "throw",
-			recoverFaults: ["unparseable", "wrong-shape"],
 		});
 	}
 
@@ -1315,23 +1290,6 @@ export class CacheManager {
 				path: getTurnStatePath(cwd),
 				shape: TURN_STATE_STORE,
 				merge: (current) => {
-					const sessionIds = new Set([
-						...Object.keys(current.sessions ?? {}),
-						...Object.keys(state.sessions ?? {}),
-					]);
-					const sessions: Record<string, TurnStatePartition> = {};
-					for (const id of sessionIds) {
-						const left = current.sessions?.[id];
-						const right = state.sessions?.[id];
-						if (left && right)
-							sessions[id] = {
-								...left,
-								...right,
-								files: this.mergeTurnFiles(left.files, right.files),
-							};
-						else if (right) sessions[id] = right;
-						else if (left) sessions[id] = left;
-					}
 					const merged: TurnState = {
 						...current,
 						...state,
@@ -1340,6 +1298,8 @@ export class CacheManager {
 							: this.mergeTurnFiles(current.files, state.files),
 						lastUpdated: new Date().toISOString(),
 					};
+					// Sibling partitions stay exactly as the locked read found them.
+					const sessions = { ...current.sessions };
 					if (Object.keys(sessions).length > 0) merged.sessions = sessions;
 					else delete merged.sessions;
 					return merged;
@@ -1349,7 +1309,6 @@ export class CacheManager {
 				retryMs: 10,
 				timeoutMessage: "timed out acquiring turn-state lock",
 				onContention: "throw",
-				recoverFaults: ["unparseable", "wrong-shape"],
 			});
 		}
 		return state;
@@ -1392,25 +1351,25 @@ export class CacheManager {
 				lastSeen: new Date().toISOString(),
 				sessionStartedAt: owner.sessionStartedAt,
 			},
-			// #5987: the envelope owner's clear leaves every other session's
-			// partition for that session's own turn end.
-			...(currentState.sessions ? { sessions: currentState.sessions } : {}),
 		};
 		const dir = getLensDir(cwd);
 		fs.mkdirSync(dir, { recursive: true });
+		let cleared = false;
 		commitDurableStore<TurnState>({
 			path: getTurnStatePath(cwd),
 			shape: TURN_STATE_STORE,
 			merge: (current) => {
+				// Recheck clear authority against the locked envelope: a foreign
+				// live owner that acquired the envelope after our read is not cleared.
+				if (
+					this.turnStateAccessOf(current, owner) === "foreign-live" &&
+					process.pid !== current.owner?.pid
+				)
+					return DURABLE_STORE_SKIP;
+				cleared = true;
+				// #5987: the envelope owner's clear leaves every other session's
+				// partition exactly as the locked read found it.
 				const sessions = { ...current.sessions };
-				for (const [id, partition] of Object.entries(state.sessions ?? {})) {
-					const existing = sessions[id];
-					if (
-						!existing ||
-						(existing.lastUpdated ?? "") <= (partition.lastUpdated ?? "")
-					)
-						sessions[id] = partition;
-				}
 				return {
 					...state,
 					...(Object.keys(sessions).length > 0 ? { sessions } : {}),
@@ -1421,9 +1380,8 @@ export class CacheManager {
 			retryMs: 10,
 			timeoutMessage: "timed out acquiring turn-state lock",
 			onContention: "throw",
-			recoverFaults: ["unparseable", "wrong-shape"],
 		});
-		return true;
+		return cleared;
 	}
 
 	/**

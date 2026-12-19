@@ -618,9 +618,9 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		why: "the recent-touches store under the project data directory",
 	},
 	"clients/runtime-context.ts": {
-		sites: 6,
+		sites: 9,
 		cls: "state",
-		why: "the turn-end-findings and session-start-guidance durable records and their meta timestamps",
+		why: "the turn-end-findings and session-start-guidance durable records and their meta timestamps, written once through the shared guidance publisher",
 	},
 	"clients/runtime-turn.ts": {
 		sites: 3,

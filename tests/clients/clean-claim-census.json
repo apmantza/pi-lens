@@ -1375,7 +1375,6 @@
 			"`turn_end: delivery hold failed: ${cause}`",
 			"`${countDrivenFileSet}::${ cappedBlockerText.size === 0 ? content : capTurnEndMessage( composedParts .map((part) => cappedBlockerText.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`",
 			"\"turn_end: duplicate findings detected (same session), suppressing re-prompt\"",
-			"\"turn-end-findings\"",
 			"`${observation.deferredServerIds.join(\", \")} deferred`",
 			"`${observation.silentServerIds.join(\", \")} silent`",
 			"`${incompleteParts.join(\", \")} (diagnostics are incomplete)`",
@@ -1634,7 +1633,12 @@
 			"`${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${result.failureMessage ? `: ${result.failureMessage}` : \"\"}`",
 			"`${pending.runnerId} skipped${cause ? `: ${cause}` : \"\"}`",
 			"`${pending.runnerId} reached no verdict${cause ? `: ${cause}` : \"\"}`",
-			"\"deferred-servers\""
+			"\"deferred-servers\"",
+			"\"cache\"",
+			"\"turn-end-findings.json\"",
+			"\"turn-end-findings.meta.json\"",
+			"\"timed out acquiring turn-end findings lock\"",
+			"\"throw\""
 		]
 	},
 	"clients/runtime-tool-result.ts": {

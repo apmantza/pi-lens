@@ -41,7 +41,12 @@ import {
 } from "../../clients/actionable-warnings.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
-import { syncGitGuardRecord } from "../../clients/git-guard.js";
+import {
+	mergeTurnEndFindings,
+	retireSettledGitGuardRecord,
+	syncGitGuardRecord,
+	writeGitGuardRecord,
+} from "../../clients/git-guard.js";
 import { consumeSessionStartGuidance } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
@@ -355,5 +360,198 @@ describe("#6381 two writers keep both durable updates", () => {
 			"tool_a",
 			"tool_b",
 		]);
+	});
+});
+
+describe("#6398 fix round 4: locked merge invariants", () => {
+	it("F1: a no-claim retirement keeps a concurrently written blocker", () => {
+		const target = pathFor("turn-end-findings");
+		cache.writeCache(
+			"turn-end-findings",
+			{ content: "old advisory" },
+			env.tmpDir,
+		);
+		const runtimeA = new RuntimeCoordinator();
+		runtimeA.projectRoot = env.tmpDir;
+		runtimeA.setTelemetryIdentity({ sessionId: "session-A" });
+		const runtimeB = new RuntimeCoordinator();
+		runtimeB.projectRoot = env.tmpDir;
+		runtimeB.setTelemetryIdentity({ sessionId: "session-B" });
+		const fileB = path.join(env.tmpDir, "b.ts");
+		fs.writeFileSync(fileB, "x;\n");
+		runtimeB.blockers.recordInlineBlockers(fileB, "🔴 STOP — b is unsafe");
+		const writeB = () =>
+			writeGitGuardRecord(cache, runtimeB, env.tmpDir, {
+				content: "🔴 STOP — b is unsafe",
+				hasBlockers: true,
+				affectedFiles: [fileB],
+				sessionId: "session-B",
+				projectSeqStart: 0,
+				projectSeqEnd: 0,
+				fileSeqByPath: {},
+				fileContentHashes: {},
+				blockerContent: "b.ts: 🔴 STOP — b is unsafe",
+				blockingFiles: [fileB],
+				blockerWrittenAt: Date.now(),
+			});
+		interleave(
+			target,
+			writeB,
+			() => {
+				expect(
+					retireSettledGitGuardRecord(runtimeA, cache, env.tmpDir, "session-A"),
+				).toBe(false);
+			},
+			writeB,
+		);
+		const stored = JSON.parse(fs.readFileSync(target, "utf8")) as {
+			blockingFiles?: string[];
+			blockerContent?: string;
+		};
+		expect(stored.blockerContent).toContain("b is unsafe");
+	});
+
+	it("F2: a declined test-run change does not refresh the meta sidecar", () => {
+		const target = pathFor("test-runner-findings");
+		const metaPath = target.replace(/\.json$/, ".meta.json");
+		cache.writeCache(
+			"test-runner-findings",
+			{ content: "OLD", testRunGeneration: 1 },
+			env.tmpDir,
+		);
+		fs.writeFileSync(
+			metaPath,
+			JSON.stringify({ timestamp: "2000-01-01T00:00:00.000Z" }, null, 2),
+		);
+		commitTestRunRecord(cache, env.tmpDir, {
+			kind: "mark-eligible",
+			sessionId: "s",
+			generation: 2,
+			eligibleAt: 1,
+		});
+		expect(JSON.parse(fs.readFileSync(metaPath, "utf8")).timestamp).toBe(
+			"2000-01-01T00:00:00.000Z",
+		);
+	});
+
+	it("F4: a wrong-version attribution starts fresh and malformed entries are filtered", () => {
+		const dir = getProjectDataDir(env.tmpDir);
+		fs.mkdirSync(dir, { recursive: true });
+		const target = path.join(dir, MUTATION_ATTRIBUTION_FILE);
+		fs.writeFileSync(
+			target,
+			JSON.stringify({
+				version: 2,
+				tools: [{ name: "old_tool", observations: 2, lastSeen: 1 }],
+			}),
+		);
+		noteObservedMutation("tool_new", env.tmpDir);
+		noteObservedMutation("tool_new", env.tmpDir);
+		const first = JSON.parse(fs.readFileSync(target, "utf8")) as {
+			version: number;
+			tools: Array<{ name: string }>;
+		};
+		expect(first.tools.map((t) => t.name)).toEqual(["tool_new"]);
+		fs.writeFileSync(
+			target,
+			JSON.stringify({
+				version: 1,
+				tools: [null, { name: "kept_tool", observations: 1, lastSeen: 1 }],
+			}),
+		);
+		noteObservedMutation("tool_second", env.tmpDir);
+		noteObservedMutation("tool_second", env.tmpDir);
+		const second = JSON.parse(fs.readFileSync(target, "utf8")) as {
+			tools: Array<{ name: string }>;
+		};
+		expect(second.tools.map((t) => t.name).sort()).toEqual([
+			"kept_tool",
+			"tool_second",
+		]);
+	});
+
+	it("TR: an expired test-run record is not live in the locked merge", () => {
+		const target = pathFor("test-runner-findings");
+		const metaPath = target.replace(/\.json$/, ".meta.json");
+		cache.writeCache(
+			"test-runner-findings",
+			{ content: "EXPIRED", testRunGeneration: 1 },
+			env.tmpDir,
+		);
+		fs.writeFileSync(
+			metaPath,
+			JSON.stringify({ timestamp: "2000-01-01T00:00:00.000Z" }, null, 2),
+		);
+		const turn = beginTurnDeferrals({
+			cwd: env.tmpDir,
+			sessionId: "s",
+			prior: undefined,
+			dbg: () => {},
+		});
+		commitTestRunRecord(cache, env.tmpDir, {
+			kind: "launch",
+			turn,
+			generation: 2,
+		});
+		const stored = JSON.parse(fs.readFileSync(target, "utf8")) as {
+			content?: string;
+			testRunGeneration?: number;
+		};
+		expect(stored.content).toBe("");
+		expect(stored.testRunGeneration).toBe(2);
+	});
+
+	it("TK/TN: a new no-claim delivery resets consumed and adds no test-claim fields", () => {
+		const current = {
+			content: "old",
+			consumed: true,
+			deliverTo: "s",
+			testFailures: false,
+			testFailureFiles: [],
+		};
+		const merged = mergeTurnEndFindings(
+			current,
+			{ content: "new", deliverTo: "s" } as never,
+			env.tmpDir,
+		);
+		expect(merged.consumed).not.toBe(true);
+		expect(merged.testFailures).toBeUndefined();
+		expect(merged.testFailureFiles).toBeUndefined();
+		expect(merged.content).toBe("new");
+		const kept = mergeTurnEndFindings(
+			{
+				content: "old",
+				testFailures: true,
+				testFailureContent: "FAIL",
+				testFailureFiles: ["a.test.ts"],
+			},
+			{ content: "new" } as never,
+			env.tmpDir,
+		);
+		expect(kept.testFailures).toBe(true);
+		expect(kept.testFailureFiles).toEqual(["a.test.ts"]);
+	});
+
+	it("Sk: a malformed testFailureFiles record is recovered by the locked read", () => {
+		cache.writeCache("turn-end-findings", { testFailureFiles: {} }, env.tmpDir);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		runtime.setTelemetryIdentity({ sessionId: "session-A" });
+		const file = path.join(env.tmpDir, "a.ts");
+		fs.writeFileSync(file, "x;\n");
+		const ok = writeGitGuardRecord(cache, runtime, env.tmpDir, {
+			content: "blocker",
+			hasBlockers: true,
+			affectedFiles: [file],
+			sessionId: "session-A",
+			projectSeqStart: 0,
+			projectSeqEnd: 0,
+			fileSeqByPath: {},
+			fileContentHashes: {},
+			blockerContent: "a.ts: blocker",
+			blockingFiles: [file],
+			blockerWrittenAt: Date.now(),
+		});
+		expect(ok).toBe(true);
 	});
 });

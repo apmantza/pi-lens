@@ -41,9 +41,19 @@ import {
 // so neither widens the other's contract (sonar S6544 — a Promise-returning
 // callback behind a void-typed field is an unawaited-work hazard at the type
 // level; the async variant awaits its callback inside the lock).
+/** The merge declines the write and leaves the locked file as read. */
+export const DURABLE_STORE_SKIP = Symbol("pi-lens.durable-store.skip-write");
+/** The merge emptied the family's stored record; the commit removes the file. */
+export const DURABLE_STORE_DELETE = Symbol("pi-lens.durable-store.delete");
+
+export type DurableStoreMergeResult<T> =
+	| T
+	| typeof DURABLE_STORE_SKIP
+	| typeof DURABLE_STORE_DELETE;
+
 interface DurableStoreCommitCore<T> {
 	path: string;
-	merge: (current: T) => T;
+	merge: (current: T) => DurableStoreMergeResult<T>;
 	serialize: (value: T) => string | Uint8Array;
 	waitMs: number;
 	retryMs: number;
@@ -53,28 +63,24 @@ interface DurableStoreCommitCore<T> {
 /**
  * What a sync gate store is: `validate` admits a parsed value as the store
  * (returning `undefined` or throwing refuses it as `wrong-shape`), `empty` is
- * the store a missing or blank file stands for.
+ * the store a missing or blank file stands for, and `recoverFaults` names the
+ * read faults this family certifies are safe to replace with `empty()` under
+ * the lock. One declaration per family.
  */
 export interface DurableStoreShape<T> {
 	validate: (parsed: unknown) => T | undefined;
 	empty: () => T;
+	recoverFaults?: readonly OwnJsonFault[];
 }
 
 interface DurableStoreCommitBase<T> extends DurableStoreCommitCore<T> {
 	shape: DurableStoreShape<T>;
-	/** A store whose merge produced a value this refuses is removed instead of written. */
-	deleteWhen?: (value: T) => boolean;
-	/** A store whose merge declined leaves the file as the locked read found it. */
-	skipWriteWhen?: (value: T) => boolean;
-	/** Faults a caller certifies are safe to replace with its empty value under the lock. */
-	recoverFaults?: readonly OwnJsonFault[];
 	afterWriteLocked?: (value: T) => void;
 }
 
 interface AsyncDurableStoreCommitBase<T> extends DurableStoreCommitCore<T> {
 	deserialize: (contents: string | undefined) => T;
 	staleMs: number;
-	deleteWhen?: (value: T) => boolean;
 	afterWriteLocked?: (value: T) => void | Promise<void>;
 }
 
@@ -214,7 +220,6 @@ export function commitDurableStore<T>(
 					onContention: "throw",
 				});
 	if (!release) return undefined;
-	let committed: T;
 	try {
 		let current: T;
 		try {
@@ -224,23 +229,26 @@ export function commitDurableStore<T>(
 			// recoverFaults kind is certified by the caller as safe to replace.
 			if (
 				err instanceof DurableStoreUnreadableError &&
-				options.recoverFaults?.includes(err.fault)
+				options.shape.recoverFaults?.includes(err.fault)
 			)
 				current = options.shape.empty();
 			else throw err;
 		}
-		committed = options.merge(current);
-		if (options.deleteWhen?.(committed))
+		const merged = options.merge(current);
+		if (merged === DURABLE_STORE_SKIP) return current;
+		if (merged === DURABLE_STORE_DELETE) {
 			fs.rmSync(options.path, { force: true });
-		else if (!options.skipWriteWhen?.(committed))
-			writeFileAtomic(options.path, options.serialize(committed), {
-				bestEffort: false,
-			});
-		options.afterWriteLocked?.(committed);
+			return current;
+		}
+		writeFileAtomic(options.path, options.serialize(merged), {
+			bestEffort: false,
+		});
+		// Runs only after a real publish, never on skip or delete.
+		options.afterWriteLocked?.(merged);
+		return merged;
 	} finally {
 		release();
 	}
-	return committed;
 }
 
 async function readLockedAsync(path: string): Promise<string | undefined> {
@@ -288,15 +296,17 @@ export async function commitDurableStoreAsync<T>(
 	if (!release) return undefined;
 	try {
 		const current = options.deserialize(await readLockedAsync(options.path));
-		const committed = options.merge(current);
-		if (options.deleteWhen?.(committed))
+		const merged = options.merge(current);
+		if (merged === DURABLE_STORE_SKIP) return current;
+		if (merged === DURABLE_STORE_DELETE) {
 			await fsp.rm(options.path, { force: true });
-		else
-			await writeFileAtomicAsync(options.path, options.serialize(committed), {
-				bestEffort: false,
-			});
-		await options.afterWriteLocked?.(committed);
-		return committed;
+			return current;
+		}
+		await writeFileAtomicAsync(options.path, options.serialize(merged), {
+			bestEffort: false,
+		});
+		await options.afterWriteLocked?.(merged);
+		return merged;
 	} finally {
 		await release();
 	}
