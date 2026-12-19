@@ -2137,8 +2137,23 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// re-rendered note carried rather than current.
 			deliveryHolds.push({
 				part: skipNote,
+				// #6368 r3 (V3-F1): the skip key belongs to `turnScope`, so its delete
+				// fences there and runs even when the coordinator's scope was replaced
+				// mid-turn while this turn's session stayed live. The requeue stays
+				// fenced on the entry's own session handle when it carries one.
+				onHeldSelfFenced: true,
 				onHeld: () => {
-					skipNoticed.delete(skipKey);
+					turnScopeFence.guardedWrite("turn-end:deferred-skip-noticed", () =>
+						skipNoticed.delete(skipKey),
+					);
+					if (
+						pending.session !== undefined &&
+						pending.session.guardedWrite(
+							`turn-end:deferred-skip-noticed:${pending.runnerId}`,
+							() => true,
+						) === undefined
+					)
+						return;
 					requeueRunnerFindings({
 						...pending,
 						result,

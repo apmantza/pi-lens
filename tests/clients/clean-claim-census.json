@@ -1387,6 +1387,8 @@
 			"\"rejected\"",
 			"\"dead-code-late-scans\"",
 			"\"deferred-runner-skip-noticed\"",
+			"\"turn-end:deferred-skip-noticed\"",
+			"`turn-end:deferred-skip-noticed:${pending.runnerId}`",
 			"\"knip-carried-files\"",
 			"`${pending.runnerId}\\0${skipCause ?? \"\"}`",
 			"`${client.id}\\0${cwd}`",
