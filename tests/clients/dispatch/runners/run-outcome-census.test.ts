@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { stripSource } from "../../../support/sweep-kit.js";
+import { assertNonEmptyScan, stripSource } from "../../../support/sweep-kit.js";
 
 const REPO = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -194,7 +194,7 @@ describe("run-outcome census (#6383)", () => {
 	const population = files.filter((rel) => !OWNER_FILES.has(rel));
 
 	it("scans a non-trivial population and keeps every admission live", () => {
-		expect(population.length).toBeGreaterThan(200);
+		assertNonEmptyScan("run-outcome census", population.length, 200);
 		for (const [rel, reason] of Object.entries(ADMITTED)) {
 			expect(files).toContain(rel);
 			expect(reason.length).toBeGreaterThan(12);
