@@ -21,7 +21,8 @@ export interface TouchMeasurementRow {
 	confirmation?: string | null;
 	stage?: string | null;
 	wireTruncated?: boolean;
-	wireSends: Array<Record<string, unknown>>;
+	wireSends?: Array<Record<string, unknown>>;
+	ownCount?: number;
 	subject?: Record<string, unknown> | null;
 	metadata?: Record<string, unknown> | null;
 	expectedN?: number | null;
