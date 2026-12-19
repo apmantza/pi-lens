@@ -615,6 +615,7 @@ async function probeFixture(fx, entry, bound) {
 			)
 				await pullProbe.pullDocument(uri);
 			for (const pauseName of after) await bound.sleep(pause[pauseName]);
+			if (method === "textDocument/didSave") await pullProbe.pullDocument(uri);
 			if (pullAfterStep) await pullProbe.repullOnRefresh(uri);
 		}
 		// #6279 slice 3, CANCEL_REQUEST: a documentSymbol request cancelled as

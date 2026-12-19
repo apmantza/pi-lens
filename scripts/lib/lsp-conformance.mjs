@@ -197,6 +197,12 @@ function fullPullSummary(items) {
 	const hashes = [];
 	for (const item of items) {
 		if (!isRange(item?.range)) return undefined;
+		const { start, end } = item.range;
+		if (
+			end.line < start.line ||
+			(end.line === start.line && end.character < start.character)
+		)
+			return undefined;
 		const { line, character } = item.range.start;
 		if (ranges.length < MAX_RANGES) ranges.push([line, character]);
 		// Canonicalize JSON objects, preserving arrays inside each diagnostic.
@@ -824,15 +830,15 @@ export function createPullProbe({ capabilities, rows, sendPull }) {
 	};
 	const repullOnRefresh = async (uri) => {
 		if (!active()) return;
-		for (const row of rows()) {
+		for (const [index, row] of rows().entries()) {
 			if (
 				row.dir !== "recv" ||
 				row.kind !== "request" ||
 				row.method !== "workspace/diagnostic/refresh" ||
-				seenRefreshes.has(row.id)
+				seenRefreshes.has(index)
 			)
 				continue;
-			seenRefreshes.add(row.id);
+			seenRefreshes.add(index);
 			await pullDocument(uri);
 		}
 	};
@@ -994,6 +1000,14 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
 			(uri !== undefined && request.uri !== uri)
 		)
 			continue;
+		const close = rows.findIndex(
+			(row, index) =>
+				index > requestIndex &&
+				clientSend(row) &&
+				row.method === "textDocument/didClose" &&
+				row.uri === request.uri,
+		);
+		const replyEnd = close < 0 ? stop : Math.min(stop, close);
 		let reply;
 		let replyIndex;
 		for (let i = requestIndex + 1; i < rows.length; i++) {
@@ -1003,7 +1017,9 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
 				candidate.kind === "response" &&
 				candidate.id === request.id
 			) {
-				reply = inWindow(i, start, stop, requestIndex) ? candidate : undefined;
+				reply = inWindow(i, start, replyEnd, requestIndex)
+					? candidate
+					: undefined;
 				replyIndex = i;
 				break;
 			}
@@ -1027,16 +1043,23 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
  * (nonnegative integer endpoints and a full-set digest); `unchanged` needs a resultId tied to a prior
  * validated full report and resolves to that report's set; a successful reply
  * with no valid kind (result null or no kind) is malformed; an error response
- * and a missing reply stay distinct (no answer, not malformed).
+ * and a missing reply stay distinct (error refuses a verdict; missing may establish observed silence).
  */
 function validatePullAnswer(pair, priorFull) {
-	const uri = pair?.request?.uri;
-	if (typeof uri !== "string" || uri.length === 0)
+	const request = pair?.request;
+	// Request ids and resultIds have different domains: JSON-RPC allows strings (including empty) and integer ids.
+	if (typeof request?.id !== "string" && !isInt(request?.id))
+		return { status: "malformed" };
+	const refresh = request.method === "workspace/diagnostic/refresh";
+	const uri = request.uri;
+	if (!refresh && (typeof uri !== "string" || uri.length === 0))
 		return { status: "malformed" };
 	if (pair?.late) return { status: "late" };
 	const reply = pair?.reply;
 	if (!reply) return { status: "none" };
 	if (reply.errorCode !== undefined) return { status: "error" };
+	if (refresh)
+		return { status: reply.resultNull === true ? "refresh" : "malformed" };
 	const report = reply.report;
 	const kind = report?.kind;
 	if (
@@ -1100,21 +1123,18 @@ function validatePullAnswer(pair, priorFull) {
 /**
  * Read a sequence of pull pairs through the validator in row order, resolving
  * each unchanged answer to the last validated full report before it. Returns
- * the validated answers (publish-shaped), whether any pair was malformed, and
+ * the validated answers (publish-shaped), whether any pair was rejected, and
  * the last full report for a continuing sequence.
  */
 function readPullEvidence(pairs, priorFull) {
 	const answers = [];
-	let malformed = false;
-	let late = false;
+	let rejected = false;
 	let lastFull = priorFull;
 	for (const pair of [...(pairs ?? [])].sort(
 		(a, b) => (a.replyIndex ?? Infinity) - (b.replyIndex ?? Infinity),
 	)) {
 		const evidence = validatePullAnswer(pair, lastFull);
-		if (evidence.status === "late") late = true;
-		else if (evidence.status === "malformed") malformed = true;
-		else if (evidence.status === "full" || evidence.status === "unchanged") {
+		if (evidence.status === "full" || evidence.status === "unchanged") {
 			if (evidence.status === "full")
 				lastFull = { ...evidence, replyIndex: pair.replyIndex };
 			answers.push({
@@ -1127,28 +1147,26 @@ function readPullEvidence(pairs, priorFull) {
 				ranges: evidence.ranges,
 				kind: evidence.kind,
 			});
-		}
+		} else if (evidence.status !== "none") rejected = true;
 	}
-	return { answers, malformed, late, priorFull: lastFull };
+	return { answers, rejected, priorFull: lastFull };
 }
 
-/** The validated pull answers of every send window, and whether one was malformed. */
+/** The validated pull answers of every send window, and whether one was rejected. */
 function readPullAnswers(windows) {
 	const byWindow = new Map();
 	let priorFull;
-	let late = false;
-	let malformed = false;
+	let rejected = false;
 	for (const w of windows ?? []) {
 		const result = readPullEvidence(
 			(w?.pulls ?? []).map((pair) => ({ ...pair, version: w.version })),
 			priorFull,
 		);
 		priorFull = result.priorFull;
-		malformed ||= result.malformed;
-		late ||= result.late;
+		rejected ||= result.rejected;
 		byWindow.set(w, result.answers);
 	}
-	return { answersOf: (w) => byWindow.get(w) ?? [], malformed, late };
+	return { answersOf: (w) => byWindow.get(w) ?? [], rejected };
 }
 
 /**
@@ -1364,10 +1382,10 @@ export function classifyRepublishOnChange(
 	const latencies = changes
 		.map((w) => answersOf(w).at(-1)?.t - w.t)
 		.filter(Number.isFinite);
-	if (pullEvidence?.malformed || pullEvidence?.late)
+	if (pullEvidence?.rejected)
 		return {
 			cell: "inconclusive",
-			raw: { reason: "malformed pull report or late pull reply" },
+			raw: { reason: "malformed pull report, failed pull, or late pull reply" },
 		};
 	return {
 		cell:
@@ -1433,11 +1451,14 @@ export function classifyResendIdentical(
 	const windows = sendWindows(rows, uri);
 	const missing = pushPrerequisite(windows, rows, capabilities, true);
 	if (missing) return missing;
-	// The driver's first send is didOpen v1 and the re-send is v3 or later,
-	// so a re-send always has a change before it.
 	const at = windows.findIndex((w) => w.version === resendVersion);
 	if (at < 0)
 		return { cell: "inconclusive", raw: { reason: "no identical re-send" } };
+	const preceding = windows
+		.slice(0, at)
+		.findLast((w) => w.method === "textDocument/didChange");
+	if (!preceding)
+		return { cell: "inconclusive", raw: { reason: "no preceding didChange" } };
 	const pull = isPullServer(capabilities, rows);
 	const pullEvidence = pull ? readPullAnswers(windows) : null;
 	const publishes = windows.flatMap((w) => w.publishes);
@@ -1450,14 +1471,18 @@ export function classifyResendIdentical(
 				(p) => save === undefined || p.index < save.index,
 			);
 	const lastAnswered = pullEvidence
-		? pullEvidence.answersOf(windows[at - 1]).length > 0
-		: answersTo(windows[at - 1], publishes).length > 0;
-	if (pullEvidence?.malformed || pullEvidence?.late)
+		? pullEvidence.answersOf(preceding).length > 0
+		: answersTo(preceding, publishes).length > 0;
+	if (pullEvidence?.rejected)
 		return {
 			cell: "inconclusive",
-			raw: { reason: "malformed pull report or late pull reply" },
+			raw: { reason: "malformed pull report, failed pull, or late pull reply" },
 		};
-	const raw = { sent: resendVersion, answers: answers.length, lastAnswered };
+	const raw = {
+		sent: resendVersion,
+		answers: pull && windows[at].pulls.length === 0 ? null : answers.length,
+		lastAnswered,
+	};
 	if (!lastAnswered || (pull && windows[at].pulls.length === 0))
 		return {
 			cell: "inconclusive",
@@ -1731,10 +1756,13 @@ export function classifyStaleAfterBurst(
 							: fenceHolds(rows, newer, uri, isStale),
 				},
 	};
-	if (pullEvidence?.malformed || pullEvidence?.late)
+	if (pullEvidence?.rejected)
 		return {
 			cell: "inconclusive",
-			raw: { ...raw, reason: "malformed pull report or late pull reply" },
+			raw: {
+				...raw,
+				reason: "malformed pull report, failed pull, or late pull reply",
+			},
 		};
 	if (!clean)
 		return {
@@ -1824,7 +1852,7 @@ export function classifySaveChangesAnswer(
 						"pull server: the change was not measured through a diagnostic pull",
 				},
 			};
-		if (pullEvidence.malformed || pullEvidence.late)
+		if (pullEvidence.rejected)
 			return {
 				cell: "inconclusive",
 				raw: {
@@ -1832,7 +1860,7 @@ export function classifySaveChangesAnswer(
 					savePublishes: 0,
 					confirmed: false,
 					reason:
-						"pull server: a pull report is malformed or its reply is late",
+						"pull server: a pull report is malformed, failed, or its reply is late",
 				},
 			};
 		const changeAnswered = pullEvidence.answersOf(changeWindow).length > 0;
@@ -2813,7 +2841,17 @@ export function classifyDiagnosticRefresh(rows) {
 					row.kind === "response" &&
 					row.id === request.row.id,
 			);
-		const replied = requests.filter((r) => replyTo(r) >= 0).length;
+		const replyEvidence = (request) =>
+			validatePullAnswer({
+				request: request.row,
+				reply: rows[replyTo(request)],
+			});
+		const replied = requests.filter(
+			(r) => replyEvidence(r).status === "refresh",
+		).length;
+		const failedReply = requests.filter(
+			(r) => replyEvidence(r).status === "error",
+		).length;
 		const missingRepull = requests.filter((request) => {
 			const replyAt = replyTo(request);
 			return !pullPairs.some(
@@ -2827,6 +2865,7 @@ export function classifyDiagnosticRefresh(rows) {
 			refreshes,
 			replied,
 			missingReply: refreshes - replied,
+			...(failedReply > 0 ? { failedReply } : {}),
 			missingRepull,
 		};
 		if (replied === refreshes && missingRepull === 0)
@@ -3228,7 +3267,7 @@ export function classifyWatchedFilesNotice(
 		uri: watchedUri,
 	});
 	const watchedEvidence = readPullEvidence(watchedPairs, undefined);
-	let malformedPull = watchedEvidence.malformed || watchedEvidence.late;
+	let malformedPull = watchedEvidence.rejected;
 	const watchedPulls = watchedEvidence.answers;
 	const publishes = [...rows.entries()]
 		.filter(
@@ -3306,9 +3345,10 @@ export function classifyWatchedFilesNotice(
 						uri: watchedControlUri,
 					});
 					const controlEvidence = readPullEvidence(controlPairs, undefined);
-					if (controlEvidence.malformed || controlEvidence.late)
-						malformedPull = true;
-					freshControlAnswered = controlEvidence.answers.length > 0;
+					if (controlEvidence.rejected) malformedPull = true;
+					freshControlAnswered = controlEvidence.answers.some(
+						(answer) => answer.t - rows[ctrlOpen].t <= span,
+					);
 				} else
 					freshControlAnswered = rows.some(
 						(r, i) =>
@@ -3338,7 +3378,9 @@ export function classifyWatchedFilesNotice(
 				? "silent"
 				: null;
 	const echo =
-		before.length === 0 || (pullDuringWatch && after.length === 0)
+		malformedPull ||
+		before.length === 0 ||
+		(pullDuringWatch && after.length === 0)
 			? null
 			: after.some((p) => setKey(p) !== setKey(before.at(-1)));
 	const raw = {
@@ -3360,7 +3402,7 @@ export function classifyWatchedFilesNotice(
 			raw: {
 				...raw,
 				reason:
-					"malformed, late, or unmeasured pull evidence in the watched window",
+					"malformed, failed, late, or unmeasured pull evidence in the watched window",
 			},
 		};
 	if (createdOpen === "silent" || echo === true) return { cell: "no", raw };
