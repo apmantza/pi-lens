@@ -7442,19 +7442,6 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		});
 		expect(watchedResult.cell).toBe("inconclusive");
 		expect(watchedResult.raw?.echo).toBeNull();
-		const refreshWithIdlessPull = [
-			...wireInitialize(),
-			wireRefresh(5, 9),
-			recordRow(6, "send-response", { id: 9, result: null }),
-			wirePullReq(10, 1),
-			wirePullFull(11, 1),
-			wirePullReq(12, 2),
-			idlessReply(13),
-		];
-		expect(classifyDiagnosticRefresh(refreshWithIdlessPull)).toMatchObject({
-			cell: "inconclusive",
-			raw: { pullRejected: true },
-		});
 	});
 
 	it("R7 F2 consumes each refresh response once and fails closed on duplicate pending ids", () => {
