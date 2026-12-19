@@ -2725,6 +2725,56 @@ function dropProjectLaneParagraphs(
  * held commit record and resync the gate in the same step. A failed or
  * timed-out scan is never in `sources`, so it retires nothing.
  */
+export function cleanProjectLaneSources(args: {
+	analyzed: readonly string[];
+	failed: readonly string[];
+	blockingTools: readonly string[];
+}): string[] {
+	const analyzed = new Set(args.analyzed);
+	const failed = new Set(args.failed);
+	const blocking = new Set(args.blockingTools);
+	const laneClean = (ids: readonly string[]): boolean =>
+		ids.some((id) => analyzed.has(id)) &&
+		ids.every((id) => !failed.has(id)) &&
+		ids.every((id) => !blocking.has(id));
+	const sources: string[] = [];
+	if (laneClean(["knip"])) sources.push("knip");
+	if (laneClean(["trivy"])) sources.push("trivy");
+	if (laneClean(["gitleaks", "trivy"])) sources.push("secrets");
+	return sources;
+}
+
+export function settleProjectLaneBlockersFromScan(args: {
+	runtime: RuntimeCoordinator;
+	cacheManager: CacheManager;
+	cwd: string;
+	analyzed: readonly string[];
+	failed: readonly string[];
+	blockingTools: readonly string[];
+	lensGuardEnabled: boolean;
+}): void {
+	const settledSources = cleanProjectLaneSources(args);
+	const retired = retireProjectLaneBlockersAndResyncGuard({
+		runtime: args.runtime,
+		cacheManager: args.cacheManager,
+		cwd: args.cwd,
+		sources: settledSources,
+		lensGuardEnabled: args.lensGuardEnabled,
+	});
+	logLatency({
+		type: "phase",
+		toolName: "lens_diagnostics",
+		filePath: args.cwd,
+		phase: "project_lane_blockers_settle",
+		durationMs: 0,
+		metadata: {
+			settled: settledSources,
+			retired: retired.retired,
+			failed: [...args.failed].sort(),
+		},
+	});
+}
+
 export function retireProjectLaneBlockersAndResyncGuard(args: {
 	runtime: RuntimeCoordinator;
 	cacheManager: CacheManager;

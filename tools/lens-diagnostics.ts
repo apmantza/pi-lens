@@ -95,7 +95,7 @@ import { getLSPService } from "../clients/lsp/capabilities.js";
 import {
 	resyncGitGuardAfterRetire,
 	retireInlineBlockerAndResyncGuard,
-	retireProjectLaneBlockersAndResyncGuard,
+	settleProjectLaneBlockersFromScan,
 } from "../clients/git-guard.js";
 import {
 	primaryServerId,
@@ -3057,49 +3057,24 @@ async function formatFullMode(
 	const authoritativeRunnerIds = new Set(extracted.analyzed ?? []);
 	const authoritativeRunnerCoverage = extracted.authoritativeCoverage ?? [];
 	// #5790: a freshly clean project-lane scan clears the held commit record's
-	// knip, trivy or secrets section in the same step. A failed, aborted or cold
-	// lane is not clean and leaves its section alone (and is named in the row).
+	// project-lane section in the same step. A failed, aborted or cold lane is
+	// not clean and leaves its section alone (and is named in the row).
 	if (options.runtime) {
-		const failedIds = new Set([
-			...(extracted.failed ?? []).map((item) => item.id),
-			...(extracted.partial ?? []),
-			...(extracted.abortedIds ?? []),
-			...(extracted.aborted ? ["aborted"] : []),
-		]);
-		const blockingTools = new Set(
-			(extracted.diagnostics ?? [])
-				.filter((d) => d.semantic === "blocking")
-				.map((d) => d.tool),
-		);
-		const laneClean = (ids: readonly string[]): boolean =>
-			ids.some((id) => authoritativeRunnerIds.has(id)) &&
-			ids.every((id) => !failedIds.has(id)) &&
-			ids.every((id) => !blockingTools.has(id));
-		const cleanSources: string[] = [];
-		if (laneClean(["knip"])) cleanSources.push("knip");
-		if (laneClean(["trivy"])) cleanSources.push("trivy");
-		if (laneClean(["gitleaks", "trivy"])) cleanSources.push("secrets");
-		const retired = retireProjectLaneBlockersAndResyncGuard({
+		settleProjectLaneBlockersFromScan({
 			runtime: options.runtime,
 			cacheManager,
 			cwd,
-			sources: cleanSources,
+			analyzed: extracted.analyzed ?? [],
+			failed: [
+				...(extracted.failed ?? []).map((item) => item.id),
+				...(extracted.partial ?? []),
+				...(extracted.abortedIds ?? []),
+				...(extracted.aborted ? ["aborted"] : []),
+			],
+			blockingTools: (extracted.diagnostics ?? [])
+				.filter((d) => d.semantic === "blocking")
+				.map((d) => d.tool),
 			lensGuardEnabled: true,
-		});
-		logLatency({
-			type: "phase",
-			toolName: "lens_diagnostics",
-			filePath: cwd,
-			phase: "project_lane_blockers_settle",
-			durationMs: 0,
-			metadata: {
-				clean: cleanSources,
-				retired: retired.retired,
-				held: ["knip", "trivy", "secrets"].filter(
-					(source) => !cleanSources.includes(source),
-				),
-				failed: [...failedIds].sort(),
-			},
 		});
 	}
 	const foldedProjectSnapshot = foldExtraDiagnosticsIntoSnapshot(

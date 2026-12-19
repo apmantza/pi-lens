@@ -14,6 +14,7 @@ import {
 } from "../../clients/git-guard.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { setupTestEnvironment } from "./test-utils.js";
+import { getRecentLoggedPhases } from "../../clients/latency-logger.js";
 
 const KNIP =
 	"🔴 New unresolved imports/deps in modified code (Knip):\n  src/a.ts:1 — unlisted: left-pad";
@@ -68,6 +69,14 @@ describe("#5790 project-lane rows retire on a fresh clean scan", () => {
 				});
 				expect(result.retired).toEqual([source]);
 				expect(evaluateGitGuard(runtime, cache, env.tmpDir).block).toBe(false);
+				expect(
+					getRecentLoggedPhases().some(
+						(row) =>
+							row.phase === "project_lane_blockers_retired" &&
+							Array.isArray(row.metadata?.sources) &&
+							(row.metadata.sources as string[]).includes(source),
+					),
+				).toBe(true);
 			} finally {
 				env.cleanup();
 			}
