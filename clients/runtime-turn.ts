@@ -2138,8 +2138,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			deliveryHolds.push({
 				part: skipNote,
 				onHeld: () => {
-					// #6145: the cap cut the line, so it has not been delivered and
-					// the requeued part must be allowed to render next turn.
 					skipNoticed.delete(skipKey);
 					requeueRunnerFindings({
 						...pending,
