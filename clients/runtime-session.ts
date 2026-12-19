@@ -2615,11 +2615,12 @@ export async function handleSessionStart(
 	//     a cache hit on both walks and finishes the full path in <50ms.
 	//
 	// Opt-out: PI_LENS_COLD_START_QUICK=0 disables this behaviour.
-	// Override: PI_LENS_STARTUP_MODE explicitly set wins (we honour it).
-	//   deps.startupModeOverride lets a host (e.g. the MCP server, which has
-	//   no TUI keystroke latency to protect) skip the quick-mode heuristic
-	//   entirely — but only when PI_LENS_STARTUP_MODE is unset in the env
-	//   (an explicit env var still takes highest precedence).
+	// Override: a valid PI_LENS_STARTUP_MODE (full, minimal or quick) wins (we
+	//   honour it); an invalid value is ignored. deps.startupModeOverride lets
+	//   a host (e.g. the MCP server, which has no TUI keystroke latency to
+	//   protect) skip the quick-mode heuristic entirely — but only when
+	//   PI_LENS_STARTUP_MODE names no valid mode (an explicit valid env mode
+	//   still takes highest precedence).
 	// Tunable: PI_LENS_WARMUP_DELAY_MS adjusts the warmup delay.
 	let startupMode = resolveStartupMode(deps.projectConfig, deps.globalConfig);
 	// SAFETY: these two flags are process-lifetime state pi-lens stashes on

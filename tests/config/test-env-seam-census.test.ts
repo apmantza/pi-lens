@@ -3,9 +3,21 @@
  * (`clients/env-utils.ts`) or is a named production exception there.
  *
  * Scans shipped runtime sources (tsconfig.dist.json include) after blanking
- * comments and string contents, so a comment or string cannot satisfy or trip
- * the census. Any computed process.env key outside the seam that could name a
- * test variable fails closed.
+ * comments, so a comment or string cannot satisfy or trip the census.
+ *
+ * ## Fail closed: allowlist the read forms, not the bad spellings
+ *
+ * The first classifier enumerated bad spellings (templates, aliases,
+ * destructuring) and missed a new one two rounds running. This one allows
+ * only a direct read off `process.env` with a literal name:
+ * `process.env.<LITERAL>` or `process.env["<LITERAL>"]` (single quotes, the
+ * literal `process["env"]` spelling and `globalThis.process.env` included).
+ * Every other occurrence of the environment object — cast, `as`/`satisfies`,
+ * parenthesized, non-null, argument, assigned alias, spread, destructuring,
+ * template or computed key — is a hit, and a bare `process` escaping into a
+ * binding is a hit too because it aliases the same object. A hit passes only
+ * through a named admission in ADMITTED_ENV_ESCAPES (file + hit name + exact
+ * line anchor, with a reason); a raw test-only literal read is never admitted.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -35,63 +47,268 @@ const NAMED = [
 const isTestName = (n: string) =>
 	n.startsWith("PI_LENS_TEST_") || NAMED.includes(n);
 
-/**
- * Computed env reads that are proven non-test by their key domain. A new
- * computed read anywhere else fails the census; a row whose site disappears
- * fails too so the list cannot rot.
- */
-const ADMITTED_COMPUTED_ENV_READS: ReadonlyArray<{
+const ADMITTED_ENV_ESCAPES: ReadonlyArray<{
 	file: string;
-	key: string;
+	name: string;
+	anchor: string;
 	reason: string;
 }> = [
 	{
+		file: "clients/debug-handles.ts",
+		name: "<escape-process:as_expression>",
+		anchor:
+			"safeGetActiveResourcesInfo :: process as unknown as { getActiveResourcesInfo?: () => string[] }",
+		reason:
+			"widens the process object type to reach Node's getActiveResourcesInfo; never reads the env map",
+	},
+	{
+		file: "clients/debug-handles.ts",
+		name: "<escape-process:arguments>",
+		anchor:
+			'safeGetActiveResourcesInfo :: return typeof fn === "function" ? fn.call(process) : [];',
+		reason:
+			"passes the process object as this to fn.call for getActiveResourcesInfo; no env read",
+	},
+	{
+		file: "clients/dispatch/runners/pyright.ts",
+		name: "<escape:arguments>",
+		anchor:
+			"run :: const env = augmentPythonEnvironment(process.env, pythonEnvironment);",
+		reason:
+			"merges the ambient environment with the project Python environment for the spawn",
+	},
+	{
+		file: "clients/dispatch/runners/utils/runner-helpers.ts",
+		name: "<escape:arguments>",
+		anchor: "resolveAdoptedRootCommand :: process.env,",
+		reason:
+			"passes ambient env to resolveWindowsCommandForEnvironment for a command lookup",
+	},
+	{
+		file: "clients/dispatch/runners/utils/runner-helpers.ts",
+		name: "<escape:spread_element>",
+		anchor: "getManagedToolEnvironment :: env = { ...process.env };",
+		reason: "fallback ambient env copy when the installer module cannot load",
+	},
+	{
+		file: "clients/dispatch/runners/utils/runner-helpers.ts",
+		name: "<escape:arguments>",
+		anchor:
+			"findBoundPathCommand :: const env = trustScopedEnvironment(process.env, cwd);",
+		reason: "scopes the ambient env under project trust before searching PATH",
+	},
+	{
 		file: "clients/git-guard.ts",
-		key: "name",
+		name: "<computed:name>",
+		anchor:
+			"resolveCommitScope :: if (GIT_RETARGETING_ENV.some((name) => process.env[name])) return undefined;",
 		reason: "reads GIT_RETARGETING_ENV, a static list of git env names",
 	},
 	{
 		file: "clients/installer/index.ts",
-		key: "home.env",
+		name: "<computed:home.env>",
+		anchor:
+			"runtimeHomeVerdict :: const root = home ? process.env[home.env] : undefined;",
 		reason:
-			"reads ARCHIVE_RUNTIME_HOMES (JAVA_HOME), a static map of runtime homes",
+			"reads ARCHIVE_RUNTIME_HOMES (JAVA_HOME etc.), a static map of runtime homes",
+	},
+	{
+		file: "clients/installer/index.ts",
+		name: "<escape:binary_expression>",
+		anchor:
+			"installPipTool :: ? { ...(env ?? process.env), ...pipConstraintEnv }",
+		reason:
+			"falls back to ambient env when no caller env is supplied, before merging pip constraints",
+	},
+	{
+		file: "clients/installer/index.ts",
+		name: "<escape:spread_element>",
+		anchor:
+			"installPipTool :: const privateEnv = { ...process.env, PYTHONUSERBASE: privateBase };",
+		reason: "builds the private install env from ambient env overrides",
+	},
+	{
+		file: "clients/installer/index.ts",
+		name: "<escape:spread_element>",
+		anchor: "getToolEnvironment :: ...process.env,",
+		reason: "augments the tool PATH over a copy of ambient env",
+	},
+	{
+		file: "clients/instance-reaper.ts",
+		name: "<escape:required_parameter>",
+		anchor:
+			"orphanBackstopSchedulingDisabled :: env: NodeJS.ProcessEnv = process.env,",
+		reason: "default ambient env parameter for the orphan backstop user knob",
 	},
 	{
 		file: "clients/lens-config.ts",
-		key: "spec.env",
+		name: "<computed:spec.env>",
+		anchor:
+			'resolvePiLensFlagWithSource :: if (spec?.env && process.env[spec.env] === "1") {',
 		reason: "reads the env name on a registered lens flag spec",
 	},
 	{
 		file: "clients/log-rotation-limits.ts",
-		key: "name",
+		name: "<computed:name>",
+		anchor: "readLimitFromEnv :: const raw = process.env[name];",
 		reason: "reads a LOG_LIMIT_ENVS name supplied by the log-limit owner",
 	},
 	{
+		file: "clients/lsp/config.ts",
+		name: "<escape:spread_element>",
+		anchor:
+			"spawn :: env: config.env ? { ...process.env, ...config.env } : process.env,",
+		reason: "builds the spawn env from ambient env plus the server config env",
+	},
+	{
+		file: "clients/lsp/config.ts",
+		name: "<escape:ternary_expression>",
+		anchor:
+			"spawn :: env: config.env ? { ...process.env, ...config.env } : process.env,",
+		reason: "passes the ambient env when no server config env overrides it",
+	},
+	{
+		file: "clients/lsp/config.ts",
+		name: "<escape:spread_element>",
+		anchor:
+			"spawn :: env: override.env ? { ...process.env, ...override.env } : process.env,",
+		reason: "builds the spawn env from ambient env plus the override env",
+	},
+	{
+		file: "clients/lsp/config.ts",
+		name: "<escape:ternary_expression>",
+		anchor:
+			"spawn :: env: override.env ? { ...process.env, ...override.env } : process.env,",
+		reason: "passes the ambient env when no override env overrides it",
+	},
+	{
+		file: "clients/lsp/launch.ts",
+		name: "<escape:arguments>",
+		anchor:
+			'sessionRepositoryHoldsCompiler :: const found = findBinaryOnPath("tsc", process.env, cwd);',
+		reason:
+			"passes the ambient env to the tsc PATH lookup before trust scoping",
+	},
+	{
+		file: "clients/lsp/launch.ts",
+		name: "<escape:spread_element>",
+		anchor:
+			"launchLSP :: const mergedEnv = { ...process.env, ...options.env };",
+		reason: "merges ambient env with explicit LSP launch options",
+	},
+	{
 		file: "clients/lsp/lombok.ts",
-		key: "key",
-		reason: "reads LOMBOK_ENV_KEYS, a static list of jar-path env names",
+		name: "<escape:required_parameter>",
+		anchor: "resolveLombokJar :: env: NodeJS.ProcessEnv = process.env,",
+		reason:
+			"default ambient env for resolveLombokJar (user knobs LOMBOK_JAR and PI_LENS_JAVA_LOMBOK)",
+	},
+	{
+		file: "clients/lsp/lombok.ts",
+		name: "<escape:required_parameter>",
+		anchor:
+			"resolveLombokJavaAgentArg :: baseEnv: NodeJS.ProcessEnv = process.env,",
+		reason:
+			"default ambient env for resolveLombokJavaAgentArg, same user knobs",
+	},
+	{
+		file: "clients/lsp/lombok.ts",
+		name: "<escape:required_parameter>",
+		anchor:
+			"createLombokJdtlsArgs :: baseEnv: NodeJS.ProcessEnv = process.env,",
+		reason: "default ambient env for createLombokJdtlsArgs, same user knobs",
+	},
+	{
+		file: "clients/lsp/servers/jvm.ts",
+		name: "<computed:GROOVY_LANGUAGE_SERVER_JAR_ENV>",
+		anchor: "spawn :: const jar = process.env[GROOVY_LANGUAGE_SERVER_JAR_ENV];",
+		reason: "reads GROOVY_LANGUAGE_SERVER_JAR_ENV, a single user override knob",
+	},
+	{
+		file: "clients/package-manager.ts",
+		name: "<escape:arguments>",
+		anchor:
+			"isAvailable :: env: NodeJS.ProcessEnv = trustScopedEnvironment(process.env),",
+		reason:
+			"default env for the package-manager probe, trust-scoped ambient env",
+	},
+	{
+		file: "clients/package-manager.ts",
+		name: "<escape:arguments>",
+		anchor: "allAvailableGlobalBinDirs :: process.env,",
+		reason:
+			"scopes the ambient env under project trust before searching global bin dirs",
+	},
+	{
+		file: "clients/package-manager.ts",
+		name: "<escape:arguments>",
+		anchor:
+			"allAvailableGlobalBinDirs :: Object.keys(process.env).map((key) => [key, scopedEnv[key]]),",
+		reason:
+			"copies the ambient env key list and replaces keys with trust-scoped values",
 	},
 	{
 		file: "clients/python-ambient-environment.ts",
-		key: "name",
+		name: "<escape:required_parameter>",
+		anchor:
+			"hasAmbientPythonEnvironment :: env: NodeJS.ProcessEnv = process.env,",
+		reason: "default ambient env for the ambient Python environment detector",
+	},
+	{
+		file: "clients/runtime-session.ts",
+		name: "<escape:pair>",
+		anchor: "handleSessionStart :: env: process.env,",
 		reason:
-			"reads AMBIENT_PYTHON_ENVIRONMENT_VARIABLES, a static list of ambient interpreter env names",
+			"passes the ambient env object to shouldForceFirstSessionQuick, which reads two named knobs",
 	},
 	{
 		file: "clients/safe-spawn.ts",
-		key: "key",
-		reason:
-			"reads one key from a caller-supplied env map name (PATH spellings)",
+		name: "<escape:spread_element>",
+		anchor:
+			'getSpawnEnvironment :: const ambient = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };',
+		reason: "copies ambient env for the spawn seam and pins GIT_OPTIONAL_LOCKS",
 	},
 	{
 		file: "clients/safe-spawn.ts",
-		key: "lastKey",
-		reason: "reads the PATH spelling key from a caller-supplied env map",
+		name: "<escape:required_parameter>",
+		anchor: "trustScopedSearchPath :: env: NodeJS.ProcessEnv = process.env,",
+		reason: "default ambient env for trustScopedSearchPath, a PATH lookup",
+	},
+	{
+		file: "clients/sg-runner.ts",
+		name: "<escape-process:variable_declarator>",
+		anchor: "probePlatformPackageBinary :: const { platform, arch } = process;",
+		reason:
+			"destructures platform and arch from the process object for the CLI package suffix; no env read",
+	},
+	{
+		file: "clients/test-runner-client.ts",
+		name: "<escape:arguments>",
+		anchor:
+			"resolveExec :: env: augmentPythonEnvironment(process.env, pythonEnvironment),",
+		reason:
+			"merges ambient env with the detected Python environment for pytest",
+	},
+	{
+		file: "clients/test-runner-client.ts",
+		name: "<escape:spread_element>",
+		anchor: "resolveExec :: ...process.env,",
+		reason: "copies ambient env and sets PYTHONPATH for the pytest spawn",
 	},
 	{
 		file: "clients/zizmor-config.ts",
-		key: "key",
-		reason: "reads the fixed token env names its callers pass",
+		name: "<computed:key>",
+		anchor:
+			"resolveGitHubToken :: const fromEnv = envKeys.map((key) => process.env[key]).find(Boolean);",
+		reason:
+			"reads the fixed GitHub token env names passed by the token resolver",
+	},
+	{
+		file: "mcp/build-staleness.ts",
+		name: "<escape:required_parameter>",
+		anchor:
+			"stalenessCheckEnabled :: env: Record<string, string | undefined> = process.env,",
+		reason: "default ambient env for the warm staleness user knob",
 	},
 ];
 
@@ -115,322 +332,182 @@ function runtimeFiles(): string[] {
 	return out;
 }
 
+/** A quote-delimited string literal's value; templates and expressions are undefined. */
 function stringLiteralValue(
 	node: SgNode | null | undefined,
 ): string | undefined {
 	if (!node) return undefined;
-	const kind = String(node.kind());
+	if (String(node.kind()) !== "string") return undefined;
 	const text = node.text();
-	if (kind === "string") {
-		const quote = text[0];
-		if (
-			(quote === '"' || quote === "'") &&
-			text.length >= 2 &&
-			text.endsWith(quote)
-		) {
-			return text
-				.slice(1, -1)
-				.replace(/\\(.)/g, (_m, c: string) =>
-					c === "n" ? "\n" : c === "t" ? "\t" : c,
-				);
-		}
-		return undefined;
-	}
-	if (kind === "template_string") {
-		// Any substitution makes the key unresolvable, even when a prefix looks literal.
-		if (text.includes("${")) return undefined;
-		if (text.startsWith("`") && text.endsWith("`")) return text.slice(1, -1);
+	const quote = text[0];
+	if (
+		(quote === '"' || quote === "'") &&
+		text.length >= 2 &&
+		text.endsWith(quote)
+	) {
+		return text
+			.slice(1, -1)
+			.replace(/\\(.)/g, (_m, c: string) =>
+				c === "n" ? "\n" : c === "t" ? "\t" : c,
+			);
 	}
 	return undefined;
 }
 
-function literalExpression(
-	node: SgNode | null | undefined,
-): string | undefined {
-	if (!node) return undefined;
-	const direct = stringLiteralValue(node);
-	if (direct !== undefined) return direct;
-	if (String(node.kind()) === "binary_expression") {
-		if (node.field("operator")?.text() !== "+") return undefined;
-		const left = literalExpression(node.field("left"));
-		const right = literalExpression(node.field("right"));
-		if (left !== undefined && right !== undefined) return left + right;
-	}
-	return undefined;
-}
-
-function isProcessEnvExpression(node: SgNode | null | undefined): boolean {
+/** The `process` object, directly or through its global spellings. */
+function isProcessObject(node: SgNode | null | undefined): boolean {
 	if (!node) return false;
 	const kind = String(node.kind());
+	if (kind === "identifier") return node.text() === "process";
+	if (kind !== "member_expression") return false;
 	const object = node.field("object");
-	if (
-		!object ||
-		String(object.kind()) !== "identifier" ||
-		object.text() !== "process"
-	)
-		return false;
+	const property = node.field("property");
+	return (
+		Boolean(object) &&
+		String(object?.kind()) === "identifier" &&
+		["globalThis", "global", "self"].includes(object?.text() ?? "") &&
+		Boolean(property) &&
+		String(property?.kind()) === "property_identifier" &&
+		property?.text() === "process"
+	);
+}
+
+/** `process.env` or the literal `process["env"]` spelling. */
+function isEnvObject(node: SgNode): boolean {
+	const kind = String(node.kind());
 	if (kind === "member_expression") {
 		const property = node.field("property");
-		return Boolean(property) && property?.text() === "env";
+		return (
+			Boolean(property) &&
+			String(property?.kind()) === "property_identifier" &&
+			property?.text() === "env" &&
+			isProcessObject(node.field("object"))
+		);
 	}
 	if (kind === "subscript_expression") {
-		return literalExpression(node.field("index")) === "env";
+		return (
+			isProcessObject(node.field("object")) &&
+			stringLiteralValue(node.field("index")) === "env"
+		);
 	}
 	return false;
 }
 
-function isEnvExpression(
-	node: SgNode | null | undefined,
-	aliases: ReadonlySet<string>,
-): boolean {
-	if (!node) return false;
-	if (String(node.kind()) === "identifier") return aliases.has(node.text());
-	return isProcessEnvExpression(node);
+function normalizeText(text: string): string {
+	return text.replace(/\s+/g, " ").trim();
 }
 
-function collectPatternBindings(
-	node: SgNode,
-	kidsOf: (node: SgNode) => SgNode[],
-	out: string[],
-): void {
-	const kind = String(node.kind());
-	if (
-		kind === "identifier" ||
-		kind === "shorthand_property_identifier_pattern"
-	) {
-		out.push(node.text());
-		return;
-	}
-	if (kind === "object_pattern") {
-		for (const child of kidsOf(node)) {
-			const ck = String(child.kind());
-			if (ck === "pair_pattern") {
-				const value = child.field("value");
-				if (value) collectPatternBindings(value, kidsOf, out);
-			} else if (
-				ck === "shorthand_property_identifier_pattern" ||
-				ck === "rest_pattern" ||
-				ck === "identifier"
-			) {
-				collectPatternBindings(child, kidsOf, out);
-			}
-		}
-		return;
-	}
-	if (kind === "pair_pattern") {
-		const value = node.field("value");
-		if (value) collectPatternBindings(value, kidsOf, out);
-		return;
-	}
-	if (kind === "rest_pattern" || kind === "assignment_pattern") {
-		for (const child of kidsOf(node)) {
-			const ck = String(child.kind());
-			if (ck !== "..." && ck !== "=" && ck !== ",")
-				collectPatternBindings(child, kidsOf, out);
-		}
-	}
-}
-
-function objectPatternEntries(
-	pattern: SgNode,
-	kidsOf: (node: SgNode) => SgNode[],
-): Array<{ name: string; computed: boolean }> {
-	const entries: Array<{ name: string; computed: boolean }> = [];
-	for (const child of kidsOf(pattern)) {
-		const kind = String(child.kind());
-		if (kind === "shorthand_property_identifier_pattern") {
-			entries.push({ name: child.text(), computed: false });
-			continue;
-		}
-		if (kind === "rest_pattern") {
-			entries.push({ name: child.text().trim(), computed: true });
-			continue;
-		}
-		if (kind !== "pair_pattern") continue;
-		const key = child.field("key");
-		const keyKind = key ? String(key.kind()) : "";
-		if (keyKind === "computed_property_name") {
-			entries.push({ name: child.text().trim(), computed: true });
-		} else if (keyKind === "property_identifier") {
-			entries.push({ name: key?.text() ?? "", computed: false });
-		} else {
-			const literalKey = literalExpression(key);
-			if (literalKey !== undefined) {
-				entries.push({ name: literalKey, computed: false });
-			} else {
-				entries.push({ name: child.text().trim(), computed: true });
-			}
-		}
-	}
-	return entries;
-}
-
-export function scanTestEnvReads(
-	source: string,
-): Array<{ line: number; name: string }> {
-	const code = stripSource(source, { strings: "keep" });
-	const nodes = parseNodes(code);
-	const hits: Array<{ line: number; name: string }> = [];
-	const childrenByParent = new Map<number, SgNode[]>();
-	for (const n of nodes) {
-		const parent = n.parent();
-		if (!parent) continue;
-		const list = childrenByParent.get(parent.id());
-		if (list) list.push(n);
-		else childrenByParent.set(parent.id(), [n]);
-	}
-	const kidsOf = (node: SgNode): SgNode[] =>
-		childrenByParent.get(node.id()) ?? [];
-
-	const aliases = new Set<string>();
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const n of nodes) {
-			const kind = String(n.kind());
-			let nameNode: SgNode | null | undefined;
-			let valueNode: SgNode | null | undefined;
-			if (kind === "variable_declarator") {
-				nameNode = n.field("name");
-				valueNode = n.field("value");
-			} else if (kind === "assignment_expression") {
-				nameNode = n.field("left");
-				valueNode = n.field("right");
-			} else if (
-				kind === "required_parameter" ||
-				kind === "optional_parameter"
-			) {
-				nameNode = n.field("pattern");
-				valueNode = n.field("value");
-			} else {
-				continue;
-			}
-			if (!nameNode || !valueNode) continue;
-			if (String(nameNode.kind()) !== "identifier") continue;
-			if (!isEnvExpression(valueNode, aliases)) continue;
-			const name = nameNode.text();
-			if (!aliases.has(name)) {
-				aliases.add(name);
-				changed = true;
-			}
-		}
-	}
-
-	const bindingCounts = new Map<string, number>();
-	const literalCandidates = new Map<string, string>();
-	const parameterNames = new Set<string>();
-	const addBinding = (name: string): void => {
-		bindingCounts.set(name, (bindingCounts.get(name) ?? 0) + 1);
-	};
-	for (const n of nodes) {
-		const kind = String(n.kind());
-		if (kind === "variable_declarator") {
-			const nameNode = n.field("name");
-			if (!nameNode) continue;
-			const nameKind = String(nameNode.kind());
-			if (nameKind === "identifier") {
-				const name = nameNode.text();
-				addBinding(name);
-				if (!literalCandidates.has(name)) {
-					const literal = literalExpression(n.field("value"));
-					if (literal !== undefined) literalCandidates.set(name, literal);
-				}
-			} else if (nameKind === "object_pattern") {
-				const names: string[] = [];
-				collectPatternBindings(nameNode, kidsOf, names);
-				for (const name of names) addBinding(name);
-			}
-		} else if (kind === "required_parameter" || kind === "optional_parameter") {
-			const pattern = n.field("pattern");
-			if (!pattern) continue;
-			const names: string[] = [];
-			collectPatternBindings(pattern, kidsOf, names);
-			for (const name of names) parameterNames.add(name);
-		} else if (kind === "arrow_function") {
-			const parameter = n.field("parameter");
-			if (parameter && String(parameter.kind()) === "identifier") {
-				parameterNames.add(parameter.text());
-			}
-		} else if (
+/** Nearest enclosing named declaration, so two same-text lines stay distinct sites. */
+function enclosingDeclarationName(node: SgNode): string {
+	let parent = node.parent();
+	while (parent) {
+		const kind = String(parent.kind());
+		if (
 			kind === "function_declaration" ||
+			kind === "method_definition" ||
 			kind === "class_declaration"
 		) {
-			const nameNode = n.field("name");
-			if (nameNode && String(nameNode.kind()) === "identifier")
-				addBinding(nameNode.text());
+			const name = parent.field("name");
+			if (name) return name.text();
 		}
+		parent = parent.parent();
 	}
-	const stringLiterals = new Map<string, string>();
-	for (const [name, literal] of literalCandidates) {
-		if (bindingCounts.get(name) === 1 && !parameterNames.has(name))
-			stringLiterals.set(name, literal);
-	}
+	return "";
+}
 
-	for (const n of nodes) {
-		const kind = String(n.kind());
+export interface TestEnvReadHit {
+	line: number;
+	/** Test-only variable name, or `<computed:…>` / `<escape:…>`. */
+	name: string;
+	/** Normalized site line, prefixed by the enclosing declaration name. */
+	anchor: string;
+}
+
+export function scanTestEnvReads(source: string): TestEnvReadHit[] {
+	const code = stripSource(source, { strings: "keep" });
+	const codeLines = code.split("\n");
+	const nodes = parseNodes(code);
+	const hits: TestEnvReadHit[] = [];
+	const push = (node: SgNode, name: string): void => {
+		const line = node.range().start.line + 1;
+		const lineText = normalizeText(codeLines[line - 1] ?? "");
+		const owner = enclosingDeclarationName(node);
+		hits.push({
+			line,
+			name,
+			anchor: owner ? `${owner} :: ${lineText}` : lineText,
+		});
+	};
+	for (const node of nodes) {
+		const kind = String(node.kind());
+		if (isEnvObject(node)) {
+			const parent = node.parent();
+			const parentKind = parent ? String(parent.kind()) : "";
+			if (
+				parent &&
+				parentKind === "member_expression" &&
+				parent.field("object")?.id() === node.id()
+			) {
+				const property = parent.field("property");
+				if (property && String(property.kind()) === "property_identifier") {
+					const name = property.text();
+					if (isTestName(name)) push(node, name);
+					continue;
+				}
+				push(node, `<escape:${parentKind}>`);
+				continue;
+			}
+			if (
+				parent &&
+				parentKind === "subscript_expression" &&
+				parent.field("object")?.id() === node.id()
+			) {
+				const index = parent.field("index");
+				const literal = stringLiteralValue(index);
+				if (literal !== undefined) {
+					if (isTestName(literal)) push(node, literal);
+					continue;
+				}
+				const indexText = index ? index.text().trim() : "";
+				if (
+					index &&
+					String(index.kind()) === "template_string" &&
+					!indexText.includes("${")
+				) {
+					const name = indexText.slice(1, -1);
+					push(node, isTestName(name) ? name : `<computed:${indexText}>`);
+					continue;
+				}
+				push(node, `<computed:${indexText}>`);
+				continue;
+			}
+			push(node, `<escape:${parentKind || "expression"}>`);
+			continue;
+		}
+		if (kind !== "identifier" || node.text() !== "process") continue;
+		const parent = node.parent();
+		if (!parent) continue;
+		const parentKind = String(parent.kind());
 		if (
-			kind !== "variable_declarator" &&
-			kind !== "assignment_expression" &&
-			kind !== "required_parameter" &&
-			kind !== "optional_parameter"
+			(parentKind === "member_expression" ||
+				parentKind === "subscript_expression") &&
+			parent.field("object")?.id() === node.id()
+		) {
+			if (parentKind === "subscript_expression") {
+				const index = parent.field("index");
+				if (stringLiteralValue(index) !== "env") {
+					push(node, `<computed-process:${index ? index.text().trim() : ""}>`);
+				}
+			}
+			continue;
+		}
+		if (
+			parentKind === "unary_expression" &&
+			parent.field("operator")?.text() === "typeof"
 		)
 			continue;
-		let pattern: SgNode | null | undefined;
-		let value: SgNode | null | undefined;
-		if (kind === "variable_declarator") {
-			pattern = n.field("name");
-			value = n.field("value");
-		} else if (kind === "assignment_expression") {
-			pattern = n.field("left");
-			value = n.field("right");
-		} else {
-			pattern = n.field("pattern");
-			value = n.field("value");
-		}
-		if (!pattern || String(pattern.kind()) !== "object_pattern") continue;
-		if (!value || !isEnvExpression(value, aliases)) continue;
-		const line = pattern.range().start.line + 1;
-		for (const entry of objectPatternEntries(pattern, kidsOf)) {
-			if (entry.computed) {
-				hits.push({ line, name: `<computed:${entry.name}>` });
-			} else if (isTestName(entry.name)) {
-				hits.push({ line, name: entry.name });
-			}
-		}
+		push(node, `<escape-process:${parentKind}>`);
 	}
-
-	for (const n of nodes) {
-		const kind = String(n.kind());
-		if (kind !== "member_expression" && kind !== "subscript_expression")
-			continue;
-		const object = n.field("object");
-		if (!isEnvExpression(object, aliases)) continue;
-		if (kind === "member_expression") {
-			const name = n.field("property")?.text() ?? "";
-			if (isTestName(name)) hits.push({ line: n.range().start.line + 1, name });
-			continue;
-		}
-		const index = n.field("index");
-		const raw = index?.text().trim() ?? "";
-		let resolved = literalExpression(index);
-		if (
-			resolved === undefined &&
-			index &&
-			String(index.kind()) === "identifier"
-		) {
-			resolved = stringLiterals.get(index.text());
-		}
-		if (resolved !== undefined) {
-			if (isTestName(resolved))
-				hits.push({ line: n.range().start.line + 1, name: resolved });
-		} else {
-			hits.push({
-				line: n.range().start.line + 1,
-				name: `<computed:${raw}>`,
-			});
-		}
-	}
-
 	return hits;
 }
 
@@ -441,97 +518,207 @@ describe("#6008 test-only env census", () => {
 		() => {
 			assertNonEmptyScan("runtime files", files.length, 200);
 			const problems: string[] = [];
+			const admittedKeys = new Set<string>();
+			for (const row of ADMITTED_ENV_ESCAPES) {
+				const key = `${row.file}|${row.name}|${row.anchor}`;
+				if (admittedKeys.has(key)) problems.push(`duplicate admission: ${key}`);
+				admittedKeys.add(key);
+				if (row.reason.trim().length < 12)
+					problems.push(`admission without a reason: ${key}`);
+			}
 			const usedAdmissions = new Set<string>();
+			const seenHits = new Set<string>();
 			for (const abs of files) {
 				const rel = relativePosix(ROOT, abs);
 				if (rel === OWNER) continue;
 				const src = fs.readFileSync(abs, "utf8");
-				for (const h of scanTestEnvReads(src)) {
-					if (h.name.startsWith("<computed:")) {
-						const key = h.name.slice("<computed:".length, -1);
-						const row = ADMITTED_COMPUTED_ENV_READS.find(
-							(a) => a.file === rel && a.key === key,
-						);
-						if (row) {
-							usedAdmissions.add(`${rel}|${key}`);
-							continue;
-						}
+				for (const hit of scanTestEnvReads(src)) {
+					if (!hit.name.startsWith("<")) {
+						problems.push(`${rel}:${hit.line} raw test-only read ${hit.name}`);
+						continue;
 					}
-					problems.push(`${rel}:${h.line} ${h.name}`);
+					const key = `${rel}|${hit.name}|${hit.anchor}`;
+					if (seenHits.has(key)) {
+						problems.push(
+							`ambiguous env occurrence (same anchor twice): ${key}`,
+						);
+						continue;
+					}
+					seenHits.add(key);
+					if (!admittedKeys.has(key)) {
+						problems.push(`${rel}:${hit.line} ${hit.name} (${hit.anchor})`);
+						continue;
+					}
+					usedAdmissions.add(key);
 				}
 			}
-			for (const row of ADMITTED_COMPUTED_ENV_READS) {
-				if (!usedAdmissions.has(`${row.file}|${row.key}`))
-					problems.push(`stale computed-key admission: ${row.file} ${row.key}`);
+			for (const key of admittedKeys) {
+				if (!usedAdmissions.has(key))
+					problems.push(`stale env admission: ${key}`);
 			}
 			expect(
 				problems,
-				`Read test-only env vars through clients/env-utils.ts testOnly* helpers:\n${problems.join("\n")}`,
+				`Read test-only env vars through clients/env-utils.ts testOnly* helpers, or admit a non-test escape with a reason:\n${problems.join("\n")}`,
 			).toEqual([]);
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
 
-	it("detects direct, destructured, aliased and computed-key spellings in code, not comments/strings", () => {
-		expect(
-			scanTestEnvReads("const a = process.env.PI_LENS_TEST_X;").length,
-		).toBe(1);
-		expect(
-			scanTestEnvReads("const { PI_LENS_TEST_X } = process.env;").length,
-		).toBe(1);
-		expect(
-			scanTestEnvReads("const env = process.env; const a = env.PI_LENS_TEST_X;")
-				.length,
-		).toBe(1);
-		expect(
-			scanTestEnvReads('const k = "PI_LENS_TEST_X"; const a = process.env[k];')
-				.length,
-		).toBeGreaterThan(0);
+	it.each([
+		[
+			"nested object destructure",
+			"const { a: { PI_LENS_TEST_X } } = process.env;",
+		],
+		[
+			"as-typed alias",
+			"const env = process.env as NodeJS.ProcessEnv; const a = env.PI_LENS_TEST_X;",
+		],
+		[
+			"double as alias",
+			"const env = process.env as unknown as NodeJS.ProcessEnv; const a = env.PI_LENS_TEST_X;",
+		],
+		[
+			"satisfies alias",
+			"const env = process.env satisfies NodeJS.ProcessEnv; const a = env.PI_LENS_TEST_X;",
+		],
+		[
+			"parenthesized alias",
+			"const env = (process.env); const a = env.PI_LENS_TEST_X;",
+		],
+		[
+			"non-null alias",
+			"const env = process.env!; const a = env.PI_LENS_TEST_X;",
+		],
+		[
+			"array destructure alias",
+			"const [env] = [process.env]; const a = env.PI_LENS_TEST_X;",
+		],
+		[
+			"helper parameter read",
+			"function read(env) { return env.PI_LENS_TEST_X; } const a = read(process.env);",
+		],
+		[
+			"destructure default alias",
+			"const { env = process.env } = {}; const a = env.PI_LENS_TEST_X;",
+		],
+		[
+			"template interpolation prefix",
+			"const suffix = read(); const a = process.env[`PI_LENS_${suffix}`];",
+		],
+		[
+			"template interpolation suffix",
+			"const pre = read(); const a = process.env[`${pre}_TEST_X`];",
+		],
+		[
+			"template interpolation TEST_ prefix",
+			"const s = read(); const a = process.env[`PI_LENS_TEST_${s}`];",
+		],
+		[
+			"concatenated literal key",
+			'const a = process.env["PI_LENS_" + "TEST_X"];',
+		],
+		[
+			"concatenated variable key",
+			'const s = read(); const a = process.env["PI_LENS_TEST_" + s];',
+		],
+		[
+			"const-bound bracket key",
+			'const KEY = "HOME"; const a = process.env[KEY];',
+		],
+		["unbound bracket key", "const key = pick(); const a = process.env[key];"],
+		["top-level destructure", "const { PI_LENS_TEST_X } = process.env;"],
+		[
+			"destructure inside function",
+			"function f() { const { PI_LENS_TEST_X } = process.env; return PI_LENS_TEST_X; }",
+		],
+		[
+			"destructure inside if block",
+			"if (x) { const { PI_LENS_TEST_X } = process.env; }",
+		],
+		[
+			"destructure inside nested blocks",
+			"function f() { if (x) { { const { PI_LENS_TEST_X } = process.env; } } }",
+		],
+		[
+			"aliased declaration",
+			"const env = process.env; const a = env.PI_LENS_TEST_X;",
+		],
+		[
+			"alias assigned after declaration",
+			"let env; env = process.env; const a = env.PI_LENS_TEST_X;",
+		],
+		[
+			"destructure from process alias",
+			"const env = process.env; const { PI_LENS_TEST_X } = env;",
+		],
+		[
+			"alias as function parameter default",
+			"function f(env = process.env) { return env.PI_LENS_TEST_X; }",
+		],
+		[
+			"alias with computed key",
+			"const env = process.env; const k = pick(); const a = env[k];",
+		],
+		[
+			"indirect helper parameter shadowing a literal",
+			'const name = "OTHER_KEY"; function readEnv(name) { return process.env[name]; } const a = readEnv("PI_LENS_TEST_X");',
+		],
+		[
+			"indirect helper over an alias",
+			'const env = process.env; function readEnv(n) { return env[n]; } const a = readEnv("PI_LENS_TEST_X");',
+		],
+		[
+			"template key without substitution for a non-test name",
+			"const a = process.env[`HOME`];",
+		],
+	] as ReadonlyArray<readonly [string, string]>)(
+		"fails closed on the %s form",
+		(_label, source) => {
+			expect(scanTestEnvReads(source).length).toBeGreaterThan(0);
+		},
+	);
+
+	it.each([
+		["literal member read", "const a = process.env.HOME;"],
+		["double-quoted bracket read", 'const a = process.env["HOME"];'],
+		["single-quoted bracket read", "const a = process.env['HOME'];"],
+		["optional literal member read", "const a = process.env?.HOME;"],
+		["globalThis literal read", "const a = globalThis.process.env.HOME;"],
+		["bracket env literal read", 'const a = process["env"].HOME;'],
+		["typeof process guard", 'const has = typeof process !== "undefined";'],
+		["comment mention", "// process.env.PI_LENS_TEST_X"],
+		["string mention", 'const s = "process.env.PI_LENS_TEST_X";'],
+	] as ReadonlyArray<readonly [string, string]>)(
+		"admits the %s",
+		(_label, source) => {
+			expect(scanTestEnvReads(source)).toEqual([]);
+		},
+	);
+
+	it("flags a raw test-only read through an allowed literal form, never admits it", () => {
 		expect(
 			scanTestEnvReads(
-				'// process.env.PI_LENS_TEST_X\nconst s = "process.env.PI_LENS_TEST_X";',
-			).length,
-		).toBe(0);
-		expect(
-			scanTestEnvReads("let env; env = process.env; env.PI_LENS_TEST_X;").map(
-				(h) => h.name,
-			),
-		).toEqual(["PI_LENS_TEST_X"]);
-		expect(
-			scanTestEnvReads(
-				"function f(env = process.env) { return env.PI_LENS_TEST_X; }",
+				'const a = process.env.PI_LENS_TEST_X; const b = process.env["PI_LENS_TEST_X"]; const c = process.env?.PI_LENS_TEST_X;',
 			).map((h) => h.name),
-		).toEqual(["PI_LENS_TEST_X"]);
-		expect(
-			scanTestEnvReads(
-				"function f(){ const { PI_LENS_TEST_X } = process.env; }",
-			).map((h) => h.name),
-		).toEqual(["PI_LENS_TEST_X"]);
-		expect(
-			scanTestEnvReads(
-				"if (x) { const { PI_LENS_TEST_X } = process.env; }",
-			).map((h) => h.name),
-		).toEqual(["PI_LENS_TEST_X"]);
-		expect(
-			scanTestEnvReads(
-				"function f(){ if (x) { { const { PI_LENS_TEST_X } = process.env; } } }",
-			).map((h) => h.name),
-		).toEqual(["PI_LENS_TEST_X"]);
-		expect(
-			scanTestEnvReads(
-				"const env = process.env; const { PI_LENS_TEST_X } = env;",
-			).map((h) => h.name),
-		).toEqual(["PI_LENS_TEST_X"]);
-		expect(
-			scanTestEnvReads(
-				"function f({ PI_LENS_TEST_X } = process.env) { return PI_LENS_TEST_X; }",
-			).map((h) => h.name),
-		).toEqual(["PI_LENS_TEST_X"]);
-		expect(
-			scanTestEnvReads('const a = process.env["PI_LENS_" + "TEST_X"];').map(
-				(h) => h.name,
-			),
-		).toEqual(["PI_LENS_TEST_X"]);
+		).toEqual(["PI_LENS_TEST_X", "PI_LENS_TEST_X", "PI_LENS_TEST_X"]);
+	});
+
+	it("treats any non-adjacent or computed form as a hit, allowlist not spelling list", () => {
+		for (const source of [
+			"const env = process.env; const a = env.PI_LENS_TEST_X;",
+			'const env = process["env"]; const a = env.PI_LENS_TEST_X;',
+			"const env = process.env as NodeJS.ProcessEnv; const a = env.PI_LENS_TEST_X;",
+			"const { env } = process; const a = env.PI_LENS_TEST_X;",
+			"const p = process; const a = p.env.PI_LENS_TEST_X;",
+			"const e = { ...process.env };",
+			"f(process.env);",
+			"const o = { env: process.env };",
+			'const KEY = "HOME"; const a = process.env[KEY];',
+			"const a = process.env[`PI_LENS_${suffix}`];",
+			'const a = process.env["PI_LENS_" + "TEST_X"];',
+		]) {
+			expect(scanTestEnvReads(source).length, source).toBeGreaterThan(0);
+		}
 	});
 
 	it("fails closed on a computed env key it cannot resolve to a literal", () => {
@@ -544,15 +731,17 @@ describe("#6008 test-only env census", () => {
 			scanTestEnvReads(
 				"const bag = process.env; const k = pick(); const a = bag[k];",
 			).map((h) => h.name),
-		).toEqual(["<computed:k>"]);
+		).toEqual(["<escape:variable_declarator>"]);
 		expect(
 			scanTestEnvReads(
 				'const KEY = "PI_LENS_TEST_X"; const a = process.env[KEY];',
 			).map((h) => h.name),
-		).toEqual(["PI_LENS_TEST_X"]);
+		).toEqual(["<computed:KEY>"]);
 		expect(
-			scanTestEnvReads('const KEY = "HOME"; const a = process.env[KEY];'),
-		).toEqual([]);
+			scanTestEnvReads('const KEY = "HOME"; const a = process.env[KEY];').map(
+				(h) => h.name,
+			),
+		).toEqual(["<computed:KEY>"]);
 		expect(
 			scanTestEnvReads("const a = process.env[`PI_LENS_${suffix}`];").map(
 				(h) => h.name,
@@ -568,6 +757,14 @@ describe("#6008 test-only env census", () => {
 				(h) => h.name,
 			),
 		).toEqual(["<computed:`PI_LENS_TEST_${s}`>"]);
+		expect(
+			scanTestEnvReads("const a = process.env[`PI_LENS_TEST_X`];").map(
+				(h) => h.name,
+			),
+		).toEqual(["PI_LENS_TEST_X"]);
+		expect(
+			scanTestEnvReads("const a = process.env[`HOME`];").map((h) => h.name),
+		).toEqual(["<computed:`HOME`>"]);
 		expect(
 			scanTestEnvReads(
 				'const KEY = "PI_LENS_TEST_X"; function f(KEY) { return process.env[KEY]; }',
