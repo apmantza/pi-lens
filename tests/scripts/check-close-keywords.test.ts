@@ -143,6 +143,15 @@ describe("close-keyword parser (#1320)", () => {
 		expect(result.issues).toEqual([99]);
 	});
 
+	it("ignores close keywords inside tilde fences and indented code", () => {
+		expect(
+			lintCloseKeywords("Real.\n~~~text\nCloses #1, #2\n~~~\nCloses #99."),
+		).toMatchObject({ valid: true, issues: [99] });
+		expect(
+			lintCloseKeywords("Real.\n    Closes #1, #2\nCloses #99."),
+		).toMatchObject({ valid: true, issues: [99] });
+	});
+
 	it("ignores close keywords in blockquotes and inline code", () => {
 		expect(lintCloseKeywords("> Closes #1, #2\nCloses #99.").valid).toBe(true);
 		expect(
@@ -1113,6 +1122,26 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`;
 			expect(fetchImpl).toHaveBeenCalledWith(
 				"https://api.github.test/repos/apmantza/pi-lens/pulls/4375/commits?per_page=100&page=1",
 				expect.objectContaining({ signal: expect.any(AbortSignal) }),
+			);
+			errorLog.mockRestore();
+			log.mockRestore();
+		});
+
+		it("refuses a title refs #N whose body closes #N (#6371)", async () => {
+			env();
+			const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+			const log = vi.spyOn(console, "log").mockImplementation(() => {});
+			const fetchImpl = prFetch(
+				{ title: "fix: x (refs #6008)", body: "Why.\n\nCloses #6008" },
+				[],
+			);
+
+			await lintPullRequest(fetchImpl, { pull_request: { number: 6371 } });
+
+			expect(process.exitCode).toBe(1);
+			expect(log).not.toHaveBeenCalled();
+			expect(errorLog.mock.calls.flat().join("\n")).toContain(
+				"PR title says refs #6008 while the body closes #6008",
 			);
 			errorLog.mockRestore();
 			log.mockRestore();

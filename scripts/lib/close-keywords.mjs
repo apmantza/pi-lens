@@ -36,12 +36,24 @@ function* closeMatches(text) {
 }
 
 export function stripNonSemanticMarkdown(body = "") {
-	return body
-		.replace(/```[\s\S]*?```/g, "")
-		.replace(/`[^`\n]*`/g, "")
-		.split("\n")
-		.filter((line) => !/^\s*>/.test(line))
-		.join("\n");
+	const kept = [];
+	let fence = null;
+	for (const line of String(body).split("\n")) {
+		if (fence) {
+			const closing = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+			if (closing && closing[0] === fence[0] && closing.length >= fence.length)
+				fence = null;
+			continue;
+		}
+		if (/^(?: {4}|\t)/.test(line) || /^\s*>/.test(line)) continue;
+		const opening = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+		if (opening) {
+			fence = opening;
+			continue;
+		}
+		kept.push(line.replace(/`[^`\n]*`/g, ""));
+	}
+	return kept.join("\n");
 }
 
 function scanCloseIssues(text = "") {
@@ -144,7 +156,7 @@ export function lintCloseKeywordPlacement(title = "", body = "") {
 	};
 }
 
-const TITLE_REF = /\brefs?\s+#(\d+)\b/gi;
+const TITLE_REF = /\brefs?\s+(#\d+(?:\s*,\s*#\d+)*)\b/gi;
 
 /**
  * #6371: a PR title that says `refs #N` while the body closes `#N` is refused
@@ -153,7 +165,9 @@ const TITLE_REF = /\brefs?\s+#(\d+)\b/gi;
  */
 export function titleRefsBodyCloses(title = "", body = "") {
 	const titleRefs = new Set(
-		[...String(title).matchAll(TITLE_REF)].map((match) => Number(match[1])),
+		[...String(title).matchAll(TITLE_REF)].flatMap((match) =>
+			[...match[1].matchAll(/#(\d+)/g)].map((number) => Number(number[1])),
+		),
 	);
 	const bodyCloses = new Set(parseCloseKeywords(body).issues);
 	return [...titleRefs].filter((number) => bodyCloses.has(number));

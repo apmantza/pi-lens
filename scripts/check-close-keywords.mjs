@@ -105,6 +105,12 @@ export async function lintPullRequest(
 		process.exitCode = 1;
 		return;
 	}
+	const conflict = titleRefsBodyCloses(title, body);
+	if (conflict.length > 0) {
+		console.error(titleRefsBodyClosesMessage(conflict));
+		process.exitCode = 1;
+		return;
+	}
 	// #4371: GitHub also closes on a keyword in a commit message that reaches
 	// master (merge commits and rebase merges land every commit; a squash lands
 	// a message built from them), so every listed commit is scanned, merge

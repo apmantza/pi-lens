@@ -57,6 +57,36 @@ describe("close-keyword placement (#2640)", () => {
 		).toEqual([]);
 	});
 
+	it("reports every issue in a title refs list (#6371)", () => {
+		expect(
+			titleRefsBodyCloses(
+				"fix: repair syntax (refs #1, #2)",
+				"Summary.\n\nCloses #2",
+			),
+		).toEqual([2]);
+		expect(
+			titleRefsBodyCloses(
+				"fix: repair syntax (refs #1, #2, #3)",
+				"Summary.\n\nCloses #3",
+			),
+		).toEqual([3]);
+	});
+
+	it("ignores close keywords in code blocks when comparing title refs (#6371)", () => {
+		const title = "fix: document syntax (refs #6008)";
+		for (const body of [
+			"Summary.\n\n~~~text\nCloses #6008\n~~~",
+			"Summary.\n\n    Closes #6008",
+			"Summary.\n\nExample `Closes #6008`.",
+			"Summary.\n\n```text\nCloses #6008\n```",
+		]) {
+			expect(titleRefsBodyCloses(title, body)).toEqual([]);
+		}
+		expect(titleRefsBodyCloses(title, "Summary.\n\nCloses #6008")).toEqual([
+			6008,
+		]);
+	});
+
 	it("accepts a body keyword matching a title reference", () => {
 		expect(
 			lintCloseKeywordPlacement(
