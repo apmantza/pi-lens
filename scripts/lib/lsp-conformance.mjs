@@ -1975,15 +1975,11 @@ export function classifySaveChangesAnswer(
 			(resendWindow !== undefined &&
 				pullEvidence.answersOf(resendWindow).length > 0);
 		const savedVersion = windows[at].version;
-		const selectedBaseline = sameBytesVersions.has(savedVersion)
-			? windows
-					.slice(0, at)
-					.filter(
-						(w) => w.method !== DID_SAVE && sameBytesVersions.has(w.version),
-					)
-					.flatMap((w) => pullEvidence.answersOf(w))
-					.at(-1)
-			: undefined;
+		const selectedBaseline = windows
+			.slice(0, at)
+			.filter((w) => w.method !== DID_SAVE && sameBytesVersions.has(w.version))
+			.flatMap((w) => pullEvidence.answersOf(w))
+			.at(-1);
 		const saveAnswers = pullEvidence.answersOf(windows[at]);
 		if (
 			saveAnswers.length === 0 ||

@@ -9735,6 +9735,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		expect(helper, "sendPullWithinBound export").toBeTypeOf("function");
 		const sourceRows: WireRow[] = [wireRefresh(1, 9)];
 		const sent: number[] = [];
+		let pullCalls = 0;
 		let aborted = false;
 		const checkpoint = () => {
 			if (aborted) throw new Error("per-server bound passed");
@@ -9747,6 +9748,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			capabilities: PULL_CAPS,
 			rows: () => [...sourceRows],
 			sendPull: async () => {
+				pullCalls++;
 				await helper!({
 					checkpoint,
 					sendRequest: () => {
@@ -9762,6 +9764,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		aborted = true;
 		release();
 		await expect(running).rejects.toThrow("per-server bound passed");
+		expect(pullCalls).toBe(1);
 		expect(sent).toHaveLength(1);
 		// The pre-send checkpoint refuses before any request when already aborted.
 		const refused = createPullProbe({
@@ -9983,7 +9986,9 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		];
 		const cell = saveCell(rows);
 		expect(cell.cell).toBe("inconclusive");
-		expect(cell.raw?.reason).toMatch(/same-bytes/);
+		expect(cell.raw?.reason).toMatch(
+			/didSave did not follow a known same-bytes change/,
+		);
 	});
 
 	it("R12 GJ5YZ selects pull evidence for a transient registration around the watched window", () => {
