@@ -169,6 +169,30 @@ describe("notify-post-publish (#6239)", () => {
 		expect(calls[2].args.join(" ")).toContain("Registry timeout in: pnpm");
 	});
 
+	// Verify r3 F7: the refresh comment carries the registry-error wording too.
+	it("names a registry query error in the refresh comment too", () => {
+		const root = scratch();
+		const outcomes = path.join(root, "outcomes", "post-publish-outcome-bun");
+		fs.mkdirSync(outcomes, { recursive: true });
+		fs.writeFileSync(
+			path.join(outcomes, "post-publish-outcome.json"),
+			JSON.stringify({ pm: "bun", outcome: "registry-error" }),
+		);
+		const { gh, calls } = fakeGh([
+			{ number: 77, title: postPublishIssueTitle("4.6.3") },
+		]);
+		const result = main(
+			{
+				...run("failure"),
+				POST_PUBLISH_OUTCOMES_DIR: path.join(root, "outcomes"),
+			},
+			gh,
+		);
+		expect(result).toEqual({ action: "updated", issueNumber: 77 });
+		expect(calls[2].args.join(" ")).toContain("Registry query error in: bun");
+		expect(calls[2].args.join(" ")).not.toContain("Registry timeout in:");
+	});
+
 	it("names a registry query error as its own failure, not a timeout", () => {
 		const root = scratch();
 		const outcomes = path.join(root, "outcomes", "post-publish-outcome-bun");

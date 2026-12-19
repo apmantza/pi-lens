@@ -134,6 +134,14 @@ export function waitForRegistryVersion({
 			timeout: Math.max(1, timeoutMs - before),
 		});
 		const elapsed = now() - started;
+		if (last?.error && last.error.code !== "ETIMEDOUT") {
+			return {
+				status: "error",
+				polls,
+				waitedMs: elapsed,
+				detail: String(last.error.message ?? last.error),
+			};
+		}
 		if (elapsed >= timeoutMs) {
 			return {
 				status: "timeout",
@@ -149,14 +157,6 @@ export function waitForRegistryVersion({
 			String(last.stdout ?? "").trim() === version
 		)
 			return { status: "available", polls, waitedMs: elapsed };
-		if (last?.error && last.error.code !== "ETIMEDOUT") {
-			return {
-				status: "error",
-				polls,
-				waitedMs: elapsed,
-				detail: String(last.error.message ?? last.error),
-			};
-		}
 		sleep(Math.min(intervalMs, timeoutMs - elapsed));
 	}
 }
@@ -404,10 +404,16 @@ export function main(argv = process.argv.slice(2), run = defaultRun) {
 		outcomeName = "registry-timeout";
 	else if (results.some((r) => r.name === "registry-error" && !r.ok))
 		outcomeName = "registry-error";
-	fs.writeFileSync(
-		path.join(path.resolve(args.work), "post-publish-outcome.json"),
-		`${JSON.stringify({ pm: args.pm, version: args.version, outcome: outcomeName })}\n`,
-	);
+	try {
+		fs.writeFileSync(
+			path.join(path.resolve(args.work), "post-publish-outcome.json"),
+			`${JSON.stringify({ pm: args.pm, version: args.version, outcome: outcomeName })}\n`,
+		);
+	} catch (error) {
+		console.error(
+			`[post-publish-check] outcome file not written: ${excerpt(error?.message ?? error)}`,
+		);
+	}
 	console.log(
 		`\npost-publish-check: ${args.pm} pi-lens@${args.version} ${ok ? "PASS" : "FAIL"}`,
 	);

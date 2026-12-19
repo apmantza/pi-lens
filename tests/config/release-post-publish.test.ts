@@ -17,6 +17,7 @@ type Step = {
 	run?: string;
 	env?: Record<string, string>;
 	"continue-on-error"?: unknown;
+	"timeout-minutes"?: number;
 };
 type Job = {
 	name?: string;
@@ -194,5 +195,19 @@ describe("release.yml files the p1 issue on a red check (#6239)", () => {
 		// A failed download is tolerated, so the file step still runs on the
 		// default success condition.
 		expect(steps[fileIndex]?.if).toBeUndefined();
+	});
+
+	// Verify r3 B7: a stalled download can spend the whole job cap before the
+	// file step starts. The step cap leaves at least 3 minutes of the 5-minute
+	// job for File the p1 issue.
+	it("bounds the diagnostic download below the notifier job deadline", () => {
+		const download = (notify.steps ?? []).find((s) =>
+			String(s.uses).startsWith("actions/download-artifact@"),
+		);
+		expect(download?.["timeout-minutes"]).toBe(2);
+		expect(notify["timeout-minutes"]).toBe(5);
+		expect(
+			(notify["timeout-minutes"] ?? 0) - (download?.["timeout-minutes"] ?? 0),
+		).toBeGreaterThanOrEqual(3);
 	});
 });

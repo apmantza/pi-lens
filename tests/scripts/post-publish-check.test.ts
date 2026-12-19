@@ -356,6 +356,38 @@ describe("post-publish-check waitForRegistryVersion (#6364)", () => {
 		expect(sleeps).toEqual([]);
 	});
 
+	// Verify r3 B8: a non-ETIMEDOUT spawn error that lands at or after the
+	// deadline must still read as a registry query error, not a timeout.
+	it("returns a non-ETIMEDOUT spawn error at or after the deadline as an error", () => {
+		for (const [code, elapsed] of [
+			["ENOENT", 1_000],
+			["EACCES", 1_001],
+		] as const) {
+			let t = 0;
+			const error = Object.assign(new Error(`spawnSync npm ${code}`), {
+				code,
+			});
+			const result = waitForRegistryVersion({
+				version: VERSION,
+				cwd: "/w",
+				timeoutMs: 1_000,
+				intervalMs: 100,
+				now: () => t,
+				sleep: () => {},
+				run: () => {
+					t += elapsed;
+					return { status: null, error };
+				},
+			});
+			expect(result).toMatchObject({
+				status: "error",
+				polls: 1,
+				detail: `spawnSync npm ${code}`,
+			});
+			expect(result.waitedMs).toBe(elapsed);
+		}
+	});
+
 	it("keeps retrying an ETIMEDOUT poll until the registry serves the version", () => {
 		let t = 0;
 		let polls = 0;
@@ -682,6 +714,73 @@ describe("post-publish-check collectFacts (#6239)", () => {
 			version: VERSION,
 			outcome: "registry-error",
 		});
+	});
+
+	// Verify r3 B9: an unwritable outcome path must not throw out of a passing
+	// verdict (the unguarded step would exit 1 and file a false p1 issue).
+	it("keeps a passing verdict at exit 0 and records one bounded stderr line when the outcome file cannot be written", () => {
+		// A deep work path makes the unclipped EISDIR message exceed the bound,
+		// so the test proves the line is clipped rather than only emitted.
+		const work = path.join(
+			scratch(),
+			...Array.from({ length: 6 }, () => "w".repeat(80)),
+		);
+		const agentDir = path.join(work, "home", ".pi", "agent");
+		fs.mkdirSync(path.join(work, "post-publish-outcome.json"), {
+			recursive: true,
+		});
+		const logs: string[] = [];
+		const errors: string[] = [];
+		const originalLog = console.log;
+		const originalError = console.error;
+		console.log = (...a: unknown[]) => void logs.push(a.join(" "));
+		console.error = (...a: unknown[]) => void errors.push(a.join(" "));
+		let code = 0;
+		try {
+			code = main(
+				[
+					"--pm",
+					"npm",
+					"--version",
+					VERSION,
+					"--pi",
+					"/tools/pi",
+					"--work",
+					work,
+				],
+				(command, args) => {
+					if (command === "git") return ok();
+					if (command === "npm" && args[0] === "view")
+						return ok(`${VERSION}\n`);
+					if (command === "/tools/pi" && args[0] === "install") {
+						const dir = path.join(agentDir, "npm", "node_modules", "pi-lens");
+						fs.mkdirSync(dir, { recursive: true });
+						fs.writeFileSync(
+							path.join(dir, "package.json"),
+							JSON.stringify({ name: "pi-lens", version: VERSION }),
+						);
+						return ok("Installed\n");
+					}
+					if (command === "/tools/pi" && args[0] === "list")
+						return ok(`  npm:pi-lens@${VERSION}\n`);
+					if (args[0] === RPC_LOAD_CHECK) return ok("PASS\n");
+					return ok();
+				},
+			);
+		} finally {
+			console.log = originalLog;
+			console.error = originalError;
+		}
+		expect(code).toBe(0);
+		expect(logs.join("\n")).toContain(
+			`post-publish-check: npm pi-lens@${VERSION} PASS`,
+		);
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain(
+			"[post-publish-check] outcome file not written: ",
+		);
+		expect(errors[0].endsWith("...")).toBe(true);
+		expect(errors[0].length).toBeLessThan(360);
 	});
 
 	it("prints registry-timeout and records it in the outcome file", () => {
