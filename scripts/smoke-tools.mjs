@@ -96,6 +96,16 @@ import {
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
 import { parseNdjsonEntries } from "./lib/latency-log-phases.mjs";
 import {
+	classifyDirtyTailRow,
+	classifyTouchTraceRow,
+	DIRTY_TAIL_LANGS,
+	DIRTY_TAIL_LOAD_MODE,
+	DIRTY_TAIL_SAMPLES,
+	TOUCH_TRACE_LANGS,
+	TOUCH_TRACE_SAMPLE_CONFIG,
+	dirtyTailSampleConfig,
+} from "./lib/lsp-touch-measurements.mjs";
+import {
 	applyBudgetBaseline,
 	budgetBaselineCitedIssues,
 	budgetBaselineIssueProblems,
@@ -5451,6 +5461,7 @@ export async function runLspBudgets({
 	let latency = deps?.latency;
 	let setLspWireTap = deps?.setLspWireTap;
 	let onWire;
+	let onWireServerInfo;
 	if (!deps) {
 		const lspEntry = path.join(repoRoot, "dist", "clients", "lsp", "index.js");
 		if (!fs.existsSync(lspEntry)) {
@@ -5513,11 +5524,11 @@ export async function runLspBudgets({
 			pathToFileURL(path.join(repoRoot, "dist", "clients", "latency-logger.js"))
 				.href
 		);
-		const { normalizeLoggedPath } = await import(
+		const { normalizeLoggedPath, pathToUri } = await import(
 			pathToFileURL(path.join(repoRoot, "dist", "clients", "path-utils.js"))
 				.href
 		);
-		latency = { ...logger, normalizeLoggedPath };
+		latency = { ...logger, normalizeLoggedPath, pathToUri };
 		({ setLspWireTap } = await import(
 			pathToFileURL(path.join(repoRoot, "dist", "clients", "lsp", "client.js"))
 				.href
@@ -5531,9 +5542,17 @@ export async function runLspBudgets({
 		console.error(`No production-budget fixture matched: ${langs.join(", ")}`);
 		return 1;
 	}
-	setLspWireTap?.((client, record) => onWire?.(client, record));
+	setLspWireTap?.((client, record) => {
+		onWireServerInfo?.(client, record);
+		onWire?.(client, record);
+	});
 	const budgetSpec = deps?.budgetsFor ? null : budgets;
 	const elapsedQueue = deps?.elapsedSequence ? [...deps.elapsedSequence] : null;
+	const tailElapsedQueue = deps?.dirtyTailElapsedSequence
+		? [...deps.dirtyTailElapsedSequence]
+		: null;
+	const dirtyTailsEnabled = deps?.dirtyTails !== false;
+	const tailSamples = deps?.dirtyTailSamples ?? DIRTY_TAIL_SAMPLES;
 	const measure = async (fn) => {
 		const start = Date.now();
 		const value = await fn();
@@ -5578,6 +5597,47 @@ export async function runLspBudgets({
 		let workspace;
 		let absFile;
 		let cleanup;
+		const serverInfos = new Map();
+		const firstServerInfo = () => [...serverInfos.values()][0] ?? null;
+		const infoForWireSends = (wireSends) => {
+			for (const send of wireSends) {
+				const found = serverInfos.get(
+					JSON.stringify([send.serverId, send.root]),
+				);
+				if (found) return found;
+			}
+			return firstServerInfo();
+		};
+		onWireServerInfo = (client, record) => {
+			const info = record?.message?.result?.serverInfo;
+			if (record?.type !== "receive-response" || !info) return;
+			serverInfos.set(JSON.stringify([client.serverId, client.root]), {
+				name: typeof info.name === "string" ? info.name : null,
+				version: typeof info.version === "string" ? info.version : null,
+			});
+		};
+		const isDirtyTailFixture =
+			dirtyTailsEnabled && DIRTY_TAIL_LANGS.has(fx.lang);
+		const tailSampleConfig = dirtyTailSampleConfig(tailSamples);
+		let dirtyTailEmitted = false;
+		let dirtyTailSkipReason = "not-measured";
+		const emitDirtyTail = (samples = [], incompleteReason = null) => {
+			if (!isDirtyTailFixture || dirtyTailEmitted) return;
+			dirtyTailEmitted = true;
+			const info = firstServerInfo();
+			const row = classifyDirtyTailRow({
+				fixture: fx.lang,
+				launch: fx.serverHint,
+				serverName: info?.name ?? null,
+				serverVersion: info?.version ?? null,
+				loadMode: DIRTY_TAIL_LOAD_MODE,
+				sampleConfig: tailSampleConfig,
+				expectedN: tailSamples,
+				samples,
+				incompleteReason,
+			});
+			console.log(`LSP_DIRTY_TAIL ${JSON.stringify(row)}`);
+		};
 		try {
 			({ workspace, absFile, cleanup } = await (
 				deps?.bootstrapFixtureWorkspace ?? bootstrapFixtureWorkspace
@@ -5594,9 +5654,7 @@ export async function runLspBudgets({
 			// bounded touch sequence. These are wire ordinals, not evidence ids.
 			const wireOrdinals = new Map();
 			const touch = async (file, content, options) => {
-				if (
-					!["dockerfile-official", "cmake", "expert", "php"].includes(fx.lang)
-				)
+				if (!TOUCH_TRACE_LANGS.has(fx.lang))
 					return lsp.touchFile(file, content, options);
 				const source = `smoke-lsp-budgets:${fx.lang}:${++touchNumber}`;
 				const subject = {
@@ -5606,6 +5664,7 @@ export async function runLspBudgets({
 				};
 				const wireSends = [];
 				let wireTruncated = false;
+				const fileUri = latency?.pathToUri?.(file) ?? pathToFileURL(file).href;
 				await latency?.flushLatencyLog();
 				onWire = (client, record) => {
 					const message = record?.message;
@@ -5617,7 +5676,7 @@ export async function runLspBudgets({
 							"textDocument/didChange",
 							"textDocument/didSave",
 						].includes(message?.method) ||
-						doc?.uri !== pathToFileURL(file).href
+						doc?.uri !== fileUri
 					)
 						return;
 					const key = JSON.stringify([client.serverId, client.root, doc.uri]);
@@ -5634,6 +5693,7 @@ export async function runLspBudgets({
 						method: message.method,
 						version: doc.version ?? null,
 						wireOrdinal,
+						ordinalKind: "wire",
 					});
 				};
 				let result;
@@ -5649,46 +5709,34 @@ export async function runLspBudgets({
 							: "",
 					).filter(
 						(entry) =>
+							entry.type === "phase" &&
 							entry.phase === "lsp_touch_file" &&
 							entry.pid === subject.pid &&
 							entry.filePath === subject.filePath &&
 							entry.metadata?.source === subject.source,
 					);
-					const metadata = own.length === 1 ? own[0].metadata : undefined;
-					const complete =
-						!wireTruncated &&
-						typeof metadata?.diagnosticsTimedOut === "boolean" &&
-						typeof metadata?.primaryAnswered === "boolean" &&
-						["confirmed", "inconclusive", "partial"].includes(
-							metadata?.confirmation,
-						);
-					console.log(
-						`LSP_PRODUCTION_TRACE ${JSON.stringify({
-							fixture: fx.lang,
-							launch: fx.serverHint,
-							loadMode: "idle",
-							sampleConfig: "existing-budget-touches-v1",
-							subject,
-							wireSends,
-							wireTruncated,
-							evidence: complete ? "observed" : "inconclusive",
-							diagnosticsTimedOut: metadata?.diagnosticsTimedOut ?? null,
-							inconclusiveReason: metadata?.inconclusiveReason ?? null,
-							confirmation: metadata?.confirmation ?? null,
-							primaryAnswered: metadata?.primaryAnswered ?? null,
-							// This is the touch boundary, not a guessed internal wait winner.
-							stage:
-								metadata?.inconclusiveReason ??
-								(complete ? "touch-return" : null),
-							metadata: metadata ?? null,
-						})}`,
-					);
+					const info = infoForWireSends(wireSends);
+					const row = classifyTouchTraceRow({
+						fixture: fx.lang,
+						launch: fx.serverHint,
+						serverName: info?.name ?? null,
+						serverVersion: info?.version ?? null,
+						loadMode: DIRTY_TAIL_LOAD_MODE,
+						sampleConfig: TOUCH_TRACE_SAMPLE_CONFIG,
+						subject,
+						wireSends,
+						wireTruncated,
+						metadata: own.length === 1 ? (own[0].metadata ?? null) : null,
+						ownCount: own.length,
+					});
+					console.log(`LSP_PRODUCTION_TRACE ${JSON.stringify(row)}`);
 				}
 				return result;
 			};
 			if (fx.setup) {
 				const setupResult = runFixtureSetup(fx.setup, workspace, verbose);
 				if (!setupResult.ok) {
+					if (isDirtyTailFixture) dirtyTailSkipReason = "setup-failed";
 					rows.push({
 						lang: fx.lang,
 						runner: fx.serverHint,
@@ -5700,6 +5748,7 @@ export async function runLspBudgets({
 				}
 			}
 			if (!lsp.supportsLSP(absFile)) {
+				if (isDirtyTailFixture) dirtyTailSkipReason = "no-lsp-server";
 				rows.push({
 					lang: fx.lang,
 					runner: fx.serverHint,
@@ -5782,6 +5831,7 @@ export async function runLspBudgets({
 					await countedSleep(AUX_RETRY_SETTLE_MS);
 			}
 			if (!warmDiags) {
+				if (isDirtyTailFixture) dirtyTailSkipReason = "no-client-ready";
 				const unavailable = classifyBudgetUnavailability({
 					fx,
 					unavailableTools,
@@ -6164,7 +6214,46 @@ export async function runLspBudgets({
 					auxDiags?.length ?? 0,
 				);
 			}
+			if (isDirtyTailFixture) {
+				const samples = [];
+				let stopReason = null;
+				for (let i = 0; i < tailSamples; i++) {
+					if (serverExhausted()) {
+						stopReason = "server-ceiling";
+						break;
+					}
+					const content = dirtyText + "\n".repeat(2 + (i % 2));
+					const startedAt = Date.now();
+					let touched;
+					let error = null;
+					try {
+						touched = await lsp.touchFile(absFile, content, prodOptions);
+					} catch (err) {
+						error = err;
+					}
+					const ms = error
+						? null
+						: tailElapsedQueue?.length
+							? tailElapsedQueue.shift()
+							: Date.now() - startedAt;
+					const diags = error
+						? undefined
+						: touchAnsweredDiagnostics(touched, prodOptions, lsp);
+					samples.push({
+						ms,
+						confirmed: touched?.confirmation === "confirmed",
+						found: seededDiagnosticFound(diags, fx),
+						error: error ? String(error?.message ?? error) : null,
+					});
+					if (error) {
+						stopReason = "touch-error";
+						break;
+					}
+				}
+				emitDirtyTail(samples, stopReason);
+			}
 		} catch (err) {
+			if (isDirtyTailFixture) dirtyTailSkipReason = "fixture-error";
 			rows.push({
 				lang: fx.lang,
 				runner: fx.serverHint,
@@ -6173,7 +6262,10 @@ export async function runLspBudgets({
 				diags: 0,
 			});
 		} finally {
+			if (isDirtyTailFixture)
+				emitDirtyTail([], dirtyTailSkipReason ?? "not-measured");
 			onWire = undefined;
+			onWireServerInfo = undefined;
 			cleanup?.();
 		}
 	}

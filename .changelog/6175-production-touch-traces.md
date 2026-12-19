@@ -3,4 +3,4 @@ section: Added
 audience: internal
 ---
 
-- Record correlated production touch traces for Docker, CMake, Expert and PHP in the nightly budget log. (refs #6175)
+- Record correlated production touch traces and idle dirty-edit tail statistics for #6175 in the nightly budget log. (refs #6175)

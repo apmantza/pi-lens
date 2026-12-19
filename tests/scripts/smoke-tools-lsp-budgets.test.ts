@@ -33,6 +33,16 @@ import {
 	runBudgetIssues,
 	runLspBudgets,
 } from "../../scripts/smoke-tools.mjs";
+import {
+	carryNightKey,
+	classifyDirtyTailRow,
+	classifyTouchTraceRow,
+	compareCarryNights,
+	DIRTY_TAIL_SAMPLES,
+	dirtyTailSampleConfig,
+	parseTouchMeasurementRows,
+	TOUCH_TRACE_SAMPLE_CONFIG,
+} from "../../scripts/lib/lsp-touch-measurements.mjs";
 
 describe("productionBudgetPopulation", () => {
 	it("keeps lua-custom-provenance out of the production-budget population (#6247 CR6)", () => {
@@ -666,6 +676,10 @@ interface StubOpts {
 	serverCeilingMs?: number;
 	hasHostBinary?: (cmd: string) => boolean;
 	trace?: { mode?: string; events: string[] };
+	dirtyTails?: boolean;
+	dirtyTailSamples?: number;
+	dirtyTailElapsedSequence?: number[];
+	serverInfo?: { name?: string; version?: string };
 }
 
 async function runStubbedBudgets(opts: StubOpts) {
@@ -688,6 +702,9 @@ async function runStubbedBudgets(opts: StubOpts) {
 				setLspWireTap: (tap: typeof wireTap) => {
 					wireTap = tap;
 				},
+				dirtyTails: opts.dirtyTails ?? false,
+				dirtyTailSamples: opts.dirtyTailSamples,
+				dirtyTailElapsedSequence: opts.dirtyTailElapsedSequence,
 				latency: {
 					flushLatencyLog: async () => {
 						opts.trace?.events.push("flush");
@@ -725,6 +742,14 @@ async function runStubbedBudgets(opts: StubOpts) {
 					touchFile: vi.fn(
 						async (_f: string, text: string, options: { source: string }) => {
 							opts.trace?.events.push("touch");
+							if (opts.serverInfo && touchIndex === 0)
+								wireTap?.(
+									{ serverId: "stub", root: "/root-a" },
+									{
+										type: "receive-response",
+										message: { id: 0, result: { serverInfo: opts.serverInfo } },
+									},
+								);
 							if (opts.trace?.mode === "thrown")
 								throw new Error("probe touch rejected");
 							const sent = {
@@ -775,16 +800,22 @@ async function runStubbedBudgets(opts: StubOpts) {
 									diagnosticsTimedOut:
 										opts.trace?.mode === "bad-timeout"
 											? null
-											: opts.trace?.mode === "timeout",
+											: opts.trace?.mode === "timeout" ||
+												opts.trace?.mode === "timeout-no-reason",
 									notifyWriteTimedOut: false,
 									confirmation:
 										opts.trace?.mode === "bad-confirmation"
 											? "unexpected"
-											: opts.trace?.mode === "timeout"
+											: opts.trace?.mode === "timeout" ||
+												  opts.trace?.mode === "timeout-no-reason"
 												? "inconclusive"
 												: "confirmed",
 									...(opts.trace?.mode !== "incomplete"
-										? { primaryAnswered: opts.trace?.mode !== "timeout" }
+										? {
+												primaryAnswered:
+													opts.trace?.mode !== "timeout" &&
+													opts.trace?.mode !== "timeout-no-reason",
+											}
 										: {}),
 									...(opts.trace?.mode === "timeout"
 										? { inconclusiveReason: "diagnostics-wait" }
@@ -858,6 +889,270 @@ const MARKS_FX = {
 const DIRTY = [{ message: "x", source: "Marksman" }];
 const confirmed = (diags: unknown[]) => ({ diags, confirmation: "confirmed" });
 
+describe("touch measurement classifiers and artifact parser (#6175)", () => {
+	const subject = { pid: 1, filePath: "/tmp/f", source: "s1" };
+	const send = {
+		serverId: "s",
+		root: "/r",
+		uri: "file:///tmp/f",
+		method: "textDocument/didChange",
+		version: 1,
+		wireOrdinal: 1,
+	};
+	const observedTrace = {
+		fixture: "php",
+		launch: "intelephense",
+		serverName: "intelephense",
+		serverVersion: "1.0",
+		loadMode: "idle",
+		sampleConfig: TOUCH_TRACE_SAMPLE_CONFIG,
+		subject,
+		wireSends: [send],
+		wireTruncated: false,
+		metadata: {
+			diagnosticsTimedOut: false,
+			confirmation: "confirmed",
+			primaryAnswered: true,
+		},
+		ownCount: 1,
+	};
+	it("labels wire sends as wire ordinals and settles confirmed touches at touch-return", () => {
+		const row = classifyTouchTraceRow(observedTrace);
+		expect(row.evidence).toBe("observed");
+		expect(row.stage).toBe("touch-return");
+		expect(row.wireSends[0].ordinalKind).toBe("wire");
+		expect(row.wireSends[0]).not.toHaveProperty("evidenceOrdinal");
+	});
+	it.each([
+		["ownCount 0", { ...observedTrace, ownCount: 0 }, "missing-touch-record"],
+		["ownCount 2", { ...observedTrace, ownCount: 2 }, "duplicate-touch-record"],
+		["truncated", { ...observedTrace, wireTruncated: true }, "wire-truncated"],
+		[
+			"invalid send",
+			{ ...observedTrace, wireSends: [{ ...send, serverId: "" }] },
+			"invalid-wire-send",
+		],
+		[
+			"missing timeout",
+			{
+				...observedTrace,
+				metadata: { ...observedTrace.metadata, diagnosticsTimedOut: null },
+			},
+			"missing-diagnosticsTimedOut",
+		],
+		[
+			"missing primary",
+			{
+				...observedTrace,
+				metadata: { ...observedTrace.metadata, primaryAnswered: undefined },
+			},
+			"missing-primaryAnswered",
+		],
+		[
+			"bad confirmation",
+			{
+				...observedTrace,
+				metadata: { ...observedTrace.metadata, confirmation: "weird" },
+			},
+			"missing-confirmation",
+		],
+		[
+			"timeout without reason",
+			{
+				...observedTrace,
+				metadata: {
+					diagnosticsTimedOut: true,
+					confirmation: "inconclusive",
+					primaryAnswered: false,
+				},
+			},
+			"missing-inconclusiveReason",
+		],
+		[
+			"missing identity",
+			{ ...observedTrace, sampleConfig: "" },
+			"missing-identity",
+		],
+	])("reads %s as inconclusive", (_label, input, reason) => {
+		const row = classifyTouchTraceRow(input);
+		expect(row.evidence).toBe("inconclusive");
+		expect(row.inconclusiveReason).toBe(reason);
+		expect(row.stage).toBeNull();
+	});
+	it("records the timeout stage from the evidence owner's reason", () => {
+		const row = classifyTouchTraceRow({
+			...observedTrace,
+			metadata: {
+				diagnosticsTimedOut: true,
+				confirmation: "inconclusive",
+				primaryAnswered: false,
+				inconclusiveReason: "diagnostics-wait",
+			},
+		});
+		expect(row.evidence).toBe("observed");
+		expect(row.stage).toBe("diagnostics-wait");
+	});
+	it("computes dirty-tail p50/p99/max from observed samples", () => {
+		const row = classifyDirtyTailRow({
+			fixture: "dart",
+			launch: "dart language-server",
+			serverVersion: "3.0",
+			loadMode: "idle",
+			sampleConfig: dirtyTailSampleConfig(3),
+			expectedN: 3,
+			samples: [
+				{ ms: 30, confirmed: true, found: true },
+				{ ms: 10, confirmed: true, found: true },
+				{ ms: 20, confirmed: true, found: true },
+			],
+		});
+		expect(row).toMatchObject({
+			evidence: "observed",
+			n: 3,
+			samplesMs: [30, 10, 20],
+			p50: 20,
+			p99: 30,
+			max: 30,
+			inconclusiveReason: null,
+		});
+		expect(DIRTY_TAIL_SAMPLES).toBe(12);
+	});
+	it.each([
+		[
+			"fewer samples",
+			{ expectedN: 3, samples: [{ ms: 5, confirmed: true, found: true }] },
+			"incomplete-samples",
+		],
+		[
+			"unconfirmed sample",
+			{
+				expectedN: 1,
+				samples: [{ ms: 5, confirmed: false, found: true }],
+			},
+			"invalid-sample",
+		],
+		[
+			"missing finding",
+			{
+				expectedN: 1,
+				samples: [{ ms: 5, confirmed: true, found: false }],
+			},
+			"invalid-sample",
+		],
+		[
+			"missing ms",
+			{
+				expectedN: 1,
+				samples: [{ ms: null, confirmed: true, found: true }],
+			},
+			"invalid-sample",
+		],
+		[
+			"missing identity",
+			{
+				launch: "",
+				expectedN: 1,
+				samples: [{ ms: 5, confirmed: true, found: true }],
+			},
+			"missing-identity",
+		],
+	])("reads dirty tail with %s as inconclusive", (_label, patch, reason) => {
+		const row = classifyDirtyTailRow({
+			fixture: "dart",
+			launch: "dart language-server",
+			sampleConfig: dirtyTailSampleConfig(3),
+			loadMode: "idle",
+			...patch,
+		});
+		expect(row.evidence).toBe("inconclusive");
+		expect(row.inconclusiveReason).toBe(reason);
+		expect(row.p50).toBeNull();
+		expect(row.p99).toBeNull();
+		expect(row.max).toBeNull();
+	});
+	it("parses an old artifact with none of the new rows", () => {
+		const legacy = [
+			"Live tool-smoke (#209) — LSP production budgets (#6163)",
+			"✓ dart dart language-server [warm-clean] 0 warm-clean: clean-in-budget",
+			"",
+		].join("\n");
+		expect(parseTouchMeasurementRows(legacy)).toEqual({
+			traces: [],
+			dirtyTails: [],
+			skipped: 0,
+		});
+	});
+	it("parses new rows and forces rows missing evidence to inconclusive", () => {
+		const tailObserved = classifyDirtyTailRow({
+			fixture: "dart",
+			launch: "dart language-server",
+			loadMode: "idle",
+			sampleConfig: dirtyTailSampleConfig(2),
+			expectedN: 2,
+			samples: [
+				{ ms: 10, confirmed: true, found: true },
+				{ ms: 20, confirmed: true, found: true },
+			],
+		});
+		const traceObserved = classifyTouchTraceRow(observedTrace);
+		const text = [
+			`LSP_PRODUCTION_TRACE ${JSON.stringify(traceObserved)}`,
+			`LSP_DIRTY_TAIL ${JSON.stringify(tailObserved)}`,
+			`LSP_PRODUCTION_TRACE ${JSON.stringify({ fixture: "php", launch: "x" })}`,
+			`LSP_DIRTY_TAIL ${JSON.stringify({ fixture: "dart", launch: "x" })}`,
+			"LSP_DIRTY_TAIL {not-json",
+			"other line",
+		].join("\n");
+		const parsed = parseTouchMeasurementRows(text);
+		expect(parsed.skipped).toBe(1);
+		expect(parsed.traces).toHaveLength(2);
+		expect(parsed.traces[0].evidence).toBe("observed");
+		expect(parsed.traces[1].evidence).toBe("inconclusive");
+		expect(parsed.traces[1].inconclusiveReason).toBe("missing-evidence");
+		expect(parsed.dirtyTails).toHaveLength(2);
+		expect(parsed.dirtyTails[0]).toMatchObject({
+			evidence: "observed",
+			p50: 20,
+			p99: 20,
+			max: 20,
+		});
+		expect(parsed.dirtyTails[1].evidence).toBe("inconclusive");
+		expect(parsed.dirtyTails[1].p50).toBeNull();
+	});
+	it("keys carry-night comparison on fixture, launch, load mode and sample config only", () => {
+		const base = {
+			fixture: "dart",
+			launch: "dart language-server",
+			loadMode: "idle",
+			sampleConfig: dirtyTailSampleConfig(12),
+			serverVersion: "1.0",
+			evidence: "observed",
+		};
+		expect(carryNightKey(base)).toBe(
+			carryNightKey({ ...base, serverVersion: "2.0" }),
+		);
+		for (const patch of [
+			{ fixture: "cue" },
+			{ launch: "other" },
+			{ loadMode: "loaded" },
+			{ sampleConfig: dirtyTailSampleConfig(6) },
+		]) {
+			expect(carryNightKey({ ...base, ...patch })).not.toBe(
+				carryNightKey(base),
+			);
+		}
+		expect(carryNightKey({ ...base, sampleConfig: undefined })).toBeNull();
+		const comparison = compareCarryNights(
+			[base, { ...base, loadMode: "loaded" }],
+			[{ ...base, serverVersion: "0.9" }],
+		);
+		expect(comparison.matched).toHaveLength(1);
+		expect(comparison.matched[0].previous.serverVersion).toBe("0.9");
+		expect(comparison.fresh).toHaveLength(1);
+		expect(comparison.absent.length).toBe(comparison.matched.length - 1);
+	});
+});
+
 describe("production touch correlation (#6175)", () => {
 	it.each(["php", "expert", "cmake", "dockerfile-official"])(
 		"flushes each %s touch and matches its own lsp_touch_file subject",
@@ -872,6 +1167,7 @@ describe("production touch correlation (#6175)", () => {
 					confirmed(DIRTY),
 				],
 				trace: { events },
+				serverInfo: { name: "probe-ls", version: "1.2.3" },
 			});
 			expect(events).toEqual(
 				touchTexts.flatMap(() => ["flush", "touch", "flush"]),
@@ -887,6 +1183,8 @@ describe("production touch correlation (#6175)", () => {
 			for (const row of traces) {
 				expect(row).toMatchObject({
 					evidence: "observed",
+					serverName: "probe-ls",
+					serverVersion: "1.2.3",
 					confirmation: "confirmed",
 					primaryAnswered: true,
 					diagnosticsTimedOut: false,
@@ -900,6 +1198,7 @@ describe("production touch correlation (#6175)", () => {
 				expect(row.wireSends[0]).toMatchObject({
 					serverId: "stub",
 					wireOrdinal: traces.indexOf(row) + 1,
+					ordinalKind: "wire",
 					method: "textDocument/didChange",
 				});
 				expect(row.wireSends[0]).not.toHaveProperty("evidenceOrdinal");
@@ -950,6 +1249,7 @@ describe("production touch correlation (#6175)", () => {
 		"overflow",
 		"bad-timeout",
 		"bad-confirmation",
+		"timeout-no-reason",
 		"thrown",
 	])("keeps %s evidence inconclusive", async (mode) => {
 		const { text } = await runStubbedBudgets({
@@ -980,6 +1280,94 @@ describe("production touch correlation (#6175)", () => {
 		expect(text).toContain('"diagnosticsTimedOut":true');
 		expect(text).toContain('"stage":"diagnostics-wait"');
 		expect(text).toContain('"primaryAnswered":false');
+	});
+});
+
+describe("dirty-edit tail rows (#6175)", () => {
+	it("records 12-sample idle tail statistics for a tail fixture", async () => {
+		const tailFx = {
+			...MARKS_FX,
+			lang: "terraform",
+			serverHint: "terraform-ls",
+			tools: ["terraform-ls"],
+		};
+		const touches = [
+			confirmed(DIRTY),
+			confirmed([]),
+			confirmed([]),
+			confirmed(DIRTY),
+			...Array.from({ length: 12 }, () => confirmed(DIRTY)),
+		];
+		const { text } = await runStubbedBudgets({
+			fx: tailFx,
+			touches,
+			elapsed: [100, 100, 100],
+			dirtyTails: true,
+			dirtyTailSamples: 12,
+			dirtyTailElapsedSequence: Array.from({ length: 12 }, (_, i) => i + 1),
+			serverInfo: { name: "terraform-ls", version: "0.39.0" },
+		});
+		const rows = parseTouchMeasurementRows(text).dirtyTails;
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({
+			fixture: "terraform",
+			launch: "terraform-ls",
+			serverVersion: "0.39.0",
+			loadMode: "idle",
+			sampleConfig: dirtyTailSampleConfig(12),
+			expectedN: 12,
+			n: 12,
+			p50: 7,
+			p99: 12,
+			max: 12,
+			evidence: "observed",
+			inconclusiveReason: null,
+		});
+		expect(rows[0].samplesMs).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+	});
+	it("reads an unconfirmed tail sample as inconclusive", async () => {
+		const tailFx = {
+			...MARKS_FX,
+			lang: "dart",
+			serverHint: "dart language-server",
+		};
+		const touches = [
+			confirmed(DIRTY),
+			confirmed([]),
+			confirmed([]),
+			confirmed(DIRTY),
+			confirmed(DIRTY),
+			confirmed(DIRTY),
+			{ diags: [], confirmation: "unconfirmed" },
+		];
+		const { text } = await runStubbedBudgets({
+			fx: tailFx,
+			touches,
+			elapsed: [100, 100, 100],
+			dirtyTails: true,
+			dirtyTailSamples: 3,
+			dirtyTailElapsedSequence: [5, 6, 7],
+		});
+		const rows = parseTouchMeasurementRows(text).dirtyTails;
+		expect(rows).toHaveLength(1);
+		expect(rows[0].evidence).toBe("inconclusive");
+		expect(rows[0].inconclusiveReason).toBe("invalid-sample");
+		expect(rows[0].p50).toBeNull();
+	});
+	it("reads a server ceiling that skipped tail samples as inconclusive", async () => {
+		const tailFx = { ...MARKS_FX, lang: "typst", serverHint: "tinymist" };
+		const { text } = await runStubbedBudgets({
+			fx: tailFx,
+			touches: [confirmed(DIRTY)],
+			elapsed: [100, 100, 100],
+			dirtyTails: true,
+			dirtyTailSamples: 3,
+			serverCeilingMs: 0,
+		});
+		const rows = parseTouchMeasurementRows(text).dirtyTails;
+		expect(rows).toHaveLength(1);
+		expect(rows[0].evidence).toBe("inconclusive");
+		expect(rows[0].inconclusiveReason).toBe("server-ceiling");
 	});
 });
 
