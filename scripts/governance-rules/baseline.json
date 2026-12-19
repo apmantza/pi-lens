@@ -142,7 +142,7 @@
 			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
 		},
 		{
-			"signature": "turn-count-wait::tests/clients/observed-mutation-net.test.ts::c04f8878580f#0",
+			"signature": "turn-count-wait::tests/clients/observed-mutation-net.test.ts::5818990db194#0",
 			"head": "for (",
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
 		},

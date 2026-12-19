@@ -86,6 +86,9 @@ vi.mock("../clients/bootstrap.js", async () => {
 // "no live primary", the settled sweep's replay recorded nothing, and no turn
 // state was written. Recurrence: the #2465 case failed when it ran after the
 // #4535 case (CI shuffle seed 202).
+const sessionRuntime = vi.hoisted(() => ({
+	current: undefined as { projectRoot: string } | undefined,
+}));
 vi.mock("../clients/runtime-session.js", () => ({
 	handleSessionStart: async (deps: {
 		runtime: { projectRoot: string; resetForSession: () => void };
@@ -98,6 +101,7 @@ vi.mock("../clients/runtime-session.js", () => ({
 		deps.runtime.resetForSession();
 		resetAnalyzerBootstrapSessionState();
 		if (deps.ctxCwd) deps.runtime.projectRoot = deps.ctxCwd;
+		sessionRuntime.current = deps.runtime;
 	},
 }));
 // Isolates the sweep/refresh under test from the deferred autofix/format
@@ -150,11 +154,21 @@ import {
 	resetWorkspaceDiagnosticsCacheSession,
 	workspaceFileCreatedAtFor,
 } from "../clients/lsp/workspace-diagnostics-session.js";
-import { resetObservedMutationNet } from "../clients/observed-mutation.js";
+import {
+	flushLatencyLog,
+	getLatencyLogPath,
+} from "../clients/latency-logger.js";
+import {
+	resetObservedMutationNet,
+	runObservedSettledSweep,
+} from "../clients/observed-mutation.js";
+import { isRecordableProjectPath } from "../clients/file-utils.js";
 import { normalizeFilePath, normalizeMapKey } from "../clients/path-utils.js";
 import { _resetSessionLifecycleForTests } from "../clients/session-lifecycle.js";
 import { readChangesSince } from "../clients/project-changes.js";
 import { ReadGuard } from "../clients/read-guard.js";
+import { delayInside } from "./support/fault-injection.js";
+import { readNdjsonRows } from "./support/ndjson-rows.js";
 import { makeLspServiceDouble } from "./support/lsp-service-double.js";
 import { endTurn, readTarget, step } from "./support/pi-session-commit-gate.js";
 import { piSessionFixture, startPiSession } from "./support/pi-session.js";
@@ -299,7 +313,11 @@ describe("#4535 slice 3: the settled sweep publishes what it finds", () => {
 		resetWorkspaceDiagnosticsCacheSession(0);
 		resetLSPService();
 		const service = makeLspServiceDouble({
-			getOpenDocumentPaths: () => [normalizeMapKey(path.join(tmp, "swept.ts"))],
+			// #6354 shuffle seed 424: this factory survives resetLSPService.
+			// Match production's workspace scope instead of leaking this file
+			// into a later session's tracked window.
+			getOpenDocumentPaths: (cwd: string) =>
+				cwd === tmp ? [normalizeMapKey(path.join(tmp, "swept.ts"))] : [],
 			getTrackedContent: () => ({ hash: "the-bytes-the-server-holds" }),
 			resyncHeldPrimaries: async (
 				paths: readonly string[],
@@ -387,4 +405,117 @@ describe("#4535 slice 3: the settled sweep publishes what it finds", () => {
 			),
 		).toBe(change.at);
 	});
+});
+
+describe("#6213 the settled sweep skip record names unscanned files relative to the session root", () => {
+	let tmp: string;
+
+	beforeEach(() => {
+		tmp = project("sweep-6213-root");
+		resetObservedMutationNet();
+		_resetSessionLifecycleForTests();
+		replayedProducerEntries.length = 0;
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		resetObservedMutationNet();
+	});
+
+	it("names an unscanned file relative to a session root that differs from process.cwd()", async () => {
+		// RECURRENCE GUARDED: #6354 F1/F2/F3. The production caller passed no
+		// projectRoot, so the sweep's skip record resolved names against
+		// process.cwd(): a session running in a sibling worktree logged absolute
+		// paths (or paths prefixed with the main checkout) instead of the names
+		// relative to its own root.
+		const srcDir = path.join(tmp, "src");
+		fs.mkdirSync(srcDir, { recursive: true });
+		const filePath = path.join(srcDir, "target.ts");
+		fs.writeFileSync(filePath, "export const a = 1;\n");
+		expect(path.resolve(tmp)).not.toBe(path.resolve(process.cwd()));
+		const primaryRoot = project("sweep-6354-primary");
+		const primaryFile = path.join(primaryRoot, "primary.ts");
+		fs.writeFileSync(primaryFile, "export const primary = 1;\n");
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd: tmp,
+			flags: NO_READ_GUARD,
+			inlineFactory: async () => extension,
+			responses: [
+				step(readTarget(filePath)),
+				step(readTarget(primaryFile)),
+				endTurn(),
+				endTurn(),
+			],
+		});
+		await handle.prompt("read it");
+		// #6354 R4 F1: the settling session keeps its cwd while the shared
+		// coordinator holds the primary session's different root.
+		await runObservedSettledSweep({
+			turnIndex: 0,
+			projectRoot: primaryRoot,
+			getTrackedPaths: () => [primaryFile],
+			record: () => true,
+		});
+		fs.writeFileSync(primaryFile, "export const primary = 22;\n");
+		expect(sessionRuntime.current).toBeDefined();
+		sessionRuntime.current!.projectRoot = primaryRoot;
+		expect(sessionRuntime.current!.projectRoot).not.toBe(tmp);
+		const latencyLog = getLatencyLogPath();
+		await flushLatencyLog();
+		const offset = fs.existsSync(latencyLog) ? fs.statSync(latencyLog).size : 0;
+
+		const realStat = fs.promises.stat.bind(fs.promises);
+		const wanted = path.resolve(filePath);
+		const slowStat = vi.fn(
+			realStat as (...args: unknown[]) => Promise<fs.Stats>,
+		);
+		delayInside(slowStat, 450);
+		const stat = vi
+			.spyOn(fs.promises, "stat")
+			.mockImplementation(((...args: Parameters<typeof realStat>) =>
+				path.resolve(String(args[0])) === wanted
+					? slowStat(...args)
+					: realStat(...args)) as typeof fs.promises.stat);
+		const realRead = fs.promises.readFile.bind(fs.promises);
+		const targetReads: Array<Promise<unknown>> = [];
+		const read = vi.spyOn(fs.promises, "readFile").mockImplementation(((
+			...args: unknown[]
+		) => {
+			const result = (realRead as (...a: unknown[]) => Promise<unknown>)(
+				...args,
+			);
+			if (path.resolve(String(args[0])) === wanted) targetReads.push(result);
+			return result;
+		}) as typeof fs.promises.readFile);
+		await handle.prompt("anything new?");
+		expect(handle.errors).toEqual([]);
+		await Promise.allSettled(
+			slowStat.mock.results.map((result) => result.value),
+		);
+		await Promise.allSettled(targetReads);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		stat.mockRestore();
+		read.mockRestore();
+
+		await flushLatencyLog();
+		const readBack = readNdjsonRows(latencyLog, offset);
+		expect(readBack.skipped).toBe(0);
+		const records = readBack.rows.filter(
+			(row) => row.phase === "observed_sweep_skipped_budget",
+		);
+		expect(records).toHaveLength(1);
+		const metadata = records[0]?.metadata as
+			| Record<string, unknown>
+			| undefined;
+		expect(metadata?.unscannedFiles).toBe("src/target.ts");
+		const primary = await runObservedSettledSweep({
+			turnIndex: 3,
+			projectRoot: primaryRoot,
+			getTrackedPaths: () => [primaryFile],
+			isRecordable: (file) => isRecordableProjectPath(file, primaryRoot),
+			record: () => true,
+		});
+		expect(primary.drifted).toEqual([normalizeMapKey(primaryFile)]);
+	}, 30_000);
 });

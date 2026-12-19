@@ -22,7 +22,8 @@
  * product input. The bounds stay at their defaults: widening them is what hides
  * the defect (#5813's tests do, on purpose).
  */
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -31,6 +32,7 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
+import { isRecordableProjectPath } from "../../clients/file-utils.js";
 
 import {
 	_observedMutationStateForTests,
@@ -68,6 +70,15 @@ async function skipRecords(): Promise<Array<Record<string, unknown>>> {
 	return (await sinkReader.latencyRows()).filter(
 		(row) => row.phase === "observed_sweep_skipped_budget",
 	);
+}
+
+/** The project-relative unscanned names a skip record carries, if any. */
+function unscannedFilesOf(
+	record: Record<string, unknown> | undefined,
+): unknown {
+	const metadata = record?.metadata;
+	if (typeof metadata !== "object" || metadata === null) return undefined;
+	return (metadata as Record<string, unknown>).unscannedFiles;
 }
 
 /** Let a stalled inner scan run to its end: stat resolves, then it reads the file. */
@@ -109,6 +120,51 @@ afterEach(() => {
 });
 
 describe("#6213 settled sweep outcomes and what they commit", () => {
+	it("advances each sweep with slow synchronous recordability checks", async () => {
+		// RECURRENCE GUARDED: #6354 R5 F1. A 128-entry preflight exhausted
+		// the inner deadline before the first stat on the reported slow FS.
+		const env = setupTestEnvironment("pi-lens-6354-slow-recordability-");
+		try {
+			const tracked = Array.from({ length: 128 }, (_, i) => {
+				const file = path.join(env.tmpDir, `slow${i}.ts`);
+				fs.writeFileSync(file, SOURCE);
+				return file;
+			});
+			const realStatSync = fs.statSync;
+			let syncCalls = 0;
+			vi.spyOn(fs, "statSync").mockImplementation(((
+				...args: Parameters<typeof realStatSync>
+			) => {
+				if (String(args[0]).startsWith(env.tmpDir)) {
+					syncCalls += 1;
+					const end = performance.now() + 1;
+					while (performance.now() < end) {
+						/* reported 1ms sync FS cost */
+					}
+				}
+				return realStatSync(...args);
+			}) as typeof fs.statSync);
+			syncBuiltinESMExports();
+			for (let turnIndex = 0; turnIndex < 3; turnIndex += 1) {
+				const previous = _observedMutationStateForTests().sweepCursor;
+				const result = await runObservedSettledSweep({
+					turnIndex,
+					projectRoot: env.tmpDir,
+					getTrackedPaths: () => tracked,
+					record: sink().record,
+					isRecordable: (file) => isRecordableProjectPath(file, env.tmpDir),
+				});
+				expect(syncCalls).toBeGreaterThan(0);
+				expect(result.scanned).toBeGreaterThan(0);
+				expect(result.cursor).not.toBe(previous);
+			}
+		} finally {
+			vi.restoreAllMocks();
+			syncBuiltinESMExports();
+			env.cleanup();
+		}
+	});
+
 	it("reports a drift on the next sweep when the outer race timed out on its file", async () => {
 		// RECURRENCE GUARDED: #6213 (review of #6212, probe P2). One stat stalled past
 		// the 400 ms outer race; the late inner scan rebaselined the file and
@@ -119,6 +175,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			fs.writeFileSync(control, SOURCE);
 			const key = normalizeMapKey(path.resolve(control));
 			const base = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => [control],
 				record: sink().record,
@@ -136,6 +193,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realRead as typeof fs.promises.readFile);
 			delayInside(stat as never, 450);
 			const stalled = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => [control],
 				record: sink().record,
@@ -148,6 +206,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 
 			const next = sink();
 			const second = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: () => [control],
 				record: next.record,
@@ -157,6 +216,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect(next.entries.map((entry) => entry.filePath)).toEqual([key]);
 			// Delivered once: a third sweep sees a settled file.
 			const third = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 3,
 				getTrackedPaths: () => [control],
 				record: sink().record,
@@ -178,6 +238,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			fs.writeFileSync(first, SOURCE);
 			fs.writeFileSync(second, SOURCE);
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => [first, second],
 				record: sink().record,
@@ -193,6 +254,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realRead as typeof fs.promises.readFile);
 			delayInside(stat as never, 450);
 			const stalled = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => [first, second],
 				record: sink().record,
@@ -215,10 +277,176 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		}
 	});
 
-	it("names none before the scan starts, and never a file the project ignores", async () => {
+	it("names each unscanned file of a timed-out sweep relative to the project root", async () => {
+		// RECURRENCE GUARDED: #6213 bullet 2. The skip record named the stalled
+		// file and only a COUNT of unscanned files, so a reader could not tell
+		// which files the dropped pass never measured. The classified stalled file
+		// is named relative to the root; the untouched tail stays count-only.
+		const env = setupTestEnvironment("pi-lens-6213-unscanned-");
+		try {
+			const srcDir = path.join(env.tmpDir, "src");
+			fs.mkdirSync(srcDir);
+			const tracked = ["a", "b", "c"].map((name) => {
+				const file = path.join(srcDir, name + ".ts");
+				fs.writeFileSync(file, SOURCE);
+				return file;
+			});
+			await runObservedSettledSweep({
+				turnIndex: 0,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+				projectRoot: env.tmpDir,
+			});
+			const stat = stallPath(tracked[0], 450);
+			const stalled = await runObservedSettledSweep({
+				turnIndex: 1,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+				projectRoot: env.tmpDir,
+			});
+			await Promise.all(stat.mock.results.map((result) => result.value));
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			stat.mockRestore();
+			expect(stalled.reason).toBe("timeout");
+			const [record] = await skipRecords();
+			expect({
+				result: record?.result,
+				filePath: record?.filePath,
+				unscannedFiles: unscannedFilesOf(record),
+			}).toEqual({
+				result: "timeout unscanned:3",
+				filePath: normalizeMapKey(path.resolve(tracked[0])),
+				unscannedFiles: "src/a.ts, +2 not yet classified",
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("counts unclassified files without naming them", async () => {
+		// RECURRENCE GUARDED: #6213 bullet 2, #6354 R5. Only the stalled
+		// entry has been classified. The tail stays anonymous and bounded.
+		const env = setupTestEnvironment("pi-lens-6213-unscanned-cap-");
+		try {
+			const tracked = Array.from({ length: 8 }, (_, i) => {
+				const file = path.join(env.tmpDir, "u" + String(i) + ".ts");
+				fs.writeFileSync(file, SOURCE);
+				return file;
+			});
+			const stat = stallPath(tracked[0], 450);
+			const stalled = await runObservedSettledSweep({
+				turnIndex: 0,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+				projectRoot: env.tmpDir,
+			});
+			await Promise.all(stat.mock.results.map((result) => result.value));
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			stat.mockRestore();
+			expect(stalled.reason).toBe("timeout");
+			const [record] = await skipRecords();
+			expect(record?.result).toBe("timeout unscanned:8");
+			expect(unscannedFilesOf(record)).toBe("u0.ts, +7 not yet classified");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("does no recordability work after a timed-out window starts stat", async () => {
+		// RECURRENCE GUARDED: #6354 R4 F3. The 400ms timeout used to run
+		// another 128 filesystem-backed predicates synchronously after firing.
+		const env = setupTestEnvironment("pi-lens-6354-timeout-work-");
+		try {
+			const tracked = Array.from(
+				{ length: OBSERVED_SWEEP_STAT_WINDOW },
+				(_, i) => {
+					const file = path.join(env.tmpDir, `f${i}.ts`);
+					fs.writeFileSync(file, SOURCE);
+					return file;
+				},
+			);
+			let startedStat = false;
+			let postStatChecks = 0;
+			const realStat = fs.promises.stat.bind(fs.promises);
+			const slow = vi.fn(realStat as (...args: unknown[]) => Promise<fs.Stats>);
+			delayInside(slow, 450);
+			vi.spyOn(fs.promises, "stat").mockImplementation(((
+				...args: Parameters<typeof realStat>
+			) => {
+				if (String(args[0]) === tracked[0]) {
+					startedStat = true;
+					return slow(...args);
+				}
+				return realStat(...args);
+			}) as typeof fs.promises.stat);
+			const result = await runObservedSettledSweep({
+				turnIndex: 0,
+				projectRoot: env.tmpDir,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+				isRecordable: (file) => {
+					if (startedStat) postStatChecks += 1;
+					return isRecordableProjectPath(file, env.tmpDir);
+				},
+			});
+			// Snapshot before the losing scan resumes. Count expensive calls,
+			// rather than requiring a load-sensitive wall-clock threshold.
+			const checksAtTimeout = postStatChecks;
+			await Promise.all(slow.mock.results.map((entry) => entry.value));
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(result.reason).toBe("timeout");
+			expect(checksAtTimeout).toBe(0);
+			expect(unscannedFilesOf((await skipRecords())[0])).toBe(
+				"f0.ts, +127 not yet classified",
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("omits an ignored file from the unscanned names but keeps the recordable ones", async () => {
+		// RECURRENCE GUARDED: #6213 review F6, now for the unscanned list. A path
+		// the project ignores must not reach the log. Unvisited files stay
+		// anonymous because their recordability has not been decided.
+		const env = setupTestEnvironment("pi-lens-6213-unscanned-ignored-");
+		try {
+			const tracked = ["first", "secret", "third"].map((name) => {
+				const file = path.join(env.tmpDir, name + ".ts");
+				fs.writeFileSync(file, SOURCE);
+				return file;
+			});
+			const secretKey = normalizeMapKey(path.resolve(tracked[1]));
+			const stat = stallPath(tracked[0], 450);
+			const isRecordable = vi.fn(
+				(candidate: string) => candidate !== secretKey,
+			);
+			const stalled = await runObservedSettledSweep({
+				turnIndex: 0,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+				projectRoot: env.tmpDir,
+				isRecordable,
+			});
+			await Promise.all(stat.mock.results.map((result) => result.value));
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			stat.mockRestore();
+			expect(stalled.reason).toBe("timeout");
+			const [record] = await skipRecords();
+			expect(record?.result).toBe("timeout unscanned:3");
+			expect(unscannedFilesOf(record)).toBe("first.ts, +2 not yet classified");
+			expect(isRecordable).toHaveBeenCalledTimes(1);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("names none before the scan starts, and never stats or names a file the project ignores", async () => {
 		// RECURRENCE GUARDED: #6213 (review F6). A sweep aborted before its scan
 		// started has no file to name; the first cut named window files before
 		// `isRecordable`, so an ignored secret's path reached the latency log.
+		// #6354: the predicate now runs before a file is stat'ed, so an
+		// all-excluded window finishes without touching the files or writing a
+		// skip record.
 		const env = setupTestEnvironment("pi-lens-6213-names-");
 		try {
 			const tracked = Array.from({ length: 3 }, (_, i) => {
@@ -232,12 +460,15 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
+				projectRoot: env.tmpDir,
 				signal: early.signal,
 			});
 			expect(preAborted.reason).toBe("aborted");
-			expect((await skipRecords()).map((r) => [r.result, r.filePath])).toEqual([
+			const abortedRecords = await skipRecords();
+			expect(abortedRecords.map((r) => [r.result, r.filePath])).toEqual([
 				["aborted unscanned:0", ""],
 			]);
+			expect(unscannedFilesOf(abortedRecords[0])).toBeUndefined();
 
 			await sinkReader.clearBusRows();
 			const realStat = fs.promises.stat.bind(fs.promises);
@@ -249,14 +480,20 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
+				projectRoot: env.tmpDir,
 				isRecordable: () => false,
 			});
-			await Promise.all(stat.mock.results.map((result) => result.value));
+			expect(stalled.reason).toBeUndefined();
+			expect(stalled.scanned).toBe(0);
+			expect(
+				stat.mock.calls.filter((call) =>
+					tracked.some(
+						(file) => path.resolve(String(call[0])) === path.resolve(file),
+					),
+				),
+			).toEqual([]);
 			stat.mockRestore();
-			expect(stalled.reason).toBe("timeout");
-			expect((await skipRecords()).map((r) => [r.result, r.filePath])).toEqual([
-				["timeout unscanned:3", ""],
-			]);
+			expect(await skipRecords()).toEqual([]);
 		} finally {
 			env.cleanup();
 		}
@@ -282,6 +519,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realStat as typeof fs.promises.stat);
 			delayInside(stat as never, 450);
 			const stalled = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -310,6 +548,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				return file;
 			});
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -320,6 +559,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realStat as typeof fs.promises.stat);
 			delayInside(stat as never, 250);
 			const parked = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -337,6 +577,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				turnIndex: 2,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
+				projectRoot: env.tmpDir,
 			});
 			await Promise.all(wedged.mock.results.map((result) => result.value));
 			wedged.mockRestore();
@@ -344,6 +585,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const [record] = await skipRecords();
 			expect(record?.filePath).toBe(normalizeMapKey(path.resolve(tracked[1])));
 			expect(record?.result).toBe("timeout unscanned:3");
+			expect(unscannedFilesOf(record)).toBe("b.ts, +2 not yet classified");
 			// Past the stalled file b, not parked on it.
 			expect(_observedMutationStateForTests().sweepCursor).toBe(2);
 		} finally {
@@ -365,6 +607,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const tracked = [sibling, control];
 			const key = normalizeMapKey(path.resolve(control));
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -377,6 +620,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realStat as typeof fs.promises.stat);
 			delayInside(stat as never, 250);
 			const parked = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -388,6 +632,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect(await skipRecords()).toEqual([]);
 
 			const resumed = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -409,12 +654,14 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			fs.writeFileSync(file, SOURCE);
 			const tracked = [file, alias];
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
 			});
 			fs.writeFileSync(file, REWRITTEN);
 			const swept = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -438,6 +685,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const tracked = [first, second];
 			const key = normalizeMapKey(path.resolve(first));
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -455,6 +703,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				return realStat(...args);
 			}) as typeof fs.promises.stat);
 			const aborted = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -467,6 +716,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			await new Promise<void>((resolve) => setImmediate(resolve));
 
 			const resumed = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -495,6 +745,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			// reaches f0 (the stalled file) after 88 healthy files.
 			for (let pass = 0; pass < 4; pass += 1) {
 				await runObservedSettledSweep({
+					projectRoot: env.tmpDir,
 					turnIndex: pass,
 					getTrackedPaths: () => tracked,
 					record: sink().record,
@@ -507,6 +758,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const recorded = sink();
 			const sweep = (turnIndex: number) =>
 				runObservedSettledSweep({
+					projectRoot: env.tmpDir,
 					turnIndex,
 					getTrackedPaths: () => tracked,
 					record: recorded.record,
@@ -546,6 +798,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const tracked = [a, b, c];
 			const keyOf = (file: string) => normalizeMapKey(path.resolve(file));
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -560,6 +813,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realRead as typeof fs.promises.readFile);
 			const first = sink();
 			const timedOut = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: first.record,
@@ -585,6 +839,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 
 			const next = sink();
 			const second = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: () => tracked,
 				record: next.record,
@@ -608,6 +863,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			fs.writeFileSync(first, SOURCE);
 			fs.writeFileSync(second, SOURCE);
 			const failed = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => [first, second],
 				record: sink().record,
@@ -622,6 +878,62 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect((await skipRecords()).map((r) => [r.result, r.filePath])).toEqual([
 				["failed unscanned:2", ""],
 			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps a file outside the settling session root for the primary sweep to report", async () => {
+		// RECURRENCE GUARDED: #6354 (CodeRabbit PRRT_kwDORt8rec7GTLc). A secondary
+		// session whose root excludes a primary-root file restaged that file's
+		// baseline before `isRecordable` rejected it, so the primary sweep saw a
+		// settled baseline and missed the change.
+		const env = setupTestEnvironment("pi-lens-6354-roots-");
+		try {
+			const repo = path.join(env.tmpDir, "repo");
+			const other = path.join(env.tmpDir, "other");
+			fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+			fs.mkdirSync(other, { recursive: true });
+			const file = path.join(repo, "src", "target.ts");
+			fs.writeFileSync(file, SOURCE);
+			const key = normalizeMapKey(path.resolve(file));
+			const primary = (candidate: string) =>
+				isRecordableProjectPath(candidate, repo);
+			const secondary = (candidate: string) =>
+				isRecordableProjectPath(candidate, other);
+
+			const seed = await runObservedSettledSweep({
+				projectRoot: repo,
+				turnIndex: 0,
+				getTrackedPaths: () => [file],
+				isRecordable: primary,
+				record: sink().record,
+			});
+			expect(seed.scanned).toBe(1);
+
+			fs.writeFileSync(file, REWRITTEN);
+			const otherSink = sink();
+			const secondarySweep = await runObservedSettledSweep({
+				projectRoot: other,
+				turnIndex: 1,
+				getTrackedPaths: () => [file],
+				isRecordable: secondary,
+				record: otherSink.record,
+			});
+			expect(secondarySweep.drifted).toEqual([]);
+			expect(otherSink.entries).toEqual([]);
+
+			const primarySink = sink();
+			const swept = await runObservedSettledSweep({
+				projectRoot: repo,
+				turnIndex: 2,
+				getTrackedPaths: () => [file],
+				isRecordable: primary,
+				record: primarySink.record,
+			});
+			expect(swept.drifted).toEqual([key]);
+			expect(primarySink.entries.map((entry) => entry.filePath)).toEqual([key]);
+			expect(secondarySweep.scanned).toBe(0);
 		} finally {
 			env.cleanup();
 		}
