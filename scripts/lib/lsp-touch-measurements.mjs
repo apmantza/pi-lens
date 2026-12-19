@@ -255,6 +255,7 @@ function normalizeParsedRow(kind, row) {
 	if (kind === "trace") {
 		validated = classifyTouchTraceRow({
 			...row,
+			...identityFields(row),
 			ownCount: row.ownCount === undefined ? 1 : row.ownCount,
 		});
 		fields = [
@@ -269,6 +270,7 @@ function normalizeParsedRow(kind, row) {
 	} else {
 		validated = classifyDirtyTailRow({
 			...row,
+			...identityFields(row),
 			samples: Array.isArray(row.samplesMs)
 				? row.samplesMs.map((ms) => ({ ms, confirmed: true, found: true }))
 				: [],
@@ -357,9 +359,13 @@ export function carryNightKey(row) {
 
 export function compareCarryNights(currentRows = [], previousRows = []) {
 	const previousByKey = new Map();
+	const unkeyedPrevious = [];
 	for (const row of previousRows) {
 		const key = carryNightKey(row);
-		if (key === null) continue;
+		if (key === null) {
+			unkeyedPrevious.push(row);
+			continue;
+		}
 		if (!previousByKey.has(key)) previousByKey.set(key, []);
 		previousByKey.get(key).push(row);
 	}
@@ -377,6 +383,6 @@ export function compareCarryNights(currentRows = [], previousRows = []) {
 			prior.shift();
 		} else fresh.push(row);
 	}
-	const absent = [...previousByKey.values()].flat();
+	const absent = [...previousByKey.values()].flat().concat(unkeyedPrevious);
 	return { matched, fresh, absent };
 }
