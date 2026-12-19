@@ -16,6 +16,7 @@
  *      extends the window (`PI_LENS_LATE_AUX_REARM_TTL_MS`-tunable); past
  *      the TTL or with a dead client the pair drops.
  */
+// flake-shape: service-double — the external opengrep process publishes scripted out-of-order receipts; its evidence, service reader, and drain remain real.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -72,6 +73,8 @@ import {
 	type LSPDiagnostic,
 } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { LSPService } from "../../../clients/lsp/index.js";
+import { answerBacklogForPath } from "../../../clients/lsp/diagnostic-evidence.js";
 import { getStrategy } from "../../../clients/lsp/wait-policy/strategies.js";
 import { pathToFileURL } from "node:url";
 import { createMockState } from "./mock-client-state.js";
@@ -1334,6 +1337,106 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 
 	const V1 = `${Array.from({ length: 20 }, (_, i) => `const a${i} = ${i};`).join("\n")}\n`;
 	const V2 = "export const v = 2;\n";
+
+	it("6369: collects latest opengrep content after out-of-order versionless answers", async () => {
+		// Recurrence #6369: the old cachedFrom fixture bypasses the service's
+		// unattributed-answer gate, masking answered:0 in the real turn-end drain.
+		const env = setupTestEnvironment("pi-lens-late-aux-6369-");
+		const service = new LSPService(undefined, env.tmpDir);
+		try {
+			const sessionId = "late-aux-6369";
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "scanned.ts");
+			const key = normalizeMapKey(file);
+			const scanner = armOpengrep(env.tmpDir);
+			// The process double exposes the real handler's evidence and answer
+			// ledger. The service and turn-end admission decisions run unchanged.
+			const client = {
+				...scanner.client,
+				isAlive: () => true,
+				getAllDiagnostics: () =>
+					new Map([
+						[
+							key,
+							{
+								diags: scanner.state.evidence.pushDiagnostics.get(key) ?? [],
+								ts: scanner.state.evidence.pushDiagnosticTimestamps.get(key),
+							},
+						],
+					]),
+				getAnswerBacklogForPath: (target: string) =>
+					answerBacklogForPath(scanner.state, normalizeMapKey(target)),
+			};
+			const clients = (
+				service as unknown as {
+					state: { clients: Map<string, unknown> };
+				}
+			).state.clients;
+			clients.set(`opengrep:${normalizeMapKey(env.tmpDir)}`, client);
+			readCachedDiagnosticsForServers.mockImplementation(
+				service.readCachedDiagnosticsForServers.bind(service),
+			);
+			await touchAndMark(scanner, file, V1, Date.now() - 20_000);
+			await touchAndMark(scanner, file, V2, Date.now() - 10_000);
+			// Both real receipts arrive without a version, newest scan first.
+			scanner.publish(file, [diag(0, "6369 current finding")]);
+			scanner.publish(file, [diag(11, "6369 superseded finding")]);
+			expect(publicationCountsForPath(scanner.state, key)).toEqual({
+				sent: 2,
+				published: 2,
+			});
+			expect(answerBacklogForPath(scanner.state, key)).toEqual({
+				owedSends: 0,
+				unattributed: true,
+			});
+			expect(
+				await service.readCachedDiagnosticsForServers(
+					file,
+					new Set(["opengrep"]),
+				),
+			).toEqual(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							publishedAt: undefined,
+							progressActive: false,
+							publishPending: false,
+						},
+					],
+				]),
+			);
+			const first = await turnEnd(
+				runtime,
+				cacheManager,
+				env.tmpDir,
+				sessionId,
+				file,
+			);
+			expect(first.metadata).toMatchObject({
+				delivered: 0,
+				answered: 0,
+				backlogPending: 0,
+				rearmed: 1,
+			});
+			expect(first.content).not.toContain("6369 superseded finding");
+			// The redesigned collector must re-send the latest content after
+			// discarding the ambiguous burst; merely waiting cannot recover it.
+			// A non-blocking drain cannot deliver until that new scan answers.
+			expect(publicationCountsForPath(scanner.state, key).sent).toBe(3);
+		} finally {
+			// No child was spawned; remove the process double before teardown.
+			(
+				service as unknown as { state: { clients: Map<string, unknown> } }
+			).state.clients.clear();
+			await service.shutdown();
+			env.cleanup();
+		}
+	});
 
 	it("CLOSE-PUBLISH-SKIPPED: typos' close-triggered publish does not count as an owed scan, and a later real backlog publish still does (#3548)", async () => {
 		const scanner = armOpengrep("/project", "typos");
