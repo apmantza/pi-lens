@@ -329,8 +329,8 @@ export function startupModeFromEnvValue(
  */
 export function shouldForceFirstSessionQuick(input: {
 	env: NodeJS.ProcessEnv;
-	projectConfig?: PiLensProjectConfig;
-	globalConfig?: PiLensGlobalConfig;
+	projectConfig?: PiLensProjectConfig | undefined;
+	globalConfig?: PiLensGlobalConfig | undefined;
 }): boolean {
 	return (
 		input.env.PI_LENS_COLD_START_QUICK !== "0" &&

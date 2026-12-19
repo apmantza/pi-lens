@@ -1320,6 +1320,8 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/clients/source-filter-named-files.test.ts",
 			// #5308: walks scripts/ and clients/lsp/ for child-process spawn sites.
 			"tests/clients/dispatch/runners/run-outcome-ratchet.test.ts",
+			// #6008: walks the shipped runtime tree for test-only env reads.
+			"tests/config/test-env-seam-census.test.ts",
 		];
 		const testScanners = [
 			"tests/clients/flake-shape-ratchet.test.ts",
