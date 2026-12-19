@@ -111,7 +111,12 @@ const ROWS: Row[] = [
 		kind: "did-not-run",
 		passesPreFix: true,
 	},
-	{ site: "report-scan", fault: "signal", kind: "did-not-run" },
+	{
+		site: "report-scan",
+		fault: "signal",
+		kind: "did-not-run",
+		passesPreFix: true,
+	},
 	{
 		site: "report-scan",
 		fault: "spawnError",
