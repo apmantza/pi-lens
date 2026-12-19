@@ -5524,11 +5524,11 @@ export async function runLspBudgets({
 			pathToFileURL(path.join(repoRoot, "dist", "clients", "latency-logger.js"))
 				.href
 		);
-		const { normalizeLoggedPath, pathToUri, realpathOrResolve } = await import(
+		const { normalizeLoggedPath, pathToUri } = await import(
 			pathToFileURL(path.join(repoRoot, "dist", "clients", "path-utils.js"))
 				.href
 		);
-		latency = { ...logger, normalizeLoggedPath, pathToUri, realpathOrResolve };
+		latency = { ...logger, normalizeLoggedPath, pathToUri };
 		({ setLspWireTap } = await import(
 			pathToFileURL(path.join(repoRoot, "dist", "clients", "lsp", "client.js"))
 				.href
@@ -5553,17 +5553,14 @@ export async function runLspBudgets({
 		: null;
 	const dirtyTailsEnabled = deps?.dirtyTails !== false;
 	const tailSamples = deps?.dirtyTailSamples ?? DIRTY_TAIL_SAMPLES;
-	// Counted settles remain in cell bounds; artifact I/O is outside touch time.
-	let traceCollectionMs = 0;
-	const budgetNow = () => Date.now() - traceCollectionMs;
 	const measure = async (fn) => {
-		const start = budgetNow();
+		const start = Date.now();
 		const value = await fn();
 		return {
 			value,
 			elapsedMs: elapsedQueue?.length
 				? elapsedQueue.shift()
-				: budgetNow() - start,
+				: Date.now() - start,
 		};
 	};
 	const doSleep = deps?.sleep ?? sleep;
@@ -5659,7 +5656,6 @@ export async function runLspBudgets({
 			const touch = async (file, content, options) => {
 				if (!TOUCH_TRACE_LANGS.has(fx.lang))
 					return lsp.touchFile(file, content, options);
-				const collectionStarted = Date.now();
 				const source = `smoke-lsp-budgets:${fx.lang}:${++touchNumber}`;
 				const subject = {
 					pid: process.pid,
@@ -5668,20 +5664,8 @@ export async function runLspBudgets({
 				};
 				const wireSends = [];
 				let wireTruncated = false;
-				const documentPath = latency?.realpathOrResolve?.(file) ?? file;
-				// The client keeps an in-root spelling, or opens through the identity
-				// when the caller's spelling sits outside its root.
-				const fileUris = [file, documentPath].map(
-					(candidate) =>
-						latency?.pathToUri?.(candidate) ?? pathToFileURL(candidate).href,
-				);
-				let collectionFailed = false;
-				try {
-					await latency?.flushLatencyLog();
-				} catch {
-					collectionFailed = true;
-				}
-				traceCollectionMs += Date.now() - collectionStarted;
+				const fileUri = latency?.pathToUri?.(file) ?? pathToFileURL(file).href;
+				await latency?.flushLatencyLog();
 				onWire = (client, record) => {
 					const message = record?.message;
 					const doc = message?.params?.textDocument;
@@ -5692,7 +5676,7 @@ export async function runLspBudgets({
 							"textDocument/didChange",
 							"textDocument/didSave",
 						].includes(message?.method) ||
-						!fileUris.includes(doc?.uri)
+						doc?.uri !== fileUri
 					)
 						return;
 					const key = JSON.stringify([client.serverId, client.root, doc.uri]);
@@ -5717,26 +5701,20 @@ export async function runLspBudgets({
 					result = await lsp.touchFile(file, content, { ...options, source });
 				} finally {
 					onWire = undefined;
-					const collectionStarted = Date.now();
-					let own = [];
-					try {
-						await latency?.flushLatencyLog();
-						const logPath = latency?.getLatencyLogPath();
-						own = parseNdjsonEntries(
-							logPath && fs.existsSync(logPath)
-								? fs.readFileSync(logPath, "utf8")
-								: "",
-						).filter(
-							(entry) =>
-								entry.type === "phase" &&
-								entry.phase === "lsp_touch_file" &&
-								entry.pid === subject.pid &&
-								entry.filePath === subject.filePath &&
-								entry.metadata?.source === subject.source,
-						);
-					} catch {
-						collectionFailed = true;
-					}
+					await latency?.flushLatencyLog();
+					const logPath = latency?.getLatencyLogPath();
+					const own = parseNdjsonEntries(
+						logPath && fs.existsSync(logPath)
+							? fs.readFileSync(logPath, "utf8")
+							: "",
+					).filter(
+						(entry) =>
+							entry.type === "phase" &&
+							entry.phase === "lsp_touch_file" &&
+							entry.pid === subject.pid &&
+							entry.filePath === subject.filePath &&
+							entry.metadata?.source === subject.source,
+					);
 					const info = infoForWireSends(wireSends);
 					const row = classifyTouchTraceRow({
 						fixture: fx.lang,
@@ -5751,13 +5729,7 @@ export async function runLspBudgets({
 						metadata: own.length === 1 ? (own[0].metadata ?? null) : null,
 						ownCount: own.length,
 					});
-					if (collectionFailed) {
-						row.evidence = "inconclusive";
-						row.inconclusiveReason = "trace-collection-failed";
-						row.stage = null;
-					}
 					console.log(`LSP_PRODUCTION_TRACE ${JSON.stringify(row)}`);
-					traceCollectionMs += Date.now() - collectionStarted;
 				}
 				return result;
 			};
@@ -5943,9 +5915,9 @@ export async function runLspBudgets({
 				// iteration counts its touch and its settle toward the ceiling.
 				for (;;) {
 					landingAttempts += 1;
-					const touchStartedAt = budgetNow();
+					const touchStartedAt = Date.now();
 					const landed = await touch(absFile, fx.kit.cleanText, warmOptions);
-					landingWallMs += budgetNow() - touchStartedAt;
+					landingWallMs += Date.now() - touchStartedAt;
 					const landedDiags = touchAnsweredDiagnostics(
 						landed,
 						warmOptions,

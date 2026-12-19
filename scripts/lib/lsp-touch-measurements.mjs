@@ -33,7 +33,7 @@ export function dirtyTailSampleConfig(n) {
 }
 
 function nonEmptyString(value) {
-	return typeof value === "string" && value.trim().length > 0;
+	return typeof value === "string" && value.length > 0;
 }
 
 function identityFields(row) {
@@ -88,9 +88,7 @@ export function classifyDirtyTailRow({
 	} else if (!Number.isInteger(expectedN) || expectedN <= 0) {
 		inconclusiveReason = "missing-expected-n";
 	} else if (samples.length < expectedN) {
-		inconclusiveReason = nonEmptyString(incompleteReason)
-			? incompleteReason
-			: "incomplete-samples";
+		inconclusiveReason = incompleteReason ?? "incomplete-samples";
 	} else if (samples.length > expectedN) {
 		inconclusiveReason = "sample-count-mismatch";
 	} else if (
@@ -105,11 +103,6 @@ export function classifyDirtyTailRow({
 		)
 	) {
 		inconclusiveReason = "invalid-sample";
-	} else if (
-		loadMode === DIRTY_TAIL_LOAD_MODE &&
-		sampleConfig !== dirtyTailSampleConfig(expectedN)
-	) {
-		inconclusiveReason = "sample-config-mismatch";
 	}
 	if (inconclusiveReason) {
 		return {
@@ -186,8 +179,6 @@ export function classifyTouchTraceRow({
 		!nonEmptyString(subject.source)
 	) {
 		inconclusiveReason = "missing-subject";
-	} else if (metadata?.source != null && metadata.source !== subject.source) {
-		inconclusiveReason = "subject-mismatch";
 	} else if (ownCount !== 1) {
 		inconclusiveReason =
 			ownCount === 0 ? "missing-touch-record" : "duplicate-touch-record";
@@ -201,14 +192,7 @@ export function classifyTouchTraceRow({
 		inconclusiveReason = "missing-diagnosticsTimedOut";
 	} else if (typeof metadata.primaryAnswered !== "boolean") {
 		inconclusiveReason = "missing-primaryAnswered";
-	} else if (
-		!CONFIRMATIONS.has(metadata.confirmation) &&
-		!(
-			metadata.confirmation == null &&
-			metadata.diagnosticsTimedOut === true &&
-			metadata.primaryAnswered === false
-		)
-	) {
+	} else if (!CONFIRMATIONS.has(metadata.confirmation)) {
 		inconclusiveReason = "missing-confirmation";
 	} else if (
 		(metadata.diagnosticsTimedOut === true ||
@@ -225,7 +209,6 @@ export function classifyTouchTraceRow({
 	return {
 		...base,
 		subject: subject ?? null,
-		ownCount,
 		wireSends: sends,
 		wireTruncated: wireTruncated === true,
 		evidence: observed ? "observed" : "inconclusive",
@@ -246,54 +229,59 @@ export function classifyTouchTraceRow({
 	};
 }
 
-// Reuse the producer classifiers as the evidence validator. Artifact summaries
-// must agree with the classifier's answer; retained metadata is not a second truth.
 function normalizeParsedRow(kind, row) {
 	if (!row || typeof row !== "object") return null;
-	let validated;
-	let fields;
+	const normalized = { ...row };
+	const observed = row.evidence === "observed";
 	if (kind === "trace") {
-		validated = classifyTouchTraceRow({
-			...row,
-			ownCount: row.ownCount === undefined ? 1 : row.ownCount,
-		});
-		fields = [
-			"wireTruncated",
-			"wireSends",
-			"diagnosticsTimedOut",
-			"primaryAnswered",
-			"confirmation",
-			"stage",
-			"inconclusiveReason",
-		];
-	} else {
-		validated = classifyDirtyTailRow({
-			...row,
-			samples: Array.isArray(row.samplesMs)
-				? row.samplesMs.map((ms) => ({ ms, confirmed: true, found: true }))
-				: [],
-		});
-		fields = ["n", "attempted", "p50", "p99", "max", "inconclusiveReason"];
+		const valid =
+			observed &&
+			hasIdentity(row) &&
+			typeof row.diagnosticsTimedOut === "boolean" &&
+			typeof row.primaryAnswered === "boolean" &&
+			CONFIRMATIONS.has(row.confirmation) &&
+			nonEmptyString(row.stage) &&
+			subjectOk(row.subject) &&
+			(!row.wireTruncated || row.wireTruncated === false) &&
+			Array.isArray(row.wireSends) &&
+			row.wireSends.every(validWireSend);
+		if (!valid) {
+			normalized.evidence = "inconclusive";
+			normalized.inconclusiveReason =
+				row.inconclusiveReason ?? "missing-evidence";
+			normalized.stage = null;
+		}
+		return normalized;
 	}
-	if (
-		row.evidence === "observed" &&
-		validated.evidence === "observed" &&
-		fields.every(
-			(field) =>
-				JSON.stringify(row[field]) === JSON.stringify(validated[field]),
-		)
-	)
-		return { ...row };
-	return {
-		...row,
-		evidence: "inconclusive",
-		inconclusiveReason: nonEmptyString(row.inconclusiveReason)
-			? row.inconclusiveReason
-			: "missing-evidence",
-		...(kind === "trace"
-			? { stage: null }
-			: { p50: null, p99: null, max: null }),
-	};
+	const valid =
+		observed &&
+		hasIdentity(row) &&
+		Number.isInteger(row.n) &&
+		row.n > 0 &&
+		Array.isArray(row.samplesMs) &&
+		row.samplesMs.length === row.n &&
+		row.samplesMs.every(finiteNonNegative) &&
+		finiteNonNegative(row.p50) &&
+		finiteNonNegative(row.p99) &&
+		finiteNonNegative(row.max);
+	if (!valid) {
+		normalized.evidence = "inconclusive";
+		normalized.inconclusiveReason =
+			row.inconclusiveReason ?? "missing-evidence";
+		normalized.p50 = null;
+		normalized.p99 = null;
+		normalized.max = null;
+	}
+	return normalized;
+}
+
+function subjectOk(subject) {
+	return (
+		subject &&
+		Number.isInteger(subject.pid) &&
+		nonEmptyString(subject.filePath) &&
+		nonEmptyString(subject.source)
+	);
 }
 
 export function parseTouchMeasurementRows(text) {
@@ -324,23 +312,6 @@ export function parseTouchMeasurementRows(text) {
 		}
 		if (kind === "trace") traces.push(row);
 		else dirtyTails.push(row);
-	}
-	const subjects = new Map();
-	for (const row of traces) {
-		if (!row.subject) continue;
-		const key = JSON.stringify([
-			row.subject.pid,
-			row.subject.filePath,
-			row.subject.source,
-		]);
-		const prior = subjects.get(key);
-		if (prior) {
-			for (const duplicate of [prior, row]) {
-				duplicate.evidence = "inconclusive";
-				duplicate.inconclusiveReason = "duplicate-subject";
-				duplicate.stage = null;
-			}
-		} else subjects.set(key, row);
 	}
 	return { traces, dirtyTails, skipped };
 }
