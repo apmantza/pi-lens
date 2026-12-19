@@ -10,7 +10,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { getAstGrepRuleSources } from "../sgconfig.js";
+import { getBundledAstGrepRuleSources } from "../sgconfig.js";
 import type { Diagnostic } from "./types.js";
 
 /** Derive language tags from shipped rule filenames, rather than a list. */
@@ -36,8 +36,9 @@ export function deriveRuleIdLanguageSuffixes(ruleRoot: string): Set<string> {
 	return suffixes;
 }
 
-const bundledCodeRabbitRules = getAstGrepRuleSources().find(
-	(source) => source.origin === "bundled" && source.tier === "secondary",
+const bundledCodeRabbitRules = getBundledAstGrepRuleSources().find(
+	(source) =>
+		source.exists && source.origin === "bundled" && source.tier === "secondary",
 );
 const RULE_ID_LANGUAGE_SUFFIXES = new Set(["js"]);
 if (bundledCodeRabbitRules) {

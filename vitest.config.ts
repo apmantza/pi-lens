@@ -578,6 +578,7 @@ export const wallClockBudgetInclude = [
 	// #4148: a 199K-blank-line rule is a real event-loop occupancy witness for
 	// validateRule's synchronous language extraction, so it runs serialized.
 	"tests/clients/ast-grep-rule-regex-budget.test.ts",
+	"tests/clients/ast-grep-rule-sources.test.ts",
 	// #5545: the scan-root exclude defect lives in how the real `ast-grep` CLI
 	// relativizes candidates, so the witness is a real spawn per cell (flake-shape
 	// admission); the file pins its own match lists, which bounds the cost.

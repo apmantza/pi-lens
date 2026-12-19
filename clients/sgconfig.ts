@@ -21,6 +21,9 @@ export interface AstGrepRuleSource {
 	dir: string;
 	origin: "project" | "user" | "bundled";
 	tier: "primary" | "secondary";
+	/** Whether the candidate directory exists; health checks keep absent
+	 * candidates so they can distinguish absent from unreadable. */
+	exists: boolean;
 }
 
 interface RuleDocument {
@@ -55,17 +58,54 @@ export function findLocalSgconfig(startDir: string): string | undefined {
 	return findLocalToolConfig(startDir, SGCONFIG_NAMES);
 }
 
+function bundledRuleCandidates(): Omit<AstGrepRuleSource, "exists">[] {
+	const packageRoot = resolvePackagePath(import.meta.url);
+	return [
+		{
+			dir: path.join(packageRoot, "rules", "ast-grep-rules", "rules"),
+			origin: "bundled",
+			tier: "primary",
+		},
+		{
+			dir: path.join(
+				packageRoot,
+				"rules",
+				"ast-grep-rules",
+				"coderabbit",
+				"rules",
+			),
+			origin: "bundled",
+			tier: "secondary",
+		},
+	];
+}
+
+function resolveRuleSourceCandidates(
+	candidates: Omit<AstGrepRuleSource, "exists">[],
+): AstGrepRuleSource[] {
+	const seen = new Set<string>();
+	const resolved: AstGrepRuleSource[] = [];
+	for (const source of candidates) {
+		const key = realpathOrResolve(source.dir);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		resolved.push({ ...source, exists: fs.existsSync(source.dir) });
+	}
+	return resolved;
+}
+
 /**
  * Rule sources in the precedence order shared by raw ast-grep/LSP and NAPI:
  * project primary, project secondary, user primary, user secondary, bundled
- * primary, bundled secondary.
+ * primary, bundled secondary. Cross-origin realpath deduplication keeps the
+ * first record for load-time precedence.
  */
 export function getAstGrepRuleSources(
 	projectRoot = process.cwd(),
 ): AstGrepRuleSource[] {
 	const root = path.resolve(projectRoot || process.cwd());
 	const packageRoot = resolvePackagePath(import.meta.url);
-	const candidates: AstGrepRuleSource[] = [];
+	const candidates: Omit<AstGrepRuleSource, "exists">[] = [];
 
 	if (realpathOrResolve(root) !== realpathOrResolve(packageRoot)) {
 		candidates.push(
@@ -97,55 +137,51 @@ export function getAstGrepRuleSources(
 		);
 	}
 
-	candidates.push(
-		{
-			dir: path.join(packageRoot, "rules", "ast-grep-rules", "rules"),
-			origin: "bundled",
-			tier: "primary",
-		},
-		{
-			dir: path.join(
-				packageRoot,
-				"rules",
-				"ast-grep-rules",
-				"coderabbit",
-				"rules",
-			),
-			origin: "bundled",
-			tier: "secondary",
-		},
-	);
-
-	const seen = new Set<string>();
-	return candidates.filter((source) => {
-		if (!fs.existsSync(source.dir)) return false;
-		const key = realpathOrResolve(source.dir);
-		if (seen.has(key)) return false;
-		seen.add(key);
-		return true;
-	});
+	candidates.push(...bundledRuleCandidates());
+	return resolveRuleSourceCandidates(candidates);
 }
 
-function findYamlFiles(dir: string): string[] {
+/**
+ * Bundled rule sources in owner precedence, deduplicated only against each
+ * other. Health reports the package's own rule directories even when a user
+ * or project rule path aliases one of them and cross-origin dedup leaves only
+ * the aliasing record (#6397 C6.1).
+ */
+export function getBundledAstGrepRuleSources(): AstGrepRuleSource[] {
+	return resolveRuleSourceCandidates(bundledRuleCandidates());
+}
+
+function findYamlFiles(
+	dir: string,
+	onReadError?: (error: NodeJS.ErrnoException) => void,
+): string[] {
 	const files: string[] = [];
 	let entries: fs.Dirent[];
 	try {
 		entries = fs
 			.readdirSync(dir, { withFileTypes: true })
 			.sort((a, b) => a.name.localeCompare(b.name));
-	} catch {
+	} catch (error) {
+		// none: a receiver decides (snapshot keeps readable files; health and rule
+		// descriptions get the throw and classify the directory unreadable).
+		if (!onReadError) throw error;
+		onReadError(error as NodeJS.ErrnoException);
 		return files;
 	}
 	for (const entry of entries) {
 		const full = path.join(dir, entry.name);
 		if (entry.isDirectory()) {
-			files.push(...findYamlFiles(full));
+			files.push(...findYamlFiles(full, onReadError));
 		} else if (entry.isFile() && /\.ya?ml$/i.test(entry.name)) {
 			files.push(full);
 		}
 	}
 	return files;
 }
+
+/** The rule-source owner's recursive YAML walk, shared with rule descriptions
+ * and their health check (#6385 F3). */
+export { findYamlFiles as listAstGrepRuleFiles };
 
 function parseRuleId(raw: string): string | undefined {
 	const scalar = raw.match(/^id:\s*(.*?)\s*$/m)?.[1]; // NOSONAR S8786: one line of a rule YAML file, bounded only by the file size; quadratic on a long blank run (#6253)
@@ -188,7 +224,7 @@ function snapshotRuleSource(source: AstGrepRuleSource): RuleSourceSnapshot {
 
 	const hash = createHash("sha256");
 	const files: RuleSourceSnapshot["files"] = [];
-	for (const file of findYamlFiles(source.dir)) {
+	for (const file of findYamlFiles(source.dir, () => {})) {
 		const relativePath = path.relative(source.dir, file);
 		hash.update(relativePath);
 		hash.update("\0");
@@ -265,7 +301,9 @@ export function getAstGrepRuleFingerprint(
 		root,
 		(fingerprintRoot) =>
 			sourceFingerprint(
-				getAstGrepRuleSources(fingerprintRoot).map(snapshotRuleSource),
+				getAstGrepRuleSources(fingerprintRoot)
+					.filter((source) => source.exists)
+					.map(snapshotRuleSource),
 			),
 		options.force,
 	);
@@ -345,7 +383,9 @@ export function resolveBaselineSgconfig(
 		return cached.path;
 	}
 
-	const sources = getAstGrepRuleSources(root).map(snapshotRuleSource);
+	const sources = getAstGrepRuleSources(root)
+		.filter((source) => source.exists)
+		.map(snapshotRuleSource);
 	if (sources.length === 0) return undefined;
 
 	const dir = path.join(scannerReportParentDir(), "pi-lens-ast-grep");

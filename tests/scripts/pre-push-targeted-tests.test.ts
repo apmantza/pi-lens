@@ -1334,6 +1334,9 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/config/process-table-seam.test.ts",
 			"tests/config/sync-child-process-timeout.test.ts",
 			"tests/host-sdk-type-only.test.ts",
+			// #6385: walks clients/, tools/ and scripts/lib/astgrep-self-scan.mjs for
+			// private ast-grep rule-directory layouts.
+			"tests/clients/ast-grep-rule-sources.test.ts",
 			// #6370 r2 (F1): remaining broad production-root scanners unexempted.
 			"tests/clients/bus-producer-coverage.test.ts",
 			"tests/clients/config-diagnostic-codes.test.ts",

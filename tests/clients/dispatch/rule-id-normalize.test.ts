@@ -11,13 +11,122 @@
  * silently drop protection across the three surfaces. These tests probe
  * the contract the matcher guarantees.
  */
-import { describe, expect, it } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	deriveRuleIdLanguageSuffixes,
 	normalizeRuleId,
 } from "../../../clients/dispatch/rule-id-normalize.js";
+import { getBundledAstGrepRuleSources } from "../../../clients/sgconfig.js";
+import { removeTempDirSync } from "../test-utils.js";
 
 const CODERABBIT_RULES_DIR = "rules/ast-grep-rules/coderabbit/rules";
+
+type RulePathAlias =
+	| "none"
+	| "user-both"
+	| "user-secondary-only"
+	| "project-both";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	for (const dir of tempDirs.splice(0)) {
+		removeTempDirSync(dir);
+	}
+});
+
+function bundledRuleDirs(): { primary: string; secondary: string } {
+	const bundled = getBundledAstGrepRuleSources();
+	const primary = bundled.find(
+		(source) => source.exists && source.tier === "primary",
+	);
+	const secondary = bundled.find(
+		(source) => source.exists && source.tier === "secondary",
+	);
+	expect(primary).toBeDefined();
+	expect(secondary).toBeDefined();
+	return { primary: primary!.dir, secondary: secondary!.dir };
+}
+
+async function freshNormalizeRuleId(
+	alias: RulePathAlias,
+): Promise<(ruleId: string) => string> {
+	const project = fs.mkdtempSync(
+		path.join(os.tmpdir(), "pi-lens-rule-id-alias-project-"),
+	);
+	const userHome = fs.mkdtempSync(
+		path.join(os.tmpdir(), "pi-lens-rule-id-alias-home-"),
+	);
+	tempDirs.push(project, userHome);
+	const previousHome = process.env.PI_LENS_HOME;
+	process.env.PI_LENS_HOME = userHome;
+	const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(project);
+	try {
+		const { primary, secondary } = bundledRuleDirs();
+		const linkType = process.platform === "win32" ? "junction" : "dir";
+		const link = (target: string, at: string): void => {
+			fs.mkdirSync(path.dirname(at), { recursive: true });
+			fs.symlinkSync(target, at, linkType);
+		};
+		const userPaths = {
+			primary: path.join(userHome, "rules", "ast-grep-rules", "rules"),
+			secondary: path.join(
+				userHome,
+				"rules",
+				"ast-grep-rules",
+				"coderabbit",
+				"rules",
+			),
+		};
+		const projectPaths = {
+			primary: path.join(project, "rules", "ast-grep-rules", "rules"),
+			secondary: path.join(
+				project,
+				"rules",
+				"ast-grep-rules",
+				"coderabbit",
+				"rules",
+			),
+		};
+		if (alias === "user-both") {
+			link(primary, userPaths.primary);
+			link(secondary, userPaths.secondary);
+		} else if (alias === "user-secondary-only") {
+			link(secondary, userPaths.secondary);
+		} else if (alias === "project-both") {
+			link(primary, projectPaths.primary);
+			link(secondary, projectPaths.secondary);
+		}
+		// RULE_ID_LANGUAGE_SUFFIXES is derived at module init, so each alias
+		// case needs a fresh evaluation under its own env and cwd.
+		vi.resetModules();
+		const mod = await import("../../../clients/dispatch/rule-id-normalize.js");
+		return mod.normalizeRuleId;
+	} finally {
+		cwdSpy.mockRestore();
+		if (previousHome === undefined) delete process.env.PI_LENS_HOME;
+		else process.env.PI_LENS_HOME = previousHome;
+	}
+}
+
+function expectBundledSuffixesStrip(
+	normalize: (ruleId: string) => string,
+): void {
+	const { secondary } = bundledRuleDirs();
+	const suffixes = deriveRuleIdLanguageSuffixes(secondary);
+	expect(suffixes.size).toBeGreaterThan(1);
+	expect(suffixes.has("go")).toBe(true);
+	for (const suffix of suffixes) {
+		expect(normalize(`ast-grep:rule-${suffix}`)).toBe("rule");
+	}
+	expect(normalize("ast-grep:missing-ssl-minversion-go")).toBe(
+		"missing-ssl-minversion",
+	);
+}
 
 describe("rule-id-normalize", () => {
 	it("strips the ast-grep: prefix", () => {
@@ -118,5 +227,25 @@ describe("rule-id-normalize", () => {
 		// module's doc comment and docs/globalconfig.md.
 		expect(normalizeRuleId("prefer-js")).toBe(normalizeRuleId("prefer"));
 		expect(normalizeRuleId("prefer-js")).toBe("prefer");
+	});
+});
+
+describe("rule-id-normalize — bundled suffix lookup under rule-path aliases (#6397 C6.2)", () => {
+	it("strips every bundled CodeRabbit language suffix when both user rule paths alias the package paths", async () => {
+		expectBundledSuffixesStrip(await freshNormalizeRuleId("user-both"));
+	});
+
+	it("strips every bundled CodeRabbit language suffix when only the user secondary rule path aliases the package secondary", async () => {
+		expectBundledSuffixesStrip(
+			await freshNormalizeRuleId("user-secondary-only"),
+		);
+	});
+
+	it("strips every bundled CodeRabbit language suffix when both project rule paths alias the package paths", async () => {
+		expectBundledSuffixesStrip(await freshNormalizeRuleId("project-both"));
+	});
+
+	it("strips every bundled CodeRabbit language suffix with no rule-path alias (control)", async () => {
+		expectBundledSuffixesStrip(await freshNormalizeRuleId("none"));
 	});
 });

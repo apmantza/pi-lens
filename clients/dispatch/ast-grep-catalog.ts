@@ -79,6 +79,7 @@ export function buildEffectiveAstGrepCatalog(
 	const sources: AstGrepCatalogSource[] = [];
 	const effectiveRules = new Map<string, AstGrepCatalogEntry>();
 	for (const source of getAstGrepRuleSources(root)) {
+		if (!source.exists) continue;
 		const rules =
 			source.origin === "project"
 				? loadYamlRulesFresh(source.dir)

@@ -318,6 +318,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	"tests/config/process-table-seam.test.ts",
 	"tests/config/sync-child-process-timeout.test.ts",
 	"tests/host-sdk-type-only.test.ts",
+	// #6385: walks clients/, tools/ and scripts/lib/astgrep-self-scan.mjs for
+	// private ast-grep rule-directory layouts; a production change can red it.
+	"tests/clients/ast-grep-rule-sources.test.ts",
 	// #6370 r2 (F1): the remaining broad production-root scanners previously
 	// exempted on the same false "not a production population scan" reason.
 	// Six walk production trees only; the four both-tree scanners are also in
