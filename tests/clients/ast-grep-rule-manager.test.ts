@@ -301,7 +301,7 @@ describe("checkAstGrepRulesHealth", () => {
 		});
 	});
 
-	it("logs one failure when a nested rule directory is unreadable", () => {
+	it("logs one failure and keeps readable and bundled descriptions when a nested directory is unreadable", () => {
 		const root = freshRuleDir();
 		const home = freshRuleDir();
 		const previous = process.env.PI_LENS_HOME;
@@ -330,11 +330,29 @@ describe("checkAstGrepRulesHealth", () => {
 				),
 				"hidden",
 			);
+			const secondNested = path.join(
+				root,
+				"rules",
+				"ast-grep-rules",
+				"rules",
+				"python",
+			);
+			writeYaml(
+				root,
+				path.join(
+					"rules",
+					"ast-grep-rules",
+					"rules",
+					"python",
+					"hidden-python.yml",
+				),
+				"hidden-python",
+			);
 			vi.mocked(fs.readdirSync).mockImplementation(((
 				dirPath: fs.PathLike,
 				options?: unknown,
 			) => {
-				if (String(dirPath) === nested) {
+				if (String(dirPath) === nested || String(dirPath) === secondNested) {
 					throw Object.assign(new Error("permission denied"), {
 						code: "EACCES",
 					});
@@ -351,7 +369,10 @@ describe("checkAstGrepRulesHealth", () => {
 					line.startsWith("Failed to load rule descriptions"),
 				),
 			).toHaveLength(1);
+			expect(loaded.has("ok")).toBe(true);
 			expect(loaded.has("hidden")).toBe(false);
+			expect(loaded.has("hidden-python")).toBe(false);
+			expect(loaded.has("advisory-registry-subset")).toBe(true);
 		} finally {
 			if (previous === undefined) delete process.env.PI_LENS_HOME;
 			else process.env.PI_LENS_HOME = previous;

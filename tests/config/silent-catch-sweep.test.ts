@@ -178,10 +178,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :486, :596, :632, :637, :684
 	"clients/ast-grep-rule-manager.ts": {
-		silent: 2,
-		sites: "e81ef0fc80513ae8",
+		silent: 1,
+		sites: "54a08f6d72aa7d4b",
 		reason: PRE_RULE,
-	}, // :29, :91 (3 -> 2, #6385: the removed private-layout probe dropped one handler)
+	}, // :32 (2 -> 1, #6385: loadRuleDescriptions logs once through logFailure)
 	"clients/atomic-write-staging.ts": {
 		silent: 4,
 		sites: "bb106e5526ae98ce",

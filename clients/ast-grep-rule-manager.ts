@@ -76,9 +76,15 @@ export class AstGrepRuleManager {
 			return descriptions;
 		}
 
+		let failureLogged = false;
+		const logFailure = (error: NodeJS.ErrnoException) => {
+			if (failureLogged) return;
+			failureLogged = true;
+			this.log(`Failed to load rule descriptions: ${error.message}`);
+		};
 		try {
 			for (const resolvedPath of rulesPaths) {
-				const files = listAstGrepRuleFiles(resolvedPath);
+				const files = listAstGrepRuleFiles(resolvedPath, logFailure);
 				this.log(
 					`Loaded ${files.length} rule descriptions from ${resolvedPath}`,
 				);
@@ -90,7 +96,7 @@ export class AstGrepRuleManager {
 				}
 			}
 		} catch (err: any) {
-			this.log(`Failed to load rule descriptions: ${err.message}`);
+			logFailure(err);
 		}
 
 		this.ruleDescriptions = descriptions;
