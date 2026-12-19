@@ -668,6 +668,11 @@ export function trackConnectionRequests(
 	connection: { sendRequest: (...args: any[]) => any },
 	trackSend: <T>(method: string, run: () => T) => T,
 ): void;
+export function sendPullWithinBound(input: {
+	checkpoint: () => void;
+	sendRequest: () => Promise<unknown>;
+	ms: number;
+}): Promise<void>;
 export function settleWithin(
 	promise: Promise<unknown>,
 	ms: number,

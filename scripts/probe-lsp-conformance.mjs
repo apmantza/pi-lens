@@ -92,6 +92,7 @@ import {
 	saveKind,
 	sendPlan,
 	serverFlags,
+	sendPullWithinBound,
 	setConformanceIdleEvictEnv,
 	serverRuleRows,
 	settleWithin,
@@ -567,14 +568,14 @@ async function probeFixture(fx, entry, bound) {
 				),
 			messages: pullMessages,
 			sendPull: async (pullUri) => {
-				await settleWithin(
-					connection
-						.sendRequest("textDocument/diagnostic", {
+				await sendPullWithinBound({
+					checkpoint: bound.checkpoint,
+					sendRequest: () =>
+						connection.sendRequest("textDocument/diagnostic", {
 							textDocument: { uri: pullUri },
-						})
-						.catch(() => {}),
-					PULL_MS,
-				);
+						}),
+					ms: PULL_MS,
+				});
 			},
 		});
 		const incremental = syncKind(declared) === "incremental";

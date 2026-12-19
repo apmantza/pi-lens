@@ -1419,10 +1419,10 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 17 so earlier S3 evidence is never carried forward", () => {
-		expect(MATRIX_SCHEMA).toBe(17);
+	it("bumps the schema to 18 so earlier S3 evidence is never carried forward", () => {
+		expect(MATRIX_SCHEMA).toBe(18);
 		const today = night("yes");
-		for (const schema of [10, 11, 12, 13, 14, 15, 16])
+		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17])
 			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
@@ -9410,7 +9410,6 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 	it("keeps an unchanged pull report whose ids do not match the prior validated full report inconclusive (N1)", () => {
 		for (const [previousResultId, resultId] of [
 			["WRONG-ID", "WRONG-ID"],
-			["r1", "WRONG-ID"],
 			["WRONG-ID", "r1"],
 		]) {
 			const rows: WireRow[] = [
@@ -9678,6 +9677,447 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		expect(source).toMatch(
 			/pullsAfter !== false[\s\S]*pullProbe\.repullOnRefresh/,
 		);
+	});
+
+	it("R12 GJ5YL repulls a refresh that arrives during an in-flight repull and tags it", async () => {
+		const sourceRows: WireRow[] = [wireRefresh(1, 9)];
+		const records: Array<{
+			type: string;
+			message: Record<string, unknown>;
+			refreshOccurrence?: number;
+		}> = [];
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const probe = createPullProbe({
+			capabilities: PULL_CAPS,
+			rows: () => [...sourceRows],
+			messages: () => records,
+			sendPull: async () => {
+				records.push({
+					type: "send-request",
+					message: {
+						jsonrpc: "2.0",
+						id: records.length + 1,
+						method: "textDocument/diagnostic",
+						params: { textDocument: { uri: DOC } },
+					},
+				});
+				if (records.length === 1) {
+					sourceRows.push(wireRefresh(2, 10));
+					await gate;
+				}
+			},
+		});
+		const running = probe.repullOnRefresh(DOC);
+		expect(records).toHaveLength(1);
+		release();
+		await running;
+		expect(records.map((r) => r.refreshOccurrence)).toEqual([0, 1]);
+		await probe.repullOnRefresh(DOC);
+		expect(records).toHaveLength(2);
+		sourceRows.push(wireRefresh(3, 11));
+		await probe.repullOnRefresh(DOC);
+		expect(records).toHaveLength(3);
+	});
+
+	it("R12 GJ5YL aborts an awaited repull at the server-bound checkpoint and sends no later refresh", async () => {
+		const helper = (
+			lspConformance as unknown as {
+				sendPullWithinBound?: (input: {
+					checkpoint: () => void;
+					sendRequest: () => Promise<unknown>;
+					ms: number;
+				}) => Promise<void>;
+			}
+		).sendPullWithinBound;
+		expect(helper, "sendPullWithinBound export").toBeTypeOf("function");
+		const sourceRows: WireRow[] = [wireRefresh(1, 9)];
+		const sent: number[] = [];
+		let aborted = false;
+		const checkpoint = () => {
+			if (aborted) throw new Error("per-server bound passed");
+		};
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const probe = createPullProbe({
+			capabilities: PULL_CAPS,
+			rows: () => [...sourceRows],
+			sendPull: async () => {
+				await helper!({
+					checkpoint,
+					sendRequest: () => {
+						sent.push(sent.length + 1);
+						return gate;
+					},
+					ms: 60_000,
+				});
+			},
+		});
+		const running = probe.repullOnRefresh(DOC);
+		sourceRows.push(wireRefresh(2, 10));
+		aborted = true;
+		release();
+		await expect(running).rejects.toThrow("per-server bound passed");
+		expect(sent).toHaveLength(1);
+		// The pre-send checkpoint refuses before any request when already aborted.
+		const refused = createPullProbe({
+			capabilities: PULL_CAPS,
+			rows: () => [...sourceRows],
+			sendPull: async () => {
+				await helper!({
+					checkpoint,
+					sendRequest: () => {
+						sent.push(sent.length + 1);
+						return Promise.resolve();
+					},
+					ms: 60_000,
+				});
+			},
+		});
+		await expect(refused.repullOnRefresh(DOC)).rejects.toThrow(
+			"per-server bound passed",
+		);
+		expect(sent).toHaveLength(1);
+		const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+		const source = fs.readFileSync(
+			path.join(repoRoot, "scripts", "probe-lsp-conformance.mjs"),
+			"utf8",
+		);
+		expect(source).toMatch(/sendPullWithinBound\(/);
+		expect(source).toMatch(/checkpoint:\s*bound\.checkpoint/);
+		expect(source).toMatch(/if \(e instanceof ProbeAborted\) return;/);
+		expect(source).toMatch(/entry\.timedOut = true;/);
+	});
+
+	it("R12 GJ5YO accepts an unchanged report with a new resultId and retains its set", () => {
+		const rows: WireRow[] = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1, [[1, 0]]),
+			wireSend(100, "didChange", 2),
+			wirePullReq(110, 2, "r1"),
+			recordRow(111, "receive-response", {
+				id: 2,
+				result: { kind: "unchanged", resultId: "r2" },
+			}),
+			wireSend(200, "didClose"),
+		];
+		const result = classifyRepublishOnChange(rows, {
+			uri: DOC,
+			capabilities: PULL_CAPS,
+		});
+		expect(result.cell).toBe("yes");
+		expect(result.raw?.publishesPerSend).toEqual([
+			{
+				method: "textDocument/didOpen",
+				version: 1,
+				publishes: 0,
+				pulls: 1,
+				answers: 1,
+			},
+			{
+				method: "textDocument/didChange",
+				version: 2,
+				publishes: 0,
+				pulls: 1,
+				answers: 1,
+			},
+		]);
+	});
+
+	it("R12 GJ5YO chains token advancement through unchanged reports on a non-TypeScript document", () => {
+		const gleam = "file:///workspace/main.gleam";
+		const rows: WireRow[] = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1, gleam),
+			wirePullReq(10, 1, undefined, gleam),
+			recordRow(11, "receive-response", {
+				id: 1,
+				result: {
+					kind: "full",
+					resultId: "r1",
+					items: [diagnostic(1)],
+				},
+			}),
+			wireSend(100, "didChange", 2, gleam),
+			wirePullReq(110, 2, "r1", gleam),
+			recordRow(111, "receive-response", {
+				id: 2,
+				result: { kind: "unchanged", resultId: "r2" },
+			}),
+			wireSend(200, "didChange", 3, gleam),
+			wirePullReq(210, 3, "r2", gleam),
+			recordRow(211, "receive-response", {
+				id: 3,
+				result: { kind: "unchanged", resultId: "r3" },
+			}),
+			wireSend(300, "didClose", undefined, gleam),
+		];
+		expect(
+			classifyRepublishOnChange(rows, {
+				uri: gleam,
+				capabilities: PULL_CAPS,
+			}).cell,
+		).toBe("yes");
+	});
+
+	it("R12 GJ5YO keeps an unchanged report without a bounded resultId invalid", () => {
+		for (const resultId of [undefined, "", null, "x".repeat(257), 5]) {
+			const rows: WireRow[] = [
+				...wireInitialize(),
+				wireSend(0, "didOpen", 1),
+				wirePullReq(10, 1),
+				wirePullFull(11, 1, [[1, 0]]),
+				wireSend(100, "didChange", 2),
+				wirePullReq(110, 2, "r1"),
+				recordRow(111, "receive-response", {
+					id: 2,
+					result: {
+						kind: "unchanged",
+						...(resultId === undefined ? {} : { resultId }),
+					},
+				}),
+				wireSend(200, "didClose"),
+			];
+			expect(
+				classifyRepublishOnChange(rows, {
+					uri: DOC,
+					capabilities: PULL_CAPS,
+				}).cell,
+				JSON.stringify(resultId),
+			).toBe("inconclusive");
+		}
+	});
+
+	const savePullRows = (parts: {
+		seedAgain?: WireRow[];
+		resend?: WireRow[];
+		save?: WireRow[];
+	}): WireRow[] => {
+		const before: WireRow[] = parts.seedAgain ?? [];
+		return [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1),
+			wireSend(100, "didChange", 2),
+			wirePullReq(110, 2),
+			wirePullFull(111, 2),
+			wireSend(200, "didChange", 3),
+			wirePullReq(210, 3),
+			wirePullFull(211, 3),
+			wireSend(300, "didChange", 4),
+			wirePullReq(310, 4),
+			...before,
+			wireSend(400, "didChange", 5),
+			wirePullReq(410, 5),
+			...(parts.resend ?? []),
+			wireSend(500, "didSave"),
+			wirePullReq(510, 12),
+			...(parts.save ?? [wirePullFull(511, 12)]),
+			wireSend(600, "didChange", 6),
+			wirePullReq(610, 13),
+			wirePullFull(611, 13),
+			wireSend(700, "didClose"),
+		];
+	};
+
+	it("R12 GJ5YU leaves a save unmeasured when no validated answer covers the saved bytes", () => {
+		const rows = savePullRows({ save: [wirePullFull(511, 12, [[1, 0]])] });
+		const cell = saveCell(rows);
+		expect(cell.cell).toBe("inconclusive");
+		expect(cell.raw?.reason).toMatch(/same-bytes|baseline/);
+	});
+
+	it("R12 GJ5YU uses an answered identical resend as the same-bytes control", () => {
+		const rows = savePullRows({
+			resend: [wirePullFull(411, 5, [[1, 0]])],
+			save: [wirePullFull(511, 12, [[1, 0]])],
+		});
+		const cell = saveCell(rows);
+		expect(cell.cell).toBe("yes");
+		expect(cell.raw).toMatchObject({
+			changeAnswered: true,
+			savePublishes: 0,
+			confirmed: true,
+		});
+	});
+
+	it("R12 GJ5YU keeps the seed-again baseline and a different save set as no", () => {
+		const yesRows = savePullRows({
+			seedAgain: [wirePullFull(311, 4, [[1, 0]])],
+			save: [wirePullFull(511, 12, [[1, 0]])],
+		});
+		expect(saveCell(yesRows).cell).toBe("yes");
+		const noRows = savePullRows({
+			seedAgain: [wirePullFull(311, 4, [[1, 0]])],
+			save: [wirePullFull(511, 12, [[2, 0]])],
+		});
+		expect(saveCell(noRows).cell).toBe("no");
+	});
+
+	it("R12 GJ5YU refuses a save outside the known same-bytes pair", () => {
+		const rows: WireRow[] = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1, [[1, 0]]),
+			wireSend(100, "didChange", 4),
+			wirePullReq(110, 4),
+			wirePullFull(111, 4, [[1, 0]]),
+			wireSend(200, "didChange", 2),
+			wirePullReq(210, 2),
+			wirePullFull(211, 2, [[1, 0]]),
+			wireSend(300, "didSave"),
+			wirePullReq(310, 12),
+			wirePullFull(311, 12, [[1, 0]]),
+			wireSend(400, "didChange", 6),
+			wirePullReq(410, 13),
+			wirePullFull(411, 13, [[1, 0]]),
+			wireSend(500, "didClose"),
+		];
+		const cell = saveCell(rows);
+		expect(cell.cell).toBe("inconclusive");
+		expect(cell.raw?.reason).toMatch(/same-bytes/);
+	});
+
+	it("R12 GJ5YZ selects pull evidence for a transient registration around the watched window", () => {
+		const watchedUri = "file:///workspace/watched.json";
+		const notice = (t: number, type: number): WireRow => ({
+			t,
+			dir: "send",
+			kind: "notification",
+			envelope: "notification",
+			method: "workspace/didChangeWatchedFiles",
+			watched: [{ uri: watchedUri, type }],
+		});
+		const registrationRow = (t: number, id: number, method: string): WireRow =>
+			recordRow(t, "receive-request", {
+				method,
+				id,
+				params: {
+					registrations: [{ id: "pull-1", method: "textDocument/diagnostic" }],
+				},
+			});
+		const registrationReply = (t: number, id: number): WireRow =>
+			recordRow(t, "send-response", { id, result: null });
+		const push = (t: number, uri: string): WireRow =>
+			recordRow(t, "receive-notification", {
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri,
+					version: 2,
+					diagnostics: [diagnostic(1)],
+				},
+			});
+		const transient = (reply?: WireRow, after?: WireRow[]): WireRow[] => [
+			...wireInitialize({ textDocumentSync: 2 }),
+			wireSend(0, "didOpen", 1),
+			wirePublish(5, 1, [[1, 0]]),
+			notice(100, 1),
+			wireSend(101, "didOpen", 1, watchedUri),
+			registrationRow(105, 20, "client/registerCapability"),
+			registrationReply(106, 20),
+			wirePullReq(110, 7, undefined, watchedUri),
+			...(reply ? [reply] : []),
+			push(120, watchedUri),
+			registrationRow(150, 21, "client/unregisterCapability"),
+			registrationReply(151, 21),
+			notice(200, 2),
+			...(after ?? []),
+			push(210, watchedUri),
+			wireSend(300, "didClose", undefined, watchedUri),
+		];
+		const cellOf = (rows: WireRow[]) =>
+			classifyWatchedFilesNotice(rows, {
+				uri: DOC,
+				watchedUri,
+				capabilities: { textDocumentSync: 2 },
+			});
+		const failed = recordRow(111, "receive-response", {
+			id: 7,
+			error: { code: -32603, message: "failed" },
+		});
+		expect(cellOf(transient(failed)).cell).toBe("inconclusive");
+		expect(cellOf(transient()).cell).toBe("inconclusive");
+		const malformed = recordRow(111, "receive-response", {
+			id: 7,
+			result: {},
+		});
+		expect(cellOf(transient(malformed)).cell).toBe("inconclusive");
+		const answered = transient(wirePullFull(111, 7, [[1, 0]]), [
+			wirePullReq(205, 8, undefined, watchedUri),
+			wirePullFull(206, 8, [[1, 0]]),
+		]);
+		expect(cellOf(answered).cell).toBe("yes");
+	});
+
+	it("R12 GJ5YZ keeps push-only isolation for unrelated or out-of-window pulls", () => {
+		const watchedUri = "file:///workspace/watched.json";
+		const notice = (t: number, type: number): WireRow => ({
+			t,
+			dir: "send",
+			kind: "notification",
+			envelope: "notification",
+			method: "workspace/didChangeWatchedFiles",
+			watched: [{ uri: watchedUri, type }],
+		});
+		const push = (t: number, uri: string): WireRow =>
+			recordRow(t, "receive-notification", {
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri,
+					version: 2,
+					diagnostics: [diagnostic(1)],
+				},
+			});
+		const base: WireRow[] = [
+			...wireInitialize({ textDocumentSync: 2 }),
+			wireSend(0, "didOpen", 1),
+			wirePublish(5, 1, [[1, 0]]),
+			notice(100, 1),
+			wireSend(101, "didOpen", 1, watchedUri),
+			push(120, watchedUri),
+			notice(200, 2),
+			push(210, watchedUri),
+			wireSend(300, "didClose", undefined, watchedUri),
+		];
+		const cellOf = (rows: WireRow[]) =>
+			classifyWatchedFilesNotice(rows, {
+				uri: DOC,
+				watchedUri,
+				capabilities: { textDocumentSync: 2 },
+			});
+		expect(cellOf(base).cell).toBe("yes");
+		const unrelated = recordRow(111, "receive-response", { result: null });
+		expect(cellOf([...base, unrelated]).cell).toBe("yes");
+		const wrongUri = recordRow(111, "receive-response", {
+			id: 7,
+			error: { code: -32603, message: "failed" },
+		});
+		const wrongUriRows = [
+			...base.slice(0, 5),
+			wirePullReq(110, 7),
+			wrongUri,
+			...base.slice(5),
+		];
+		expect(cellOf(wrongUriRows).cell).toBe("yes");
+		const outsideRows = [
+			wirePullReq(90, 7, undefined, watchedUri),
+			wrongUri,
+			...base,
+			wirePullReq(310, 8, undefined, watchedUri),
+			recordRow(311, "receive-response", {
+				id: 8,
+				error: { code: -32603, message: "failed" },
+			}),
+		];
+		expect(cellOf(outsideRows).cell).toBe("yes");
 	});
 });
 

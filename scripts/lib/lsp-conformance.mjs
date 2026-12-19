@@ -61,11 +61,15 @@ export const CELLS = [
  * `pull`), so schema-13 nights are never compared cell by cell with one.
  * 16 (#6247 S3 review C1-C6) adds full-set digests, id presence, and invalid-id null sentinels.
  * 17 admits envelopes before summarization and attributes refresh repulls by occurrence; earlier rows cannot certify S3 windows.
+ * 18 (#6247 R12 CodeRabbit folds) drains refreshes that arrive during an
+ * awaited repull, advances retained result IDs through unchanged reports, limits
+ * the save baseline to the known same-bytes windows, and selects watched pull
+ * evidence from observed watched-URI requests; earlier verdicts cannot carry.
  * 15 (#6247 S3 review N1) keeps the pull resultId and previousResultId values
  * in the wire row instead of booleans, so schema-14 nights are never compared
  * cell by cell with one.
  */
-export const MATRIX_SCHEMA = 17;
+export const MATRIX_SCHEMA = 18;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -887,22 +891,28 @@ export function createPullProbe({ capabilities, rows, sendPull, messages }) {
 	};
 	const repullOnRefresh = async (uri) => {
 		if (!active()) return;
+		let cursor = 0;
 		let occurrence = -1;
-		for (const [index, row] of rows().entries()) {
-			if (
-				row.dir === "recv" &&
-				row.kind === "request" &&
-				row.method === "workspace/diagnostic/refresh"
-			)
-				occurrence++;
-			if (
-				row.dir !== "recv" ||
-				row.kind !== "request" ||
-				row.method !== "workspace/diagnostic/refresh" ||
-				seenRefreshes.has(index)
-			)
-				continue;
-			if (await pullDocument(uri, occurrence)) seenRefreshes.add(index);
+		while (true) {
+			const current = rows();
+			let sentOne = false;
+			while (cursor < current.length) {
+				const index = cursor++;
+				const row = current[index];
+				if (
+					row.dir === "recv" &&
+					row.kind === "request" &&
+					row.method === "workspace/diagnostic/refresh"
+				) {
+					occurrence++;
+					if (seenRefreshes.has(index)) continue;
+					if (!(await pullDocument(uri, occurrence))) return;
+					seenRefreshes.add(index);
+					sentOne = true;
+					break;
+				}
+			}
+			if (!sentOne) return;
 		}
 	};
 	const watchPull = async (uri) => {
@@ -1130,10 +1140,12 @@ function pullPairsIn(rows, { from = 0, to = rows.length, uri } = {}) {
 /**
  * The one pull-evidence validator (#6247 S3): a request/reply pair's verdict.
  * `full` needs a summary validated on the full items array before MAX_RANGES
- * (nonnegative integer endpoints and a full-set digest); `unchanged` needs a resultId tied to a prior
- * validated full report and resolves to that report's set; a successful reply
- * with no valid kind (result null or no kind) is malformed; an error response
- * and a missing reply stay distinct (error refuses a verdict; missing may establish observed silence).
+ * (nonnegative integer endpoints and a full-set digest); `unchanged` needs a
+ * bounded resultId and its request's previousResultId tied to a prior validated
+ * report, resolves to that report's set, and carries the reply's resultId
+ * forward; a successful reply with no valid kind (result null or no kind) is
+ * malformed; an error response and a missing reply stay distinct (error refuses
+ * a verdict; missing may establish observed silence).
  */
 function validatePullAnswer(pair, priorFull) {
 	const request = pair?.request;
@@ -1187,17 +1199,17 @@ function validatePullAnswer(pair, priorFull) {
 		const resultId = report.resultId;
 		const priorId = priorFull?.resultId;
 		if (
+			boundedResultId(resultId) !== undefined &&
 			boundedResultId(previous) !== undefined &&
 			priorFull?.uri === uri &&
 			inWindow(priorFull.replyIndex, 0, pair.requestIndex) &&
-			previous === priorId &&
-			resultId === priorId
+			previous === priorId
 		)
 			return {
 				status: "unchanged",
 				kind: "unchanged",
 				uri: priorFull.uri,
-				resultId: priorId,
+				resultId,
 				digest: priorFull.digest,
 				count: priorFull.count,
 				ranges: priorFull.ranges,
@@ -1209,9 +1221,10 @@ function validatePullAnswer(pair, priorFull) {
 
 /**
  * Read a sequence of pull pairs through the validator in row order, resolving
- * each unchanged answer to the last validated full report before it. Returns
- * the validated answers (publish-shaped), whether any pair was rejected, and
- * the last full report for a continuing sequence.
+ * each unchanged answer to the last validated report before it. Returns the
+ * validated answers (publish-shaped), whether any pair was rejected, and the
+ * last resolved report (its inherited set with the latest returned token) for a
+ * continuing sequence.
  */
 function readPullEvidence(pairs, priorFull, malformedResponse = false) {
 	const answers = [];
@@ -1222,8 +1235,7 @@ function readPullEvidence(pairs, priorFull, malformedResponse = false) {
 	)) {
 		const evidence = validatePullAnswer(pair, lastFull);
 		if (evidence.status === "full" || evidence.status === "unchanged") {
-			if (evidence.status === "full")
-				lastFull = { ...evidence, replyIndex: pair.replyIndex };
+			lastFull = { ...evidence, replyIndex: pair.replyIndex };
 			answers.push({
 				index: pair.index,
 				requestIndex: pair.requestIndex,
@@ -1951,29 +1963,59 @@ export function classifySaveChangesAnswer(
 						"pull server: a pull report is malformed, failed, or its reply is late",
 				},
 			};
-		const changeAnswered = pullEvidence.answersOf(changeWindow).length > 0;
-		const lastPreSave = windows
+		const seedAgain = seedAgainVersion(resendVersion);
+		const sameBytesVersions = new Set(
+			[seedAgain, resendVersion].filter((v) => v !== undefined),
+		);
+		const resendWindow = windows
 			.slice(0, at)
-			.flatMap((w) => pullEvidence.answersOf(w))
-			.at(-1);
+			.find((x) => x.method !== DID_SAVE && x.version === resendVersion);
+		const changeAnswered =
+			pullEvidence.answersOf(changeWindow).length > 0 ||
+			(resendWindow !== undefined &&
+				pullEvidence.answersOf(resendWindow).length > 0);
+		const savedVersion = windows[at].version;
+		const selectedBaseline = sameBytesVersions.has(savedVersion)
+			? windows
+					.slice(0, at)
+					.filter(
+						(w) => w.method !== DID_SAVE && sameBytesVersions.has(w.version),
+					)
+					.flatMap((w) => pullEvidence.answersOf(w))
+					.at(-1)
+			: undefined;
 		const saveAnswers = pullEvidence.answersOf(windows[at]);
 		if (
-			!lastPreSave ||
 			saveAnswers.length === 0 ||
 			saveAnswers.length !== windows[at].pulls.length
 		)
 			return {
 				cell: "inconclusive",
 				raw: {
-					reason: "pull server: no valid observation before and after didSave",
+					reason:
+						"pull server: every save pull must answer with a valid report",
 				},
 			};
+		if (!sameBytesVersions.has(savedVersion))
+			return {
+				cell: "inconclusive",
+				raw: {
+					reason:
+						"pull server: didSave did not follow a known same-bytes change",
+				},
+			};
+		if (!selectedBaseline)
+			return {
+				cell: "inconclusive",
+				raw: {
+					reason:
+						"pull server: no validated same-bytes pull report before didSave",
+				},
+			};
+		const lastPreSave = selectedBaseline;
 		const savePublishes = pullEvidence
 			.answersOf(windows[at])
-			.filter(
-				(answer) =>
-					lastPreSave === undefined || setKey(answer) !== setKey(lastPreSave),
-			).length;
+			.filter((answer) => setKey(answer) !== setKey(lastPreSave)).length;
 		const confirmed = windows
 			.slice(at + 1)
 			.some((w) => pullEvidence.answersOf(w).length > 0);
@@ -3366,9 +3408,6 @@ export function classifyWatchedFilesNotice(
 		};
 	const close = sendOn("textDocument/didClose", changed);
 	const end = close < 0 ? rows.length : close;
-	const pullDuringWatch =
-		isPullServer(capabilities, rows, open) ||
-		isPullServer(capabilities, rows, end);
 	const { pairs: watchedPairs, malformedResponse: watchedMalformedResponse } =
 		pullPairsIn(rows, {
 			from: open,
@@ -3380,6 +3419,10 @@ export function classifyWatchedFilesNotice(
 		undefined,
 		watchedMalformedResponse,
 	);
+	const pullDuringWatch =
+		isPullServer(capabilities, rows, open) ||
+		isPullServer(capabilities, rows, end) ||
+		watchedPairs.length > 0;
 	let malformedPull = pullDuringWatch && watchedEvidence.rejected;
 	const watchedPulls = watchedEvidence.answers;
 	const publishes = [...rows.entries()]
@@ -6932,6 +6975,23 @@ export function trackConnectionRequests(connection, trackSend) {
 				? rawRequest(method, params)
 				: rawRequest(method, params, token),
 		);
+}
+
+/**
+ * One pull send inside a visit's server bound: check the bound before the
+ * request and after the bounded wait, outside the request's rejection swallow,
+ * so an endless refresh drain stops once the visit's outer bound aborts it.
+ *
+ * @param {{ checkpoint: () => void, sendRequest: () => Promise<unknown>, ms: number }} input
+ */
+export async function sendPullWithinBound({ checkpoint, sendRequest, ms }) {
+	checkpoint();
+	const request = sendRequest();
+	await settleWithin(
+		request.catch(() => {}),
+		ms,
+	);
+	checkpoint();
 }
 
 /**
