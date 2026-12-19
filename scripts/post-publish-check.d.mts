@@ -1,4 +1,10 @@
-import type { Outcome, Run } from "./git-install-smoke.mjs";
+import type { Outcome, RunResult } from "./git-install-smoke.mjs";
+
+export type Run = (
+	command: string,
+	args: string[],
+	options?: { cwd?: string; env?: Record<string, string>; timeout?: number },
+) => RunResult;
 
 export type PostPublishPm = "npm" | "pnpm" | "bun";
 export const POST_PUBLISH_PMS: readonly PostPublishPm[];
@@ -17,12 +23,17 @@ export function waitForRegistryVersion(args: {
 	sleep?: (ms: number) => void;
 	now?: () => number;
 }): {
-	status: "available" | "timeout";
+	status: "available" | "timeout" | "error";
 	polls: number;
 	waitedMs: number;
 	timeoutMs?: number;
 	detail?: string;
 };
+export function defaultRun(
+	command: string,
+	args: string[],
+	options?: { cwd?: string; env?: Record<string, string>; timeout?: number },
+): RunResult;
 export function listsPublishedSpec(output: string, version: string): boolean;
 export function judge(version: string, facts: unknown): Outcome[];
 export function collectFacts(args: {

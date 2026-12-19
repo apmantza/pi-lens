@@ -78,16 +78,15 @@ describe("release.yml witnesses the published package (#6239)", () => {
 		});
 	});
 
-	it("has one verdict step, with no `if` and no `continue-on-error` anywhere", () => {
+	it("has one verdict step, with no `if` and no `continue-on-error`", () => {
 		expect(check["continue-on-error"]).toBeUndefined();
-		for (const step of check.steps ?? [])
-			expect(step["continue-on-error"]).toBeUndefined();
 		const verdicts = (check.steps ?? []).filter((step) =>
 			(step.run ?? "").includes("scripts/post-publish-check.mjs"),
 		);
 		expect(verdicts).toHaveLength(1);
 		const verdict = verdicts[0];
 		expect(verdict?.if).toBeUndefined();
+		expect(verdict?.["continue-on-error"]).toBeUndefined();
 		expect(verdict?.env).toEqual({
 			PM: "${{ matrix.pm }}",
 			PUBLISHED_VERSION: "${{ needs.prepare.outputs.version }}",
@@ -105,6 +104,7 @@ describe("release.yml witnesses the published package (#6239)", () => {
 			String(s.uses).startsWith("actions/upload-artifact@"),
 		);
 		expect(upload?.if).toBe("always()");
+		expect(upload?.["continue-on-error"]).toBe(true);
 		expect(upload?.with).toEqual({
 			name: "post-publish-outcome-${{ matrix.pm }}",
 			path: "${{ runner.temp }}/post-publish/post-publish-outcome.json",
@@ -182,6 +182,7 @@ describe("release.yml files the p1 issue on a red check (#6239)", () => {
 		expect(downloadIndex).toBeGreaterThanOrEqual(0);
 		const download = steps[downloadIndex];
 		expect(download?.if).toBe("${{ needs.post-publish.result == 'failure' }}");
+		expect(download?.["continue-on-error"]).toBe(true);
 		expect(download?.with).toEqual({
 			pattern: "post-publish-outcome-*",
 			path: "${{ runner.temp }}/post-publish-outcomes",
@@ -190,5 +191,8 @@ describe("release.yml files the p1 issue on a red check (#6239)", () => {
 			(s.run ?? "").includes("notify-post-publish.mjs"),
 		);
 		expect(downloadIndex).toBeLessThan(fileIndex);
+		// A failed download is tolerated, so the file step still runs on the
+		// default success condition.
+		expect(steps[fileIndex]?.if).toBeUndefined();
 	});
 });

@@ -344,7 +344,8 @@ jobs:
     runs-on: ubuntu-latest
     # refs #3123, #6364: bounds a hang against GitHub's 360-min default. The
     # script waits up to 30 min for npm to serve the freshly published version
-    # (#6364), then caps each of install, list and the load check at 8 min (24
+    # (#6364), bounding each poll to the remaining wait so the wait cannot
+    # overrun, then caps each of install, list and the load check at 8 min (24
     # min worst case), so 60 leaves 6 min over 30+24 and holds the wait cap 30
     # min below the job cap. Measured work is about 20 s (pi at latest 1.10.0
     # installed in 8 s, `pi install` of the published 4.6.2 in 1 to 4 s, the
@@ -408,10 +409,13 @@ jobs:
           node scripts/post-publish-check.mjs --pm "$PM" --version "$PUBLISHED_VERSION" --pi "$RUNNER_TEMP/tools/node_modules/.bin/pi" --work "$RUNNER_TEMP/post-publish"
 
       # #6364: the outcome file names a registry timeout that the matrix result
-      # (`failure`) cannot carry. `always()` uploads it after a red verdict too.
+      # (`failure`) cannot carry. `always()` uploads it after a red verdict too,
+      # and the upload is best-effort: a diagnostic upload error must not turn a
+      # passing verdict into a failed cell.
       # yamllint disable-line rule:line-length
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
+        continue-on-error: true
         with:
           name: post-publish-outcome-${{ matrix.pm }}
           path: ${{ runner.temp }}/post-publish/post-publish-outcome.json
@@ -456,9 +460,12 @@ jobs:
 
       # #6364: a failed matrix run uploaded one outcome file per cell; read them
       # so a registry timeout is named as a timeout, not only as a red matrix.
+      # The download is best-effort so a transport error still leaves the issue
+      # step running, with the notifier falling back to the matrix result.
       # yamllint disable-line rule:line-length
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ needs.post-publish.result == 'failure' }}
+        continue-on-error: true
         with:
           pattern: post-publish-outcome-*
           path: ${{ runner.temp }}/post-publish-outcomes

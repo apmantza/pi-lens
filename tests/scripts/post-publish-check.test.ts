@@ -1,5 +1,6 @@
-// flake-shape: none — `collectFacts` runs against an injected spawn double, the
-// real process boundary, and writes only under a private temp dir.
+// flake-shape: none — `collectFacts` runs against an injected spawn double,
+// `defaultRun` against a mocked process boundary, and writes only under a
+// private temp dir.
 /**
  * #6239 — the post-publish check's decisions.
  *
@@ -13,10 +14,18 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
+
+vi.mock("node:child_process", async (importOriginal) => ({
+	...(await importOriginal<typeof import("node:child_process")>()),
+	spawnSync: vi.fn(),
+}));
+
 import {
 	collectFacts,
+	defaultRun,
 	judge,
 	listsPublishedSpec,
 	main,
@@ -24,6 +33,7 @@ import {
 	PUBLISHED_VERSION,
 	REGISTRY_POLL_INTERVAL_MS,
 	REGISTRY_WAIT_TIMEOUT_MS,
+	waitForRegistryVersion,
 } from "../../scripts/post-publish-check.mjs";
 import { RPC_LOAD_CHECK } from "../../scripts/git-install-smoke.mjs";
 
@@ -78,6 +88,25 @@ describe("post-publish-check judge (#6239)", () => {
 			version: false,
 			"pi-loads": false,
 		});
+	});
+
+	it("reports a spawn error from the registry query as its own outcome, distinct from a timeout", () => {
+		const facts = {
+			registryWait: {
+				status: "error",
+				polls: 1,
+				waitedMs: 5,
+				detail: "spawnSync npm ENOENT",
+			},
+		};
+		const results = judge(VERSION, facts);
+		const errorOutcome = results.find((o) => o.name === "registry-error");
+		expect(errorOutcome?.ok).toBe(false);
+		expect(errorOutcome?.detail).toContain("spawnSync npm ENOENT");
+		expect(results.find((o) => o.name === "registry-timeout")).toBeUndefined();
+		expect(results.find((o) => o.name === "install")?.detail).toBe(
+			"not reached: pi install did not run",
+		);
 	});
 
 	it("fails pi-loads, and only it, when pi cannot load a package that installed", () => {
@@ -243,6 +272,162 @@ describe("post-publish-check usage (#6239)", () => {
 			console.error = original;
 		}
 		expect(errors).toHaveLength(4);
+	});
+});
+
+describe("post-publish-check waitForRegistryVersion (#6364)", () => {
+	it("checks the deadline before each poll and bounds each npm view to the remaining wait", () => {
+		let t = 0;
+		const seenTimeouts: Array<number | undefined> = [];
+		const sleeps: number[] = [];
+		const result = waitForRegistryVersion({
+			version: VERSION,
+			cwd: "/w",
+			timeoutMs: 180_000,
+			intervalMs: 30_000,
+			now: () => t,
+			sleep: (ms) => {
+				sleeps.push(ms);
+				t += ms;
+			},
+			run: (_command, _args, options) => {
+				seenTimeouts.push(options?.timeout as number | undefined);
+				t += 10_000;
+				return { status: 1, stderr: "npm error notarget" };
+			},
+		});
+		expect(seenTimeouts).toEqual([180_000, 140_000, 100_000, 60_000, 20_000]);
+		expect(sleeps).toEqual([30_000, 30_000, 30_000, 30_000, 10_000]);
+		expect(result).toMatchObject({
+			status: "timeout",
+			polls: 5,
+			waitedMs: 180_000,
+			timeoutMs: 180_000,
+		});
+		expect(result.waitedMs).toBeLessThanOrEqual(180_000);
+	});
+
+	it("rejects an exact-version answer that arrives after the deadline", () => {
+		let t = 0;
+		const result = waitForRegistryVersion({
+			version: VERSION,
+			cwd: "/w",
+			timeoutMs: 1_000,
+			intervalMs: 100,
+			now: () => t,
+			sleep: () => {},
+			run: () => {
+				t += 2_000;
+				return { status: 0, stdout: `${VERSION}\n` };
+			},
+		});
+		expect(result.status).toBe("timeout");
+		expect(result.polls).toBe(1);
+		expect(result.waitedMs).toBe(2_000);
+	});
+
+	it("stops at once on a spawn error that is not ETIMEDOUT", () => {
+		let t = 0;
+		const sleeps: number[] = [];
+		const error = Object.assign(new Error("spawnSync npm ENOENT"), {
+			code: "ENOENT",
+		});
+		const result = waitForRegistryVersion({
+			version: VERSION,
+			cwd: "/w",
+			timeoutMs: 1_800_000,
+			intervalMs: 30_000,
+			now: () => t,
+			sleep: (ms) => {
+				sleeps.push(ms);
+				t += ms;
+			},
+			run: () => {
+				t += 1_000;
+				return { status: null, error };
+			},
+		});
+		expect(result).toMatchObject({
+			status: "error",
+			polls: 1,
+			detail: "spawnSync npm ENOENT",
+		});
+		expect(result.waitedMs).toBe(1_000);
+		expect(sleeps).toEqual([]);
+	});
+
+	it("keeps retrying an ETIMEDOUT poll until the registry serves the version", () => {
+		let t = 0;
+		let polls = 0;
+		const result = waitForRegistryVersion({
+			version: VERSION,
+			cwd: "/w",
+			timeoutMs: 10_000,
+			intervalMs: 1_000,
+			now: () => t,
+			sleep: (ms) => {
+				t += ms;
+			},
+			run: () => {
+				polls += 1;
+				t += 100;
+				if (polls < 3)
+					return {
+						status: null,
+						error: Object.assign(new Error("ETIMEDOUT"), {
+							code: "ETIMEDOUT",
+						}),
+					};
+				return { status: 0, stdout: `${VERSION}\n` };
+			},
+		});
+		expect(result).toMatchObject({ status: "available", polls: 3 });
+	});
+
+	it("sleeps min(interval, remaining) before the next poll", () => {
+		let t = 0;
+		const sleeps: number[] = [];
+		const result = waitForRegistryVersion({
+			version: VERSION,
+			cwd: "/w",
+			timeoutMs: 100,
+			intervalMs: 40,
+			now: () => t,
+			sleep: (ms) => {
+				sleeps.push(ms);
+				t += ms;
+			},
+			run: () => {
+				t += 25;
+				return { status: 1, stderr: "notarget" };
+			},
+		});
+		expect(sleeps).toEqual([40, 10]);
+		expect(result).toMatchObject({
+			status: "timeout",
+			polls: 2,
+			waitedMs: 100,
+		});
+	});
+});
+
+describe("post-publish-check defaultRun (#6364)", () => {
+	it("honours a supplied timeout and keeps the 8-minute default for other commands", () => {
+		const spawn = vi.mocked(spawnSync);
+		spawn.mockReturnValue({ status: 0, stdout: "", stderr: "" } as never);
+		defaultRun("npm", ["view"], { cwd: "/w", env: {}, timeout: 1_234 });
+		expect(spawn).toHaveBeenLastCalledWith(
+			"npm",
+			["view"],
+			expect.objectContaining({ timeout: 1_234 }),
+		);
+		defaultRun("git", ["status"], { cwd: "/w" });
+		expect(spawn).toHaveBeenLastCalledWith(
+			"git",
+			["status"],
+			expect.objectContaining({ timeout: 8 * 60 * 1000 }),
+		);
+		expect(spawn).toHaveBeenCalledTimes(2);
 	});
 });
 
@@ -439,13 +624,64 @@ describe("post-publish-check collectFacts (#6239)", () => {
 				throw new Error(`unexpected ${command} ${args.join(" ")}`);
 			},
 		});
-		expect(registryPolls).toBe(1);
+		expect(registryPolls).toBe(0);
 		expect(calls.some((c) => c.args[0] === "install")).toBe(false);
 		const results = judge(VERSION, facts);
 		expect(results.find((o) => o.name === "registry-timeout")?.ok).toBe(false);
 		expect(results.find((o) => o.name === "install")?.detail).toContain(
 			"not reached",
 		);
+	});
+
+	it("records a registry spawn error as its own outcome in the outcome file", () => {
+		process.env.POST_PUBLISH_REGISTRY_TIMEOUT_MS = "200";
+		process.env.POST_PUBLISH_REGISTRY_INTERVAL_MS = "10";
+		const work = scratch();
+		const logs: string[] = [];
+		const originalLog = console.log;
+		console.log = (...a: unknown[]) => void logs.push(a.join(" "));
+		const error = Object.assign(new Error("spawnSync npm ENOENT"), {
+			code: "ENOENT",
+		});
+		let registryPolls = 0;
+		let code = 0;
+		try {
+			code = main(
+				[
+					"--pm",
+					"npm",
+					"--version",
+					VERSION,
+					"--pi",
+					"/tools/pi",
+					"--work",
+					work,
+				],
+				(command, args) => {
+					if (command === "git") return ok();
+					if (command === "npm" && args[0] === "view") {
+						registryPolls += 1;
+						return { status: null, error };
+					}
+					throw new Error(`unexpected ${command} ${args.join(" ")}`);
+				},
+			);
+		} finally {
+			console.log = originalLog;
+		}
+		expect(code).toBe(1);
+		expect(registryPolls).toBe(1);
+		expect(logs.join("\n")).toContain("[FAIL] registry-error");
+		expect(logs.join("\n")).not.toContain("registry-timeout");
+		expect(
+			JSON.parse(
+				fs.readFileSync(path.join(work, "post-publish-outcome.json"), "utf8"),
+			),
+		).toEqual({
+			pm: "npm",
+			version: VERSION,
+			outcome: "registry-error",
+		});
 	});
 
 	it("prints registry-timeout and records it in the outcome file", () => {

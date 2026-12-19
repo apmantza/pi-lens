@@ -169,6 +169,113 @@ describe("notify-post-publish (#6239)", () => {
 		expect(calls[2].args.join(" ")).toContain("Registry timeout in: pnpm");
 	});
 
+	it("names a registry query error as its own failure, not a timeout", () => {
+		const root = scratch();
+		const outcomes = path.join(root, "outcomes", "post-publish-outcome-bun");
+		fs.mkdirSync(outcomes, { recursive: true });
+		fs.writeFileSync(
+			path.join(outcomes, "post-publish-outcome.json"),
+			JSON.stringify({
+				pm: "bun",
+				version: "4.6.3",
+				outcome: "registry-error",
+			}),
+		);
+		const { gh, calls } = fakeGh();
+		main(
+			{
+				...run("failure"),
+				POST_PUBLISH_OUTCOMES_DIR: path.join(root, "outcomes"),
+			},
+			gh,
+		);
+		const create = calls.find((c) => c.args[1] === "create");
+		expect(create?.body).toContain("Registry query error");
+		expect(create?.body).toContain("bun");
+		expect(create?.body).not.toContain("Registry timeout");
+		expect(create?.body).not.toContain("not an install failure");
+	});
+
+	it("names only a known package manager from an outcome file, never injected markdown", () => {
+		const root = scratch();
+		const outcomes = path.join(root, "outcomes", "post-publish-outcome-npm");
+		fs.mkdirSync(outcomes, { recursive: true });
+		fs.writeFileSync(
+			path.join(outcomes, "post-publish-outcome.json"),
+			JSON.stringify({
+				pm: "**injected [link](http://x)**, npm",
+				version: "4.6.3",
+				outcome: "registry-timeout",
+			}),
+		);
+		const { gh, calls } = fakeGh();
+		main(
+			{
+				...run("failure"),
+				POST_PUBLISH_OUTCOMES_DIR: path.join(root, "outcomes"),
+			},
+			gh,
+		);
+		const create = calls.find((c) => c.args[1] === "create");
+		expect(create?.body).toContain("before the install ran in unknown.");
+		expect(create?.body).not.toContain("injected");
+	});
+
+	it("files the issue from the matrix result when the outcome directory is absent", () => {
+		const root = scratch();
+		const { gh, calls } = fakeGh();
+		const result = main(
+			{
+				...run("failure"),
+				POST_PUBLISH_OUTCOMES_DIR: path.join(root, "missing"),
+			},
+			gh,
+		);
+		expect(result.action).toBe("created");
+		const create = calls.find((c) => c.args[1] === "create");
+		expect(create?.body).toContain("pi-lens@4.6.3");
+		expect(create?.body).not.toContain("Registry timeout");
+	});
+
+	it("still files the issue and emits one bounded record for a malformed outcome file", () => {
+		const root = scratch();
+		const outcomes = path.join(root, "outcomes");
+		// A deep artifact path makes the unclipped record exceed the bound, so
+		// the test proves the line is clipped rather than only emitted.
+		const nested = path.join(
+			outcomes,
+			...Array.from({ length: 8 }, () => "d".repeat(60)),
+		);
+		fs.mkdirSync(nested, { recursive: true });
+		fs.writeFileSync(
+			path.join(nested, "post-publish-outcome-npm.json"),
+			"{ not json",
+		);
+		const errors: string[] = [];
+		const originalError = console.error;
+		console.error = (...a: unknown[]) => void errors.push(a.join(" "));
+		let result: { action: string } | undefined;
+		try {
+			const { gh, calls } = fakeGh();
+			result = main(
+				{
+					...run("failure"),
+					POST_PUBLISH_OUTCOMES_DIR: outcomes,
+				},
+				gh,
+			);
+			expect(calls.some((c) => c.args[1] === "create")).toBe(true);
+		} finally {
+			console.error = originalError;
+		}
+		expect(result?.action).toBe("created");
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain(
+			"[notify-post-publish] skipped unreadable outcome file ",
+		);
+		expect(errors[0].length).toBeLessThan(360);
+	});
+
 	it("refreshes the open issue for the same version instead of filing a second", () => {
 		const { gh, calls } = fakeGh([
 			{ number: 77, title: postPublishIssueTitle("4.6.3") },

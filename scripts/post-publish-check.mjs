@@ -20,12 +20,15 @@
  * `install-smoke.yml`'s `pi-load` job does for whatever version is current.
  * The wait polls `npm view pi-lens@<version> version` every 30 s for up to
  * 30 min; `POST_PUBLISH_REGISTRY_INTERVAL_MS` and
- * `POST_PUBLISH_REGISTRY_TIMEOUT_MS` override both for tests. A wait that times
- * out reads `registry-timeout` and the install does not run. Every outcome must
- * read PASS; one that was not reached, or whose evidence is not in the
- * known-good form, reads FAIL:
+ * `POST_PUBLISH_REGISTRY_TIMEOUT_MS` override both for tests. Each poll is
+ * bounded to the remaining wait, so the wait never exceeds its cap. A wait that
+ * times out reads `registry-timeout`, and an npm spawn error other than
+ * `ETIMEDOUT` stops it at once as `registry-error`; the install does not run in
+ * either case. Every outcome must read PASS; one that was not reached, or whose
+ * evidence is not in the known-good form, reads FAIL:
  *
  *   registry-timeout  npm did not serve the version within the wait cap
+ *   registry-error    npm view could not run (for example, npm was not found)
  *   install     pi's installer exited 0
  *   registered  `pi list` lists exactly `npm:pi-lens@<version>`
  *   version     the installed package.json says `<version>`, so the install is
@@ -110,18 +113,26 @@ export function waitForRegistryVersion({
 }) {
 	const started = now();
 	let polls = 0;
+	let last;
+	const lastDetail = () =>
+		last?.error ? String(last.error.message ?? last.error) : tail(last);
 	for (;;) {
+		const before = now() - started;
+		if (before >= timeoutMs) {
+			return {
+				status: "timeout",
+				polls,
+				waitedMs: before,
+				timeoutMs,
+				detail: last ? lastDetail() : "(no response)",
+			};
+		}
 		polls += 1;
-		const last = run("npm", ["view", `pi-lens@${version}`, "version"], {
+		last = run("npm", ["view", `pi-lens@${version}`, "version"], {
 			cwd,
 			env,
+			timeout: Math.max(1, timeoutMs - before),
 		});
-		if (
-			!last?.error &&
-			last?.status === 0 &&
-			String(last.stdout ?? "").trim() === version
-		)
-			return { status: "available", polls, waitedMs: now() - started };
 		const elapsed = now() - started;
 		if (elapsed >= timeoutMs) {
 			return {
@@ -129,9 +140,21 @@ export function waitForRegistryVersion({
 				polls,
 				waitedMs: elapsed,
 				timeoutMs,
-				detail: last?.error
-					? String(last.error.message ?? last.error)
-					: tail(last),
+				detail: lastDetail(),
+			};
+		}
+		if (
+			!last?.error &&
+			last?.status === 0 &&
+			String(last.stdout ?? "").trim() === version
+		)
+			return { status: "available", polls, waitedMs: elapsed };
+		if (last?.error && last.error.code !== "ETIMEDOUT") {
+			return {
+				status: "error",
+				polls,
+				waitedMs: elapsed,
+				detail: String(last.error.message ?? last.error),
 			};
 		}
 		sleep(Math.min(intervalMs, timeoutMs - elapsed));
@@ -160,6 +183,15 @@ export function judge(version, facts) {
 				"registry-timeout",
 				false,
 				`npm did not serve pi-lens@${version} within ${registryWait.timeoutMs} ms (${registryWait.polls} ${pollWord}): ${registryWait.detail ?? "(no response)"}`,
+			),
+		);
+	} else if (registryWait?.status === "error") {
+		const pollWord = registryWait.polls === 1 ? "poll" : "polls";
+		out.push(
+			outcome(
+				"registry-error",
+				false,
+				`npm view could not query pi-lens@${version} (${registryWait.polls} ${pollWord}): ${registryWait.detail ?? "(no response)"}`,
 			),
 		);
 	}
@@ -228,13 +260,13 @@ export function judge(version, facts) {
 	return out;
 }
 
-function defaultRun(command, args, { cwd, env } = {}) {
+export function defaultRun(command, args, { cwd, env, timeout } = {}) {
 	return spawnSync(command, args, {
 		cwd,
 		env: { ...process.env, ...env },
 		encoding: "utf8",
 		maxBuffer: 64 * 1024 * 1024,
-		timeout: 8 * 60 * 1000,
+		timeout: timeout ?? 8 * 60 * 1000,
 	});
 }
 
@@ -296,7 +328,7 @@ export function collectFacts({ pm, version, pi, work, run = defaultRun }) {
 		cwd: project,
 		env,
 	});
-	if (facts.registryWait.status === "timeout") return facts;
+	if (facts.registryWait.status !== "available") return facts;
 
 	facts.install = run(pi, ["install", `npm:pi-lens@${version}`], {
 		cwd: project,
@@ -370,6 +402,8 @@ export function main(argv = process.argv.slice(2), run = defaultRun) {
 	let outcomeName = ok ? "pass" : "failure";
 	if (results.some((r) => r.name === "registry-timeout" && !r.ok))
 		outcomeName = "registry-timeout";
+	else if (results.some((r) => r.name === "registry-error" && !r.ok))
+		outcomeName = "registry-error";
 	fs.writeFileSync(
 		path.join(path.resolve(args.work), "post-publish-outcome.json"),
 		`${JSON.stringify({ pm: args.pm, version: args.version, outcome: outcomeName })}\n`,

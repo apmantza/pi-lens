@@ -6,8 +6,10 @@ export function buildPostPublishIssueBody(args: {
 	result: string;
 	runUrl?: string | null;
 	timeoutCells?: string[];
+	errorCells?: string[];
 }): string;
 export function timeoutCellsFromOutcomes(outcomes?: unknown[]): string[];
+export function errorCellsFromOutcomes(outcomes?: unknown[]): string[];
 export function main(
 	env?: NodeJS.ProcessEnv,
 	gh?: (args: string[]) => string,

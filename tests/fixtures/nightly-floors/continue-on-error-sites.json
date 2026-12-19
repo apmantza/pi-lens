@@ -39,6 +39,14 @@
 			"status": "no-floor",
 			"reason": "Tracker maintenance. Gating the notifier would let an issue-upsert failure mask the smoke's own verdict, which the job outputs already carry; a failed upsert shows as this step's outcome in the run log."
 		},
+		".github/workflows/release.yml#post-publish#actions/upload-artifact": {
+			"status": "no-floor",
+			"reason": "Diagnostic hand-off, not a producer: the unguarded verdict step decides the cell, and the notifier files the p1 issue from the matrix result whenever that step is red. A failed upload loses only the registry-timeout detail, and tests/config/release-post-publish.test.ts pins the upload's continue-on-error beside the unguarded verdict."
+		},
+		".github/workflows/release.yml#post-publish-notify#actions/download-artifact": {
+			"status": "no-floor",
+			"reason": "A failed matrix run may have uploaded no outcome file, and a download transport error is best-effort; the notifier still files the issue from the matrix result without the detail, so an unavailable artifact never hides a red night. tests/config/release-post-publish.test.ts pins the download's continue-on-error and the unconditional file step."
+		},
 		".github/workflows/strict-install.yml#host-latest-notify#Notify install drift (file/refresh on failure, close on green)": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance. The notifier reads all eight host-latest-smoke step outcomes, files or refreshes the tracker on any failure and closes it on green; gating the gh upsert itself would mask the lane's verdict."
