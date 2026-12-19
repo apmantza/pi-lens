@@ -560,12 +560,17 @@ it("runs under the runner's 30 s budget", async () => {});
 			{ title: "runs under the runner's 30 s budget", duration: 3_500 },
 		]);
 		const baseline = at("none-runner-cli.json");
+		// Pin the scale: CI's Run tests step exports PI_LENS_TEST_TIMEOUT_SCALE=3,
+		// which would widen the fixture's 5000 ms base to 15000 ms and hide the
+		// project-default floor this case judges.
 		const defaultRun = run([
 			"--report",
 			reportFile,
 			"--baseline",
 			baseline,
 			"--fail-on-new",
+			"--scale",
+			"1",
 		]);
 		expect(defaultRun.lines.join("\n")).toContain("70% of the 5000 ms cap");
 		expect(defaultRun.code).toBe(1);
@@ -575,6 +580,8 @@ it("runs under the runner's 30 s budget", async () => {});
 			"--baseline",
 			baseline,
 			"--fail-on-new",
+			"--scale",
+			"1",
 			"--runner-timeout-ms",
 			"30000",
 		]);
@@ -588,6 +595,8 @@ it("runs under the runner's 30 s budget", async () => {});
 			"--baseline",
 			baseline,
 			"--fail-on-new",
+			"--scale",
+			"1",
 			"--runner-timeout-ms",
 			"0",
 		]);
