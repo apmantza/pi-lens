@@ -1,7 +1,8 @@
 /**
  * The census seam's own plants (slice 0, refs #6372): one plant per row of
- * the design's State table, one mutation-readable plant per admission
- * meta-guard, and one plant per resolver branch.
+ * STATE_TABLE.md, plus one plant per seam guard and admission meta-guard.
+ * The classifiers below use only the seam's shallow site view: no binding,
+ * member-chain, destructuring or constant-fold resolution exists to call.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -14,14 +15,12 @@ import {
 	censusHitsSource,
 	type CensusAdmission,
 	type CensusHit,
-	type CensusResolver,
+	type CensusView,
 	type CensusVerdict,
-	type Resolved,
 } from "./census-hits.js";
 
 const hit = (name: string): CensusVerdict => ({ hit: true, name });
 const good = (why = "owner form"): CensusVerdict => ({ knownGood: true, why });
-const PROCESS_MODULES = new Set(["process", "node:process"]);
 const TEST_NAMES = new Set(["PI_LENS_TEST_X"]);
 const OWNER_HELPERS = new Set([
 	"classifyRunOutcome",
@@ -31,358 +30,282 @@ const OWNER_HELPERS = new Set([
 	"formatToolFailure",
 	"processCutShort",
 ]);
+const STATUS_NAMES = new Set(["status", "exitCode"]);
 
 function isTestName(name: string): boolean {
 	return name.startsWith("PI_LENS_TEST_") || TEST_NAMES.has(name);
-}
-
-function isProcessResolved(res: Resolved): boolean {
-	if (res.kind === "identifier") return res.name === "process";
-	if (res.kind === "import")
-		return PROCESS_MODULES.has(res.specifier) && res.imported !== "env";
-	if (res.kind === "member" && res.property === "process") {
-		const base = res.object;
-		return (
-			base.kind === "identifier" &&
-			["globalThis", "global", "self"].includes(base.name)
-		);
-	}
-	return false;
-}
-
-function isEnvResolved(res: Resolved): boolean {
-	if (res.kind === "import")
-		return PROCESS_MODULES.has(res.specifier) && res.imported === "env";
-	return (
-		res.kind === "member" &&
-		res.property === "env" &&
-		isProcessResolved(res.object)
-	);
-}
-
-function isGlobalResolved(res: Resolved): boolean {
-	return (
-		res.kind === "identifier" &&
-		["globalThis", "global", "self"].includes(res.name)
-	);
 }
 
 function fieldOf(node: SgNode, name: string): SgNode | undefined {
 	return (node.field(name as never) as unknown as SgNode | null) ?? undefined;
 }
 
-function isBindingName(node: SgNode): boolean {
-	const nodeKind = node.kind();
+function parentKind(parent: SgNode | null): string {
+	if (!parent) return "expression_statement";
+	const kind = String(parent.kind());
+	return kind === "assignment_pattern" ? "object_assignment_pattern" : kind;
+}
+
+function isGlobalName(node: SgNode | undefined): boolean {
+	return (
+		node?.kind() === "identifier" &&
+		["globalThis", "global", "self"].includes(node.text())
+	);
+}
+
+function isDirectProcessObject(
+	node: SgNode | undefined,
+	view: CensusView,
+): boolean {
+	if (!node) return false;
+	if (node.kind() === "identifier") return node.text() === "process";
 	if (
-		nodeKind !== "identifier" &&
-		nodeKind !== "shorthand_property_identifier_pattern"
+		node.kind() !== "member_expression" &&
+		node.kind() !== "subscript_expression"
 	)
 		return false;
-	let parent = node.parent();
-	while (parent) {
-		const kind = parent.kind();
-		if (
-			kind === "import_specifier" ||
-			kind === "import_clause" ||
-			kind === "named_imports" ||
-			kind === "namespace_import" ||
-			kind === "import_statement" ||
-			kind === "object_pattern" ||
-			kind === "array_pattern" ||
-			kind === "pair_pattern" ||
-			kind === "rest_pattern" ||
-			kind === "shorthand_property_identifier_pattern"
-		)
-			return true;
-		if (
-			(kind === "variable_declarator" ||
-				kind === "required_parameter" ||
-				kind === "optional_parameter") &&
-			fieldOf(parent, "name")?.id() === node.id()
-		)
-			return true;
-		if (
-			(kind === "variable_declarator" ||
-				kind === "required_parameter" ||
-				kind === "optional_parameter") &&
-			fieldOf(parent, "pattern")?.id() === node.id()
-		)
-			return true;
-		parent = parent.parent();
-	}
-	return false;
+	const property = view.property(node);
+	return (
+		property?.name === "process" &&
+		property.decodedAtSite &&
+		isGlobalName(fieldOf(node, "object"))
+	);
 }
 
-function wrapperInner(res: Resolved): Resolved | undefined {
-	if (res.kind === "opaque") return res.inner;
-	return undefined;
+function isDirectEnvObject(
+	node: SgNode | undefined,
+	view: CensusView,
+): boolean {
+	if (
+		!node ||
+		(node.kind() !== "member_expression" &&
+			node.kind() !== "subscript_expression")
+	)
+		return false;
+	const property = view.property(node);
+	return (
+		property?.name === "env" &&
+		property.decodedAtSite &&
+		isDirectProcessObject(fieldOf(node, "object"), view)
+	);
 }
 
-function envVerdict(node: SgNode, resolve: CensusResolver): CensusVerdict {
+function envVerdict(node: SgNode, view: CensusView): CensusVerdict {
 	const kind = node.kind();
 	if (kind === "comment" || kind === "property_identifier") return "outside";
-	if (kind === "call_expression") {
-		const name = resolve.calleeName(node);
-		if (name === "eval" || name === "Function") {
-			const text = node.text();
-			return /process\.env|process\[|globalThis|env/.test(text)
-				? hit(`<metaprogramming:${name}>`)
-				: "outside";
-		}
+	if (kind === "call_expression" || kind === "new_expression") {
+		const text = node.text();
+		if (/\beval\b|\bFunction\b|\bconstructor\b/.test(text))
+			return hit("<metaprogramming>");
+		if (/\brequire\b|\bimport\b/.test(text)) return hit("<escape:call>");
+		if (/^Reflect\.get\b/.test(text)) return hit("<escape-global:arguments>");
+		if (/process\.env|process\[|\bPI_LENS_TEST_|\bnode:process\b/.test(text))
+			return hit("<escape:call>");
 		return "outside";
 	}
-	const resolved = resolve.value(node);
-	if (
-		kind === "as_expression" ||
-		kind === "satisfies_expression" ||
-		kind === "type_assertion"
-	) {
+	if (kind === "import_statement" || kind === "export_statement") {
+		const text = node.text();
 		if (
-			resolved.kind === "opaque" &&
-			(isEnvResolved(wrapperInner(resolved) ?? resolved) ||
-				isProcessResolved(wrapperInner(resolved) ?? resolved))
+			/(?:node:)?process|PI_LENS_TEST_|\benv\b|globalThis|\bglobal\b|\bself\b/.test(
+				text,
+			)
 		)
-			return hit(`<escape:${kind}>`);
+			return hit(
+				kind === "export_statement" ? "<escape:export>" : "<escape:import>",
+			);
 		return "outside";
 	}
-	if (kind === "parenthesized_expression" || kind === "non_null_expression") {
-		if (isEnvResolved(resolved) || isProcessResolved(resolved))
-			return hit(`<escape:${kind}>`);
-		return "outside";
-	}
-	if (isBindingName(node)) return "outside";
-	const parent = node.parent();
-	if (
-		parent &&
-		(parent.kind() === "parenthesized_expression" ||
-			parent.kind() === "non_null_expression" ||
-			parent.kind() === "as_expression" ||
-			parent.kind() === "satisfies_expression" ||
-			parent.kind() === "type_assertion") &&
-		(isEnvResolved(resolve.value(parent)) ||
-			isProcessResolved(resolve.value(parent)) ||
-			resolve.value(parent).kind === "opaque")
-	)
-		return "outside";
-
-	if (isEnvResolved(resolved)) {
-		if (!parent) return hit("<escape:expression_statement>");
-		const parentKind = parent.kind();
+	if (kind === "string" || kind === "template_string") {
+		const value = view.string(node);
 		if (
-			(parentKind === "member_expression" ||
-				parentKind === "subscript_expression") &&
-			fieldOf(parent, "object")?.id() === node.id()
-		) {
-			const property = resolve.property(parent);
-			const indexNode = fieldOf(parent, "index");
-			if (property?.computed && !property.decodedAtSite)
-				return hit(`<computed:${indexNode?.text() ?? property.name ?? ""}>`);
-			if (property?.name === undefined) return hit("<computed:unresolved>");
+			value !== undefined &&
+			(isTestName(value) ||
+				value.includes("PI_LENS_TEST_") ||
+				value.includes("process.env"))
+		)
+			return hit("<escape:literal>");
+		if (
+			value === undefined &&
+			kind === "template_string" &&
+			/\$\{/.test(node.text()) &&
+			/process|PI_LENS|env/.test(node.text())
+		)
+			return hit("<escape:literal>");
+		return "outside";
+	}
+	if (kind === "spread_element") {
+		if (/\benv\b|process|globalThis/.test(node.text()))
+			return hit("<escape:spread_element>");
+		return "outside";
+	}
+	if (kind === "member_expression" || kind === "subscript_expression") {
+		const property = view.property(node);
+		const objectNode = fieldOf(node, "object");
+		if (isDirectEnvObject(node, view)) {
+			const parent = node.parent();
+			if (
+				parent &&
+				(parent.kind() === "member_expression" ||
+					parent.kind() === "subscript_expression")
+			)
+				return "outside";
+			return hit(`<escape:${parentKind(parent)}>`);
+		}
+		if (isDirectEnvObject(objectNode, view)) {
+			if (!property || property.name === undefined)
+				return hit(`<computed:${property?.keyNode?.text() ?? ""}>`);
+			if (!property.decodedAtSite)
+				return hit(`<computed:${property.keyNode?.text() ?? property.name}>`);
 			if (isTestName(property.name)) return hit(property.name);
 			return good();
 		}
-		if (parentKind === "variable_declarator") {
-			const pattern = fieldOf(parent, "name");
-			if (pattern && pattern.kind() !== "identifier") {
-				const names = pattern.text().match(/PI_LENS_TEST_[A-Z0-9_]+/g);
-				if (names && names.length > 0) return hit(names[0] as string);
-			}
-			return hit("<escape:variable_declarator>");
+		if (isDirectProcessObject(node, view)) {
+			const parent = node.parent();
+			if (
+				parent &&
+				(parent.kind() === "member_expression" ||
+					parent.kind() === "subscript_expression")
+			)
+				return "outside";
+			return hit(`<escape-process:${parentKind(parent)}>`);
 		}
-		if (parentKind === "object_assignment_pattern")
-			return hit("<escape:object_assignment_pattern>");
-		if (parentKind === "spread_element") return hit("<escape:spread_element>");
-		if (parentKind === "arguments") return hit("<escape:arguments>");
-		if (parentKind === "return_statement")
-			return hit("<escape:return_statement>");
+		const parentObject = objectNode;
 		if (
-			parentKind === "required_parameter" ||
-			parentKind === "optional_parameter"
-		)
-			return hit(`<escape:${parentKind}>`);
-		return hit(`<escape:${parentKind}>`);
-	}
-	if (isProcessResolved(resolved)) {
-		if (!parent) return hit("<escape:expression_statement>");
-		const parentKind = parent.kind();
-		if (
-			parentKind === "member_expression" &&
-			fieldOf(parent, "object")?.id() === node.id()
+			isDirectProcessObject(parentObject, view) ||
+			isGlobalName(parentObject)
 		) {
-			const property = resolve.property(parent);
-			if (property?.name === "env") return "outside";
+			if (!property || property.name === undefined)
+				return hit(`<computed:${property?.keyNode?.text() ?? ""}>`);
+			if (!property.decodedAtSite)
+				return hit(`<computed:${property.keyNode?.text() ?? property.name}>`);
+			if (isTestName(property.name)) return hit(property.name);
+			return hit(`<escape:${kind}>`);
+		}
+		if (
+			property?.name !== undefined &&
+			property.decodedAtSite &&
+			isTestName(property.name)
+		)
+			return hit(property.name);
+		if (property?.name === "env" && property.decodedAtSite)
+			return hit("<escape:env>");
+		return "outside";
+	}
+	if (kind === "identifier") {
+		const name = node.text();
+		if (name === "eval" || name === "Function") return hit("<metaprogramming>");
+		if (name === "require") return hit("<escape:call>");
+		if (name === "process") {
+			const parent = node.parent();
+			if (!parent) return hit("<escape-process:expression_statement>");
+			const parentNodeKind = parent.kind();
+			if (
+				parentNodeKind === "member_expression" ||
+				parentNodeKind === "subscript_expression"
+			)
+				return "outside";
+			if (
+				parentNodeKind === "unary_expression" &&
+				fieldOf(parent, "operator")?.text() === "typeof"
+			)
+				return good();
+			return hit(`<escape-process:${parentKind(parent)}>`);
+		}
+		if (["globalThis", "global", "self"].includes(name)) {
+			const parent = node.parent();
+			if (
+				parent &&
+				(parent.kind() === "member_expression" ||
+					parent.kind() === "subscript_expression")
+			)
+				return "outside";
+			if (!parent) return hit("<escape-global:expression_statement>");
+			if (
+				parent.kind() === "variable_declarator" ||
+				parent.kind() === "arguments"
+			)
+				return hit(`<escape-global:${parent.kind()}>`);
 			return "outside";
 		}
-		if (
-			parentKind === "subscript_expression" &&
-			fieldOf(parent, "object")?.id() === node.id()
-		) {
-			const property = resolve.property(parent);
-			return property?.name === "env"
-				? "outside"
-				: hit("<escape-process:subscript_expression>");
-		}
-		if (
-			parentKind === "unary_expression" &&
-			fieldOf(parent, "operator")?.text() === "typeof"
-		)
-			return good();
-		if (parentKind === "arguments") return hit("<escape-process:arguments>");
-		if (parentKind === "variable_declarator")
-			return hit("<escape-process:variable_declarator>");
-		return hit(`<escape-process:${parentKind}>`);
-	}
-	if (isGlobalResolved(resolved)) {
-		if (!parent) return "outside";
-		const parentKind = parent.kind();
-		if (
-			(parentKind === "member_expression" ||
-				parentKind === "subscript_expression") &&
-			fieldOf(parent, "object")?.id() === node.id()
-		) {
-			const property = resolve.property(parent);
-			if (property?.name === "process") return "outside";
-			return "outside";
-		}
-		if (parentKind === "variable_declarator")
-			return hit("<escape-global:variable_declarator>");
-		if (parentKind === "arguments") return hit("<escape-global:arguments>");
 		return "outside";
 	}
 	return "outside";
 }
 
-function isSpawnResult(res: Resolved): boolean {
-	if (
-		res.kind === "call" &&
-		res.calleeName &&
-		res.calleeName.startsWith("spawn")
-	)
-		return true;
-	if (res.kind === "member") return isSpawnResult(res.object);
-	return false;
-}
-
-function isOwnerProduct(res: Resolved): boolean {
-	return (
-		res.kind === "call" &&
-		res.calleeName !== undefined &&
-		OWNER_HELPERS.has(res.calleeName)
-	);
-}
-
-function enclosingCallName(node: SgNode): string | undefined {
-	let current = node.parent();
-	while (current) {
-		if (current.kind() === "call_expression") {
-			const callee = fieldOf(current, "function");
-			return callee?.kind() === "identifier" ? callee.text() : undefined;
-		}
-		if (current.kind() === "statement_block") return undefined;
-		current = current.parent();
-	}
-	return undefined;
-}
-
-function enclosingTextHasError(node: SgNode): boolean {
-	let current = node.parent();
-	for (
-		let depth = 0;
-		current && depth < 5;
-		depth += 1, current = current.parent()
-	)
-		if (/\berror\b/.test(current.text())) return true;
-	return false;
-}
-
-const STATUS_NAMES = new Set(["status", "exitCode"]);
-
-function outcomeVerdict(node: SgNode, resolve: CensusResolver): CensusVerdict {
+function outcomeVerdict(node: SgNode, view: CensusView): CensusVerdict {
 	const kind = node.kind();
-	if (kind === "comment" || kind === "property_identifier") return "outside";
-	if (kind === "spread_element") {
-		const inner = node.text().slice(3).trim();
-		const value = resolve.value(node);
-		const target =
-			value.kind === "spread"
-				? value.inner
-				: resolve.value(
-						(node.parent()?.kind() === "arguments" ? node : node) as SgNode,
-					);
+	if (kind === "comment") return "outside";
+	if (kind === "property_identifier") {
 		if (
-			isSpawnResult(target) ||
-			(inner.length > 0 && /\bspawn/.test(node.text()))
+			node.parent()?.kind() === "pair_pattern" &&
+			STATUS_NAMES.has(node.text())
 		)
-			return hit("<handoff:spread_element>");
+			return hit("status-branch");
+		return "outside";
+	}
+	if (kind === "import_statement" || kind === "export_statement") {
 		return "outside";
 	}
 	if (kind === "call_expression") {
-		const callee = resolve.callee(node);
-		if (callee && callee.kind() === "subscript_expression") {
-			const receiver = fieldOf(callee, "object");
-			const receiverRes = receiver ? resolve.value(receiver) : undefined;
+		const callee = view.callee(node);
+		if (callee?.kind() === "identifier") {
 			if (
-				receiverRes &&
-				(isSpawnResult(receiverRes) || receiverRes.kind === "unresolved")
+				view.importsDirectly(callee, "classifyRunOutcome", "./spawn-outcome.js")
 			)
-				return hit("<computed-callee>");
+				return good();
+			for (const owner of OWNER_HELPERS)
+				if (view.importsDirectly(callee, owner, "./spawn-outcome.js"))
+					return good();
+			if (OWNER_HELPERS.has(callee.text())) return hit("<escape:call>");
 		}
+		if (callee?.kind() === "subscript_expression")
+			return hit("<computed-callee>");
+		return "outside";
+	}
+	if (kind === "spread_element") return hit("<handoff:spread_element>");
+	if (kind === "return_statement") {
+		if (
+			/return\b.*\b(?:status|exitCode|outcome|result|spawn\w*)\b/.test(
+				node.text(),
+			)
+		)
+			return hit("<handoff:return_statement>");
 		return "outside";
 	}
 	if (kind === "member_expression" || kind === "subscript_expression") {
-		const property = resolve.property(node);
-		const receiverNode = fieldOf(node, "object");
-		const receiver = receiverNode ? resolve.value(receiverNode) : undefined;
+		const property = view.property(node);
 		if (property?.name === undefined) {
-			if (
-				receiver &&
-				(isSpawnResult(receiver) || receiver.kind === "unresolved")
-			)
-				return hit("<computed-status>");
+			if (kind === "subscript_expression") return hit("<computed-status>");
 			return "outside";
 		}
 		if (!STATUS_NAMES.has(property.name)) return "outside";
-		if (receiver && isOwnerProduct(receiver)) return good();
-		if (enclosingTextHasError(node)) return good();
-		const callName = enclosingCallName(node);
-		if (callName && OWNER_HELPERS.has(callName)) return good();
 		const parent = node.parent();
-		if (parent?.kind() === "arguments") return hit("<handoff:arguments>");
-		if (parent?.kind() === "return_statement")
-			return hit("<handoff:return_statement>");
 		if (
 			parent?.kind() === "as_expression" ||
+			parent?.kind() === "satisfies_expression" ||
 			parent?.kind() === "type_assertion"
 		)
 			return hit(`<escape:${parent.kind()}>`);
+		if (
+			parent?.kind() === "parenthesized_expression" ||
+			parent?.kind() === "non_null_expression"
+		)
+			return hit(`<escape:${parent.kind()}>`);
+		const objectNode = fieldOf(node, "object");
+		if (objectNode?.kind() === "call_expression") {
+			const callee = view.callee(objectNode);
+			for (const owner of OWNER_HELPERS)
+				if (view.importsDirectly(callee, owner, "./spawn-outcome.js"))
+					return good();
+		}
+		if (parent?.kind() === "arguments") return hit("<handoff:arguments>");
+		if (parent?.kind() === "return_statement")
+			return hit("<handoff:return_statement>");
 		return hit("status-branch");
 	}
 	if (kind === "identifier") {
-		if (isBindingName(node)) return "outside";
-		const resolved = resolve.value(node);
-		if (resolved.kind !== "member" || resolved.property === undefined)
-			return "outside";
-		if (!STATUS_NAMES.has(resolved.property)) return "outside";
-		if (isOwnerProduct(resolved.object)) return good();
-		if (enclosingTextHasError(node)) return good();
-		const callName = enclosingCallName(node);
-		if (callName && OWNER_HELPERS.has(callName)) return good();
-		return hit("status-branch");
-	}
-	if (kind === "return_statement") {
-		const expression = (node.children?.() ?? []).find((child) =>
-			child.isNamed(),
-		);
-		if (!expression) return "outside";
-		const value = resolve.value(expression);
-		if (isOwnerProduct(value)) return good();
-		if (
-			isSpawnResult(value) ||
-			value.kind === "unresolved" ||
-			value.kind === "identifier" ||
-			value.kind === "call"
-		)
-			return hit("<handoff:return_statement>");
+		if (STATUS_NAMES.has(node.text())) return hit("status-branch");
+		return "outside";
 	}
 	return "outside";
 }
@@ -391,102 +314,121 @@ function hasLayoutToken(value: string): boolean {
 	return (
 		value === "ast-grep-rules" ||
 		value === "rules" ||
-		value.includes("ast-grep-")
+		value.includes("ast-grep")
 	);
 }
 
-function layoutVerdict(node: SgNode, resolve: CensusResolver): CensusVerdict {
+function layoutVerdict(node: SgNode, view: CensusView): CensusVerdict {
 	const kind = node.kind();
 	if (kind === "comment" || kind === "property_identifier") return "outside";
-	const parent = node.parent();
-	if (
-		(kind === "as_expression" ||
-			kind === "satisfies_expression" ||
-			kind === "type_assertion") &&
-		resolve.value(node).kind === "opaque"
-	) {
-		const inner = resolve.value(node);
-		const hasToken = (value: Resolved): boolean => {
-			if (value.kind === "literal" && typeof value.value === "string")
-				return hasLayoutToken(value.value);
-			if (value.kind === "opaque") return hasToken(value.inner);
-			return false;
-		};
-		if (inner.kind === "opaque" && hasToken(inner))
-			return hit(`<escape:${kind}>`);
-		return "outside";
-	}
-	if (
-		parent &&
-		(parent.kind() === "as_expression" ||
-			parent.kind() === "satisfies_expression" ||
-			parent.kind() === "type_assertion")
-	)
-		return "outside";
-	if (kind === "string" || kind === "template_string") {
-		const value = resolve.string(node);
-		if (value !== undefined && value.includes("ast-grep-rules"))
-			return hit("layout-literal");
-		if (kind === "template_string" && node.text().includes("${")) {
-			const text = node.text();
-			if (text.startsWith("`ast-grep-") || text.includes("ast-grep-"))
-				return hit("layout-literal");
-		}
-		return "outside";
-	}
-	if (
-		kind === "identifier" ||
-		kind === "shorthand_property_identifier_pattern"
-	) {
-		if (isBindingName(node) && kind === "identifier") {
-			// A binding name itself is not a reach; its pattern read is.
-		}
-		if (node.text() === "ruleDirs") {
-			const resolved = resolve.value(node);
-			if (
-				resolved.kind === "member" &&
-				resolved.object.kind === "call" &&
-				resolved.object.calleeName === "getAstGrepRuleSources"
-			)
-				return good();
-			return hit("layout-list");
-		}
-		return "outside";
-	}
-	if (
-		(kind === "member_expression" || kind === "subscript_expression") &&
-		resolve.property(node)?.name === "ruleDirs"
-	) {
-		const resolved = resolve.value(node);
+	if (kind === "import_statement" || kind === "export_statement") {
+		const text = node.text();
 		if (
-			resolved.kind === "member" &&
-			resolved.object.kind === "call" &&
-			resolved.object.calleeName === "getAstGrepRuleSources"
+			kind === "import_statement" &&
+			/import\s*\{[^}]*\b(?:getAstGrepRuleSources|resolveBaselineSgconfig)(?:\s+as\s+\w+)?\b[^}]*\}\s*from\s*["']\.\/sgconfig\.js["']/.test(
+				text,
+			)
 		)
-			return good();
-		return hit("layout-list");
+			return "outside";
+		if (
+			/ast-grep|sgconfig|\brules\b|RuleSources|BaselineSgconfig|export\b.*from/.test(
+				text,
+			)
+		)
+			return hit("<escape:import>");
+		if (/\b(?:require|import)\s*\(/.test(text)) return hit("<escape:import>");
+		return "outside";
+	}
+	if (kind === "string" || kind === "template_string") {
+		const value = view.string(node);
+		if (value !== undefined) {
+			if (hasLayoutToken(value)) return hit("layout-literal");
+			return "outside";
+		}
+		if (kind === "string" || !node.text().includes("${"))
+			return hit("layout-literal");
+		if (/ast-grep|rules/.test(node.text())) return hit("layout-literal");
+		return "outside";
+	}
+	if (kind === "binary_expression") {
+		if (/["'`][^"'`]*(?:ast|grep|rules)[^"'`]*["'`]/.test(node.text()))
+			return hit("layout-fold");
+		return "outside";
 	}
 	if (kind === "call_expression") {
-		const name = resolve.calleeName(node);
-		if (name === "getAstGrepRuleSources" || name === "resolveBaselineSgconfig")
-			return good();
-		const calleeNode = resolve.callee(node);
-		if (calleeNode?.kind() === "import") return hit("layout-import");
-		const folded = resolve.string(node);
-		if (folded !== undefined && folded.includes("ast-grep-rules"))
-			return hit("layout-literal");
+		const callee = view.callee(node);
 		if (
-			(name === "join" || name?.endsWith(".join")) &&
-			resolve.string(node) === undefined &&
-			node.text().includes("ast") &&
-			node.text().includes("grep")
+			callee &&
+			(view.importsDirectly(callee, "getAstGrepRuleSources", "./sgconfig.js") ||
+				view.importsDirectly(
+					callee,
+					"resolveBaselineSgconfig",
+					"./sgconfig.js",
+				))
 		)
-			return hit("layout-fold-unresolved");
-		for (const argument of resolve.arguments(node)) {
-			const value = resolve.string(argument);
-			if (value === "rules" || value === "ast-grep-rules")
-				return hit("layout-path");
+			return good();
+		if (callee?.kind() === "subscript_expression")
+			return hit("layout-computed-callee");
+		if (callee?.kind() === "identifier") {
+			if (
+				callee.text() === "getAstGrepRuleSources" ||
+				callee.text() === "resolveBaselineSgconfig"
+			)
+				return hit("<escape:import>");
+			if (callee.text() === "require") return hit("<escape:import>");
 		}
+		if (callee?.kind() === "import" || /\bimport\s*\(/.test(node.text()))
+			return hit("<escape:import>");
+		if (
+			/\bjoin\s*\(/.test(node.text()) &&
+			/\bast\b|\bgrep\b|\brules\b|ast-grep/.test(node.text())
+		)
+			return hit("layout-literal");
+		return "outside";
+	}
+	if (kind === "member_expression" || kind === "subscript_expression") {
+		const property = view.property(node);
+		if (property?.name === "ruleDirs") return hit("layout-list");
+		if (kind === "subscript_expression" && property?.name === undefined)
+			return hit("layout-computed-key");
+		return "outside";
+	}
+	if (kind === "identifier") {
+		if (node.text() === "ruleDirs") return hit("layout-list");
+		if (
+			node.text() === "getAstGrepRuleSources" ||
+			node.text() === "resolveBaselineSgconfig" ||
+			node.text() === "require"
+		) {
+			let parent = node.parent();
+			while (parent) {
+				const parentKind = parent.kind();
+				if (
+					parentKind === "import_specifier" ||
+					parentKind === "import_clause" ||
+					parentKind === "named_imports" ||
+					parentKind === "namespace_import" ||
+					parentKind === "import_statement"
+				)
+					return "outside";
+				if (parentKind === "call_expression") return "outside";
+				parent = parent.parent();
+			}
+			return hit("<escape:import>");
+		}
+		return "outside";
+	}
+	if (
+		kind === "as_expression" ||
+		kind === "satisfies_expression" ||
+		kind === "type_assertion"
+	) {
+		if (/ast-grep|rules/.test(node.text())) return hit(`<escape:${kind}>`);
+		return "outside";
+	}
+	if (kind === "parenthesized_expression") {
+		if (/ast-grep|rules/.test(node.text()))
+			return hit("<escape:parenthesized_expression>");
 		return "outside";
 	}
 	return "outside";
@@ -511,12 +453,12 @@ const scanLayout = (source: string, file = PLANT): CensusHit[] =>
 
 function probe(
 	source: string,
-	predicate: (node: SgNode, resolve: CensusResolver) => boolean,
+	predicate: (node: SgNode, view: CensusView) => boolean,
 ): CensusHit[] {
 	return censusHitsSource(source, PLANT, {
 		strings: "keep",
-		knownGood: (node, resolve) =>
-			predicate(node, resolve) ? hit("probe") : "outside",
+		knownGood: (node, view) =>
+			predicate(node, view) ? hit("probe") : "outside",
 	}).hits;
 }
 
@@ -536,7 +478,7 @@ describe("census-hits state table reach forms", () => {
 		).toBeGreaterThan(0);
 		expect(
 			scanOutcome(
-				"const r = spawnSync('x'); const o = classifyRunOutcome(r); if (o.status) {}",
+				'import { classifyRunOutcome } from "./spawn-outcome.js"; classifyRunOutcome(spawnSync("x")).status;',
 			),
 		).toEqual([]);
 		expect(scanLayout('const x = "ast-grep-rules";').length).toBeGreaterThan(0);
@@ -581,10 +523,15 @@ describe("census-hits state table reach forms", () => {
 		).toBeGreaterThan(0);
 	});
 
-	it("computed key with a resolvable binding", () => {
+	it("computed key with a resolvable binding is a hit", () => {
 		expect(
-			scanEnv('const K = "PI_LENS_TEST_X"; const a = process.env[K];')[0]?.name,
-		).toBe("<computed:K>");
+			scanEnv('const K = "PI_LENS_TEST_X"; const a = process.env[K];').some(
+				(h) => h.name === "<computed:K>",
+			),
+		).toBe(true);
+		expect(
+			scanEnv('const K = { env: "env" }; process[K.env].HOME;').length,
+		).toBeGreaterThan(0);
 		expect(
 			scanOutcome(
 				'const r = spawnSync("x"); const s = r.status; if (s !== 0) {}',
@@ -610,6 +557,7 @@ describe("census-hits state table reach forms", () => {
 			scanOutcome('const r = spawnSync("x"); if (r[k]) {}').length,
 		).toBeGreaterThan(0);
 		expect(scanLayout("const x = `ast-grep-${s}`;").length).toBeGreaterThan(0);
+		expect(scanLayout('const x = "ast" + "grep";').length).toBeGreaterThan(0);
 		expect(
 			scanLayout('const x = ["ast","grep","rules"].join("-");').length,
 		).toBeGreaterThan(0);
@@ -638,15 +586,17 @@ describe("census-hits state table reach forms", () => {
 			scanOutcome('const r = spawnSync("x"); if (r.status) {}').length,
 		).toBeGreaterThan(0);
 		expect(
-			scanLayout("const sources = getAstGrepRuleSources(root);").length,
-		).toBe(0);
+			scanLayout(
+				'import { getAstGrepRuleSources } from "./sgconfig.js"; const sources = getAstGrepRuleSources(root);',
+			),
+		).toEqual([]);
 		expect(
 			scanLayout('const dirs = ["ast-grep-rules"]; path.join(root, dirs[0]);')
 				.length,
 		).toBeGreaterThan(0);
 	});
 
-	it("destructure nested renamed default", () => {
+	it("destructure nested renamed default is a hit", () => {
 		expect(
 			scanEnv("const { PI_LENS_TEST_X } = process.env;").length,
 		).toBeGreaterThan(0);
@@ -668,7 +618,12 @@ describe("census-hits state table reach forms", () => {
 		).toBe(true);
 		expect(
 			scanOutcome(
-				'const r = spawnSync("x"); const { status } = r; if (status !== 1) {}',
+				'const r = spawnSync("x"); const { status: s = 0 } = r; if (s !== 0) {}',
+			).length,
+		).toBeGreaterThan(0);
+		expect(
+			scanOutcome(
+				'const r = spawnSync("x"); const [status = 0] = r; if (status !== 0) {}',
 			).length,
 		).toBeGreaterThan(0);
 		expect(
@@ -706,12 +661,47 @@ describe("census-hits state table reach forms", () => {
 				'const p = await import("node:process"); const a = p.env.PI_LENS_TEST_X;',
 			).length,
 		).toBeGreaterThan(0);
-		expect(scanEnv('import { env } from "node:process";')).toEqual([]);
+		expect(
+			scanEnv('import { env } from "./barrel.js"; env.PI_LENS_TEST_X;').length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv('import { proc } from "./local.js"; proc.env.PI_LENS_TEST_X;')
+				.length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv(
+				'import * as barrel from "./barrel.js"; barrel.env.PI_LENS_TEST_X;',
+			).length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv('export { env } from "node:process";').length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv('import { env } from "node:process";').length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv("const p = require(modName); p.env.PI_LENS_TEST_X;").length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv('module["require"]("node:process");').length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv('const r = require; r("node:process");').length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv("const p = await import(spec); p.env.PI_LENS_TEST_X;").length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv('import("node:process").then(p => p.env.PI_LENS_TEST_X);').length,
+		).toBeGreaterThan(0);
 		expect(
 			scanLayout(
 				'import { getAstGrepRuleSources } from "./sgconfig.js"; getAstGrepRuleSources(root);',
 			),
 		).toEqual([]);
+		expect(scanLayout("getAstGrepRuleSources(root);").length).toBeGreaterThan(
+			0,
+		);
 		expect(scanLayout("import(spec);").length).toBeGreaterThan(0);
 	});
 
@@ -803,8 +793,10 @@ describe("census-hits state table reach forms", () => {
 		expect(
 			scanOutcome(
 				'const r = spawnSync("x"); if ((r.status as number) !== 0) {}',
-			).length,
-		).toBeGreaterThan(0);
+			)
+				.map((h) => h.name)
+				.includes("<escape:as_expression>"),
+		).toBe(true);
 		expect(
 			scanLayout('const x = "ast-grep-rules" as string;').some(
 				(h) => h.name === "<escape:as_expression>",
@@ -812,18 +804,22 @@ describe("census-hits state table reach forms", () => {
 		).toBe(true);
 	});
 
-	it("parenthesized and non-null wrappers", () => {
+	it("parenthesized and non-null wrappers are hits", () => {
 		expect(
 			scanEnv("function f(x = 1) { return (process.env); }").some(
 				(h) => h.name === "<escape:parenthesized_expression>",
 			),
 		).toBe(true);
 		expect(
-			scanOutcome('const r = spawnSync("x"); if ((r.status) !== 0) {}').length,
-		).toBeGreaterThan(0);
+			scanOutcome('const r = spawnSync("x"); if ((r.status) !== 0) {}').map(
+				(h) => h.name,
+			),
+		).toContain("<escape:parenthesized_expression>");
 		expect(
-			scanOutcome('const r = spawnSync("x"); if (r.status! !== 0) {}').length,
-		).toBeGreaterThan(0);
+			scanOutcome('const r = spawnSync("x"); if (r.status! !== 0) {}').map(
+				(h) => h.name,
+			),
+		).toContain("<escape:non_null_expression>");
 		expect(scanLayout('const x = ("ast-grep-rules");').length).toBeGreaterThan(
 			0,
 		);
@@ -871,17 +867,31 @@ describe("census-hits state table reach forms", () => {
 		expect(
 			scanEnv('eval("process.env.PI_LENS_TEST_X");').length,
 		).toBeGreaterThan(0);
-		expect(scanOutline('Function("return process.env");')).toBeGreaterThan(0);
+		expect(
+			scanEnv('new Function("return process.env");').length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv('(0, eval)("process.env.PI_LENS_TEST_X");').length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv('globalThis["eval"]("process.env.PI_LENS_TEST_X");').length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv('const e = eval; e("process.env.PI_LENS_TEST_X");').length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv('const F = Function; F("return process.env");').length,
+		).toBeGreaterThan(0);
+		expect(
+			scanEnv('Function.prototype.constructor("return process.env");').length,
+		).toBeGreaterThan(0);
 		expect(
 			scanOutcome('const r = spawnSync("x"); r[k]();').length,
 		).toBeGreaterThan(0);
 		expect(scanLayout('path[key](cwd, "rules");').length).toBeGreaterThan(0);
+		expect(scanLayout('path["join"](cwd, dirVar);').length).toBeGreaterThan(0);
 	});
 });
-
-function scanOutline(source: string): number {
-	return scanEnv(source).length;
-}
 
 describe("census-hits admission meta-guards", () => {
 	const guardVerdict = (node: SgNode): CensusVerdict =>
@@ -896,20 +906,26 @@ describe("census-hits admission meta-guards", () => {
 	function run(
 		plants: string,
 		admissions: CensusAdmission[],
-		file = PLANT,
+		strings: "keep" | "blank" = "keep",
 	): { hits: CensusHit[]; problems: string[] } {
-		return censusHitsSource(plants, file, {
-			strings: "keep",
+		return censusHitsSource(plants, PLANT, {
+			strings,
 			knownGood: guardVerdict,
 			admissions,
 		});
 	}
 
 	it("admits a live anchored hit with a real reason", () => {
-		const result = run(source, [
-			{ file: PLANT, name: "guard", anchor: lineHitAnchor, reason: longReason },
-		]);
-		expect(result).toEqual({ hits: [], problems: [] });
+		expect(
+			run(source, [
+				{
+					file: PLANT,
+					name: "guard",
+					anchor: lineHitAnchor,
+					reason: longReason,
+				},
+			]),
+		).toEqual({ hits: [], problems: [] });
 	});
 
 	it("reds a stale admission row", () => {
@@ -995,28 +1011,65 @@ describe("census-hits admission meta-guards", () => {
 		expect(counted).toEqual({ hits: [], problems: [] });
 	});
 
-	it("fails closed on an unrecognized classifier verdict", () => {
-		const result = censusHitsSource("GUARD;", PLANT, {
-			strings: "keep",
-			knownGood: (node) =>
-				node.kind() === "identifier" && node.text() === "GUARD"
-					? (undefined as unknown as CensusVerdict)
-					: "outside",
-		});
-		expect(result.hits.map((h) => h.name)).toEqual(["<unresolved>"]);
+	it("reds a multi-line template or comment that tries to satisfy an anchor", () => {
+		const template = "function f() {\n\tconst t = `\nGUARD;\n`;\n}\n";
+		const templateResult = run(
+			template,
+			[
+				{
+					file: PLANT,
+					name: "guard",
+					anchor: lineHitAnchor,
+					reason: longReason,
+				},
+			],
+			"keep",
+		);
+		expect(
+			templateResult.problems.some((p) => p.includes("anchor drift")),
+		).toBe(true);
+		const comment = "function f() {\n\t// GUARD;\n\tconst ok = 1;\n}\n";
+		const commentResult = run(
+			comment,
+			[
+				{
+					file: PLANT,
+					name: "guard",
+					anchor: lineHitAnchor,
+					reason: longReason,
+				},
+			],
+			"keep",
+		);
+		expect(commentResult.problems.some((p) => p.includes("anchor drift"))).toBe(
+			true,
+		);
 	});
 
-	it("passes the chosen string policy to the anchor text", () => {
-		const source = 'const token = "GUARD";';
-		const knownGood = (node: SgNode, resolve: CensusResolver): CensusVerdict =>
-			node.kind() === "string" && resolve.string(node) === "GUARD"
+	it("keeps an anchor whose code line itself contains the owner separator", () => {
+		const topLevel = 'GUARD(" :: ");\n';
+		const result = run(topLevel, [
+			{
+				file: PLANT,
+				name: "guard",
+				anchor: 'GUARD(" :: ");',
+				reason: longReason,
+			},
+		]);
+		expect(result).toEqual({ hits: [], problems: [] });
+	});
+
+	it("hands the chosen string policy to the anchor text", () => {
+		const literalSource = 'const token = "GUARD";';
+		const knownGood = (node: SgNode, view: CensusView): CensusVerdict =>
+			node.kind() === "string" && view.string(node) === "GUARD"
 				? hit("literal")
 				: "outside";
-		const kept = censusHitsSource(source, PLANT, {
+		const kept = censusHitsSource(literalSource, PLANT, {
 			strings: "keep",
 			knownGood,
 		});
-		const blanked = censusHitsSource(source, PLANT, {
+		const blanked = censusHitsSource(literalSource, PLANT, {
 			strings: "blank",
 			knownGood,
 		});
@@ -1025,250 +1078,71 @@ describe("census-hits admission meta-guards", () => {
 	});
 });
 
-describe("census-hits resolver branches", () => {
-	it("resolves a single-writer local binding", () => {
-		expect(
-			probe(
-				'const x = "target"; use(x);',
-				(node, resolve) =>
-					node.kind() === "identifier" &&
-					node.text() === "x" &&
-					resolve.string(node) === "target",
-			).length,
-		).toBeGreaterThan(0);
+describe("census-hits seam mechanics", () => {
+	it("fails closed on an unrecognized or malformed classifier verdict", () => {
+		const malformedVerdicts: unknown[] = [
+			undefined,
+			null,
+			"known-good",
+			{ knownGood: true },
+			{ hit: true, name: "" },
+			{ knownGood: true, hit: true, name: "x", why: "y" },
+		];
+		for (const malformed of malformedVerdicts) {
+			const result = censusHitsSource("GUARD;", PLANT, {
+				strings: "keep",
+				knownGood: (node) =>
+					node.kind() === "identifier" && node.text() === "GUARD"
+						? (malformed as CensusVerdict)
+						: "outside",
+			});
+			expect(result.hits.map((h) => h.name)).toEqual(["<unresolved>"]);
+		}
 	});
 
-	it("refuses a multi-writer let binding", () => {
+	it("decodes cooked string and identifier property spellings at the site", () => {
 		expect(
-			probe('let x = "target"; x = "other"; use(x);', (node, resolve) => {
-				if (node.kind() !== "identifier" || node.text() !== "x") return false;
-				const value = resolve.value(node);
+			probe(
+				'const x = process.env["\\x50"];',
+				(node, view) =>
+					node.kind() === "subscript_expression" &&
+					view.property(node)?.name === "P" &&
+					view.property(node)?.decodedAtSite === true,
+			).length,
+		).toBeGreaterThan(0);
+		expect(
+			probe('const K = "HOME"; process.env[K];', (node, view) => {
+				if (node.kind() !== "subscript_expression") return false;
+				const property = view.property(node);
 				return (
-					value.kind === "unresolved" &&
-					value.reason.includes("multiple writers")
+					property?.name === undefined && property?.decodedAtSite === false
 				);
 			}).length,
 		).toBeGreaterThan(0);
 	});
 
-	it("resolves destructuring nested renamed and default projections", () => {
+	it("accepts only a canonical direct import binding for owner calls", () => {
 		expect(
-			probe(
-				'const { a: { b } } = { a: { b: "target" } }; use(b);',
-				(node, resolve) =>
-					node.kind() === "identifier" &&
-					node.text() === "b" &&
-					resolve.string(node) === "target",
+			scanLayout(
+				'import { getAstGrepRuleSources } from "./sgconfig.js"; getAstGrepRuleSources(root);',
+			),
+		).toEqual([]);
+		expect(
+			scanLayout(
+				'import { getAstGrepRuleSources } from "./other.js"; getAstGrepRuleSources(root);',
 			).length,
 		).toBeGreaterThan(0);
 		expect(
 			probe(
-				'const { x: y } = { x: "target" }; use(y);',
-				(node, resolve) =>
-					node.kind() === "identifier" &&
-					node.text() === "y" &&
-					resolve.string(node) === "target",
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe(
-				'const { z = "target" } = {}; use(z);',
-				(node, resolve) =>
-					node.kind() === "identifier" &&
-					node.text() === "z" &&
-					resolve.string(node) === "target",
-			).length,
-		).toBeGreaterThan(0);
-	});
-
-	it("resolves imports through default named renamed namespace require and dynamic import", () => {
-		const target = (
-			node: SgNode,
-			resolve: CensusResolver,
-			local: string,
-			imported: string,
-		) => {
-			if (node.kind() !== "identifier" || node.text() !== local) return false;
-			const value = resolve.value(node);
-			return (
-				value.kind === "import" &&
-				value.specifier === "node:process" &&
-				value.imported === imported
-			);
-		};
-		expect(
-			probe('import p from "node:process"; use(p);', (n, r) =>
-				target(n, r, "p", "*"),
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe('import { env as e } from "node:process"; use(e);', (n, r) =>
-				target(n, r, "e", "env"),
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe('import * as ns from "node:process"; use(ns);', (n, r) =>
-				target(n, r, "ns", "*"),
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe('const p = require("node:process"); use(p);', (n, r) =>
-				target(n, r, "p", "*"),
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe('const p = module.require("node:process"); use(p);', (n, r) =>
-				target(n, r, "p", "*"),
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe('const p = await import("node:process"); use(p);', (n, r) =>
-				target(n, r, "p", "*"),
-			).length,
-		).toBeGreaterThan(0);
-	});
-
-	it("resolves member and subscript chains and optional chaining", () => {
-		expect(
-			probe(
-				'const o = { a: { b: "target" } }; use(o["a"].b);',
-				(node, resolve) =>
-					node.kind() === "member_expression" &&
-					resolve.string(node) === "target",
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe(
-				'const o = { a: "target" }; use(o?.a);',
-				(node, resolve) =>
-					node.kind() === "member_expression" &&
-					resolve.string(node) === "target",
-			).length,
-		).toBeGreaterThan(0);
-	});
-
-	it("treats parenthesized and non-null as transparent", () => {
-		expect(
-			probe(
-				'const o = { a: "target" }; use(((o)).a!);',
-				(node, resolve) =>
-					node.kind() === "member_expression" &&
-					resolve.string(node) === "target",
-			).length,
-		).toBeGreaterThan(0);
-	});
-
-	it("treats as satisfies and type assertion as opaque", () => {
-		expect(
-			probe(
-				'const x = "target" as string;',
-				(node, resolve) =>
-					node.kind() === "as_expression" &&
-					resolve.value(node).kind === "opaque",
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe(
-				'const x = "target" satisfies string;',
-				(node, resolve) =>
-					node.kind() === "satisfies_expression" &&
-					resolve.value(node).kind === "opaque",
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe(
-				'const x = <string>"target";',
-				(node, resolve) =>
-					node.kind() === "type_assertion" &&
-					resolve.value(node).kind === "opaque",
-			).length,
-		).toBeGreaterThan(0);
-	});
-
-	it("decodes cooked string and identifier property spellings", () => {
-		expect(
-			probe(
-				'const x = process.env["\\x50"];',
-				(node, resolve) =>
-					node.kind() === "subscript_expression" &&
-					resolve.property(node)?.name === "P" &&
-					resolve.property(node)?.decodedAtSite === true,
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe(
-				'const K = "HOME"; process.env[K];',
-				(node, resolve) =>
-					node.kind() === "subscript_expression" &&
-					resolve.property(node)?.name === "HOME" &&
-					resolve.property(node)?.decodedAtSite === false,
-			).length,
-		).toBeGreaterThan(0);
-	});
-
-	it("constant-folds concatenation join and substitution-free templates", () => {
-		expect(
-			probe(
-				'const x = "ast" + "grep";',
-				(node, resolve) =>
-					node.kind() === "binary_expression" &&
-					resolve.string(node) === "astgrep",
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe(
-				'const x = ["ast","grep"].join("-");',
-				(node, resolve) =>
+				'import { getAstGrepRuleSources } from "./sgconfig.js"; function f(getAstGrepRuleSources: any) { getAstGrepRuleSources(root); }',
+				(node, view) =>
 					node.kind() === "call_expression" &&
-					resolve.string(node) === "ast-grep",
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe(
-				"const x = `ast-grep`;",
-				(node, resolve) =>
-					node.kind() === "template_string" &&
-					resolve.string(node) === "ast-grep",
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe(
-				"const x = `ast-${grep}`;",
-				(node, resolve) =>
-					node.kind() === "template_string" &&
-					resolve.value(node).kind === "unresolved",
-			).length,
-		).toBeGreaterThan(0);
-	});
-
-	it("resolves function declarations and variable callables plus parameter defaults", () => {
-		expect(
-			probe(
-				'function f() { return "target"; } use(f());',
-				(node, resolve) =>
-					node.kind() === "call_expression" &&
-					resolve.string(node) === "target",
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe(
-				'const f = () => "target"; use(f());',
-				(node, resolve) =>
-					node.kind() === "call_expression" &&
-					resolve.string(node) === "target",
-			).length,
-		).toBeGreaterThan(0);
-		expect(
-			probe(
-				"function f(env = process.env) { return env; }",
-				(node, resolve) => {
-					if (node.kind() !== "identifier" || node.text() !== "env")
-						return false;
-					const value = resolve.value(node);
-					return (
-						value.kind === "parameter" && value.defaultValue?.kind === "member"
-					);
-				},
+					view.callee(node)?.text() === "getAstGrepRuleSources" &&
+					!view.importsDirectly(
+						view.callee(node),
+						"getAstGrepRuleSources",
+						"./sgconfig.js",
+					),
 			).length,
 		).toBeGreaterThan(0);
 	});
@@ -1285,6 +1159,10 @@ describe("census-hits resolver branches", () => {
 				);
 				const base = fixture.tmpDir;
 				const seen: string[] = [];
+				const literalGuard = (node: SgNode, view: CensusView): CensusVerdict =>
+					node.kind() === "string" && view.string(node) === "GUARD"
+						? hit("literal")
+						: "outside";
 				const result = censusHits({
 					roots: [path.join(base, "src")],
 					base,
@@ -1293,10 +1171,7 @@ describe("census-hits resolver branches", () => {
 						seen.push(rel);
 						return rel === "src/plant.ts" ? "population" : "outside";
 					},
-					knownGood: (node) =>
-						node.kind() === "string" && node.text().includes("GUARD")
-							? hit("literal")
-							: "outside",
+					knownGood: literalGuard,
 					minPopulation: 1,
 				});
 				expect(seen).toEqual(["src/plant.ts"]);
@@ -1319,6 +1194,35 @@ describe("census-hits resolver branches", () => {
 				});
 				expect(
 					missing.problems.some((p) => p.includes("missing census root")),
+				).toBe(true);
+
+				const overlapping = censusHits({
+					roots: [path.join(base, "src"), base],
+					base,
+					strings: "keep",
+					isGuardedRoot: () => "population",
+					knownGood: literalGuard,
+					minPopulation: 1,
+				});
+				expect(overlapping.hits).toHaveLength(1);
+				expect(overlapping.problems).toEqual([]);
+
+				fs.symlinkSync(
+					path.join(base, "src/vanished.ts"),
+					path.join(base, "src/ghost.ts"),
+				);
+				const vanished = censusHits({
+					roots: [path.join(base, "src")],
+					base,
+					strings: "keep",
+					isGuardedRoot: () => "population",
+					knownGood: literalGuard,
+					minPopulation: 1,
+				});
+				expect(
+					vanished.problems.some((p) =>
+						p.includes("vanished population member: src/ghost.ts"),
+					),
 				).toBe(true);
 			} finally {
 				fixture.cleanup();
