@@ -52,7 +52,7 @@ function writeFile(name: string): string {
 async function dispatch(
 	name: string,
 	result: RunnerResult,
-	options: { adopted?: boolean } = {},
+	options: { adopted?: boolean; sessionId?: string } = {},
 ) {
 	const registry = new RunnerRegistry();
 	registry.register(
@@ -77,7 +77,7 @@ async function dispatch(
 		undefined,
 		undefined,
 		undefined,
-		undefined,
+		options.sessionId,
 		options.adopted ? "adopted" : undefined,
 	);
 	return dispatchForFile(ctx, GROUPS, registry);
@@ -158,6 +158,51 @@ describe("coverage notice is explained once per kind and cause (#6145)", () => {
 			checked: false,
 			reason: "opengrep deferred (diagnostics are incomplete)",
 		});
+	});
+
+	it("explains the same unavailable cause once per dispatch session, not across live sessions", async () => {
+		const cause = skipped("not-installed");
+		const notice = "Pi-lens jsts analysis unavailable";
+		const primaryFirst = await dispatch("primary-a.ts", cause, {
+			sessionId: "session-primary",
+		});
+		const primaryNext = await dispatch("primary-b.ts", cause, {
+			sessionId: "session-primary",
+		});
+		const secondaryFirst = await dispatch("secondary-a.ts", cause, {
+			sessionId: "session-secondary",
+		});
+		const secondaryNext = await dispatch("secondary-b.ts", cause, {
+			sessionId: "session-secondary",
+		});
+
+		expect(primaryFirst.output).toContain(notice);
+		expect(primaryNext.output).not.toContain(notice);
+		expect(secondaryFirst.output).toContain(notice);
+		expect(secondaryNext.output).not.toContain(notice);
+	});
+
+	it("explains the same partial cause once per dispatch session, not across live sessions", async () => {
+		const partial: RunnerResult = {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+			unconfirmedServerIds: ["opengrep"],
+		};
+		const notice = "coverage: opengrep silent";
+		const primaryFirst = await dispatch("primary-a.ts", partial, {
+			sessionId: "session-primary",
+		});
+		const primaryNext = await dispatch("primary-b.ts", partial, {
+			sessionId: "session-primary",
+		});
+		const secondaryFirst = await dispatch("secondary-a.ts", partial, {
+			sessionId: "session-secondary",
+		});
+
+		expect(primaryFirst.output).toContain(notice);
+		expect(primaryNext.output).not.toContain(notice);
+		expect(secondaryFirst.output).toContain(notice);
 	});
 
 	it("keeps the short unchecked verdict visible on every adopted-root edit", async () => {

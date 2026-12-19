@@ -754,6 +754,10 @@ function buildCoverageNotice(
 } {
 	if (!ctx.kind)
 		return { verdict: unchecked(NO_ANALYZER_REASON, { inapplicable: true }) };
+	// #6368 round 2 (C1): coverage dedupe is per dispatch session. A stable
+	// session id keeps a concurrent secondary's first explanation its own, while
+	// a dispatch without one keeps the process bucket it always had.
+	const sessionKey = `${ctx.sessionId ?? ""}\0`;
 	const lspEnabled = !ctx.pi.getFlag("no-lsp");
 	const primary = getPrimaryDispatchGroup(ctx.kind, lspEnabled);
 	if (!primary || primary.runnerIds.length === 0)
@@ -838,7 +842,7 @@ function buildCoverageNotice(
 		const inconclusiveKey = [...new Set(inconclusiveDetails)]
 			.sort((a, b) => Number(a > b) - Number(a < b))
 			.join("; ");
-		const onceKey = `${ctx.kind}:partial:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}|${inconclusiveKey}`;
+		const onceKey = `${sessionKey}${ctx.kind}:partial:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}|${inconclusiveKey}`;
 		// #5008 review r2 (F1): the latch suppresses the NOTICE, never the CLAIM.
 		// This block is one of the rule's "found no full coverage" answers, so it
 		// carries the unchecked verdict on BOTH returns exactly as the no-coverage
@@ -1112,7 +1116,7 @@ function buildCoverageNotice(
 			(a, b) => Number(a > b) - Number(a < b),
 		),
 	].join("|");
-	const onceKey = `${ctx.kind}:unavailable:${causeKey}`;
+	const onceKey = `${sessionKey}${ctx.kind}:unavailable:${causeKey}`;
 	if (dedupe) {
 		if (coverageNoticeSeen.has(onceKey)) return { verdict };
 		coverageNoticeSeen.add(onceKey);
