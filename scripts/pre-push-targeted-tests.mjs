@@ -302,6 +302,22 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #5308: walks scripts/ and clients/lsp/ for child-process spawn sites, so a
 	// production change that adds or re-routes a spawn there arms it.
 	"tests/clients/dispatch/runners/run-outcome-ratchet.test.ts",
+	// #5928: a bulk admission exempted these broad production-population scanners
+	// with a reason true only of import-selected module sweeps; a production
+	// change can red any of them, so they belong in the registry.
+	"tests/clients/analyzed-files-producer-coverage.test.ts",
+	"tests/clients/cargo-manifest.test.ts",
+	"tests/clients/data-dir-display-path-sweep.test.ts",
+	"tests/clients/dispatch/runners/runner-spawn-cwd-sweep.test.ts",
+	"tests/clients/mutating-tool-classification.test.ts",
+	"tests/clients/ndjson-writer-conformance.test.ts",
+	"tests/clients/workspace-topology-conformance.test.ts",
+	"tests/config/bounded-eviction-idiom-sweep.test.ts",
+	"tests/config/lsp-advertised-capability-senders.test.ts",
+	"tests/config/path-key-fold-sweep.test.ts",
+	"tests/config/process-table-seam.test.ts",
+	"tests/config/sync-child-process-timeout.test.ts",
+	"tests/host-sdk-type-only.test.ts",
 ];
 
 // Suites that scan the TESTS tree for a test shape (a real spawn, a raw timer
