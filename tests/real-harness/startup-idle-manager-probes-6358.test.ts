@@ -10,12 +10,15 @@
  *
  * This is the design's red-first startup witness: a real pi child in RPC mode
  * with no prompt or RPC request, a pinned home and one-file Git repository,
- * and the appendix spawn-counting preload. The child runs with `--no-lsp` so
- * the existing dominant-language Python LSP prewarm (whose bare server
- * resolution still demands global-bin lookup on a trusted repo, owned by
- * later slices and the design's separate trusted LSP case) is out of this
- * idle-prime witness without disabling the extension. The extension case must
- * start Git tracked discovery (the startup scan's real work) and no manager
+ * and the appendix spawn-counting preload. The fixture pins pi's trust store to
+ * deny the scratch repo and asserts that decision before the idle window, so
+ * the design's unapproved idle posture holds on every host. The child also
+ * runs with `--no-lsp` so the existing dominant-language Python LSP prewarm
+ * (whose bare server resolution still demands global-bin lookup on a trusted
+ * repo, owned by later slices and the design's separate trusted LSP case) is
+ * out of this idle-prime witness without disabling the extension. The
+ * extension case must start Git tracked discovery (the startup scan's real
+ * work) and no manager
  * discovery; the no-extension control starts nothing at all. A failed host
  * load or early exit fails the case instead of reading as zero starts.
  *
@@ -32,6 +35,7 @@ import { describe, expect, it } from "vitest";
 import { decodeShellWords } from "../../clients/bash-file-access.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { gitExecFileSync } from "../support/git-fixture-env.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -44,17 +48,17 @@ const PRELOAD = pathToFileURL(
 		"tests/fixtures/startup-idle-manager-probes-6358/preload.mjs",
 	),
 ).href;
+const PI_PACKAGE_DIR = path.join(
+	REPO_ROOT,
+	"node_modules",
+	"@earendil-works",
+	"pi-coding-agent",
+);
 const PI_ENTRY = (() => {
-	const packageDir = path.join(
-		REPO_ROOT,
-		"node_modules",
-		"@earendil-works",
-		"pi-coding-agent",
-	);
 	const manifest = JSON.parse(
-		fs.readFileSync(path.join(packageDir, "package.json"), "utf8"),
+		fs.readFileSync(path.join(PI_PACKAGE_DIR, "package.json"), "utf8"),
 	) as { bin: { pi: string } };
-	return path.join(packageDir, manifest.bin.pi);
+	return path.join(PI_PACKAGE_DIR, manifest.bin.pi);
 })();
 
 const WINDOW_MS = 32_000;
@@ -95,17 +99,7 @@ function isStart(row: TraceRow): boolean {
 	);
 }
 
-const SHELL_NAMES = new Set([
-	"sh",
-	"bash",
-	"dash",
-	"zsh",
-	"ash",
-	"ksh",
-	"cmd",
-	"powershell",
-	"pwsh",
-]);
+const SHELL_NAMES = new Set(["sh", "bash", "dash", "zsh", "ash", "ksh"]);
 
 /** Does one command word plus its argv invoke a package manager? Fail closed
  * on any manager invocation, and classify `which`/`where` only when it looks
@@ -119,34 +113,22 @@ function classifiesCommand(file: string, argv: readonly string[]): boolean {
 	);
 }
 
-function shellCommandText(
-	name: string,
-	argv: readonly string[],
-): string | undefined {
-	if (name === "cmd") {
-		const at = argv.findIndex((arg) => /^\/(?:c|k)$/i.test(arg));
-		return at >= 0 ? argv.slice(at + 1).join(" ") : undefined;
-	}
-	if (name === "powershell" || name === "pwsh") {
-		const at = argv.findIndex((arg) => /^-(?:c|command)$/i.test(arg));
-		return at >= 0 ? argv[at + 1] : undefined;
-	}
+function shellCommandText(argv: readonly string[]): string | undefined {
 	const at = argv.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg));
 	return at >= 0 ? argv[at + 1] : undefined;
 }
 
 /**
  * One package-manager discovery start: any direct manager invocation, a
- * `which`/`where` finder for a manager, or the same through a shell's `-c`
- * (or Windows `cmd /c`, PowerShell `-Command`) command string. Unrelated
- * shells are not discovery.
+ * `which`/`where` finder for a manager, or the same through a POSIX shell's
+ * `-c` command string. Unrelated shells are not discovery.
  */
 function isManagerDiscovery(row: TraceRow): boolean {
 	const name = shellName(row.file);
 	const args = (row.args ?? []).map(String);
 	if (classifiesCommand(row.file ?? "", args)) return true;
 	if (!SHELL_NAMES.has(name)) return false;
-	const commandText = shellCommandText(name, args);
+	const commandText = shellCommandText(args);
 	if (!commandText) return false;
 	for (const segment of decodeShellWords(commandText)) {
 		const words = segment.words
@@ -226,6 +208,22 @@ function fixtureEnv(
 	};
 }
 
+async function pinUntrustedTrustStore(
+	agentDir: string,
+	repo: string,
+): Promise<void> {
+	const { ProjectTrustStore } = await import(
+		pathToFileURL(path.join(PI_PACKAGE_DIR, "dist", "core", "trust-manager.js"))
+			.href
+	);
+	new ProjectTrustStore(agentDir).set(repo, false);
+	const reopened = new ProjectTrustStore(agentDir);
+	expect(
+		reopened.get(repo),
+		"fixture trust store must read the scratch repo untrusted before the idle window",
+	).toBe(false);
+}
+
 async function runIdle(
 	root: string,
 	repo: string,
@@ -245,6 +243,7 @@ async function runIdle(
 	])
 		fs.mkdirSync(path.join(dir, leaf), { recursive: true });
 	const traceFile = path.join(dir, "spawns.ndjson");
+	await pinUntrustedTrustStore(path.join(dir, "pi"), repo);
 	const startedAt = Date.now();
 	const args = [
 		"--import",
@@ -372,6 +371,15 @@ describe.skipIf(process.platform !== "linux")(
 				},
 			];
 			expect(rows.filter(isManagerDiscovery)).toHaveLength(5);
+			expect(rows.filter(isStart).map((row) => row.kind)).toEqual([
+				"spawn",
+				"spawnSync",
+				"execFileSync",
+				"execSync",
+				"spawn",
+				"spawn",
+				"spawn",
+			]);
 			expect(describeStart(rows[6] as TraceRow)).toContain(
 				"pyright-langserver",
 			);
@@ -387,6 +395,22 @@ describe.skipIf(process.platform !== "linux")(
 
 				const withExtension = await runIdle(env.tmpDir, repo, "with", true);
 				const control = await runIdle(env.tmpDir, repo, "without", false);
+
+				const trustLog = readNdjsonRows<{
+					message?: string;
+					metadata?: { next?: string };
+				}>(path.join(env.tmpDir, "with", "lens", "extension.log"));
+				expect(trustLog.skipped, "extension.log must parse completely").toBe(0);
+				const trustTransitions = trustLog.rows
+					.filter((row) =>
+						row.message?.startsWith("project trust state transitioned:"),
+					)
+					.map((row) => row.metadata?.next);
+				expect(
+					trustTransitions,
+					"the extension session must latch the fixture repo untrusted",
+				).toContain("untrusted");
+				expect(trustTransitions).not.toContain("trusted");
 
 				for (const run of [withExtension, control]) {
 					expect(

@@ -336,6 +336,41 @@ describe("allAvailableGlobalBinDirs", () => {
 		expect(queryCalls).toEqual([]);
 	});
 
+	// Recurrence: #6122, weekly Windows run 50040407953. One manager's query
+	// held open must not hold back the next manager's: run in turn, the four
+	// probes and prefix queries cost 3.7 to 9.8 s alone and outran the
+	// harness's 10 s drain under load.
+	it("asks the next manager while an earlier one's query is still open", async () => {
+		setPlatform("linux");
+		const npmPrefix = tmpDir();
+		const npmBinDir = path.join(npmPrefix, "bin");
+		fs.mkdirSync(npmBinDir, { recursive: true });
+		const pnpmBin = path.join(tmpDir(), "pnpm-bin");
+		onlyAvailable("npm", "pnpm");
+		const gate = gatedPromise<{
+			stdout: string;
+			stderr: string;
+			status: number;
+		}>();
+		setQueryResponder((cmd) =>
+			cmd === "npm"
+				? gate.promise
+				: Promise.resolve({ stdout: `${pnpmBin}\n`, stderr: "", status: 0 }),
+		);
+		try {
+			const lookup = allAvailableGlobalBinDirs();
+			await waitFor(
+				() => queryCalls.map((c) => c.cmd),
+				(cmds) => cmds.includes("npm") && cmds.includes("pnpm"),
+			);
+			gate.resolve({ stdout: `${npmPrefix}\n`, stderr: "", status: 0 });
+			const dirs = await lookup;
+			expect(dirs).toEqual([path.resolve(npmBinDir), path.resolve(pnpmBin)]);
+		} finally {
+			gate.resolve({ stdout: `${npmPrefix}\n`, stderr: "", status: 0 });
+		}
+	});
+
 	/**
 	 * #1585 — `isAvailable`'s boolean collapse. pnpm's `where`/`which` probe
 	 * stalls (a transient host failure, not a genuine absence). Pre-fix,
