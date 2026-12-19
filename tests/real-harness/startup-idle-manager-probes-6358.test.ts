@@ -405,8 +405,6 @@ describe.skipIf(process.platform !== "linux")(
 			try {
 				const dir = path.join(env.tmpDir, "probe");
 				prepareRunDir(dir);
-				const binDir = path.join(dir, "bin");
-				fs.mkdirSync(binDir);
 				const traceFile = path.join(dir, "spawns.ndjson");
 				const child = spawnNode(
 					[
@@ -418,10 +416,7 @@ describe.skipIf(process.platform !== "linux")(
 					],
 					{
 						cwd: dir,
-						env: {
-							...fixtureEnv(dir, traceFile),
-							PATH: binDir,
-						},
+						env: fixtureEnv(dir, traceFile),
 						stdio: ["ignore", "pipe", "pipe"],
 					},
 				);
