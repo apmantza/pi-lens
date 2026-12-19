@@ -42,34 +42,28 @@ no typst runner, and `pilens_analyze` skips LSP on a document this large.
 `node $S/verify.mjs drive lsp-answer-binding <variant>`, with `$S` the scripts
 directory from SKILL.md's Launch.
 
-- **Goal, `slow-answer`:** tinymist (version-less); a clean write whose
-  compile outlasts its wait, then a slow dirty write. The clean write's late
-  answer pairs with the dirty write's send, so the dirty check may read
-  "confirmed clean" only when A read timed out (`skipped`); when A already read
-  "confirmed clean" before B's send, B's confirmed clean fails as a stale
-  pre-send clean. B's finding must be B's own.
-- **Goal, `slow-answer-versioned`:** jedi (publishes-versioned); the same dirty
-  B check against a versioned server. B must never read "confirmed clean", and
-  a finding B reports must be B's own.
-- **Goal, `burst-finding`:** tinymist (version-less); a dirty and a clean write
-  checked at once. The fixture finding must appear in A's or B's output text
-  (a lost finding fails), and B may read that finding as its answer (the
-  `BacklogBurst` `FreshFinding` residual).
-- **Goal, `burst-finding-versioned`:** jedi (publishes-versioned); the same
-  burst against a versioned server. The fixture finding must appear in A's or
-  B's output text, and B must not report A's finding as its verdict; a retained
-  finding beside B's own clean answer stays allowed.
-- **Goal, `silence-refused`:** marksman (silent on clean, version-less); a
-  clean write answered only after the dirty write was sent. The late clean
-  answer pairs with the dirty write's send, so the dirty check may read
-  "confirmed clean" only when A read timed out (`skipped`); when A already read
-  "confirmed clean" before B's send, B must time out or report its own dirty
-  finding, and a timed-out B records `lsp-empty-publish-unattributed` for the
-  unconfirmed stored answer so a silence fallback confirming dirty bytes fails.
-
-The no-confirmed-clean goal holds for versioned servers (`slow-answer-versioned`
-and `burst-finding-versioned`); the version-less drives assert the arrival
-residual and its precondition.
+- **Goal, `slow-answer`:** tinymist refuses a dirty B confirmed clean when A
+  already read clean. A reported B must name `undefinedfn2`, never warm's
+  `undefinedfn0`. Arrival pairing evidence is unavailable, so the variant
+  reports INCONCLUSIVE even when these refusal checks pass.
+- **Goal, `slow-answer-versioned`:** jedi refuses a dirty B confirmed clean.
+  B's diagnostic must contain the line-3 SyntaxError; warm's error is on line 1.
+  The run must prove a publication carried a version. Current evidence only
+  records send versions, so the variant reports INCONCLUSIVE.
+- **Goal, `burst-finding`:** tinymist must list `undefinedfn2` in A or B.
+  The warm finding cannot substitute for the dirty revision's finding.
+  Arrival pairing evidence is unavailable, so the variant reports INCONCLUSIVE.
+- **Goal, `burst-finding-versioned`:** jedi must list the line-3 SyntaxError in
+  A or B, and B must not report A's finding as its verdict. Coverage prose
+  cannot satisfy the diagnostic check. Publication versions are unavailable
+  in the run's evidence, so the variant reports INCONCLUSIVE.
+- **Goal, `silence-refused`:** marksman refuses stale confirmed-clean B and
+  requires `nope-2` when B reports a finding. After graceful shutdown drains
+  the logger, the drive reads this run's pinned `PI_LENS_HOME/latency.log`.
+  A silence confirmation during B's clean result fails. Without positive
+  arrival pairing evidence, the variant reports INCONCLUSIVE, including when
+  A timed out and B read clean. The preserved-answer timeout still requires
+  `lsp-empty-publish-unattributed`.
 
 Knobs: `VERIFY_TYPST_LOOP` (16000000; tinymist compiles about 1.5 s per 10
 million), `VERIFY_TYPST_LOOP_MEDIUM`, `VERIFY_TYPST_LOOP_SMALL`,
@@ -77,18 +71,17 @@ million), `VERIFY_TYPST_LOOP_MEDIUM`, `VERIFY_TYPST_LOOP_SMALL`,
 
 ## Gotchas
 
-- `silence-refused` writes `~/.pi-lens/config.json` with
+- `silence-refused` writes a drive-local config with
   `lsp.queryMaxFileLines: 40000` under the drive's pinned HOME: the probe tool
   refuses a document over 5000 lines otherwise.
-- Each variant rejects a wrong outcome: `slow-answer` refuses a dirty B that
-  reads "confirmed clean" when A read clean before its send, and on the
-  versioned server refuses "confirmed clean" outright; `burst-finding` refuses
-  a lost fixture finding and on the versioned server refuses B reporting A's
-  finding; `silence-refused` refuses B's "confirmed clean" when A already read
-  clean, refuses a stale or false-clean preserved older answer, and requires
-  `lsp-empty-publish-unattributed` when the unconfirmed stored answer times
-  out. A drive that cannot reach a variant's precondition (for example a
-  versioned server that never publishes a version) is inconclusive, not PASS.
+- A refused outcome is FAIL; missing distinguishing evidence is INCONCLUSIVE
+  (exit 3), never PASS. These drives currently cannot certify arrival pairing
+  or versioned publication: the latency sink records sends, but does not
+  record those servers' publication versions or stored-answer pairings.
+  The driver retains the drained latency rows and tool output as evidence.
+- The Python finding matcher requires `SyntaxError:`; auxiliary coverage
+  `INCOMPLETE` is not a diagnostic. Own-finding checks require revision 2's
+  marker or line, so a warm finding cannot pass as B's.
 - The compile times are host-dependent: on a faster host raise the loop knobs
   until the A check reads "check timed out".
 - `burst-finding` is load-sensitive: at host load 12.6 the clean B's own

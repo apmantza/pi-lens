@@ -43,7 +43,8 @@ const typst = {
 		`= T\n\n#let s = 0\n#for i in range(${n}) { s = s + i }\n#s\n\nText ${k}.\n`,
 	dirty: (k, n) =>
 		`= T\n\n#let s = 0\n#for i in range(${n}) { s = s + i }\n#s\n\n#undefinedfn${k}()\n`,
-	finding: /unknown variable|undefinedfn/,
+	finding: /undefinedfn\d+/,
+	ownFinding: /undefinedfn2\b/,
 };
 
 // marksman 2026-02-08 answers a 5000-section document about 2 s after a
@@ -52,8 +53,11 @@ const python = {
 	file: "mod.py",
 	light: (k) => `value_${k} = ${k}\n`,
 	clean: (k) => `value_${k} = ${k}\n`,
-	dirty: (k) => `value_${k} = (\n`,
-	finding: /syntax|invalid|unexpected|expected|incomplete|parenthesis/i,
+	dirty: (k) => `${"\n".repeat(k)}value_${k} = (\n`,
+	finding: /SyntaxError:/,
+	// B starts on line 3; warm starts on line 1. Jedi includes the location
+	// in its diagnostic row, even when its message does not quote the source.
+	ownFinding: /^L3:\d+: [^\n]*SyntaxError: [^\n]*\(mod\.py, line 3\)/m,
 };
 
 const markdown = {
@@ -65,7 +69,8 @@ const markdown = {
 		).join("\n"),
 	clean: (k, n) => `# T\n\n${markdown.body(k, n)}`,
 	dirty: (k, n) => `# T\n\n${markdown.body(k, n)}\nSee [[nope-${k}]].\n`,
-	finding: /nope-|non-existent/,
+	finding: /nope-\d+/,
+	ownFinding: /nope-2\b/,
 };
 
 const HEAVY = Number(process.env.VERIFY_TYPST_LOOP ?? 16000000);
@@ -82,6 +87,7 @@ const SECTIONS = Number(process.env.VERIFY_MARKDOWN_SECTIONS ?? 5000);
 // error) exercised no binding, so it fails the drive instead of passing as a
 // report (#6290 review CR2).
 async function check(ctx, spec, label) {
+	const startedAt = Date.now();
 	const out = await ctx.call(
 		"pilens_diagnostics",
 		{ source: "lsp", path: spec.file },
@@ -103,7 +109,7 @@ async function check(ctx, spec, label) {
 			false,
 			`${status}: ${out.error?.message ?? out.text.slice(0, 300)}`,
 		);
-	return { out, status };
+	return { out, status, startedAt, finishedAt: Date.now() };
 }
 
 // The warm check opens the dirty fixture: it must report the fixture's
@@ -161,7 +167,7 @@ export async function setup(ctx, variant) {
 // clean before B was sent, B's confirmed clean is a stale pre-send clean and
 // fails. B's reported finding must be B's own.
 function expectSlowAnswer(ctx, spec, a, b, versioned) {
-	const reported = spec.finding.test(b.out.text);
+	const reported = spec.ownFinding.test(b.out.text);
 	const staleClean =
 		b.status === "succeeded" && (versioned || a.status !== "skipped");
 	ctx.expect(
@@ -184,8 +190,8 @@ function expectSlowAnswer(ctx, spec, a, b, versioned) {
 // server B's verdict must not be reported from A's finding; a retained finding
 // beside B's own clean answer stays allowed.
 function expectBurstFinding(ctx, spec, a, b, versioned) {
-	const inA = spec.finding.test(a.out.text);
-	const inB = spec.finding.test(b.out.text);
+	const inA = spec.ownFinding.test(a.out.text);
+	const inB = spec.ownFinding.test(b.out.text);
 	ctx.expect(
 		"A or B lists the fixture's finding",
 		inA || inB,
@@ -207,7 +213,7 @@ function expectBurstFinding(ctx, spec, a, b, versioned) {
 // `lsp-empty-publish-unattributed` evidence record, so a silence fallback
 // confirming dirty bytes fails instead of passing.
 async function expectSilenceRefused(ctx, spec, a, b) {
-	const reported = spec.finding.test(b.out.text);
+	const reported = spec.ownFinding.test(b.out.text);
 	ctx.expect(
 		"B (dirty) does not read confirmed clean when A read clean before its send",
 		!(b.status === "succeeded" && a.status !== "skipped"),
@@ -245,6 +251,42 @@ async function expectSilenceRefused(ctx, spec, a, b) {
 	}
 }
 
+// Inspect only this drive's pinned home after graceful shutdown drained the
+// logger. These servers do not emit publication versions or arrival pairings
+// to the latency sink. A send version is not a publication version. Without
+// that distinguishing evidence, this drive must not certify the variant.
+export async function afterStop(ctx, variant) {
+	const log = path.join(process.env.PI_LENS_HOME, "latency.log");
+	const raw = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
+	const rows = raw
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => JSON.parse(line));
+	const b = ctx.answerBindingB;
+	const silent = rows.filter(
+		(row) =>
+			row.phase === "lsp_silent_clean_confirm" &&
+			row.filePath === path.join(ctx.ws, "doc.md") &&
+			Date.parse(row.ts) >= b.startedAt &&
+			Date.parse(row.ts) <= b.finishedAt,
+	);
+	ctx.record("drained answer-binding evidence", {
+		latencyRows: rows.length,
+		silent,
+	});
+	if (variant === "silence-refused" && b.status === "succeeded")
+		ctx.expect(
+			"B clean was not confirmed by the silence gate",
+			silent.length === 0,
+			`${silent.length} silence confirmations during B`,
+		);
+	ctx.inconclusive(
+		variant.endsWith("-versioned")
+			? "publication version unavailable: sends do not prove versioned publications"
+			: "arrival pairing unavailable: verdict text and send phases do not prove which publication answered B",
+	);
+}
+
 export async function run(ctx, variant) {
 	if (variant === "slow-answer" || variant === "slow-answer-versioned") {
 		const versioned = variant === "slow-answer-versioned";
@@ -257,6 +299,7 @@ export async function run(ctx, variant) {
 		// B: dirty and slow too, so its own answer comes after A's.
 		ctx.write(spec.file, spec.dirty(2, HEAVY));
 		const b = await check(ctx, spec, "B: heavy dirty");
+		ctx.answerBindingB = b;
 		expectSlowAnswer(ctx, spec, a, b, versioned);
 		return;
 	}
@@ -274,6 +317,7 @@ export async function run(ctx, variant) {
 		ctx.write(spec.file, spec.clean(3, SMALL));
 		const second = check(ctx, spec, "B: clean");
 		const [a, b] = await Promise.all([first, second]);
+		ctx.answerBindingB = b;
 		expectBurstFinding(ctx, spec, a, b, versioned);
 		return;
 	}
@@ -283,5 +327,6 @@ export async function run(ctx, variant) {
 	const a = await check(ctx, markdown, "A: large clean");
 	ctx.write(markdown.file, markdown.dirty(2, SECTIONS));
 	const b = await check(ctx, markdown, "B: large dirty");
+	ctx.answerBindingB = b;
 	await expectSilenceRefused(ctx, markdown, a, b);
 }

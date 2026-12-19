@@ -382,6 +382,15 @@ async function drive(scenarioName, variant, tree) {
 				`--- ${label}${data.ms === undefined ? "" : ` (${data.ms} ms)`}`,
 			);
 		},
+		inconclusive(detail) {
+			expectations.push({
+				name: "distinguishing evidence",
+				ok: true,
+				inconclusive: true,
+				detail,
+			});
+			console.log(`INCONCLUSIVE ${detail}`);
+		},
 		expect(name, ok, detail = "") {
 			expectations.push({ name, ok: Boolean(ok), detail });
 			console.log(
@@ -444,6 +453,13 @@ async function drive(scenarioName, variant, tree) {
 		ctx.expect("scenario ran to the end", false, String(err?.stack ?? err));
 	} finally {
 		await server?.stop();
+		if (!crashed) {
+			try {
+				await mod.afterStop?.(ctx, variant);
+			} catch (err) {
+				ctx.inconclusive(`evidence unreadable: ${String(err)}`);
+			}
+		}
 		// Logs the run wrote, so a verdict can be checked against the records.
 		if (fs.existsSync(piHome))
 			fs.cpSync(piHome, path.join(evidenceDir, "pi-lens-home"), {
@@ -451,7 +467,8 @@ async function drive(scenarioName, variant, tree) {
 			});
 		const failed = expectations.filter((e) => !e.ok);
 		const known = expectations.filter((e) => e.known).length;
-		const passed = expectations.length - failed.length - known;
+		const inconclusive = expectations.filter((e) => e.inconclusive).length;
+		const passed = expectations.length - failed.length - known - inconclusive;
 		fs.writeFileSync(
 			path.join(evidenceDir, "steps.json"),
 			JSON.stringify(steps, null, 2),
@@ -466,6 +483,7 @@ async function drive(scenarioName, variant, tree) {
 					passed,
 					failed: failed.length,
 					known,
+					inconclusive,
 					expectations,
 				},
 				null,
@@ -477,9 +495,9 @@ async function drive(scenarioName, variant, tree) {
 		fs.rmSync(ws, { recursive: true, force: true });
 		fs.rmSync(piHome, { recursive: true, force: true });
 		console.log(
-			`verdict: ${scenarioName}/${variant} ${failed.length ? "FAIL" : "PASS"} (${passed}/${expectations.length - known}${known ? `, ${known} KNOWN` : ""}); evidence ${evidenceDir}`,
+			`verdict: ${scenarioName}/${variant} ${failed.length ? "FAIL" : inconclusive ? "INCONCLUSIVE" : "PASS"} (${passed}/${expectations.length - known}${known ? `, ${known} KNOWN` : ""}); evidence ${evidenceDir}`,
 		);
-		process.exitCode = failed.length || crashed ? 1 : 0;
+		process.exitCode = failed.length || crashed ? 1 : inconclusive ? 3 : 0;
 	}
 }
 
