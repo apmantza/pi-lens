@@ -507,11 +507,18 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
 			if (outcome.kind !== "ran") {
 				if (result.error) this.log(`Scan error: ${result.error.message}`);
 				else this.log(`Scan failed: ${(result.stderr ?? "").slice(0, 200)}`);
-				const detail = outcome.firstOutputLine || "scan failed";
+				const suffix = ` (${outcome.kind})`;
+				// A timeout or spawn error keeps its own message even when partial
+				// output arrived (#6383 F6); the outcome label stays inside the bound.
+				const detail =
+					result.error?.message || outcome.firstOutputLine || "scan failed";
+				const budget = 200 - suffix.length;
+				const bounded =
+					detail.length > budget ? `${detail.slice(0, budget - 1)}…` : detail;
 				return {
 					...EMPTY_RESULT,
 					scannedAt,
-					summary: `${detail} (${outcome.kind})`.slice(0, 200),
+					summary: `${bounded}${suffix}`,
 				};
 			}
 			if (!rawStdout.trim()) {

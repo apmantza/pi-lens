@@ -105,24 +105,9 @@ const ROWS: Row[] = [
 		fault: "emptyNonzero",
 		kind: "rejected-invocation",
 	},
-	{
-		site: "report-scan",
-		fault: "timeout",
-		kind: "did-not-run",
-		passesPreFix: true,
-	},
-	{
-		site: "report-scan",
-		fault: "signal",
-		kind: "did-not-run",
-		passesPreFix: true,
-	},
-	{
-		site: "report-scan",
-		fault: "spawnError",
-		kind: "did-not-run",
-		passesPreFix: true,
-	},
+	{ site: "report-scan", fault: "timeout", kind: "did-not-run" },
+	{ site: "report-scan", fault: "signal", kind: "did-not-run" },
+	{ site: "report-scan", fault: "spawnError", kind: "did-not-run" },
 	{ site: "report-scan", fault: "emptyNonzero", kind: "report-missing" },
 	{ site: "report-scan", fault: "missingReport", kind: "report-missing" },
 	{
@@ -211,13 +196,7 @@ const ROWS: Row[] = [
 		passesPreFix: true,
 	},
 	{ site: "rust-clippy", fault: "signal", kind: "did-not-run" },
-	{
-		site: "rust-clippy",
-		fault: "spawnError",
-		kind: "did-not-run",
-		siteKind: "server_error",
-		passesPreFix: true,
-	},
+	{ site: "rust-clippy", fault: "spawnError", kind: "did-not-run" },
 	{ site: "rust-clippy", fault: "emptyNonzero", kind: "did-not-run" },
 	{ site: "spotbugs", fault: "timeout", kind: "did-not-run" },
 	{ site: "spotbugs", fault: "signal", kind: "did-not-run" },
@@ -353,12 +332,10 @@ async function runSite(
 			const scan = await new GitleaksClient(false).scan(env.tmpDir, {
 				requireSignal: false,
 			});
-			const tagged = extract(
+			return extract(
 				scan,
 				/\[(did-not-run|rejected-invocation|report-missing)\]/,
 			);
-			if (tagged !== "unclassified") return tagged;
-			return scan.success === false ? "did-not-run" : "unclassified";
 		}
 		case "psscriptanalyzer": {
 			const runner = (

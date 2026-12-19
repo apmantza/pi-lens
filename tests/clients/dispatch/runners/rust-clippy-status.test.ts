@@ -301,7 +301,7 @@ describe("rust-clippy status is the execution outcome (#3751)", () => {
 			const { observed } = await dispatchClippy(env.tmpDir, filePath);
 
 			expect(observed?.status).toBe("failed");
-			expect(observed?.failureKind).toBe("server_error");
+			expect(observed?.failureKind).toBe("did-not-run");
 		} finally {
 			env.cleanup();
 		}

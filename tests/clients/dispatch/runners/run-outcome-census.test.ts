@@ -32,7 +32,7 @@ const ADMITTED: Record<string, string> = {
 	"clients/dispatch/runners/biome-check.ts":
 		"biome check's report-presence contract owned by finishParsedRun",
 	"clients/dispatch/runners/cpp-check.ts":
-		"documented cppcheck exit-status findings contract",
+		"MSVC cl.exe availability probe (clProbe), not a dispatch analysis outcome",
 	"clients/dispatch/runners/cue-vet.ts":
 		"documented cue vet findings contract after spawnFailedWithNoOutput",
 	"clients/dispatch/runners/fish-indent.ts":
@@ -49,23 +49,13 @@ const ADMITTED: Record<string, string> = {
 		"integration harness process exit checks, not a dispatch analysis outcome",
 	"clients/lsp/client.ts":
 		"child process exitCode liveness checks, not a dispatch analysis outcome",
-	"clients/biome-client.ts":
-		"availability probe status === 0, not an analysis outcome",
-	"clients/dead-code-client.ts":
-		"availability probe status === 0, not an analysis outcome",
 	"clients/file-utils.ts":
 		"git/OS command probe, not a dispatch analysis outcome",
-	"clients/formatters.ts":
-		"formatter probe success checks, not a dispatch analysis outcome",
-	"clients/git-tracked-ignore.ts":
-		"git command exit status, not a dispatch analysis outcome",
 	"clients/installer/index.ts":
 		"installer probe and download exit status, not a dispatch analysis outcome",
 	"clients/installer/managed-tool-refresh.ts":
 		"installer probe exit status, not a dispatch analysis outcome",
 	"clients/lsp/launch.ts":
-		"language server launch probe, not a dispatch analysis outcome",
-	"clients/lsp/server-launch.ts":
 		"language server launch probe, not a dispatch analysis outcome",
 	"clients/mcp/review.ts":
 		"MCP review tool status, not a dispatch analysis outcome",
@@ -75,8 +65,6 @@ const ADMITTED: Record<string, string> = {
 		"git and shell status checks, not a dispatch analysis outcome",
 	"clients/package-manager.ts":
 		"package manager exit status, not a dispatch analysis outcome",
-	"clients/pipeline.ts":
-		"pipeline probe status checks, not a dispatch analysis outcome",
 	"clients/sg-runner.ts": "ast-grep documented exit-code contract",
 	"clients/shared-checkout-guard.ts":
 		"git status check, not a dispatch analysis outcome",
@@ -201,6 +189,8 @@ describe("run-outcome census (#6383)", () => {
 			for (const [rel, reason] of Object.entries(ADMITTED)) {
 				expect(files).toContain(rel);
 				expect(reason.length).toBeGreaterThan(12);
+				const source = fs.readFileSync(path.join(REPO, rel), "utf8");
+				expect(statusBranches(source).length, rel).toBeGreaterThan(0);
 			}
 		},
 		TREE_WALK_TIMEOUT_MS,

@@ -131,6 +131,15 @@ export type ReportJson =
  * one record. Callers keep their own `!raw.trim()` arm: an empty file is an
  * empty run, not an unreadable report.
  */
+/** Bound a reason and its outcome label together within the ledger field bound. */
+function withOutcomeLabel(reason: string, kind: string): string {
+	const suffix = ` [${kind}]`;
+	const budget = LEDGER_FIELD_MAX - suffix.length;
+	const bounded =
+		reason.length > budget ? `${reason.slice(0, budget - 1)}…` : reason;
+	return `${bounded}${suffix}`;
+}
+
 export function parseReportJson(toolName: string, raw: string): ReportJson {
 	try {
 		return JSON.parse(raw) as ReportJson;
@@ -160,7 +169,16 @@ export async function runReportScan<TResult>(
 	};
 	try {
 		const result = await spec.spawn({ outDir, reportPath });
-
+		const stderr = result.stderr ?? "";
+		const reportExists = fs.existsSync(reportPath);
+		// Shape 10: the shared outcome owner decides whether the missing report
+		// means the tool ran (clean exit, nothing to write) or never completed
+		// (timeout, signal, spawn error), or exited nonzero before writing it.
+		const outcome = classifyRunOutcome({
+			result,
+			reportMissing: !reportExists,
+			output: "",
+		});
 		if (result.error) {
 			const message = result.error.message;
 			spec.log?.(`Scan error: ${message}`);
@@ -169,30 +187,20 @@ export async function runReportScan<TResult>(
 				scannedAt,
 				status: result.status,
 				signal: result.signal,
-				stderr: result.stderr ?? "",
+				stderr,
 				errorMessage: message,
 				...(result.failure ? { spawnFailure: result.failure } : {}),
-				summary: message.slice(0, LEDGER_FIELD_MAX),
+				summary: withOutcomeLabel(message, outcome.kind),
 			});
 		}
-
-		const stderr = result.stderr ?? "";
-		if (!fs.existsSync(reportPath)) {
-			// Shape 10: the shared outcome owner decides whether the missing report
-			// means the tool ran (clean exit, nothing to write) or never completed
-			// (timeout, signal, spawn error), or exited nonzero before writing it.
-			const outcome = classifyRunOutcome({
-				result,
-				reportMissing: true,
-				output: "",
-			});
+		if (!reportExists) {
 			if (outcome.kind !== "ran") {
 				const reason = formatToolFailure({
 					tool: toolName,
-					status: result.status,
+					status: outcome.status,
 					// A null exit with a signal is only explainable by the signal, and
 					// the four report scanners now say it the same way (#5411).
-					signal: result.signal ?? null,
+					signal: outcome.signal,
 					stderr,
 					reportMissing: true,
 					...(spec.failureFields ? { fields: spec.failureFields() } : {}),
@@ -204,7 +212,7 @@ export async function runReportScan<TResult>(
 					status: result.status,
 					signal: result.signal,
 					stderr,
-					summary: `${reason} [${outcome.kind}]`,
+					summary: withOutcomeLabel(reason, outcome.kind),
 				});
 			}
 			return spec.fail({

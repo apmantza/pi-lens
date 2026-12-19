@@ -39,6 +39,7 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import { GitleaksClient } from "../../clients/gitleaks-client.js";
+import { LEDGER_FIELD_MAX } from "../../clients/ledger-bounds.js";
 import type { SpawnResult } from "../../clients/safe-spawn.js";
 import { SecurityScanClient } from "../../clients/security-scan-client.js";
 import { resetProjectLensConfigCache } from "../../clients/project-lens-config.js";
@@ -218,7 +219,11 @@ describe.each(scanners)("runReportScan through $name", (scanner) => {
 
 		expect(result.success).toBe(false);
 		expect(result.analyzed).toBeUndefined();
-		expect(result.summary).toBe(message.slice(0, 200));
+		const suffix = " [did-not-run]";
+		expect(result.summary).toBe(
+			`${message.slice(0, LEDGER_FIELD_MAX - suffix.length - 1)}…${suffix}`,
+		);
+		expect(result.summary?.length).toBe(LEDGER_FIELD_MAX);
 		expect(result.findings).toEqual([]);
 		expect(failedScanRecord()).toMatchObject({
 			count: 1,
@@ -283,6 +288,21 @@ describe.each(scanners)("runReportScan through $name", (scanner) => {
 			`${scanner.name} exited 3 with no report file: no stderr [report-missing]`,
 		);
 		expect(failedScanRecord()).toMatchObject({ count: 1 });
+		expectReportDirRemoved();
+	});
+
+	it("keeps a long missing-report reason inside the ledger bound with its outcome label", async () => {
+		fakeCli(async () => ({
+			status: 3,
+			stdout: "",
+			stderr: `${scanner.name} ${"x".repeat(400)}\n`,
+		}));
+
+		const result = await scanner.scan(root);
+
+		expect(result.success).toBe(false);
+		expect(result.summary?.length).toBe(LEDGER_FIELD_MAX);
+		expect(result.summary?.endsWith(" [report-missing]")).toBe(true);
 		expectReportDirRemoved();
 	});
 
