@@ -50,6 +50,10 @@ export interface WireRow {
 	kind: string;
 	method?: string;
 	id?: number | string;
+	/** #6247 S3 review r7: whether a response row carried an id. */
+	responseIdPresent?: boolean;
+	/** #6247 S3 review r7: whether a response row's id is a JSON-RPC string or integer. */
+	responseIdValid?: boolean;
 	uri?: string;
 	version?: number;
 	count?: number;
@@ -188,6 +192,8 @@ export interface SendWindow {
 		count: number;
 		ranges: Array<[number, number]>;
 	}>;
+	/** #6247 S3 review r7: a receive-response row in the window failed identity validation. */
+	pullResponseRejected?: boolean;
 }
 
 export function sendWindows(rows: WireRow[], uri: string): SendWindow[];

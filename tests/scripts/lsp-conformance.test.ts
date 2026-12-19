@@ -7285,6 +7285,212 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		expect(result.raw?.echo).toBeNull();
 	});
 
+	it("R7 F1 records response ids and rejects malformed or unpaired pull responses", () => {
+		const idlessReply = (t: number) =>
+			recordRow(t, "receive-response", {
+				result: { kind: "full", resultId: "r1", items: [] },
+			});
+		const valid = recordRow(1, "receive-response", {
+			id: 7,
+			result: { kind: "full", resultId: "r1", items: [] },
+		});
+		expect(valid).toMatchObject({
+			responseIdPresent: true,
+			responseIdValid: true,
+		});
+		expect(idlessReply(1)).toMatchObject({
+			responseIdPresent: false,
+			responseIdValid: false,
+		});
+		expect(
+			recordRow(1, "receive-response", {
+				id: null,
+				result: { kind: "full", resultId: "r1", items: [] },
+			}),
+		).toMatchObject({ responseIdPresent: true, responseIdValid: false });
+		expect(
+			recordRow(1, "receive-response", {
+				id: {},
+				result: { kind: "full", resultId: "r1", items: [] },
+			}),
+		).toMatchObject({ responseIdPresent: true, responseIdValid: false });
+
+		const republishIdless = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wireSend(10, "didChange", 2),
+			wirePullReq(11, 1),
+			idlessReply(12),
+			wireSend(20, "didChange", 3),
+			wirePullReq(21, 2),
+			wirePullFull(22, 2),
+			wireSend(30, "didClose"),
+		];
+		expect(
+			classifyRepublishOnChange(republishIdless, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+			}).cell,
+		).toBe("inconclusive");
+		const republishMismatch = republishIdless.map((row) =>
+			row.t === 12 ? wirePullFull(12, 99) : row,
+		);
+		expect(
+			classifyRepublishOnChange(republishMismatch, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+			}).cell,
+		).toBe("inconclusive");
+		const republishErrorIdless = republishIdless.map((row) =>
+			row.t === 12
+				? recordRow(12, "receive-response", {
+						error: { code: -32603, message: "x" },
+					})
+				: row,
+		);
+		expect(
+			classifyRepublishOnChange(republishErrorIdless, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+			}).cell,
+		).toBe("inconclusive");
+		for (const id of [{}, false, null]) {
+			const rows = republishIdless.map((row) =>
+				row.t === 12
+					? recordRow(12, "receive-response", {
+							id,
+							result: { kind: "full", resultId: "r1", items: [] },
+						})
+					: row,
+			);
+			expect(
+				classifyRepublishOnChange(rows, {
+					uri: DOC,
+					capabilities: PULL_CAPS,
+				}).cell,
+			).toBe("inconclusive");
+		}
+		const republishSibling = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wireSend(10, "didChange", 2),
+			wirePullReq(11, 1),
+			wirePullFull(12, 1),
+			wirePullReq(13, 2),
+			idlessReply(14),
+			wireSend(20, "didClose"),
+		];
+		expect(
+			classifyRepublishOnChange(republishSibling, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+			}).cell,
+		).toBe("inconclusive");
+		const resendIdless = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(1, 1),
+			wirePullFull(2, 1),
+			wireSend(10, "didChange", 2),
+			wirePullReq(11, 2),
+			wirePullFull(12, 2),
+			wireSend(20, "didChange", 3),
+			wirePullReq(21, 3),
+			idlessReply(22),
+			wireSend(30, "didClose"),
+		];
+		expect(
+			classifyResendIdentical(resendIdless, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+				resendVersion: 3,
+			}).cell,
+		).toBe("inconclusive");
+		const resendSibling = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(1, 1),
+			wirePullFull(2, 1),
+			wireSend(10, "didChange", 2),
+			wirePullReq(11, 2),
+			wirePullFull(12, 2),
+			wireSend(20, "didChange", 3),
+			wirePullReq(21, 3),
+			wirePullFull(22, 3),
+			wirePullReq(23, 4),
+			idlessReply(24),
+			wireSend(30, "didClose"),
+		];
+		expect(
+			classifyResendIdentical(resendSibling, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+				resendVersion: 3,
+			}).cell,
+		).toBe("inconclusive");
+		const watched = r6Watched();
+		watched.splice(
+			watched.length - 1,
+			0,
+			wirePullReq(220, 4, undefined, "file:///workspace/watched.txt"),
+			idlessReply(221),
+		);
+		const watchedResult = classifyWatchedFilesNotice(watched, {
+			uri: DOC,
+			watchedUri: "file:///workspace/watched.txt",
+			capabilities: PULL_CAPS,
+		});
+		expect(watchedResult.cell).toBe("inconclusive");
+		expect(watchedResult.raw?.echo).toBeNull();
+	});
+
+	it("R7 F2 consumes each refresh response once and fails closed on duplicate pending ids", () => {
+		const duplicateOneReply = [
+			...wireInitialize(),
+			wireRefresh(5, 9),
+			wireRefresh(6, 9),
+			recordRow(7, "send-response", { id: 9, result: null }),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1),
+		];
+		expect(classifyDiagnosticRefresh(duplicateOneReply)).toMatchObject({
+			cell: "inconclusive",
+			raw: {
+				refreshes: 2,
+				replied: 1,
+				missingReply: 1,
+				duplicatePendingId: true,
+			},
+		});
+		const duplicateTwoReplies = [
+			...wireInitialize(),
+			wireRefresh(5, 9),
+			wireRefresh(6, 9),
+			recordRow(7, "send-response", { id: 9, result: null }),
+			recordRow(8, "send-response", { id: 9, result: null }),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1),
+		];
+		expect(classifyDiagnosticRefresh(duplicateTwoReplies).cell).toBe(
+			"inconclusive",
+		);
+		const sequential = [
+			...wireInitialize(),
+			wireRefresh(5, 9),
+			recordRow(6, "send-response", { id: 9, result: null }),
+			wirePullReq(7, 1),
+			wirePullFull(8, 1),
+			wireRefresh(10, 9),
+			recordRow(11, "send-response", { id: 9, result: null }),
+			wirePullReq(12, 2),
+			wirePullFull(13, 2),
+		];
+		expect(classifyDiagnosticRefresh(sequential)).toMatchObject({
+			cell: "yes",
+			raw: { refreshes: 2, replied: 2, missingReply: 0, missingRepull: 0 },
+		});
+	});
+
 	it("R6 i samples bare saves after the wait before the next send", () => {
 		const rows = saveEvidenceRows(
 			wirePullFull(111, 4, [[1, 0]]),

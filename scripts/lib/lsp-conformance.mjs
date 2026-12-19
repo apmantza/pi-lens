@@ -312,7 +312,12 @@ export function wireRow(record, { t0, workspaceUri }) {
 		kind,
 	};
 	if (typeof message.method === "string") row.method = message.method;
+	const idValid = validJsonRpcId(message.id);
 	if (message.id !== undefined && message.id !== null) row.id = message.id;
+	if (row.dir === "recv" && row.kind === "response") {
+		row.responseIdPresent = message.id !== undefined;
+		row.responseIdValid = idValid;
+	}
 	const params = message.params ?? {};
 	const uri = params.textDocument?.uri ?? params.uri;
 	if (typeof uri === "string") row.uri = relativizeUri(uri, workspaceUri);
@@ -625,6 +630,8 @@ function isRecord(value) {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 const isInt = (v) => typeof v === "number" && Number.isInteger(v);
+/** A JSON-RPC request or response id: a string (including empty) or an integer (#6247 S3). */
+const validJsonRpcId = (value) => typeof value === "string" || isInt(value);
 function isPosition(p) {
 	return (
 		isRecord(p) &&
@@ -975,9 +982,29 @@ export function sendWindows(rows, uri) {
 	}
 	for (const [i, window] of windows.entries()) {
 		const to = windows[i + 1]?.index ?? end;
-		window.pulls = pullPairsIn(rows, { from: window.index, to, uri });
+		const { pairs, malformedResponse } = pullPairsIn(rows, {
+			from: window.index,
+			to,
+			uri,
+		});
+		window.pulls = pairs;
+		window.pullResponseRejected = malformedResponse;
 	}
 	return windows;
+}
+
+/** A receive-response row has a valid JSON-RPC id, recorded by wireRow or derived for legacy rows. */
+function responseHasValidId(row) {
+	if (
+		row?.responseIdPresent !== undefined ||
+		row?.responseIdValid !== undefined
+	)
+		return (
+			row.responseIdPresent === true &&
+			row.responseIdValid === true &&
+			validJsonRpcId(row.id)
+		);
+	return validJsonRpcId(row?.id);
 }
 
 /**
@@ -985,11 +1012,31 @@ export function sendWindows(rows, uri) {
  * fall inside `[from, to)` (#6247 S3 window predicate), optionally on `uri`.
  * A response at or after `to` is outside the window, so the pair has no reply
  * (unanswered), and `late` preserves that known response. Pairs are returned in request order.
+ * Any receive-response row in the window whose id is absent, invalid, or
+ * matches no client request row sets `malformedResponse`, so the window cannot
+ * prove silence or sit beside an answer.
  */
 function pullPairsIn(rows, { from, to, uri } = {}) {
 	const start = from ?? 0;
 	const stop = to ?? rows.length;
 	const pairs = [];
+	const requestIds = new Set(
+		rows
+			.filter(
+				(row) =>
+					clientSend(row) && row.kind === "request" && validJsonRpcId(row.id),
+			)
+			.map((row) => row.id),
+	);
+	let malformedResponse = false;
+	for (let index = start; index < stop; index++) {
+		const row = rows[index];
+		if (row?.dir !== "recv" || row?.kind !== "response") continue;
+		if (!responseHasValidId(row) || !requestIds.has(row.id)) {
+			malformedResponse = true;
+			break;
+		}
+	}
 	for (let requestIndex = 0; requestIndex < rows.length; requestIndex++) {
 		if (!inWindow(requestIndex, start, stop)) continue;
 		const request = rows[requestIndex];
@@ -1000,6 +1047,7 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
 			(uri !== undefined && request.uri !== uri)
 		)
 			continue;
+		const requestIdValid = validJsonRpcId(request.id);
 		const close = rows.findIndex(
 			(row, index) =>
 				index > requestIndex &&
@@ -1015,6 +1063,8 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
 			if (
 				candidate.dir === "recv" &&
 				candidate.kind === "response" &&
+				requestIdValid &&
+				responseHasValidId(candidate) &&
 				candidate.id === request.id
 			) {
 				reply = inWindow(i, start, replyEnd, requestIndex)
@@ -1034,7 +1084,7 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
 			t: reply?.t,
 		});
 	}
-	return pairs;
+	return { pairs, malformedResponse };
 }
 
 /**
@@ -1048,8 +1098,7 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
 function validatePullAnswer(pair, priorFull) {
 	const request = pair?.request;
 	// Request ids and resultIds have different domains: JSON-RPC allows strings (including empty) and integer ids.
-	if (typeof request?.id !== "string" && !isInt(request?.id))
-		return { status: "malformed" };
+	if (!validJsonRpcId(request?.id)) return { status: "malformed" };
 	const refresh = request.method === "workspace/diagnostic/refresh";
 	const uri = request.uri;
 	if (!refresh && (typeof uri !== "string" || uri.length === 0))
@@ -1126,9 +1175,9 @@ function validatePullAnswer(pair, priorFull) {
  * the validated answers (publish-shaped), whether any pair was rejected, and
  * the last full report for a continuing sequence.
  */
-function readPullEvidence(pairs, priorFull) {
+function readPullEvidence(pairs, priorFull, malformedResponse = false) {
 	const answers = [];
-	let rejected = false;
+	let rejected = malformedResponse === true;
 	let lastFull = priorFull;
 	for (const pair of [...(pairs ?? [])].sort(
 		(a, b) => (a.replyIndex ?? Infinity) - (b.replyIndex ?? Infinity),
@@ -1161,6 +1210,7 @@ function readPullAnswers(windows) {
 		const result = readPullEvidence(
 			(w?.pulls ?? []).map((pair) => ({ ...pair, version: w.version })),
 			priorFull,
+			w?.pullResponseRejected === true,
 		);
 		priorFull = result.priorFull;
 		rejected ||= result.rejected;
@@ -2825,27 +2875,51 @@ export function classifyDiagnosticRefresh(rows) {
 					row.kind === "request" &&
 					row.method === "workspace/diagnostic/refresh",
 			);
-		const pullPairs = pullPairsIn(rows, {
+		const { pairs: pullPairs, malformedResponse } = pullPairsIn(rows, {
 			from: 0,
 			to: rows.length,
 		});
-		const pullEvidence = readPullEvidence(pullPairs, undefined);
+		const pullEvidence = readPullEvidence(
+			pullPairs,
+			undefined,
+			malformedResponse,
+		);
 		const answeredPullRequests = new Set(
 			pullEvidence.answers.map((answer) => answer.requestIndex),
 		);
-		const replyTo = (request) =>
-			rows.findIndex(
-				(row, index) =>
-					index > request.index &&
-					row.dir === "send" &&
-					row.kind === "response" &&
-					row.id === request.row.id,
-			);
-		const replyEvidence = (request) =>
-			validatePullAnswer({
+		// #6247 S3 review r7 F2: one refresh response answers at most one
+		// pending request; two pending requests sharing an id fail closed.
+		const pendingRefresh = new Map();
+		const replyIndexByRequest = new Map();
+		let duplicatePendingId = false;
+		for (const [index, row] of rows.entries()) {
+			if (
+				row.dir === "recv" &&
+				row.kind === "request" &&
+				row.method === "workspace/diagnostic/refresh"
+			) {
+				const queue = pendingRefresh.get(row.id) ?? [];
+				if (queue.length > 0) duplicatePendingId = true;
+				queue.push(index);
+				pendingRefresh.set(row.id, queue);
+				continue;
+			}
+			if (row.dir === "send" && row.kind === "response") {
+				const queue = pendingRefresh.get(row.id);
+				if (queue !== undefined && queue.length > 0) {
+					replyIndexByRequest.set(queue.shift(), index);
+					if (queue.length === 0) pendingRefresh.delete(row.id);
+				}
+			}
+		}
+		const replyTo = (request) => replyIndexByRequest.get(request.index);
+		const replyEvidence = (request) => {
+			const replyAt = replyTo(request);
+			return validatePullAnswer({
 				request: request.row,
-				reply: rows[replyTo(request)],
+				reply: replyAt === undefined ? undefined : rows[replyAt],
 			});
+		};
 		const replied = requests.filter(
 			(r) => replyEvidence(r).status === "refresh",
 		).length;
@@ -2857,25 +2931,36 @@ export function classifyDiagnosticRefresh(rows) {
 			return !pullPairs.some(
 				(pair) =>
 					pair.requestIndex > request.index &&
-					(replyAt < 0 || pair.requestIndex > replyAt) &&
+					(replyAt === undefined || pair.requestIndex > replyAt) &&
 					answeredPullRequests.has(pair.requestIndex),
 			);
 		}).length;
+		const pullRejected = pullEvidence.rejected;
 		const raw = {
 			refreshes,
 			replied,
 			missingReply: refreshes - replied,
 			...(failedReply > 0 ? { failedReply } : {}),
+			...(duplicatePendingId ? { duplicatePendingId: true } : {}),
+			...(pullRejected ? { pullRejected: true } : {}),
 			missingRepull,
 		};
-		if (replied === refreshes && missingRepull === 0)
+		if (
+			!duplicatePendingId &&
+			!pullRejected &&
+			replied === refreshes &&
+			missingRepull === 0
+		)
 			return { cell: "yes", raw };
 		return {
 			cell: "inconclusive",
 			raw: {
 				...raw,
-				reason:
-					"refresh requests observed; missing reply or repull after a refresh",
+				reason: duplicatePendingId
+					? "two pending refresh requests share an id"
+					: replied !== refreshes || missingRepull > 0
+						? "refresh requests observed; missing reply or repull after a refresh"
+						: "malformed or unpaired pull evidence in the capture",
 			},
 		};
 	}
@@ -3261,12 +3346,17 @@ export function classifyWatchedFilesNotice(
 	const pullDuringWatch =
 		isPullServer(capabilities, rows, open) ||
 		isPullServer(capabilities, rows, end);
-	const watchedPairs = pullPairsIn(rows, {
-		from: open,
-		to: end,
-		uri: watchedUri,
-	});
-	const watchedEvidence = readPullEvidence(watchedPairs, undefined);
+	const { pairs: watchedPairs, malformedResponse: watchedMalformedResponse } =
+		pullPairsIn(rows, {
+			from: open,
+			to: end,
+			uri: watchedUri,
+		});
+	const watchedEvidence = readPullEvidence(
+		watchedPairs,
+		undefined,
+		watchedMalformedResponse,
+	);
 	let malformedPull = watchedEvidence.rejected;
 	const watchedPulls = watchedEvidence.answers;
 	const publishes = [...rows.entries()]
@@ -3339,12 +3429,19 @@ export function classifyWatchedFilesNotice(
 			// downgrade watched silence; a shorter observation proves nothing.
 			if (ctrlSpan >= span) {
 				if (pullDuringWatch) {
-					const controlPairs = pullPairsIn(rows, {
+					const {
+						pairs: controlPairs,
+						malformedResponse: controlMalformedResponse,
+					} = pullPairsIn(rows, {
 						from: ctrlOpen,
 						to: ctrlEnd,
 						uri: watchedControlUri,
 					});
-					const controlEvidence = readPullEvidence(controlPairs, undefined);
+					const controlEvidence = readPullEvidence(
+						controlPairs,
+						undefined,
+						controlMalformedResponse,
+					);
 					if (controlEvidence.rejected) malformedPull = true;
 					freshControlAnswered = controlEvidence.answers.some(
 						(answer) => answer.t - rows[ctrlOpen].t <= span,
