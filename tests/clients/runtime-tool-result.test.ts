@@ -9,6 +9,7 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+	afterAll,
 	afterEach,
 	beforeAll,
 	beforeEach,
@@ -109,6 +110,20 @@ import {
 	installLspService,
 	installLspServiceDouble,
 } from "../support/lsp-service-seam.js";
+
+// #5813 recurrence: three cells in this file timed out at the 5 s default on
+// the Windows unit lane (latest run 50468498523: blocks a recognized bash
+// write, 5074 ms; issue body: 6273 ms). Across 8 passing master Windows jobs
+// (50357369906..50469654375), the slowest listed cells ran p50/p95/max
+// 1600/4031/4031 ms (blocks a recognized bash write) and 749/3963/3963 ms
+// (announces a linked-worktree edit), and all 362 listed samples had p50 555,
+// p95 1796, max 4891 ms. Give the whole file scaledTestTimeout(5_000): scale 3
+// makes the Windows budget 15 s (3.1x max, 2.4x the failing 6273 ms) while
+// Linux keeps 5 s. Cases with their own measured budget keep it.
+vi.setConfig({ testTimeout: scaledTestTimeout(5_000) });
+afterAll(() => {
+	vi.resetConfig();
+});
 
 const readFileSyncSpy = vi.hoisted(() => vi.fn());
 vi.mock("node:fs", async (importOriginal) => {
