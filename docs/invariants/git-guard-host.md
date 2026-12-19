@@ -25,9 +25,12 @@
   is one owner's), and a writer replaces only its own session's sections.
   Another session's section leaves only for a file a dispatch checked
   whole and found clean (`checkedWholeFile`), or whose file is gone. Its text
-  no file owns (a project lane's report: CVEs, secrets, cascade) leaves only
-  when its owner rewrites it, or at a turn end once `DEFAULT_MAX_AGE_MS` has
-  passed since its owner's own write (`blockerWrittenAt`, per partition; the
+  no file owns (a project lane's report: CVEs, secrets, cascade) leaves when
+  its owner rewrites it, when a fresh clean project scan (knip, trivy or
+  secrets) retires that section and resyncs the gate in the same step (a
+  failed, aborted or still-reporting scan holds it), or at a turn end once
+  `DEFAULT_MAX_AGE_MS` has passed since its owner's own write
+  (`blockerWrittenAt`, per partition; the
   record's own timestamp moves with every writer). A record written before
   this version has no stamp: the first turn end of another session that
   carries it (a composer write or a settled turn end) writes one, and its

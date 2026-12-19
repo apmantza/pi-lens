@@ -1040,6 +1040,8 @@
     "clients/project-diagnostics/scanner-wasm-abort.test.ts::clients/tree-sitter-logger": 1,
     "clients/project-diagnostics/scanner-wasm-abort.test.ts::clients/tree-sitter-query-loader": 1,
     "clients/project-diagnostics/scanner-wasm-abort.test.ts::clients/tree-sitter-shared": 1,
+    "clients/project-lane-retire-5790.test.ts::clients/bootstrap": 1,
+    "clients/project-lane-retire-5790.test.ts::clients/project-diagnostics/fresh-fetch": 1,
     "clients/project-lens-config.test.ts::clients/extension-log": 1,
     "clients/project-snapshot-cross-process.test.ts::clients/latency-logger": 1,
     "clients/project-snapshot-persist-transfer.test.ts::clients/latency-logger": 1,

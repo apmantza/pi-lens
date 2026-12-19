@@ -967,6 +967,7 @@ export function createLensDiagnosticsTool(
 					pathsScope,
 					nextWriteIndex,
 					runtime: getRuntime?.(),
+					lensGuardEnabled: isLensGuardEnabled(),
 					analysisRoot:
 						typeof params.analysisRoot === "string"
 							? params.analysisRoot
@@ -2725,6 +2726,8 @@ async function formatFullMode(
 		/** Auxiliary servers the operator's configuration turns off (#4944). */
 		excludeServerIds?: ReadonlySet<string>;
 		runtime?: import("../clients/runtime-coordinator.js").RuntimeCoordinator;
+		/** The host's `lens-guard` switch: a guard record write obeys it. */
+		lensGuardEnabled?: boolean;
 		/**
 		 * #1107 phase 2 review: scan WITHOUT the generated/artifact NAME-
 		 * heuristic filter — the actionable opt-out `generatedSkipNotice`
@@ -3069,12 +3072,12 @@ async function formatFullMode(
 				...(extracted.failed ?? []).map((item) => item.id),
 				...(extracted.partial ?? []),
 				...(extracted.abortedIds ?? []),
-				...(extracted.aborted ? ["aborted"] : []),
 			],
 			blockingTools: (extracted.diagnostics ?? [])
 				.filter((d) => d.semantic === "blocking")
 				.map((d) => d.tool),
-			lensGuardEnabled: true,
+			aborted: extracted.aborted === true,
+			lensGuardEnabled: options.lensGuardEnabled !== false,
 		});
 	}
 	const foldedProjectSnapshot = foldExtraDiagnosticsIntoSnapshot(

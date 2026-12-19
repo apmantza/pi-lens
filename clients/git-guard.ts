@@ -2686,7 +2686,7 @@ function unattributedRecordRemedy(
 	const probe = diagnosticsTool
 		? `run ${diagnosticsTool} source=lsp on it`
 		: "run the LSP diagnostics probe on it";
-	return `The record holds blockers pi-lens cannot attribute to one file (a cascade, knip, trivy or secrets report), so no write of one file clears them now. Fix what they name, re-check each file (write it, or ${probe}), and end the turn: this session's next turn end replaces them. A fresh clean project scan (knip, trivy or a secrets lane) clears the section it covers in the same step.`;
+	return `The record holds blockers pi-lens cannot attribute to one file (a cascade, knip, trivy or secrets report), so no write of one file clears them now. Fix what they name, re-check each file (write it, or ${probe}), and end the turn: this session's next turn end replaces them. A fresh clean project scan (knip, trivy or a secrets lane) clears the section it covers in the same step; the next turn end still clears a section no fresh scan covered.`;
 }
 
 /** The project-lane source a rendered blocker paragraph belongs to. */
@@ -2729,12 +2729,14 @@ export function cleanProjectLaneSources(args: {
 	analyzed: readonly string[];
 	failed: readonly string[];
 	blockingTools: readonly string[];
+	aborted?: boolean;
 }): string[] {
+	if (args.aborted) return [];
 	const analyzed = new Set(args.analyzed);
 	const failed = new Set(args.failed);
 	const blocking = new Set(args.blockingTools);
 	const laneClean = (ids: readonly string[]): boolean =>
-		ids.some((id) => analyzed.has(id)) &&
+		ids.every((id) => analyzed.has(id)) &&
 		ids.every((id) => !failed.has(id)) &&
 		ids.every((id) => !blocking.has(id));
 	const sources: string[] = [];
@@ -2751,6 +2753,7 @@ export function settleProjectLaneBlockersFromScan(args: {
 	analyzed: readonly string[];
 	failed: readonly string[];
 	blockingTools: readonly string[];
+	aborted?: boolean;
 	lensGuardEnabled: boolean;
 }): void {
 	const settledSources = cleanProjectLaneSources(args);
@@ -2771,6 +2774,7 @@ export function settleProjectLaneBlockersFromScan(args: {
 			settled: settledSources,
 			retired: retired.retired,
 			failed: [...args.failed].sort(),
+			aborted: args.aborted === true,
 		},
 	});
 }

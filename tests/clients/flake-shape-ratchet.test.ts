@@ -603,6 +603,18 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Native path semantics are the tested host boundary: `path.relative` answers the Windows backslash spelling on every host, so a Linux cell reproduces the git-index key defect (#5973, shape 35).",
 	},
+	"in-process-mock:clients/project-lane-retire-5790.test.ts::clients/bootstrap":
+		{
+			detector: "in-process-mock",
+			reason:
+				"lens_diagnostics mode=full loads the real analyzer bootstrap before fetching fresh project evidence; the settlement decision is driven by the fetch evidence, so the bootstrap loader is doubled",
+		},
+	"in-process-mock:clients/project-lane-retire-5790.test.ts::clients/project-diagnostics/fresh-fetch":
+		{
+			detector: "in-process-mock",
+			reason:
+				"fetchFreshProjectDiagnostics spawns the real knip, trivy and gitleaks analyzers; the settlement receives that scan evidence as data, so only the fetch is doubled",
+		},
 	// 2026-10-20 (#4638): tool availability is resolved so the spawn seam records the
 	// real argv (cwd + config args) without probing or installing ruff; only that
 	// resolver is doubled, and resolveToolCwd, ruffConfigArgs, safe-spawn stay real.

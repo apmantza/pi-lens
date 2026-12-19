@@ -6,25 +6,29 @@ import type { ProjectDiagnostic } from "../types.js";
 /**
  * A trivy finding is a CVE in a dependency — a *dependency-level* finding, not a
  * source location. Anchor it at the manifest/lockfile it was found in (`target`),
- * with no line. Advisory (warning); the CVE severity is carried in the message.
+ * with no line. CRITICAL is blocking, matching the turn-end blocker tier and the
+ * trivy-config dispatch runner; the other severities are advisory warnings. The
+ * CVE severity is carried in the message.
  */
 export function trivyFindingToProjectDiagnostic(
 	cwd: string,
 	finding: TrivyFinding,
 ): ProjectDiagnostic {
-	const filePath = finding.target
-		? path.isAbsolute(finding.target)
+	let filePath = cwd;
+	if (finding.target) {
+		filePath = path.isAbsolute(finding.target)
 			? finding.target
-			: path.resolve(cwd, finding.target)
-		: cwd;
+			: path.resolve(cwd, finding.target);
+	}
 	const version = finding.installedVersion
 		? `@${finding.installedVersion}`
 		: "";
 	const fix = finding.fixedVersion ? ` (fixed in ${finding.fixedVersion})` : "";
+	const critical = finding.severity === "CRITICAL";
 	return {
 		filePath,
-		severity: "warning",
-		semantic: "warning",
+		severity: critical ? "error" : "warning",
+		semantic: critical ? "blocking" : "warning",
 		tool: "trivy",
 		runner: "trivy",
 		rule: `trivy:${finding.vulnerabilityId}`,
