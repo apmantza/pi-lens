@@ -1,9 +1,10 @@
 /**
  * The census seam's own plants (slice 0, refs #6372): one plant per row of
- * STATE_6399_R3.md (S01-S50), including the five verify r3 probes and verify
- * r4's label, missing-token and decoded-local probes. Every plant drives the
- * real seam through `censusHitsSource` (or `censusHits` for the population
- * rows); no resolver, import or scope API exists.
+ * STATE_6399_R3.md (S01-S50), including the five verify r3 probes, verify
+ * r4's label, missing-token and decoded-local probes, and verify r5's
+ * template-fragment and TypeScript-syntax probes. Every plant drives the real
+ * seam through `censusHitsSource` (or `censusHits` for the population rows);
+ * no resolver, import or scope API exists.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -1214,6 +1215,64 @@ describe("STATE_6399_R3 rows S41-S50", () => {
 		const escapedKey = scanEnv("const o = { [\\u0070rocess + k]: 1 };");
 		expect(names(escapedKey)).toContain("<computed:\\u0070rocess + k>");
 		expect(names(escapedKey)).toContain("process");
+	});
+	it("S50 interpolated template fragments hit in all three domains (V5F1)", () => {
+		const envSubscript = scanEnv("const x = other[`${s}process`];");
+		expect(names(envSubscript)).toContain("process");
+		expect(names(envSubscript)).toContain("<computed:`${s}process`>");
+		const envEscaped = scanEnv("const x = other[`${s}\\u0070rocess`];");
+		expect(names(envEscaped)).toContain("process");
+		expect(names(envEscaped)).toContain("<computed:`${s}\\u0070rocess`>");
+		const envKey = scanEnv("const o = { [`${s}process`]: 1 };");
+		expect(names(envKey)).toContain("process");
+		expect(names(envKey)).toContain("<computed:`${s}process`>");
+		const envContained = scanEnv("const x = other[`${s}process.env`];");
+		expect(names(envContained)).toContain("process");
+		expect(names(envContained)).toContain("env");
+		const envUndecodable = scanEnv("const x = other[`${s}\\qprocess`];");
+		expect(names(envUndecodable)).toContain("<unresolved>");
+		const outcomeSubscript = scanOutcome("const x = other[`${s}status`];");
+		expect(names(outcomeSubscript)).toContain("status");
+		const outcomeContained = scanOutcome("const x = other[`${s}r.status`];");
+		expect(names(outcomeContained)).toContain("status");
+		const outcomeKey = scanOutcome("const o = { [`${s}exitCode`]: 1 };");
+		expect(names(outcomeKey)).toContain("exitCode");
+		expect(names(outcomeKey)).toContain("<computed:`${s}exitCode`>");
+		const layoutSubscript = scanLayout("const x = other[`${s}ruleDirs`];");
+		expect(names(layoutSubscript)).toContain("ruleDirs");
+		const layoutKey = scanLayout("const o = { [`${s}ruleDirs`]: 1 };");
+		expect(names(layoutKey)).toContain("ruleDirs");
+		expect(names(layoutKey)).toContain("<computed:`${s}ruleDirs`>");
+		const layoutContained = scanLayout("const x = other[`${s}path/ruleDirs`];");
+		expect(names(layoutContained)).toContain("ruleDirs");
+	});
+	it("S50 TypeScript-valid grammar gaps are not parse problems (V5F2)", () => {
+		const syntaxDomain: CensusDomain = {
+			guarded: (value) => value === "GUARD",
+			knownGood: () => "outside",
+		};
+		const syntaxScan = (source: string): CensusResult =>
+			censusHitsSource(source, PLANT, {
+				strings: "keep",
+				domain: syntaxDomain,
+			});
+		expect(syntaxScan('let x: import("node:fs").Dirent[];')).toEqual({
+			hits: [],
+			problems: [],
+		});
+		expect(
+			syntaxScan('const x = importOriginal<typeof import("node:fs")>();'),
+		).toEqual({ hits: [], problems: [] });
+		const region = syntaxScan(
+			'const x = importOriginal<typeof import("node:fs")>() ? GUARD : 0;',
+		);
+		expect(region.problems).toEqual([]);
+		expect(names(region)).toContain("GUARD");
+		expect(
+			syntaxScan(
+				'const x = importOriginal<typeof import("node:fs")>() ? "GUARD" : 0;',
+			),
+		).toEqual({ hits: [], problems: [] });
 	});
 });
 

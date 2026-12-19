@@ -4,7 +4,8 @@
  *
  * The seam owns candidate discovery: every decoded guarded lexical atom (any
  * named leaf node whose decoded text equals a guarded name, whatever its kind,
- * plus imported/quoted string tokens and decoded string/template literals) and
+ * plus imported/quoted string tokens, decoded string/template literals, and
+ * each guarded decoded literal run of an interpolated template) and
  * every declared structural candidate (unknown computed key, computed callee,
  * layout construction, dynamic import) is a hit by default. A consumer supplies
  * domain data and a positive `knownGood` proof; returning `"outside"` from that
@@ -22,6 +23,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { SgNode } from "@ast-grep/napi";
+import { parseSync } from "oxc-parser";
 import { censusSourceFiles, parseNodes } from "./ast-census.js";
 import { cookedIdentifier, cookedString } from "./cooked-literal.js";
 import {
@@ -148,16 +150,54 @@ type Scanned = {
 /**
  * Named leaf kinds whose decoded text is never a guarded lexical atom.
  * Comments are outside the lexical population; string and template interiors
- * are decoded once at their whole literal node; regex text is not an
- * identifier occurrence.
+ * are decoded once at their parent literal (a whole literal, or each literal
+ * run of an interpolated template); regex text is not an identifier occurrence.
  */
 const INERT_LEAF_KINDS = new Set([
 	"comment",
-	"string_fragment",
 	"escape_sequence",
 	"regex_pattern",
 	"regex_flags",
 ]);
+
+/** Identifier-shaped tokens, including unicode-escaped identifiers. */
+const IDENTIFIER_TOKEN =
+	/(?:\\u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4})|[A-Za-z_$])(?:[A-Za-z0-9_$]|\\u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4}))*/g;
+
+/** Decoded guarded identifier tokens in already comment/string-blanked text. */
+function guardedTokens(text: string, domain: CensusDomain): string[] {
+	const found = new Set<string>();
+	for (const match of text.matchAll(IDENTIFIER_TOKEN)) {
+		const decoded = cookedIdentifier(match[0]);
+		if (domain.guarded(decoded)) found.add(decoded);
+	}
+	return [...found];
+}
+
+/** Literal runs of a template carrying substitutions, in source order. */
+function templateLiteralRuns(
+	node: SgNode,
+	kids: ReadonlyMap<number, SgNode[]>,
+): string[] {
+	const runs: string[] = [];
+	let raw = "";
+	for (const child of kids.get(node.id()) ?? []) {
+		if (!child.isNamed()) continue;
+		if (child.kind() === "template_substitution") {
+			runs.push(raw);
+			raw = "";
+		} else raw += child.text();
+	}
+	runs.push(raw);
+	return runs;
+}
+
+/** Guarded names contained in one decoded literal run of a template. */
+function guardedRunNames(value: string, domain: CensusDomain): string[] {
+	const found = new Set<string>(guardedTokens(value, domain));
+	if (domain.guarded(value)) found.add(value);
+	return [...found];
+}
 
 function normalizeText(text: string): string {
 	return text.replace(/\s+/g, " ").trim();
@@ -186,7 +226,7 @@ function fieldNode(node: SgNode, name: string): SgNode | undefined {
 	return value ?? undefined;
 }
 
-function createView(nodes: readonly SgNode[]): CensusView {
+function childIndex(nodes: readonly SgNode[]): Map<number, SgNode[]> {
 	const kids = new Map<number, SgNode[]>();
 	for (const node of nodes) {
 		const parent = node.parent();
@@ -195,6 +235,10 @@ function createView(nodes: readonly SgNode[]): CensusView {
 		if (list) list.push(node);
 		else kids.set(parent.id(), [node]);
 	}
+	return kids;
+}
+
+function createView(kids: ReadonlyMap<number, SgNode[]>): CensusView {
 	const namedKidsOf = (node: SgNode | null | undefined): SgNode[] =>
 		node ? (kids.get(node.id()) ?? []).filter((item) => item.isNamed()) : [];
 	const interpolated = (node: SgNode): boolean =>
@@ -307,6 +351,12 @@ function decodeAtom(node: SgNode, view: CensusView): Atom {
 		const value = cookedString(node.text());
 		return value === undefined ? { unresolved: true } : { value };
 	}
+	if (kind === "string_fragment") {
+		// Decoded by the owning template literal: the whole literal, or each
+		// literal run of an interpolated template, so an escape sequence split
+		// across sibling nodes (`\u0070` + `rocess`) decodes as one atom.
+		return { skip: true };
+	}
 	if (!node.isNamedLeaf() || INERT_LEAF_KINDS.has(String(kind)))
 		return { skip: true };
 	const raw = node.text();
@@ -351,15 +401,31 @@ function scanSource(
 	const blankedLines = blanked.split("\n");
 	const normalizedLines = anchorLines(source, strings);
 	const nodes = parseNodes(source);
-	const view = createView(nodes);
+	const kids = childIndex(nodes);
+	const view = createView(kids);
 	const hits: CensusHit[] = [];
 	const problems: string[] = [];
-	const parseFailed = nodes.some((node) => {
-		if (node.kind() === "ERROR") return true;
-		if (node.kind() === "program" || !node.isLeaf()) return false;
-		return node.range().start.index === node.range().end.index;
-	});
-	if (parseFailed) problems.push(`parse error in ${file}`);
+	let syntaxValid = false;
+	try {
+		syntaxValid = parseSync(file, source).errors.length === 0;
+	} catch {
+		syntaxValid = false;
+	}
+	const errorRanges = syntaxValid
+		? nodes
+				.filter((node) => node.kind() === "ERROR")
+				.map((node) => node.range())
+		: [];
+	const insideError = (node: SgNode): boolean => {
+		if (errorRanges.length === 0) return false;
+		const range = node.range();
+		return errorRanges.some(
+			(region) =>
+				range.start.index >= region.start.index &&
+				range.end.index <= region.end.index,
+		);
+	};
+	if (!syntaxValid) problems.push(`parse error in ${file}`);
 	const pushHit = (node: SgNode, name: string, unadmittable = false): void => {
 		const lineIndex = node.range().start.line;
 		const line = lineIndex + 1;
@@ -379,10 +445,40 @@ function scanSource(
 	const guardedAtomNodes: SgNode[] = [];
 	for (const node of nodes) {
 		if (node.kind() === "comment") continue;
+		if (syntaxValid && insideError(node)) continue;
 		const atom = decodeAtom(node, view);
 		atomById.set(node.id(), atom);
 		if ("unresolved" in atom || ("value" in atom && domain.guarded(atom.value)))
 			guardedAtomNodes.push(node);
+		if (node.kind() === "template_string" && view.interpolated(node)) {
+			for (const raw of templateLiteralRuns(node, kids)) {
+				const value = cookedString(`\`${raw}\``);
+				if (value === undefined) {
+					pushHit(node, "<unresolved>");
+					guardedAtomNodes.push(node);
+					continue;
+				}
+				const names = guardedRunNames(value, domain);
+				for (const name of names) pushHit(node, name);
+				if (names.length > 0) guardedAtomNodes.push(node);
+			}
+		}
+	}
+	if (syntaxValid) {
+		for (const node of nodes) {
+			const kind = node.kind();
+			const zeroWidthLeaf =
+				kind !== "program" &&
+				node.isLeaf() &&
+				node.range().start.index === node.range().end.index;
+			if (kind !== "ERROR" && !zeroWidthLeaf) continue;
+			const raw = node.text();
+			if (raw.length === 0) continue;
+			const blanked = stripSource(raw, { strings: "blank" });
+			const names = guardedTokens(blanked, domain);
+			for (const name of names) pushHit(node, name);
+			if (names.length > 0) guardedAtomNodes.push(node);
+		}
 	}
 	const guardedLocal = (rootNode: SgNode): boolean => {
 		const rootRange = rootNode.range();
@@ -398,6 +494,7 @@ function scanSource(
 	for (const node of nodes) {
 		const kind = node.kind();
 		if (kind === "comment") continue;
+		if (syntaxValid && insideError(node)) continue;
 		const atom = atomById.get(node.id()) ?? { skip: true };
 		if ("unresolved" in atom) {
 			pushHit(node, "<unresolved>");
