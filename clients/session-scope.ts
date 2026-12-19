@@ -198,14 +198,6 @@ class Scope implements SessionScope {
 	// The stale-write record keeps its `runtime-session:<subject>` subject.
 	private readonly life = createGenerationSource("runtime-session");
 	private readonly branch = createGenerationSource("session-branch");
-	/**
-	 * The generation the scope opened at. `retire` bumps `life` once, so this
-	 * handle stays current while the scope is live and is stale afterwards.
-	 * Capturing a retired scope therefore yields a stale handle that refuses its
-	 * write and records the stale write, instead of minting a fresh current
-	 * handle from the bumped generation (#6368 R8-F2).
-	 */
-	private readonly openingLife = this.life.capture();
 
 	constructor(args: {
 		role: ScopeRole;
@@ -246,7 +238,7 @@ class Scope implements SessionScope {
 	}
 
 	capture(): LineageHandle {
-		const life = this.isLive() ? this.life.capture() : this.openingLife;
+		const life = this.life.capture();
 		const branch = this.branch.capture();
 		return {
 			generation: this.scopeId,

@@ -4088,6 +4088,120 @@ describe("#6368 r7: skip-note hold state table cells (T3-T6)", () => {
 		}
 	});
 
+	it("merges the record's skip causes with its news when the slot is told (B7)", async () => {
+		const rig = makeRig("pi-lens-6368-b7-news-");
+		try {
+			deferSettled(rig, "run-b7-a.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			const stored = rig.cacheManager.readCache<Record<string, unknown>>(
+				"turn-end-findings",
+				rig.cwd,
+				Number.POSITIVE_INFINITY,
+			)?.data;
+			expect(stored).toBeDefined();
+			rig.cacheManager.writeCache(
+				"turn-end-findings",
+				{
+					...stored,
+					content: `${String(stored?.content ?? "")}\n\nDeferred runner record-runner skipped: not configured`,
+					skipCauses: ["record-runner\0not configured"],
+				},
+				rig.cwd,
+			);
+
+			const peeked = peekTurnEndFindings(
+				rig.cacheManager,
+				rig.cwd,
+				rig.runtime,
+				false,
+				SESSION,
+				SESSION,
+			);
+			expect(peeked?.skipCauses).toEqual([
+				"slow-runner\0not installed",
+				"record-runner\0not configured",
+			]);
+
+			const told =
+				consumeTurnEndFindings(
+					rig.cacheManager,
+					rig.cwd,
+					rig.runtime,
+					SESSION,
+					SESSION,
+				)?.messages?.[0]?.content ?? "";
+			expect(told).toContain("Deferred runner slow-runner skipped");
+			expect(told).toContain("Deferred runner record-runner skipped");
+			expect(
+				hasDeferredSkipNoticed(
+					rig.runtime.sessionScope,
+					"slow-runner\0not installed",
+				),
+			).toBe(true);
+			expect(
+				hasDeferredSkipNoticed(
+					rig.runtime.sessionScope,
+					"record-runner\0not configured",
+				),
+			).toBe(true);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("merges the record's skip causes even when it adds no news paragraph (B7)", async () => {
+		const rig = makeRig("pi-lens-6368-b7-same-");
+		try {
+			deferSettled(rig, "run-b7-b.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			const staged = readDeliverySlot(rig.cwd, SESSION).staged;
+			expect(staged?.content).toContain("Deferred runner slow-runner skipped");
+			const stored = rig.cacheManager.readCache<Record<string, unknown>>(
+				"turn-end-findings",
+				rig.cwd,
+				Number.POSITIVE_INFINITY,
+			)?.data;
+			rig.cacheManager.writeCache(
+				"turn-end-findings",
+				{
+					...stored,
+					content: staged?.content,
+					skipCauses: ["record-runner\0not configured"],
+				},
+				rig.cwd,
+			);
+
+			const peeked = peekTurnEndFindings(
+				rig.cacheManager,
+				rig.cwd,
+				rig.runtime,
+				false,
+				SESSION,
+				SESSION,
+			);
+			expect(peeked?.skipCauses).toEqual([
+				"slow-runner\0not installed",
+				"record-runner\0not configured",
+			]);
+
+			consumeTurnEndFindings(
+				rig.cacheManager,
+				rig.cwd,
+				rig.runtime,
+				SESSION,
+				SESSION,
+			);
+			expect(
+				hasDeferredSkipNoticed(
+					rig.runtime.sessionScope,
+					"record-runner\0not configured",
+				),
+			).toBe(true);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
 	it("commits skip causes only after the blocker record is written (B3)", async () => {
 		// RECURRENCE GUARDED: PR #6368 B3. settleWaiting committed the skip
 		// causes before settleStagedTurnEnd rewrote the blocker record; a

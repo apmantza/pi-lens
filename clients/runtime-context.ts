@@ -201,13 +201,26 @@ function withRecordNews(
 	const news = persisted.content
 		.split("\n\n")
 		.filter((paragraph) => !told.has(paragraph));
-	if (news.length === 0) return slot;
-	return {
+	// #6368 B7: a merged message carries both copies' skip causes, in the
+	// slot-then-record order, even when the record adds no news paragraph.
+	const slotSkipCauses = slot.skipCauses ?? [];
+	const mergedSkipCauses = [
+		...slotSkipCauses,
+		...(persisted.skipCauses ?? []).filter(
+			(cause) => !slotSkipCauses.includes(cause),
+		),
+	];
+	const mergeSkipCauses = (message: StagedTurnEnd): StagedTurnEnd =>
+		mergedSkipCauses.length === 0
+			? message
+			: { ...message, skipCauses: mergedSkipCauses };
+	if (news.length === 0) return mergeSkipCauses(slot);
+	return mergeSkipCauses({
 		...slot,
 		content: [slot.content, ...news].join("\n\n"),
 		provenance: joinProvenance(slot.provenance, persisted.provenance),
 		repeat: undefined,
-	};
+	});
 }
 
 /**
@@ -278,8 +291,9 @@ export function hasDeferredSkipNoticed(
 
 /**
  * Commit acknowledged skip-cause keys through the scope's own fence. A caller
- * holding a handle captured at staging passes it as `fence`; otherwise the
- * scope's capture refuses a retired scope and records the stale write.
+ * holding a handle captured at staging passes it as `fence`. A retired scope
+ * is refused even when the fence was captured after retirement and records
+ * one generation-guard stale-write row (#6368 R8-F2).
  */
 export function commitDeferredSkipCauses(
 	scope: SessionScope,
@@ -288,6 +302,16 @@ export function commitDeferredSkipCauses(
 	fence: LineageHandle = scope.capture(),
 ): void {
 	if (keys.length === 0) return;
+	if (!scope.isLive()) {
+		// A handle captured after retirement is still current, so the guard's own
+		// fence cannot refuse it; record the same bounded stale-write row here.
+		recordDegradationOnce({
+			kind: "generation-guard-stale-write",
+			subject: `runtime-session:${subject}`,
+			reason: "write dropped: the session scope is no longer live",
+		});
+		return;
+	}
 	fence.guardedWrite(subject, () => {
 		const noticed = deferredSkipNoticedOf(scope);
 		for (const key of keys)

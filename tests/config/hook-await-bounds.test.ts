@@ -1750,17 +1750,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"would add a second timer per target.",
 		owner: "#2523 slice 3",
 	},
-	"index.ts#activateExtension:10df3062~455b59f1": {
-		family: "hook-await",
-		site: "agent_settled",
-		reason:
-			"`refreshObservedLedgerSafely` phase 1 (`prepareObservedMutationLedgerRefresh`): " +
-			"the same post-drain refresh await, split so the async stat/read scan stages " +
-			"ledger writes and the caller's phase 2 check+commit stays synchronous " +
-			"(#6368 R12). The scan is bounded internally by withBounds; nothing here " +
-			"enforces the agent_settled total.",
-		owner: "#2523 slice 2",
-	},
 	"index.ts#activateExtension:1946ceb9~8beff560": {
 		family: "hook-await",
 		site: "session_start",
@@ -1842,6 +1831,17 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"read-guard and widget restore blocks, unbounded for the same reason.",
 		owner: "#2523 slice 2",
 	},
+	"index.ts#activateExtension:41d6e96f~455b59f1": {
+		family: "hook-await",
+		site: "agent_settled",
+		reason:
+			"Reached from `onAgentSettled` (index.ts:3137/3143): the " +
+			"observed-mutation settled sweep and its ledger refresh. " +
+			"agent_settled is the designated place for settled-time work " +
+			"and carries the widest non-edit budget (10000ms), but nothing " +
+			"enforces it today.",
+		owner: "#2523 slice 2",
+	},
 	"index.ts#activateExtension:4846f0dd~0f433171": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1899,6 +1899,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"3000ms turn_end budget.",
 		owner: "#2523 slice 2",
 	},
+	"index.ts#activateExtension:6cb74f81~1f6fe236": {
+		family: "hook-await",
+		site: "agent_settled",
+		reason:
+			"`onAgentSettled` awaits its three phases in sequence with no " +
+			"aggregate bound; the 10000ms budget is a TOTAL, not a " +
+			"per-phase allowance. #3576 re-keyed the refresh: the same await, " +
+			"through the settle's session guard.",
+		owner: "#2523 slice 2",
+	},
 	"index.ts#activateExtension:7cf4ec4b~c1d0dbef": {
 		family: "hook-await",
 		site: "off-hook",
@@ -1942,18 +1952,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"`handleTurnEnd` itself: the entire turn_end body under one " +
 			"await, measured p50 3687ms / p90 14246ms against a 3000ms " +
 			"budget. Slice 2 bounds it at the registered handler.",
-		owner: "#2523 slice 2",
-	},
-	"index.ts#activateExtension:e4695324~ef37bf6f": {
-		family: "hook-await",
-		site: "agent_settled",
-		reason:
-			"`onAgentSettled` awaits its three phases in sequence with no " +
-			"aggregate bound; the 10000ms budget is a TOTAL, not a " +
-			"per-phase allowance. #3576 re-keyed the refresh through the settle's " +
-			"session guard. #6368 R12 re-keyed it again: this is phase 1, which " +
-			"returns the staged refresh; the scope check and commit that follow " +
-			"are synchronous, with no await between them.",
 		owner: "#2523 slice 2",
 	},
 	"index.ts#activateExtension:ea09dcdf~609209be": {
