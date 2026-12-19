@@ -273,9 +273,7 @@ export function getAstGrepRuleFingerprint(
 		root,
 		(fingerprintRoot) =>
 			sourceFingerprint(
-				getAstGrepRuleSources(fingerprintRoot)
-					.filter((source) => source.exists)
-					.map(snapshotRuleSource),
+				getAstGrepRuleSources(fingerprintRoot).map(snapshotRuleSource),
 			),
 		options.force,
 	);
@@ -355,9 +353,7 @@ export function resolveBaselineSgconfig(
 		return cached.path;
 	}
 
-	const sources = getAstGrepRuleSources(root)
-		.filter((source) => source.exists)
-		.map(snapshotRuleSource);
+	const sources = getAstGrepRuleSources(root).map(snapshotRuleSource);
 	if (sources.length === 0) return undefined;
 
 	const dir = path.join(scannerReportParentDir(), "pi-lens-ast-grep");
