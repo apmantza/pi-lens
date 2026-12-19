@@ -125,29 +125,52 @@ export type ProjectJsonParsed<T = unknown> =
  * passes its JSONC reader, so comments and trailing commas stay each caller's
  * own rule while the BOM and UTF-16 rules stay here.
  */
-export function parseProjectJsonBytes<T = unknown>(
+type JsonTextRead<R> =
+	| {
+			readonly read: Extract<R, { readonly kind: "ok" }>;
+			readonly sourceText: string;
+	  }
+	| {
+			readonly read: Exclude<R, { readonly kind: "ok" }>;
+			readonly sourceText?: undefined;
+	  };
+
+function parseProjectJsonBytesWithText<T>(
 	bytes: Buffer,
 	file: string,
-	parse: (text: string) => T = (text) => JSON.parse(text) as T,
-): ProjectJsonParsed<T> {
+	parse: (text: string) => T,
+): JsonTextRead<ProjectJsonParsed<T>> {
 	let text: string | undefined;
 	try {
 		text = decodeJsonText(bytes, file);
-		return { kind: "ok", value: parse(text) };
+		return { read: { kind: "ok", value: parse(text) }, sourceText: text };
 	} catch (error) {
 		// none: the failure is the returned kind; the caller decides what a
 		// refused encoding or a parse error means for its file.
 		if (error instanceof ProjectJsonEncodingError) {
 			return {
-				kind: "unreadable-encoding",
-				encoding: error.encoding,
-				error,
+				read: {
+					kind: "unreadable-encoding",
+					encoding: error.encoding,
+					error,
+				},
 			};
 		}
-		return text === undefined
-			? { kind: "error", error }
-			: { kind: "error", error, sourceText: text };
+		return {
+			read:
+				text === undefined
+					? { kind: "error", error }
+					: { kind: "error", error, sourceText: text },
+		};
 	}
+}
+
+export function parseProjectJsonBytes<T = unknown>(
+	bytes: Buffer,
+	file: string,
+	parse: (text: string) => T = (text) => JSON.parse(text) as T,
+): ProjectJsonParsed<T> {
+	return parseProjectJsonBytesWithText(bytes, file, parse).read;
 }
 
 function isMissingFile(error: unknown): boolean {
@@ -155,8 +178,28 @@ function isMissingFile(error: unknown): boolean {
 	return code === "ENOENT" || code === "ENOTDIR";
 }
 
-function failedRead<T>(error: unknown): ProjectJsonRead<T> {
+function failedRead<T>(
+	error: unknown,
+): Exclude<ProjectJsonRead<T>, { readonly kind: "ok" }> {
 	return isMissingFile(error) ? { kind: "missing" } : { kind: "error", error };
+}
+
+function readProjectJsonFile<T = unknown>(
+	file: string,
+	parse?: (text: string) => T,
+): JsonTextRead<ProjectJsonRead<T>> {
+	let bytes: Buffer;
+	try {
+		bytes = fs.readFileSync(file);
+	} catch (error) {
+		// none: the read failure is the returned kind (`missing` or `error`).
+		return { read: failedRead(error) };
+	}
+	return parseProjectJsonBytesWithText(
+		bytes,
+		file,
+		parse ?? ((text) => JSON.parse(text) as T),
+	);
 }
 
 /** Read and parse one user-owned JSON file. See {@link parseProjectJsonBytes}. */
@@ -164,14 +207,7 @@ export function readProjectJson<T = unknown>(
 	file: string,
 	parse?: (text: string) => T,
 ): ProjectJsonRead<T> {
-	let bytes: Buffer;
-	try {
-		bytes = fs.readFileSync(file);
-	} catch (error) {
-		// none: the read failure is the returned kind (`missing` or `error`).
-		return failedRead(error);
-	}
-	return parseProjectJsonBytes(bytes, file, parse);
+	return readProjectJsonFile(file, parse).read;
 }
 
 /** Async sibling of {@link readProjectJson}. */
@@ -205,6 +241,20 @@ export type OwnJsonFault = "unreadable" | "unparseable" | "wrong-shape";
  */
 export type OwnJsonRead<T> =
 	| Extract<ProjectJsonRead<T>, { kind: "ok" | "missing" }>
+	| { readonly kind: OwnJsonFault; readonly cause: unknown };
+
+/**
+ * A locked commit's own-store read: the `ok` answer also carries the decoded
+ * text it was parsed from, so a skip can re-run the same parse and validate
+ * for a fresh copy of the locked value without a deep clone.
+ */
+export type OwnJsonUnrecordedRead<T> =
+	| {
+			readonly kind: "ok";
+			readonly value: T;
+			readonly sourceText: string;
+	  }
+	| Extract<ProjectJsonRead<T>, { kind: "missing" }>
 	| { readonly kind: OwnJsonFault; readonly cause: unknown };
 
 /** What the caller did about an own-store fault, carried in the row metadata. */
@@ -273,41 +323,57 @@ export function readOwnJson<T>(
 export function readOwnJsonUnrecorded<T>(
 	file: string,
 	validate: (parsed: unknown) => T | undefined,
-): OwnJsonRead<T> {
-	return classifyOwnJson(readProjectJson(file), validate);
+): OwnJsonUnrecordedRead<T> {
+	return classifyOwnJson(readProjectJsonFile(file), validate);
 }
 
 function classifyOwnJson<T>(
-	read: ProjectJsonRead,
+	read: JsonTextRead<ProjectJsonRead<T>>,
 	validate: (parsed: unknown) => T | undefined,
-): OwnJsonRead<T> {
-	switch (read.kind) {
+): OwnJsonUnrecordedRead<T> {
+	if (read.sourceText !== undefined) {
+		try {
+			const value = validate(read.read.value);
+			return value === undefined
+				? {
+						kind: "wrong-shape",
+						cause: new TypeError("the value does not have the expected shape"),
+					}
+				: { kind: "ok", value, sourceText: read.sourceText };
+		} catch (refusal) {
+			// none: a throwing `validate` is the `wrong-shape` kind returned here.
+			return { kind: "wrong-shape", cause: refusal };
+		}
+	}
+	switch (read.read.kind) {
 		case "missing":
-			return read;
+			return read.read;
 		case "unreadable-encoding":
-			return { kind: "unreadable", cause: read.error };
+			return { kind: "unreadable", cause: read.read.error };
 		case "error":
-			if (read.sourceText === undefined) {
-				return { kind: "unreadable", cause: read.error };
+			if (read.read.sourceText === undefined) {
+				return { kind: "unreadable", cause: read.read.error };
 			}
-			return read.sourceText.trim() === ""
+			return read.read.sourceText.trim() === ""
 				? { kind: "missing" }
-				: { kind: "unparseable", cause: read.error };
-		case "ok":
-			break;
+				: { kind: "unparseable", cause: read.read.error };
 	}
-	try {
-		const value = validate(read.value);
-		return value === undefined
-			? {
-					kind: "wrong-shape",
-					cause: new TypeError("the value does not have the expected shape"),
-				}
-			: { kind: "ok", value };
-	} catch (refusal) {
-		// none: a throwing `validate` is the `wrong-shape` kind returned here.
-		return { kind: "wrong-shape", cause: refusal };
+}
+
+/**
+ * Re-run the own-store parse and validate over decoded text a locked `ok`
+ * read answered, returning a fresh value. The commit passes text and validate
+ * that already succeeded together under the lock.
+ */
+export function parseOwnJsonText<T>(
+	sourceText: string,
+	validate: (parsed: unknown) => T | undefined,
+): T {
+	const value = validate(JSON.parse(sourceText) as unknown);
+	if (value === undefined) {
+		throw new TypeError("the value does not have the expected shape");
 	}
+	return value;
 }
 
 /**

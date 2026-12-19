@@ -33,6 +33,7 @@ import {
 	faultDetail,
 	type OwnJsonFault,
 	type OwnJsonFaultOutcome,
+	parseOwnJsonText,
 	readOwnJsonUnrecorded,
 	recordOwnJsonFault,
 } from "./json-cache-read.js";
@@ -188,6 +189,12 @@ function recordRecoveryOutcome(
 	);
 }
 
+interface LockedStoreLoad<T> {
+	readonly value: T;
+	/** Decoded text of an existing valid store; absent for a missing store. */
+	readonly sourceText?: string;
+}
+
 /**
  * The store's content for a locked commit or a lookup: the validated value, or
  * `shape.empty()` for a missing or blank file. Every other kind is a
@@ -195,10 +202,14 @@ function recordRecoveryOutcome(
  * actually reaches (a commit records repaired, repair-not-published, or
  * refused once the decision is made).
  */
-function loadStoreSync<T>(storePath: string, shape: DurableStoreShape<T>): T {
+function loadStoreSync<T>(
+	storePath: string,
+	shape: DurableStoreShape<T>,
+): LockedStoreLoad<T> {
 	const read = readOwnJsonUnrecorded(storePath, shape.validate);
-	if (read.kind === "ok") return read.value;
-	if (read.kind === "missing") return shape.empty();
+	if (read.kind === "ok")
+		return { value: read.value, sourceText: read.sourceText };
+	if (read.kind === "missing") return { value: shape.empty() };
 	throw new DurableStoreUnreadableError(storePath, read.kind, read.cause);
 }
 
@@ -216,7 +227,7 @@ export function readDurableStore<T>(
 	onFault?: (fault: DurableStoreUnreadableError) => void,
 ): T {
 	try {
-		return loadStoreSync(storePath, shape);
+		return loadStoreSync(storePath, shape).value;
 	} catch (err) {
 		// none: the failure is recorded as refused here, and returned as empty.
 		if (err instanceof DurableStoreUnreadableError) {
@@ -305,10 +316,13 @@ export function commitDurableStore<T>(
 	if (!release) return { kind: "contention", deferred: true, error: undefined };
 	try {
 		let current: T;
+		let lockedText: string | undefined;
 		let recovered: { fault: OwnJsonFault; cause: unknown } | undefined;
 		try {
 			try {
-				current = loadStoreSync(options.path, options.shape);
+				const loaded = loadStoreSync(options.path, options.shape);
+				current = loaded.value;
+				lockedText = loaded.sourceText;
 			} catch (err) {
 				// none: the failure is carried in the explicit commit outcome
 				if (
@@ -334,7 +348,6 @@ export function commitDurableStore<T>(
 				recordRecoveryOutcome(options.path, recovered, "repair-not-published");
 			return { kind: "failed", phase: "read", error, dataPublished: false };
 		}
-		const prior = structuredClone(current);
 		let merged: DurableStoreMergeResult<T>;
 		try {
 			merged = options.merge(current);
@@ -347,7 +360,13 @@ export function commitDurableStore<T>(
 		if (merged === DURABLE_STORE_SKIP) {
 			if (recovered)
 				recordRecoveryOutcome(options.path, recovered, "repair-not-published");
-			return { kind: "skipped", current: prior };
+			return {
+				kind: "skipped",
+				current:
+					lockedText === undefined
+						? options.shape.empty()
+						: parseOwnJsonText(lockedText, options.shape.validate),
+			};
 		}
 		if (merged === DURABLE_STORE_DELETE) {
 			try {
@@ -458,13 +477,14 @@ export async function commitDurableStoreAsync<T>(
 	if (!release) return { kind: "contention", deferred: true, error: undefined };
 	try {
 		let current: T;
+		let lockedText: string | undefined;
 		try {
-			current = options.deserialize(await readLockedAsync(options.path));
+			lockedText = await readLockedAsync(options.path);
+			current = options.deserialize(lockedText);
 		} catch (error) {
 			// none: the failure is carried in the explicit commit outcome
 			return { kind: "refused", error };
 		}
-		const prior = structuredClone(current);
 		let merged: DurableStoreMergeResult<T>;
 		try {
 			merged = options.merge(current);
@@ -473,7 +493,7 @@ export async function commitDurableStoreAsync<T>(
 			return { kind: "failed", phase: "merge", error, dataPublished: false };
 		}
 		if (merged === DURABLE_STORE_SKIP)
-			return { kind: "skipped", current: prior };
+			return { kind: "skipped", current: options.deserialize(lockedText) };
 		if (merged === DURABLE_STORE_DELETE) {
 			try {
 				await fsp.rm(options.path, { force: true });

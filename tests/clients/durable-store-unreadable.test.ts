@@ -724,6 +724,10 @@ import type {
 	DurableStoreMergeResult,
 	DurableStoreShape,
 } from "../../clients/durable-store.js";
+import {
+	_resetRecentTouchesForTests,
+	appendRecentTouches,
+} from "../../clients/recent-touches.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { withEnv } from "../support/with-env.js";
 
@@ -739,6 +743,13 @@ type CommitOpts = {
 	waitMs?: number;
 	timeoutMessage?: string;
 };
+
+/** Accepted JSON nested deep enough to overflow `structuredClone` (depth 2000). */
+function nestedJson(depth: number): string {
+	let body = "{}";
+	for (let i = 0; i < depth; i += 1) body = `{"x":${body}}`;
+	return body;
+}
 
 function recShape(
 	extra: Partial<DurableStoreShape<Rec>> = {},
@@ -876,6 +887,39 @@ describe.each(["sync", "async"] as const)(
 			});
 			expect(outcome).toEqual({ kind: "skipped", current: { n: 1 } });
 			expect(fs.readFileSync(p, "utf8")).toBe('{"n":1}');
+		});
+
+		it("returns a fresh empty value from an absent skip whose merge mutates its draft", async () => {
+			const p = path.join(tmpDir, "skip-mutated-absent.json");
+			const outcome = await run(p, {
+				merge: (current) => {
+					current.n = 42;
+					return stores.DURABLE_STORE_SKIP;
+				},
+			});
+			expect(outcome).toEqual({ kind: "skipped", current: {} });
+			expect(fs.existsSync(p)).toBe(false);
+		});
+
+		it("commits a store nested deeper than structuredClone instead of throwing", async () => {
+			const p = path.join(tmpDir, "deep-write.json");
+			const deep = nestedJson(2000);
+			fs.writeFileSync(p, `{"n":1,"extra":${deep}}`);
+			const outcome = await run(p, { merge: () => ({ n: 2 }) });
+			expect(outcome).toEqual({ kind: "written", value: { n: 2 } });
+			expect(fs.readFileSync(p, "utf8")).toBe('{"n":2}');
+		});
+
+		it("returns the locked deep prior value from a skip instead of throwing", async () => {
+			const p = path.join(tmpDir, "deep-skip.json");
+			const deep = nestedJson(2000);
+			const stored = `{"n":1,"extra":${deep}}`;
+			fs.writeFileSync(p, stored);
+			const outcome = await run(p, { merge: () => stores.DURABLE_STORE_SKIP });
+			expect(outcome.kind).toBe("skipped");
+			if (outcome.kind !== "skipped") throw new Error("expected skipped");
+			expect(JSON.stringify(outcome.current)).toBe(stored);
+			expect(fs.readFileSync(p, "utf8")).toBe(stored);
 		});
 
 		it("deletes an existing file and treats an absent delete as satisfied, never running the hook", async () => {
@@ -1045,6 +1089,30 @@ describe.each(["sync", "async"] as const)(
 		});
 	},
 );
+
+describe("durable-store accepted deep JSON", () => {
+	it("appends to a recent-touches record nested deeper than structuredClone", async () => {
+		const record = path.join(getProjectDataDir(tmpDir), "recent-touches.json");
+		fs.mkdirSync(path.dirname(record), { recursive: true });
+		fs.writeFileSync(record, `{"entries":[],"extra":${nestedJson(2000)}}`);
+		_resetRecentTouchesForTests();
+		try {
+			await appendRecentTouches({
+				cwd: tmpDir,
+				reason: "format",
+				paths: [path.join(tmpDir, "src", "a.ts")],
+			});
+		} finally {
+			_resetRecentTouchesForTests();
+		}
+		const parsed = JSON.parse(fs.readFileSync(record, "utf8")) as {
+			entries?: Array<{ path: string; reason: string }>;
+		};
+		expect(parsed.entries).toHaveLength(1);
+		expect(parsed.entries?.[0]?.reason).toBe("format");
+		expect(parsed.entries?.[0]?.path).toContain("a.ts");
+	});
+});
 
 describe("durable-store recovery records truthfully (GimxV)", () => {
 	async function sinkRows(): Promise<Record<string, unknown>[]> {

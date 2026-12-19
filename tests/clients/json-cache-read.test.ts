@@ -9,6 +9,7 @@ import {
 } from "../../clients/degradation-ledger.js";
 import {
 	ProjectJsonEncodingError,
+	parseOwnJsonText,
 	parseProjectJsonBytes,
 	readJsonCache,
 	readJsonCacheAsync,
@@ -417,5 +418,28 @@ describe("readOwnJson, the read of a file pi-lens writes itself (#1741)", () => 
 		resetDegradationLedger();
 		readOwnJson(a, objectOnly, CONSEQUENCE);
 		expect(ownRows().map((row) => row.subject)).toEqual([truncateForLedger(a)]);
+	});
+});
+
+describe("parseOwnJsonText, the locked-skip re-read of decoded text", () => {
+	it("returns a fresh value for accepted deep text and refuses a rejecting validate", () => {
+		let deep = "{}";
+		for (let i = 0; i < 2000; i += 1) deep = `{"x":${deep}}`;
+		const validate = (parsed: unknown): { n: number } | undefined =>
+			typeof parsed === "object" &&
+			parsed !== null &&
+			typeof (parsed as { n?: unknown }).n === "number"
+				? { n: (parsed as { n: number }).n }
+				: undefined;
+		const first = parseOwnJsonText('{"n":1}', validate);
+		const second = parseOwnJsonText('{"n":1}', validate);
+		expect(first).toEqual({ n: 1 });
+		expect(second).not.toBe(first);
+		expect(
+			parseOwnJsonText(deep, (parsed) => parsed as { x?: unknown }),
+		).toMatchObject({ x: expect.any(Object) });
+		expect(() => parseOwnJsonText('{"n":1}', () => undefined)).toThrow(
+			TypeError,
+		);
 	});
 });
