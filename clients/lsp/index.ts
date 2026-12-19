@@ -2531,21 +2531,16 @@ export class LSPService {
 			const client = this.state.clients.get(key);
 			if (!client?.isAlive()) return false;
 			const readStamp = performance.now();
-			let sent = false;
-			try {
-				sent =
-					(await client.notify.open(
-						filePath,
-						content,
-						lspLanguageIdForFile(filePath),
-						false,
-						true,
-						true,
-						readStamp,
-					)) === true;
-			} catch {
-				sent = false;
-			}
+			const sent =
+				(await client.notify.open(
+					filePath,
+					content,
+					lspLanguageIdForFile(filePath),
+					false,
+					true,
+					true,
+					readStamp,
+				)) === true;
 			logLatency({
 				type: "phase",
 				phase: "lsp_aux_pair_recovery",

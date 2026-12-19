@@ -1439,49 +1439,10 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			const scanner = armOpengrep(env.tmpDir);
 			// The process double exposes the real handler's evidence and answer
 			// ledger. The service and turn-end admission decisions run unchanged.
-			const client = {
-				...scanner.client,
-				notify: {
-					open: (
-						target: string,
-						content: string,
-						languageId: string,
-						preserve: boolean,
-						silent: boolean,
-						saved: boolean,
-						readStamp: number,
-					) =>
-						handleNotifyOpen(
-							scanner.state,
-							target,
-							content,
-							languageId,
-							preserve,
-							silent,
-							saved,
-							readStamp,
-						),
-				},
-				isAlive: () => true,
-				getAllDiagnostics: () =>
-					new Map([
-						[
-							key,
-							{
-								diags: scanner.state.evidence.pushDiagnostics.get(key) ?? [],
-								ts: scanner.state.evidence.pushDiagnosticTimestamps.get(key),
-							},
-						],
-					]),
-				getAnswerBacklogForPath: (target: string) =>
-					answerBacklogForPath(scanner.state, normalizeMapKey(target)),
-			};
-			const clients = (
-				service as unknown as {
-					state: { clients: Map<string, unknown> };
-				}
-			).state.clients;
-			clients.set(`opengrep:${normalizeMapKey(env.tmpDir)}`, client);
+			const serverDef = getServerById("opengrep") as NonNullable<
+				ReturnType<typeof getServerById>
+			>;
+			await wireRealClient(service, scanner, file, serverDef);
 			readCachedDiagnosticsForServers.mockImplementation(
 				service.readCachedDiagnosticsForServers.bind(service),
 			);
