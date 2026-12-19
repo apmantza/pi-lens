@@ -4474,11 +4474,13 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// resume can land while the drain awaits its formatter; the refresh
 			// below then belongs to a session that no longer exists.
 			const settleSession = runtime.captureSessionGeneration();
-			// A scope already retired before this settle began has no session left
-			// to outlive, so #3576's replacement drop does not apply to it: the
-			// refresh still runs, and its crash or stale-ctx classification reaches
-			// this handler's catch instead of a generation-guard drop.
-			const settleScopeLive = settleSession.isCurrent();
+			// #3576/#6368 R11-F1: decide at refresh time, not entry time. A scope
+			// retired before entry with no successor still owns its own net, so its
+			// refresh runs and its crash or stale-ctx classification reaches this
+			// handler's catch. A successor session started while the drain awaited
+			// replaced the coordinator scope: it must not have its ledger walked or
+			// its handled marks cleared, so the refresh is dropped through the
+			// captured handle and records the stale write.
 			try {
 				// #2430 item 3: the turn-boundary net runs BEFORE the drain, so a
 				// file a path-less third-party tool changed is queued in time to be
@@ -4498,12 +4500,12 @@ function activateExtension(hostPi: ExtensionAPI) {
 				// formatter output as unexplained third-party drift and requeues the
 				// same files forever. #3576: with this session's read guard and
 				// handled set only.
-				await (settleScopeLive
-					? settleSession.guardedWrite(
+				await (runtime.sessionScope.scopeId === settleSession.scopeId
+					? refreshObservedLedgerSafely(ctx)
+					: settleSession.guardedWrite(
 							`observed-ledger-refresh:${ctx?.cwd ?? runtime.projectRoot}`,
 							() => refreshObservedLedgerSafely(ctx),
-						)
-					: refreshObservedLedgerSafely(ctx));
+						));
 			} catch (drainErr) {
 				// #1924 classified the stale-ctx case inline here. #1925 moved the
 				// classifier and its record to clients/session-event-guard.ts, so

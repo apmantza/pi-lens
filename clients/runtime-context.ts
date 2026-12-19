@@ -39,6 +39,12 @@ type ContextResult = {
 	 * retained-injection check (#5532: whatever the repeat renders for it).
 	 */
 	repeatBodies?: string[];
+	/**
+	 * #6368 B2: the deferred-runner skip-cause keys a peeking reply carries,
+	 * captured so a deferred acknowledgement commits them even if the waiting
+	 * notice has expired or been replaced by the time the reply is acknowledged.
+	 */
+	skipCauses?: string[];
 };
 
 /**
@@ -311,12 +317,31 @@ function addresseeScope(
 	return undefined;
 }
 
+/** Commit acknowledged skip-cause keys through the addressee's scope fence. */
+function commitAckSkipCauses(
+	skipCauses: readonly string[] | undefined,
+	runtime: RuntimeCoordinator | undefined,
+	sessionId: string | undefined,
+	addressee: string | undefined,
+): void {
+	if (!skipCauses || skipCauses.length === 0) return;
+	const scope = addresseeScope(runtime, sessionId, addressee);
+	if (scope)
+		commitDeferredSkipCauses(
+			scope,
+			skipCauses,
+			`turn-end:deferred-skip-cause-ack:${addressee ?? sessionId ?? "own"}`,
+		);
+}
+
 /**
  * Settle a message the reader takes, in the record and in its slot. Both hold
  * for this process even when the slot's file cannot be written
  * (`updateDeliverySlot`), so the reader may deliver it. Taking the message is
  * the acknowledgement that commits any deferred-runner skip causes it carried
- * (`#6368 T6`); a peek and an unread expiry commit nothing.
+ * (`#6368 T6`); a peek and an unread expiry commit nothing. The commit runs
+ * only after the record and slot settle, so a throwing write leaves the causes
+ * unacknowledged for the retry (#6368 B3).
  */
 function settleWaiting(
 	cacheManager: CacheManager,
@@ -330,21 +355,17 @@ function settleWaiting(
 		addressee?: string | undefined;
 	},
 ): void {
-	if (ack?.skipCauses && ack.skipCauses.length > 0) {
-		const addressee = ack.addressee ?? address;
-		const scope = addresseeScope(ack.runtime, ack.sessionId, addressee);
-		if (scope)
-			commitDeferredSkipCauses(
-				scope,
-				ack.skipCauses,
-				`turn-end:deferred-skip-cause-ack:${addressee ?? ack.sessionId ?? "own"}`,
-			);
-	}
 	if (persisted) settleStagedTurnEnd(cacheManager, cwd, persisted);
 	// A reader that names no session takes any record: the addressee's copy goes.
 	const addressee = persisted?.deliverTo ?? address;
 	if (addressee !== undefined)
 		updateDeliverySlot(cwd, addressee, { staged: undefined });
+	commitAckSkipCauses(
+		ack?.skipCauses,
+		ack?.runtime,
+		ack?.sessionId,
+		ack?.addressee ?? address,
+	);
 }
 
 /**
@@ -366,10 +387,14 @@ export function peekTurnEndFindings(
 	if (logDelivery)
 		logProvenanceDecision(validation, provenance, "turn-end", cwd);
 	if (validation.allFilesDeleted) return;
+	const skipCauses = waiting.message.skipCauses;
 	return {
 		messages: [
 			turnEndMessage(content, validation.status === "current", provenance),
 		],
+		...(skipCauses && skipCauses.length > 0
+			? { skipCauses: [...skipCauses] }
+			: {}),
 	};
 }
 
@@ -401,13 +426,18 @@ export function consumeTurnEndFindings(
 	if (message.repeat === true && !repeat.atPromptTail) return;
 	const validation = validateAdvisoryProvenance(message, cwd, runtime);
 	logProvenanceDecision(validation, message.provenance, "turn-end", cwd);
+	// #6368 B4: a message discarded because every stamped file is gone settles
+	// its record and slot without committing the skip causes the model never saw.
+	if (validation.allFilesDeleted) {
+		settleWaiting(cacheManager, cwd, persisted, address ?? sessionId);
+		return;
+	}
 	settleWaiting(cacheManager, cwd, persisted, address ?? sessionId, {
 		skipCauses: message.skipCauses,
 		runtime,
 		sessionId,
 		addressee: address ?? sessionId,
 	});
-	if (validation.allFilesDeleted) return;
 	// Marked, fixed or retired since it was staged: nothing is left to repeat.
 	// #5999 S1: not when the coordinator took a new session since (a primary's
 	// `/new` empties its blocker store, a live subagent's records included): an
@@ -560,11 +590,22 @@ export function acknowledgeTurnEndFindings(
 	sessionId?: string,
 	address?: string,
 	runtime?: RuntimeCoordinator,
+	capturedSkipCauses?: readonly string[],
 ): void {
 	const waiting = waitingTurnEnd(cacheManager, cwd, sessionId, address);
-	if (!waiting) return;
+	if (!waiting) {
+		// #6368 B2: the reply already carried these causes; a waiting notice
+		// that expired or was replaced before ack must not lose them.
+		commitAckSkipCauses(
+			capturedSkipCauses,
+			runtime,
+			sessionId,
+			address ?? sessionId,
+		);
+		return;
+	}
 	settleWaiting(cacheManager, cwd, waiting.persisted, address ?? sessionId, {
-		skipCauses: waiting.message.skipCauses,
+		skipCauses: capturedSkipCauses ?? waiting.message.skipCauses,
 		runtime,
 		sessionId,
 		addressee: address ?? sessionId,

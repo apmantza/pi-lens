@@ -538,6 +538,31 @@ const pendingTurnEndDeliveries = new BoundedFifoMap<
 const inFlightIpcTurnEnds = new Map<string, Promise<TurnEndDelivery>>();
 
 /**
+ * #6368 B1/B2: acknowledge a Stop delivery's turn-end notice only when the
+ * reply actually carried it (a deleted-file peek omits it), and commit the
+ * skip causes the reply carried even if the waiting notice is gone by ack time.
+ * Test-finding acknowledgement stays independent of the turn-end notice.
+ */
+function commitStopDelivery(
+	ctx: McpSessionContext,
+	cwd: string,
+	reader: string,
+	outcome: TurnEndOutcome,
+	deliveredSkipCauses?: readonly string[],
+): void {
+	if (outcome.turnEnd !== undefined)
+		acknowledgeTurnEndFindings(
+			ctx.cacheManager,
+			cwd,
+			reader,
+			MCP_DELIVERY_ADDRESS,
+			ctx.runtime,
+			deliveredSkipCauses,
+		);
+	acknowledgeTestFindings(ctx.cacheManager, cwd);
+}
+
+/**
  * Run pi-lens's real turn_end over the files edited this "turn". The handler
  * reads edited files from turn-state, so we register the caller-supplied files
  * first (a full-file range, importsChanged=true so dep/knip re-check broadly).
@@ -610,18 +635,19 @@ async function runTurnEndNowImpl(
 	});
 	const reader = ctx.runtime.telemetrySessionId;
 
+	const peekedTurnEnd = deferredDelivery
+		? peekTurnEndFindings(
+				ctx.cacheManager,
+				cwd,
+				ctx.runtime,
+				true,
+				reader,
+				MCP_DELIVERY_ADDRESS,
+			)
+		: undefined;
 	const outcome: TurnEndOutcome = deferredDelivery
 		? {
-				turnEnd: joinMessages(
-					peekTurnEndFindings(
-						ctx.cacheManager,
-						cwd,
-						ctx.runtime,
-						true,
-						reader,
-						MCP_DELIVERY_ADDRESS,
-					),
-				),
+				turnEnd: joinMessages(peekedTurnEnd),
 				tests: joinMessages(
 					peekTestFindings(ctx.cacheManager, cwd, ctx.runtime, true),
 				),
@@ -649,14 +675,7 @@ async function runTurnEndNowImpl(
 		outcome,
 		commit: () => {
 			if (!deferredDelivery) return;
-			acknowledgeTurnEndFindings(
-				ctx.cacheManager,
-				cwd,
-				reader,
-				MCP_DELIVERY_ADDRESS,
-				ctx.runtime,
-			);
-			acknowledgeTestFindings(ctx.cacheManager, cwd);
+			commitStopDelivery(ctx, cwd, reader, outcome, peekedTurnEnd?.skipCauses);
 		},
 	};
 }
@@ -754,17 +773,16 @@ function runTurnEndForIpcNow(cwd: string): Promise<TurnEndDelivery> {
 		invalidateMcpSessionIfConfigChanged(cwd);
 		const ctx = await getMcpSessionContext();
 		const reader = ctx.runtime.telemetrySessionId;
+		const peekedTurnEnd = peekTurnEndFindings(
+			ctx.cacheManager,
+			cwd,
+			ctx.runtime,
+			true,
+			reader,
+			MCP_DELIVERY_ADDRESS,
+		);
 		const cachedOutcome: TurnEndOutcome = {
-			turnEnd: joinMessages(
-				peekTurnEndFindings(
-					ctx.cacheManager,
-					cwd,
-					ctx.runtime,
-					true,
-					reader,
-					MCP_DELIVERY_ADDRESS,
-				),
-			),
+			turnEnd: joinMessages(peekedTurnEnd),
 			tests: joinMessages(
 				peekTestFindings(ctx.cacheManager, cwd, ctx.runtime, true),
 			),
@@ -775,14 +793,13 @@ function runTurnEndForIpcNow(cwd: string): Promise<TurnEndDelivery> {
 			? {
 					outcome: cachedOutcome,
 					commit: () => {
-						acknowledgeTurnEndFindings(
-							ctx.cacheManager,
+						commitStopDelivery(
+							ctx,
 							cwd,
 							reader,
-							MCP_DELIVERY_ADDRESS,
-							ctx.runtime,
+							cachedOutcome,
+							peekedTurnEnd?.skipCauses,
 						);
-						acknowledgeTestFindings(ctx.cacheManager, cwd);
 					},
 				}
 			: await runTurnEndNow(cwd, [], true);

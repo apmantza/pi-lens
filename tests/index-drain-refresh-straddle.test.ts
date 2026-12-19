@@ -24,6 +24,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const drain = vi.hoisted(() => ({
 	replaceSession: false,
+	/** A successor session start mid-drain (R11-F1): reset the net and mark a file. */
+	successor: undefined as
+		| ((runtime: { resetForSession: () => void }) => void)
+		| undefined,
 	/** #5108 F8: a loss notice the doubled drain queues, as the real one does. */
 	lossNotice: undefined as string | undefined,
 }));
@@ -64,6 +68,7 @@ vi.mock("../clients/runtime-agent-end.js", async () => {
 				advisoryScope?: unknown;
 			}) => {
 				if (drain.replaceSession) deps.runtime.resetForSession();
+				drain.successor?.(deps.runtime);
 				if (drain.lossNotice !== undefined)
 					queueAgentAdvisory(
 						drain.lossNotice,
@@ -94,6 +99,12 @@ import {
 	resetDegradationLedger,
 } from "../clients/degradation-ledger.js";
 import { _resetAgentNudgeForTests } from "../clients/agent-nudge.js";
+import {
+	_observedMutationStateForTests,
+	noteMutationHandled,
+	resetObservedMutationNet,
+} from "../clients/observed-mutation.js";
+import { normalizeMapKey } from "../clients/path-utils.js";
 import { _resetSessionLifecycleForTests } from "../clients/session-lifecycle.js";
 import extension from "../index.js";
 import { makeContextWithSystemEvent } from "./support/host-event-factory.js";
@@ -111,10 +122,12 @@ describe("#3576: the post-drain ledger refresh stays in the drain's session", ()
 		prevDataDir = process.env.PILENS_DATA_DIR;
 		process.env.PILENS_DATA_DIR = path.join(tmp, "data");
 		refresh.calls = 0;
+		drain.successor = undefined;
 		resetDegradationLedger();
 	});
 
 	afterEach(async () => {
+		drain.successor = undefined;
 		// #5146: end the session before the data dir and the root go.
 		await endMockSessions();
 		// A shutdown leaves an NDJSON flush queued; join it before the root goes,
@@ -159,6 +172,32 @@ describe("#3576: the post-drain ledger refresh stays in the drain's session", ()
 		await pi.emit("session_shutdown", { reason: "reload" }, ctx);
 		await pi.emit("agent_settled", {}, ctx);
 		expect(refresh.calls).toBe(1);
+	});
+
+	it("drops the refresh when a successor session starts while a retired-entry settle drains (R11-F1)", async () => {
+		const successorFile = path.join(tmp, "successor.ts");
+		fs.writeFileSync(successorFile, "export const successor = 1;\n");
+		drain.replaceSession = false;
+		drain.successor = (runtime) => {
+			runtime.resetForSession();
+			resetObservedMutationNet();
+			noteMutationHandled(successorFile);
+		};
+		const pi = createPiMock();
+		extension(pi.asExtensionAPI());
+		const ctx = makeCtx({ cwd: tmp, sessionId: "s-3576-refresh" });
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		await pi.emit("session_shutdown", { reason: "reload" }, ctx);
+		await pi.emit("agent_settled", {}, ctx);
+		expect(refresh.calls).toBe(0);
+		expect(_observedMutationStateForTests().handled).toContain(
+			normalizeMapKey(path.resolve(successorFile)),
+		);
+		expect(
+			getDegradationSummary()
+				.filter((group) => group.kind === "generation-guard-stale-write")
+				.flatMap((group) => group.latestReasons.map((r) => r.subject)),
+		).toEqual([`runtime-session:observed-ledger-refresh:${tmp}`]);
 	});
 });
 

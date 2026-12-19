@@ -1768,18 +1768,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"walking reachability.",
 		owner: "#2523 slice 2",
 	},
-	"index.ts#activateExtension:2347cf06~6a047aa4": {
-		family: "hook-await",
-		site: "agent_settled",
-		reason:
-			"`onAgentSettled` awaits its three phases in sequence with no " +
-			"aggregate bound; the 10000ms budget is a TOTAL, not a " +
-			"per-phase allowance. #3576 re-keyed the refresh: the same await, " +
-			"through the settle's session guard. #6368 R10 re-keyed it again: the " +
-			"same await's ternary runs the refresh directly only for a scope " +
-			"retired before entry, and through the guard for a live-entry scope.",
-		owner: "#2523 slice 2",
-	},
 	"index.ts#activateExtension:2b868994~aa492d94": {
 		family: "hook-await",
 		site: "agent_settled",
@@ -1964,6 +1952,18 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"is waiting for its answer, so no hook budget applies. Flagged " +
 			"only because the await scan covers whole files rather than " +
 			"walking reachability.",
+		owner: "#2523 slice 2",
+	},
+	"index.ts#activateExtension:f08a33f7~6d419602": {
+		family: "hook-await",
+		site: "agent_settled",
+		reason:
+			"`onAgentSettled` awaits its three phases in sequence with no " +
+			"aggregate bound; the 10000ms budget is a TOTAL, not a " +
+			"per-phase allowance. #3576 re-keyed the refresh: the same await, " +
+			"through the settle's session guard. #6368 R11 re-keyed it again: " +
+			"the same await's ternary compares the coordinator scope identity at " +
+			"refresh time, and only a replaced session goes through the guard.",
 		owner: "#2523 slice 2",
 	},
 	// #2518 re-keyed this occurrence: the neighbourhood suffix hashes the

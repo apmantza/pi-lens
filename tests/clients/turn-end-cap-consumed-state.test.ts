@@ -4087,4 +4087,76 @@ describe("#6368 r7: skip-note hold state table cells (T3-T6)", () => {
 			rig.cleanup();
 		}
 	});
+
+	it("commits skip causes only after the blocker record is written (B3)", async () => {
+		// RECURRENCE GUARDED: PR #6368 B3. settleWaiting committed the skip
+		// causes before settleStagedTurnEnd rewrote the blocker record; a
+		// throwing writeCache acknowledged causes for a message never returned.
+		const rig = makeRig("pi-lens-6368-b3-");
+		const key = "slow-runner\0not installed";
+		try {
+			fillerBlocker(rig, 80);
+			deferSettled(rig, "run-b3.ts", skipResult);
+			await handleTurnEnd(
+				makeDeps(rig.runtime, rig.cacheManager, rig.cwd, undefined, true),
+			);
+			const store = rig.cacheManager.writeCache.bind(rig.cacheManager);
+			rig.cacheManager.writeCache = (scanner, data, cwd, meta) => {
+				if (scanner === "turn-end-findings")
+					throw new Error("probe: turn-end record write failed");
+				store(scanner, data, cwd, meta);
+			};
+			expect(() =>
+				consumeTurnEndFindings(rig.cacheManager, rig.cwd, rig.runtime),
+			).toThrow("probe: turn-end record write failed");
+			expect(hasDeferredSkipNoticed(rig.runtime.sessionScope, key)).toBe(false);
+			rig.cacheManager.writeCache = store;
+			const retry =
+				consumeTurnEndFindings(rig.cacheManager, rig.cwd, rig.runtime)
+					?.messages?.[0]?.content ?? "";
+			expect(retry).toContain("Deferred runner slow-runner skipped");
+			expect(hasDeferredSkipNoticed(rig.runtime.sessionScope, key)).toBe(true);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("does not commit skip causes for a message discarded because every file was deleted (B4)", async () => {
+		// RECURRENCE GUARDED: PR #6368 B4. consumeTurnEndFindings settled the
+		// message (committing its skip causes) before validation.allFilesDeleted
+		// returned nothing, suppressing the model's next same-cause notice.
+		const rig = makeRig("pi-lens-6368-b4-");
+		try {
+			const file = deferSettled(rig, "run-b4.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			fs.rmSync(file);
+			expect(
+				consumeTurnEndFindings(rig.cacheManager, rig.cwd, rig.runtime),
+			).toBeUndefined();
+			expect(
+				hasDeferredSkipNoticed(
+					rig.runtime.sessionScope,
+					"slow-runner\0not installed",
+				),
+			).toBe(false);
+
+			nextTurn(rig, 2);
+			deferSettled(rig, "run-b4-b.ts", skipResult);
+			deferSettled(
+				rig,
+				"run-b4-c.ts",
+				{
+					status: "skipped",
+					semantic: "none",
+					diagnostics: [],
+					skipReason: "not-configured",
+				},
+				"other-runner",
+			);
+			const text = await endTurn(rig);
+			expect(text).toContain("Deferred runner slow-runner skipped");
+		} finally {
+			rig.cleanup();
+		}
+	});
 });
