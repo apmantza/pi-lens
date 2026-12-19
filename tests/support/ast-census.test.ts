@@ -99,6 +99,9 @@ const CONSUMERS = [
 	"tests/config/registry-parity.test.ts",
 	"tests/config/runner-group-id-census.test.ts",
 	"tests/config/spawn-chokepoint-sweep.test.ts",
+	// #6008: classifies every shipped test-only env read by AST over the
+	// tsconfig.dist include; no child-accessor site of its own.
+	"tests/config/test-env-seam-census.test.ts",
 	"tests/config/tree-census-timeout.test.ts",
 	"tests/support/eviction-programs.ts",
 	"tests/support/factory-flag-read-scan.ts",

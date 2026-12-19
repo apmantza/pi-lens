@@ -302,6 +302,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #5308: walks scripts/ and clients/lsp/ for child-process spawn sites, so a
 	// production change that adds or re-routes a spawn there arms it.
 	"tests/clients/dispatch/runners/run-outcome-ratchet.test.ts",
+	// #6008: walks tsconfig.dist.json's shipped runtime tree for test-only env
+	// reads outside clients/env-utils.ts, so a production change arms it.
+	"tests/config/test-env-seam-census.test.ts",
 ];
 
 // Suites that scan the TESTS tree for a test shape (a real spawn, a raw timer
