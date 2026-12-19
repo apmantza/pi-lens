@@ -86,6 +86,9 @@ vi.mock("../clients/bootstrap.js", async () => {
 // "no live primary", the settled sweep's replay recorded nothing, and no turn
 // state was written. Recurrence: the #2465 case failed when it ran after the
 // #4535 case (CI shuffle seed 202).
+const sessionRuntime = vi.hoisted(() => ({
+	current: undefined as { projectRoot: string } | undefined,
+}));
 vi.mock("../clients/runtime-session.js", () => ({
 	handleSessionStart: async (deps: {
 		runtime: { projectRoot: string; resetForSession: () => void };
@@ -98,6 +101,7 @@ vi.mock("../clients/runtime-session.js", () => ({
 		deps.runtime.resetForSession();
 		resetAnalyzerBootstrapSessionState();
 		if (deps.ctxCwd) deps.runtime.projectRoot = deps.ctxCwd;
+		sessionRuntime.current = deps.runtime;
 	},
 }));
 // Isolates the sweep/refresh under test from the deferred autofix/format
@@ -154,7 +158,11 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../clients/latency-logger.js";
-import { resetObservedMutationNet } from "../clients/observed-mutation.js";
+import {
+	resetObservedMutationNet,
+	runObservedSettledSweep,
+} from "../clients/observed-mutation.js";
+import { isRecordableProjectPath } from "../clients/file-utils.js";
 import { normalizeFilePath, normalizeMapKey } from "../clients/path-utils.js";
 import { _resetSessionLifecycleForTests } from "../clients/session-lifecycle.js";
 import { readChangesSince } from "../clients/project-changes.js";
@@ -421,14 +429,34 @@ describe("#6213 the settled sweep skip record names unscanned files relative to 
 		const filePath = path.join(srcDir, "target.ts");
 		fs.writeFileSync(filePath, "export const a = 1;\n");
 		expect(path.resolve(tmp)).not.toBe(path.resolve(process.cwd()));
+		const primaryRoot = project("sweep-6354-primary");
+		const primaryFile = path.join(primaryRoot, "primary.ts");
+		fs.writeFileSync(primaryFile, "export const primary = 1;\n");
 		const handle = await startPiSession({
 			root: fixture.root,
 			cwd: tmp,
 			flags: NO_READ_GUARD,
 			inlineFactory: async () => extension,
-			responses: [step(readTarget(filePath)), endTurn(), endTurn()],
+			responses: [
+				step(readTarget(filePath)),
+				step(readTarget(primaryFile)),
+				endTurn(),
+				endTurn(),
+			],
 		});
 		await handle.prompt("read it");
+		// #6354 R4 F1: the settling session keeps its cwd while the shared
+		// coordinator holds the primary session's different root.
+		await runObservedSettledSweep({
+			turnIndex: 0,
+			projectRoot: primaryRoot,
+			getTrackedPaths: () => [primaryFile],
+			record: () => true,
+		});
+		fs.writeFileSync(primaryFile, "export const primary = 22;\n");
+		expect(sessionRuntime.current).toBeDefined();
+		sessionRuntime.current!.projectRoot = primaryRoot;
+		expect(sessionRuntime.current!.projectRoot).not.toBe(tmp);
 		const latencyLog = getLatencyLogPath();
 		await flushLatencyLog();
 		const offset = fs.existsSync(latencyLog) ? fs.statSync(latencyLog).size : 0;
@@ -477,5 +505,13 @@ describe("#6213 the settled sweep skip record names unscanned files relative to 
 			| Record<string, unknown>
 			| undefined;
 		expect(metadata?.unscannedFiles).toBe("src/target.ts");
+		const primary = await runObservedSettledSweep({
+			turnIndex: 3,
+			projectRoot: primaryRoot,
+			getTrackedPaths: () => [primaryFile],
+			isRecordable: (file) => isRecordableProjectPath(file, primaryRoot),
+			record: () => true,
+		});
+		expect(primary.drifted).toEqual([normalizeMapKey(primaryFile)]);
 	}, 30_000);
 });

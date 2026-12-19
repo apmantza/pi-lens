@@ -309,6 +309,58 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		}
 	});
 
+	it("does no recordability work after a timed-out window starts stat", async () => {
+		// RECURRENCE GUARDED: #6354 R4 F3. The 400ms timeout used to run
+		// another 128 filesystem-backed predicates synchronously after firing.
+		const env = setupTestEnvironment("pi-lens-6354-timeout-work-");
+		try {
+			const tracked = Array.from(
+				{ length: OBSERVED_SWEEP_STAT_WINDOW },
+				(_, i) => {
+					const file = path.join(env.tmpDir, `f${i}.ts`);
+					fs.writeFileSync(file, SOURCE);
+					return file;
+				},
+			);
+			let startedStat = false;
+			let postStatChecks = 0;
+			const realStat = fs.promises.stat.bind(fs.promises);
+			const slow = vi.fn(realStat as (...args: unknown[]) => Promise<fs.Stats>);
+			delayInside(slow, 450);
+			vi.spyOn(fs.promises, "stat").mockImplementation(((
+				...args: Parameters<typeof realStat>
+			) => {
+				if (String(args[0]) === tracked[0]) {
+					startedStat = true;
+					return slow(...args);
+				}
+				return realStat(...args);
+			}) as typeof fs.promises.stat);
+			const result = await runObservedSettledSweep({
+				turnIndex: 0,
+				projectRoot: env.tmpDir,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+				isRecordable: (file) => {
+					if (startedStat) postStatChecks += 1;
+					return isRecordableProjectPath(file, env.tmpDir);
+				},
+			});
+			// Snapshot before the losing scan resumes. Count expensive calls,
+			// rather than requiring a load-sensitive wall-clock threshold.
+			const checksAtTimeout = postStatChecks;
+			await Promise.all(slow.mock.results.map((entry) => entry.value));
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(result.reason).toBe("timeout");
+			expect(checksAtTimeout).toBe(0);
+			expect(unscannedFilesOf((await skipRecords())[0])).toBe(
+				"f0.ts, f1.ts, f2.ts, f3.ts, f4.ts, +123 more",
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("omits an ignored file from the unscanned names but keeps the recordable ones", async () => {
 		// RECURRENCE GUARDED: #6213 review F6, now for the unscanned list. A path
 		// the project ignores must not reach the log, while the other unscanned
@@ -384,7 +436,6 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				projectRoot: env.tmpDir,
 				isRecordable: () => false,
 			});
-			stat.mockRestore();
 			expect(stalled.reason).toBeUndefined();
 			expect(stalled.scanned).toBe(0);
 			expect(
@@ -394,6 +445,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 					),
 				),
 			).toEqual([]);
+			stat.mockRestore();
 			expect(await skipRecords()).toEqual([]);
 		} finally {
 			env.cleanup();

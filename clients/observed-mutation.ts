@@ -1527,19 +1527,32 @@ async function scanTrackedIncrementally(
 			},
 		};
 	};
+	// #6354 R4: decide recordability once for this bounded window, before
+	// any stat can stall. interrupt() must not start filesystem-backed
+	// predicates after the caller's outer bound has already fired.
+	const windowEntries = Array.from({ length: window }, (_, step) => {
+		const filePath = tracked[(startCursor + step) % total];
+		let key: string;
+		try {
+			key = normalizeMapKey(path.resolve(filePath));
+		} catch {
+			return undefined;
+		}
+		// path.resolve above throws unless filePath is a string.
+		return {
+			filePath: filePath!,
+			key,
+			recordable: args.isRecordable?.(key) !== false,
+		};
+	});
 	options.onStart?.({
 		windowSize: window,
 		interrupt: () => {
-			const stalled =
-				inFlight !== undefined && args.isRecordable?.(inFlight) !== false
-					? inFlight
-					: undefined;
+			const stalled = inFlight;
 			const unscanned: string[] = [];
 			for (let step = Math.min(steps, window); step < window; step += 1) {
-				const filePath = tracked[(startCursor + step) % total];
-				if (filePath === undefined) continue;
-				if (args.isRecordable?.(filePath) === false) continue;
-				unscanned.push(filePath);
+				const entry = windowEntries[step];
+				if (entry?.recordable) unscanned.push(entry.filePath);
 			}
 			// One past the in-flight file: its stat is the one that did not return.
 			return {
@@ -1559,18 +1572,10 @@ async function scanTrackedIncrementally(
 			stoppedEarly = true;
 			break;
 		}
-		const filePath = tracked[(startCursor + steps) % total];
-		let key: string;
-		try {
-			key = normalizeMapKey(path.resolve(filePath));
-		} catch {
-			continue;
-		}
-		// #6354: a file outside this session's recordable root is neither stat'ed
-		// nor re-baselined. The ledger is shared across sessions; restaging a
-		// primary-root file here would commit the new bytes and hide the change
-		// from the sweep that can report it.
-		if (args.isRecordable?.(key) === false) continue;
+		const entry = windowEntries[steps];
+		// An excluded file keeps its shared ledger baseline untouched (#6354).
+		if (!entry?.recordable) continue;
+		const { filePath, key } = entry;
 		inFlight = key;
 		let stat: fs.Stats;
 		try {
