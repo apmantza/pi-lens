@@ -16,6 +16,240 @@ All notable changes to pi-lens will be documented in this file.
 
 ### Security
 
+## [4.7.0] - 2026-12-19
+
+### Changed
+
+#### Language servers
+
+- **Language servers now see a declared diagnostic refresh capability.** A server that waits for `workspace.diagnostics.refreshSupport` before asking the client to pull diagnostics again, such as rust-analyzer, now sends that refresh. (refs #6231)
+
+#### Tools and reports
+
+- **Workspace diagnostics and graph builds find files faster in large Git repositories.** Cold file discovery in a checkout with about 80,000 tracked files dropped from roughly 830 ms to 240 ms. The diagnostic mark store now notices a permission change within one timestamp tick.
+
+#### Configuration and flags
+
+- **Every numeric `PI_LENS_*` setting now reads one whole-number rule.** The value is a whole number with an optional `ms` and spaces, so `12ms` is 12 everywhere. `10s`, `2m`, `2e5`, `+7`, `-5`, `12MS` and decimals run on the default and are reported once in `/lens-perf`; `10s` and `2m` were 10 and 2 ms on about 14 timeouts. A decimal such as `1500.5` was floored or kept by every numeric setting except the seven log limits, so `WARMUP_DELAY_MS=1500.5` now waits the 2000 ms default. A blank value reads as unset. `TOOLCALL_TOUCH_MS`, `INSTALL_TIMEOUT_MS` and `READ_GUARD_HASH_MAX_LINES` give the default for `0`; `READ_GUARD_RELOCATION_WINDOW_PER_EDIT` now takes `0`. (refs #6166)
+
+### Fixed
+
+#### Language servers
+
+- **A server edit that carries both edit shapes is now applied once.** An edit with both `documentChanges` and `changes` wrote both; only `documentChanges` is applied now, as LSP 3.18 requires. The client also declares `workspace.applyEdit`, which some servers (ruff, for one) check before they send an edit, and a refused edit names the change that failed. (refs #6247)
+
+- **A C or Python file now shows errors caused by a change to its imports.** When pi-lens resyncs an open file that changed outside pi (the drift heartbeat, a HEAD move, a bash rewrite or a settled sweep), it now sends a save to servers that declare saves. clangd and Pyrefly re-check the files that import it only on a save. A saved edit of an open header also stops `lsp_diagnostics` from serving the including file's cached clean answer, and no longer re-sends that file's unchanged text, which had made clangd's answer read as timed out. (refs #4535)
+
+- **Cached diagnostics now notice a healed outside edit beyond direct imports.** When pi-lens resyncs an open file rewritten outside pi, cached diagnostics are refused where that file sits in scope the import index cannot see: ambient files, unresolved names, unknown-scope findings and sessions with no index. (refs #4535)
+
+- **A language server that has not published no longer reads as clean.** A full workspace sweep now reports such a file as unconfirmed instead of confirming it clean, and its empty answer is no longer replayed from the cache; a warm-attached result names that cause, and a cache written by the previous version is re-checked once. (refs #6083)
+
+- **The Java language server now roots a Kotlin-DSL Gradle subproject at its own `build.gradle.kts`.** Under a Groovy `build.gradle` at the repository root, jdtls used to start at the root while the Java runners ran in the subproject; every tool, formatter and language server now reads its project root from one rule table. (refs #6086)
+
+- **A late primary language error now reaches you and blocks commit.** While its check still runs a Rust file reads as not finished instead of clean, and the error is delivered at turn end and held by the commit gate while it stands. (refs #6094)
+
+- **Markdown edits no longer wait out marksman's full 1.5 s budget on a clean file.** A warm marksman that stays silent ends its wait at a measured quiet window and reads confirmed clean, and a first edit that joins the session's spawn no longer reads unconfirmed for the cold start. (refs #6161)
+
+- **A full sweep now keeps findings a warm server already published.** The sweep pre-open pass no longer re-sends unchanged bytes to an open document, which cleared the cached answer on servers that do not republish unchanged text. (refs #6162)
+
+- **The first TypeScript edit after a cold start no longer logs a false diagnostics timeout.** When an edit itself starts the server, the sync that confirms a clean file now runs to the measured cold-start bound (13.2 s, loaded p99 of 60 cold touches times 1.5) instead of the 1 s push wait, so a build that answers late sends 3 sync requests instead of 6. Latency does not change for builds that finish under 3.5 s; a slower build now waits for its answer, up to 10 s under the edit hook, instead of reporting inconclusive. (refs #6172)
+
+- **Fallow findings now refresh after an edit.** Fallow only rescans when it is told a file was saved, so an edit could leave its earlier answer in place. Pi-lens now sends that save notice for fallow, and a changed file reads its fresh findings. The edit check now sends the save notice to every auxiliary server that asks for saves, so opengrep also rescans on save. A measured opengrep touch took 524 ms, against 520 ms before. (refs #6173)
+
+- **A delivered late Rust error stops blocking commits once the server reports clean.** Once a late primary error had been delivered as a blocker, a later clean check of the same bytes (for example after the fix landed in another file) found nothing to release, so the commit gate kept blocking until the file was edited again. The next commit attempt or turn end now reads the clean answer and releases it. (refs #6206)
+
+- **F# edits are no longer refused for an error the file does not have.** Each change and its save went to fsautocomplete at once. It handled the save first and then applied the change a second time, so a balanced file read as `#endif has no matching #if` on its empty last line and the commit stayed blocked. The save now goes out once the server has answered the change. A language server's row on a line past the end of the file is withheld as stale, as the widget already did. (refs #6218)
+
+- **A version-less LSP publication pairs with the send ordinal current when it arrives.** An older owed send stays unanswered without making a later receipt unattributed, and an unattributed finding is listed without settling the wait. (refs #6230)
+
+- **A quick second edit no longer takes the first edit's empty answer as its own.** Servers such as typescript-language-server, yaml-language-server and marksman publish diagnostics without saying which edit they describe. When a second edit went out before the first edit's answer arrived, that answer was read as the second edit's. A check now takes an empty answer only once the edits sent account for it. An answer slower than the server's wait can still be read as a later edit's. (refs #6230)
+
+- **A cancelled diagnostics pull now retries when the server asks.** A server that answers ServerCancelled with retriggerRequest true is re-asked once instead of being recorded as a pull failure. (refs #6232)
+
+- **Findings from a UTF-8 language server now report the right column.** A server that picked UTF-8 positions (rust-analyzer, recent gopls) had every finding past a multibyte character reported one or more columns off, and its code actions were requested at a doubly shifted position. Inbound positions are now converted once, when the answer is stored, so the displayed column, cross-server deduplication, and code-action requests all agree. (refs #6233)
+
+- **A server edit that fails partway now stops where its answer says.** The client applies an edit's changes in the order the server lists them, so a write refused at one change leaves every earlier change on disk and no later one, as the declared `abort` handling promises. Before, a later change could already be written while the answer named an earlier one. Renaming a symlink onto its own target with `overwrite` is now refused instead of deleting the target, and a rename onto a hard link of the source follows the destination options. An edit whose text changes reach one file through two hard-linked paths is refused, since one path's write would drop the other's. (refs #6247)
+
+- **A clean rust file no longer reads "check timed out" after an early timer.** `lsp_diagnostics` waits out rust-analyzer's 1500 ms begin window before it trusts an empty answer. The wait ended on a timer, and a timer can fire a millisecond before the clock the verdict reads, so the verdict still found the answer inside the window and reported a timeout. The wait now ends only when that clock has reached the window's end. (refs #6257)
+
+- **A C file reads clean again after its header's change is reverted.** After a header was broken and then restored, `lsp_diagnostics` kept reporting the including file's old error, although clangd had already re-checked it clean. A file whose server just received a save of another file now waits, within its usual budget counted from that save, for the server's next answer instead of replaying the stored one. (refs #6294)
+
+- **UTF-8 servers' code action and rename edits now apply.** A versioned workspace edit from a server that negotiated UTF-8 position encoding passed the client's preflight after the open document's version was supplied to normalization. (refs #6351)
+
+- **A cold second-root language server no longer drops cascade neighbour errors.** A cascade touch that cold-spawns a server now stays outstanding and its late answer is delivered by the quiet-window reconcile. (refs #6162)
+
+#### Blockers and sessions
+
+- **Cascade findings no longer leak between concurrent sessions.** A subagent turn end drains only its own cascade runs and pending computes, so the primary session receives its own findings on its next turn end. (refs #6296)
+
+- **Per-turn write and advisory state no longer leaks between concurrent sessions.** A secondary session's tool results and cut advisory lanes stay on its own turn-state cell, so the primary keeps its write-to-edit autofix state and reported files across a secondary session's turn end, and a live secondary's parked lane survives the primary's reset. (refs #6296)
+
+- **A blocker marked false-positive the way the STOP block shows it now leaves the footer too.** A mark with only the line and the message, with the rule split out of a `[rule] message` line, or with only the first line of a multi-line error, opened the commit gate but left the blocker in the footer and in `lens_diagnostics source=session`. Both now read marks through the commit gate's own filter. A mark that hides none of the findings pi-lens holds for the file now says so instead of answering "marked", and a flagged mark that names none says it matched no finding. A finding marked false-positive and also deferred no longer comes back in the footer. (refs #5967, #5999)
+
+- **A blocker found again after an outside edit now keeps the commit gate shut.** When a later look finds it again, the recorded blocker moves to the line it now sits on, so the session read, the footer and the commit gate keep reporting it instead of dropping it after three turns. A commit right after an outside edit is refused once and asks for a re-check before the record goes. An unreadable file keeps its footer findings, and a retired blocker no longer lingers in the commit gate's reason. (refs #5998, #5999, #5967)
+
+- **A second session in one project now honours `ignore` and its own root.** When pi loaded pi-lens afresh for that session (the uncached loader, or the cached one after another session switched projects), the session was declined as a concurrent secondary and kept the host process's working directory as its root, so ignored files were analysed and in-repo files were treated as external. The session now takes its own directory as the root of the loaded instance it runs on; a root another session already set stays. (refs #6192)
+
+- **A slow file check no longer hides an outside change from the turn-end sweep.** When one file check stalled past the sweep's time limit, the sweep gave up but still marked the files it had passed as seen, so a change made outside the agent was never reported, and a file that stayed slow stopped the sweep for good. After a timeout the sweep now reports the changes it found before the slow file, moves past that file, and names it in its skip entry. After an abort it leaves its record as it was. (refs #6213)
+
+- **A second session's turn end no longer drops the first session's fix marks.** The record of which files a turn already autofixed was cleared for every session at once, so when a second session shared the process, its turn end dropped the first session's marks and the next edit of the same file ran the immediate autofix again. Each mark now belongs to the session that made it: it skips only that session's repeat autofix, and it clears at that session's turn end or when its run ends, so a subagent's fixes never suppress the parent session's autofix. (refs #6226)
+
+- **Windows hosts no longer keep disposed sessions' project roots in the instance registry.** The quit settle join queues the host-row removal at once when no owned command can still leave a held process group, and otherwise drains and re-checks held groups before removing, so a live command whose leader exits during the join keeps its recovery row for the next session's reaper. (refs #6306)
+
+#### Runners and scanners
+
+- **A linter report the runner could not read no longer reads as clean.** A crash banner, an error page or a truncated report at exit 0 read as "no findings" in 37 runners, among them eslint, ruff and shellcheck. So did no output from a tool that always prints a report (19 runners), and a failing exit whose report named no finding (13 runners). Each now reads as not fully checked, or as a parse error, as does a failing one-file run whose report names only another file or none (oxlint on a file it cannot open). Tools whose exit status is their verdict (compilers, `php -l`, taplo) stay clean. markdownlint reports custom-rule findings. SpotBugs no longer reads a missing, unreadable or truncated report as a clean tree, or caches one. (refs #5258)
+
+- **A file the in-process checks could not check no longer reads as clean.** A file the tree-sitter rules could not read or parse, a file whose facts the fact rules never extracted, and a language-server answer whose rows pi-lens could not place each read as "no findings". Each lane now says it did not check, and the file's earlier findings stay pending. (refs #5258)
+
+- **taplo and shellcheck skip a file only after its toml or bash server answered it.** A language server pi-lens installed itself used to read as absent, so the CLI linter ran beside it and reported the same findings twice. A server already in pi-lens's own tool store now starts even when installs are off. The linter is skipped only after that server returned its findings for the file in the same run; when the server is turned off, skips the file (empty, or too large), is refused, or crashes, the linter runs. A server command missing at one root, or while the project was untrusted, is now tried again at another root and after you trust the project. (refs #5410)
+
+- **A file pi-lens's own autofix rewrote beside your edit no longer reads as an outside change.** When the immediate autofix (a whole-package fixer such as `cargo clippy --fix`) also rewrote another file, the end-of-turn sweep reported that file as a change no tool explained and replayed it as one. (refs #5551)
+
+- **mypy now runs where its config lives, so a repo-root `[tool.mypy]` applies to nested packages.** A file under a nested package with its own `requirements.txt` ran mypy in that package, where mypy 1.10 found no config and reported the file clean. mypy now runs at the config with the package on its module search path, and the nested venv's mypy is still the one that runs. The ruff and black formatters read the ruff runner's Python marker table, so ruff's binary comes from a nested package's `.venv` when it has a Python marker. gofmt, dart, nixfmt, cue, gleam and terragrunt-hcl read their language's own marker table. (refs #6086)
+
+- **PSScriptAnalyzer findings no longer vanish from a PowerShell file that has a file-level warning.** A script with non-ASCII text and no byte-order mark makes PSScriptAnalyzer report `PSUseBOMForUnicodeEncodedFile` with no line number. That one record made the whole report read as unreadable, so every other finding in the file was lost and the run read as "tool produced no result". The file-level finding now reads at line 1, and the rest of the report is kept. (refs #6136)
+
+- **A test failure already delivered no longer comes back after the next test run.** When the agent was shown a turn-end test failure while the next batch was still running, a batch that proved no test passed restored the old failure as current, so the `pilens_turn_end` MCP tool could deliver it a second time. A subagent session's turn end no longer runs tests at all; it shared the project's one test result with the main session and could overwrite it. (refs #6208)
+
+- **A linter report holding a record without its required fields no longer reads as clean.** A JSON report whose records missed the fields a finding is built from (sqlfluff's wrapper error, swiftlint's `[{rule_id}]`, ktlint's `[{}]`, a vale or oxlint record with no message) parsed to no finding and read as a clean file. Each such report now reads as not fully checked. A record of that kind no longer becomes a finding with a made-up message (actionlint) or crashes the run (eslint). Real tool output reads as before, except that sqlfluff 3+ findings now sit on their own line (they all read as line 1) and a typos typo in a file's name reads at line 1. (refs #6216)
+
+#### Tools and reports
+
+- **Windows output now shows native file paths.** Tool output (marks, navigation, effective config, ast-grep search, withheld Python disclosures), LSP notices, diagnostic headers and finding locations, commit blockers, global-config notices and cached diagnostic rows render paths with Windows backslashes, while internal keys and records stay POSIX. (refs #6122)
+
+- **Edits on lone-CR files now get the same repairs and read check.** A file whose lines end in a bare carriage return was folded one way by the edit guard and another by the indentation and whitespace repairs, the Cargo manifest reader and the auto-fix restore check, and the read guard counted its lines as one, so an edit past the first line was refused "File modified since read" after any timestamp change. All of them now number and fold such a file like an LF file. (refs #6167)
+
+#### Install and updates
+
+- **Bun git installs now run the approved `@ast-grep/cli` postinstall.** `trustedDependencies`
+  lists the packages `allowScripts` approves, so `ast-grep` no longer warns and resolves its binary
+  on every call, and `check:allow-scripts` fails when the two lists drift, when the field is missing, or when a
+  package is approved for one version and skipped for another. (refs #6187)
+
+- **pnpm now has the `@ast-grep/cli` postinstall approved.** `pnpm-workspace.yaml` lists the packages `allowScripts` approves under `allowBuilds`, the one place pnpm 11 and 12 read them from, and `check:allow-scripts` fails when the two lists drift. (refs #6189)
+
+- **pi-lens installs from git under Bun and pnpm.** A `pi install git:` under Bun now builds pi-lens with Bun's own `bun x` where it used to stop at the build step, and pnpm 10 and 11 no longer stop on the `packageManager` pin. A release is now tagged and published only after a git install of that exact commit under npm, Bun and pnpm loads in pi. pnpm 12 installs but skips the build step, so pi-lens does not load there yet. (refs #6193, #6194)
+
+- **A git install without a build now says so.** On pnpm 12 a `pi install git:` skips the build step and used to report success while pi loaded nothing. pi now fails to load pi-lens with "pi-lens was installed without its build; reinstall with npm, or run `npm run build:dist` in the clone", and the install log records it. The error stops pi itself, not only pi-lens, at startup in `-p` and rpc modes, and in interactive mode once the project is trusted, until you rebuild, reinstall or remove the package (`pi -ne` still starts). Git installs stay supported on npm, Bun and pnpm 10 and 11. (refs #6210)
+
+#### Hosts and integrations
+
+- **A pi quit now removes its own registry row on a slow machine too.** When the quit's 500 ms budget ran out while a heartbeat still held the registry lock, pi kept its row in `instances.json`, and the next session reported that pi as having exited without shutdown. The exit now removes the row in that case as well, and a row it still cannot remove names the reason. (refs #6081)
+
+### Internal
+
+<details>
+<summary>53 internal changes: tests, CI, tooling, and refactors</summary>
+
+- Regenerate the five Linux unit shards' file weights from five days of nightly timings, and run platform-sensitive config tests rather than the entire config suite on Windows. Linux still runs the full suite (refs #5182).
+
+- Classify unexercised optional diagnostic refresh as n/a only when the server provides no pull diagnostics to refresh, keep a pull server's unexercised refresh inconclusive with a named reason, retain named evidence gaps for the touched conformance verdicts, and clear probe identifier spelling advisories. (refs #6247)
+
+- **Triage Sonar bug and vulnerability findings.** Fix real defects in dev/CI scripts and record reviewed dismissals for false positives. (refs #6253)
+
+- **Observe every LSP JSON-RPC message at the connection seam by method and outcome.** Counters are bounded per session and the nightly conformance artifact carries the per-method outcome counts. (refs #6322)
+
+- The fixer contract now asks for a fixed `## Self-attack` block in every hand-back (guard mutations with their reds, an acceptance line per `Closes`, the sibling grep, fail-closed inputs, own CI on the pushed head, platform paths), and the reviewer checks its claims first. (refs orchestration retro 2026-12-16)
+
+- The nightly LSP conformance matrix now gives each probed row a declared-versus-observed verdict (`conforms`, `contradicts` on a spec rule, `policy-unmet` on a pi-lens policy rule, `client-fault` where the client, not the server, broke the rule (an applyEdit answer), `not-declared`, `not-exercised`, and `unjudged` for a probed rule with no verdict entry), probes whether a server answers an identical re-send (the rule behind `resendRecheck`), reports the rules the client decides in one client row, and ends with a per-flag evidence table that names each flag's carriers and reads each measured flag from the field its probe records. A night the budget cuts reads incomplete and names the servers it did not reach. Report-only; no client behaviour changes. (refs #6279)
+
+- The nightly LSP conformance matrix probes seven more rules on real servers: whether the first answer to an open is final, whether a late answer carries the findings of an earlier text after a burst of two changes, whether a bare save adds a publish, whether a ranged change and a save in one tick are answered with the right set, and the opengrep, fsautocomplete and work-done-progress readiness signals. The flags that rest on them (`seedFirstPush`, `diagnosticsFence`, `rescansOnSave`, `changeAnsweredOnSave`, `didSaveOvertakesChange`, `silentQuietWindowMs`, the progress pair and the vendor notices) now read their probe's own field instead of "not exercised". A checkpoint written mid-run counts only the fixtures already visited. Report-only; no client behaviour changes. (refs #6279)
+
+- The nightly LSP conformance matrix probes twelve more rules: how a server handles the watched-file events the client sends for its own writes (the evidence for `skipUnopenedCreatedWatch` and `echoesOwnNotice`), whether a cancelled request still gets a response, the pull family (an `unchanged` report only for a pull that carried a result id; related documents, refreshes and ServerCancelled are recorded, since the client declares none of them), and whether the server's position encoding is one the client offered. The client row now judges five client obligations (`initialized` once, shutdown then exit, balanced open and close, close after open, rising change versions) on every measured server's trace, from a document the client opens, changes and closes itself and from its graceful shutdown. Report-only; no client behaviour changes. (refs #6279)
+
+- The nightly LSP conformance matrix fixes five carried slice-3 findings (CR-1 to CR-5), raises the step budget to 3000 s (failing non-zero on a budget-cut partial matrix), adds a fresh-document control for `WATCHED_FILES_NOTICE`, and probes twelve more rules (`MIDWRITE_RECOVERY`, `SERVER_STATUS_READY`, and the ten workspace/registration rules, reaching 38 of 49 rules). Report-only; no client behaviour changes. (refs #6279)
+
+- The nightly LSP conformance matrix probes the five result-shape rules and six edit-family rules, reaching 49 of 49 rules. Report-only; no client behaviour changes. (refs #6279)
+
+- **A red scheduled run of CodeQL, lifecycle-smoke, osv-scan, parser-smoke or sonar-coverage now opens one follow-up issue.** The notifier that already watched install-smoke and Grammar health lists them, files each tracker `area:tests,priority:p2`, comments on later red runs and closes it on the next green one. A governance test lists every workflow with a `schedule:` trigger and reds when one has no follow-up and no stated exemption. (refs #6293)
+
+- The classified tool-result chain now records the turn-state ranges and the change-log row of a call's own write through the shared writer recorder, which takes one range per changed hunk. The ranges, rows and handled mark are the ones it recorded before; a failing turn-state write now leaves one `mutation-bridge-stage-failed` record. (refs #5551)
+
+- Two settled-sweep tests no longer fail on a loaded Windows runner. The test seam that widens the capture budget now reaches the sweep's own pass deadline. (refs #5813)
+
+- The diff-coverage job and the Stryker range lane no longer file hunks under a path the diff never touched when an added line starts with `++ b/`. Four `git diff` readers now share one hunk reader in `scripts/lib/diff-hunks.mjs`, which reads a `+++` line as a header only outside a hunk. (refs #5894)
+
+- The project-root agreement grid now covers nested JS and TS configs, Go, Maven, Gradle and C# layouts. A census pins every LSP server's root rule (markers and traits), every formatter row, language kind, tool marker row and marker-carrying module, so a changed or new one is a reviewed line. Lists at the five kernel-pinned tool roots are not pinned. (refs #6086)
+
+- The global bin directory lookup now asks the package managers side by side instead of one after another, in the same preference order, so a Windows session start no longer spends the sum of three or four spawned queries on it. (refs #6122)
+
+- **Windows global-config location tests pass portably.** The fixture builds a stat error portably, asserts the stored posix subject key, and expects the native display spelling in the reason. (refs #6122)
+
+- The nightly LSP smoke now judges each server at production budgets: a warm clean edit that waits out its budget, a seeded finding on the edit, sweep and turn-end paths, and an auxiliary finding in one touch. (refs #6163)
+
+- The nightly known-red baseline marks the terraform-ls warm-clean row intermittent: after #6298 merged the scheduled master run 50050290664 and branch run 50088515795 burned it (1546 and 1567 ms of 1500 ms) while manual master run 50082336614 passed it at 977 ms, so by the standing admission rule one pass reads it intermittent instead of stale. (refs #6175)
+
+- The release workflow now publishes to npm only after `prepare` succeeds, and admits a skipped release job only on the manual republish dispatch. (refs #6184)
+
+- Governance tests stop pinning exact counts and hashes that only record how much code there is: the glossary sweep, the flake-shape, strictness and hook-await ratchets hold one-sided ceilings or registered lists, the silent-catch sweep pins each file's handler sites (function and form) instead of a text hash, the clean-claim census counts only claim rows and claim-vocabulary literals, and the agents-governance, heavy-advisory and runner-spawn-cwd pins drop their totals. (refs #6207)
+
+- The session-start snapshot gate tests pin the sequence-read budget, so they no longer run the sequence read on the 250 ms default. (refs #6214)
+
+- The LSP client's diagnostic evidence (push and pull answers, their stamps, bindings and counts) moved out of `clients/lsp/client.ts` into `clients/lsp/diagnostic-evidence.ts`, under one `state.evidence` read-only record whose mutable fields are module-private behind named operations there (`tsc` refuses an outside write); the three clears each name the subset they drop. The evidence view's element types are recursively readonly, its related information is readonly, and its object is frozen with `state.evidence` getter-only. No behaviour change. (refs #6234)
+
+- The auxiliary notify pacer moved out of `LSPService` into its own `AuxNotifyPacer` class (`clients/lsp/aux-notify-pacer.ts`), and `touchFile` and the workspace sweep each reach it through one entry instead of running its steps in order themselves. A census refuses pacer state or steps coming back to the service. No behaviour change. (refs #6235)
+
+- Extracted the workspace diagnostics sweep (`ensureWarmForSweep`, `runWorkspaceDiagnostics`, `tryWorkspacePull`, `collectWorkspaceDiagnosticFiles`, and `SweepIndexGate`) out of `LSPService` (`clients/lsp/index.ts`) into `clients/lsp/workspace-sweep.ts` behind the narrow `WorkspaceSweepHost` interface with zero imports from `index.ts`. (refs #6236)
+
+- Count macOS capacity cancels in the scheduled-run notifier summary and file one notice on the scheduled run that first brings a leg to three consecutive days without a runner (refs #6238).
+
+- A scheduled `install-smoke.yml` or `grammar-health.yml` run with a failed or cancelled job now files or refreshes one tracking issue per workflow, named by the red job set, and a macOS leg that never got a runner is rerun once first. (refs #6238)
+
+- The release workflow installs the published package under npm, pnpm and Bun with the latest pi and opens a p1 issue when pi does not load it, and release-qa gains `--mode release`, where a SKIPPED or UNTESTED `git-install-*` row is no ship verdict (refs #6239)
+
+- A gate-file edit blocks the land step only when the review records a loosening the maintainer has not accepted. The `gateChanges` vocabulary gains `loosens`, and `loosens-justified` lands with a reason in its note. (refs #6244)
+
+- **Real-server probes stop counting the fake LSP fixture as a server.** The conformance probe, server-capability inventory, and clean-signal probe select their fixtures through `realServerFixtures()`, while the nightly clean gate keeps lua-custom-provenance as its custom-primary provenance row; the generated docs drop the fake emmylua rows and the lua-custom-provenance silentOnClean drift warning. (refs #6247)
+
+- **The nightly LSP conformance matrix now skips cancelled probes, keeps error responses inconclusive except the LSP 3.18 rename RequestFailed refusal, and reads save=none as n/a.** Five auxiliary fixtures carry clean text for the stale-burst probe, and the nightly provisions elixir-ls, Lean, ocamllsp and shuck under the managed tool tree. (refs #6247)
+
+- Keep the conformance probe's tokenless `sendRequest` calls to two arguments so vscode-jsonrpc sends request params as the object instead of an array; the nightly matrix stops reading -32602 replies as inconclusive cells. (refs #6247)
+
+- Fail closed on LSP conformance rename errors: drop the wire-row error message and message-pattern refusal rules, gate and position the probe's rename from prepareRename (sending none after null), and give workspace/symbol twice the measured request window. (refs #6247)
+
+- Keep the conformance probe client alive past its per-server bound so ephemeral-root idle eviction no longer crashes fallow's capture and voids all 38 cells; a crashed server's cells stay inconclusive, name the request it died at, and still write its wire artifact. (refs #6247)
+
+- The LSP rules pi-lens's verdicts depend on are one list in `clients/lsp/spec-contract.ts`, and the nightly smoke now measures each installed server against three of them: the initialize reply, whether a publish's optional version names the document it answers, and whether the server publishes after each change. Each cell records whether it matched the previous night's cell from the same server version, and the other rules read pending. (refs #6247)
+
+- The LSP spec contract now has a rule row for every method the client sends or handles (49 rows, 35 new, each quoting its 3.18 text), and a census test reads every method argument through the TypeScript checker; it refuses a send or handler with no rule, a rule with no send or handler, and any method the checker cannot prove. The conformance probe writes a `#` comment for Dockerfile, CMakeLists.txt, `.cmake`, `.fish` and `.zsh`, and `--` for `.lean`. (refs #6247)
+
+- **Clear the remaining Sonar gate issues in CI and helper scripts.** The coverage workflow installs from the lockfile without lifecycle scripts and runs only the needed prepare pieces explicitly, the lcov argument parser checks argv length, and the Sonar processing verdict flattens control characters before logging. (refs #6253)
+
+- **Ten regexes no longer take cubic or quadratic time on a long run of blanks, newlines or digits.** A pom `<module>` name, a demoted-findings banner, a `sed` quit scan, a mix failure row, three generic test-runner summaries, the installer's `--version` token, the opengrep rule count and the `implement ... here` placeholder pattern each took seconds on a few thousand characters of such input; they now run in linear time and match the same text, except that the mix row reads at most 32 blanks between its fields. Every remaining SonarCloud reliability finding is suppressed on its line with a reason that names its input, bound and measured cost, 17 rules are ignored for the whole project in the SonarCloud project settings, recorded in `docs/sonarcloud-ignores.md`, and the copy-detection false positive in `clients/lsp/spec-contract.ts` is excluded. (refs #6253)
+
+- The advisory `Prove diff` check judges red-first only for a bug fix, excuses a still-passing file the PR body lists as `Control: <test file>: <reason>`, reads a Stryker tool failure as `inconclusive`, and prints one `prove-diff-verdict` line per run. (refs #6254)
+
+- **SonarCloud analysis now runs from a nightly workflow, with coverage from the Unit suite.** `sonar-coverage.yml` runs the five Unit shards under V8 coverage, merges their lcov reports and scans with `sonar-project.properties`, so the quality gate's new-code coverage condition can run; the required `ci.yml` run is unchanged. (refs #6266)
+
+- **The SonarCloud coverage workflow now waits for report processing and fails when the task fails.** `sonar-coverage.yml` polls the Compute Engine task from `.scannerwork/report-task.txt` after the scan, so a rejected report reds the advisory nightly instead of staying green while master has no analysis. (refs #6266)
+
+- **`ci-verdict` reads a job GitHub cancelled for lack of a runner as its own `no-runner` kind.** A cancelled job that carries GitHub's "not acquired by Runner" annotation and never started no longer reads as a superseded run: its reason names the job and the rerun hint is `gh run rerun --job <id>`. A superseded cancel, whose job object looks the same, keeps its reading. (refs #6282)
+
+- **The weekly Windows comparison now reruns each new-failure file once alone, bounded by a stated cap.** A file that passes alone is reported as load-only and does not fail the run; a file that fails alone, or one cut by the cap, stays new and fails the run. (refs #6305)
+
+- Every real-session case in the #5998 formatter test file now shares one 60 s block budget sized from the six-prompt case's measured loaded runtime, replacing its default 5 s cap and per-case arguments. (refs #6309)
+
+- Bound the ast-grep self-scan child with a 60 s timeout derived from CI step history, and report a stalled or killed scan as a failed scan with its timeout and elapsed time. (refs #6318)
+
+- The prove-diff and red-on-base fixture suites now share one 60 s block budget sized from their loaded two-tree build and child-vitest timings, replacing the 5 s default cap. (refs #6328)
+
+- Wall-clock budgets now come from loaded measurements: the five whole-tree ast-grep self-scan cases get 120 s, the env PATH composition census 240 s, and the pi-mock child-vitest case 60 s; the other self-scan cases keep the 5 s default. The changed-test shuffle job starts its child vitest with the checkout's `node_modules/.bin` on PATH. (refs #6328)
+
+- The runtime-tool-result structuredContent forwarding case now skips unrelated pre-edit capture and complexity analysis, so it fits the default 5 s Windows lane. (refs #6328)
+
+- Limit skip-census collision refusals to identities involving a skip, reject drive-relative report paths, and fold UNC root containment case. (refs #6122)
+
+- Check alignment family declarations against added code in PR diffs. Code added to a family's start-from file, or an environment read the check cannot resolve, needs that family named. (refs #5076)
+
+- The nightly production-budget known-red baseline drops the fallow-lsp auxiliary row: runs 50289658415 and 50351403782 passed the cell at 1334 and 1337 ms of 1500 ms, so the strict row read stale and the nightly failed. (refs #6173)
+
+- The census that keeps the server identity out of the diagnostic evidence owner now follows the owner's client state through the TypeScript checker instead of matching spellings. Any owner value that is or may be the state may flow only to an admitted target, wherever that target is declared. The census decides this from the value's type, whatever syntax produced it (a `yield` included). Both `open()` and `holdsParameter()` fail closed: a type counts as closed only when the checker classifies it as holding no free type parameter (walking anonymous and project-source object properties, call/construct signatures minus their own bound parameters, index infos, template-literal/string-mapping types, and mapped types: a lib or `.d.ts` alias by its arguments alone, an inline or project-declared alias always) and the state is not assignable to it. Each plant from the review rounds is a committed fixture. (refs #6291)
+
+- The opaque-rewrite read-guard case in runtime-tool-result now skips unrelated pre-edit capture and complexity analysis and takes the lane-scaled 5 s ceiling, so it stays inside the Windows lane budget. (refs #6122)
+
+</details>
+
 ## [4.6.2] - 2026-12-15
 
 ### Changed

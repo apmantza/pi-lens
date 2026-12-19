@@ -476,6 +476,8 @@ Thanks goes to these wonderful people:
     <tr>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/alblez"><img src="https://avatars.githubusercontent.com/u/914199?v=4" width="100px;" alt=""/><br /><sub><b>alberto</b></sub></a><br /><a href="#code-alblez" title="Code">💻</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/carlosvillu"><img src="https://avatars.githubusercontent.com/u/179462?v=4" width="100px;" alt=""/><br /><sub><b>Carlos Villuendas Zambrana</b></sub></a><br /><a href="#code-carlosvillu" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/RealBhupesh"><img src="https://avatars.githubusercontent.com/u/76155786?v=4" width="100px;" alt=""/><br /><sub><b>Bhupesh Cholake</b></sub></a><br /><a href="#code-RealBhupesh" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/Frankstar"><img src="https://avatars.githubusercontent.com/u/176627?v=4" width="100px;" alt=""/><br /><sub><b>Franz H.</b></sub></a><br /><a href="#bug-Frankstar" title="Bug reports">🐛</a></td>
     </tr>
   </tbody>
 </table>
