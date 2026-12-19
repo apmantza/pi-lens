@@ -321,11 +321,7 @@ function admitEnvelope(message) {
 		if (!has("id")) return "notification";
 		if (validJsonRpcId(message.id)) return "request";
 	}
-	if (
-		!has("method") &&
-		validJsonRpcId(message.id) &&
-		has("result") !== has("error")
-	) {
+	if (!has("method") && has("result") !== has("error")) {
 		if (has("result")) return "response";
 		if (
 			isRecord(message.error) &&
@@ -1061,7 +1057,7 @@ function pairEnvelopes(rows) {
 	const malformed = new Set();
 	let duplicatePendingId = false;
 	for (const [index, row] of rows.entries()) {
-		if (row.envelope !== row.kind || row.envelope === "malformed") {
+		if (row.envelope !== row.kind) {
 			malformed.add(index);
 			continue;
 		}

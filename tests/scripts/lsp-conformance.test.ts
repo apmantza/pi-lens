@@ -7684,6 +7684,16 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		expect(
 			classify([request, recordRow(14, "receive-response", { id: 2 })]),
 		).toBe("inconclusive");
+		expect(
+			classify([
+				request,
+				recordRow(14, "receive-response", {
+					id: 2,
+					result: null,
+					method: 1,
+				}),
+			]),
+		).toBe("inconclusive");
 		for (const id of [null, false, {}, [], 1.5]) {
 			expect(
 				classify([recordRow(13, "receive-request", { method: "aux", id })]),
