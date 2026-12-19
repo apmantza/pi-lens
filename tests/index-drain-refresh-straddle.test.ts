@@ -30,8 +30,13 @@ const drain = vi.hoisted(() => ({
 		| undefined,
 	/** #5108 F8: a loss notice the doubled drain queues, as the real one does. */
 	lossNotice: undefined as string | undefined,
+	/** The runtime the doubled drain received, so a probe can start a successor during refresh I/O. */
+	runtime: undefined as { resetForSession: () => void } | undefined,
 }));
 const refresh = vi.hoisted(() => ({ calls: 0 }));
+const refreshTiming = vi.hoisted(() => ({
+	afterResolve: undefined as (() => void) | undefined,
+}));
 
 vi.mock("../clients/bootstrap.js", async () => {
 	const { bootstrapSeamMock } = await import("./support/bootstrap-mock.js");
@@ -67,6 +72,7 @@ vi.mock("../clients/runtime-agent-end.js", async () => {
 				};
 				advisoryScope?: unknown;
 			}) => {
+				drain.runtime = deps.runtime;
 				if (drain.replaceSession) deps.runtime.resetForSession();
 				drain.successor?.(deps.runtime);
 				if (drain.lossNotice !== undefined)
@@ -85,11 +91,37 @@ vi.mock("../clients/observed-mutation.js", async (importOriginal) => {
 		await importOriginal<typeof import("../clients/observed-mutation.js")>();
 	return {
 		...actual,
-		refreshObservedMutationLedger: (
-			...args: Parameters<typeof actual.refreshObservedMutationLedger>
-		) => {
-			refresh.calls += 1;
-			return actual.refreshObservedMutationLedger(...args);
+		prepareObservedMutationLedgerRefresh: (
+			...args: Parameters<typeof actual.prepareObservedMutationLedgerRefresh>
+		): ReturnType<typeof actual.prepareObservedMutationLedgerRefresh> => {
+			const prepared = actual
+				.prepareObservedMutationLedgerRefresh(...args)
+				.then((value) => ({
+					...value,
+					commit: () => {
+						refresh.calls += 1;
+						value.commit();
+					},
+				}));
+			const after = refreshTiming.afterResolve;
+			if (after === undefined) return prepared;
+			refreshTiming.afterResolve = undefined;
+			return {
+				then(
+					onFulfilled: (value: unknown) => unknown,
+					onRejected: (reason: unknown) => unknown,
+				) {
+					prepared.then((value) => {
+						onFulfilled(value);
+						// Two hops: the thenable resolution reaches
+						// `refreshObservedLedgerSafely`'s own async return first, then
+						// the index.ts continuation that runs the sync check+commit.
+						void Promise.resolve().then(() => Promise.resolve().then(after));
+					}, onRejected);
+				},
+			} as unknown as ReturnType<
+				typeof actual.prepareObservedMutationLedgerRefresh
+			>;
 		},
 	};
 });
@@ -103,6 +135,7 @@ import {
 	_observedMutationStateForTests,
 	noteMutationHandled,
 	resetObservedMutationNet,
+	runObservedSettledSweep,
 } from "../clients/observed-mutation.js";
 import { normalizeMapKey } from "../clients/path-utils.js";
 import { _resetSessionLifecycleForTests } from "../clients/session-lifecycle.js";
@@ -122,12 +155,16 @@ describe("#3576: the post-drain ledger refresh stays in the drain's session", ()
 		prevDataDir = process.env.PILENS_DATA_DIR;
 		process.env.PILENS_DATA_DIR = path.join(tmp, "data");
 		refresh.calls = 0;
+		refreshTiming.afterResolve = undefined;
 		drain.successor = undefined;
+		drain.runtime = undefined;
 		resetDegradationLedger();
 	});
 
 	afterEach(async () => {
+		refreshTiming.afterResolve = undefined;
 		drain.successor = undefined;
+		drain.runtime = undefined;
 		// #5146: end the session before the data dir and the root go.
 		await endMockSessions();
 		// A shutdown leaves an NDJSON flush queued; join it before the root goes,
@@ -198,6 +235,162 @@ describe("#3576: the post-drain ledger refresh stays in the drain's session", ()
 				.filter((group) => group.kind === "generation-guard-stale-write")
 				.flatMap((group) => group.latestReasons.map((r) => r.subject)),
 		).toEqual([`runtime-session:observed-ledger-refresh:${tmp}`]);
+	});
+
+	function staleRefreshSubjects(): string[] {
+		return getDegradationSummary()
+			.filter((group) => group.kind === "generation-guard-stale-write")
+			.flatMap((group) => group.latestReasons.map((r) => r.subject));
+	}
+
+	async function startSettleWithNet(files: string[]): Promise<{
+		pi: ReturnType<typeof createPiMock>;
+		ctx: ReturnType<typeof makeCtx>;
+	}> {
+		const pi = createPiMock();
+		extension(pi.asExtensionAPI());
+		const ctx = makeCtx({ cwd: tmp, sessionId: "s-3576-refresh" });
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		resetObservedMutationNet();
+		for (const filePath of files) noteMutationHandled(filePath);
+		return { pi, ctx };
+	}
+
+	it("keeps a successor's handled mark when it starts during the refresh stat (R12-F1 overlap)", async () => {
+		const sharedFile = path.join(tmp, "shared.ts");
+		fs.writeFileSync(sharedFile, "export const shared = 1;\n");
+		const { pi, ctx } = await startSettleWithNet([sharedFile]);
+		const realStat = fs.promises.stat.bind(fs.promises);
+		const wanted = path.resolve(sharedFile);
+		let fired = false;
+		const statSpy = vi.spyOn(fs.promises, "stat").mockImplementation(((
+			...args: Parameters<typeof realStat>
+		) => {
+			if (!fired && path.resolve(String(args[0])) === wanted) {
+				fired = true;
+				drain.runtime!.resetForSession();
+				resetObservedMutationNet();
+				noteMutationHandled(sharedFile);
+			}
+			return realStat(...args);
+		}) as typeof fs.promises.stat);
+		try {
+			await pi.emit("agent_settled", {}, ctx);
+		} finally {
+			statSpy.mockRestore();
+		}
+		expect(fired).toBe(true);
+		expect(_observedMutationStateForTests().handled).toContain(
+			normalizeMapKey(path.resolve(sharedFile)),
+		);
+		expect(staleRefreshSubjects()).toEqual([
+			`runtime-session:observed-ledger-refresh:${tmp}`,
+		]);
+	});
+
+	it("keeps a successor's mark and pre-successor bytes off its ledger when it starts during the refresh read (R12-F1 after-read)", async () => {
+		const sharedFile = path.join(tmp, "shared-after-read.ts");
+		fs.writeFileSync(sharedFile, "export const shared = 1;\n");
+		const { pi, ctx } = await startSettleWithNet([sharedFile]);
+		const realRead = fs.promises.readFile.bind(fs.promises);
+		const wanted = path.resolve(sharedFile);
+		let fired = false;
+		const readSpy = vi
+			.spyOn(fs.promises, "readFile")
+			.mockImplementation((async (...args: Parameters<typeof realRead>) => {
+				const content = await realRead(...args);
+				if (!fired && path.resolve(String(args[0])) === wanted) {
+					fired = true;
+					drain.runtime!.resetForSession();
+					resetObservedMutationNet();
+					fs.writeFileSync(sharedFile, "export const shared = 1234;\n");
+					noteMutationHandled(sharedFile);
+				}
+				return content;
+			}) as typeof fs.promises.readFile);
+		try {
+			await pi.emit("agent_settled", {}, ctx);
+		} finally {
+			readSpy.mockRestore();
+		}
+		expect(fired).toBe(true);
+		expect(_observedMutationStateForTests().handled).toContain(
+			normalizeMapKey(path.resolve(sharedFile)),
+		);
+		expect(_observedMutationStateForTests().ledger).not.toContain(
+			normalizeMapKey(path.resolve(sharedFile)),
+		);
+		expect(staleRefreshSubjects()).toEqual([
+			`runtime-session:observed-ledger-refresh:${tmp}`,
+		]);
+		const swept = await runObservedSettledSweep({
+			projectRoot: tmp,
+			turnIndex: 1,
+			getTrackedPaths: () => [sharedFile],
+			record: () => true,
+		});
+		expect(swept.drifted).not.toContain(
+			normalizeMapKey(path.resolve(sharedFile)),
+		);
+	});
+
+	it("does not write the old scope's ledger into a successor's net (R12-F1 disjoint)", async () => {
+		const oldFile = path.join(tmp, "old-handled.ts");
+		const successorFile = path.join(tmp, "successor-only.ts");
+		fs.writeFileSync(oldFile, "export const old = 1;\n");
+		fs.writeFileSync(successorFile, "export const successor = 1;\n");
+		const { pi, ctx } = await startSettleWithNet([oldFile]);
+		const realRead = fs.promises.readFile.bind(fs.promises);
+		const wanted = path.resolve(oldFile);
+		let fired = false;
+		const readSpy = vi
+			.spyOn(fs.promises, "readFile")
+			.mockImplementation((async (...args: Parameters<typeof realRead>) => {
+				const content = await realRead(...args);
+				if (!fired && path.resolve(String(args[0])) === wanted) {
+					fired = true;
+					drain.runtime!.resetForSession();
+					resetObservedMutationNet();
+					noteMutationHandled(successorFile);
+				}
+				return content;
+			}) as typeof fs.promises.readFile);
+		try {
+			await pi.emit("agent_settled", {}, ctx);
+		} finally {
+			readSpy.mockRestore();
+		}
+		expect(fired).toBe(true);
+		expect(_observedMutationStateForTests().handled).toContain(
+			normalizeMapKey(path.resolve(successorFile)),
+		);
+		expect(_observedMutationStateForTests().ledger).not.toContain(
+			normalizeMapKey(path.resolve(oldFile)),
+		);
+		expect(staleRefreshSubjects()).toEqual([
+			`runtime-session:observed-ledger-refresh:${tmp}`,
+		]);
+	});
+
+	it("commits the staged refresh before a successor scheduled right after the reads (R12-F1 write barrier)", async () => {
+		const sharedFile = path.join(tmp, "successor-next-microtask.ts");
+		fs.writeFileSync(sharedFile, "export const shared = 1;\n");
+		const { pi, ctx } = await startSettleWithNet([sharedFile]);
+		let fired = false;
+		refreshTiming.afterResolve = () => {
+			fired = true;
+			drain.runtime!.resetForSession();
+			resetObservedMutationNet();
+			noteMutationHandled(sharedFile);
+		};
+		await pi.emit("agent_settled", {}, ctx);
+		expect(fired).toBe(true);
+		expect(_observedMutationStateForTests().handled).toContain(
+			normalizeMapKey(path.resolve(sharedFile)),
+		);
+		expect(_observedMutationStateForTests().ledger).not.toContain(
+			normalizeMapKey(path.resolve(sharedFile)),
+		);
 	});
 });
 

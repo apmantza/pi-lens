@@ -1453,7 +1453,7 @@ async function scanTrackedIncrementally(
 	}
 	const total = tracked.length;
 	if (total === 0) {
-		current.sweepCursor = 0;
+		if (options.report) current.sweepCursor = 0;
 		return {
 			scanned: 0,
 			tracked: 0,
@@ -1484,25 +1484,21 @@ async function scanTrackedIncrementally(
 	let inFlight: string | undefined;
 
 	/**
-	 * Re-baseline one file, and on the POST-DRAIN pass (`report: false`) retire its
-	 * `handled` mark at the same moment (#2449 review round 4, S2).
+	 * Stage one file's rebaseline, and on the POST-DRAIN pass (`report: false`)
+	 * retire its `handled` mark in the same commit (#2449 review round 4, S2).
 	 *
 	 * Per FILE, not all-or-nothing. The mark exists to stop pi-lens's own drain
 	 * output being read as third-party drift, and it is safe to drop exactly when
-	 * the ledger has been moved onto the post-drain bytes for THAT file — which is
-	 * here. The previous cut cleared the whole set after the fact and only when
-	 * the pass completed, which was wrong in both directions: a parked pass kept
-	 * marks for files it HAD re-baselined (suppressing a real third-party change
-	 * to them until some later pass completed), and a completed pass dropped marks
-	 * for files it had skipped over.
+	 * the ledger has been moved onto the post-drain bytes for THAT file — which
+	 * the commit does synchronously. The previous cut cleared the whole set after
+	 * the fact and only when the pass completed, which was wrong in both
+	 * directions: a parked pass kept marks for files it HAD re-baselined
+	 * (suppressing a real third-party change to them until some later pass
+	 * completed), and a completed pass dropped marks for files it had skipped
+	 * over.
 	 */
 	const rebaseline = (ledgerKey: string, entry: LedgerEntry): void => {
-		if (options.report) {
-			staged.set(ledgerKey, entry);
-			return;
-		}
-		putLedger(ledgerKey, entry);
-		current.handled.delete(ledgerKey);
+		staged.set(ledgerKey, entry);
 	};
 
 	const outcomeAt = (cursorSteps: number): IncrementalScanOutcome => {
@@ -1518,7 +1514,12 @@ async function scanTrackedIncrementally(
 			measured: steps,
 			commit: () => {
 				for (const [ledgerKey, entry] of staged) putLedger(ledgerKey, entry);
-				current.sweepCursor = nextCursor;
+				if (options.report) {
+					current.sweepCursor = nextCursor;
+				} else {
+					for (const ledgerKey of staged.keys())
+						current.handled.delete(ledgerKey);
+				}
 			},
 		};
 	};
@@ -1875,11 +1876,24 @@ export async function runObservedSettledSweep(
  * dedicated "coverage gap" record to stay honest, because the traversal it
  * covers is the whole of what it was asked to do.
  */
-export async function refreshObservedMutationLedger(
+export interface ObservedLedgerRefresh {
+	readonly scanned: number;
+	/** Apply the staged ledger writes and handled retirements synchronously. */
+	readonly commit: () => void;
+}
+
+/**
+ * Phase 1 of the post-drain refresh: every async stat/read runs here and stages
+ * the new ledger entries without writing the process-global observed net. The
+ * caller runs phase 2 (its scope check plus `commit`) in one synchronous block,
+ * so a successor session that starts during these awaits cannot have its marks
+ * cleared or its ledger overwritten (#6368 R12-F1).
+ */
+export async function prepareObservedMutationLedgerRefresh(
 	args: Pick<SettledSweepArgs, "signal" | "getStoredLineHashes"> & {
 		turnIndex?: number;
 	},
-): Promise<number> {
+): Promise<ObservedLedgerRefresh> {
 	const outcome = await withBounds(
 		() =>
 			scanTrackedIncrementally(args, {
@@ -1890,5 +1904,20 @@ export async function refreshObservedMutationLedger(
 		args.signal,
 		{ hook: "agent_settled", label: "refreshObservedMutationLedger" },
 	);
-	return outcome.ok ? outcome.value.scanned : 0;
+	if (!outcome.ok) return { scanned: 0, commit: () => {} };
+	const scan = outcome.value;
+	return {
+		scanned: scan.scanned,
+		commit: scan.commit,
+	};
+}
+
+export async function refreshObservedMutationLedger(
+	args: Pick<SettledSweepArgs, "signal" | "getStoredLineHashes"> & {
+		turnIndex?: number;
+	},
+): Promise<number> {
+	const prepared = await prepareObservedMutationLedgerRefresh(args);
+	prepared.commit();
+	return prepared.scanned;
 }

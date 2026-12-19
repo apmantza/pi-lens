@@ -107,7 +107,8 @@ import {
 } from "./clients/mutation-bridge.js";
 import {
 	OBSERVED_TRACKED_MAX_FILES,
-	refreshObservedMutationLedger,
+	type ObservedLedgerRefresh,
+	prepareObservedMutationLedgerRefresh,
 	runObservedSettledSweep,
 } from "./clients/observed-mutation.js";
 import {
@@ -3901,10 +3902,10 @@ function activateExtension(hostPi: ExtensionAPI) {
 	 */
 	async function refreshObservedLedgerSafely(
 		ctx: DeferredDrainCtx,
-	): Promise<void> {
+	): Promise<ObservedLedgerRefresh | undefined> {
 		const signal = ctx?.signal;
 		try {
-			await refreshObservedMutationLedger({
+			return await prepareObservedMutationLedgerRefresh({
 				turnIndex: runtime.turnIndex,
 				// Same seeding shortcut the sweep uses: a file first seen here
 				// gets its baseline from the read-guard's stored per-line hashes
@@ -3918,6 +3919,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			});
 		} catch (refreshErr) {
 			surfaceHandlerCrash("observed_ledger_refresh", refreshErr, { dbg });
+			return undefined;
 		}
 	}
 
@@ -4500,12 +4502,26 @@ function activateExtension(hostPi: ExtensionAPI) {
 				// formatter output as unexplained third-party drift and requeues the
 				// same files forever. #3576: with this session's read guard and
 				// handled set only.
-				await (runtime.sessionScope.scopeId === settleSession.scopeId
-					? refreshObservedLedgerSafely(ctx)
-					: settleSession.guardedWrite(
+				// #6368 R12-F1: phase 1 only stats, reads, and stages the refresh;
+				// no observed-net write happens until the synchronous phase 2
+				// below. The scope check and every write (ledger rebaseline and
+				// handled clears) run back-to-back with no await between them, so
+				// a successor that starts during the scan cannot lose its marks
+				// or receive this scope's ledger. A replaced scope drops the
+				// staged writes through the captured handle and records the stale
+				// subject.
+				const preparedRefresh = await refreshObservedLedgerSafely(ctx);
+				if (preparedRefresh !== undefined) {
+					const commitRefresh = () => preparedRefresh.commit();
+					if (runtime.sessionScope.scopeId === settleSession.scopeId) {
+						commitRefresh();
+					} else {
+						settleSession.guardedWrite(
 							`observed-ledger-refresh:${ctx?.cwd ?? runtime.projectRoot}`,
-							() => refreshObservedLedgerSafely(ctx),
-						));
+							commitRefresh,
+						);
+					}
+				}
 			} catch (drainErr) {
 				// #1924 classified the stale-ctx case inline here. #1925 moved the
 				// classifier and its record to clients/session-event-guard.ts, so

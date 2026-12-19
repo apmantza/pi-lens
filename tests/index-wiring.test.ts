@@ -102,12 +102,12 @@ vi.mock("../clients/observed-mutation.js", async (importOriginal) => {
 				throw new Error("probe: observed_settled_sweep boom");
 			return actual.runObservedSettledSweep(...args);
 		},
-		refreshObservedMutationLedger: async (
-			...args: Parameters<typeof actual.refreshObservedMutationLedger>
+		prepareObservedMutationLedgerRefresh: async (
+			...args: Parameters<typeof actual.prepareObservedMutationLedgerRefresh>
 		) => {
 			if (handlerCrashInjection.site === "observed_ledger_refresh")
 				throw new Error("probe: observed_ledger_refresh boom");
-			return actual.refreshObservedMutationLedger(...args);
+			return actual.prepareObservedMutationLedgerRefresh(...args);
 		},
 	};
 });
