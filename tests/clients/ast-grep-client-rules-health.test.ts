@@ -44,6 +44,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { getAstGrepRuleSources } from "../../clients/sgconfig.js";
 import { SgRunner } from "../../clients/sg-runner.js";
 import {
 	resetUserNotifier,
@@ -111,6 +112,61 @@ function tempCwdWithoutRules(): string {
 	return dir;
 }
 
+function runAliasedUserHealthCase(
+	aliasedTiers: ReadonlyArray<"primary" | "secondary">,
+): void {
+	const project = tempCwdWithoutRules();
+	const userHome = fsSync.mkdtempSync(
+		path.join(os.tmpdir(), "pi-lens-pilens-ast-grep-client-home-"),
+	);
+	tmpDirs.push(userHome);
+	const previousHome = process.env.PI_LENS_HOME;
+	process.env.PI_LENS_HOME = userHome;
+	try {
+		cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(project);
+		const bundled = getAstGrepRuleSources(project).filter(
+			(source) => source.origin === "bundled",
+		);
+		expect(bundled.map((source) => source.tier)).toEqual([
+			"primary",
+			"secondary",
+		]);
+		const expected = ruleManager.checkAstGrepRulesHealth(bundled);
+		expect(expected.status).toBe("healthy");
+		const userPaths = {
+			primary: path.join(userHome, "rules", "ast-grep-rules", "rules"),
+			secondary: path.join(
+				userHome,
+				"rules",
+				"ast-grep-rules",
+				"coderabbit",
+				"rules",
+			),
+		};
+		const linkType = process.platform === "win32" ? "junction" : "dir";
+		for (const source of bundled) {
+			if (!aliasedTiers.includes(source.tier)) continue;
+			const at = userPaths[source.tier];
+			fsSync.mkdirSync(path.dirname(at), { recursive: true });
+			fsSync.symlinkSync(source.dir, at, linkType);
+		}
+
+		void new AstGrepClient();
+
+		expect(resolvedPhaseEntries()).toHaveLength(1);
+		expect(resolvedPhaseEntries()[0].filePath).toBe(bundled[0].dir);
+		expect(resolvedPhaseEntries()[0].metadata).toEqual({
+			status: expected.status,
+			entryCount: expected.status === "healthy" ? expected.entryCount : 0,
+		});
+		expect(degradationGroup()).toBeUndefined();
+		expect(notified).toHaveLength(0);
+	} finally {
+		if (previousHome === undefined) delete process.env.PI_LENS_HOME;
+		else process.env.PI_LENS_HOME = previousHome;
+	}
+}
+
 describe("AstGrepClient constructor — bundled rules health wiring (#2636)", () => {
 	it("does NOT check bundled health when the project provides its own rules/ (this repo's own layout)", () => {
 		// This repo's cwd (the real test-run cwd) has a real `rules/` directory,
@@ -140,6 +196,55 @@ describe("AstGrepClient constructor — bundled rules health wiring (#2636)", ()
 			(resolvedPhaseEntries()[0].metadata as { entryCount: number }).entryCount,
 		).toBeGreaterThan(0);
 		expect(degradationGroup()).toBeUndefined();
+	});
+
+	it("keeps bundled health healthy when both user rule paths alias the package paths", () => {
+		runAliasedUserHealthCase(["primary", "secondary"]);
+	});
+
+	it("keeps bundled health healthy when only the user primary aliases the package primary", () => {
+		runAliasedUserHealthCase(["primary"]);
+	});
+
+	it("emits no bundled health phase when project rule paths alias the package paths", () => {
+		const project = tempCwdWithoutRules();
+		const userHome = fsSync.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-pilens-ast-grep-client-home-"),
+		);
+		tmpDirs.push(userHome);
+		const previousHome = process.env.PI_LENS_HOME;
+		process.env.PI_LENS_HOME = userHome;
+		try {
+			cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(project);
+			const bundled = getAstGrepRuleSources(project).filter(
+				(source) => source.origin === "bundled",
+			);
+			expect(bundled.map((source) => source.tier)).toEqual([
+				"primary",
+				"secondary",
+			]);
+			const [primary, secondary] = bundled;
+			const linkType = process.platform === "win32" ? "junction" : "dir";
+			for (const [source, at] of [
+				[primary.dir, path.join(project, "rules", "ast-grep-rules", "rules")],
+				[
+					secondary.dir,
+					path.join(project, "rules", "ast-grep-rules", "coderabbit", "rules"),
+				],
+			] as const) {
+				fsSync.mkdirSync(path.dirname(at), { recursive: true });
+				fsSync.symlinkSync(source, at, linkType);
+			}
+
+			void new AstGrepClient();
+
+			expect(resolvedPhaseEntries()).toEqual([]);
+			expect(degradationGroup()).toBeUndefined();
+			expect(notified).toHaveLength(0);
+		} finally {
+			if (previousHome === undefined) delete process.env.PI_LENS_HOME;
+			else process.env.PI_LENS_HOME = previousHome;
+		}
 	});
 
 	it("records a bounded degradation + notify when the bundled rules/ is unhealthy", () => {

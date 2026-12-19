@@ -58,10 +58,47 @@ export function findLocalSgconfig(startDir: string): string | undefined {
 	return findLocalToolConfig(startDir, SGCONFIG_NAMES);
 }
 
+function bundledRuleCandidates(): Omit<AstGrepRuleSource, "exists">[] {
+	const packageRoot = resolvePackagePath(import.meta.url);
+	return [
+		{
+			dir: path.join(packageRoot, "rules", "ast-grep-rules", "rules"),
+			origin: "bundled",
+			tier: "primary",
+		},
+		{
+			dir: path.join(
+				packageRoot,
+				"rules",
+				"ast-grep-rules",
+				"coderabbit",
+				"rules",
+			),
+			origin: "bundled",
+			tier: "secondary",
+		},
+	];
+}
+
+function resolveRuleSourceCandidates(
+	candidates: Omit<AstGrepRuleSource, "exists">[],
+): AstGrepRuleSource[] {
+	const seen = new Set<string>();
+	const resolved: AstGrepRuleSource[] = [];
+	for (const source of candidates) {
+		const key = realpathOrResolve(source.dir);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		resolved.push({ ...source, exists: fs.existsSync(source.dir) });
+	}
+	return resolved;
+}
+
 /**
  * Rule sources in the precedence order shared by raw ast-grep/LSP and NAPI:
  * project primary, project secondary, user primary, user secondary, bundled
- * primary, bundled secondary.
+ * primary, bundled secondary. Cross-origin realpath deduplication keeps the
+ * first record for load-time precedence.
  */
 export function getAstGrepRuleSources(
 	projectRoot = process.cwd(),
@@ -100,34 +137,18 @@ export function getAstGrepRuleSources(
 		);
 	}
 
-	candidates.push(
-		{
-			dir: path.join(packageRoot, "rules", "ast-grep-rules", "rules"),
-			origin: "bundled",
-			tier: "primary",
-		},
-		{
-			dir: path.join(
-				packageRoot,
-				"rules",
-				"ast-grep-rules",
-				"coderabbit",
-				"rules",
-			),
-			origin: "bundled",
-			tier: "secondary",
-		},
-	);
+	candidates.push(...bundledRuleCandidates());
+	return resolveRuleSourceCandidates(candidates);
+}
 
-	const seen = new Set<string>();
-	const resolved: AstGrepRuleSource[] = [];
-	for (const source of candidates) {
-		const key = realpathOrResolve(source.dir);
-		if (seen.has(key)) continue;
-		seen.add(key);
-		resolved.push({ ...source, exists: fs.existsSync(source.dir) });
-	}
-	return resolved;
+/**
+ * Bundled rule sources in owner precedence, deduplicated only against each
+ * other. Health reports the package's own rule directories even when a user
+ * or project rule path aliases one of them and cross-origin dedup leaves only
+ * the aliasing record (#6397 C6.1).
+ */
+export function getBundledAstGrepRuleSources(): AstGrepRuleSource[] {
+	return resolveRuleSourceCandidates(bundledRuleCandidates());
 }
 
 function findYamlFiles(

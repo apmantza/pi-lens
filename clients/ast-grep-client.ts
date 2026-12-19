@@ -35,6 +35,7 @@ import {
 	type AstGrepRuleSource,
 	getAstGrepRuleFingerprint,
 	getAstGrepRuleSources,
+	getBundledAstGrepRuleSources,
 } from "./sgconfig.js";
 import { truncatedByOutputCap } from "./spawn-output-cap.js";
 import {
@@ -392,13 +393,12 @@ export class AstGrepClient {
 
 	constructor(ruleDir?: string, verbose = false) {
 		const projectRoot = ruleDir ?? process.cwd();
-		// F7: resolve the source list ONCE for both the fallback decision and
-		// the health subject — a second read could see a project rule directory
-		// appear mid-construction and classify the wrong source set.
+		// F7: resolve the source list ONCE for the fallback decision. Bundled
+		// health judges the package's own directories, not the post-dedup
+		// winners, so an aliasing user or project rule root cannot erase it
+		// (#6397 C6.1).
 		const sources = getAstGrepRuleSources(projectRoot);
-		const bundledSources = sources.filter(
-			(source) => source.origin === "bundled",
-		);
+		const bundledSources = getBundledAstGrepRuleSources();
 		this.bundledRuleSources = bundledSources;
 		const rootIsPackageRoot =
 			realpathOrResolve(projectRoot) ===
