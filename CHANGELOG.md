@@ -116,13 +116,7 @@ All notable changes to pi-lens will be documented in this file.
 
 #### Tools and reports
 
-- **Remaining Windows diagnostic notices now render native file separators.** Commit blockers, global-config notices, and cached diagnostic rows use native display paths while internal identities remain unchanged. (refs #6122)
-
-- **Windows tool output now shows native file paths.** Mark, navigation, effective-config, ast-grep search, and withheld Python disclosures render display paths through the shared display-path module while internal keys stay POSIX. (refs #6122)
-
-- **Windows tool output now shows native path separators.** `lsp_navigation` text output and turn-end blocker messages render paths with Windows backslashes on Windows, while internal keys and records stay unchanged. (refs #6122)
-
-- **Windows diagnostic output now shows native file paths.** LSP missing-path notices, directory headers, finding locations, and lens diagnostics delta file headers render through the shared display-path module while internal diagnostic keys stay POSIX. (refs #6122)
+- **Windows output now shows native file paths.** Tool output (marks, navigation, effective config, ast-grep search, withheld Python disclosures), LSP notices, diagnostic headers and finding locations, commit blockers, global-config notices and cached diagnostic rows render paths with Windows backslashes, while internal keys and records stay POSIX. (refs #6122)
 
 - **Edits on lone-CR files now get the same repairs and read check.** A file whose lines end in a bare carriage return was folded one way by the edit guard and another by the indentation and whitespace repairs, the Cargo manifest reader and the auto-fix restore check, and the read guard counted its lines as one, so an edit past the first line was refused "File modified since read" after any timestamp change. All of them now number and fold such a file like an LF file. (refs #6167)
 
