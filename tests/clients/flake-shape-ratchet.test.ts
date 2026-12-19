@@ -903,6 +903,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the host and detached-child death/reap transitions are real process lifecycle observations; fake timers cannot reproduce them",
 	},
+	"raw-timer-wait:real-harness/startup-idle-manager-probes-6358.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"the 32-second idle window, real-host readiness and early-exit check wait on a real pi child process; no fake timer advances another process's clock or exit",
+	},
 	// 2026-09-15 (#2042 cheapest probe): the sample-tail file is written by the
 	// wrapper's own real setInterval loop in a separate process; a poll waits
 	// for that file's first write rather than a fixed sleep, and one case kills
@@ -1817,6 +1822,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the real host tool handler and read guard must cross the pi process boundary",
+	},
+	"real-process-spawn:real-harness/startup-idle-manager-probes-6358.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6358 slice 1: the idle startup process inventory exists only in a real pi host's spawn trace; an in-process mock cannot see what the loaded extension spawns",
 	},
 	// 2026-09-10 (#2800): the tools.<name>.enabled roster is what pi's provider
 	// receives on the wire; a mocked host cannot certify which tools the real

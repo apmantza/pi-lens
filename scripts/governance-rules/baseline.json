@@ -147,11 +147,6 @@
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
 		},
 		{
-			"signature": "turn-count-wait::tests/clients/package-manager.test.ts::0003ddd4e019#0",
-			"head": "for (let turn = 0; turn < 5; turn++)",
-			"reason": "negative gate drain (#5885 pure-flush): a few macrotask turns prove the gated mock drain is still held; no real I/O is awaited."
-		},
-		{
 			"signature": "turn-count-wait::tests/clients/project-changes-seq-properties.test.ts::8276c88a26e8#0",
 			"head": "for (let round = 0; round < 50 && s.count() > 0; round++) await s.waitIdle();",
 			"reason": "each round awaits the scheduler's real waitIdle() (a settled promise per round, not a yield); the count caps re-armed rounds of a property run. Drive loop, false positive."
@@ -240,11 +235,6 @@
 			"signature": "turn-count-wait::tests/index-4484-unfixed-blocker-witness.test.ts::97785296069d#0",
 			"head": "for (let i = 0; i < 5; i++)",
 			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
-		},
-		{
-			"signature": "turn-count-wait::tests/index-5261-global-bin-prime.test.ts::0811a5973bf2#0",
-			"head": "for (let turn = 0; turn < 200; turn++) await Promise.resolve();",
-			"reason": "negative drain (#5885 pure-flush): microtask turns prove no lookup spawns without a timer; deterministic in-process work, no I/O awaited."
 		},
 		{
 			"signature": "turn-count-wait::tests/scripts/check-shard-verdict.test.ts::8ee60505904f#0",

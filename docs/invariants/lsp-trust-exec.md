@@ -53,7 +53,7 @@
     directory with the same judge before returning or running it.
   An admitted root is unchanged.
   Global manager discovery (`allAvailableGlobalBinDirs`) derives admission by
-  default, including its session-start prime. Its finder and query share the
+  default and runs only on real fallback demand. Its finder and query share the
   scoped environment and refused-root spawn scope; availability and directory
   evidence are reused only for the same trust, root, cwd, and environment.
   `tests/clients/session-repository-trust-4530.test.ts` pins the file-link,

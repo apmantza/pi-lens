@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDirSync } from "./test-utils.js";
 import { waitFor } from "./interleaving-kit.js";
 import { gatedPromise } from "../support/fault-injection.js";
-import { drainRegisteredBackgroundWritesForTests } from "../support/background-write-drains.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -36,7 +35,6 @@ import {
 	findNodeToolBinary,
 	installArgs,
 	pmBinary,
-	primeGlobalBinDirs,
 	resolveNodePackageManager,
 	runScriptArgs,
 	updateArgs,
@@ -336,6 +334,41 @@ describe("allAvailableGlobalBinDirs", () => {
 		expect(await allAvailableGlobalBinDirs()).toEqual([]);
 		// No manager passed its probe, so no query spawn was ever reached.
 		expect(queryCalls).toEqual([]);
+	});
+
+	// Recurrence: #6122, weekly Windows run 50040407953. One manager's query
+	// held open must not hold back the next manager's: run in turn, the four
+	// probes and prefix queries cost 3.7 to 9.8 s alone and outran the
+	// harness's 10 s drain under load.
+	it("asks the next manager while an earlier one's query is still open", async () => {
+		setPlatform("linux");
+		const npmPrefix = tmpDir();
+		const npmBinDir = path.join(npmPrefix, "bin");
+		fs.mkdirSync(npmBinDir, { recursive: true });
+		const pnpmBin = path.join(tmpDir(), "pnpm-bin");
+		onlyAvailable("npm", "pnpm");
+		const gate = gatedPromise<{
+			stdout: string;
+			stderr: string;
+			status: number;
+		}>();
+		setQueryResponder((cmd) =>
+			cmd === "npm"
+				? gate.promise
+				: Promise.resolve({ stdout: `${pnpmBin}\n`, stderr: "", status: 0 }),
+		);
+		try {
+			const lookup = allAvailableGlobalBinDirs();
+			await waitFor(
+				() => queryCalls.map((c) => c.cmd),
+				(cmds) => cmds.includes("npm") && cmds.includes("pnpm"),
+			);
+			gate.resolve({ stdout: `${npmPrefix}\n`, stderr: "", status: 0 });
+			const dirs = await lookup;
+			expect(dirs).toEqual([path.resolve(npmBinDir), path.resolve(pnpmBin)]);
+		} finally {
+			gate.resolve({ stdout: `${npmPrefix}\n`, stderr: "", status: 0 });
+		}
 	});
 
 	/**
@@ -840,267 +873,33 @@ describe("findGlobalBinary", () => {
 	});
 });
 
-/**
- * #5261: the first dispatch of a session waited on `which npm` plus `npm config
- * get prefix` (230-450 ms) because nothing asked for the answer before the
- * dispatch's own tool resolution did. `primeGlobalBinDirs` is the head start;
- * these cases pin what it must keep true so the head start stays a head start.
- */
-describe("primeGlobalBinDirs", () => {
-	function prefixWith(binary: string): { binDir: string } {
+describe("first real fallback lookup", () => {
+	it("resolves global bin dirs through the production tool lookup without a session prime", async () => {
 		setPlatform("linux");
 		const prefix = tmpDir();
 		const binDir = path.join(prefix, "bin");
 		fs.mkdirSync(binDir, { recursive: true });
-		fs.writeFileSync(path.join(binDir, binary), "#!/bin/sh\n");
+		const binary = path.join(binDir, "eslint");
+		fs.writeFileSync(binary, "#!/bin/sh\n", { mode: 0o755 });
 		onlyAvailable("npm");
-		return { binDir };
-	}
-
-	// Recurrence: the lookup started only when the dispatch needed it, so the
-	// dispatch paid the whole spawn chain. A lookup that arrives while the primed
-	// probe is still running must join it, not start a second `npm` process.
-	it("starts the prefix query with no consumer, and a lookup arriving mid-flight joins it", async () => {
-		const { binDir } = prefixWith("prisma");
-		const prefix = path.dirname(binDir);
-		const gate = gatedPromise<{
-			stdout: string;
-			stderr: string;
-			status: number;
-		}>();
-		setQueryResponder(() => gate.promise);
-		try {
-			primeGlobalBinDirs();
-			await waitFor(
-				() => queryCalls.filter((c) => c.cmd === "npm").length,
-				(count) => count === 1,
-			);
-
-			const lookup = findGlobalBinary("prisma");
-			gate.resolve({ stdout: `${prefix}\n`, stderr: "", status: 0 });
-			await expect(lookup).resolves.toBe(
-				path.resolve(path.join(binDir, "prisma")),
-			);
-			expect(queryCalls.filter((c) => c.cmd === "npm")).toHaveLength(1);
-		} finally {
-			gate.resolve({ stdout: `${prefix}\n`, stderr: "", status: 0 });
-		}
-	});
-
-	// Recurrence: #6122, weekly Windows run 50040407953. The prime asked the
-	// managers one after another, each a spawned child that cost 0.2 to 5 s on
-	// windows-latest, so a session start's prime took 3.7 to 9.8 s alone and
-	// outran the harness's 10 s drain in `index-4631` and `index-5770`. A query
-	// held open for one manager must not hold back the next manager's.
-	it("asks the next manager while an earlier one's query is still open", async () => {
-		const { binDir } = prefixWith("prisma");
-		const npmPrefix = path.dirname(binDir);
-		onlyAvailable("npm", "pnpm");
-		const pnpmBin = path.join(tmpDir(), "pnpm-bin");
-		const gate = gatedPromise<{
-			stdout: string;
-			stderr: string;
-			status: number;
-		}>();
-		setQueryResponder((cmd) =>
-			cmd === "npm"
-				? gate.promise
-				: Promise.resolve({ stdout: `${pnpmBin}\n`, stderr: "", status: 0 }),
-		);
-		try {
-			const lookup = allAvailableGlobalBinDirs();
-			await waitFor(
-				() => queryCalls.map((c) => c.cmd),
-				(cmds) => cmds.includes("npm") && cmds.includes("pnpm"),
-			);
-			gate.resolve({ stdout: `${npmPrefix}\n`, stderr: "", status: 0 });
-			const dirs = await lookup;
-			expect(dirs).toEqual([path.resolve(binDir), path.resolve(pnpmBin)]);
-		} finally {
-			gate.resolve({ stdout: `${npmPrefix}\n`, stderr: "", status: 0 });
-		}
-	});
-
-	// Recurrence: a head start that is not memoized only moves the wait. Once the
-	// primed probe settles, the dispatch-time lookup must spawn nothing at all.
-	it("leaves the dispatch-time lookup with no spawn once the primed probe has settled", async () => {
-		const { binDir } = prefixWith("prisma");
 		setQueryResponder(async () => ({
-			stdout: `${path.dirname(binDir)}\n`,
+			stdout: `${prefix}\n`,
 			stderr: "",
 			status: 0,
 		}));
-		primeGlobalBinDirs();
-		await waitFor(
-			() => queryCalls.filter((c) => c.cmd === "npm").length,
-			(count) => count === 1,
-		);
-		// The memo is written after the query returns; this lookup settles only
-		// once the primed flight has, so the call count below is final.
-		await allAvailableGlobalBinDirs();
-		const spawnsAfterPrime = vi.mocked(safeSpawnAsync).mock.calls.length;
+		const cwd = tmpDir();
 
-		await expect(findGlobalBinary("prisma")).resolves.toBe(
-			path.resolve(path.join(binDir, "prisma")),
-		);
-		expect(vi.mocked(safeSpawnAsync).mock.calls).toHaveLength(spawnsAfterPrime);
-	});
+		expect(
+			vi.mocked(safeSpawnAsync).mock.calls,
+			"no manager discovery runs before a real fallback demand",
+		).toEqual([]);
 
-	// Recurrence: the prime moved off `session_start` to a timer, so a dispatch
-	// can arrive before it runs. The dispatch's own lookup is then the flight,
-	// and the prime that follows must join or hit the memo, never spawn again.
-	it("adds no spawn when a lookup already started before the prime ran", async () => {
-		const { binDir } = prefixWith("prisma");
-		const prefix = path.dirname(binDir);
-		const gate = gatedPromise<{
-			stdout: string;
-			stderr: string;
-			status: number;
-		}>();
-		setQueryResponder(() => gate.promise);
-		try {
-			const lookup = findGlobalBinary("prisma");
-			await waitFor(
-				() => queryCalls.filter((c) => c.cmd === "npm").length,
-				(count) => count === 1,
-			);
-			primeGlobalBinDirs();
-			gate.resolve({ stdout: `${prefix}\n`, stderr: "", status: 0 });
-			await expect(lookup).resolves.toBe(
-				path.resolve(path.join(binDir, "prisma")),
-			);
-			primeGlobalBinDirs();
-			await allAvailableGlobalBinDirs();
-			expect(queryCalls.filter((c) => c.cmd === "npm")).toHaveLength(1);
-		} finally {
-			gate.resolve({ stdout: `${prefix}\n`, stderr: "", status: 0 });
-		}
-	});
-
-	// Recurrence (#5261 r1 M6): the prime's `.catch` is the only thing between a
-	// failed probe and an unhandled rejection, and the suite saw the escape only
-	// as a run-level error that named no test. This case names it.
-	it("lets no rejection escape when the primed probe fails", async () => {
-		prefixWith("prisma");
-		let attempts = 0;
-		setQueryResponder(async () => {
-			attempts += 1;
-			throw new Error("npm query exploded");
-		});
-		const escaped: unknown[] = [];
-		const onEscape = (reason: unknown) => escaped.push(reason);
-		process.on("unhandledRejection", onEscape);
-		try {
-			primeGlobalBinDirs();
-			await waitFor(
-				() => attempts,
-				(count) => count === 1,
-			);
-			// Node reports an unhandled rejection once the microtask queue drains,
-			// before the next check phase.
-			await new Promise((resolve) => setImmediate(resolve));
-			await new Promise((resolve) => setImmediate(resolve));
-			expect(escaped).toEqual([]);
-		} finally {
-			process.off("unhandledRejection", onEscape);
-		}
-	});
-
-	// Recurrence: tmp-fixture-hygiene reds on `pi-lens-pi-session-*` left by
-	// tests/index-session-start-classification-wiring.test.ts (ci.yml runs
-	// 42472349050, 42546880166 and, on master, 42968481812: each attempt 1
-	// failed, the re-run passed). The tier-2 session's `session_start` starts this prime in
-	// the loaded copy; its child logs a `spawn_resource_usage` row after the
-	// fixture root is removed and the NDJSON writer re-creates the home. The
-	// harness can reach the loaded copy only through the registered drains, so
-	// a prime that registers none lets the row land late.
-	it("holds the harness's registered drains until a primed lookup has settled", async () => {
-		const { binDir } = prefixWith("prisma");
-		const prefix = path.dirname(binDir);
-		const gate = gatedPromise<{
-			stdout: string;
-			stderr: string;
-			status: number;
-		}>();
-		setQueryResponder(() => gate.promise);
-		let drained = false;
-		try {
-			primeGlobalBinDirs();
-			await waitFor(
-				() => queryCalls.filter((c) => c.cmd === "npm").length,
-				(count) => count === 1,
-			);
-			const drain = drainRegisteredBackgroundWritesForTests().then(() => {
-				drained = true;
-			});
-			// Pre-fix the drain settles in microtasks; a few macrotask turns are
-			// ample for it to have resolved, so `false` here means it is held.
-			for (let turn = 0; turn < 5; turn++)
-				await new Promise((resolve) => setImmediate(resolve));
-			expect(drained).toBe(false);
-
-			gate.resolve({ stdout: `${prefix}\n`, stderr: "", status: 0 });
-			await drain;
-			expect(drained).toBe(true);
-		} finally {
-			gate.resolve({ stdout: `${prefix}\n`, stderr: "", status: 0 });
-		}
-	});
-
-	// Recurrence: same leak. A drain that returned "settled" after a bounded
-	// wait with the prime still running would let the child's row land after the
-	// root was removed, so a prime that outlives the bound must reject the
-	// harness's drain instead of reading as done.
-	it("rejects the registered drains when a primed lookup outlives the bound", async () => {
-		const { binDir } = prefixWith("prisma");
-		const prefix = path.dirname(binDir);
-		const gate = gatedPromise<{
-			stdout: string;
-			stderr: string;
-			status: number;
-		}>();
-		setQueryResponder(() => gate.promise);
-		try {
-			primeGlobalBinDirs();
-			await waitFor(
-				() => queryCalls.filter((c) => c.cmd === "npm").length,
-				(count) => count === 1,
-			);
-			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-			const outcome = drainRegisteredBackgroundWritesForTests().then(
-				() => "settled",
-				(error: Error) => error.message,
-			);
-			await vi.advanceTimersByTimeAsync(10_000);
-			expect(await outcome).toMatch(/global-bin-dir prime still running/);
-		} finally {
-			vi.useRealTimers();
-			gate.resolve({ stdout: `${prefix}\n`, stderr: "", status: 0 });
-			await drainRegisteredBackgroundWritesForTests();
-		}
-	});
-
-	// Recurrence: the prime is fire-and-forget, so a rejected probe must neither
-	// surface as an unhandled rejection nor be memoized as an answer; the first
-	// real consumer runs its own lookup.
-	it("swallows a failed primed probe and does not memoize it", async () => {
-		const { binDir } = prefixWith("prisma");
-		let attempt = 0;
-		setQueryResponder(async () => {
-			attempt += 1;
-			if (attempt === 1) throw new Error("npm query exploded");
-			return { stdout: `${path.dirname(binDir)}\n`, stderr: "", status: 0 };
-		});
-
-		primeGlobalBinDirs();
-		await waitFor(
-			() => attempt,
-			(count) => count === 1,
-		);
-		await expect(findGlobalBinary("prisma")).resolves.toBe(
-			path.resolve(path.join(binDir, "prisma")),
-		);
-		expect(attempt).toBe(2);
+		expect(await findNodeToolBinary("eslint", cwd)).toBe(path.resolve(binary));
+		const calls = vi
+			.mocked(safeSpawnAsync)
+			.mock.calls.map(([cmd, args]) => `${cmd} ${(args ?? []).join(" ")}`);
+		expect(calls).toContain("which npm");
+		expect(calls).toContain("npm config get prefix");
 	});
 });
 
