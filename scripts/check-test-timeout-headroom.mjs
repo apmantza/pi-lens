@@ -29,8 +29,7 @@
  * Usage:
  *   node scripts/check-test-timeout-headroom.mjs --report <file|dir> [--report …]
  *     [--root <dir>] [--ratio 0.6] [--baseline <path>] [--write-baseline]
- *     [--note <provenance>] [--max-rows 60] [--scale N]
- *     [--runner-timeout-ms N] [--fail-on-new]
+ *     [--note <provenance>] [--max-rows 60] [--scale N] [--fail-on-new]
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -106,7 +105,6 @@ function parseArgs(argv) {
 		note: "",
 		maxRows: 60,
 		scale: undefined,
-		runnerTimeoutMs: undefined,
 		failOnNew: false,
 	};
 	// A value-taking flag with nothing after it, or with another flag, is a
@@ -148,9 +146,6 @@ function parseArgs(argv) {
 			case "--scale":
 				options.scale = Number(valueOf("--scale"));
 				break;
-			case "--runner-timeout-ms":
-				options.runnerTimeoutMs = Number(valueOf("--runner-timeout-ms"));
-				break;
 			case "--fail-on-new":
 				options.failOnNew = true;
 				break;
@@ -178,13 +173,6 @@ function parseArgs(argv) {
 	)
 		throw new TimeoutHeadroomError(
 			`--scale must be a positive number: ${options.scale}`,
-		);
-	if (
-		options.runnerTimeoutMs !== undefined &&
-		(!Number.isFinite(options.runnerTimeoutMs) || options.runnerTimeoutMs < 0)
-	)
-		throw new TimeoutHeadroomError(
-			`--runner-timeout-ms must be a non-negative number: ${options.runnerTimeoutMs}`,
 		);
 	return options;
 }
@@ -231,7 +219,6 @@ export function runCli(argv, { log = console.log } = {}) {
 			root: options.root,
 			ratio: options.ratio,
 			scale,
-			runnerTimeoutMs: options.runnerTimeoutMs,
 		});
 
 		if (options.writeBaseline) {

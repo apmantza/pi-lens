@@ -85,7 +85,6 @@ export function indexTestFile(
 	file: string,
 	options?: {
 		scale?: number;
-		runnerTimeoutMs?: number;
 		readFile?: (path: string) => string | null;
 		tables?: Map<string, FileTable>;
 	},
@@ -132,7 +131,6 @@ export function assessReports(options: {
 	root: string;
 	ratio?: number;
 	scale?: number;
-	runnerTimeoutMs?: number;
 	readFile?: (path: string) => string | null;
 }): {
 	rows: HeadroomRow[];

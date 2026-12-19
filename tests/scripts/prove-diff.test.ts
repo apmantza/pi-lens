@@ -15,7 +15,6 @@ import {
 } from "../../scripts/prove-diff.mjs";
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
-import { fileTestTimeout } from "../support/test-timeout-scale.js";
 import { gitExecFileSync, gitFixtureEnv } from "../support/git-fixture-env.js";
 
 // flake-shape: real-process-spawn — the contract is the CLI over a real Git
@@ -42,12 +41,12 @@ const REAL_MUTATION_REPORT = path.resolve(
  * trees. Measured on master at ambient load average 28-38: 1.7-4.7 s for a
  * one-tree case and 4.65 s for the #6062 dist case; under eight busy loops the
  * #6254 revert-half tool-failure case took 11.2 s against the 5 s default cap,
- * and the token-recording sibling timed out at 6.8 s. A lane-scaled 60 s file
- * default matches the sibling real-spawn suites (#6309) and stays below the
- * harness's 180 s spawnSync ceiling.
+ * and the token-recording sibling timed out at 6.8 s. A 60 s file default
+ * matches the sibling real-spawn suites (#6309) and stays below the harness's
+ * 180 s spawnSync ceiling.
  */
 const CLI_SUITE_TIMEOUT_MS = 60_000;
-vi.setConfig({ testTimeout: fileTestTimeout(CLI_SUITE_TIMEOUT_MS) });
+vi.setConfig({ testTimeout: CLI_SUITE_TIMEOUT_MS });
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
