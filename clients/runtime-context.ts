@@ -10,6 +10,7 @@ import {
 import type { TestRunnerFindingsCache } from "./project-diagnostics/runner-adapters/runner-findings.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
+	type LineageHandle,
 	type SessionScope,
 	scopeCell,
 	scopeOfSession,
@@ -269,14 +270,19 @@ export function hasDeferredSkipNoticed(
 	);
 }
 
-/** Commit acknowledged skip-cause keys through the scope's own fence. */
+/**
+ * Commit acknowledged skip-cause keys through the scope's own fence. A caller
+ * holding a handle captured at staging passes it as `fence`; otherwise the
+ * scope's capture refuses a retired scope and records the stale write.
+ */
 export function commitDeferredSkipCauses(
 	scope: SessionScope,
 	keys: readonly string[],
 	subject: string,
+	fence: LineageHandle = scope.capture(),
 ): void {
 	if (keys.length === 0) return;
-	scope.capture().guardedWrite(subject, () => {
+	fence.guardedWrite(subject, () => {
 		const noticed = deferredSkipNoticedOf(scope);
 		for (const key of keys)
 			if (typeof key === "string" && key.length > 0) noticed.add(key);

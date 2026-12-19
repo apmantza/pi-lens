@@ -7413,13 +7413,17 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					logCarriedDrops(cwd, dropped);
 				}
 			}
-			// #6368 T6: a suppressed-as-identical delivery is one the agent
-			// already holds, so its rendered skip causes commit here too.
-			if (reachedSkipCauses.length > 0)
+			// #6368 T6 / R8-F1: a suppressed-as-identical delivery commits its
+			// rendered skip causes only when no message for this address is still
+			// staged unread; an unread message commits at its own acknowledgement,
+			// and an unread expiry commits nothing. The fence was captured at entry,
+			// before any await.
+			if (reachedSkipCauses.length > 0 && waiting === undefined)
 				commitDeferredSkipCauses(
 					turnScope,
 					reachedSkipCauses,
 					`turn-end:deferred-skip-cause-ack:${deliveryAddress}`,
+					turnScopeFence,
 				);
 			settleHolds(true);
 			clearOwnedTurnState();

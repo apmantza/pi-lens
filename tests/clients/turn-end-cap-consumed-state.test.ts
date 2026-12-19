@@ -86,6 +86,7 @@ import {
 	acknowledgeTurnEndFindings,
 	BLOCKER_REPEAT_HEADING,
 	consumeTurnEndFindings,
+	hasDeferredSkipNoticed,
 	peekTurnEndFindings,
 } from "../../clients/runtime-context.js";
 import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
@@ -3896,11 +3897,11 @@ describe("#6368 r7: skip-note hold state table cells (T3-T6)", () => {
 		}
 	});
 
-	it("commits a skip cause on a suppressed-as-identical delivery (T6)", async () => {
+	it("keeps an acknowledged skip cause suppressed across a suppressed-as-identical delivery (T6)", async () => {
 		const rig = makeRig("pi-lens-6368-t6-dup-");
 		try {
 			deferSettled(rig, "run-dup-a.ts", skipResult);
-			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			await endTurn(rig);
 
 			nextTurn(rig, 2);
 			deferSettled(rig, "run-dup-b.ts", skipResult);
@@ -4017,6 +4018,71 @@ describe("#6368 r7: skip-note hold state table cells (T3-T6)", () => {
 			const text = await endTurn(rig);
 			expect(text).toContain("Deferred runner slow-runner skipped");
 			expect(text).toContain("Deferred runner other-runner skipped");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("leaves a skip cause uncommitted when a duplicate turn ends over an unread staged message (R8-F1)", async () => {
+		const rig = makeRig("pi-lens-6368-r8-f1-");
+		try {
+			deferSettled(rig, "run-f1-a.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+
+			nextTurn(rig, 2);
+			deferSettled(rig, "run-f1-b.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+
+			const realNow = Date.now();
+			const now = vi
+				.spyOn(Date, "now")
+				.mockReturnValue(realNow + DEFAULT_MAX_AGE_MS + 60_000);
+			try {
+				readDeliverySlot(rig.cwd, SESSION);
+			} finally {
+				now.mockRestore();
+			}
+
+			nextTurn(rig, 3);
+			deferSettled(rig, "run-f1-c.ts", skipResult);
+			deferSettled(
+				rig,
+				"run-f1-d.ts",
+				{
+					status: "skipped",
+					semantic: "none",
+					diagnostics: [],
+					skipReason: "not-configured",
+				},
+				"other-runner",
+			);
+			const third = await endTurn(rig);
+			expect(third).toContain("Deferred runner slow-runner skipped");
+			expect(third).toContain("Deferred runner other-runner skipped");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("refuses a retired session's skip-cause commit and records the stale write (R8-F2)", async () => {
+		const rig = makeRig("pi-lens-6368-r8-f2-");
+		try {
+			deferSettled(rig, "run-f2-a.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			const retired = rig.runtime.sessionScope;
+			retireScope(retired, "shutdown");
+			const text =
+				consumeTurnEndFindings(rig.cacheManager, rig.cwd, rig.runtime)
+					?.messages?.[0]?.content ?? "";
+			expect(text).toContain("Deferred runner slow-runner skipped");
+			expect(
+				hasDeferredSkipNoticed(retired, "slow-runner\0not installed"),
+			).toBe(false);
+			expect(
+				getDegradationSummary()
+					.filter((entry) => entry.kind === "generation-guard-stale-write")
+					.flatMap((entry) => entry.latestReasons.map((r) => r.subject)),
+			).toContain("runtime-session:turn-end:deferred-skip-cause-ack:own");
 		} finally {
 			rig.cleanup();
 		}
