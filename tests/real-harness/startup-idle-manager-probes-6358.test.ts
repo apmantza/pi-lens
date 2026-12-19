@@ -27,7 +27,11 @@
  * package-manager.test.ts drives `findNodeToolBinary` through the production
  * fallback path).
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import {
+	spawn,
+	type ChildProcess,
+	type SpawnOptions,
+} from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -66,12 +70,12 @@ const STOP_GRACE_MS = 3_000;
 const MANAGER_NAMES = new Set(["npm", "pnpm", "yarn", "bun"]);
 const READY_PATTERN = /"statusKey":"pi-lens-lsp"|"message":"pi-lens:/;
 
-interface TraceRow {
+type TraceRow = {
 	readonly kind: string;
 	readonly time: string;
 	readonly file?: string;
 	readonly args?: readonly string[];
-}
+};
 
 interface IdleRun {
 	readonly label: string;
@@ -224,13 +228,7 @@ async function pinUntrustedTrustStore(
 	).toBe(false);
 }
 
-async function runIdle(
-	root: string,
-	repo: string,
-	label: string,
-	withExtension: boolean,
-): Promise<IdleRun> {
-	const dir = path.join(root, label);
+function prepareRunDir(dir: string): void {
 	for (const leaf of [
 		"home",
 		"lens",
@@ -242,6 +240,23 @@ async function runIdle(
 		"scanner-tmp",
 	])
 		fs.mkdirSync(path.join(dir, leaf), { recursive: true });
+}
+
+function spawnNode(
+	args: readonly string[],
+	options: SpawnOptions,
+): ChildProcess {
+	return spawn(process.execPath, args, options);
+}
+
+async function runIdle(
+	root: string,
+	repo: string,
+	label: string,
+	withExtension: boolean,
+): Promise<IdleRun> {
+	const dir = path.join(root, label);
+	prepareRunDir(dir);
 	const traceFile = path.join(dir, "spawns.ndjson");
 	await pinUntrustedTrustStore(path.join(dir, "pi"), repo);
 	const startedAt = Date.now();
@@ -255,7 +270,7 @@ async function runIdle(
 		"--no-extensions",
 		...(withExtension ? ["-e", EXTENSION_ENTRY, "--no-lsp"] : []),
 	];
-	const child = spawn(process.execPath, args, {
+	const child = spawnNode(args, {
 		cwd: repo,
 		env: fixtureEnv(dir, traceFile),
 		stdio: ["pipe", "pipe", "pipe"],
@@ -383,6 +398,58 @@ describe.skipIf(process.platform !== "linux")(
 			expect(describeStart(rows[6] as TraceRow)).toContain(
 				"pyright-langserver",
 			);
+		});
+
+		it("classifies a combined shell spawnSync command as manager discovery", async () => {
+			const env = setupTestEnvironment("pi-lens-startup-6358-shell-");
+			try {
+				const dir = path.join(env.tmpDir, "probe");
+				prepareRunDir(dir);
+				const binDir = path.join(dir, "bin");
+				fs.mkdirSync(binDir);
+				const traceFile = path.join(dir, "spawns.ndjson");
+				const child = spawnNode(
+					[
+						"--import",
+						PRELOAD,
+						"--input-type=module",
+						"-e",
+						'import cp from "node:child_process"; cp.spawnSync("npm config get prefix", { shell: true });',
+					],
+					{
+						cwd: dir,
+						env: {
+							...fixtureEnv(dir, traceFile),
+							PATH: binDir,
+						},
+						stdio: ["ignore", "pipe", "pipe"],
+					},
+				);
+				let stderr = "";
+				child.stderr?.on("data", (chunk: Buffer) => {
+					stderr += chunk.toString();
+				});
+				await new Promise<number | null>((resolve, reject) => {
+					child.once("error", reject);
+					child.once("close", (code) => resolve(code));
+				});
+				const trace = readNdjsonRows<TraceRow>(traceFile);
+				expect(
+					trace.skipped,
+					`spawn trace must parse completely: ${stderr}`,
+				).toBe(0);
+				const syncRow = trace.rows.find((row) => row.kind === "spawnSync");
+				expect(
+					syncRow,
+					`preload must record the synchronous shell call: ${stderr}`,
+				).toBeDefined();
+				expect(
+					isManagerDiscovery(syncRow as TraceRow),
+					`spawnSync("npm config get prefix", { shell: true }) must classify as manager discovery: ${describeStart(syncRow as TraceRow)}`,
+				).toBe(true);
+			} finally {
+				env.cleanup();
+			}
 		});
 
 		it("starts Git tracked discovery but no finder or prefix query in an idle session", async () => {

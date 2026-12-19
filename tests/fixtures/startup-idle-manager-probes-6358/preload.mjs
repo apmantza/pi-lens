@@ -83,10 +83,7 @@ for (const key of ["spawnSync", "execFileSync"]) {
 	cp[key] = function (...args) {
 		const { file, argv, options } = splitSyncArgs(args);
 		if (options?.shell) {
-			const flat = [file, ...argv];
-			const commandText = isWindows
-				? flat.join(" ")
-				: flat.map((part) => `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
+			const commandText = [file, ...argv].join(" ");
 			log({
 				kind: key,
 				file: shellFile,
