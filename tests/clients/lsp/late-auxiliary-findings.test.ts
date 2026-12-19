@@ -1391,6 +1391,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			expect(answerBacklogForPath(scanner.state, key)).toEqual({
 				owedSends: 0,
 				unattributed: true,
+				recoveryOwed: true,
 			});
 			expect(
 				await service.readCachedDiagnosticsForServers(
