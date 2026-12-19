@@ -465,9 +465,10 @@ describe("the start a pending gap names (#4113)", () => {
 		expect(expiredSuccessorReason()).toBeUndefined();
 	});
 
-	it("only honors the pending TTL override inside Vitest", () => {
+	it("refuses the pending TTL override under PI_LENS_TEST_MODE=0 even with VITEST, and honors VITEST alone", () => {
 		// #4253-2 recurrence: PI_LENS_TEST_MODE=0 is user-settable, so it must
-		// not make the real-pi child accept a production TTL override.
+		// not make the real-pi child accept a production TTL override. The
+		// shared seam lets the force win over VITEST too.
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
 		const previousMode = process.env.PI_LENS_TEST_MODE;
@@ -487,6 +488,14 @@ describe("the start a pending gap names (#4113)", () => {
 
 			_resetSessionLifecycleForTests();
 			process.env.VITEST = "1";
+			decideSessionStart(liveCtx(), "host-session", REPO, "startup");
+			releasePrimarySession("fork", "/s/fork.jsonl");
+			expect(expiredSuccessorReason()).toBeUndefined();
+			vi.advanceTimersByTime(SUCCESSOR_PENDING_TTL_MS);
+			expect(expiredSuccessorReason()).toBe("fork");
+
+			_resetSessionLifecycleForTests();
+			delete process.env.PI_LENS_TEST_MODE;
 			decideSessionStart(liveCtx(), "host-session", REPO, "startup");
 			releasePrimarySession("fork", "/s/fork.jsonl");
 			expect(expiredSuccessorReason()).toBe("fork");

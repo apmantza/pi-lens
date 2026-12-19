@@ -115,8 +115,9 @@ export const SUCCESSOR_HANDOFF_TTL_MS = 24 * 60 * 60 * 1000;
 /**
  * The real-pi lifecycle lane cannot install Vitest's clock in its child
  * process. Keep the production default fixed, while allowing that hermetic
- * lane to shrink the wait through its explicitly test-only environment knob.
- * `VITEST` is required because `PI_LENS_TEST_MODE=0` is user-settable.
+ * lane to shrink the wait through its explicitly test-only environment knob,
+ * read through the shared `testOnlyNonNegativeIntEnv` seam so production
+ * ignores it.
  */
 function successorPendingTtlMs(): number {
 	return testOnlyNonNegativeIntEnv(

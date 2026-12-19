@@ -36,15 +36,18 @@ export function isVitestProcess(): boolean {
 }
 
 /**
- * The ONE test-seam gate (#6008): merges the four discriminators the tree used
- * (isTestMode(), raw VITEST, NODE_ENV=test, PI_LENS_TEST_SCANNER_HARNESS=1).
- * A production process honours no test-only variable.
+ * The ONE test-seam gate (#6008): three explicit openers —
+ * `PI_LENS_TEST_MODE=1`, a Vitest runner (`VITEST`), or the explicit scanner
+ * harness opt-in `PI_LENS_TEST_SCANNER_HARNESS=1` — and no ambient
+ * `NODE_ENV=test`. `PI_LENS_TEST_MODE=0` closes the runner marker even under
+ * Vitest; the scanner harness opt-in stays explicit. A production process
+ * honours no ambient test-only variable.
  */
 export function isTestSeamEnabled(): boolean {
 	if (process.env.PI_LENS_TEST_MODE === "1") return true;
-	if (isVitestProcess()) return true;
-	if (process.env.NODE_ENV === "test") return true;
-	return process.env.PI_LENS_TEST_SCANNER_HARNESS === "1";
+	if (process.env.PI_LENS_TEST_SCANNER_HARNESS === "1") return true;
+	if (process.env.PI_LENS_TEST_MODE === "0") return false;
+	return isVitestProcess();
 }
 
 /** Named production exception: rpc-load-check runs the installed package with
