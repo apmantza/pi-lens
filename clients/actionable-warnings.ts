@@ -370,7 +370,7 @@ function updateWarningState(
 	const hook = beforeWarningStateLockForTests;
 	beforeWarningStateLockForTests = null;
 	hook?.();
-	commitDurableStore({
+	const outcome = commitDurableStore({
 		path: statePath,
 		shape: SUPPRESSION_STATE_SHAPE,
 		merge: (state) => {
@@ -422,6 +422,18 @@ function updateWarningState(
 				metadata: { reason: "lock_contention" },
 			}),
 	});
+	if (outcome.kind === "written") return;
+	if (outcome.kind === "contention" && outcome.deferred) return;
+	if (
+		outcome.kind === "contention" ||
+		outcome.kind === "refused" ||
+		outcome.kind === "failed" ||
+		outcome.kind === "hook-failed"
+	)
+		throw outcome.error;
+	throw new Error(
+		`actionable warning state commit unexpectedly ${outcome.kind}`,
+	);
 }
 
 /** Looks up suppression under the current id, falling back to the pre-#1816

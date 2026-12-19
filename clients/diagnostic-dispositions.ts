@@ -578,7 +578,7 @@ function commitDisposition(
 	const hook = beforeDispositionCommitForTests;
 	beforeDispositionCommitForTests = null;
 	hook?.();
-	commitDurableStore({
+	const outcome = commitDurableStore({
 		path: p,
 		shape: STATE_SHAPE,
 		merge: (state) => {
@@ -598,6 +598,15 @@ function commitDisposition(
 			refreshStateCache(p, state);
 		},
 	});
+	if (outcome.kind === "written") return;
+	if (
+		outcome.kind === "contention" ||
+		outcome.kind === "refused" ||
+		outcome.kind === "failed" ||
+		outcome.kind === "hook-failed"
+	)
+		throw outcome.error;
+	throw new Error(`diagnostic disposition commit unexpectedly ${outcome.kind}`);
 }
 
 /** Test-only escape hatch — the state cache is module-level, so tests that

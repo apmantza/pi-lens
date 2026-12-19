@@ -1862,10 +1862,13 @@ export type DegradationKind =
 	 * missing file, such as EACCES or a directory in its place, or UTF-16
 	 * text), `unparseable` (a truncated write, a trailing comma) or
 	 * `wrong-shape` (JSON the store's validator refused), in
-	 * `metadata.fault`. The reason's tail is what the store does about it: the
-	 * disposition and warning stores read as no marks and a commit refuses to
-	 * overwrite the file (`clients/durable-store.ts`). Subject is the file
-	 * path; once per file per session.
+	 * `metadata.fault` and, when known, `metadata.outcome` (`refused`,
+	 * `repair-not-published`, or `repaired`). The reason's tail is what the
+	 * store does about it: the disposition and warning stores read as no marks
+	 * and a commit refuses to overwrite the file (`clients/durable-store.ts`).
+	 * Subject is the file path for a refusal, and `<file>:<outcome>` for a
+	 * recovery outcome, so each distinct outcome per file is recorded once per
+	 * session instead of a later repair being swallowed by an earlier row.
 	 */
 	| "own-store-unreadable"
 	/**
