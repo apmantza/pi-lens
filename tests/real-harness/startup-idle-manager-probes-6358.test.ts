@@ -10,15 +10,14 @@
  *
  * This is the design's red-first startup witness: a real pi child in RPC mode
  * with no prompt or RPC request, a pinned home and one-file Git repository,
- * and the appendix spawn-counting preload. The fixture pins the project trust
- * store to deny the scratch repo, so the design's unapproved idle posture
- * holds on every host (a trusted repo would start the dominant-language LSP
- * prewarm, whose Python resolution demands global-bin lookup in the same
- * window — real demand owned by later slices, not the removed prime). The
- * extension case must start Git tracked discovery (the startup scan's real
- * work) and no manager discovery; the no-extension control starts nothing at
- * all. A failed host load or early exit fails the case instead of reading as
- * zero starts.
+ * and the appendix spawn-counting preload. The child runs with `--no-lsp` so
+ * the existing dominant-language Python LSP prewarm (whose bare server
+ * resolution still demands global-bin lookup on a trusted repo, owned by
+ * later slices and the design's separate trusted LSP case) is out of this
+ * idle-prime witness without disabling the extension. The extension case must
+ * start Git tracked discovery (the startup scan's real work) and no manager
+ * discovery; the no-extension control starts nothing at all. A failed host
+ * load or early exit fails the case instead of reading as zero starts.
  *
  * Does not prove: Windows/macOS startup counts (Linux is the measured lane), or
  * that a later real tool lookup resolves global bins (the demand case in
@@ -30,6 +29,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
+import { decodeShellWords } from "../../clients/bash-file-access.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { gitExecFileSync } from "../support/git-fixture-env.js";
 
@@ -95,28 +95,74 @@ function isStart(row: TraceRow): boolean {
 	);
 }
 
+const SHELL_NAMES = new Set([
+	"sh",
+	"bash",
+	"dash",
+	"zsh",
+	"ash",
+	"ksh",
+	"cmd",
+	"powershell",
+	"pwsh",
+]);
+
+/** Does one command word plus its argv invoke a package manager? Fail closed
+ * on any manager invocation, and classify `which`/`where` only when it looks
+ * up a manager. */
+function classifiesCommand(file: string, argv: readonly string[]): boolean {
+	const name = shellName(file);
+	if (MANAGER_NAMES.has(name)) return true;
+	return (
+		(name === "which" || name === "where") &&
+		argv.some((arg) => MANAGER_NAMES.has(arg))
+	);
+}
+
+function shellCommandText(
+	name: string,
+	argv: readonly string[],
+): string | undefined {
+	if (name === "cmd") {
+		const at = argv.findIndex((arg) => /^\/(?:c|k)$/i.test(arg));
+		return at >= 0 ? argv.slice(at + 1).join(" ") : undefined;
+	}
+	if (name === "powershell" || name === "pwsh") {
+		const at = argv.findIndex((arg) => /^-(?:c|command)$/i.test(arg));
+		return at >= 0 ? argv[at + 1] : undefined;
+	}
+	const at = argv.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg));
+	return at >= 0 ? argv[at + 1] : undefined;
+}
+
 /**
- * One package-manager discovery start: a `which`/`where` finder for a
- * manager, or a manager's global-bin config query (`npm config get prefix`,
- * `pnpm bin -g`, `yarn global bin`).
+ * One package-manager discovery start: any direct manager invocation, a
+ * `which`/`where` finder for a manager, or the same through a shell's `-c`
+ * (or Windows `cmd /c`, PowerShell `-Command`) command string. Unrelated
+ * shells are not discovery.
  */
 function isManagerDiscovery(row: TraceRow): boolean {
 	const name = shellName(row.file);
 	const args = (row.args ?? []).map(String);
-	if (name === "which" || name === "where") {
-		return args.some((arg) => MANAGER_NAMES.has(arg));
+	if (classifiesCommand(row.file ?? "", args)) return true;
+	if (!SHELL_NAMES.has(name)) return false;
+	const commandText = shellCommandText(name, args);
+	if (!commandText) return false;
+	for (const segment of decodeShellWords(commandText)) {
+		const words = segment.words
+			.filter((word) => word.hidden === undefined)
+			.map((word) => word.text);
+		let start = 0;
+		while (
+			start < words.length &&
+			/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[start])
+		)
+			start += 1;
+		const command = words[start];
+		if (command && classifiesCommand(command, words.slice(start + 1)))
+			return true;
 	}
-	if (!MANAGER_NAMES.has(name)) return false;
-	if (name === "npm") {
-		const at = args.indexOf("config");
-		return at >= 0 && args[at + 1] === "get" && args[at + 2] === "prefix";
-	}
-	if (name === "pnpm") {
-		const at = args.indexOf("bin");
-		return at >= 0 && args.includes("-g");
-	}
-	const at = args.indexOf("global");
-	return at >= 0 && args[at + 1] === "bin";
+	return false;
 }
 
 function describeStart(row: TraceRow): string {
@@ -199,15 +245,6 @@ async function runIdle(
 	])
 		fs.mkdirSync(path.join(dir, leaf), { recursive: true });
 	const traceFile = path.join(dir, "spawns.ndjson");
-	// Deterministic idle posture: pi trusts a project with no trust-requiring
-	// resources unless the trust store says otherwise, so without this denial
-	// the scratch repo is trusted on CI (where no ancestor ~/.agents/skills
-	// exists) and the dominant-language Python LSP prewarm starts. The design's
-	// idle witness is the unapproved fixture; the trusted LSP case is separate.
-	fs.writeFileSync(
-		path.join(dir, "pi", "trust.json"),
-		JSON.stringify({ [repo]: false }),
-	);
 	const startedAt = Date.now();
 	const args = [
 		"--import",
@@ -217,7 +254,7 @@ async function runIdle(
 		"rpc",
 		"--no-session",
 		"--no-extensions",
-		...(withExtension ? ["-e", EXTENSION_ENTRY] : []),
+		...(withExtension ? ["-e", EXTENSION_ENTRY, "--no-lsp"] : []),
 	];
 	const child = spawn(process.execPath, args, {
 		cwd: repo,
@@ -289,6 +326,57 @@ async function runIdle(
 describe.skipIf(process.platform !== "linux")(
 	"idle startup starts no package-manager discovery (#6358)",
 	() => {
+		it("classifies direct, synchronous and shell manager starts", () => {
+			const rows: TraceRow[] = [
+				{
+					kind: "spawn",
+					file: "which",
+					args: ["which", "npm"],
+					time: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					kind: "spawnSync",
+					file: "/usr/bin/which",
+					args: ["/usr/bin/which", "pnpm"],
+					time: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					kind: "execFileSync",
+					file: "npm",
+					args: ["npm", "config", "get", "prefix"],
+					time: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					kind: "execSync",
+					file: "/bin/sh",
+					args: ["/bin/sh", "-c", "/usr/bin/which yarn"],
+					time: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					kind: "spawn",
+					file: "/bin/sh",
+					args: ["/bin/sh", "-c", "echo bun && npm config get prefix"],
+					time: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					kind: "spawn",
+					file: "/bin/sh",
+					args: ["/bin/sh", "-c", "echo hi"],
+					time: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					kind: "spawn",
+					file: "pyright-langserver",
+					args: ["pyright-langserver", "--stdio"],
+					time: "2026-01-01T00:00:00.000Z",
+				},
+			];
+			expect(rows.filter(isManagerDiscovery)).toHaveLength(5);
+			expect(describeStart(rows[6] as TraceRow)).toContain(
+				"pyright-langserver",
+			);
+		});
+
 		it("starts Git tracked discovery but no finder or prefix query in an idle session", async () => {
 			const env = setupTestEnvironment("pi-lens-startup-6358-");
 			try {

@@ -56,12 +56,71 @@ cp.ChildProcess.prototype.spawn = function (options) {
 	return result;
 };
 
-for (const key of ["spawnSync", "execFileSync", "execSync"]) {
+const isWindows = process.platform === "win32";
+const shellFile = isWindows ? "cmd.exe" : "/bin/sh";
+
+function splitSyncArgs(args) {
+	const [command, second, third] = args;
+	const file = String(command);
+	if (Array.isArray(second)) {
+		const argv = second.map(String);
+		const options =
+			third && typeof third === "object" ? third : ({} /* no options */);
+		return { file, argv, options };
+	}
+	if (second && typeof second === "object") {
+		return { file, argv: [], options: second };
+	}
+	return {
+		file,
+		argv: second === undefined ? [] : [String(second)],
+		options: {},
+	};
+}
+
+for (const key of ["spawnSync", "execFileSync"]) {
 	const original = cp[key];
 	cp[key] = function (...args) {
-		log({ kind: key, args: args.slice(0, 2), stack: new Error().stack });
+		const { file, argv, options } = splitSyncArgs(args);
+		if (options?.shell) {
+			const flat = [file, ...argv];
+			const commandText = isWindows
+				? flat.join(" ")
+				: flat.map((part) => `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
+			log({
+				kind: key,
+				file: shellFile,
+				args: isWindows
+					? [shellFile, "/c", commandText]
+					: [shellFile, "-c", commandText],
+				shellCommand: commandText,
+				stack: new Error().stack,
+			});
+		} else {
+			log({
+				kind: key,
+				file,
+				args: [file, ...argv],
+				stack: new Error().stack,
+			});
+		}
 		return original.apply(this, args);
 	};
 }
+
+const originalExecSync = cp.execSync;
+cp.execSync = function (...args) {
+	const commandText = String(args[0]);
+	log({
+		kind: "execSync",
+		file: shellFile,
+		args: isWindows
+			? [shellFile, "/c", commandText]
+			: [shellFile, "-c", commandText],
+		shellCommand: commandText,
+		stack: new Error().stack,
+	});
+	return originalExecSync.apply(this, args);
+};
 
 syncBuiltinESMExports();
