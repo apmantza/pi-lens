@@ -56,6 +56,7 @@
  * clients/lsp/server.ts (e.g. "rust", "nix", "bash", "python", "go", "ts").
  */
 
+import { isVitestProcess } from "../env-utils.js";
 import { resetIgnoredConfigWarnCache } from "../config-warn.js";
 import * as os from "node:os";
 import path from "node:path";
@@ -2120,7 +2121,7 @@ export function getServerInitOverride(
 export function _setServersForFileForTests(
 	select: ServersForFile | undefined,
 ): void {
-	if (select && !process.env.VITEST) return;
+	if (select && !isVitestProcess()) return;
 	serversForFileOverride = select;
 }
 

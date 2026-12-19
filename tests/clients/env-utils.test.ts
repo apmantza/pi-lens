@@ -3,7 +3,11 @@ import {
 	isLspInstallDisabled,
 	isTestMode,
 	isToolInstallDisabled,
+	isTestSeamEnabled,
 	lazyEnvNumber,
+	testOnlyEnv,
+	testOnlyNonNegativeIntEnv,
+	testOnlyPositiveIntEnv,
 	toPositiveFinite,
 } from "../../clients/env-utils.js";
 import { withEnv } from "../support/with-env.js";
@@ -52,6 +56,113 @@ describe("isTestMode", () => {
 		process.env.PI_LENS_TEST_MODE = "true";
 		delete process.env.VITEST;
 		expect(isTestMode()).toBe(false);
+	});
+});
+
+describe("test-only env seam (#6008)", () => {
+	const PROD = {
+		VITEST: undefined,
+		NODE_ENV: undefined,
+		PI_LENS_TEST_MODE: undefined,
+		PI_LENS_TEST_SCANNER_HARNESS: undefined,
+		PI_LENS_TEST_PROBE: "7",
+		PI_LENS_TEST_NEG_PROBE: "9",
+		PI_LENS_TEST_SNAPSHOT_WORKER_FAIL: "no-stage-path",
+	} as const;
+
+	it("answers undefined outside test mode, except the named production exception", () => {
+		const restore = withEnv(PROD);
+		try {
+			expect(isTestSeamEnabled()).toBe(false);
+			expect(testOnlyEnv("PI_LENS_TEST_PROBE")).toBeUndefined();
+			expect(
+				testOnlyPositiveIntEnv("PI_LENS_TEST_PROBE", undefined),
+			).toBeUndefined();
+			expect(testOnlyNonNegativeIntEnv("PI_LENS_TEST_NEG_PROBE", 5)).toBe(5);
+			expect(testOnlyEnv("PI_LENS_TEST_SNAPSHOT_WORKER_FAIL")).toBe(
+				"no-stage-path",
+			);
+		} finally {
+			restore();
+		}
+	});
+
+	it.each([
+		["PI_LENS_TEST_MODE=1", { PI_LENS_TEST_MODE: "1" }],
+		["raw VITEST", { VITEST: "1" }],
+		["scanner harness", { PI_LENS_TEST_SCANNER_HARNESS: "1" }],
+	] as ReadonlyArray<readonly [string, Record<string, string>]>)(
+		"the %s discriminator opens the seam",
+		(_label, open) => {
+			const restore = withEnv({ ...PROD, ...open });
+			try {
+				expect(isTestSeamEnabled()).toBe(true);
+				expect(testOnlyEnv("PI_LENS_TEST_PROBE")).toBe("7");
+				expect(testOnlyPositiveIntEnv("PI_LENS_TEST_PROBE", undefined)).toBe(7);
+				expect(testOnlyNonNegativeIntEnv("PI_LENS_TEST_NEG_PROBE", 5)).toBe(9);
+			} finally {
+				restore();
+			}
+		},
+	);
+
+	it("NODE_ENV=test does not open the seam", () => {
+		const restore = withEnv({ ...PROD, NODE_ENV: "test" });
+		try {
+			expect(isTestSeamEnabled()).toBe(false);
+			expect(testOnlyEnv("PI_LENS_TEST_PROBE")).toBeUndefined();
+		} finally {
+			restore();
+		}
+	});
+
+	it.each([
+		["VITEST=1", { VITEST: "1" }],
+		["NODE_ENV=test", { NODE_ENV: "test" }],
+	] as ReadonlyArray<readonly [string, Record<string, string>]>)(
+		"PI_LENS_TEST_MODE=0 closes the seam under %s",
+		(_label, ambient) => {
+			const restore = withEnv({
+				...PROD,
+				...ambient,
+				PI_LENS_TEST_MODE: "0",
+			});
+			try {
+				expect(isTestSeamEnabled()).toBe(false);
+				expect(testOnlyEnv("PI_LENS_TEST_PROBE")).toBeUndefined();
+			} finally {
+				restore();
+			}
+		},
+	);
+
+	it("the scanner harness opt-in opens the seam even with PI_LENS_TEST_MODE=0", () => {
+		const restore = withEnv({
+			...PROD,
+			PI_LENS_TEST_MODE: "0",
+			PI_LENS_TEST_SCANNER_HARNESS: "1",
+		});
+		try {
+			expect(isTestSeamEnabled()).toBe(true);
+			expect(testOnlyEnv("PI_LENS_TEST_PROBE")).toBe("7");
+		} finally {
+			restore();
+		}
+	});
+
+	it("a non-1 or non-test discriminator does not open the seam", () => {
+		const restore = withEnv({
+			...PROD,
+			PI_LENS_TEST_MODE: "true",
+			PI_LENS_TEST_SCANNER_HARNESS: "true",
+			NODE_ENV: "production",
+		});
+		try {
+			expect(isTestSeamEnabled()).toBe(false);
+			expect(testOnlyEnv("PI_LENS_TEST_PROBE")).toBeUndefined();
+		} finally {
+			restore();
+		}
 	});
 });
 

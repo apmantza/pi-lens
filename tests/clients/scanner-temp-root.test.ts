@@ -10,6 +10,7 @@ describe("scanner report root admission (#4292 r5)", () => {
 		"rejects a production root with harness marker %s",
 		(marker) => {
 			vi.stubEnv("VITEST", undefined);
+			vi.stubEnv("NODE_ENV", undefined);
 			vi.stubEnv("PI_LENS_TEST_MODE", "0");
 			vi.stubEnv("PI_LENS_TEST_SCANNER_HARNESS", marker);
 			vi.stubEnv("PI_LENS_TEST_SCANNER_TMPDIR", " /owned/scanner-root ");

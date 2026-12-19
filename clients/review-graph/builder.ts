@@ -26,6 +26,7 @@ import {
 	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
 	positiveIntEnv,
+	testOnlyPositiveIntEnv,
 	timerDelay,
 } from "../env-utils.js";
 import { featureHintMetadata } from "../feature-hints.js";
@@ -2815,10 +2816,10 @@ function writePending(key: string): void {
 		stagePath,
 		data: persistedData(pending),
 		elements: pending.elementCount,
-		testDelayMs:
-			process.env.NODE_ENV === "test"
-				? positiveIntEnv("PI_LENS_TEST_PERSIST_WORKER_DELAY_MS", undefined)
-				: undefined,
+		testDelayMs: testOnlyPositiveIntEnv(
+			"PI_LENS_TEST_PERSIST_WORKER_DELAY_MS",
+			undefined,
+		),
 	};
 	_workerRequests.set(id, { key, pending, stagePath });
 	worker.postMessage(request);
@@ -3261,10 +3262,10 @@ function writeReviewGraphCheckpoint(
 		stagePath,
 		data,
 		elements: graph.nodes.size + graph.edges.length,
-		testDelayMs:
-			process.env.NODE_ENV === "test"
-				? positiveIntEnv("PI_LENS_TEST_PERSIST_WORKER_DELAY_MS", undefined)
-				: undefined,
+		testDelayMs: testOnlyPositiveIntEnv(
+			"PI_LENS_TEST_PERSIST_WORKER_DELAY_MS",
+			undefined,
+		),
 	};
 	worker.postMessage(request);
 	_checkpointOffloadCountForTests++;
@@ -6059,7 +6060,7 @@ async function _doBuildGraph(
 	// and a min wall-time interval so a long build pays only a handful of writes.
 	const checkpointEvery = graphCheckpointEveryFiles();
 	const checkpointMinIntervalMs = graphCheckpointMinIntervalMs();
-	const testStopAfter = positiveIntEnv(
+	const testStopAfter = testOnlyPositiveIntEnv(
 		"PI_LENS_GRAPH_CHECKPOINT_TEST_STOP_AFTER",
 		undefined,
 	);

@@ -19,7 +19,10 @@
  * corrupt the message stream.
  */
 
-import { nonNegativeIntEnv } from "../clients/env-utils.js";
+import {
+	testOnlyEnv,
+	testOnlyNonNegativeIntEnv,
+} from "../clients/env-utils.js";
 import { setProjectTrustState } from "../clients/project-trust.js";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -200,7 +203,7 @@ const REBUILD_SCRIPT = resolveRebuildScript(SERVER_FILE);
 // otherwise make the staleness smoke test flip unrelated tests' expectations
 // under parallel vitest execution.
 const STALENESS_STAT_PATH =
-	process.env.PI_LENS_MCP_STALENESS_STAT_PATH ?? SERVER_FILE;
+	testOnlyEnv("PI_LENS_MCP_STALENESS_STAT_PATH") ?? SERVER_FILE;
 const BUILD_STAMP = computeBuildStamp(STALENESS_STAT_PATH);
 
 // `PI_LENS_MCP_STALENESS_INTERVAL_MS` (test-only override): shrinks the
@@ -208,7 +211,7 @@ const BUILD_STAMP = computeBuildStamp(STALENESS_STAT_PATH);
 // doesn't have to sleep out a full second per assertion. Parsed explicitly
 // rather than `Number(raw) || undefined` — that idiom would coerce a real
 // "0" override (disable the throttle entirely) back to the 1000ms default.
-const stalenessIntervalOverride = nonNegativeIntEnv(
+const stalenessIntervalOverride = testOnlyNonNegativeIntEnv(
 	"PI_LENS_MCP_STALENESS_INTERVAL_MS",
 	undefined,
 );
@@ -246,8 +249,9 @@ function findRepoRoot(start: string): string {
 
 // Test-only override lets the stdio smoke exercise the published-package shape
 // without copying the whole compiled server tree under node_modules.
-const REPO_ROOT = process.env.PI_LENS_MCP_REPO_ROOT
-	? path.resolve(process.env.PI_LENS_MCP_REPO_ROOT)
+const repoRootOverride = testOnlyEnv("PI_LENS_MCP_REPO_ROOT");
+const REPO_ROOT = repoRootOverride
+	? path.resolve(repoRootOverride)
 	: findRepoRoot(SERVER_DIR);
 
 async function ensureReady(cwd: string): Promise<void> {

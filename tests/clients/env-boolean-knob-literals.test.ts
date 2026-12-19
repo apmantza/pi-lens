@@ -19,6 +19,7 @@ import { reverseDepsReuseEnabled } from "../../clients/dispatch/integration.js";
 import { orphanBackstopSchedulingDisabled } from "../../clients/instance-reaper.js";
 import { seqFastpathEnabled } from "../../clients/review-graph/builder.js";
 import { snapshotWorkerEnabled } from "../../clients/project-snapshot.js";
+import { warmSkipReason } from "../../scripts/lib/warm-loader-cache.mjs";
 
 const saved = new Map<string, string | undefined>();
 
@@ -105,6 +106,23 @@ describe("#5419 the switches flip only on their literal", () => {
 		const flipped = raw === sw.flipLiteral;
 		expect(sw.read()).toBe(flipped ? !sw.defaultOn : sw.defaultOn);
 	});
+});
+
+// #6008: any non-empty value used to skip the warm cache. Kept in this file
+// (no new-seam import) so a master revert shows the behavioural red directly.
+describe("#5419 PI_LENS_SKIP_WARM_CACHE flips only on its literal", () => {
+	it.each(RAW_VALUES)(
+		"PI_LENS_SKIP_WARM_CACHE reads %s as the contract says",
+		(_label, raw) => {
+			const skipped =
+				warmSkipReason({
+					env: { PI_LENS_SKIP_WARM_CACHE: raw },
+					distEntryExists: true,
+					jitiResolvable: true,
+				}) !== null;
+			expect(skipped).toBe(raw === "1");
+		},
+	);
 });
 
 describe("#5419 the read-guard snapshot-validation log switch flips only on 0", () => {

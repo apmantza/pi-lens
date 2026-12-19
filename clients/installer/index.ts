@@ -71,6 +71,7 @@ import {
 	MAX_TIMER_DELAY_MS,
 	positiveIntEnv,
 	testNpmScriptOverride,
+	testOnlyEnv,
 } from "../env-utils.js";
 import {
 	isFullyQualified,
@@ -415,7 +416,7 @@ const DEBUG =
 
 /** Test-only platform seam for Windows resource-layout coverage on Linux CI. */
 function installerPlatform(): NodeJS.Platform {
-	const override = process.env.PI_LENS_TEST_PLATFORM;
+	const override = testOnlyEnv("PI_LENS_TEST_PLATFORM");
 	if (override === "win32" || override === "linux") {
 		return override;
 	}

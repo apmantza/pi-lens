@@ -54,6 +54,7 @@ import { recordDegradationOnce } from "../degradation-ledger.js";
 import { commitDurableStoreAsync } from "../durable-store.js";
 import {
 	isTestMode,
+	testOnlyEnv,
 	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
 	positiveIntEnv,
@@ -1150,10 +1151,8 @@ export type OpengrepPackRefreshOutcome =
 
 /** `PI_LENS_TEST_OPENGREP_PACK_URL` is honoured only in test mode. */
 function opengrepPackUrl(): string | undefined {
-	if (isTestMode()) {
-		// A unit test never reaches semgrep.dev: no override, no fetch.
-		return process.env.PI_LENS_TEST_OPENGREP_PACK_URL;
-	}
+	// A unit test never reaches semgrep.dev: no override, no fetch.
+	if (isTestMode()) return testOnlyEnv("PI_LENS_TEST_OPENGREP_PACK_URL");
 	return OPENGREP_REGISTRY_PACK_URL;
 }
 

@@ -262,8 +262,7 @@ export function warmableEntries(entries) {
  * @returns {string | null} skip reason, or null to proceed
  */
 export function warmSkipReason({ env, distEntryExists, jitiResolvable }) {
-	const optOut = env.PI_LENS_SKIP_WARM_CACHE;
-	if (typeof optOut === "string" && optOut.length > 0) {
+	if (env.PI_LENS_SKIP_WARM_CACHE === "1") {
 		return "PI_LENS_SKIP_WARM_CACHE is set";
 	}
 	if (!distEntryExists) {
