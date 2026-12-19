@@ -3,4 +3,4 @@ section: Fixed
 audience: internal
 ---
 
-- Register the 13 misclassified production tree-scanner ratchets in the pre-push selector and drop their false exemptions. (refs #5928)
+- Register the 23 misclassified production tree-scanner ratchets in the pre-push selector, drop their false exemptions, and arm it for commands/, i18n.ts, and extension-build-guard.mjs changes. (refs #5928)
