@@ -865,6 +865,19 @@ describe.each(["sync", "async"] as const)(
 			expect(absentHook).not.toHaveBeenCalled();
 		});
 
+		it("returns the locked prior value from a skip whose merge mutates its draft", async () => {
+			const p = path.join(tmpDir, "skip-mutated-draft.json");
+			fs.writeFileSync(p, '{"n":1}');
+			const outcome = await run(p, {
+				merge: (current) => {
+					current.n = 42;
+					return stores.DURABLE_STORE_SKIP;
+				},
+			});
+			expect(outcome).toEqual({ kind: "skipped", current: { n: 1 } });
+			expect(fs.readFileSync(p, "utf8")).toBe('{"n":1}');
+		});
+
 		it("deletes an existing file and treats an absent delete as satisfied, never running the hook", async () => {
 			const existing = path.join(tmpDir, "delete-existing.json");
 			fs.writeFileSync(existing, '{"n":3}');
@@ -1204,6 +1217,113 @@ describe("durable-store recovery records truthfully (GimxV)", () => {
 			expect(fs.readFileSync(failPath, "utf8")).toBe("{bad");
 			expect(await sinkRows()).toEqual([
 				expect.objectContaining({ outcome: "repair-not-published" }),
+			]);
+		});
+	});
+
+	it("records repair-not-published then repaired once each when a skip precedes a repair", async () => {
+		await withSink(async () => {
+			const p = path.join(tmpDir, "recover-skip-then-repair.json");
+			fs.writeFileSync(p, "{bad");
+			const base = {
+				path: p,
+				shape: recShape({ recoverFaults: ["unparseable"] }),
+				serialize: (value: Rec) => JSON.stringify(value),
+				waitMs: 25,
+				retryMs: 5,
+				timeoutMessage: "lock",
+			};
+			const skip = () =>
+				commitDurableStore({
+					...base,
+					merge: () => stores.DURABLE_STORE_SKIP,
+				});
+			expect(skip()).toEqual({ kind: "skipped", current: {} });
+			expect(skip()).toEqual({ kind: "skipped", current: {} });
+			expect(fs.readFileSync(p, "utf8")).toBe("{bad");
+			expect(
+				commitDurableStore({
+					...base,
+					merge: (current: Rec) => ({ n: (current.n ?? 0) + 1 }),
+				}),
+			).toEqual({ kind: "written", value: { n: 1 } });
+			expect(fs.readFileSync(p, "utf8")).toBe('{"n":1}');
+			expect(await sinkRows()).toEqual([
+				expect.objectContaining({
+					fault: "unparseable",
+					outcome: "repair-not-published",
+				}),
+				expect.objectContaining({
+					fault: "unparseable",
+					outcome: "repaired",
+				}),
+			]);
+		});
+	});
+
+	it("records refused then repaired once each when a lookup precedes a repair", async () => {
+		await withSink(async () => {
+			const p = path.join(tmpDir, "recover-lookup-then-repair.json");
+			fs.writeFileSync(p, "{bad");
+			const shape = recShape({ recoverFaults: ["unparseable"] });
+			expect(stores.readDurableStore(p, shape)).toEqual({});
+			expect(fs.readFileSync(p, "utf8")).toBe("{bad");
+			expect(
+				commitDurableStore({
+					path: p,
+					shape,
+					merge: (current: Rec) => ({ n: (current.n ?? 0) + 1 }),
+					serialize: (value: Rec) => JSON.stringify(value),
+					waitMs: 25,
+					retryMs: 5,
+					timeoutMessage: "lock",
+				}),
+			).toEqual({ kind: "written", value: { n: 1 } });
+			expect(fs.readFileSync(p, "utf8")).toBe('{"n":1}');
+			expect(await sinkRows()).toEqual([
+				expect.objectContaining({
+					fault: "unparseable",
+					outcome: "refused",
+				}),
+				expect.objectContaining({
+					fault: "unparseable",
+					outcome: "repaired",
+				}),
+			]);
+		});
+	});
+
+	it("records repair-not-published and keeps the read error when a certified fault's empty() throws", async () => {
+		await withSink(async () => {
+			const p = path.join(tmpDir, "recover-empty-throws.json");
+			fs.writeFileSync(p, "{bad");
+			const boom = new Error("empty boom");
+			const outcome = commitDurableStore({
+				path: p,
+				shape: recShape({
+					recoverFaults: ["unparseable"],
+					empty: () => {
+						throw boom;
+					},
+				}),
+				merge: (current: Rec) => ({ n: (current.n ?? 0) + 1 }),
+				serialize: (value: Rec) => JSON.stringify(value),
+				waitMs: 25,
+				retryMs: 5,
+				timeoutMessage: "lock",
+			});
+			expect(outcome).toEqual({
+				kind: "failed",
+				phase: "read",
+				error: boom,
+				dataPublished: false,
+			});
+			expect(fs.readFileSync(p, "utf8")).toBe("{bad");
+			expect(await sinkRows()).toEqual([
+				expect.objectContaining({
+					fault: "unparseable",
+					outcome: "repair-not-published",
+				}),
 			]);
 		});
 	});

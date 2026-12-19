@@ -315,8 +315,8 @@ export function commitDurableStore<T>(
 					err instanceof DurableStoreUnreadableError &&
 					options.shape.recoverFaults?.includes(err.fault)
 				) {
-					current = options.shape.empty();
 					recovered = { fault: err.fault, cause: err.cause };
+					current = options.shape.empty();
 				} else if (err instanceof DurableStoreUnreadableError) {
 					recordOwnJsonFault(
 						options.path,
@@ -329,9 +329,12 @@ export function commitDurableStore<T>(
 				} else throw err;
 			}
 		} catch (error) {
-			// none: the failure is carried in the explicit commit outcome
+			// none: the read error is carried; a started recovery records its own outcome
+			if (recovered)
+				recordRecoveryOutcome(options.path, recovered, "repair-not-published");
 			return { kind: "failed", phase: "read", error, dataPublished: false };
 		}
+		const prior = structuredClone(current);
 		let merged: DurableStoreMergeResult<T>;
 		try {
 			merged = options.merge(current);
@@ -344,7 +347,7 @@ export function commitDurableStore<T>(
 		if (merged === DURABLE_STORE_SKIP) {
 			if (recovered)
 				recordRecoveryOutcome(options.path, recovered, "repair-not-published");
-			return { kind: "skipped", current };
+			return { kind: "skipped", current: prior };
 		}
 		if (merged === DURABLE_STORE_DELETE) {
 			try {
@@ -461,6 +464,7 @@ export async function commitDurableStoreAsync<T>(
 			// none: the failure is carried in the explicit commit outcome
 			return { kind: "refused", error };
 		}
+		const prior = structuredClone(current);
 		let merged: DurableStoreMergeResult<T>;
 		try {
 			merged = options.merge(current);
@@ -468,7 +472,8 @@ export async function commitDurableStoreAsync<T>(
 			// none: the failure is carried in the explicit commit outcome
 			return { kind: "failed", phase: "merge", error, dataPublished: false };
 		}
-		if (merged === DURABLE_STORE_SKIP) return { kind: "skipped", current };
+		if (merged === DURABLE_STORE_SKIP)
+			return { kind: "skipped", current: prior };
 		if (merged === DURABLE_STORE_DELETE) {
 			try {
 				await fsp.rm(options.path, { force: true });

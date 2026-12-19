@@ -215,7 +215,10 @@ export type OwnJsonFaultOutcome =
 
 /**
  * Record one `own-store-unreadable` row for `file` per session (the ledger's
- * once-key is the kind plus the path). `consequence` says what the caller does
+ * once-key is the kind plus the subject). A refusal keeps the file path as its
+ * subject; a recovery outcome names `<file>:<outcome>` so a later repair is
+ * recorded once beside the earlier refusal or repair-not-published row rather
+ * than being swallowed by its once-key. `consequence` says what the caller does
  * with the fault, so the row tells a reader what stopped working. Exported for
  * a caller that serves a cached fault without reading the file again.
  */
@@ -228,7 +231,7 @@ export function recordOwnJsonFault(
 ): void {
 	recordDegradationOnce({
 		kind: "own-store-unreadable",
-		subject: file,
+		subject: outcome && outcome !== "refused" ? `${file}:${outcome}` : file,
 		reason: `${fault} (${faultDetail(cause)}): ${consequence}`,
 		metadata: outcome ? { fault, outcome } : { fault },
 	});
