@@ -74,6 +74,7 @@ import {
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
+	createBoundedPullSender,
 	createPullProbe,
 	DECLARED,
 	driveFileOperationProbes,
@@ -92,7 +93,6 @@ import {
 	saveKind,
 	sendPlan,
 	serverFlags,
-	sendPullWithinBound,
 	setConformanceIdleEvictEnv,
 	serverRuleRows,
 	settleWithin,
@@ -567,16 +567,11 @@ async function probeFixture(fx, entry, bound) {
 					wireRow(record, { t0: 0, workspaceUri }),
 				),
 			messages: pullMessages,
-			sendPull: async (pullUri) => {
-				await sendPullWithinBound({
-					checkpoint: bound.checkpoint,
-					sendRequest: () =>
-						connection.sendRequest("textDocument/diagnostic", {
-							textDocument: { uri: pullUri },
-						}),
-					ms: PULL_MS,
-				});
-			},
+			sendPull: createBoundedPullSender({
+				connection,
+				checkpoint: bound.checkpoint,
+				ms: PULL_MS,
+			}),
 		});
 		const incremental = syncKind(declared) === "incremental";
 		const save = (text) =>

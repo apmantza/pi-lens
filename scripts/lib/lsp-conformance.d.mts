@@ -49,6 +49,8 @@ export interface WireRow {
 	dir: "send" | "recv";
 	kind: string;
 	envelope?: "request" | "notification" | "response" | "malformed";
+	/** #6347 R13: explicit artifact truncation marker for the bounded bypass. */
+	overflow?: "request" | "malformed";
 	refreshOccurrence?: number;
 	method?: string;
 	id?: number | string;
@@ -673,6 +675,13 @@ export function sendPullWithinBound(input: {
 	sendRequest: () => Promise<unknown>;
 	ms: number;
 }): Promise<void>;
+export function createBoundedPullSender(input: {
+	connection: {
+		sendRequest: (method: string, params: unknown) => Promise<unknown>;
+	};
+	checkpoint: () => void;
+	ms: number;
+}): (uri: string) => Promise<void>;
 export function settleWithin(
 	promise: Promise<unknown>,
 	ms: number,

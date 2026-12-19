@@ -188,6 +188,12 @@ function boundedResultId(value) {
 /** Wire rows no probe reads, kept per server in the artifact. */
 const MAX_OTHER_WIRE_ROWS = 200;
 
+/** Incoming request rows kept per server beyond the recognized evidence. */
+const MAX_REQUEST_WIRE_ROWS = 200;
+
+/** Malformed rows kept per server as rejection evidence. */
+const MAX_MALFORMED_WIRE_ROWS = 200;
+
 /** A nonnegative integer LSP Position coordinate (#6247 S3). */
 const isNonNegativeInt = (value) =>
 	typeof value === "number" && Number.isInteger(value) && value >= 0;
@@ -3605,8 +3611,6 @@ export function artifactRows(rows, uri, also = []) {
 	// sends a fixed handful, and CANCEL_REQUEST reads any of them (the
 	// executeCommand replies included) as the server still answering.
 	const read = (r) =>
-		r.envelope === "malformed" ||
-		r.kind === "request" ||
 		uris.has(r.uri) ||
 		(r.dir === "send" && r.kind !== "response") ||
 		(r.dir === "send" && r.kind === "response") ||
@@ -3627,9 +3631,40 @@ export function artifactRows(rows, uri, also = []) {
 	const kept = [];
 	let others = 0;
 	let omitted = 0;
+	let requests = 0;
+	let malformed = 0;
+	let truncated;
 	for (const row of rows) {
-		if (read(row)) kept.push(row);
-		else if (others < MAX_OTHER_WIRE_ROWS) {
+		if (truncated) {
+			omitted += 1;
+			continue;
+		}
+		if (read(row)) {
+			kept.push(row);
+			continue;
+		}
+		if (row.kind === "request" || row.envelope === "malformed") {
+			const kind = row.kind === "request" ? "request" : "malformed";
+			const limit =
+				kind === "request" ? MAX_REQUEST_WIRE_ROWS : MAX_MALFORMED_WIRE_ROWS;
+			const used = kind === "request" ? requests : malformed;
+			if (used >= limit) {
+				truncated = kind;
+				kept.push({
+					t: row.t,
+					dir: row.dir,
+					kind: row.kind,
+					envelope: "malformed",
+					overflow: kind,
+				});
+				continue;
+			}
+			if (kind === "request") requests += 1;
+			else malformed += 1;
+			kept.push(row);
+			continue;
+		}
+		if (others < MAX_OTHER_WIRE_ROWS) {
 			others += 1;
 			kept.push(row);
 		} else omitted += 1;
@@ -6109,10 +6144,21 @@ export function clientRuleRows(rules, servers = {}) {
  */
 export function clientRuleCells(rules, input) {
 	const ctx = probeContext(input);
+	const truncated = (input.rows ?? []).some((r) => r.overflow !== undefined);
 	return Object.fromEntries(
 		rules
 			.filter((rule) => rule.probe !== "pending" && PROBES[rule.probe])
-			.map((rule) => [rule.id, PROBES[rule.probe](input.rows ?? [], ctx)])
+			.map((rule) =>
+				truncated
+					? [
+							rule.id,
+							{
+								cell: "inconclusive",
+								raw: { reason: "the artifact wire capture was truncated" },
+							},
+						]
+					: [rule.id, PROBES[rule.probe](input.rows ?? [], ctx)],
+			)
 			.map(([id, { cell, raw }]) => [id, { cell, raw }]),
 	);
 }
@@ -6370,7 +6416,13 @@ export function serverRuleRows(rules, input) {
 		const declared = deviationFor?.(rule.id);
 		let entry;
 		if (rule.probe === "pending") entry = { probe: "pending", cell: "pending" };
-		else if (interrupted) {
+		else if (rows?.some((r) => r.overflow !== undefined)) {
+			entry = {
+				probe: rule.probe,
+				cell: "inconclusive",
+				raw: { reason: "the artifact wire capture was truncated" },
+			};
+		} else if (interrupted) {
 			entry = {
 				probe: rule.probe,
 				cell: "inconclusive",
@@ -6988,6 +7040,27 @@ export async function sendPullWithinBound({ checkpoint, sendRequest, ms }) {
 		ms,
 	);
 	checkpoint();
+}
+
+/**
+ * The production pull sender: one bounded diagnostic pull through the
+ * connection, with the server-bound checkpoint before sending and after the
+ * wait.
+ *
+ * @param {{ connection: { sendRequest: (method: string, params: unknown) => Promise<unknown> },
+ *   checkpoint: () => void, ms: number }} input
+ */
+export function createBoundedPullSender({ connection, checkpoint, ms }) {
+	return async (pullUri) => {
+		await sendPullWithinBound({
+			checkpoint,
+			sendRequest: () =>
+				connection.sendRequest("textDocument/diagnostic", {
+					textDocument: { uri: pullUri },
+				}),
+			ms,
+		});
+	};
 }
 
 /**

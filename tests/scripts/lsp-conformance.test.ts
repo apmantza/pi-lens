@@ -9679,6 +9679,53 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		);
 	});
 
+	it("R13 bounds request and malformed artifacts and fails a truncated capture closed", () => {
+		const request = (i: number): WireRow => ({
+			t: i,
+			dir: "recv",
+			kind: "request",
+			envelope: "request",
+			id: 1000 + i,
+			method: "custom/unrelated",
+		});
+		const malformedRow = (i: number): WireRow => ({
+			t: i,
+			dir: "recv",
+			kind: "notification",
+			envelope: "malformed",
+			method: "custom/bad",
+		});
+		for (const [kind, filler] of [
+			["request", request],
+			["malformed", malformedRow],
+		] as const) {
+			const padded = [
+				...wireInitialize(),
+				...Array.from({ length: 500 }, (_, i) => filler(i)),
+				wireSend(300, "didOpen", 1),
+				wireSend(301, "didChange", 2),
+				wirePullReq(302, 1),
+				wirePullFull(303, 1, [[1, 0]]),
+				wireSend(304, "didClose"),
+			];
+			const kept = artifactRows(padded, DOC);
+			expect(kept.omitted, kind).toBeGreaterThan(0);
+			expect(kept.rows.length, kind).toBeLessThan(padded.length);
+			expect(
+				kept.rows.some((r) => r.overflow === kind),
+				kind,
+			).toBe(true);
+			const row = serverRuleRows(rules, {
+				rows: kept.rows,
+				uri: DOC,
+			});
+			for (const rule of SPEC_RULES) {
+				if ((rule.probe as string) === "pending") continue;
+				expect(row[rule.id].cell, `${kind} ${rule.id}`).toBe("inconclusive");
+			}
+		}
+	});
+
 	it("R12 GJ5YL repulls a refresh that arrives during an in-flight repull and tags it", async () => {
 		const sourceRows: WireRow[] = [wireRefresh(1, 9)];
 		const records: Array<{
@@ -9785,15 +9832,46 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			"per-server bound passed",
 		);
 		expect(sent).toHaveLength(1);
-		const repoRoot = path.resolve(import.meta.dirname, "..", "..");
-		const source = fs.readFileSync(
-			path.join(repoRoot, "scripts", "probe-lsp-conformance.mjs"),
-			"utf8",
+		const createSender = (
+			lspConformance as unknown as {
+				createBoundedPullSender?: (input: {
+					connection: {
+						sendRequest: (method: string, params: unknown) => Promise<unknown>;
+					};
+					checkpoint: () => void;
+					ms: number;
+				}) => (uri: string) => Promise<void>;
+			}
+		).createBoundedPullSender;
+		expect(createSender, "createBoundedPullSender export").toBeTypeOf(
+			"function",
 		);
-		expect(source).toMatch(/sendPullWithinBound\(/);
-		expect(source).toMatch(/checkpoint:\s*bound\.checkpoint/);
-		expect(source).toMatch(/if \(e instanceof ProbeAborted\) return;/);
-		expect(source).toMatch(/entry\.timedOut = true;/);
+		const sentCalls: Array<{ method: string; params: unknown }> = [];
+		const connection = {
+			sendRequest: (method: string, params: unknown) => {
+				sentCalls.push({ method, params });
+				return Promise.resolve({ kind: "full", items: [] });
+			},
+		};
+		let sendAborted = true;
+		const sendCheckpoint = () => {
+			if (sendAborted) throw new Error("per-server bound passed");
+		};
+		const sender = createSender!({
+			connection,
+			checkpoint: sendCheckpoint,
+			ms: 60_000,
+		});
+		await expect(sender(DOC)).rejects.toThrow("per-server bound passed");
+		expect(sentCalls).toHaveLength(0);
+		sendAborted = false;
+		await sender(DOC);
+		expect(sentCalls).toEqual([
+			{
+				method: "textDocument/diagnostic",
+				params: { textDocument: { uri: DOC } },
+			},
+		]);
 	});
 
 	it("R12 GJ5YO accepts an unchanged report with a new resultId and retains its set", () => {
@@ -9867,6 +9945,45 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				capabilities: PULL_CAPS,
 			}).cell,
 		).toBe("yes");
+	});
+
+	it("R12 GJ5YO keeps the nonempty set through an advancing token in the save window", () => {
+		const rows: WireRow[] = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1, [[1, 0]]),
+			wireSend(100, "didChange", 2),
+			wirePullReq(110, 2, "r1"),
+			wirePullFull(111, 2, [[1, 0]]),
+			wireSend(200, "didChange", 3),
+			wirePullReq(210, 3, "r1"),
+			wirePullFull(211, 3, [[1, 0]]),
+			wireSend(300, "didChange", 4),
+			wirePullReq(310, 4, "r1"),
+			recordRow(311, "receive-response", {
+				id: 4,
+				result: { kind: "unchanged", resultId: "r2" },
+			}),
+			wireSend(400, "didChange", 5),
+			wirePullReq(410, 5, "r2"),
+			wireSend(500, "didSave"),
+			wirePullReq(510, 12, "r2"),
+			wirePullFull(511, 12, [[1, 0]]),
+			wireSend(600, "didChange", 6),
+			wirePullReq(610, 13),
+			wirePullFull(611, 13),
+			wireSend(700, "didClose"),
+		];
+		const cell = classifySaveChangesAnswer(rows, {
+			uri: DOC,
+			capabilities: PULL_CAPS,
+			resendVersion: 5,
+		});
+		expect(cell).toMatchObject({
+			cell: "yes",
+			raw: { changeAnswered: true, savePublishes: 0, confirmed: true },
+		});
 	});
 
 	it("R12 GJ5YO keeps an unchanged report without a bounded resultId invalid", () => {
@@ -10005,9 +10122,18 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			recordRow(t, "receive-request", {
 				method,
 				id,
-				params: {
-					registrations: [{ id: "pull-1", method: "textDocument/diagnostic" }],
-				},
+				params:
+					method === "client/unregisterCapability"
+						? {
+								unregisterations: [
+									{ id: "pull-1", method: "textDocument/diagnostic" },
+								],
+							}
+						: {
+								registrations: [
+									{ id: "pull-1", method: "textDocument/diagnostic" },
+								],
+							},
 			});
 		const registrationReply = (t: number, id: number): WireRow =>
 			recordRow(t, "send-response", { id, result: null });
@@ -10031,11 +10157,11 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			wirePullReq(110, 7, undefined, watchedUri),
 			...(reply ? [reply] : []),
 			push(120, watchedUri),
-			registrationRow(150, 21, "client/unregisterCapability"),
-			registrationReply(151, 21),
 			notice(200, 2),
 			...(after ?? []),
 			push(210, watchedUri),
+			registrationRow(250, 21, "client/unregisterCapability"),
+			registrationReply(251, 21),
 			wireSend(300, "didClose", undefined, watchedUri),
 		];
 		const cellOf = (rows: WireRow[]) =>
