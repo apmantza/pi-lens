@@ -83,7 +83,7 @@ function runtimeFiles(): string[] {
 			if (fs.existsSync(path.join(ROOT, e))) out.push(path.join(ROOT, e));
 		} else if (fs.existsSync(path.join(ROOT, e.slice(0, i))))
 			out.push(
-				...listSourceFiles(path.join(ROOT, e.slice(0, i)), {
+				...listSourceFiles(path.join(ROOT, e.slice(0, i) || "clients"), {
 					extensions: [".ts"],
 					skipTests: true,
 				}),
