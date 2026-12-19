@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { assertNonEmptyScan, stripSource } from "../../../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../../../support/test-timeout-scale.js";
 
 const REPO = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -193,25 +194,33 @@ describe("run-outcome census (#6383)", () => {
 	);
 	const population = files.filter((rel) => !OWNER_FILES.has(rel));
 
-	it("scans a non-trivial population and keeps every admission live", () => {
-		assertNonEmptyScan("run-outcome census", population.length, 200);
-		for (const [rel, reason] of Object.entries(ADMITTED)) {
-			expect(files).toContain(rel);
-			expect(reason.length).toBeGreaterThan(12);
-		}
-	});
-
-	it("refuses a raw status-only ran-or-not branch outside the admitted files", () => {
-		const violations: string[] = [];
-		for (const rel of population) {
-			if (ADMITTED[rel]) continue;
-			const source = fs.readFileSync(path.join(REPO, rel), "utf8");
-			for (const hit of statusBranches(source)) {
-				violations.push(`${rel}:${hit.line}: ${hit.text}`);
+	it(
+		"scans a non-trivial population and keeps every admission live",
+		() => {
+			assertNonEmptyScan("run-outcome census", population.length, 200);
+			for (const [rel, reason] of Object.entries(ADMITTED)) {
+				expect(files).toContain(rel);
+				expect(reason.length).toBeGreaterThan(12);
 			}
-		}
-		expect(violations).toEqual([]);
-	});
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses a raw status-only ran-or-not branch outside the admitted files",
+		() => {
+			const violations: string[] = [];
+			for (const rel of population) {
+				if (ADMITTED[rel]) continue;
+				const source = fs.readFileSync(path.join(REPO, rel), "utf8");
+				for (const hit of statusBranches(source)) {
+					violations.push(`${rel}:${hit.line}: ${hit.text}`);
+				}
+			}
+			expect(violations).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("fails closed on an alias, an indirect call and a computed property", () => {
 		const plants = [
