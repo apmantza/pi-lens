@@ -259,7 +259,7 @@ function declarationFromCall({ callee, isSuite, stack, argNodes }) {
  * One parsed source file: its test and suite declarations, its module-scope
  * constants, its relative imports, and its file-level `vi.setConfig` budgets.
  */
-function indexSource(text, { scale }) {
+function indexSource(text, { scale, runnerTimeoutMs }) {
 	const root = parse("typescript", text).root();
 	const declarations = [];
 	const consts = new Map();
@@ -443,6 +443,7 @@ function indexSource(text, { scale }) {
 		nestedSetConfigs,
 		reassigned,
 		scale,
+		runnerTimeoutMs,
 	};
 }
 
@@ -491,8 +492,9 @@ const createFoldContext = () => ({ opened: new Set() });
  * / %` of folded values, a unary sign, an identifier bound to one folded
  * constant in the same file or one relative import, and `scaledTestTimeout(n)`
  * / `testTimeoutScale()` scaled by `scale` (and `fileTestTimeout(n)`, the same
- * scaled base floored at the project default). Anything else is `undefined`,
- * and the caller reports the row as unresolved rather than assuming a budget.
+ * scaled base floored at the run's runner timeout, the project default unless
+ * the run configured another). Anything else is `undefined`, and the caller
+ * reports the row as unresolved rather than assuming a budget.
  */
 function foldMs(node, table, depth, ctx = createFoldContext()) {
 	if (!node || depth > MAX_FOLD_DEPTH) return undefined;
@@ -575,8 +577,11 @@ function applyOperator(operator, left, right) {
 /**
  * `scaledTestTimeout(n)` / `testTimeoutScale()` / `fileTestTimeout(n)`, the
  * tree's scaled-budget forms. `fileTestTimeout` takes the max of the scaled
- * base and the runner-configured timeout; a unit run's runner timeout is the
- * project default, because `vitest.config.ts` sets none.
+ * base and the runner-configured timeout. A unit run's runner timeout is the
+ * project default because `vitest.config.ts` sets none; a mutation or
+ * diff-coverage run passes `--testTimeout 30000`, which the CLI carries as
+ * `--runner-timeout-ms`. A runner timeout of 0 disables the cap, so the fold
+ * resolves it to infinity rather than reporting every test against zero.
  */
 function foldScaleCall(node, table, depth, ctx) {
 	const callee = node.field("function")?.text() ?? "";
@@ -591,9 +596,12 @@ function foldScaleCall(node, table, depth, ctx) {
 	const base = foldMs(argNodes[0], table, depth + 1, ctx);
 	if (base === undefined) return undefined;
 	const scaled = base * table.scale;
-	return callee === "fileTestTimeout"
-		? Math.max(scaled, DEFAULT_TEST_TIMEOUT_MS)
-		: scaled;
+	if (callee !== "fileTestTimeout") return scaled;
+	const runnerFloor =
+		table.runnerTimeoutMs <= 0
+			? Number.POSITIVE_INFINITY
+			: table.runnerTimeoutMs;
+	return Math.max(scaled, runnerFloor);
 }
 
 function foldIdentifier(name, table, depth, ctx) {
@@ -623,7 +631,15 @@ function foldIdentifier(name, table, depth, ctx) {
  * A file's declarations plus the fold context: the file's own table and the
  * lazily parsed tables of its relative imports, keyed by resolved path.
  */
-export function indexTestFile(file, { scale = 1, readFile, tables } = {}) {
+export function indexTestFile(
+	file,
+	{
+		scale = 1,
+		runnerTimeoutMs = DEFAULT_TEST_TIMEOUT_MS,
+		readFile,
+		tables,
+	} = {},
+) {
 	const read =
 		readFile ??
 		((abs) => {
@@ -634,7 +650,7 @@ export function indexTestFile(file, { scale = 1, readFile, tables } = {}) {
 			}
 		});
 	const registry = tables ?? new Map();
-	return buildTable(file, { scale, read, registry });
+	return buildTable(file, { scale, runnerTimeoutMs, read, registry });
 }
 
 function resolveImportedPath(fromFile, specifier) {
@@ -655,7 +671,7 @@ function resolveImportedPath(fromFile, specifier) {
 	return undefined;
 }
 
-function buildTable(file, { scale, read, registry }) {
+function buildTable(file, { scale, runnerTimeoutMs, read, registry }) {
 	const key = path.resolve(file);
 	const cached = registry.get(key);
 	if (cached) return cached;
@@ -666,7 +682,7 @@ function buildTable(file, { scale, read, registry }) {
 	}
 	let indexed;
 	try {
-		indexed = indexSource(text, { scale });
+		indexed = indexSource(text, { scale, runnerTimeoutMs });
 	} catch {
 		registry.set(key, null);
 		return null;
@@ -924,6 +940,7 @@ export function assessReports({
 	root,
 	ratio = HEADROOM_RATIO,
 	scale = 1,
+	runnerTimeoutMs = DEFAULT_TEST_TIMEOUT_MS,
 	readFile,
 }) {
 	if (!Number.isFinite(ratio) || ratio <= 0 || ratio >= 1)
@@ -952,7 +969,12 @@ export function assessReports({
 			const tableFile = path.resolve(root, row.file);
 			const table =
 				tables.get(tableFile) ??
-				indexTestFile(tableFile, { scale, readFile, tables });
+				indexTestFile(tableFile, {
+					scale,
+					runnerTimeoutMs,
+					readFile,
+					tables,
+				});
 			const resolution = resolveCap(table, row);
 			// Counted before the ratio filter, so a test under the floor is visible
 			// as unmeasured instead of joining the passing population (r1 F4).

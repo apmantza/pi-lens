@@ -515,6 +515,108 @@ it("runs under the floored helper config", async () => {});
 		});
 	});
 
+	it("floors fileTestTimeout at the runner timeout when it is above the project default", () => {
+		const file = "tests/setconfig/file-helper-runner.test.ts";
+		source(
+			file,
+			`import { it, vi } from "vitest";
+import { fileTestTimeout } from "../../tests/support/test-timeout-scale.js";
+
+vi.setConfig({ testTimeout: fileTestTimeout(5_000) });
+
+it("runs under the runner's timeout", async () => {});
+`,
+		);
+		// The mutation and diff-coverage runners pass --testTimeout 30000.
+		expect(
+			fileDefaultMs(
+				indexTestFile(at(file), { scale: 1, runnerTimeoutMs: 30_000 }),
+			),
+		).toEqual({ ms: 30_000, reason: "file-setConfig" });
+		expect(
+			fileDefaultMs(
+				indexTestFile(at(file), { scale: 3, runnerTimeoutMs: 30_000 }),
+			),
+		).toEqual({ ms: 30_000, reason: "file-setConfig" });
+		// A runner timeout of 0 disables the cap; the fold resolves it to infinity.
+		expect(
+			fileDefaultMs(indexTestFile(at(file), { scale: 1, runnerTimeoutMs: 0 })),
+		).toEqual({ ms: Number.POSITIVE_INFINITY, reason: "file-setConfig" });
+	});
+
+	it("judges a report against the runner timeout its run declared", () => {
+		const file = "tests/setconfig/file-helper-runner-cli.test.ts";
+		source(
+			file,
+			`import { it, vi } from "vitest";
+import { fileTestTimeout } from "../../tests/support/test-timeout-scale.js";
+
+vi.setConfig({ testTimeout: fileTestTimeout(5_000) });
+
+it("runs under the runner's 30 s budget", async () => {});
+`,
+		);
+		const reportFile = report("reports/file-helper-runner-cli.json", file, [
+			{ title: "runs under the runner's 30 s budget", duration: 3_500 },
+		]);
+		const baseline = at("none-runner-cli.json");
+		const defaultRun = run([
+			"--report",
+			reportFile,
+			"--baseline",
+			baseline,
+			"--fail-on-new",
+		]);
+		expect(defaultRun.lines.join("\n")).toContain("70% of the 5000 ms cap");
+		expect(defaultRun.code).toBe(1);
+		const runnerRun = run([
+			"--report",
+			reportFile,
+			"--baseline",
+			baseline,
+			"--fail-on-new",
+			"--runner-timeout-ms",
+			"30000",
+		]);
+		expect(runnerRun.lines.join("\n")).not.toContain("70%");
+		expect(summary(runnerRun.lines)).toContain("1 tests read, 0 over 60%");
+		expect(runnerRun.code).toBe(0);
+		// A runner timeout of 0 disables the cap and is accepted, not rejected.
+		const disabledRun = run([
+			"--report",
+			reportFile,
+			"--baseline",
+			baseline,
+			"--fail-on-new",
+			"--runner-timeout-ms",
+			"0",
+		]);
+		expect(summary(disabledRun.lines)).toContain("1 tests read, 0 over 60%");
+		expect(disabledRun.code).toBe(0);
+	});
+
+	it("refuses a malformed runner timeout input", () => {
+		const reportFile = report(
+			"reports/runner-timeout-bad.json",
+			"tests/default/no-declaration.test.ts",
+			[{ title: "has no declared budget", duration: 1_000 }],
+		);
+		for (const value of ["-1", "abc"]) {
+			const { code, lines } = run([
+				"--report",
+				reportFile,
+				"--baseline",
+				at("none-runner-bad.json"),
+				"--runner-timeout-ms",
+				value,
+			]);
+			expect(code, value).toBe(2);
+			expect(lines.join("\n"), value).toContain(
+				`--runner-timeout-ms must be a non-negative number: ${String(Number(value))}`,
+			);
+		}
+	});
+
 	it("reports an unfolded cap against the file floor instead of assuming a budget", () => {
 		const reportFile = report(
 			"reports/unresolved.json",
