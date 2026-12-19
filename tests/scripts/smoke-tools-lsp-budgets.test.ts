@@ -10,6 +10,8 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import yaml from "../../clients/deps/js-yaml.js";
+import { createNdjsonLogger } from "../../clients/ndjson-logger.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 import {
 	applyBudgetBaseline,
 	budgetBaselineCitedIssues,
@@ -663,9 +665,14 @@ interface StubOpts {
 	landingCeilingMs?: number;
 	serverCeilingMs?: number;
 	hasHostBinary?: (cmd: string) => boolean;
+	trace?: { mode?: string; events: string[] };
 }
 
 async function runStubbedBudgets(opts: StubOpts) {
+	let wireTap: ((client: unknown, record: unknown) => void) | undefined;
+	const logDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-touch-trace-"));
+	const logPath = path.join(logDir, "latency.log");
+	const sink = createNdjsonLogger({ filePath: logPath, maxBytes: 1024 * 1024 });
 	const touchTexts: string[] = [];
 	let touchIndex = 0;
 	let capturedAbsFile = "";
@@ -678,6 +685,17 @@ async function runStubbedBudgets(opts: StubOpts) {
 			langs: opts.langs ?? [String(opts.fx.lang)],
 			verbose: false,
 			deps: {
+				setLspWireTap: (tap: typeof wireTap) => {
+					wireTap = tap;
+				},
+				latency: {
+					flushLatencyLog: async () => {
+						opts.trace?.events.push("flush");
+						await sink.flush();
+					},
+					getLatencyLogPath: () => logPath,
+					normalizeLoggedPath: (file: string) => file,
+				},
 				population: [opts.fx],
 				ensureTool: opts.ensureTool ?? vi.fn(async () => "/bin/tool"),
 				getInstallAttempt: opts.getInstallAttempt ?? vi.fn(() => undefined),
@@ -704,10 +722,95 @@ async function runStubbedBudgets(opts: StubOpts) {
 				}),
 				lsp: makeLspServiceDouble({
 					supportsLSP: () => true,
-					touchFile: vi.fn(async (_f: string, text: string) => {
-						touchTexts.push(text);
-						return opts.touches[touchIndex++];
-					}),
+					touchFile: vi.fn(
+						async (_f: string, text: string, options: { source: string }) => {
+							opts.trace?.events.push("touch");
+							if (opts.trace?.mode === "thrown")
+								throw new Error("probe touch rejected");
+							const sent = {
+								type: "send-notification",
+								message: {
+									method: "textDocument/didChange",
+									params: {
+										textDocument: {
+											uri: new URL(`file://${_f}`).href,
+											version: touchIndex + 1,
+										},
+									},
+								},
+							};
+							wireTap?.(
+								{ serverId: "stub", root: "/root-a" },
+								{ ...sent, type: "receive-notification" },
+							);
+							wireTap?.(
+								{ serverId: "stub", root: "/root-a" },
+								{
+									...sent,
+									message: {
+										...sent.message,
+										params: { textDocument: { uri: "file:///sibling" } },
+									},
+								},
+							);
+							for (
+								let i = 0;
+								i <
+								(opts.trace?.mode === "overflow"
+									? 128
+									: opts.trace?.mode === "boundary"
+										? 127
+										: 1);
+								i++
+							)
+								wireTap?.({ serverId: "stub", root: "/root-a" }, sent);
+							wireTap?.({ serverId: "stub", root: "/root-b" }, sent);
+							wireTap?.(
+								{ serverId: "stub", root: "/root-a" },
+								{ ...sent, message: { ...sent.message, method: "unrelated" } },
+							);
+							if (opts.trace?.mode !== "missing") {
+								const metadata = {
+									source: options.source,
+									diagnosticsTimedOut:
+										opts.trace?.mode === "bad-timeout"
+											? null
+											: opts.trace?.mode === "timeout",
+									notifyWriteTimedOut: false,
+									confirmation:
+										opts.trace?.mode === "bad-confirmation"
+											? "unexpected"
+											: opts.trace?.mode === "timeout"
+												? "inconclusive"
+												: "confirmed",
+									...(opts.trace?.mode !== "incomplete"
+										? { primaryAnswered: opts.trace?.mode !== "timeout" }
+										: {}),
+									...(opts.trace?.mode === "timeout"
+										? { inconclusiveReason: "diagnostics-wait" }
+										: {}),
+								};
+								const row = {
+									type: "phase",
+									phase: "lsp_touch_file",
+									filePath: _f,
+									pid: process.pid,
+									metadata,
+								};
+								sink.log({ ...row, filePath: `${_f}-sibling` });
+								sink.log({ ...row, pid: process.pid + 1 });
+								sink.log({ ...row, phase: "unrelated" });
+								sink.log({
+									...row,
+									metadata: { ...metadata, source: "other-touch" },
+								});
+								sink.log(row);
+								if (opts.trace?.mode === "duplicate") sink.log(row);
+							}
+							touchTexts.push(text);
+							return opts.touches[touchIndex++];
+						},
+					),
 					getAliveServerIds: () => ["stub"],
 					readCachedDiagnosticsForServers: vi.fn(
 						async () => opts.cached ?? new Map(),
@@ -736,6 +839,9 @@ async function runStubbedBudgets(opts: StubOpts) {
 			},
 		});
 	} finally {
+		await sink.flush();
+		expect(readNdjsonRows(logPath).skipped).toBe(0);
+		fs.rmSync(logDir, { recursive: true, force: true });
 		console.log = origLog;
 	}
 	return { failures, text: logs.join("\n"), touchTexts };
@@ -751,6 +857,131 @@ const MARKS_FX = {
 };
 const DIRTY = [{ message: "x", source: "Marksman" }];
 const confirmed = (diags: unknown[]) => ({ diags, confirmation: "confirmed" });
+
+describe("production touch correlation (#6175)", () => {
+	it.each(["php", "expert", "cmake", "dockerfile-official"])(
+		"flushes each %s touch and matches its own lsp_touch_file subject",
+		async (lang) => {
+			const events: string[] = [];
+			const { text, touchTexts } = await runStubbedBudgets({
+				fx: { ...MARKS_FX, lang },
+				touches: [
+					confirmed(DIRTY),
+					confirmed([]),
+					confirmed([]),
+					confirmed(DIRTY),
+				],
+				trace: { events },
+			});
+			expect(events).toEqual(
+				touchTexts.flatMap(() => ["flush", "touch", "flush"]),
+			);
+			const traces = text
+				.split("\n")
+				.filter((line) => line.startsWith("LSP_PRODUCTION_TRACE "))
+				.map((line) => JSON.parse(line.slice("LSP_PRODUCTION_TRACE ".length)));
+			expect(traces).toHaveLength(touchTexts.length);
+			expect(new Set(traces.map((row) => row.subject.source)).size).toBe(
+				touchTexts.length,
+			);
+			for (const row of traces) {
+				expect(row).toMatchObject({
+					evidence: "observed",
+					confirmation: "confirmed",
+					primaryAnswered: true,
+					diagnosticsTimedOut: false,
+					inconclusiveReason: null,
+					stage: "touch-return",
+				});
+				expect(row.wireSends).toHaveLength(2);
+				expect(
+					row.wireSends.map((send: { root: string }) => send.root),
+				).toEqual(["/root-a", "/root-b"]);
+				expect(row.wireSends[0]).toMatchObject({
+					serverId: "stub",
+					wireOrdinal: traces.indexOf(row) + 1,
+					method: "textDocument/didChange",
+				});
+				expect(row.wireSends[0]).not.toHaveProperty("evidenceOrdinal");
+			}
+		},
+	);
+	it("leaves other fixtures outside the trace population", async () => {
+		const events: string[] = [];
+		const { text, touchTexts } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			trace: { events },
+		});
+		expect(text).not.toContain("LSP_PRODUCTION_TRACE");
+		expect(events).toEqual(touchTexts.map(() => "touch"));
+	});
+	it("retains exactly 128 wire sends without truncating", async () => {
+		const { text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, lang: "php" },
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			trace: { mode: "boundary", events: [] },
+		});
+		const traces = text
+			.split("\n")
+			.filter((line) => line.startsWith("LSP_PRODUCTION_TRACE "))
+			.map((line) => JSON.parse(line.slice("LSP_PRODUCTION_TRACE ".length)));
+		expect(traces.length).toBeGreaterThan(0);
+		for (const row of traces) {
+			expect(row.evidence).toBe("observed");
+			expect(row.wireSends).toHaveLength(128);
+			expect(row.wireTruncated).toBe(false);
+		}
+	});
+	it.each([
+		"missing",
+		"duplicate",
+		"incomplete",
+		"overflow",
+		"bad-timeout",
+		"bad-confirmation",
+		"thrown",
+	])("keeps %s evidence inconclusive", async (mode) => {
+		const { text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, lang: "php" },
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			trace: { mode, events: [] },
+		});
+		expect(text).toContain('"evidence":"inconclusive"');
+		expect(text).not.toContain('"evidence":"observed"');
+		if (mode === "overflow") expect(text).toContain('"wireTruncated":true');
+	});
+	it("records the production timeout stage without changing its verdict", async () => {
+		const { text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, lang: "cmake" },
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			trace: { mode: "timeout", events: [] },
+		});
+		expect(text).toContain('"diagnosticsTimedOut":true');
+		expect(text).toContain('"stage":"diagnostics-wait"');
+		expect(text).toContain('"primaryAnswered":false');
+	});
+});
 
 describe("budget baseline gating through runLspBudgets", () => {
 	it("removing the baseline entry turns the marksman burn red", async () => {

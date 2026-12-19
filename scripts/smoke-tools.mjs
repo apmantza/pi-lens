@@ -94,6 +94,7 @@ import {
 	describeLastTouch,
 } from "./lib/lsp-cascade-smoke.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
+import { parseNdjsonEntries } from "./lib/latency-log-phases.mjs";
 import {
 	applyBudgetBaseline,
 	budgetBaselineCitedIssues,
@@ -5447,6 +5448,9 @@ export async function runLspBudgets({
 		pipCandidates: [],
 	};
 	let budgets;
+	let latency = deps?.latency;
+	let setLspWireTap = deps?.setLspWireTap;
+	let onWire;
 	if (!deps) {
 		const lspEntry = path.join(repoRoot, "dist", "clients", "lsp", "index.js");
 		if (!fs.existsSync(lspEntry)) {
@@ -5505,6 +5509,19 @@ export async function runLspBudgets({
 			).href
 		));
 		budgets = await loadProductionBudgets();
+		const logger = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "latency-logger.js"))
+				.href
+		);
+		const { normalizeLoggedPath } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "path-utils.js"))
+				.href
+		);
+		latency = { ...logger, normalizeLoggedPath };
+		({ setLspWireTap } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "lsp", "client.js"))
+				.href
+		));
 	}
 	const population = deps?.population ?? productionBudgetPopulation();
 	const selected = population.filter(
@@ -5514,6 +5531,7 @@ export async function runLspBudgets({
 		console.error(`No production-budget fixture matched: ${langs.join(", ")}`);
 		return 1;
 	}
+	setLspWireTap?.((client, record) => onWire?.(client, record));
 	const budgetSpec = deps?.budgetsFor ? null : budgets;
 	const elapsedQueue = deps?.elapsedSequence ? [...deps.elapsedSequence] : null;
 	const measure = async (fn) => {
@@ -5569,6 +5587,105 @@ export async function runLspBudgets({
 				tmpPrefix: "pi-lens-smoke-budgets-",
 				resolvedTools: undefined,
 			}));
+			// Measurement only: sources distinguish sequential touches even when
+			// another writer appends a late row inside this touch's sink window.
+			let touchNumber = 0;
+			// Fixture-local counters: one document and the clients acquired by its
+			// bounded touch sequence. These are wire ordinals, not evidence ids.
+			const wireOrdinals = new Map();
+			const touch = async (file, content, options) => {
+				if (
+					!["dockerfile-official", "cmake", "expert", "php"].includes(fx.lang)
+				)
+					return lsp.touchFile(file, content, options);
+				const source = `smoke-lsp-budgets:${fx.lang}:${++touchNumber}`;
+				const subject = {
+					pid: process.pid,
+					filePath: latency?.normalizeLoggedPath(file) ?? file,
+					source,
+				};
+				const wireSends = [];
+				let wireTruncated = false;
+				await latency?.flushLatencyLog();
+				onWire = (client, record) => {
+					const message = record?.message;
+					const doc = message?.params?.textDocument;
+					if (
+						record?.type !== "send-notification" ||
+						![
+							"textDocument/didOpen",
+							"textDocument/didChange",
+							"textDocument/didSave",
+						].includes(message?.method) ||
+						doc?.uri !== pathToFileURL(file).href
+					)
+						return;
+					const key = JSON.stringify([client.serverId, client.root, doc.uri]);
+					const wireOrdinal = (wireOrdinals.get(key) ?? 0) + 1;
+					wireOrdinals.set(key, wireOrdinal);
+					if (wireSends.length >= 128) {
+						wireTruncated = true;
+						return;
+					}
+					wireSends.push({
+						serverId: client.serverId,
+						root: client.root,
+						uri: doc.uri,
+						method: message.method,
+						version: doc.version ?? null,
+						wireOrdinal,
+					});
+				};
+				let result;
+				try {
+					result = await lsp.touchFile(file, content, { ...options, source });
+				} finally {
+					onWire = undefined;
+					await latency?.flushLatencyLog();
+					const logPath = latency?.getLatencyLogPath();
+					const own = parseNdjsonEntries(
+						logPath && fs.existsSync(logPath)
+							? fs.readFileSync(logPath, "utf8")
+							: "",
+					).filter(
+						(entry) =>
+							entry.phase === "lsp_touch_file" &&
+							entry.pid === subject.pid &&
+							entry.filePath === subject.filePath &&
+							entry.metadata?.source === subject.source,
+					);
+					const metadata = own.length === 1 ? own[0].metadata : undefined;
+					const complete =
+						!wireTruncated &&
+						typeof metadata?.diagnosticsTimedOut === "boolean" &&
+						typeof metadata?.primaryAnswered === "boolean" &&
+						["confirmed", "inconclusive", "partial"].includes(
+							metadata?.confirmation,
+						);
+					console.log(
+						`LSP_PRODUCTION_TRACE ${JSON.stringify({
+							fixture: fx.lang,
+							launch: fx.serverHint,
+							loadMode: "idle",
+							sampleConfig: "existing-budget-touches-v1",
+							subject,
+							wireSends,
+							wireTruncated,
+							evidence: complete ? "observed" : "inconclusive",
+							diagnosticsTimedOut: metadata?.diagnosticsTimedOut ?? null,
+							inconclusiveReason: metadata?.inconclusiveReason ?? null,
+							confirmation: metadata?.confirmation ?? null,
+							primaryAnswered: metadata?.primaryAnswered ?? null,
+							// This is the touch boundary, not a guessed internal wait winner.
+							stage:
+								metadata?.inconclusiveReason ??
+								(complete ? "touch-return" : null),
+							metadata: metadata ?? null,
+						})}`,
+					);
+				}
+				return result;
+			};
 			if (fx.setup) {
 				const setupResult = runFixtureSetup(fx.setup, workspace, verbose);
 				if (!setupResult.ok) {
@@ -5658,7 +5775,7 @@ export async function runLspBudgets({
 			// appears, so a cold spawn/rule-load cannot pose as a production red.
 			let warmDiags;
 			for (let attempt = 1; attempt <= AUX_TOUCH_ATTEMPTS; attempt++) {
-				const touched = await lsp.touchFile(absFile, dirtyText, warmOptions);
+				const touched = await touch(absFile, dirtyText, warmOptions);
 				warmDiags = touchAnsweredDiagnostics(touched, warmOptions, lsp);
 				if (warmDiags && foundIn(warmDiags, useAux)) break;
 				if (attempt < AUX_TOUCH_ATTEMPTS)
@@ -5749,11 +5866,7 @@ export async function runLspBudgets({
 				for (;;) {
 					landingAttempts += 1;
 					const touchStartedAt = Date.now();
-					const landed = await lsp.touchFile(
-						absFile,
-						fx.kit.cleanText,
-						warmOptions,
-					);
+					const landed = await touch(absFile, fx.kit.cleanText, warmOptions);
 					landingWallMs += Date.now() - touchStartedAt;
 					const landedDiags = touchAnsweredDiagnostics(
 						landed,
@@ -5796,7 +5909,7 @@ export async function runLspBudgets({
 					// a free settle per iteration. The verdict elapsed stays
 					// cumulative touch time.
 					let judged = await measure(() =>
-						lsp.touchFile(absFile, `${fx.kit.cleanText}\n`, prodOptions),
+						touch(absFile, `${fx.kit.cleanText}\n`, prodOptions),
 					);
 					let elapsedMs = judged.elapsedMs;
 					let wallMs = judged.elapsedMs;
@@ -5823,7 +5936,7 @@ export async function runLspBudgets({
 						wallMs += AUX_RETRY_SETTLE_MS;
 						if (wallMs >= cellCeilingMs) break;
 						judged = await measure(() =>
-							lsp.touchFile(absFile, `${fx.kit.cleanText}\n`, prodOptions),
+							touch(absFile, `${fx.kit.cleanText}\n`, prodOptions),
 						);
 						elapsedMs += judged.elapsedMs;
 						wallMs += judged.elapsedMs;
@@ -5854,9 +5967,7 @@ export async function runLspBudgets({
 				pushCeiling("edit");
 			} else {
 				await countedSleep(AUX_RETRY_SETTLE_MS);
-				let edit = await measure(() =>
-					lsp.touchFile(absFile, dirtyText, prodOptions),
-				);
+				let edit = await measure(() => touch(absFile, dirtyText, prodOptions));
 				editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
 				editFound = seededDiagnosticFound(editDiags, fx);
 				let editWallMs = edit.elapsedMs;
@@ -5870,7 +5981,7 @@ export async function runLspBudgets({
 					editWallMs += AUX_RETRY_SETTLE_MS;
 					if (editWallMs >= editCellCeilingMs) break;
 					const next = await measure(() =>
-						lsp.touchFile(absFile, dirtyText, prodOptions),
+						touch(absFile, dirtyText, prodOptions),
 					);
 					edit = {
 						value: next.value,
@@ -6035,7 +6146,7 @@ export async function runLspBudgets({
 				}
 				await countedSleep(AUX_RETRY_SETTLE_MS);
 				const auxTouch = await measure(() =>
-					lsp.touchFile(absFile, `${dirtyText}\n`, prodOptions),
+					touch(absFile, `${dirtyText}\n`, prodOptions),
 				);
 				const auxDiags = touchAnsweredDiagnostics(
 					auxTouch.value,
@@ -6062,9 +6173,11 @@ export async function runLspBudgets({
 				diags: 0,
 			});
 		} finally {
+			onWire = undefined;
 			cleanup?.();
 		}
 	}
+	setLspWireTap?.(undefined);
 	try {
 		await lsp.shutdown?.();
 	} catch {}
