@@ -20,11 +20,11 @@ import {
 	AstGrepRuleManager,
 	checkAstGrepRulesHealth,
 } from "../../clients/ast-grep-rule-manager.js";
+import { _resetRuleCorpusCycleFingerprintsForTests } from "../../clients/custom-rule-locations.js";
 import {
-	_resetRuleCorpusCycleFingerprintsForTests,
-	getUserRuleRoot,
-} from "../../clients/custom-rule-locations.js";
-import { getAstGrepRuleFingerprint } from "../../clients/sgconfig.js";
+	getAstGrepRuleFingerprint,
+	getAstGrepRuleSources,
+} from "../../clients/sgconfig.js";
 import {
 	beginTurnContext,
 	runWithTurnContext,
@@ -90,6 +90,22 @@ function writeYaml(dir: string, relPath: string, id = "fake"): void {
 	fsSync.writeFileSync(filePath, `id: ${id}\nmessage: ${id}\n`);
 }
 
+function sourceOf(
+	dir: string,
+	overrides: Partial<{
+		origin: "project" | "user" | "bundled";
+		tier: "primary" | "secondary";
+		exists: boolean;
+	}> = {},
+) {
+	return {
+		dir,
+		origin: overrides.origin ?? "bundled",
+		tier: overrides.tier ?? "primary",
+		exists: overrides.exists ?? fsSync.existsSync(dir),
+	} as const;
+}
+
 describe("checkAstGrepRulesHealth", () => {
 	it("refreshes descriptions at the next dispatch cycle after an edit or a removal", () => {
 		const machine = freshRuleDir();
@@ -106,7 +122,7 @@ describe("checkAstGrepRulesHealth", () => {
 			const file = path.join(machine, rel);
 			fsSync.writeFileSync(file, "id: live-description\nmessage: OLD\n");
 			const manager = new AstGrepRuleManager(
-				[process.cwd(), getUserRuleRoot()],
+				process.cwd(),
 				() => {},
 				() => getAstGrepRuleFingerprint(process.cwd()),
 			);
@@ -115,15 +131,9 @@ describe("checkAstGrepRulesHealth", () => {
 			).toBe("OLD");
 
 			fsSync.writeFileSync(file, "id: live-description\nmessage: NEW\n");
-			// Same cycle: the fingerprint is memoized, so the description is
-			// still the cycle's. Declared state-table row 17 — the ast-grep
-			// twin of the loader's row 8.
 			expect(
 				manager.loadRuleDescriptions().get("live-description")?.message,
 			).toBe("OLD");
-			// Next cycle: the shared fingerprint is recomputed and the manager
-			// re-reads. A same-size rewrite is caught here too, because the
-			// ast-grep fingerprint has always hashed content, not stat.
 			expect(
 				inNextCycle(
 					() => manager.loadRuleDescriptions().get("live-description")?.message,
@@ -142,88 +152,72 @@ describe("checkAstGrepRulesHealth", () => {
 		}
 	});
 
-	it("reports absent when ruleDir itself does not exist", () => {
-		const ruleDir = path.join(freshRuleDir(), "does-not-exist");
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({ status: "absent" });
+	it("reports absent when every source directory is missing", () => {
+		const dir = path.join(freshRuleDir(), "does-not-exist");
+		expect(checkAstGrepRulesHealth([sourceOf(dir)])).toEqual({
+			status: "absent",
+		});
+		expect(checkAstGrepRulesHealth([])).toEqual({ status: "absent" });
 	});
 
-	it("reports empty when ruleDir exists but none of the three candidates hold a .yml file", () => {
-		const ruleDir = freshRuleDir();
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({ status: "empty" });
+	it("reports empty when existing source directories hold no .yml file", () => {
+		const dir = freshRuleDir();
+		expect(checkAstGrepRulesHealth([sourceOf(dir)])).toEqual({
+			status: "empty",
+		});
 	});
 
-	it("reports healthy via the nested ast-grep-rules/rules candidate, matching loadRuleDescriptions", () => {
-		const ruleDir = freshRuleDir();
-		writeYaml(ruleDir, path.join("ast-grep-rules", "rules", "one.yml"), "one");
-		writeYaml(ruleDir, path.join("ast-grep-rules", "rules", "two.yml"), "two");
-
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({
+	it("counts every existing source directory, matching loadRuleDescriptions", () => {
+		const root = freshRuleDir();
+		writeYaml(
+			root,
+			path.join("rules", "ast-grep-rules", "rules", "one.yml"),
+			"one",
+		);
+		writeYaml(
+			root,
+			path.join("rules", "ast-grep-rules", "coderabbit", "rules", "two.yml"),
+			"two",
+		);
+		const sources = getAstGrepRuleSources(root).filter(
+			(source) => source.origin === "project" && source.exists,
+		);
+		expect(checkAstGrepRulesHealth(sources)).toEqual({
 			status: "healthy",
 			entryCount: 2,
 		});
-
-		// Cross-check: the REAL manager resolves the identical count from the
-		// SAME candidate — the health check must never disagree with it.
-		const manager = new AstGrepRuleManager(ruleDir, () => {});
-		expect(manager.loadRuleDescriptions().size).toBe(2);
+		const manager = new AstGrepRuleManager(root, () => {});
+		const loaded = manager.loadRuleDescriptions();
+		expect(loaded.has("one")).toBe(true);
+		expect(loaded.has("two")).toBe(true);
 	});
 
-	it("reports healthy via the flat rules/ candidate when ast-grep-rules/rules is absent", () => {
-		const ruleDir = freshRuleDir();
-		writeYaml(ruleDir, path.join("rules", "only.yml"));
-
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({
-			status: "healthy",
-			entryCount: 1,
-		});
+	it("skips a missing source directory and counts the remaining ones", () => {
+		const dir = freshRuleDir();
+		writeYaml(dir, "one.yml", "one");
+		const missing = path.join(dir, "missing");
+		expect(checkAstGrepRulesHealth([sourceOf(missing), sourceOf(dir)])).toEqual(
+			{ status: "healthy", entryCount: 1 },
+		);
 	});
 
-	it("reports empty (not absent) when the first EXISTING candidate holds no .yml, even though a later candidate would", () => {
-		// Mirrors loadRuleDescriptions's own "first existing wins" resolution:
-		// an empty ast-grep-rules/rules/ shadows a populated rules/ sibling.
-		const ruleDir = freshRuleDir();
-		fsSync.mkdirSync(path.join(ruleDir, "ast-grep-rules", "rules"), {
-			recursive: true,
-		});
-		writeYaml(ruleDir, path.join("rules", "shadowed.yml"));
-
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({ status: "empty" });
-
-		const manager = new AstGrepRuleManager(ruleDir, () => {});
-		expect(manager.loadRuleDescriptions().size).toBe(0);
+	it("reports empty (not absent) when existing sources hold no .yml, even beside a missing one", () => {
+		const dir = freshRuleDir();
+		const missing = path.join(dir, "missing");
+		expect(checkAstGrepRulesHealth([sourceOf(missing), sourceOf(dir)])).toEqual(
+			{ status: "empty" },
+		);
 	});
 
-	it("distinguishes an unreadable RESOLVED candidate (EACCES) from absent (ENOENT)", () => {
-		// ruleDir itself exists (the last, catch-all candidate), so the loop
-		// finds it and this exercises the readdirSync(rulesPath) branch.
-		const ruleDir = freshRuleDir();
+	it("distinguishes an unreadable source directory (EACCES) from absent (ENOENT)", () => {
+		const dir = freshRuleDir();
 		const error = Object.assign(new Error("permission denied"), {
 			code: "EACCES",
 		});
 		vi.mocked(fs.readdirSync).mockImplementationOnce(() => {
 			throw error;
 		});
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({
-			status: "unreadable",
-			fsErrorCode: "EACCES",
-		});
-	});
-
-	it("distinguishes an unreadable ruleDir ITSELF (EACCES) from absent (ENOENT), when no candidate is even visible", () => {
-		// A ruleDir that cannot be STATTED at all (EACCES on the directory)
-		// makes every fs.existsSync(candidate) check fail closed to `false`
-		// (Node's own contract), so the loop never finds a rulesPath — the
-		// `!rulesPath` branch must still tell this apart from a genuinely
-		// ABSENT ruleDir via a direct readdirSync(ruleDir) probe.
-		const ruleDir = freshRuleDir();
-		vi.mocked(fs.existsSync).mockReturnValue(false);
-		const error = Object.assign(new Error("permission denied"), {
-			code: "EACCES",
-		});
-		vi.mocked(fs.readdirSync).mockImplementationOnce(() => {
-			throw error;
-		});
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({
+		expect(checkAstGrepRulesHealth([sourceOf(dir)])).toEqual({
 			status: "unreadable",
 			fsErrorCode: "EACCES",
 		});

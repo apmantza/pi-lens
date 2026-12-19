@@ -226,7 +226,12 @@ describe("AstGrepClient constructor — bundled rules health wiring (#2636)", ()
 	it("checks the project rules/ directory exactly once (immune to it appearing mid-construction)", () => {
 		const tempDir = tempCwdWithoutRules();
 		cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(tempDir);
-		const projectRuleDir = path.join(tempDir, "rules");
+		const projectRuleDir = path.join(
+			tempDir,
+			"rules",
+			"ast-grep-rules",
+			"rules",
+		);
 		let projectDirChecks = 0;
 		vi.mocked(fsSync.existsSync).mockImplementation(((
 			candidate: Parameters<typeof actualFsRef.existsSync>[0],

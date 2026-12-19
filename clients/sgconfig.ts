@@ -21,6 +21,9 @@ export interface AstGrepRuleSource {
 	dir: string;
 	origin: "project" | "user" | "bundled";
 	tier: "primary" | "secondary";
+	/** Whether the candidate directory exists; health checks keep absent
+	 * candidates so they can distinguish absent from unreadable. */
+	exists: boolean;
 }
 
 interface RuleDocument {
@@ -65,7 +68,7 @@ export function getAstGrepRuleSources(
 ): AstGrepRuleSource[] {
 	const root = path.resolve(projectRoot || process.cwd());
 	const packageRoot = resolvePackagePath(import.meta.url);
-	const candidates: AstGrepRuleSource[] = [];
+	const candidates: Omit<AstGrepRuleSource, "exists">[] = [];
 
 	if (realpathOrResolve(root) !== realpathOrResolve(packageRoot)) {
 		candidates.push(
@@ -117,13 +120,14 @@ export function getAstGrepRuleSources(
 	);
 
 	const seen = new Set<string>();
-	return candidates.filter((source) => {
-		if (!fs.existsSync(source.dir)) return false;
+	const resolved: AstGrepRuleSource[] = [];
+	for (const source of candidates) {
 		const key = realpathOrResolve(source.dir);
-		if (seen.has(key)) return false;
+		if (seen.has(key)) continue;
 		seen.add(key);
-		return true;
-	});
+		resolved.push({ ...source, exists: fs.existsSync(source.dir) });
+	}
+	return resolved;
 }
 
 function findYamlFiles(dir: string): string[] {
@@ -265,7 +269,9 @@ export function getAstGrepRuleFingerprint(
 		root,
 		(fingerprintRoot) =>
 			sourceFingerprint(
-				getAstGrepRuleSources(fingerprintRoot).map(snapshotRuleSource),
+				getAstGrepRuleSources(fingerprintRoot)
+					.filter((source) => source.exists)
+					.map(snapshotRuleSource),
 			),
 		options.force,
 	);
@@ -345,7 +351,9 @@ export function resolveBaselineSgconfig(
 		return cached.path;
 	}
 
-	const sources = getAstGrepRuleSources(root).map(snapshotRuleSource);
+	const sources = getAstGrepRuleSources(root)
+		.filter((source) => source.exists)
+		.map(snapshotRuleSource);
 	if (sources.length === 0) return undefined;
 
 	const dir = path.join(scannerReportParentDir(), "pi-lens-ast-grep");

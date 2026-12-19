@@ -37,7 +37,8 @@ export function deriveRuleIdLanguageSuffixes(ruleRoot: string): Set<string> {
 }
 
 const bundledCodeRabbitRules = getAstGrepRuleSources().find(
-	(source) => source.origin === "bundled" && source.tier === "secondary",
+	(source) =>
+		source.exists && source.origin === "bundled" && source.tier === "secondary",
 );
 const RULE_ID_LANGUAGE_SUFFIXES = new Set(["js"]);
 if (bundledCodeRabbitRules) {

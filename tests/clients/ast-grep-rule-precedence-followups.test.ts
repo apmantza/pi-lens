@@ -272,7 +272,9 @@ describe(
 					pattern: "secondaryUnique($A)",
 				});
 
-				const sources = getAstGrepRuleSources(root);
+				const sources = getAstGrepRuleSources(root).filter(
+					(source) => source.exists,
+				);
 				expect(sources.map(({ origin, tier }) => `${origin}:${tier}`)).toEqual([
 					"project:primary",
 					"project:secondary",
