@@ -313,7 +313,11 @@ describe("#4535 slice 3: the settled sweep publishes what it finds", () => {
 		resetWorkspaceDiagnosticsCacheSession(0);
 		resetLSPService();
 		const service = makeLspServiceDouble({
-			getOpenDocumentPaths: () => [normalizeMapKey(path.join(tmp, "swept.ts"))],
+			// #6354 shuffle seed 424: this factory survives resetLSPService.
+			// Match production's workspace scope instead of leaking this file
+			// into a later session's tracked window.
+			getOpenDocumentPaths: (cwd: string) =>
+				cwd === tmp ? [normalizeMapKey(path.join(tmp, "swept.ts"))] : [],
 			getTrackedContent: () => ({ hash: "the-bytes-the-server-holds" }),
 			resyncHeldPrimaries: async (
 				paths: readonly string[],
