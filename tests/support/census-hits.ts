@@ -2,18 +2,21 @@
  * One fail-closed census seam for governance tests (slice 0 of the census
  * design, refs #6372).
  *
- * Known-good is ONLY a direct literal form a consumer names (for example a
- * decoded `process.env.NAME` read, or a call to an owner function through its
- * canonical import binding). The seam resolves no bindings, folds no
- * expressions, projects no destructuring, and walks no member chain: every
- * other form that touches a guarded root is a hit unless a line-anchored
- * admission row covers it. The seam keeps blanking, the one walk, escape
- * decoding through `cooked-literal.ts`, the guarded-root detector, admission
- * meta-guards, the vanished population record, and fail-closed verdict
+ * The seam owns candidate discovery: every decoded guarded lexical atom
+ * (identifiers, property identifiers, shorthand expression and pattern names,
+ * quoted keys, import/export names and decoded string/template tokens) and
+ * every declared structural candidate (unknown computed key, computed callee,
+ * layout construction, dynamic import) is a hit by default. A consumer supplies
+ * domain data and a positive `knownGood` proof; returning `"outside"` from that
+ * proof cannot discard a discovered candidate. Only complete local syntax
+ * proves known-good, and a line-anchored admission may cover an admittable hit.
+ * The seam resolves no bindings, imports, scopes, producers or values, and it
+ * keeps blanking, the one walk, cooked-literal decoding, admission meta-guards,
+ * the vanished population record, root deduplication and fail-closed verdict
  * validation.
  *
  * It is a consumer of `ast-census.ts` and adds no traversal of its own: every
- * classification reads the one `parseNodes` array and `field()` reads.
+ * classification reads the one `parseNodes` array and parent index.
  */
 
 import * as fs from "node:fs";
@@ -34,7 +37,7 @@ export type CensusRootClass = "owner" | "population" | "outside";
 /** What `stripSource` does with string and template literal contents. */
 export type CensusStringPolicy = "keep" | "blank";
 
-/** The three answers a census's `knownGood` classifier may return. */
+/** The three answers a census classifier or positive proof may return. */
 export type CensusVerdict =
 	| "outside"
 	| { knownGood: true; why: string }
@@ -44,7 +47,7 @@ export type CensusVerdict =
 export interface CensusAdmission {
 	/** Repo-relative posix path. */
 	file: string;
-	/** The engine-stamped hit form (`<escape:...>`, `status-branch`, ...). */
+	/** The engine-stamped hit form (`<computed:...>`, `status`, ...). */
 	name: string;
 	/** `enclosingDeclaration :: whitespace-collapsed blanked line`. */
 	anchor: string;
@@ -62,6 +65,8 @@ export interface CensusHit {
 	anchor: string;
 	/** The raw source line, trimmed, for the failure message. */
 	text: string;
+	/** A test-only env name no admission may cover. */
+	unadmittable?: boolean;
 }
 
 /** The seam's verdict for a population. */
@@ -73,36 +78,43 @@ export interface CensusResult {
 /** A member or subscript access's key decoded at the site, never through a binding. */
 export interface CensusProperty {
 	name?: string;
-	computed: boolean;
 	keyNode?: SgNode;
 	/** True only for a literal or substitution-free template spelled at the access site. */
 	decodedAtSite: boolean;
 }
 
-/**
- * The shallow, site-only helpers the seam hands a consumer's classifier.
- * Nothing here follows a binding, a chain, a call result, or a fold.
- */
+/** The shallow, site-only helpers the seam hands a consumer's positive proof. */
 export interface CensusView {
 	/** Decoded string literal or substitution-free template spelled at this node. */
 	string(node: SgNode): string | undefined;
 	/** Decoded property of a member/subscript access spelled with literal text at the site. */
 	property(node: SgNode): CensusProperty | undefined;
-	/** Argument nodes of a `call_expression`. */
-	arguments(node: SgNode): readonly SgNode[];
-	/** Callee node of a `call_expression`. */
-	callee(node: SgNode): SgNode | undefined;
+	/** First named child of a node, from the seam's parent index. */
+	firstNamed(node: SgNode): SgNode | undefined;
+	/** True when a template string carries a substitution. */
+	interpolated(node: SgNode): boolean;
+}
+
+/** The domain data and positive local-syntax proof a consumer supplies. */
+export interface CensusDomain {
+	/** True when a decoded lexical atom belongs to this census's guarded vocabulary. */
+	guarded(value: string): boolean;
+	/** True for a guarded atom no admission may cover (an env test-only name). */
+	forbidden?(value: string): boolean;
 	/**
-	 * True when `node` is an identifier bound by a direct `import` declaration
-	 * from `specifier` to `imported`, with no other local declaration of the
-	 * name in the file. The canonical import binding is the only known-good
-	 * owner-call form.
+	 * Positive local-syntax proof for a discovered candidate. Only a well-formed
+	 * `{ knownGood: true, why }` consumes it; `"outside"` means not proved and
+	 * leaves the default hit. A malformed return is an `<unresolved>` hit.
 	 */
-	importsDirectly(
-		node: SgNode | undefined,
-		imported: string,
-		specifier: string,
-	): boolean;
+	knownGood?(node: SgNode, view: CensusView): CensusVerdict;
+	/** Unknown computed keys: always hit, hit only in a guarded local expression, or never. */
+	computedKeys?: "always" | "guarded" | "never";
+	/** A `call_expression.function` that is a subscript expression hits. */
+	computedCallee?: boolean;
+	/** Interpolated templates and non-numeric `+` expressions hit. */
+	construction?: boolean;
+	/** Dynamic `import(...)` expressions hit. */
+	dynamicImport?: boolean;
 }
 
 export interface CensusHitOptions {
@@ -110,7 +122,7 @@ export interface CensusHitOptions {
 	extensions?: readonly string[];
 	strings?: CensusStringPolicy;
 	isGuardedRoot: (rel: string) => CensusRootClass;
-	knownGood: (node: SgNode, view: CensusView) => CensusVerdict;
+	domain: CensusDomain;
 	minPopulation?: number;
 	admissions?: readonly CensusAdmission[];
 	/** Base directory for repo-relative admission paths; defaults to cwd. */
@@ -120,7 +132,7 @@ export interface CensusHitOptions {
 export interface CensusSourceOptions {
 	strings?: CensusStringPolicy;
 	isGuardedRoot?: (rel: string) => CensusRootClass;
-	knownGood: (node: SgNode, view: CensusView) => CensusVerdict;
+	domain: CensusDomain;
 	admissions?: readonly CensusAdmission[];
 }
 
@@ -129,14 +141,17 @@ export const ADMISSION_REASON_FLOOR = 40;
 
 type Scanned = {
 	hits: CensusHit[];
+	problems: string[];
 	normalizedLines: Set<string>;
 };
 
-type ImportBinding = {
-	local: string;
-	imported: string;
-	specifier: string;
-};
+const IDENTIFIER_KINDS = new Set([
+	"identifier",
+	"property_identifier",
+	"shorthand_property_identifier",
+	"shorthand_property_identifier_pattern",
+	"type_identifier",
+]);
 
 function normalizeText(text: string): string {
 	return text.replace(/\s+/g, " ").trim();
@@ -167,159 +182,48 @@ function fieldNode(node: SgNode, name: string): SgNode | undefined {
 
 function createView(nodes: readonly SgNode[]): CensusView {
 	const kids = new Map<number, SgNode[]>();
-	const imports = new Map<string, ImportBinding>();
-	const shadowing = new Set<string>();
 	for (const node of nodes) {
 		const parent = node.parent();
-		if (parent) {
-			const list = kids.get(parent.id());
-			if (list) list.push(node);
-			else kids.set(parent.id(), [node]);
-		}
+		if (!parent) continue;
+		const list = kids.get(parent.id());
+		if (list) list.push(node);
+		else kids.set(parent.id(), [node]);
 	}
 	const namedKidsOf = (node: SgNode | null | undefined): SgNode[] =>
 		node ? (kids.get(node.id()) ?? []).filter((item) => item.isNamed()) : [];
-
+	const interpolated = (node: SgNode): boolean =>
+		node.kind() === "template_string" &&
+		namedKidsOf(node).some((part) => part.kind() === "template_substitution");
 	const siteString = (node: SgNode): string | undefined => {
 		const kind = node.kind();
-		if (kind === "string") return cookedString(node.text());
-		if (kind === "template_string") {
-			if (
-				namedKidsOf(node).some(
-					(part) => part.kind() === "template_substitution",
-				)
-			)
-				return undefined;
-			return cookedString(node.text());
-		}
-		return undefined;
+		if (kind !== "string" && kind !== "template_string") return undefined;
+		if (kind === "template_string" && interpolated(node)) return undefined;
+		return cookedString(node.text());
 	};
-
-	for (const node of nodes) {
-		const kind = node.kind();
-		if (kind === "import_statement") {
-			const sourceNode = fieldNode(node, "source");
-			const specifier = sourceNode
-				? cookedString(sourceNode.text())
-				: undefined;
-			if (specifier === undefined) continue;
-			for (const decl of namedKidsOf(node)) {
-				if (decl.kind() !== "import_clause") continue;
-				for (const clausePart of namedKidsOf(decl)) {
-					if (clausePart.kind() === "identifier") {
-						imports.set(cookedIdentifier(clausePart.text()), {
-							local: cookedIdentifier(clausePart.text()),
-							imported: "default",
-							specifier,
-						});
-					} else if (clausePart.kind() === "named_imports") {
-						for (const spec of namedKidsOf(clausePart)) {
-							if (spec.kind() !== "import_specifier") continue;
-							const importedNode = fieldNode(spec, "name");
-							const aliasNode = fieldNode(spec, "alias");
-							const imported = importedNode
-								? cookedIdentifier(importedNode.text())
-								: undefined;
-							const local = aliasNode ?? importedNode;
-							if (!imported || !local) continue;
-							const localName = cookedIdentifier(local.text());
-							imports.set(localName, {
-								local: localName,
-								imported,
-								specifier,
-							});
-						}
-					} else if (clausePart.kind() === "namespace_import") {
-						const local = namedKidsOf(clausePart).find(
-							(item) => item.kind() === "identifier",
-						);
-						if (!local) continue;
-						const localName = cookedIdentifier(local.text());
-						imports.set(localName, {
-							local: localName,
-							imported: "*",
-							specifier,
-						});
-					}
-				}
-			}
-			continue;
-		}
-		if (kind === "variable_declarator") {
-			const nameNode = fieldNode(node, "name");
-			if (nameNode?.kind() === "identifier")
-				shadowing.add(cookedIdentifier(nameNode.text()));
-			continue;
-		}
-		if (kind === "function_declaration" || kind === "class_declaration") {
-			const nameNode = fieldNode(node, "name");
-			if (nameNode) shadowing.add(cookedIdentifier(nameNode.text()));
-			continue;
-		}
-		if (kind === "required_parameter" || kind === "optional_parameter") {
-			const pattern = fieldNode(node, "pattern");
-			if (pattern?.kind() === "identifier")
-				shadowing.add(cookedIdentifier(pattern.text()));
-		}
-	}
-
 	const propertyOf = (node: SgNode): CensusProperty | undefined => {
 		const kind = node.kind();
 		if (kind === "member_expression") {
 			const propertyNode = fieldNode(node, "property");
-			const name = propertyNode
-				? cookedIdentifier(propertyNode.text())
-				: undefined;
 			return {
-				name,
-				computed: false,
+				name: propertyNode ? cookedIdentifier(propertyNode.text()) : undefined,
 				keyNode: propertyNode,
 				decodedAtSite: propertyNode?.kind() === "property_identifier",
 			};
 		}
-		if (kind === "subscript_expression") {
-			const indexNode = fieldNode(node, "index");
-			if (!indexNode) return { computed: true, decodedAtSite: false };
-			const atSite = siteString(indexNode);
-			if (atSite !== undefined)
-				return {
-					name: atSite,
-					computed: true,
-					keyNode: indexNode,
-					decodedAtSite: true,
-				};
-			return {
-				name: undefined,
-				computed: true,
-				keyNode: indexNode,
-				decodedAtSite: false,
-			};
-		}
-		return undefined;
+		if (kind !== "subscript_expression") return undefined;
+		const indexNode = fieldNode(node, "index");
+		const atSite = indexNode ? siteString(indexNode) : undefined;
+		return {
+			name: atSite,
+			keyNode: indexNode,
+			decodedAtSite: atSite !== undefined,
+		};
 	};
-
 	return {
 		string: siteString,
 		property: propertyOf,
-		arguments: (node) => {
-			if (node.kind() !== "call_expression") return [];
-			return namedKidsOf(fieldNode(node, "arguments"));
-		},
-		callee: (node) =>
-			node.kind() === "call_expression"
-				? fieldNode(node, "function")
-				: undefined,
-		importsDirectly: (node, imported, specifier) => {
-			if (!node || node.kind() !== "identifier") return false;
-			const local = cookedIdentifier(node.text());
-			const binding = imports.get(local);
-			return (
-				binding !== undefined &&
-				!shadowing.has(local) &&
-				binding.imported === imported &&
-				binding.specifier === specifier
-			);
-		},
+		firstNamed: (node) => namedKidsOf(node)[0],
+		interpolated,
 	};
 }
 
@@ -376,11 +280,65 @@ function classifyVerdict(
 	return { kind: "hit", name: "<unresolved>" };
 }
 
+function isQuotedString(node: SgNode): boolean {
+	const raw = node.text();
+	return (
+		raw.length > 1 && (raw[0] === '"' || raw[0] === "'") && raw.endsWith(raw[0])
+	);
+}
+
+type Atom = { skip: true } | { unresolved: true } | { value: string };
+
+function decodeAtom(node: SgNode, view: CensusView): Atom {
+	const kind = node.kind();
+	if (kind === "string") {
+		if (!isQuotedString(node)) return { skip: true };
+		const value = cookedString(node.text());
+		return value === undefined ? { unresolved: true } : { value };
+	}
+	if (kind === "template_string") {
+		if (view.interpolated(node)) return { skip: true };
+		const value = cookedString(node.text());
+		return value === undefined ? { unresolved: true } : { value };
+	}
+	if (IDENTIFIER_KINDS.has(String(kind))) {
+		const raw = node.text();
+		const value = cookedIdentifier(raw);
+		if (raw.includes("\\") && value.includes("\\")) return { unresolved: true };
+		return { value };
+	}
+	return { skip: true };
+}
+
+function computedLiteral(node: SgNode, view: CensusView): boolean {
+	const child = view.firstNamed(node);
+	return child !== undefined && view.string(child) !== undefined;
+}
+
+function localExpressionText(node: SgNode): string {
+	let current: SgNode = node;
+	while (current.parent()) {
+		const parentKind = current.parent()!.kind();
+		if (
+			parentKind === "program" ||
+			parentKind === "statement_block" ||
+			parentKind === "variable_declarator" ||
+			parentKind === "expression_statement" ||
+			parentKind === "return_statement" ||
+			parentKind === "assignment_expression" ||
+			parentKind === "call_expression"
+		)
+			break;
+		current = current.parent()!;
+	}
+	return current.text();
+}
+
 function scanSource(
 	source: string,
 	file: string,
 	strings: CensusStringPolicy,
-	knownGood: (node: SgNode, view: CensusView) => CensusVerdict,
+	domain: CensusDomain,
 ): Scanned {
 	const blanked = stripSource(source, { strings });
 	const originalLines = source.split("\n");
@@ -389,9 +347,10 @@ function scanSource(
 	const nodes = parseNodes(source);
 	const view = createView(nodes);
 	const hits: CensusHit[] = [];
-	for (const node of nodes) {
-		const classification = classifyVerdict(knownGood(node, view));
-		if (classification.kind === "outside") continue;
+	const problems: string[] = [];
+	if (nodes.some((node) => node.kind() === "ERROR"))
+		problems.push(`parse error in ${file}`);
+	const pushHit = (node: SgNode, name: string, unadmittable = false): void => {
 		const lineIndex = node.range().start.line;
 		const line = lineIndex + 1;
 		const normalizedLine = normalizeText(blankedLines[lineIndex] ?? "");
@@ -400,12 +359,77 @@ function scanSource(
 		hits.push({
 			file,
 			line,
-			name: classification.name,
+			name,
 			anchor,
 			text: (originalLines[lineIndex] ?? "").trim(),
+			...(unadmittable ? { unadmittable: true } : {}),
 		});
+	};
+	const guardedLocal = (text: string): boolean =>
+		(text.match(/[A-Za-z_$][\w$]*/g) ?? []).some((word) =>
+			domain.guarded(word),
+		);
+	const computedKeys = domain.computedKeys ?? "never";
+	for (const node of nodes) {
+		const kind = node.kind();
+		if (kind === "comment") continue;
+		const atom = decodeAtom(node, view);
+		if ("unresolved" in atom) {
+			pushHit(node, "<unresolved>");
+		} else if ("value" in atom && domain.guarded(atom.value)) {
+			const forbidden = domain.forbidden?.(atom.value) ?? false;
+			if (forbidden) {
+				pushHit(node, atom.value, true);
+			} else {
+				const proof = domain.knownGood?.(node, view);
+				const verdict = classifyVerdict(proof);
+				if (verdict.kind === "hit") pushHit(node, verdict.name);
+				else if (proof === "outside") pushHit(node, atom.value);
+			}
+		}
+		if (
+			kind === "subscript_expression" &&
+			computedKeys !== "never" &&
+			view.property(node)?.decodedAtSite === false
+		) {
+			const index = fieldNode(node, "index");
+			const allowed = computedKeys === "always" || guardedLocal(node.text());
+			if (allowed)
+				pushHit(node, `<computed:${normalizeText(index?.text() ?? "")}>`);
+		}
+		if (
+			kind === "computed_property_name" &&
+			computedKeys !== "never" &&
+			!computedLiteral(node, view)
+		) {
+			const key = view.firstNamed(node);
+			const allowed =
+				computedKeys === "always" || guardedLocal(localExpressionText(node));
+			if (allowed)
+				pushHit(node, `<computed:${normalizeText(key?.text() ?? "")}>`);
+		}
+		const callee =
+			kind === "call_expression" ? fieldNode(node, "function") : undefined;
+		if (
+			callee?.kind() === "subscript_expression" &&
+			domain.computedCallee === true
+		)
+			pushHit(node, "<computed-callee>");
+		if (callee?.kind() === "import" && domain.dynamicImport === true)
+			pushHit(node, "<dynamic-import>");
+		if (domain.construction === true) {
+			if (kind === "template_string" && view.interpolated(node))
+				pushHit(node, "<construction>");
+			if (kind === "binary_expression") {
+				const operator = fieldNode(node, "operator")?.text();
+				const left = fieldNode(node, "left");
+				const right = fieldNode(node, "right");
+				const numeric = left?.kind() === "number" && right?.kind() === "number";
+				if (operator === "+" && !numeric) pushHit(node, "<construction>");
+			}
+		}
 	}
-	return { hits, normalizedLines };
+	return { hits, problems, normalizedLines };
 }
 
 function describeKey(row: CensusAdmission): string {
@@ -483,6 +507,11 @@ function auditAdmissions(
 			continue;
 		}
 		matchedRows.add(key);
+		if (group.some((hit) => hit.unadmittable)) {
+			problems.push(`cannot admit test-only name: ${describeKey(row)}`);
+			hits.push(...group);
+			continue;
+		}
 		const count = row.count ?? 1;
 		if (group.length > 1 && group.length !== count)
 			problems.push(
@@ -514,7 +543,7 @@ export function censusHitsSource(
 	const strings = options.strings ?? "blank";
 	const rootClass = options.isGuardedRoot?.(file) ?? "population";
 	if (rootClass !== "population") return { hits: [], problems: [] };
-	const scanned = scanSource(source, file, strings, options.knownGood);
+	const scanned = scanSource(source, file, strings, options.domain);
 	const fileLines = new Map<string, Set<string>>([
 		[file, scanned.normalizedLines],
 	]);
@@ -525,7 +554,10 @@ export function censusHitsSource(
 		process.cwd(),
 		strings,
 	);
-	return { hits: audited.hits, problems: audited.problems };
+	return {
+		hits: audited.hits,
+		problems: [...scanned.problems, ...audited.problems],
+	};
 }
 
 /** Run the seam over a rooted population. */
@@ -554,9 +586,10 @@ export function censusHits(options: CensusHitOptions): CensusResult {
 			problems.push(`vanished population member: ${rel}`);
 			continue;
 		}
-		const scanned = scanSource(source, rel, strings, options.knownGood);
+		const scanned = scanSource(source, rel, strings, options.domain);
 		scannedFiles += 1;
 		live.push(...scanned.hits);
+		problems.push(...scanned.problems);
 		fileLines.set(rel, scanned.normalizedLines);
 	}
 	if (options.minPopulation !== undefined)
