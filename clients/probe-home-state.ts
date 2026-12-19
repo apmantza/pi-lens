@@ -13,7 +13,7 @@
  *
  * WHY IT ALL LIVES HERE and not beside its `getGlobalPiLensDir()` sibling in
  * `file-utils.ts`, where round 2 of #2516 left it. `file-utils.ts` sits on an
- * import cycle (it still does, via `safe-spawn.js` -> `resource-sampler.js` ->
+import cycle (it still does, via `safe-spawn.js` -> `resource-sampler.js` ->
  * `instance-reaper.js` -> `file-utils.js`; the shorter route through
  * `degradation-ledger.js` -> `extension-log.js` was this move's doing —
  * `extension-log.ts` imported `file-utils.ts` for THIS function and nothing
@@ -56,6 +56,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isWithinIdentity, normalizeFilePath } from "./path-utils.js";
+import { isVitestProcess } from "./env-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
 
 /**
@@ -206,7 +207,7 @@ export function machineStateDir(): string {
  * the file, so a log that does not exist yet still resolves.
  */
 export function isTestProcessTargetingRealHome(file: string): boolean {
-	if (!process.env.VITEST) return false;
+	if (!isVitestProcess()) return false;
 	return isWithinIdentity(
 		path.dirname(path.resolve(file)),
 		path.join(os.homedir(), ".pi-lens"),

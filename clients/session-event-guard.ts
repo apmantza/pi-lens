@@ -64,6 +64,7 @@
  * wrapper narrows nothing else: a handler bug must stay as loud as it was.
  */
 
+import { isVitestProcess } from "./env-utils.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { bounded } from "./deadline-utils.js";
@@ -206,7 +207,7 @@ export function surfaceHandlerCrash(
 		subject: handler,
 		reason: `${handler} handler crashed and was swallowed: ${String(err)}`,
 	});
-	if (process.env.VITEST && options.rethrow !== false) throw err;
+	if (isVitestProcess() && options.rethrow !== false) throw err;
 }
 
 /** A pi event handler, in the shape `pi.on` delivers. */

@@ -5,6 +5,7 @@ import {
 	serveGzipStageWorker,
 } from "./gzip-stage-write.js";
 import { fingerprintProjectSnapshotJson } from "./project-snapshot-fingerprint.js";
+import { testOnlyEnv } from "./env-utils.js";
 
 /**
  * Worker-thread persist for the project snapshot BODY (#958 item 2). The parent
@@ -70,7 +71,7 @@ function serveForcedFailure(): void {
 	});
 }
 
-if (process.env.PI_LENS_TEST_SNAPSHOT_WORKER_FAIL === "no-stage-path") {
+if (testOnlyEnv("PI_LENS_TEST_SNAPSHOT_WORKER_FAIL") === "no-stage-path") {
 	serveForcedFailure();
 } else {
 	serveGzipStageWorker<

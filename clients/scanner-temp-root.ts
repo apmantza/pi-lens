@@ -28,11 +28,9 @@
  */
 
 import * as os from "node:os";
-import { isTestMode } from "./env-utils.js";
+import { testOnlyEnv } from "./env-utils.js";
 
 export function scannerReportParentDir(): string {
-	if (!isTestMode() && process.env.PI_LENS_TEST_SCANNER_HARNESS !== "1")
-		return os.tmpdir();
-	const override = process.env.PI_LENS_TEST_SCANNER_TMPDIR?.trim();
+	const override = testOnlyEnv("PI_LENS_TEST_SCANNER_TMPDIR")?.trim();
 	return override && override.length > 0 ? override : os.tmpdir();
 }

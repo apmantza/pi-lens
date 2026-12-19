@@ -473,10 +473,12 @@ describe("the start a pending gap names (#4113)", () => {
 		const previousMode = process.env.PI_LENS_TEST_MODE;
 		const previousOverride = process.env.PI_LENS_TEST_SUCCESSOR_PENDING_TTL_MS;
 		const previousVitest = process.env.VITEST;
+		const previousNodeEnv = process.env.NODE_ENV;
 		try {
 			process.env.PI_LENS_TEST_MODE = "0";
 			process.env.PI_LENS_TEST_SUCCESSOR_PENDING_TTL_MS = "0";
 			delete process.env.VITEST;
+			delete process.env.NODE_ENV;
 			decideSessionStart(liveCtx(), "host-session", REPO, "startup");
 			releasePrimarySession("fork", "/s/fork.jsonl");
 			expect(expiredSuccessorReason()).toBeUndefined();
@@ -496,6 +498,8 @@ describe("the start a pending gap names (#4113)", () => {
 			else process.env.PI_LENS_TEST_SUCCESSOR_PENDING_TTL_MS = previousOverride;
 			if (previousVitest === undefined) delete process.env.VITEST;
 			else process.env.VITEST = previousVitest;
+			if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+			else process.env.NODE_ENV = previousNodeEnv;
 		}
 	});
 

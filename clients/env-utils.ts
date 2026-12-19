@@ -21,8 +21,75 @@ import { BoundedFifoMap } from "./bounded-cache.js";
  */
 export function isTestMode(): boolean {
 	if (process.env.PI_LENS_TEST_MODE === "1") return true;
-	if (process.env.VITEST && process.env.PI_LENS_TEST_MODE !== "0") return true;
+	if (isVitestProcess() && process.env.PI_LENS_TEST_MODE !== "0") return true;
 	return false;
+}
+
+/** Boolean diagnostic switch: only the literal "1" turns it on (#5419). */
+export function isPublishDebugEnabled(): boolean {
+	return process.env.PILENS_PUB_DEBUG === "1";
+}
+
+/** Raw Vitest runner marker (the real-pi and logging-opt-out lanes). */
+export function isVitestProcess(): boolean {
+	return Boolean(process.env.VITEST);
+}
+
+/**
+ * The ONE test-seam gate (#6008): merges the four discriminators the tree used
+ * (isTestMode(), raw VITEST, NODE_ENV=test, PI_LENS_TEST_SCANNER_HARNESS=1).
+ * A production process honours no test-only variable.
+ */
+export function isTestSeamEnabled(): boolean {
+	if (process.env.PI_LENS_TEST_MODE === "1") return true;
+	if (isVitestProcess()) return true;
+	if (process.env.NODE_ENV === "test") return true;
+	return process.env.PI_LENS_TEST_SCANNER_HARNESS === "1";
+}
+
+/** Named production exception: rpc-load-check runs the installed package with
+ * VITEST/NODE_ENV cleared because it asserts on live logs, so PI_LENS_TEST_MODE=1
+ * would silence every log it reads. The cost is one main-thread snapshot write. */
+const TEST_ONLY_LIVE_IN_PRODUCTION = new Set([
+	"PI_LENS_TEST_SNAPSHOT_WORKER_FAIL",
+]);
+
+/** The ONE read of a test-only environment variable; undefined outside tests. */
+export function testOnlyEnv(name: string): string | undefined {
+	if (!isTestSeamEnabled() && !TEST_ONLY_LIVE_IN_PRODUCTION.has(name))
+		return undefined;
+	return process.env[name];
+}
+
+/** Test-only positive integer knob, through the shared numeric rule. */
+export function testOnlyPositiveIntEnv(
+	name: string,
+	fallback: undefined,
+	max?: number,
+	beyondSafe?: "default" | "max",
+): number | undefined {
+	if (!isTestSeamEnabled()) return fallback;
+	return positiveIntEnv(name, fallback, max, beyondSafe);
+}
+
+/** Test-only non-negative integer knob, through the shared numeric rule. */
+export function testOnlyNonNegativeIntEnv(
+	name: string,
+	fallback: number,
+	max?: number,
+): number;
+export function testOnlyNonNegativeIntEnv(
+	name: string,
+	fallback: undefined,
+	max?: number,
+): number | undefined;
+export function testOnlyNonNegativeIntEnv(
+	name: string,
+	fallback: number | undefined,
+	max?: number,
+): number | undefined {
+	if (!isTestSeamEnabled()) return fallback;
+	return nonNegativeIntEnv(name, fallback as number, max);
 }
 
 /**

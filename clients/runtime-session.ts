@@ -2610,7 +2610,9 @@ export async function handleSessionStart(
 	if (
 		isFirstSessionOfProcess &&
 		process.env.PI_LENS_COLD_START_QUICK !== "0" &&
-		!process.env.PI_LENS_STARTUP_MODE &&
+		!["full", "minimal", "quick"].includes(
+			(process.env.PI_LENS_STARTUP_MODE ?? "").trim().toLowerCase(),
+		) &&
 		!deps.projectConfig?.startup?.mode &&
 		!deps.globalConfig?.startup?.mode
 	) {

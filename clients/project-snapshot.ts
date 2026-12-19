@@ -3,7 +3,11 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
+import {
+	MAX_TIMER_DELAY_MS,
+	positiveIntEnv,
+	testOnlyPositiveIntEnv,
+} from "./env-utils.js";
 import { writeFileAtomic } from "./atomic-write.js";
 import { registerBackgroundWriteDrain } from "./background-write-drains.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
@@ -1959,13 +1963,10 @@ function dispatchSnapshotPersist(pending: PendingSnapshotBody): void {
 		data: serialized.bytes,
 		generatedAt: pending.snapshot.generatedAt,
 		priorFingerprints: pending.dedupeFingerprints,
-		testDelayMs:
-			process.env.NODE_ENV === "test"
-				? positiveIntEnv(
-						"PI_LENS_TEST_SNAPSHOT_PERSIST_WORKER_DELAY_MS",
-						undefined,
-					)
-				: undefined,
+		testDelayMs: testOnlyPositiveIntEnv(
+			"PI_LENS_TEST_SNAPSHOT_PERSIST_WORKER_DELAY_MS",
+			undefined,
+		),
 	};
 	try {
 		worker.postMessage(request, [serialized.bytes.buffer]);

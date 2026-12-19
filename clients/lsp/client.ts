@@ -20,7 +20,11 @@ import {
 	untilAborted,
 	withDeadline,
 } from "../deadline-utils.js";
-import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
+import {
+	isPublishDebugEnabled,
+	MAX_TIMER_DELAY_MS,
+	positiveIntEnv,
+} from "../env-utils.js";
 import { minimatch } from "../deps/minimatch.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
 import {
@@ -218,7 +222,7 @@ import {
 // hot-path cost. Surfaces each server's publish behavior (version + count) to
 // diagnose the clean-file affirmative-signal question (#240): which servers
 // publish an empty-with-version set on a clean scan vs go silent.
-const PUB_DEBUG = Boolean(process.env.PILENS_PUB_DEBUG);
+const PUB_DEBUG = isPublishDebugEnabled();
 
 /**
  * #6247: a wire tap for the nightly conformance probe. It receives every
