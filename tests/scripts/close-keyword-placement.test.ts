@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
 	closeKeywordPlacementMessage,
 	lintCloseKeywordPlacement,
+	titleRefsBodyCloses,
+	titleRefsBodyClosesMessage,
 } from "../../scripts/check-close-keywords.mjs";
 
 describe("close-keyword placement (#2640)", () => {
@@ -35,6 +37,24 @@ describe("close-keyword placement (#2640)", () => {
 				"",
 			),
 		).toMatchObject({ valid: true, titleIssues: [] });
+	});
+
+	it("refuses a title refs #N whose body closes #N (#6371)", () => {
+		expect(
+			titleRefsBodyCloses(
+				"fix(env): read test-only seams through one gated seam (refs #6008)",
+				"Summary.\n\nCloses #6008",
+			),
+		).toEqual([6008]);
+		expect(titleRefsBodyClosesMessage([6008])).toContain(
+			"title says refs #6008 while the body closes #6008",
+		);
+		expect(
+			titleRefsBodyCloses(
+				"fix(env): read test-only seams through one gated seam (closes #6008)",
+				"Summary.\n\nCloses #6008",
+			),
+		).toEqual([]);
 	});
 
 	it("accepts a body keyword matching a title reference", () => {

@@ -144,6 +144,25 @@ export function lintCloseKeywordPlacement(title = "", body = "") {
 	};
 }
 
+const TITLE_REF = /\brefs?\s+#(\d+)\b/gi;
+
+/**
+ * #6371: a PR title that says `refs #N` while the body closes `#N` is refused
+ * by land.sh's closes-check after the merge-ready verdict. Catch the same
+ * mismatch at lint time: the title and body must agree on the keyword.
+ */
+export function titleRefsBodyCloses(title = "", body = "") {
+	const titleRefs = new Set(
+		[...String(title).matchAll(TITLE_REF)].map((match) => Number(match[1])),
+	);
+	const bodyCloses = new Set(parseCloseKeywords(body).issues);
+	return [...titleRefs].filter((number) => bodyCloses.has(number));
+}
+
+export function titleRefsBodyClosesMessage(numbers = []) {
+	return `PR title says refs #${numbers.join(", #")} while the body closes ${numbers.map((n) => `#${n}`).join(", ")}: change the title keyword to closes (#${numbers.join(", #")}) or the body to Refs (#6371).`;
+}
+
 export function closeKeywordPlacementMessage(missing) {
 	const repairs = missing.map((number) => `Closes #${number}.`).join(" ");
 	const alternatives = missing.map((number) => `refs #${number}`).join(", ");

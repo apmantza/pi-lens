@@ -35,6 +35,10 @@ mechanics"; a brief supplies only `lane=<name>`, scope, and the grant.
   follow-up section.
 - Seams are named in the brief before the round. A fixer that needs an
   unconfirmed seam stops and reports it as a finding, not as a test.
+- Fix a LOW finding at its own site. Do not reshape a shared seam for a LOW
+  finding: #6368 round 8 changed `Scope.capture()` for a LOW, rounds 10-12
+  added mechanism and new MEDIUMs, and round 13 unwound it to master and fixed
+  the LOW locally (#6368).
 
 Re-climb the minimalism ladder on what you built. Challenge anything
 unnecessary or unverified with a probe, delete what can go, and simplify what

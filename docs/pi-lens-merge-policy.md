@@ -720,6 +720,12 @@ Each row cost a lane at least once; the prose above carries the record.
 
 | Mistake | Fix |
 |---------|-----|
+| Treating a new census or ratchet as required without fire data | A new fail-closed census or ratchet needs fire data or a named recurrence; once a census has not caught a real regression, spelling escapes are accepted residuals, not blockers (#6372, #6399) |
+| Leaving a PR in ledger state `waiting on CI` while a gating check is red | The edge-triggered PR-RED can be consumed while the row still says `fixing`; the watcher needs a level-triggered `WAITING-RED` on `waiting on CI` rows with a red `ci-verdict` (spec in RETRO 2026-12-19; #6347) |
+| Calling an advisory log unparsed when only typos paths are parsed | Parse `prove-diff-verdict` JSON and `still_passes` lines as flagged paths in merge-on-green's ADVISORY_OK check (#6371, #6397; spec in RETRO 2026-12-19) |
+| A PR title saying `refs #N` while its body says `Closes #N` | `scripts/check-pr-body.mjs` now refuses the mismatch through `lintTitleRefsBodyCloses`, the same rule `closes-check.sh` enforces at land time (#6371) |
+| Reshaping a shared seam to fix a LOW finding | Fix a LOW at its own site; #6368 round 8 changed `Scope.capture()` for a LOW, rounds 10-12 added mechanism and new MEDIUMs, and round 13 unwound it (#6368) |
+| Verifying only review threads and missing an unanswered review-body finding | Read the bot record's body findings and reply to each before merge-ready; #6397's C6.1 was a real regression caught at land time, and sibling C6.2 lived in `rule-id-normalize` (#6397) |
 | Writing incident numbers and examples into an `AGENTS.md` rule | AGENTS.md stays lean; issues, PRs and examples go to `HISTORY.md` (maintainer, 2026-10-10). `tests/config/agents-governance.test.ts` ratchets the reference count down only |
 | Routing a review finding as one PR's bug when it is a member of a class | Name the shape, grep for members, and record the verdict before the fix round; `plegma-delegate-guard` refuses a fix brief with a HIGH/MEDIUM finding and no `Shape:` line |
 | Dispatching a fixer on an issue's text without checking it against the code | Grep the claimed gap on master before the brief. A stale premise turns the lane into a no-op or a witness-only PR |
