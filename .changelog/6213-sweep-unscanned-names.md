@@ -1,7 +1,6 @@
 ---
 section: Fixed
-audience: user
-area: host
+audience: internal
 ---
 
-- **Slow filesystems no longer starve the settled sweep.** Recordability is checked as each file is reached. Timeout records name the known unscanned file relative to the session root and count entries not yet classified, without further filesystem checks. (refs #6213)
+- The settled sweep's timeout skip record lists the recordable files it did not measure, relative to the project root and capped with an explicit `+K more` count, instead of only a count. (refs #6213)
