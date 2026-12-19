@@ -20,6 +20,8 @@ import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { createLSPClient, setLspWireTap } from "../../../clients/lsp/client.js";
 import {
 	classifyInitializeRaw,
+	classifyDiagnosticRefresh,
+	createPullProbe,
 	classifyPublishVersion,
 	wireRow,
 } from "../../../scripts/lib/lsp-conformance.mjs";
@@ -34,7 +36,11 @@ interface TapRecord {
 }
 
 /** A server on an in-process wire, answering as described in the header. */
-async function startClient(serverId: string) {
+async function startClient(
+	serverId: string,
+	malformed = false,
+	refresh = false,
+) {
 	const toServer = new PassThrough();
 	const toClient = new PassThrough();
 	const child = Object.assign(new EventEmitter(), {
@@ -74,12 +80,36 @@ async function startClient(serverId: string) {
 				send({
 					id: message.id,
 					result: {
-						capabilities: { textDocumentSync: 1 },
+						capabilities: {
+							textDocumentSync: 1,
+							...(refresh ? { diagnosticProvider: {} } : {}),
+						},
 						serverInfo: { name: `tap-${serverId}`, version: "1.0.0" },
 					},
 				});
-			} else if (message.id !== undefined) {
-				send({ id: message.id, result: null });
+			} else if (message.method === "initialized" && refresh) {
+				send({ id: 90, method: "workspace/diagnostic/refresh" });
+			} else if (
+				message.id !== undefined &&
+				typeof message.method === "string"
+			) {
+				if (malformed && message.method === "tap/malformed") {
+					for (const sibling of [
+						{ result: null },
+						{ id: null, result: null },
+						{ id: {}, result: null },
+					])
+						send(sibling);
+				}
+				if (refresh && message.method === "probe/noise")
+					send({ id: 91, method: "textDocument/diagnostic", params: {} });
+				send({
+					id: message.id,
+					result:
+						message.method === "textDocument/diagnostic"
+							? { kind: "full", items: [] }
+							: null,
+				});
 			} else if (message.method === "textDocument/didOpen") {
 				const doc = message.params?.textDocument;
 				send({
@@ -142,6 +172,82 @@ function tapInto(records: TapRecord[]) {
 }
 
 describe("the LSP wire tap (#6247)", () => {
+	it("R9 attributes a real tapped refresh to its scheduled diagnostic request", async () => {
+		setLspWireTap(tapInto([]));
+		const client = await startClient("refresh", false, true);
+		type Raw = {
+			type: string;
+			timestamp: number;
+			message: Record<string, unknown>;
+			refreshOccurrence?: number;
+		};
+		const messages = () => raw as Raw[];
+		await waitFor(messages, (seen) =>
+			seen.some(
+				(record) => record.type === "send-response" && record.message.id === 90,
+			),
+		);
+		const workspaceUri = pathToFileURL(process.cwd()).href;
+		const rows = () =>
+			messages().map((record) =>
+				wireRow(record as never, { t0: 0, workspaceUri }),
+			);
+		const probe = createPullProbe({
+			capabilities: classifyInitializeRaw(rows()).capabilities,
+			rows,
+			messages,
+			sendPull: async (uri) => {
+				await client.connection.sendRequest("probe/noise");
+				await client.connection.sendRequest("textDocument/diagnostic", {
+					textDocument: { uri },
+				});
+			},
+		});
+		await probe.pullDocument(`${workspaceUri}/doc.txt`);
+		expect(classifyDiagnosticRefresh(rows()).cell).toBe("inconclusive");
+		await probe.repullOnRefresh(`${workspaceUri}/doc.txt`);
+		expect(
+			classifyDiagnosticRefresh(rows()),
+			JSON.stringify(rows()),
+		).toMatchObject({ cell: "yes" });
+		expect(
+			messages().filter((record) => record.refreshOccurrence === 0),
+		).toHaveLength(1);
+		expect(
+			messages().find((record) => record.refreshOccurrence === 0)?.message
+				.method,
+		).toBe("textDocument/diagnostic");
+		expect(
+			messages().find((record) => record.refreshOccurrence === 0)?.message.id,
+		).toBe(
+			messages()
+				.filter(
+					(record) =>
+						record.type === "send-request" &&
+						record.message.method === "textDocument/diagnostic",
+				)
+				.at(-1)?.message.id,
+		);
+	});
+
+	it("R9 GdbYf captures malformed siblings before dispatch without duplicating valid responses", async () => {
+		setLspWireTap(tapInto([]));
+		const client = await startClient("malformed", true);
+		await client.connection.sendRequest("tap/malformed");
+		const rows = raw.map((record) =>
+			wireRow(record as never, {
+				t0: 0,
+				workspaceUri: pathToFileURL(process.cwd()).href,
+			}),
+		);
+		const replies = rows.filter(
+			(row) => row.dir === "recv" && row.kind === "response",
+		);
+		expect(replies).toHaveLength(5);
+		expect(replies.filter((row) => row.responseIdValid === false)).toHaveLength(
+			3,
+		);
+	});
 	it("hands the probe the initialize reply and every later message, tagged with the server", async () => {
 		const records: TapRecord[] = [];
 		setLspWireTap(tapInto(records));
