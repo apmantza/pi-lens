@@ -831,7 +831,14 @@ function buildCoverageNotice(
 		// the session whichever message came first and suppressed the other, so a
 		// scanner that recovered a delivery path (or lost one) kept the stale
 		// wording for the rest of the session.
-		const onceKey = `${ctx.kind}:${ctx.filePath}:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}`;
+		// #6145: the long scanner-partial notice is keyed by kind and CAUSE (the
+		// silent/deferred server sets and the touch's inconclusive reason), not
+		// by file. Each cause is explained once per session; later files of the
+		// same cause carry only the short per-edit verdict below.
+		const inconclusiveKey = [...new Set(inconclusiveDetails)]
+			.sort((a, b) => Number(a > b) - Number(a < b))
+			.join("; ");
+		const onceKey = `${ctx.kind}:partial:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}|${inconclusiveKey}`;
 		// #5008 review r2 (F1): the latch suppresses the NOTICE, never the CLAIM.
 		// This block is one of the rule's "found no full coverage" answers, so it
 		// carries the unchecked verdict on BOTH returns exactly as the no-coverage
@@ -1083,7 +1090,29 @@ function buildCoverageNotice(
 		};
 	}
 
-	const onceKey = `${ctx.kind}:${ctx.filePath}`;
+	// #6145: the long unavailable notice is keyed by kind and CAUSE (each
+	// primary runner's id, status and stated reason, the primary cause and the
+	// denied runner ids), not by file. A missing tool explains itself once per
+	// session; a changed cause (another runner, another reason) is a new row.
+	const causeKey = [
+		cause ?? "",
+		...relevant
+			.map((r) =>
+				[
+					r.runnerId,
+					r.status,
+					r.skipReason ?? "",
+					r.failureKind ?? "",
+					r.primaryUnavailableCause ?? "",
+					r.inconclusiveReason ?? "",
+				].join(":"),
+			)
+			.sort((a, b) => Number(a > b) - Number(a < b)),
+		...[...new Set(deniedRunnerIds)].sort(
+			(a, b) => Number(a > b) - Number(a < b),
+		),
+	].join("|");
+	const onceKey = `${ctx.kind}:unavailable:${causeKey}`;
 	if (dedupe) {
 		if (coverageNoticeSeen.has(onceKey)) return { verdict };
 		coverageNoticeSeen.add(onceKey);

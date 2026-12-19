@@ -403,7 +403,11 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 		"turn-warnings",
 		"turn-warnings",
 	],
-	"clients/runtime-turn.ts": ["dead-code-late-scans", "knip-carried-files"],
+	"clients/runtime-turn.ts": [
+		"dead-code-late-scans",
+		"deferred-runner-skip-noticed",
+		"knip-carried-files",
+	],
 	"clients/tool-set-policy.ts": ["lazy-tool-memory"],
 	"index.ts": ["ident:READ_GUARD_CELL"],
 };

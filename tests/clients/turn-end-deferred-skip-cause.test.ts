@@ -297,4 +297,73 @@ describe("a deferred runner that settles skipped names its cause at turn end (#6
 		expect(lines).toBe(1);
 		expect(text).toContain("not installed");
 	});
+
+	it("shows a deferred skip line once per runner and cause per session, again when the cause changes", async () => {
+		const fileA = path.join(cwd, "a.ts");
+		const fileB = path.join(cwd, "b.ts");
+		fs.writeFileSync(fileA, "const a = 1;\n");
+		fs.writeFileSync(fileB, "const b = 1;\n");
+		const runTurn = async (
+			file: string,
+			runnerId: string,
+			result: RunnerResult,
+		) => {
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				cwd,
+				SESSION_ID,
+			);
+			deferSettled(cwd, file, runnerId, result);
+			await settle();
+			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+			return turnEndText(cacheManager, cwd, runtime);
+		};
+
+		const first = await runTurn(fileA, "eslint", skipped("not-installed"));
+		// A second turn with different content so delivery is not suppressed as
+		// the same message: the same eslint cause must stay quiet, while the new
+		// biome cause renders.
+		const fileC = path.join(cwd, "c.ts");
+		fs.writeFileSync(fileC, "const c = 1;\n");
+		cacheManager.addModifiedRange(
+			fileB,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		cacheManager.addModifiedRange(
+			fileC,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		deferSettled(cwd, fileB, "eslint", skipped("not-installed"));
+		deferSettled(cwd, fileC, "biome", skipped("not-installed"));
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const sameCause = turnEndText(cacheManager, cwd, runtime);
+		const changedCause = await runTurn(
+			fileA,
+			"eslint",
+			skipped("not-configured"),
+		);
+		const otherRunner = await runTurn(
+			fileB,
+			"biome",
+			skipped("not-configured"),
+		);
+
+		expect(first).toContain("Deferred runner eslint skipped");
+		expect(first).toContain("not installed");
+		expect(sameCause).toContain("Deferred runner biome skipped");
+		expect(sameCause).not.toContain("Deferred runner eslint skipped");
+		expect(changedCause).toContain("Deferred runner eslint skipped");
+		expect(changedCause).toContain("not configured");
+		expect(otherRunner).toContain("Deferred runner biome skipped");
+		expect(otherRunner).toContain("not configured");
+	});
 });

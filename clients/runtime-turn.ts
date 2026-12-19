@@ -626,6 +626,21 @@ function knipCarriedFilesOf(scope: SessionScope): Map<string, Set<string>> {
 	) as Map<string, Set<string>>;
 }
 
+const DEFERRED_SKIP_NOTICED = "deferred-runner-skip-noticed";
+
+/**
+ * #6145: the deferred-runner skip lines this session already delivered, keyed
+ * by runner and cause. Lives on the session scope, so a replaced session starts
+ * with none; bounded by the closed runner and cause vocabularies.
+ */
+function deferredSkipNoticedOf(scope: SessionScope): Set<string> {
+	return scopeCell(
+		scope,
+		DEFERRED_SKIP_NOTICED,
+		() => new Set<string>(),
+	) as Set<string>;
+}
+
 /**
  * #4154 V1: a scan's result, with the row a FAILED result is judged against
  * before it is written: the row on disk once the scan settled, not the one
@@ -2009,8 +2024,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	/** #3248: bounded per-turn on this lane's own row, never per finding. */
 	let runnerFindingsDispositionSuppressed = 0;
 	const runnerFindingsDeliveredIds: string[] = [];
-	/** #6105 F3: one skip line per runner per turn, never per file. */
-	const skipNoticedRunners = new Set<string>();
+	/** #6105 F3 / #6145: one skip line per runner and cause per session, never per file or turn. */
+	const skipNoticed = deferredSkipNoticedOf(turnScope);
 	for (const pending of pendingRunnerFindings) {
 		const result = pending.result;
 		if (!result) continue;
@@ -2112,11 +2127,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// two). A skip that states none still renders, naming the runner. The
 		// branch sits after the retire above because a skipped result reaches no
 		// verdict: its findings half is empty and the live check below continues.
-		if (
-			result.status === "skipped" &&
-			!skipNoticedRunners.has(pending.runnerId)
-		) {
-			skipNoticedRunners.add(pending.runnerId);
+		const skipKey = `${pending.runnerId}\0${skipCause ?? ""}`;
+		if (result.status === "skipped" && !skipNoticed.has(skipKey)) {
+			skipNoticed.add(skipKey);
 			const skipNote = `⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : ""}`;
 			// #3813: the drain above removed this settled entry for good. If the
 			// cap cuts the note, hand it back for the next turn end. #4617: the
@@ -2124,13 +2137,17 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// re-rendered note carried rather than current.
 			deliveryHolds.push({
 				part: skipNote,
-				onHeld: () =>
+				onHeld: () => {
+					// #6145: the cap cut the line, so it has not been delivered and
+					// the requeued part must be allowed to render next turn.
+					skipNoticed.delete(skipKey);
 					requeueRunnerFindings({
 						...pending,
 						result,
 						carriedFromTurnKey: deliveryTurnKey,
 						deliveryReplay: true,
-					}),
+					});
+				},
 			});
 			// The note names no file, so no file stamp can vouch for it (#4617
 			// population B), same as the failure note above.

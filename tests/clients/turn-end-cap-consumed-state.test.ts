@@ -868,6 +868,31 @@ describe("M3c: late runner findings vs the cap (#3813)", () => {
 		}
 	});
 
+	it("a cut skipped-runner note is re-offered on the next turn (#6145)", async () => {
+		const rig = makeRig("pi-lens-3813-m3c-skipped-");
+		try {
+			const fillerFile = fillerBlocker(rig, 1000);
+			deferSettled(rig, "run-a.ts", {
+				status: "skipped",
+				semantic: "none",
+				diagnostics: [],
+				skipReason: "not-installed",
+			});
+			expect(await endTurn(rig)).not.toContain(
+				"Deferred runner slow-runner skipped",
+			);
+			expect(pendingRunnerFindingsSize()).toBe(1);
+
+			clearFiller(rig, fillerFile);
+			nextTurn(rig, 2);
+			const second = await endTurn(rig);
+			expect(second).toContain("Deferred runner slow-runner skipped");
+			expect(second).toContain("not installed");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
 	it("an entry whose note fit and findings were cut re-offers only the findings", async () => {
 		const rig = makeRig("pi-lens-3813-m3c-split-");
 		try {
