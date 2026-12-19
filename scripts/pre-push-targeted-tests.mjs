@@ -412,6 +412,9 @@ export const TEST_TREE_GOVERNANCE_TESTS = [
 	// #4606: reads both AST sweeps' sources and censuses the tests/support
 	// tree, so a tests-tree change must arm it.
 	"tests/support/ast-census.test.ts",
+	// #6372: the census seam's own plant walks a fixture population, so a
+	// tests-tree change arms its guard.
+	"tests/support/census-hits.test.ts",
 	"tests/support/host-event-shape-scan.test.ts",
 	// #4104: the tests-tree and win32 walkers' vanished-directory tolerance.
 	"tests/support/source-walkers-vanished-dir.test.ts",

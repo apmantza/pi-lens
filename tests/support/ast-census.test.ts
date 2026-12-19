@@ -100,6 +100,9 @@ const CONSUMERS = [
 	"tests/config/runner-group-id-census.test.ts",
 	"tests/config/spawn-chokepoint-sweep.test.ts",
 	"tests/config/tree-census-timeout.test.ts",
+	// #6372: the fail-closed census seam reads the one parse, walk and
+	// population enumeration; it adds no traversal of its own.
+	"tests/support/census-hits.ts",
 	"tests/support/eviction-programs.ts",
 	"tests/support/factory-flag-read-scan.ts",
 	"tests/support/flag-read-scan.ts",

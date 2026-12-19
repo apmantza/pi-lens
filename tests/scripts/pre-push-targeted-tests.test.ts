@@ -1384,6 +1384,7 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/scripts/check-pr-body-title-census.test.ts",
 			"tests/scripts/ci-shuffle-census.test.ts",
 			"tests/support/ast-census.test.ts",
+			"tests/support/census-hits.test.ts",
 			"tests/support/host-event-shape-scan.test.ts",
 			"tests/support/source-walkers-vanished-dir.test.ts",
 			// #4522: walks both captured-fixture trees, so a fixture change arms it.
