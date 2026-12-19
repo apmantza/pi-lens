@@ -655,4 +655,53 @@ describe("#5987: a session beside a live foreign worklist owner", () => {
 		// Neither side changed b.ts's imports, so the merge does not either.
 		expect(files["src/b.ts"]?.importsChanged).toBe(false);
 	});
+
+	it("selects the worklist owner from the locked envelope, not a stale read", () => {
+		// RECURRENCE GUARDED: GhuSI. A read an empty envelope before B published
+		// its first edit. A's merge then stamped A as owner and absorbed B's
+		// file, so B's turn end selected no worklist at all.
+		const cacheA = new CacheManager(false);
+		const cacheB = new CacheManager(false);
+		const emptyEnvelope = {
+			files: {},
+			turnCycles: 0,
+			maxCycles: 3,
+			lastUpdated: new Date().toISOString(),
+		};
+		(
+			cacheA as unknown as {
+				readTurnStateEnvelope: () => typeof emptyEnvelope;
+			}
+		).readTurnStateEnvelope = () => structuredClone(emptyEnvelope);
+		cacheB.addModifiedRange(
+			source("b.ts"),
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"session-B",
+			"pi",
+		);
+		const aState = cacheA.addModifiedRange(
+			source("a.ts"),
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"session-A",
+			"pi",
+		);
+
+		const raw = rawTurnState();
+		expect(raw.owner?.id).toBe("session-B");
+		expect(Object.keys(raw.files)).toEqual(["src/b.ts"]);
+		expect(Object.keys(raw.sessions?.["session-A"]?.files ?? {})).toEqual([
+			"src/a.ts",
+		]);
+		expect(Object.keys(aState.files)).toEqual(["src/a.ts"]);
+		const selectionB = cacheB.selectTurnStateWorklist(env.tmpDir, {
+			kind: "pi",
+			id: "session-B",
+		});
+		expect(selectionB.partition).toBeUndefined();
+		expect(Object.keys(selectionB.worklist.files)).toEqual(["src/b.ts"]);
+	});
 });

@@ -389,7 +389,7 @@ export function scanSource(rel: string, source: string): Hit[] {
 	return hits;
 }
 
-function scanTree(): { hits: Hit[]; scanned: number } {
+async function scanTree(): Promise<{ hits: Hit[]; scanned: number }> {
 	const files = censusSourceFiles([path.join(root, "clients")], {
 		extensions: [".ts"],
 		skipTests: true,
@@ -399,6 +399,10 @@ function scanTree(): { hits: Hit[]; scanned: number } {
 		const rel = path.relative(root, file).split(path.sep).join("/");
 		if (rel === OWNER) continue;
 		hits.push(...scanSource(rel, fs.readFileSync(file, "utf8")));
+		// Turn the loop so `@ast-grep/napi` frees this file's trees before the
+		// next parse (#4736, #3565): a synchronous walk held every tree at once,
+		// 4,501 MB against the 2,048 MB per-worker budget.
+		await new Promise<void>((resolve) => setImmediate(resolve));
 	}
 	return { hits, scanned: files.length };
 }
@@ -406,8 +410,8 @@ function scanTree(): { hits: Hit[]; scanned: number } {
 describe("durable writer census (#6381)", () => {
 	it(
 		"every same-function durable read-modify-write is admitted line by line",
-		() => {
-			const { hits, scanned } = scanTree();
+		async () => {
+			const { hits, scanned } = await scanTree();
 			expect(scanned).toBeGreaterThan(300);
 			const unmatched = [...ADMITTED];
 			const findings: string[] = [];

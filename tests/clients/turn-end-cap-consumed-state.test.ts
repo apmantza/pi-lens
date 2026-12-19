@@ -21,6 +21,28 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 
+// The turn-end record is published through `commitDurableStore` -> atomic
+// rename. Observe that publish path (never a `writeCache` spy, which the record
+// no longer crosses) and let a cell refuse the record's own rename.
+const recordRenameHook = vi.hoisted(() => ({
+	onRename: undefined as
+		| ((to: Parameters<typeof import("node:fs").renameSync>[1]) => void)
+		| undefined,
+}));
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>();
+	return {
+		...actual,
+		renameSync: (
+			from: Parameters<typeof actual.renameSync>[0],
+			to: Parameters<typeof actual.renameSync>[1],
+		) => {
+			recordRenameHook.onRename?.(to);
+			actual.renameSync(from, to);
+		},
+	};
+});
+
 const readCachedDiagnosticsForServers = vi.hoisted(() => vi.fn());
 // The process boundary: a real auxiliary client is an external child
 // process. The double carries the full service surface (#2582).
@@ -2809,13 +2831,15 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 			const rig = makeRig("pi-lens-5999-order-");
 			rig.lensGuard = lensGuard;
 			const atRecordWrite: Array<string | undefined> = [];
-			const write = rig.cacheManager.writeCache.bind(rig.cacheManager);
-			rig.cacheManager.writeCache = (scanner, data, cwd, meta) => {
-				if (scanner === "turn-end-findings") {
-					atRecordWrite.push(readDeliverySlot(cwd, SESSION).staged?.content);
-					throw new Error("the disk refuses the record");
-				}
-				write(scanner, data, cwd, meta);
+			const recordPath = path.join(
+				getProjectDataDir(rig.cwd),
+				"cache",
+				"turn-end-findings.json",
+			);
+			recordRenameHook.onRename = (to) => {
+				if (to !== recordPath) return;
+				atRecordWrite.push(readDeliverySlot(rig.cwd, SESSION).staged?.content);
+				throw new Error("the disk refuses the record");
 			};
 			try {
 				fillerBlocker(rig, 300);
@@ -2824,8 +2848,8 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 				expect(atRecordWrite).toEqual([
 					expect.stringContaining("Unresolved from this turn — filler.ts"),
 				]);
-				rig.cacheManager.writeCache = write;
-				write(
+				recordRenameHook.onRename = undefined;
+				rig.cacheManager.writeCache(
 					"turn-end-findings",
 					{ content: "OTHER-SESSION-BLOCKER", deliverTo: "other-session" },
 					rig.cwd,
@@ -2834,6 +2858,7 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 					"Unresolved from this turn — filler.ts",
 				);
 			} finally {
+				recordRenameHook.onRename = undefined;
 				rig.cleanup();
 			}
 		});
@@ -2996,14 +3021,20 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 						await turnEnd(rig, address);
 						rig.runtime.beginTurn();
 						namedBlocker(rig, "c.ts", 60);
-						const store = rig.cacheManager.writeCache.bind(rig.cacheManager);
-						rig.cacheManager.writeCache = (scanner, data, cwd, meta) => {
-							if (scanner === "turn-end-findings")
+						const recordPath = path.join(
+							getProjectDataDir(rig.cwd),
+							"cache",
+							"turn-end-findings.json",
+						);
+						recordRenameHook.onRename = (to) => {
+							if (to === recordPath)
 								throw new Error("the disk refuses the record");
-							store(scanner, data, cwd, meta);
 						};
-						await turnEnd(rig, address);
-						rig.cacheManager.writeCache = store;
+						try {
+							await turnEnd(rig, address);
+						} finally {
+							recordRenameHook.onRename = undefined;
+						}
 						act(rig);
 						expect(parts(request(rig))).toEqual(expected);
 						expect(request(rig)).toBeUndefined();
