@@ -1030,6 +1030,9 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
  * and a missing reply stay distinct (no answer, not malformed).
  */
 function validatePullAnswer(pair, priorFull) {
+	const uri = pair?.request?.uri;
+	if (typeof uri !== "string" || uri.length === 0)
+		return { status: "malformed" };
 	if (pair?.late) return { status: "late" };
 	const reply = pair?.reply;
 	if (!reply) return { status: "none" };
@@ -1061,7 +1064,7 @@ function validatePullAnswer(pair, priorFull) {
 			return {
 				status: "full",
 				kind: "full",
-				uri: pair.request?.uri,
+				uri,
 				resultId: report.resultId,
 				digest: pull.digest,
 				count: pull.count,
@@ -1075,9 +1078,7 @@ function validatePullAnswer(pair, priorFull) {
 		const priorId = priorFull?.resultId;
 		if (
 			boundedResultId(previous) !== undefined &&
-			boundedResultId(resultId) !== undefined &&
-			boundedResultId(priorId) !== undefined &&
-			priorFull?.uri === pair?.request?.uri &&
+			priorFull?.uri === uri &&
 			inWindow(priorFull.replyIndex, 0, pair.requestIndex) &&
 			previous === priorId &&
 			resultId === priorId

@@ -7068,6 +7068,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		for (const broken of [
 			{ ...full, pull: { ...full.pull, digest: undefined } },
 			{ ...full, pull: { ...full.pull, digest: "z".repeat(64) } },
+			{ ...full, pull: { ...full.pull, digest: { toString: 0 } } },
 			{ ...full, pull: { ...full.pull, count: -1 } },
 			{ ...full, pull: { ...full.pull, ranges: [] } },
 			{ ...full, report: { ...full.report, resultId: "x".repeat(257) } },
@@ -7132,6 +7133,37 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			classifyPullUnchanged([request, wirePullUnchanged(11, 1)], { uri: DOC })
 				.raw?.reason,
 		).toMatch(/could not be retained/);
+		const withoutId = wirePullReq(10, 1);
+		expect(
+			classifyPullUnchanged([withoutId, wirePullUnchanged(11, 1)], { uri: DOC })
+				.cell,
+		).toBe("no");
+		const boundaryId = "x".repeat(256);
+		const bounded = wirePullReq(10, 1, boundaryId);
+		expect(bounded.previousResultId).toBe(boundaryId);
+		expect(
+			classifyPullUnchanged(
+				[
+					wirePullReq(0, 0),
+					recordRow(1, "receive-response", {
+						id: 0,
+						result: { kind: "full", resultId: boundaryId, items: [] },
+					}),
+					bounded,
+					recordRow(11, "receive-response", {
+						id: 1,
+						result: { kind: "unchanged", resultId: boundaryId },
+					}),
+				],
+				{ uri: DOC },
+			).cell,
+		).toBe("yes");
+		expect(
+			classifyPullUnchanged(
+				[wirePullReq(10, 1, ""), wirePullUnchanged(11, 1)],
+				{ uri: DOC },
+			).cell,
+		).toBe("inconclusive");
 	});
 
 	it("refuses supplied invalid result ids even when capture cannot retain them (C3)", () => {
@@ -7950,6 +7982,21 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			wirePullFull(21, 2),
 		];
 		expect(classifyDiagnosticRefresh(beforeReply).cell).toBe("inconclusive");
+		for (const uri of [undefined, null, 0, {}, ""]) {
+			const request = recordRow(20, "send-request", {
+				id: 2,
+				method: "textDocument/diagnostic",
+				params: { textDocument: { uri } },
+			});
+			expect(
+				classifyDiagnosticRefresh([
+					...prefix.slice(0, -1),
+					request,
+					wirePullFull(21, 2),
+				]).cell,
+				JSON.stringify(uri),
+			).toBe("inconclusive");
+		}
 	});
 
 	it("reads WATCHED_FILES_NOTICE on a pull server from pulls after the watched events", () => {
