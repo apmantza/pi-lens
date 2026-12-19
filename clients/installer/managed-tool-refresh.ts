@@ -281,7 +281,7 @@ async function writeRefreshStamp(
 ): Promise<void> {
 	try {
 		await fs.mkdir(getManagedToolsDir(), { recursive: true });
-		const committed = await commitDurableStoreAsync<ManagedToolRefreshState>({
+		const outcome = await commitDurableStoreAsync<ManagedToolRefreshState>({
 			path: getManagedToolRefreshStatePath(),
 			deserialize: (contents) => {
 				if (contents === undefined) return emptyState();
@@ -317,13 +317,28 @@ async function writeRefreshStamp(
 				);
 			},
 		});
-		if (committed !== undefined && committed.tools[toolId] !== entry) {
-			// The merge kept another writer's newer success: one bounded record, and
-			// the caller's failure record still stands (only the stamp is kept).
-			logSessionStart(
-				`managed-tool-refresh ${toolId}: kept a newer successful stamp (checkedAt ${committed.tools[toolId]?.checkedAt ?? "unknown"}) — this failure does not replace it`,
-			);
+		if (outcome.kind === "written") {
+			const committed = outcome.value;
+			if (committed.tools[toolId] !== entry) {
+				// The merge kept another writer's newer success: one bounded record, and
+				// the caller's failure record still stands (only the stamp is kept).
+				logSessionStart(
+					`managed-tool-refresh ${toolId}: kept a newer successful stamp (checkedAt ${committed.tools[toolId]?.checkedAt ?? "unknown"}) — this failure does not replace it`,
+				);
+			}
+			return;
 		}
+		if (outcome.kind === "contention" && outcome.deferred) return;
+		if (
+			outcome.kind === "contention" ||
+			outcome.kind === "refused" ||
+			outcome.kind === "failed" ||
+			outcome.kind === "hook-failed"
+		)
+			throw outcome.error;
+		throw new Error(
+			`managed-tool-refresh stamp commit unexpectedly ${outcome.kind}`,
+		);
 	} catch (err) {
 		// A stamp that cannot be written means this tool is eligible again next
 		// session. That is noisier than intended but never wrong, so it degrades

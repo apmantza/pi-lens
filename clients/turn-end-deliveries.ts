@@ -323,7 +323,7 @@ export function updateDeliverySlot(
 	};
 	try {
 		fs.mkdirSync(path.dirname(target), { recursive: true });
-		commitDurableStore<DeliveryStore>({
+		const outcome = commitDurableStore<DeliveryStore>({
 			path: target,
 			shape: storeShape(target),
 			merge: (locked) => ({ slots: apply(currentSlots(target, locked)) }),
@@ -332,6 +332,16 @@ export function updateDeliverySlot(
 			retryMs: LOCK_RETRY_MS,
 			timeoutMessage: "timed out acquiring the turn-end delivery slot lock",
 		});
+		if (outcome.kind !== "written") {
+			if (
+				outcome.kind === "contention" ||
+				outcome.kind === "refused" ||
+				outcome.kind === "failed" ||
+				outcome.kind === "hook-failed"
+			)
+				throw outcome.error;
+			throw new Error(`delivery slot commit unexpectedly ${outcome.kind}`);
+		}
 		for (const [key, own] of unwrittenSlots())
 			if (own.target === target) unwrittenSlots().delete(key);
 	} catch (failure) {

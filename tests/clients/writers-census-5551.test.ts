@@ -439,9 +439,9 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		why: "a temporary config copy in a scratch directory, removed on every exit path (#5594)",
 	},
 	"clients/durable-store.ts": {
-		sites: 2,
+		sites: 4,
 		cls: "primitive",
-		why: "commits a durable store file for its caller's path",
+		why: "commits or deletes a durable store file for its caller's path",
 		exports: ["commitDurableStore", "commitDurableStoreAsync"],
 	},
 	"clients/file-utils.ts": {

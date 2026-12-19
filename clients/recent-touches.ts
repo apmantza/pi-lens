@@ -179,7 +179,7 @@ export async function appendRecentTouches(
 		// pre-#5377 write helper did; nothing else can reach the record either.
 		return;
 	}
-	await commitDurableStoreAsync<RecentTouchesFile>({
+	const outcome = await commitDurableStoreAsync<RecentTouchesFile>({
 		path: recentTouchesPath(args.cwd),
 		deserialize: parseRecentTouchesRecord,
 		merge: (disk) => {
@@ -213,6 +213,15 @@ export async function appendRecentTouches(
 		staleMs: RECENT_TOUCHES_LOCK_STALE_MS,
 		timeoutMessage: "Timed out waiting for recent-touches record lock",
 	});
+	if (outcome.kind === "written") return;
+	if (
+		outcome.kind === "contention" ||
+		outcome.kind === "refused" ||
+		outcome.kind === "failed" ||
+		outcome.kind === "hook-failed"
+	)
+		throw outcome.error;
+	throw new Error(`recent touches commit unexpectedly ${outcome.kind}`);
 }
 
 // --- Shared foreign-entry filter (both consumers) ---

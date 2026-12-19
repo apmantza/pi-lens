@@ -2533,7 +2533,7 @@ async function writeProbeCache(): Promise<ProbeCacheFlushResult> {
 		// version must remain pending for the next flush.
 		const { changes, versions } = snapshotProbeCacheChanges();
 		let result: ProbeCacheFlushResult = "written";
-		const committed = await commitDurableStoreAsync({
+		const outcome = await commitDurableStoreAsync({
 			path: PROBE_CACHE_PATH,
 			deserialize: deserializeProbeCache,
 			merge: (disk) => {
@@ -2556,11 +2556,19 @@ async function writeProbeCache(): Promise<ProbeCacheFlushResult> {
 				result = publishProbeCacheWrite(disk, versions);
 			},
 		});
-		if (committed === undefined) {
+		if (outcome.kind === "written") return result;
+		if (outcome.kind === "contention" && outcome.deferred) {
 			scheduleProbeFlushRetry();
 			return "deferred";
 		}
-		return result;
+		if (
+			outcome.kind === "contention" ||
+			outcome.kind === "refused" ||
+			outcome.kind === "failed" ||
+			outcome.kind === "hook-failed"
+		)
+			throw outcome.error;
+		throw new Error(`probe-cache commit unexpectedly ${outcome.kind}`);
 	} catch (err) {
 		// Keep dirty state so a later timer/explicit flush can retry. The error
 		// is logged without paths, source, or command text; an unavailable cache

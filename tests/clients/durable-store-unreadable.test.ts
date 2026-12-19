@@ -626,25 +626,21 @@ describe("commitDurableStore, the seam itself (#5983)", () => {
 		timeoutMessage: "lock",
 	});
 
-	function commitCatching(p: string): unknown {
-		try {
-			commitDurableStore(options(p));
-		} catch (err) {
-			return err;
-		}
-		return undefined;
-	}
-
 	it("reads a missing store as the shape's empty value, and publishes", () => {
 		const p = path.join(tmpDir, "seam-absent.json");
-		expect(commitDurableStore(options(p))).toEqual({ n: 1 });
+		expect(commitDurableStore(options(p))).toEqual({
+			kind: "written",
+			value: { n: 1 },
+		});
 		expect(fs.readFileSync(p, "utf8")).toBe('{"n":1}');
 	});
 
 	it("refuses a value the shape rejects as wrong-shape", () => {
 		const p = path.join(tmpDir, "seam-shape.json");
 		fs.writeFileSync(p, "7");
-		expect(commitCatching(p)).toMatchObject({
+		const outcome = commitDurableStore(options(p));
+		expect(outcome).toMatchObject({ kind: "refused" });
+		expect((outcome as { error: unknown }).error).toMatchObject({
 			name: "DurableStoreUnreadableError",
 			fault: "wrong-shape",
 			storePath: p,
@@ -655,8 +651,9 @@ describe("commitDurableStore, the seam itself (#5983)", () => {
 	it("refuses unparseable content and releases the lock", () => {
 		const p = path.join(tmpDir, "seam-bad.json");
 		fs.writeFileSync(p, '{"n":1,}');
-		const caught = commitCatching(p);
-		expect(caught).toMatchObject({
+		const outcome = commitDurableStore(options(p));
+		expect(outcome).toMatchObject({ kind: "refused" });
+		expect((outcome as { error: unknown }).error).toMatchObject({
 			name: "DurableStoreUnreadableError",
 			fault: "unparseable",
 			storePath: p,
@@ -665,13 +662,18 @@ describe("commitDurableStore, the seam itself (#5983)", () => {
 
 		// The lock was released by the refusal: a repaired store commits at once.
 		fs.writeFileSync(p, '{"n":4}');
-		expect(commitDurableStore(options(p))).toEqual({ n: 5 });
+		expect(commitDurableStore(options(p))).toEqual({
+			kind: "written",
+			value: { n: 5 },
+		});
 	});
 
 	it("refuses a read error that is not ENOENT as unreadable", () => {
 		const p = path.join(tmpDir, "seam-dir.json");
 		fs.mkdirSync(p);
-		expect(commitCatching(p)).toMatchObject({
+		const outcome = commitDurableStore(options(p));
+		expect(outcome).toMatchObject({ kind: "refused" });
+		expect((outcome as { error: unknown }).error).toMatchObject({
 			name: "DurableStoreUnreadableError",
 			fault: "unreadable",
 			storePath: p,
@@ -686,17 +688,523 @@ describe("commitDurableStore, the seam itself (#5983)", () => {
 			const p = path.join(tmpDir, "seam-async.json");
 			fs.writeFileSync(p, '{"n":1}');
 			fs.chmodSync(p, 0o000);
-			await expect(
-				commitDurableStoreAsync({
-					...options(p),
-					deserialize: (contents: string | undefined) =>
-						contents === undefined
-							? {}
-							: (JSON.parse(contents) as { n?: number }),
-					staleMs: 60_000,
-				}),
-			).rejects.toMatchObject({ code: "EACCES" });
+			const outcome = await commitDurableStoreAsync({
+				...options(p),
+				deserialize: (contents: string | undefined) =>
+					contents === undefined
+						? {}
+						: (JSON.parse(contents) as { n?: number }),
+				staleMs: 60_000,
+			});
+			expect(outcome).toMatchObject({ kind: "refused" });
+			expect((outcome as { error: NodeJS.ErrnoException }).error).toMatchObject(
+				{ code: "EACCES" },
+			);
 			fs.chmodSync(p, 0o644);
 		},
 	);
+});
+
+// ---------------------------------------------------------------------------
+// Slice 0 owner contract (#6381): explicit commit outcomes and truthful
+// recovery records. Every cell drives the real owner over a real fixture and
+// reads disk + the drained latency sink after the call.
+// ---------------------------------------------------------------------------
+import {
+	acquireBoundedPidFileLock,
+	acquireQuarantinePidFileLock,
+} from "../../clients/bounded-pid-file-lock.js";
+import {
+	clearLatencyLog,
+	flushLatencyLog,
+	getLatencyLogPath,
+} from "../../clients/latency-logger.js";
+import type {
+	DurableStoreCommitOutcome,
+	DurableStoreMergeResult,
+	DurableStoreShape,
+} from "../../clients/durable-store.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
+import { withEnv } from "../support/with-env.js";
+
+type Rec = { n?: number };
+type CommitOpts = {
+	shape?: DurableStoreShape<Rec>;
+	deserialize?: (contents: string | undefined) => Rec;
+	merge?: (current: Rec) => DurableStoreMergeResult<Rec>;
+	serialize?: (value: Rec) => string | Uint8Array;
+	afterWriteLocked?: (value: Rec) => void | Promise<void>;
+	onContention?: "throw" | "skip-log";
+	logContention?: () => void;
+	waitMs?: number;
+	timeoutMessage?: string;
+};
+
+function recShape(
+	extra: Partial<DurableStoreShape<Rec>> = {},
+): DurableStoreShape<Rec> {
+	return {
+		validate: (parsed: unknown): Rec | undefined =>
+			typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+				? (parsed as Rec)
+				: undefined,
+		empty: (): Rec => ({}),
+		...extra,
+	};
+}
+
+function syncCommit(
+	p: string,
+	opts: CommitOpts = {},
+): DurableStoreCommitOutcome<Rec> {
+	const base = {
+		path: p,
+		shape: opts.shape ?? recShape(),
+		merge: opts.merge ?? ((current: Rec) => ({ n: (current.n ?? 0) + 1 })),
+		serialize: opts.serialize ?? ((value: Rec) => JSON.stringify(value)),
+		waitMs: opts.waitMs ?? 25,
+		retryMs: 5,
+		timeoutMessage: opts.timeoutMessage ?? "store lock timeout",
+		...(opts.afterWriteLocked
+			? { afterWriteLocked: opts.afterWriteLocked }
+			: {}),
+	};
+	if (opts.onContention === "skip-log")
+		return commitDurableStore({
+			...base,
+			onContention: "skip-log",
+			logContention: opts.logContention ?? (() => {}),
+		});
+	return commitDurableStore({ ...base, onContention: "throw" });
+}
+
+async function asyncCommit(
+	p: string,
+	opts: CommitOpts = {},
+): Promise<DurableStoreCommitOutcome<Rec>> {
+	const base = {
+		path: p,
+		deserialize:
+			opts.deserialize ??
+			((contents: string | undefined) =>
+				contents === undefined ? {} : (JSON.parse(contents) as Rec)),
+		merge: opts.merge ?? ((current: Rec) => ({ n: (current.n ?? 0) + 1 })),
+		serialize: opts.serialize ?? ((value: Rec) => JSON.stringify(value)),
+		waitMs: opts.waitMs ?? 25,
+		retryMs: 5,
+		staleMs: 60_000,
+		timeoutMessage: opts.timeoutMessage ?? "store lock timeout",
+		...(opts.afterWriteLocked
+			? { afterWriteLocked: opts.afterWriteLocked }
+			: {}),
+	};
+	if (opts.onContention === "skip-log")
+		return commitDurableStoreAsync({
+			...base,
+			onContention: "skip-log",
+			logContention: opts.logContention ?? (() => {}),
+		});
+	return commitDurableStoreAsync({ ...base, onContention: "throw" });
+}
+
+async function holdLock(
+	variant: "sync" | "async",
+	p: string,
+): Promise<() => void | Promise<void>> {
+	fs.mkdirSync(path.dirname(p), { recursive: true });
+	if (variant === "sync")
+		return acquireBoundedPidFileLock(`${p}.lock`, {
+			waitMs: 1_000,
+			retryMs: 5,
+			timeoutMessage: "test hold",
+		});
+	return acquireQuarantinePidFileLock(`${p}.lock`, {
+		waitMs: 1_000,
+		retryMs: 5,
+		staleMs: 60_000,
+		timeoutMessage: "test hold",
+	});
+}
+
+describe.each(["sync", "async"] as const)(
+	"%s commit outcomes (#6381 slice 0)",
+	(variant) => {
+		const run = (p: string, opts: CommitOpts = {}) =>
+			variant === "sync" ? syncCommit(p, opts) : asyncCommit(p, opts);
+
+		it("writes atomically, returns the written value, runs the hook once", async () => {
+			const p = path.join(tmpDir, "write.json");
+			const hook = vi.fn();
+			const outcome = await run(p, { afterWriteLocked: hook });
+			expect(outcome).toEqual({ kind: "written", value: { n: 1 } });
+			expect(fs.readFileSync(p, "utf8")).toBe('{"n":1}');
+			expect(hook).toHaveBeenCalledTimes(1);
+			expect(hook).toHaveBeenCalledWith({ n: 1 });
+		});
+
+		it("skips existing and absent stores without publishing or running the hook", async () => {
+			const existing = path.join(tmpDir, "skip-existing.json");
+			fs.writeFileSync(existing, '{"n":3}');
+			const existingHook = vi.fn();
+			const skipped = await run(existing, {
+				merge: () => stores.DURABLE_STORE_SKIP,
+				afterWriteLocked: existingHook,
+			});
+			expect(skipped).toEqual({ kind: "skipped", current: { n: 3 } });
+			expect(fs.readFileSync(existing, "utf8")).toBe('{"n":3}');
+			expect(existingHook).not.toHaveBeenCalled();
+
+			const absent = path.join(tmpDir, "skip-absent.json");
+			const absentHook = vi.fn();
+			const skippedAbsent = await run(absent, {
+				merge: () => stores.DURABLE_STORE_SKIP,
+				afterWriteLocked: absentHook,
+			});
+			expect(skippedAbsent).toEqual({ kind: "skipped", current: {} });
+			expect(fs.existsSync(absent)).toBe(false);
+			expect(absentHook).not.toHaveBeenCalled();
+		});
+
+		it("deletes an existing file and treats an absent delete as satisfied, never running the hook", async () => {
+			const existing = path.join(tmpDir, "delete-existing.json");
+			fs.writeFileSync(existing, '{"n":3}');
+			const hook = vi.fn();
+			const deleted = await run(existing, {
+				merge: () => stores.DURABLE_STORE_DELETE,
+				afterWriteLocked: hook,
+			});
+			expect(deleted).toEqual({ kind: "deleted" });
+			expect(fs.existsSync(existing)).toBe(false);
+			expect(hook).not.toHaveBeenCalled();
+
+			const absent = path.join(tmpDir, "delete-absent.json");
+			const absentHook = vi.fn();
+			const deletedAbsent = await run(absent, {
+				merge: () => stores.DURABLE_STORE_DELETE,
+				afterWriteLocked: absentHook,
+			});
+			expect(deletedAbsent).toEqual({ kind: "deleted" });
+			expect(fs.existsSync(absent)).toBe(false);
+			expect(absentHook).not.toHaveBeenCalled();
+		});
+
+		it("reports contention without reading, writing, or running the hook", async () => {
+			const p = path.join(tmpDir, "contended.json");
+			fs.writeFileSync(p, '{"n":7}');
+			const release = await holdLock(variant, p);
+			try {
+				const log = vi.fn();
+				const deferred = await run(p, {
+					merge: () => ({ n: 99 }),
+					onContention: "skip-log",
+					logContention: log,
+					waitMs: 15,
+					timeoutMessage: "contended",
+				});
+				expect(deferred).toEqual({
+					kind: "contention",
+					deferred: true,
+					error: undefined,
+				});
+				expect(log).toHaveBeenCalledTimes(1);
+
+				const thrown = await run(p, {
+					merge: () => ({ n: 99 }),
+					waitMs: 15,
+					timeoutMessage: "contended",
+				});
+				expect(thrown).toMatchObject({
+					kind: "contention",
+					deferred: false,
+					error: expect.any(Error),
+				});
+				expect((thrown as { error: Error }).error.message).toBe("contended");
+				expect(fs.readFileSync(p, "utf8")).toBe('{"n":7}');
+			} finally {
+				await release();
+			}
+		});
+
+		it("refuses an unreadable store and leaves its bytes unchanged", async () => {
+			const p = path.join(tmpDir, "refused.json");
+			fs.writeFileSync(p, "{bad");
+			const hook = vi.fn();
+			const outcome = await run(p, {
+				deserialize: (contents) => JSON.parse(contents ?? "{}") as Rec,
+				afterWriteLocked: hook,
+			});
+			expect(outcome).toMatchObject({
+				kind: "refused",
+				error: expect.any(Error),
+			});
+			if (variant === "sync")
+				expect((outcome as { error: unknown }).error).toMatchObject({
+					name: "DurableStoreUnreadableError",
+					fault: "unparseable",
+					storePath: p,
+				});
+			else
+				expect((outcome as { error: Error }).error).toBeInstanceOf(SyntaxError);
+			expect(fs.readFileSync(p, "utf8")).toBe("{bad");
+			expect(hook).not.toHaveBeenCalled();
+		});
+
+		it("reports a hook failure as published data, never as rollback", async () => {
+			const p = path.join(tmpDir, "hook-failure.json");
+			const boom = new Error("hook boom");
+			const hook = vi.fn(() => {
+				throw boom;
+			});
+			const outcome = await run(p, { afterWriteLocked: hook });
+			expect(outcome).toEqual({
+				kind: "hook-failed",
+				error: boom,
+				value: { n: 1 },
+				dataPublished: true,
+			});
+			expect(fs.readFileSync(p, "utf8")).toBe('{"n":1}');
+			expect(hook).toHaveBeenCalledTimes(1);
+		});
+
+		it("reports failed phases for merge, serialize, write, and delete", async () => {
+			const mergeBoom = new Error("merge boom");
+			const mergePath = path.join(tmpDir, "merge-fail.json");
+			const mergeOutcome = await run(mergePath, {
+				merge: () => {
+					throw mergeBoom;
+				},
+			});
+			expect(mergeOutcome).toEqual({
+				kind: "failed",
+				phase: "merge",
+				error: mergeBoom,
+				dataPublished: false,
+			});
+			expect(fs.existsSync(mergePath)).toBe(false);
+
+			const serializeBoom = new Error("serialize boom");
+			const serializePath = path.join(tmpDir, "serialize-fail.json");
+			const serializeOutcome = await run(serializePath, {
+				serialize: () => {
+					throw serializeBoom;
+				},
+			});
+			expect(serializeOutcome).toEqual({
+				kind: "failed",
+				phase: "serialize",
+				error: serializeBoom,
+				dataPublished: false,
+			});
+			expect(fs.existsSync(serializePath)).toBe(false);
+
+			const writePath = path.join(tmpDir, "write-fail.json");
+			const writeOutcome = await run(writePath, {
+				merge: () => {
+					fs.rmSync(writePath, { force: true });
+					fs.mkdirSync(writePath, { recursive: true });
+					fs.writeFileSync(path.join(writePath, "occupied"), "x");
+					return { n: 1 };
+				},
+			});
+			expect(writeOutcome).toMatchObject({
+				kind: "failed",
+				phase: "write",
+				dataPublished: false,
+			});
+			expect(fs.statSync(writePath).isDirectory()).toBe(true);
+
+			const deletePath = path.join(tmpDir, "delete-fail.json");
+			fs.writeFileSync(deletePath, '{"n":1}');
+			const deleteOutcome = await run(deletePath, {
+				merge: () => {
+					fs.rmSync(deletePath, { force: true });
+					fs.mkdirSync(deletePath, { recursive: true });
+					fs.writeFileSync(path.join(deletePath, "occupied"), "x");
+					return stores.DURABLE_STORE_DELETE;
+				},
+			});
+			expect(deleteOutcome).toMatchObject({
+				kind: "failed",
+				phase: "delete",
+				dataPublished: false,
+			});
+			expect(fs.statSync(deletePath).isDirectory()).toBe(true);
+		});
+	},
+);
+
+describe("durable-store recovery records truthfully (GimxV)", () => {
+	async function sinkRows(): Promise<Record<string, unknown>[]> {
+		await flushLatencyLog();
+		const read = readNdjsonRows(getLatencyLogPath());
+		expect(read.skipped, "unparseable latency.log lines").toBe(0);
+		return read.rows.flatMap((row) => {
+			const typed = row as {
+				phase?: string;
+				metadata?: Record<string, unknown>;
+			};
+			return typed.phase === "degradation_ledger" &&
+				typed.metadata?.kind === "own-store-unreadable"
+				? [typed.metadata]
+				: [];
+		});
+	}
+
+	async function withSink<T>(body: () => T | Promise<T>): Promise<T> {
+		const restore = withEnv({ PI_LENS_TEST_MODE: "0" });
+		clearLatencyLog();
+		await flushLatencyLog();
+		resetDegradationLedger();
+		try {
+			return await body();
+		} finally {
+			restore();
+		}
+	}
+
+	it("records repaired, not refusal text, when a certified fault is replaced", async () => {
+		await withSink(async () => {
+			const p = path.join(tmpDir, "recover-write.json");
+			fs.writeFileSync(p, "{bad");
+			const outcome = commitDurableStore({
+				path: p,
+				shape: recShape({ recoverFaults: ["unparseable"] }),
+				merge: (current) => ({ n: (current.n ?? 0) + 1 }),
+				serialize: (value) => JSON.stringify(value),
+				waitMs: 25,
+				retryMs: 5,
+				timeoutMessage: "lock",
+			});
+			expect(outcome).toEqual({ kind: "written", value: { n: 1 } });
+			expect(fs.readFileSync(p, "utf8")).toBe('{"n":1}');
+			expect(await sinkRows()).toEqual([
+				expect.objectContaining({
+					fault: "unparseable",
+					outcome: "repaired",
+				}),
+			]);
+			const reason =
+				getDegradationSummary().find(
+					(group) => group.kind === "own-store-unreadable",
+				)?.latestReasons[0]?.reason ?? "";
+			expect(reason).toContain("recovered");
+			expect(reason).not.toContain("refuses to overwrite");
+		});
+	});
+
+	it("records repair-not-published when a certified fault skip leaves the damaged bytes", async () => {
+		await withSink(async () => {
+			const p = path.join(tmpDir, "recover-skip.json");
+			fs.writeFileSync(p, "{bad");
+			const outcome = commitDurableStore({
+				path: p,
+				shape: recShape({ recoverFaults: ["unparseable"] }),
+				merge: () => stores.DURABLE_STORE_SKIP,
+				serialize: (value) => JSON.stringify(value),
+				waitMs: 25,
+				retryMs: 5,
+				timeoutMessage: "lock",
+			});
+			expect(outcome).toEqual({ kind: "skipped", current: {} });
+			expect(fs.readFileSync(p, "utf8")).toBe("{bad");
+			expect(await sinkRows()).toEqual([
+				expect.objectContaining({
+					fault: "unparseable",
+					outcome: "repair-not-published",
+				}),
+			]);
+		});
+	});
+
+	it("records refused for an uncertified fault and leaves the file untouched", async () => {
+		await withSink(async () => {
+			const p = path.join(tmpDir, "recover-refused.json");
+			fs.writeFileSync(p, "{bad");
+			const outcome = commitDurableStore({
+				path: p,
+				shape: recShape({ recoverFaults: ["wrong-shape"] }),
+				merge: (current) => ({ n: (current.n ?? 0) + 1 }),
+				serialize: (value) => JSON.stringify(value),
+				waitMs: 25,
+				retryMs: 5,
+				timeoutMessage: "lock",
+			});
+			expect(outcome).toMatchObject({
+				kind: "refused",
+				error: {
+					name: "DurableStoreUnreadableError",
+					fault: "unparseable",
+					storePath: p,
+				},
+			});
+			expect(fs.readFileSync(p, "utf8")).toBe("{bad");
+			expect(await sinkRows()).toEqual([
+				expect.objectContaining({
+					fault: "unparseable",
+					outcome: "refused",
+				}),
+			]);
+			const reason =
+				getDegradationSummary().find(
+					(group) => group.kind === "own-store-unreadable",
+				)?.latestReasons[0]?.reason ?? "";
+			expect(reason).toContain("refuses to overwrite");
+		});
+	});
+
+	it("records repaired when the repaired bytes published before a hook failure, and repair-not-published when the repair write failed", async () => {
+		await withSink(async () => {
+			const hookPath = path.join(tmpDir, "recover-hook.json");
+			fs.writeFileSync(hookPath, "{bad");
+			clearLatencyLog();
+			await flushLatencyLog();
+			resetDegradationLedger();
+			const hookOutcome = commitDurableStore({
+				path: hookPath,
+				shape: recShape({ recoverFaults: ["unparseable"] }),
+				merge: (current) => ({ n: (current.n ?? 0) + 1 }),
+				serialize: (value) => JSON.stringify(value),
+				waitMs: 25,
+				retryMs: 5,
+				timeoutMessage: "lock",
+				afterWriteLocked: () => {
+					throw new Error("hook");
+				},
+			});
+			expect(hookOutcome).toMatchObject({
+				kind: "hook-failed",
+				dataPublished: true,
+			});
+			expect(fs.readFileSync(hookPath, "utf8")).toBe('{"n":1}');
+			expect(await sinkRows()).toEqual([
+				expect.objectContaining({ outcome: "repaired" }),
+			]);
+
+			const failPath = path.join(tmpDir, "recover-fail.json");
+			fs.writeFileSync(failPath, "{bad");
+			clearLatencyLog();
+			await flushLatencyLog();
+			resetDegradationLedger();
+			const failOutcome = commitDurableStore({
+				path: failPath,
+				shape: recShape({ recoverFaults: ["unparseable"] }),
+				merge: (current) => ({ n: (current.n ?? 0) + 1 }),
+				serialize: () => {
+					throw new Error("serialize");
+				},
+				waitMs: 25,
+				retryMs: 5,
+				timeoutMessage: "lock",
+			});
+			expect(failOutcome).toMatchObject({
+				kind: "failed",
+				phase: "serialize",
+				dataPublished: false,
+			});
+			expect(fs.readFileSync(failPath, "utf8")).toBe("{bad");
+			expect(await sinkRows()).toEqual([
+				expect.objectContaining({ outcome: "repair-not-published" }),
+			]);
+		});
+	});
 });

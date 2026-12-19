@@ -207,6 +207,12 @@ export type OwnJsonRead<T> =
 	| Extract<ProjectJsonRead<T>, { kind: "ok" | "missing" }>
 	| { readonly kind: OwnJsonFault; readonly cause: unknown };
 
+/** What the caller did about an own-store fault, carried in the row metadata. */
+export type OwnJsonFaultOutcome =
+	| "refused"
+	| "repair-not-published"
+	| "repaired";
+
 /**
  * Record one `own-store-unreadable` row for `file` per session (the ledger's
  * once-key is the kind plus the path). `consequence` says what the caller does
@@ -218,12 +224,13 @@ export function recordOwnJsonFault(
 	fault: OwnJsonFault,
 	cause: unknown,
 	consequence: string,
+	outcome?: OwnJsonFaultOutcome,
 ): void {
 	recordDegradationOnce({
 		kind: "own-store-unreadable",
 		subject: file,
 		reason: `${fault} (${faultDetail(cause)}): ${consequence}`,
-		metadata: { fault },
+		metadata: outcome ? { fault, outcome } : { fault },
 	});
 }
 
@@ -248,11 +255,23 @@ export function readOwnJson<T>(
 	validate: (parsed: unknown) => T | undefined,
 	consequence: string,
 ): OwnJsonRead<T> {
-	const read = classifyOwnJson(readProjectJson(file), validate);
+	const read = readOwnJsonUnrecorded(file, validate);
 	if (read.kind !== "ok" && read.kind !== "missing") {
 		recordOwnJsonFault(file, read.kind, read.cause, consequence);
 	}
 	return read;
+}
+
+/**
+ * Classify one own-store read without recording a row, for a locked commit
+ * that records the outcome it actually reaches (refused, repair-not-published,
+ * or repaired) once after the commit decides.
+ */
+export function readOwnJsonUnrecorded<T>(
+	file: string,
+	validate: (parsed: unknown) => T | undefined,
+): OwnJsonRead<T> {
+	return classifyOwnJson(readProjectJson(file), validate);
 }
 
 function classifyOwnJson<T>(

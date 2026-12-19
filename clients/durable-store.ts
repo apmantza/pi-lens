@@ -22,6 +22,7 @@
  * recovery without allowing a late release to delete a replacement owner.
  */
 
+import * as fs from "node:fs";
 import fsp from "node:fs/promises";
 import { writeFileAtomic, writeFileAtomicAsync } from "./atomic-write.js";
 import {
@@ -31,7 +32,8 @@ import {
 import {
 	faultDetail,
 	type OwnJsonFault,
-	readOwnJson,
+	type OwnJsonFaultOutcome,
+	readOwnJsonUnrecorded,
 	recordOwnJsonFault,
 } from "./json-cache-read.js";
 
@@ -40,9 +42,53 @@ import {
 // so neither widens the other's contract (sonar S6544 — a Promise-returning
 // callback behind a void-typed field is an unawaited-work hazard at the type
 // level; the async variant awaits its callback inside the lock).
+/** The merge declines the write and leaves the locked file as read. */
+export const DURABLE_STORE_SKIP = Symbol("pi-lens.durable-store.skip-write");
+/** The merge emptied the family's stored record; the commit removes the file. */
+export const DURABLE_STORE_DELETE = Symbol("pi-lens.durable-store.delete");
+
+export type DurableStoreMergeResult<T> =
+	| T
+	| typeof DURABLE_STORE_SKIP
+	| typeof DURABLE_STORE_DELETE;
+
+/**
+ * What a commit physically did, returned instead of inferred from the value.
+ * Skip and delete leave the caller's prior value in `current`; a hook failure
+ * reports `dataPublished: true` because the bytes already landed.
+ */
+export type DurableStoreCommitOutcome<T> =
+	| { readonly kind: "written"; readonly value: T }
+	| { readonly kind: "skipped"; readonly current: T }
+	| { readonly kind: "deleted" }
+	| {
+			readonly kind: "contention";
+			readonly deferred: boolean;
+			readonly error: unknown;
+	  }
+	| { readonly kind: "refused"; readonly error: unknown }
+	| {
+			readonly kind: "failed";
+			readonly phase:
+				| "lock"
+				| "read"
+				| "merge"
+				| "serialize"
+				| "write"
+				| "delete";
+			readonly error: unknown;
+			readonly dataPublished: false;
+	  }
+	| {
+			readonly kind: "hook-failed";
+			readonly error: unknown;
+			readonly value: T;
+			readonly dataPublished: true;
+	  };
+
 interface DurableStoreCommitCore<T> {
 	path: string;
-	merge: (current: T) => T;
+	merge: (current: T) => DurableStoreMergeResult<T>;
 	serialize: (value: T) => string | Uint8Array;
 	waitMs: number;
 	retryMs: number;
@@ -52,11 +98,14 @@ interface DurableStoreCommitCore<T> {
 /**
  * What a sync gate store is: `validate` admits a parsed value as the store
  * (returning `undefined` or throwing refuses it as `wrong-shape`), `empty` is
- * the store a missing or blank file stands for.
+ * the store a missing or blank file stands for, and `recoverFaults` names the
+ * read faults this family certifies are safe to replace with `empty()` under
+ * the lock. One declaration per family.
  */
 export interface DurableStoreShape<T> {
 	validate: (parsed: unknown) => T | undefined;
 	empty: () => T;
+	recoverFaults?: readonly OwnJsonFault[];
 }
 
 interface DurableStoreCommitBase<T> extends DurableStoreCommitCore<T> {
@@ -104,17 +153,50 @@ export function recordDurableStoreFault(
 	storePath: string,
 	fault: OwnJsonFault,
 	cause: unknown,
+	outcome: OwnJsonFaultOutcome = "refused",
 ): void {
-	recordOwnJsonFault(storePath, fault, cause, STORE_FAULT_CONSEQUENCE);
+	recordOwnJsonFault(storePath, fault, cause, STORE_FAULT_CONSEQUENCE, outcome);
+}
+
+const RECOVERED_REPAIRED_CONSEQUENCE =
+	"recovered and replaced with a valid store during this commit";
+const RECOVERY_NOT_PUBLISHED_CONSEQUENCE =
+	"recovery was considered, but this commit published no repair and left the damaged file unchanged";
+
+function lookupFaultConsequence<T>(
+	shape: DurableStoreShape<T>,
+	fault: OwnJsonFault,
+): string {
+	return shape.recoverFaults?.includes(fault)
+		? "what this store holds is not applied; a later commit may replace this certified fault"
+		: STORE_FAULT_CONSEQUENCE;
+}
+
+function recordRecoveryOutcome(
+	storePath: string,
+	recovered: { fault: OwnJsonFault; cause: unknown },
+	outcome: "repaired" | "repair-not-published",
+): void {
+	recordOwnJsonFault(
+		storePath,
+		recovered.fault,
+		recovered.cause,
+		outcome === "repaired"
+			? RECOVERED_REPAIRED_CONSEQUENCE
+			: RECOVERY_NOT_PUBLISHED_CONSEQUENCE,
+		outcome,
+	);
 }
 
 /**
  * The store's content for a locked commit or a lookup: the validated value, or
  * `shape.empty()` for a missing or blank file. Every other kind is a
- * {@link DurableStoreUnreadableError}, recorded once by `readOwnJson`.
+ * {@link DurableStoreUnreadableError}; the caller records the outcome it
+ * actually reaches (a commit records repaired, repair-not-published, or
+ * refused once the decision is made).
  */
 function loadStoreSync<T>(storePath: string, shape: DurableStoreShape<T>): T {
-	const read = readOwnJson(storePath, shape.validate, STORE_FAULT_CONSEQUENCE);
+	const read = readOwnJsonUnrecorded(storePath, shape.validate);
 	if (read.kind === "ok") return read.value;
 	if (read.kind === "missing") return shape.empty();
 	throw new DurableStoreUnreadableError(storePath, read.kind, read.cause);
@@ -136,8 +218,15 @@ export function readDurableStore<T>(
 	try {
 		return loadStoreSync(storePath, shape);
 	} catch (err) {
-		// none: `readOwnJson` recorded this fault before `loadStoreSync` threw.
+		// none: the failure is recorded as refused here, and returned as empty.
 		if (err instanceof DurableStoreUnreadableError) {
+			recordOwnJsonFault(
+				storePath,
+				err.fault,
+				err.cause,
+				lookupFaultConsequence(shape, err.fault),
+				"refused",
+			);
 			onFault?.(err);
 			return shape.empty();
 		}
@@ -176,48 +265,141 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 export function commitDurableStore<T>(
 	options: DurableStoreCommitBase<T> & { onContention?: "throw" },
-): T;
+): DurableStoreCommitOutcome<T>;
 export function commitDurableStore<T>(
 	options: DurableStoreCommitBase<T> & {
 		onContention: "skip-log";
 		logContention: () => void;
 	},
-): T | undefined;
+): DurableStoreCommitOutcome<T>;
 export function commitDurableStore<T>(
 	options: DurableStoreCommitBase<T> &
 		(
 			| { onContention?: "throw" }
 			| { onContention: "skip-log"; logContention: () => void }
 		),
-): T | undefined {
-	const release =
-		options.onContention === "skip-log"
-			? acquireBoundedPidFileLock(`${options.path}.lock`, {
-					waitMs: options.waitMs,
-					retryMs: options.retryMs,
-					timeoutMessage: options.timeoutMessage,
-					onContention: "skip-log",
-					logContention: options.logContention,
-				})
-			: acquireBoundedPidFileLock(`${options.path}.lock`, {
-					waitMs: options.waitMs,
-					retryMs: options.retryMs,
-					timeoutMessage: options.timeoutMessage,
-					onContention: "throw",
-				});
-	if (!release) return undefined;
-	let committed: T;
+): DurableStoreCommitOutcome<T> {
+	let release: (() => void) | null;
 	try {
-		const current = loadStoreSync(options.path, options.shape);
-		committed = options.merge(current);
-		writeFileAtomic(options.path, options.serialize(committed), {
-			bestEffort: false,
-		});
-		options.afterWriteLocked?.(committed);
+		release =
+			options.onContention === "skip-log"
+				? acquireBoundedPidFileLock(`${options.path}.lock`, {
+						waitMs: options.waitMs,
+						retryMs: options.retryMs,
+						timeoutMessage: options.timeoutMessage,
+						onContention: "skip-log",
+						logContention: options.logContention,
+					})
+				: acquireBoundedPidFileLock(`${options.path}.lock`, {
+						waitMs: options.waitMs,
+						retryMs: options.retryMs,
+						timeoutMessage: options.timeoutMessage,
+						onContention: "throw",
+					});
+	} catch (error) {
+		// none: the failure is carried in the explicit commit outcome
+		if (error instanceof Error && error.message === options.timeoutMessage)
+			return { kind: "contention", deferred: false, error };
+		return { kind: "failed", phase: "lock", error, dataPublished: false };
+	}
+	if (!release) return { kind: "contention", deferred: true, error: undefined };
+	try {
+		let current: T;
+		let recovered: { fault: OwnJsonFault; cause: unknown } | undefined;
+		try {
+			try {
+				current = loadStoreSync(options.path, options.shape);
+			} catch (err) {
+				// none: the failure is carried in the explicit commit outcome
+				if (
+					err instanceof DurableStoreUnreadableError &&
+					options.shape.recoverFaults?.includes(err.fault)
+				) {
+					current = options.shape.empty();
+					recovered = { fault: err.fault, cause: err.cause };
+				} else if (err instanceof DurableStoreUnreadableError) {
+					recordOwnJsonFault(
+						options.path,
+						err.fault,
+						err.cause,
+						lookupFaultConsequence(options.shape, err.fault),
+						"refused",
+					);
+					return { kind: "refused", error: err };
+				} else throw err;
+			}
+		} catch (error) {
+			// none: the failure is carried in the explicit commit outcome
+			return { kind: "failed", phase: "read", error, dataPublished: false };
+		}
+		let merged: DurableStoreMergeResult<T>;
+		try {
+			merged = options.merge(current);
+		} catch (error) {
+			// none: the failure is carried in the explicit commit outcome
+			if (recovered)
+				recordRecoveryOutcome(options.path, recovered, "repair-not-published");
+			return { kind: "failed", phase: "merge", error, dataPublished: false };
+		}
+		if (merged === DURABLE_STORE_SKIP) {
+			if (recovered)
+				recordRecoveryOutcome(options.path, recovered, "repair-not-published");
+			return { kind: "skipped", current };
+		}
+		if (merged === DURABLE_STORE_DELETE) {
+			try {
+				fs.rmSync(options.path, { force: true });
+			} catch (error) {
+				// none: the failure is carried in the explicit commit outcome
+				if (recovered)
+					recordRecoveryOutcome(
+						options.path,
+						recovered,
+						"repair-not-published",
+					);
+				return { kind: "failed", phase: "delete", error, dataPublished: false };
+			}
+			if (recovered) recordRecoveryOutcome(options.path, recovered, "repaired");
+			return { kind: "deleted" };
+		}
+		let serialized: string | Uint8Array;
+		try {
+			serialized = options.serialize(merged);
+		} catch (error) {
+			// none: the failure is carried in the explicit commit outcome
+			if (recovered)
+				recordRecoveryOutcome(options.path, recovered, "repair-not-published");
+			return {
+				kind: "failed",
+				phase: "serialize",
+				error,
+				dataPublished: false,
+			};
+		}
+		try {
+			writeFileAtomic(options.path, serialized, { bestEffort: false });
+		} catch (error) {
+			// none: the failure is carried in the explicit commit outcome
+			if (recovered)
+				recordRecoveryOutcome(options.path, recovered, "repair-not-published");
+			return { kind: "failed", phase: "write", error, dataPublished: false };
+		}
+		if (recovered) recordRecoveryOutcome(options.path, recovered, "repaired");
+		try {
+			options.afterWriteLocked?.(merged);
+		} catch (error) {
+			// none: the failure is carried in the explicit commit outcome
+			return {
+				kind: "hook-failed",
+				error,
+				value: merged,
+				dataPublished: true,
+			};
+		}
+		return { kind: "written", value: merged };
 	} finally {
 		release();
 	}
-	return committed;
 }
 
 async function readLockedAsync(path: string): Promise<string | undefined> {
@@ -231,46 +413,103 @@ async function readLockedAsync(path: string): Promise<string | undefined> {
 
 export async function commitDurableStoreAsync<T>(
 	options: AsyncDurableStoreCommitBase<T> & { onContention?: "throw" },
-): Promise<T>;
+): Promise<DurableStoreCommitOutcome<T>>;
 export async function commitDurableStoreAsync<T>(
 	options: AsyncDurableStoreCommitBase<T> & {
 		onContention: "skip-log";
 		logContention: () => void;
 	},
-): Promise<T | undefined>;
+): Promise<DurableStoreCommitOutcome<T>>;
 export async function commitDurableStoreAsync<T>(
 	options: AsyncDurableStoreCommitBase<T> &
 		(
 			| { onContention?: "throw" }
 			| { onContention: "skip-log"; logContention: () => void }
 		),
-): Promise<T | undefined> {
-	const release =
-		options.onContention === "skip-log"
-			? await acquireQuarantinePidFileLock(`${options.path}.lock`, {
-					waitMs: options.waitMs,
-					retryMs: options.retryMs,
-					staleMs: options.staleMs,
-					timeoutMessage: options.timeoutMessage,
-					onContention: "skip-log",
-					logContention: options.logContention,
-				})
-			: await acquireQuarantinePidFileLock(`${options.path}.lock`, {
-					waitMs: options.waitMs,
-					retryMs: options.retryMs,
-					staleMs: options.staleMs,
-					timeoutMessage: options.timeoutMessage,
-					onContention: "throw",
-				});
-	if (!release) return undefined;
+): Promise<DurableStoreCommitOutcome<T>> {
+	let release: (() => Promise<void>) | null;
 	try {
-		const current = options.deserialize(await readLockedAsync(options.path));
-		const committed = options.merge(current);
-		await writeFileAtomicAsync(options.path, options.serialize(committed), {
-			bestEffort: false,
-		});
-		await options.afterWriteLocked?.(committed);
-		return committed;
+		release =
+			options.onContention === "skip-log"
+				? await acquireQuarantinePidFileLock(`${options.path}.lock`, {
+						waitMs: options.waitMs,
+						retryMs: options.retryMs,
+						staleMs: options.staleMs,
+						timeoutMessage: options.timeoutMessage,
+						onContention: "skip-log",
+						logContention: options.logContention,
+					})
+				: await acquireQuarantinePidFileLock(`${options.path}.lock`, {
+						waitMs: options.waitMs,
+						retryMs: options.retryMs,
+						staleMs: options.staleMs,
+						timeoutMessage: options.timeoutMessage,
+						onContention: "throw",
+					});
+	} catch (error) {
+		// none: the failure is carried in the explicit commit outcome
+		if (error instanceof Error && error.message === options.timeoutMessage)
+			return { kind: "contention", deferred: false, error };
+		return { kind: "failed", phase: "lock", error, dataPublished: false };
+	}
+	if (!release) return { kind: "contention", deferred: true, error: undefined };
+	try {
+		let current: T;
+		try {
+			current = options.deserialize(await readLockedAsync(options.path));
+		} catch (error) {
+			// none: the failure is carried in the explicit commit outcome
+			return { kind: "refused", error };
+		}
+		let merged: DurableStoreMergeResult<T>;
+		try {
+			merged = options.merge(current);
+		} catch (error) {
+			// none: the failure is carried in the explicit commit outcome
+			return { kind: "failed", phase: "merge", error, dataPublished: false };
+		}
+		if (merged === DURABLE_STORE_SKIP) return { kind: "skipped", current };
+		if (merged === DURABLE_STORE_DELETE) {
+			try {
+				await fsp.rm(options.path, { force: true });
+			} catch (error) {
+				// none: the failure is carried in the explicit commit outcome
+				return { kind: "failed", phase: "delete", error, dataPublished: false };
+			}
+			return { kind: "deleted" };
+		}
+		let serialized: string | Uint8Array;
+		try {
+			serialized = options.serialize(merged);
+		} catch (error) {
+			// none: the failure is carried in the explicit commit outcome
+			return {
+				kind: "failed",
+				phase: "serialize",
+				error,
+				dataPublished: false,
+			};
+		}
+		try {
+			await writeFileAtomicAsync(options.path, serialized, {
+				bestEffort: false,
+			});
+		} catch (error) {
+			// none: the failure is carried in the explicit commit outcome
+			return { kind: "failed", phase: "write", error, dataPublished: false };
+		}
+		try {
+			await options.afterWriteLocked?.(merged);
+		} catch (error) {
+			// none: the failure is carried in the explicit commit outcome
+			return {
+				kind: "hook-failed",
+				error,
+				value: merged,
+				dataPublished: true,
+			};
+		}
+		return { kind: "written", value: merged };
 	} finally {
 		await release();
 	}
