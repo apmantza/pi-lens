@@ -229,6 +229,7 @@ function send(t: number, method: string, version?: number): WireRow {
 		t,
 		dir: "send",
 		kind: "notification",
+		envelope: "notification",
 		method: `textDocument/${method}`,
 		uri: DOC,
 		...(version === undefined ? {} : { version }),
@@ -239,6 +240,7 @@ function publish(t: number, version: number | null, count = 0): WireRow {
 		t,
 		dir: "recv",
 		kind: "notification",
+		envelope: "notification",
 		method: "textDocument/publishDiagnostics",
 		uri: DOC,
 		...(version === null ? {} : { version }),
@@ -393,9 +395,7 @@ describe("REPUBLISH_ON_CHANGE over real wire logs (#6247)", () => {
 		const row = cells(wire("rust-analyzer-1.100.0"), 3).REPUBLISH_ON_CHANGE;
 		expect(row.cell).toBe("inconclusive");
 		expect(row.raw).toMatchObject({
-			alsoPulls: true,
-			silentAfter: [],
-			unconfirmedSilent: [2, 3],
+			reason: "malformed pull report, failed pull, or late pull reply",
 		});
 	});
 
@@ -1419,10 +1419,10 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 16 so S3's complete pull evidence wire shape is never carried forward", () => {
-		expect(MATRIX_SCHEMA).toBe(16);
+	it("bumps the schema to 17 so earlier S3 evidence is never carried forward", () => {
+		expect(MATRIX_SCHEMA).toBe(17);
 		const today = night("yes");
-		for (const schema of [10, 11, 12, 13, 14, 15])
+		for (const schema of [10, 11, 12, 13, 14, 15, 16])
 			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
@@ -2303,8 +2303,7 @@ describe("per-flag subjects over real CI records (#6279 F14)", () => {
 		// rust-analyzer's real log: two silences no later answer confirms.
 		const rust = server("rust-analyzer-1.100.0");
 		expect(rust.rows.REPUBLISH_ON_CHANGE.raw).toMatchObject({
-			silentAfter: [],
-			unconfirmedSilent: [2, 3],
+			reason: "malformed pull report, failed pull, or late pull reply",
 		});
 		const rustOf = flagEvidence({ rust }, matrixRules).find(
 			(e) => e.flag === "reopenOnResync",
@@ -2372,10 +2371,11 @@ describe("per-flag subjects over real CI records (#6279 F14)", () => {
 			},
 		};
 		for (const [id, srv] of Object.entries(unconfirmed))
-			expect(srv.rows.REPUBLISH_ON_CHANGE.raw, id).toMatchObject({
-				silentAfter: [],
-				cleanToClean: "unconfirmed",
-			});
+			expect(srv.rows.REPUBLISH_ON_CHANGE.raw, id).toMatchObject(
+				id === "rust"
+					? { reason: "malformed pull report, failed pull, or late pull reply" }
+					: { silentAfter: [], cleanToClean: "unconfirmed" },
+			);
 		const evidence = flagEvidence(unconfirmed, matrixRules);
 		for (const flag of ["silentOnClean", "reopenOnResync"]) {
 			const of = evidence.find((e) => e.flag === flag)?.rules
@@ -2968,7 +2968,7 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 			),
 		).toBe(false);
 		expect(row("rust", "RESEND_IDENTICAL_ANSWERED").raw).toMatchObject({
-			answers: null,
+			reason: "malformed pull report, failed pull, or late pull reply",
 		});
 		// The legacy capture has no resend pull. The push-only reading still excludes the save rescan.
 		expect(
@@ -6819,10 +6819,11 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		message: Record<string, unknown>,
 	): WireRow =>
 		wireRow(
-			{ type, message, timestamp: t },
+			{ type, message: { jsonrpc: "2.0", ...message }, timestamp: t },
 			{ t0: 0, workspaceUri: WORKSPACE_URI },
 		);
 	const diagnostic = (line: number, character = 0) => ({
+		message: "probe finding",
 		range: {
 			start: { line, character },
 			end: { line, character: character + 1 },
@@ -6923,6 +6924,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		t,
 		dir: "send",
 		kind: "request",
+		envelope: "request",
 		method: "textDocument/diagnostic",
 		id,
 		uri,
@@ -7022,11 +7024,20 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 	});
 
 	it("R6 T2 refuses id-less pull pairs across republish save and watched", () => {
+		const withoutId = (row: WireRow) =>
+			recordRow(
+				row.t,
+				`${row.dir === "send" ? "send" : "receive"}-${row.kind}`,
+				row.kind === "request"
+					? { method: row.method, params: { textDocument: { uri: row.uri } } }
+					: { result: { kind: "full", items: [] } },
+			);
 		const rows = saveEvidenceRows(
 			wirePullFull(111, 4, [[1, 0]]),
 			wirePullFull(211, 5, [[1, 0]]),
 		);
-		for (const row of rows) if (row.id === 5) delete row.id;
+		for (const [i, row] of rows.entries())
+			if (row.id === 5) rows[i] = withoutId(row);
 		expect(saveCell(rows).cell).toBe("inconclusive");
 		const republish = [
 			wireSend(0, "didOpen", 1),
@@ -7034,7 +7045,8 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			wirePullReq(11, 1),
 			wirePullFull(12, 1),
 		];
-		for (const row of republish) delete row.id;
+		for (const [i, row] of republish.entries())
+			if (row.id !== undefined) republish[i] = withoutId(row);
 		expect(
 			classifyRepublishOnChange(republish, {
 				uri: DOC,
@@ -7043,7 +7055,8 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		).toBe("inconclusive");
 		const watchedUri = "file:///workspace/watched.txt";
 		const watched = r6Watched();
-		for (const row of watched) if (row.id === 2 || row.id === 3) delete row.id;
+		for (const [i, row] of watched.entries())
+			if (row.id === 2 || row.id === 3) watched[i] = withoutId(row);
 		expect(
 			classifyWatchedFilesNotice(watched, {
 				uri: DOC,
@@ -7092,7 +7105,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				...wireInitialize(),
 				wireRefresh(10, 1),
 				recordRow(11, "send-response", { id: 1, ...response }),
-				wirePullReq(20, 2),
+				{ ...wirePullReq(20, 2), refreshOccurrence: 0 },
 				wirePullFull(21, 2),
 			];
 			const result = classifyDiagnosticRefresh(rows);
@@ -7115,7 +7128,12 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				id: 4,
 				result: {
 					kind: "full",
-					items: [{ range: { start: { line: 2, character: 1 }, end } }],
+					items: [
+						{
+							message: "probe finding",
+							range: { start: { line: 2, character: 1 }, end },
+						},
+					],
 				},
 			});
 			expect(saveCell(saveEvidenceRows(reply, wirePullFull(211, 5))).cell).toBe(
@@ -7199,7 +7217,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			wireSend(0, "didOpen", 1),
 			wireRefresh(10, 1),
 			recordRow(11, "send-response", { id: 1, result: null }),
-			wirePullReq(20, 2),
+			{ ...wirePullReq(20, 2), refreshOccurrence: 0 },
 			wireSend(30, "didClose"),
 			wirePullFull(31, 2),
 		];
@@ -7219,13 +7237,14 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			t,
 			dir: "send",
 			kind: "notification",
+			envelope: "notification",
 			method: "workspace/didChangeWatchedFiles",
 			watched: [{ uri: watchedUri, type }],
 		});
 		return [
 			...wireInitialize(),
 			wireSend(0, "didOpen", 1),
-			wirePullReq(1, 1),
+			{ ...wirePullReq(1, 1), refreshOccurrence: 0 },
 			wirePullFull(2, 1),
 			notice(100, 1),
 			wireSend(101, "didOpen", 1, watchedUri),
@@ -7463,15 +7482,15 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			wireRefresh(5, 9),
 			wireRefresh(6, 9),
 			recordRow(7, "send-response", { id: 9, result: null }),
-			wirePullReq(10, 1),
+			{ ...wirePullReq(10, 1), refreshOccurrence: 0 },
 			wirePullFull(11, 1),
 		];
 		expect(classifyDiagnosticRefresh(duplicateOneReply)).toMatchObject({
 			cell: "inconclusive",
 			raw: {
 				refreshes: 2,
-				replied: 1,
-				missingReply: 1,
+				replied: 0,
+				missingReply: 2,
 				duplicatePendingId: true,
 			},
 		});
@@ -7481,7 +7500,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			wireRefresh(6, 9),
 			recordRow(7, "send-response", { id: 9, result: null }),
 			recordRow(8, "send-response", { id: 9, result: null }),
-			wirePullReq(10, 1),
+			{ ...wirePullReq(10, 1), refreshOccurrence: 0 },
 			wirePullFull(11, 1),
 		];
 		expect(classifyDiagnosticRefresh(duplicateTwoReplies).cell).toBe(
@@ -7491,11 +7510,11 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			...wireInitialize(),
 			wireRefresh(5, 9),
 			recordRow(6, "send-response", { id: 9, result: null }),
-			wirePullReq(7, 1),
+			{ ...wirePullReq(7, 1), refreshOccurrence: 0 },
 			wirePullFull(8, 1),
 			wireRefresh(10, 9),
 			recordRow(11, "send-response", { id: 9, result: null }),
-			wirePullReq(12, 2),
+			{ ...wirePullReq(12, 2), refreshOccurrence: 1 },
 			wirePullFull(13, 2),
 		];
 		expect(classifyDiagnosticRefresh(sequential)).toMatchObject({
@@ -7504,7 +7523,407 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		});
 	});
 
-	it("R6 i samples bare saves after the wait before the next send", () => {
+	it("R9 envelope admission rejects unknown forms in a measured pull window", () => {
+		const base = [
+			wireSend(0, "didOpen", 1),
+			wireSend(10, "didChange", 2),
+			wirePullReq(11, 1),
+			wirePullFull(12, 1),
+		];
+		const classify = (row: WireRow) =>
+			classifyRepublishOnChange([...base, row], {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+			}).cell;
+		for (const message of [
+			null,
+			false,
+			1,
+			[],
+			{},
+			{ jsonrpc: "1.0", method: "notice" },
+			{ jsonrpc: "2.0", method: 1 },
+			{ jsonrpc: "2.0", method: "notice", result: null },
+			{
+				jsonrpc: "2.0",
+				method: "notice",
+				error: { code: 1, message: "error" },
+			},
+			{ jsonrpc: "2.0", method: "notice", id: null },
+		]) {
+			const row = wireRow(
+				{ type: "receive-notification", message, timestamp: 13 } as never,
+				{ t0: 0, workspaceUri: WORKSPACE_URI },
+			);
+			expect(classify(row), JSON.stringify(message)).toBe("inconclusive");
+		}
+		const notice = recordRow(13, "receive-notification", { method: "notice" });
+		expect(classify(notice)).toBe("yes");
+		const request = recordRow(13, "receive-request", {
+			method: "server/request",
+			id: "server",
+		});
+		expect(classify(request)).toBe("yes");
+		const legacy = { ...notice };
+		delete legacy.envelope;
+		expect(classify(legacy)).toBe("inconclusive");
+		fc.assert(
+			fc.property(fc.jsonValue(), (value) => {
+				const row = recordRow(13, "receive-response", {
+					id: value,
+					result: null,
+				});
+				// No request in this window remains pending, regardless of the id's spelling.
+				expect(classify(row)).toBe("inconclusive");
+			}),
+			{ numRuns: 80 },
+		);
+	});
+
+	it("R9 envelope admission retains valid refresh errors as failed replies", () => {
+		const rows = [
+			...wireInitialize(),
+			wireRefresh(5, 9),
+			recordRow(6, "send-response", {
+				id: 9,
+				error: { code: -32603, message: "failed" },
+			}),
+		];
+		expect(classifyDiagnosticRefresh(rows)).toMatchObject({
+			cell: "inconclusive",
+			raw: { failedReply: 1 },
+		});
+	});
+
+	it("R9 artifacts retain malformed envelopes and every request beyond the display cap", () => {
+		const rows = [
+			...wireInitialize(),
+			...Array.from({ length: 205 }, (_, i) =>
+				recordRow(i, "receive-notification", { method: "log" }),
+			),
+			wireSend(300, "didOpen", 1),
+			wireSend(301, "didChange", 2),
+			wirePullReq(302, 1),
+			wirePullFull(303, 1),
+			recordRow(304, "receive-request", { id: "aux", method: "aux" }),
+			recordRow(305, "send-response", { id: "aux", result: null }),
+		];
+		expect(
+			classifyRepublishOnChange(artifactRows(rows, DOC).rows, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+			}).cell,
+		).toBe("yes");
+		rows.push(
+			recordRow(306, "receive-notification", { method: "log", result: null }),
+		);
+		expect(
+			classifyRepublishOnChange(artifactRows(rows, DOC).rows, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+			}).cell,
+		).toBe("inconclusive");
+	});
+
+	it("R9 envelope admission requires structured request and notification params", () => {
+		for (const params of [null, false, 1, "text"]) {
+			const rows = [
+				wireSend(0, "didOpen", 1),
+				wireSend(10, "didChange", 2),
+				wirePullReq(11, 1),
+				wirePullFull(12, 1),
+				recordRow(13, "receive-notification", { method: "notice", params }),
+			];
+			expect(
+				classifyRepublishOnChange(rows, { uri: DOC, capabilities: PULL_CAPS })
+					.cell,
+			).toBe("inconclusive");
+		}
+		for (const params of [{}, []]) {
+			const rows = [
+				wireSend(0, "didOpen", 1),
+				wireSend(10, "didChange", 2),
+				wirePullReq(11, 1),
+				wirePullFull(12, 1),
+				recordRow(13, "receive-notification", { method: "notice", params }),
+			];
+			expect(
+				classifyRepublishOnChange(rows, { uri: DOC, capabilities: PULL_CAPS })
+					.cell,
+			).toBe("yes");
+		}
+	});
+
+	it("R9 rejects malformed auxiliary envelopes beside a valid pull", () => {
+		const base = [
+			wireSend(0, "didOpen", 1),
+			wireSend(10, "didChange", 2),
+			wirePullReq(11, 1),
+			wirePullFull(12, 1),
+		];
+		const classify = (extra: WireRow[]) =>
+			classifyRepublishOnChange([...base, ...extra], {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+			}).cell;
+		const request = recordRow(13, "send-request", { id: 2, method: "aux" });
+		for (const error of [
+			{ code: "bad", message: "error" },
+			{ code: 1.5, message: "error" },
+			{ code: 1 },
+			{ code: 1, message: false },
+			null,
+		]) {
+			expect(
+				classify([
+					request,
+					recordRow(14, "receive-response", { id: 2, error }),
+				]),
+			).toBe("inconclusive");
+		}
+		expect(
+			classify([request, recordRow(14, "receive-response", { id: 2 })]),
+		).toBe("inconclusive");
+		for (const id of [null, false, {}, [], 1.5]) {
+			expect(
+				classify([recordRow(13, "receive-request", { method: "aux", id })]),
+			).toBe("inconclusive");
+		}
+		expect(
+			classify([
+				request,
+				recordRow(14, "send-request", { id: 2, method: "aux" }),
+			]),
+		).toBe("inconclusive");
+		expect(
+			classify([
+				request,
+				recordRow(14, "receive-response", {
+					id: 2,
+					error: { code: -32603, message: "error" },
+				}),
+			]),
+		).toBe("yes");
+	});
+
+	it("R9 GdbYj consumes only earlier pending requests once", () => {
+		const base = [
+			wireSend(0, "didOpen", 1),
+			wireSend(10, "didChange", 2),
+			wirePullReq(11, 1),
+			wirePullFull(12, 1),
+		];
+		const classify = (rows: WireRow[]) =>
+			classifyRepublishOnChange(rows, { uri: DOC, capabilities: PULL_CAPS })
+				.cell;
+		expect(classify(base)).toBe("yes");
+		expect(classify([...base, wirePullFull(13, 1)])).toBe("inconclusive");
+		expect(
+			classify([base[0], base[1], wirePullFull(10, 1), ...base.slice(2)]),
+		).toBe("inconclusive");
+	});
+
+	it("R9 GdbYl admits exactly one result or well-formed error", () => {
+		for (const error of [
+			{ code: "bad", message: "error" },
+			{ code: 1.5, message: "error" },
+			null,
+			{ code: 1 },
+			{ code: 1, message: "error" },
+		]) {
+			const bad = recordRow(111, "receive-response", {
+				id: 4,
+				result: { kind: "full", items: [] },
+				error,
+			});
+			expect(saveCell(saveEvidenceRows(bad, wirePullFull(211, 5))).cell).toBe(
+				"inconclusive",
+			);
+		}
+	});
+
+	it("R9 GdbYn admits only diagnostic items with message and severity", () => {
+		const { message: _message, ...item } = diagnostic(1);
+		for (const extra of [
+			{},
+			{ message: null },
+			{ message: "x", severity: 0 },
+			{ message: "x", severity: 9 },
+			{ message: "x", severity: 1.5 },
+			{ message: "x", severity: "error" },
+		]) {
+			const bad = recordRow(111, "receive-response", {
+				id: 4,
+				result: { kind: "full", items: [{ ...item, ...extra }] },
+			});
+			expect(saveCell(saveEvidenceRows(bad, wirePullFull(211, 5))).cell).toBe(
+				"inconclusive",
+			);
+		}
+		for (const severity of [undefined, 1, 2, 3, 4]) {
+			const good = recordRow(111, "receive-response", {
+				id: 4,
+				result: {
+					kind: "full",
+					items: [
+						{
+							...item,
+							message: "x",
+							...(severity === undefined ? {} : { severity }),
+						},
+					],
+				},
+			});
+			expect(saveCell(saveEvidenceRows(good, wirePullFull(211, 5))).cell).toBe(
+				"no",
+			);
+		}
+	});
+
+	it("R9 Gc4zd requires every save pull to answer", () => {
+		const rows = saveEvidenceRows(wirePullFull(111, 4), wirePullFull(211, 5));
+		rows.splice(
+			rows.findIndex((row) => row.t === 300),
+			0,
+			wirePullReq(290, 7),
+		);
+		expect(saveCell(rows).cell).toBe("inconclusive");
+		rows.splice(
+			rows.findIndex((row) => row.t === 300),
+			0,
+			wirePullFull(291, 7),
+		);
+		expect(saveCell(rows).cell).toBe("yes");
+	});
+
+	it("R9 Gc4zc keeps malformed watched silence unmeasured", () => {
+		const rows = r6Watched();
+		const at = rows.findIndex((row) => row.t === 111);
+		rows[at] = recordRow(111, "receive-response", { id: 2, result: {} });
+		rows.splice(
+			rows.findIndex((row) => row.t === 210),
+			2,
+		);
+		expect(
+			classifyWatchedFilesNotice(rows, {
+				uri: DOC,
+				watchedUri: "file:///workspace/watched.txt",
+				capabilities: PULL_CAPS,
+			}),
+		).toMatchObject({ cell: "inconclusive", raw: { createdOpen: null } });
+	});
+
+	it("R9 GdbYq preserves push-only watch classification", () => {
+		const rows = r6Watched().filter(
+			(row) => row.kind !== "request" && row.kind !== "response",
+		);
+		rows.splice(
+			rows.findIndex((row) => row.t === 100),
+			0,
+			wirePublish(2, 1),
+		);
+		const watched = recordRow(111, "receive-notification", {
+			method: "textDocument/publishDiagnostics",
+			params: { uri: "file:///workspace/watched.txt", diagnostics: [] },
+		});
+		rows.splice(
+			rows.findIndex((row) => row.t === 200),
+			0,
+			watched,
+			recordRow(112, "receive-response", { result: null }),
+		);
+		expect(
+			classifyWatchedFilesNotice(rows, {
+				uri: DOC,
+				watchedUri: "file:///workspace/watched.txt",
+				capabilities: { textDocumentSync: 2 },
+			}).cell,
+		).toBe("yes");
+	});
+
+	it("R9 GdbYu rejects main-open duration without rejecting an independent watched answer", () => {
+		const rows = r6Watched();
+		rows.splice(
+			rows.findIndex((row) => row.t === 100),
+			0,
+			recordRow(3, "receive-response", { result: null }),
+		);
+		expect(
+			classifyWatchedFilesNotice(rows, {
+				uri: DOC,
+				watchedUri: "file:///workspace/watched.txt",
+				capabilities: PULL_CAPS,
+			}),
+		).toMatchObject({
+			cell: "yes",
+			raw: { controlMs: null, createdOpen: "answered" },
+		});
+	});
+
+	it("R9 Gc4zY requires the answer to each occurrence's own repull", () => {
+		const rows = [
+			...wireInitialize(),
+			wireRefresh(5, 9),
+			recordRow(6, "send-response", { id: 9, result: null }),
+			wireRefresh(7, 10),
+			recordRow(8, "send-response", { id: 10, result: null }),
+			{ ...wirePullReq(10, 1), refreshOccurrence: 0 },
+			wirePullFull(11, 1),
+			{ ...wirePullReq(12, 2), refreshOccurrence: 1 },
+		];
+		expect(classifyDiagnosticRefresh(rows).cell).toBe("inconclusive");
+		rows.push(wirePullFull(13, 2));
+		expect(classifyDiagnosticRefresh(rows).cell).toBe("yes");
+	});
+
+	it("R9 GdbYh schedules a refresh-specific control repull", async () => {
+		const rows: WireRow[] = [];
+		const sent: unknown[] = [];
+		const probe = createPullProbe({
+			capabilities: PULL_CAPS,
+			rows: () => rows,
+			sendPull: async (...args: unknown[]) => {
+				sent.push(args);
+			},
+		});
+		await probe.controlPulls(DOC, async () => {
+			rows.push(wireRefresh(5, 9));
+		});
+		expect(sent).toEqual([[DOC], [DOC], [DOC]]);
+	});
+
+	it("R9 Gc4zW retries a refresh skipped after pull support disappears", async () => {
+		const registration = (method: string): WireRow => ({
+			t: 0,
+			dir: "recv",
+			kind: "request",
+			envelope: "request",
+			id: 30,
+			method,
+			registrations: [{ id: "pull", method: "textDocument/diagnostic" }],
+		});
+		const rows = [
+			registration("client/registerCapability"),
+			wireRefresh(1, 9),
+			wireRefresh(2, 10),
+		];
+		const sent: unknown[] = [];
+		const probe = createPullProbe({
+			capabilities: {},
+			rows: () => rows,
+			sendPull: async (...args: unknown[]) => {
+				sent.push(args);
+				if (sent.length === 1)
+					rows.push(registration("client/unregisterCapability"));
+			},
+		});
+		await probe.repullOnRefresh(DOC);
+		rows.push(registration("client/registerCapability"));
+		await probe.repullOnRefresh(DOC);
+		expect(sent).toEqual([[DOC], [DOC]]);
+	});
+
+	it("R6 i classifies every save-window answer before the next send", () => {
 		const rows = saveEvidenceRows(
 			wirePullFull(111, 4, [[1, 0]]),
 			wirePullFull(211, 5, [[1, 0]]),
@@ -7605,7 +8024,8 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				fc.array(fc.nat(10000), { minLength: 21, maxLength: 60 }),
 				(lines) => {
 					const items = lines.map((line) => diagnostic(line));
-					const permuted = [...items].reverse().map(({ range }) => ({
+					const permuted = [...items].reverse().map(({ range, message }) => ({
+						message,
 						range: {
 							end: { character: range.end.character, line: range.end.line },
 							start: {
@@ -7852,6 +8272,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 100,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "workspace/didChangeWatchedFiles",
 				watched: [{ uri: watchedUri, type: 1 }],
 			},
@@ -7860,6 +8281,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 200,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "workspace/didChangeWatchedFiles",
 				watched: [{ uri: watchedUri, type: 2 }],
 			},
@@ -8019,6 +8441,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "workspace/didChangeWatchedFiles",
 				watched: [{ uri: watchedUri, type }],
 			});
@@ -8301,6 +8724,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: -2,
 				dir: "send",
 				kind: "request",
+				envelope: "request",
 				method: "initialize",
 				id: 0,
 				declares: {
@@ -8363,6 +8787,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: -2,
 				dir: "send",
 				kind: "request",
+				envelope: "request",
 				method: "initialize",
 				id: 0,
 				declares: {
@@ -8427,6 +8852,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: -2,
 				dir: "send",
 				kind: "request",
+				envelope: "request",
 				method: "initialize",
 				id: 0,
 				declares: {
@@ -8493,7 +8919,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			...wireInitialize(),
 			wireRefresh(10, 1),
 			recordRow(11, "send-response", { id: 1, result: null }),
-			wirePullReq(20, 2),
+			{ ...wirePullReq(20, 2), refreshOccurrence: 0 },
 			wirePullFull(21, 2, []),
 		];
 		expect(classifyDiagnosticRefresh(base).cell).toBe("yes");
@@ -8516,7 +8942,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			...wireInitialize(),
 			wireRefresh(10, 1),
 			recordRow(11, "send-response", { id: 1, result: null }),
-			wirePullReq(20, 2),
+			{ ...wirePullReq(20, 2), refreshOccurrence: 0 },
 		];
 		for (const result of [
 			null,
@@ -8549,7 +8975,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		const beforeReply = [
 			...wireInitialize(),
 			wireRefresh(10, 1),
-			wirePullReq(10, 2),
+			{ ...wirePullReq(10, 2), refreshOccurrence: 0 },
 			recordRow(11, "send-response", { id: 1, result: null }),
 			wirePullFull(21, 2),
 		];
@@ -8583,6 +9009,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 100,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "workspace/didChangeWatchedFiles",
 				watched: [{ uri: watchedUri, type: 1 }],
 			},
@@ -8590,6 +9017,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 101,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "textDocument/didOpen",
 				uri: watchedUri,
 				version: 1,
@@ -8600,6 +9028,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 200,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "workspace/didChangeWatchedFiles",
 				watched: [{ uri: watchedUri, type: 2 }],
 			},
@@ -8609,6 +9038,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 300,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "textDocument/didClose",
 				uri: watchedUri,
 			},
@@ -8616,6 +9046,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 310,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "textDocument/didOpen",
 				uri: controlUri,
 				version: 1,
@@ -8626,6 +9057,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 600,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "textDocument/didClose",
 				uri: controlUri,
 			},
@@ -8760,6 +9192,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			/for \(const pauseName of after\) await bound.sleep\(pause\[pauseName\]\);\s*if \(method === "textDocument\/didSave"\)\s*await pullProbe.pullDocument\(uri\)/,
 		);
 		expect(source).toMatch(/createPullProbe\(/);
+		expect(source).toContain("messages: pullMessages");
 		expect(source).toMatch(
 			/method === "textDocument\/didChange"[\s\S]*await pullProbe\.pullDocument\(uri\)/,
 		);
@@ -9105,6 +9538,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 100,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "workspace/didChangeWatchedFiles",
 				watched: [{ uri: watchedUri, type: 1 }],
 			},
@@ -9112,6 +9546,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 101,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "textDocument/didOpen",
 				uri: watchedUri,
 				version: 1,
@@ -9121,6 +9556,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 200,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "workspace/didChangeWatchedFiles",
 				watched: [{ uri: watchedUri, type: 2 }],
 			},
@@ -9128,6 +9564,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 300,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "textDocument/didClose",
 				uri: watchedUri,
 			},
@@ -9135,6 +9572,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 310,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "textDocument/didOpen",
 				uri: controlUri,
 				version: 1,
@@ -9144,6 +9582,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 600,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "textDocument/didClose",
 				uri: controlUri,
 			},
@@ -9171,6 +9610,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 100,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "workspace/didChangeWatchedFiles",
 				watched: [{ uri: watchedUri, type: 1 }],
 			},
@@ -9178,6 +9618,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 101,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "textDocument/didOpen",
 				uri: watchedUri,
 				version: 1,
@@ -9188,6 +9629,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 200,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "workspace/didChangeWatchedFiles",
 				watched: [{ uri: watchedUri, type: 2 }],
 			},
@@ -9195,6 +9637,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				t: 300,
 				dir: "send",
 				kind: "notification",
+				envelope: "notification",
 				method: "textDocument/didClose",
 				uri: watchedUri,
 			},

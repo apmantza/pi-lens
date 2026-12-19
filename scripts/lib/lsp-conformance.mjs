@@ -60,11 +60,12 @@ export const CELLS = [
  * requests, the pull reports' classifier branches and raw fields (`pulls`,
  * `pull`), so schema-13 nights are never compared cell by cell with one.
  * 16 (#6247 S3 review C1-C6) adds full-set digests, id presence, and invalid-id null sentinels.
+ * 17 admits envelopes before summarization and attributes refresh repulls by occurrence; earlier rows cannot certify S3 windows.
  * 15 (#6247 S3 review N1) keeps the pull resultId and previousResultId values
  * in the wire row instead of booleans, so schema-14 nights are never compared
  * cell by cell with one.
  */
-export const MATRIX_SCHEMA = 16;
+export const MATRIX_SCHEMA = 17;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -196,7 +197,15 @@ function fullPullSummary(items) {
 	const ranges = [];
 	const hashes = [];
 	for (const item of items) {
-		if (!isRange(item?.range)) return undefined;
+		if (!(
+			isRange(item?.range) &&
+			typeof item.message === "string" &&
+			(item.severity === undefined ||
+				(Number.isInteger(item.severity) &&
+					item.severity >= 1 &&
+					item.severity <= 4))
+		))
+			return undefined;
 		const { start, end } = item.range;
 		if (
 			end.line < start.line ||
@@ -296,6 +305,38 @@ function relativizeWatcherBase(uri, workspaceUri) {
 		: "file:///outside-workspace";
 }
 
+/** Admit only the four JSON-RPC envelope forms before lossy summarization. */
+function admitEnvelope(message) {
+	if (!isRecord(message) || message.jsonrpc !== "2.0") return "malformed";
+	const has = (key) => Object.hasOwn(message, key);
+	if (
+		has("method") &&
+		typeof message.method === "string" &&
+		(message.params === undefined ||
+			isRecord(message.params) ||
+			Array.isArray(message.params)) &&
+		!has("result") &&
+		!has("error")
+	) {
+		if (!has("id")) return "notification";
+		if (validJsonRpcId(message.id)) return "request";
+	}
+	if (
+		!has("method") &&
+		validJsonRpcId(message.id) &&
+		has("result") !== has("error")
+	) {
+		if (has("result")) return "response";
+		if (
+			isRecord(message.error) &&
+			Number.isInteger(message.error.code) &&
+			typeof message.error.message === "string"
+		)
+			return "response";
+	}
+	return "malformed";
+}
+
 /**
  * One wire row from one vscode-jsonrpc JSON trace record
  * (`{ type: "send-request" | "receive-notification" | ..., message, timestamp }`).
@@ -310,7 +351,10 @@ export function wireRow(record, { t0, workspaceUri }) {
 		t: record.timestamp - t0,
 		dir: direction === "send" ? "send" : "recv",
 		kind,
+		envelope: admitEnvelope(record.message),
 	};
+	if (record.refreshOccurrence !== undefined)
+		row.refreshOccurrence = record.refreshOccurrence;
 	if (typeof message.method === "string") row.method = message.method;
 	const idValid = validJsonRpcId(message.id);
 	if (message.id !== undefined && message.id !== null) row.id = message.id;
@@ -827,17 +871,34 @@ export function isPullServer(capabilities, rows, until = rows.length) {
  * server's wire rows seen so far, so a registration that arrives after the
  * `initialize` reply is live for the pulls that follow it.
  */
-export function createPullProbe({ capabilities, rows, sendPull }) {
+export function createPullProbe({ capabilities, rows, sendPull, messages }) {
 	const seenRefreshes = new Set();
 	const active = () => isPullServer(capabilities, rows());
-	const pullDocument = async (uri) => {
+	const pullDocument = async (uri, refreshOccurrence) => {
 		if (!active()) return false;
+		const before = messages?.().length;
 		await sendPull(uri);
+		if (messages) {
+			const sent = messages()
+				.slice(before)
+				.find(
+					(record) =>
+						record.type === "send-request" && record.message?.method === PULL,
+				);
+			sent.refreshOccurrence = refreshOccurrence;
+		}
 		return true;
 	};
 	const repullOnRefresh = async (uri) => {
 		if (!active()) return;
+		let occurrence = -1;
 		for (const [index, row] of rows().entries()) {
+			if (
+				row.dir === "recv" &&
+				row.kind === "request" &&
+				row.method === "workspace/diagnostic/refresh"
+			)
+				occurrence++;
 			if (
 				row.dir !== "recv" ||
 				row.kind !== "request" ||
@@ -845,8 +906,7 @@ export function createPullProbe({ capabilities, rows, sendPull }) {
 				seenRefreshes.has(index)
 			)
 				continue;
-			seenRefreshes.add(index);
-			await pullDocument(uri);
+			if (await pullDocument(uri, occurrence)) seenRefreshes.add(index);
 		}
 	};
 	const watchPull = async (uri) => {
@@ -857,6 +917,7 @@ export function createPullProbe({ capabilities, rows, sendPull }) {
 		await pullDocument(uri);
 		await waitControlWindow();
 		await pullDocument(uri);
+		await repullOnRefresh(uri);
 	};
 	return {
 		isPull: active,
@@ -993,61 +1054,52 @@ export function sendWindows(rows, uri) {
 	return windows;
 }
 
-/** A receive-response row has a valid JSON-RPC id, recorded by wireRow or derived for legacy rows. */
-function responseHasValidId(row) {
-	if (
-		row?.responseIdPresent !== undefined ||
-		row?.responseIdValid !== undefined
-	)
-		return (
-			row.responseIdPresent === true &&
-			row.responseIdValid === true &&
-			validJsonRpcId(row.id)
-		);
-	return validJsonRpcId(row?.id);
-}
-
-/**
- * Pull request/response pairs on `rows` whose request and response rows both
- * fall inside `[from, to)` (#6247 S3 window predicate), optionally on `uri`.
- * A response at or after `to` is outside the window, so the pair has no reply
- * (unanswered), and `late` preserves that known response. Pairs are returned in request order.
- * Any receive-response row in the window whose id is absent, invalid, or
- * matches no client request row sets `malformedResponse`, so the window cannot
- * prove silence or sit beside an answer.
- */
-function pullPairsIn(rows, { from, to, uri } = {}) {
-	const start = from ?? 0;
-	const stop = to ?? rows.length;
-	const pairs = [];
-	const requestIds = new Set(
-		rows
-			.filter(
-				(row) =>
-					clientSend(row) && row.kind === "request" && validJsonRpcId(row.id),
-			)
-			.map((row) => row.id),
-	);
-	let malformedResponse = false;
-	for (let index = start; index < stop; index++) {
-		const row = rows[index];
-		if (row?.dir !== "recv" || row?.kind !== "response") continue;
-		if (!responseHasValidId(row) || !requestIds.has(row.id)) {
-			malformedResponse = true;
-			break;
+/** Pair admitted envelopes in observation order, consuming each pending request once. */
+function pairEnvelopes(rows) {
+	const pending = { send: new Map(), recv: new Map() };
+	const pairs = new Map();
+	const malformed = new Set();
+	let duplicatePendingId = false;
+	for (const [index, row] of rows.entries()) {
+		if (row.envelope !== row.kind || row.envelope === "malformed") {
+			malformed.add(index);
+			continue;
+		}
+		if (row.kind === "request") {
+			const queue = pending[row.dir].get(row.id) ?? [];
+			if (queue.length) {
+				duplicatePendingId = true;
+				malformed.add(index);
+			}
+			queue.push(index);
+			pending[row.dir].set(row.id, queue);
+		} else if (row.kind === "response") {
+			const requests = pending[row.dir === "send" ? "recv" : "send"];
+			const queue = requests.get(row.id);
+			if (queue?.length !== 1) {
+				malformed.add(index);
+				continue;
+			}
+			pairs.set(queue.shift(), index);
+			if (!queue.length) requests.delete(row.id);
 		}
 	}
-	for (let requestIndex = 0; requestIndex < rows.length; requestIndex++) {
-		if (!inWindow(requestIndex, start, stop)) continue;
-		const request = rows[requestIndex];
+	return { pairs, malformed, duplicatePendingId };
+}
+
+/** Pull pairs bounded at both the window and the document close. */
+function pullPairsIn(rows, { from = 0, to = rows.length, uri } = {}) {
+	const admitted = pairEnvelopes(rows);
+	const pairs = [];
+	for (const [requestIndex, request] of rows.entries()) {
 		if (
+			!inWindow(requestIndex, from, to) ||
 			!clientSend(request) ||
 			request.kind !== "request" ||
 			request.method !== PULL ||
 			(uri !== undefined && request.uri !== uri)
 		)
 			continue;
-		const requestIdValid = validJsonRpcId(request.id);
 		const close = rows.findIndex(
 			(row, index) =>
 				index > requestIndex &&
@@ -1055,25 +1107,11 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
 				row.method === "textDocument/didClose" &&
 				row.uri === request.uri,
 		);
-		const replyEnd = close < 0 ? stop : Math.min(stop, close);
-		let reply;
-		let replyIndex;
-		for (let i = requestIndex + 1; i < rows.length; i++) {
-			const candidate = rows[i];
-			if (
-				candidate.dir === "recv" &&
-				candidate.kind === "response" &&
-				requestIdValid &&
-				responseHasValidId(candidate) &&
-				candidate.id === request.id
-			) {
-				reply = inWindow(i, start, replyEnd, requestIndex)
-					? candidate
-					: undefined;
-				replyIndex = i;
-				break;
-			}
-		}
+		const replyEnd = close < 0 ? to : Math.min(to, close);
+		const replyIndex = admitted.pairs.get(requestIndex);
+		const reply = inWindow(replyIndex, from, replyEnd, requestIndex)
+			? rows[replyIndex]
+			: undefined;
 		pairs.push({
 			request,
 			reply,
@@ -1084,7 +1122,13 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
 			t: reply?.t,
 		});
 	}
-	return { pairs, malformedResponse };
+	return {
+		pairs,
+		malformedResponse: [...admitted.malformed].some((index) =>
+			inWindow(index, from, to),
+		),
+		admitted,
+	};
 }
 
 /**
@@ -1097,8 +1141,6 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
  */
 function validatePullAnswer(pair, priorFull) {
 	const request = pair?.request;
-	// Request ids and resultIds have different domains: JSON-RPC allows strings (including empty) and integer ids.
-	if (!validJsonRpcId(request?.id)) return { status: "malformed" };
 	const refresh = request.method === "workspace/diagnostic/refresh";
 	const uri = request.uri;
 	if (!refresh && (typeof uri !== "string" || uri.length === 0))
@@ -1919,7 +1961,11 @@ export function classifySaveChangesAnswer(
 			.flatMap((w) => pullEvidence.answersOf(w))
 			.at(-1);
 		const saveAnswers = pullEvidence.answersOf(windows[at]);
-		if (!lastPreSave || saveAnswers.length === 0)
+		if (
+			!lastPreSave ||
+			saveAnswers.length === 0 ||
+			saveAnswers.length !== windows[at].pulls.length
+		)
 			return {
 				cell: "inconclusive",
 				raw: {
@@ -2875,7 +2921,11 @@ export function classifyDiagnosticRefresh(rows) {
 					row.kind === "request" &&
 					row.method === "workspace/diagnostic/refresh",
 			);
-		const { pairs: pullPairs, malformedResponse } = pullPairsIn(rows, {
+		const {
+			pairs: pullPairs,
+			malformedResponse,
+			admitted,
+		} = pullPairsIn(rows, {
 			from: 0,
 			to: rows.length,
 		});
@@ -2887,32 +2937,8 @@ export function classifyDiagnosticRefresh(rows) {
 		const answeredPullRequests = new Set(
 			pullEvidence.answers.map((answer) => answer.requestIndex),
 		);
-		// #6247 S3 review r7 F2: one refresh response answers at most one
-		// pending request; two pending requests sharing an id fail closed.
-		const pendingRefresh = new Map();
-		const replyIndexByRequest = new Map();
-		let duplicatePendingId = false;
-		for (const [index, row] of rows.entries()) {
-			if (
-				row.dir === "recv" &&
-				row.kind === "request" &&
-				row.method === "workspace/diagnostic/refresh"
-			) {
-				const queue = pendingRefresh.get(row.id) ?? [];
-				if (queue.length > 0) duplicatePendingId = true;
-				queue.push(index);
-				pendingRefresh.set(row.id, queue);
-				continue;
-			}
-			if (row.dir === "send" && row.kind === "response") {
-				const queue = pendingRefresh.get(row.id);
-				if (queue !== undefined && queue.length > 0) {
-					replyIndexByRequest.set(queue.shift(), index);
-					if (queue.length === 0) pendingRefresh.delete(row.id);
-				}
-			}
-		}
-		const replyTo = (request) => replyIndexByRequest.get(request.index);
+		const { duplicatePendingId } = admitted;
+		const replyTo = (request) => admitted.pairs.get(request.index);
 		const replyEvidence = (request) => {
 			const replyAt = replyTo(request);
 			return validatePullAnswer({
@@ -2926,10 +2952,11 @@ export function classifyDiagnosticRefresh(rows) {
 		const failedReply = requests.filter(
 			(r) => replyEvidence(r).status === "error",
 		).length;
-		const missingRepull = requests.filter((request) => {
+		const missingRepull = requests.filter((request, occurrence) => {
 			const replyAt = replyTo(request);
 			return !pullPairs.some(
 				(pair) =>
+					pair.request.refreshOccurrence === occurrence &&
 					pair.requestIndex > request.index &&
 					(replyAt === undefined || pair.requestIndex > replyAt) &&
 					answeredPullRequests.has(pair.requestIndex),
@@ -3357,7 +3384,7 @@ export function classifyWatchedFilesNotice(
 		undefined,
 		watchedMalformedResponse,
 	);
-	let malformedPull = watchedEvidence.rejected;
+	let malformedPull = pullDuringWatch && watchedEvidence.rejected;
 	const watchedPulls = watchedEvidence.answers;
 	const publishes = [...rows.entries()]
 		.filter(
@@ -3393,9 +3420,10 @@ export function classifyWatchedFilesNotice(
 	);
 	const controlMs = pullDuringWatch
 		? (() => {
-				const answer = readPullAnswers(
-					probedOpen ? [probedOpen] : [],
-				).answersOf(probedOpen)[0];
+				const evidence = readPullAnswers(probedOpen ? [probedOpen] : []);
+				const answer = evidence.rejected
+					? undefined
+					: evidence.answersOf(probedOpen)[0];
 				return answer ? answer.t - probedOpen.t : null;
 			})()
 		: probedOpen?.publishes[0]
@@ -3471,7 +3499,7 @@ export function classifyWatchedFilesNotice(
 		? null
 		: before.length > 0
 			? "answered"
-			: answers.length === 0 && confirmed
+			: !malformedPull && answers.length === 0 && confirmed
 				? "silent"
 				: null;
 	const echo =
@@ -3542,6 +3570,8 @@ export function artifactRows(rows, uri, also = []) {
 	// sends a fixed handful, and CANCEL_REQUEST reads any of them (the
 	// executeCommand replies included) as the server still answering.
 	const read = (r) =>
+		r.envelope === "malformed" ||
+		r.kind === "request" ||
 		uris.has(r.uri) ||
 		(r.dir === "send" && r.kind !== "response") ||
 		(r.dir === "send" && r.kind === "response") ||

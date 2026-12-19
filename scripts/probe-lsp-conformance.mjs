@@ -552,20 +552,20 @@ async function probeFixture(fx, entry, bound) {
 					),
 			) !== undefined;
 		const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
-		const pullRows = () =>
+		const pullMessages = () =>
 			tapped
 				.filter(
-					({ client: c, record: r }) =>
-						c.serverId === entry.serverId &&
-						c.root === client.root &&
-						(r?.message?.method === "client/registerCapability" ||
-							r?.message?.method === "client/unregisterCapability" ||
-							r?.message?.method === "workspace/diagnostic/refresh"),
+					({ client: c }) =>
+						c.serverId === entry.serverId && c.root === client.root,
 				)
-				.map(({ record }) => wireRow(record, { t0: 0, workspaceUri }));
+				.map(({ record }) => record);
 		const pullProbe = createPullProbe({
 			capabilities: declared,
-			rows: pullRows,
+			rows: () =>
+				pullMessages().map((record) =>
+					wireRow(record, { t0: 0, workspaceUri }),
+				),
+			messages: pullMessages,
 			sendPull: async (pullUri) => {
 				await settleWithin(
 					connection

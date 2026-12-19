@@ -240,18 +240,50 @@ export function setLspWireTap(tap: LspWireTap | undefined): void {
 	wireTap = tap;
 }
 
-/** Attach the current wire tap, if any, to a new client's connection. */
+/** Capture inbound envelopes before dispatch; use JSON trace only for outbound rows. */
 function attachWireTap(
-	connection: MessageConnection,
+	reader: StreamMessageReader,
 	client: { readonly serverId: string; readonly root: string },
-): void {
+) {
 	const tap = wireTap;
-	if (!tap) return;
-	void connection.trace(
-		Trace.Messages,
-		{ log: (traced: unknown) => tap(client, traced) },
-		{ traceFormat: TraceFormat.JSON },
-	);
+	const tappedReader = tap
+		? (Object.assign(Object.create(reader), {
+				listen(callback: Parameters<StreamMessageReader["listen"]>[0]) {
+					return reader.listen((message) => {
+						const envelope = message as { method?: unknown; id?: unknown };
+						const kind =
+							typeof envelope?.method === "string"
+								? Object.hasOwn(envelope, "id")
+									? "request"
+									: "notification"
+								: "response";
+						tap(client, {
+							isLSPMessage: true,
+							type: `receive-${kind}`,
+							message,
+							timestamp: Date.now(),
+						});
+						callback(message);
+					});
+				},
+			}) as StreamMessageReader)
+		: reader;
+	return {
+		reader: tappedReader,
+		attach(connection: MessageConnection): void {
+			if (!tap) return;
+			void connection.trace(
+				Trace.Messages,
+				{
+					log: (traced: unknown) => {
+						if ((traced as { type?: string })?.type?.startsWith("send-"))
+							tap(client, traced);
+					},
+				},
+				{ traceFormat: TraceFormat.JSON },
+			);
+		},
+	};
 }
 
 /**
@@ -8642,9 +8674,10 @@ export async function createLSPClient(options: {
 	// #6322: one bounded wire observer wraps every inbound/outbound JSON-RPC
 	// message at the connection seam; no handler writes its own counter.
 	const wireObserver = createWireObserver({ serverId, root });
+	const tap = attachWireTap(reader, { serverId, root });
 	const connection = observeConnection(
 		createMessageConnection(
-			observeMessageReader(reader, wireObserver),
+			observeMessageReader(tap.reader, wireObserver),
 			observeMessageWriter(
 				new StreamMessageWriter(lspProcess.stdin),
 				wireObserver,
@@ -8652,7 +8685,7 @@ export async function createLSPClient(options: {
 		),
 		wireObserver,
 	);
-	attachWireTap(connection, { serverId, root });
+	tap.attach(connection);
 
 	// Local event emitter — signals waitForDiagnostics when new diagnostics arrive.
 	// Scoped to this client instance. setMaxListeners guards against Node.js warning

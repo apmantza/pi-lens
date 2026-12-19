@@ -48,6 +48,8 @@ export interface WireRow {
 	t: number;
 	dir: "send" | "recv";
 	kind: string;
+	envelope?: "request" | "notification" | "response" | "malformed";
+	refreshOccurrence?: number;
 	method?: string;
 	id?: number | string;
 	/** #6247 S3 review r7: whether a response row carried an id. */
@@ -216,6 +218,11 @@ export function createPullProbe(input: {
 	capabilities: Record<string, unknown> | undefined;
 	rows: () => WireRow[];
 	sendPull: (uri: string) => Promise<void> | void;
+	messages?: () => Array<{
+		type: string;
+		message: Record<string, unknown>;
+		refreshOccurrence?: number;
+	}>;
 }): PullProbe;
 export function classifyInitializeRaw(rows: WireRow[]): CellResult;
 /** How the driver's edit command ended (#6276 r1 C5). */
