@@ -152,6 +152,50 @@ describe("checkAstGrepRulesHealth", () => {
 		}
 	});
 
+	it("default fingerprint follows each project root across cycles", () => {
+		const previous = process.env.PI_LENS_HOME;
+		const rootA = freshRuleDir();
+		const rootB = freshRuleDir();
+		const home = freshRuleDir();
+		process.env.PI_LENS_HOME = home;
+		try {
+			const rel = path.join(
+				"rules",
+				"ast-grep-rules",
+				"rules",
+				"root-fingerprint.yml",
+			);
+			const rule = (message: string) =>
+				`id: root-fingerprint\nmessage: ${message}\n`;
+			fsSync.mkdirSync(path.dirname(path.join(rootA, rel)), {
+				recursive: true,
+			});
+			fsSync.mkdirSync(path.dirname(path.join(rootB, rel)), {
+				recursive: true,
+			});
+			fsSync.writeFileSync(path.join(rootA, rel), rule("A OLD"));
+			fsSync.writeFileSync(path.join(rootB, rel), rule("B OLD"));
+			const managerA = new AstGrepRuleManager(rootA, () => {});
+			const managerB = new AstGrepRuleManager(rootB, () => {});
+			expect(
+				managerA.loadRuleDescriptions().get("root-fingerprint")?.message,
+			).toBe("A OLD");
+			expect(
+				managerB.loadRuleDescriptions().get("root-fingerprint")?.message,
+			).toBe("B OLD");
+
+			fsSync.writeFileSync(path.join(rootB, rel), rule("B NEW"));
+			const messages = inNextCycle(() => ({
+				A: managerA.loadRuleDescriptions().get("root-fingerprint")?.message,
+				B: managerB.loadRuleDescriptions().get("root-fingerprint")?.message,
+			}));
+			expect(messages).toEqual({ A: "A OLD", B: "B NEW" });
+		} finally {
+			if (previous === undefined) delete process.env.PI_LENS_HOME;
+			else process.env.PI_LENS_HOME = previous;
+		}
+	});
+
 	it("reports absent when every source directory is missing", () => {
 		const dir = path.join(freshRuleDir(), "does-not-exist");
 		expect(checkAstGrepRulesHealth([sourceOf(dir)])).toEqual({
@@ -176,7 +220,14 @@ describe("checkAstGrepRulesHealth", () => {
 		);
 		writeYaml(
 			root,
-			path.join("rules", "ast-grep-rules", "coderabbit", "rules", "two.yml"),
+			path.join(
+				"rules",
+				"ast-grep-rules",
+				"coderabbit",
+				"rules",
+				"typescript",
+				"two.yml",
+			),
 			"two",
 		);
 		const sources = getAstGrepRuleSources(root).filter(

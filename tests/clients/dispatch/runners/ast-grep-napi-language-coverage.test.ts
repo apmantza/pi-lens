@@ -93,7 +93,6 @@ const DECLARED_UNSERVED_EXTENSIONS: Readonly<Record<string, string>> = {
 function catalogRuleIdsByLanguage(): Map<string, string[]> {
 	const byLanguage = new Map<string, string[]>();
 	for (const source of getAstGrepRuleSources(process.cwd())) {
-		if (!source.exists) continue;
 		for (const rule of loadYamlRulesUncached(source.dir)) {
 			const language = rule.language?.toLowerCase();
 			if (!language) continue;

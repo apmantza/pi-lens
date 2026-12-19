@@ -35,7 +35,15 @@ function tempDir(prefix: string): string {
 }
 
 function writeCoderabbitFixture(root: string, id: string): void {
-	const dir = path.join(root, "rules", "ast-grep-rules", "coderabbit", "rules");
+	// Mirror the vendored layout: coderabbit rules live in language subdirs.
+	const dir = path.join(
+		root,
+		"rules",
+		"ast-grep-rules",
+		"coderabbit",
+		"rules",
+		"typescript",
+	);
 	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
 		path.join(dir, `${id}.yml`),

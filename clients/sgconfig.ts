@@ -151,6 +151,10 @@ function findYamlFiles(dir: string): string[] {
 	return files;
 }
 
+/** The rule-source owner's recursive YAML walk, shared with rule descriptions
+ * and their health check (#6385 F3). */
+export { findYamlFiles as listAstGrepRuleFiles };
+
 function parseRuleId(raw: string): string | undefined {
 	const scalar = raw.match(/^id:\s*(.*?)\s*$/m)?.[1]; // NOSONAR S8786: one line of a rule YAML file, bounded only by the file size; quadratic on a long blank run (#6253)
 	if (!scalar) return undefined;

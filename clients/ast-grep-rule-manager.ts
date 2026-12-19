@@ -1,21 +1,21 @@
 import * as fs from "node:fs";
-import * as path from "node:path";
 import type { RuleDescription } from "./ast-grep-types.js";
 import type { BundledResourceHealth } from "./bundled-resource-health.js";
 import {
 	type AstGrepRuleSource,
 	getAstGrepRuleFingerprint,
 	getAstGrepRuleSources,
+	listAstGrepRuleFiles,
 } from "./sgconfig.js";
 
 /**
- * Classify whether the resolved bundled rule sources yield any loadable `.yml`
- * rule description — mirroring `loadRuleDescriptions`'s OWN resolution (every
- * existing source directory, direct `.yml` entries), so this never reports a
- * status `loadRuleDescriptions` itself would disagree with. Purely
- * observational: never throws, and does not gate what `AstGrepClient` uses
- * (#2636, following #2626 review F1 — the acceptance criteria ask for a
- * RECORD, never a changed resolution).
+ * Classify whether the resolved bundled rule sources yield any loadable rule
+ * description — mirroring `loadRuleDescriptions`'s OWN resolution (every
+ * existing source directory, the same recursive walk the rule-source owner
+ * uses), so this never reports a status `loadRuleDescriptions` itself would
+ * disagree with. Purely observational: never throws, and does not gate what
+ * `AstGrepClient` uses (#2636, following #2626 review F1 — the acceptance
+ * criteria ask for a RECORD, never a changed resolution).
  */
 export function checkAstGrepRulesHealth(
 	sources: readonly AstGrepRuleSource[],
@@ -25,7 +25,10 @@ export function checkAstGrepRulesHealth(
 	for (const source of sources) {
 		let entries: string[];
 		try {
-			entries = fs.readdirSync(source.dir).filter((f) => f.endsWith(".yml"));
+			// Keep the owner's walk (recursive, nested language directories) and
+			// let a direct read classify absent (ENOENT) from unreadable.
+			fs.readdirSync(source.dir);
+			entries = listAstGrepRuleFiles(source.dir);
 		} catch (error) {
 			const fsErrorCode = (error as NodeJS.ErrnoException)?.code;
 			if (fsErrorCode === "ENOENT") continue;
@@ -47,7 +50,8 @@ export class AstGrepRuleManager {
 	constructor(
 		private projectRoot: string,
 		private log: (msg: string) => void,
-		private fingerprint: () => string = () => getAstGrepRuleFingerprint(),
+		private fingerprint: () => string = () =>
+			getAstGrepRuleFingerprint(projectRoot),
 	) {}
 
 	loadRuleDescriptions(): Map<string, RuleDescription> {
@@ -74,14 +78,11 @@ export class AstGrepRuleManager {
 
 		try {
 			for (const resolvedPath of rulesPaths) {
-				const files = fs
-					.readdirSync(resolvedPath)
-					.filter((f) => f.endsWith(".yml"));
+				const files = listAstGrepRuleFiles(resolvedPath);
 				this.log(
 					`Loaded ${files.length} rule descriptions from ${resolvedPath}`,
 				);
-				for (const file of files) {
-					const filePath = path.join(resolvedPath, file);
+				for (const filePath of files) {
 					const content = fs.readFileSync(filePath, "utf-8");
 					const rule = this.parseRuleYaml(content);
 					if (rule && !descriptions.has(rule.id))
