@@ -10,6 +10,12 @@ import {
 import type { TestRunnerFindingsCache } from "./project-diagnostics/runner-adapters/runner-findings.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
+	type LineageHandle,
+	type SessionScope,
+	scopeCell,
+	scopeOfSession,
+} from "./session-scope.js";
+import {
 	readDeliverySlot,
 	updateDeliverySlot,
 	type StagedTurnEnd,
@@ -33,6 +39,12 @@ type ContextResult = {
 	 * retained-injection check (#5532: whatever the repeat renders for it).
 	 */
 	repeatBodies?: string[];
+	/**
+	 * #6368 B2: the deferred-runner skip-cause keys a peeking reply carries,
+	 * captured so a deferred acknowledgement commits them even if the waiting
+	 * notice has expired or been replaced by the time the reply is acknowledged.
+	 */
+	skipCauses?: string[];
 };
 
 /**
@@ -189,13 +201,26 @@ function withRecordNews(
 	const news = persisted.content
 		.split("\n\n")
 		.filter((paragraph) => !told.has(paragraph));
-	if (news.length === 0) return slot;
-	return {
+	// #6368 B7: a merged message carries both copies' skip causes, in the
+	// slot-then-record order, even when the record adds no news paragraph.
+	const slotSkipCauses = slot.skipCauses ?? [];
+	const mergedSkipCauses = [
+		...slotSkipCauses,
+		...(persisted.skipCauses ?? []).filter(
+			(cause) => !slotSkipCauses.includes(cause),
+		),
+	];
+	const mergeSkipCauses = (message: StagedTurnEnd): StagedTurnEnd =>
+		mergedSkipCauses.length === 0
+			? message
+			: { ...message, skipCauses: mergedSkipCauses };
+	if (news.length === 0) return mergeSkipCauses(slot);
+	return mergeSkipCauses({
 		...slot,
 		content: [slot.content, ...news].join("\n\n"),
 		provenance: joinProvenance(slot.provenance, persisted.provenance),
 		repeat: undefined,
-	};
+	});
 }
 
 /**
@@ -238,22 +263,133 @@ export function waitingTurnEnd(
 	};
 }
 
+const DEFERRED_SKIP_NOTICED = "deferred-runner-skip-noticed";
+
+/**
+ * #6145 / #6368 T6: deferred-runner skip lines this session's reading request
+ * acknowledged, keyed by runner and cause. Committed from a staged record's
+ * `skipCauses` at delivery acknowledgement (`settleWaiting`), never at compose;
+ * bounded by the closed runner and cause vocabularies.
+ */
+export function deferredSkipNoticedOf(scope: SessionScope): Set<string> {
+	return scopeCell(
+		scope,
+		DEFERRED_SKIP_NOTICED,
+		() => new Set<string>(),
+	) as Set<string>;
+}
+
+/** Read the acknowledged skip-cause cell without creating it. */
+export function hasDeferredSkipNoticed(
+	scope: SessionScope,
+	key: string,
+): boolean {
+	return (
+		scopeCell<Set<string>>(scope, DEFERRED_SKIP_NOTICED)?.has(key) === true
+	);
+}
+
+/**
+ * Commit acknowledged skip-cause keys through the scope's own fence. A caller
+ * holding a handle captured at staging passes it as `fence`. A retired scope
+ * is refused even when the fence was captured after retirement and records
+ * one generation-guard stale-write row (#6368 R8-F2).
+ */
+export function commitDeferredSkipCauses(
+	scope: SessionScope,
+	keys: readonly string[],
+	subject: string,
+	fence: LineageHandle = scope.capture(),
+): void {
+	if (keys.length === 0) return;
+	if (!scope.isLive()) {
+		// A handle captured after retirement is still current, so the guard's own
+		// fence cannot refuse it; record the same bounded stale-write row here.
+		recordDegradationOnce({
+			kind: "generation-guard-stale-write",
+			subject: `runtime-session:${subject}`,
+			reason: "write dropped: the session scope is no longer live",
+		});
+		return;
+	}
+	fence.guardedWrite(subject, () => {
+		const noticed = deferredSkipNoticedOf(scope);
+		for (const key of keys)
+			if (typeof key === "string" && key.length > 0) noticed.add(key);
+	});
+}
+
+function addresseeScope(
+	runtime: RuntimeCoordinator | undefined,
+	sessionId: string | undefined,
+	address: string | undefined,
+): SessionScope | undefined {
+	const key = address ?? sessionId;
+	const direct = key === undefined ? undefined : scopeOfSession(key);
+	if (direct) return direct;
+	if (sessionId !== undefined && sessionId !== address) {
+		const bySession = scopeOfSession(sessionId);
+		if (bySession) return bySession;
+	}
+	// The coordinator's own scope owns the primary turn end, the MCP route and
+	// a host with no stable session id (the scope's lookup key is role-scoped).
+	if (
+		runtime &&
+		(sessionId === undefined || sessionId === runtime.telemetrySessionId)
+	)
+		return runtime.sessionScope;
+	return undefined;
+}
+
+/** Commit acknowledged skip-cause keys through the addressee's scope fence. */
+function commitAckSkipCauses(
+	skipCauses: readonly string[] | undefined,
+	runtime: RuntimeCoordinator | undefined,
+	sessionId: string | undefined,
+	addressee: string | undefined,
+): void {
+	if (!skipCauses || skipCauses.length === 0) return;
+	const scope = addresseeScope(runtime, sessionId, addressee);
+	if (scope)
+		commitDeferredSkipCauses(
+			scope,
+			skipCauses,
+			`turn-end:deferred-skip-cause-ack:${addressee ?? sessionId ?? "own"}`,
+		);
+}
+
 /**
  * Settle a message the reader takes, in the record and in its slot. Both hold
  * for this process even when the slot's file cannot be written
- * (`updateDeliverySlot`), so the reader may deliver it.
+ * (`updateDeliverySlot`), so the reader may deliver it. Taking the message is
+ * the acknowledgement that commits any deferred-runner skip causes it carried
+ * (`#6368 T6`); a peek and an unread expiry commit nothing. The commit runs
+ * only after the record and slot settle, so a throwing write leaves the causes
+ * unacknowledged for the retry (#6368 B3).
  */
 function settleWaiting(
 	cacheManager: CacheManager,
 	cwd: string,
 	persisted: Partial<TurnEndFindingsCache> | undefined,
 	address: string | undefined,
+	ack?: {
+		skipCauses?: readonly string[] | undefined;
+		runtime?: RuntimeCoordinator | undefined;
+		sessionId?: string | undefined;
+		addressee?: string | undefined;
+	},
 ): void {
 	if (persisted) settleStagedTurnEnd(cacheManager, cwd, persisted);
 	// A reader that names no session takes any record: the addressee's copy goes.
 	const addressee = persisted?.deliverTo ?? address;
 	if (addressee !== undefined)
 		updateDeliverySlot(cwd, addressee, { staged: undefined });
+	commitAckSkipCauses(
+		ack?.skipCauses,
+		ack?.runtime,
+		ack?.sessionId,
+		ack?.addressee ?? address,
+	);
 }
 
 /**
@@ -275,10 +411,14 @@ export function peekTurnEndFindings(
 	if (logDelivery)
 		logProvenanceDecision(validation, provenance, "turn-end", cwd);
 	if (validation.allFilesDeleted) return;
+	const skipCauses = waiting.message.skipCauses;
 	return {
 		messages: [
 			turnEndMessage(content, validation.status === "current", provenance),
 		],
+		...(skipCauses && skipCauses.length > 0
+			? { skipCauses: [...skipCauses] }
+			: {}),
 	};
 }
 
@@ -310,8 +450,18 @@ export function consumeTurnEndFindings(
 	if (message.repeat === true && !repeat.atPromptTail) return;
 	const validation = validateAdvisoryProvenance(message, cwd, runtime);
 	logProvenanceDecision(validation, message.provenance, "turn-end", cwd);
-	settleWaiting(cacheManager, cwd, persisted, address ?? sessionId);
-	if (validation.allFilesDeleted) return;
+	// #6368 B4: a message discarded because every stamped file is gone settles
+	// its record and slot without committing the skip causes the model never saw.
+	if (validation.allFilesDeleted) {
+		settleWaiting(cacheManager, cwd, persisted, address ?? sessionId);
+		return;
+	}
+	settleWaiting(cacheManager, cwd, persisted, address ?? sessionId, {
+		skipCauses: message.skipCauses,
+		runtime,
+		sessionId,
+		addressee: address ?? sessionId,
+	});
 	// Marked, fixed or retired since it was staged: nothing is left to repeat.
 	// #5999 S1: not when the coordinator took a new session since (a primary's
 	// `/new` empties its blocker store, a live subagent's records included): an
@@ -463,10 +613,27 @@ export function acknowledgeTurnEndFindings(
 	cwd: string,
 	sessionId?: string,
 	address?: string,
+	runtime?: RuntimeCoordinator,
+	capturedSkipCauses?: readonly string[],
 ): void {
 	const waiting = waitingTurnEnd(cacheManager, cwd, sessionId, address);
-	if (!waiting) return;
-	settleWaiting(cacheManager, cwd, waiting.persisted, address ?? sessionId);
+	if (!waiting) {
+		// #6368 B2: the reply already carried these causes; a waiting notice
+		// that expired or was replaced before ack must not lose them.
+		commitAckSkipCauses(
+			capturedSkipCauses,
+			runtime,
+			sessionId,
+			address ?? sessionId,
+		);
+		return;
+	}
+	settleWaiting(cacheManager, cwd, waiting.persisted, address ?? sessionId, {
+		skipCauses: capturedSkipCauses ?? waiting.message.skipCauses,
+		runtime,
+		sessionId,
+		addressee: address ?? sessionId,
+	});
 }
 
 export function acknowledgeTestFindings(

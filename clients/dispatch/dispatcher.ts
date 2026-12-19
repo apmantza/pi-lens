@@ -754,6 +754,10 @@ function buildCoverageNotice(
 } {
 	if (!ctx.kind)
 		return { verdict: unchecked(NO_ANALYZER_REASON, { inapplicable: true }) };
+	// #6368 round 2 (C1): coverage dedupe is per dispatch session. A stable
+	// session id keeps a concurrent secondary's first explanation its own, while
+	// a dispatch without one keeps the process bucket it always had.
+	const sessionKey = `${ctx.sessionId ?? ""}\0`;
 	const lspEnabled = !ctx.pi.getFlag("no-lsp");
 	const primary = getPrimaryDispatchGroup(ctx.kind, lspEnabled);
 	if (!primary || primary.runnerIds.length === 0)
@@ -831,7 +835,14 @@ function buildCoverageNotice(
 		// the session whichever message came first and suppressed the other, so a
 		// scanner that recovered a delivery path (or lost one) kept the stale
 		// wording for the rest of the session.
-		const onceKey = `${ctx.kind}:${ctx.filePath}:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}`;
+		// #6145: the long scanner-partial notice is keyed by kind and CAUSE (the
+		// silent/deferred server sets and the touch's inconclusive reason), not
+		// by file. Each cause is explained once per session; later files of the
+		// same cause carry only the short per-edit verdict below.
+		const inconclusiveKey = [...new Set(inconclusiveDetails)]
+			.sort((a, b) => Number(a > b) - Number(a < b))
+			.join("; ");
+		const onceKey = `${sessionKey}${ctx.kind}:partial:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}|${inconclusiveKey}`;
 		// #5008 review r2 (F1): the latch suppresses the NOTICE, never the CLAIM.
 		// This block is one of the rule's "found no full coverage" answers, so it
 		// carries the unchecked verdict on BOTH returns exactly as the no-coverage
@@ -905,7 +916,7 @@ function buildCoverageNotice(
 		// #5258 r2: a slow primary reads the same on every write until its answer
 		// lands, so the line prints once per file per session (push surface only).
 		// The key is never deleted: a file that is slow again later stays quiet.
-		const inFlightKey = `in-flight:${ctx.kind}:${ctx.filePath}`;
+		const inFlightKey = `${sessionKey}in-flight:${ctx.kind}:${ctx.filePath}`;
 		const repeat = dedupe && coverageNoticeSeen.has(inFlightKey);
 		if (dedupe) coverageNoticeSeen.add(inFlightKey);
 		return {
@@ -1055,8 +1066,8 @@ function buildCoverageNotice(
 			...new Set(relevant.flatMap((r) => r.disabledPrimaryServerIds ?? [])),
 		].sort((a, b) => Number(a > b) - Number(a < b));
 		const onceKeys = [
-			...disabledIds.map((id) => `disabled-primary:${id}`),
-			...deniedRunnerIds.map((id) => `disabled-runner:${id}`),
+			...disabledIds.map((id) => `${sessionKey}disabled-primary:${id}`),
+			...deniedRunnerIds.map((id) => `${sessionKey}disabled-runner:${id}`),
 		];
 		if (dedupe) {
 			if (onceKeys.every((key) => coverageNoticeSeen.has(key)))
@@ -1083,7 +1094,29 @@ function buildCoverageNotice(
 		};
 	}
 
-	const onceKey = `${ctx.kind}:${ctx.filePath}`;
+	// #6145: the long unavailable notice is keyed by kind and CAUSE (each
+	// primary runner's id, status and stated reason, the primary cause and the
+	// denied runner ids), not by file. A missing tool explains itself once per
+	// session; a changed cause (another runner, another reason) is a new row.
+	const causeKey = [
+		cause ?? "",
+		...relevant
+			.map((r) =>
+				[
+					r.runnerId,
+					r.status,
+					r.skipReason ?? "",
+					r.failureKind ?? "",
+					r.primaryUnavailableCause ?? "",
+					r.inconclusiveReason ?? "",
+				].join(":"),
+			)
+			.sort((a, b) => Number(a > b) - Number(a < b)),
+		...[...new Set(deniedRunnerIds)].sort(
+			(a, b) => Number(a > b) - Number(a < b),
+		),
+	].join("|");
+	const onceKey = `${sessionKey}${ctx.kind}:unavailable:${causeKey}`;
 	if (dedupe) {
 		if (coverageNoticeSeen.has(onceKey)) return { verdict };
 		coverageNoticeSeen.add(onceKey);

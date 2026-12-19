@@ -86,6 +86,7 @@ import {
 	acknowledgeTurnEndFindings,
 	BLOCKER_REPEAT_HEADING,
 	consumeTurnEndFindings,
+	hasDeferredSkipNoticed,
 	peekTurnEndFindings,
 } from "../../clients/runtime-context.js";
 import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
@@ -800,6 +801,7 @@ function deferSettled(
 	>
 		? R
 		: never,
+	runnerId = "slow-runner",
 ): string {
 	const file = touch(rig, name);
 	const past = new Date(Date.now() - 10_000);
@@ -808,7 +810,7 @@ function deferSettled(
 		filePath: file,
 		cwd: rig.cwd,
 		projectRoot: rig.cwd,
-		runnerId: "slow-runner",
+		runnerId,
 		markedAtMs: Date.now(),
 		promise: Promise.resolve(result),
 	});
@@ -864,6 +866,217 @@ describe("M3c: late runner findings vs the cap (#3813)", () => {
 			nextTurn(rig, 2);
 			expect(await endTurn(rig)).toContain("ENDFAIL");
 		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("a cut skipped-runner note is re-offered on the next turn (#6145)", async () => {
+		const rig = makeRig("pi-lens-3813-m3c-skipped-");
+		try {
+			const fillerFile = fillerBlocker(rig, 1000);
+			deferSettled(rig, "run-a.ts", {
+				status: "skipped",
+				semantic: "none",
+				diagnostics: [],
+				skipReason: "not-installed",
+			});
+			expect(await endTurn(rig)).not.toContain(
+				"Deferred runner slow-runner skipped",
+			);
+			expect(pendingRunnerFindingsSize()).toBe(1);
+
+			clearFiller(rig, fillerFile);
+			nextTurn(rig, 2);
+			const second = await endTurn(rig);
+			expect(second).toContain("Deferred runner slow-runner skipped");
+			expect(second).toContain("not installed");
+
+			// #6368 round 3 (V3-F2): once delivered, the same cause stays quiet on a
+			// later turn; base's per-turn set rendered it again.
+			nextTurn(rig, 3);
+			deferSettled(rig, "run-b.ts", {
+				status: "skipped",
+				semantic: "none",
+				diagnostics: [],
+				skipReason: "not-installed",
+			});
+			deferSettled(
+				rig,
+				"run-c.ts",
+				{
+					status: "skipped",
+					semantic: "none",
+					diagnostics: [],
+					skipReason: "not-installed",
+				},
+				"other-runner",
+			);
+			const third = await endTurn(rig);
+			expect(third).toContain("Deferred runner other-runner skipped");
+			expect(third).not.toContain("Deferred runner slow-runner skipped");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("re-offers a live secondary's cut skipped-runner note after the primary resets mid-turn (#6145)", async () => {
+		const rig = makeRig("pi-lens-3813-m3c-skipped-secondary-");
+		const secondary = beginScope({ role: "secondary" });
+		const secondarySession = "secondary-3813-skip";
+		try {
+			const fillerFile = fillerBlocker(rig, 1000, secondarySession);
+			rig.cacheManager.addModifiedRange(
+				fillerFile,
+				{ start: 1, end: 1 },
+				false,
+				rig.cwd,
+				secondarySession,
+			);
+			deferSettled(rig, "run-a.ts", {
+				status: "skipped",
+				semantic: "none",
+				diagnostics: [],
+				skipReason: "not-installed",
+			});
+			const deps = {
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+				sessionId: secondarySession,
+				sessionScope: secondary,
+			};
+			await handleTurnEnd({
+				...deps,
+				knipClient: {
+					...deps.knipClient,
+					analyze: async () => {
+						rig.runtime.resetForSession();
+						return EMPTY_KNIP_RESULT;
+					},
+				},
+			});
+			const first =
+				consumeTurnEndFindings(
+					rig.cacheManager,
+					rig.cwd,
+					rig.runtime,
+					secondarySession,
+				)?.messages?.[0]?.content ?? "";
+			expect(first).not.toContain("Deferred runner slow-runner skipped");
+			expect(pendingRunnerFindingsSize()).toBe(1);
+
+			rig.runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				rig.runtime.nextWriteIndex(),
+			);
+			rig.runtime.beginTurn(secondarySession);
+			rig.cacheManager.addModifiedRange(
+				fillerFile,
+				{ start: 1, end: 1 },
+				false,
+				rig.cwd,
+				secondarySession,
+			);
+			await handleTurnEnd(deps);
+			const second =
+				consumeTurnEndFindings(
+					rig.cacheManager,
+					rig.cwd,
+					rig.runtime,
+					secondarySession,
+				)?.messages?.[0]?.content ?? "";
+			expect(second).toContain("Deferred runner slow-runner skipped");
+			expect(second).toContain("not installed");
+		} finally {
+			retireScope(secondary, "test");
+			rig.cleanup();
+		}
+	});
+
+	it("drops a cut skipped-runner note owned by the replaced primary but the next turn still renders it (#6145)", async () => {
+		const rig = makeRig("pi-lens-3813-m3c-skipped-owner-");
+		const secondary = beginScope({ role: "secondary" });
+		const secondarySession = "secondary-3813-skip-owner";
+		try {
+			const fillerFile = fillerBlocker(rig, 1000, secondarySession);
+			rig.cacheManager.addModifiedRange(
+				fillerFile,
+				{ start: 1, end: 1 },
+				false,
+				rig.cwd,
+				secondarySession,
+			);
+			const owner = rig.runtime.captureSessionGeneration();
+			const file = touch(rig, "run-a.ts");
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			deferRunnerFindings({
+				filePath: file,
+				cwd: rig.cwd,
+				projectRoot: rig.cwd,
+				runnerId: "slow-runner",
+				markedAtMs: Date.now(),
+				promise: Promise.resolve({
+					status: "skipped",
+					semantic: "none",
+					diagnostics: [],
+					skipReason: "not-installed",
+				}),
+				session: owner,
+				sessionId: secondarySession,
+			});
+			const deps = {
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+				sessionId: secondarySession,
+				sessionScope: secondary,
+			};
+			await handleTurnEnd({
+				...deps,
+				knipClient: {
+					...deps.knipClient,
+					analyze: async () => {
+						rig.runtime.resetForSession();
+						return EMPTY_KNIP_RESULT;
+					},
+				},
+			});
+			const first =
+				consumeTurnEndFindings(
+					rig.cacheManager,
+					rig.cwd,
+					rig.runtime,
+					secondarySession,
+				)?.messages?.[0]?.content ?? "";
+			expect(first).not.toContain("Deferred runner slow-runner skipped");
+			expect(pendingRunnerFindingsSize()).toBe(0);
+
+			rig.runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				rig.runtime.nextWriteIndex(),
+			);
+			rig.runtime.beginTurn(secondarySession);
+			rig.cacheManager.addModifiedRange(
+				fillerFile,
+				{ start: 1, end: 1 },
+				false,
+				rig.cwd,
+				secondarySession,
+			);
+			deferSettled(rig, "run-b.ts", {
+				status: "skipped",
+				semantic: "none",
+				diagnostics: [],
+				skipReason: "not-installed",
+			});
+			await handleTurnEnd(deps);
+			const second =
+				consumeTurnEndFindings(
+					rig.cacheManager,
+					rig.cwd,
+					rig.runtime,
+					secondarySession,
+				)?.messages?.[0]?.content ?? "";
+			expect(second).toContain("Deferred runner slow-runner skipped");
+		} finally {
+			retireScope(secondary, "test");
 			rig.cleanup();
 		}
 	});
@@ -3504,6 +3717,558 @@ describe("#5790: the commit gate's record keeps only cascade sections that show 
 			expect(record?.consumed).toBe(true);
 			expect(record?.blockerContent).toContain("eval() is banned");
 			expect(record?.blockerContent).not.toContain(NOTE);
+		} finally {
+			rig.cleanup();
+		}
+	});
+});
+
+describe("#6368 r7: skip-note hold state table cells (T3-T6)", () => {
+	const skipResult = {
+		status: "skipped" as const,
+		semantic: "none" as const,
+		diagnostics: [],
+		skipReason: "not-installed" as const,
+	};
+
+	it("drops a retired secondary's cut skip note instead of requeuing it under the live coordinator (T3)", async () => {
+		const rig = makeRig("pi-lens-6368-t3-");
+		const secondary = beginScope({ role: "secondary" });
+		const secondarySession = "secondary-6368-t3";
+		try {
+			const fillerFile = fillerBlocker(rig, 1000, secondarySession);
+			rig.cacheManager.addModifiedRange(
+				fillerFile,
+				{ start: 1, end: 1 },
+				false,
+				rig.cwd,
+				secondarySession,
+			);
+			const owner = rig.runtime.captureSessionGeneration();
+			const file = touch(rig, "run-t3.ts");
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			deferRunnerFindings({
+				filePath: file,
+				cwd: rig.cwd,
+				projectRoot: rig.cwd,
+				runnerId: "slow-runner",
+				markedAtMs: Date.now(),
+				promise: Promise.resolve(skipResult),
+				session: owner,
+			});
+			const deps = {
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+				sessionId: secondarySession,
+				sessionScope: secondary,
+			};
+			await handleTurnEnd({
+				...deps,
+				knipClient: {
+					...deps.knipClient,
+					analyze: async () => {
+						retireScope(secondary, "shutdown");
+						return EMPTY_KNIP_RESULT;
+					},
+				},
+			});
+			expect(pendingRunnerFindingsSize()).toBe(0);
+			rig.runtime.beginTurn();
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			expect(pendingRunnerFindingsSize()).toBe(0);
+		} finally {
+			retireScope(secondary, "test");
+			rig.cleanup();
+		}
+	});
+
+	it("labels a note requeued across the primary reset carried, never current (T4)", async () => {
+		const rig = makeRig("pi-lens-6368-t4-");
+		const secondary = beginScope({ role: "secondary" });
+		const secondarySession = "secondary-6368-t4";
+		try {
+			rig.runtime.beginTurn(secondarySession);
+			rig.runtime.beginTurn(secondarySession);
+			rig.runtime.beginTurn(secondarySession);
+			const fillerFile = fillerBlocker(rig, 1000, secondarySession);
+			rig.cacheManager.addModifiedRange(
+				fillerFile,
+				{ start: 1, end: 1 },
+				false,
+				rig.cwd,
+				secondarySession,
+			);
+			deferSettled(rig, "run-t4.ts", skipResult);
+			const deps = {
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+				sessionId: secondarySession,
+				sessionScope: secondary,
+			};
+			await handleTurnEnd({
+				...deps,
+				knipClient: {
+					...deps.knipClient,
+					analyze: async () => {
+						rig.runtime.resetForSession();
+						return EMPTY_KNIP_RESULT;
+					},
+				},
+			});
+			expect(pendingRunnerFindingsSize()).toBe(1);
+
+			rig.runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				rig.runtime.nextWriteIndex(),
+			);
+			rig.runtime.beginTurn(secondarySession);
+			rig.cacheManager.addModifiedRange(
+				fillerFile,
+				{ start: 1, end: 1 },
+				false,
+				rig.cwd,
+				secondarySession,
+			);
+			await handleTurnEnd(deps);
+			const staged = readDeliverySlot(rig.cwd, secondarySession).staged;
+			expect(staged?.content).toContain("Deferred runner slow-runner skipped");
+			expect(staged?.provenance?.truncated).toBe(true);
+		} finally {
+			retireScope(secondary, "test");
+			rig.cleanup();
+		}
+	});
+
+	it("does not promise or count a skip note as held when the pending entry's session is stale (T5)", async () => {
+		const rig = makeRig("pi-lens-6368-t5-");
+		const secondary = beginScope({ role: "secondary" });
+		const secondarySession = "secondary-6368-t5";
+		try {
+			const fillerFile = fillerBlocker(rig, 1000, secondarySession);
+			rig.cacheManager.addModifiedRange(
+				fillerFile,
+				{ start: 1, end: 1 },
+				false,
+				rig.cwd,
+				secondarySession,
+			);
+			const owner = rig.runtime.captureSessionGeneration();
+			const file = touch(rig, "run-t5.ts");
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			deferRunnerFindings({
+				filePath: file,
+				cwd: rig.cwd,
+				projectRoot: rig.cwd,
+				runnerId: "slow-runner",
+				markedAtMs: Date.now(),
+				promise: Promise.resolve(skipResult),
+				session: owner,
+			});
+			const deps = {
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+				sessionId: secondarySession,
+				sessionScope: secondary,
+			};
+			await handleTurnEnd({
+				...deps,
+				knipClient: {
+					...deps.knipClient,
+					analyze: async () => {
+						rig.runtime.resetForSession();
+						return EMPTY_KNIP_RESULT;
+					},
+				},
+			});
+			const first =
+				consumeTurnEndFindings(
+					rig.cacheManager,
+					rig.cwd,
+					rig.runtime,
+					secondarySession,
+				)?.messages?.[0]?.content ?? "";
+			expect(first).toContain("(truncated");
+			expect(first).not.toContain("held for the next turn");
+			expect(pendingRunnerFindingsSize()).toBe(0);
+			expect(ledgerCount("turn-end-sections-held")).toBe(0);
+			expect(ledgerCount("deferred-runner-note-dropped")).toBe(1);
+		} finally {
+			retireScope(secondary, "test");
+			rig.cleanup();
+		}
+	});
+
+	it("keeps an acknowledged skip cause suppressed across a suppressed-as-identical delivery (T6)", async () => {
+		const rig = makeRig("pi-lens-6368-t6-dup-");
+		try {
+			deferSettled(rig, "run-dup-a.ts", skipResult);
+			await endTurn(rig);
+
+			nextTurn(rig, 2);
+			deferSettled(rig, "run-dup-b.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+
+			nextTurn(rig, 3);
+			deferSettled(rig, "run-dup-c.ts", skipResult);
+			deferSettled(
+				rig,
+				"run-dup-d.ts",
+				{
+					status: "skipped",
+					semantic: "none",
+					diagnostics: [],
+					skipReason: "not-configured",
+				},
+				"other-runner",
+			);
+			const third = await endTurn(rig);
+			expect(third).toContain("Deferred runner other-runner skipped");
+			expect(third).not.toContain("Deferred runner slow-runner skipped");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("commits an MCP-addressed skip cause at the reading request through the coordinator's scope (T6)", async () => {
+		const rig = makeRig("pi-lens-6368-t6-mcp-");
+		try {
+			const deps = () => ({
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+				deliveryAddress: "mcp-host",
+			});
+			deferSettled(rig, "run-mcp-a.ts", skipResult);
+			await handleTurnEnd(deps());
+			const peeked = peekTurnEndFindings(
+				rig.cacheManager,
+				rig.cwd,
+				rig.runtime,
+				false,
+				SESSION,
+				"mcp-host",
+			);
+			expect(peeked?.messages?.[0]?.content).toContain(
+				"Deferred runner slow-runner skipped",
+			);
+			acknowledgeTurnEndFindings(
+				rig.cacheManager,
+				rig.cwd,
+				SESSION,
+				"mcp-host",
+				rig.runtime,
+			);
+
+			nextTurn(rig, 2);
+			deferSettled(rig, "run-mcp-b.ts", skipResult);
+			deferSettled(
+				rig,
+				"run-mcp-c.ts",
+				{
+					status: "skipped",
+					semantic: "none",
+					diagnostics: [],
+					skipReason: "not-configured",
+				},
+				"other-runner",
+			);
+			await handleTurnEnd(deps());
+			const told =
+				peekTurnEndFindings(
+					rig.cacheManager,
+					rig.cwd,
+					rig.runtime,
+					false,
+					SESSION,
+					"mcp-host",
+				)?.messages?.[0]?.content ?? "";
+			expect(told).toContain("Deferred runner other-runner skipped");
+			expect(told).not.toContain("Deferred runner slow-runner skipped");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("renders a fresh same-cause skip after the staged notice expired unread (T6)", async () => {
+		const rig = makeRig("pi-lens-6368-t6-");
+		try {
+			deferSettled(rig, "run-t6-a.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+
+			const realNow = Date.now();
+			const now = vi
+				.spyOn(Date, "now")
+				.mockReturnValue(realNow + DEFAULT_MAX_AGE_MS + 60_000);
+			try {
+				readDeliverySlot(rig.cwd, SESSION);
+			} finally {
+				now.mockRestore();
+			}
+
+			nextTurn(rig, 2);
+			deferSettled(rig, "run-t6-b.ts", skipResult);
+			deferSettled(
+				rig,
+				"run-t6-c.ts",
+				{
+					status: "skipped",
+					semantic: "none",
+					diagnostics: [],
+					skipReason: "not-configured",
+				},
+				"other-runner",
+			);
+			const text = await endTurn(rig);
+			expect(text).toContain("Deferred runner slow-runner skipped");
+			expect(text).toContain("Deferred runner other-runner skipped");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("leaves a skip cause uncommitted when a duplicate turn ends over an unread staged message (R8-F1)", async () => {
+		const rig = makeRig("pi-lens-6368-r8-f1-");
+		try {
+			deferSettled(rig, "run-f1-a.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+
+			nextTurn(rig, 2);
+			deferSettled(rig, "run-f1-b.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+
+			const realNow = Date.now();
+			const now = vi
+				.spyOn(Date, "now")
+				.mockReturnValue(realNow + DEFAULT_MAX_AGE_MS + 60_000);
+			try {
+				readDeliverySlot(rig.cwd, SESSION);
+			} finally {
+				now.mockRestore();
+			}
+
+			nextTurn(rig, 3);
+			deferSettled(rig, "run-f1-c.ts", skipResult);
+			deferSettled(
+				rig,
+				"run-f1-d.ts",
+				{
+					status: "skipped",
+					semantic: "none",
+					diagnostics: [],
+					skipReason: "not-configured",
+				},
+				"other-runner",
+			);
+			const third = await endTurn(rig);
+			expect(third).toContain("Deferred runner slow-runner skipped");
+			expect(third).toContain("Deferred runner other-runner skipped");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("refuses a retired session's skip-cause commit and records the stale write (R8-F2)", async () => {
+		const rig = makeRig("pi-lens-6368-r8-f2-");
+		try {
+			deferSettled(rig, "run-f2-a.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			const retired = rig.runtime.sessionScope;
+			retireScope(retired, "shutdown");
+			const text =
+				consumeTurnEndFindings(rig.cacheManager, rig.cwd, rig.runtime)
+					?.messages?.[0]?.content ?? "";
+			expect(text).toContain("Deferred runner slow-runner skipped");
+			expect(
+				hasDeferredSkipNoticed(retired, "slow-runner\0not installed"),
+			).toBe(false);
+			expect(
+				getDegradationSummary()
+					.filter((entry) => entry.kind === "generation-guard-stale-write")
+					.flatMap((entry) => entry.latestReasons.map((r) => r.subject)),
+			).toContain("runtime-session:turn-end:deferred-skip-cause-ack:own");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("merges the record's skip causes with its news when the slot is told (B7)", async () => {
+		const rig = makeRig("pi-lens-6368-b7-news-");
+		try {
+			deferSettled(rig, "run-b7-a.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			const stored = rig.cacheManager.readCache<Record<string, unknown>>(
+				"turn-end-findings",
+				rig.cwd,
+				Number.POSITIVE_INFINITY,
+			)?.data;
+			expect(stored).toBeDefined();
+			rig.cacheManager.writeCache(
+				"turn-end-findings",
+				{
+					...stored,
+					content: `${String(stored?.content ?? "")}\n\nDeferred runner record-runner skipped: not configured`,
+					skipCauses: ["record-runner\0not configured"],
+				},
+				rig.cwd,
+			);
+
+			const peeked = peekTurnEndFindings(
+				rig.cacheManager,
+				rig.cwd,
+				rig.runtime,
+				false,
+				SESSION,
+				SESSION,
+			);
+			expect(peeked?.skipCauses).toEqual([
+				"slow-runner\0not installed",
+				"record-runner\0not configured",
+			]);
+
+			const told =
+				consumeTurnEndFindings(
+					rig.cacheManager,
+					rig.cwd,
+					rig.runtime,
+					SESSION,
+					SESSION,
+				)?.messages?.[0]?.content ?? "";
+			expect(told).toContain("Deferred runner slow-runner skipped");
+			expect(told).toContain("Deferred runner record-runner skipped");
+			expect(
+				hasDeferredSkipNoticed(
+					rig.runtime.sessionScope,
+					"slow-runner\0not installed",
+				),
+			).toBe(true);
+			expect(
+				hasDeferredSkipNoticed(
+					rig.runtime.sessionScope,
+					"record-runner\0not configured",
+				),
+			).toBe(true);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("merges the record's skip causes even when it adds no news paragraph (B7)", async () => {
+		const rig = makeRig("pi-lens-6368-b7-same-");
+		try {
+			deferSettled(rig, "run-b7-b.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			const staged = readDeliverySlot(rig.cwd, SESSION).staged;
+			expect(staged?.content).toContain("Deferred runner slow-runner skipped");
+			const stored = rig.cacheManager.readCache<Record<string, unknown>>(
+				"turn-end-findings",
+				rig.cwd,
+				Number.POSITIVE_INFINITY,
+			)?.data;
+			rig.cacheManager.writeCache(
+				"turn-end-findings",
+				{
+					...stored,
+					content: staged?.content,
+					skipCauses: ["record-runner\0not configured"],
+				},
+				rig.cwd,
+			);
+
+			const peeked = peekTurnEndFindings(
+				rig.cacheManager,
+				rig.cwd,
+				rig.runtime,
+				false,
+				SESSION,
+				SESSION,
+			);
+			expect(peeked?.skipCauses).toEqual([
+				"slow-runner\0not installed",
+				"record-runner\0not configured",
+			]);
+
+			consumeTurnEndFindings(
+				rig.cacheManager,
+				rig.cwd,
+				rig.runtime,
+				SESSION,
+				SESSION,
+			);
+			expect(
+				hasDeferredSkipNoticed(
+					rig.runtime.sessionScope,
+					"record-runner\0not configured",
+				),
+			).toBe(true);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("commits skip causes only after the blocker record is written (B3)", async () => {
+		// RECURRENCE GUARDED: PR #6368 B3. settleWaiting committed the skip
+		// causes before settleStagedTurnEnd rewrote the blocker record; a
+		// throwing writeCache acknowledged causes for a message never returned.
+		const rig = makeRig("pi-lens-6368-b3-");
+		const key = "slow-runner\0not installed";
+		try {
+			fillerBlocker(rig, 80);
+			deferSettled(rig, "run-b3.ts", skipResult);
+			await handleTurnEnd(
+				makeDeps(rig.runtime, rig.cacheManager, rig.cwd, undefined, true),
+			);
+			const store = rig.cacheManager.writeCache.bind(rig.cacheManager);
+			rig.cacheManager.writeCache = (scanner, data, cwd, meta) => {
+				if (scanner === "turn-end-findings")
+					throw new Error("probe: turn-end record write failed");
+				store(scanner, data, cwd, meta);
+			};
+			expect(() =>
+				consumeTurnEndFindings(rig.cacheManager, rig.cwd, rig.runtime),
+			).toThrow("probe: turn-end record write failed");
+			expect(hasDeferredSkipNoticed(rig.runtime.sessionScope, key)).toBe(false);
+			rig.cacheManager.writeCache = store;
+			const retry =
+				consumeTurnEndFindings(rig.cacheManager, rig.cwd, rig.runtime)
+					?.messages?.[0]?.content ?? "";
+			expect(retry).toContain("Deferred runner slow-runner skipped");
+			expect(hasDeferredSkipNoticed(rig.runtime.sessionScope, key)).toBe(true);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("does not commit skip causes for a message discarded because every file was deleted (B4)", async () => {
+		// RECURRENCE GUARDED: PR #6368 B4. consumeTurnEndFindings settled the
+		// message (committing its skip causes) before validation.allFilesDeleted
+		// returned nothing, suppressing the model's next same-cause notice.
+		const rig = makeRig("pi-lens-6368-b4-");
+		try {
+			const file = deferSettled(rig, "run-b4.ts", skipResult);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			fs.rmSync(file);
+			expect(
+				consumeTurnEndFindings(rig.cacheManager, rig.cwd, rig.runtime),
+			).toBeUndefined();
+			expect(
+				hasDeferredSkipNoticed(
+					rig.runtime.sessionScope,
+					"slow-runner\0not installed",
+				),
+			).toBe(false);
+
+			nextTurn(rig, 2);
+			deferSettled(rig, "run-b4-b.ts", skipResult);
+			deferSettled(
+				rig,
+				"run-b4-c.ts",
+				{
+					status: "skipped",
+					semantic: "none",
+					diagnostics: [],
+					skipReason: "not-configured",
+				},
+				"other-runner",
+			);
+			const text = await endTurn(rig);
+			expect(text).toContain("Deferred runner slow-runner skipped");
 		} finally {
 			rig.cleanup();
 		}

@@ -137,8 +137,10 @@ export function planDeliveryHolds(args: {
 			let delivered = 0;
 			let held = 0;
 			let dropped = 0;
-			// A session replaced mid-turn owns none of this state any more,
-			// except an onHeld restore that carries its own captured-cell fence.
+			// A session replaced mid-turn owns none of this state any more. Two
+			// callbacks are not owned state: an onHeld restore that carries its own
+			// captured-cell fence, and an onDropped loss record, which is process
+			// observability and must still be written.
 			const live = isCurrentSession();
 			for (const { hold, reached, keeps } of settled) {
 				if (reached) delivered += 1;
@@ -150,7 +152,12 @@ export function planDeliveryHolds(args: {
 						suppressed && hold.skipOnSuppressed ? undefined : hold.onDelivered;
 				else if (keeps) run = hold.onHeld;
 				else run = hold.onDropped;
-				if (!live && !(run === hold.onHeld && hold.onHeldSelfFenced)) continue;
+				if (
+					!live &&
+					run !== hold.onDropped &&
+					!(run === hold.onHeld && hold.onHeldSelfFenced)
+				)
+					continue;
 				if (!run) continue;
 				try {
 					run();

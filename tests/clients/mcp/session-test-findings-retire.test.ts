@@ -27,6 +27,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { snapshotAdvisoryProvenance } from "../../../clients/advisory-provenance.js";
 import { CacheManager } from "../../../clients/cache-manager.js";
 import {
 	getDegradationSummary,
@@ -34,6 +35,7 @@ import {
 } from "../../../clients/degradation-ledger.js";
 import { updateDeliverySlot } from "../../../clients/turn-end-deliveries.js";
 import { getProjectDataDir } from "../../../clients/file-utils.js";
+import { hasDeferredSkipNoticed } from "../../../clients/runtime-context.js";
 import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
 import type { TestRunnerFindingsCache } from "../../../clients/project-diagnostics/runner-adapters/runner-findings.js";
 import { removeTempDirSync } from "../test-utils.js";
@@ -329,5 +331,141 @@ describe("#4943 R2: the MCP host reads the turn-end slot as its own address", ()
 			true,
 		);
 		expect(stored()).toBe(piStaged);
+	});
+});
+
+describe("#6368 r11: Stop acknowledgement commits only delivered causes (B1/B2)", () => {
+	const SKIP_KEY = "slow-runner\0not installed";
+	const SKIP_NOTICE = "Deferred runner slow-runner skipped: not installed";
+
+	it("does not commit skip causes for a deleted-file turn-end notice a test-only Stop reply omitted (B1)", async () => {
+		// RECURRENCE GUARDED: PR #6368 B1. The deleted-file provenance makes
+		// peekTurnEndFindings omit the notice, so the reply carries test findings
+		// only; the unconditional acknowledgeTurnEndFindings still reloaded the
+		// waiting record (which has no allFilesDeleted filter) and committed its
+		// skip causes. Those causes then suppress the next real same-cause skip.
+		const cache = new CacheManager(false);
+		const ctx = await getMcpSessionContext();
+		const deleted = path.join(tmpDir, "deleted.ts");
+		fs.writeFileSync(deleted, "export const gone = 1;\n");
+		const provenance = snapshotAdvisoryProvenance({
+			cwd: tmpDir,
+			runtime: ctx.runtime,
+			generation: 1,
+			files: [{ path: deleted, role: "affected" }],
+		});
+		fs.rmSync(deleted);
+		cache.writeCache(
+			"turn-end-findings",
+			{
+				content: SKIP_NOTICE,
+				deliverTo: MCP_DELIVERY_ADDRESS,
+				sessionId: ctx.runtime.telemetrySessionId,
+				provenance,
+				skipCauses: [SKIP_KEY],
+			},
+			tmpDir,
+		);
+		handleTurnEnd.mockImplementationOnce(async () => {
+			cache.writeCache(
+				"test-runner-findings",
+				{ content: "1 test failed" } satisfies TestRunnerFindingsCache,
+				tmpDir,
+			);
+			return undefined;
+		});
+
+		const delivery = await runTurnEndForIpc(tmpDir);
+		expect(handleTurnEnd).toHaveBeenCalledTimes(1);
+		expect(delivery.outcome.turnEnd).toBeUndefined();
+		expect(delivery.outcome.tests).toContain("1 test failed");
+		expect(delivery.deliveryId).toBeTruthy();
+		expect(acknowledgeTurnEnd(tmpDir, delivery.deliveryId as string)).toBe(
+			true,
+		);
+
+		expect(hasDeferredSkipNoticed(ctx.runtime.sessionScope, SKIP_KEY)).toBe(
+			false,
+		);
+		expect(
+			cache.readCache<Partial<{ content: string }>>("turn-end-findings", tmpDir)
+				?.data?.content,
+		).toBe(SKIP_NOTICE);
+		expect(
+			cache.readCache<TestRunnerFindingsCache>("test-runner-findings", tmpDir)
+				?.data?.content ?? "",
+		).toBe("");
+	});
+
+	it("keeps a Stop reply's delivered skip causes after the waiting notice changes (B2)", async () => {
+		// RECURRENCE GUARDED: PR #6368 B2. The Stop transaction commits later,
+		// through acknowledgeTurnEndFindings, which re-reads the waiting notice.
+		// Once the notice is gone or replaced while the delivery capability is
+		// still valid, the causes the reply carried were lost or swapped.
+		const cache = new CacheManager(false);
+		const ctx = await getMcpSessionContext();
+		const scope = ctx.runtime.sessionScope;
+		const stageTurnEnd = (content: string, key: string): void => {
+			cache.writeCache(
+				"turn-end-findings",
+				{
+					content,
+					deliverTo: MCP_DELIVERY_ADDRESS,
+					sessionId: ctx.runtime.telemetrySessionId,
+					skipCauses: [key],
+				},
+				tmpDir,
+			);
+			updateDeliverySlot(tmpDir, MCP_DELIVERY_ADDRESS, {
+				staged: { content, skipCauses: [key] },
+			});
+		};
+		const clearTurnEnd = (): void => {
+			cache.clearCache("turn-end-findings", tmpDir);
+			updateDeliverySlot(tmpDir, MCP_DELIVERY_ADDRESS, { staged: undefined });
+		};
+
+		// 1. Cached reply: the waiting notice expires before the ack.
+		stageTurnEnd(SKIP_NOTICE, SKIP_KEY);
+		let delivery = await runTurnEndForIpc(tmpDir);
+		expect(handleTurnEnd).not.toHaveBeenCalled();
+		expect(delivery.outcome.turnEnd).toContain(SKIP_NOTICE);
+		expect(delivery.deliveryId).toBeTruthy();
+		clearTurnEnd();
+		expect(acknowledgeTurnEnd(tmpDir, delivery.deliveryId as string)).toBe(
+			true,
+		);
+		expect(hasDeferredSkipNoticed(scope, SKIP_KEY)).toBe(true);
+
+		// 2. Cached reply: another notice with a different cause replaces it.
+		const deliveredKey = "slow-runner\0not configured";
+		const waitingKey = "other-runner\0not installed";
+		stageTurnEnd("second notice", deliveredKey);
+		delivery = await runTurnEndForIpc(tmpDir);
+		expect(delivery.outcome.turnEnd).toContain("second notice");
+		expect(delivery.deliveryId).toBeTruthy();
+		stageTurnEnd("replacement notice", waitingKey);
+		expect(acknowledgeTurnEnd(tmpDir, delivery.deliveryId as string)).toBe(
+			true,
+		);
+		expect(hasDeferredSkipNoticed(scope, deliveredKey)).toBe(true);
+		expect(hasDeferredSkipNoticed(scope, waitingKey)).toBe(false);
+
+		// 3. Fresh deferred pass: the notice it staged is gone before the ack.
+		clearTurnEnd();
+		const freshKey = "other-runner\0not configured";
+		handleTurnEnd.mockImplementationOnce(async () => {
+			stageTurnEnd("fresh notice", freshKey);
+			return undefined;
+		});
+		delivery = await runTurnEndForIpc(tmpDir);
+		expect(handleTurnEnd).toHaveBeenCalledTimes(1);
+		expect(delivery.outcome.turnEnd).toContain("fresh notice");
+		expect(delivery.deliveryId).toBeTruthy();
+		clearTurnEnd();
+		expect(acknowledgeTurnEnd(tmpDir, delivery.deliveryId as string)).toBe(
+			true,
+		);
+		expect(hasDeferredSkipNoticed(scope, freshKey)).toBe(true);
 	});
 });

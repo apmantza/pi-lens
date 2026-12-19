@@ -397,6 +397,10 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	"clients/cache-observability.ts": ["cache-observability"],
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
 	"clients/read-guard-branch.ts": ["read-guard"],
+	"clients/runtime-context.ts": [
+		"deferred-runner-skip-noticed",
+		"deferred-runner-skip-noticed",
+	],
 	"clients/runtime-coordinator.ts": [
 		"turn-state",
 		"turn-state",
@@ -747,7 +751,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
-			"one process Set keyed by notice kind, file path and server set; a notice one session heard is withheld from a second live session (shape 72 member, no open issue)",
+			"one process Set keyed by dispatch session id, notice kind and cause; entries for retired sessions clear only at the next full primary session_start (shape 72 member, no open issue)",
 		resetName: "clearCoverageNoticeState",
 		reason:
 			"A once-per-session coverage notice must be sayable again to the next session's agent; `generatedSkipRecorded` (refs #2346) rides the same reset so a generated file's `dispatch_skipped_generated` record is emitted for the new session's dispatches of that file, not silently withheld because an older session already logged it.",

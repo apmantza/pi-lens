@@ -38,6 +38,8 @@ import {
 import {
 	blockerRepeatContent,
 	cappedBlockerLine,
+	commitDeferredSkipCauses,
+	hasDeferredSkipNoticed,
 	waitingTurnEnd,
 } from "./runtime-context.js";
 import {
@@ -112,7 +114,11 @@ import {
 	stableFindingKey,
 } from "./dead-code-client.js";
 import { logDeadCodeScan } from "./dead-code-logger.js";
-import { type SessionScope, scopeCell } from "./session-scope.js";
+import {
+	type SessionScope,
+	nextOrderTurn,
+	scopeCell,
+} from "./session-scope.js";
 import {
 	PROJECT_DIAGNOSTICS_CACHE_VERSION,
 	writeProjectDiagnosticsDeltaReport,
@@ -1973,10 +1979,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const runnerDrainSignal = deps.signal;
 	const deliverySessionId = sessionId ?? runtime.telemetrySessionId;
 	const deliveryAddress = deps.deliveryAddress ?? deliverySessionId;
-	// #4617 review V1: the delivering session's own turn clock. A concurrent
-	// secondary's turns do not move `runtime.turnIndex` (the coordinator's), so
-	// a carry measured there never crossed the secondary's own boundary.
-	const deliveryTurnKey = runtime.turnKey(deliverySessionId);
+	// #6368 T4: a process-monotone turn boundary (`nextOrderTurn`, never
+	// restarted by `resetForSession`), so a carry crosses every later turn end
+	// even after a primary reset rewinds the per-session `turnKey`.
+	const deliveryTurnOrder = nextOrderTurn();
 	// Turn-end delivery is deliberately non-blocking. Collect already-settled
 	// results and requeue the rest; the edit path already paid the deferral
 	// decision, so another 2s wait would charge every turn while a runner is
@@ -1987,9 +1993,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				0,
 				runtime.sessionScope.capture(),
 				deliverySessionId,
-				// #4617 review F2: the boundary that leaves a run waiting, so the note
-				// a later turn renders reads carried, not this-turn.
-				deliveryTurnKey,
+				// #4617 review F2 / #6368 T4: the monotone boundary that leaves a run
+				// waiting, so the note a later turn renders reads carried, not this-turn.
+				deliveryTurnOrder,
 			),
 			{
 				ms: HOOK_WALL_BUDGET_MS.turn_end,
@@ -2009,8 +2015,44 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	/** #3248: bounded per-turn on this lane's own row, never per finding. */
 	let runnerFindingsDispositionSuppressed = 0;
 	const runnerFindingsDeliveredIds: string[] = [];
-	/** #6105 F3: one skip line per runner per turn, never per file. */
-	const skipNoticedRunners = new Set<string>();
+	/** #6105 F3 / #6145: one skip line per runner and cause per turn at compose; the session mark commits at ack (#6368 T6). */
+	const skipNoticedThisTurn = new Set<string>();
+	const skipKeyByPart = new Map<string, string>();
+	// #6368 T3/T5: one hold predicate for both fileless notes. A held note is
+	// replayed only when a later turn can deliver it: this activation's scope is
+	// live and the pending entry's session handle, when it has one, is current.
+	const canHoldPendingNote = (
+		pending: (typeof pendingRunnerFindings)[number],
+	): boolean =>
+		turnScope.isLive() &&
+		(pending.session === undefined || pending.session.isCurrent());
+	const cutNoteHold = (
+		pending: (typeof pendingRunnerFindings)[number],
+		result: RunnerResult,
+		cause: string,
+		label: "failed" | "skipped",
+		part: string,
+	): DeliveryHold => ({
+		part,
+		canHold: () => canHoldPendingNote(pending),
+		onHeldSelfFenced: true,
+		onHeld: () => {
+			if (!canHoldPendingNote(pending)) return;
+			requeueRunnerFindings({
+				...pending,
+				result,
+				carriedFromTurnKey: deliveryTurnOrder,
+				deliveryReplay: true,
+			});
+		},
+		onDropped: () => {
+			incrementDegradationCount({
+				kind: "deferred-runner-note-dropped",
+				subject: `${pending.runnerId}:${cause}`,
+				reason: `the cap cut a deferred runner ${label} note for ${pending.runnerId}${cause ? `: ${cause}` : ""} and its owner can no longer replay it`,
+			});
+		},
+	});
 	for (const pending of pendingRunnerFindings) {
 		const result = pending.result;
 		if (!result) continue;
@@ -2028,22 +2070,21 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// any, are judged on their own part below). #4617: the requeue names
 			// the turn that held it, so a later turn stamps the re-rendered note
 			// carried rather than current.
-			deliveryHolds.push({
-				part: failedNote,
-				onHeld: () =>
-					requeueRunnerFindings({
-						...pending,
-						result: { ...result, diagnostics: [] },
-						carriedFromTurnKey: deliveryTurnKey,
-						deliveryReplay: true,
-					}),
-			});
+			deliveryHolds.push(
+				cutNoteHold(
+					pending,
+					{ ...result, diagnostics: [] },
+					result.failureKind ?? "unknown",
+					"failed",
+					failedNote,
+				),
+			);
 			// #4617 population B: the note names no file, so no file stamp can
 			// vouch for it. A failure this turn's drain settled is this turn's
 			// evidence; one the cap held last turn is not, and reads historical.
 			const carriedFailure =
 				pending.carriedFromTurnKey !== undefined &&
-				pending.carriedFromTurnKey < deliveryTurnKey;
+				pending.carriedFromTurnKey < deliveryTurnOrder;
 			if (carriedFailure) markCarriedPart(failedNote);
 			else markFilelessPart(failedNote);
 			// @delivery-surface: runtime-turn:late-runner-findings
@@ -2112,31 +2153,28 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// two). A skip that states none still renders, naming the runner. The
 		// branch sits after the retire above because a skipped result reaches no
 		// verdict: its findings half is empty and the live check below continues.
+		const skipKey = `${pending.runnerId}\0${skipCause ?? ""}`;
 		if (
 			result.status === "skipped" &&
-			!skipNoticedRunners.has(pending.runnerId)
+			!skipNoticedThisTurn.has(skipKey) &&
+			!hasDeferredSkipNoticed(turnScope, skipKey)
 		) {
-			skipNoticedRunners.add(pending.runnerId);
+			skipNoticedThisTurn.add(skipKey);
 			const skipNote = `⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : ""}`;
+			skipKeyByPart.set(skipNote, skipKey);
 			// #3813: the drain above removed this settled entry for good. If the
-			// cap cuts the note, hand it back for the next turn end. #4617: the
-			// requeue names the turn that held it, so a later turn stamps the
-			// re-rendered note carried rather than current.
-			deliveryHolds.push({
-				part: skipNote,
-				onHeld: () =>
-					requeueRunnerFindings({
-						...pending,
-						result,
-						carriedFromTurnKey: deliveryTurnKey,
-						deliveryReplay: true,
-					}),
-			});
+			// cap cuts the note, hand it back for the next turn end. #4617 / #6368
+			// T4: the requeue names the monotone boundary that held it, so a later
+			// turn stamps the re-rendered note carried rather than current. #6368
+			// T6: the session cause mark rides the staged record to acknowledgement.
+			deliveryHolds.push(
+				cutNoteHold(pending, result, skipCause ?? "", "skipped", skipNote),
+			);
 			// The note names no file, so no file stamp can vouch for it (#4617
 			// population B), same as the failure note above.
 			const carriedSkip =
 				pending.carriedFromTurnKey !== undefined &&
-				pending.carriedFromTurnKey < deliveryTurnKey;
+				pending.carriedFromTurnKey < deliveryTurnOrder;
 			if (carriedSkip) markCarriedPart(skipNote);
 			else markFilelessPart(skipNote);
 			// @delivery-surface: runtime-turn:late-runner-findings
@@ -7225,6 +7263,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			keptChars: turnEndKeptChars(joined),
 			separatorLength: "\n\n".length,
 		});
+		// #6368 T6: the skip-cause keys the kept message rendered ride the staged
+		// record; the reading request that takes it commits them (never compose).
+		const reachedSkipCauses = holdPlan.reachedParts.flatMap((part) => {
+			const key = skipKeyByPart.get(part.raw);
+			return key === undefined ? [] : [key];
+		});
 		const settleHolds = (suppressed: boolean): void => {
 			const outcome = holdPlan.settle({
 				suppressed,
@@ -7424,6 +7468,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					logCarriedDrops(cwd, dropped);
 				}
 			}
+			// #6368 T6 / R8-F1: a suppressed-as-identical delivery commits its
+			// rendered skip causes only when no message for this address is still
+			// staged unread; an unread message commits at its own acknowledgement,
+			// and an unread expiry commits nothing. The fence was captured at entry,
+			// before any await.
+			if (reachedSkipCauses.length > 0 && waiting === undefined)
+				commitDeferredSkipCauses(
+					turnScope,
+					reachedSkipCauses,
+					`turn-end:deferred-skip-cause-ack:${deliveryAddress}`,
+					turnScopeFence,
+				);
 			settleHolds(true);
 			clearOwnedTurnState();
 			clearOwnFixedThisTurn();
@@ -7471,6 +7527,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const repeatFields = {
 			...(repeatContent === undefined ? {} : { repeat: true, repeatBodies }),
 			...(blockerDeliveries === undefined ? {} : { blockerDeliveries }),
+			// A repeat carries the blockers only, so it commits no skip cause.
+			...(repeatContent === undefined && reachedSkipCauses.length > 0
+				? { skipCauses: reachedSkipCauses }
+				: {}),
 		};
 		repeatStaged = repeatContent !== undefined;
 		const fileSeqByPath: Record<string, number> = {};
