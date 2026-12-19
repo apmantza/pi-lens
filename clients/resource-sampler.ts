@@ -51,7 +51,7 @@
 
 import { readFile } from "node:fs/promises";
 import pidusage from "pidusage";
-import { timerDelay } from "./env-utils.js";
+import { isSpawnUsageSamplingEnabled, timerDelay } from "./env-utils.js";
 import {
 	incrementDegradationCount,
 	recordDegradationOnce,
@@ -555,6 +555,19 @@ export interface SpawnUsageSummary {
 	peakRssBytes: number;
 }
 
+/**
+ * Explicit unsampled result (#6358): the child ended before the first lazy
+ * tick, sampling was disabled, or every attempted tick was unavailable. It
+ * never carries numeric CPU/RSS fields, so a reader cannot mistake an unknown
+ * usage for zero usage.
+ */
+export interface SpawnUsageUnsampled {
+	sampleCount: 0;
+	reason: "short-lived" | "disabled" | "unavailable";
+}
+
+export type SpawnUsageResult = SpawnUsageSummary | SpawnUsageUnsampled;
+
 export interface ProcessTreeCpuSample {
 	/** True when the process tree burned CPU above the liveness floor. */
 	busy: boolean;
@@ -729,9 +742,12 @@ export function startSpawnUsageSampler(
 	pid: number | undefined,
 	intervalMs = SPAWN_SAMPLE_INTERVAL_MS,
 	lifetimeCapMs: number,
-): { stop: () => SpawnUsageSummary | null } {
+): { stop: () => SpawnUsageResult | null } {
 	if (!Number.isFinite(pid) || (pid as number) <= 0) {
 		return { stop: () => null };
+	}
+	if (!isSpawnUsageSamplingEnabled()) {
+		return { stop: () => ({ sampleCount: 0, reason: "disabled" }) };
 	}
 	const targetPid = pid as number;
 	const accumulator = new UsageAccumulator();
@@ -813,20 +829,24 @@ export function startSpawnUsageSampler(
 		arm(nextDelayMs());
 	}
 
-	// Fire one tick immediately (short-lived children can exit before the
-	// first interval elapses) plus a recurring poll.
-	tickCount = 1;
-	inFlight = true;
-	void tick().then(releaseInFlight, releaseInFlight);
-	arm(nextDelayMs());
+	// #6358: arm the first tick for the interval instead of querying
+	// immediately. A child that finishes first is explicitly unsampled.
+	arm(intervalMs);
+
+	const stoppedResult = (): SpawnUsageResult | null => {
+		const summary = accumulator.summarize();
+		if (summary) return summary;
+		if (tickCount === 0) return { sampleCount: 0, reason: "short-lived" };
+		return { sampleCount: 0, reason: "unavailable" };
+	};
 
 	return {
-		stop(): SpawnUsageSummary | null {
-			if (stopped) return accumulator.summarize();
+		stop(): SpawnUsageResult | null {
+			if (stopped) return stoppedResult();
 			stopped = true;
 			if (timer !== undefined) clearTimeout(timer);
 			timer = undefined;
-			return accumulator.summarize();
+			return stoppedResult();
 		},
 	};
 }

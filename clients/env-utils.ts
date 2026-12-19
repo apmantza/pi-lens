@@ -425,6 +425,16 @@ export function lazyEnvNumber(
 }
 
 /**
+ * Whether optional spawn-bracket CPU/RSS sampling is enabled (#6358).
+ * `PI_LENS_SPAWN_USAGE=0` disables it; any other value, including unset and
+ * blank, leaves the default enabled. Literal "0" only (#5419 boolean knobs).
+ * Read per call so tests and a host that sets it after import agree.
+ */
+export function isSpawnUsageSamplingEnabled(): boolean {
+	return process.env.PI_LENS_SPAWN_USAGE !== "0";
+}
+
+/**
  * The ONE read of the agent-nudge kill switch (#6166). `PI_LENS_AGENT_NUDGE=0`
  * disables the accumulator, the injection and the cross-process touch record
  * together, so the producer (`recent-touches.ts`) and the consumer

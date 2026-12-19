@@ -14,6 +14,7 @@
  * real, tiny `node -e` child process end to end.
  */
 
+import { spawn as nodeSpawn } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const stopMock = vi.fn();
@@ -26,13 +27,18 @@ const startSpawnUsageSamplerMock = vi.fn(
 		stop: stopMock,
 	}),
 );
-vi.mock("../../clients/resource-sampler.js", () => ({
-	startSpawnUsageSampler: (
-		pid: number | undefined,
-		intervalMs?: number,
-		lifetimeCapMs?: number,
-	) => startSpawnUsageSamplerMock(pid, intervalMs, lifetimeCapMs),
-}));
+vi.mock("../../clients/resource-sampler.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../clients/resource-sampler.js")>();
+	return {
+		...actual,
+		startSpawnUsageSampler: (
+			pid: number | undefined,
+			intervalMs?: number,
+			lifetimeCapMs?: number,
+		) => startSpawnUsageSamplerMock(pid, intervalMs, lifetimeCapMs),
+	};
+});
 
 const logLatencyMock = vi.fn();
 vi.mock("../../clients/latency-logger.js", async (importOriginal) => ({
@@ -132,7 +138,36 @@ describe("safeSpawnAsync resource-usage bracketing (#620)", () => {
 		);
 	});
 
-	it("does not log a resource-usage phase entry when no sample ever landed", async () => {
+	it("logs an explicit unsampled row with sampleCount 0 and a reason instead of zero CPU/RSS", async () => {
+		stopMock.mockReturnValue({ sampleCount: 0, reason: "short-lived" });
+
+		const result = await safeSpawnAsync(NODE, EXIT_OK, {
+			resourceLabel: "fake-runner",
+		});
+
+		expect(result.resourceUsage).toBeUndefined();
+		expect(logLatencyMock).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: "phase",
+				phase: "spawn_resource_usage",
+				metadata: expect.objectContaining({
+					command: "fake-runner",
+					sampleCount: 0,
+					reason: "short-lived",
+					outcome: "exited",
+					elapsedMs: expect.any(Number),
+				}),
+			}),
+		);
+		const logged = logLatencyMock.mock.calls.find(
+			(call) =>
+				(call[0] as { phase?: string }).phase === "spawn_resource_usage",
+		)?.[0] as { metadata?: Record<string, unknown> };
+		expect(logged.metadata).not.toHaveProperty("avgCpuPercent");
+		expect(logged.metadata).not.toHaveProperty("peakRssBytes");
+	});
+
+	it("does not log when the sampler itself could not be started (no fake unsampled claim)", async () => {
 		stopMock.mockReturnValue(null);
 
 		await safeSpawnAsync(NODE, EXIT_OK);
@@ -190,5 +225,38 @@ describe("safeSpawnAsync resource-usage bracketing (#620)", () => {
 		expect(result.status).toBe(0);
 		expect(result.resourceUsage).toBeUndefined();
 	});
+
+	it("short real child stays unsampled and long real child gets a sample", async () => {
+		const { startSpawnUsageSampler: realStart } = await vi.importActual<
+			typeof import("../../clients/resource-sampler.js")
+		>("../../clients/resource-sampler.js");
+		type StopResult = {
+			sampleCount: number;
+			reason?: string;
+			avgRssBytes?: number;
+		};
+		const runChild = async (
+			script: string,
+		): Promise<{ code: number | null; result: StopResult | null }> => {
+			const child = nodeSpawn(NODE, ["-e", script], { stdio: "ignore" });
+			const sampler = realStart(child.pid, undefined, 30_000);
+			const { code } = await new Promise<{ code: number | null }>((resolve) =>
+				child.once("close", (exitCode) => resolve({ code: exitCode })),
+			);
+			return { code, result: sampler.stop() as StopResult | null };
+		};
+
+		const short = await runChild("process.exit(0)");
+		expect(short.code).toBe(0);
+		expect(short.result).toEqual({
+			sampleCount: 0,
+			reason: "short-lived",
+		});
+
+		const long = await runChild("setTimeout(() => process.exit(0), 1100)");
+		expect(long.code).toBe(0);
+		expect(long.result?.sampleCount).toBeGreaterThanOrEqual(1);
+		expect(long.result?.avgRssBytes).toBeGreaterThan(0);
+	}, 30_000);
 });
 // flake-shape: real-process-spawn — real child CPU and RSS samples prove usage bracketing around the spawn boundary

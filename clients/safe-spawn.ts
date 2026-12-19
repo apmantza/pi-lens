@@ -2515,7 +2515,10 @@ export async function safeSpawnAsync(
 		// path, but none of those paths exist for a child that never settles —
 		// a hung `.cmd` shim whose tree survives `taskkill /F /T` kept polling
 		// for 5-6 hours in the report.
-		let usageSampler: { stop: () => SpawnResourceUsage | null };
+		type UsageStopResult =
+			| SpawnResourceUsage
+			| { sampleCount: 0; reason: string };
+		let usageSampler: { stop: () => UsageStopResult | null };
 		try {
 			usageSampler = startSpawnUsageSampler(
 				// The poll CADENCE is the sampler's own policy (it owns the backoff
@@ -2530,6 +2533,7 @@ export async function safeSpawnAsync(
 		} catch {
 			usageSampler = { stop: () => null };
 		}
+		const spawnStartedAt = Date.now();
 		const resourceLabel = options?.resourceLabel ?? command;
 		// #5703 r4: only a child the spawn-time ownership check accepted gets a
 		// row. A pid that is alive under another parent (a test double's
@@ -2886,24 +2890,35 @@ export async function safeSpawnAsync(
 		// #620: stop the poll and log peak/average CPU%+RSS for this invocation
 		// into the existing per-runner latency.log phase entries — best-effort,
 		// wrapped so a logging hiccup can never affect the resolved SpawnResult.
-		const finishResourceUsage = (): SpawnResourceUsage | undefined => {
+		const finishResourceUsage = (
+			outcome: string,
+		): SpawnResourceUsage | undefined => {
 			const summary = usageSampler.stop();
 			if (!summary) return undefined;
+			const sampled = summary.sampleCount > 0;
 			try {
 				logLatency({
 					type: "phase",
 					phase: "spawn_resource_usage",
 					filePath: "",
-					durationMs: 0,
+					durationMs: Date.now() - spawnStartedAt,
 					metadata: {
 						command: resourceLabel,
-						...summary,
+						...(sampled
+							? summary
+							: {
+									sampleCount: 0,
+									reason:
+										(summary as { reason?: string }).reason ?? "unavailable",
+								}),
+						elapsedMs: Date.now() - spawnStartedAt,
+						outcome,
 					},
 				});
 			} catch {
 				// best-effort logging only
 			}
-			return summary;
+			return sampled ? (summary as SpawnResourceUsage) : undefined;
 		};
 
 		// #1656: wait for stdout/stderr to fall idle after exit instead of
@@ -3043,7 +3058,16 @@ export async function safeSpawnAsync(
 			resolved = true;
 			await waitForPipeIdle();
 			releaseRegistryChild();
-			const resourceUsage = finishResourceUsage();
+			const settledOutcome = timedOut
+				? "timeout"
+				: aborted
+					? "aborted"
+					: signal
+						? "signal"
+						: code === null || code < 0
+							? "spawn"
+							: "exited";
+			const resourceUsage = finishResourceUsage(settledOutcome);
 
 			const outputInfo = {
 				...(outputTruncated ? { outputTruncated: true } : {}),
@@ -3174,10 +3198,10 @@ export async function safeSpawnAsync(
 				clearTimeout(escalationTimer);
 			}
 			settleOwnership();
-			const resourceUsage = finishResourceUsage();
 			let failure: SpawnFailureKind = "spawn";
 			if (aborted) failure = "aborted";
 			else if (timedOut) failure = "timeout";
+			const resourceUsage = finishResourceUsage(failure);
 			const controlFailure = aborted
 				? new SpawnFailureError("killed", err.message, err)
 				: timedOut

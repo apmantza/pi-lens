@@ -261,6 +261,18 @@ This variable is bound into the flag registry, where **the env tier is highest**
 `PI_LENS_NO_CONTEXT_INJECTION=1` outranks the `--no-lens-context` CLI flag and the
 `contextInjection.enabled` config key when they disagree.
 
+## Spawn usage sampling
+
+### `PI_LENS_SPAWN_USAGE`
+
+Set to `0` to disable optional CPU/RSS sampling of short-lived tool child
+processes (`spawn_resource_usage` records). Enabled by default; any value other
+than the literal `0` leaves it on. This switch does not disable heartbeat usage
+sampling or LSP CPU-liveness observations. A child that exits before the first
+750 ms tick, or a disabled sampler, records `sampleCount: 0` with a reason
+(`short-lived` or `disabled`) and no CPU/RSS values; unknown usage is never
+reported as zero.
+
 ## Concurrent-session guard
 
 ### `PI_LENS_CONCURRENT_SESSION_GUARD`

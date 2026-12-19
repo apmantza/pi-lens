@@ -511,6 +511,46 @@ describe.skipIf(process.platform !== "linux")(
 						withExtension.starts.map(describeStart).join("; ") || "<none>"
 					}`,
 				).toBeGreaterThan(0);
+
+				// #6358 slice 2: the lazy spawn-usage sampler must not query
+				// during the startup window. Git exits well before the 750ms
+				// first tick, so its row is explicitly unsampled, never sampled
+				// zero or an immediate query.
+				const latencyPath = path.join(
+					env.tmpDir,
+					"with",
+					"lens",
+					"latency.log",
+				);
+				const latencyRows = readNdjsonRows<{
+					phase?: string;
+					metadata?: {
+						command?: string;
+						sampleCount?: number;
+						reason?: string;
+					};
+				}>(latencyPath);
+				expect(latencyRows.skipped, "latency.log must parse completely").toBe(
+					0,
+				);
+				const usageRows = latencyRows.rows.filter(
+					(row) => row.phase === "spawn_resource_usage",
+				);
+				expect(
+					usageRows.filter((row) => (row.metadata?.sampleCount ?? 0) > 0),
+					`idle startup sampled spawn usage before the first lazy tick: ${JSON.stringify(
+						usageRows.map((row) => row.metadata),
+					)}`,
+				).toEqual([]);
+				const gitUsage = usageRows.find((row) =>
+					String(row.metadata?.command ?? "").includes("git"),
+				);
+				expect(
+					gitUsage?.metadata,
+					`Git child usage row must be explicitly unsampled; rows: ${JSON.stringify(
+						usageRows.map((row) => row.metadata),
+					)}`,
+				).toMatchObject({ sampleCount: 0, reason: "short-lived" });
 			} finally {
 				env.cleanup();
 			}
