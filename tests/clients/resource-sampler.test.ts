@@ -356,7 +356,11 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 	it("reads /proc/<pid>/stat and never calls pidusage on Linux", async () => {
 		const result = requireMap(await sampleProcesses([111]));
 		expect(pidusageMock).not.toHaveBeenCalled();
-		expect(result.get(111)).toEqual({ rssBytes: 8192, cpuPercent: 0 });
+		expect(result.get(111)).toEqual({
+			rssBytes: 8192,
+			cpuPercent: 0,
+			cpuBaseline: true,
+		});
 	});
 
 	it("parses comm names containing spaces and closing parens", async () => {
@@ -374,7 +378,11 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 			throw err;
 		};
 		const result = requireMap(await sampleProcesses([222]));
-		expect(result.get(222)).toEqual({ rssBytes: 12_288, cpuPercent: 0 });
+		expect(result.get(222)).toEqual({
+			rssBytes: 12_288,
+			cpuPercent: 0,
+			cpuBaseline: true,
+		});
 	});
 
 	it("computes CPU% from utime+stime delta over elapsed wall time on the second tick", async () => {
@@ -399,7 +407,11 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 
 			vi.setSystemTime(0);
 			const first = requireMap(await sampleProcesses([111]));
-			expect(first.get(111)).toEqual({ rssBytes: 16_384, cpuPercent: 0 });
+			expect(first.get(111)).toEqual({
+				rssBytes: 16_384,
+				cpuPercent: 0,
+				cpuBaseline: true,
+			});
 
 			vi.setSystemTime(1_000);
 			utime = 60; // +50 ticks = +500ms at CLK_TCK=100
@@ -449,7 +461,11 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 
 			vi.setSystemTime(0);
 			const first = requireMap(await sampleProcesses([111]));
-			expect(first.get(111)).toEqual({ rssBytes: 32_768, cpuPercent: 0 });
+			expect(first.get(111)).toEqual({
+				rssBytes: 32_768,
+				cpuPercent: 0,
+				cpuBaseline: true,
+			});
 
 			vi.setSystemTime(1_000);
 			utime = 125; // 125 / 250 = 500ms -> 50%
@@ -490,6 +506,18 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 			expect(replacement.get(111)?.cpuPercent).toBe(0);
 			expect(__cpuHistoryHasForTests(111, "100")).toBe(false);
 			expect(__cpuHistoryHasForTests(111, "999")).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not count a baseline-only Linux tick as a CPU sample (#6358 review)", async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(0);
+			const sampler = startSpawnUsageSampler(111, 100, 60_000);
+			await vi.advanceTimersByTimeAsync(100);
+			expect(sampler.stop()).toEqual({ sampleCount: 0, reason: "unavailable" });
 		} finally {
 			vi.useRealTimers();
 		}
@@ -673,8 +701,16 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 			]),
 			expect.any(Object),
 		);
-		expect(result.get(111)).toEqual({ rssBytes: 4096, cpuPercent: 0 });
-		expect(result.get(222)).toEqual({ rssBytes: 8192, cpuPercent: 0 });
+		expect(result.get(111)).toEqual({
+			rssBytes: 4096,
+			cpuPercent: 0,
+			cpuBaseline: true,
+		});
+		expect(result.get(222)).toEqual({
+			rssBytes: 8192,
+			cpuPercent: 0,
+			cpuBaseline: true,
+		});
 	});
 
 	it("computes CPU% from the kernel+user delta over elapsed wall time on the second tick", async () => {
@@ -688,7 +724,11 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 					code: 0,
 				});
 			const first = requireMap(await sampleProcesses([111]));
-			expect(first.get(111)).toEqual({ rssBytes: 4096, cpuPercent: 0 });
+			expect(first.get(111)).toEqual({
+				rssBytes: 4096,
+				cpuPercent: 0,
+				cpuBaseline: true,
+			});
 
 			// 10s of wall time elapses; the process burned 5s of CPU.
 			// UserModeTime is in 100 ns units → 5000 ms = 5000 * 1e4 = 5e7 units.
@@ -928,7 +968,7 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 			await vi.advanceTimersByTimeAsync(750);
 			expect(spawn).toHaveBeenCalledTimes(2);
 			expect(sampler.stop()).toMatchObject({
-				sampleCount: 2,
+				sampleCount: 1,
 				peakRssBytes: 400,
 			});
 		} finally {

@@ -253,7 +253,7 @@ describe("safeSpawnAsync resource-usage bracketing (#620)", () => {
 			reason: "short-lived",
 		});
 
-		const long = await runChild("setTimeout(() => process.exit(0), 1100)");
+		const long = await runChild("setTimeout(() => process.exit(0), 1800)");
 		expect(long.code).toBe(0);
 		expect(long.result?.sampleCount).toBeGreaterThanOrEqual(1);
 		expect(long.result?.avgRssBytes).toBeGreaterThan(0);

@@ -2890,10 +2890,18 @@ export async function safeSpawnAsync(
 		// #620: stop the poll and log peak/average CPU%+RSS for this invocation
 		// into the existing per-runner latency.log phase entries — best-effort,
 		// wrapped so a logging hiccup can never affect the resolved SpawnResult.
+		// Stop once at child settlement so the pipe-drain wait cannot let a poll
+		// tick run after the child is already gone (#6358 review); keep the
+		// result for the log emitted after the drain.
+		let retainedUsage: UsageStopResult | null | undefined;
+		const stopResourceUsage = (): UsageStopResult | null => {
+			if (retainedUsage === undefined) retainedUsage = usageSampler.stop();
+			return retainedUsage;
+		};
 		const finishResourceUsage = (
 			outcome: string,
 		): SpawnResourceUsage | undefined => {
-			const summary = usageSampler.stop();
+			const summary = stopResourceUsage();
 			if (!summary) return undefined;
 			const sampled = summary.sampleCount > 0;
 			try {
@@ -3020,6 +3028,7 @@ export async function safeSpawnAsync(
 			clearTimeout(timeoutId);
 			abortSignal?.removeEventListener("abort", onAbort);
 			settleOwnership();
+			stopResourceUsage();
 			void finalize(code, signal);
 		};
 

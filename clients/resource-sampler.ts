@@ -104,6 +104,8 @@ function runningOnLinux(): boolean {
 export interface ProcessUsage {
 	rssBytes: number;
 	cpuPercent: number;
+	/** True when this observation only seeded the CPU baseline (no rate yet). */
+	cpuBaseline?: boolean;
 }
 
 /**
@@ -217,7 +219,9 @@ function recordCpuSample(
 	}
 	cpuHistory.set(historyKey, { processIdentity, cpuMs, ts: now });
 	seen.add(pid);
-	samples.set(pid, { rssBytes, cpuPercent });
+	const sample: ProcessUsage = { rssBytes, cpuPercent };
+	if (prev === undefined) sample.cpuBaseline = true;
+	samples.set(pid, sample);
 }
 
 function pruneCpuHistory(seen: Set<number>, now: number): void {
@@ -767,10 +771,16 @@ export function startSpawnUsageSampler(
 			if (stopped || usageByPid.size === 0) return;
 			let rssBytes = 0;
 			let cpuPercent = 0;
+			let measuredCpu = false;
 			for (const usage of usageByPid.values()) {
 				rssBytes += usage.rssBytes;
-				cpuPercent += usage.cpuPercent;
+				if (!usage.cpuBaseline) {
+					cpuPercent += usage.cpuPercent;
+					measuredCpu = true;
+				}
 			}
+			// A baseline-only tick has no CPU rate; do not count it as a sample.
+			if (!measuredCpu) return;
 			accumulator.addSample({ rssBytes, cpuPercent });
 		} catch {
 			// Best-effort: a failed poll tick just misses one sample.

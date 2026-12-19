@@ -43,6 +43,24 @@ vi.mock("node:child_process", async (importOriginal) => {
 	return { ...actual, spawn: spawnMock };
 });
 
+const procReadCount = vi.hoisted(() => ({ value: 0 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	return {
+		...actual,
+		readFile: (...args: Parameters<typeof actual.readFile>) => {
+			const [target] = args;
+			if (typeof target === "string" && target.startsWith("/proc/")) {
+				procReadCount.value++;
+				const err = new Error(`ENOENT: ${target}`) as NodeJS.ErrnoException;
+				err.code = "ENOENT";
+				return Promise.reject(err);
+			}
+			return actual.readFile(...args);
+		},
+	};
+});
+
 const { safeSpawnAsync, setAmbientAbortSignal } =
 	await import("../../clients/safe-spawn.js");
 
@@ -163,6 +181,24 @@ describe("safeSpawnAsync post-exit pipe-idle wait (#1656)", () => {
 		}
 
 		expect(settled).toBe(true);
+	});
+
+	it("stops sampling at child exit instead of letting a pipe-drain tick run (#6358 review)", async () => {
+		const child = makeFakeChild(2_147_000_000);
+		spawnMock.mockReturnValue(child);
+		procReadCount.value = 0;
+
+		const resultPromise = safeSpawnAsync("fake-cmd", [], { timeout: 30_000 });
+		await vi.advanceTimersByTimeAsync(700);
+		child.emit("exit", 0, null);
+		// t=750ms: the sampler's first poll would fire here if it were still
+		// running during the 100ms post-exit pipe-idle wait.
+		await vi.advanceTimersByTimeAsync(50);
+		expect(procReadCount.value).toBe(0);
+		await vi.advanceTimersByTimeAsync(100);
+		const result = await resultPromise;
+		expect(result.status).toBe(0);
+		expect(procReadCount.value).toBe(0);
 	});
 
 	it("settles right after 'close' instead of paying out the full idle-grace window when nothing holds the child's stdio open (#1673 review F2)", async () => {
