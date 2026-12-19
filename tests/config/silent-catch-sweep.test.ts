@@ -536,10 +536,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :48, :64, :108, :143, :183, :206, :234, :273, :301
 	"clients/git-guard.ts": {
-		silent: 3,
-		sites: "f932df5c9b6d63c8",
+		silent: 2,
+		sites: "a71ad6d518d24d3f",
 		reason: PRE_RULE,
-	}, // :69, :908, :1432
+	}, // :165, :3751 (#6381: the settle/write catches now state their runtime latch)
 	"clients/git-tracked-ignore.ts": {
 		silent: 2,
 		sites: "0eea6cb75bc99690",

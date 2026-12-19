@@ -1,4 +1,9 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type { CacheManager } from "./cache-manager.js";
+import { writeFileAtomic } from "./atomic-write.js";
+import { commitDurableStore } from "./durable-store.js";
+import { getProjectDataDir } from "./file-utils.js";
 import type { TurnEndFindingsCache } from "./git-guard.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import {
@@ -374,19 +379,51 @@ export function consumeTurnEndFindings(
  * records retain the historical consume-and-clear behavior.
  */
 function settleStagedTurnEnd(
-	cacheManager: CacheManager,
+	_cacheManager: CacheManager,
 	cwd: string,
 	data: Partial<TurnEndFindingsCache>,
 ): void {
-	if (data.hasBlockers === true && typeof data.sessionId === "string") {
-		cacheManager.writeCache(
-			"turn-end-findings",
-			{ ...data, consumed: true },
-			cwd,
-		);
-	} else {
-		cacheManager.clearCache("turn-end-findings", cwd);
-	}
+	const dir = path.join(getProjectDataDir(cwd), "cache");
+	const dataPath = path.join(dir, "turn-end-findings.json");
+	const metaPath = path.join(dir, "turn-end-findings.meta.json");
+	const markConsumed =
+		data.hasBlockers === true && typeof data.sessionId === "string";
+	fs.mkdirSync(dir, { recursive: true });
+	let write = false;
+	commitDurableStore<Record<string, unknown>>({
+		path: dataPath,
+		shape: {
+			empty: () => ({}),
+			validate: (parsed) =>
+				typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+					? (parsed as Record<string, unknown>)
+					: undefined,
+		},
+		merge: (current) => {
+			if (JSON.stringify(current) !== JSON.stringify(data)) {
+				write = false;
+				return current;
+			}
+			write = true;
+			return markConsumed ? { ...(current as object), consumed: true } : {};
+		},
+		serialize: (value) => JSON.stringify(value, null, 2),
+		waitMs: 2_000,
+		retryMs: 10,
+		timeoutMessage: "timed out acquiring turn-end findings lock",
+		onContention: "throw",
+		recoverFaults: ["unparseable", "wrong-shape"],
+		skipWriteWhen: () => !write,
+		deleteWhen: (value) => !markConsumed && Object.keys(value).length === 0,
+		afterWriteLocked: () => {
+			if (!markConsumed) return;
+			writeFileAtomic(
+				metaPath,
+				JSON.stringify({ timestamp: new Date().toISOString() }, null, 2),
+				{ bestEffort: false },
+			);
+		},
+	});
 }
 
 /** Read test findings without consuming them; used by acknowledged IPC delivery. */
@@ -541,7 +578,43 @@ export function consumeSessionStartGuidance(
 	// non-empty, so an empty string is the same "already consumed" signal with
 	// the type the entry actually has. Same idiom as `acknowledgeTestFindings`
 	// above.
-	cacheManager.writeCache("session-start-guidance", { content: "" }, cwd);
+	const dir = path.join(getProjectDataDir(cwd), "cache");
+	const dataPath = path.join(dir, "session-start-guidance.json");
+	const metaPath = path.join(dir, "session-start-guidance.meta.json");
+	fs.mkdirSync(dir, { recursive: true });
+	let write = false;
+	commitDurableStore<SessionStartGuidanceRecord>({
+		path: dataPath,
+		shape: {
+			empty: () => ({ content: "" }),
+			validate: (parsed) =>
+				typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+					? (parsed as SessionStartGuidanceRecord)
+					: undefined,
+		},
+		merge: (current) => {
+			if (JSON.stringify(current) !== JSON.stringify(guidance.data)) {
+				write = false;
+				return current;
+			}
+			write = true;
+			return { content: "" };
+		},
+		serialize: (value) => JSON.stringify(value, null, 2),
+		waitMs: 2_000,
+		retryMs: 10,
+		timeoutMessage: "timed out acquiring session-start guidance lock",
+		onContention: "throw",
+		recoverFaults: ["unparseable", "wrong-shape"],
+		skipWriteWhen: () => !write,
+		afterWriteLocked: () => {
+			writeFileAtomic(
+				metaPath,
+				JSON.stringify({ timestamp: new Date().toISOString() }, null, 2),
+				{ bestEffort: false },
+			);
+		},
+	});
 
 	return {
 		messages: [

@@ -2382,6 +2382,11 @@ const HELPER_EXEMPTION_REASON =
 const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/actionable-warnings.ts",
 	"clients/ast-grep-client.ts",
+	// #6381: hook-path callers use the synchronous commitDurableStore and
+	// writeFileAtomic; the module's awaits are the off-hook async variants
+	// (writeFileAtomicAsync fs I/O, commitDurableStoreAsync's lock wait bounded
+	// by waitMs).
+	"clients/atomic-write.ts",
 	"clients/blocker-freshness.ts",
 	"clients/bootstrap.ts",
 	"clients/cache-manager.ts",
@@ -2395,6 +2400,10 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/dispatch/pending-runner-findings.ts",
 	"clients/dispatch/runners/psscriptanalyzer.ts",
 	"clients/dispatch/runners/utils/runner-helpers.ts",
+	// #6381: hook-path callers use the synchronous commitDurableStore; the
+	// module's awaits are the off-hook async variant, whose lock wait is
+	// bounded by waitMs and whose remaining awaits are local fs I/O.
+	"clients/durable-store.ts",
 	"clients/file-mutation-queue.ts",
 	"clients/file-utils.ts",
 	"clients/fix-run-restore.ts",
@@ -3174,13 +3183,11 @@ function measureSyncHookReads(): Record<string, number> {
  * first, so a use that would break is exactly what this table must show.
  */
 const SYNC_HOOK_READS: Readonly<Record<string, number>> = {
-	"clients/actionable-warnings.ts": 1,
 	"clients/git-guard.ts": 1,
 	"clients/runtime-agent-end.ts": 2,
 	"clients/runtime-context.ts": 5,
 	"clients/runtime-session.ts": 8,
 	"clients/runtime-turn.ts": 5,
-	"clients/test-run-record.ts": 1,
 	"clients/test-runner-delivery.ts": 3,
 	"tools/lens-diagnostics.ts": 2,
 };

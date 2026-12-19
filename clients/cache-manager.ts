@@ -18,6 +18,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { getProjectDataDir } from "./file-utils.js";
 import { writeFileAtomic } from "./atomic-write.js";
+import { commitDurableStore, jsonObjectStore } from "./durable-store.js";
 import {
 	type OwnJsonFault,
 	readJsonCache,
@@ -133,6 +134,15 @@ const DEFAULT_TURN_STATE: TurnState = {
 	turnCycles: 0,
 	maxCycles: 3,
 	lastUpdated: "",
+};
+
+const TURN_STATE_STORE = {
+	empty: (): TurnState => ({
+		...DEFAULT_TURN_STATE,
+		files: {},
+		lastUpdated: new Date().toISOString(),
+	}),
+	validate: jsonObjectStore<TurnState>(["files", "sessions"]).validate,
 };
 
 export const MCP_TURN_STATE_OWNER_ID = `mcp-${process.pid}`;
@@ -507,27 +517,41 @@ export class CacheManager {
 	 * itself cannot infer that this session is concurrent from persisted state.
 	 */
 	ensureSecondaryTurnStatePartition(cwd: string, sessionId: string): void {
-		const envelope = this.readTurnStateEnvelope(cwd);
-		if (envelope.sessions?.[sessionId]) return;
-		const secondary: TurnState = {
-			...DEFAULT_TURN_STATE,
-			files: {},
-			lastUpdated: new Date().toISOString(),
-			sessionId,
-			owner: {
-				kind: "pi",
-				id: sessionId,
-				pid: process.pid,
-				lastSeen: new Date().toISOString(),
+		let write = false;
+		const dir = getLensDir(cwd);
+		fs.mkdirSync(dir, { recursive: true });
+		commitDurableStore<TurnState>({
+			path: getTurnStatePath(cwd),
+			shape: TURN_STATE_STORE,
+			merge: (envelope) => {
+				if (envelope.sessions?.[sessionId]) return envelope;
+				write = true;
+				const secondary: TurnState = {
+					...DEFAULT_TURN_STATE,
+					files: {},
+					lastUpdated: new Date().toISOString(),
+					sessionId,
+					owner: {
+						kind: "pi",
+						id: sessionId,
+						pid: process.pid,
+						lastSeen: new Date().toISOString(),
+					},
+				};
+				return {
+					...envelope,
+					lastUpdated: new Date().toISOString(),
+					sessions: { ...envelope.sessions, [sessionId]: secondary },
+				};
 			},
-		};
-		this.writeTurnState(
-			{
-				...envelope,
-				sessions: { ...envelope.sessions, [sessionId]: secondary },
-			},
-			cwd,
-		);
+			serialize: (value) => JSON.stringify(value, null, 2),
+			waitMs: 2_000,
+			retryMs: 10,
+			timeoutMessage: "timed out acquiring turn-state lock",
+			onContention: "throw",
+			recoverFaults: ["unparseable", "wrong-shape"],
+			skipWriteWhen: () => !write,
+		});
 	}
 
 	/**
@@ -571,95 +595,126 @@ export class CacheManager {
 				partitionFilesKept?: number;
 		  }
 		| undefined {
-		const envelope = this.readTurnStateEnvelope(cwd);
-		const adopted = this.takeDepartedPartitions(envelope, sessionId);
-		const owner = envelope.owner;
-		const filesKept = Object.keys(envelope.files ?? {}).length;
-		const predecessor =
-			owner?.kind === "pi" &&
-			owner.pid === process.pid &&
-			owner.id !== sessionId;
-		const arm = predecessor
-			? this.isTurnStateOwnerStale(owner)
-				? "evicted"
-				: "predecessor"
-			: owner === undefined && filesKept === 0
-				? "empty"
-				: undefined;
-		if (arm === undefined) {
-			// #5987 r2: another process holds the envelope, so the predecessor's
-			// pending files go to the successor's own partition, which its turn
-			// end reads; the foreign envelope is left alone.
-			if (adopted === undefined) return undefined;
-			const own = adopted.sessions[sessionId];
-			this.writeTurnStatePartition(
-				cwd,
-				{ ...envelope, sessions: adopted.sessions },
-				sessionId,
-				{
-					...DEFAULT_TURN_STATE,
-					...own,
-					files: this.mergeTurnFiles(adopted.files, own?.files),
-					lastUpdated: new Date().toISOString(),
+		let result:
+			| {
+					from: string | undefined;
+					arm: "predecessor" | "empty" | "partition";
+					filesKept: number;
+					partitionFilesKept?: number;
+			  }
+			| {
+					from: string | undefined;
+					arm: "evicted";
+					filesKept: 0;
+					filesDropped: number;
+					partitionFilesKept?: number;
+			  }
+			| undefined;
+		let write = false;
+		const dir = getLensDir(cwd);
+		fs.mkdirSync(dir, { recursive: true });
+		commitDurableStore<TurnState>({
+			path: getTurnStatePath(cwd),
+			shape: TURN_STATE_STORE,
+			merge: (envelope) => {
+				const adopted = this.takeDepartedPartitions(envelope, sessionId);
+				const owner = envelope.owner;
+				const filesKept = Object.keys(envelope.files ?? {}).length;
+				const predecessor =
+					owner?.kind === "pi" &&
+					owner.pid === process.pid &&
+					owner.id !== sessionId;
+				const arm = predecessor
+					? this.isTurnStateOwnerStale(owner)
+						? "evicted"
+						: "predecessor"
+					: owner === undefined && filesKept === 0
+						? "empty"
+						: undefined;
+				if (arm === undefined) {
+					if (adopted === undefined) return envelope;
+					const own = adopted.sessions[sessionId];
+					const now = new Date().toISOString();
+					const partition: TurnState = {
+						...DEFAULT_TURN_STATE,
+						...own,
+						files: this.mergeTurnFiles(adopted.files, own?.files),
+						lastUpdated: now,
+						sessionId,
+						owner: {
+							kind: "pi",
+							id: sessionId,
+							pid: process.pid,
+							lastSeen: now,
+						},
+					};
+					const { departed: _departed, ...live } = partition;
+					write = true;
+					result = {
+						from: adopted.from,
+						arm: "partition",
+						filesKept: Object.keys(adopted.files).length,
+					};
+					return {
+						...envelope,
+						lastUpdated: now,
+						sessions: {
+							...adopted.sessions,
+							[sessionId]: { ...live, lastUpdated: now },
+						},
+					};
+				}
+				const kept =
+					arm === "evicted"
+						? { ...envelope, ...DEFAULT_TURN_STATE, files: {} }
+						: envelope;
+				const { [sessionId]: own, ...others } =
+					adopted?.sessions ?? envelope.sessions ?? {};
+				const base = {
+					...kept,
+					files: this.mergeTurnFiles(
+						this.mergeTurnFiles(adopted?.files, own?.files),
+						kept.files,
+					),
+					...(envelope.sessions === undefined ? {} : { sessions: others }),
+				};
+				const now = new Date().toISOString();
+				const partitionFiles =
+					adopted === undefined
+						? {}
+						: { partitionFilesKept: Object.keys(adopted.files).length };
+				result =
+					arm === "evicted"
+						? {
+								from: owner?.id,
+								arm,
+								filesKept: 0,
+								filesDropped: filesKept,
+								...partitionFiles,
+							}
+						: { from: owner?.id, arm, filesKept, ...partitionFiles };
+				write = true;
+				return {
+					...base,
+					lastUpdated: now,
 					sessionId,
 					owner: {
 						kind: "pi",
 						id: sessionId,
 						pid: process.pid,
-						lastSeen: new Date().toISOString(),
+						lastSeen: now,
 					},
-				},
-			);
-			return {
-				from: adopted.from,
-				arm: "partition",
-				filesKept: Object.keys(adopted.files).length,
-			};
-		}
-		const kept =
-			arm === "evicted"
-				? { ...envelope, ...DEFAULT_TURN_STATE, files: {} }
-				: envelope;
-		// #5994 r4 (T-CB5yt): the envelope becomes this id's one worklist, so
-		// its own partition folds in and goes. Its writes, its turn end's
-		// selection and its clear all take the envelope of a pi id that holds
-		// it; a partition left beside it was written and never read again.
-		const { [sessionId]: own, ...others } =
-			adopted?.sessions ?? envelope.sessions ?? {};
-		const base = {
-			...kept,
-			files: this.mergeTurnFiles(
-				this.mergeTurnFiles(adopted?.files, own?.files),
-				kept.files,
-			),
-			...(envelope.sessions === undefined ? {} : { sessions: others }),
-		};
-		this.writeTurnState(
-			{
-				...base,
-				sessionId,
-				owner: {
-					kind: "pi",
-					id: sessionId,
-					pid: process.pid,
-					lastSeen: new Date().toISOString(),
-				},
+				};
 			},
-			cwd,
-		);
-		const partitionFiles =
-			adopted === undefined
-				? {}
-				: { partitionFilesKept: Object.keys(adopted.files).length };
-		return arm === "evicted"
-			? {
-					from: owner?.id,
-					arm,
-					filesKept: 0,
-					filesDropped: filesKept,
-					...partitionFiles,
-				}
-			: { from: owner?.id, arm, filesKept, ...partitionFiles };
+			serialize: (value) => JSON.stringify(value, null, 2),
+			waitMs: 2_000,
+			retryMs: 10,
+			timeoutMessage: "timed out acquiring turn-state lock",
+			onContention: "throw",
+			recoverFaults: ["unparseable", "wrong-shape"],
+			skipWriteWhen: () => !write,
+		});
+		return result;
 	}
 
 	/**
@@ -733,20 +788,34 @@ export class CacheManager {
 	 * replay as before (#4751).
 	 */
 	departTurnStatePartition(cwd: string, sessionId: string): void {
-		const envelope = this.readTurnStateEnvelope(cwd);
-		const partition = envelope.sessions?.[sessionId];
-		if (partition === undefined) return;
-		const { [sessionId]: _left, ...others } = envelope.sessions ?? {};
-		this.writeTurnState(
-			{
-				...envelope,
-				sessions:
-					Object.keys(partition.files).length === 0
-						? others
-						: { ...others, [sessionId]: { ...partition, departed: true } },
+		let write = false;
+		const dir = getLensDir(cwd);
+		fs.mkdirSync(dir, { recursive: true });
+		commitDurableStore<TurnState>({
+			path: getTurnStatePath(cwd),
+			shape: TURN_STATE_STORE,
+			merge: (envelope) => {
+				const partition = envelope.sessions?.[sessionId];
+				if (partition === undefined) return envelope;
+				const { [sessionId]: _left, ...others } = envelope.sessions ?? {};
+				write = true;
+				return {
+					...envelope,
+					lastUpdated: new Date().toISOString(),
+					sessions:
+						Object.keys(partition.files).length === 0
+							? others
+							: { ...others, [sessionId]: { ...partition, departed: true } },
+				};
 			},
-			cwd,
-		);
+			serialize: (value) => JSON.stringify(value, null, 2),
+			waitMs: 2_000,
+			retryMs: 10,
+			timeoutMessage: "timed out acquiring turn-state lock",
+			onContention: "throw",
+			recoverFaults: ["unparseable", "wrong-shape"],
+			skipWriteWhen: () => !write,
+		});
 	}
 
 	/** Resolve the persisted primary/secondary turn-state partition. */
@@ -785,37 +854,124 @@ export class CacheManager {
 			persist: (next) => {
 				if (isSecondary && sessionId !== undefined) {
 					this.writeTurnStatePartition(cwd, envelope, sessionId, next);
-				} else this.writeTurnState(next, cwd);
+				} else {
+					const dir = getLensDir(cwd);
+					fs.mkdirSync(dir, { recursive: true });
+					commitDurableStore<TurnState>({
+						path: getTurnStatePath(cwd),
+						shape: TURN_STATE_STORE,
+						merge: (current) => {
+							const sessionIds = new Set([
+								...Object.keys(current.sessions ?? {}),
+								...Object.keys(next.sessions ?? {}),
+							]);
+							const sessions: Record<string, TurnStatePartition> = {};
+							for (const id of sessionIds) {
+								const left = current.sessions?.[id];
+								const right = next.sessions?.[id];
+								if (left && right)
+									sessions[id] = {
+										...left,
+										...right,
+										files: this.mergeTurnFiles(left.files, right.files),
+									};
+								else if (right) sessions[id] = right;
+								else if (left) sessions[id] = left;
+							}
+							const merged: TurnState = {
+								...current,
+								...next,
+								files: this.mergeTurnFiles(current.files, next.files),
+								turnCycles: Math.max(
+									current.turnCycles ?? 0,
+									next.turnCycles ?? 0,
+								),
+								lastUpdated: new Date().toISOString(),
+							};
+							if (Object.keys(sessions).length > 0) merged.sessions = sessions;
+							else delete merged.sessions;
+							return merged;
+						},
+						serialize: (value) => JSON.stringify(value, null, 2),
+						waitMs: 2_000,
+						retryMs: 10,
+						timeoutMessage: "timed out acquiring turn-state lock",
+						onContention: "throw",
+						recoverFaults: ["unparseable", "wrong-shape"],
+					});
+				}
 			},
 			remove: () => {
 				if (!isSecondary || sessionId === undefined) return;
-				const { [sessionId]: _retired, ...remaining } = envelope.sessions ?? {};
-				this.writeTurnState({ ...envelope, sessions: remaining }, cwd);
+				let write = false;
+				const dir = getLensDir(cwd);
+				fs.mkdirSync(dir, { recursive: true });
+				commitDurableStore<TurnState>({
+					path: getTurnStatePath(cwd),
+					shape: TURN_STATE_STORE,
+					merge: (current) => {
+						if (!current.sessions?.[sessionId]) return current;
+						const { [sessionId]: _retired, ...remaining } =
+							current.sessions ?? {};
+						write = true;
+						return {
+							...current,
+							lastUpdated: new Date().toISOString(),
+							sessions: remaining,
+						};
+					},
+					serialize: (value) => JSON.stringify(value, null, 2),
+					waitMs: 2_000,
+					retryMs: 10,
+					timeoutMessage: "timed out acquiring turn-state lock",
+					onContention: "throw",
+					recoverFaults: ["unparseable", "wrong-shape"],
+					skipWriteWhen: () => !write,
+				});
 			},
 		};
 	}
 
 	private writeTurnStatePartition(
 		cwd: string,
-		envelope: TurnState,
+		_envelope: TurnState,
 		sessionId: string,
 		partition: TurnState,
 	): void {
 		// #5994 r2 V4: a write is its owner's, so the owner has not departed:
 		// a successor's claim must not take the partition after it.
 		const { departed: _departed, ...live } = partition;
-		this.writeTurnState(
-			{
-				...envelope,
-				// #5987 r2: the partition's stamp is its last write, as the
-				// envelope's is, so the TTL and the cap age it from that.
-				sessions: {
-					...envelope.sessions,
-					[sessionId]: { ...live, lastUpdated: new Date().toISOString() },
-				},
+		const dir = getLensDir(cwd);
+		fs.mkdirSync(dir, { recursive: true });
+		commitDurableStore<TurnState>({
+			path: getTurnStatePath(cwd),
+			shape: TURN_STATE_STORE,
+			merge: (current) => {
+				const now = new Date().toISOString();
+				const prior = current.sessions?.[sessionId];
+				const mergedPartition: TurnStatePartition = {
+					...prior,
+					...live,
+					files: this.mergeTurnFiles(prior?.files, live.files),
+					lastUpdated: now,
+				};
+				delete mergedPartition.departed;
+				return {
+					...current,
+					lastUpdated: now,
+					sessions: {
+						...current.sessions,
+						[sessionId]: mergedPartition,
+					},
+				};
 			},
-			cwd,
-		);
+			serialize: (value) => JSON.stringify(value, null, 2),
+			waitMs: 2_000,
+			retryMs: 10,
+			timeoutMessage: "timed out acquiring turn-state lock",
+			onContention: "throw",
+			recoverFaults: ["unparseable", "wrong-shape"],
+		});
 	}
 
 	/**
@@ -905,12 +1061,43 @@ export class CacheManager {
 		const sessions = Object.fromEntries(
 			liveEntries.slice(0, MAX_TURN_SESSION_PARTITIONS),
 		);
+		const prune = (value: TurnState): TurnState => {
+			const entries = Object.entries(value.sessions ?? {}).filter(
+				([, partition]) => {
+					const updated = Date.parse(partition.lastUpdated ?? "");
+					const aged =
+						!Number.isFinite(updated) ||
+						now - updated > TURN_SESSION_PARTITION_TTL_MS;
+					const ended =
+						partition.owner === undefined ||
+						!realIsPidAlive(partition.owner.pid);
+					return !(aged && ended);
+				},
+			);
+			entries.sort(
+				([, left], [, right]) =>
+					(Date.parse(right.lastUpdated) || 0) -
+					(Date.parse(left.lastUpdated) || 0),
+			);
+			const kept = Object.fromEntries(
+				entries.slice(0, MAX_TURN_SESSION_PARTITIONS),
+			);
+			return { ...value, sessions: kept };
+		};
 		if (
 			Object.keys(sessions).length !== Object.keys(envelope.sessions).length
 		) {
-			const pruned = { ...envelope, sessions };
-			writeFileAtomic(statePath, JSON.stringify(pruned, null, 2));
-			return pruned;
+			return commitDurableStore<TurnState>({
+				path: statePath,
+				shape: TURN_STATE_STORE,
+				merge: (locked) => prune(locked),
+				serialize: (value) => JSON.stringify(value, null, 2),
+				waitMs: 2_000,
+				retryMs: 10,
+				timeoutMessage: "timed out acquiring turn-state lock",
+				onContention: "throw",
+				recoverFaults: ["unparseable", "wrong-shape"],
+			});
 		}
 		return envelope;
 	}
@@ -924,7 +1111,17 @@ export class CacheManager {
 
 		const statePath = getTurnStatePath(cwd);
 		state.lastUpdated = new Date().toISOString();
-		writeFileAtomic(statePath, JSON.stringify(state, null, 2));
+		commitDurableStore<TurnState>({
+			path: statePath,
+			shape: TURN_STATE_STORE,
+			merge: () => state,
+			serialize: (value) => JSON.stringify(value, null, 2),
+			waitMs: 2_000,
+			retryMs: 10,
+			timeoutMessage: "timed out acquiring turn-state lock",
+			onContention: "throw",
+			recoverFaults: ["unparseable", "wrong-shape"],
+		});
 	}
 
 	/** Return whether a writer may read/write this workspace worklist. */
@@ -1048,6 +1245,7 @@ export class CacheManager {
 			cwd,
 			sessionId !== null ? sessionId : undefined,
 		);
+		let replacedEnvelopeFiles = false;
 		let useSessionPartition =
 			partition.isSecondary && ownerKind === "pi" && sessionId != null;
 		let state = useSessionPartition ? partition.state : partition.envelope;
@@ -1082,6 +1280,7 @@ export class CacheManager {
 					// #5987: an ended or stale owner's files are not this writer's
 					// work. Claiming the envelope used to keep them, so the next turn
 					// end ran them as its own; the turn end itself evicts them too.
+					replacedEnvelopeFiles = true;
 					state = { ...partition.envelope, ...DEFAULT_TURN_STATE, files: {} };
 				}
 			}
@@ -1109,7 +1308,50 @@ export class CacheManager {
 
 		if (useSessionPartition && sessionId)
 			this.writeTurnStatePartition(cwd, partition.envelope, sessionId, state);
-		else this.writeTurnState(state, cwd);
+		else {
+			const dir = getLensDir(cwd);
+			fs.mkdirSync(dir, { recursive: true });
+			commitDurableStore<TurnState>({
+				path: getTurnStatePath(cwd),
+				shape: TURN_STATE_STORE,
+				merge: (current) => {
+					const sessionIds = new Set([
+						...Object.keys(current.sessions ?? {}),
+						...Object.keys(state.sessions ?? {}),
+					]);
+					const sessions: Record<string, TurnStatePartition> = {};
+					for (const id of sessionIds) {
+						const left = current.sessions?.[id];
+						const right = state.sessions?.[id];
+						if (left && right)
+							sessions[id] = {
+								...left,
+								...right,
+								files: this.mergeTurnFiles(left.files, right.files),
+							};
+						else if (right) sessions[id] = right;
+						else if (left) sessions[id] = left;
+					}
+					const merged: TurnState = {
+						...current,
+						...state,
+						files: replacedEnvelopeFiles
+							? state.files
+							: this.mergeTurnFiles(current.files, state.files),
+						lastUpdated: new Date().toISOString(),
+					};
+					if (Object.keys(sessions).length > 0) merged.sessions = sessions;
+					else delete merged.sessions;
+					return merged;
+				},
+				serialize: (value) => JSON.stringify(value, null, 2),
+				waitMs: 2_000,
+				retryMs: 10,
+				timeoutMessage: "timed out acquiring turn-state lock",
+				onContention: "throw",
+				recoverFaults: ["unparseable", "wrong-shape"],
+			});
+		}
 		return state;
 	}
 
@@ -1154,7 +1396,33 @@ export class CacheManager {
 			// partition for that session's own turn end.
 			...(currentState.sessions ? { sessions: currentState.sessions } : {}),
 		};
-		this.writeTurnState(state, cwd);
+		const dir = getLensDir(cwd);
+		fs.mkdirSync(dir, { recursive: true });
+		commitDurableStore<TurnState>({
+			path: getTurnStatePath(cwd),
+			shape: TURN_STATE_STORE,
+			merge: (current) => {
+				const sessions = { ...current.sessions };
+				for (const [id, partition] of Object.entries(state.sessions ?? {})) {
+					const existing = sessions[id];
+					if (
+						!existing ||
+						(existing.lastUpdated ?? "") <= (partition.lastUpdated ?? "")
+					)
+						sessions[id] = partition;
+				}
+				return {
+					...state,
+					...(Object.keys(sessions).length > 0 ? { sessions } : {}),
+				};
+			},
+			serialize: (value) => JSON.stringify(value, null, 2),
+			waitMs: 2_000,
+			retryMs: 10,
+			timeoutMessage: "timed out acquiring turn-state lock",
+			onContention: "throw",
+			recoverFaults: ["unparseable", "wrong-shape"],
+		});
 		return true;
 	}
 

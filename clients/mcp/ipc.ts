@@ -19,7 +19,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { writeFileAtomic } from "../atomic-write.js";
+import { commitDurableStore, jsonObjectStore } from "../durable-store.js";
 import { acquireQuarantinePidFileLock } from "../bounded-pid-file-lock.js";
 import { hashContentBytes } from "../content-stamp.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
@@ -873,42 +873,65 @@ export function recordTurnEndOutcome(
 ): void {
 	try {
 		const now = new Date().toISOString();
-		const previous = readTurnEndStatus(cwd, platform) ?? {
-			ran: 0,
-			skipped: 0,
-			failed: 0,
-		};
-		let next: TurnEndStatus;
-		if ("failed" in outcome) {
-			next = {
-				...previous,
-				failed: previous.failed + 1,
-				lastFailureOperation: outcome.operation,
-				lastFailureReason: outcome.reason,
-				lastFailureAt: now,
-			};
-		} else {
-			next = outcome.ran
-				? { ...previous, ran: previous.ran + 1, lastRunAt: now }
-				: {
-						...previous,
-						skipped: previous.skipped + 1,
-						lastSkipReason: outcome.reason,
-						lastSkipAt: now,
+		const pathForStatus = turnEndStatusPathForCwd(cwd, platform);
+		const shape = jsonObjectStore<TurnEndStatus>([]);
+		commitDurableStore<TurnEndStatus>({
+			path: pathForStatus,
+			shape: {
+				empty: () => ({ ran: 0, skipped: 0, failed: 0 }),
+				validate: (parsed) => {
+					const value = shape.validate(parsed) as Partial<TurnEndStatus>;
+					return {
+						ran: typeof value.ran === "number" ? value.ran : 0,
+						skipped: typeof value.skipped === "number" ? value.skipped : 0,
+						failed: typeof value.failed === "number" ? value.failed : 0,
+						...(value.lastSkipReason !== undefined
+							? { lastSkipReason: value.lastSkipReason }
+							: {}),
+						...(value.lastRunAt !== undefined
+							? { lastRunAt: value.lastRunAt }
+							: {}),
+						...(value.lastSkipAt !== undefined
+							? { lastSkipAt: value.lastSkipAt }
+							: {}),
+						...(value.lastFailureOperation !== undefined
+							? { lastFailureOperation: value.lastFailureOperation }
+							: {}),
+						...(value.lastFailureReason !== undefined
+							? { lastFailureReason: value.lastFailureReason }
+							: {}),
+						...(value.lastFailureAt !== undefined
+							? { lastFailureAt: value.lastFailureAt }
+							: {}),
 					};
-		}
-		// Writes THIS workspace's file and nothing else. #3255 round 2 also deleted
-		// the file at the retired always-fold name; round 3 removed that, because
-		// on a case-sensitive host that name is not an orphan — it is the live
-		// current file of the case-variant sibling workspace, and the record
-		// carries no ownership field that could tell the two apart. The
-		// pre-upgrade file is left to the same existence gate every other stale
-		// tmp artifact has: nothing derives that name any more, so nothing reads
-		// it except a still-running pre-upgrade server, for which it is correct.
-		writeFileAtomic(
-			turnEndStatusPathForCwd(cwd, platform),
-			`${JSON.stringify(next)}\n`,
-		);
+				},
+			},
+			merge: (previous) => {
+				if ("failed" in outcome)
+					return {
+						...previous,
+						failed: previous.failed + 1,
+						lastFailureOperation: outcome.operation,
+						lastFailureReason: outcome.reason,
+						lastFailureAt: now,
+					};
+				return outcome.ran
+					? { ...previous, ran: previous.ran + 1, lastRunAt: now }
+					: {
+							...previous,
+							skipped: previous.skipped + 1,
+							lastSkipReason: outcome.reason,
+							lastSkipAt: now,
+						};
+			},
+			serialize: (value) => `${JSON.stringify(value)}\n`,
+			waitMs: 1_000,
+			retryMs: 10,
+			timeoutMessage: "timed out acquiring turn-end status lock",
+			onContention: "skip-log",
+			logContention: () => {},
+			recoverFaults: ["unparseable", "wrong-shape"],
+		});
 	} catch {
 		// telemetry only — a read-only tmpdir must not break the Stop hook
 	}

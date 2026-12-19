@@ -9,8 +9,11 @@ import {
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import {
 	displayProjectDataPath,
+	getProjectDataDir,
 	isPathIgnoredByProject,
 } from "./file-utils.js";
+import { writeFileAtomic } from "./atomic-write.js";
+import { commitDurableStore } from "./durable-store.js";
 import {
 	isOutsideProjectRoot,
 	isUnderDir,
@@ -1872,6 +1875,216 @@ export function blockerPartitionFields(
 	};
 }
 
+function isRecordObject(value: unknown): value is StoredRecord {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function turnEndStorePaths(cwd: string): {
+	dataPath: string;
+	metaPath: string;
+} {
+	const dir = path.join(getProjectDataDir(cwd), "cache");
+	return {
+		dataPath: path.join(dir, "turn-end-findings.json"),
+		metaPath: path.join(dir, "turn-end-findings.meta.json"),
+	};
+}
+
+function turnEndPartitionsOf(value: unknown): BlockerPartition[] {
+	return isTurnEndFindingsCache(value) ? recordPartitions(value) : [];
+}
+
+/**
+ * Merge `delta` into the locked `current`, keeping every other session's
+ * blocker sections: a concurrent commit-gate write and a turn-end composer
+ * both survive.
+ */
+export function mergeTurnEndFindings(
+	currentValue: unknown,
+	delta: Partial<TurnEndFindingsCache>,
+	cwd: string,
+): StoredRecord {
+	const current = isRecordObject(currentValue) ? currentValue : undefined;
+	const incoming = turnEndPartitionsOf(delta);
+	const incomingIds = new Set(incoming.map((p) => p.sessionId));
+	if (delta.sessionId) incomingIds.add(delta.sessionId);
+	const kept = turnEndPartitionsOf(current).filter(
+		(p) => !incomingIds.has(p.sessionId),
+	);
+	const partitions = [...incoming, ...kept];
+	const fields = blockerPartitionFields(partitions);
+	const base: StoredRecord = { ...current, ...delta };
+	const testFailures =
+		delta.testFailures === true || current?.testFailures === true;
+	const testFailureFiles = [
+		...(current?.testFailureFiles ?? []),
+		...(delta.testFailureFiles ?? []),
+	].filter(
+		(file, index, all) =>
+			all.findIndex(
+				(candidate) => guardPathKey(candidate, cwd) === guardPathKey(file, cwd),
+			) === index,
+	);
+	const { owner: _owner, ...partitionFields } = fields;
+	const merged: StoredRecord = {
+		...base,
+		...partitionFields,
+		testFailures,
+		testFailureFiles,
+	};
+	if (fields.owner !== undefined) merged.sessionId = fields.owner;
+	else if (base.sessionId !== undefined) merged.sessionId = base.sessionId;
+	const testFailureContent =
+		delta.testFailureContent ?? current?.testFailureContent;
+	if (testFailureContent !== undefined)
+		merged.testFailureContent = testFailureContent;
+	for (const key of [
+		"blockerContent",
+		"blockingFiles",
+		"carriedBlockers",
+		"blockerWrittenAt",
+		"testFailures",
+		"testFailureContent",
+		"testFailureFiles",
+	] as const)
+		if ((merged as Record<string, unknown>)[key] === undefined)
+			delete (merged as Record<string, unknown>)[key];
+	return merged;
+}
+
+/** Apply the `before` -> `after` change to the locked current record. */
+function settleTurnEndFindings(
+	currentValue: unknown,
+	beforeValue: unknown,
+	cwd: string,
+	after?: TurnEndFindingsCache,
+): StoredRecord {
+	const current = isRecordObject(currentValue) ? currentValue : undefined;
+	const before = isRecordObject(beforeValue) ? beforeValue : undefined;
+	if (!after) {
+		if (!current) return {};
+		if (!isTurnEndFindingsCache(before)) return {};
+		const judged = recordPartitions(before);
+		const remaining = turnEndPartitionsOf(current).filter((partition) => {
+			const prior = judged.find((p) => p.sessionId === partition.sessionId);
+			return !(
+				prior &&
+				prior.blockerContent === partition.blockerContent &&
+				prior.blockerWrittenAt === partition.blockerWrittenAt
+			);
+		});
+		const keepTestFailures =
+			current.testFailures === true &&
+			!(
+				before.testFailures === true &&
+				before.testFailureContent === current.testFailureContent &&
+				JSON.stringify(before.testFailureFiles ?? []) ===
+					JSON.stringify(current.testFailureFiles ?? [])
+			);
+		if (remaining.length === 0 && !keepTestFailures) return {};
+		const fields = blockerPartitionFields(remaining);
+		const { owner: _owner, ...partitionFields } = fields;
+		const kept: StoredRecord = {
+			...current,
+			...partitionFields,
+		};
+		if (fields.owner !== undefined) kept.sessionId = fields.owner;
+		else if (current.sessionId !== undefined)
+			kept.sessionId = current.sessionId;
+		if (remaining.length === 0) {
+			delete kept.blockerContent;
+			delete kept.blockingFiles;
+			delete kept.carriedBlockers;
+			delete kept.blockerWrittenAt;
+			delete kept.sessionId;
+		}
+		if (!keepTestFailures) {
+			delete kept.testFailures;
+			delete kept.testFailureContent;
+			delete kept.testFailureFiles;
+		}
+		return kept;
+	}
+	if (!current || !isTurnEndFindingsCache(current))
+		return mergeTurnEndFindings(undefined, after, cwd);
+	const beforePartitions = turnEndPartitionsOf(before);
+	const afterPartitions = turnEndPartitionsOf(after);
+	const afterKeys = new Set(afterPartitions.map((p) => p.sessionId));
+	const kept = recordPartitions(current).filter((partition) => {
+		const prior = beforePartitions.find(
+			(p) => p.sessionId === partition.sessionId,
+		);
+		return !(
+			prior &&
+			!afterKeys.has(partition.sessionId) &&
+			prior.blockerContent === partition.blockerContent &&
+			prior.blockerWrittenAt === partition.blockerWrittenAt
+		);
+	});
+	const partitions = [
+		...afterPartitions,
+		...kept.filter((partition) => !afterKeys.has(partition.sessionId)),
+	];
+	const fields = blockerPartitionFields(partitions);
+	const merged: StoredRecord = { ...current };
+	// SAFETY: both records are plain JSON objects; keys are checked below.
+	const beforeObj = (before ?? {}) as unknown as Record<string, unknown>;
+	// SAFETY: valid turn-end records are plain JSON objects read from disk.
+	const afterObj = after as unknown as Record<string, unknown>;
+	// SAFETY: current is a validated plain record object.
+	const currentObj = current as unknown as Record<string, unknown>;
+	for (const key of new Set([
+		...Object.keys(beforeObj),
+		...Object.keys(afterObj),
+		...Object.keys(currentObj),
+	])) {
+		if (
+			key === "blockerContent" ||
+			key === "blockingFiles" ||
+			key === "carriedBlockers" ||
+			key === "blockerWrittenAt" ||
+			key === "sessionId" ||
+			key === "testFailures" ||
+			key === "testFailureContent" ||
+			key === "testFailureFiles"
+		)
+			continue;
+		if (JSON.stringify(afterObj[key]) !== JSON.stringify(beforeObj[key]))
+			(merged as Record<string, unknown>)[key] = afterObj[key];
+	}
+	const sameTests =
+		JSON.stringify(before?.testFailureContent) ===
+			JSON.stringify(current.testFailureContent) &&
+		JSON.stringify(before?.testFailureFiles ?? []) ===
+			JSON.stringify(current.testFailureFiles ?? []) &&
+		before?.testFailures === current.testFailures;
+	const { owner: _owner, ...partitionFields } = fields;
+	Object.assign(merged, partitionFields, {
+		sessionId: fields.owner ?? after.sessionId,
+		testFailures: sameTests
+			? after.testFailures
+			: current.testFailures === true || after.testFailures === true,
+		testFailureContent: sameTests
+			? after.testFailureContent
+			: (current.testFailureContent ?? after.testFailureContent),
+		testFailureFiles: sameTests
+			? after.testFailureFiles
+			: (current.testFailureFiles ?? after.testFailureFiles),
+	});
+	for (const key of [
+		"blockerContent",
+		"blockingFiles",
+		"carriedBlockers",
+		"blockerWrittenAt",
+		"testFailures",
+		"testFailureContent",
+		"testFailureFiles",
+	] as const)
+		if ((merged as Record<string, unknown>)[key] === undefined)
+			delete (merged as Record<string, unknown>)[key];
+	return merged;
+}
+
 /**
  * True when the file a section names no longer exists: `ENOENT`/`ENOTDIR`
  * only, so an unreadable file is not gone. A stat, never a read.
@@ -2230,11 +2443,36 @@ function settleGuardRecord(
 		retire(undefined, before.testFailureContent, after?.testFailureContent);
 	}
 	if (after) {
-		writeGitGuardRecord(cacheManager, runtime, cwd, after);
+		writeGitGuardRecord(cacheManager, runtime, cwd, after, before);
 		return;
 	}
-	cacheManager.clearCache("turn-end-findings", cwd);
-	runtime.clearGitGuardCacheUnknown(cwd);
+	try {
+		const { dataPath } = turnEndStorePaths(cwd);
+		commitDurableStore<StoredRecord>({
+			path: dataPath,
+			shape: {
+				empty: () => ({}),
+				// SAFETY: isRecordObject narrows parsed to a plain record.
+				validate: (parsed) =>
+					isRecordObject(parsed)
+						? (parsed as unknown as StoredRecord)
+						: undefined,
+			},
+			merge: (current) => settleTurnEndFindings(current, before, cwd),
+			serialize: (value) => JSON.stringify(value, null, 2),
+			waitMs: 2_000,
+			retryMs: 10,
+			timeoutMessage: "timed out acquiring turn-end findings lock",
+			onContention: "throw",
+			recoverFaults: ["unparseable", "wrong-shape"],
+			deleteWhen: (value) => Object.keys(value).length === 0,
+		});
+		runtime.clearGitGuardCacheUnknown(cwd);
+	} catch {
+		// none: markCacheUnknown latches the failed write for this cwd, so the
+		// gate refuses as unknown until a later write succeeds.
+		markCacheUnknown(runtime, "cache_write_failed", cwd);
+	}
 }
 
 /** One row per retired record: a retire removes the record it describes. */
@@ -2428,10 +2666,11 @@ function recordOwner(
 
 /** Persist a complete, bounded, content-bound guard record. */
 export function writeGitGuardRecord(
-	cacheManager: CacheManager,
+	_cacheManager: CacheManager,
 	runtime: RuntimeCoordinator,
 	cwd: string,
 	record: TurnEndFindingsCache,
+	before?: StoredRecord,
 ): boolean {
 	const capped = capAffectedFiles(
 		Array.isArray(record.affectedFiles) ? record.affectedFiles : [],
@@ -2472,10 +2711,42 @@ export function writeGitGuardRecord(
 		provenance: record.provenance ?? currentProvenance,
 	};
 	try {
-		cacheManager.writeCache("turn-end-findings", data, cwd);
+		const { dataPath, metaPath } = turnEndStorePaths(cwd);
+		nodeFs.mkdirSync(path.dirname(dataPath), { recursive: true });
+		commitDurableStore<StoredRecord>({
+			path: dataPath,
+			shape: {
+				empty: () => ({}),
+				// SAFETY: isRecordObject narrows parsed to a plain record.
+				validate: (parsed) =>
+					isRecordObject(parsed)
+						? (parsed as unknown as StoredRecord)
+						: undefined,
+			},
+			merge: (current) =>
+				before
+					? settleTurnEndFindings(current, before, cwd, data)
+					: mergeTurnEndFindings(current, data, cwd),
+			serialize: (value) => JSON.stringify(value, null, 2),
+			waitMs: 2_000,
+			retryMs: 10,
+			timeoutMessage: "timed out acquiring turn-end findings lock",
+			onContention: "throw",
+			recoverFaults: ["unparseable", "wrong-shape"],
+			deleteWhen: (value) => Object.keys(value).length === 0,
+			afterWriteLocked: () => {
+				writeFileAtomic(
+					metaPath,
+					JSON.stringify({ timestamp: new Date().toISOString() }, null, 2),
+					{ bestEffort: false },
+				);
+			},
+		});
 		runtime.clearGitGuardCacheUnknown(cwd);
 		return true;
 	} catch {
+		// none: markCacheUnknown latches the failed write for this cwd, so the
+		// gate refuses as unknown until a later write succeeds.
 		markCacheUnknown(runtime, "cache_write_failed", cwd);
 		return false;
 	}

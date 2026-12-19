@@ -29,12 +29,16 @@ import {
 	clearGitGuardTestFailure,
 	logCarriedDrops,
 	mergeGitGuardTestFailure,
+	mergeTurnEndFindings,
 	readTurnEndGuardRecord,
 	retireSettledGitGuardRecord,
 	writeGitGuardRecord,
 	type BlockerPartition,
 	type TurnEndFindingsCache,
 } from "./git-guard.js";
+import { writeFileAtomic } from "./atomic-write.js";
+import { commitDurableStore } from "./durable-store.js";
+import { getProjectDataDir } from "./file-utils.js";
 import {
 	blockerRepeatContent,
 	cappedBlockerLine,
@@ -7642,17 +7646,45 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				...repeatFields,
 			};
 			stageOwnCopy(staged);
-			cacheManager.writeCache(
-				"turn-end-findings",
-				{
-					...staged,
-					affectedFiles,
-					affectedFilesTruncated,
-					// #4943: only this turn's session's next request takes it.
-					deliverTo: deliveryAddress,
+			const dir = path.join(getProjectDataDir(cwd), "cache");
+			const dataPath = path.join(dir, "turn-end-findings.json");
+			const metaPath = path.join(dir, "turn-end-findings.meta.json");
+			fs.mkdirSync(dir, { recursive: true });
+			const delta: Partial<TurnEndFindingsCache> = {
+				...staged,
+				affectedFiles,
+				affectedFilesTruncated,
+				// #4943: only this turn's session's next request takes it.
+				deliverTo: deliveryAddress,
+			};
+			commitDurableStore<Record<string, unknown>>({
+				path: dataPath,
+				shape: {
+					empty: () => ({}),
+					// SAFETY: turn-end records are plain JSON objects on disk.
+					validate: (parsed) =>
+						typeof parsed === "object" &&
+						parsed !== null &&
+						!Array.isArray(parsed)
+							? (parsed as Record<string, unknown>)
+							: undefined,
 				},
-				cwd,
-			);
+				merge: (current) =>
+					mergeTurnEndFindings(current, delta, cwd) as Record<string, unknown>,
+				serialize: (value) => JSON.stringify(value, null, 2),
+				waitMs: 2_000,
+				retryMs: 10,
+				timeoutMessage: "timed out acquiring turn-end findings lock",
+				onContention: "throw",
+				recoverFaults: ["unparseable", "wrong-shape"],
+				afterWriteLocked: () => {
+					writeFileAtomic(
+						metaPath,
+						JSON.stringify({ timestamp: new Date().toISOString() }, null, 2),
+						{ bestEffort: false },
+					);
+				},
+			});
 		}
 		// #4750: either write above replaced the record; it, not the read,
 		// records what it left out of the other sessions' sections.

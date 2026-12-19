@@ -40,9 +40,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { writeFileAtomic } from "./atomic-write.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
+import { commitDurableStore, jsonObjectStore } from "./durable-store.js";
 import { getProjectDataDir } from "./file-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
 import { isPiLensToolName } from "./tool-config.js";
@@ -403,6 +403,8 @@ export function noteObservedUnverifiable(toolName: string): void {
 	observation.cleanRun = 0;
 }
 
+const ATTRIBUTION_SHAPE = jsonObjectStore<PersistedAttributionFile>([]);
+
 function persistAttribution(
 	toolName: string,
 	cwd: string | undefined,
@@ -411,24 +413,39 @@ function persistAttribution(
 	const root = cwd ?? state().primedCwd;
 	if (!root) return false;
 	try {
-		const existing = readPersisted(root) ?? {
-			version: MUTATION_ATTRIBUTION_FILE_VERSION,
-			tools: [],
-		};
-		const tools = existing.tools.filter((entry) => entry.name !== toolName);
-		tools.push({ name: toolName, observations, lastSeen: Date.now() });
-		// Oldest-first drop keeps the cap honest without a second data structure.
-		tools.sort((a, b) => a.lastSeen - b.lastSeen);
-		const bounded = tools.slice(-MUTATION_ATTRIBUTION_MAX_TOOLS);
 		const dir = getProjectDataDir(root);
 		fs.mkdirSync(dir, { recursive: true });
-		writeFileAtomic(
-			path.join(dir, MUTATION_ATTRIBUTION_FILE),
-			JSON.stringify({
-				version: MUTATION_ATTRIBUTION_FILE_VERSION,
-				tools: bounded,
-			}),
-		);
+		commitDurableStore<PersistedAttributionFile>({
+			path: attributionFilePath(root),
+			shape: {
+				empty: () => ({
+					version: MUTATION_ATTRIBUTION_FILE_VERSION,
+					tools: [],
+				}),
+				validate: (parsed) =>
+					ATTRIBUTION_SHAPE.validate(parsed) as
+						| PersistedAttributionFile
+						| undefined,
+			},
+			merge: (existing) => {
+				const tools = (existing.tools ?? []).filter(
+					(entry) => entry.name !== toolName,
+				);
+				tools.push({ name: toolName, observations, lastSeen: Date.now() });
+				// Oldest-first drop keeps the cap honest without a second data structure.
+				tools.sort((a, b) => a.lastSeen - b.lastSeen);
+				return {
+					version: MUTATION_ATTRIBUTION_FILE_VERSION,
+					tools: tools.slice(-MUTATION_ATTRIBUTION_MAX_TOOLS),
+				};
+			},
+			serialize: (value) => JSON.stringify(value),
+			waitMs: 1_000,
+			retryMs: 10,
+			timeoutMessage: "timed out acquiring mutation attribution store lock",
+			onContention: "throw",
+			recoverFaults: ["unparseable", "wrong-shape"],
+		});
 		state().fromDisk?.add(toolName);
 		return true;
 	} catch {

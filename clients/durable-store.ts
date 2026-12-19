@@ -22,6 +22,7 @@
  * recovery without allowing a late release to delete a replacement owner.
  */
 
+import * as fs from "node:fs";
 import fsp from "node:fs/promises";
 import { writeFileAtomic, writeFileAtomicAsync } from "./atomic-write.js";
 import {
@@ -61,12 +62,19 @@ export interface DurableStoreShape<T> {
 
 interface DurableStoreCommitBase<T> extends DurableStoreCommitCore<T> {
 	shape: DurableStoreShape<T>;
+	/** A store whose merge produced a value this refuses is removed instead of written. */
+	deleteWhen?: (value: T) => boolean;
+	/** A store whose merge declined leaves the file as the locked read found it. */
+	skipWriteWhen?: (value: T) => boolean;
+	/** Faults a caller certifies are safe to replace with its empty value under the lock. */
+	recoverFaults?: readonly OwnJsonFault[];
 	afterWriteLocked?: (value: T) => void;
 }
 
 interface AsyncDurableStoreCommitBase<T> extends DurableStoreCommitCore<T> {
 	deserialize: (contents: string | undefined) => T;
 	staleMs: number;
+	deleteWhen?: (value: T) => boolean;
 	afterWriteLocked?: (value: T) => void | Promise<void>;
 }
 
@@ -208,11 +216,26 @@ export function commitDurableStore<T>(
 	if (!release) return undefined;
 	let committed: T;
 	try {
-		const current = loadStoreSync(options.path, options.shape);
+		let current: T;
+		try {
+			current = loadStoreSync(options.path, options.shape);
+		} catch (err) {
+			// none: readOwnJson already recorded the store fault; the matching
+			// recoverFaults kind is certified by the caller as safe to replace.
+			if (
+				err instanceof DurableStoreUnreadableError &&
+				options.recoverFaults?.includes(err.fault)
+			)
+				current = options.shape.empty();
+			else throw err;
+		}
 		committed = options.merge(current);
-		writeFileAtomic(options.path, options.serialize(committed), {
-			bestEffort: false,
-		});
+		if (options.deleteWhen?.(committed))
+			fs.rmSync(options.path, { force: true });
+		else if (!options.skipWriteWhen?.(committed))
+			writeFileAtomic(options.path, options.serialize(committed), {
+				bestEffort: false,
+			});
 		options.afterWriteLocked?.(committed);
 	} finally {
 		release();
@@ -266,9 +289,12 @@ export async function commitDurableStoreAsync<T>(
 	try {
 		const current = options.deserialize(await readLockedAsync(options.path));
 		const committed = options.merge(current);
-		await writeFileAtomicAsync(options.path, options.serialize(committed), {
-			bestEffort: false,
-		});
+		if (options.deleteWhen?.(committed))
+			await fsp.rm(options.path, { force: true });
+		else
+			await writeFileAtomicAsync(options.path, options.serialize(committed), {
+				bestEffort: false,
+			});
 		await options.afterWriteLocked?.(committed);
 		return committed;
 	} finally {
