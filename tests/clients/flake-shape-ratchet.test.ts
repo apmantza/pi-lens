@@ -962,6 +962,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Real sg execution proves CLI match behavior; a runner stub cannot exercise the binary.",
 	},
+	"real-process-spawn:clients/ast-grep-rule-sources.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6385: the premise fixture drives the real AstGrepClient construction path; the fixture only loads rule descriptions and starts no child process",
+	},
 	// 2026-11-13 (#5545): the defect is how the real `ast-grep` CLI relativizes
 	// candidate paths against the child's working directory, so only a real spawn
 	// over-excludes; a stubbed runner cannot reproduce an empty match list.

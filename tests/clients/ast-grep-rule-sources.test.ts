@@ -1,3 +1,4 @@
+// flake-shape: real-process-spawn — AstGrepClient construction is the production entry under test; the fixture only loads rule descriptions and spawns no sg child.
 /**
  * #6385 — the ast-grep rule-directory layout is owned by `clients/sgconfig.ts`
  * (`getAstGrepRuleSources`), and both consumers resolve through it.
