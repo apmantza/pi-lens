@@ -2,9 +2,9 @@
  * One fail-closed census seam for governance tests (slice 0 of the census
  * design, refs #6372).
  *
- * The seam owns candidate discovery: every decoded guarded lexical atom
- * (identifiers, property identifiers, shorthand expression and pattern names,
- * quoted keys, import/export names and decoded string/template tokens) and
+ * The seam owns candidate discovery: every decoded guarded lexical atom (any
+ * named leaf node whose decoded text equals a guarded name, whatever its kind,
+ * plus imported/quoted string tokens and decoded string/template literals) and
  * every declared structural candidate (unknown computed key, computed callee,
  * layout construction, dynamic import) is a hit by default. A consumer supplies
  * domain data and a positive `knownGood` proof; returning `"outside"` from that
@@ -145,12 +145,18 @@ type Scanned = {
 	normalizedLines: Set<string>;
 };
 
-const IDENTIFIER_KINDS = new Set([
-	"identifier",
-	"property_identifier",
-	"shorthand_property_identifier",
-	"shorthand_property_identifier_pattern",
-	"type_identifier",
+/**
+ * Named leaf kinds whose decoded text is never a guarded lexical atom.
+ * Comments are outside the lexical population; string and template interiors
+ * are decoded once at their whole literal node; regex text is not an
+ * identifier occurrence.
+ */
+const INERT_LEAF_KINDS = new Set([
+	"comment",
+	"string_fragment",
+	"escape_sequence",
+	"regex_pattern",
+	"regex_flags",
 ]);
 
 function normalizeText(text: string): string {
@@ -301,13 +307,12 @@ function decodeAtom(node: SgNode, view: CensusView): Atom {
 		const value = cookedString(node.text());
 		return value === undefined ? { unresolved: true } : { value };
 	}
-	if (IDENTIFIER_KINDS.has(String(kind))) {
-		const raw = node.text();
-		const value = cookedIdentifier(raw);
-		if (raw.includes("\\") && value.includes("\\")) return { unresolved: true };
-		return { value };
-	}
-	return { skip: true };
+	if (!node.isNamedLeaf() || INERT_LEAF_KINDS.has(String(kind)))
+		return { skip: true };
+	const raw = node.text();
+	const value = cookedIdentifier(raw);
+	if (raw.includes("\\") && value.includes("\\")) return { unresolved: true };
+	return { value };
 }
 
 function computedLiteral(node: SgNode, view: CensusView): boolean {
@@ -315,23 +320,24 @@ function computedLiteral(node: SgNode, view: CensusView): boolean {
 	return child !== undefined && view.string(child) !== undefined;
 }
 
-function localExpressionText(node: SgNode): string {
+const LOCAL_EXPRESSION_BOUNDARIES = new Set([
+	"program",
+	"statement_block",
+	"variable_declarator",
+	"expression_statement",
+	"return_statement",
+	"assignment_expression",
+	"call_expression",
+]);
+
+function localExpressionRoot(node: SgNode): SgNode {
 	let current: SgNode = node;
 	while (current.parent()) {
 		const parentKind = current.parent()!.kind();
-		if (
-			parentKind === "program" ||
-			parentKind === "statement_block" ||
-			parentKind === "variable_declarator" ||
-			parentKind === "expression_statement" ||
-			parentKind === "return_statement" ||
-			parentKind === "assignment_expression" ||
-			parentKind === "call_expression"
-		)
-			break;
+		if (LOCAL_EXPRESSION_BOUNDARIES.has(String(parentKind))) break;
 		current = current.parent()!;
 	}
-	return current.text();
+	return current;
 }
 
 function scanSource(
@@ -348,8 +354,12 @@ function scanSource(
 	const view = createView(nodes);
 	const hits: CensusHit[] = [];
 	const problems: string[] = [];
-	if (nodes.some((node) => node.kind() === "ERROR"))
-		problems.push(`parse error in ${file}`);
+	const parseFailed = nodes.some((node) => {
+		if (node.kind() === "ERROR") return true;
+		if (node.kind() === "program" || !node.isLeaf()) return false;
+		return node.range().start.index === node.range().end.index;
+	});
+	if (parseFailed) problems.push(`parse error in ${file}`);
 	const pushHit = (node: SgNode, name: string, unadmittable = false): void => {
 		const lineIndex = node.range().start.line;
 		const line = lineIndex + 1;
@@ -365,15 +375,30 @@ function scanSource(
 			...(unadmittable ? { unadmittable: true } : {}),
 		});
 	};
-	const guardedLocal = (text: string): boolean =>
-		(text.match(/[A-Za-z_$][\w$]*/g) ?? []).some((word) =>
-			domain.guarded(word),
-		);
+	const atomById = new Map<number, Atom>();
+	const guardedAtomNodes: SgNode[] = [];
+	for (const node of nodes) {
+		if (node.kind() === "comment") continue;
+		const atom = decodeAtom(node, view);
+		atomById.set(node.id(), atom);
+		if ("unresolved" in atom || ("value" in atom && domain.guarded(atom.value)))
+			guardedAtomNodes.push(node);
+	}
+	const guardedLocal = (rootNode: SgNode): boolean => {
+		const rootRange = rootNode.range();
+		return guardedAtomNodes.some((node) => {
+			const range = node.range();
+			return (
+				range.start.index >= rootRange.start.index &&
+				range.end.index <= rootRange.end.index
+			);
+		});
+	};
 	const computedKeys = domain.computedKeys ?? "never";
 	for (const node of nodes) {
 		const kind = node.kind();
 		if (kind === "comment") continue;
-		const atom = decodeAtom(node, view);
+		const atom = atomById.get(node.id()) ?? { skip: true };
 		if ("unresolved" in atom) {
 			pushHit(node, "<unresolved>");
 		} else if ("value" in atom && domain.guarded(atom.value)) {
@@ -393,7 +418,7 @@ function scanSource(
 			view.property(node)?.decodedAtSite === false
 		) {
 			const index = fieldNode(node, "index");
-			const allowed = computedKeys === "always" || guardedLocal(node.text());
+			const allowed = computedKeys === "always" || guardedLocal(node);
 			if (allowed)
 				pushHit(node, `<computed:${normalizeText(index?.text() ?? "")}>`);
 		}
@@ -404,7 +429,7 @@ function scanSource(
 		) {
 			const key = view.firstNamed(node);
 			const allowed =
-				computedKeys === "always" || guardedLocal(localExpressionText(node));
+				computedKeys === "always" || guardedLocal(localExpressionRoot(node));
 			if (allowed)
 				pushHit(node, `<computed:${normalizeText(key?.text() ?? "")}>`);
 		}

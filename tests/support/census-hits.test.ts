@@ -1,8 +1,9 @@
 /**
  * The census seam's own plants (slice 0, refs #6372): one plant per row of
- * STATE_6399_R3.md (S01-S50), including the five verify r3 probes. Every plant
- * drives the real seam through `censusHitsSource` (or `censusHits` for the
- * population rows); no resolver, import or scope API exists.
+ * STATE_6399_R3.md (S01-S50), including the five verify r3 probes and verify
+ * r4's label, missing-token and decoded-local probes. Every plant drives the
+ * real seam through `censusHitsSource` (or `censusHits` for the population
+ * rows); no resolver, import or scope API exists.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -311,6 +312,14 @@ describe("STATE_6399_R3 rows S01-S20", () => {
 		const outcome = scanOutcome('const { "\\x73tatus": s } = r;');
 		expect(names(outcome)).toEqual(["status"]);
 		layoutHit('const x = "\\x61st-grep-rules";');
+	});
+	it("S02 statement labels and escaped labels hit in all three domains (V4F1)", () => {
+		envHit("process: while (true) { break process; }");
+		envHit("\\u0070rocess: while (true) { break \\u0070rocess; }");
+		outHit("status: for (;;) { continue status; }");
+		outHit("\\u0073tatus: for (;;) { continue \\u0073tatus; }");
+		layoutHit("ruleDirs: { break ruleDirs; }");
+		layoutHit("\\u0072uleDirs: { break \\u0072uleDirs; }");
 	});
 	it("S03 bound key is a hit, never resolved", () => {
 		envHit('const K = "HOME"; const a = process.env[K];');
@@ -1172,6 +1181,39 @@ describe("STATE_6399_R3 rows S41-S50", () => {
 		expect(undecodable.hits.some((h) => h.name === "<unresolved>")).toBe(true);
 		const wrapper = scanEnv("const x = await process.env.HOME;");
 		expectHit(wrapper);
+	});
+	it("S50 missing-token parse failures are problems with and without a known-good read (B19)", () => {
+		const missingToken = scanEnv("function f() {\n\tconst ok = 1;\n");
+		expect(hasProblem(missingToken, "parse error in clients/plant.ts")).toBe(
+			true,
+		);
+		expect(missingToken.hits).toEqual([]);
+		const missingTokenKnownGood = scanEnv(
+			"function f() {\n\treturn process.env.HOME;\n",
+		);
+		expect(
+			hasProblem(missingTokenKnownGood, "parse error in clients/plant.ts"),
+		).toBe(true);
+		expect(missingTokenKnownGood.hits).toEqual([]);
+		expect(hasProblem(scanEnv("class C {\n\tm() {}\n"), "parse error")).toBe(
+			true,
+		);
+	});
+	it("S50 guarded local uses decoded atoms, not raw text (B20)", () => {
+		const commentSubscript = scanEnv("const x = other/* process */[k];");
+		expect(commentSubscript).toEqual({ hits: [], problems: [] });
+		const commentKey = scanEnv("const o = { /* process */ [k]: 1 };");
+		expect(commentKey).toEqual({ hits: [], problems: [] });
+		expect(names(scanEnv('const x = other["process"][k];'))).toEqual([
+			"<computed:k>",
+			"process",
+		]);
+		const escapedSubscript = scanEnv("const x = other[\\u0070rocess][k];");
+		expect(names(escapedSubscript)).toContain("<computed:k>");
+		expect(names(escapedSubscript)).toContain("process");
+		const escapedKey = scanEnv("const o = { [\\u0070rocess + k]: 1 };");
+		expect(names(escapedKey)).toContain("<computed:\\u0070rocess + k>");
+		expect(names(escapedKey)).toContain("process");
 	});
 });
 
