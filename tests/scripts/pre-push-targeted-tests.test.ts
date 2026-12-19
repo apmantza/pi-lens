@@ -1322,6 +1322,31 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/clients/dispatch/runners/run-outcome-ratchet.test.ts",
 			// #6008: walks the shipped runtime tree for test-only env reads.
 			"tests/config/test-env-seam-census.test.ts",
+			// #5928: broad production-population scanners admitted as exemptions.
+			"tests/clients/analyzed-files-producer-coverage.test.ts",
+			"tests/clients/cargo-manifest.test.ts",
+			"tests/clients/data-dir-display-path-sweep.test.ts",
+			"tests/clients/dispatch/runners/runner-spawn-cwd-sweep.test.ts",
+			"tests/clients/mutating-tool-classification.test.ts",
+			"tests/clients/ndjson-writer-conformance.test.ts",
+			"tests/clients/workspace-topology-conformance.test.ts",
+			"tests/config/bounded-eviction-idiom-sweep.test.ts",
+			"tests/config/lsp-advertised-capability-senders.test.ts",
+			"tests/config/path-key-fold-sweep.test.ts",
+			"tests/config/process-table-seam.test.ts",
+			"tests/config/sync-child-process-timeout.test.ts",
+			"tests/host-sdk-type-only.test.ts",
+			// #6370 r2 (F1): remaining broad production-root scanners unexempted.
+			"tests/clients/bus-producer-coverage.test.ts",
+			"tests/clients/config-diagnostic-codes.test.ts",
+			"tests/clients/config-notice-bounds.test.ts",
+			"tests/clients/deps-centralization.test.ts",
+			"tests/clients/dispatch/runners/exit-table-governance.test.ts",
+			"tests/clients/safe-spawn-default-output-cap.test.ts",
+			"tests/clients/pi-lens-home-hermeticity.test.ts",
+			"tests/clients/socket-error-listener-sweep.test.ts",
+			"tests/config/gitignore-tracked-shadow.test.ts",
+			"tests/config/script-entry-portability.test.ts",
 		];
 		const testScanners = [
 			"tests/clients/flake-shape-ratchet.test.ts",
@@ -1365,6 +1390,11 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/support/source-walkers-vanished-dir.test.ts",
 			// #4522: walks both captured-fixture trees, so a fixture change arms it.
 			"tests/clients/dispatch/smoke-fixture-coverage.test.ts",
+			// #6370 r2 (F1): both-tree scanners also registered in productionScanners.
+			"tests/clients/pi-lens-home-hermeticity.test.ts",
+			"tests/clients/socket-error-listener-sweep.test.ts",
+			"tests/config/gitignore-tracked-shadow.test.ts",
+			"tests/config/script-entry-portability.test.ts",
 		];
 		// Pin live scanner shapes behind the independent buckets: direct
 		// production walk, delegated tests/support walk, and the production walk
@@ -1414,6 +1444,59 @@ describe("selectTargetedTests — path-mirror pass", () => {
 	it("arms the registry for tools, mcp, scripts, and the root index", () => {
 		for (const file of ["tools/x.ts", "mcp/x.ts", "scripts/x.mjs", "index.ts"])
 			expect(changesProductionFile(file)).toBe(true);
+	});
+
+	it("classifies commands/, i18n.ts, and extension-build-guard.mjs as production roots", () => {
+		for (const file of [
+			"commands/x.ts",
+			"i18n.ts",
+			"extension-build-guard.mjs",
+		])
+			expect(changesProductionFile(file)).toBe(true);
+	});
+
+	it("arms the registered tree scanners for a commands/ change", () => {
+		enterFixture();
+		const readers = [
+			"tests/config/process-table-seam.test.ts",
+			"tests/config/degradation-kind-coverage.test.ts",
+			"tests/host-sdk-type-only.test.ts",
+			"tests/clients/deps-centralization.test.ts",
+		];
+		for (const test of readers) write(test, "it('scanner');\n");
+
+		const result = selectTargetedTests(
+			["commands/x.ts"],
+			collectTestFiles("tests"),
+		);
+
+		expect([...result.selected].sort()).toEqual([...readers].sort());
+	});
+
+	it("arms the registered tree scanners for an i18n.ts change", () => {
+		enterFixture();
+		const readers = [
+			"tests/host-sdk-type-only.test.ts",
+			"tests/config/diagnostic-evidence-write-census.test.ts",
+		];
+		for (const test of readers) write(test, "it('scanner');\n");
+
+		const result = selectTargetedTests(["i18n.ts"], collectTestFiles("tests"));
+
+		expect([...result.selected].sort()).toEqual([...readers].sort());
+	});
+
+	it("arms the registered tree scanners for an extension-build-guard.mjs change", () => {
+		enterFixture();
+		const readers = ["tests/config/diagnostic-evidence-write-census.test.ts"];
+		for (const test of readers) write(test, "it('scanner');\n");
+
+		const result = selectTargetedTests(
+			["extension-build-guard.mjs"],
+			collectTestFiles("tests"),
+		);
+
+		expect([...result.selected].sort()).toEqual([...readers].sort());
 	});
 
 	it("selects the exact mirrored test path for a changed source file", () => {

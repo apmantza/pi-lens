@@ -305,6 +305,36 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #6008: walks tsconfig.dist.json's shipped runtime tree for test-only env
 	// reads outside clients/env-utils.ts, so a production change arms it.
 	"tests/config/test-env-seam-census.test.ts",
+	// #5928: a bulk admission exempted these broad production-population scanners
+	// with a reason true only of import-selected module sweeps; a production
+	// change can red any of them, so they belong in the registry.
+	"tests/clients/analyzed-files-producer-coverage.test.ts",
+	"tests/clients/cargo-manifest.test.ts",
+	"tests/clients/data-dir-display-path-sweep.test.ts",
+	"tests/clients/dispatch/runners/runner-spawn-cwd-sweep.test.ts",
+	"tests/clients/mutating-tool-classification.test.ts",
+	"tests/clients/ndjson-writer-conformance.test.ts",
+	"tests/clients/workspace-topology-conformance.test.ts",
+	"tests/config/bounded-eviction-idiom-sweep.test.ts",
+	"tests/config/lsp-advertised-capability-senders.test.ts",
+	"tests/config/path-key-fold-sweep.test.ts",
+	"tests/config/process-table-seam.test.ts",
+	"tests/config/sync-child-process-timeout.test.ts",
+	"tests/host-sdk-type-only.test.ts",
+	// #6370 r2 (F1): the remaining broad production-root scanners previously
+	// exempted on the same false "not a production population scan" reason.
+	// Six walk production trees only; the four both-tree scanners are also in
+	// TEST_TREE_GOVERNANCE_TESTS below.
+	"tests/clients/bus-producer-coverage.test.ts",
+	"tests/clients/config-diagnostic-codes.test.ts",
+	"tests/clients/config-notice-bounds.test.ts",
+	"tests/clients/deps-centralization.test.ts",
+	"tests/clients/dispatch/runners/exit-table-governance.test.ts",
+	"tests/clients/safe-spawn-default-output-cap.test.ts",
+	"tests/clients/pi-lens-home-hermeticity.test.ts",
+	"tests/clients/socket-error-listener-sweep.test.ts",
+	"tests/config/gitignore-tracked-shadow.test.ts",
+	"tests/config/script-entry-portability.test.ts",
 ];
 
 // Suites that scan the TESTS tree for a test shape (a real spawn, a raw timer
@@ -392,6 +422,12 @@ export const TEST_TREE_GOVERNANCE_TESTS = [
 	// ignored), so a fixture change must arm it; neither pass above selects it
 	// because it imports no changed module.
 	"tests/clients/dispatch/smoke-fixture-coverage.test.ts",
+	// #6370 r2 (F1): the tests-tree halves of the four both-tree scanners
+	// registered in TREE_SCANNING_GOVERNANCE_TESTS above.
+	"tests/clients/pi-lens-home-hermeticity.test.ts",
+	"tests/clients/socket-error-listener-sweep.test.ts",
+	"tests/config/gitignore-tracked-shadow.test.ts",
+	"tests/config/script-entry-portability.test.ts",
 ];
 
 // #4104 (Greptile P2 on PR #4557): the shared repo walker has no direct
@@ -417,12 +453,24 @@ export function changesTestTreeFile(file) {
 	return toPosix(file).startsWith("tests/");
 }
 
-const PRODUCTION_ROOTS = ["clients/", "tools/", "mcp/", "scripts/"];
+const PRODUCTION_ROOTS = [
+	"clients/",
+	"tools/",
+	"mcp/",
+	"scripts/",
+	"commands/",
+];
+
+const PRODUCTION_ROOT_FILES = [
+	"index.ts",
+	"i18n.ts",
+	"extension-build-guard.mjs",
+];
 
 export function changesProductionFile(file) {
 	const normalized = toPosix(file);
 	return (
-		normalized === "index.ts" ||
+		PRODUCTION_ROOT_FILES.includes(normalized) ||
 		PRODUCTION_ROOTS.some((root) => normalized.startsWith(root))
 	);
 }
