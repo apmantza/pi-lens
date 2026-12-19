@@ -6,6 +6,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import fc from "fast-check";
+import { realpathOrResolve, pathToUri } from "../../clients/path-utils.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
@@ -676,6 +678,11 @@ interface StubOpts {
 	serverCeilingMs?: number;
 	hasHostBinary?: (cmd: string) => boolean;
 	trace?: { mode?: string; events: string[] };
+	clock?: { now: number; flushMs: number; touchMs: number };
+	logReadFails?: boolean;
+	flushFails?: boolean;
+	symlinkDocument?: boolean;
+	wireSpelling?: boolean;
 	dirtyTails?: boolean;
 	dirtyTailSamples?: number;
 	dirtyTailElapsedSequence?: number[];
@@ -708,10 +715,14 @@ async function runStubbedBudgets(opts: StubOpts) {
 				latency: {
 					flushLatencyLog: async () => {
 						opts.trace?.events.push("flush");
+						if (opts.clock) opts.clock.now += opts.clock.flushMs;
 						await sink.flush();
+						if (opts.flushFails) throw new Error("probe flush rejected");
 					},
-					getLatencyLogPath: () => logPath,
+					getLatencyLogPath: () => (opts.logReadFails ? logDir : logPath),
 					normalizeLoggedPath: (file: string) => file,
+					realpathOrResolve,
+					pathToUri,
 				},
 				population: [opts.fx],
 				ensureTool: opts.ensureTool ?? vi.fn(async () => "/bin/tool"),
@@ -727,7 +738,12 @@ async function runStubbedBudgets(opts: StubOpts) {
 					const workspace = fs.mkdtempSync(
 						path.join(os.tmpdir(), "pi-lens-budgets-stub-"),
 					);
-					const absFile = path.join(workspace, String(opts.fx.file));
+					const realFile = path.join(workspace, String(opts.fx.file));
+					const linkDir = path.join(workspace, "linked");
+					if (opts.symlinkDocument) fs.symlinkSync(workspace, linkDir, "dir");
+					const absFile = opts.symlinkDocument
+						? path.join(linkDir, String(opts.fx.file))
+						: realFile;
 					capturedAbsFile = absFile;
 					fs.writeFileSync(absFile, "[x](missing.md)\n");
 					return {
@@ -742,6 +758,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 					touchFile: vi.fn(
 						async (_f: string, text: string, options: { source: string }) => {
 							opts.trace?.events.push("touch");
+							if (opts.clock) opts.clock.now += opts.clock.touchMs;
 							if (opts.serverInfo && touchIndex === 0)
 								wireTap?.(
 									{ serverId: "stub", root: "/root-a" },
@@ -758,7 +775,9 @@ async function runStubbedBudgets(opts: StubOpts) {
 									method: "textDocument/didChange",
 									params: {
 										textDocument: {
-											uri: new URL(`file://${_f}`).href,
+											uri: pathToUri(
+												opts.wireSpelling ? _f : realpathOrResolve(_f),
+											),
 											version: touchIndex + 1,
 										},
 									},
@@ -808,7 +827,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 											? "unexpected"
 											: opts.trace?.mode === "timeout" ||
 												  opts.trace?.mode === "timeout-no-reason"
-												? "inconclusive"
+												? undefined
 												: "confirmed",
 									...(opts.trace?.mode !== "incomplete"
 										? {
@@ -920,8 +939,8 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 		const row = classifyTouchTraceRow(observedTrace);
 		expect(row.evidence).toBe("observed");
 		expect(row.stage).toBe("touch-return");
-		expect(row.wireSends[0].ordinalKind).toBe("wire");
-		expect(row.wireSends[0]).not.toHaveProperty("evidenceOrdinal");
+		expect(row.wireSends![0].ordinalKind).toBe("wire");
+		expect(row.wireSends![0]).not.toHaveProperty("evidenceOrdinal");
 	});
 	it.each([
 		["ownCount 0", { ...observedTrace, ownCount: 0 }, "missing-touch-record"],
@@ -1120,6 +1139,165 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 		expect(parsed.dirtyTails[1].evidence).toBe("inconclusive");
 		expect(parsed.dirtyTails[1].p50).toBeNull();
 	});
+	it("round trips complete tail evidence and refuses altered summaries", () => {
+		fc.assert(
+			fc.property(
+				fc.array(fc.integer({ min: 0, max: 100000 }), {
+					minLength: 1,
+					maxLength: 32,
+				}),
+				(timings) => {
+					const row = classifyDirtyTailRow({
+						fixture: "dart",
+						launch: "dart",
+						sampleConfig: dirtyTailSampleConfig(timings.length),
+						expectedN: timings.length,
+						samples: timings.map((ms) => ({
+							ms,
+							confirmed: true,
+							found: true,
+						})),
+					});
+					const parse = (value: unknown) =>
+						parseTouchMeasurementRows(`LSP_DIRTY_TAIL ${JSON.stringify(value)}`)
+							.dirtyTails[0];
+					expect(parse(row)).toEqual(row);
+					for (const field of ["p50", "p99", "max"] as const)
+						expect(
+							parse({ ...row, [field]: Number(row[field]) + 1 }).evidence,
+						).toBe("inconclusive");
+				},
+			),
+		);
+	});
+	it.each([
+		["incomplete", { expectedN: 12 }],
+		["excess", { expectedN: 1 }],
+		["statistics", { p50: 999, p99: 888, max: 777 }],
+		["attempted", { attempted: 9 }],
+		["config", { sampleConfig: dirtyTailSampleConfig(12) }],
+	])("rejects artifact tail %s evidence", (_label, patch) => {
+		const row = classifyDirtyTailRow({
+			fixture: "dart",
+			launch: "dart",
+			sampleConfig: dirtyTailSampleConfig(2),
+			expectedN: 2,
+			samples: [
+				{ ms: 10, confirmed: true, found: true },
+				{ ms: 20, confirmed: true, found: true },
+			],
+		});
+		const parsed = parseTouchMeasurementRows(
+			`LSP_DIRTY_TAIL ${JSON.stringify({ ...row, ...patch })}`,
+		);
+		expect(parsed.dirtyTails[0].evidence).toBe("inconclusive");
+	});
+	it.each(["", "   ", false, null])(
+		"names invalid artifact reason %s",
+		(reason) => {
+			const parsed = parseTouchMeasurementRows(
+				`LSP_DIRTY_TAIL ${JSON.stringify({ evidence: "inconclusive", inconclusiveReason: reason })}`,
+			);
+			expect(parsed.dirtyTails[0].inconclusiveReason).toBe("missing-evidence");
+		},
+	);
+	it("rejects inconsistent retained trace evidence and duplicate subjects", () => {
+		const row = classifyTouchTraceRow(observedTrace);
+		for (const patch of [
+			{ diagnosticsTimedOut: true },
+			{ wireTruncated: "false" },
+			{ wireSends: undefined },
+			{ confirmation: "inconclusive" },
+			{ stage: "invented" },
+			{ metadata: { ...observedTrace.metadata, source: "other" } },
+			{ ownCount: 2 },
+			{ ownCount: null },
+		]) {
+			const parsed = parseTouchMeasurementRows(
+				`LSP_PRODUCTION_TRACE ${JSON.stringify({ ...row, ...patch })}`,
+			);
+			expect(parsed.traces[0].evidence, JSON.stringify(patch)).toBe(
+				"inconclusive",
+			);
+		}
+		const line = `LSP_PRODUCTION_TRACE ${JSON.stringify(row)}`;
+		expect(
+			parseTouchMeasurementRows(`${line}\n${line}`).traces.map(
+				(r) => r.evidence,
+			),
+		).toEqual(["inconclusive", "inconclusive"]);
+	});
+	it("rejects empty incomplete reasons at the producer", () => {
+		expect(
+			classifyDirtyTailRow({
+				fixture: "dart",
+				launch: "dart",
+				sampleConfig: dirtyTailSampleConfig(12),
+				expectedN: 12,
+				samples: [{ ms: 10, confirmed: true, found: true }],
+				incompleteReason: "",
+			}).evidence,
+		).toBe("inconclusive");
+	});
+	it("refuses relabelled inconclusive evidence", () => {
+		const trace = classifyTouchTraceRow({ ...observedTrace, ownCount: 0 });
+		const tail = classifyDirtyTailRow({
+			fixture: "dart",
+			launch: "dart",
+			sampleConfig: dirtyTailSampleConfig(12),
+			expectedN: 12,
+			samples: [],
+		});
+		const parsed = parseTouchMeasurementRows(
+			`LSP_PRODUCTION_TRACE ${JSON.stringify({ ...trace, evidence: "observed" })}\nLSP_DIRTY_TAIL ${JSON.stringify({ ...tail, evidence: "observed" })}`,
+		);
+		expect(parsed.traces[0].evidence).toBe("inconclusive");
+		expect(parsed.dirtyTails[0].evidence).toBe("inconclusive");
+	});
+	it("refuses an unrecognized absent-confirmation shape", () => {
+		for (const metadata of [
+			{
+				diagnosticsTimedOut: true,
+				primaryAnswered: true,
+				inconclusiveReason: "diagnostics-wait",
+			},
+			{
+				diagnosticsTimedOut: false,
+				primaryAnswered: false,
+				inconclusiveReason: "diagnostics-wait",
+			},
+		])
+			expect(
+				classifyTouchTraceRow({ ...observedTrace, metadata }).evidence,
+			).toBe("inconclusive");
+	});
+	it("reads the original artifact trace without a retained ownCount", () => {
+		const row = classifyTouchTraceRow(observedTrace);
+		delete row.ownCount;
+		expect(
+			parseTouchMeasurementRows(`LSP_PRODUCTION_TRACE ${JSON.stringify(row)}`)
+				.traces[0].evidence,
+		).toBe("observed");
+	});
+	it("accepts production timeout metadata without confirmation", () => {
+		const row = classifyTouchTraceRow({
+			...observedTrace,
+			metadata: {
+				diagnosticsTimedOut: true,
+				primaryAnswered: false,
+				inconclusiveReason: "diagnostics-wait",
+			},
+		});
+		expect(row).toMatchObject({
+			evidence: "observed",
+			confirmation: null,
+			stage: "diagnostics-wait",
+		});
+		expect(
+			parseTouchMeasurementRows(`LSP_PRODUCTION_TRACE ${JSON.stringify(row)}`)
+				.traces[0].evidence,
+		).toBe("observed");
+	});
 	it("keys carry-night comparison on fixture, launch, load mode and sample config only", () => {
 		const base = {
 			fixture: "dart",
@@ -1155,6 +1333,79 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 });
 
 describe("production touch correlation (#6175)", () => {
+	it.each([false, true])(
+		"captures wire sends through a symlink document spelling (spelled=%s)",
+		async (wireSpelling) => {
+			const { text } = await runStubbedBudgets({
+				fx: { ...MARKS_FX, lang: "php" },
+				touches: [
+					confirmed(DIRTY),
+					confirmed([]),
+					confirmed([]),
+					confirmed(DIRTY),
+				],
+				elapsed: [100, 100, 100],
+				symlinkDocument: true,
+				wireSpelling,
+			});
+			const { traces } = parseTouchMeasurementRows(text);
+			expect(traces.length).toBeGreaterThan(0);
+			for (const row of traces) expect(row.wireSends).toHaveLength(2);
+		},
+	);
+	it("keeps trace flushing outside the judged touch budget", async () => {
+		const clock = { now: 0, flushMs: 80, touchMs: 1400 };
+		const spy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+		try {
+			const { text } = await runStubbedBudgets({
+				fx: { ...MARKS_FX, lang: "php", serverHint: "probe" },
+				touches: [
+					confirmed(DIRTY),
+					confirmed([]),
+					confirmed([]),
+					confirmed(DIRTY),
+				],
+				clock,
+				budgetKnownRed: {},
+			});
+			expect(text).toContain("clean-in-budget");
+			expect(text).not.toContain("budget-burn");
+		} finally {
+			spy.mockRestore();
+		}
+	});
+	it.each(["read", "flush"])(
+		"preserves touch results when trace %s fails",
+		async (failure) => {
+			const { text } = await runStubbedBudgets({
+				fx: { ...MARKS_FX, lang: "php", serverHint: "probe" },
+				touches: [
+					confirmed(DIRTY),
+					confirmed([]),
+					confirmed([]),
+					confirmed(DIRTY),
+				],
+				elapsed: [100, 100, 100],
+				logReadFails: failure === "read",
+				flushFails: failure === "flush",
+				budgetKnownRed: {},
+			});
+			expect(text).toContain("clean-in-budget");
+			expect(text).toContain("trace-collection-failed");
+			expect(text).not.toContain('"evidence":"observed"');
+		},
+	);
+	it("preserves the original touch exception when trace collection also fails", async () => {
+		const { text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, lang: "php" },
+			touches: [],
+			trace: { mode: "thrown", events: [] },
+			logReadFails: true,
+		});
+		expect(text).toContain("probe touch rejected");
+		expect(text).toContain("trace-collection-failed");
+		expect(text).not.toContain("EISDIR");
+	});
 	it.each(["php", "expert", "cmake", "dockerfile-official"])(
 		"flushes each %s touch and matches its own lsp_touch_file subject",
 		async (lang) => {
@@ -1196,13 +1447,13 @@ describe("production touch correlation (#6175)", () => {
 				expect(
 					row.wireSends.map((send: { root: string }) => send.root),
 				).toEqual(["/root-a", "/root-b"]);
-				expect(row.wireSends[0]).toMatchObject({
+				expect(row.wireSends![0]).toMatchObject({
 					serverId: "stub",
 					wireOrdinal: traces.indexOf(row) + 1,
 					ordinalKind: "wire",
 					method: "textDocument/didChange",
 				});
-				expect(row.wireSends[0]).not.toHaveProperty("evidenceOrdinal");
+				expect(row.wireSends![0]).not.toHaveProperty("evidenceOrdinal");
 			}
 		},
 	);
