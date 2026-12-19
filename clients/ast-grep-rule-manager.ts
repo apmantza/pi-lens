@@ -89,18 +89,24 @@ export class AstGrepRuleManager {
 					`Loaded ${files.length} rule descriptions from ${resolvedPath}`,
 				);
 				for (const filePath of files) {
-					const content = fs.readFileSync(filePath, "utf-8");
-					const rule = this.parseRuleYaml(content);
-					if (rule && !descriptions.has(rule.id))
-						descriptions.set(rule.id, rule);
+					try {
+						const content = fs.readFileSync(filePath, "utf-8");
+						const rule = this.parseRuleYaml(content);
+						if (rule && !descriptions.has(rule.id))
+							descriptions.set(rule.id, rule);
+					} catch (err: any) {
+						logFailure(err);
+					}
 				}
 			}
 		} catch (err: any) {
 			logFailure(err);
 		}
 
-		this.ruleDescriptions = descriptions;
-		this.ruleFingerprint = fingerprint;
+		if (!failureLogged) {
+			this.ruleDescriptions = descriptions;
+			this.ruleFingerprint = fingerprint;
+		}
 		return descriptions;
 	}
 

@@ -8,14 +8,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // REAL implementation, and override for a single call in the EACCES cases.
 const actualFs = vi.hoisted(() => ({
 	readdirSync: undefined as unknown as typeof import("node:fs").readdirSync,
+	readFileSync: undefined as unknown as typeof import("node:fs").readFileSync,
 }));
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
 	actualFs.readdirSync = actual.readdirSync;
+	actualFs.readFileSync = actual.readFileSync;
 	return {
 		...actual,
 		existsSync: vi.fn(actual.existsSync),
 		readdirSync: vi.fn(actual.readdirSync),
+		readFileSync: vi.fn(actual.readFileSync),
 	};
 });
 
@@ -70,6 +73,7 @@ beforeEach(() => {
 	// original implementation (the real fs function).
 	vi.mocked(fs.readdirSync).mockReset();
 	vi.mocked(fs.existsSync).mockReset();
+	vi.mocked(fs.readFileSync).mockReset();
 	_resetRuleCorpusCycleFingerprintsForTests();
 });
 
@@ -373,6 +377,71 @@ describe("checkAstGrepRulesHealth", () => {
 			expect(loaded.has("hidden")).toBe(false);
 			expect(loaded.has("hidden-python")).toBe(false);
 			expect(loaded.has("advisory-registry-subset")).toBe(true);
+		} finally {
+			if (previous === undefined) delete process.env.PI_LENS_HOME;
+			else process.env.PI_LENS_HOME = previous;
+		}
+	});
+
+	it("logs one failure, keeps later files and bundled descriptions, and reloads after an unreadable file is restored", () => {
+		const root = freshRuleDir();
+		const home = freshRuleDir();
+		const previous = process.env.PI_LENS_HOME;
+		process.env.PI_LENS_HOME = home;
+		try {
+			const rulesDir = path.join(root, "rules", "ast-grep-rules", "rules");
+			writeYaml(rulesDir, "a-ok.yml", "a-ok");
+			const unreadableA = path.join(rulesDir, "b-unreadable.yml");
+			const unreadableB = path.join(rulesDir, "c-unreadable.yml");
+			writeYaml(rulesDir, "b-unreadable.yml", "b-unreadable");
+			writeYaml(rulesDir, "c-unreadable.yml", "c-unreadable");
+			writeYaml(rulesDir, "z-after.yml", "z-after");
+			const unreadable = new Set([unreadableA, unreadableB]);
+			let failUnreadable = true;
+			vi.mocked(fs.readFileSync).mockImplementation(((
+				filePath: fs.PathLike,
+				options?: unknown,
+			) => {
+				if (failUnreadable && unreadable.has(String(filePath))) {
+					throw Object.assign(new Error("permission denied"), {
+						code: "EACCES",
+					});
+				}
+				return actualFs.readFileSync(filePath as never, options as never);
+			}) as unknown as typeof fs.readFileSync);
+			const logs: string[] = [];
+			const manager = new AstGrepRuleManager(
+				root,
+				(msg) => logs.push(msg),
+				() => "same-fingerprint",
+			);
+
+			const first = manager.loadRuleDescriptions();
+
+			expect(
+				logs.filter((line) =>
+					line.startsWith("Failed to load rule descriptions"),
+				),
+			).toHaveLength(1);
+			expect(first.has("a-ok")).toBe(true);
+			expect(first.has("b-unreadable")).toBe(false);
+			expect(first.has("c-unreadable")).toBe(false);
+			expect(first.has("z-after")).toBe(true);
+			expect(first.has("advisory-registry-subset")).toBe(true);
+
+			failUnreadable = false;
+			const second = manager.loadRuleDescriptions();
+
+			expect(second.has("a-ok")).toBe(true);
+			expect(second.has("b-unreadable")).toBe(true);
+			expect(second.has("c-unreadable")).toBe(true);
+			expect(second.has("z-after")).toBe(true);
+			expect(second.has("advisory-registry-subset")).toBe(true);
+			expect(
+				logs.filter((line) =>
+					line.startsWith("Failed to load rule descriptions"),
+				),
+			).toHaveLength(1);
 		} finally {
 			if (previous === undefined) delete process.env.PI_LENS_HOME;
 			else process.env.PI_LENS_HOME = previous;
