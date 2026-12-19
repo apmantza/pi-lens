@@ -561,7 +561,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/workspace-diagnostics-cache.ts": 2,
 		// #6236: moved with the workspace sweep from index.ts (`workspaceDiagnosticsCacheCtx.record`).
 		"clients/lsp/workspace-sweep.ts": 1,
-		"clients/mcp/analyze.ts": 2,
+		// 2 -> 3 (#6401): the ignored branch reads `options.record` before clearing.
+		"clients/mcp/analyze.ts": 3,
 		"clients/observed-mutation.ts": 4,
 		"clients/opaque-mutation-scan.ts": 1,
 		"clients/partial-edit-apply.ts": 4,

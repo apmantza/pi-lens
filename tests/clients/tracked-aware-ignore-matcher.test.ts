@@ -412,6 +412,10 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 			expect(archiveResult.ignored).toMatchObject({
 				reason: expect.stringContaining("ignore"),
 			});
+			expect(archiveResult.verdict).toEqual({
+				checked: false,
+				reason: "ignored by project ignore config",
+			});
 			expect(archiveResult.hasBlockers).toBe(false);
 			expect(archiveResult.counts.diagnostics).toBe(0);
 			expect(archiveResult.diagnostics).toEqual([]);
@@ -428,6 +432,40 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 			).toBe(true);
 
 			expect(fs.readFileSync(archive)).toEqual(archiveBytesBefore);
+		} finally {
+			env.cleanup();
+		}
+	}, 30_000);
+
+	it("analyzes a tracked .gitignore-matching file on a cold process (primes the tracked index before the gate)", async () => {
+		const env = setupTestEnvironment("pi-lens-6401-cold-");
+		const flags = {
+			"no-ast-grep": true,
+			"no-opengrep": true,
+			"no-typos": true,
+		};
+		try {
+			initGitRepo(env.tmpDir);
+			const liveRel = "tests/test_tracked_live.py";
+			const live = createTempFile(
+				env.tmpDir,
+				liveRel,
+				"import missing_module\n\ndef test_live():\n    assert True\n",
+			);
+			commitFile(env.tmpDir, liveRel);
+			createTempFile(env.tmpDir, ".gitignore", "tests/test_*.py\n");
+			_resetTrackedFilesCacheForTests();
+
+			const result = await analyzeFile(live, env.tmpDir, {
+				flags,
+				record: false,
+			});
+			expect(result.ignored).toBeUndefined();
+			expect(
+				result.diagnostics.some(
+					(diagnostic) => diagnostic.rule === "Pyright:reportMissingImports",
+				),
+			).toBe(true);
 		} finally {
 			env.cleanup();
 		}

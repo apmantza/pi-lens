@@ -192,6 +192,31 @@ describe("pi-lens-analyze bin", { retry: 2 }, () => {
 		expect(header).toMatch(/0 blocking/);
 	}, 45_000);
 
+	it("prints the ignored result instead of a clean or not-checked report", async () => {
+		const ignoredDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-cli-ignored-"),
+		);
+		try {
+			const ignoredFile = path.join(ignoredDir, "ignored.ts");
+			fs.writeFileSync(ignoredFile, "export const x = 1;\n");
+			fs.writeFileSync(
+				path.join(ignoredDir, ".pi-lens.json"),
+				JSON.stringify({ ignore: ["ignored.ts"] }),
+			);
+			const { stdout, code } = await runBin([
+				`--file=${ignoredFile}`,
+				`--cwd=${ignoredDir}`,
+			]);
+			expect(code).toBe(0);
+			expect(stdout).toContain(
+				"ignored: ignored by project ignore config (not analyzed)",
+			);
+			expect(stdout).toContain("ignored.ts");
+		} finally {
+			removeTempDirSync(ignoredDir);
+		}
+	}, 45_000);
+
 	it("emits a PostToolUse JSON envelope with --hook", async () => {
 		const { stdout } = await runBin([
 			`--file=${smellyFile}`,

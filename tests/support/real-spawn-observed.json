@@ -666,6 +666,19 @@
       "execFile:getconf via tests/clients/lsp/workspace-diagnostics-warm-attach.test.ts:468"
     ]
   },
+  "clients/mcp/analyze.test.ts": {
+    "reason": "drives the production analyzeFile facade, which awaits the project ignore matcher's tracked-files index (git ls-files) before the ignore gate; the git lookup is production code under test and a mock would replace the matcher contract.",
+    "routes": [
+      "spawn:git via tests/clients/mcp/analyze.test.ts:151",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:200",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:224",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:248",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:261",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:281",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:310",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:323"
+    ]
+  },
   "clients/mcp/review.test.ts": {
     "reason": "starts real `node` child process(es) (spawn), called from the file itself (tests/clients/mcp/review.test.ts:98), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

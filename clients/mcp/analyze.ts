@@ -30,14 +30,18 @@ import {
 	recordedUnchecked,
 } from "../dispatch/types.js";
 import { detectFileKind } from "../file-kinds.js";
-import { isPathIgnoredByProject } from "../file-utils.js";
+import { getProjectIgnoreMatcher } from "../file-utils.js";
 import { getDiagnosticTracker } from "../diagnostic-tracker.js";
 import { getLSPService } from "../lsp/capabilities.js";
 import { PathKeyedMap } from "../path-keyed-map.js";
 import { normalizeMapKey, resolveHostToolPath } from "../path-utils.js";
 import { loadProjectSnapshot } from "../project-snapshot.js";
 import { buildOrUpdateGraph } from "../review-graph/service.js";
-import { classifyDiagnosticTier, recordDiagnostics } from "../widget-state.js";
+import {
+	classifyDiagnosticTier,
+	clearWidgetFile,
+	recordDiagnostics,
+} from "../widget-state.js";
 import {
 	deserializeWordIndex,
 	removeWordIndexDocumentAsync,
@@ -549,9 +553,14 @@ export async function analyzeFile(
 	// before dispatch. This pull surface asks the same project ignore matcher
 	// (never a second implementation) before warm-up or dispatch, and returns an
 	// explicit ignored result rather than an empty one a caller could read as
-	// clean.
-	if (isPathIgnoredByProject(absPath, cwd, false)) {
+	// clean. Prime the tracked-files set first (the pi walk surfaces' own
+	// `ensureTrackedIndex()` call) so a tracked file matching `.gitignore` is not
+	// wrongly skipped on a cold process.
+	const ignoreMatcher = getProjectIgnoreMatcher(cwd);
+	await ignoreMatcher.ensureTrackedIndex();
+	if (ignoreMatcher.isIgnored(absPath, false)) {
 		const reason = "ignored by project ignore config";
+		if (options.record !== false) clearWidgetFile(normalizeMapKey(absPath));
 		return {
 			filePath: absPath,
 			cwd,

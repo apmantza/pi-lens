@@ -2748,6 +2748,21 @@ export function getFileDiagnosticSummaries(): FileDiagnosticSummary[] {
  * chip counts — so a cache-only report can say how many findings a mark is
  * hiding instead of reading clean.
  */
+/**
+ * Drop one file's stored widget record so a path that became ignored stops
+ * contributing footer blockers and mode=all summaries. Returns true when a
+ * record was removed.
+ */
+export function clearWidgetFile(filePath: string): boolean {
+	const key = fileMapKey(filePath);
+	const rec = files.get(key);
+	if (!rec) return false;
+	files.delete(key);
+	renderedDependencyDriftFiles.delete(rec.filePath);
+	requestRender();
+	return true;
+}
+
 export function getSuppressedDiagnostics(filePath: string): WidgetDiagnostic[] {
 	const rec = files.get(fileMapKey(filePath));
 	const rows: WidgetDiagnostic[] = [];
