@@ -261,7 +261,7 @@ describe.each(scanners)("runReportScan through $name", (scanner) => {
 
 		expect(result.success).toBe(false);
 		expect(result.analyzed).toBeUndefined();
-		const reason = `${scanner.name} exited 3 with no report file: fatal: bad config`;
+		const reason = `${scanner.name} exited 3 with no report file: fatal: bad config [report-missing]`;
 		expect(result.summary).toBe(reason);
 		expect(result.findings).toEqual([]);
 		expect(failedScanRecord()).toMatchObject({
@@ -280,7 +280,7 @@ describe.each(scanners)("runReportScan through $name", (scanner) => {
 
 		expect(result.success).toBe(false);
 		expect(result.summary).toBe(
-			`${scanner.name} exited 3 with no report file: no stderr`,
+			`${scanner.name} exited 3 with no report file: no stderr [report-missing]`,
 		);
 		expect(failedScanRecord()).toMatchObject({ count: 1 });
 		expectReportDirRemoved();
