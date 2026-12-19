@@ -102,7 +102,7 @@ import type {
 } from "../types.js";
 import { cleanResult, findingsResult, hasEntries, skipped } from "../types.js";
 import { describeUnavailability } from "./utils/availability-policy.js";
-import { spawnTimedOut } from "./utils/spawn-outcome.js";
+import { classifyRunOutcome, spawnTimedOut } from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
 	readReport,
@@ -901,13 +901,20 @@ export async function runIacPass(options: {
 			),
 		];
 	}
-	const scanFailure = spawnFailureKind(scan);
-	// `trivy config` is not given `--exit-code`, so it exits 0 whenever it
-	// completed. ANY nonzero status is therefore a real error, with or without
-	// something on stdout — the earlier "nonzero AND no output" gate let a
-	// half-written report through as a completed pass.
-	if (scanFailure || scan.status !== 0) {
-		const why = scanFailure ?? `exit ${scan.status}`;
+	// `trivy config` is not given `--exit-code`, so its documented contract is
+	// exit 0 whenever it completed. The shared outcome owner classifies a spawn
+	// failure, signal or null status as did-not-run, and any nonzero status as a
+	// rejected invocation, with or without output on stdout.
+	const scanOutcome = classifyRunOutcome({
+		result: scan,
+		output: scan.stdout,
+		exitCodes: { ran: [] },
+	});
+	if (scanOutcome.kind !== "ran") {
+		const why =
+			scanOutcome.kind === "rejected-invocation"
+				? `rejected-invocation (exit ${scanOutcome.status})`
+				: scanOutcome.kind;
 		const detail = (scan.stderr || scan.error?.message || "no output").slice(
 			0,
 			200,
@@ -1069,7 +1076,14 @@ async function renderAndValidate(
 			});
 			return startupFailureResult(startupFailure, render);
 		}
-		if (render.status !== 0) {
+		const renderOutcome = classifyRunOutcome({
+			result: render,
+			output: renderOutput,
+		});
+		if (
+			renderOutcome.kind !== "ran" ||
+			(renderOutcome.kind === "ran" && renderOutcome.status !== 0)
+		) {
 			// Before blaming the chart: did helm reject OUR OWN command line? An old
 			// helm (v2 has no `helm template --output-dir`) or a wrapper shim exits
 			// non-zero on the invocation, which says nothing about the chart.
@@ -1085,6 +1099,17 @@ async function renderAndValidate(
 					"invocation_rejected",
 					`helm rejected pi-lens's own invocation (${ourFlag}); this is a helm/pi-lens compatibility problem, not a chart defect: ${renderOutput.trim().slice(0, 160)}`,
 				);
+			}
+			if (renderOutcome.kind === "did-not-run") {
+				logRenderPass(filePath, chartRoot, startedAt, {
+					outcome: "runner-failed",
+					failureKind: renderOutcome.kind,
+				});
+				const skipped = skipUnlessToolRan("helm-render", {
+					result: render,
+					output: renderOutput,
+				});
+				if (skipped) return skipped;
 			}
 			// A failed RENDER is a real diagnostic: the chart cannot be installed.
 			const diagnostics = parseHelmTemplateFailure(renderOutput, chartRoot);

@@ -62,11 +62,19 @@ release PR:
 `release.yml`'s `post-publish` job `needs: publish-npm`. It runs three cells,
 `post-publish · npm`, `· pnpm` and `· bun`, each with the latest pi
 (`@earendil-works/pi-coding-agent@latest`). A cell runs
-`scripts/post-publish-check.mjs`: it sets pi's `npmCommand` to the manager,
-runs pi's own installer, `pi install npm:pi-lens@<version>`, and passes only if
-`pi list` shows that exact spec, the installed `package.json` says that version,
-and `scripts/rpc-load-check.mjs` shows pi loading pi-lens through start, warm-up
-and a first turn. The matrix has no `exclude`: a skipped cell is not a green one.
+`scripts/post-publish-check.mjs`: it first polls
+`npm view pi-lens@<version> version` every 30 s for up to 30 min until npm
+serves that exact version (4.7.0's registry lag was 10 min, #6364), then sets
+pi's `npmCommand` to the manager, runs pi's own installer,
+`pi install npm:pi-lens@<version>`, and passes only if `pi list` shows that
+exact spec, the installed `package.json` says that version, and
+`scripts/rpc-load-check.mjs` shows pi loading pi-lens through start, warm-up
+and a first turn. A wait that reaches the cap reports its own `registry-timeout`
+outcome and skips the install; each poll is bounded to the remaining wait so the
+wait cannot overrun, and the job's 60-minute cap holds that wait and the three
+8-minute command bounds. An npm spawn error other than `ETIMEDOUT` stops the
+wait at once as `registry-error`, also without running the install. The matrix
+has no `exclude`: a skipped cell is not a green one.
 
 **Recurrence it covers:** a published artifact that does not load. The cells
 before the publish judge the commit and a tarball packed from it; the package
@@ -83,21 +91,28 @@ notifier job runs only on a red result and costs at most 1 minute.
 
 **On a red:** `post-publish-notify` opens one issue per version, titled
 `release: published pi-lens@<version> does not install and load`, labelled
-`priority:p1` and `area:installer`. The package is already on npm and cannot be
-republished, so the job cannot stop it, only name it.
+`priority:p1` and `area:installer`. The body names a `registry-timeout` as a
+registry timeout, not an install failure, from the outcome files the cells
+upload. The package is already on npm and cannot be republished, so the job
+cannot stop it, only name it.
 
 1. Open the run from the issue and read each red `post-publish` cell's log: its
-   four lines (`install`, `registered`, `version`, `pi-loads`) say which step
-   failed.
+   outcome lines (`registry-timeout`, `install`, `registered`, `version`,
+   `pi-loads`) say which step failed.
 2. Re-run only the red cells once. A cell that passes on the re-run was a
    registry or runner blip: close the issue and say so in it. Nothing retries a
    cell for you.
-3. A cell that stays red is a published artifact that users cannot load.
-   Reproduce it with `node scripts/post-publish-check.mjs --pm <npm|pnpm|bun>
-   --version <version> --pi <pi bin> --work <empty dir>`, and cut the fix as the
-   next patch release. Whether to `npm deprecate` the bad version meanwhile is
-   the maintainer's call.
-4. The issue is never closed by a later green run. Close it once the fix
+3. A cell whose install or load ran and stayed red is a published artifact that
+   users cannot load. Reproduce it with `node scripts/post-publish-check.mjs
+   --pm <npm|pnpm|bun> --version <version> --pi <pi bin> --work <empty dir>`,
+   and cut the fix as the next patch release. Whether to `npm deprecate` the bad
+   version meanwhile is the maintainer's call.
+4. A cell that stays red with `registry-timeout` or `registry-error` never ran
+   install or load, so installability is still unknown, not a proven unloadable
+   artifact. Confirm npm serves the version (`npm view pi-lens@<version>
+   version`) and re-run the cell once it does; only a repeated install or load
+   failure is the artifact case in step 3.
+5. The issue is never closed by a later green run. Close it once the fix
    release's own `post-publish` cells are green.
 
 A `workflow_dispatch` republish runs the job too; a dispatch from another

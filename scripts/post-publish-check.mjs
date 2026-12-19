@@ -14,12 +14,21 @@
  * and the registry does not resolve), and users run the published one.
  *
  * WHAT IT DOES
- * Pins one scratch home, writes pi's `npmCommand` for the package manager, and
- * runs `pi install npm:pi-lens@<version>`, pi's own installer, as
+ * First waits for npm to serve the exact version, then pins one scratch home,
+ * writes pi's `npmCommand` for the package manager, and runs
+ * `pi install npm:pi-lens@<version>`, pi's own installer, as
  * `install-smoke.yml`'s `pi-load` job does for whatever version is current.
- * Then it judges four outcomes. Every outcome must read PASS; one that was not
- * reached, or whose evidence is not in the known-good form, reads FAIL:
+ * The wait polls `npm view pi-lens@<version> version` every 30 s for up to
+ * 30 min; `POST_PUBLISH_REGISTRY_INTERVAL_MS` and
+ * `POST_PUBLISH_REGISTRY_TIMEOUT_MS` override both for tests. Each poll is
+ * bounded to the remaining wait, so the wait never exceeds its cap. A wait that
+ * times out reads `registry-timeout`, and an npm spawn error other than
+ * `ETIMEDOUT` stops it at once as `registry-error`; the install does not run in
+ * either case. Every outcome must read PASS; one that was not reached, or whose
+ * evidence is not in the known-good form, reads FAIL:
  *
+ *   registry-timeout  npm did not serve the version within the wait cap
+ *   registry-error    npm view could not run (for example, npm was not found)
  *   install     pi's installer exited 0
  *   registered  `pi list` lists exactly `npm:pi-lens@<version>`
  *   version     the installed package.json says `<version>`, so the install is
@@ -48,6 +57,16 @@ export const POST_PUBLISH_PMS = Object.freeze(["npm", "pnpm", "bun"]);
 /** A published version: `x.y.z` with an optional prerelease. No range, no tag, no path. */
 export const PUBLISHED_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
+/** How long a fresh publish may lag on the npm registry before the check gives up. */
+export const REGISTRY_WAIT_TIMEOUT_MS = 30 * 60 * 1000;
+
+/** How often the wait asks npm for the published version. */
+export const REGISTRY_POLL_INTERVAL_MS = 30 * 1000;
+
+/** Test overrides for the wait cap and poll interval. */
+export const REGISTRY_TIMEOUT_ENV = "POST_PUBLISH_REGISTRY_TIMEOUT_MS";
+export const REGISTRY_INTERVAL_ENV = "POST_PUBLISH_REGISTRY_INTERVAL_MS";
+
 const outcome = (name, ok, detail) => ({ name, ok, detail });
 const excerpt = (text) => {
 	const flat = String(text ?? "")
@@ -66,6 +85,82 @@ const tail = (r, n = 6) =>
 const failed = (r) =>
 	r.error ? String(r.error.message ?? r.error) : `exit ${r.status}`;
 
+function envMs(name, fallback) {
+	const raw = process.env[name];
+	if (raw === undefined || raw === "") return fallback;
+	const value = Number(raw);
+	return Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
+}
+
+const sleepSync = (ms) => {
+	if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+
+/**
+ * Poll npm until it serves exactly `version`, or the wait cap passes. Returns
+ * the wait record `judge` and `collectFacts` carry. Synchronous like the rest
+ * of this script; `sleep` runs only between absent answers.
+ */
+export function waitForRegistryVersion({
+	version,
+	run,
+	cwd,
+	env,
+	timeoutMs = envMs(REGISTRY_TIMEOUT_ENV, REGISTRY_WAIT_TIMEOUT_MS),
+	intervalMs = envMs(REGISTRY_INTERVAL_ENV, REGISTRY_POLL_INTERVAL_MS),
+	sleep = sleepSync,
+	now = Date.now,
+}) {
+	const started = now();
+	let polls = 0;
+	let last;
+	const lastDetail = () =>
+		last?.error ? String(last.error.message ?? last.error) : tail(last);
+	for (;;) {
+		const before = now() - started;
+		if (before >= timeoutMs) {
+			return {
+				status: "timeout",
+				polls,
+				waitedMs: before,
+				timeoutMs,
+				detail: last ? lastDetail() : "(no response)",
+			};
+		}
+		polls += 1;
+		last = run("npm", ["view", `pi-lens@${version}`, "version"], {
+			cwd,
+			env,
+			timeout: Math.max(1, timeoutMs - before),
+		});
+		const elapsed = now() - started;
+		if (last?.error && last.error.code !== "ETIMEDOUT") {
+			return {
+				status: "error",
+				polls,
+				waitedMs: elapsed,
+				detail: String(last.error.message ?? last.error),
+			};
+		}
+		if (elapsed >= timeoutMs) {
+			return {
+				status: "timeout",
+				polls,
+				waitedMs: elapsed,
+				timeoutMs,
+				detail: lastDetail(),
+			};
+		}
+		if (
+			!last?.error &&
+			last?.status === 0 &&
+			String(last.stdout ?? "").trim() === version
+		)
+			return { status: "available", polls, waitedMs: elapsed };
+		sleep(Math.min(intervalMs, timeoutMs - elapsed));
+	}
+}
+
 /** Does `pi list` print exactly the published spec on a line of its own? */
 export function listsPublishedSpec(output, version) {
 	const spec = `npm:pi-lens@${version}`;
@@ -80,6 +175,26 @@ export function listsPublishedSpec(output, version) {
  */
 export function judge(version, facts) {
 	const out = [];
+	const registryWait = facts?.registryWait;
+	if (registryWait?.status === "timeout") {
+		const pollWord = registryWait.polls === 1 ? "poll" : "polls";
+		out.push(
+			outcome(
+				"registry-timeout",
+				false,
+				`npm did not serve pi-lens@${version} within ${registryWait.timeoutMs} ms (${registryWait.polls} ${pollWord}): ${registryWait.detail ?? "(no response)"}`,
+			),
+		);
+	} else if (registryWait?.status === "error") {
+		const pollWord = registryWait.polls === 1 ? "poll" : "polls";
+		out.push(
+			outcome(
+				"registry-error",
+				false,
+				`npm view could not query pi-lens@${version} (${registryWait.polls} ${pollWord}): ${registryWait.detail ?? "(no response)"}`,
+			),
+		);
+	}
 	const reached = (step) => facts?.[step] !== undefined;
 	const notReached = (name, step) =>
 		outcome(name, false, `not reached: ${step} did not run`);
@@ -145,13 +260,13 @@ export function judge(version, facts) {
 	return out;
 }
 
-function defaultRun(command, args, { cwd, env } = {}) {
+export function defaultRun(command, args, { cwd, env, timeout } = {}) {
 	return spawnSync(command, args, {
 		cwd,
 		env: { ...process.env, ...env },
 		encoding: "utf8",
 		maxBuffer: 64 * 1024 * 1024,
-		timeout: 8 * 60 * 1000,
+		timeout: timeout ?? 8 * 60 * 1000,
 	});
 }
 
@@ -207,6 +322,14 @@ export function collectFacts({ pm, version, pi, work, run = defaultRun }) {
 		}
 	}
 
+	facts.registryWait = waitForRegistryVersion({
+		version,
+		run,
+		cwd: project,
+		env,
+	});
+	if (facts.registryWait.status !== "available") return facts;
+
 	facts.install = run(pi, ["install", `npm:pi-lens@${version}`], {
 		cwd: project,
 		env,
@@ -233,7 +356,7 @@ export function collectFacts({ pm, version, pi, work, run = defaultRun }) {
 const USAGE =
 	"usage: node scripts/post-publish-check.mjs --pm npm|pnpm|bun --version <x.y.z> --pi <pi bin> --work <empty dir>";
 
-export function main(argv = process.argv.slice(2)) {
+export function main(argv = process.argv.slice(2), run = defaultRun) {
 	const args = {};
 	for (let i = 0; i < argv.length; i += 2) {
 		if (!argv[i]?.startsWith("--") || argv[i + 1] === undefined) {
@@ -259,6 +382,7 @@ export function main(argv = process.argv.slice(2)) {
 		// command name is left to PATH.
 		pi: /[\\/]/.test(args.pi) ? path.resolve(args.pi) : args.pi,
 		work: args.work,
+		run,
 	});
 	if (facts.install) {
 		console.log(`--- pi install npm:pi-lens@${args.version} (${args.pm}) ---`);
@@ -275,6 +399,21 @@ export function main(argv = process.argv.slice(2)) {
 		);
 	}
 	const ok = results.every((r) => r.ok);
+	let outcomeName = ok ? "pass" : "failure";
+	if (results.some((r) => r.name === "registry-timeout" && !r.ok))
+		outcomeName = "registry-timeout";
+	else if (results.some((r) => r.name === "registry-error" && !r.ok))
+		outcomeName = "registry-error";
+	try {
+		fs.writeFileSync(
+			path.join(path.resolve(args.work), "post-publish-outcome.json"),
+			`${JSON.stringify({ pm: args.pm, version: args.version, outcome: outcomeName })}\n`,
+		);
+	} catch (error) {
+		console.error(
+			`[post-publish-check] outcome file not written: ${excerpt(error?.message ?? error)}`,
+		);
+	}
 	console.log(
 		`\npost-publish-check: ${args.pm} pi-lens@${args.version} ${ok ? "PASS" : "FAIL"}`,
 	);

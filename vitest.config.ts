@@ -554,6 +554,8 @@ export const realHarnessInclude = [
 	// session reaps: real pi children, a stubborn server, a second session.
 	"tests/real-harness/lsp-host-exit-5699.test.ts",
 	"tests/real-harness/runner-host-exit-5703.test.ts",
+	// #6358 slice 1: idle startup must start no package-manager discovery.
+	"tests/real-harness/startup-idle-manager-probes-6358.test.ts",
 ];
 
 // #1920: files that assert REAL wall-clock elapsed-time budgets (Date.now()

@@ -3234,29 +3234,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 					if (lensWidgetVisible) {
 						mountLensWidget(ctx.ui, readExtensionMode(ctx));
 					}
-
-					// #5261: head start for the global-bin-dir lookup that the first
-					// dispatch's tool resolution would otherwise wait on. Last in the
-					// handler and deferred to the next event-loop turn: the lookup's
-					// first `which` spawn costs about 11 ms of synchronous work, and
-					// run inside the handler it counted toward `session_start`. After
-					// the session reset, so the memo it fills is this session's. A
-					// dispatch that arrives first starts the same single-flight lookup
-					// itself and the prime joins it. A `--no-lens` session dispatches
-					// nothing and skips it.
-					if (lensEnabled) {
-						setImmediate(() => {
-							void import("./clients/package-manager.js")
-								.then((packageManager) => packageManager.primeGlobalBinDirs())
-								.catch((err) =>
-									logExtension({
-										subsystem: "dispatch",
-										level: "warn",
-										message: `global bin dir prime failed: ${err}`,
-									}),
-								);
-						});
-					}
 				} catch (sessionErr) {
 					// The stale-ctx class has ONE classifier and one record, in
 					// clients/session-event-guard.ts. Rethrow so the wrapper around
@@ -3853,14 +3830,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 					}),
 				getStoredLineHashes: (candidate) =>
 					storedLineHashesFor(settleGuard, candidate),
+				projectRoot: cwd,
 				// Merge of #2449 into #2450: #2449 wrote this gate as the
 				// hand-spelled `isPathIgnoredByProject` + `isExternalOrVendorFile`
 				// pair, which is the duplication #2450's review round 2 (F4)
 				// consolidated into `isRecordableProjectPath`. Routed through the
 				// helper so the settled sweep, the read bridge, the mutation
 				// bridge and the direct LSP path all ask ONE question.
-				isRecordable: (candidate) =>
-					isRecordableProjectPath(candidate, runtime.projectRoot),
+				isRecordable: (candidate) => isRecordableProjectPath(candidate, cwd),
 				signal: ctx?.signal,
 				dbg,
 			});

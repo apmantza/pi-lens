@@ -48,12 +48,15 @@ CONSTANTS
                      \* after that fence's didChange (measured: yaml, intelephense). FALSE
                      \* lets it publish the new content first (docker-langserver).
     MaxPubs,         \* bound on server publishes
-    Backlog,         \* #6230 PUBLISH_VERSION: a version-less publication answers the
-                     \* latest send only when the send backlog attributes it
-                     \* (noteStoredPublication, diagnostic-evidence.ts): it brings the
-                     \* backlog to zero, or the fence's reply proved the server read
-                     \* every send (noteSendsRead). An empty answer it does not
-                     \* attribute is no answer (readStoredAnswer); a finding stands.
+    Backlog,         \* #6230 PUBLISH_VERSION: a version-less publication pairs
+                     \* to the send ordinal current when it arrives
+                     \* (recordPublicationReceipt, diagnostic-evidence.ts). A
+                     \* stored version-less answer whose paired send is no longer
+                     \* the latest send reads unattributed (readStoredAnswer); an
+                     \* unattributed empty answer is no answer, and an
+                     \* unattributed finding is listed but stands no wait (L2).
+                     \* Declared ambiguous/lapsed marks also keep a receipt
+                     \* unattributed; this family models no declared deviation.
     PreOwed,         \* the answer to content 0 was still owed when the touch sent
                      \* content 1 (a burst of two edits)
     OncePerRead,     \* the server publishes once per content it reads, in order
@@ -68,8 +71,8 @@ CONSTANTS
 (*   | "noVersionStale" (isVersionStale always false)                      *)
 (*   | "noGuards" (both of the above) | "fenceLate" (the fence is sent and *)
 (*   armed after the didChange send resolves, not in the same tick)        *)
-(*   | "readThroughAtSend" (the send itself, not the fence's reply, marks *)
-(*   every send read)                                                      *)
+(*   | "findingSettles" (an unattributed finding settles a wait, the      *)
+(*   pre-L2 reading, for MutBacklogFindingSettles)                         *)
 
 NONE == -1          \* "no version": undefined in the code
 
@@ -92,19 +95,17 @@ VARIABLES
     how,        \* how the wait resolved: "none" | "settled" | "timeout"
     result,     \* the cache entry touchFile read: [has, cv, ne]
     sentC,      \* sends counted for the path (publicationCountsForPath.sent)
-    pubC,       \* publications counted (stored or dropped), less those credited
-    multi,      \* answerableSends.hashes held more than one content at the send
-    unattr,     \* answerableSends.unattributed for the stored publication
-    readThru,   \* answerableSends.readThrough: the fence replied after the last send
+    pair,       \* send ordinal the stored version-less answer paired with at
+                \* receipt (NONE: no stored version-less answer)
     unpub       \* OncePerRead: contents the server read and has not published for
 
 vars == <<phase, baseline, cliVer, cache, docVerRec, stamp, gctr, timer,
           fencing, wire, srvVer, srvPrev, pubs, npubs, w, how, result,
-          sentC, pubC, multi, unattr, readThru, unpub>>
-backlogVars == <<sentC, pubC, multi, unattr, readThru, unpub>>
+          sentC, pair, unpub>>
+backlogVars == <<sentC, pair, unpub>>
 
 Empty == [has |-> FALSE, cv |-> NONE, ne |-> FALSE]
-NoTimer == [on |-> FALSE, cv |-> NONE, dv |-> NONE, ne |-> FALSE]
+NoTimer == [on |-> FALSE, cv |-> NONE, dv |-> NONE, ne |-> FALSE, pair |-> NONE]
 
 Init ==
     /\ phase = "start"
@@ -125,10 +126,7 @@ Init ==
     /\ how = "none"
     /\ result = Empty
     /\ sentC = 1
-    /\ pubC = IF PreOwed THEN 0 ELSE 1
-    /\ multi = FALSE
-    /\ unattr = FALSE
-    /\ readThru = FALSE
+    /\ pair = NONE
     /\ unpub = IF OncePerRead /\ PreOwed THEN << 0 >> ELSE << >>
 
 -----------------------------------------------------------------------------
@@ -153,15 +151,15 @@ ClearVars == /\ cache' = Empty
              /\ docVerRec' = NONE
              /\ stamp' = 0
 
-\* #6230: the stored publication is unattributed (noteStoredPublication):
-\* version-less, more than one content sent since the backlog was last zero,
-\* something still owed after counting it, and no fence reply since the send.
-\* `n` is the publication count with this one.
-Unattributed(p, n) == Backlog /\ p.dv = NONE /\ multi /\ sentC - n > 0 /\ ~readThru
+\* #6230 PUBLISH_VERSION (arrival-ordinal rule): a version-less publication
+\* pairs to the send ordinal current when it arrived. The stored answer reads
+\* unattributed once a newer send exists (pushBindingOf, readStoredAnswer).
+Unattributed == Backlog /\ pair # NONE /\ pair # sentC
 
-\* The stored answer stands (readStoredAnswer): a finding always (I1); an
-\* empty one unless PUBLISH_VERSION refuses it.
-Stands(ne, un) == ne \/ ~un
+\* The stored answer settles a wait (readStoredAnswer, #6230 L2): a finding
+\* stays listed (I1), but neither a finding nor an empty version-less answer
+\* settles while its send binding is unattributed.
+Stands(ne, un) == ~un \/ (Mutant = "findingSettles" /\ ne)
 
 \* Store + emit (client.ts, setupIncomingHandlers): cache the publish, record its version
 \* (only when it carries one), bump the stamp, and run the waiter's
@@ -170,10 +168,11 @@ Stands(ne, un) == ne \/ ~un
 \* Backlog an answer that does not stand disarms it: the code's quiet timer
 \* re-checks the stored answer when it fires (`answerStored`). A fence reply
 \* since the send settles the backlog (`presumedLost` takes what is owed).
-Store(p) ==
-    LET rec == IF p.dv # NONE THEN p.dv ELSE docVerRec
+Store(p, pPair) ==
+    LET rec == IF p.dv # NONE THEN p.dv ELSE NONE
         st  == gctr + 1
-        un  == Unattributed(p, pubC + 1)
+        pr  == IF p.dv = NONE THEN pPair ELSE NONE
+        un  == Backlog /\ p.dv = NONE /\ pPair # sentC
         ok  == FreshAt(st) /\ ~StaleAt(rec) /\ Stands(p.ne, un)
     IN /\ cache' = [has |-> TRUE, cv |-> p.cv, ne |-> p.ne]
        /\ docVerRec' = rec
@@ -181,13 +180,7 @@ Store(p) ==
        /\ stamp' = st
        /\ w' = IF w \in {"listen", "armed"} /\ ok THEN "armed"
                 ELSE IF Backlog /\ w = "armed" THEN "listen" ELSE w
-       /\ unattr' = un
-       /\ pubC' = IF Backlog /\ p.dv = NONE /\ readThru THEN sentC ELSE pubC + 1
-       /\ readThru' = IF p.dv = NONE THEN FALSE ELSE readThru
-
-\* A publication answered a send but is not stored (superseded, fence-dropped,
-\* or a pending receipt replaced or cleared): it still counts.
-Count == pubC' = pubC + 1
+       /\ pair' = pr
 
 -----------------------------------------------------------------------------
 \* Touch A.
@@ -212,13 +205,9 @@ RunnerStart ==
     /\ IF Preserve \/ Mutant = "noClear"
          THEN UNCHANGED <<cache, timer, docVerRec, stamp>>
          ELSE ClearVars
-    \* noteAnswerableSend: the hashes start over when nothing was owed; a
-    \* pending receipt the clear cancels still counts (dropPendingReceipt).
+    \* noteAnswerableSend: the send moves the path's send ordinal.
     /\ sentC' = sentC + 1
-    /\ multi' = (sentC - pubC > 0)
-    /\ readThru' = (Mutant = "readThroughAtSend")
-    /\ pubC' = IF ~(Preserve \/ Mutant = "noClear") /\ timer.on THEN pubC + 1 ELSE pubC
-    /\ UNCHANGED <<unattr, unpub>>
+    /\ UNCHANGED <<pair, unpub>>
     /\ IF Fence /\ Mutant # "fenceLate"
          THEN /\ wire' = wire \o << [k |-> "change", v |-> 1], [k |-> "fence", v |-> NONE] >>
               /\ fencing' = TRUE
@@ -242,13 +231,13 @@ RunnerFinish ==
 -----------------------------------------------------------------------------
 \* The waiter: A after its notify, or the skipped touch B after A's markTouched.
 
-\* storedAnswerSettles (client.ts, #6013): a non-empty stored answer, or an
-\* empty one whose publish named a version (diagnosticDocVersions has the
-\* path) for a wait that sent a version (`minVersion`, so MinV # NONE). An
-\* unversioned empty answer cannot say which content it is for, and a wait
-\* with no baseline cannot say the version is the current one's (a dependency
+\* storedAnswerSettles / readStoredAnswer (#6013, #6230): a non-empty stored
+\* answer, an attributed version-less answer (Backlog), or an empty one whose
+\* publish named a version (diagnosticDocVersions has the path) for a wait
+\* that sent a version (`minVersion`, so MinV # NONE). A wait with no baseline
+\* cannot say a versioned empty answer is the current one's (a dependency
 \* change does not move it; `DependencyAnswer.tla`, mutant "versionClause").
-StoredAnswer == cache.has /\ (cache.ne \/ (MinV # NONE /\ docVerRec # NONE /\ ~unattr))
+StoredAnswer == cache.has /\ ~Unattributed /\ (cache.ne \/ (Backlog /\ pair # NONE) \/ (MinV # NONE /\ docVerRec # NONE))
 
 \* clientWaitForDiagnostics entry: the early return, or register the
 \* listener, in one synchronous tick (client.ts, clientWaitForDiagnostics).
@@ -312,7 +301,7 @@ ServerRead ==
     /\ wire' = Tail(wire)
     /\ UNCHANGED <<phase, baseline, cliVer, cache, docVerRec, stamp, gctr, timer,
                    fencing, npubs, w, how, result>>
-    /\ UNCHANGED <<sentC, pubC, multi, unattr, readThru>>
+    /\ UNCHANGED <<sentC, pair>>
 
 ServerPublish ==
     /\ npubs < MaxPubs
@@ -329,7 +318,7 @@ ServerPublish ==
     /\ IF OncePerRead THEN unpub' = Tail(unpub) ELSE UNCHANGED unpub
     /\ UNCHANGED <<phase, baseline, cliVer, cache, docVerRec, stamp, gctr, timer,
                    fencing, wire, srvVer, srvPrev, w, how, result>>
-    /\ UNCHANGED <<sentC, pubC, multi, unattr, readThru>>
+    /\ UNCHANGED <<sentC, pair>>
 
 -----------------------------------------------------------------------------
 \* The publishDiagnostics handler (client.ts).
@@ -340,37 +329,30 @@ ClientReceive ==
     /\ LET p == Head(pubs) IN
        IF p.k = "fenceReply"
          THEN /\ fencing' = FALSE
-              /\ UNCHANGED <<cache, docVerRec, stamp, gctr, timer, w, pubC, unattr>>
-              \* #6230 noteSendsRead: the server has read every send.
-              /\ readThru' = Backlog
+              /\ UNCHANGED <<cache, docVerRec, stamp, gctr, timer, w, pair>>
        ELSE IF Fence /\ fencing /\ p.dv = NONE
-         THEN /\ UNCHANGED <<fencing, cache, docVerRec, stamp, gctr, timer, w,
-                             unattr, readThru>>   \* fix: dropped
-              /\ Count
+         THEN /\ UNCHANGED <<fencing, cache, docVerRec, stamp, gctr, timer, w, pair>>   \* fix: dropped
        ELSE IF SeedFirstPush /\ ~cache.has
          THEN /\ IF Superseded(p.dv)
-                   THEN /\ UNCHANGED <<cache, docVerRec, stamp, gctr, w, unattr, readThru>>
-                        /\ Count
-                   ELSE Store(p)
+                   THEN /\ UNCHANGED <<cache, docVerRec, stamp, gctr, w, pair>>
+                   ELSE Store(p, IF p.dv = NONE THEN sentC ELSE NONE)
               /\ UNCHANGED <<fencing, timer>>
-         ELSE /\ timer' = [on |-> TRUE, cv |-> p.cv, dv |-> p.dv, ne |-> p.ne]
-              /\ UNCHANGED <<fencing, cache, docVerRec, stamp, gctr, w, unattr, readThru>>
-              \* a replaced pending receipt still counts (dropPendingReceipt)
-              /\ pubC' = IF timer.on THEN pubC + 1 ELSE pubC
+         ELSE /\ timer' = [on |-> TRUE, cv |-> p.cv, dv |-> p.dv, ne |-> p.ne,
+                           pair |-> IF p.dv = NONE THEN sentC ELSE NONE]
+              /\ UNCHANGED <<fencing, cache, docVerRec, stamp, gctr, w, pair>>
     /\ UNCHANGED <<phase, baseline, cliVer, wire, srvVer, srvPrev, npubs, how, result>>
-    /\ UNCHANGED <<sentC, multi, unpub>>
+    /\ UNCHANGED <<sentC, unpub>>
 
 \* The handler's debounce timer fires and re-checks isSupersededPush.
 TimerFire ==
     /\ timer.on
     /\ timer' = NoTimer
     /\ IF Superseded(timer.dv)
-         THEN /\ UNCHANGED <<cache, docVerRec, stamp, gctr, w, unattr, readThru>>
-              /\ Count
-         ELSE Store(timer)
+         THEN /\ UNCHANGED <<cache, docVerRec, stamp, gctr, w, pair>>
+         ELSE Store(timer, timer.pair)
     /\ UNCHANGED <<phase, baseline, cliVer, fencing, wire, srvVer, srvPrev, pubs,
                    npubs, how, result>>
-    /\ UNCHANGED <<sentC, multi, unpub>>
+    /\ UNCHANGED <<sentC, unpub>>
 
 Next == Baseline \/ RunnerStart \/ RunnerFinish \/ WaitStart \/ WaitSettle
         \/ WaitTimeout \/ Read \/ ServerRead \/ ServerPublish \/ ClientReceive
@@ -397,6 +379,11 @@ NoFreshDropped == ~(Fence /\ fencing /\ pubs # << >> /\ Head(pubs).k = "pub"
 \* for older content. A finding for older content may settle it: findings
 \* stand (I1), so FreshResult does not hold where Backlog is the only guard.
 FreshClean == (w = "read" /\ how = "settled" /\ result.has /\ ~result.ne)
+                  => result.cv >= 1
+
+\* #6230 L2: an unattributed finding is listed but settles no wait, so a
+\* settled finding was computed for the touch's content or newer.
+FreshFinding == (w = "read" /\ how = "settled" /\ result.has /\ result.ne)
                   => result.cv >= 1
 
 \* Witness: no wait settles on an empty answer. Violated where the fence's

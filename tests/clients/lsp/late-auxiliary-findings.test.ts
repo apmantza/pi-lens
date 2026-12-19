@@ -16,12 +16,14 @@
  *      extends the window (`PI_LENS_LATE_AUX_REARM_TTL_MS`-tunable); past
  *      the TTL or with a dead client the pair drops.
  */
+// flake-shape: service-double — the external opengrep process publishes scripted out-of-order receipts; its evidence, service reader, and drain remain real.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
 
 const readCachedDiagnosticsForServers = vi.hoisted(() => vi.fn());
+const recoverUnattributedAnswer = vi.hoisted(() => vi.fn());
 const observeLateAuxiliaryAnswer = vi.hoisted(() => vi.fn());
 // Only `getLSPService` crosses this seam in handleTurnEnd's import graph; the
 // double still carries the full surface so a method this path grows later
@@ -58,6 +60,7 @@ import {
 	isAuxBacklogPublished,
 	markPendingAuxiliaryCoverage,
 	MAX_LATE_AUX_REARMS,
+	peekPendingLatePrimaryCoverage,
 	pendingAuxiliaryCoverageSize,
 	readLateAuxRearmTtlMs,
 	resetPendingAuxiliaryCoverage,
@@ -72,6 +75,18 @@ import {
 	type LSPDiagnostic,
 } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { LSPService } from "../../../clients/lsp/index.js";
+import { answerBacklogForPath } from "../../../clients/lsp/diagnostic-evidence.js";
+import {
+	_setServersForFileForTests,
+	getServersForFileWithConfig,
+	resetLSPConfigStateForTests,
+} from "../../../clients/lsp/config.js";
+import {
+	flushLatencyLog,
+	getLatencyLogPath,
+} from "../../../clients/latency-logger.js";
+import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import { getStrategy } from "../../../clients/lsp/wait-policy/strategies.js";
 import { pathToFileURL } from "node:url";
 import { createMockState } from "./mock-client-state.js";
@@ -170,9 +185,11 @@ function lateAuxRecord(): any | undefined {
 beforeEach(async () => {
 	await installLspServiceDouble({
 		readCachedDiagnosticsForServers,
+		recoverUnattributedAnswer,
 		observeLateAuxiliaryAnswer,
 	});
 	readCachedDiagnosticsForServers.mockReset();
+	recoverUnattributedAnswer.mockReset();
 	observeLateAuxiliaryAnswer.mockReset();
 	observeLateAuxiliaryAnswer.mockResolvedValue(undefined);
 	logLatency.mockClear();
@@ -1166,8 +1183,12 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			]);
 	}
 
-	function armOpengrep(root: string, serverId = "opengrep") {
-		const state = createMockState({ serverId, root });
+	function armOpengrep(
+		root: string,
+		serverId = "opengrep",
+		stateOverrides?: Partial<LSPClientState>,
+	) {
+		const state = createMockState({ serverId, root, ...stateOverrides });
 		setupIncomingHandlers(state, {});
 		const calls = vi.mocked(state.connection.onNotification).mock
 			.calls as unknown as Array<[string, (params: unknown) => void]>;
@@ -1272,7 +1293,8 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			expect(counts(file)).toEqual({ sent: 1, published: 0 });
 
 			scanner.receive(file, [diag(0, "received")]);
-			expect(counts(file)).toEqual({ sent: 1, published: 0 });
+			// #6230 L2: a publication is credited at receipt, not at store time.
+			expect(counts(file)).toEqual({ sent: 1, published: 1 });
 			vi.advanceTimersByTime(300);
 			expect(counts(file)).toEqual({ sent: 1, published: 1 });
 			// #3482 r1 F1: a surplus while nothing is outstanding (opengrep's
@@ -1289,9 +1311,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			scanner.receive(file, [diag(0, "at close")]);
 			await closeDocument(scanner.state, file);
 			expect(counts(file)).toEqual({ sent: 2, published: 2 });
-			expect(scanner.state.evidence.publicationStoreCountsByPath.has(key)).toBe(
-				true,
-			);
+			expect(scanner.state.evidence.sendLedgers.has(key)).toBe(true);
 
 			// The didChange fallback open starts a lifetime too.
 			scanner.receive(other, []);
@@ -1310,6 +1330,8 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 		content: string,
 		notifiedAtMs: number,
 		saved = false,
+		role?: "auxiliary" | "primary",
+		sessionId?: string,
 	): Promise<void> {
 		writeAt(file, content, notifiedAtMs);
 		await handleNotifyOpen(
@@ -1330,11 +1352,735 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			undefined,
 			undefined,
 			captureAuxPublicationBacklog(scanner.client, file),
+			role,
+			sessionId,
 		);
+	}
+
+	async function wireRealClient(
+		service: LSPService,
+		scanner: ReturnType<typeof armOpengrep>,
+		file: string,
+		server: ReturnType<typeof getServersForFileWithConfig>[number],
+	): Promise<void> {
+		const root = await (
+			service as unknown as {
+				clientRegistry: {
+					resolveServerRoot: (
+						serverDef: typeof server,
+						target: string,
+					) => Promise<string | undefined>;
+				};
+			}
+		).clientRegistry.resolveServerRoot(server, file);
+		expect(root).toBeDefined();
+		const key = `${server.id}:${normalizeMapKey(root as string)}`;
+		const fileKey = normalizeMapKey(file);
+		const client = {
+			...scanner.client,
+			notify: {
+				open: (
+					target: string,
+					content: string,
+					languageId: string,
+					preserve: boolean,
+					silent: boolean,
+					saved: boolean,
+					readStamp: number,
+				) =>
+					handleNotifyOpen(
+						scanner.state,
+						target,
+						content,
+						languageId,
+						preserve,
+						silent,
+						saved,
+						readStamp,
+					),
+			},
+			isAlive: () => true,
+			getAllDiagnostics: () =>
+				new Map([
+					[
+						fileKey,
+						{
+							diags: scanner.state.evidence.pushDiagnostics.get(fileKey) ?? [],
+							ts: scanner.state.evidence.pushDiagnosticTimestamps.get(fileKey),
+						},
+					],
+				]),
+			getAnswerBacklogForPath: (target: string) =>
+				answerBacklogForPath(scanner.state, normalizeMapKey(target)),
+		};
+		(
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state.clients.set(key, client);
 	}
 
 	const V1 = `${Array.from({ length: 20 }, (_, i) => `const a${i} = ${i};`).join("\n")}\n`;
 	const V2 = "export const v = 2;\n";
+
+	it("6369: collects latest opengrep content after out-of-order versionless answers", async () => {
+		// Recurrence #6369: the old cachedFrom fixture bypasses the service's
+		// unattributed-answer gate, masking answered:0 in the real turn-end drain.
+		const env = setupTestEnvironment("pi-lens-late-aux-6369-");
+		const previousTestMode = process.env.PI_LENS_TEST_MODE;
+		process.env.PI_LENS_TEST_MODE = "0";
+		const service = new LSPService(undefined, env.tmpDir);
+		try {
+			const sessionId = "late-aux-6369";
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "scanned.ts");
+			const key = normalizeMapKey(file);
+			const scanner = armOpengrep(env.tmpDir);
+			// The process double exposes the real handler's evidence and answer
+			// ledger. The service and turn-end admission decisions run unchanged.
+			const serverDef = getServersForFileWithConfig(file).find(
+				(entry) => entry.id === "opengrep",
+			);
+			expect(serverDef).toBeDefined();
+			await wireRealClient(service, scanner, file, serverDef!);
+			readCachedDiagnosticsForServers.mockImplementation(
+				service.readCachedDiagnosticsForServers.bind(service),
+			);
+			recoverUnattributedAnswer.mockImplementation(
+				service.recoverUnattributedAnswer.bind(service),
+			);
+			await touchAndMark(scanner, file, V1, Date.now() - 20_000);
+			await touchAndMark(scanner, file, V2, Date.now() - 10_000);
+			// Both real receipts arrive without a version, newest scan first.
+			scanner.publish(file, [diag(0, "6369 current finding")]);
+			scanner.publish(file, [diag(11, "6369 superseded finding")]);
+			expect(publicationCountsForPath(scanner.state, key)).toEqual({
+				sent: 2,
+				published: 2,
+			});
+			expect(answerBacklogForPath(scanner.state, key)).toEqual({
+				owedSends: 0,
+				unattributed: true,
+				recoveryOwed: true,
+			});
+			expect(
+				await service.readCachedDiagnosticsForServers(
+					file,
+					new Set(["opengrep"]),
+				),
+			).toEqual(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							publishedAt: undefined,
+							progressActive: false,
+							publishPending: false,
+							answerRecoveryOwed: true,
+						},
+					],
+				]),
+			);
+			await flushLatencyLog();
+			const latencyLog = getLatencyLogPath();
+			const logStart = fs.existsSync(latencyLog)
+				? fs.statSync(latencyLog).size
+				: 0;
+			const first = await turnEnd(
+				runtime,
+				cacheManager,
+				env.tmpDir,
+				sessionId,
+				file,
+			);
+			expect(first.metadata).toMatchObject({
+				delivered: 0,
+				answered: 0,
+				backlogPending: 0,
+				rearmed: 1,
+				recovered: 1,
+			});
+			expect(first.content).not.toContain("6369 superseded finding");
+			// The redesigned collector must re-send the latest content after
+			// discarding the ambiguous burst; merely waiting cannot recover it.
+			// A non-blocking drain cannot deliver until that new scan answers.
+			expect(publicationCountsForPath(scanner.state, key).sent).toBe(3);
+			await flushLatencyLog();
+			const sink = readNdjsonRows<{
+				phase?: string;
+				metadata?: Record<string, unknown>;
+			}>(latencyLog, logStart);
+			expect(sink.skipped).toBe(0);
+			expect(
+				sink.rows.filter((row) => row.phase === "lsp_aux_pair_recovery"),
+			).toEqual([
+				expect.objectContaining({
+					phase: "lsp_aux_pair_recovery",
+					metadata: { serverId: "opengrep", sent: true },
+				}),
+			]);
+			scanner.publish(file, [diag(0, "6369 recovered current finding")]);
+			const delivered = await turnEnd(
+				runtime,
+				cacheManager,
+				env.tmpDir,
+				sessionId,
+				file,
+			);
+			expect(delivered.content).toContain("6369 recovered current finding");
+			expect(delivered.content).not.toContain("6369 superseded finding");
+			expect(recoverUnattributedAnswer).toHaveBeenCalledTimes(1);
+		} finally {
+			if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
+			else process.env.PI_LENS_TEST_MODE = previousTestMode;
+			// No child was spawned; remove the process double before teardown.
+			(
+				service as unknown as { state: { clients: Map<string, unknown> } }
+			).state.clients.clear();
+			await service.shutdown();
+			env.cleanup();
+		}
+	});
+
+	it("6369: recovery uses the content read stamp so newer content stays", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-readstamp-");
+		const previousTestMode = process.env.PI_LENS_TEST_MODE;
+		process.env.PI_LENS_TEST_MODE = "0";
+		const service = new LSPService(undefined, env.tmpDir);
+		try {
+			const sessionId = "late-aux-readstamp";
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "stamped.ts");
+			const key = normalizeMapKey(file);
+			const scanner = armOpengrep(env.tmpDir);
+			const serverDef = getServersForFileWithConfig(file).find(
+				(entry) => entry.id === "opengrep",
+			);
+			expect(serverDef).toBeDefined();
+			await wireRealClient(service, scanner, file, serverDef!);
+			readCachedDiagnosticsForServers.mockImplementation(
+				service.readCachedDiagnosticsForServers.bind(service),
+			);
+			recoverUnattributedAnswer.mockImplementation(
+				service.recoverUnattributedAnswer.bind(service),
+			);
+			const registry = (
+				service as unknown as {
+					clientRegistry: {
+						resolveServerRoot: (
+							server: typeof serverDef,
+							target: string,
+						) => Promise<string | undefined>;
+					};
+				}
+			).clientRegistry;
+			const realResolve = registry.resolveServerRoot.bind(registry);
+			let resolveCalls = 0;
+			let enteredRecovery!: () => void;
+			const atRecovery = new Promise<void>((resolve) => {
+				enteredRecovery = resolve;
+			});
+			let releaseRecovery!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				releaseRecovery = resolve;
+			});
+			registry.resolveServerRoot = async (server, target) => {
+				const root = await realResolve(server, target);
+				resolveCalls += 1;
+				if (resolveCalls === 2) {
+					enteredRecovery();
+					await gate;
+				}
+				return root;
+			};
+			await touchAndMark(scanner, file, V1, Date.now() - 20_000);
+			await touchAndMark(scanner, file, V2, Date.now() - 10_000);
+			scanner.publish(file, [diag(0, "6369 current finding")]);
+			scanner.publish(file, [diag(11, "6369 superseded finding")]);
+			expect(answerBacklogForPath(scanner.state, key)).toEqual({
+				owedSends: 0,
+				unattributed: true,
+				recoveryOwed: true,
+			});
+			vi.mocked(scanner.state.connection.sendNotification).mockClear();
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				sessionId,
+			);
+			const draining = handleTurnEnd(
+				makeDeps(runtime, cacheManager, env.tmpDir),
+			);
+			await atRecovery;
+			const V3 = "export const v = 3;\n";
+			writeAt(file, V3, Date.now());
+			const newerReadStamp = performance.now();
+			await handleNotifyOpen(
+				scanner.state,
+				file,
+				V3,
+				"ts",
+				false,
+				true,
+				false,
+				newerReadStamp,
+			);
+			releaseRecovery();
+			await draining;
+			expect(publicationCountsForPath(scanner.state, key).sent).toBe(3);
+			expect(scanner.state.sentReadStamps.get(key)).toBe(newerReadStamp);
+		} finally {
+			if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
+			else process.env.PI_LENS_TEST_MODE = previousTestMode;
+			(
+				service as unknown as { state: { clients: Map<string, unknown> } }
+			).state.clients.clear();
+			await service.shutdown();
+			env.cleanup();
+		}
+	});
+
+	it("6369: a recovery rejection settles each pair and continues the rest", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-recover-fail-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-recover-fail" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const first = path.join(env.tmpDir, "src", "first.ts");
+			const second = path.join(env.tmpDir, "src", "second.ts");
+			registerEdit(env, "late-recover-fail", cacheManager, first);
+			registerEdit(env, "late-recover-fail", cacheManager, second);
+			markPendingAuxiliaryCoverage(first, ["opengrep"], Date.now() - 1000);
+			markPendingAuxiliaryCoverage(second, ["opengrep"], Date.now() - 1000);
+			readCachedDiagnosticsForServers.mockResolvedValue(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							publishedAt: undefined,
+							answerRecoveryOwed: true,
+						},
+					],
+				]),
+			);
+			recoverUnattributedAnswer.mockRejectedValue(
+				new Error("non-stream notification send failed"),
+			);
+			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
+			expect(recoverUnattributedAnswer).toHaveBeenCalledTimes(2);
+			expect(pendingAuxiliaryCoverageSize()).toBe(2);
+			expect(lateAuxRecord()?.metadata).toMatchObject({
+				recovered: 0,
+				recoveryFailed: 2,
+				rearmed: 2,
+			});
+			expect(
+				getDegradationSummary().find(
+					(entry) => entry.kind === "late-auxiliary-recovery-failed",
+				)?.count,
+			).toBe(2);
+			expect(
+				drainPendingAuxiliaryCoverage()
+					.map((pair) => pair.filePath)
+					.sort(),
+			).toEqual([first, second].sort());
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("6369: a wedged recovery stops at the drain deadline and settles every pair", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-recover-deadline-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-recover-deadline" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const first = path.join(env.tmpDir, "src", "d1.ts");
+			const second = path.join(env.tmpDir, "src", "d2.ts");
+			registerEdit(env, "late-recover-deadline", cacheManager, first);
+			registerEdit(env, "late-recover-deadline", cacheManager, second);
+			markPendingAuxiliaryCoverage(first, ["opengrep"], Date.now() - 1000);
+			markPendingAuxiliaryCoverage(second, ["opengrep"], Date.now() - 1000);
+			readCachedDiagnosticsForServers.mockResolvedValue(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							publishedAt: undefined,
+							answerRecoveryOwed: true,
+						},
+					],
+				]),
+			);
+			let entered!: () => void;
+			const started = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			vi.useFakeTimers();
+			recoverUnattributedAnswer.mockImplementation(() => {
+				entered();
+				return new Promise<boolean>(() => {});
+			});
+			try {
+				let settled = false;
+				const drain = handleTurnEnd({
+					...makeDeps(runtime, cacheManager, env.tmpDir),
+					signal: new AbortController().signal,
+				}).then(() => {
+					settled = true;
+				});
+				await started;
+				await vi.advanceTimersByTimeAsync(3100);
+				expect(settled).toBe(true);
+				await drain;
+				expect(recoverUnattributedAnswer).toHaveBeenCalledTimes(2);
+				expect(pendingAuxiliaryCoverageSize()).toBe(2);
+				expect(lateAuxRecord()?.metadata).toMatchObject({
+					recovered: 0,
+					rearmed: 2,
+				});
+				const group = getDegradationSummary().find(
+					(entry) => entry.kind === "hook-await-exceeded",
+				);
+				expect(group?.latestReasons.at(-1)?.subject).toBe(
+					"turn_end:recoverUnattributedAnswer",
+				);
+			} finally {
+				vi.useRealTimers();
+			}
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("6369: an aborted turn stops waiting for recovery and settles the pair", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-recover-abort-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-recover-abort" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "abort.ts");
+			registerEdit(env, "late-recover-abort", cacheManager, file);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1000);
+			readCachedDiagnosticsForServers.mockResolvedValue(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							publishedAt: undefined,
+							answerRecoveryOwed: true,
+						},
+					],
+				]),
+			);
+			let entered!: () => void;
+			const started = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			const controller = new AbortController();
+			vi.useFakeTimers();
+			recoverUnattributedAnswer.mockImplementation(() => {
+				entered();
+				return new Promise<boolean>(() => {});
+			});
+			try {
+				let settled = false;
+				const drain = handleTurnEnd({
+					...makeDeps(runtime, cacheManager, env.tmpDir),
+					signal: controller.signal,
+				}).then(() => {
+					settled = true;
+				});
+				await started;
+				controller.abort();
+				await vi.advanceTimersByTimeAsync(1);
+				expect(settled).toBe(true);
+				await drain;
+				expect(recoverUnattributedAnswer).toHaveBeenCalledTimes(1);
+				expect(pendingAuxiliaryCoverageSize()).toBe(1);
+				expect(lateAuxRecord()?.metadata).toMatchObject({
+					recovered: 0,
+					rearmed: 1,
+				});
+				expect(
+					getDegradationSummary().some(
+						(entry) => entry.kind === "hook-await-exceeded",
+					),
+				).toBe(false);
+			} finally {
+				vi.useRealTimers();
+			}
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("6369: recovers the same burst under a non-opengrep auxiliary id", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-custom-");
+		const service = new LSPService(undefined, env.tmpDir);
+		const customTemplate = getServersForFileWithConfig(
+			path.join(env.tmpDir, "src", "custom.ts"),
+		).find((entry) => entry.id === "opengrep");
+		expect(customTemplate).toBeDefined();
+		const customServer = {
+			...customTemplate!,
+			id: "custom-aux",
+			name: "Custom Aux",
+			deviations: undefined,
+		};
+		_setServersForFileForTests(() => [
+			customServer as NonNullable<typeof customTemplate>,
+		]);
+		try {
+			const sessionId = "late-aux-custom";
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "custom.ts");
+			const key = normalizeMapKey(file);
+			const scanner = armOpengrep(env.tmpDir, "custom-aux", {
+				answerRules: {
+					publishOrder: "out-of-order",
+					serverCancelledRetrigger: true,
+					firstPushComplete: false,
+					emptyUntilAnalyzed: false,
+				},
+			});
+			await wireRealClient(service, scanner, file, customServer);
+			readCachedDiagnosticsForServers.mockImplementation(
+				service.readCachedDiagnosticsForServers.bind(service),
+			);
+			recoverUnattributedAnswer.mockImplementation(
+				service.recoverUnattributedAnswer.bind(service),
+			);
+			await touchAndMark(scanner, file, V1, Date.now() - 20_000);
+			await touchAndMark(scanner, file, V2, Date.now() - 10_000);
+			scanner.publish(file, [diag(0, "custom current")]);
+			scanner.publish(file, [diag(11, "custom superseded")]);
+			expect(answerBacklogForPath(scanner.state, key)).toMatchObject({
+				owedSends: 0,
+				unattributed: true,
+				recoveryOwed: true,
+			});
+			const first = await turnEnd(
+				runtime,
+				cacheManager,
+				env.tmpDir,
+				sessionId,
+				file,
+			);
+			expect(first.metadata).toMatchObject({ recovered: 1 });
+			expect(publicationCountsForPath(scanner.state, key).sent).toBe(3);
+		} finally {
+			(
+				service as unknown as { state: { clients: Map<string, unknown> } }
+			).state.clients.clear();
+			resetLSPConfigStateForTests();
+			await service.shutdown();
+			env.cleanup();
+		}
+	});
+
+	it("6369: recovers a primary pair whose state declares the out-of-order burst", async () => {
+		const env = setupTestEnvironment("pi-lens-late-primary-recover-");
+		const service = new LSPService(undefined, env.tmpDir);
+		const tsServer = getServersForFileWithConfig(
+			path.join(env.tmpDir, "src", "primary.ts"),
+		).find((entry) => entry.id === "typescript");
+		expect(tsServer).toBeDefined();
+		_setServersForFileForTests(() => [tsServer!]);
+		try {
+			const sessionId = "late-primary-recover";
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "primary.ts");
+			const key = normalizeMapKey(file);
+			const scanner = armOpengrep(env.tmpDir, "typescript", {
+				answerRules: {
+					publishOrder: "out-of-order",
+					serverCancelledRetrigger: true,
+					firstPushComplete: false,
+					emptyUntilAnalyzed: false,
+				},
+			});
+			await wireRealClient(service, scanner, file, tsServer!);
+			readCachedDiagnosticsForServers.mockImplementation(
+				service.readCachedDiagnosticsForServers.bind(service),
+			);
+			recoverUnattributedAnswer.mockImplementation(
+				service.recoverUnattributedAnswer.bind(service),
+			);
+			writeAt(file, V1, Date.now() - 20_000);
+			await handleNotifyOpen(scanner.state, file, V1, "ts", false, true);
+			writeAt(file, V2, Date.now() - 10_000);
+			await handleNotifyOpen(scanner.state, file, V2, "ts", false, true);
+			markPendingAuxiliaryCoverage(
+				file,
+				["typescript"],
+				Date.now() - 10_000,
+				undefined,
+				undefined,
+				captureAuxPublicationBacklog(scanner.client, file),
+				"primary",
+				sessionId,
+			);
+			scanner.publish(file, [diag(0, "primary current")]);
+			scanner.publish(file, [diag(11, "primary superseded")]);
+			expect(answerBacklogForPath(scanner.state, key)).toMatchObject({
+				owedSends: 0,
+				unattributed: true,
+				recoveryOwed: true,
+			});
+			const first = await turnEnd(
+				runtime,
+				cacheManager,
+				env.tmpDir,
+				sessionId,
+				file,
+			);
+			expect(first.metadata).toMatchObject({ recovered: 1 });
+			expect(publicationCountsForPath(scanner.state, key).sent).toBe(3);
+		} finally {
+			(
+				service as unknown as { state: { clients: Map<string, unknown> } }
+			).state.clients.clear();
+			resetLSPConfigStateForTests();
+			await service.shutdown();
+			env.cleanup();
+		}
+	});
+
+	it("6369: a foreign session's pair is restored without a recovery send", async () => {
+		const env = setupTestEnvironment("pi-lens-late-foreign-recover-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "session-b" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "foreign.ts");
+			registerEdit(env, "session-b", cacheManager, file);
+			markPendingAuxiliaryCoverage(
+				file,
+				["rust"],
+				Date.now() - 5000,
+				Date.now() - 1000,
+				7,
+				undefined,
+				"primary",
+				"session-a",
+			);
+			readCachedDiagnosticsForServers.mockResolvedValue(
+				new Map([
+					[
+						"rust",
+						{
+							diags: [],
+							publishedAt: undefined,
+							answerRecoveryOwed: true,
+						},
+					],
+				]),
+			);
+			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
+			expect(recoverUnattributedAnswer).not.toHaveBeenCalled();
+			const restored = peekPendingLatePrimaryCoverage().find(
+				(pair) => pair.sessionId === "session-a",
+			);
+			expect(restored?.rearmCount).toBe(7);
+			expect(lateAuxRecord()?.metadata).toMatchObject({ recovered: 0 });
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("6369: a content-read failure skips the recovery send", async () => {
+		const env = setupTestEnvironment("pi-lens-late-recover-readfail-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-recover-readfail" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "gone.ts");
+			registerEdit(env, "late-recover-readfail", cacheManager, file);
+			fs.unlinkSync(file);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1000);
+			readCachedDiagnosticsForServers.mockResolvedValue(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							publishedAt: undefined,
+							answerRecoveryOwed: true,
+						},
+					],
+				]),
+			);
+			const result = await turnEnd(
+				runtime,
+				cacheManager,
+				env.tmpDir,
+				"late-recover-readfail",
+				file,
+			);
+			expect(recoverUnattributedAnswer).not.toHaveBeenCalled();
+			expect(result.metadata).toMatchObject({ recovered: 0, rearmed: 1 });
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("6369: a debt-open burst sends nothing", async () => {
+		const env = setupTestEnvironment("pi-lens-late-debt-open-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-debt-open" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "debt.ts");
+			registerEdit(env, "late-debt-open", cacheManager, file);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1000);
+			readCachedDiagnosticsForServers.mockResolvedValue(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							publishedAt: undefined,
+							answerRecoveryOwed: false,
+						},
+					],
+				]),
+			);
+			const result = await turnEnd(
+				runtime,
+				cacheManager,
+				env.tmpDir,
+				"late-debt-open",
+				file,
+			);
+			expect(recoverUnattributedAnswer).not.toHaveBeenCalled();
+			expect(result.metadata).toMatchObject({ recovered: 0 });
+		} finally {
+			env.cleanup();
+		}
+	});
 
 	it("CLOSE-PUBLISH-SKIPPED: typos' close-triggered publish does not count as an owed scan, and a later real backlog publish still does (#3548)", async () => {
 		const scanner = armOpengrep("/project", "typos");
@@ -1814,18 +2560,18 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			scanner.receive(unopened, [diag(0, "never opened")]);
 			scanner.rulesRefreshed();
 			expect(counts(counted)).toEqual({ sent: 1, published: 0 });
-			expect(counts(first)).toEqual({ sent: 1, published: -1 });
-			expect(
-				scanner.state.evidence.publicationStoreCountsByPath.has(
-					normalizeMapKey(unopened),
-				),
-			).toBe(false);
+			// #6230 L2: credited at receipt (1), taken back once for the refresh (0).
+			expect(counts(first)).toEqual({ sent: 1, published: 0 });
+			// #6352 F1: the pre-send receipt creates the ledger, but the refresh
+			// takes back no publication on a path with no send.
+			expect(counts(unopened)).toEqual({ sent: 0, published: 0 });
 			vi.advanceTimersByTime(300);
 		} finally {
 			vi.useRealTimers();
 		}
-		// The flushed receipts count; each republish then restores its path.
-		expect(counts(counted)).toEqual({ sent: 1, published: 1 });
+		// #6230 L2: the receipt was credited at receipt and taken back once by
+		// the refresh; its store adds nothing, and the republish restores it.
+		expect(counts(counted)).toEqual({ sent: 1, published: 0 });
 		expect(counts(first)).toEqual({ sent: 1, published: 0 });
 		scanner.publish(first, [diag(0, "republish")]);
 		expect(counts(first)).toEqual({ sent: 1, published: 1 });

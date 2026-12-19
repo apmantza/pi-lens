@@ -117,7 +117,7 @@ import {
 	diffFileStats,
 	type FileStatsSnapshot,
 } from "./opaque-mutation-scan.js";
-import { normalizeMapKey } from "./path-utils.js";
+import { normalizeMapKey, toProjectRelativePath } from "./path-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
 import { bounded } from "./deadline-utils.js";
 import type { LedgerHookKey } from "./hook-budgets.js";
@@ -1290,6 +1290,8 @@ export interface SettledSweepArgs {
 		filePath: string,
 	) => Record<number, string> | undefined;
 	isRecordable?: (filePath: string) => boolean;
+	/** Project root the skip record's unscanned file names are relative to (#6213). */
+	projectRoot: string;
 	signal?: AbortSignal;
 	dbg?: (msg: string) => void;
 }
@@ -1342,6 +1344,14 @@ interface IncrementalScanOutcome {
 	 * pass was inside when it was dropped. Its baseline is untouched.
 	 */
 	stalled?: string;
+	/**
+	 * Set by {@link IncrementalScanHandle.interrupt} only: the recordable window
+	 * files the pass had not measured, in rotation order. Named in the skip
+	 * record, bounded there (#6213).
+	 */
+	unscanned?: string[];
+	/** Unvisited entries whose recordability has not been decided. Count only. */
+	unclassified?: number;
 }
 
 /** What a caller that races the scan holds to read its progress (#6213). */
@@ -1398,9 +1408,12 @@ async function readBytesSafe(filePath: string): Promise<Buffer | undefined> {
  *
  * A timeout keeps its prefix and steps past the file whose stat did not
  * return, so one slow file cannot hold the cursor on the same window for good;
- * that file keeps its old baseline and is named in the skip record. An abort
- * or a throw is not a property of one file: it keeps nothing, so the next sweep
- * measures the same files again. See {@link IncrementalScanHandle.interrupt}.
+ * that file keeps its old baseline, and the skip record names it alongside
+ * cached recordable window files it did not measure (project-relative).
+ * Unvisited entries are counted as not yet classified, without naming them.
+ * An abort or a throw is not a property of one file: it keeps nothing, so the
+ * next sweep measures the same files again. See
+ * {@link IncrementalScanHandle.interrupt}.
  *
  * `report: false` is the post-drain re-baseline. Its traversal is NOT the
  * tracked set — see `refreshObservedMutationLedger` for why it walks
@@ -1509,15 +1522,31 @@ async function scanTrackedIncrementally(
 			},
 		};
 	};
+	// Classify only the entry about to be scanned. The timeout transition
+	// reads this memo without starting filesystem work after the bound.
+	const windowEntries: Array<{
+		filePath: string;
+		key: string;
+		recordable: boolean;
+	}> = [];
 	options.onStart?.({
 		windowSize: window,
 		interrupt: () => {
-			const stalled =
-				inFlight !== undefined && args.isRecordable?.(inFlight) !== false
-					? inFlight
-					: undefined;
+			const stalled = inFlight;
+			const unscanned: string[] = [];
+			let unclassified = 0;
+			for (let step = Math.min(steps, window); step < window; step += 1) {
+				const entry = windowEntries[step];
+				if (entry === undefined) unclassified += 1;
+				else if (entry.recordable) unscanned.push(entry.filePath);
+			}
 			// One past the in-flight file: its stat is the one that did not return.
-			return { ...outcomeAt(steps + 1), ...(stalled && { stalled }) };
+			return {
+				...outcomeAt(steps + 1),
+				...(stalled && { stalled }),
+				unscanned,
+				unclassified,
+			};
 		},
 	});
 
@@ -1537,6 +1566,14 @@ async function scanTrackedIncrementally(
 		} catch {
 			continue;
 		}
+		const entry = {
+			filePath: filePath!,
+			key,
+			recordable: args.isRecordable?.(key) !== false,
+		};
+		windowEntries[steps] = entry;
+		// An excluded file keeps its shared ledger baseline untouched (#6354).
+		if (!entry?.recordable) continue;
 		inFlight = key;
 		let stat: fs.Stats;
 		try {
@@ -1632,7 +1669,6 @@ async function scanTrackedIncrementally(
 
 		if (!options.report) continue;
 		if (current.handled.has(key)) continue;
-		if (args.isRecordable?.(key) === false) continue;
 		if (verdict === "drift") drifted.push(key);
 		else if (verdict === "unverifiable") unverifiable.push(key);
 	}
@@ -1684,6 +1720,20 @@ export async function runObservedSettledSweep(
 		// re-measures.
 		const kept =
 			outcome.reason === "timeout" ? running.handle?.interrupt() : undefined;
+		let unscannedFiles: string | undefined;
+		if (kept !== undefined) {
+			const unscanned = kept.unscanned ?? [];
+			const projectRoot = args.projectRoot;
+			const named = unscanned.map((filePath) =>
+				toProjectRelativePath(filePath, projectRoot),
+			);
+			unscannedFiles = [
+				...named,
+				...((kept.unclassified ?? 0) > 0
+					? [`+${kept.unclassified} not yet classified`]
+					: []),
+			].join(", ");
+		}
 		emitBounded(
 			"observed_sweep_skipped_budget",
 			"settled-sweep",
@@ -1691,6 +1741,9 @@ export async function runObservedSettledSweep(
 				durationMs: Date.now() - started,
 				result: `${outcome.reason} unscanned:${(running.handle?.windowSize ?? 0) - (kept?.measured ?? 0)}`,
 				filePath: kept?.stalled ?? "",
+				...(unscannedFiles !== undefined && {
+					metadata: { unscannedFiles },
+				}),
 			},
 			{
 				ledgerKind: "observed-mutation-budget",

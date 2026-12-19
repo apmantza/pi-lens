@@ -1,5 +1,6 @@
-// flake-shape: none — `collectFacts` runs against an injected spawn double, the
-// real process boundary, and writes only under a private temp dir.
+// flake-shape: none — `collectFacts` runs against an injected spawn double,
+// `defaultRun` against a mocked process boundary, and writes only under a
+// private temp dir.
 /**
  * #6239 — the post-publish check's decisions.
  *
@@ -13,15 +14,26 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
+
+vi.mock("node:child_process", async (importOriginal) => ({
+	...(await importOriginal<typeof import("node:child_process")>()),
+	spawnSync: vi.fn(),
+}));
+
 import {
 	collectFacts,
+	defaultRun,
 	judge,
 	listsPublishedSpec,
 	main,
 	POST_PUBLISH_PMS,
 	PUBLISHED_VERSION,
+	REGISTRY_POLL_INTERVAL_MS,
+	REGISTRY_WAIT_TIMEOUT_MS,
+	waitForRegistryVersion,
 } from "../../scripts/post-publish-check.mjs";
 import { RPC_LOAD_CHECK } from "../../scripts/git-install-smoke.mjs";
 
@@ -50,6 +62,53 @@ describe("post-publish-check judge (#6239)", () => {
 
 	// The planted load failure: the install exits 0 and the package is the
 	// published version, but pi cannot load it. This is the case the job is for.
+	it("reports a registry timeout as its own outcome, distinct from an install failure", () => {
+		const facts = {
+			registryWait: {
+				status: "timeout",
+				timeoutMs: 1_800_000,
+				polls: 60,
+				waitedMs: 1_800_060,
+				detail:
+					"npm error notarget No matching version found for pi-lens@4.6.3",
+			},
+		};
+		const results = judge(VERSION, facts);
+		const timeout = results.find((o) => o.name === "registry-timeout");
+		expect(timeout?.ok).toBe(false);
+		expect(timeout?.detail).toContain("1800000 ms");
+		expect(timeout?.detail).toContain("60 polls");
+		expect(results.find((o) => o.name === "install")?.detail).toBe(
+			"not reached: pi install did not run",
+		);
+		expect(verdict(facts)).toEqual({
+			"registry-timeout": false,
+			install: false,
+			registered: false,
+			version: false,
+			"pi-loads": false,
+		});
+	});
+
+	it("reports a spawn error from the registry query as its own outcome, distinct from a timeout", () => {
+		const facts = {
+			registryWait: {
+				status: "error",
+				polls: 1,
+				waitedMs: 5,
+				detail: "spawnSync npm ENOENT",
+			},
+		};
+		const results = judge(VERSION, facts);
+		const errorOutcome = results.find((o) => o.name === "registry-error");
+		expect(errorOutcome?.ok).toBe(false);
+		expect(errorOutcome?.detail).toContain("spawnSync npm ENOENT");
+		expect(results.find((o) => o.name === "registry-timeout")).toBeUndefined();
+		expect(results.find((o) => o.name === "install")?.detail).toBe(
+			"not reached: pi install did not run",
+		);
+	});
+
 	it("fails pi-loads, and only it, when pi cannot load a package that installed", () => {
 		const facts = {
 			...cleanFacts(),
@@ -147,6 +206,11 @@ describe("post-publish-check usage (#6239)", () => {
 		expect([...POST_PUBLISH_PMS]).toEqual(["npm", "pnpm", "bun"]);
 	});
 
+	it("defaults the registry wait to 30 minutes at 30-second polls", () => {
+		expect(REGISTRY_WAIT_TIMEOUT_MS).toBe(30 * 60 * 1000);
+		expect(REGISTRY_POLL_INTERVAL_MS).toBe(30 * 1000);
+	});
+
 	// Recurrence (#6209 verify r2, F15): a manager list kept in two places drifts
 	// until a cell is silently missing. The script's list is the one pi supports;
 	// the workflow's matrix must run every entry of it.
@@ -211,9 +275,199 @@ describe("post-publish-check usage (#6239)", () => {
 	});
 });
 
+describe("post-publish-check waitForRegistryVersion (#6364)", () => {
+	it("checks the deadline before each poll and bounds each npm view to the remaining wait", () => {
+		let t = 0;
+		const seenTimeouts: Array<number | undefined> = [];
+		const sleeps: number[] = [];
+		const result = waitForRegistryVersion({
+			version: VERSION,
+			cwd: "/w",
+			timeoutMs: 180_000,
+			intervalMs: 30_000,
+			now: () => t,
+			sleep: (ms) => {
+				sleeps.push(ms);
+				t += ms;
+			},
+			run: (_command, _args, options) => {
+				seenTimeouts.push(options?.timeout as number | undefined);
+				t += 10_000;
+				return { status: 1, stderr: "npm error notarget" };
+			},
+		});
+		expect(seenTimeouts).toEqual([180_000, 140_000, 100_000, 60_000, 20_000]);
+		expect(sleeps).toEqual([30_000, 30_000, 30_000, 30_000, 10_000]);
+		expect(result).toMatchObject({
+			status: "timeout",
+			polls: 5,
+			waitedMs: 180_000,
+			timeoutMs: 180_000,
+		});
+		expect(result.waitedMs).toBeLessThanOrEqual(180_000);
+	});
+
+	it("rejects an exact-version answer that arrives after the deadline", () => {
+		let t = 0;
+		const result = waitForRegistryVersion({
+			version: VERSION,
+			cwd: "/w",
+			timeoutMs: 1_000,
+			intervalMs: 100,
+			now: () => t,
+			sleep: () => {},
+			run: () => {
+				t += 2_000;
+				return { status: 0, stdout: `${VERSION}\n` };
+			},
+		});
+		expect(result.status).toBe("timeout");
+		expect(result.polls).toBe(1);
+		expect(result.waitedMs).toBe(2_000);
+	});
+
+	it("stops at once on a spawn error that is not ETIMEDOUT", () => {
+		let t = 0;
+		const sleeps: number[] = [];
+		const error = Object.assign(new Error("spawnSync npm ENOENT"), {
+			code: "ENOENT",
+		});
+		const result = waitForRegistryVersion({
+			version: VERSION,
+			cwd: "/w",
+			timeoutMs: 1_800_000,
+			intervalMs: 30_000,
+			now: () => t,
+			sleep: (ms) => {
+				sleeps.push(ms);
+				t += ms;
+			},
+			run: () => {
+				t += 1_000;
+				return { status: null, error };
+			},
+		});
+		expect(result).toMatchObject({
+			status: "error",
+			polls: 1,
+			detail: "spawnSync npm ENOENT",
+		});
+		expect(result.waitedMs).toBe(1_000);
+		expect(sleeps).toEqual([]);
+	});
+
+	// Verify r3 B8: a non-ETIMEDOUT spawn error that lands at or after the
+	// deadline must still read as a registry query error, not a timeout.
+	it("returns a non-ETIMEDOUT spawn error at or after the deadline as an error", () => {
+		for (const [code, elapsed] of [
+			["ENOENT", 1_000],
+			["EACCES", 1_001],
+		] as const) {
+			let t = 0;
+			const error = Object.assign(new Error(`spawnSync npm ${code}`), {
+				code,
+			});
+			const result = waitForRegistryVersion({
+				version: VERSION,
+				cwd: "/w",
+				timeoutMs: 1_000,
+				intervalMs: 100,
+				now: () => t,
+				sleep: () => {},
+				run: () => {
+					t += elapsed;
+					return { status: null, error };
+				},
+			});
+			expect(result).toMatchObject({
+				status: "error",
+				polls: 1,
+				detail: `spawnSync npm ${code}`,
+			});
+			expect(result.waitedMs).toBe(elapsed);
+		}
+	});
+
+	it("keeps retrying an ETIMEDOUT poll until the registry serves the version", () => {
+		let t = 0;
+		let polls = 0;
+		const result = waitForRegistryVersion({
+			version: VERSION,
+			cwd: "/w",
+			timeoutMs: 10_000,
+			intervalMs: 1_000,
+			now: () => t,
+			sleep: (ms) => {
+				t += ms;
+			},
+			run: () => {
+				polls += 1;
+				t += 100;
+				if (polls < 3)
+					return {
+						status: null,
+						error: Object.assign(new Error("ETIMEDOUT"), {
+							code: "ETIMEDOUT",
+						}),
+					};
+				return { status: 0, stdout: `${VERSION}\n` };
+			},
+		});
+		expect(result).toMatchObject({ status: "available", polls: 3 });
+	});
+
+	it("sleeps min(interval, remaining) before the next poll", () => {
+		let t = 0;
+		const sleeps: number[] = [];
+		const result = waitForRegistryVersion({
+			version: VERSION,
+			cwd: "/w",
+			timeoutMs: 100,
+			intervalMs: 40,
+			now: () => t,
+			sleep: (ms) => {
+				sleeps.push(ms);
+				t += ms;
+			},
+			run: () => {
+				t += 25;
+				return { status: 1, stderr: "notarget" };
+			},
+		});
+		expect(sleeps).toEqual([40, 10]);
+		expect(result).toMatchObject({
+			status: "timeout",
+			polls: 2,
+			waitedMs: 100,
+		});
+	});
+});
+
+describe("post-publish-check defaultRun (#6364)", () => {
+	it("honours a supplied timeout and keeps the 8-minute default for other commands", () => {
+		const spawn = vi.mocked(spawnSync);
+		spawn.mockReturnValue({ status: 0, stdout: "", stderr: "" } as never);
+		defaultRun("npm", ["view"], { cwd: "/w", env: {}, timeout: 1_234 });
+		expect(spawn).toHaveBeenLastCalledWith(
+			"npm",
+			["view"],
+			expect.objectContaining({ timeout: 1_234 }),
+		);
+		defaultRun("git", ["status"], { cwd: "/w" });
+		expect(spawn).toHaveBeenLastCalledWith(
+			"git",
+			["status"],
+			expect.objectContaining({ timeout: 8 * 60 * 1000 }),
+		);
+		expect(spawn).toHaveBeenCalledTimes(2);
+	});
+});
+
 describe("post-publish-check collectFacts (#6239)", () => {
 	const dirs: string[] = [];
 	afterEach(() => {
+		delete process.env.POST_PUBLISH_REGISTRY_TIMEOUT_MS;
+		delete process.env.POST_PUBLISH_REGISTRY_INTERVAL_MS;
 		for (const d of dirs.splice(0))
 			fs.rmSync(d, { recursive: true, force: true });
 	});
@@ -235,6 +489,7 @@ describe("post-publish-check collectFacts (#6239)", () => {
 			work,
 			run: (command, args, options) => {
 				calls.push({ command, args, env: options?.env });
+				if (command === "npm" && args[0] === "view") return ok(`${VERSION}\n`);
 				if (command === "/tools/pi" && args[0] === "install") {
 					if (failAt === "install") return { status: 1, stderr: "ETARGET" };
 					// What pi's installer leaves behind.
@@ -272,8 +527,11 @@ describe("post-publish-check collectFacts (#6239)", () => {
 				command: "/tools/pi",
 				args: ["install", `npm:pi-lens@${VERSION}`],
 			});
-			// No call runs the package manager itself: pi's installer does.
-			expect(calls.some((c) => c.command === pm)).toBe(false);
+			// The only direct manager call is the npm registry view before install;
+			// pi's installer runs the install itself.
+			expect(calls.some((c) => c.command === pm && c.args[0] !== "view")).toBe(
+				false,
+			);
 			expect(verdict(facts)).toEqual({
 				install: true,
 				registered: true,
@@ -311,6 +569,264 @@ describe("post-publish-check collectFacts (#6239)", () => {
 			registered: true,
 			version: true,
 			"pi-loads": false,
+		});
+	});
+
+	it("waits for the registry to serve the exact version before installing", () => {
+		process.env.POST_PUBLISH_REGISTRY_TIMEOUT_MS = "60000";
+		process.env.POST_PUBLISH_REGISTRY_INTERVAL_MS = "0";
+		const work = scratch();
+		const calls: Call[] = [];
+		let registryPolls = 0;
+		const agentDir = path.join(work, "home", ".pi", "agent");
+		const facts = collectFacts({
+			pm: "npm",
+			version: VERSION,
+			pi: "/tools/pi",
+			work,
+			run: (command, args, options) => {
+				calls.push({ command, args, env: options?.env });
+				if (command === "git") return ok();
+				if (command === "npm" && args[0] === "view") {
+					registryPolls += 1;
+					return registryPolls <= 2
+						? {
+								status: 1,
+								stdout: "",
+								stderr: `npm error notarget No matching version found for pi-lens@${VERSION}`,
+							}
+						: ok(`${VERSION}\n`);
+				}
+				if (command === "/tools/pi" && args[0] === "install") {
+					if (registryPolls < 3)
+						return { status: 1, stderr: "npm error notarget" };
+					const dir = path.join(agentDir, "npm", "node_modules", "pi-lens");
+					fs.mkdirSync(dir, { recursive: true });
+					fs.writeFileSync(
+						path.join(dir, "package.json"),
+						JSON.stringify({ name: "pi-lens", version: VERSION }),
+					);
+					return ok("Installed\n");
+				}
+				if (command === "/tools/pi" && args[0] === "list")
+					return ok(`  npm:pi-lens@${VERSION}\n`);
+				if (args[0] === RPC_LOAD_CHECK) return ok("PASS\n");
+				return ok();
+			},
+		});
+		const registryCalls = calls
+			.map((call, index) => ({ call, index }))
+			.filter(({ call }) => call.command === "npm");
+		expect(registryCalls.map(({ call }) => call.args)).toEqual([
+			["view", `pi-lens@${VERSION}`, "version"],
+			["view", `pi-lens@${VERSION}`, "version"],
+			["view", `pi-lens@${VERSION}`, "version"],
+		]);
+		const installIndex = calls.findIndex(
+			(c) => c.command === "/tools/pi" && c.args[0] === "install",
+		);
+		expect(registryCalls.at(-1)?.index).toBeLessThan(installIndex);
+		expect(verdict(facts)).toEqual({
+			install: true,
+			registered: true,
+			version: true,
+			"pi-loads": true,
+		});
+	});
+
+	it("reports a registry timeout and never attempts the install", () => {
+		process.env.POST_PUBLISH_REGISTRY_TIMEOUT_MS = "0";
+		process.env.POST_PUBLISH_REGISTRY_INTERVAL_MS = "0";
+		const work = scratch();
+		const calls: Call[] = [];
+		let registryPolls = 0;
+		const facts = collectFacts({
+			pm: "npm",
+			version: VERSION,
+			pi: "/tools/pi",
+			work,
+			run: (command, args) => {
+				calls.push({ command, args });
+				if (command === "git") return ok();
+				if (command === "npm" && args[0] === "view") {
+					registryPolls += 1;
+					if (registryPolls > 2) throw new Error("polled past the cap");
+					return { status: 1, stderr: "npm error notarget" };
+				}
+				throw new Error(`unexpected ${command} ${args.join(" ")}`);
+			},
+		});
+		expect(registryPolls).toBe(0);
+		expect(calls.some((c) => c.args[0] === "install")).toBe(false);
+		const results = judge(VERSION, facts);
+		expect(results.find((o) => o.name === "registry-timeout")?.ok).toBe(false);
+		expect(results.find((o) => o.name === "install")?.detail).toContain(
+			"not reached",
+		);
+	});
+
+	it("records a registry spawn error as its own outcome in the outcome file", () => {
+		process.env.POST_PUBLISH_REGISTRY_TIMEOUT_MS = "200";
+		process.env.POST_PUBLISH_REGISTRY_INTERVAL_MS = "10";
+		const work = scratch();
+		const logs: string[] = [];
+		const originalLog = console.log;
+		console.log = (...a: unknown[]) => void logs.push(a.join(" "));
+		const error = Object.assign(new Error("spawnSync npm ENOENT"), {
+			code: "ENOENT",
+		});
+		let registryPolls = 0;
+		let code = 0;
+		try {
+			code = main(
+				[
+					"--pm",
+					"npm",
+					"--version",
+					VERSION,
+					"--pi",
+					"/tools/pi",
+					"--work",
+					work,
+				],
+				(command, args) => {
+					if (command === "git") return ok();
+					if (command === "npm" && args[0] === "view") {
+						registryPolls += 1;
+						return { status: null, error };
+					}
+					throw new Error(`unexpected ${command} ${args.join(" ")}`);
+				},
+			);
+		} finally {
+			console.log = originalLog;
+		}
+		expect(code).toBe(1);
+		expect(registryPolls).toBe(1);
+		expect(logs.join("\n")).toContain("[FAIL] registry-error");
+		expect(logs.join("\n")).not.toContain("registry-timeout");
+		expect(
+			JSON.parse(
+				fs.readFileSync(path.join(work, "post-publish-outcome.json"), "utf8"),
+			),
+		).toEqual({
+			pm: "npm",
+			version: VERSION,
+			outcome: "registry-error",
+		});
+	});
+
+	// Verify r3 B9: an unwritable outcome path must not throw out of a passing
+	// verdict (the unguarded step would exit 1 and file a false p1 issue).
+	it("keeps a passing verdict at exit 0 and records one bounded stderr line when the outcome file cannot be written", () => {
+		// A deep work path makes the unclipped EISDIR message exceed the bound,
+		// so the test proves the line is clipped rather than only emitted.
+		const work = path.join(
+			scratch(),
+			...Array.from({ length: 6 }, () => "w".repeat(80)),
+		);
+		const agentDir = path.join(work, "home", ".pi", "agent");
+		fs.mkdirSync(path.join(work, "post-publish-outcome.json"), {
+			recursive: true,
+		});
+		const logs: string[] = [];
+		const errors: string[] = [];
+		const originalLog = console.log;
+		const originalError = console.error;
+		console.log = (...a: unknown[]) => void logs.push(a.join(" "));
+		console.error = (...a: unknown[]) => void errors.push(a.join(" "));
+		let code = 0;
+		try {
+			code = main(
+				[
+					"--pm",
+					"npm",
+					"--version",
+					VERSION,
+					"--pi",
+					"/tools/pi",
+					"--work",
+					work,
+				],
+				(command, args) => {
+					if (command === "git") return ok();
+					if (command === "npm" && args[0] === "view")
+						return ok(`${VERSION}\n`);
+					if (command === "/tools/pi" && args[0] === "install") {
+						const dir = path.join(agentDir, "npm", "node_modules", "pi-lens");
+						fs.mkdirSync(dir, { recursive: true });
+						fs.writeFileSync(
+							path.join(dir, "package.json"),
+							JSON.stringify({ name: "pi-lens", version: VERSION }),
+						);
+						return ok("Installed\n");
+					}
+					if (command === "/tools/pi" && args[0] === "list")
+						return ok(`  npm:pi-lens@${VERSION}\n`);
+					if (args[0] === RPC_LOAD_CHECK) return ok("PASS\n");
+					return ok();
+				},
+			);
+		} finally {
+			console.log = originalLog;
+			console.error = originalError;
+		}
+		expect(code).toBe(0);
+		expect(logs.join("\n")).toContain(
+			`post-publish-check: npm pi-lens@${VERSION} PASS`,
+		);
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain(
+			"[post-publish-check] outcome file not written: ",
+		);
+		expect(errors[0].endsWith("...")).toBe(true);
+		expect(errors[0].length).toBeLessThan(360);
+	});
+
+	it("prints registry-timeout and records it in the outcome file", () => {
+		process.env.POST_PUBLISH_REGISTRY_TIMEOUT_MS = "0";
+		process.env.POST_PUBLISH_REGISTRY_INTERVAL_MS = "0";
+		const work = scratch();
+		const logs: string[] = [];
+		const originalLog = console.log;
+		console.log = (...a: unknown[]) => void logs.push(a.join(" "));
+		let code = 0;
+		let registryPolls = 0;
+		try {
+			code = main(
+				[
+					"--pm",
+					"npm",
+					"--version",
+					VERSION,
+					"--pi",
+					"/tools/pi",
+					"--work",
+					work,
+				],
+				(command, args) => {
+					if (command === "git") return ok();
+					if (command === "npm" && args[0] === "view") {
+						registryPolls += 1;
+						if (registryPolls > 2) throw new Error("polled past the cap");
+						return { status: 1, stderr: "npm error notarget" };
+					}
+					throw new Error(`unexpected ${command} ${args.join(" ")}`);
+				},
+			);
+		} finally {
+			console.log = originalLog;
+		}
+		expect(code).toBe(1);
+		expect(logs.join("\n")).toContain("[FAIL] registry-timeout");
+		expect(
+			JSON.parse(
+				fs.readFileSync(path.join(work, "post-publish-outcome.json"), "utf8"),
+			),
+		).toEqual({
+			pm: "npm",
+			version: VERSION,
+			outcome: "registry-timeout",
 		});
 	});
 });

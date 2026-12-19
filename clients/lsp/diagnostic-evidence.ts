@@ -50,9 +50,8 @@ interface EvidenceState {
 	diagnosticsVersion: number;
 	diagnosticsVersionsByPath: Map<string, number>;
 	analyzedVersions?: Map<string, number>;
-	publicationStoreCountsByPath: Map<string, number>;
+	sendLedgers: Map<string, PathSendLedger>;
 	expectedPublicationsBeyondSends: Map<string, number>;
-	answerableSends: Map<string, AnswerableSends>;
 }
 
 /** A read-only WeakMap view (the platform type has no ReadonlyWeakMap). */
@@ -141,18 +140,8 @@ export interface DiagnosticEvidence {
 	readonly diagnosticsVersion: number;
 	readonly diagnosticsVersionsByPath: ReadonlyMap<string, number>;
 	readonly analyzedVersions: ReadonlyMap<string, number> | undefined;
-	readonly publicationStoreCountsByPath: ReadonlyMap<string, number>;
+	readonly sendLedgers: ReadonlyMap<string, Readonly<PathSendLedger>>;
 	readonly expectedPublicationsBeyondSends: ReadonlyMap<string, number>;
-	readonly answerableSends: ReadonlyMap<
-		string,
-		{
-			readonly hashes: ReadonlySet<string>;
-			readonly lastSentAt: number;
-			readonly presumedLost: number;
-			readonly readThrough: boolean;
-			readonly unattributed: boolean;
-		}
-	>;
 }
 
 const evidenceStateKey = getProcessSingleton<{ readonly key: symbol }>(
@@ -184,9 +173,8 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		pendingDiagnostics: new Map(),
 		diagnosticsVersion: 0,
 		diagnosticsVersionsByPath: new Map(),
-		publicationStoreCountsByPath: new Map(),
+		sendLedgers: new Map(),
 		expectedPublicationsBeyondSends: new Map(),
-		answerableSends: new Map(),
 		diagnosticDocVersions: new Map(),
 		diagnosticBindings: new Map(),
 		pullResultIds: new Map(),
@@ -268,14 +256,11 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		get analyzedVersions() {
 			return data.analyzedVersions;
 		},
-		get publicationStoreCountsByPath() {
-			return data.publicationStoreCountsByPath;
+		get sendLedgers() {
+			return data.sendLedgers;
 		},
 		get expectedPublicationsBeyondSends() {
 			return data.expectedPublicationsBeyondSends;
-		},
-		get answerableSends() {
-			return data.answerableSends;
 		},
 	};
 	Object.defineProperty(view, EVIDENCE_STATE, { value: data });
@@ -557,55 +542,141 @@ export function bumpDiagnosticsVersion(
 		normalizedPath,
 		dataOf(state).diagnosticsVersion,
 	);
-	countPublication(state, normalizedPath);
 }
 
-/** #3482: count one publication for the path: stored, or superseded before it
- * could be (a resync clear, or a newer receipt inside the debounce window).
- * Capped at the publications the path expects, so a surplus publish while
- * nothing is outstanding is absorbed instead of shortening every later
- * backlog; the republish after `semgrep/rulesRefreshed` is rebaselined instead
- * ({@link rebaselineForRulesRefresh}). Nothing is counted for a path that
- * expects none. */
-export function countPublication(
+/** #6230 L2: the per-path send ledger. The send ordinal is the sole identity
+ *  of a version-less publication; arrivals pair to owed sends in order. */
+export interface StoredAnswerStamp {
+	readonly kind: "versionless" | "versioned";
+	readonly pairedSend?: number;
+	readonly unattributed: boolean;
+}
+
+export interface PathSendLedger {
+	/** Receipts credited to sends, capped at the send sequence present at
+	 *  receipt. May be -1 after a rules refresh takes one back. */
+	answered: number;
+	/** Whether a receipt has ever been credited for this path. */
+	credited: boolean;
+	/** The fence replied after the latest send (ordering proof). */
+	readThrough: boolean;
+	/** A declared REPUBLISH_ON_CHANGE skip is outstanding. */
+	lapsed: boolean;
+	/** A declared out-of-order PUBLISH_VERSION burst is outstanding. */
+	ambiguous: boolean;
+	/** When the latest send went out (declared skip quiet gap). */
+	lastSentAt: number;
+	/** The stored push answer's ledger stamp (version-less pairing). */
+	storedAnswer?: StoredAnswerStamp;
+}
+
+function ledgerFor(
 	state: LSPClientState,
 	normalizedPath: string,
-): void {
-	const counts = dataOf(state).publicationStoreCountsByPath;
-	if (!counts) return;
+): PathSendLedger {
+	const ledgers = dataOf(state).sendLedgers;
+	let ledger = ledgers.get(normalizedPath);
+	if (!ledger) {
+		ledger = {
+			answered: 0,
+			credited: false,
+			readThrough: false,
+			lapsed: false,
+			ambiguous: false,
+			lastSentAt: 0,
+		};
+		ledgers.set(normalizedPath, ledger);
+	}
+	return ledger;
+}
+
+/** #6230 L2: the pairing result of one publication receipt, carried to the
+ *  store that may follow inside the quiet window. */
+export interface PublicationReceipt {
+	readonly versionless: boolean;
+	readonly pairedSend?: number;
+	readonly unattributed: boolean;
+}
+
+/** #6230 L2: the one publication-receipt writer. Credits at most one send,
+ *  capped at the send sequence present when the publication ARRIVED, so a
+ *  receipt can never answer a send made after it. A version-less receipt pairs
+ *  to the send ordinal current at arrival; an older owed send stays unanswered
+ *  without making this receipt unattributed. Only a declared out-of-order burst
+ *  or declared skip mark keeps it unattributed. */
+export function recordPublicationReceipt(
+	state: LSPClientState,
+	normalizedPath: string,
+	docVersion: number | undefined,
+	sentAtReceipt?: number,
+): PublicationReceipt {
 	const { sent } = publicationCountsForPath(state, normalizedPath);
-	if (sent === 0) return;
-	counts.set(
-		normalizedPath,
-		Math.min((counts.get(normalizedPath) ?? 0) + 1, sent),
-	);
+	const cap =
+		sentAtReceipt === undefined ? sent : Math.min(sent, sentAtReceipt);
+	const versionless = docVersion === undefined;
+	if (sent === 0) {
+		// #6352 F1: a publish for a path before any send (a workspace file)
+		// still creates the ledger, so its stored answer carries pairedSend 0
+		// and a later send makes it older -> unattributed.
+		ledgerFor(state, normalizedPath);
+		return {
+			versionless,
+			...(versionless ? { pairedSend: sent, unattributed: false } : {}),
+			unattributed: false,
+		};
+	}
+	const hadLedger = dataOf(state).sendLedgers.has(normalizedPath);
+	const ledger = ledgerFor(state, normalizedPath);
+	const answeredBefore = ledger.answered;
+	if (
+		versionless &&
+		ledger.readThrough &&
+		answerRulesOf(state).publishOrder === "in-order"
+	) {
+		ledger.answered = Math.max(answeredBefore, cap);
+		ledger.credited = true;
+		ledger.readThrough = false;
+		return { versionless, pairedSend: cap, unattributed: false };
+	}
+	ledger.answered = Math.max(answeredBefore, Math.min(answeredBefore + 1, cap));
+	ledger.credited = true;
+	if (!versionless) return { versionless, unattributed: false };
+	// A state seeded without any recorded send transition (tests) pairs to
+	// the latest derived send; a live receipt at sent 0 created its ledger above.
+	if (!hadLedger) return { versionless, pairedSend: cap, unattributed: false };
+	return {
+		versionless,
+		pairedSend: cap,
+		unattributed: ledger.ambiguous || ledger.lapsed,
+	};
 }
 
 /** #3490: opengrep sends `semgrep/rulesRefreshed` once its rules are loaded,
- * then republishes every file it has a scan recorded for (opengrep@1a5fd9d
- * `Scan_helpers.refresh_rules`). That republish answers no send, so take one
- * publication back from every path that already received one, a closed path
- * included (any publish means a recorded scan, so the republish will come,
- * and a closed path counts it as it is dropped, #3482), counted or
- * still inside the debounce; the republish then restores the count instead of
- * answering an outstanding send. A path with no receipt yet is left alone:
- * whether the refresh reaches it is not observable, and a publication taken
- * back for good would hold every later late-auxiliary delivery for it. The
- * same harm follows if the refresh scan itself fails and never republishes
- * (residual). */
+ * then republishes every file it has a scan recorded for. That republish
+ * answers no send, so take one publication back from every path that already
+ * received one; the republish then restores the count instead of answering an
+ * outstanding send. */
 export function rebaselineForRulesRefresh(state: LSPClientState): void {
-	const counts = dataOf(state).publicationStoreCountsByPath;
-	for (const [normalizedPath, published] of counts) {
-		counts.set(normalizedPath, published - 1);
+	const ledgers = dataOf(state).sendLedgers;
+	let rebaselined = 0;
+	for (const [normalizedPath, ledger] of ledgers) {
+		if (!ledger.credited) continue;
+		ledger.answered -= 1;
+		rebaselined += 1;
+		void normalizedPath;
 	}
 	// A first receipt still in the debounce is counted when it flushes.
 	for (const normalizedPath of dataOf(state).pendingDiagnostics.keys()) {
+		const existing = ledgers.get(normalizedPath);
 		if (
-			counts.has(normalizedPath) ||
+			(existing?.credited ?? false) ||
 			publicationCountsForPath(state, normalizedPath).sent === 0
 		)
 			continue;
-		counts.set(normalizedPath, -1);
+		const ledger = ledgerFor(state, normalizedPath);
+		ledger.answered = -1;
+		ledger.credited = true;
+		rebaselined += 1;
 	}
 	logLatency({
 		type: "phase",
@@ -614,7 +685,7 @@ export function rebaselineForRulesRefresh(state: LSPClientState): void {
 		durationMs: 0,
 		metadata: {
 			serverId: state.serverId,
-			rebaselinedPaths: counts.size,
+			rebaselinedPaths: rebaselined,
 			heldEmptyPublishes: state.heldEmptyPublishes ?? 0,
 		},
 	});
@@ -624,10 +695,8 @@ export function rebaselineForRulesRefresh(state: LSPClientState): void {
 
 /** #3482: expected and counted publications for a path. `sent` is the open
  * lifetime's sends, derived from `documentVersions` (0 on the first open, +1
- * per resync), plus {@link DiagnosticEvidence.expectedPublicationsBeyondSends},
- * so the late-auxiliary drain can bind a mark to the scanner's backlog: the
- * publications still due at the mark must land first. Both counts span a
- * close and reopen, so a mark keeps its frame across one. */
+ * per resync), plus {@link DiagnosticEvidence.expectedPublicationsBeyondSends}.
+ * `published` is the ledger's answered count, spanning a close and reopen. */
 export function publicationCountsForPath(
 	state: LSPClientState,
 	normalizedPath: string,
@@ -637,151 +706,68 @@ export function publicationCountsForPath(
 		sent:
 			(lastSent === undefined ? 0 : lastSent + 1) +
 			(dataOf(state).expectedPublicationsBeyondSends?.get(normalizedPath) ?? 0),
-		published:
-			dataOf(state).publicationStoreCountsByPath?.get(normalizedPath) ?? 0,
+		published: dataOf(state).sendLedgers?.get(normalizedPath)?.answered ?? 0,
 	};
-}
-
-/** #6041: see {@link DiagnosticEvidence.answerableSends}. */
-export interface AnswerableSends {
-	/** Content hashes of the path's sends since its backlog was last 0: the
-	 *  sends a version-less publication may still answer. */
-	readonly hashes: Set<string>;
-	/** When the path's latest send went out. */
-	lastSentAt: number;
-	/** Owed answers presumed never to come as publications of their own: they
-	 *  were owed when a send followed a quiet gap longer than the server's
-	 *  lapse ({@link AnswerRules.owedLapsesAfterMs}), or a publication the
-	 *  server made after reading every send answered them together (#6230). */
-	presumedLost: number;
-	/** #6230: the server replied to a request sent after the latest send (the
-	 *  diagnostics fence), so it has read every send, and a server that
-	 *  answers in order publishes next for the latest bytes. */
-	readThrough: boolean;
-	/** The last publication stored was version-less while `hashes` held more
-	 *  than one hash. Kept across a cache clear: it then guards nothing a push
-	 *  store does not reset first. */
-	unattributed: boolean;
 }
 
 /** #6041: what a touch reads from {@link answerBacklogForPath}. */
 export interface AnswerBacklog {
-	/** Sends still owed an answer: `sent - published`, where a reported scan
-	 *  failure counts as published, less the sends presumed lost. */
+	/** Sends still owed an answer (`sent - answered`). */
 	owedSends: number;
-	/** The stored publication may answer a send of other bytes than the last
-	 *  one sent, so it is no answer for them. */
+	/** The stored publication may answer a send older than the latest, so it
+	 *  is no answer for the latest bytes. */
 	unattributed: boolean;
+	/** #6230: every receipt of an ambiguous version-less burst has arrived,
+	 *  so waiting cannot repair attribution; one fresh send of the latest
+	 *  content is owed. Derived only here; every reader consumes this verdict. */
+	recoveryOwed: boolean;
 }
 
 function owedSendsForPath(
 	state: LSPClientState,
 	normalizedPath: string,
-	excludingLatest = 0,
 ): number {
 	const { sent, published } = publicationCountsForPath(state, normalizedPath);
-	const owed = Math.max(0, sent - published - excludingLatest);
-	const presumedLost =
-		dataOf(state).answerableSends?.get(normalizedPath)?.presumedLost;
-	return owed - Math.min(presumedLost ?? 0, owed);
+	return Math.max(0, sent - published);
 }
 
 /**
- * #6041: record a send a version-less publication may answer, once it left and
- * is counted in `sent`. The hashes start over when nothing was owed before it:
- * every earlier send was answered or reported failed. Opengrep reports a scan
- * it lost (`noteScanReplyFailure`), so that is exact for it. A loss nobody
- * reports would keep the hashes for good; as a fallback, a send after a quiet
- * gap longer than the server's lapse presumes what is owed lost: for a server
- * that answers in send order, its whole wait budget (#6230: it may publish
- * once for a burst, or skip a send whose answer did not change, so a count
- * alone never returns to zero); for an out-of-order one, the late-auxiliary
- * re-arm TTL.
+ * #6230 L2: record a send. The send ordinal is derived from `documentVersions`;
+ * this transition clears the fence proof, clears a declared deviation mark when
+ * nothing was owed before this send, records out-of-order ambiguity, and
+ * applies a declared skip's quiet-gap credit (REPUBLISH_ON_CHANGE only; no
+ * general lapse).
  */
 export function noteAnswerableSend(
 	state: LSPClientState,
 	normalizedPath: string,
-	hash: string,
 ): void {
-	const byPath = dataOf(state).answerableSends;
-	if (!byPath) return;
+	const ledger = ledgerFor(state, normalizedPath);
 	const now = Date.now();
-	let answerable = byPath.get(normalizedPath);
-	if (!answerable) {
-		answerable = {
-			hashes: new Set(),
-			lastSentAt: now,
-			presumedLost: 0,
-			unattributed: false,
-			readThrough: false,
-		};
-		byPath.set(normalizedPath, answerable);
+	const { sent } = publicationCountsForPath(state, normalizedPath);
+	const priorOwed = Math.max(0, sent - 1 - ledger.answered);
+	const rules = answerRulesOf(state);
+	ledger.readThrough = false;
+	if (priorOwed === 0) {
+		ledger.lapsed = false;
+		ledger.ambiguous = false;
+	} else if (rules.publishOrder === "out-of-order") {
+		if (now - ledger.lastSentAt > readLateAuxRearmTtlMs()) {
+			// The declared out-of-order auxiliary's late-answer bound: its
+			// older owed sends are presumed lost, so pairing starts over.
+			ledger.answered += priorOwed;
+			ledger.ambiguous = false;
+		} else {
+			ledger.ambiguous = true;
+		}
+	} else {
+		const lapse = rules.owedLapsesAfterMs;
+		if (lapse !== undefined && now - ledger.lastSentAt > lapse) {
+			ledger.answered += priorOwed;
+			ledger.lapsed = true;
+		}
 	}
-	answerable.readThrough = false;
-	// A presumed-lost send that answered after all leaves no credit behind.
-	const { sent, published } = publicationCountsForPath(state, normalizedPath);
-	answerable.presumedLost = Math.min(
-		answerable.presumedLost,
-		Math.max(0, sent - published - 1),
-	);
-	const owedBefore = owedSendsForPath(state, normalizedPath, 1);
-	const quietGap =
-		now - answerable.lastSentAt >
-		(answerRulesOf(state).owedLapsesAfterMs ?? readLateAuxRearmTtlMs());
-	if (owedBefore > 0 && quietGap) answerable.presumedLost += owedBefore;
-	if (owedBefore === 0 || quietGap) answerable.hashes.clear();
-	answerable.hashes.add(hash);
-	answerable.lastSentAt = now;
-}
-
-/**
- * PUBLISH_VERSION for a version-less publication (#6041, #6230), decided when
- * it is stored, against the sends recorded then, and held until the next push
- * store. It names no send, so it is the answer for the last bytes sent when:
- *
- * - every send it may answer carried those bytes (#6041's hash attribution,
- *   the only binding for a server that answers out of order: opengrep runs
- *   its scans in parallel and declares the deviation); or
- * - the server answers in send order (the default) and this publication
- *   brings the path's backlog to zero: nothing older is still owed, so it is
- *   the answer to the latest send.
- *
- * A server that publishes once for two sends, or never for a send whose answer
- * did not change, leaves one owed, so its next publication stays unattributed
- * until a send finds nothing owed or the quiet gap presumes the owed lost
- * ({@link noteAnswerableSend}). The diagnostics fence (client.ts
- * `armDiagnosticsFence`) refines this rule for a measured reply-first server:
- * it drops, and counts as answered, what the server published before it read
- * the latest send; once the fence's reply proves the server read every send
- * ({@link noteSendsRead}), its next publication answers the latest one and
- * settles what was owed.
- */
-function noteStoredPublication(
-	state: LSPClientState,
-	normalizedPath: string,
-	versionless: boolean,
-): void {
-	const stored = dataOf(state).pushDiagnostics.get(normalizedPath);
-	noteAnsweredUnder(state, stored, state.serverStatus?.revision);
-	const answerable = dataOf(state).answerableSends?.get(normalizedPath);
-	if (!answerable) return;
-	if (
-		versionless &&
-		answerable.readThrough &&
-		answerRulesOf(state).publishOrder === "in-order"
-	) {
-		answerable.presumedLost += owedSendsForPath(state, normalizedPath);
-		answerable.readThrough = false;
-		answerable.unattributed = false;
-		return;
-	}
-	answerable.unattributed =
-		versionless &&
-		answerable.hashes.size > 1 &&
-		!(
-			answerRulesOf(state).publishOrder === "in-order" &&
-			owedSendsForPath(state, normalizedPath) === 0
-		);
+	ledger.lastSentAt = now;
 }
 
 /** #6230: the server answered a request sent after the path's latest send
@@ -790,8 +776,7 @@ export function noteSendsRead(
 	state: LSPClientState,
 	normalizedPath: string,
 ): void {
-	const answerable = dataOf(state).answerableSends?.get(normalizedPath);
-	if (answerable) answerable.readThrough = true;
+	ledgerFor(state, normalizedPath).readThrough = true;
 }
 
 /** #6041: the backlog a touch reads. `unattributed` is derived from
@@ -802,13 +787,19 @@ export function answerBacklogForPath(
 	normalizedPath: string,
 ): AnswerBacklog {
 	const reading = readStoredAnswer(state, normalizedPath);
+	const owedSends = owedSendsForPath(state, normalizedPath);
+	const unattributed =
+		(reading.kind === "unconfirmed" &&
+			reading.rule === "PUBLISH_VERSION" &&
+			reading.reason === "unattributed") ||
+		(reading.kind === "finding" && reading.pushBinding === "unattributed");
 	return {
-		owedSends: owedSendsForPath(state, normalizedPath),
-		unattributed:
-			(reading.kind === "unconfirmed" &&
-				reading.rule === "PUBLISH_VERSION" &&
-				reading.reason === "unattributed") ||
-			(reading.kind === "finding" && reading.pushBinding === "unattributed"),
+		owedSends,
+		unattributed,
+		// #6230: the terminal burst state. A fresh send has zero prior debt
+		// (`noteAnswerableSend` clears `ambiguous`), so the send itself is the
+		// transition waiting can never make.
+		recoveryOwed: unattributed && owedSends === 0,
 	};
 }
 
@@ -842,7 +833,12 @@ export function noteScanReplyFailure(
 		if (owedSendsForPath(state, normalizedPath) > 0) owing.add(normalizedPath);
 	const [only] = owing;
 	if (owing.size === 1 && only !== undefined) {
-		countPublication(state, only);
+		recordPublicationReceipt(
+			state,
+			only,
+			undefined,
+			publicationCountsForPath(state, only).sent,
+		);
 		return;
 	}
 	incrementDegradationCount({
@@ -947,7 +943,6 @@ export function holdEmptyEchoOfOwnNotice(
 	}
 	if (!echo.flushed || !echo.sawNonEmpty) return false;
 	dataOf(state).ownNoticeEchoes?.delete(normalizedPath);
-	countPublication(state, normalizedPath);
 	incrementDegradationCount({
 		kind: "lsp-watched-echo-held",
 		subject: state.serverId,
@@ -1177,6 +1172,8 @@ export function giveBackSaveRescan(
 export interface PendingReceipt {
 	timer: ReturnType<typeof setTimeout>;
 	hasEligibleFinding: () => boolean;
+	/** #6230 L2: the receipt's pairing result, carried to its store. */
+	receipt?: PublicationReceipt;
 }
 
 /** One `workspace/diagnostic` answer kept so a later `unchanged` report can
@@ -1208,7 +1205,6 @@ export function dropPendingReceipt(
 	if (!pending) return;
 	clearTimeout(pending.timer);
 	dataOf(state).pendingDiagnostics.delete(normalizedPath);
-	countPublication(state, normalizedPath);
 }
 
 /** Start the path's quiet window with this receipt. */
@@ -1257,6 +1253,18 @@ export function noteUnwithdrawnPushFinding(
 	(dataOf(state).unwithdrawnPushFindings ??= new Set()).add(normalizedPath);
 }
 
+/** #5775 / #6230 L2 CR5: may a finding still stand so the server's silence is
+ *  no clean answer? True while the server has not withdrawn a finding with a
+ *  stored empty push, and while the stored reading is unconfirmed (an
+ *  unattributed empty push withdrew nothing for the latest send). */
+export function hasUnwithdrawnPushFinding(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	if (state.evidence.unwithdrawnPushFindings?.has(normalizedPath)) return true;
+	return readStoredAnswer(state, normalizedPath).kind === "unconfirmed";
+}
+
 /** #4786: a non-empty auxiliary receipt that goes on to the store stands for
  *  its phase ({@link DiagnosticEvidence.nonEmptyAnswerPhases}). */
 export function stampNonEmptyAnswerPhase(
@@ -1289,9 +1297,11 @@ export function storePushAnswer(
 	normalizedPath: string,
 	diagnostics: LSPDiagnostic[],
 	docVersion: number | undefined,
+	receipt?: PublicationReceipt,
 ): void {
 	const evidence = dataOf(state);
 	evidence.pushDiagnostics.set(normalizedPath, diagnostics);
+	noteAnsweredUnder(state, diagnostics, state.serverStatus?.revision);
 	if (diagnostics.length === 0)
 		evidence.unwithdrawnPushFindings?.delete(normalizedPath);
 	evidence.pushDiagnosticTimestamps.set(normalizedPath, Date.now());
@@ -1310,7 +1320,24 @@ export function storePushAnswer(
 		});
 	}
 	bumpDiagnosticsVersion(state, normalizedPath);
-	noteStoredPublication(state, normalizedPath, docVersion === undefined);
+	const ledger = dataOf(state).sendLedgers?.get(normalizedPath);
+	if (ledger) {
+		if (docVersion === undefined) {
+			const pairedSend =
+				receipt?.pairedSend ??
+				publicationCountsForPath(state, normalizedPath).sent;
+			ledger.storedAnswer = {
+				kind: "versionless",
+				pairedSend,
+				unattributed: receipt?.unattributed ?? false,
+			};
+		} else {
+			ledger.storedAnswer = {
+				kind: "versioned",
+				unattributed: false,
+			};
+		}
+	}
 }
 
 /** #6050: a new publish is a new check: the last analysed notice is not about
@@ -1506,8 +1533,13 @@ export function resetPublicationCountOnFirstOpen(
 	state: LSPClientState,
 	normalizedPath: string,
 ): void {
-	if (!dataOf(state).expectedPublicationsBeyondSends?.has(normalizedPath))
-		dataOf(state).publicationStoreCountsByPath?.delete(normalizedPath);
+	if (!dataOf(state).expectedPublicationsBeyondSends?.has(normalizedPath)) {
+		const ledger = dataOf(state).sendLedgers?.get(normalizedPath);
+		if (ledger) {
+			ledger.answered = 0;
+			ledger.credited = false;
+		}
+	}
 }
 
 /** #3482: the scans this lifetime expected still publish, after the close
@@ -1705,7 +1737,8 @@ export function allPullSourcesCurrent(
 
 /** PUBLISH_VERSION on the stored push answer: a version names the bytes (an
  *  older one is not this document's answer); a version-less one carries the
- *  verdict {@link noteStoredPublication} reached when it was stored. */
+ *  verdict the receipt paired at store time. The send ordinal is the sole
+ *  identity: an older paired send is never current. */
 function pushBindingOf(
 	state: LSPClientState,
 	normalizedPath: string,
@@ -1715,10 +1748,12 @@ function pushBindingOf(
 		const sent = state.documentVersions.get(normalizedPath);
 		return sent !== undefined && stored < sent ? "older-version" : "current";
 	}
-	return dataOf(state).answerableSends.get(normalizedPath)?.unattributed ===
-		true
-		? "unattributed"
-		: "current";
+	const stamp = dataOf(state).sendLedgers?.get(normalizedPath)?.storedAnswer;
+	if (!stamp || stamp.kind !== "versionless") return "current";
+	const sent = publicationCountsForPath(state, normalizedPath).sent;
+	return !stamp.unattributed && stamp.pairedSend === sent
+		? "current"
+		: "unattributed";
 }
 
 /** The rule that refuses a stored EMPTY push answer as clean, if any (I2). */

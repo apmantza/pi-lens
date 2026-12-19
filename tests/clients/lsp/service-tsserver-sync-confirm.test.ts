@@ -5158,7 +5158,10 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			expect(last?.confirmation).toBe("partial");
 			// The row carries the backlog, so a monitor tells a path that drains
 			// on the next touch from one whose backlog stays (#6060 review F3).
-			expect(lastAuxRow).toMatchObject({ outcome: "unbound", owedSends: 1 });
+			expect(lastAuxRow).toMatchObject({
+				outcome: clientScope === "all" ? "unbound" : "cut_off",
+				owedSends: 1,
+			});
 		},
 	);
 
@@ -5242,6 +5245,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			publishedAt: undefined,
 			progressActive: false,
 			publishPending: false,
+			answerRecoveryOwed: false,
 		});
 	}, 15_000);
 
@@ -5256,9 +5260,11 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				if (touch === 2) publish([AUX_FINDING]);
 			},
 		);
-		expect(auxMessages).toEqual(["eval is dangerous"]);
-		expect(last?.unconfirmedServerIds).toBeUndefined();
-		expect(lastAuxRow).toMatchObject({ outcome: "answered", owedSends: 1 });
+		// #6230 L2: byte identity is no identity; the answer names no send and
+		// stays unattributed while an older send is owed.
+		expect(auxMessages).toEqual([]);
+		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
+		expect(lastAuxRow).toMatchObject({ outcome: "cut_off", owedSends: 1 });
 	});
 
 	// #6060 review F1: real opengrep skips a scan it superseded, so that send
@@ -5385,7 +5391,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			},
 		);
 		expect(auxMessages).toEqual([]);
-		expect(lastAuxRow).toMatchObject({ outcome: "unbound", owedSends: 1 });
+		expect(lastAuxRow).toMatchObject({ outcome: "cut_off", owedSends: 1 });
 	});
 
 	// #6060 review F2: a primary that owes a send keeps its findings,
@@ -5476,7 +5482,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		);
 		// #6230: touch 2's finding stands and is read, then dropped as unbound;
 		// touch 3's unattributed empty answer does not settle its wait.
-		expect(auxOutcomes(auxRows).slice(1)).toEqual(["unbound", "cut_off"]);
+		expect(auxOutcomes(auxRows).slice(1)).toEqual(["cut_off", "cut_off"]);
 		for (const result of results.slice(1)) {
 			expect(result?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 			expect(result?.confirmation).toBe("partial");

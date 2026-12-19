@@ -110,6 +110,14 @@ import {
 	installLspServiceDouble,
 } from "../support/lsp-service-seam.js";
 
+// #5813 recurrence: three cells in this file timed out at the 5 s default on
+// the Windows unit lane (run 50468498523 job 155730425520: blocks a recognized
+// bash write, 5074 ms; run 50509805666 job 155851349421: same cell; issue body:
+// 6273 ms). Across 8 passing master Windows jobs, the slowest listed cells ran
+// p50/p95/max 1600/4031/4031 ms and 749/3963/3963 ms, and all 362 samples had
+// max 4891 ms. scaledTestTimeout(5_000) gives 15 s at Windows scale 3 (3.1x
+// max, 2.4x 6273 ms) and stays 5 s on Linux; cases with their own measured
+// budget keep it.
 const readFileSyncSpy = vi.hoisted(() => vi.fn());
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
@@ -382,93 +390,103 @@ function linkedWorktreeEdit(checkoutRoot: string) {
 	return { repo, worktree, worktreeFile, runtime, editResult };
 }
 
-it("announces a linked-worktree edit the pipeline found nothing in (#2050 AC3)", async () => {
-	resetDegradationLedger();
-	const env = setupTestEnvironment("pi-lens-2050-worktree-delivery-");
-	// A linked worktree of the session's checkout, written as the metadata git
-	// itself writes (`<worktree>/.git` names a worktree-private gitdir whose
-	// `commondir` points at the shared `.git`), so no child process is needed.
-	// The class assertion below reds if the fixture stops resolving as a
-	// worktree. The checkout is a DIRECT child of the temp root with no
-	// `pi-lens-` prefix: a pi-owned temp path is the intended-skip class, not
-	// the linked-worktree class this rung is about (#4560). Removed here, so the
-	// widened tmp-root census never sees a leftover.
-	const checkoutRoot = path.join(
-		env.tmpDir,
-		"..",
-		`capture-2050-worktree-${process.pid}`,
-	);
-	const { repo, worktree, worktreeFile, runtime, editResult } =
-		linkedWorktreeEdit(checkoutRoot);
-	try {
-		expect(resolveAnalysisRoot(worktreeFile, repo)).toBe("linked-worktree");
-		vi.mocked(runPipeline).mockResolvedValue(linkedWorktreeResult.clean());
-		const runsBefore = vi.mocked(runPipeline).mock.calls.length;
-
-		await handleToolResult(editResult());
-
-		// One bounded row names the root the session analysed, so "the analysis
-		// ran on a worktree foreign to the session" is not only in latency.log.
-		const worktreeRows = getDegradationSummary().filter(
-			(entry) => entry.kind === "tool-result-linked-worktree",
-		);
-		expect(worktreeRows).toHaveLength(1);
-		expect(worktreeRows[0]?.latestReasons[0]?.subject).toBe(
-			truncateForLedger(worktree),
-		);
-		// The advisory is gated by its own once-per-root row, and that record is
-		// what a reader can count: one clean run, one row.
-		expect(
-			getDegradationSummary()
-				.filter((entry) => entry.kind === "tool-result-linked-worktree-clean")
-				.map((entry) => entry.count),
-		).toEqual([1]);
-		// The run produced nothing, so silence would be ambiguous: the agent is
-		// told the analysis RAN and found nothing.
-		expect(
-			consumeAgentNudge(undefined, runtime.sessionScope)?.messages,
-		).toEqual([
-			expect.objectContaining({
-				content: expect.stringContaining(path.basename(worktree)),
-			}),
-		]);
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
-
-		// Bounded: a second silent run in the same worktree is covered by the
-		// first row and advisory, not by a second pair. Each later edit writes
-		// new bytes: an unchanged file never reaches the pipeline, so the run
-		// below would observe nothing (the pipeline-call count proves it ran).
-		fs.writeFileSync(worktreeFile, "export const value = 2;\n");
-		await handleToolResult(editResult());
-		expect(vi.mocked(runPipeline).mock.calls).toHaveLength(runsBefore + 2);
-		// #5998: a run given no hold lets its late formatter child, or a
-		// package-wide fixer's sibling rewrite, end a blocker nobody re-checked.
-		expect(vi.mocked(runPipeline).mock.lastCall?.[0].ownWrite).toBeTypeOf(
-			"function",
-		);
-		expect(
-			getDegradationSummary().filter(
-				(entry) => entry.kind === "tool-result-linked-worktree",
-			),
-		).toHaveLength(1);
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
-
-		// The same clean line from a run that recorded a warning, or that no
-		// language server answered, states nothing: the line is not the verdict.
+it(
+	"announces a linked-worktree edit the pipeline found nothing in (#2050 AC3)",
+	async () => {
 		resetDegradationLedger();
-		vi.mocked(runPipeline).mockResolvedValue(
-			linkedWorktreeResult.uncheckedCleanLine(),
+		const env = setupTestEnvironment("pi-lens-2050-worktree-delivery-");
+		// A linked worktree of the session's checkout, written as the metadata git
+		// itself writes (`<worktree>/.git` names a worktree-private gitdir whose
+		// `commondir` points at the shared `.git`), so no child process is needed.
+		// The class assertion below reds if the fixture stops resolving as a
+		// worktree. The checkout is a DIRECT child of the temp root with no
+		// `pi-lens-` prefix: a pi-owned temp path is the intended-skip class, not
+		// the linked-worktree class this rung is about (#4560). Removed here, so the
+		// widened tmp-root census never sees a leftover.
+		const checkoutRoot = path.join(
+			env.tmpDir,
+			"..",
+			`capture-2050-worktree-${process.pid}`,
 		);
-		fs.writeFileSync(worktreeFile, "export const value = 3;\n");
-		await handleToolResult(editResult());
-		expect(vi.mocked(runPipeline).mock.calls).toHaveLength(runsBefore + 3);
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
-	} finally {
-		vi.mocked(runPipeline).mockReset();
-		env.cleanup();
-		fs.rmSync(checkoutRoot, { recursive: true, force: true });
-	}
-});
+		const { repo, worktree, worktreeFile, runtime, editResult } =
+			linkedWorktreeEdit(checkoutRoot);
+		try {
+			expect(resolveAnalysisRoot(worktreeFile, repo)).toBe("linked-worktree");
+			vi.mocked(runPipeline).mockResolvedValue(linkedWorktreeResult.clean());
+			const runsBefore = vi.mocked(runPipeline).mock.calls.length;
+
+			await handleToolResult(editResult());
+
+			// One bounded row names the root the session analysed, so "the analysis
+			// ran on a worktree foreign to the session" is not only in latency.log.
+			const worktreeRows = getDegradationSummary().filter(
+				(entry) => entry.kind === "tool-result-linked-worktree",
+			);
+			expect(worktreeRows).toHaveLength(1);
+			expect(worktreeRows[0]?.latestReasons[0]?.subject).toBe(
+				truncateForLedger(worktree),
+			);
+			// The advisory is gated by its own once-per-root row, and that record is
+			// what a reader can count: one clean run, one row.
+			expect(
+				getDegradationSummary()
+					.filter((entry) => entry.kind === "tool-result-linked-worktree-clean")
+					.map((entry) => entry.count),
+			).toEqual([1]);
+			// The run produced nothing, so silence would be ambiguous: the agent is
+			// told the analysis RAN and found nothing.
+			expect(
+				consumeAgentNudge(undefined, runtime.sessionScope)?.messages,
+			).toEqual([
+				expect.objectContaining({
+					content: expect.stringContaining(path.basename(worktree)),
+				}),
+			]);
+			expect(
+				consumeAgentNudge(undefined, runtime.sessionScope),
+			).toBeUndefined();
+
+			// Bounded: a second silent run in the same worktree is covered by the
+			// first row and advisory, not by a second pair. Each later edit writes
+			// new bytes: an unchanged file never reaches the pipeline, so the run
+			// below would observe nothing (the pipeline-call count proves it ran).
+			fs.writeFileSync(worktreeFile, "export const value = 2;\n");
+			await handleToolResult(editResult());
+			expect(vi.mocked(runPipeline).mock.calls).toHaveLength(runsBefore + 2);
+			// #5998: a run given no hold lets its late formatter child, or a
+			// package-wide fixer's sibling rewrite, end a blocker nobody re-checked.
+			expect(vi.mocked(runPipeline).mock.lastCall?.[0].ownWrite).toBeTypeOf(
+				"function",
+			);
+			expect(
+				getDegradationSummary().filter(
+					(entry) => entry.kind === "tool-result-linked-worktree",
+				),
+			).toHaveLength(1);
+			expect(
+				consumeAgentNudge(undefined, runtime.sessionScope),
+			).toBeUndefined();
+
+			// The same clean line from a run that recorded a warning, or that no
+			// language server answered, states nothing: the line is not the verdict.
+			resetDegradationLedger();
+			vi.mocked(runPipeline).mockResolvedValue(
+				linkedWorktreeResult.uncheckedCleanLine(),
+			);
+			fs.writeFileSync(worktreeFile, "export const value = 3;\n");
+			await handleToolResult(editResult());
+			expect(vi.mocked(runPipeline).mock.calls).toHaveLength(runsBefore + 3);
+			expect(
+				consumeAgentNudge(undefined, runtime.sessionScope),
+			).toBeUndefined();
+		} finally {
+			vi.mocked(runPipeline).mockReset();
+			env.cleanup();
+			fs.rmSync(checkoutRoot, { recursive: true, force: true });
+		}
+	},
+	scaledTestTimeout(5_000),
+);
 
 // Recurrence: #4734 Greptile "Unchecked edits look checked". An empty output
 // is a format-only change, and here the primary never answered: telling the
@@ -1818,65 +1836,69 @@ describe("bash grep searchReads registration", () => {
 			}
 		});
 
-		it("records a nested own-edit's evidence under the parent's transcript identity", async () => {
-			const env = setupTestEnvironment("pi-lens-nested-own-edit-");
-			try {
-				const filePath = createTempFile(
-					env.tmpDir,
-					"nested.ts",
-					"export const value = 1;\nexport const other = 2;\n",
-				);
-				const runtime = new RuntimeCoordinator();
-				runtime.projectRoot = env.tmpDir;
-				runtime.beginTurn();
-				await nestedRead(runtime, filePath);
-				const recordRead = vi.spyOn(runtime.readGuard, "recordRead");
-				const input = {
-					path: filePath,
-					edits: [
-						{
-							range: { start: { line: 1 }, end: { line: 1 } },
-							newText: "export const value = 2;",
-						},
-					],
-				};
-				const verdict = await runHandlerExpectingNoThrow(() =>
-					handleToolCall(
-						callDeps(runtime, {
+		it(
+			"records a nested own-edit's evidence under the parent's transcript identity",
+			async () => {
+				const env = setupTestEnvironment("pi-lens-nested-own-edit-");
+				try {
+					const filePath = createTempFile(
+						env.tmpDir,
+						"nested.ts",
+						"export const value = 1;\nexport const other = 2;\n",
+					);
+					const runtime = new RuntimeCoordinator();
+					runtime.projectRoot = env.tmpDir;
+					runtime.beginTurn();
+					await nestedRead(runtime, filePath);
+					const recordRead = vi.spyOn(runtime.readGuard, "recordRead");
+					const input = {
+						path: filePath,
+						edits: [
+							{
+								range: { start: { line: 1 }, end: { line: 1 } },
+								newText: "export const value = 2;",
+							},
+						],
+					};
+					const verdict = await runHandlerExpectingNoThrow(() =>
+						handleToolCall(
+							callDeps(runtime, {
+								toolName: "edit",
+								toolCallId: "codemode-1/2",
+								parentToolCallId: "codemode-1",
+								input,
+							}),
+						),
+					);
+					expect(verdict).not.toMatchObject({ block: true });
+					fs.writeFileSync(
+						filePath,
+						"export const value = 2;\nexport const other = 2;\n",
+					);
+					await handleToolResult(
+						resultDeps(runtime, {
 							toolName: "edit",
 							toolCallId: "codemode-1/2",
 							parentToolCallId: "codemode-1",
 							input,
+							content: [{ type: "text", text: "ok" }],
 						}),
-					),
-				);
-				expect(verdict).not.toMatchObject({ block: true });
-				fs.writeFileSync(
-					filePath,
-					"export const value = 2;\nexport const other = 2;\n",
-				);
-				await handleToolResult(
-					resultDeps(runtime, {
-						toolName: "edit",
-						toolCallId: "codemode-1/2",
-						parentToolCallId: "codemode-1",
-						input,
-						content: [{ type: "text", text: "ok" }],
-					}),
-				);
-				expect(recordRead).toHaveBeenCalledWith(
-					expect.objectContaining({
-						filePath,
-						source: "own-edit",
-						effectiveOffset: 1,
-						toolCallId: "codemode-1",
-					}),
-					expect.anything(),
-				);
-			} finally {
-				env.cleanup();
-			}
-		});
+					);
+					expect(recordRead).toHaveBeenCalledWith(
+						expect.objectContaining({
+							filePath,
+							source: "own-edit",
+							effectiveOffset: 1,
+							toolCallId: "codemode-1",
+						}),
+						expect.anything(),
+					);
+				} finally {
+					env.cleanup();
+				}
+			},
+			scaledTestTimeout(5_000),
+		);
 	});
 
 	it("registers only the lines shown by the real bash host cap", async () => {
@@ -2059,75 +2081,79 @@ describe("bash grep searchReads registration", () => {
 		scaledTestTimeout(5_000),
 	);
 
-	it("blocks a recognized bash write when observation evidence is unavailable", async () => {
-		const { runPipeline } = await import("../../clients/pipeline.js");
-		const env = setupTestEnvironment("pi-lens-2802-unknown-authorship-");
-		try {
-			vi.mocked(runPipeline).mockResolvedValue({
-				output: "",
-				hasBlockers: false,
-				isError: false,
-				fileModified: false,
-				checkedClean: false,
-			});
-			const filePath = path.join(env.tmpDir, "unknown.ts");
-			fs.writeFileSync(filePath, "const a = 1;\n", "utf8");
-			const runtime = new RuntimeCoordinator();
-			runtime.projectRoot = env.tmpDir;
-			const command = `sed -i 's/const a = 1;/const a = 9;/' ${filePath}`;
-			await runHandlerExpectingNoThrow(() =>
-				handleToolCall({
+	it(
+		"blocks a recognized bash write when observation evidence is unavailable",
+		async () => {
+			const { runPipeline } = await import("../../clients/pipeline.js");
+			const env = setupTestEnvironment("pi-lens-2802-unknown-authorship-");
+			try {
+				vi.mocked(runPipeline).mockResolvedValue({
+					output: "",
+					hasBlockers: false,
+					isError: false,
+					fileModified: false,
+					checkedClean: false,
+				});
+				const filePath = path.join(env.tmpDir, "unknown.ts");
+				fs.writeFileSync(filePath, "const a = 1;\n", "utf8");
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = env.tmpDir;
+				const command = `sed -i 's/const a = 1;/const a = 9;/' ${filePath}`;
+				await runHandlerExpectingNoThrow(() =>
+					handleToolCall({
+						event: {
+							toolName: "bash",
+							toolCallId: "2802-unknown-authorship",
+							input: { command },
+						},
+						ctx: { cwd: env.tmpDir },
+						lensEnabled: true,
+						getFlag: () => false,
+						dbg: () => {},
+						runtime,
+						cacheManager: new CacheManager(false),
+						ensureLSPConfigInitialized: async () => {},
+						updateLspStatus: () => {},
+						resetLSPService: () => {},
+					} as any),
+				);
+				const bashTool = createBashToolDefinition(env.tmpDir, {
+					exposeSessionEnvironment: false,
+				});
+				const result = await bashTool.execute(
+					"2802-unknown-authorship",
+					{ command },
+					undefined,
+					undefined,
+					{ cwd: env.tmpDir } as never,
+				);
+				await handleToolResult({
 					event: {
 						toolName: "bash",
 						toolCallId: "2802-unknown-authorship",
 						input: { command },
+						content: result.content,
+						details: result.details,
 					},
-					ctx: { cwd: env.tmpDir },
-					lensEnabled: true,
+					_opaqueCaptureOptions: { forcedUnknownReason: "walk-failed" },
 					getFlag: () => false,
 					dbg: () => {},
 					runtime,
 					cacheManager: new CacheManager(false),
-					ensureLSPConfigInitialized: async () => {},
-					updateLspStatus: () => {},
 					resetLSPService: () => {},
-				} as any),
-			);
-			const bashTool = createBashToolDefinition(env.tmpDir, {
-				exposeSessionEnvironment: false,
-			});
-			const result = await bashTool.execute(
-				"2802-unknown-authorship",
-				{ command },
-				undefined,
-				undefined,
-				{ cwd: env.tmpDir } as never,
-			);
-			await handleToolResult({
-				event: {
-					toolName: "bash",
-					toolCallId: "2802-unknown-authorship",
-					input: { command },
-					content: result.content,
-					details: result.details,
-				},
-				_opaqueCaptureOptions: { forcedUnknownReason: "walk-failed" },
-				getFlag: () => false,
-				dbg: () => {},
-				runtime,
-				cacheManager: new CacheManager(false),
-				resetLSPService: () => {},
-				readGuard: runtime.readGuard,
-				agentBehaviorRecord: () => [],
-				formatBehaviorWarnings: () => "",
-			} as any);
-			expect(runtime.readGuard.checkEdit(filePath, [1, 1]).action).toBe(
-				"block",
-			);
-		} finally {
-			env.cleanup();
-		}
-	});
+					readGuard: runtime.readGuard,
+					agentBehaviorRecord: () => [],
+					formatBehaviorWarnings: () => "",
+				} as any);
+				expect(runtime.readGuard.checkEdit(filePath, [1, 1]).action).toBe(
+					"block",
+				);
+			} finally {
+				env.cleanup();
+			}
+		},
+		scaledTestTimeout(5_000),
+	);
 
 	it("blocks every span when a multi-span bash view is clipped", async () => {
 		resetDegradationLedger();
@@ -9093,6 +9119,7 @@ async function sweepSiblingAndControl(
 ): Promise<string[]> {
 	const result = await runObservedSettledSweep({
 		turnIndex,
+		projectRoot: f.root,
 		getTrackedPaths: () => [f.sibling, f.control],
 		record: () => true,
 		isRecordable: (candidate) => isRecordableProjectPath(candidate, f.root),

@@ -494,9 +494,10 @@ describe("opengrep report outcomes (#2943)", () => {
 			exitCode: 137,
 			expected: {
 				...refused("no-report"),
-				summary: "opengrep exited 137 with no report file: no report produced",
+				summary:
+					"opengrep exited 137 with no report file: no report produced [report-missing]",
 				recordReason:
-					"opengrep exited 137 with no report file: no report produced",
+					"opengrep exited 137 with no report file: no report produced [report-missing]",
 			},
 		},
 		{

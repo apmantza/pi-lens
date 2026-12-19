@@ -23,6 +23,7 @@ import {
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import { recordParsedNothing } from "./utils/tool-failure.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 
 // SpotBugs is a JVM tool installed via the archive strategy (#133); java gates
 // it (no JRE → skip). It analyzes the *bytecode tree*, not the edited source.
@@ -272,8 +273,11 @@ const spotbugsRunner: RunnerDefinition = {
 		try {
 			xml = fs.readFileSync(tmpXml, "utf8");
 		} catch {
-			// No output file — if the run errored, surface a soft failure.
-			if (result.error || (result.status ?? 0) > 1) {
+			// No output file — the shared owner classifies whether the process
+			// completed, never reached the report, or was cut short.
+			const outcome = classifyRunOutcome({ result, reportMissing: true });
+			if (outcome.kind === "did-not-run") return faultSkip("did-not-run");
+			if (outcome.status !== null && outcome.status > 1) {
 				return {
 					status: "failed",
 					diagnostics: [],
@@ -287,7 +291,7 @@ const spotbugsRunner: RunnerDefinition = {
 			// withheld verdict leaves the owner's one record, as the unreadable one.
 			recordParsedNothing({
 				tool: "spotbugs",
-				status: result.status ?? null,
+				status: outcome.status,
 				output: "",
 				parsedCount: 0,
 				unreadable: true,
@@ -297,7 +301,9 @@ const spotbugsRunner: RunnerDefinition = {
 		} finally {
 			try {
 				fs.rmSync(tmpXml, { force: true });
-			} catch {}
+			} catch {
+				// none: a scratch report file left behind is inert
+			}
 		}
 
 		// #5258: SpotBugs' report is an XML document rooted at `BugCollection`; a

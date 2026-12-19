@@ -20,7 +20,7 @@ import { cleanResult, findingsResult, hasEntries } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
-import { spawnTimedOut } from "./utils/spawn-outcome.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
 	faultIfCutShort,
@@ -158,32 +158,22 @@ const rustClippyRunner: RunnerDefinition = {
 				? "warning"
 				: "none";
 
-		// A timeout is the budget ending the run: the cut-short rule every seam
-		// runner follows (#5411), findings kept as `failed/did-not-run`, nothing
-		// parsed as a `did-not-run` skip. It was `failed/timeout`.
-		if (spawnTimedOut(result)) {
-			// Nothing parsed leaves the seam's one `runner-empty-result` row, as
-			// helm does; partial findings are kept as failed/did-not-run.
-			const skipped =
-				diagnostics.length === 0
-					? skipUnlessToolRan("rust-clippy", { result })
-					: null;
-			const cut = skipped ?? faultIfCutShort(result, diagnostics);
-			if (cut) return cut;
+		// The shared outcome owner classifies every run: a timeout, signal or
+		// spawn error is `did-not-run`, findings kept as `failed/did-not-run`,
+		// nothing parsed as a `did-not-run` skip (#5411, #6383).
+		const outcome = classifyRunOutcome({ result, output: raw });
+		if (outcome.kind !== "ran" && diagnostics.length === 0) {
+			const skipped = skipUnlessToolRan("rust-clippy", {
+				result,
+				output: raw,
+			});
+			if (skipped) return skipped;
 		}
-		if (result.error || result.failure) {
-			return {
-				status: "failed",
-				diagnostics,
-				semantic,
-				failureKind: "server_error",
-				rawOutput: raw.substring(0, 500),
-			};
-		}
-
+		const cutShort = faultIfCutShort(result, diagnostics);
+		if (cutShort) return cutShort;
 		if (
 			allDiagnostics.length === 0 &&
-			!(result.status === 0 && hasRecognizedCargoOutput)
+			!(outcome.status === 0 && hasRecognizedCargoOutput)
 		) {
 			// Non-parseable output
 			return {
@@ -200,10 +190,10 @@ const rustClippyRunner: RunnerDefinition = {
 		// diagnostics. The dispatcher derives blocking from `semantic ===
 		// "blocking"` (dispatcher.ts), never from `status`. `status: "failed"` is
 		// reserved for the unparsable-output arm above — a genuine failure to
-		// produce a usable result. Spawn failures remain failed even when their
-		// partial output contains parseable diagnostics, with failureKind preserving
-		// the cause for consumers. No finding for the edited file is clean: cargo
-		// printed its message stream above (or findings for crate-mates only).
+		// produce a usable result. Spawn failures remain failed with partial
+		// diagnostics, after faultIfCutShort returns failed/did-not-run. No finding
+		// for the edited file is clean: cargo printed its message stream above (or
+		// findings for crate-mates only).
 		if (!hasEntries(diagnostics)) return cleanResult();
 		return findingsResult(diagnostics, { status: "succeeded", semantic });
 	},

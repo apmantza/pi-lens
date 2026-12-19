@@ -134,7 +134,6 @@ import {
 	claimPullRequestSequence,
 	clearDiagnosticsForPath,
 	clearPullStateOnRefresh,
-	countPublication,
 	createDiagnosticEvidence,
 	datePullAnswer,
 	type DiagnosticEvidence,
@@ -146,6 +145,7 @@ import {
 	forgetAnalyzedVersion,
 	getMergedDiagnosticsForPath,
 	giveBackSaveRescan,
+	hasUnwithdrawnPushFinding,
 	holdEmptyEchoOfOwnNotice,
 	isNewestPullRequest,
 	noteAnalyzedVersion,
@@ -166,6 +166,7 @@ import {
 	readingAnswers,
 	readStoredAnswer,
 	rebaselineForRulesRefresh,
+	recordPublicationReceipt,
 	recordPullResultId,
 	recordWorkspacePullResult,
 	renewWorkspacePullResultId,
@@ -2757,7 +2758,7 @@ function recordSentContent(
 	const previous = state.documentContentHashes.get(normalizedPath);
 	const hash = contentHash ?? hashDiagnosticContent(content);
 	// #6041: the send left, so its answer may land, recorded or not below.
-	noteAnswerableSend(state, normalizedPath, hash);
+	noteAnswerableSend(state, normalizedPath);
 	if (previous && previous.version > version) {
 		incrementDegradationCount({
 			kind: "lsp-document-send-order",
@@ -3230,7 +3231,6 @@ function auxiliaryEmptyIsNotEvidence(
 		const phase = answerPhase(state, filePath);
 		if (state.evidence.nonEmptyAnswerPhases?.get(filePath) !== phase)
 			return false;
-		countPublication(state, filePath);
 		emitBounded(
 			"lsp_publish_dropped_empty_after_finding",
 			// Keyed per server and path, never per phase: a phase moves with every
@@ -3252,9 +3252,8 @@ function auxiliaryEmptyIsNotEvidence(
 		return true;
 	}
 	// A refused publication still answers the send it was owed (#3482), as a
-	// fence-dropped or held one does; otherwise the backlog keeps one send for
-	// good and the late-auxiliary drain waits for a publication already received.
-	countPublication(state, filePath);
+	// fence-dropped or held one does; the receipt at the handler entry already
+	// credited it.
 	emitBounded(
 		"lsp_publish_dropped_server_config_failed",
 		`${state.serverId}:dropped:${filePath}`,
@@ -3360,6 +3359,12 @@ export function setupIncomingHandlers(
 			const filePath = uriToPath(params.uri);
 			const normalizedPath = normalizeMapKey(filePath);
 			const docVersion = params.version;
+			// #6230 L2: the receipt is capped at the sends that had left when it
+			// arrived, so it can answer no send made after it.
+			const sentWhenReceived = publicationCountsForPath(
+				state,
+				normalizedPath,
+			).sent;
 			releaseHeldSave(state, normalizedPath, docVersion);
 			// #3548 review r2: a `publishesOnClose` server's own close-triggered
 			// publish (typos' `did_close`: an empty, version-less set on every
@@ -3382,12 +3387,19 @@ export function setupIncomingHandlers(
 			) {
 				return;
 			}
+			// #6230 L2: count every real publication once, at receipt, after the
+			// noise filter. Its pairing result rides to the store that follows.
+			const receipt = recordPublicationReceipt(
+				state,
+				normalizedPath,
+				docVersion,
+				sentWhenReceived,
+			);
 			// A server can flush a queued publish after didClose during teardown.
 			// Do not resurrect diagnostics or their content binding for a document
 			// that is no longer open on this client.
 			if (state.closedDocuments?.has(normalizedPath)) {
 				// #3482: a scan the closed lifetime was owed; it answered.
-				countPublication(state, normalizedPath);
 				return;
 			}
 			// #4764: a rule-less scanner's empty publication is not an answer, so it
@@ -3461,7 +3473,6 @@ export function setupIncomingHandlers(
 			const fence = state.diagnosticFences.get(normalizedPath);
 			if (docVersion === undefined && fence) {
 				fence.dropped += 1;
-				countPublication(state, normalizedPath);
 				// #3310: the one-shot hold skips the empty first publish that precedes
 				// the cold index. A fence-dropped one was skipped already; holding the
 				// next one as well would swallow the server's real answer. Only the
@@ -3602,7 +3613,6 @@ export function setupIncomingHandlers(
 				!state.evidence.pendingDiagnostics.has(normalizedPath)
 			) {
 				state.heldEmptyPublishes = (state.heldEmptyPublishes ?? 0) + 1;
-				countPublication(state, normalizedPath);
 				return;
 			}
 
@@ -3668,7 +3678,6 @@ export function setupIncomingHandlers(
 				// #3482 r2: a superseded answer is a scan that answered and is never
 				// stored; count it so the backlog binding is not left one short.
 				if (isSupersededPush()) {
-					countPublication(state, normalizedPath);
 					return;
 				}
 				// #4785 F1: a receipt still pending here arrived before this one
@@ -3676,7 +3685,7 @@ export function setupIncomingHandlers(
 				// as a newer receipt does, or it overwrites this answer and the
 				// wait's pending-receipt rule defers to it.
 				dropPendingReceipt(state, normalizedPath);
-				storePushAnswer(state, normalizedPath, newDiags, docVersion);
+				storePushAnswer(state, normalizedPath, newDiags, docVersion, receipt);
 				recordMissingPositionContent(ingested.missing);
 				state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 				// Immediate settle — no debounce wait to measure.
@@ -3695,7 +3704,6 @@ export function setupIncomingHandlers(
 			const timer = setTimeout(() => {
 				takePendingReceipt(state, normalizedPath);
 				if (isSupersededPush()) {
-					countPublication(state, normalizedPath);
 					// #4782: a wait that deferred to this receipt decides again.
 					state.diagnosticEmitter.emit(PENDING_RECEIPT_DROPPED, normalizedPath);
 					return;
@@ -3714,12 +3722,11 @@ export function setupIncomingHandlers(
 				// #6073: an empty set the server has since taken back (loading was
 				// announced inside this window) replaces nothing, a finding least.
 				if (newDiags.length === 0 && !emptyAnswerStands(state, receivedUnder)) {
-					countPublication(state, normalizedPath);
 					noteReadinessGate(state);
 					state.diagnosticEmitter.emit(PENDING_RECEIPT_DROPPED, normalizedPath);
 					return;
 				}
-				storePushAnswer(state, normalizedPath, newDiags, docVersion);
+				storePushAnswer(state, normalizedPath, newDiags, docVersion, receipt);
 				recordMissingPositionContent(ingested.missing);
 				state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 				// The real debounce wait, timed from THIS publish's own receipt.
@@ -3729,6 +3736,7 @@ export function setupIncomingHandlers(
 			armPendingReceipt(state, normalizedPath, {
 				timer,
 				hasEligibleFinding: () => newDiags.length > 0 && !isSupersededPush(),
+				receipt,
 			});
 		},
 	);
@@ -5688,21 +5696,6 @@ export async function clientWaitForDiagnostics(
 		);
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
-	// #6230: the one reading (`readStoredAnswer`) decides whether what is
-	// stored answers this wait. #1531: a publication for another path can
-	// advance the global counter, but cannot satisfy this wait's baseline
-	// (`minVersion`). #203: a finding stamped with a version older than the
-	// last send is not this edit's answer. PUBLISH_VERSION: an empty answer
-	// with no version stands only when the send backlog attributes it to the
-	// latest send, so an earlier send's late answer cannot settle the wait.
-	const versionsMatch = (): boolean => {
-		const reading = readStoredAnswer(state, normalizedPath, { minVersion });
-		return (
-			reading.kind === "clean" ||
-			(reading.kind === "finding" && reading.pushBinding !== "older-version")
-		);
-	};
-
 	// #6114: a pull can land between the caller's send and this wait. Without
 	// a caller baseline only a pull accepted during the wait is new.
 	const pullBaseline = minVersion ?? state.evidence.diagnosticsVersion;
@@ -5722,6 +5715,18 @@ export async function clientWaitForDiagnostics(
 			if (slice.length > 0 && fresh(slice)) return slice;
 		}
 		return undefined;
+	};
+	// #6230 L2: the one reading (`readStoredAnswer`) decides whether what is
+	// stored answers this wait. An unattributed version-less finding is listed
+	// (I1) but settles no wait; a fresh pulled finding does (CR13).
+	const versionsMatch = (): boolean => {
+		const reading = readStoredAnswer(state, normalizedPath, { minVersion });
+		return (
+			reading.kind === "clean" ||
+			(reading.kind === "finding" &&
+				(reading.pushBinding === "current" ||
+					(freshPullAnswer()?.length ?? 0) > 0))
+		);
 	};
 	// #4782: a later receipt in the quiet window must be read before the
 	// stored answer can settle a wait.
@@ -9115,11 +9120,7 @@ export async function createLSPClient(options: {
 		},
 
 		hasUnwithdrawnPushFindings(filePath) {
-			return (
-				state.evidence.unwithdrawnPushFindings?.has(
-					normalizeMapKey(filePath),
-				) ?? false
-			);
+			return hasUnwithdrawnPushFinding(state, normalizeMapKey(filePath));
 		},
 
 		getAllDiagnostics() {

@@ -94,6 +94,17 @@ import {
 	describeLastTouch,
 } from "./lib/lsp-cascade-smoke.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
+import { parseNdjsonEntries } from "./lib/latency-log-phases.mjs";
+import {
+	classifyDirtyTailRow,
+	classifyTouchTraceRow,
+	DIRTY_TAIL_LANGS,
+	DIRTY_TAIL_LOAD_MODE,
+	DIRTY_TAIL_SAMPLES,
+	TOUCH_TRACE_LANGS,
+	TOUCH_TRACE_SAMPLE_CONFIG,
+	dirtyTailSampleConfig,
+} from "./lib/lsp-touch-measurements.mjs";
 import {
 	applyBudgetBaseline,
 	budgetBaselineCitedIssues,
@@ -5447,6 +5458,10 @@ export async function runLspBudgets({
 		pipCandidates: [],
 	};
 	let budgets;
+	let latency = deps?.latency;
+	let setLspWireTap = deps?.setLspWireTap;
+	let onWire;
+	let onWireServerInfo;
 	if (!deps) {
 		const lspEntry = path.join(repoRoot, "dist", "clients", "lsp", "index.js");
 		if (!fs.existsSync(lspEntry)) {
@@ -5505,6 +5520,19 @@ export async function runLspBudgets({
 			).href
 		));
 		budgets = await loadProductionBudgets();
+		const logger = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "latency-logger.js"))
+				.href
+		);
+		const { normalizeLoggedPath, pathToUri, realpathOrResolve } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "path-utils.js"))
+				.href
+		);
+		latency = { ...logger, normalizeLoggedPath, pathToUri, realpathOrResolve };
+		({ setLspWireTap } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "lsp", "client.js"))
+				.href
+		));
 	}
 	const population = deps?.population ?? productionBudgetPopulation();
 	const selected = population.filter(
@@ -5514,16 +5542,28 @@ export async function runLspBudgets({
 		console.error(`No production-budget fixture matched: ${langs.join(", ")}`);
 		return 1;
 	}
+	setLspWireTap?.((client, record) => {
+		onWireServerInfo?.(client, record);
+		onWire?.(client, record);
+	});
 	const budgetSpec = deps?.budgetsFor ? null : budgets;
 	const elapsedQueue = deps?.elapsedSequence ? [...deps.elapsedSequence] : null;
+	const tailElapsedQueue = deps?.dirtyTailElapsedSequence
+		? [...deps.dirtyTailElapsedSequence]
+		: null;
+	const dirtyTailsEnabled = deps?.dirtyTails !== false;
+	const tailSamples = deps?.dirtyTailSamples ?? DIRTY_TAIL_SAMPLES;
+	// Counted settles remain in cell bounds; artifact I/O is outside touch time.
+	let traceCollectionMs = 0;
+	const budgetNow = () => Date.now() - traceCollectionMs;
 	const measure = async (fn) => {
-		const start = Date.now();
+		const start = budgetNow();
 		const value = await fn();
 		return {
 			value,
 			elapsedMs: elapsedQueue?.length
 				? elapsedQueue.shift()
-				: Date.now() - start,
+				: budgetNow() - start,
 		};
 	};
 	const doSleep = deps?.sleep ?? sleep;
@@ -5560,6 +5600,47 @@ export async function runLspBudgets({
 		let workspace;
 		let absFile;
 		let cleanup;
+		const serverInfos = new Map();
+		const firstServerInfo = () => [...serverInfos.values()][0] ?? null;
+		const infoForWireSends = (wireSends) => {
+			for (const send of wireSends) {
+				const found = serverInfos.get(
+					JSON.stringify([send.serverId, send.root]),
+				);
+				if (found) return found;
+			}
+			return firstServerInfo();
+		};
+		onWireServerInfo = (client, record) => {
+			const info = record?.message?.result?.serverInfo;
+			if (record?.type !== "receive-response" || !info) return;
+			serverInfos.set(JSON.stringify([client.serverId, client.root]), {
+				name: typeof info.name === "string" ? info.name : null,
+				version: typeof info.version === "string" ? info.version : null,
+			});
+		};
+		const isDirtyTailFixture =
+			dirtyTailsEnabled && DIRTY_TAIL_LANGS.has(fx.lang);
+		const tailSampleConfig = dirtyTailSampleConfig(tailSamples);
+		let dirtyTailEmitted = false;
+		let dirtyTailSkipReason = "not-measured";
+		const emitDirtyTail = (samples = [], incompleteReason = null) => {
+			if (!isDirtyTailFixture || dirtyTailEmitted) return;
+			dirtyTailEmitted = true;
+			const info = firstServerInfo();
+			const row = classifyDirtyTailRow({
+				fixture: fx.lang,
+				launch: fx.serverHint,
+				serverName: info?.name ?? null,
+				serverVersion: info?.version ?? null,
+				loadMode: DIRTY_TAIL_LOAD_MODE,
+				sampleConfig: tailSampleConfig,
+				expectedN: tailSamples,
+				samples,
+				incompleteReason,
+			});
+			console.log(`LSP_DIRTY_TAIL ${JSON.stringify(row)}`);
+		};
 		try {
 			({ workspace, absFile, cleanup } = await (
 				deps?.bootstrapFixtureWorkspace ?? bootstrapFixtureWorkspace
@@ -5569,9 +5650,121 @@ export async function runLspBudgets({
 				tmpPrefix: "pi-lens-smoke-budgets-",
 				resolvedTools: undefined,
 			}));
+			// Measurement only: sources distinguish sequential touches even when
+			// another writer appends a late row inside this touch's sink window.
+			let touchNumber = 0;
+			// Fixture-local counters: one document and the clients acquired by its
+			// bounded touch sequence. These are wire ordinals, not evidence ids.
+			const wireOrdinals = new Map();
+			const touch = async (file, content, options) => {
+				if (!TOUCH_TRACE_LANGS.has(fx.lang))
+					return lsp.touchFile(file, content, options);
+				const collectionStarted = Date.now();
+				const source = `smoke-lsp-budgets:${fx.lang}:${++touchNumber}`;
+				const subject = {
+					pid: process.pid,
+					filePath: latency?.normalizeLoggedPath(file) ?? file,
+					source,
+				};
+				const wireSends = [];
+				let wireTruncated = false;
+				const documentPath = latency?.realpathOrResolve?.(file) ?? file;
+				// The client keeps an in-root spelling, or opens through the identity
+				// when the caller's spelling sits outside its root.
+				const fileUris = [file, documentPath].map(
+					(candidate) =>
+						latency?.pathToUri?.(candidate) ?? pathToFileURL(candidate).href,
+				);
+				let collectionFailed = false;
+				try {
+					await latency?.flushLatencyLog();
+				} catch {
+					collectionFailed = true;
+				}
+				traceCollectionMs += Date.now() - collectionStarted;
+				onWire = (client, record) => {
+					const message = record?.message;
+					const doc = message?.params?.textDocument;
+					if (
+						record?.type !== "send-notification" ||
+						![
+							"textDocument/didOpen",
+							"textDocument/didChange",
+							"textDocument/didSave",
+						].includes(message?.method) ||
+						!fileUris.includes(doc?.uri)
+					)
+						return;
+					const key = JSON.stringify([client.serverId, client.root, doc.uri]);
+					const wireOrdinal = (wireOrdinals.get(key) ?? 0) + 1;
+					wireOrdinals.set(key, wireOrdinal);
+					if (wireSends.length >= 128) {
+						wireTruncated = true;
+						return;
+					}
+					wireSends.push({
+						serverId: client.serverId,
+						root: client.root,
+						uri: doc.uri,
+						method: message.method,
+						version: doc.version ?? null,
+						wireOrdinal,
+						ordinalKind: "wire",
+					});
+				};
+				let result;
+				try {
+					result = await lsp.touchFile(file, content, { ...options, source });
+				} finally {
+					onWire = undefined;
+					const collectionStarted = Date.now();
+					let own = [];
+					try {
+						await latency?.flushLatencyLog();
+						const logPath = latency?.getLatencyLogPath();
+						own = parseNdjsonEntries(
+							logPath && fs.existsSync(logPath)
+								? fs.readFileSync(logPath, "utf8")
+								: "",
+						).filter(
+							(entry) =>
+								entry.type === "phase" &&
+								entry.phase === "lsp_touch_file" &&
+								entry.pid === subject.pid &&
+								entry.filePath === subject.filePath &&
+								entry.metadata?.source === subject.source,
+						);
+					} catch {
+						collectionFailed = true;
+					}
+					const info = infoForWireSends(wireSends);
+					const row = classifyTouchTraceRow({
+						fixture: fx.lang,
+						launch: fx.serverHint,
+						serverName: info?.name ?? null,
+						serverVersion: info?.version ?? null,
+						loadMode: DIRTY_TAIL_LOAD_MODE,
+						sampleConfig: TOUCH_TRACE_SAMPLE_CONFIG,
+						subject,
+						wireSends,
+						wireTruncated,
+						metadata: own.length === 1 ? (own[0].metadata ?? null) : null,
+						ownCount: own.length,
+					});
+					if (collectionFailed) {
+						row.evidence = "inconclusive";
+						row.inconclusiveReason = "trace-collection-failed";
+						row.stage = null;
+					}
+					console.log(`LSP_PRODUCTION_TRACE ${JSON.stringify(row)}`);
+					traceCollectionMs += Date.now() - collectionStarted;
+				}
+				return result;
+			};
 			if (fx.setup) {
 				const setupResult = runFixtureSetup(fx.setup, workspace, verbose);
 				if (!setupResult.ok) {
+					if (isDirtyTailFixture) dirtyTailSkipReason = "setup-failed";
 					rows.push({
 						lang: fx.lang,
 						runner: fx.serverHint,
@@ -5583,6 +5776,7 @@ export async function runLspBudgets({
 				}
 			}
 			if (!lsp.supportsLSP(absFile)) {
+				if (isDirtyTailFixture) dirtyTailSkipReason = "no-lsp-server";
 				rows.push({
 					lang: fx.lang,
 					runner: fx.serverHint,
@@ -5658,13 +5852,14 @@ export async function runLspBudgets({
 			// appears, so a cold spawn/rule-load cannot pose as a production red.
 			let warmDiags;
 			for (let attempt = 1; attempt <= AUX_TOUCH_ATTEMPTS; attempt++) {
-				const touched = await lsp.touchFile(absFile, dirtyText, warmOptions);
+				const touched = await touch(absFile, dirtyText, warmOptions);
 				warmDiags = touchAnsweredDiagnostics(touched, warmOptions, lsp);
 				if (warmDiags && foundIn(warmDiags, useAux)) break;
 				if (attempt < AUX_TOUCH_ATTEMPTS)
 					await countedSleep(AUX_RETRY_SETTLE_MS);
 			}
 			if (!warmDiags) {
+				if (isDirtyTailFixture) dirtyTailSkipReason = "no-client-ready";
 				const unavailable = classifyBudgetUnavailability({
 					fx,
 					unavailableTools,
@@ -5748,13 +5943,9 @@ export async function runLspBudgets({
 				// iteration counts its touch and its settle toward the ceiling.
 				for (;;) {
 					landingAttempts += 1;
-					const touchStartedAt = Date.now();
-					const landed = await lsp.touchFile(
-						absFile,
-						fx.kit.cleanText,
-						warmOptions,
-					);
-					landingWallMs += Date.now() - touchStartedAt;
+					const touchStartedAt = budgetNow();
+					const landed = await touch(absFile, fx.kit.cleanText, warmOptions);
+					landingWallMs += budgetNow() - touchStartedAt;
 					const landedDiags = touchAnsweredDiagnostics(
 						landed,
 						warmOptions,
@@ -5796,7 +5987,7 @@ export async function runLspBudgets({
 					// a free settle per iteration. The verdict elapsed stays
 					// cumulative touch time.
 					let judged = await measure(() =>
-						lsp.touchFile(absFile, `${fx.kit.cleanText}\n`, prodOptions),
+						touch(absFile, `${fx.kit.cleanText}\n`, prodOptions),
 					);
 					let elapsedMs = judged.elapsedMs;
 					let wallMs = judged.elapsedMs;
@@ -5823,7 +6014,7 @@ export async function runLspBudgets({
 						wallMs += AUX_RETRY_SETTLE_MS;
 						if (wallMs >= cellCeilingMs) break;
 						judged = await measure(() =>
-							lsp.touchFile(absFile, `${fx.kit.cleanText}\n`, prodOptions),
+							touch(absFile, `${fx.kit.cleanText}\n`, prodOptions),
 						);
 						elapsedMs += judged.elapsedMs;
 						wallMs += judged.elapsedMs;
@@ -5854,9 +6045,7 @@ export async function runLspBudgets({
 				pushCeiling("edit");
 			} else {
 				await countedSleep(AUX_RETRY_SETTLE_MS);
-				let edit = await measure(() =>
-					lsp.touchFile(absFile, dirtyText, prodOptions),
-				);
+				let edit = await measure(() => touch(absFile, dirtyText, prodOptions));
 				editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
 				editFound = seededDiagnosticFound(editDiags, fx);
 				let editWallMs = edit.elapsedMs;
@@ -5870,7 +6059,7 @@ export async function runLspBudgets({
 					editWallMs += AUX_RETRY_SETTLE_MS;
 					if (editWallMs >= editCellCeilingMs) break;
 					const next = await measure(() =>
-						lsp.touchFile(absFile, dirtyText, prodOptions),
+						touch(absFile, dirtyText, prodOptions),
 					);
 					edit = {
 						value: next.value,
@@ -6035,7 +6224,7 @@ export async function runLspBudgets({
 				}
 				await countedSleep(AUX_RETRY_SETTLE_MS);
 				const auxTouch = await measure(() =>
-					lsp.touchFile(absFile, `${dirtyText}\n`, prodOptions),
+					touch(absFile, `${dirtyText}\n`, prodOptions),
 				);
 				const auxDiags = touchAnsweredDiagnostics(
 					auxTouch.value,
@@ -6053,7 +6242,46 @@ export async function runLspBudgets({
 					auxDiags?.length ?? 0,
 				);
 			}
+			if (isDirtyTailFixture) {
+				const samples = [];
+				let stopReason = null;
+				for (let i = 0; i < tailSamples; i++) {
+					if (serverExhausted()) {
+						stopReason = "server-ceiling";
+						break;
+					}
+					const content = dirtyText + "\n".repeat(2 + (i % 2));
+					const startedAt = Date.now();
+					let touched;
+					let error = null;
+					try {
+						touched = await lsp.touchFile(absFile, content, prodOptions);
+					} catch (err) {
+						error = err;
+					}
+					const ms = error
+						? null
+						: tailElapsedQueue?.length
+							? tailElapsedQueue.shift()
+							: Date.now() - startedAt;
+					const diags = error
+						? undefined
+						: touchAnsweredDiagnostics(touched, prodOptions, lsp);
+					samples.push({
+						ms,
+						confirmed: touched?.confirmation === "confirmed",
+						found: seededDiagnosticFound(diags, fx),
+						error: error ? String(error?.message ?? error) : null,
+					});
+					if (error) {
+						stopReason = "touch-error";
+						break;
+					}
+				}
+				emitDirtyTail(samples, stopReason);
+			}
 		} catch (err) {
+			if (isDirtyTailFixture) dirtyTailSkipReason = "fixture-error";
 			rows.push({
 				lang: fx.lang,
 				runner: fx.serverHint,
@@ -6062,9 +6290,14 @@ export async function runLspBudgets({
 				diags: 0,
 			});
 		} finally {
+			if (isDirtyTailFixture)
+				emitDirtyTail([], dirtyTailSkipReason ?? "not-measured");
+			onWire = undefined;
+			onWireServerInfo = undefined;
 			cleanup?.();
 		}
 	}
+	setLspWireTap?.(undefined);
 	try {
 		await lsp.shutdown?.();
 	} catch {}

@@ -578,6 +578,9 @@ The four primary host hooks are:
   A turn end reads only the inline blockers its own session's writes
   recorded; the commit gate reads every one
   ([git-guard invariants](docs/invariants/git-guard-host.md), #4921).
+  The late-auxiliary drain may re-send the latest content once through the
+  notify seam when a version-less burst left its answers unattributed with no
+  sends owed.
 - Only the write/edit `tool_result` path may block the host; `session_start`, `turn_end`, `agent_end`, `agent_settled`, and read-only `tool_result` are bounded by the outer wall; new hook awaits register in `tests/config/hook-await-bounds.test.ts`.
 
 `RuntimeCoordinator.recordProjectMutation` is the one mutation bookkeeping seam.

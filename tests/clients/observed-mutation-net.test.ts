@@ -397,6 +397,7 @@ describe("#2430 item 3 — the agent_settled sweep", () => {
 			// ledger and is deliberately NOT reported.
 			const seed = recorder();
 			const first = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: tracked,
 				record: seed.record,
@@ -409,6 +410,7 @@ describe("#2430 item 3 — the agent_settled sweep", () => {
 
 			const sink = recorder();
 			const second = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: tracked,
 				record: sink.record,
@@ -433,6 +435,7 @@ describe("#2430 item 3 — the agent_settled sweep", () => {
 			const tracked = () => [filePath];
 
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: tracked,
 				record: recorder().record,
@@ -442,6 +445,7 @@ describe("#2430 item 3 — the agent_settled sweep", () => {
 
 			const sink = recorder();
 			const swept = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: tracked,
 				record: sink.record,
@@ -451,6 +455,7 @@ describe("#2430 item 3 — the agent_settled sweep", () => {
 			// And the baseline moved on, so the same bytes are never reported later.
 			const sinkAgain = recorder();
 			const again = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 3,
 				getTrackedPaths: tracked,
 				record: sinkAgain.record,
@@ -469,6 +474,7 @@ describe("#2430 item 3 — the agent_settled sweep", () => {
 			const tracked = () => [filePath];
 
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: tracked,
 				record: recorder().record,
@@ -485,6 +491,7 @@ describe("#2430 item 3 — the agent_settled sweep", () => {
 
 			const sink = recorder();
 			const next = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: tracked,
 				record: sink.record,
@@ -505,6 +512,7 @@ describe("#2430 item 3 — the agent_settled sweep", () => {
 			fs.writeFileSync(path.join(env.tmpDir, "sibling.ts"), SOURCE);
 
 			const swept = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => [tracked],
 				record: recorder().record,
@@ -533,6 +541,7 @@ describe("#2430 item 3 — the agent_settled sweep", () => {
 				),
 			];
 			const swept = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => oversized,
 				record: recorder().record,
@@ -1142,6 +1151,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 			let covered = 0;
 			for (let turn = 0; turn < turns; turn += 1) {
 				const swept = await runObservedSettledSweep({
+					projectRoot: env.tmpDir,
 					turnIndex: turn,
 					getTrackedPaths: () => tracked,
 					record: recorder().record,
@@ -1191,6 +1201,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 			const tracked = [first, second];
 			_setObservedTimeBoundsForTests({ captureMs: 30_000 });
 			const base = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: recorder().record,
@@ -1203,6 +1214,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 				.mockImplementation(realStat as typeof fs.promises.stat);
 			delayInside(stat as never, 450);
 			const swept = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: recorder().record,
@@ -1230,6 +1242,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 
 			// Turn one seeds the baseline.
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: recorder().record,
@@ -1240,6 +1253,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 
 			const sink = recorder();
 			const swept = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink.record,
@@ -1266,6 +1280,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 			const tracked = [filePath];
 
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: recorder().record,
@@ -1275,6 +1290,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 
 			const sink = recorder();
 			const swept = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink.record,
@@ -1321,6 +1337,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 			const storedMtimeMs = fs.statSync(filePath).mtimeMs;
 
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: recorder().record,
@@ -1348,6 +1365,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 
 			const sink = recorder();
 			const swept = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink.record,
@@ -1374,6 +1392,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 			const tracked = [filePath];
 
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: recorder().record,
@@ -1401,6 +1420,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 
 			const sink = recorder();
 			const swept = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink.record,
@@ -1427,6 +1447,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 
 			const readSpy = vi.spyOn(fs.promises, "readFile");
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => [filePath],
 				getStoredLineHashes: () => stored,
@@ -1442,6 +1463,7 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 				["const a = 1;", "const b = 5;", "const c = 3;", ""].join("\n"),
 			);
 			const swept = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => [filePath],
 				getStoredLineHashes: () => stored,
@@ -1504,6 +1526,7 @@ describe("#2449 review round 4 — handled marks, bounds and budget honesty", ()
 				attempt++
 			) {
 				await runObservedSettledSweep({
+					projectRoot: env.tmpDir,
 					turnIndex: attempt,
 					getTrackedPaths: () => tracked,
 					record: recorder().record,
@@ -1563,6 +1586,7 @@ describe("#2449 review round 4 — handled marks, bounds and budget honesty", ()
 			fs.writeFileSync(tailFile, `${SOURCE}const third_party = 2;\n`);
 			const tailSink = recorder();
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: () => [tailFile],
 				record: tailSink.record,
