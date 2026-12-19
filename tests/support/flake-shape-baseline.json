@@ -1352,6 +1352,7 @@
     "clients/lsp/idle-eviction-probe-driver.test.ts::LSPService": 1,
     "clients/lsp/idle-eviction.test.ts::LSPClientInfo": 1,
     "clients/lsp/inferred-project-review.test.ts::LSPService": 2,
+    "clients/lsp/late-auxiliary-findings.test.ts::LSPClientInfo": 1,
     "clients/lsp/notify-read-order.test.ts::LSPClientInfo": 1,
     "clients/lsp/operation-support-capability-aggregation.test.ts::LSPClientInfo": 1,
     "clients/lsp/opt-in-auxiliary-4929.test.ts::LSPClientInfo": 1,

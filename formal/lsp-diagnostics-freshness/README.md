@@ -112,6 +112,17 @@ the counterexample.
 | `BacklogCoalesceSettles` | violated NeverSettledClean (witness) | violated NeverSettledClean | 231 | |
 | `MutBacklogOff` | violated FreshClean | violated FreshClean | 188 | |
 | `MutBacklogFindingSettles` | violated FreshFinding | violated FreshFinding | 214 | |
+| `BurstOutOfOrder` | violated FreshFinding (residual class) | violated FreshFinding | 38 | 0.8 |
+| `BurstOutOfOrderRecover` | pass (#6230) | pass | 97 | 0.6 |
+| `RecoverNoClear` | violated RecoveryClearsAmbiguous (mutation) | violated RecoveryClearsAmbiguous | 18 | 0.6 |
+| `RecoverWhileOwed` | violated RecoveryOnlyAtDebtZero (mutation) | violated RecoveryOnlyAtDebtZero | 6 | 0.6 |
+
+The last four rows run `BurstOutOfOrder.tla` (TLC 2.19; states and seconds
+from `scripts/tla-model-costs.json`): `BurstOutOfOrderRecover` is the as-built
+pass, `BurstOutOfOrder` is the intended violation of the retained in-order
+residual class, and `RecoverNoClear` and `RecoverWhileOwed` are the intended
+violations of the two recovery-send mutations. The `Fence` and `Backlog` notes
+below describe the `DiagnosticsFreshness` configs.
 
 Every `Fence = TRUE` config sets `ReplyFirst = TRUE`; the others set it
 `FALSE` (it only restricts the server, so their verdicts are unchanged).

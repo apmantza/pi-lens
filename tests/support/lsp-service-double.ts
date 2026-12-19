@@ -47,6 +47,7 @@ export function makeLspServiceDouble(
 		getAuxiliaryClientsForFile: vi.fn(async () => []),
 		getAllDiagnostics: vi.fn(async () => new Map()),
 		readCachedDiagnosticsForServers: vi.fn(async () => new Map()),
+		recoverUnattributedAnswer: vi.fn(async () => false),
 		getDiagnostics: vi.fn(() => []),
 		getDiagnosticsHealth: vi.fn(() => undefined),
 		getWarmClientForFile: vi.fn(async () => undefined),

@@ -15,6 +15,7 @@ import {
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
 import {
+	answerBacklogForPath,
 	hasUnwithdrawnPushFinding,
 	recordPublicationReceipt,
 	readStoredAnswer,
@@ -26,6 +27,7 @@ const FILE = "/project/src/ledger.ts";
 const KEY = normalizeMapKey(FILE);
 const URI = `file://${FILE}`;
 const QUIET_MS = 150;
+const OPENGREP_QUIET_MS = 300;
 const WAIT_MS = 2_000;
 const FINDING: LSPDiagnostic = {
 	severity: 1,
@@ -39,8 +41,11 @@ type Publish = (params: {
 	version?: number;
 }) => void;
 
-function harness(): { state: LSPClientState; publish: Publish } {
-	const state = createMockState();
+function harness(serverId?: string): {
+	state: LSPClientState;
+	publish: Publish;
+} {
+	const state = createMockState(serverId ? { serverId } : undefined);
 	setupIncomingHandlers(state, {});
 	const calls = vi.mocked(state.connection.onNotification).mock
 		.calls as unknown as Array<[string, Publish]>;
@@ -245,6 +250,102 @@ describe("#6230 L2 send ledger", () => {
 		expect(readStoredAnswer(state, KEY)).toMatchObject({
 			kind: "finding",
 			pushBinding: "unattributed",
+		});
+	});
+
+	it("owes recovery only once an out-of-order burst's answer debt reaches zero", async () => {
+		const { state, publish } = harness("opengrep");
+		await open(state, "b0");
+		await handleNotifyChange(state, FILE, "b1");
+		// Both sends are owed, and the burst has marked the ledger ambiguous.
+		publish({ uri: URI, diagnostics: [FINDING] });
+		await vi.advanceTimersByTimeAsync(OPENGREP_QUIET_MS);
+		expect(answerBacklogForPath(state, KEY)).toEqual({
+			owedSends: 1,
+			unattributed: true,
+			recoveryOwed: false,
+		});
+		// The second receipt finishes the burst; waiting cannot repair the
+		// attribution, so one fresh send of the latest content is owed.
+		publish({ uri: URI, diagnostics: [FINDING] });
+		await vi.advanceTimersByTimeAsync(OPENGREP_QUIET_MS);
+		expect(answerBacklogForPath(state, KEY)).toEqual({
+			owedSends: 0,
+			unattributed: true,
+			recoveryOwed: true,
+		});
+	});
+
+	it("does not owe recovery while an ambiguous receipt is still owed", async () => {
+		const { state, publish } = harness("opengrep");
+		await open(state, "b0");
+		await handleNotifyChange(state, FILE, "b1");
+		publish({ uri: URI, diagnostics: [FINDING] });
+		await vi.advanceTimersByTimeAsync(OPENGREP_QUIET_MS);
+		expect(answerBacklogForPath(state, KEY)).toEqual({
+			owedSends: 1,
+			unattributed: true,
+			recoveryOwed: false,
+		});
+	});
+
+	it("does not owe recovery for an attributed version-less answer", async () => {
+		const { state, publish } = harness();
+		await open(state, "b0");
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(OPENGREP_QUIET_MS);
+		expect(answerBacklogForPath(state, KEY)).toEqual({
+			owedSends: 0,
+			unattributed: false,
+			recoveryOwed: false,
+		});
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "clean",
+			basis: "attributed",
+		});
+	});
+
+	it("keeps a versioned no-change edit on the version check without recovery", async () => {
+		const { state, publish } = harness();
+		await open(state, "b0");
+		publish({ uri: URI, version: 0, diagnostics: [FINDING] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "finding",
+			pushBinding: "current",
+		});
+		// Re-sending the same bytes with diagnostics preserved advances the
+		// document version; the old stamped answer is older-version, not
+		// unattributed, and the ledger adds no ambiguity mark.
+		await handleNotifyOpen(state, FILE, "b0", "plaintext", true);
+		expect(publicationCountsForPath(state, KEY)).toEqual({
+			sent: 2,
+			published: 1,
+		});
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "finding",
+			pushBinding: "older-version",
+		});
+		expect(answerBacklogForPath(state, KEY)).toEqual({
+			owedSends: 1,
+			unattributed: false,
+			recoveryOwed: false,
+		});
+	});
+
+	it("does not owe recovery for a versioned answer", async () => {
+		const { state, publish } = harness();
+		await open(state, "b0");
+		publish({ uri: URI, version: 0, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(OPENGREP_QUIET_MS);
+		expect(answerBacklogForPath(state, KEY)).toEqual({
+			owedSends: 0,
+			unattributed: false,
+			recoveryOwed: false,
+		});
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "clean",
+			basis: "versioned-current",
 		});
 	});
 });

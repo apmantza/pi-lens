@@ -2390,6 +2390,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a language-server client is a spawned process; the registry only stores the client its doubled createLSPClient returns and shuts it down, and the cell asserts the launch, not the client",
 		},
+	"service-double:clients/lsp/late-auxiliary-findings.test.ts::LSPClientInfo": {
+		detector: "service-double",
+		reason:
+			"the external opengrep process publishes scripted out-of-order receipts; the notification handler, evidence store, service reader, and turn-end drain are real",
+	},
 	"service-double:clients/lsp/opt-in-auxiliary-4929.test.ts::LSPClientInfo": {
 		detector: "service-double",
 		reason:

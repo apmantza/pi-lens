@@ -790,6 +790,7 @@ describe("#1459 — sweep fan-out must not black out a scanner silently", () => 
 			publishedAt: undefined,
 			progressActive: false,
 			publishPending: false,
+			answerRecoveryOwed: false,
 		});
 		resetPendingAuxiliaryCoverage();
 	});
