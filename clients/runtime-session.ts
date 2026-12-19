@@ -186,8 +186,8 @@ interface SessionStartDeps {
 	/**
 	 * Host-provided startup-mode override. When set, the first-call-quick
 	 * heuristic (TUI cold-start latency mitigation) is skipped and this value
-	 * wins — but only when `PI_LENS_STARTUP_MODE` is NOT explicitly set in the
-	 * environment (an explicit env var still takes highest precedence).
+	 * wins — but only when `PI_LENS_STARTUP_MODE` names no valid mode (an
+	 * explicit env mode still takes highest precedence).
 	 *
 	 * Use case: the MCP server has no TUI keystroke latency to protect and
 	 * should always get "full" mode on its first (and only) session_start so
@@ -312,6 +312,33 @@ async function demandBootstrapDeps(
 }
 
 type StartupMode = "full" | "minimal" | "quick";
+
+/** One parser for `PI_LENS_STARTUP_MODE`: only a literal mode applies (#5419). */
+export function startupModeFromEnvValue(
+	raw: string | undefined,
+): StartupMode | undefined {
+	const mode = (raw ?? "").trim().toLowerCase();
+	if (mode === "full" || mode === "minimal" || mode === "quick") return mode;
+	return undefined;
+}
+
+/**
+ * Cold-start quick-mode precondition: the explicit env mode, config modes and
+ * `PI_LENS_COLD_START_QUICK=0` each suppress the heuristic. Kept as one seam so
+ * the mode literal rule is not re-derived beside `resolveStartupMode`.
+ */
+export function shouldForceFirstSessionQuick(input: {
+	env: NodeJS.ProcessEnv;
+	projectConfig?: PiLensProjectConfig;
+	globalConfig?: PiLensGlobalConfig;
+}): boolean {
+	return (
+		input.env.PI_LENS_COLD_START_QUICK !== "0" &&
+		!startupModeFromEnvValue(input.env.PI_LENS_STARTUP_MODE) &&
+		!input.projectConfig?.startup?.mode &&
+		!input.globalConfig?.startup?.mode
+	);
+}
 
 const HOST_STALL_THRESHOLD_MS = 30_000;
 
@@ -731,10 +758,8 @@ function resolveStartupMode(
 	projectConfig?: PiLensProjectConfig,
 	globalConfig?: PiLensGlobalConfig,
 ): StartupMode {
-	const envMode = (process.env.PI_LENS_STARTUP_MODE ?? "").trim().toLowerCase();
-	if (envMode === "full" || envMode === "minimal" || envMode === "quick") {
-		return envMode;
-	}
+	const envMode = startupModeFromEnvValue(process.env.PI_LENS_STARTUP_MODE);
+	if (envMode) return envMode;
 	const configMode =
 		projectConfig?.startup?.mode ?? globalConfig?.startup?.mode;
 	if (configMode) return configMode;
@@ -2609,12 +2634,11 @@ export async function handleSessionStart(
 	const isFirstSessionOfProcess = !processGlobals.__piLensFirstSessionDone;
 	if (
 		isFirstSessionOfProcess &&
-		process.env.PI_LENS_COLD_START_QUICK !== "0" &&
-		!["full", "minimal", "quick"].includes(
-			(process.env.PI_LENS_STARTUP_MODE ?? "").trim().toLowerCase(),
-		) &&
-		!deps.projectConfig?.startup?.mode &&
-		!deps.globalConfig?.startup?.mode
+		shouldForceFirstSessionQuick({
+			env: process.env,
+			projectConfig: deps.projectConfig,
+			globalConfig: deps.globalConfig,
+		})
 	) {
 		// Apply host-provided override (e.g. MCP server forces "full") before
 		// falling back to the TUI quick-mode heuristic.

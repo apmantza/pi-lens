@@ -13,7 +13,7 @@
  *
  * WHY IT ALL LIVES HERE and not beside its `getGlobalPiLensDir()` sibling in
  * `file-utils.ts`, where round 2 of #2516 left it. `file-utils.ts` sits on an
-import cycle (it still does, via `safe-spawn.js` -> `resource-sampler.js` ->
+ * import cycle (it still does, via `safe-spawn.js` -> `resource-sampler.js` ->
  * `instance-reaper.js` -> `file-utils.js`; the shorter route through
  * `degradation-ledger.js` -> `extension-log.js` was this move's doing —
  * `extension-log.ts` imported `file-utils.ts` for THIS function and nothing

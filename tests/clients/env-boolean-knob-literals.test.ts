@@ -16,9 +16,12 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reverseDepsReuseEnabled } from "../../clients/dispatch/integration.js";
+import { isPublishDebugEnabled } from "../../clients/env-utils.js";
 import { orphanBackstopSchedulingDisabled } from "../../clients/instance-reaper.js";
 import { seqFastpathEnabled } from "../../clients/review-graph/builder.js";
 import { snapshotWorkerEnabled } from "../../clients/project-snapshot.js";
+import { shouldForceFirstSessionQuick } from "../../clients/runtime-session.js";
+import { warmSkipReason } from "../../scripts/lib/warm-loader-cache.mjs";
 
 const saved = new Map<string, string | undefined>();
 
@@ -93,6 +96,27 @@ const SWITCHES: readonly Switch[] = [
 		flipLiteral: "1",
 		read: () => orphanBackstopSchedulingDisabled(),
 	},
+	// #6008: `Boolean(PILENS_PUB_DEBUG)` used to read "0" as on.
+	{
+		env: "PILENS_PUB_DEBUG",
+		defaultOn: false,
+		flipLiteral: "1",
+		read: () => isPublishDebugEnabled(),
+	},
+	// #6008: any non-empty value used to skip the warm cache.
+	{
+		env: "PI_LENS_SKIP_WARM_CACHE",
+		defaultOn: false,
+		flipLiteral: "1",
+		read: () =>
+			warmSkipReason({
+				env: {
+					PI_LENS_SKIP_WARM_CACHE: process.env.PI_LENS_SKIP_WARM_CACHE,
+				},
+				distEntryExists: true,
+				jitiResolvable: true,
+			}) !== null,
+	},
 ];
 
 describe("#5419 the switches flip only on their literal", () => {
@@ -105,6 +129,33 @@ describe("#5419 the switches flip only on their literal", () => {
 		const flipped = raw === sw.flipLiteral;
 		expect(sw.read()).toBe(flipped ? !sw.defaultOn : sw.defaultOn);
 	});
+});
+
+describe("#5419 the startup-mode env check accepts only literal modes", () => {
+	const MODES: ReadonlyArray<
+		readonly [label: string, raw: string | undefined, forcesQuick: boolean]
+	> = [
+		["unset", undefined, true],
+		["blank", "", true],
+		["zero", "0", true],
+		["one", "1", true],
+		["false", "false", true],
+		["off", "off", true],
+		["true", "true", true],
+		["full", "full", false],
+		["minimal", "minimal", false],
+		["quick", "quick", false],
+		["normalized quick", " QUICK ", false],
+	];
+
+	it.each(MODES)(
+		"PI_LENS_STARTUP_MODE reads %s as the literal-mode contract says",
+		(_label, raw, forcesQuick) => {
+			const env: NodeJS.ProcessEnv =
+				raw === undefined ? {} : { PI_LENS_STARTUP_MODE: raw };
+			expect(shouldForceFirstSessionQuick({ env })).toBe(forcesQuick);
+		},
+	);
 });
 
 describe("#5419 the read-guard snapshot-validation log switch flips only on 0", () => {

@@ -34,6 +34,44 @@ const NAMED = [
 const isTestName = (n: string) =>
 	n.startsWith("PI_LENS_TEST_") || NAMED.includes(n);
 
+/**
+ * Computed env reads that are proven non-test by their key domain. A new
+ * computed read anywhere else fails the census; a row whose site disappears
+ * fails too so the list cannot rot.
+ */
+const ADMITTED_COMPUTED_ENV_READS: ReadonlyArray<{
+	file: string;
+	key: string;
+	reason: string;
+}> = [
+	{
+		file: "clients/git-guard.ts",
+		key: "name",
+		reason: "reads GIT_RETARGETING_ENV, a static list of git env names",
+	},
+	{
+		file: "clients/installer/index.ts",
+		key: "home.env",
+		reason:
+			"reads ARCHIVE_RUNTIME_HOMES (JAVA_HOME), a static map of runtime homes",
+	},
+	{
+		file: "clients/lens-config.ts",
+		key: "spec.env",
+		reason: "reads the env name on a registered lens flag spec",
+	},
+	{
+		file: "clients/log-rotation-limits.ts",
+		key: "name",
+		reason: "reads a LOG_LIMIT_ENVS name supplied by the log-limit owner",
+	},
+	{
+		file: "clients/zizmor-config.ts",
+		key: "key",
+		reason: "reads the fixed token env names its callers pass",
+	},
+];
+
 function runtimeFiles(): string[] {
 	const include: string[] = JSON.parse(
 		fs.readFileSync(path.join(ROOT, "tsconfig.dist.json"), "utf8"),
@@ -60,19 +98,20 @@ export function scanTestEnvReads(
 	const code = stripSource(source, { strings: "keep" });
 	const nodes = parseNodes(code);
 	const hits: Array<{ line: number; name: string }> = [];
-	const boundTest: string[] = [];
+	const stringLiterals = new Map<string, string>();
 	for (const n of nodes) {
-		if (String(n.kind()) === "variable_declarator") {
-			const val = n.field("value")?.text() ?? "";
-			const name = n.field("name")?.text() ?? "";
-			if (
-				/PI_LENS_TEST_|PI_LENS_MCP_(STALENESS|REPO_ROOT)|PI_LENS_GRAPH_CHECKPOINT_TEST/.test(
-					val,
-				)
-			)
-				boundTest.push(name);
-		}
+		if (String(n.kind()) !== "variable_declarator") continue;
+		const name = n.field("name")?.text() ?? "";
+		const val = n.field("value")?.text() ?? "";
+		const lit = /^["'`]([^"'`]*)["'`]$/.exec(val)?.[1];
+		if (/^\w+$/.test(name) && lit !== undefined) stringLiterals.set(name, lit);
 	}
+	const resolveKey = (key: string): string | undefined => {
+		const lit = /^["'`]([^"'`]*)["'`]$/.exec(key)?.[1];
+		if (lit !== undefined) return lit;
+		const bound = stringLiterals.get(key.trim());
+		return bound;
+	};
 	for (const n of nodes) {
 		if (
 			String(n.kind()) !== "member_expression" &&
@@ -97,46 +136,53 @@ export function scanTestEnvReads(
 			if (isTestName(name)) hits.push({ line: n.range().start.line + 1, name });
 		} else {
 			const key = n.field("index")?.text() ?? "";
-			const lit = /^["']([^"']+)["']$/.exec(key)?.[1];
-			if (lit && isTestName(lit))
-				hits.push({ line: n.range().start.line + 1, name: lit });
-			else if (
-				!lit &&
-				(/PI_LENS_TEST_|PI_LENS_MCP_(STALENESS|REPO_ROOT)|PI_LENS_GRAPH_CHECKPOINT_TEST/.test(
-					key,
-				) ||
-					boundTest.includes(key.trim()))
-			)
+			const resolved = resolveKey(key);
+			if (resolved !== undefined) {
+				if (isTestName(resolved))
+					hits.push({ line: n.range().start.line + 1, name: resolved });
+			} else {
+				// Fail closed: a computed key that does not resolve to a literal
+				// could name any test-only variable.
 				hits.push({
 					line: n.range().start.line + 1,
-					name: `<computed:${key}>`,
+					name: `<computed:${key.trim()}>`,
 				});
+			}
 		}
 	}
-	// Alias bag: const env = process.env; env.PI_LENS_TEST_X
-	if (/\b(?:const|let|var)\s+(\w+)\s*=\s*process\.env\b/.test(code)) {
-		const aliases = [
-			...code.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*process\.env\b/g),
-		].map((m) => m[1]);
-		for (const a of aliases) {
-			const re = new RegExp(
-				`\\b${a}(?:\\.(PI_LENS_TEST_\\w+|PI_LENS_MCP_STALENESS_\\w+|PI_LENS_MCP_REPO_ROOT|PI_LENS_GRAPH_CHECKPOINT_TEST_STOP_AFTER)|\\[([^\\]]+)\\])`,
-				"g",
-			);
-			for (const m of code.matchAll(re)) {
-				const line = code.slice(0, m.index).split("\n").length;
-				if (m[1]) hits.push({ line, name: m[1] });
-				else if (boundTest.includes(m[2].trim()) || /PI_LENS_TEST_/.test(m[2]))
-					hits.push({ line, name: `<computed:${m[2].trim()}>` });
+	// Alias bag: const env = process.env; env.PI_LENS_TEST_X / env[key]
+	const aliasRe =
+		/\b(?:const|let|var)\s+(\w+)\s*=\s*process\.env\b(?!\s*[.\[])/g;
+	for (const aliasMatch of code.matchAll(aliasRe)) {
+		const alias = aliasMatch[1];
+		const re = new RegExp(`\\b${alias}(?:\\.(\\w+)|\\[([^\\]]+)\\])`, "g");
+		for (const m of code.matchAll(re)) {
+			const line = code.slice(0, m.index).split("\n").length;
+			if (m[1]) {
+				if (isTestName(m[1])) hits.push({ line, name: m[1] });
+			} else {
+				const key = m[2].trim();
+				const resolved = resolveKey(key);
+				if (resolved !== undefined) {
+					if (isTestName(resolved)) hits.push({ line, name: resolved });
+				} else {
+					hits.push({ line, name: `<computed:${key}>` });
+				}
 			}
 		}
 	}
 	// Destructuring from process.env
 	for (const m of code.matchAll(/\{([^}]*)\}\s*=\s*process\.env\b/g)) {
+		const line = code.slice(0, m.index).split("\n").length;
 		for (const part of m[1].split(",")) {
-			const name = part.split(":")[0].trim();
-			if (isTestName(name))
-				hits.push({ line: code.slice(0, m.index).split("\n").length, name });
+			const raw = part.trim();
+			if (!raw) continue;
+			if (raw.startsWith("...") || raw.startsWith("[")) {
+				hits.push({ line, name: `<computed:${raw}>` });
+				continue;
+			}
+			const name = raw.split(":")[0].trim();
+			if (isTestName(name)) hits.push({ line, name });
 		}
 	}
 
@@ -150,12 +196,28 @@ describe("#6008 test-only env census", () => {
 		() => {
 			assertNonEmptyScan("runtime files", files.length, 200);
 			const problems: string[] = [];
+			const usedAdmissions = new Set<string>();
 			for (const abs of files) {
 				const rel = relativePosix(ROOT, abs);
 				if (rel === OWNER) continue;
 				const src = fs.readFileSync(abs, "utf8");
-				for (const h of scanTestEnvReads(src))
+				for (const h of scanTestEnvReads(src)) {
+					if (h.name.startsWith("<computed:")) {
+						const key = h.name.slice("<computed:".length, -1);
+						const row = ADMITTED_COMPUTED_ENV_READS.find(
+							(a) => a.file === rel && a.key === key,
+						);
+						if (row) {
+							usedAdmissions.add(`${rel}|${key}`);
+							continue;
+						}
+					}
 					problems.push(`${rel}:${h.line} ${h.name}`);
+				}
+			}
+			for (const row of ADMITTED_COMPUTED_ENV_READS) {
+				if (!usedAdmissions.has(`${row.file}|${row.key}`))
+					problems.push(`stale computed-key admission: ${row.file} ${row.key}`);
 			}
 			expect(
 				problems,
@@ -185,5 +247,26 @@ describe("#6008 test-only env census", () => {
 				'// process.env.PI_LENS_TEST_X\nconst s = "process.env.PI_LENS_TEST_X";',
 			).length,
 		).toBe(0);
+	});
+
+	it("fails closed on a computed env key it cannot resolve to a literal", () => {
+		expect(
+			scanTestEnvReads("const key = pick(); const a = process.env[key];").map(
+				(h) => h.name,
+			),
+		).toEqual(["<computed:key>"]);
+		expect(
+			scanTestEnvReads(
+				"const bag = process.env; const k = pick(); const a = bag[k];",
+			).map((h) => h.name),
+		).toEqual(["<computed:k>"]);
+		expect(
+			scanTestEnvReads(
+				'const KEY = "PI_LENS_TEST_X"; const a = process.env[KEY];',
+			).map((h) => h.name),
+		).toEqual(["PI_LENS_TEST_X"]);
+		expect(
+			scanTestEnvReads('const KEY = "HOME"; const a = process.env[KEY];'),
+		).toEqual([]);
 	});
 });
