@@ -16,13 +16,22 @@
  * that form and no other outside this file.
  */
 
+import * as fs from "node:fs";
 import * as path from "node:path";
-import type { CacheManager } from "./cache-manager.js";
+import { DEFAULT_MAX_AGE_MS, type CacheManager } from "./cache-manager.js";
 import {
 	boundDeferredTargets,
 	mergeDeferredTargets,
 	TEST_RUNNER_MAX_PERSISTED_TARGETS,
 } from "./deferred-test-targets.js";
+import { writeFileAtomic } from "./atomic-write.js";
+import {
+	commitDurableStore,
+	DURABLE_STORE_SKIP,
+	jsonObjectStore,
+} from "./durable-store.js";
+import { getProjectDataDir } from "./file-utils.js";
+import { readOwnJson } from "./json-cache-read.js";
 import { normalizeMapKey } from "./path-utils.js";
 import type {
 	DeferredTestTarget,
@@ -30,13 +39,6 @@ import type {
 } from "./project-diagnostics/runner-adapters/runner-findings.js";
 
 const RECORD = "test-runner-findings";
-
-function readLive(
-	cacheManager: CacheManager,
-	cwd: string,
-): TestRunnerFindingsCache | undefined {
-	return cacheManager.readCache<TestRunnerFindingsCache>(RECORD, cwd)?.data;
-}
 
 /**
  * #5259: the generation whose batch wrote the record's `content`. A delivery
@@ -301,12 +303,63 @@ function nextRecord(
  * over no content or another generation's content).
  */
 export function commitTestRunRecord(
-	cacheManager: CacheManager,
+	_cacheManager: CacheManager,
 	cwd: string,
 	change: TestRunChange,
 ): TestRunnerFindingsCache | undefined {
-	const next = nextRecord(readLive(cacheManager, cwd), change);
-	if (next === undefined) return undefined;
-	cacheManager.writeCache(RECORD, next, cwd);
+	let next: TestRunnerFindingsCache | undefined;
+	const dataPath = path.join(getProjectDataDir(cwd), "cache", `${RECORD}.json`);
+	const metaPath = path.join(
+		getProjectDataDir(cwd),
+		"cache",
+		`${RECORD}.meta.json`,
+	);
+	fs.mkdirSync(path.dirname(dataPath), { recursive: true });
+	// The cache expiry rule lives in the meta sidecar; check it under the lock
+	// so an expired record is treated as absent here as it is by readCache.
+	const liveUnderLock = (): boolean => {
+		const meta = readOwnJson<{ timestamp: string }>(
+			metaPath,
+			(parsed) =>
+				typeof (parsed as { timestamp?: unknown } | null)?.timestamp ===
+				"string"
+					? (parsed as { timestamp: string })
+					: undefined,
+			"the test-run record is treated as expired",
+		);
+		if (meta.kind !== "ok") return false;
+		const stamp = new Date(meta.value.timestamp).getTime();
+		return Number.isFinite(stamp) && Date.now() - stamp <= DEFAULT_MAX_AGE_MS;
+	};
+	commitDurableStore<TestRunnerFindingsCache>({
+		path: dataPath,
+		shape: {
+			// SAFETY: commitDurableStore hands `empty()` only to `merge`, which
+			// reads it as an absent record before building the new value.
+			empty: () => undefined as unknown as TestRunnerFindingsCache,
+			validate: jsonObjectStore<TestRunnerFindingsCache>([]).validate,
+			recoverFaults: ["unparseable", "wrong-shape"],
+		},
+		merge: (current) => {
+			const live =
+				current && Object.keys(current).length > 0 && liveUnderLock()
+					? current
+					: undefined;
+			next = nextRecord(live, change);
+			return next ?? DURABLE_STORE_SKIP;
+		},
+		serialize: (value) => JSON.stringify(value, null, 2),
+		waitMs: 2_000,
+		retryMs: 10,
+		timeoutMessage: "timed out acquiring test-run record lock",
+		onContention: "throw",
+		afterWriteLocked: () => {
+			writeFileAtomic(
+				metaPath,
+				JSON.stringify({ timestamp: new Date().toISOString() }, null, 2),
+				{ bestEffort: false },
+			);
+		},
+	});
 	return next;
 }

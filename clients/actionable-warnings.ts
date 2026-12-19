@@ -43,6 +43,7 @@ import {
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { logActionableWarningsEvent } from "./actionable-warnings-logger.js";
 import { displayProjectDataPath, getProjectDataDir } from "./file-utils.js";
+import { writeFileAtomic } from "./atomic-write.js";
 import {
 	commitDurableStore,
 	DurableStoreUnreadableError,
@@ -1511,28 +1512,6 @@ function summarizeReportFiles(
 	};
 }
 
-/**
- * The ONE place an actionable-warnings report reaches disk.
- *
- * Deliberately NOT exported (#2504 review round 5, F1). Two writers used to
- * publish to this key: the in-band turn_end report, which OVERWROTE blindly,
- * and the deferred off-hook report, which read-modify-wrote. A deferred merge
- * that landed anywhere inside turn N+1's handleTurnEnd -- the cascade settle,
- * knip, madge, the test batch, the in-band LSP enrichment; a window seconds
- * wide, measured at 607 ms in the reviewer's trace -- was erased by that
- * turn's blind write, and the findings the whole deferral exists to deliver
- * were gone with it. A blind writer and a merging writer on one key can only
- * ever be a race. There is now one publisher and it always merges; the private
- * scope is what keeps it that way.
- */
-function writeActionableWarningsReport(
-	cacheManager: CacheManager,
-	cwd: string,
-	report: ActionableWarningsReport,
-): void {
-	cacheManager.writeCache("actionable-warnings", report, cwd);
-}
-
 /** Which publish an entry came from; the merge is asymmetric between them. */
 export type ActionableWarningsPublishOrigin = "in-band" | "deferred";
 
@@ -1792,7 +1771,7 @@ export function mergeActionableWarningsReports(args: {
  * publish, and that is exactly what the merge resolves.
  */
 export function publishActionableWarningsReport(
-	cacheManager: CacheManager,
+	_cacheManager: CacheManager,
 	cwd: string,
 	report: ActionableWarningsReport,
 	opts: {
@@ -1809,19 +1788,71 @@ export function publishActionableWarningsReport(
 	// No TTL: "what is already on disk" is a question about ORDERING, not
 	// freshness, so an entry old enough to have expired for a CONSUMER still
 	// has to be merged into rather than clobbered.
-	const persisted = cacheManager.readCache<ActionableWarningsReport>(
-		"actionable-warnings",
-		cwd,
-		Number.MAX_SAFE_INTEGER,
-	)?.data;
-	const merged = mergeActionableWarningsReports({
-		persisted,
-		incoming: report,
-		origin,
-		getFileSeq: opts.getFileSeq,
-		dbg: opts.dbg,
+	const reportPath = path.join(
+		getProjectDataDir(cwd),
+		"cache",
+		"actionable-warnings.json",
+	);
+	const metaPath = path.join(
+		getProjectDataDir(cwd),
+		"cache",
+		"actionable-warnings.meta.json",
+	);
+	fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+	let merged!: ReturnType<typeof mergeActionableWarningsReports>;
+	commitDurableStore<ActionableWarningsReport>({
+		path: reportPath,
+		shape: {
+			// SAFETY: `empty()` reaches only `merge`, which treats it as an absent report.
+			empty: () => undefined as unknown as ActionableWarningsReport,
+			validate: (parsed) => {
+				const value = jsonObjectStore<ActionableWarningsReport>([]).validate(
+					parsed,
+				) as Partial<ActionableWarningsReport>;
+				if (value.files !== undefined) {
+					if (!Array.isArray(value.files))
+						throw new TypeError("actionable warnings files is not an array");
+					for (const entry of value.files) {
+						if (
+							!entry ||
+							typeof entry !== "object" ||
+							typeof entry.filePath !== "string" ||
+							!Array.isArray(entry.warnings)
+						)
+							throw new TypeError(
+								"actionable warnings file entry is malformed",
+							);
+					}
+				}
+				return value as ActionableWarningsReport;
+			},
+			recoverFaults: ["unparseable", "wrong-shape"],
+		},
+		merge: (current) => {
+			merged = mergeActionableWarningsReports({
+				...(current && Object.keys(current).length > 0
+					? { persisted: current }
+					: {}),
+				incoming: report,
+				origin,
+				...(opts.getFileSeq ? { getFileSeq: opts.getFileSeq } : {}),
+				...(opts.dbg ? { dbg: opts.dbg } : {}),
+			});
+			return merged.report;
+		},
+		serialize: (value) => JSON.stringify(value, null, 2),
+		waitMs: 2_000,
+		retryMs: 10,
+		timeoutMessage: "timed out acquiring actionable warnings report lock",
+		onContention: "throw",
+		afterWriteLocked: () => {
+			writeFileAtomic(
+				metaPath,
+				JSON.stringify({ timestamp: new Date().toISOString() }, null, 2),
+				{ bestEffort: false },
+			);
+		},
 	});
-	writeActionableWarningsReport(cacheManager, cwd, merged.report);
 	// The history records what THIS publish OBSERVED, not what it carried: a
 	// merged-in entry is already on the NDJSON from the publish that produced
 	// it, and appending the merged report would duplicate every carried row on

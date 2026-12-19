@@ -71,8 +71,6 @@ const ADMITTED: Readonly<Record<string, string>> = {
 	"clients/runtime-session.ts cacheKey x1": DEAD_CODE,
 	"clients/runtime-session.ts scannerKey x1": JSCPD,
 	"clients/runtime-turn.ts cacheKey x2": DEAD_CODE,
-	"clients/test-run-record.ts RECORD x1":
-		"the owner's one write, `commitTestRunRecord`",
 };
 
 /**
@@ -258,7 +256,7 @@ describe("#6208 test-run record census", () => {
 			const tree = scanTree();
 			assertNonEmptyScan("test-run record census files", tree.scanned, 400);
 			expect(tree.hits).toEqual([]);
-			expect(tree.ownerWrites).toBe(1);
+			expect(tree.ownerWrites).toBe(0);
 			expect(rowKeys(tree.computed)).toEqual(Object.keys(ADMITTED).sort());
 			for (const [row, reason] of Object.entries(ADMITTED))
 				expect(reason.trim(), row).not.toBe("");

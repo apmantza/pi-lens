@@ -86,6 +86,8 @@ const CONSUMERS = [
 	"tests/config/bounded-eviction-idiom-sweep.test.ts",
 	// #5410: counts every client-owned binary-lookup primitive by AST leaf.
 	"tests/config/client-ladder-census.test.ts",
+	// #6381: lists every same-function durable read-modify-write in clients/.
+	"tests/config/durable-writer-census.test.ts",
 	// #6166: classifies every numeric coercion of environment text by AST.
 	"tests/config/env-knob-parse-census.test.ts",
 	"tests/config/flag-read-registry-sweep.test.ts",
@@ -185,6 +187,53 @@ interface AccessorAdmission {
  * anything reds too.
  */
 const ADMITTED_ACCESSOR_SITES: readonly AccessorAdmission[] = [
+	{
+		file: "tests/config/durable-writer-census.test.ts",
+		text: 'return (call.field("arguments")?.children() ?? []).filter((c) => c.isNamed());',
+		count: 1,
+		reason:
+			"#6381: reads one call expression's named arguments; nothing is visited",
+	},
+	{
+		file: "tests/config/durable-writer-census.test.ts",
+		text: ".children()",
+		count: 1,
+		reason:
+			"#6381: reads one import declaration's direct children to find its import clause",
+	},
+	{
+		file: "tests/config/durable-writer-census.test.ts",
+		text: "for (const part of clause.children()) {",
+		count: 1,
+		reason: "#6381: reads one import clause's direct specifiers; no recursion",
+	},
+	{
+		file: "tests/config/durable-writer-census.test.ts",
+		text: "for (const spec of part.children()) {",
+		count: 1,
+		reason:
+			"#6381: reads one named_imports node's direct specifiers; no recursion",
+	},
+	{
+		file: "tests/config/durable-writer-census.test.ts",
+		text: "for (const part of nameNode.children()) {",
+		count: 1,
+		reason: "#6381: reads one object pattern's direct properties; no recursion",
+	},
+	{
+		file: "tests/config/durable-writer-census.test.ts",
+		text: "for (const child of node.children()) visit(child, true);",
+		count: 1,
+		reason:
+			"#6381: the census walk stops at nested function boundaries so each function's reads and writes are judged separately; walkAst cannot express that stop rule",
+	},
+	{
+		file: "tests/config/durable-writer-census.test.ts",
+		text: "for (const child of node.children()) walk(child);",
+		count: 1,
+		reason:
+			"#6381: pre-order walk that dispatches each function node to its own per-function read/write analysis; walkAst has no function-entry callback",
+	},
 	{
 		file: "tests/config/env-knob-parse-census.test.ts",
 		text: "return node ? node.namedChildren() : [];",

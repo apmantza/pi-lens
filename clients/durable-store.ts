@@ -22,6 +22,7 @@
  * recovery without allowing a late release to delete a replacement owner.
  */
 
+import * as fs from "node:fs";
 import fsp from "node:fs/promises";
 import { writeFileAtomic, writeFileAtomicAsync } from "./atomic-write.js";
 import {
@@ -40,9 +41,19 @@ import {
 // so neither widens the other's contract (sonar S6544 — a Promise-returning
 // callback behind a void-typed field is an unawaited-work hazard at the type
 // level; the async variant awaits its callback inside the lock).
+/** The merge declines the write and leaves the locked file as read. */
+export const DURABLE_STORE_SKIP = Symbol("pi-lens.durable-store.skip-write");
+/** The merge emptied the family's stored record; the commit removes the file. */
+export const DURABLE_STORE_DELETE = Symbol("pi-lens.durable-store.delete");
+
+export type DurableStoreMergeResult<T> =
+	| T
+	| typeof DURABLE_STORE_SKIP
+	| typeof DURABLE_STORE_DELETE;
+
 interface DurableStoreCommitCore<T> {
 	path: string;
-	merge: (current: T) => T;
+	merge: (current: T) => DurableStoreMergeResult<T>;
 	serialize: (value: T) => string | Uint8Array;
 	waitMs: number;
 	retryMs: number;
@@ -52,11 +63,14 @@ interface DurableStoreCommitCore<T> {
 /**
  * What a sync gate store is: `validate` admits a parsed value as the store
  * (returning `undefined` or throwing refuses it as `wrong-shape`), `empty` is
- * the store a missing or blank file stands for.
+ * the store a missing or blank file stands for, and `recoverFaults` names the
+ * read faults this family certifies are safe to replace with `empty()` under
+ * the lock. One declaration per family.
  */
 export interface DurableStoreShape<T> {
 	validate: (parsed: unknown) => T | undefined;
 	empty: () => T;
+	recoverFaults?: readonly OwnJsonFault[];
 }
 
 interface DurableStoreCommitBase<T> extends DurableStoreCommitCore<T> {
@@ -206,18 +220,35 @@ export function commitDurableStore<T>(
 					onContention: "throw",
 				});
 	if (!release) return undefined;
-	let committed: T;
 	try {
-		const current = loadStoreSync(options.path, options.shape);
-		committed = options.merge(current);
-		writeFileAtomic(options.path, options.serialize(committed), {
+		let current: T;
+		try {
+			current = loadStoreSync(options.path, options.shape);
+		} catch (err) {
+			// none: readOwnJson already recorded the store fault; the matching
+			// recoverFaults kind is certified by the caller as safe to replace.
+			if (
+				err instanceof DurableStoreUnreadableError &&
+				options.shape.recoverFaults?.includes(err.fault)
+			)
+				current = options.shape.empty();
+			else throw err;
+		}
+		const merged = options.merge(current);
+		if (merged === DURABLE_STORE_SKIP) return current;
+		if (merged === DURABLE_STORE_DELETE) {
+			fs.rmSync(options.path, { force: true });
+			return current;
+		}
+		writeFileAtomic(options.path, options.serialize(merged), {
 			bestEffort: false,
 		});
-		options.afterWriteLocked?.(committed);
+		// Runs only after a real publish, never on skip or delete.
+		options.afterWriteLocked?.(merged);
+		return merged;
 	} finally {
 		release();
 	}
-	return committed;
 }
 
 async function readLockedAsync(path: string): Promise<string | undefined> {
@@ -265,12 +296,17 @@ export async function commitDurableStoreAsync<T>(
 	if (!release) return undefined;
 	try {
 		const current = options.deserialize(await readLockedAsync(options.path));
-		const committed = options.merge(current);
-		await writeFileAtomicAsync(options.path, options.serialize(committed), {
+		const merged = options.merge(current);
+		if (merged === DURABLE_STORE_SKIP) return current;
+		if (merged === DURABLE_STORE_DELETE) {
+			await fsp.rm(options.path, { force: true });
+			return current;
+		}
+		await writeFileAtomicAsync(options.path, options.serialize(merged), {
 			bestEffort: false,
 		});
-		await options.afterWriteLocked?.(committed);
-		return committed;
+		await options.afterWriteLocked?.(merged);
+		return merged;
 	} finally {
 		await release();
 	}

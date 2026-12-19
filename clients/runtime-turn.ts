@@ -29,12 +29,17 @@ import {
 	clearGitGuardTestFailure,
 	logCarriedDrops,
 	mergeGitGuardTestFailure,
+	mergeTurnEndFindings,
 	readTurnEndGuardRecord,
 	retireSettledGitGuardRecord,
+	TURN_END_FINDINGS_SHAPE,
 	writeGitGuardRecord,
 	type BlockerPartition,
 	type TurnEndFindingsCache,
 } from "./git-guard.js";
+import { writeFileAtomic } from "./atomic-write.js";
+import { commitDurableStore } from "./durable-store.js";
+import { getProjectDataDir } from "./file-utils.js";
 import {
 	blockerRepeatContent,
 	cappedBlockerLine,
@@ -7393,33 +7398,40 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								]
 							: [];
 					const blockers = blockerPartitionFields([...own, ...carried]);
-					writeGitGuardRecord(cacheManager, runtime, cwd, {
-						...(existingGuard as TurnEndFindingsCache),
-						sessionId: blockers.owner ?? deliverySessionId,
-						content,
-						blockerContent: blockers.blockerContent,
-						carriedBlockers: blockers.carriedBlockers,
-						blockerWrittenAt: blockers.blockerWrittenAt,
-						hasBlockers:
-							blockers.owner !== undefined ||
-							existingGuard.testFailures === true,
-						blockingFiles: blockers.blockingFiles,
-						projectSeqStart: runtime.turnStartProjectSeq,
-						projectSeqEnd: runtime.projectSeq,
-						fileSeqByPath: Object.fromEntries(
-							runtime
-								.getFileSeqEntries()
-								.map(([filePath, seq]) => [
-									normalizeMapKey(path.resolve(filePath)),
-									seq,
-								]),
-						),
-						fileContentHashes: {},
-						// #4921: this turn's content was already delivered (the signature
-						// matched), so the rewrite keeps the record current for the gate
-						// without handing the same text to the model again.
-						consumed: true,
-					});
+					writeGitGuardRecord(
+						cacheManager,
+						runtime,
+						cwd,
+						{
+							...(existingGuard as TurnEndFindingsCache),
+							sessionId: blockers.owner ?? deliverySessionId,
+							content,
+							blockerContent: blockers.blockerContent,
+							carriedBlockers: blockers.carriedBlockers,
+							blockerWrittenAt: blockers.blockerWrittenAt,
+							hasBlockers:
+								blockers.owner !== undefined ||
+								existingGuard.testFailures === true,
+							blockingFiles: blockers.blockingFiles,
+							projectSeqStart: runtime.turnStartProjectSeq,
+							projectSeqEnd: runtime.projectSeq,
+							fileSeqByPath: Object.fromEntries(
+								runtime
+									.getFileSeqEntries()
+									.map(([filePath, seq]) => [
+										normalizeMapKey(path.resolve(filePath)),
+										seq,
+									]),
+							),
+							fileContentHashes: {},
+							// #4921: this turn's content was already delivered (the signature
+							// matched), so the rewrite keeps the record current for the gate
+							// without handing the same text to the model again.
+							consumed: true,
+						},
+						existingGuard,
+						deliverySessionId,
+					);
 					// #4750: the write, not the read, records what it left out.
 					logCarriedDrops(cwd, dropped);
 				}
@@ -7599,28 +7611,36 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				...repeatFields,
 			};
 			stageOwnCopy(staged);
-			writeGitGuardRecord(cacheManager, runtime, cwd, {
-				...staged,
-				blockerContent: blockers.blockerContent,
-				blockingFiles: blockers.blockingFiles,
-				carriedBlockers: blockers.carriedBlockers,
-				blockerWrittenAt: blockers.blockerWrittenAt,
-				hasBlockers:
-					blockers.owner !== undefined || existingGuard?.testFailures === true,
-				affectedFiles,
-				sessionId: blockers.owner ?? deliverySessionId,
-				// #4943: only this turn's session's next request takes the message,
-				// whoever owns the blocker sections the record leads with.
-				deliverTo: deliveryAddress,
-				projectSeqStart: runtime.turnStartProjectSeq,
-				projectSeqEnd: runtime.projectSeq,
-				fileSeqByPath,
-				fileContentHashes: {},
-				consumed: false,
-				testFailures: existingGuard?.testFailures,
-				testFailureContent: existingGuard?.testFailureContent,
-				testFailureFiles: existingGuard?.testFailureFiles,
-			});
+			writeGitGuardRecord(
+				cacheManager,
+				runtime,
+				cwd,
+				{
+					...staged,
+					blockerContent: blockers.blockerContent,
+					blockingFiles: blockers.blockingFiles,
+					carriedBlockers: blockers.carriedBlockers,
+					blockerWrittenAt: blockers.blockerWrittenAt,
+					hasBlockers:
+						blockers.owner !== undefined ||
+						existingGuard?.testFailures === true,
+					affectedFiles,
+					sessionId: blockers.owner ?? deliverySessionId,
+					// #4943: only this turn's session's next request takes the message,
+					// whoever owns the blocker sections the record leads with.
+					deliverTo: deliveryAddress,
+					projectSeqStart: runtime.turnStartProjectSeq,
+					projectSeqEnd: runtime.projectSeq,
+					fileSeqByPath,
+					fileContentHashes: {},
+					consumed: false,
+					testFailures: existingGuard?.testFailures,
+					testFailureContent: existingGuard?.testFailureContent,
+					testFailureFiles: existingGuard?.testFailureFiles,
+				},
+				existingGuard,
+				deliverySessionId,
+			);
 		} else {
 			const allAffectedFiles = [
 				...files.map((file) => resolveRunnerPath(cwd, file)),
@@ -7642,17 +7662,38 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				...repeatFields,
 			};
 			stageOwnCopy(staged);
-			cacheManager.writeCache(
-				"turn-end-findings",
-				{
-					...staged,
-					affectedFiles,
-					affectedFilesTruncated,
-					// #4943: only this turn's session's next request takes it.
-					deliverTo: deliveryAddress,
+			const dir = path.join(getProjectDataDir(cwd), "cache");
+			const dataPath = path.join(dir, "turn-end-findings.json");
+			const metaPath = path.join(dir, "turn-end-findings.meta.json");
+			fs.mkdirSync(dir, { recursive: true });
+			const delta: Partial<TurnEndFindingsCache> = {
+				...staged,
+				affectedFiles,
+				affectedFilesTruncated,
+				// #4943: only this turn's session's next request takes it.
+				deliverTo: deliveryAddress,
+			};
+			commitDurableStore<Record<string, unknown>>({
+				path: dataPath,
+				shape: TURN_END_FINDINGS_SHAPE,
+				merge: (current) =>
+					mergeTurnEndFindings(current, delta, cwd, {
+						before: existingGuard,
+						actor: deliverySessionId,
+					}) as Record<string, unknown>,
+				serialize: (value) => JSON.stringify(value, null, 2),
+				waitMs: 2_000,
+				retryMs: 10,
+				timeoutMessage: "timed out acquiring turn-end findings lock",
+				onContention: "throw",
+				afterWriteLocked: () => {
+					writeFileAtomic(
+						metaPath,
+						JSON.stringify({ timestamp: new Date().toISOString() }, null, 2),
+						{ bestEffort: false },
+					);
 				},
-				cwd,
-			);
+			});
 		}
 		// #4750: either write above replaced the record; it, not the read,
 		// records what it left out of the other sessions' sections.

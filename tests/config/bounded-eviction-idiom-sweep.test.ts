@@ -216,17 +216,6 @@ const EXEMPT_SITES: Readonly<Record<string, string>> = {
 		"`rmSync`, and its cached baseline is retired. No bounded class owns a " +
 		"filesystem directory, and the survivor set is written by the tool the " +
 		"eviction protects, not by this block.",
-	"clients/cache-manager.ts#CacheManager:9b87dd70":
-		"Persisted turn-state partitions: eligibility is the TTL filter, order is " +
-		"the stored `lastUpdated` stamp, and the survivors are rebuilt with " +
-		"`Object.fromEntries` and written back to a JSON cache. No bounded class " +
-		"owns a persisted record with external recency, and dropping a partition " +
-		"here also re-writes the envelope's writer identity.",
-	"clients/mutation-attribution.ts#persistAttribution:497e44c7":
-		"Persisted tool records: the cap keeps the freshest `lastSeen` tail of a " +
-		"JSON record and writes the survivors back to disk. No bounded class owns " +
-		"a persisted record keyed by an external recency stamp, and the file " +
-		"rewrite is the point of the block.",
 	"clients/widget-state.ts#retainSuppressedRows:8f784012":
 		"Per-file suppressed-row retention ordered by the stored `observedAt`, " +
 		"with one degradation record per capped file and re-emitted retained rows. " +
@@ -1303,10 +1292,13 @@ describe("#2442 no new hand-rolled evict-oldest program outside bounded-cache.ts
 				// tests/support/index.ts as of #4606 S1; half rounded down is
 				// comfortably under that.
 				minScanned: 300,
-				// The structural population is 23 programs: 16 the lexical detector also
-				// saw, 7 it could not (6 from #4606's measurement plus the script-side
-				// `pushTop` cap). A lost member must red, so the floor is the count.
-				minFlagged: 23,
+				// The structural population is 21 programs: 16 the lexical detector also
+				// saw, 5 it could not (4 from #4606's measurement plus the script-side
+				// `pushTop` cap). #6381 moved the cache-manager turn-state prune and the
+				// mutation-attribution cap onto commitDurableStore, which removed two
+				// count-truncation programs. A lost member must red, so the floor is the
+				// count.
+				minFlagged: 21,
 				remediation:
 					"Migrate the site to BoundedLruCache (get() re-inserts — LRU), " +
 					"BoundedFifoMap (get() never re-inserts — FIFO), or BoundedSet " +

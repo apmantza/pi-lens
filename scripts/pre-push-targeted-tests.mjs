@@ -247,6 +247,8 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #6208: walks clients/, tools/, mcp/ and index.ts for test-run record
 	// writes outside clients/test-run-record.ts.
 	"tests/config/test-run-record-census.test.ts",
+	// #6381: walks clients/ for unlocked durable read-modify-write sites.
+	"tests/config/durable-writer-census.test.ts",
 	"tests/config/project-trust-seam-ratchet.test.ts",
 	// #4291: walks clients/lsp for `.spawn(` call sites and requires each on
 	// PR_SMOKE_PATHS, so a production change that moves the call site must arm it.

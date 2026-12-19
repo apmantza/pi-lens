@@ -105,6 +105,13 @@ async function withLongSocketTmpdir(
 	}
 }
 
+/** Remove a turn-end status file and the durable-store lock artifacts beside it. */
+function removeTurnEndStatusArtifacts(statusPath: string): void {
+	fs.rmSync(statusPath, { force: true });
+	fs.rmSync(`${statusPath}.lock`, { force: true });
+	fs.rmSync(`${statusPath}.locks`, { recursive: true, force: true });
+}
+
 /** Listen at `bound` and count every connection that reaches it. */
 async function countingListener(bound: string): Promise<() => number> {
 	let reached = 0;
@@ -153,7 +160,7 @@ describe("unrunnable invocation status", () => {
 				lastSkipReason: "no-listener",
 			});
 		} finally {
-			fs.rmSync(statusPath, { force: true });
+			removeTurnEndStatusArtifacts(statusPath);
 			removeTempDirSync(cwd);
 		}
 	});
@@ -861,8 +868,8 @@ describe.skipIf(!TMPDIR_IS_CASE_SENSITIVE)(
 				// workspace's turn-end activity under its own name.
 				expect(readTurnEndStatus(sibling)).toBeUndefined();
 			} finally {
-				fs.rmSync(turnEndStatusPathForCwd(recorded), { force: true });
-				fs.rmSync(turnEndStatusPathForCwd(sibling), { force: true });
+				removeTurnEndStatusArtifacts(turnEndStatusPathForCwd(recorded));
+				removeTurnEndStatusArtifacts(turnEndStatusPathForCwd(sibling));
 				removeTempDirSync(sibling);
 				removeTempDirSync(recorded);
 			}
@@ -1584,8 +1591,8 @@ describe("upgrade transition after the case-fold narrowing (#3255)", () => {
 		const lower = "/repo/alpha";
 		const upperFile = turnEndStatusPathForCwd(upper, "linux");
 		const lowerFile = turnEndStatusPathForCwd(lower, "linux");
-		fs.rmSync(upperFile, { force: true });
-		fs.rmSync(lowerFile, { force: true });
+		removeTurnEndStatusArtifacts(upperFile);
+		removeTurnEndStatusArtifacts(lowerFile);
 		try {
 			expect(upperFile).not.toBe(lowerFile);
 			// The sibling has a live record of its own, written under the CURRENT
@@ -1611,8 +1618,8 @@ describe("upgrade transition after the case-fold narrowing (#3255)", () => {
 				lastSkipReason: "no-listener",
 			});
 		} finally {
-			fs.rmSync(upperFile, { force: true });
-			fs.rmSync(lowerFile, { force: true });
+			removeTurnEndStatusArtifacts(upperFile);
+			removeTurnEndStatusArtifacts(lowerFile);
 		}
 	});
 
@@ -1626,7 +1633,7 @@ describe("upgrade transition after the case-fold narrowing (#3255)", () => {
 		const upper = "/repo/Alpha";
 		const lower = "/repo/alpha";
 		const shared = turnEndStatusPathForCwd(upper, "win32");
-		fs.rmSync(shared, { force: true });
+		removeTurnEndStatusArtifacts(shared);
 		try {
 			expect(turnEndStatusPathForCwd(lower, "win32")).toBe(shared);
 			recordTurnEndOutcome(upper, { ran: true }, "win32");
@@ -1637,7 +1644,7 @@ describe("upgrade transition after the case-fold narrowing (#3255)", () => {
 			expect(readTurnEndStatus(upper, "win32")).toMatchObject({ ran: 2 });
 			expect(readTurnEndStatus(lower, "win32")).toMatchObject({ ran: 2 });
 		} finally {
-			fs.rmSync(shared, { force: true });
+			removeTurnEndStatusArtifacts(shared);
 		}
 	});
 });

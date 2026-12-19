@@ -255,7 +255,12 @@ const LEDGER_FIELDS: Readonly<Record<string, "reset" | string>> = {
  * and count. Since S2 (#3612) the one persistence path is `persistScope`
  * (`clients/session-state-store.ts`), so none remains here.
  */
-const SIDECAR_WRITERS: Readonly<Record<string, readonly string[]>> = {};
+const SIDECAR_WRITERS: Readonly<Record<string, readonly string[]>> = {
+	// #6381: the meta sidecar timestamp beside the turn-end-findings durable
+	// record, written inside commitDurableStore's afterWriteLocked while its
+	// lock is held and paired with the git-guard writer's own meta write.
+	"clients/runtime-turn.ts": ["writeFileAtomic"],
+};
 
 function read(relative: string): string {
 	return fs.readFileSync(path.join(repoRoot, relative), "utf8");

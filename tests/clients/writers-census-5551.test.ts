@@ -332,7 +332,7 @@ interface SiteRow {
 
 const WRITE_SITES: Record<string, SiteRow> = {
 	"clients/actionable-warnings.ts": {
-		sites: 4,
+		sites: 7,
 		cls: "state",
 		why: "the actionable-warnings report, its history and its durable store under the project data directory",
 	},
@@ -359,7 +359,7 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		why: "creates, quarantines and removes its own lock files",
 	},
 	"clients/cache-manager.ts": {
-		sites: 7,
+		sites: 23,
 		cls: "state",
 		why: "the cache and turn-state files under the project data directory",
 	},
@@ -439,9 +439,9 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		why: "a temporary config copy in a scratch directory, removed on every exit path (#5594)",
 	},
 	"clients/durable-store.ts": {
-		sites: 2,
+		sites: 4,
 		cls: "primitive",
-		why: "commits a durable store file for its caller's path",
+		why: "commits or removes a durable store file for its caller's path",
 		exports: ["commitDurableStore", "commitDurableStoreAsync"],
 	},
 	"clients/file-utils.ts": {
@@ -464,6 +464,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		sites: 5,
 		cls: "state",
 		why: "its own lock and release marker files",
+	},
+	"clients/git-guard.ts": {
+		sites: 4,
+		cls: "state",
+		why: "the turn-end-findings durable record and its meta timestamp under the project data cache",
 	},
 	"clients/gitleaks-client.ts": {
 		sites: 1,
@@ -612,6 +617,16 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "state",
 		why: "the recent-touches store under the project data directory",
 	},
+	"clients/runtime-context.ts": {
+		sites: 9,
+		cls: "state",
+		why: "the turn-end-findings and session-start-guidance durable records and their meta timestamps, written once through the shared guidance publisher",
+	},
+	"clients/runtime-turn.ts": {
+		sites: 3,
+		cls: "state",
+		why: "the turn-end-findings durable record and its meta timestamp",
+	},
 	"clients/report-scan.ts": {
 		sites: 2,
 		cls: "scratch",
@@ -621,6 +636,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		sites: 22,
 		cls: "state",
 		why: "the review-graph cache, checkpoint and staging files",
+	},
+	"clients/test-run-record.ts": {
+		sites: 3,
+		cls: "state",
+		why: "the test-runner-findings durable record and its meta timestamp",
 	},
 	"clients/session-state-store.ts": {
 		sites: 2,

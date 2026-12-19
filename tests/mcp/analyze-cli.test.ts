@@ -49,6 +49,13 @@ const SMELLY = `export function f(x) {
 }
 `;
 
+/** Remove a turn-end status file and the durable-store lock artifacts beside it. */
+function removeTurnEndStatusArtifacts(statusPath: string): void {
+	fs.rmSync(statusPath, { force: true });
+	fs.rmSync(`${statusPath}.lock`, { force: true });
+	fs.rmSync(`${statusPath}.locks`, { recursive: true, force: true });
+}
+
 function runBin(
 	args: string[],
 	stdin?: string,
@@ -264,7 +271,7 @@ describe("pi-lens-analyze bin", { retry: 2 }, () => {
 			expect(elapsedMs).toBeLessThan(30_000);
 		} finally {
 			try {
-				fs.rmSync(turnEndStatusPathForCwd(turnDir), { force: true });
+				removeTurnEndStatusArtifacts(turnEndStatusPathForCwd(turnDir));
 			} catch {
 				/* best effort */
 			}
@@ -379,7 +386,7 @@ describe("pi-lens-analyze cold-path witnesses", { retry: 2 }, () => {
 	afterEach(() => {
 		for (const cwd of ownedCwds) {
 			try {
-				fs.rmSync(turnEndStatusPathForCwd(cwd), { force: true });
+				removeTurnEndStatusArtifacts(turnEndStatusPathForCwd(cwd));
 			} catch {
 				/* best effort, same as the turn-end describe's own cleanup */
 			}
@@ -723,7 +730,7 @@ describe("pi-lens-analyze turn-end mode", { retry: 2 }, () => {
 		await stub?.close();
 		stub = undefined;
 		try {
-			fs.rmSync(turnEndStatusPathForCwd(turnDir), { force: true });
+			removeTurnEndStatusArtifacts(turnEndStatusPathForCwd(turnDir));
 		} catch {
 			/* best effort */
 		}
@@ -974,6 +981,8 @@ describe("pi-lens-analyze turn-end mode", { retry: 2 }, () => {
 			expect(readTurnEndStatus(turnDir)).toBeUndefined();
 		} finally {
 			fs.rmdirSync(statusPath);
+			fs.rmSync(`${statusPath}.lock`, { force: true });
+			fs.rmSync(`${statusPath}.locks`, { recursive: true, force: true });
 		}
 	}, 20_000);
 

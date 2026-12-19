@@ -703,21 +703,22 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 		// must leave the edited slot and the unretired record, in that order.
 		const both = join(HEAD("a.ts"), HEAD("b.ts"));
 		turnEnd(both, { blockerContent: both });
-		let slotBeforeWrite: string | undefined;
-		const write = cache.writeCache.bind(cache);
-		cache.writeCache = (scanner, data, cwd, meta) => {
-			if (scanner === "turn-end-findings") {
-				slotBeforeWrite ??= told();
-				throw new Error("stop between the gate's writes");
-			}
-			return write(scanner, data, cwd, meta);
-		};
+		// Hold the record lock so the gate's write cannot complete after the
+		// slot retire: the slot edit must already be durable and the record
+		// must still hold both blockers.
+		const findingsLock = `${path.join(getProjectDataDir(env.tmpDir), "cache", "turn-end-findings.json")}.lock`;
+		fs.mkdirSync(path.dirname(findingsLock), { recursive: true });
+		const release = acquireBoundedPidFileLock(findingsLock, {
+			waitMs: 1_000,
+			retryMs: 5,
+			timeoutMessage: "the test could not take the findings lock",
+		});
 		try {
 			recheck("S", "a.ts");
 		} finally {
-			cache.writeCache = write;
+			release();
 		}
-		expect(slotBeforeWrite).toBe(HEAD("b.ts"));
+		expect(told()).toBe(HEAD("b.ts"));
 		expect(
 			cache.readCache<TurnEndFindingsCache>("turn-end-findings", env.tmpDir)
 				?.data.blockerContent,
