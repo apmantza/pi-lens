@@ -40,7 +40,7 @@ import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
-import { processCutShort } from "./utils/spawn-outcome.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
@@ -287,7 +287,12 @@ const trivyConfigRunner: RunnerDefinition = {
 		// flag" exposure and already got this right. A bounded ledger record
 		// means a broken trivy invocation can no longer go unnoticed for an
 		// entire lane's lifetime the way this one did (refs #1757).
-		if (result.error || result.status !== 0) {
+		const outcome = classifyRunOutcome({
+			result,
+			output: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+			exitCodes: { ran: [] },
+		});
+		if (outcome.kind !== "ran") {
 			// #1816: one shared wording, one truncation, signal named. `subject`
 			// stays the file path — the discriminating identity a reader needs
 			// is WHICH file trivy stopped covering.
@@ -296,17 +301,16 @@ const trivyConfigRunner: RunnerDefinition = {
 				subject: absPath,
 				reason: formatToolFailure({
 					tool: "trivy config",
-					status: result.status,
-					signal: result.signal,
+					status: outcome.status,
+					signal: outcome.signal,
 					stderr: result.stderr || result.error?.message,
 					stdout: result.stdout,
 				}),
 			});
-			// The shared test names the fault: a launch failure carries a negative
-			// errno status beside its `error`, which a status test misread as a
-			// rejected invocation.
 			return faultSkip(
-				processCutShort(result) ? "did-not-run" : "rejected-invocation",
+				outcome.kind === "rejected-invocation"
+					? "rejected-invocation"
+					: "did-not-run",
 			);
 		}
 

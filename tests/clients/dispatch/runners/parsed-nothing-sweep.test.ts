@@ -91,6 +91,15 @@ const EXEMPT: Record<string, string> = {
 		"faultIfCutShort. Its other outcomes are parsed from cargo's own message " +
 		"stream, where a sibling file's diagnostic filters to zero for the edited " +
 		"file (the go-vet shape).",
+	"gleam-check.ts":
+		"consults classifyRunOutcome only to tell a run that produced no output " +
+		"apart from a completed run; nonzero with output keeps its unconfirmed_output arm.",
+	"psscriptanalyzer.ts":
+		"consults classifyRunOutcome to separate did-not-run (timeout, signal, spawn " +
+		"error, null status) from a rejected invocation; its parser runs only on exit 0.",
+	"spotbugs.ts":
+		"consults classifyRunOutcome with reportMissing for the missing-report arm " +
+		"only; the complete BugCollection path still decides its own report reading.",
 	"prisma-validate.ts":
 		"consults the primitive only to skip a run that produced no findings and " +
 		"no output (#5411); finishParsedRun alone would call blank output clean. " +
@@ -102,6 +111,9 @@ const EXEMPT: Record<string, string> = {
 		"returns undefined and the runner emits a `cue-vet-unparsed` FAILED " +
 		"diagnostic rather than reporting clean. It also filters to the touched " +
 		"file, so a sibling's error legitimately yields zero here.",
+	"trivy-config.ts":
+		"consults classifyRunOutcome for the exit contract (0 completed, nonzero " +
+		"rejected or cut short); it never parses a zero-diagnostic nonzero exit.",
 };
 
 /**
