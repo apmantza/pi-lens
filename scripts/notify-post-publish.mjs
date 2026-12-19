@@ -21,7 +21,10 @@
  *
  * Required env: POST_PUBLISH_RESULT (`needs.post-publish.result`),
  * PUBLISHED_VERSION (`needs.prepare.outputs.version`).
- * Optional: GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID (the run link).
+ * Optional: GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID (the run link),
+ * and POST_PUBLISH_OUTCOMES_DIR (the downloaded post-publish outcome files, so
+ * a registry timeout is named as a timeout rather than only as a red matrix,
+ * and a registry query error is named as its own failure).
  *
  *   node scripts/notify-post-publish.mjs
  *
@@ -34,7 +37,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { upsertTrackingIssue } from "./lib/drift-issue.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
-import { PUBLISHED_VERSION } from "./post-publish-check.mjs";
+import { POST_PUBLISH_PMS, PUBLISHED_VERSION } from "./post-publish-check.mjs";
 
 /** p1 ("blocks users or the train") and the installer area, as `gh --label`. */
 export const POST_PUBLISH_LABELS = "priority:p1,area:installer";
@@ -56,14 +59,40 @@ function nameVersion(raw) {
 		: "(unreadable version)";
 }
 
+/** Clip a diagnostic field to one bounded line of stderr. */
+function clip(text, max) {
+	const flat = String(text ?? "")
+		.replace(/\s+/g, " ")
+		.trim();
+	return flat.length > max ? `${flat.slice(0, max)}...` : flat;
+}
+
 /** The issue body. Pure string building. */
-export function buildPostPublishIssueBody({ version, result, runUrl }) {
+export function buildPostPublishIssueBody({
+	version,
+	result,
+	runUrl,
+	timeoutCells = [],
+	errorCells = [],
+}) {
 	const lines = [
 		`The post-publish check of \`pi-lens@${version}\` did not pass (matrix result: \`${result || "none"}\`).`,
 		"",
 		"`release.yml` installs the version `publish-npm` just released with the latest pi, through pi's own installer, under npm, pnpm and Bun, and requires that pi loads it. At least one of those cells did not. The package is already on npm, so users who install it can hit the same failure.",
 		"",
 	];
+	if (timeoutCells.length > 0) {
+		lines.push(
+			`Registry timeout: npm did not serve \`pi-lens@${version}\` within the wait cap before the install ran in ${timeoutCells.join(", ")}. This is a registry timeout, not an install failure.`,
+			"",
+		);
+	}
+	if (errorCells.length > 0) {
+		lines.push(
+			`Registry query error: \`npm view\` could not query the registry in ${errorCells.join(", ")}. The registry was not shown to lag; this is a failed registry query, not a timeout.`,
+			"",
+		);
+	}
 	if (runUrl) lines.push(`Workflow run: ${runUrl}`, "");
 	lines.push(
 		'What to do: open the run, read each red `post-publish` cell, and follow `docs/pi-lens-release.md` "Post-publish check". Re-run only the red cells first; a cell that passes on the re-run was a registry or runner blip and needs no fix.',
@@ -83,6 +112,57 @@ function realGh(args) {
 	return execFileSync("gh", args, { encoding: "utf8" });
 }
 
+/** Read every outcome file the matrix jobs uploaded. A malformed one is skipped: the matrix result still files the issue. */
+function readPostPublishOutcomes(dir) {
+	if (!dir) return [];
+	let entries;
+	try {
+		entries = fs.readdirSync(dir, { recursive: true });
+	} catch {
+		return [];
+	}
+	const outcomes = [];
+	for (const entry of entries) {
+		if (!String(entry).endsWith(".json")) continue;
+		try {
+			const row = JSON.parse(
+				fs.readFileSync(path.join(dir, String(entry)), "utf8"),
+			);
+			if (row && typeof row === "object") outcomes.push(row);
+		} catch (error) {
+			// A malformed hand-off must not stop the issue from filing; leave one
+			// bounded record so an unreadable hand-off is visible in the job log.
+			console.error(
+				`[notify-post-publish] skipped unreadable outcome file ${clip(entry, 120)}: ${clip(error?.message ?? error, 160)}`,
+			);
+		}
+	}
+	return outcomes;
+}
+
+const knownPm = (pm) =>
+	typeof pm === "string" && POST_PUBLISH_PMS.includes(pm) ? pm : "unknown";
+
+function cellsWithOutcome(outcomes, outcomeName) {
+	return [
+		...new Set(
+			(outcomes ?? [])
+				.filter((o) => o?.outcome === outcomeName)
+				.map((o) => knownPm(o.pm)),
+		),
+	].sort();
+}
+
+/** Cell names whose outcome file reads `registry-timeout`, sorted and unique. */
+export function timeoutCellsFromOutcomes(outcomes) {
+	return cellsWithOutcome(outcomes, "registry-timeout");
+}
+
+/** Cell names whose outcome file reads `registry-error`, sorted and unique. */
+export function errorCellsFromOutcomes(outcomes) {
+	return cellsWithOutcome(outcomes, "registry-error");
+}
+
 /**
  * @param {NodeJS.ProcessEnv} env
  * @param {(args: string[]) => string} [gh]  the GitHub API boundary, injectable
@@ -96,7 +176,16 @@ export function main(env = process.env, gh = realGh) {
 	}
 	const version = nameVersion(env.PUBLISHED_VERSION);
 	const runUrl = workflowRunUrl(env);
-	const body = buildPostPublishIssueBody({ version, result, runUrl });
+	const outcomes = readPostPublishOutcomes(env.POST_PUBLISH_OUTCOMES_DIR);
+	const timeoutCells = timeoutCellsFromOutcomes(outcomes);
+	const errorCells = errorCellsFromOutcomes(outcomes);
+	const body = buildPostPublishIssueBody({
+		version,
+		result,
+		runUrl,
+		timeoutCells,
+		errorCells,
+	});
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pilens-post-publish-"));
 	const bodyFile = path.join(dir, "body.md");
 	fs.writeFileSync(bodyFile, body);
@@ -106,7 +195,7 @@ export function main(env = process.env, gh = realGh) {
 			label: POST_PUBLISH_LABELS,
 			body,
 			bodyFile,
-			comment: `Still red: the post-publish check of pi-lens@${version} failed again (matrix result: ${result || "none"}).${runUrl ? ` ${runUrl}` : ""}`,
+			comment: `Still red: the post-publish check of pi-lens@${version} failed again (matrix result: ${result || "none"}).${timeoutCells.length ? ` Registry timeout in: ${timeoutCells.join(", ")}.` : ""}${errorCells.length ? ` Registry query error in: ${errorCells.join(", ")}.` : ""}${runUrl ? ` ${runUrl}` : ""}`,
 			gh,
 		});
 		const issue = action.issueNumber ? ` #${action.issueNumber}` : "";

@@ -17,6 +17,7 @@ type Step = {
 	run?: string;
 	env?: Record<string, string>;
 	"continue-on-error"?: unknown;
+	"timeout-minutes"?: number;
 };
 type Job = {
 	name?: string;
@@ -78,12 +79,15 @@ describe("release.yml witnesses the published package (#6239)", () => {
 		});
 	});
 
-	it("has one verdict step, with no `if` and no `continue-on-error` anywhere", () => {
+	it("has one verdict step, with no `if` and no `continue-on-error`", () => {
 		expect(check["continue-on-error"]).toBeUndefined();
-		for (const step of check.steps ?? [])
-			expect(step["continue-on-error"]).toBeUndefined();
-		const verdict = (check.steps ?? []).at(-1);
+		const verdicts = (check.steps ?? []).filter((step) =>
+			(step.run ?? "").includes("scripts/post-publish-check.mjs"),
+		);
+		expect(verdicts).toHaveLength(1);
+		const verdict = verdicts[0];
 		expect(verdict?.if).toBeUndefined();
+		expect(verdict?.["continue-on-error"]).toBeUndefined();
 		expect(verdict?.env).toEqual({
 			PM: "${{ matrix.pm }}",
 			PUBLISHED_VERSION: "${{ needs.prepare.outputs.version }}",
@@ -93,6 +97,24 @@ describe("release.yml witnesses the published package (#6239)", () => {
 		);
 	});
 
+	// #6364: the matrix result only says `failure`; the outcome file carries the
+	// registry timeout the notifier must name as a timeout, including on a red
+	// verdict step.
+	it("uploads the check outcome for the notifier on every outcome", () => {
+		const upload = (check.steps ?? []).find((s) =>
+			String(s.uses).startsWith("actions/upload-artifact@"),
+		);
+		expect(upload?.if).toBe("always()");
+		expect(upload?.["continue-on-error"]).toBe(true);
+		expect(upload?.with).toEqual({
+			name: "post-publish-outcome-${{ matrix.pm }}",
+			path: "${{ runner.temp }}/post-publish/post-publish-outcome.json",
+			"if-no-files-found": "ignore",
+			overwrite: true,
+			"retention-days": 1,
+		});
+	});
+
 	it("checks out the release commit only, and holds read scope only", () => {
 		expect(check.permissions).toEqual({ contents: "read" });
 		const checkouts = (check.steps ?? []).filter((s) =>
@@ -100,7 +122,8 @@ describe("release.yml witnesses the published package (#6239)", () => {
 		);
 		expect(checkouts).toHaveLength(1);
 		expect(checkouts[0].with).toEqual(CHECKOUT);
-		expect(check["timeout-minutes"]).toBeLessThanOrEqual(10);
+		// #6364: 30 min wait cap + 8 min each for install, list and load (24).
+		expect(check["timeout-minutes"]).toBe(60);
 	});
 
 	// Recurrence (#4053 and the `with:` shell-variable census): an expression
@@ -139,13 +162,52 @@ describe("release.yml files the p1 issue on a red check (#6239)", () => {
 		expect(checkouts[0].with).toEqual(CHECKOUT);
 	});
 
-	it("passes the matrix result and the version by env, and runs the notifier", () => {
+	it("passes the matrix result, the version and the outcomes by env, and runs the notifier", () => {
 		const step = (notify.steps ?? []).at(-1);
 		expect(step?.env).toEqual({
 			GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}",
+			POST_PUBLISH_OUTCOMES_DIR: "${{ runner.temp }}/post-publish-outcomes",
 			POST_PUBLISH_RESULT: "${{ needs.post-publish.result }}",
 			PUBLISHED_VERSION: "${{ needs.prepare.outputs.version }}",
 		});
 		expect(flat(step?.run)).toBe("node scripts/notify-post-publish.mjs");
+	});
+
+	// #6364: a failed matrix run uploaded one outcome file per cell; the notifier
+	// downloads them before it files so a registry timeout keeps its identity.
+	it("downloads the outcome artifacts before filing when the matrix failed", () => {
+		const steps = notify.steps ?? [];
+		const downloadIndex = steps.findIndex((s) =>
+			String(s.uses).startsWith("actions/download-artifact@"),
+		);
+		expect(downloadIndex).toBeGreaterThanOrEqual(0);
+		const download = steps[downloadIndex];
+		expect(download?.if).toBe("${{ needs.post-publish.result == 'failure' }}");
+		expect(download?.["continue-on-error"]).toBe(true);
+		expect(download?.with).toEqual({
+			pattern: "post-publish-outcome-*",
+			path: "${{ runner.temp }}/post-publish-outcomes",
+		});
+		const fileIndex = steps.findIndex((s) =>
+			(s.run ?? "").includes("notify-post-publish.mjs"),
+		);
+		expect(downloadIndex).toBeLessThan(fileIndex);
+		// A failed download is tolerated, so the file step still runs on the
+		// default success condition.
+		expect(steps[fileIndex]?.if).toBeUndefined();
+	});
+
+	// Verify r3 B7: a stalled download can spend the whole job cap before the
+	// file step starts. The step cap leaves at least 3 minutes of the 5-minute
+	// job for File the p1 issue.
+	it("bounds the diagnostic download below the notifier job deadline", () => {
+		const download = (notify.steps ?? []).find((s) =>
+			String(s.uses).startsWith("actions/download-artifact@"),
+		);
+		expect(download?.["timeout-minutes"]).toBe(2);
+		expect(notify["timeout-minutes"]).toBe(5);
+		expect(
+			(notify["timeout-minutes"] ?? 0) - (download?.["timeout-minutes"] ?? 0),
+		).toBeGreaterThanOrEqual(3);
 	});
 });
