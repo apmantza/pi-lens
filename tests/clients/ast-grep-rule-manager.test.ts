@@ -6,12 +6,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // #2626 review round 2, F4 pattern: wrap node:fs via vi.mock (a bare
 // vi.spyOn cannot redefine a node: built-in's ESM export), default to the
 // REAL implementation, and override for a single call in the EACCES cases.
+const actualFs = vi.hoisted(() => ({
+	readdirSync: undefined as unknown as typeof import("node:fs").readdirSync,
+	readFileSync: undefined as unknown as typeof import("node:fs").readFileSync,
+}));
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
+	actualFs.readdirSync = actual.readdirSync;
+	actualFs.readFileSync = actual.readFileSync;
 	return {
 		...actual,
 		existsSync: vi.fn(actual.existsSync),
 		readdirSync: vi.fn(actual.readdirSync),
+		readFileSync: vi.fn(actual.readFileSync),
 	};
 });
 
@@ -20,11 +27,11 @@ import {
 	AstGrepRuleManager,
 	checkAstGrepRulesHealth,
 } from "../../clients/ast-grep-rule-manager.js";
+import { _resetRuleCorpusCycleFingerprintsForTests } from "../../clients/custom-rule-locations.js";
 import {
-	_resetRuleCorpusCycleFingerprintsForTests,
-	getUserRuleRoot,
-} from "../../clients/custom-rule-locations.js";
-import { getAstGrepRuleFingerprint } from "../../clients/sgconfig.js";
+	getAstGrepRuleFingerprint,
+	getAstGrepRuleSources,
+} from "../../clients/sgconfig.js";
 import {
 	beginTurnContext,
 	runWithTurnContext,
@@ -66,6 +73,7 @@ beforeEach(() => {
 	// original implementation (the real fs function).
 	vi.mocked(fs.readdirSync).mockReset();
 	vi.mocked(fs.existsSync).mockReset();
+	vi.mocked(fs.readFileSync).mockReset();
 	_resetRuleCorpusCycleFingerprintsForTests();
 });
 
@@ -90,6 +98,22 @@ function writeYaml(dir: string, relPath: string, id = "fake"): void {
 	fsSync.writeFileSync(filePath, `id: ${id}\nmessage: ${id}\n`);
 }
 
+function sourceOf(
+	dir: string,
+	overrides: Partial<{
+		origin: "project" | "user" | "bundled";
+		tier: "primary" | "secondary";
+		exists: boolean;
+	}> = {},
+) {
+	return {
+		dir,
+		origin: overrides.origin ?? "bundled",
+		tier: overrides.tier ?? "primary",
+		exists: overrides.exists ?? fsSync.existsSync(dir),
+	} as const;
+}
+
 describe("checkAstGrepRulesHealth", () => {
 	it("refreshes descriptions at the next dispatch cycle after an edit or a removal", () => {
 		const machine = freshRuleDir();
@@ -106,7 +130,7 @@ describe("checkAstGrepRulesHealth", () => {
 			const file = path.join(machine, rel);
 			fsSync.writeFileSync(file, "id: live-description\nmessage: OLD\n");
 			const manager = new AstGrepRuleManager(
-				[process.cwd(), getUserRuleRoot()],
+				process.cwd(),
 				() => {},
 				() => getAstGrepRuleFingerprint(process.cwd()),
 			);
@@ -115,15 +139,9 @@ describe("checkAstGrepRulesHealth", () => {
 			).toBe("OLD");
 
 			fsSync.writeFileSync(file, "id: live-description\nmessage: NEW\n");
-			// Same cycle: the fingerprint is memoized, so the description is
-			// still the cycle's. Declared state-table row 17 — the ast-grep
-			// twin of the loader's row 8.
 			expect(
 				manager.loadRuleDescriptions().get("live-description")?.message,
 			).toBe("OLD");
-			// Next cycle: the shared fingerprint is recomputed and the manager
-			// re-reads. A same-size rewrite is caught here too, because the
-			// ast-grep fingerprint has always hashed content, not stat.
 			expect(
 				inNextCycle(
 					() => manager.loadRuleDescriptions().get("live-description")?.message,
@@ -142,90 +160,291 @@ describe("checkAstGrepRulesHealth", () => {
 		}
 	});
 
-	it("reports absent when ruleDir itself does not exist", () => {
-		const ruleDir = path.join(freshRuleDir(), "does-not-exist");
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({ status: "absent" });
+	it("default fingerprint follows each project root across cycles", () => {
+		const previous = process.env.PI_LENS_HOME;
+		const rootA = freshRuleDir();
+		const rootB = freshRuleDir();
+		const home = freshRuleDir();
+		process.env.PI_LENS_HOME = home;
+		try {
+			const rel = path.join(
+				"rules",
+				"ast-grep-rules",
+				"rules",
+				"root-fingerprint.yml",
+			);
+			const rule = (message: string) =>
+				`id: root-fingerprint\nmessage: ${message}\n`;
+			fsSync.mkdirSync(path.dirname(path.join(rootA, rel)), {
+				recursive: true,
+			});
+			fsSync.mkdirSync(path.dirname(path.join(rootB, rel)), {
+				recursive: true,
+			});
+			fsSync.writeFileSync(path.join(rootA, rel), rule("A OLD"));
+			fsSync.writeFileSync(path.join(rootB, rel), rule("B OLD"));
+			const managerA = new AstGrepRuleManager(rootA, () => {});
+			const managerB = new AstGrepRuleManager(rootB, () => {});
+			expect(
+				managerA.loadRuleDescriptions().get("root-fingerprint")?.message,
+			).toBe("A OLD");
+			expect(
+				managerB.loadRuleDescriptions().get("root-fingerprint")?.message,
+			).toBe("B OLD");
+
+			fsSync.writeFileSync(path.join(rootB, rel), rule("B NEW"));
+			const messages = inNextCycle(() => ({
+				A: managerA.loadRuleDescriptions().get("root-fingerprint")?.message,
+				B: managerB.loadRuleDescriptions().get("root-fingerprint")?.message,
+			}));
+			expect(messages).toEqual({ A: "A OLD", B: "B NEW" });
+		} finally {
+			if (previous === undefined) delete process.env.PI_LENS_HOME;
+			else process.env.PI_LENS_HOME = previous;
+		}
 	});
 
-	it("reports empty when ruleDir exists but none of the three candidates hold a .yml file", () => {
-		const ruleDir = freshRuleDir();
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({ status: "empty" });
+	it("reports absent when every source directory is missing", () => {
+		const dir = path.join(freshRuleDir(), "does-not-exist");
+		expect(checkAstGrepRulesHealth([sourceOf(dir)])).toEqual({
+			status: "absent",
+		});
+		expect(checkAstGrepRulesHealth([])).toEqual({ status: "absent" });
 	});
 
-	it("reports healthy via the nested ast-grep-rules/rules candidate, matching loadRuleDescriptions", () => {
-		const ruleDir = freshRuleDir();
-		writeYaml(ruleDir, path.join("ast-grep-rules", "rules", "one.yml"), "one");
-		writeYaml(ruleDir, path.join("ast-grep-rules", "rules", "two.yml"), "two");
+	it("reports empty when existing source directories hold no .yml file", () => {
+		const dir = freshRuleDir();
+		expect(checkAstGrepRulesHealth([sourceOf(dir)])).toEqual({
+			status: "empty",
+		});
+	});
 
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({
+	it("counts every existing source directory, matching loadRuleDescriptions", () => {
+		const root = freshRuleDir();
+		writeYaml(
+			root,
+			path.join("rules", "ast-grep-rules", "rules", "one.yml"),
+			"one",
+		);
+		writeYaml(
+			root,
+			path.join(
+				"rules",
+				"ast-grep-rules",
+				"coderabbit",
+				"rules",
+				"typescript",
+				"two.yml",
+			),
+			"two",
+		);
+		const sources = getAstGrepRuleSources(root).filter(
+			(source) => source.origin === "project" && source.exists,
+		);
+		expect(checkAstGrepRulesHealth(sources)).toEqual({
 			status: "healthy",
 			entryCount: 2,
 		});
-
-		// Cross-check: the REAL manager resolves the identical count from the
-		// SAME candidate — the health check must never disagree with it.
-		const manager = new AstGrepRuleManager(ruleDir, () => {});
-		expect(manager.loadRuleDescriptions().size).toBe(2);
+		const manager = new AstGrepRuleManager(root, () => {});
+		const loaded = manager.loadRuleDescriptions();
+		expect(loaded.has("one")).toBe(true);
+		expect(loaded.has("two")).toBe(true);
 	});
 
-	it("reports healthy via the flat rules/ candidate when ast-grep-rules/rules is absent", () => {
-		const ruleDir = freshRuleDir();
-		writeYaml(ruleDir, path.join("rules", "only.yml"));
-
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({
-			status: "healthy",
-			entryCount: 1,
-		});
+	it("skips a missing source directory and counts the remaining ones", () => {
+		const dir = freshRuleDir();
+		writeYaml(dir, "one.yml", "one");
+		const missing = path.join(dir, "missing");
+		expect(checkAstGrepRulesHealth([sourceOf(missing), sourceOf(dir)])).toEqual(
+			{ status: "healthy", entryCount: 1 },
+		);
 	});
 
-	it("reports empty (not absent) when the first EXISTING candidate holds no .yml, even though a later candidate would", () => {
-		// Mirrors loadRuleDescriptions's own "first existing wins" resolution:
-		// an empty ast-grep-rules/rules/ shadows a populated rules/ sibling.
-		const ruleDir = freshRuleDir();
-		fsSync.mkdirSync(path.join(ruleDir, "ast-grep-rules", "rules"), {
-			recursive: true,
-		});
-		writeYaml(ruleDir, path.join("rules", "shadowed.yml"));
-
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({ status: "empty" });
-
-		const manager = new AstGrepRuleManager(ruleDir, () => {});
-		expect(manager.loadRuleDescriptions().size).toBe(0);
+	it("reports empty (not absent) when existing sources hold no .yml, even beside a missing one", () => {
+		const dir = freshRuleDir();
+		const missing = path.join(dir, "missing");
+		expect(checkAstGrepRulesHealth([sourceOf(missing), sourceOf(dir)])).toEqual(
+			{ status: "empty" },
+		);
 	});
 
-	it("distinguishes an unreadable RESOLVED candidate (EACCES) from absent (ENOENT)", () => {
-		// ruleDir itself exists (the last, catch-all candidate), so the loop
-		// finds it and this exercises the readdirSync(rulesPath) branch.
-		const ruleDir = freshRuleDir();
+	it("distinguishes an unreadable source directory (EACCES) from absent (ENOENT)", () => {
+		const dir = freshRuleDir();
 		const error = Object.assign(new Error("permission denied"), {
 			code: "EACCES",
 		});
 		vi.mocked(fs.readdirSync).mockImplementationOnce(() => {
 			throw error;
 		});
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({
+		expect(checkAstGrepRulesHealth([sourceOf(dir)])).toEqual({
 			status: "unreadable",
 			fsErrorCode: "EACCES",
 		});
 	});
 
-	it("distinguishes an unreadable ruleDir ITSELF (EACCES) from absent (ENOENT), when no candidate is even visible", () => {
-		// A ruleDir that cannot be STATTED at all (EACCES on the directory)
-		// makes every fs.existsSync(candidate) check fail closed to `false`
-		// (Node's own contract), so the loop never finds a rulesPath — the
-		// `!rulesPath` branch must still tell this apart from a genuinely
-		// ABSENT ruleDir via a direct readdirSync(ruleDir) probe.
-		const ruleDir = freshRuleDir();
-		vi.mocked(fs.existsSync).mockReturnValue(false);
-		const error = Object.assign(new Error("permission denied"), {
-			code: "EACCES",
-		});
-		vi.mocked(fs.readdirSync).mockImplementationOnce(() => {
-			throw error;
-		});
-		expect(checkAstGrepRulesHealth(ruleDir)).toEqual({
+	it("reports unreadable when a nested source directory is unreadable (EACCES)", () => {
+		const dir = freshRuleDir();
+		writeYaml(dir, "ok.yml", "ok");
+		writeYaml(dir, path.join("typescript", "hidden.yml"), "hidden");
+		const nested = path.join(dir, "typescript");
+		vi.mocked(fs.readdirSync).mockImplementation(((
+			dirPath: fs.PathLike,
+			options?: unknown,
+		) => {
+			if (String(dirPath) === nested) {
+				throw Object.assign(new Error("permission denied"), {
+					code: "EACCES",
+				});
+			}
+			return actualFs.readdirSync(dirPath as never, options as never);
+		}) as unknown as typeof fs.readdirSync);
+
+		expect(checkAstGrepRulesHealth([sourceOf(dir)])).toEqual({
 			status: "unreadable",
 			fsErrorCode: "EACCES",
 		});
+	});
+
+	it("logs one failure and keeps readable and bundled descriptions when a nested directory is unreadable", () => {
+		const root = freshRuleDir();
+		const home = freshRuleDir();
+		const previous = process.env.PI_LENS_HOME;
+		process.env.PI_LENS_HOME = home;
+		try {
+			writeYaml(
+				root,
+				path.join("rules", "ast-grep-rules", "rules", "ok.yml"),
+				"ok",
+			);
+			const nested = path.join(
+				root,
+				"rules",
+				"ast-grep-rules",
+				"rules",
+				"typescript",
+			);
+			writeYaml(
+				root,
+				path.join(
+					"rules",
+					"ast-grep-rules",
+					"rules",
+					"typescript",
+					"hidden.yml",
+				),
+				"hidden",
+			);
+			const secondNested = path.join(
+				root,
+				"rules",
+				"ast-grep-rules",
+				"rules",
+				"python",
+			);
+			writeYaml(
+				root,
+				path.join(
+					"rules",
+					"ast-grep-rules",
+					"rules",
+					"python",
+					"hidden-python.yml",
+				),
+				"hidden-python",
+			);
+			vi.mocked(fs.readdirSync).mockImplementation(((
+				dirPath: fs.PathLike,
+				options?: unknown,
+			) => {
+				if (String(dirPath) === nested || String(dirPath) === secondNested) {
+					throw Object.assign(new Error("permission denied"), {
+						code: "EACCES",
+					});
+				}
+				return actualFs.readdirSync(dirPath as never, options as never);
+			}) as unknown as typeof fs.readdirSync);
+			const logs: string[] = [];
+			const manager = new AstGrepRuleManager(root, (msg) => logs.push(msg));
+
+			const loaded = manager.loadRuleDescriptions();
+
+			expect(
+				logs.filter((line) =>
+					line.startsWith("Failed to load rule descriptions"),
+				),
+			).toHaveLength(1);
+			expect(loaded.has("ok")).toBe(true);
+			expect(loaded.has("hidden")).toBe(false);
+			expect(loaded.has("hidden-python")).toBe(false);
+			expect(loaded.has("advisory-registry-subset")).toBe(true);
+		} finally {
+			if (previous === undefined) delete process.env.PI_LENS_HOME;
+			else process.env.PI_LENS_HOME = previous;
+		}
+	});
+
+	it("logs one failure, keeps later files and bundled descriptions, and reloads after an unreadable file is restored", () => {
+		const root = freshRuleDir();
+		const home = freshRuleDir();
+		const previous = process.env.PI_LENS_HOME;
+		process.env.PI_LENS_HOME = home;
+		try {
+			const rulesDir = path.join(root, "rules", "ast-grep-rules", "rules");
+			writeYaml(rulesDir, "a-ok.yml", "a-ok");
+			const unreadableA = path.join(rulesDir, "b-unreadable.yml");
+			const unreadableB = path.join(rulesDir, "c-unreadable.yml");
+			writeYaml(rulesDir, "b-unreadable.yml", "b-unreadable");
+			writeYaml(rulesDir, "c-unreadable.yml", "c-unreadable");
+			writeYaml(rulesDir, "z-after.yml", "z-after");
+			const unreadable = new Set([unreadableA, unreadableB]);
+			let failUnreadable = true;
+			vi.mocked(fs.readFileSync).mockImplementation(((
+				filePath: fs.PathLike,
+				options?: unknown,
+			) => {
+				if (failUnreadable && unreadable.has(String(filePath))) {
+					throw Object.assign(new Error("permission denied"), {
+						code: "EACCES",
+					});
+				}
+				return actualFs.readFileSync(filePath as never, options as never);
+			}) as unknown as typeof fs.readFileSync);
+			const logs: string[] = [];
+			const manager = new AstGrepRuleManager(
+				root,
+				(msg) => logs.push(msg),
+				() => "same-fingerprint",
+			);
+
+			const first = manager.loadRuleDescriptions();
+
+			expect(
+				logs.filter((line) =>
+					line.startsWith("Failed to load rule descriptions"),
+				),
+			).toHaveLength(1);
+			expect(first.has("a-ok")).toBe(true);
+			expect(first.has("b-unreadable")).toBe(false);
+			expect(first.has("c-unreadable")).toBe(false);
+			expect(first.has("z-after")).toBe(true);
+			expect(first.has("advisory-registry-subset")).toBe(true);
+
+			failUnreadable = false;
+			const second = manager.loadRuleDescriptions();
+
+			expect(second.has("a-ok")).toBe(true);
+			expect(second.has("b-unreadable")).toBe(true);
+			expect(second.has("c-unreadable")).toBe(true);
+			expect(second.has("z-after")).toBe(true);
+			expect(second.has("advisory-registry-subset")).toBe(true);
+			expect(
+				logs.filter((line) =>
+					line.startsWith("Failed to load rule descriptions"),
+				),
+			).toHaveLength(1);
+		} finally {
+			if (previous === undefined) delete process.env.PI_LENS_HOME;
+			else process.env.PI_LENS_HOME = previous;
+		}
 	});
 });

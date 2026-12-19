@@ -15,7 +15,6 @@ import {
 	AstGrepRuleManager,
 	checkAstGrepRulesHealth,
 } from "./ast-grep-rule-manager.js";
-import { getUserRuleRoot } from "./custom-rule-locations.js";
 import type {
 	AstGrepDiagnostic,
 	AstGrepMatch,
@@ -29,10 +28,15 @@ import { hashFileBytes } from "./content-stamp.js";
 import { getMutationBridge } from "./mutation-bridge.js";
 import { refuseOutOfRootWrites, writeSourceFile } from "./write-source-file.js";
 import type { LineageHandle } from "./session-scope.js";
-import { normalizeFilePath } from "./path-utils.js";
+import { normalizeFilePath, realpathOrResolve } from "./path-utils.js";
 import { resolvePackagePath } from "./package-root.js";
 import { scannerReportParentDir } from "./scanner-temp-root.js";
-import { getAstGrepRuleFingerprint } from "./sgconfig.js";
+import {
+	type AstGrepRuleSource,
+	getAstGrepRuleFingerprint,
+	getAstGrepRuleSources,
+	getBundledAstGrepRuleSources,
+} from "./sgconfig.js";
 import { truncatedByOutputCap } from "./spawn-output-cap.js";
 import {
 	SgRunner,
@@ -41,10 +45,9 @@ import {
 } from "./sg-runner.js";
 
 /**
- * #2636: `AstGrepClient`'s constructor falls back to the bundled `rules/`
- * (`resolvePackagePath(import.meta.url, "rules")`) with no existence check
- * when the project has none of its own — same managed-cache-relocation gap
- * #2626 fixed for `skills/`. Purely observational: logs a `phase` record
+ * #2636: `AstGrepClient`'s constructor falls back to the bundled rule sources
+ * (resolved through `getAstGrepRuleSources`) when the project has none of its
+ * own — same managed-cache-relocation gap #2626 fixed for `skills/`. Purely observational: logs a `phase` record
  * naming the resolved path + rule-description count on EVERY call that uses
  * the bundled fallback (healthy or not, so an empty ledger is distinguishable
  * from this never having run at all — #2626 review F5), and records a
@@ -56,8 +59,11 @@ import {
  * both at construction and again on the ledger's next generation (#2636
  * review F3).
  */
-function reportAstGrepRulesHealth(bundledRuleDir: string): void {
-	const health = checkAstGrepRulesHealth(bundledRuleDir);
+function reportAstGrepRulesHealth(
+	bundledRuleSources: readonly AstGrepRuleSource[],
+): void {
+	const health = checkAstGrepRulesHealth(bundledRuleSources);
+	const bundledRuleDir = bundledRuleSources[0]?.dir ?? "";
 	logLatency({
 		type: "phase",
 		phase: "ast_grep_rules_resolved",
@@ -377,38 +383,34 @@ export interface AstGrepOutlineFile {
 }
 
 export class AstGrepClient {
-	private ruleDir: string;
 	private log: (msg: string) => void;
 	private ruleManager: AstGrepRuleManager;
 	private runner: SgRunner;
 	// #2636 review F3/F7:
 	private readonly usingBundledRuleDirFallback: boolean;
+	private readonly bundledRuleSources: readonly AstGrepRuleSource[];
 	private rulesHealthReportedGeneration: number | undefined;
 
 	constructor(ruleDir?: string, verbose = false) {
-		const projectRuleDir = path.join(process.cwd(), "rules");
-		// F7: ONE existsSync call, reused for both the fallback decision and the
-		// ruleDir choice — two separate calls let the directory appear (or a
-		// concurrent watcher/installer create it) between them, making
-		// `usingBundledRuleDirFallback` true while `this.ruleDir` ends up being
-		// the now-existing PROJECT dir: the health check would then classify a
-		// project override's own directory against `reportAstGrepRulesHealth`'s
-		// bundled-fallback doc contract.
-		const hasProjectRuleDir = fs.existsSync(projectRuleDir);
-		this.usingBundledRuleDirFallback = !ruleDir && !hasProjectRuleDir;
-		this.ruleDir =
-			ruleDir ||
-			(hasProjectRuleDir
-				? projectRuleDir
-				: resolvePackagePath(import.meta.url, "rules"));
+		const projectRoot = ruleDir ?? process.cwd();
+		// F7: resolve the source list ONCE for the fallback decision. Bundled
+		// health judges the package's own directories, not the post-dedup
+		// winners, so an aliasing user or project rule root cannot erase it
+		// (#6397 C6.1).
+		const sources = getAstGrepRuleSources(projectRoot);
+		const bundledSources = getBundledAstGrepRuleSources();
+		this.bundledRuleSources = bundledSources;
+		const rootIsPackageRoot =
+			realpathOrResolve(projectRoot) ===
+			realpathOrResolve(resolvePackagePath(import.meta.url));
+		const hasProjectRules =
+			sources.some((source) => source.origin === "project" && source.exists) ||
+			(rootIsPackageRoot && bundledSources.some((source) => source.exists));
+		this.usingBundledRuleDirFallback = !ruleDir && !hasProjectRules;
 		this.log = verbose ? createSubsystemLogger("ast-grep") : () => {};
 		this.ensureRulesHealthReported();
-		this.ruleManager = new AstGrepRuleManager(
-			ruleDir
-				? this.ruleDir
-				: [projectRuleDir, getUserRuleRoot(), this.ruleDir],
-			this.log,
-			() => getAstGrepRuleFingerprint(process.cwd()),
+		this.ruleManager = new AstGrepRuleManager(projectRoot, this.log, () =>
+			getAstGrepRuleFingerprint(projectRoot),
 		);
 		this.runner = new SgRunner(verbose);
 	}
@@ -439,7 +441,7 @@ export class AstGrepClient {
 		if (this.rulesHealthReportedGeneration === generation) return;
 		this.rulesHealthReportedGeneration = generation;
 		if (this.usingBundledRuleDirFallback) {
-			reportAstGrepRulesHealth(this.ruleDir);
+			reportAstGrepRulesHealth(this.bundledRuleSources);
 		}
 	}
 

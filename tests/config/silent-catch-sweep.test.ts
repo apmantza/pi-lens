@@ -178,10 +178,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :486, :596, :632, :637, :684
 	"clients/ast-grep-rule-manager.ts": {
-		silent: 3,
-		sites: "59afa0a6f9961bfc",
+		silent: 1,
+		sites: "54a08f6d72aa7d4b",
 		reason: PRE_RULE,
-	}, // :48, :59, :126
+	}, // :32 (2 -> 1, #6385: loadRuleDescriptions logs once through logFailure)
 	"clients/atomic-write-staging.ts": {
 		silent: 4,
 		sites: "bb106e5526ae98ce",
@@ -1154,10 +1154,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :171, :579, :608, :904, :1108
 	"clients/sgconfig.ts": {
-		silent: 8,
-		sites: "6ac3bd66dcd5fd60",
+		silent: 7,
+		sites: "d2af56a1780a0268",
 		reason: PRE_RULE,
-	}, // :136, :168, :204, :397, :416, :439, :468, :472
+	}, // :183, :219, :416, :435, :458, :487, :491 (8 -> 7, #6385: owner walk reports or rethrows read errors)
 	"clients/single-flight.ts": {
 		silent: 1,
 		sites: "323b6e99c61f2f5f",
