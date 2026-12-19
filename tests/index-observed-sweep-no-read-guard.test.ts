@@ -504,7 +504,9 @@ describe("#6213 the settled sweep skip record names unscanned files relative to 
 		const metadata = records[0]?.metadata as
 			| Record<string, unknown>
 			| undefined;
-		expect(metadata?.unscannedFiles).toBe("src/target.ts");
+		expect(metadata?.unscannedFiles).toBe(
+			"src/target.ts, +1 not yet classified",
+		);
 		const primary = await runObservedSettledSweep({
 			turnIndex: 3,
 			projectRoot: primaryRoot,

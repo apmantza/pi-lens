@@ -228,14 +228,6 @@ export const OBSERVED_HANDLED_MAX = 1000;
  */
 export const OBSERVED_SWEEP_STAT_WINDOW = 128;
 
-/**
- * Most unscanned file names one `observed_sweep_skipped_budget` record lists
- * before an explicit `+K more` tail (#6213). The count in `result` still
- * covers the whole window, but the list stays a fixed bound so one timeout
- * record cannot grow with the window.
- */
-const OBSERVED_SWEEP_UNSCANNED_NAMES_MAX = 5;
-
 /** Cumulative content-hash budget for ONE capture. */
 const OBSERVED_HASH_BUDGET_BYTES = 2 * 1024 * 1024;
 
@@ -1358,6 +1350,8 @@ interface IncrementalScanOutcome {
 	 * record, bounded there (#6213).
 	 */
 	unscanned?: string[];
+	/** Unvisited entries whose recordability has not been decided. Count only. */
+	unclassified?: number;
 }
 
 /** What a caller that races the scan holds to read its progress (#6213). */
@@ -1415,8 +1409,8 @@ async function readBytesSafe(filePath: string): Promise<Buffer | undefined> {
  * A timeout keeps its prefix and steps past the file whose stat did not
  * return, so one slow file cannot hold the cursor on the same window for good;
  * that file keeps its old baseline, and the skip record names it alongside
- * every other recordable window file the pass did not measure (project-relative,
- * bounded with a `+K more` tail). An abort or a throw is not a property of one
+ * cached recordable window files it did not measure (project-relative).
+ * Unvisited entries are counted as not yet classified, without naming them. An abort or a throw is not a property of one
  * file: it keeps nothing, so the next sweep measures the same files again. See
  * {@link IncrementalScanHandle.interrupt}.
  *
@@ -1527,38 +1521,30 @@ async function scanTrackedIncrementally(
 			},
 		};
 	};
-	// #6354 R4: decide recordability once for this bounded window, before
-	// any stat can stall. interrupt() must not start filesystem-backed
-	// predicates after the caller's outer bound has already fired.
-	const windowEntries = Array.from({ length: window }, (_, step) => {
-		const filePath = tracked[(startCursor + step) % total];
-		let key: string;
-		try {
-			key = normalizeMapKey(path.resolve(filePath));
-		} catch {
-			return undefined;
-		}
-		// path.resolve above throws unless filePath is a string.
-		return {
-			filePath: filePath!,
-			key,
-			recordable: args.isRecordable?.(key) !== false,
-		};
-	});
+	// Classify only the entry about to be scanned. The timeout transition
+	// reads this memo without starting filesystem work after the bound.
+	const windowEntries: Array<{
+		filePath: string;
+		key: string;
+		recordable: boolean;
+	}> = [];
 	options.onStart?.({
 		windowSize: window,
 		interrupt: () => {
 			const stalled = inFlight;
 			const unscanned: string[] = [];
+			let unclassified = 0;
 			for (let step = Math.min(steps, window); step < window; step += 1) {
 				const entry = windowEntries[step];
-				if (entry?.recordable) unscanned.push(entry.filePath);
+				if (entry === undefined) unclassified += 1;
+				else if (entry.recordable) unscanned.push(entry.filePath);
 			}
 			// One past the in-flight file: its stat is the one that did not return.
 			return {
 				...outcomeAt(steps + 1),
 				...(stalled && { stalled }),
 				unscanned,
+				unclassified,
 			};
 		},
 	});
@@ -1572,10 +1558,21 @@ async function scanTrackedIncrementally(
 			stoppedEarly = true;
 			break;
 		}
-		const entry = windowEntries[steps];
+		const filePath = tracked[(startCursor + steps) % total];
+		let key: string;
+		try {
+			key = normalizeMapKey(path.resolve(filePath));
+		} catch {
+			continue;
+		}
+		const entry = {
+			filePath: filePath!,
+			key,
+			recordable: args.isRecordable?.(key) !== false,
+		};
+		windowEntries[steps] = entry;
 		// An excluded file keeps its shared ledger baseline untouched (#6354).
 		if (!entry?.recordable) continue;
-		const { filePath, key } = entry;
 		inFlight = key;
 		let stat: fs.Stats;
 		try {
@@ -1726,13 +1723,14 @@ export async function runObservedSettledSweep(
 		if (kept !== undefined) {
 			const unscanned = kept.unscanned ?? [];
 			const projectRoot = args.projectRoot;
-			const named = unscanned
-				.slice(0, OBSERVED_SWEEP_UNSCANNED_NAMES_MAX)
-				.map((filePath) => toProjectRelativePath(filePath, projectRoot));
-			const overflow = unscanned.length - named.length;
+			const named = unscanned.map((filePath) =>
+				toProjectRelativePath(filePath, projectRoot),
+			);
 			unscannedFiles = [
 				...named,
-				...(overflow > 0 ? [`+${overflow} more`] : []),
+				...((kept.unclassified ?? 0) > 0
+					? [`+${kept.unclassified} not yet classified`]
+					: []),
 			].join(", ");
 		}
 		emitBounded(

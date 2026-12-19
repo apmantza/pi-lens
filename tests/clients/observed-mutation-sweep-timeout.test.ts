@@ -22,7 +22,8 @@
  * product input. The bounds stay at their defaults: widening them is what hides
  * the defect (#5813's tests do, on purpose).
  */
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -119,6 +120,51 @@ afterEach(() => {
 });
 
 describe("#6213 settled sweep outcomes and what they commit", () => {
+	it("advances each sweep with slow synchronous recordability checks", async () => {
+		// RECURRENCE GUARDED: #6354 R5 F1. A 128-entry preflight exhausted
+		// the inner deadline before the first stat on the reported slow FS.
+		const env = setupTestEnvironment("pi-lens-6354-slow-recordability-");
+		try {
+			const tracked = Array.from({ length: 128 }, (_, i) => {
+				const file = path.join(env.tmpDir, `slow${i}.ts`);
+				fs.writeFileSync(file, SOURCE);
+				return file;
+			});
+			const realStatSync = fs.statSync;
+			let syncCalls = 0;
+			vi.spyOn(fs, "statSync").mockImplementation(((
+				...args: Parameters<typeof realStatSync>
+			) => {
+				if (String(args[0]).startsWith(env.tmpDir)) {
+					syncCalls += 1;
+					const end = performance.now() + 1;
+					while (performance.now() < end) {
+						/* reported 1ms sync FS cost */
+					}
+				}
+				return realStatSync(...args);
+			}) as typeof fs.statSync);
+			syncBuiltinESMExports();
+			for (let turnIndex = 0; turnIndex < 3; turnIndex += 1) {
+				const previous = _observedMutationStateForTests().sweepCursor;
+				const result = await runObservedSettledSweep({
+					turnIndex,
+					projectRoot: env.tmpDir,
+					getTrackedPaths: () => tracked,
+					record: sink().record,
+					isRecordable: (file) => isRecordableProjectPath(file, env.tmpDir),
+				});
+				expect(syncCalls).toBeGreaterThan(0);
+				expect(result.scanned).toBeGreaterThan(0);
+				expect(result.cursor).not.toBe(previous);
+			}
+		} finally {
+			vi.restoreAllMocks();
+			syncBuiltinESMExports();
+			env.cleanup();
+		}
+	});
+
 	it("reports a drift on the next sweep when the outer race timed out on its file", async () => {
 		// RECURRENCE GUARDED: #6213 (review of #6212, probe P2). One stat stalled past
 		// the 400 ms outer race; the late inner scan rebaselined the file and
@@ -270,17 +316,16 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			}).toEqual({
 				result: "timeout unscanned:3",
 				filePath: normalizeMapKey(path.resolve(tracked[0])),
-				unscannedFiles: "src/a.ts, src/b.ts, src/c.ts",
+				unscannedFiles: "src/a.ts, +2 not yet classified",
 			});
 		} finally {
 			env.cleanup();
 		}
 	});
 
-	it("caps the unscanned file names with an explicit +K more tail", async () => {
-		// RECURRENCE GUARDED: #6213 bullet 2. Naming every unscanned file would
-		// grow one skip record with the tracked window (up to 128 paths). The
-		// record keeps a fixed cap and an explicit overflow count.
+	it("counts unclassified files without naming them", async () => {
+		// RECURRENCE GUARDED: #6213 bullet 2, #6354 R5. Only the stalled
+		// entry has been classified. The tail stays anonymous and bounded.
 		const env = setupTestEnvironment("pi-lens-6213-unscanned-cap-");
 		try {
 			const tracked = Array.from({ length: 8 }, (_, i) => {
@@ -301,9 +346,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect(stalled.reason).toBe("timeout");
 			const [record] = await skipRecords();
 			expect(record?.result).toBe("timeout unscanned:8");
-			expect(unscannedFilesOf(record)).toBe(
-				"u0.ts, u1.ts, u2.ts, u3.ts, u4.ts, +3 more",
-			);
+			expect(unscannedFilesOf(record)).toBe("u0.ts, +7 not yet classified");
 		} finally {
 			env.cleanup();
 		}
@@ -354,7 +397,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect(result.reason).toBe("timeout");
 			expect(checksAtTimeout).toBe(0);
 			expect(unscannedFilesOf((await skipRecords())[0])).toBe(
-				"f0.ts, f1.ts, f2.ts, f3.ts, f4.ts, +123 more",
+				"f0.ts, +127 not yet classified",
 			);
 		} finally {
 			env.cleanup();
@@ -374,12 +417,15 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			});
 			const secretKey = normalizeMapKey(path.resolve(tracked[1]));
 			const stat = stallPath(tracked[0], 450);
+			const isRecordable = vi.fn(
+				(candidate: string) => candidate !== secretKey,
+			);
 			const stalled = await runObservedSettledSweep({
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
 				projectRoot: env.tmpDir,
-				isRecordable: (candidate) => candidate !== secretKey,
+				isRecordable,
 			});
 			await Promise.all(stat.mock.results.map((result) => result.value));
 			await new Promise<void>((resolve) => setImmediate(resolve));
@@ -387,7 +433,8 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect(stalled.reason).toBe("timeout");
 			const [record] = await skipRecords();
 			expect(record?.result).toBe("timeout unscanned:3");
-			expect(unscannedFilesOf(record)).toBe("first.ts, third.ts");
+			expect(unscannedFilesOf(record)).toBe("first.ts, +2 not yet classified");
+			expect(isRecordable).toHaveBeenCalledTimes(1);
 		} finally {
 			env.cleanup();
 		}
@@ -538,7 +585,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const [record] = await skipRecords();
 			expect(record?.filePath).toBe(normalizeMapKey(path.resolve(tracked[1])));
 			expect(record?.result).toBe("timeout unscanned:3");
-			expect(unscannedFilesOf(record)).toBe("b.ts, c.ts, a.ts");
+			expect(unscannedFilesOf(record)).toBe("b.ts, +2 not yet classified");
 			// Past the stalled file b, not parked on it.
 			expect(_observedMutationStateForTests().sweepCursor).toBe(2);
 		} finally {
