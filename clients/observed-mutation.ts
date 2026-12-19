@@ -1410,8 +1410,9 @@ async function readBytesSafe(filePath: string): Promise<Buffer | undefined> {
  * return, so one slow file cannot hold the cursor on the same window for good;
  * that file keeps its old baseline, and the skip record names it alongside
  * cached recordable window files it did not measure (project-relative).
- * Unvisited entries are counted as not yet classified, without naming them. An abort or a throw is not a property of one
- * file: it keeps nothing, so the next sweep measures the same files again. See
+ * Unvisited entries are counted as not yet classified, without naming them.
+ * An abort or a throw is not a property of one file: it keeps nothing, so the
+ * next sweep measures the same files again. See
  * {@link IncrementalScanHandle.interrupt}.
  *
  * `report: false` is the post-drain re-baseline. Its traversal is NOT the

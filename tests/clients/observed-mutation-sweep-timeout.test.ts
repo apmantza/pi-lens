@@ -280,8 +280,8 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 	it("names each unscanned file of a timed-out sweep relative to the project root", async () => {
 		// RECURRENCE GUARDED: #6213 bullet 2. The skip record named the stalled
 		// file and only a COUNT of unscanned files, so a reader could not tell
-		// which files the dropped pass never measured. Every unscanned window file
-		// is named, relative to the project root, and not just the basenames.
+		// which files the dropped pass never measured. The classified stalled file
+		// is named relative to the root; the untouched tail stays count-only.
 		const env = setupTestEnvironment("pi-lens-6213-unscanned-");
 		try {
 			const srcDir = path.join(env.tmpDir, "src");
@@ -406,8 +406,8 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 
 	it("omits an ignored file from the unscanned names but keeps the recordable ones", async () => {
 		// RECURRENCE GUARDED: #6213 review F6, now for the unscanned list. A path
-		// the project ignores must not reach the log, while the other unscanned
-		// files are still named.
+		// the project ignores must not reach the log. Unvisited files stay
+		// anonymous because their recordability has not been decided.
 		const env = setupTestEnvironment("pi-lens-6213-unscanned-ignored-");
 		try {
 			const tracked = ["first", "secret", "third"].map((name) => {
