@@ -1768,6 +1768,18 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"walking reachability.",
 		owner: "#2523 slice 2",
 	},
+	"index.ts#activateExtension:2347cf06~6a047aa4": {
+		family: "hook-await",
+		site: "agent_settled",
+		reason:
+			"`onAgentSettled` awaits its three phases in sequence with no " +
+			"aggregate bound; the 10000ms budget is a TOTAL, not a " +
+			"per-phase allowance. #3576 re-keyed the refresh: the same await, " +
+			"through the settle's session guard. #6368 R10 re-keyed it again: the " +
+			"same await's ternary runs the refresh directly only for a scope " +
+			"retired before entry, and through the guard for a live-entry scope.",
+		owner: "#2523 slice 2",
+	},
 	"index.ts#activateExtension:2b868994~aa492d94": {
 		family: "hook-await",
 		site: "agent_settled",
@@ -1897,16 +1909,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"`flushDebouncedToolResults` on the turn_end path: the same " +
 			"unbounded pipeline re-entry as the agent_end copy, under the " +
 			"3000ms turn_end budget.",
-		owner: "#2523 slice 2",
-	},
-	"index.ts#activateExtension:6cb74f81~1f6fe236": {
-		family: "hook-await",
-		site: "agent_settled",
-		reason:
-			"`onAgentSettled` awaits its three phases in sequence with no " +
-			"aggregate bound; the 10000ms budget is a TOTAL, not a " +
-			"per-phase allowance. #3576 re-keyed the refresh: the same await, " +
-			"through the settle's session guard.",
 		owner: "#2523 slice 2",
 	},
 	"index.ts#activateExtension:7cf4ec4b~c1d0dbef": {

@@ -97,6 +97,7 @@ import { _resetAgentNudgeForTests } from "../clients/agent-nudge.js";
 import { _resetSessionLifecycleForTests } from "../clients/session-lifecycle.js";
 import extension from "../index.js";
 import { makeContextWithSystemEvent } from "./support/host-event-factory.js";
+import { drainRegisteredBackgroundWritesForTests } from "./support/background-write-drains.js";
 import { endMockSessions } from "./support/mock-session-teardown.js";
 import { createPiMock, makeCtx } from "./support/pi-mock.js";
 import { removeTempDirSync } from "./clients/test-utils.js";
@@ -116,6 +117,10 @@ describe("#3576: the post-drain ledger refresh stays in the drain's session", ()
 	afterEach(async () => {
 		// #5146: end the session before the data dir and the root go.
 		await endMockSessions();
+		// A shutdown leaves an NDJSON flush queued; join it before the root goes,
+		// or the flush recreates the removed root after this hook.
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		await drainRegisteredBackgroundWritesForTests();
 		if (prevDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 		else process.env.PILENS_DATA_DIR = prevDataDir;
 		removeTempDirSync(tmp);
@@ -142,6 +147,17 @@ describe("#3576: the post-drain ledger refresh stays in the drain's session", ()
 
 	it("no-drop (shape 54): a drain that stays in its session refreshes the ledger", async () => {
 		await settle(false);
+		expect(refresh.calls).toBe(1);
+	});
+
+	it("a settle whose scope was already retired before entry still refreshes its ledger", async () => {
+		drain.replaceSession = false;
+		const pi = createPiMock();
+		extension(pi.asExtensionAPI());
+		const ctx = makeCtx({ cwd: tmp, sessionId: "s-3576-refresh" });
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		await pi.emit("session_shutdown", { reason: "reload" }, ctx);
+		await pi.emit("agent_settled", {}, ctx);
 		expect(refresh.calls).toBe(1);
 	});
 });

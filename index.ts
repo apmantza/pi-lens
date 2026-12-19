@@ -4474,6 +4474,11 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// resume can land while the drain awaits its formatter; the refresh
 			// below then belongs to a session that no longer exists.
 			const settleSession = runtime.captureSessionGeneration();
+			// A scope already retired before this settle began has no session left
+			// to outlive, so #3576's replacement drop does not apply to it: the
+			// refresh still runs, and its crash or stale-ctx classification reaches
+			// this handler's catch instead of a generation-guard drop.
+			const settleScopeLive = settleSession.isCurrent();
 			try {
 				// #2430 item 3: the turn-boundary net runs BEFORE the drain, so a
 				// file a path-less third-party tool changed is queued in time to be
@@ -4493,10 +4498,12 @@ function activateExtension(hostPi: ExtensionAPI) {
 				// formatter output as unexplained third-party drift and requeues the
 				// same files forever. #3576: with this session's read guard and
 				// handled set only.
-				await settleSession.guardedWrite(
-					`observed-ledger-refresh:${ctx?.cwd ?? runtime.projectRoot}`,
-					() => refreshObservedLedgerSafely(ctx),
-				);
+				await (settleScopeLive
+					? settleSession.guardedWrite(
+							`observed-ledger-refresh:${ctx?.cwd ?? runtime.projectRoot}`,
+							() => refreshObservedLedgerSafely(ctx),
+						)
+					: refreshObservedLedgerSafely(ctx));
 			} catch (drainErr) {
 				// #1924 classified the stale-ctx case inline here. #1925 moved the
 				// classifier and its record to clients/session-event-guard.ts, so
