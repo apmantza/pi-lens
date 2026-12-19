@@ -277,7 +277,7 @@ const spotbugsRunner: RunnerDefinition = {
 			// completed, never reached the report, or was cut short.
 			const outcome = classifyRunOutcome({ result, reportMissing: true });
 			if (outcome.kind === "did-not-run") return faultSkip("did-not-run");
-			if (outcome.kind === "rejected-invocation") {
+			if (outcome.status !== null && outcome.status > 1) {
 				return {
 					status: "failed",
 					diagnostics: [],
