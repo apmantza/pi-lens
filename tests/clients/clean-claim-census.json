@@ -512,7 +512,6 @@
 			"`formatter warm failed: ${err}`",
 			"`session_start: cross-process nudge read failed: ${err}`",
 			"`lsp config init failed: ${cfgErr}`",
-			"`global bin dir prime failed: ${err}`",
 			"\"withheld_blocker_late_advisory\"",
 			"`turn_start: cross-process nudge read failed: ${err}`",
 			"`observed_settled_sweep: publish failed: ${publishErr}`",

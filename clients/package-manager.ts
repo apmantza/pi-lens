@@ -54,8 +54,6 @@ import {
 } from "./session-repository.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { logExtension } from "./extension-log.js";
-import { registerBackgroundWriteDrain } from "./background-write-drains.js";
-import { withDeadline } from "./deadline-utils.js";
 
 // The project-local bin layouts moved to `session-repository.ts` (#4530),
 // which the spawn seam can import; existing importers keep this seam.
@@ -553,77 +551,6 @@ function refusedRootFor(root: string): string | undefined {
 		(getProjectTrustState() === "trusted" ? undefined : root)
 	);
 }
-
-/**
- * Start the global-bin-dir lookup without waiting for it (#5261).
- *
- * The lookup spawns `which <pm>` and `npm config get prefix` (about 0.35 s when
- * the event loop is busy), and the first dispatch of a session that reaches the
- * global rung of tool resolution paid all of it on its critical path. The
- * result is memoized per session by {@link allAvailableGlobalBinDirs}, so
- * starting it at `session_start`, after the session reset has cleared the memo,
- * turns that wait into a join on a lookup already under way or finished. The
- * lookup is the same single flight the dispatch would have started: no second
- * spawn, no new cache, and nothing here changes what a tool resolves to.
- */
-export function primeGlobalBinDirs(): void {
-	primesRunning += 1;
-	const flight = allAvailableGlobalBinDirs()
-		.then(
-			() => undefined,
-			() => {
-				// none: a head start only. A failed probe is not memoized, so the first
-				// consumer runs its own lookup and sees the failure itself.
-			},
-		)
-		.finally(() => {
-			primesRunning -= 1;
-		});
-	primesSettled = Promise.all([primesSettled, flight]).then(() => undefined);
-}
-
-/**
- * The primes still running in this evaluation of the module, and a promise that
- * settles once every prime started so far has. Neither is cleared by
- * `_resetPackageManagerCache`: a reset drops the memo, not the child the prime
- * already spawned, and that child's resource row is a write a fixture can
- * outlive (see {@link settlePrimedGlobalBinDirsForTests}).
- */
-let primesRunning = 0;
-let primesSettled: Promise<void> = Promise.resolve();
-
-/** Longest {@link settlePrimedGlobalBinDirsForTests} waits for a prime. */
-const PRIME_SETTLE_BOUND_MS = 10_000;
-
-/**
- * Test-only strict drain for the fire-and-forget prime. Every `safeSpawnAsync`
- * the prime makes logs a `spawn_resource_usage` row when its child ends; a
- * tier-2 session's `session_start` starts the prime in the loaded extension
- * copy, which a test's own import cannot reach, so a fixture removed right
- * after `dispose()` got its home re-created by that row (the NDJSON writer
- * re-creates a missing directory) and `tmp-fixture-hygiene` read it as a leak.
- * Settled only when no prime is left; otherwise it names what remains. No
- * `await`: this module is a one-hop helper of the `session_start` handler, and
- * `tests/config/hook-await-bounds.test.ts` pins its unbounded awaits.
- */
-function settlePrimedGlobalBinDirsForTests(): Promise<string | undefined> {
-	return withDeadline(primesSettled, {
-		ms: PRIME_SETTLE_BOUND_MS,
-		onTimeout: "undefined",
-	}).then(() =>
-		primesRunning > 0
-			? "global-bin-dir prime still running after the bounded wait"
-			: undefined,
-	);
-}
-
-// The prime runs in whichever copy of this module `session_start` loaded; the
-// tier-2 harness joins every copy's prime through the registry
-// (`clients/background-write-drains.ts`).
-registerBackgroundWriteDrain(
-	settlePrimedGlobalBinDirsForTests,
-	() => primesRunning > 0,
-);
 
 /**
  * Locate a globally-installed tool binary across every installed manager's

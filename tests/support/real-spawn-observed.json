@@ -1594,13 +1594,6 @@
       "spawn:bash via tests/support/pi-session.ts:1173"
     ]
   },
-  "index-5261-global-bin-prime.test.ts": {
-    "reason": "starts real `which`, `npm` child process(es) (spawn), called from the file itself (tests/index-5261-global-bin-prime.test.ts:39), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
-    "routes": [
-      "spawn:which via tests/index-5261-global-bin-prime.test.ts:39",
-      "spawn:npm via tests/index-5261-global-bin-prime.test.ts:39"
-    ]
-  },
   "index-5950-grid-marks.test.ts": {
     "reason": "#5950 grid row 6 (marks) (#5999 S0): the claim is what the commit gate, the session read and the footer say after a real blocker is raised and retired through the production path, which only a real pi AgentSession over the built extension answers. The commit attempt is a real `bash` tool call whose gate verdict is read from the tool result, and each fixture runs `git init` (blocker-grid.ts) so an allowed commit lands in a real repository; a mocked child would compare the gate with itself. Tier 2 (#4632), no network, in process; one ubuntu Unit tests file per grid row.",
     "routes": [
