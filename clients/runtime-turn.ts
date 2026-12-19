@@ -2026,6 +2026,33 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const runnerFindingsDeliveredIds: string[] = [];
 	/** #6105 F3 / #6145: one skip line per runner and cause per session, never per file or turn. */
 	const skipNoticed = deferredSkipNoticedOf(turnScope);
+	// #6368 r3 (V3-F1): the skip key belongs to `turnScope`, so its delete fences
+	// there and runs even when the coordinator's scope was replaced mid-turn
+	// while this turn's session stayed live. The requeue stays fenced on the
+	// entry's own session handle when it carries one.
+	const releaseSkippedNotice = (
+		skipKey: string,
+		pending: (typeof pendingRunnerFindings)[number],
+		result: RunnerResult,
+	): void => {
+		turnScopeFence.guardedWrite("turn-end:deferred-skip-noticed", () =>
+			skipNoticed.delete(skipKey),
+		);
+		if (
+			pending.session !== undefined &&
+			pending.session.guardedWrite(
+				`turn-end:deferred-skip-noticed:${pending.runnerId}`,
+				() => true,
+			) === undefined
+		)
+			return;
+		requeueRunnerFindings({
+			...pending,
+			result,
+			carriedFromTurnKey: deliveryTurnKey,
+			deliveryReplay: true,
+		});
+	};
 	for (const pending of pendingRunnerFindings) {
 		const result = pending.result;
 		if (!result) continue;
@@ -2137,30 +2164,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// re-rendered note carried rather than current.
 			deliveryHolds.push({
 				part: skipNote,
-				// #6368 r3 (V3-F1): the skip key belongs to `turnScope`, so its delete
-				// fences there and runs even when the coordinator's scope was replaced
-				// mid-turn while this turn's session stayed live. The requeue stays
-				// fenced on the entry's own session handle when it carries one.
 				onHeldSelfFenced: true,
-				onHeld: () => {
-					turnScopeFence.guardedWrite("turn-end:deferred-skip-noticed", () =>
-						skipNoticed.delete(skipKey),
-					);
-					if (
-						pending.session !== undefined &&
-						pending.session.guardedWrite(
-							`turn-end:deferred-skip-noticed:${pending.runnerId}`,
-							() => true,
-						) === undefined
-					)
-						return;
-					requeueRunnerFindings({
-						...pending,
-						result,
-						carriedFromTurnKey: deliveryTurnKey,
-						deliveryReplay: true,
-					});
-				},
+				onHeld: () => releaseSkippedNotice(skipKey, pending, result),
 			});
 			// The note names no file, so no file stamp can vouch for it (#4617
 			// population B), same as the failure note above.
