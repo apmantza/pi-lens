@@ -30,6 +30,7 @@ import {
 	recordedUnchecked,
 } from "../dispatch/types.js";
 import { detectFileKind } from "../file-kinds.js";
+import { isPathIgnoredByProject } from "../file-utils.js";
 import { getDiagnosticTracker } from "../diagnostic-tracker.js";
 import { getLSPService } from "../lsp/capabilities.js";
 import { PathKeyedMap } from "../path-keyed-map.js";
@@ -345,6 +346,8 @@ export interface McpAnalyzeResult {
 	 * clean (the CLI's silent exit) must read this first.
 	 */
 	verdict: CoverageVerdict;
+	/** Present when the project ignore matcher skipped this path before dispatch. */
+	ignored?: { reason: string };
 	counts: {
 		diagnostics: number;
 		blockers: number;
@@ -542,6 +545,31 @@ export async function analyzeFile(
 	// `file://` URL resolves as it does for every sibling tool, never as a name
 	// under `cwd`.
 	const absPath = resolveHostToolPath(filePath, cwd);
+	// #6401: the pi per-edit path gates ignored files at `runtime-tool-result`
+	// before dispatch. This pull surface asks the same project ignore matcher
+	// (never a second implementation) before warm-up or dispatch, and returns an
+	// explicit ignored result rather than an empty one a caller could read as
+	// clean.
+	if (isPathIgnoredByProject(absPath, cwd, false)) {
+		const reason = "ignored by project ignore config";
+		return {
+			filePath: absPath,
+			cwd,
+			fileKind: detectFileKind(absPath),
+			durationMs: 0,
+			hasBlockers: false,
+			verdict: { checked: false, reason },
+			ignored: { reason },
+			counts: {
+				diagnostics: 0,
+				blockers: 0,
+				warnings: 0,
+				advisories: 0,
+				fixed: 0,
+			},
+			diagnostics: [],
+		};
+	}
 	// no-delta by default → a full snapshot every call (not delta-filtered);
 	// caller flags win over the default.
 	const host = createMcpHost({ "no-delta": true, ...options.flags }, cwd);

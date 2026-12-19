@@ -8,8 +8,11 @@
  * the same fixture shape as `git-tracked-ignore.test.ts` (#701).
  */
 import { execFileSync } from "../support/git-fixture-env.js";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { analyzeFile } from "../../clients/mcp/analyze.js";
+import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import {
 	_resetTrackedFilesCacheForTests,
 	parseTrackedFilesOutput,
@@ -303,5 +306,116 @@ describe("tracked-aware ignore matcher (#703)", () => {
 			cwd,
 		);
 		expect(ids.size).toBe(2);
+	});
+});
+
+// #6401: the MCP per-edit analyze facade used to dispatch a tracked archive
+// copy without consulting the project ignore matcher. The archive matches a
+// `.pi-lens.json` `ignore` line; the live control file does not.
+describe("analyzeFile consults the project ignore matcher (#6401)", () => {
+	beforeEach(async () => {
+		_resetTrackedFilesCacheForTests();
+		resetProjectLensConfigCache();
+		await installLspServiceDouble({
+			supportsLSP: () => true,
+			touchFile: async (filePath: string) => {
+				const source = fs.readFileSync(filePath, "utf8");
+				const imported =
+					/^import ([A-Za-z0-9_]+)/m.exec(source)?.[1] ?? "missing";
+				return {
+					diags: [
+						{
+							severity: 1 as const,
+							message: `Import "${imported}" could not be resolved`,
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 1 },
+							},
+							code: "reportMissingImports",
+							source: "Pyright",
+							serverId: "python",
+						},
+					],
+					confirmation: "confirmed",
+					binding: { boundToCurrentDisk: true },
+					answeredServerIds: ["python"],
+				};
+			},
+		});
+	});
+
+	afterEach(() => {
+		_resetTrackedFilesCacheForTests();
+		resetProjectLensConfigCache();
+	});
+
+	it("skips a tracked archive copy matching ignore while the live control still reports reportMissingImports", async () => {
+		const env = setupTestEnvironment("pi-lens-6401-");
+		const flags = {
+			"no-ast-grep": true,
+			"no-opengrep": true,
+			"no-typos": true,
+		};
+		try {
+			initGitRepo(env.tmpDir);
+			const archiveRel =
+				".momotron/plans/issue-2/runs/20261219-01/artifacts/workspace/tests/test_completion.py";
+			const archive = createTempFile(
+				env.tmpDir,
+				archiveRel,
+				"import test_integration\n\ndef test_ok():\n    assert True\n",
+			);
+			const controlRel = "tests/test_control.py";
+			const control = createTempFile(
+				env.tmpDir,
+				controlRel,
+				"import missing_module\n\ndef test_control():\n    assert True\n",
+			);
+			createTempFile(
+				env.tmpDir,
+				".pi-lens.json",
+				JSON.stringify({
+					ignore: [".momotron/plans/*/runs/*/artifacts/workspace/**"],
+					dispatch: {
+						disabledRunners: ["pyright", "ruff-lint", "mypy"],
+					},
+				}),
+			);
+			commitFile(env.tmpDir, ".pi-lens.json");
+			commitFile(env.tmpDir, archiveRel);
+			commitFile(env.tmpDir, controlRel);
+			const archiveBytesBefore = fs.readFileSync(archive);
+
+			const archiveResult = await analyzeFile(archive, env.tmpDir, {
+				flags,
+				record: false,
+			});
+			expect(
+				archiveResult.diagnostics.some(
+					(diagnostic) => diagnostic.rule === "Pyright:reportMissingImports",
+				),
+			).toBe(false);
+			expect(archiveResult.ignored).toMatchObject({
+				reason: expect.stringContaining("ignore"),
+			});
+			expect(archiveResult.hasBlockers).toBe(false);
+			expect(archiveResult.counts.diagnostics).toBe(0);
+			expect(archiveResult.diagnostics).toEqual([]);
+
+			const controlResult = await analyzeFile(control, env.tmpDir, {
+				flags,
+				record: false,
+			});
+			expect(controlResult.hasBlockers).toBe(true);
+			expect(
+				controlResult.diagnostics.some(
+					(diagnostic) => diagnostic.rule === "Pyright:reportMissingImports",
+				),
+			).toBe(true);
+
+			expect(fs.readFileSync(archive)).toEqual(archiveBytesBefore);
+		} finally {
+			env.cleanup();
+		}
 	});
 });

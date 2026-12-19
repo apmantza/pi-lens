@@ -1033,6 +1033,13 @@ function formatAnalyze(
 	mode: "warm" | "fresh",
 	servedBy?: string,
 ): { content: { type: "text"; text: string }[] } {
+	if (result.ignored) {
+		const rel = path.relative(cwd, result.filePath) || result.filePath;
+		const text =
+			`${rel} [${mode}] — ignored: ${result.ignored.reason} (not analyzed)` +
+			(servedBy ? `\n\nservedBy: ${servedBy}` : "");
+		return toolText(text, servedBy ? { ...result, servedBy } : result);
+	}
 	// Surface the LSP outcome so a cold/indexing server's "0" is never silently
 	// read as "clean" — a known limit on large projects (warm mode / re-run once
 	// the persistent server has indexed gives complete LSP coverage).

@@ -904,6 +904,10 @@ describe("analyzeFile", () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 		const { home, restore } = pinFixtureHome("mcp-analyze-host-cwd");
 		try {
+			// The fixture home lives under the checkout's gitignored `.probe-home`;
+			// mark home itself as the project root so the #6401 ignore gate does
+			// not classify the fixture file under the checkout's `.gitignore`.
+			fs.mkdirSync(path.join(home, ".git"));
 			const homeFile = path.join(home, "app.ts");
 			fs.writeFileSync(homeFile, "export const a = 1;\n");
 			const result = await analyzeFile("app.ts", "~", {

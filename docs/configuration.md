@@ -399,6 +399,14 @@ working tree before and after every call to a tool it does not recognize (pi's
 
 ### `ignore` — gitignore lines from every layer
 
+For a tracked run archive, add the glob to the project's `.pi-lens.json`:
+
+```json
+{ "ignore": [".momotron/plans/*/runs/*/artifacts/workspace/**"] }
+```
+
+Unlike a `.gitignore` line, an `ignore` line in `.pi-lens.json` also skips files git tracks. Explicit-path diagnostics (`lsp_diagnostics` and `lens_diagnostics` called with named file paths) still check the files they name.
+
 `ignore` is a list of gitignore lines. A nearer file does not replace it: the lines of every
 file that applies are joined, outermost first, and the last matching line wins, so a nearer
 file's `!` can lift a farther file's line. The global file's lines come first, then the root

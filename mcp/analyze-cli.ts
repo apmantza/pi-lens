@@ -66,6 +66,8 @@ async function readStdin(): Promise<string> {
 
 function formatReport(result: McpAnalyzeResult, cwd: string): string {
 	const rel = path.relative(cwd, result.filePath) || result.filePath;
+	if (result.ignored)
+		return `🔎 pi-lens: ${rel} — ignored: ${result.ignored.reason} (not analyzed)`;
 	const notChecked = verdictUncheckedReason(result.verdict);
 	const lines = [
 		// #2420: advisories (hint/info-tier style opinions) reported under their
