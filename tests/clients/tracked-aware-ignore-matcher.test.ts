@@ -11,7 +11,12 @@ import { execFileSync } from "../support/git-fixture-env.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CacheManager } from "../../clients/cache-manager.js";
 import { analyzeFile } from "../../clients/mcp/analyze.js";
+import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { handleToolResult } from "../../clients/runtime-tool-result.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import {
 	_resetTrackedFilesCacheForTests,
@@ -417,5 +422,128 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 		} finally {
 			env.cleanup();
 		}
-	});
+	}, 30_000);
+
+	it("skips the tracked archive through the real pi tool_result path and turn-end findings while the live control still blocks", async () => {
+		const env = setupTestEnvironment("pi-lens-6401-pi-");
+		const flags = new Set([
+			"no-autofix",
+			"no-autoformat",
+			"no-complexity",
+			"no-tests",
+		]);
+		try {
+			initGitRepo(env.tmpDir);
+			const archiveRel =
+				".momotron/plans/issue-2/runs/20261219-01/artifacts/workspace/tests/test_completion.py";
+			const archive = createTempFile(
+				env.tmpDir,
+				archiveRel,
+				"import test_integration\n\ndef test_ok():\n    assert True\n",
+			);
+			const controlRel = "tests/test_control.py";
+			const control = createTempFile(
+				env.tmpDir,
+				controlRel,
+				"import missing_module\n\ndef test_control():\n    assert True\n",
+			);
+			createTempFile(
+				env.tmpDir,
+				".pi-lens.json",
+				JSON.stringify({
+					ignore: [".momotron/plans/*/runs/*/artifacts/workspace/**"],
+					dispatch: {
+						disabledRunners: ["pyright", "ruff-lint", "mypy"],
+					},
+				}),
+			);
+			commitFile(env.tmpDir, ".pi-lens.json");
+			commitFile(env.tmpDir, archiveRel);
+			commitFile(env.tmpDir, controlRel);
+			const archiveBytesBefore = fs.readFileSync(archive);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.setTelemetryIdentity({ sessionId: "pi-6401" });
+			const cacheManager = new CacheManager(false);
+			const getFlag = (name: string) => flags.has(name);
+			const deps = (target: string, content: string, toolCallId: string) =>
+				({
+					event: {
+						toolName: "write",
+						toolCallId,
+						input: { path: target, content },
+						content: [{ type: "text" as const, text: "ok" }],
+					},
+					getFlag,
+					dbg: () => {},
+					runtime,
+					cacheManager,
+					resetLSPService: () => {},
+					agentBehaviorRecord: () => [],
+					formatBehaviorWarnings: () => "",
+					sessionId: "pi-6401",
+					cwd: env.tmpDir,
+				}) as Parameters<typeof handleToolResult>[0];
+
+			const archiveResult = await handleToolResult(
+				deps(archive, fs.readFileSync(archive, "utf8"), "w-archive"),
+			);
+			const archiveText = JSON.stringify(archiveResult ?? {});
+			expect(archiveText).not.toContain("reportMissingImports");
+			expect(archiveText).not.toContain("test_completion.py");
+
+			const controlResult = await handleToolResult(
+				deps(control, fs.readFileSync(control, "utf8"), "w-control"),
+			);
+			const controlText = JSON.stringify(controlResult ?? {});
+			expect(controlText).toContain("missing_module");
+			expect(controlText).toContain("could not be resolved");
+
+			await handleTurnEnd({
+				ctxCwd: env.tmpDir,
+				getFlag: (name: string) =>
+					name === "no-lsp" || name === "no-tests" || name === "no-complexity",
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				knipClient: {
+					ensureAvailable: async () => false,
+					analyze: async () => ({
+						success: true,
+						issues: [],
+						unusedExports: [],
+						unusedFiles: [],
+						unusedDeps: [],
+						unlistedDeps: [],
+						summary: "skipped",
+					}),
+				},
+				deadCodeClients: [],
+				depChecker: { ensureAvailable: async () => false },
+				testRunnerClient: { getTestRunTarget: () => null },
+				resetLSPService: () => {},
+				resetFormatService: () => {},
+			} as never);
+			const findings = consumeTurnEndFindings(
+				cacheManager,
+				env.tmpDir,
+				runtime,
+				"pi-6401",
+			);
+			const findingsText = JSON.stringify(findings ?? {});
+			expect(findingsText).not.toContain("test_completion.py");
+			expect(findingsText).not.toContain("test_integration");
+			expect(findingsText).toContain("test_control.py");
+			expect(findingsText).toContain("missing_module");
+			const blockersText = JSON.stringify(
+				runtime.blockers.getInlineBlockersSnapshot(),
+			);
+			expect(blockersText).not.toContain("test_completion.py");
+			expect(blockersText).toContain("test_control.py");
+
+			expect(fs.readFileSync(archive)).toEqual(archiveBytesBefore);
+		} finally {
+			env.cleanup();
+		}
+	}, 60_000);
 });
