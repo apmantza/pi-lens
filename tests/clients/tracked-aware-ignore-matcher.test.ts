@@ -44,6 +44,15 @@ function commitFile(cwd: string, relativePath: string): void {
 	execFileSync("git", ["commit", "-q", "-m", `add ${relativePath}`], { cwd });
 }
 
+/** The rendered text a pi host tool result carries, never the JSON wire form. */
+function renderedResultText(result: unknown): string {
+	const content = (result as { content?: Array<{ text?: string }> } | undefined)
+		?.content;
+	return Array.isArray(content)
+		? content.map((part) => part.text ?? "").join("\n")
+		: "";
+}
+
 describe("tracked-aware ignore matcher (#703)", () => {
 	beforeEach(() => {
 		_resetTrackedFilesCacheForTests();
@@ -488,14 +497,14 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 			const archiveResult = await handleToolResult(
 				deps(archive, fs.readFileSync(archive, "utf8"), "w-archive"),
 			);
-			const archiveText = JSON.stringify(archiveResult ?? {});
+			const archiveText = renderedResultText(archiveResult);
 			expect(archiveText).not.toContain("reportMissingImports");
 			expect(archiveText).not.toContain("test_completion.py");
 
 			const controlResult = await handleToolResult(
 				deps(control, fs.readFileSync(control, "utf8"), "w-control"),
 			);
-			const controlText = JSON.stringify(controlResult ?? {});
+			const controlText = renderedResultText(controlResult);
 			expect(controlText).toContain("missing_module");
 			expect(controlText).toContain("could not be resolved");
 
@@ -530,7 +539,9 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 				runtime,
 				"pi-6401",
 			);
-			const findingsText = JSON.stringify(findings ?? {});
+			const findingsText = (findings?.messages ?? [])
+				.map((message) => message.content)
+				.join("\n");
 			expect(findingsText).not.toContain("test_completion.py");
 			expect(findingsText).not.toContain("test_integration");
 			expect(findingsText).toContain("test_control.py");
