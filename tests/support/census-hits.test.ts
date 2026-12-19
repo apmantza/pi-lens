@@ -1043,9 +1043,7 @@ describe("STATE_6399_R3 rows S41-S50", () => {
 					strings,
 				);
 				expect(
-					result.problems.some(
-						(p) => p.includes("anchor drift") || p.includes("stale admission"),
-					),
+					hasProblem(result, "anchor drift"),
 					`${strings}: ${source}`,
 				).toBe(true);
 			}
