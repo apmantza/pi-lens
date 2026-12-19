@@ -1173,6 +1173,7 @@
     "clients/turn-end-cap-consumed-state.test.ts::clients/latency-logger": 1,
     "clients/turn-end-disposition-seams.test.ts::clients/latency-logger": 1,
     "clients/turn-end-resolved-blockers.test.ts::clients/latency-logger": 1,
+    "clients/turn-state-scope.test.ts::clients/pipeline": 1,
     "clients/vanished-instance-marker.test.ts::clients/sessionstart-logger": 1,
     "clients/word-index-2067-interning.test.ts::clients/path-utils": 1,
     "clients/word-index-lifecycle.test.ts::clients/project-snapshot": 1,

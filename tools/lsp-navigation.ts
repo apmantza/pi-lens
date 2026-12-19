@@ -22,6 +22,7 @@ import {
 	decodeFileUri,
 	pathToUri,
 	resolveHostToolPath,
+	toDisplayPath,
 	toPosix,
 	uriKey,
 	uriToPath,
@@ -1477,7 +1478,7 @@ export function createLspNavigationTool(
 					const withheldNote = withheldLine ? `\nNote: ${withheldLine}` : "";
 					const timedOutNote =
 						diagnosticsTimedOut || diagnosticsPartialTimeout
-							? `\nNote: LSP diagnostics timed out for ${filePath}`
+							? `\nNote: LSP diagnostics timed out for ${toDisplayPath(filePath)}`
 							: "";
 					return finalize(
 						{
@@ -1645,7 +1646,7 @@ export function createLspNavigationTool(
 						content: [
 							{
 								type: "text" as const,
-								text: `path must be a source file, got directory: ${filePath}. Pass a source file path, or omit path for workspace-level operations.`,
+								text: `path must be a source file, got directory: ${toDisplayPath(filePath)}. Pass a source file path, or omit path for workspace-level operations.`,
 							},
 						],
 						isError: true,

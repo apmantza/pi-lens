@@ -344,15 +344,17 @@ describe("applyBudgetBaseline", () => {
 		}
 	});
 
-	it("admits the rust-borrow cargo-push rows (#6094) and the fallow auxiliary row (#6173)", () => {
+	it("admits the rust-borrow cargo-push rows (#6094) and no fallow auxiliary row (#6173)", () => {
 		for (const cell of ["edit", "sweep", "turn-end"]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`rust-analyzer (cargo check)|${cell}`];
 			expect(entry?.verdict, cell).toBe("lost-path");
 			expect(entry?.issue, cell).toContain("#6094");
 		}
-		const aux = LSP_BUDGET_KNOWN_RED["fallow-lsp (auxiliary)|auxiliary:fallow"];
-		expect(aux?.verdict).toBe("lost-path");
-		expect(aux?.issue).toContain("#6173");
+		// #6173: the fallow auxiliary cell passed in runs 50289658415 and
+		// 50351403782 (1334 and 1337 ms of 1500 ms), so its stale row is gone.
+		expect(
+			LSP_BUDGET_KNOWN_RED["fallow-lsp (auxiliary)|auxiliary:fallow"],
+		).toBeUndefined();
 	});
 
 	it("admits the #6175 warm-clean budget burns and their lost-path cells", () => {
@@ -1219,8 +1221,9 @@ describe("tool-smoke workflow budget step", () => {
 describe("budget baseline closed-issue expiry (F5)", () => {
 	it("extracts leading owning issue numbers only (ignores parenthetical PR numbers)", () => {
 		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
-		// #6161 left the set with its marksman warm-clean row (fixed by #6169).
-		expect(cited).toEqual([6013, 6094, 6125, 6162, 6173, 6175]);
+		// #6161 left the set with its marksman warm-clean row (fixed by #6169),
+		// and #6173 left with its stale fallow auxiliary row.
+		expect(cited).toEqual([6013, 6094, 6125, 6162, 6175]);
 	});
 
 	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {

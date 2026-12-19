@@ -582,6 +582,7 @@ export async function normalizeWorkspaceEditToUtf16(
 	edit: { changes?: Record<string, unknown[]>; documentChanges?: unknown[] },
 	positionEncoding: PositionEncoding,
 	cwd: string,
+	documentVersions?: ReadonlyMap<string, number>,
 ): Promise<{
 	changes?: Record<string, unknown[]>;
 	documentChanges?: unknown[];
@@ -596,6 +597,7 @@ export async function normalizeWorkspaceEditToUtf16(
 	const planned = planWorkspaceEdit(edit, true);
 	const prepared = await preflightWorkspaceEdit(planned, cwd, {
 		positionEncoding,
+		...(documentVersions === undefined ? {} : { documentVersions }),
 	});
 	const normalizedByOrigin = new Map<string, LSPTextEdit[]>();
 	for (const op of planned) {

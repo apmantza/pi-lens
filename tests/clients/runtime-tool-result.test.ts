@@ -39,6 +39,7 @@ import {
 	RuntimeCoordinator,
 } from "../../clients/runtime-coordinator.js";
 import { gatedPromise } from "../support/fault-injection.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import {
 	registerPrimarySession,
 	releasePrimarySession,
@@ -1982,68 +1983,81 @@ describe("bash grep searchReads registration", () => {
 		}
 	});
 
-	it("does not mark a content-identical opaque rewrite as authored", async () => {
-		const env = setupTestEnvironment("pi-lens-2802-opaque-noop-");
-		try {
-			const filePath = path.join(env.tmpDir, "unchanged.ts");
-			fs.writeFileSync(filePath, "NEVER_PRESENT\n", "utf8");
-			const runtime = new RuntimeCoordinator();
-			runtime.projectRoot = env.tmpDir;
-			// Run for real by the bash host below: a forward-slash path survives
-			// bash on Windows, a backslash one does not (#4019).
-			const command = `sed -i 's/ABSENT_VALUE/x/' ${toPosix(filePath)}`;
-			await runHandlerExpectingNoThrow(() =>
-				handleToolCall({
+	it(
+		"does not mark a content-identical opaque rewrite as authored",
+		async () => {
+			// #6328 sibling: this fixture exercises read-guard authorship after an
+			// opaque rewrite, not the unrelated analyzers. Tool_call's pre-edit linter
+			// capture and tool_result's complexity delta run here with full flags,
+			// though the assertion reads neither; skip both so the case keeps its
+			// real bash spawn and fits the lane. The measured Windows
+			// max is 7209 ms, so the lane-scaled 5 s ceiling (15 s at scale 3) is
+			// 2.08x that max and 3.0x the 4988 ms p99, while Linux keeps 5 s.
+			const skipUnrelatedAnalyzers = (flag: string) =>
+				flag === "no-delta" || flag === "no-complexity";
+			const env = setupTestEnvironment("pi-lens-2802-opaque-noop-");
+			try {
+				const filePath = path.join(env.tmpDir, "unchanged.ts");
+				fs.writeFileSync(filePath, "NEVER_PRESENT\n", "utf8");
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = env.tmpDir;
+				// Run for real by the bash host below: a forward-slash path survives
+				// bash on Windows, a backslash one does not (#4019).
+				const command = `sed -i 's/ABSENT_VALUE/x/' ${toPosix(filePath)}`;
+				await runHandlerExpectingNoThrow(() =>
+					handleToolCall({
+						event: {
+							toolName: "bash",
+							toolCallId: "2802-noop",
+							input: { command },
+						},
+						ctx: { cwd: env.tmpDir },
+						lensEnabled: true,
+						getFlag: skipUnrelatedAnalyzers,
+						dbg: () => {},
+						runtime,
+						cacheManager: new CacheManager(false),
+						ensureLSPConfigInitialized: async () => {},
+						updateLspStatus: () => {},
+						resetLSPService: () => {},
+					} as any),
+				);
+				const bashTool = createBashToolDefinition(env.tmpDir, {
+					exposeSessionEnvironment: false,
+				});
+				const result = await bashTool.execute(
+					"2802-noop",
+					{ command },
+					undefined,
+					undefined,
+					{ cwd: env.tmpDir } as never,
+				);
+				await handleToolResult({
 					event: {
 						toolName: "bash",
 						toolCallId: "2802-noop",
 						input: { command },
+						content: result.content,
+						details: result.details,
 					},
-					ctx: { cwd: env.tmpDir },
-					lensEnabled: true,
-					getFlag: () => false,
+					getFlag: skipUnrelatedAnalyzers,
 					dbg: () => {},
 					runtime,
 					cacheManager: new CacheManager(false),
-					ensureLSPConfigInitialized: async () => {},
-					updateLspStatus: () => {},
 					resetLSPService: () => {},
-				} as any),
-			);
-			const bashTool = createBashToolDefinition(env.tmpDir, {
-				exposeSessionEnvironment: false,
-			});
-			const result = await bashTool.execute(
-				"2802-noop",
-				{ command },
-				undefined,
-				undefined,
-				{ cwd: env.tmpDir } as never,
-			);
-			await handleToolResult({
-				event: {
-					toolName: "bash",
-					toolCallId: "2802-noop",
-					input: { command },
-					content: result.content,
-					details: result.details,
-				},
-				getFlag: () => false,
-				dbg: () => {},
-				runtime,
-				cacheManager: new CacheManager(false),
-				resetLSPService: () => {},
-				readGuard: runtime.readGuard,
-				agentBehaviorRecord: () => [],
-				formatBehaviorWarnings: () => "",
-			} as any);
-			expect(runtime.readGuard.checkEdit(filePath, [1, 1]).action).toBe(
-				"block",
-			);
-		} finally {
-			env.cleanup();
-		}
-	});
+					readGuard: runtime.readGuard,
+					agentBehaviorRecord: () => [],
+					formatBehaviorWarnings: () => "",
+				} as any);
+				expect(runtime.readGuard.checkEdit(filePath, [1, 1]).action).toBe(
+					"block",
+				);
+			} finally {
+				env.cleanup();
+			}
+		},
+		scaledTestTimeout(5_000),
+	);
 
 	it("blocks a recognized bash write when observation evidence is unavailable", async () => {
 		const { runPipeline } = await import("../../clients/pipeline.js");
@@ -5088,7 +5102,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					telemetryModel: "test-model",
 					telemetrySessionId: "test-session",
 					fixedThisTurn: new Set<string>(),
-					reportedThisTurn: new Set<string>(),
+					recordReportedThisTurn: () => {},
 					formatPipelineCrashNotice: () => "",
 					lastCascadeOutput: "",
 					cachedExports: new Map(),
@@ -6529,7 +6543,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 				telemetryModel: "test-model",
 				telemetrySessionId: "test-session",
 				fixedThisTurn: new Set<string>(),
-				reportedThisTurn: new Set<string>(),
+				recordReportedThisTurn: () => {},
 				formatPipelineCrashNotice: () => "",
 				lastCascadeOutput: "",
 				cachedExports: new Map(),
@@ -6622,7 +6636,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					telemetryModel: "test-model",
 					telemetrySessionId: "test-session",
 					fixedThisTurn: new Set<string>(),
-					reportedThisTurn: new Set<string>(),
+					recordReportedThisTurn: () => {},
 					formatPipelineCrashNotice: () => "",
 					lastCascadeOutput: "",
 					cachedExports: new Map(),
@@ -6699,7 +6713,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					telemetryModel: "test-model",
 					telemetrySessionId: "test-session",
 					fixedThisTurn: new Set<string>(),
-					reportedThisTurn: new Set<string>(),
+					recordReportedThisTurn: () => {},
 					formatPipelineCrashNotice: () => "",
 					lastCascadeOutput: "",
 					cachedExports: new Map(),
@@ -6773,7 +6787,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					telemetryModel: "test-model",
 					telemetrySessionId: "test-session",
 					fixedThisTurn: new Set<string>(),
-					reportedThisTurn: new Set<string>(),
+					recordReportedThisTurn: () => {},
 					formatPipelineCrashNotice: () => "",
 					lastCascadeOutput: "",
 					cachedExports: new Map(),
@@ -6867,7 +6881,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					telemetryModel: "test-model",
 					telemetrySessionId: "test-session",
 					fixedThisTurn: new Set<string>(),
-					reportedThisTurn: new Set<string>(),
+					recordReportedThisTurn: () => {},
 					formatPipelineCrashNotice: () => "",
 					lastCascadeOutput: "",
 					cachedExports: new Map(),
@@ -6957,7 +6971,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					telemetryModel: "test-model",
 					telemetrySessionId: "test-session",
 					fixedThisTurn: new Set<string>(),
-					reportedThisTurn: new Set<string>(),
+					recordReportedThisTurn: () => {},
 					formatPipelineCrashNotice: () => "",
 					lastCascadeOutput: "",
 					cachedExports: new Map(),
@@ -7099,7 +7113,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					telemetryModel: "test-model",
 					telemetrySessionId: "test-session",
 					fixedThisTurn: new Set<string>(),
-					reportedThisTurn: new Set<string>(),
+					recordReportedThisTurn: () => {},
 					formatPipelineCrashNotice: () => "",
 					lastCascadeOutput: "",
 					cachedExports: new Map(),
@@ -7185,7 +7199,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					telemetryModel: "test-model",
 					telemetrySessionId: "test-session",
 					fixedThisTurn: new Set<string>(),
-					reportedThisTurn: new Set<string>(),
+					recordReportedThisTurn: () => {},
 					formatPipelineCrashNotice: () => "",
 					lastCascadeOutput: "",
 					cachedExports: new Map(),
@@ -7392,7 +7406,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					telemetryModel: "test-model",
 					telemetrySessionId: "test-session",
 					fixedThisTurn: new Set<string>(),
-					reportedThisTurn: new Set<string>(),
+					recordReportedThisTurn: () => {},
 					formatPipelineCrashNotice: () => "",
 					lastCascadeOutput: "",
 					cachedExports: new Map(),

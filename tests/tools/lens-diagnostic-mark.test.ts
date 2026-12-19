@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	_resetDeferredForTests,
 	_resetStateCacheForTests,
@@ -19,7 +19,9 @@ import {
 	recordDiagnostics,
 	retireWidgetDependencyDriftBlockers,
 } from "../../clients/widget-state.js";
+import { toDisplayPath } from "../../clients/path-utils.js";
 import { createLensDiagnosticMarkTool } from "../../tools/lens-diagnostic-mark.js";
+import { withPlatform } from "../support/platform-stub.js";
 import {
 	createCaseAliasFixture,
 	pinFixtureHome,
@@ -950,5 +952,116 @@ describe("lens_diagnostic_mark path resolution (#4577 M2)", () => {
 		} finally {
 			restore();
 		}
+	});
+});
+
+describe("lens_diagnostic_mark win32 display paths", () => {
+	function nestedFile(name: string, content: string): string {
+		const file = path.join(tmpDir, name);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, content);
+		return file;
+	}
+
+	it("renders the unreadable-file refusal with native separators on win32", async () => {
+		await withPlatform("win32", async () => {
+			const result = await run({
+				filePath: "src/missing.ts",
+				line: 1,
+				message: "bad call",
+				rule: "no-bad",
+				disposition: "false-positive",
+			});
+			expect(result.isError).toBe(true);
+			expect(String(result.content[0]?.text)).toContain(
+				`Could not read ${toDisplayPath(path.resolve(tmpDir, "src/missing.ts"))}:`,
+			);
+		});
+	});
+
+	it("renders the verification-error refusal with native separators on win32", async () => {
+		await withPlatform("win32", async () => {
+			nestedFile("src/a.ts", "const target = bad();\n");
+			const result = await run({
+				filePath: "src/a.ts",
+				line: 99,
+				message: "bad call",
+				rule: "no-bad",
+				disposition: "suppress",
+			});
+			expect(result.isError).toBe(true);
+			expect(String(result.content[0]?.text)).toContain(
+				`Refusing to suppress at ${toDisplayPath("src/a.ts")}:99`,
+			);
+		});
+	});
+
+	it("renders the unexpected-verification-failure refusal with native separators on win32", async () => {
+		await withPlatform("win32", async () => {
+			nestedFile("src/a.ts", "const target = bad();\n");
+			const spy = vi.spyOn(fs.promises, "readFile").mockResolvedValueOnce({
+				split() {
+					throw new Error("boom");
+				},
+			} as never);
+			try {
+				const result = await run({
+					filePath: "src/a.ts",
+					line: 1,
+					message: "bad call",
+					rule: "no-bad",
+					disposition: "suppress",
+				});
+				expect(result.isError).toBe(true);
+				expect(String(result.content[0]?.text)).toContain(
+					`Refusing to suppress at ${toDisplayPath("src/a.ts")}:1 — could not verify the line`,
+				);
+			} finally {
+				spy.mockRestore();
+			}
+		});
+	});
+
+	it("renders the outside-root refusal with native separators on win32", async () => {
+		await withPlatform("win32", async () => {
+			nestedFile("src/a.ts", "const target = bad();\n");
+			const project = path.join(tmpDir, "project");
+			fs.mkdirSync(project, { recursive: true });
+			const sessionTool = createLensDiagnosticMarkTool(() => project);
+			const result = await sessionTool.execute(
+				"call-1",
+				{
+					filePath: "src/a.ts",
+					line: 1,
+					message: "bad call",
+					rule: "no-bad",
+					disposition: "suppress",
+				},
+				undefined,
+				() => {},
+				{ cwd: tmpDir },
+			);
+			expect(result.isError).toBe(true);
+			expect(String(result.content[0]?.text)).toContain(
+				`Refusing to suppress at ${toDisplayPath("src/a.ts")}:1 — the file is outside the session's writable roots.`,
+			);
+		});
+	});
+
+	it("renders the recorded-mark location with native separators on win32", async () => {
+		await withPlatform("win32", async () => {
+			nestedFile("src/a.ts", "const target = bad();\n");
+			const result = await run({
+				filePath: "src/a.ts",
+				line: 1,
+				message: "bad call",
+				rule: "no-bad",
+				disposition: "flagged",
+			});
+			expect(result.isError).toBeFalsy();
+			expect(String(result.content[0]?.text)).toContain(
+				`${toDisplayPath("src/a.ts")}:1`,
+			);
+		});
 	});
 });

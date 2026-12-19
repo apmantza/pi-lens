@@ -2373,7 +2373,8 @@ export type DegradationKind =
 	/**
 	 * `session-scope-lookup-missed`: #4965: a session-state write named a session with no live scope (never
 	 * started here, or already retired), so it was dropped. Subject: the scope
-	 * cell it targeted (`turn-warnings`, `cache-attribution`). Counted.
+	 * cell it targeted (`turn-warnings`, `cache-attribution`), or `turn-state:<site>:<cause>`
+	 * for a turn-state owner miss. Counted.
 	 */
 	| "session-scope-lookup-missed"
 	/**

@@ -32,6 +32,7 @@ import {
 } from "vitest";
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import { toDisplayPath } from "../../clients/path-utils.js";
+import { resetSafeSpawnWindowsCommandCache } from "../../clients/safe-spawn.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -74,6 +75,14 @@ function writeShim(name: string): void {
 	if (process.platform === "win32") {
 		fs.writeFileSync(`${shim}.cmd`, `@node "%~dp0${name}" %*\r\n`);
 	}
+	resetSafeSpawnWindowsCommandCache();
+}
+
+/** Remove both spellings a Windows shim writes; a stale .cmd would still resolve. */
+function removeShim(name: string): void {
+	fs.rmSync(path.join(shimDir, name), { force: true });
+	fs.rmSync(path.join(shimDir, `${name}.cmd`), { force: true });
+	resetSafeSpawnWindowsCommandCache();
 }
 
 /**
@@ -114,9 +123,15 @@ type ToolOutput = { text: string; details: Record<string, unknown> };
 // before the window starts, under 8 burners pinned to the lane's cores: up to
 // 1.2 s on 4 cores, 1.5 to 2.1 s on 2 (24 of 25 runs of the Cargo cell read
 // "check timed out" there). The spawn is CPU-bound, so the lane's own scale
-// (3 on the CI unit legs) widens its share; the window is the product's.
+// (3 on the CI unit legs) widens its share; the window is the product's. The
+// Windows repeat probe (50339358590) still timed out with the 6000 ms budget,
+// so the spawn share is 3000 ms before scaling.
 const RUST_BEGIN_WINDOW_MS = getStrategy("rust").progressBeginGraceMs ?? 0;
-const QUERY_WAIT_MS = RUST_BEGIN_WINDOW_MS + scaledTestTimeout(1500);
+const QUERY_WAIT_MS = RUST_BEGIN_WINDOW_MS + scaledTestTimeout(3000);
+// The caller wait budget plus a cold shim spawn can exceed Vitest's 5 s
+// default: repeat probe run 50335729911 timed out at 5000 ms on run 1 while
+// QUERY_WAIT_MS was 6000 ms on the Windows lane's scale 3.
+const WAIT_TEST_TIMEOUT_MS = QUERY_WAIT_MS + scaledTestTimeout(5_000);
 
 async function runTool(
 	cwd: string,
@@ -180,45 +195,53 @@ describe("#3750 an empty result under a server-root fallback", () => {
 		});
 	});
 
-	it("reports a rust file with no Cargo.toml as unconfirmed, naming the missing project", async () => {
-		answerWith("empty");
-		const dir = workspace();
-		const file = source(dir, "orphan.rs");
+	it(
+		"reports a rust file with no Cargo.toml as unconfirmed, naming the missing project",
+		async () => {
+			answerWith("empty");
+			const dir = workspace();
+			const file = source(dir, "orphan.rs");
 
-		const { text, details } = await runTool(dir, { path: file });
+			const { text, details } = await runTool(dir, { path: file });
 
-		expect(text).toContain(
-			"Primary LSP (rust): unconfirmed — rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock)",
-		);
-		expect(text).toContain("NOT the same as 0 diagnostics");
-		expect(text).toContain(
-			"check the file from inside its project and re-run.",
-		);
-		expect(text).not.toContain("confirmed clean");
-		expect(details.unconfirmed).toBe(true);
-		expect(String(details.rootFallbackReason)).toContain("rust-analyzer");
-		// The signal and the degradation row come from the one place.
-		expect(
-			getDegradationSummary()
-				.find((group) => group.kind === "tool-cwd-resolution")
-				?.latestReasons.map((row) => row.reason),
-		).toContain(
-			truncateForLedger(`lsp:server-root-fallback:${toDisplayPath(file)}`),
-		);
-	});
+			expect(text).toContain(
+				"Primary LSP (rust): unconfirmed — rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock)",
+			);
+			expect(text).toContain("NOT the same as 0 diagnostics");
+			expect(text).toContain(
+				"check the file from inside its project and re-run.",
+			);
+			expect(text).not.toContain("confirmed clean");
+			expect(details.unconfirmed).toBe(true);
+			expect(String(details.rootFallbackReason)).toContain("rust-analyzer");
+			// The signal and the degradation row come from the one place.
+			expect(
+				getDegradationSummary()
+					.find((group) => group.kind === "tool-cwd-resolution")
+					?.latestReasons.map((row) => row.reason),
+			).toContain(
+				truncateForLedger(`lsp:server-root-fallback:${toDisplayPath(file)}`),
+			);
+		},
+		WAIT_TEST_TIMEOUT_MS,
+	);
 
-	it("stays unconfirmed on the second check of the same file (the once-only degradation row does not gate the verdict)", async () => {
-		answerWith("empty");
-		const dir = workspace();
-		const file = source(dir, "twice.rs");
+	it(
+		"stays unconfirmed on the second check of the same file (the once-only degradation row does not gate the verdict)",
+		async () => {
+			answerWith("empty");
+			const dir = workspace();
+			const file = source(dir, "twice.rs");
 
-		const first = await runTool(dir, { path: file });
-		const second = await runTool(dir, { path: file });
+			const first = await runTool(dir, { path: file });
+			const second = await runTool(dir, { path: file });
 
-		expect(first.text).toContain("Primary LSP (rust): unconfirmed");
-		expect(second.text).toContain("Primary LSP (rust): unconfirmed");
-		expect(second.text).not.toContain("confirmed clean");
-	});
+			expect(first.text).toContain("Primary LSP (rust): unconfirmed");
+			expect(second.text).toContain("Primary LSP (rust): unconfirmed");
+			expect(second.text).not.toContain("confirmed clean");
+		},
+		WAIT_TEST_TIMEOUT_MS,
+	);
 
 	it("reaches the pilens_diagnostics / lens_diagnostics source=lsp route unchanged", async () => {
 		// The reported entry point folds into the same probe (tools/lens-diagnostics.ts).
@@ -609,15 +632,22 @@ describe("#3750 an empty result under a server-root fallback", () => {
 		}, 30_000);
 
 		// Recurrence guarded (#6051): the all-candidates rule. One candidate that
-		// failed for another reason (here a directory, EACCES) means the binary is
-		// not shown absent, so no not-found record may be made.
+		// failed for another reason (here a script that exits 1) means the binary
+		// is not shown absent, so no not-found record may be made.
 		it("collects the candidates only when every one came back tool-not-found", async () => {
 			const launch = await import("../../clients/lsp/server-launch.js");
 			const dir = workspace();
 			const missing = path.join(dir, "no-such-server");
 			const second = path.join(dir, "no-such-server-2");
-			const unlaunchable = path.join(dir, "a-directory");
-			fs.mkdirSync(unlaunchable);
+			const unlaunchable = path.join(
+				dir,
+				process.platform === "win32" ? "fail.cmd" : "fail.sh",
+			);
+			fs.writeFileSync(
+				unlaunchable,
+				process.platform === "win32" ? "@exit /b 1\r\n" : "#!/bin/sh\nexit 1\n",
+			);
+			fs.chmodSync(unlaunchable, 0o755);
 			const spec = (candidates: string[], toolNotFound: string[]) => ({
 				candidates,
 				args: [],
@@ -675,7 +705,7 @@ describe("#3750 an empty result under a server-root fallback", () => {
 				);
 				expect(text).not.toContain("was not found at any launch path");
 			} finally {
-				fs.rmSync(path.join(shimDir, "fsautocomplete"), { force: true });
+				removeShim("fsautocomplete");
 			}
 		}, 30_000);
 
@@ -700,7 +730,7 @@ describe("#3750 an empty result under a server-root fallback", () => {
 				launched?.process.process.kill();
 				expect(launch.getLspLaunchNotFound("fsharp")).toBeUndefined();
 			} finally {
-				fs.rmSync(path.join(shimDir, "fsautocomplete"), { force: true });
+				removeShim("fsautocomplete");
 			}
 		}, 30_000);
 
@@ -810,7 +840,7 @@ describe("#3750 an empty result under a server-root fallback", () => {
 				expect(launch.getLspLaunchNotFound("lean")).toBeUndefined();
 			} finally {
 				vi.useRealTimers();
-				fs.rmSync(path.join(shimDir, "lake"), { force: true });
+				removeShim("lake");
 				process.env.PATH = savedPath;
 				launch.resetDirectLspCommandAvailability();
 			}

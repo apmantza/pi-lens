@@ -6751,6 +6751,25 @@ export function renderSummary(matrix) {
 }
 
 /**
+ * Wrap a connection's `sendRequest` so every request the probe sends records
+ * its method before going out. vscode-jsonrpc treats an explicit `undefined`
+ * third argument as a second positional parameter, so a request without a
+ * cancellation token must keep the two-argument call.
+ *
+ * @param {{ sendRequest: Function }} connection
+ * @param {(method: string, run: () => any) => any} trackSend
+ */
+export function trackConnectionRequests(connection, trackSend) {
+	const rawRequest = connection.sendRequest.bind(connection);
+	connection.sendRequest = (method, params, token) =>
+		trackSend(method, () =>
+			token === undefined
+				? rawRequest(method, params)
+				: rawRequest(method, params, token),
+		);
+}
+
+/**
  * Resolve with `"done"` when `promise` settles within `ms`, or `"timeout"`.
  * Always clears its timer so no open handle leaks.
  *

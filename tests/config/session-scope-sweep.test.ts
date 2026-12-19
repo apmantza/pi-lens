@@ -168,14 +168,12 @@ const ACTIVATION_STATE: Readonly<Record<string, string>> = {
  * that stops being reset (or starts) reds too. `kept` fields carry a reason.
  */
 const COORDINATOR_FIELDS: Readonly<Record<string, "reset" | string>> = {
-	_autofixDemotedThisTurn: "reset",
 	_cachedExports: "reset",
 	_callWrites: "reset",
 	_cascadeSessionStats: "reset",
 	_complexityBaselines: "reset",
 	_coordinatorId:
 		"kept: the construction scope's ticket names this coordinator on every session_scope_transition row (#3611)",
-	_cutAdvisoryItems: "reset",
 	_droppedMutationReceipts: "reset",
 	_errorDebtBaseline:
 		"kept: a project baseline (design A14), re-derived by its own producer",
@@ -209,7 +207,6 @@ const COORDINATOR_FIELDS: Readonly<Record<string, "reset" | string>> = {
 	_projectSeq: "reset",
 	_readGuard: "reset",
 	_readWidenings: "reset",
-	_reportedThisTurn: "reset",
 	_scope: "reset",
 	_sessionStartedAt: "reset",
 	_startupScansInFlight: "reset",
@@ -229,7 +226,6 @@ const COORDINATOR_FIELDS: Readonly<Record<string, "reset" | string>> = {
 	_writeIndex: "reset",
 	_writeOrderTurn:
 		"kept: drawn from the process counter at every beginTurn (#3540 r2, #3611 N3)",
-	_writtenThisTurn: "reset",
 	blockers: "reset",
 	callGraph: "kept: a project graph with its own freshness (design A14)",
 	partialApplyRecords: "reset",

@@ -1745,37 +1745,39 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * owns the late dead-code scan cell (#4154) and, since #6296, its own
 	 * turn-state cell holding its cascade runs and pending computes. `holdScope`
 	 * is the coordinator's scope: it fences the coordinator-held stores (the
-	 * park map and the module-level late-auxiliary and runner stores) and the
-	 * coordinator's own replacement, which a concurrent secondary shares with
-	 * the primary (#3613). A session replaced mid-turn owns none of the held
-	 * state any more, and that is judged at every access, not here: the hold
-	 * stores are drained after awaits that a replacement can land in, so a
-	 * drain or a write-back runs through `holdScope.guardedWrite` and nothing
-	 * is drained once the coordinator's scope has ended (one counted
-	 * `generation-guard-stale-write` row per store or lane). A secondary's
-	 * own end never drains the primary's cascade cell (#6296); its own cell is
-	 * checked live by the coordinator, so a retired secondary drops its runs
-	 * and pending computes instead of restoring them to the primary.
+	 * module-level late-auxiliary and runner stores) and the coordinator's own
+	 * replacement, which a concurrent secondary shares with the primary (#3613).
+	 * A session replaced mid-turn owns none of the held state any more, and that
+	 * is judged at every access, not here: the hold stores are drained after
+	 * awaits that a replacement can land in, so a drain or a write-back runs
+	 * through `holdScope.guardedWrite` and nothing is drained once the
+	 * coordinator's scope has ended (one counted `generation-guard-stale-write`
+	 * row per store or lane). The turn-state cell's own writes are fenced by
+	 * their owner: cascade runs and pending computes use `turnScopeFence`,
+	 * while cut-advisory park and take name the dispatch-captured cell
+	 * `turnCascade`, so a live secondary keeps its state across the primary's
+	 * reset (#6296) and a retired scope or replaced cell drops the park or
+	 * take instead of creating or reusing another cell. A secondary's own end
+	 * never drains the primary's cascade cell; its own cell is checked live by
+	 * the coordinator, so a retired secondary drops its runs and pending
+	 * computes instead of restoring them to the primary.
 	 */
 	const holdScope = runtime.captureSessionGeneration();
 	const turnScopeFence = turnScope.capture();
 	const turnCascade = runtime.captureCascadeCell(turnScope) ?? turnScope;
 	/**
-	 * #3813/#3901: a parked lane belongs to the session that cut it. The park
-	 * map is the coordinator's, shared by a concurrent secondary (subagent)
-	 * activation that runs this function on the process-singleton runtime, so
-	 * its key carries the turn's own session id, the one the deferred-test list
-	 * is keyed by. A secondary neither takes nor shows the primary's parked
-	 * items; `holdScope` fences only the session's end.
+	 * #3813/#3901/#6296: a parked lane belongs to the session that cut it, on
+	 * that session's turn-state cell, not a coordinator-wide map. A secondary
+	 * neither takes nor shows the primary's parked items, and its lanes cannot
+	 * evict the primary's; park and take both name the dispatch-captured cell
+	 * (`turnCascade`), whose liveness and cell identity fence the write, so a
+	 * live secondary still takes after the primary resets and a retired scope
+	 * or replaced cell drops the write instead of touching another cell.
 	 */
-	const carryScope = sessionId ?? runtime.telemetrySessionId;
-	const carryLane = (...parts: string[]): string =>
-		[carryScope, ...parts].join(":");
-	/** #3901/#4161: a lane's parked items, taken once, by its own session. */
+	const carryLane = (...parts: string[]): string => parts.join(":");
+	/** #3901/#4161: a lane's parked items, taken once, by its owning cell. */
 	const takeParked = <T>(lane: string): T[] =>
-		holdScope.guardedWrite(`turn-end:${lane}`, () =>
-			runtime.takeCutAdvisoryItems<T>(lane),
-		) ?? [];
+		runtime.takeCutAdvisoryItems<T>(lane, turnCascade);
 	/**
 	 * #3813/#3901: the hold for an item-bearing advisory whose producer has no
 	 * queue to restore (knip, dead-code, call-graph impact). `shown` are the
@@ -1803,8 +1805,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		return {
 			part,
 			canHold: () => fresh.length > 0,
+			onHeldSelfFenced: true,
 			onHeld: () => {
-				for (const evicted of runtime.parkCutAdvisoryItems(lane, fresh)) {
+				for (const evicted of runtime.parkCutAdvisoryItems(
+					lane,
+					fresh,
+					turnCascade,
+				)) {
 					recordDropped(
 						`${evicted} evicted: more lanes had cut items parked than the carry bound keeps`,
 					);
