@@ -105,20 +105,20 @@ the counterexample.
 | `FenceSkipped` | pass | pass | 2948 | 1.3 |
 | `FenceBaseline` | pass | pass | 2660 | 1.3 |
 | `FenceAsyncServer` | violated FreshResult | violated FreshResult | 2861 | 1.2 |
-| `FenceNoClear` | violated FreshResult | violated FreshResult | 870 | 1.3 |
+| `FenceNoClear` | pass (after #6230 arrival pairing) | pass | 5518 | 1.3 |
 | `FenceLate` | violated FreshResult | violated FreshResult | 1104 | 1.2 |
-| `BacklogBurst` | pass (#6230) | pass | 349 | |
-| `BacklogFencedCoalesce` | pass (#6230) | pass | 334 | |
-| `BacklogCoalesceSettles` | violated NeverSettledClean (witness) | violated NeverSettledClean | 263 | |
+| `BacklogBurst` | violated FreshClean (arrival pairing) | violated FreshClean | 140 | |
+| `BacklogFencedCoalesce` | pass (#6230) | pass | 330 | |
+| `BacklogCoalesceSettles` | violated NeverSettledClean (witness) | violated NeverSettledClean | 231 | |
 | `MutBacklogOff` | violated FreshClean | violated FreshClean | 188 | |
-| `MutReadThroughAtSend` | violated FreshClean | violated FreshClean | 188 | |
+| `MutBacklogFindingSettles` | violated FreshFinding | violated FreshFinding | 214 | |
 
 Every `Fence = TRUE` config sets `ReplyFirst = TRUE`; the others set it
 `FALSE` (it only restricts the server, so their verdicts are unchanged).
 
-State counts were re-measured with #6230's backlog variables (TLC 1.7.4,
-one worker); the seconds are from before it. Every config sets `Backlog =
-TRUE` (as built); only `MutBacklogOff` sets it `FALSE`.
+State counts were re-measured with the #6230 arrival-ordinal variables (TLC
+1.7.4, one worker); the seconds are from before it. Every config sets
+`Backlog = TRUE` (as built); only `MutBacklogOff` sets it `FALSE`.
 
 The versioned passes allow `AsyncServer`: late publishes for older content
 are in scope. In the exploration grid, every combination of `SeedFirstPush`
@@ -206,9 +206,10 @@ The reply comes after every publish the server sent before reading the
 
 - It passes (`FenceSkipped`, `FenceBaseline`) when the server publishes only
   for content it has read.
-- `FenceNoClear`: the existing clear is still needed. A stale publish
-  received *before* the send has already armed the handler's debounce timer;
-  without the clear, that timer stores it.
+- `FenceNoClear`: the send-ledger arrival pairing now reads a stale publish
+  stored before the send as unattributed once the touch send exists, so the
+  no-clear mutant passes `FreshResult` (it was `violated FreshResult` before
+  #6230).
 - `FenceLate`: sending and arming the fence after the `didChange` send
   resolves lets a stale publish in between.
 - `FenceAsyncServer`: a server that answers the fence and *then* publishes a
@@ -255,41 +256,53 @@ How the code realises it (`clients/lsp/client.ts` `sendFenced`,
   close + reopen is not fenced: only opengrep uses it, and opengrep is not
   marked.
 
-## The send backlog (#6230)
+## The send ledger (#6230)
 
 A version-less publication cannot say which send it answers. Since #6230
-the client counts sends and publications per path (`answerableSends`,
-`clients/lsp/diagnostic-evidence.ts`) and reads a version-less **empty**
-answer as the latest send's only when the count attributes it
-(`readStoredAnswer`, rule `PUBLISH_VERSION`): it brings the backlog to zero,
-or the server's fence reply since the send proved it read every send
-(`noteSendsRead`). A finding always stands. `Backlog = TRUE` models that:
-`sentC`, `pubC`, `multi`, `unattr` and `readThru` mirror the counters, every
-dropped or replaced publication counts, and an empty answer that does not
-stand disarms the quiet window (the code's timer re-checks `answerStored`).
+the client keeps a per-path send ledger (`sendLedgers`,
+`clients/lsp/diagnostic-evidence.ts`). A version-less receipt pairs to the
+send ordinal current when it arrives (`recordPublicationReceipt`), and the
+stored answer reads current only while that ordinal equals the latest send
+(`readStoredAnswer`, rule `PUBLISH_VERSION`); a later send makes the stored
+answer unattributed. Only the declared `ambiguous`/`lapsed` marks (out-of-order
+or republishing servers, not modelled here) keep a fresh receipt
+unattributed. An unattributed finding is listed (I1) but settles no wait, and
+an empty answer that does not stand disarms the quiet window (the code's
+timer re-checks `answerStored`). `Backlog = TRUE` models that: `sentC` and
+`pair` mirror the send ordinal and the stored receipt's paired send.
 
 - `FreshClean`: a wait that settled reads no empty answer computed for older
-  content. Findings for older content may still settle it (I1), so
-  `FreshResult` is not the invariant here.
+  content. `FreshFinding`: a wait that settled reads no finding computed for
+  older content either — since #6230 L2 an unattributed finding is listed but
+  settles no wait. `FreshResult` is not the invariant here because a finding
+  the send binding attributes may stand.
 - `PreOwed = TRUE`: the touch is the second edit of a burst; the first
   edit's answer is still owed. `OncePerRead = TRUE`: the server answers
   each content it reads once, in order (taplo and docker-langserver were
   measured so); with `Coalesce` it may read the next content first and
   answer both once (yaml-language-server 2.0.0, intelephense).
-- `BacklogBurst` (unfenced, in order) passes; `MutBacklogOff` (no count, as
-  before #6230) violates `FreshClean`: the first edit's empty answer settles
-  the touch.
+- `BacklogBurst` (unfenced, in order) violates `FreshClean` under the
+  arrival-ordinal rule: an answer to the earlier edit arriving after the
+  touch send pairs to the touch's send and settles it. `MutBacklogOff` (no
+  binding, as before #6230) violates it too.
 - `BacklogFencedCoalesce` (fenced, coalescing) passes; `BacklogCoalesceSettles`
-  shows its pass is not vacuous: an empty answer does settle there.
-  `MutReadThroughAtSend` (the send, not the fence reply, marks every send
-  read) violates `FreshClean`.
+  shows its pass is not vacuous: an empty answer does settle there. The
+  fence drops the pre-reply publishes, so only the coalesced touch-content
+  answer arrives.
+- `MutBacklogFindingSettles` (the pre-L2 I1 shortcut) violates `FreshFinding`:
+  with `Preserve = TRUE` and `Fence = TRUE` a pre-send finding survives in the
+  debounce timer, and the touch send makes its paired send older, so it reads
+  unattributed. The as-built rule (`Mutant = "none"`) passes `FreshFinding`
+  (475 distinct states); `findingSettles` lets that unattributed finding settle
+  the touch and violates it (214 distinct states). The arrival-pairing
+  `FreshFinding` residual stays in `BacklogBurst`'s invariant list: an earlier
+  edit's finding arriving after the touch send pairs to the touch send.
 - Residual, still `UnfencedVersionless`: a server that may publish again for
-  content it already answered (`OncePerRead = FALSE`) defeats any count.
+  content it already answered (`OncePerRead = FALSE`) defeats the binding.
   The model's other configs keep that server, so their verdicts are
-  unchanged. An unfenced coalescing server's one answer to a burst stays
-  unattributed, and the touch waits its budget
-  (`tests/clients/lsp/server-status-readiness-5487.test.ts`, "reads one
-  answer to a burst from a server with no fence as unconfirmed"). The
+  unchanged. An unfenced server's one answer to a burst pairs to the touch
+  send (`tests/clients/lsp/server-status-readiness-5487.test.ts`, "pairs one
+  answer to a burst from a server with no fence to the touch's send"). The
   in-order lapse (`owedLapsesAfterMs`) is a timing rule and is not
   modelled.
 

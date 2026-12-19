@@ -24,19 +24,22 @@ export function answerRulesFor(
 ): AnswerRules {
 	const strategy = getStrategy(serverId, launchVariant);
 	const inOrder = deviationFor({ deviations }, "PUBLISH_VERSION") === undefined;
-	const lapses = inOrder && !isAuxiliary({ role });
+	// #6230 L2: no general lapse. Only a declared REPUBLISH_ON_CHANGE
+	// deviation (none currently declared; L5 owns the trait census) credits a
+	// skipped republish after the server's wait budget.
+	const lapses =
+		inOrder &&
+		!isAuxiliary({ role }) &&
+		deviationFor({ deviations }, "REPUBLISH_ON_CHANGE") !== undefined;
 	return {
 		publishOrder: inOrder ? "in-order" : "out-of-order",
 		serverCancelledRetrigger:
 			deviationFor({ deviations }, "SERVER_CANCELLED_RETRIGGER") === undefined,
 		firstPushComplete: strategy.seedFirstPush,
 		emptyUntilAnalyzed: strategy.emptyUntilAnalyzed !== undefined,
-		// An in-order primary's owed send lapses after the wait budget a touch
-		// gives it: measured, yaml-language-server 2.0.0 and intelephense
-		// publish once for a burst of two sends, and typescript-language-server
-		// 5.3.0 publishes nothing for a clean-to-clean change, so the count of
-		// owed sends never returns to zero by itself. An auxiliary keeps the
-		// late-aux TTL (#6041): its late answer may land minutes after its wait.
+		// A declared skipper's owed sends lapse after the wait budget a touch
+		// gives it, with a mark that keeps the next publication unattributed
+		// until a send finds nothing owed.
 		...(lapses && { owedLapsesAfterMs: strategy.aggregateWaitMs }),
 	};
 }

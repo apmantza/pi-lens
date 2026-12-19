@@ -4,6 +4,9 @@
 // sequence holds the shapes the publish-version reading turns on: a
 // clean-to-clean edit (typescript-language-server and marksman publish nothing
 // for it, so a send stays owed) followed by later edits that do publish.
+// No general lapse (#6230 L2): an unanswered clean step reads skipped unless
+// an answer or a confirmation path (typescript's tsserver sync confirm,
+// marksman's silence fallback) settles it.
 //   typescript  typescript-language-server (built-in `typescript` server)
 //   yaml        yaml-language-server
 //   markdown    marksman
@@ -33,10 +36,11 @@ const CASES = {
 	},
 	markdown: {
 		file: "doc.md",
-		dirty: (n) => `# Title\n\nSee [here](#missing-${n}).\n`,
+		dirty: (n) => `# Title\n\nSee [[missing-${n}]].\n`,
 		clean: (n) => `# Title\n\nText ${n}.\n`,
 		finding: /missing-|non-existent|not exist/i,
-		extra: { ".marksman.toml": "" },
+		// marksman loads a workspace folder only at a repository root.
+		extra: { ".marksman.toml": "", ".git/HEAD": "ref: refs/heads/main\n" },
 	},
 };
 
@@ -57,9 +61,10 @@ function lspStatus(text) {
 	}
 }
 
-// One step's two checks: the finding matches the bytes, and a clean step is
-// confirmed. A clean step with no finding but an unanswered wait reads
-// "skipped": an empty answer is not proof the bytes were checked.
+// One step's two checks: the finding matches the bytes, and a clean step reads
+// answered or an unconfirmed wait. Under no general lapse (#6230 L2) a clean
+// step with no answer and no confirmation path reads "skipped"; it must still
+// report no finding, and any other status is a failure.
 function expectStep(ctx, spec, label, kind, out) {
 	const reported = spec.finding.test(out.text);
 	ctx.expect(
@@ -67,12 +72,14 @@ function expectStep(ctx, spec, label, kind, out) {
 		kind === "d" ? reported : !reported,
 		`${out.ms} ms`,
 	);
-	if (kind === "c")
+	if (kind === "c") {
+		const status = lspStatus(out.text);
 		ctx.expect(
-			`${label} is a confirmed clean check`,
-			lspStatus(out.text) === "succeeded",
-			`lsp status ${lspStatus(out.text)}`,
+			`${label} is answered or an unconfirmed clean check`,
+			status === "succeeded" || status === "skipped",
+			`lsp status ${status}`,
 		);
+	}
 	return reported;
 }
 

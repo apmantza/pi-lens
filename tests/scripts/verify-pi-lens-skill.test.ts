@@ -9,7 +9,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { setupTestEnvironment } from "../clients/test-utils.js";
 
 const repoRoot = path.resolve(__dirname, "..", "..");
 const skill = path.join(repoRoot, ".claude/skills/verify-pi-lens");
@@ -100,4 +101,185 @@ describe("verify-pi-lens skill (#4359)", () => {
 			);
 		}
 	});
+});
+
+// The scenario is the subject; the only double is its MCP tool boundary.
+// Wrong results reproduce the verifier's F1 without a language-server race.
+describe("answer-binding drive refusals (#6352)", () => {
+	const clean =
+		"Primary LSP (python-jedi): confirmed clean.\nAuxiliary coverage INCOMPLETE";
+	const syntax = (line: number) =>
+		`L${line}:1: error[compile]: SyntaxError: '(' was never closed (mod.py, line ${line})`;
+	async function probe(variant: string, texts: string[]) {
+		const mod = await import(
+			pathToFileURL(
+				path.join(skill, "scripts/scenarios/lsp-answer-binding.mjs"),
+			).href
+		);
+		const rows: { name: string; ok: boolean }[] = [];
+		const inconclusive: string[] = [];
+		const ctx = {
+			ws: "/missing-answer-binding-workspace",
+			write() {},
+			sleep: async () => {},
+			call: async () => ({ text: texts.shift() ?? "", ms: 1 }),
+			expect: (name: string, ok: boolean) => rows.push({ name, ok }),
+			inconclusive: (reason: string) => inconclusive.push(reason),
+			record() {},
+		};
+		await mod.run(ctx, variant);
+		vi.stubEnv("PI_LENS_HOME", "/missing-answer-binding-evidence");
+		try {
+			await mod.afterStop?.(ctx, variant);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+		return { rows, inconclusive };
+	}
+
+	it("refuses coverage prose as the dirty revision's finding", async () => {
+		const { rows } = await probe("burst-finding-versioned", [
+			syntax(1),
+			clean,
+			clean,
+			clean,
+		]);
+		expect(rows).toContainEqual({
+			name: "A or B lists the fixture's finding",
+			ok: false,
+		});
+	});
+
+	it.each([
+		["slow-answer", "undefinedfn0", "undefinedfn0"],
+		["slow-answer-versioned", syntax(1), syntax(1)],
+		["silence-refused", "nope-0", "nope-0"],
+	])(
+		"refuses a warm finding as B's own in %s",
+		async (variant, warm, wrong) => {
+			const { rows } = await probe(variant, [warm, "check timed out", wrong]);
+			expect(rows).toContainEqual({
+				name: "B (dirty) reported finding is B's own",
+				ok: false,
+			});
+		},
+	);
+
+	it.each([
+		["slow-answer", "undefinedfn0", "undefinedfn2"],
+		["slow-answer-versioned", syntax(1), syntax(3)],
+		["silence-refused", "nope-0", "nope-2"],
+	])("recognizes B's actual revision in %s", async (variant, warm, own) => {
+		const { rows, inconclusive } = await probe(variant, [
+			warm,
+			"check timed out",
+			own,
+		]);
+		expect(rows.every((row) => row.ok)).toBe(true);
+		expect(inconclusive).toHaveLength(1);
+	});
+
+	it("does not certify A skipped plus B clean without arrival evidence", async () => {
+		const { inconclusive } = await probe("silence-refused", [
+			"nope-0",
+			"check timed out",
+			clean,
+		]);
+		expect(inconclusive).toEqual([
+			expect.stringContaining("arrival pairing unavailable"),
+		]);
+	});
+
+	it("does not certify a versioned variant from send versions", async () => {
+		const { rows, inconclusive } = await probe("burst-finding-versioned", [
+			syntax(1),
+			clean,
+			syntax(3),
+			clean,
+		]);
+		expect(rows.every((row) => row.ok)).toBe(true);
+		expect(inconclusive).toEqual([
+			expect.stringContaining("publication version unavailable"),
+		]);
+	});
+	it("refuses coverage prose during warm-up", async () => {
+		const { rows } = await probe("slow-answer-versioned", [
+			"Auxiliary coverage INCOMPLETE",
+			clean,
+			syntax(3),
+		]);
+		expect(rows).toContainEqual({
+			name: "warm check reports the fixture's finding",
+			ok: false,
+		});
+	});
+
+	it.each([
+		["burst-finding", "undefinedfn0"],
+		["burst-finding-versioned", syntax(1)],
+	])(
+		"refuses a warm finding instead of the burst's revision in %s",
+		async (variant, warm) => {
+			const { rows } = await probe(variant, [warm, clean, warm, clean]);
+			expect(rows).toContainEqual({
+				name: "A or B lists the fixture's finding",
+				ok: false,
+			});
+		},
+	);
+
+	it.each([
+		["slow-answer", "undefinedfn0"],
+		["slow-answer-versioned", syntax(1)],
+		["silence-refused", "nope-0"],
+	])("refuses stale confirmed clean in %s", async (variant, warm) => {
+		const { rows } = await probe(variant, [warm, clean, clean]);
+		expect(rows.some((row) => !row.ok)).toBe(true);
+	});
+
+	it.each([true, false])(
+		"reads drained silence evidence (confirmation=%s)",
+		async (confirmation) => {
+			const fixture = setupTestEnvironment("pi-lens-answer-binding-");
+			const mod = await import(
+				pathToFileURL(
+					path.join(skill, "scripts/scenarios/lsp-answer-binding.mjs"),
+				).href
+			);
+			const rows: boolean[] = [];
+			const inconclusive: string[] = [];
+			const stamp = Date.now();
+			const record = {
+				phase: "lsp_silent_clean_confirm",
+				filePath: path.join(fixture.tmpDir, "doc.md"),
+				ts: new Date(stamp).toISOString(),
+			};
+			fs.writeFileSync(
+				path.join(fixture.tmpDir, "latency.log"),
+				confirmation ? `${JSON.stringify(record)}\n` : "",
+			);
+			vi.stubEnv("PI_LENS_HOME", fixture.tmpDir);
+			try {
+				await mod.afterStop?.(
+					{
+						ws: fixture.tmpDir,
+						answerBindingB: {
+							status: "succeeded",
+							startedAt: stamp - 1,
+							finishedAt: stamp + 1,
+						},
+						expect: (_name: string, ok: boolean) => rows.push(ok),
+						inconclusive: (reason: string) => inconclusive.push(reason),
+						record() {},
+					},
+					"silence-refused",
+				);
+				expect(rows).toEqual([!confirmation]);
+				expect(inconclusive).toHaveLength(1);
+			} finally {
+				vi.unstubAllEnvs();
+				fixture.cleanup();
+			}
+		},
+	);
 });
