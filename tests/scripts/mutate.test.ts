@@ -10,16 +10,17 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative as relativePath } from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { classifyTestRun } from "../../scripts/mutate.mjs";
 import { waitFor } from "../clients/interleaving-kit.js";
 import { isProcessAlive } from "../support/process-tree.js";
+import { fileTestTimeout } from "../support/test-timeout-scale.js";
 
 // Every case spawns a real Vitest child; a shared CI runner needs more than the
 // 5 s default (the round-2 orphan-journal test timed out there).
-vi.setConfig({ testTimeout: 60_000 });
+vi.setConfig({ testTimeout: fileTestTimeout(60_000) });
 
 const execFileAsync = promisify(execFile);
 const root = process.cwd();
@@ -302,21 +303,31 @@ it("refuses a no-op and leaves the source untouched, printing REFUSED (#4510)", 
 
 it("prints ERROR, not RED, when the run fails before any edit (#4510)", async () => {
 	// A directory passes the existence and git-clean checks and then fails to
-	// read: a failure that is neither a refused edit nor a failed build.
-	const result = await run([
-		cli,
-		"--file",
-		"scripts/lib",
-		"--find",
-		"x",
-		"--replace",
-		"y",
-		"--tests",
-		target,
-	]);
-	expect(result.code).toBe(1);
-	expect(result.stdout).toMatch(/\nERROR\n/);
-	expect(result.stdout).not.toMatch(/\n(RED|REFUSED|BROKEN)\n/);
+	// read: a failure that is neither a refused edit nor a failed build. It lives
+	// under the gitignored `.probe-home/` so a tracked directory this PR or any
+	// other edits (an earlier version used `scripts/lib`) does not make it dirty.
+	const parent = join(root, ".probe-home");
+	mkdirSync(parent, { recursive: true });
+	const dir = join(parent, `mutate-read-dir-${process.pid}-${Date.now()}`);
+	mkdirSync(dir);
+	try {
+		const result = await run([
+			cli,
+			"--file",
+			relativePath(root, dir),
+			"--find",
+			"x",
+			"--replace",
+			"y",
+			"--tests",
+			target,
+		]);
+		expect(result.code).toBe(1);
+		expect(result.stdout).toMatch(/\nERROR\n/);
+		expect(result.stdout).not.toMatch(/\n(RED|REFUSED|BROKEN)\n/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 it("prints BROKEN, exits 1 and restores source and twin when the build fails (#4510)", async () => {

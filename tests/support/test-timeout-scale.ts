@@ -27,6 +27,42 @@ export function scaledTestTimeout(
 }
 
 /**
+ * The runner's own resolved `testTimeout` while this module is evaluated by
+ * Vitest, or 0 outside a runner. A module-scope `vi.setConfig` writes into the
+ * same config object, and Vitest exposes no getter, so a file that declares a
+ * default reads the value it is about to overwrite. The mutation and
+ * diff-coverage runners pass `--testTimeout 30000`; that budget must survive.
+ */
+function runnerConfiguredTestTimeoutMs(): number {
+	const value = (
+		globalThis as {
+			__vitest_worker__?: { config?: { testTimeout?: unknown } };
+		}
+	).__vitest_worker__?.config?.testTimeout;
+	return typeof value === "number" && Number.isFinite(value) && value > 0
+		? value
+		: 0;
+}
+
+/**
+ * The default budget a test file declares with a module-scope
+ * `vi.setConfig({ testTimeout: fileTestTimeout(baseMs) })`.
+ *
+ * `baseMs` is widened by the lane's scale (`PI_LENS_TEST_TIMEOUT_SCALE`, 3 on
+ * the Windows unit leg), and a longer runner-configured timeout is preserved
+ * instead of overwritten: under `--testTimeout 30000` the 5 s base (15 s at
+ * scale 3) must not cut the mutation and diff-coverage budget down. `max`
+ * never lowers either budget.
+ */
+export function fileTestTimeout(
+	baseMs: number,
+	env: NodeJS.ProcessEnv = process.env,
+	runnerMs: number = runnerConfiguredTestTimeoutMs(),
+): number {
+	return Math.max(scaledTestTimeout(baseMs, env), runnerMs);
+}
+
+/**
  * #4828: the budget for a test whose callback walks the repo tree (or reads a
  * population a walk built). Vitest's 5 s default reds on the Windows unit leg
  * (`Unit tests Windows`): the walk costs several times its Linux time there,

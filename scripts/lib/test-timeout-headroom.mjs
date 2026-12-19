@@ -64,8 +64,12 @@ export const DEFAULT_BASELINE_RELATIVE =
 const NOT_RUN = new Set(["skipped", "pending", "todo"]);
 const SUITE_KINDS = new Set(["describe"]);
 const TEST_KINDS = new Set(["it", "test"]);
-/** `scaledTestTimeout`/`testTimeoutScale` live in one support module (#4592). */
-const SCALE_FUNCTIONS = new Set(["scaledTestTimeout", "testTimeoutScale"]);
+/** `scaledTestTimeout`/`testTimeoutScale`/`fileTestTimeout` live in one support module (#4592). */
+const SCALE_FUNCTIONS = new Set([
+	"scaledTestTimeout",
+	"testTimeoutScale",
+	"fileTestTimeout",
+]);
 /** How deep an identifier's import chain may be folded. */
 const MAX_FOLD_DEPTH = 6;
 /** How many extra source files one file's folding may pull in. */
@@ -486,8 +490,9 @@ const createFoldContext = () => ({ opened: new Set() });
  * declarations actually use (census over `tests/**`): a number literal, `+ - *
  * / %` of folded values, a unary sign, an identifier bound to one folded
  * constant in the same file or one relative import, and `scaledTestTimeout(n)`
- * / `testTimeoutScale()` scaled by `scale`. Anything else is `undefined`, and
- * the caller reports the row as unresolved rather than assuming a budget.
+ * / `testTimeoutScale()` scaled by `scale` (and `fileTestTimeout(n)`, the same
+ * scaled base floored at the project default). Anything else is `undefined`,
+ * and the caller reports the row as unresolved rather than assuming a budget.
  */
 function foldMs(node, table, depth, ctx = createFoldContext()) {
 	if (!node || depth > MAX_FOLD_DEPTH) return undefined;
@@ -567,7 +572,12 @@ function applyOperator(operator, left, right) {
 	}
 }
 
-/** `scaledTestTimeout(n)` / `testTimeoutScale()`, the tree's scaled-budget pair. */
+/**
+ * `scaledTestTimeout(n)` / `testTimeoutScale()` / `fileTestTimeout(n)`, the
+ * tree's scaled-budget forms. `fileTestTimeout` takes the max of the scaled
+ * base and the runner-configured timeout; a unit run's runner timeout is the
+ * project default, because `vitest.config.ts` sets none.
+ */
 function foldScaleCall(node, table, depth, ctx) {
 	const callee = node.field("function")?.text() ?? "";
 	if (!SCALE_FUNCTIONS.has(callee)) return undefined;
@@ -579,7 +589,11 @@ function foldScaleCall(node, table, depth, ctx) {
 	// An argument that does not fold stays unresolved; the row is then reported
 	// against its file's floor, never against a guess.
 	const base = foldMs(argNodes[0], table, depth + 1, ctx);
-	return base === undefined ? undefined : base * table.scale;
+	if (base === undefined) return undefined;
+	const scaled = base * table.scale;
+	return callee === "fileTestTimeout"
+		? Math.max(scaled, DEFAULT_TEST_TIMEOUT_MS)
+		: scaled;
 }
 
 function foldIdentifier(name, table, depth, ctx) {

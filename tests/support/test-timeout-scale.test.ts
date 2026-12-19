@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { scaledTestTimeout, testTimeoutScale } from "./test-timeout-scale.js";
+import {
+	fileTestTimeout,
+	scaledTestTimeout,
+	testTimeoutScale,
+} from "./test-timeout-scale.js";
 
 describe("test-timeout-scale", () => {
 	it("multiplies a budget by the factor the lane declares", () => {
@@ -30,6 +34,20 @@ describe("test-timeout-scale", () => {
 				raw,
 			).toBe(60_000);
 		}
+	});
+
+	it("scales a file budget and never lowers a longer runner timeout", () => {
+		const scale1 = { PI_LENS_TEST_TIMEOUT_SCALE: "1" };
+		const scale3 = { PI_LENS_TEST_TIMEOUT_SCALE: "3" };
+		// No longer runner budget: the lane-scaled base budget applies.
+		expect(fileTestTimeout(5_000, scale1, 0)).toBe(5_000);
+		expect(fileTestTimeout(5_000, scale3, 0)).toBe(15_000);
+		// The mutation and diff-coverage runners pass --testTimeout 30000; a
+		// 5 s base (15 s at scale 3) must not overwrite it.
+		expect(fileTestTimeout(5_000, scale1, 30_000)).toBe(30_000);
+		expect(fileTestTimeout(5_000, scale3, 30_000)).toBe(30_000);
+		// A scaled base longer than the runner budget still wins.
+		expect(fileTestTimeout(30_000, scale3, 30_000)).toBe(90_000);
 	});
 
 	it("reads the live process environment by default", () => {

@@ -40,7 +40,10 @@ import { waitFor } from "../clients/interleaving-kit.js";
 import { removeTempDirSync } from "../clients/test-utils.js";
 import { useGlobalConfig } from "../support/global-config.js";
 import { installLspService } from "../support/lsp-service-seam.js";
-import { scaledTestTimeout } from "../support/test-timeout-scale.js";
+import {
+	fileTestTimeout,
+	scaledTestTimeout,
+} from "../support/test-timeout-scale.js";
 
 const getServersForFileWithConfig = vi.fn();
 const createLSPClient = vi.fn();
@@ -208,7 +211,7 @@ const DRIVER_DEADLINE_MS = 20_000;
 // module-scope statement because vitest reads the config while it collects the
 // module: the same call inside `beforeAll` left this file's tests on the 5000 ms
 // default, below the 20 s driver deadline they wait on (#5311 round 2 F5).
-vi.setConfig({ testTimeout: scaledTestTimeout(DRIVER_DEADLINE_MS + 10_000) });
+vi.setConfig({ testTimeout: fileTestTimeout(DRIVER_DEADLINE_MS + 10_000) });
 
 /**
  * Run the real tool and drive the fake clock until it answers, so a wait of any

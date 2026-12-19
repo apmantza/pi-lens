@@ -85,17 +85,20 @@ import {
 	vi,
 } from "vitest";
 import { createArchivePinScope } from "../../support/archive-pin.js";
+import { fileTestTimeout } from "../../support/test-timeout-scale.js";
 import { withEnv } from "../../support/with-env.js";
 
-// #2182: raises this FILE's default test timeout from vitest's 5000ms to
-// 25_000ms — see the file header for the measurements this margin is sized
-// against (25000/15086 = 1.66x over the slowest genuine-work run observed).
+// #2182: raises this FILE's default test timeout from vitest's 5000ms to a
+// lane-scaled 25_000ms (75 s at the Windows scale 3), preserving a longer
+// runner-configured timeout — see the file header for the measurements this
+// margin is sized against (25000/15086 = 1.66x over the slowest genuine-work
+// run observed).
 // This is the ONLY timeout override in the file — no per-test `it(..., N)`
 // coexists with it; a test that needs a bigger number than this raises the
 // default, it doesn't add a second mechanism next to it (#2182 AC2).
 // `resetConfig` in `afterAll` scopes the change back to this file alone so
 // it can't leak into a later file reusing the same worker.
-vi.setConfig({ testTimeout: 25_000 });
+vi.setConfig({ testTimeout: fileTestTimeout(25_000) });
 afterAll(() => {
 	vi.resetConfig();
 });

@@ -44,7 +44,7 @@ import {
 } from "vitest";
 import extension from "../index.js";
 import { waitFor } from "./clients/interleaving-kit.js";
-import { scaledTestTimeout } from "./support/test-timeout-scale.js";
+import { fileTestTimeout } from "./support/test-timeout-scale.js";
 import { makeLspServiceDouble } from "./support/lsp-service-double.js";
 import {
 	installLspService,
@@ -98,7 +98,7 @@ import {
 // #4830: `sidecarSettled` waits up to 10s (scaled) for the fire-and-forget
 // sidecar write, which the 5s default test timeout would cut off with a
 // message that names no wait. Keep the test budget above that deadline.
-vi.setConfig({ testTimeout: scaledTestTimeout(30_000) });
+vi.setConfig({ testTimeout: fileTestTimeout(30_000) });
 
 /**
  * #3613: the dispatch pipeline is doubled at its boundary for the S4 turn

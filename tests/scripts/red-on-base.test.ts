@@ -9,6 +9,7 @@ import {
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { gitExecFileSync, gitFixtureEnv } from "../support/git-fixture-env.js";
+import { fileTestTimeout } from "../support/test-timeout-scale.js";
 import { acquireTestLock, getLockPath } from "../../scripts/lib/suite-lock.mjs";
 
 // flake-shape: real-process-spawn — the real CLI, Git worktree lifecycle,
@@ -33,10 +34,10 @@ const REAL_REPORT = path.resolve(
  * CLI case, with 14 of 38 cases past 60% of the 5 s default; the #6062 dist
  * case measured 4.0 s and the load-failure case 4.7 s. Eight busy loops pace
  * the same two-tree work above the default cap, so this file shares the same
- * 60 s default as prove-diff.test.ts (#6328, #6309).
+ * lane-scaled 60 s default as prove-diff.test.ts (#6328, #6309).
  */
 const CLI_SUITE_TIMEOUT_MS = 60_000;
-vi.setConfig({ testTimeout: CLI_SUITE_TIMEOUT_MS });
+vi.setConfig({ testTimeout: fileTestTimeout(CLI_SUITE_TIMEOUT_MS) });
 
 type TestSpec = {
 	name: string;

@@ -477,6 +477,44 @@ describe("suite budget written last", { timeout: 8_000 }, () => {
 		}
 	});
 
+	it("folds fileTestTimeout to the scaled base floored at the project default", () => {
+		const file = "tests/setconfig/file-helper.test.ts";
+		source(
+			file,
+			`import { it, vi } from "vitest";
+import { fileTestTimeout } from "../../tests/support/test-timeout-scale.js";
+
+vi.setConfig({ testTimeout: fileTestTimeout(5_000) });
+
+it("runs under the helper's file config", async () => {});
+`,
+		);
+		expect(fileDefaultMs(indexTestFile(at(file), { scale: 1 }))).toEqual({
+			ms: 5_000,
+			reason: "file-setConfig",
+		});
+		expect(fileDefaultMs(indexTestFile(at(file), { scale: 3 }))).toEqual({
+			ms: 15_000,
+			reason: "file-setConfig",
+		});
+		// A base below the project default keeps the runner's 5000 ms floor.
+		const floorFile = "tests/setconfig/file-helper-floor.test.ts";
+		source(
+			floorFile,
+			`import { it, vi } from "vitest";
+import { fileTestTimeout } from "../../tests/support/test-timeout-scale.js";
+
+vi.setConfig({ testTimeout: fileTestTimeout(2_000) });
+
+it("runs under the floored helper config", async () => {});
+`,
+		);
+		expect(fileDefaultMs(indexTestFile(at(floorFile), { scale: 1 }))).toEqual({
+			ms: 5_000,
+			reason: "file-setConfig",
+		});
+	});
+
 	it("reports an unfolded cap against the file floor instead of assuming a budget", () => {
 		const reportFile = report(
 			"reports/unresolved.json",
