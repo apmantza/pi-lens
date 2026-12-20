@@ -37,7 +37,8 @@
     "finding-delivery",
     "collect-later-flight",
     "ipc-endpoint-identity",
-    "turn-state-worklist"
+    "turn-state-worklist",
+    "process-snapshot"
   ],
   "sunset": {
     "startedOn": "2026-12-10",
@@ -279,7 +280,8 @@
       "snapshot-promotion"
     ],
     "clients/process-snapshot.ts": [
-      "instance-reaper"
+      "instance-reaper",
+      "process-snapshot"
     ],
     "clients/lsp-budget.ts": [
       "instance-reaper"

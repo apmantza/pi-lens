@@ -1738,6 +1738,22 @@
 				}
 			]
 		},
+		"process-snapshot": {
+			"notCodeChoice": [
+				{
+					"reason": "Scenario bound: it caps the acquisition generations TLC explores; no code branch reads it.",
+					"constants": [
+						"MaxGen"
+					]
+				},
+				{
+					"reason": "A code constant at model scale (a retry count, a cap, a tolerance or a budget in ticks): the model shrinks it to bound the state space, so its value is not the code's.",
+					"constants": [
+						"MaxWaiters"
+					]
+				}
+			]
+		},
 		"read-guard": {
 			"pins": {
 				"AuthorBranch": {

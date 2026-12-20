@@ -151,6 +151,34 @@ describe("readOwnerTags on macOS: ps -E (F5)", () => {
 
 		expect(result.status).toBe("timeout");
 	});
+
+	it("drops a duplicated pid's tag and reports that pid unreadable, so the group is held", async () => {
+		setPlatform("darwin");
+		h.collected = {
+			stdout: [
+				"  7 /usr/bin/node x.js PI_LENS_OWNER=5:2026-09-26T09:26:02.000Z",
+				"  7 /usr/bin/node forged.js PI_LENS_OWNER=6:2026-09-26T09:26:02.000Z",
+				"  8 /usr/bin/node y.js PI_LENS_OWNER=5:2026-09-26T09:26:02.000Z",
+			].join("\n"),
+			status: "ok",
+		};
+
+		const result = await readOwnerTags([7, 8], { timeoutMs: 1_000 });
+
+		expect(result.tags.has(7)).toBe(false);
+		expect(result.unreadable).toEqual([7]);
+		expect(
+			judgeGroupOwner(
+				{
+					members: [7],
+					tags: result.tags,
+					unreadable: result.unreadable ?? [],
+				},
+				{ pid: 5, start: "2026-09-26T09:26:02.000Z" },
+				1,
+			),
+		).toBe("unconfirmed");
+	});
 });
 
 // #5985: the one verdict every group signal past a dead leader takes. Each

@@ -37,6 +37,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cimRow } from "../support/cim-row.js";
 import { setPlatform } from "../support/platform-stub.js";
 
 interface SpawnRecord {
@@ -274,12 +275,27 @@ describe("#3538 review F3: the Windows marker-search kill asks again before its 
 		];
 		// 1: the sweep's identity query (nothing alive); 2: the marker search
 		// finds pid 4242; 3: the identity query right before the kill.
+		const fullRow = (cmd: string) =>
+			`${cimRow([4242, 1, 0, 0, 0, 0, "2026-09-26T09:00:00.0000000Z", cmd])}\r\n`;
 		h.state.stdoutByScanner = {
-			2: "4242\r\n",
-			3: `4242\t2026-09-26T09:00:00.0000000Z\t${command}\r\n`,
+			2: fullRow(`ast-grep.exe lsp --config ${MARKER}`),
+			3: fullRow(command),
 		};
 		await sweepOrphans();
 	}
+
+	it("observes each Windows marker after the preceding marker query", async () => {
+		const { sweepOrphans } = await loadInstanceReaperFor("win32");
+		const otherMarker = "C:/temp/pi-lens-ast-grep/y.yml";
+		h.state.registry = [
+			deadParentInstanceWithChild({ pid: 100, marker: MARKER }),
+			deadParentInstanceWithChild({ pid: 101, marker: otherMarker }),
+		];
+		const row = `${cimRow([4242, 1, 0, 0, 0, 0, "2026-09-26T09:00:00.0000000Z", `ast-grep.exe lsp --config ${otherMarker}`])}\r\n`;
+		h.state.stdoutByScanner = { 3: row, 4: row };
+		await sweepOrphans();
+		expect(taskkills()).toHaveLength(1);
+	});
 
 	it("a pid that no longer carries the marker is not killed", async () => {
 		await sweepWithRecheckCommand("C:\\Windows\\notepad.exe other.txt");

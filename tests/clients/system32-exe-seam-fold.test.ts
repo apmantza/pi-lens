@@ -20,6 +20,7 @@
  * expectation also holds with the seam in place.
  */
 // flake-shape: real-process-spawn — the taskkill tree-kill case needs a real live child of this process: safeSpawnAsync's ownership guard reads its /proc ppid, which no double carries; the mock beside it on the same module would otherwise hide that spawn (#5064)
+import { cimRow } from "../support/cim-row.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -308,21 +309,21 @@ async function windowsBackstop(
 	}) as typeof process.kill);
 	try {
 		const queries: string[] = [];
-		const table = rows
-			.map((row) => `${row.pid}\t4000\t600000\t${row.command}\n`)
-			.join("");
-		const identities =
-			rows
-				.map((row) => `${row.pid}\t2026-09-26T08:00:00Z\t${row.command}\n`)
-				.join("") + `4000\t${parentStart}\tunrelated.exe\n`;
+		// The shared acquisition projects every Windows field in one table, and
+		// the caller narrows it locally; the parent row carries its own start.
+		const table = [
+			...rows.map(
+				(row) =>
+					`${cimRow([row.pid, 4000, 600000, 0, 0, 0, "2026-09-26T08:00:00Z", row.command])}\n`,
+			),
+			`${cimRow([4000, 1, 600000, 0, 0, 0, parentStart, "unrelated.exe"])}\n`,
+		].join("");
 		const { spawns } = doubleChildProcess((call) => {
 			const child = new FakeChild(4402);
 			setImmediate(() => {
 				if (!call.command.endsWith("taskkill.exe")) {
-					const script = call.args.at(-1) ?? "";
-					const isTable = script.includes("TotalMilliseconds");
-					if (isTable) queries.push(script);
-					child.stdout.emit("data", isTable ? table : identities);
+					queries.push(call.args.at(-1) ?? "");
+					child.stdout.emit("data", table);
 				}
 				child.emit("close", 0, null);
 			});
@@ -330,6 +331,9 @@ async function windowsBackstop(
 		});
 		vi.doUnmock("../../clients/process-snapshot.js");
 		vi.resetModules();
+		const { __resetProcessSnapshotForTests } =
+			await import("../../clients/process-snapshot.js");
+		__resetProcessSnapshotForTests();
 		const { sweepUntrackedOrphans } =
 			await import("../../clients/instance-reaper.js");
 		const { LSP_SERVERS } = await import("../../clients/lsp/server.js");
@@ -511,23 +515,13 @@ describe("Windows launch forms the backstop recognises", () => {
 		expect(await killedLabels(SPARED)).toEqual([]);
 	});
 
-	// Recurrence (#5699 F2): the CIM `Name` prefilter had no witness for a wrong
-	// image set; `["node.exe"]` and `["nothing.exe"]` survived.
-	it("asks the process table for the images the registry declares", async () => {
+	// The Windows acquisition projects the full table and narrows images in JS;
+	// a server-side Name filter would prevent sharing across callers.
+	it("requests the full Windows process projection without a server-side image filter", async () => {
 		const { queries } = await windowsBackstop([]);
-		const asked = [...queries[0].matchAll(/Name = '([^']+)'/g)].map(
-			(match) => match[1],
-		);
-		expect(asked).toEqual(
-			expect.arrayContaining([
-				"node.exe",
-				"gopls.exe",
-				"java.exe",
-				"dotnet.exe",
-				"pwsh.exe",
-				"python.exe",
-				"ruby.exe",
-			]),
-		);
+		expect(queries[0]).toContain("WorkingSetSize");
+		expect(queries[0]).toContain("KernelModeTime");
+		expect(queries[0]).toContain("UserModeTime");
+		expect(queries[0]).not.toContain("WHERE Name");
 	});
 });

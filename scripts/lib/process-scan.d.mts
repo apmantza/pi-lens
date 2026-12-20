@@ -118,7 +118,7 @@ export function buildEnvironmentQuery(pids: readonly number[]): {
 export function parseEnvironmentVariable(
 	out: string,
 	name: string,
-): Map<number, string>;
+): { values: Map<number, string>; duplicates: number[] };
 
 export const ALL_PROCESS_FIELDS: readonly ProcessField[];
 
@@ -146,6 +146,12 @@ export function parseProcessTable(
 	tabSeparated: boolean,
 	fields?: readonly ProcessField[],
 ): ProcRow[];
+
+export function parseProcessTableWithCompleteness(
+	out: string,
+	tabSeparated: boolean,
+	fields?: readonly ProcessField[],
+): { rows: ProcRow[]; malformed: number; duplicates: number };
 
 export function snapshotProcesses(
 	fields?: readonly ProcessField[],
