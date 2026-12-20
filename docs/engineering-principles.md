@@ -111,6 +111,23 @@ known-good literal (computed, concatenated, aliased, templated, reached through
 an indirection) is unrecognized: it counts as a hit, never a pass. Screen: can
 an input nobody planned for pass the gate?
 
+**A verdict never rests on a regex over open input.** When code decides
+whether something passes, recognize it in this order: change the producer so
+nothing needs parsing (structured or encoded output, a field instead of free
+text); else use a real parser (a language's compiler API, an AST tool, a YAML or
+JSON reader); else compare against an allowlist of exact literals; and only
+then an anchored regex over a closed format the project controls (an id, a
+hash, a version). Code, shell, Markdown, YAML and command lines are open
+input: quoting, escapes, line breaks, comments and aliases give an adversarial
+reviewer a new spelling every round, and nobody can state what a complex
+pattern accepts. One process table split a command line on its newline and
+let a forged row take another process's identity (pi-lens #6405 B14); a
+census and a title lint took six and three rounds of new spellings before they
+were dropped (#6399, #6402). A reviewer treats a verdict-deciding regex over
+open input as a finding in itself, not as a pattern to attack one spelling at
+a time. Screen: could this check be written without a regex, and if not, is
+its input format closed?
+
 **Blast radius as a call-tree diff.** For any change to a shared seam, list the
 changed symbol, its callers above, its callees below, with plus and minus on the
 lines that moved. Prose keeps missing callers; a tree the reviewer can grep does
