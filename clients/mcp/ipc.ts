@@ -424,6 +424,9 @@ export interface WarmDiagnosticsResponse {
 	 * diagnostics array.
 	 */
 	unconfirmedServerIds?: string[];
+	/** #6369: demoted auxiliaries and their measured causes. */
+	demotedServerIds?: string[];
+	demotedServerCauses?: Record<string, string>;
 	/**
 	 * #6105: the auxiliaries that answered for these bytes
 	 * (`TouchFileResult.answeredServerIds`). Absent when none did, and from an

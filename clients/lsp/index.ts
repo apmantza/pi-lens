@@ -1132,6 +1132,18 @@ export class LSPService {
 		);
 	}
 
+	/** #6369: the measured wait-pressure cause a demoted auxiliary carries. */
+	private auxiliaryDemotionCause(
+		serverId: string,
+		root: string,
+	): string | undefined {
+		const key = `${serverId}:${normalizeMapKey(root ?? "")}`;
+		if (!this.demotedAuxiliaryServerIds.has(key)) return undefined;
+		const budgetMs = this.demotedAuxiliaryBudgets.get(key);
+		if (budgetMs === undefined) return undefined;
+		return `${AUX_WAIT_DEMOTION_THRESHOLD} consecutive waits reached ${Math.round(AUX_WAIT_DEMOTION_RATIO * 100)}% of its ${budgetMs} ms wait budget`;
+	}
+
 	private noteAuxiliaryWait(
 		key: string,
 		budgetMs: number,
@@ -4258,11 +4270,14 @@ export class LSPService {
 			// exactly the servers whose findings a turn-end drain can still deliver.
 			// Written by the ONE producer that marks them, from the same array it
 			// marks, so the promise the agent is shown cannot drift from the store.
-			// Round 3 derived the promise from the #1459 resync deferrals instead —
-			// the one set `pending-aux-coverage.ts` never marks — so the notice
-			// promised delivery that could not happen, while the demoted server,
-			// which IS marked, was reported as an unexplained silence on every edit.
+			// #6369: demoted servers are intentionally NOT here — they are not
+			// waited on and have no delivery path, so they are named demoted with
+			// their measured cause and make no turn-end promise.
 			let lateDeliveryServerIds: string[] | undefined;
+			// #6369: demoted auxiliaries with the measured cause, kept apart from
+			// deferred so no turn-end promise is made for them.
+			let demotedServerIdsSeen: string[] | undefined;
+			let demotedServerCauses: Record<string, string> | undefined;
 			// #707: tsserver sync clean-confirm state. `tsserverSyncEligible` is the
 			// full gate (evaluated once, before the wait); `tsserverSyncConfirmed`
 			// holds the sync commands' answer when the racing confirm won the wait
@@ -5426,6 +5441,29 @@ export class LSPService {
 										};
 									}),
 								);
+								const demotedOutcomes = outcomes.filter(
+									(outcome) => outcome.outcome === "demoted",
+								);
+								if (demotedOutcomes.length > 0) {
+									demotedServerIdsSeen = demotedOutcomes.map(
+										(outcome) => outcome.serverId,
+									);
+									const causes: Record<string, string> = {};
+									for (const outcome of demotedOutcomes) {
+										const budget = auxWaits.find(
+											(aux) => aux.serverId === outcome.serverId,
+										);
+										const cause = budget
+											? this.auxiliaryDemotionCause(
+													outcome.serverId,
+													budget.root,
+												)
+											: undefined;
+										if (cause) causes[outcome.serverId] = cause;
+									}
+									if (Object.keys(causes).length > 0)
+										demotedServerCauses = causes;
+								}
 								const unfinished = outcomes
 									.filter((outcome) => outcome.outcome === "cut_off")
 									.map((outcome) => outcome.serverId);
@@ -5455,8 +5493,7 @@ export class LSPService {
 												// #5911 r2: was labelled silent, and keeps its mark.
 												o.outcome === "died" ||
 												// #5911 r3: labelled aborted, and keeps the silent mark.
-												o.outcome === "aborted" ||
-												o.outcome === "demoted") &&
+												o.outcome === "aborted") &&
 											// #2324 R2-A/R3-A: ast-grep's napi fallback is a
 											// SECOND producer of coverage for this exact pair,
 											// dispatched CONCURRENTLY with this whole touch
@@ -6875,6 +6912,22 @@ export class LSPService {
 			if (lateDeliveryPending.length > 0) {
 				result.deferredServerIds = lateDeliveryPending;
 			}
+			// #6369: a demoted auxiliary is uncovered but not deferred and makes no
+			// turn-end promise; name it with the measured cause the latch recorded.
+			const demotedPending = unconfirmedServerIds.filter(
+				(serverId) =>
+					(lateDeliveryServerIds ?? []).includes(serverId) === false &&
+					(demotedServerIdsSeen ?? []).includes(serverId),
+			);
+			if (demotedPending.length > 0) {
+				result.demotedServerIds = demotedPending;
+				const causes = demotedServerCauses;
+				if (causes) {
+					result.demotedServerCauses = Object.fromEntries(
+						demotedPending.map((serverId) => [serverId, causes[serverId]]),
+					) as Record<string, string>;
+				}
+			}
 			// #3528 r2: a caller that must not claim a sync it did not make
 			// (`resyncLspFile`) reads which servers never got this content.
 			if (supersededServerIds.length > 0) {
@@ -6979,6 +7032,12 @@ export class LSPService {
 					// delivery path at all.
 					...(lateDeliveryPending.length > 0 && {
 						lateDeliveryServerIds: lateDeliveryPending,
+					}),
+					...(result.demotedServerIds !== undefined && {
+						demotedServerIds: result.demotedServerIds,
+					}),
+					...(result.demotedServerCauses !== undefined && {
+						demotedServerCauses: result.demotedServerCauses,
 					}),
 					// #1549: auxiliaries whose own deadline lapsed — the wait produced no
 					// publication, or the notify write never landed. Distinct from the fields

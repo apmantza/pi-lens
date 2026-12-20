@@ -33,6 +33,8 @@ const diagsResult = (
 		confirmation?: "confirmed" | "partial";
 		unconfirmedServerIds?: string[];
 		deferredServerIds?: string[];
+		demotedServerIds?: string[];
+		demotedServerCauses?: Record<string, string>;
 		binding?: { boundToCurrentDisk: boolean | "unknown" };
 		diagnosticsUnsupportedServerIds?: string[];
 		answeredServerIds?: string[];
@@ -1904,6 +1906,34 @@ describe("runner status/semantic edge cases", () => {
 			expect(unpromised.status).toBe("succeeded");
 			expect(unpromised.deferredServerIds).toBeUndefined();
 			expect(unpromised.unconfirmedServerIds).toEqual(["typos"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("carries a demoted auxiliary's measured cause from the touch without calling it deferred (#6369)", async () => {
+		const runner = (await import("../../../../clients/dispatch/runners/lsp.js"))
+			.default;
+		const env = setupTestEnvironment("pi-lens-lsp-demoted-status-");
+		try {
+			const filePath = path.join(env.tmpDir, "main.ts");
+			fs.writeFileSync(filePath, "const x = 1;\n");
+			touchFile.mockResolvedValue(
+				diagsResult([], {
+					confirmation: "partial",
+					unconfirmedServerIds: ["typos"],
+					demotedServerIds: ["typos"],
+					demotedServerCauses: {
+						typos: "5 consecutive waits reached 90% of its 1500 ms wait budget",
+					},
+				}),
+			);
+			const result = await runner.run(ctx(filePath, env.tmpDir) as never);
+			expect(result.demotedServerIds).toEqual(["typos"]);
+			expect(result.demotedServerCauses).toEqual({
+				typos: "5 consecutive waits reached 90% of its 1500 ms wait budget",
+			});
+			expect(result.deferredServerIds).toBeUndefined();
 		} finally {
 			env.cleanup();
 		}

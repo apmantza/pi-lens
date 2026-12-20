@@ -1641,7 +1641,10 @@
 			"`${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${result.failureMessage ? `: ${result.failureMessage}` : \"\"}`",
 			"`${pending.runnerId} skipped${cause ? `: ${cause}` : \"\"}`",
 			"`${pending.runnerId} reached no verdict${cause ? `: ${cause}` : \"\"}`",
-			"\"deferred-servers\""
+			"\"deferred-servers\"",
+			"\"notify-stall\"",
+			"\"ceiling\"",
+			"\"late-auxiliary-never-published-at-rearm-ceiling\""
 		]
 	},
 	"clients/runtime-tool-result.ts": {

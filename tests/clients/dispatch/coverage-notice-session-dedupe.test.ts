@@ -135,6 +135,51 @@ describe("coverage notice is explained once per kind and cause (#6145)", () => {
 		]);
 	});
 
+	it("names a demoted auxiliary as demoted with its measured cause once per session, without a turn-end promise", async () => {
+		const demoted: RunnerResult = {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+			unconfirmedServerIds: ["opengrep"],
+			demotedServerIds: ["opengrep"],
+			demotedServerCauses: {
+				opengrep: "5 consecutive waits reached 90% of its 2000 ms wait budget",
+			},
+		};
+		const first = await dispatch("a.ts", demoted);
+		const second = await dispatch("b.ts", demoted);
+		const otherServer = await dispatch("c.ts", {
+			...demoted,
+			unconfirmedServerIds: ["typos"],
+			demotedServerIds: ["typos"],
+			demotedServerCauses: {
+				typos: "5 consecutive waits reached 90% of its 2000 ms wait budget",
+			},
+		});
+		const otherCause = await dispatch("d.ts", {
+			...demoted,
+			demotedServerCauses: {
+				opengrep: "5 consecutive waits reached 90% of its 1500 ms wait budget",
+			},
+		});
+
+		expect(first.output).toContain("coverage: opengrep demoted");
+		expect(first.output).toContain(
+			"5 consecutive waits reached 90% of its 2000 ms wait budget",
+		);
+		expect(first.output).not.toContain("findings arrive at turn end");
+		expect(first.output).not.toContain("opengrep deferred");
+		expect(second.output).not.toContain("coverage: opengrep demoted");
+		expect(second.verdict).toEqual({
+			checked: false,
+			reason:
+				"opengrep demoted — 5 consecutive waits reached 90% of its 2000 ms wait budget (diagnostics are incomplete)",
+		});
+		expect(otherServer.output).toContain("coverage: typos demoted");
+		expect(otherCause.output).toContain("coverage: opengrep demoted");
+		expect(otherCause.output).toContain("1500 ms wait budget");
+	});
+
 	it("keys the partial notice by the silent and deferred server sets across files", async () => {
 		const partial = (deferred: boolean): RunnerResult => ({
 			status: "succeeded",

@@ -6489,6 +6489,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const lateAuxCoverageGapPairs: Array<{
 		filePath: string;
 		serverId: string;
+		kind: "notify-stall" | "ceiling";
 	}> = [];
 	let lateAuxCoverageGapDetailCount = 0;
 	let lateAuxCoverageGapDropCount = 0;
@@ -6617,6 +6618,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
+								kind: "notify-stall",
 							});
 						}
 						continue;
@@ -6700,6 +6702,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							lateAuxStuckPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
+							});
+						if (settled === "ceiling")
+							lateAuxCoverageGapPairs.push({
+								filePath: pair.filePath,
+								serverId: pair.serverId,
+								kind: "ceiling",
 							});
 						continue;
 					}
@@ -7007,6 +7015,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// preserving the server/file identity in both the ledger and latency row.
 		for (const pair of lateAuxCoverageGapPairs) {
 			const normalizedPairPath = normalizeMapKey(pair.filePath);
+			const isNotifyStall = pair.kind === "notify-stall";
+			const reason = isNotifyStall
+				? "notify-stall-replacement-unavailable"
+				: "late-auxiliary-never-published-at-rearm-ceiling";
 			const emitted = emitBounded(
 				"lsp_scanner_coverage_gap",
 				`${pair.serverId}:${normalizedPairPath}`,
@@ -7016,14 +7028,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					metadata: {
 						source: "late-auxiliary",
 						serverIds: [pair.serverId],
-						reason: "notify-stall-replacement-unavailable",
-						reRaised: true,
+						reason,
+						...(isNotifyStall && { reRaised: true }),
 					},
 				},
 				{
 					ledgerKind: "lsp-scanner-coverage-gap",
-					reason:
-						"notify-stall replacement was not available before late-coverage ceiling",
+					reason: isNotifyStall
+						? "notify-stall replacement was not available before late-coverage ceiling"
+						: reason,
 					capPerTurn: {
 						limit: LATE_AUX_COVERAGE_GAP_DETAIL_CAP_PER_TURN,
 						turnIndex: runtime.turnIndex,
@@ -7060,7 +7073,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				dispositionSuppressed: lateAuxDispositionSuppressed,
 				auxSuppressed: lateAuxAuxSuppressed,
 				notifyStallDemoted: lateAuxNotifyStallDemoted,
-				coverageGapReRaised: lateAuxCoverageGapPairs.length,
+				coverageGapReRaised: lateAuxCoverageGapPairs.filter(
+					(pair) => pair.kind === "notify-stall",
+				).length,
+				coverageGapAtCeiling: lateAuxCoverageGapPairs.filter(
+					(pair) => pair.kind === "ceiling",
+				).length,
 				coverageGapReRaisedDetailed: lateAuxCoverageGapDetailCount,
 				coverageGapReRaisedDropped: lateAuxCoverageGapDropCount,
 				capEvicted: lateAuxCapEvicted,

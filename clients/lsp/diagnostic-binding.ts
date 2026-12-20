@@ -212,13 +212,23 @@ export interface TouchFileResult {
 	/**
 	 * #2810: the subset of {@link TouchDiagnosticsResult.unconfirmedServerIds}
 	 * this touch handed to the collect-later store, i.e. the only scanners a
-	 * turn-end drain can still deliver findings for (`cut_off`, `silent` or
-	 * `demoted`, each with no publication for these bytes). Deliberately NOT the
-	 * #1459 resync deferrals: those never received the content, are never marked
-	 * collect-later, and nothing arrives for them — they stay in the silent half
-	 * of the coverage notice, which is what says the result is incomplete.
+	 * turn-end drain can still deliver findings for (`cut_off`, `silent`,
+	 * `died` or `aborted`, each with no publication for these bytes).
+	 * Deliberately NOT the #1459 resync deferrals or #6369 demoted servers:
+	 * neither is marked collect-later, and nothing arrives for them — they
+	 * keep the honest incomplete half of the coverage notice.
 	 */
 	deferredServerIds?: string[];
+	/**
+	 * #6369: the subset of {@link TouchDiagnosticsResult.unconfirmedServerIds}
+	 * whose auxiliary wait was demoted by session wait pressure. A demoted
+	 * auxiliary is not waited on and is NOT marked collect-later, so it makes
+	 * no turn-end delivery promise; the verdict and notice name it demoted
+	 * with the measured cause. Absent when no uncovered auxiliary was demoted.
+	 */
+	demotedServerIds?: string[];
+	/** #6369: per-server measured demotion causes for {@link demotedServerIds}. */
+	demotedServerCauses?: Record<string, string>;
 	/**
 	 * #3528 r2: servers whose notify queue did not send this touch's content (a
 	 * later read was sent instead, the path was closing or renamed away, or the

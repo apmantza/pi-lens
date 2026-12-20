@@ -435,6 +435,23 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 				ceilingExhausted: 1,
 				pendingAfter: 0,
 			});
+			const gapRows = logLatency.mock.calls
+				.map(([entry]) => entry)
+				.filter(
+					(entry: any) =>
+						entry?.phase === "lsp_scanner_coverage_gap" &&
+						entry?.metadata?.reason ===
+							"late-auxiliary-never-published-at-rearm-ceiling",
+				);
+			expect(gapRows).toHaveLength(1);
+			expect(gapRows[0]?.metadata).toMatchObject({
+				source: "late-auxiliary",
+				serverIds: ["opengrep"],
+			});
+			const gapLedger = getDegradationSummary().find(
+				(group) => group.kind === "lsp-scanner-coverage-gap",
+			);
+			expect(gapLedger?.count).toBe(1);
 		} finally {
 			env.cleanup();
 		}

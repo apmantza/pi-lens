@@ -481,15 +481,20 @@ async function exerciseDemotedCoverageCell({
 	).toBe("demoted");
 	if (evidence === "version" || evidence === "versionless") {
 		expect(result?.deferredServerIds).toBeUndefined();
+		expect(result?.demotedServerIds).toBeUndefined();
 		expect(result?.unconfirmedServerIds).toBeUndefined();
 		expect(result?.diags.map((diagnostic) => diagnostic.message)).toContain(
 			"fast typos",
 		);
 		expect(pairs).toEqual([]);
 	} else {
-		expect(result?.deferredServerIds).toEqual(["typos"]);
+		// #6369: a demoted auxiliary is uncovered but is not deferred and has
+		// no pending collect-later pair (no turn-end promise).
+		expect(result?.deferredServerIds).toBeUndefined();
+		expect(result?.demotedServerIds).toEqual(["typos"]);
+		expect(result?.demotedServerCauses?.typos).toContain("1500 ms");
 		expect(result?.unconfirmedServerIds).toContain("typos");
-		expect(pairs).toHaveLength(1);
+		expect(pairs).toHaveLength(0);
 	}
 	clearPendingAuxiliaryCoverage(filePath, "typos");
 }
@@ -673,7 +678,7 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 		expect(messages).toContain("aux finding");
 	});
 
-	it("demotes an auxiliary after five budget-hitting waits and preserves late delivery", async () => {
+	it("demotes an auxiliary after five budget-hitting waits and makes no late-delivery promise", async () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const { clearPendingAuxiliaryCoverage, drainPendingAuxiliaryCoverage } =
 			await import("../../../clients/lsp/pending-aux-coverage.js");
@@ -733,11 +738,13 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 			}),
 		);
 		expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(5);
-		expect(drainPendingAuxiliaryCoverage()).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ filePath: FILE, serverId: "typos" }),
-			]),
-		);
+		expect(result?.demotedServerIds).toEqual(["typos"]);
+		expect(result?.deferredServerIds).toBeUndefined();
+		expect(
+			drainPendingAuxiliaryCoverage().filter(
+				(pair) => pair.filePath === FILE && pair.serverId === "typos",
+			),
+		).toEqual([]);
 		expect(rows.at(-1)?.durationMs).toBeLessThan(1500);
 		expect(result?.diags.map((diagnostic) => diagnostic.message)).toContain(
 			"primary",
@@ -1173,13 +1180,13 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 		expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(7);
 	});
 
-	it("promises late delivery for a demoted auxiliary instead of reporting it silent", async () => {
-		// #2810 round-4 F1. Round 3 bound the touch's "findings arrive late" set
-		// to the #1459 resync deferrals — the one set `pending-aux-coverage.ts`
-		// says is NEVER marked collect-later — and dropped the DEMOTED server,
-		// which IS marked, out of it. The user-visible result was "typos silent —
-		// diagnostics are incomplete" on every edit for a scanner whose findings
-		// the turn-end drain does deliver.
+	it("reports a demoted auxiliary as demoted with its measured cause and no late-delivery promise", async () => {
+		// #6369 supersedes #2810 round-4 F1 here: a demoted auxiliary is not
+		// waited on and has no collect-later delivery path, so calling it
+		// "deferred — findings arrive at turn end if the scan lands" promised a
+		// delivery that never happened (#6369's real session: every late pair
+		// delivered 0 findings). It is named demoted with the measured budget
+		// that tripped the latch, and it is NOT marked collect-later.
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const { clearPendingAuxiliaryCoverage, drainPendingAuxiliaryCoverage } =
 			await import("../../../clients/lsp/pending-aux-coverage.js");
@@ -1223,21 +1230,26 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 				"main.ts",
 			),
 		).toBe("demoted");
-		expect(result?.deferredServerIds).toEqual(["typos"]);
+		const cause = result?.demotedServerCauses?.typos;
+		expect(cause).toContain("5 consecutive waits");
+		expect(cause).toContain("1500 ms");
+		expect(result?.deferredServerIds).toBeUndefined();
 		expect(result?.unconfirmedServerIds).toContain("typos");
-		// Observability: the promise is joinable to the pending pair that has to
-		// honour it, on the same `lsp_touch_file` row that carries the gap.
+		// Observability: the lsp_touch_file row names the demoted server and its
+		// measured cause, and promises no late delivery because no pair is marked.
 		const touchRow = logLatency.mock.calls
 			.map(([row]) => row)
 			.filter((row: { phase?: string }) => row.phase === "lsp_touch_file")
 			.at(-1);
-		expect(touchRow?.metadata?.lateDeliveryServerIds).toEqual(["typos"]);
+		expect(touchRow?.metadata?.lateDeliveryServerIds).toBeUndefined();
+		expect(touchRow?.metadata?.demotedServerIds).toEqual(["typos"]);
+		expect(touchRow?.metadata?.demotedServerCauses?.typos).toBe(cause);
 		expect(touchRow?.metadata?.auxUnconfirmedServerIds).toEqual(["typos"]);
 		expect(
 			drainPendingAuxiliaryCoverage()
 				.filter((pair) => pair.filePath === FILE)
 				.map((pair) => pair.serverId),
-		).toEqual(["typos"]);
+		).toEqual([]);
 		clearPendingAuxiliaryCoverage(FILE, "typos");
 	});
 
