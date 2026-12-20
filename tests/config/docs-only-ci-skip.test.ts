@@ -472,7 +472,6 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			["scripts/download-grammars.js"],
 			["scripts/install-selftest.mjs"],
 			["clients/installer/registry.ts"],
-			[".github/workflows/ci.yml"],
 		])("runs every install step on a pull request that changes %s", (file) => {
 			const { legs } = run("pull_request", [file]);
 			// The no-op line and the macOS-only APFS step with its evaluated floor
@@ -482,6 +481,20 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 				expect(legs[os], os).not.toContain(NOOP);
 				expect(legs[os], os).toHaveLength(total - 5);
 			}
+		});
+
+		it("runs the POSIX proof with the install steps on a ci.yml pull request (#6406 r5)", () => {
+			const { legs } = run("pull_request", [".github/workflows/ci.yml"]);
+			for (const os of ["ubuntu-latest", "windows-latest"]) {
+				expect(legs[os], os).not.toContain(NOOP);
+				expect(legs[os], os).toHaveLength(total - 5);
+			}
+			expect(legs["macos-latest"]).not.toContain(NOOP);
+			expect(legs["macos-latest"]).toHaveLength(total - 3);
+			expect(legs["macos-latest"]).toContain(
+				"POSIX process snapshot proof (macOS)",
+			);
+			expect(legs["macos-latest"]).toContain("Upload macOS ps corpus output");
 		});
 
 		// Every non-PR event installs, including bot dispatches.
