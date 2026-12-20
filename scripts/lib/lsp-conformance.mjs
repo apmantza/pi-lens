@@ -23,6 +23,8 @@
 // Node builtins only, and no `dist/` import: the rule list arrives as an
 // argument, so a test passes the real `SPEC_RULES` and the driver the built one.
 
+import { createHash } from "node:crypto";
+
 /** The cell vocabulary. */
 export const CELLS = [
 	"yes",
@@ -53,9 +55,21 @@ export const CELLS = [
  * evidence. 13 (#6247 slice S8) removes the message-text rename refusal
  * classifier and changes the probe sequence (prepareRename gating and
  * position, snake_case new name, a longer workspace/symbol wait), so earlier
- * verdicts are not carried forward as repeated evidence.
+ * verdicts are not carried forward as repeated evidence. 14 (#6247 S3) adds
+ * the probe's pulls after opens, changes, watched events and refresh
+ * requests, the pull reports' classifier branches and raw fields (`pulls`,
+ * `pull`), so schema-13 nights are never compared cell by cell with one.
+ * 16 (#6247 S3 review C1-C6) adds full-set digests, id presence, and invalid-id null sentinels.
+ * 17 admits envelopes before summarization and attributes refresh repulls by occurrence; earlier rows cannot certify S3 windows.
+ * 18 (#6247 R12 CodeRabbit folds) drains refreshes that arrive during an
+ * awaited repull, advances retained result IDs through unchanged reports, limits
+ * the save baseline to the known same-bytes windows, and selects watched pull
+ * evidence from observed watched-URI requests; earlier verdicts cannot carry.
+ * 15 (#6247 S3 review N1) keeps the pull resultId and previousResultId values
+ * in the wire row instead of booleans, so schema-14 nights are never compared
+ * cell by cell with one.
  */
-export const MATRIX_SCHEMA = 13;
+export const MATRIX_SCHEMA = 18;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -159,8 +173,75 @@ export function wholeRange(text) {
 /** Diagnostic starts kept per publish. */
 const MAX_RANGES = 20;
 
+/** Longest pull resultId or previousResultId kept in a wire row. */
+const MAX_RESULT_ID_LENGTH = 256;
+
+/** A bounded nonempty LSP resultId, or undefined when absent, empty or too long. */
+function boundedResultId(value) {
+	return typeof value === "string" &&
+		value.length > 0 &&
+		value.length <= MAX_RESULT_ID_LENGTH
+		? value
+		: undefined;
+}
+
 /** Wire rows no probe reads, kept per server in the artifact. */
 const MAX_OTHER_WIRE_ROWS = 200;
+
+/** Incoming request rows kept per server beyond the recognized evidence. */
+const MAX_REQUEST_WIRE_ROWS = 200;
+
+/** Malformed rows kept per server as rejection evidence. */
+const MAX_MALFORMED_WIRE_ROWS = 200;
+
+/** A nonnegative integer LSP Position coordinate (#6247 S3). */
+const isNonNegativeInt = (value) =>
+	typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+/**
+ * Validate both endpoints of every item before sampling starts for display.
+ * Hash all complete items, independent of report and object-key order (C1/C2).
+ */
+function fullPullSummary(items) {
+	if (!Array.isArray(items)) return undefined;
+	const ranges = [];
+	const hashes = [];
+	for (const item of items) {
+		if (!(
+			isRange(item?.range) &&
+			typeof item.message === "string" &&
+			(item.severity === undefined ||
+				(Number.isInteger(item.severity) &&
+					item.severity >= 1 &&
+					item.severity <= 4))
+		))
+			return undefined;
+		const { start, end } = item.range;
+		if (
+			end.line < start.line ||
+			(end.line === start.line && end.character < start.character)
+		)
+			return undefined;
+		const { line, character } = item.range.start;
+		if (ranges.length < MAX_RANGES) ranges.push([line, character]);
+		// Canonicalize JSON objects, preserving arrays inside each diagnostic.
+		const text = JSON.stringify(item, (_key, value) =>
+			isRecord(value)
+				? Object.fromEntries(
+						Object.keys(value)
+							.sort()
+							.map((key) => [key, value[key]]),
+					)
+				: value,
+		);
+		hashes.push(createHash("sha256").update(text).digest("hex"));
+	}
+	// Only fixed-size hashes are sorted; the retained evidence is constant size.
+	const digest = createHash("sha256")
+		.update(hashes.sort().join(""))
+		.digest("hex");
+	return { count: items.length, ranges, digest };
+}
 
 const DID_SAVE = "textDocument/didSave";
 const DOC_SENDS = new Set([
@@ -234,6 +315,34 @@ function relativizeWatcherBase(uri, workspaceUri) {
 		: "file:///outside-workspace";
 }
 
+/** Admit only the four JSON-RPC envelope forms before lossy summarization. */
+function admitEnvelope(message) {
+	if (!isRecord(message) || message.jsonrpc !== "2.0") return "malformed";
+	const has = (key) => Object.hasOwn(message, key);
+	if (
+		has("method") &&
+		typeof message.method === "string" &&
+		(message.params === undefined ||
+			isRecord(message.params) ||
+			Array.isArray(message.params)) &&
+		!has("result") &&
+		!has("error")
+	) {
+		if (!has("id")) return "notification";
+		if (validJsonRpcId(message.id)) return "request";
+	}
+	if (!has("method") && has("result") !== has("error")) {
+		if (has("result")) return "response";
+		if (
+			isRecord(message.error) &&
+			Number.isInteger(message.error.code) &&
+			typeof message.error.message === "string"
+		)
+			return "response";
+	}
+	return "malformed";
+}
+
 /**
  * One wire row from one vscode-jsonrpc JSON trace record
  * (`{ type: "send-request" | "receive-notification" | ..., message, timestamp }`).
@@ -248,9 +357,17 @@ export function wireRow(record, { t0, workspaceUri }) {
 		t: record.timestamp - t0,
 		dir: direction === "send" ? "send" : "recv",
 		kind,
+		envelope: admitEnvelope(record.message),
 	};
+	if (record.refreshOccurrence !== undefined)
+		row.refreshOccurrence = record.refreshOccurrence;
 	if (typeof message.method === "string") row.method = message.method;
+	const idValid = validJsonRpcId(message.id);
 	if (message.id !== undefined && message.id !== null) row.id = message.id;
+	if (row.dir === "recv" && row.kind === "response") {
+		row.responseIdPresent = message.id !== undefined;
+		row.responseIdValid = idValid;
+	}
 	const params = message.params ?? {};
 	const uri = params.textDocument?.uri ?? params.uri;
 	if (typeof uri === "string") row.uri = relativizeUri(uri, workspaceUri);
@@ -362,8 +479,11 @@ export function wireRow(record, { t0, workspaceUri }) {
 	// and kind of each watched-files event (WATCHED_FILES_NOTICE), and the
 	// shape of a pull's report or its ServerCancelled error.
 	if (message.method === "$/cancelRequest") row.cancels = params.id;
-	if (message.method === "textDocument/diagnostic")
-		row.previousResultId = typeof params.previousResultId === "string";
+	if (message.method === PULL) {
+		row.previousResultIdPresent = typeof params.previousResultId === "string";
+		const previousResultId = boundedResultId(params.previousResultId);
+		if (previousResultId !== undefined) row.previousResultId = previousResultId;
+	}
 	if (
 		message.method === "workspace/didChangeWatchedFiles" &&
 		Array.isArray(params.changes)
@@ -482,15 +602,25 @@ export function wireRow(record, { t0, workspaceUri }) {
 	if (
 		kind === "response" &&
 		(result?.kind === "full" || result?.kind === "unchanged")
-	)
+	) {
+		const resultId = boundedResultId(result.resultId);
 		row.report = {
 			kind: result.kind,
-			resultId: typeof result.resultId === "string",
+			// null distinguishes a supplied invalid id from an optional absent id.
+			...(result.resultId === undefined ? {} : { resultId: resultId ?? null }),
 			related:
 				result.relatedDocuments && typeof result.relatedDocuments === "object"
 					? Object.keys(result.relatedDocuments).length
 					: 0,
 		};
+		// #6247 S3: what a full pull report carries, as a publish row does.
+		// The validation runs on the full items array before MAX_RANGES cuts
+		// the starts, so a malformed late item cannot pass as a valid summary.
+		if (result.kind === "full") {
+			const pull = fullPullSummary(result.items);
+			if (pull) row.pull = pull;
+		}
+	}
 	if (
 		kind === "response" &&
 		result &&
@@ -550,6 +680,8 @@ function isRecord(value) {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 const isInt = (v) => typeof v === "number" && Number.isInteger(v);
+/** A JSON-RPC request or response id: a string (including empty) or an integer (#6247 S3). */
+const validJsonRpcId = (value) => typeof value === "string" || isInt(value);
 function isPosition(p) {
 	return (
 		isRecord(p) &&
@@ -723,7 +855,7 @@ function initializeReply(rows) {
  * at row `until` (#6279 CR-3: a post-close unregistration does not rewrite
  * the mode in force during an earlier interval).
  */
-function isPullServer(capabilities, rows, until = rows.length) {
+export function isPullServer(capabilities, rows, until = rows.length) {
 	if (capabilities?.diagnosticProvider) return true;
 	const live = new Set();
 	for (const row of rows.slice(0, until)) {
@@ -735,6 +867,77 @@ function isPullServer(capabilities, rows, until = rows.length) {
 		}
 	}
 	return live.size > 0;
+}
+
+/**
+ * The probe's pull driver (#6247 S3): one path for every pull the driver
+ * sends. A pull is sent only while `isPullServer` (the shared predicate) says
+ * the server has pull diagnostics live, and each fresh
+ * `workspace/diagnostic/refresh` request triggers one repull. `rows` reads the
+ * server's wire rows seen so far, so a registration that arrives after the
+ * `initialize` reply is live for the pulls that follow it.
+ */
+export function createPullProbe({ capabilities, rows, sendPull, messages }) {
+	const seenRefreshes = new Set();
+	const active = () => isPullServer(capabilities, rows());
+	const pullDocument = async (uri, refreshOccurrence) => {
+		if (!active()) return false;
+		const before = messages?.().length;
+		await sendPull(uri);
+		if (messages) {
+			const sent = messages()
+				.slice(before)
+				.find(
+					(record) =>
+						record.type === "send-request" && record.message?.method === PULL,
+				);
+			sent.refreshOccurrence = refreshOccurrence;
+		}
+		return true;
+	};
+	const repullOnRefresh = async (uri) => {
+		if (!active()) return;
+		let cursor = 0;
+		let occurrence = -1;
+		while (true) {
+			const current = rows();
+			let sentOne = false;
+			while (cursor < current.length) {
+				const index = cursor++;
+				const row = current[index];
+				if (
+					row.dir === "recv" &&
+					row.kind === "request" &&
+					row.method === "workspace/diagnostic/refresh"
+				) {
+					occurrence++;
+					if (seenRefreshes.has(index)) continue;
+					if (!(await pullDocument(uri, occurrence))) return;
+					seenRefreshes.add(index);
+					sentOne = true;
+					break;
+				}
+			}
+			if (!sentOne) return;
+		}
+	};
+	const watchPull = async (uri) => {
+		await pullDocument(uri);
+		await repullOnRefresh(uri);
+	};
+	const controlPulls = async (uri, waitControlWindow) => {
+		await pullDocument(uri);
+		await waitControlWindow();
+		await pullDocument(uri);
+		await repullOnRefresh(uri);
+	};
+	return {
+		isPull: active,
+		pullDocument,
+		repullOnRefresh,
+		watchPull,
+		controlPulls,
+	};
 }
 
 /** The textDocumentSync kind a server declared: none | full | incremental. */
@@ -787,6 +990,13 @@ export function classifyInitializeRaw(rows) {
 }
 
 /**
+ * The one window predicate (#6247 S3): a row index belongs to `[from, to)`.
+ */
+function inWindow(index, from, to, requestIndex = index) {
+	return typeof index === "number" && requestIndex >= from && index < to;
+}
+
+/**
  * The document sends on `uri` and the publishes on `uri` that arrived after
  * each one and before the next: one window per send. The last window runs
  * to the didClose (the driver drains before it); a publish after the close
@@ -800,32 +1010,269 @@ export function classifyInitializeRaw(rows) {
  * document it saved. A change and the save the client sends with it in one
  * tick (the #6222 logs, the save-order step) leave the change's window empty
  * and the answers in the save's, under the same version.
+ *
+ * A pull answer belongs to a window only when BOTH its request row and its
+ * response row fall inside the window's `[index, end)` (#6247 S3); a late
+ * response after the next send or didClose belongs to no window.
  */
 export function sendWindows(rows, uri) {
 	const windows = [];
+	let end = rows.length;
 	for (const [index, row] of rows.entries()) {
-		if (row.uri !== uri) continue;
-		if (row.dir === "send" && row.method === "textDocument/didClose") break;
-		if (row.dir === "send" && DOC_SENDS.has(row.method)) {
-			windows.push({
-				method: row.method,
-				version:
-					row.method === DID_SAVE ? windows.at(-1)?.version : row.version,
-				index,
-				t: row.t,
-				publishes: [],
-			});
-		} else if (row.dir === "recv" && row.method === PUBLISH && windows.length) {
-			windows.at(-1).publishes.push({
-				index,
-				t: row.t,
-				version: Number.isInteger(row.version) ? row.version : null,
-				count: row.count ?? 0,
-				ranges: row.ranges ?? [],
-			});
+		if (
+			row.dir === "send" &&
+			row.method === "textDocument/didClose" &&
+			row.uri === uri
+		) {
+			end = index;
+			break;
+		}
+		if (row.uri === uri) {
+			if (row.dir === "send" && DOC_SENDS.has(row.method)) {
+				windows.push({
+					method: row.method,
+					version:
+						row.method === DID_SAVE ? windows.at(-1)?.version : row.version,
+					index,
+					t: row.t,
+					publishes: [],
+					pulls: [],
+				});
+			} else if (
+				row.dir === "recv" &&
+				row.method === PUBLISH &&
+				windows.length
+			) {
+				windows.at(-1).publishes.push({
+					index,
+					t: row.t,
+					version: Number.isInteger(row.version) ? row.version : null,
+					count: row.count ?? 0,
+					ranges: row.ranges ?? [],
+				});
+			}
 		}
 	}
+	for (const [i, window] of windows.entries()) {
+		const to = windows[i + 1]?.index ?? end;
+		const { pairs, malformedResponse } = pullPairsIn(rows, {
+			from: window.index,
+			to,
+			uri,
+		});
+		window.pulls = pairs;
+		window.pullResponseRejected = malformedResponse;
+	}
 	return windows;
+}
+
+/** Pair admitted envelopes in observation order, consuming each pending request once. */
+function pairEnvelopes(rows) {
+	const pending = { send: new Map(), recv: new Map() };
+	const pairs = new Map();
+	const malformed = new Set();
+	let duplicatePendingId = false;
+	for (const [index, row] of rows.entries()) {
+		if (row.envelope !== row.kind) {
+			malformed.add(index);
+			continue;
+		}
+		if (row.kind === "request") {
+			const queue = pending[row.dir].get(row.id) ?? [];
+			if (queue.length) {
+				duplicatePendingId = true;
+				malformed.add(index);
+			}
+			queue.push(index);
+			pending[row.dir].set(row.id, queue);
+		} else if (row.kind === "response") {
+			const requests = pending[row.dir === "send" ? "recv" : "send"];
+			const queue = requests.get(row.id);
+			if (queue?.length !== 1) {
+				malformed.add(index);
+				continue;
+			}
+			pairs.set(queue.shift(), index);
+			if (!queue.length) requests.delete(row.id);
+		}
+	}
+	return { pairs, malformed, duplicatePendingId };
+}
+
+/** Pull pairs bounded at both the window and the document close. */
+function pullPairsIn(rows, { from = 0, to = rows.length, uri } = {}) {
+	const admitted = pairEnvelopes(rows);
+	const pairs = [];
+	for (const [requestIndex, request] of rows.entries()) {
+		if (
+			!inWindow(requestIndex, from, to) ||
+			!clientSend(request) ||
+			request.kind !== "request" ||
+			request.method !== PULL ||
+			(uri !== undefined && request.uri !== uri)
+		)
+			continue;
+		const close = rows.findIndex(
+			(row, index) =>
+				index > requestIndex &&
+				clientSend(row) &&
+				row.method === "textDocument/didClose" &&
+				row.uri === request.uri,
+		);
+		const replyEnd = close < 0 ? to : Math.min(to, close);
+		const replyIndex = admitted.pairs.get(requestIndex);
+		const reply = inWindow(replyIndex, from, replyEnd, requestIndex)
+			? rows[replyIndex]
+			: undefined;
+		pairs.push({
+			request,
+			reply,
+			late: replyIndex !== undefined && reply === undefined,
+			requestIndex,
+			replyIndex,
+			index: replyIndex,
+			t: reply?.t,
+		});
+	}
+	return {
+		pairs,
+		malformedResponse: [...admitted.malformed].some((index) =>
+			inWindow(index, from, to),
+		),
+		admitted,
+	};
+}
+
+/**
+ * The one pull-evidence validator (#6247 S3): a request/reply pair's verdict.
+ * `full` needs a summary validated on the full items array before MAX_RANGES
+ * (nonnegative integer endpoints and a full-set digest); `unchanged` needs a
+ * bounded resultId and its request's previousResultId tied to a prior validated
+ * report, resolves to that report's set, and carries the reply's resultId
+ * forward; a successful reply with no valid kind (result null or no kind) is
+ * malformed; an error response and a missing reply stay distinct (error refuses
+ * a verdict; missing may establish observed silence).
+ */
+function validatePullAnswer(pair, priorFull) {
+	const request = pair?.request;
+	const refresh = request.method === "workspace/diagnostic/refresh";
+	const uri = request.uri;
+	if (!refresh && (typeof uri !== "string" || uri.length === 0))
+		return { status: "malformed" };
+	if (pair?.late) return { status: "late" };
+	const reply = pair?.reply;
+	if (!reply) return { status: "none" };
+	if (reply.errorCode !== undefined) return { status: "error" };
+	if (refresh)
+		return { status: reply.resultNull === true ? "refresh" : "malformed" };
+	const report = reply.report;
+	const kind = report?.kind;
+	if (
+		report?.resultId !== undefined &&
+		boundedResultId(report.resultId) === undefined
+	)
+		return { status: "malformed" };
+	if (kind === "full") {
+		const pull = reply.pull;
+		if (
+			isRecord(pull) &&
+			isNonNegativeInt(pull.count) &&
+			typeof pull.digest === "string" &&
+			/^[a-f0-9]{64}$/.test(pull.digest) &&
+			pull.ranges?.length === Math.min(pull.count, MAX_RANGES) &&
+			Array.isArray(pull.ranges) &&
+			pull.ranges.every(
+				(r) =>
+					Array.isArray(r) &&
+					r.length === 2 &&
+					isNonNegativeInt(r[0]) &&
+					isNonNegativeInt(r[1]),
+			)
+		)
+			return {
+				status: "full",
+				kind: "full",
+				uri,
+				resultId: report.resultId,
+				digest: pull.digest,
+				count: pull.count,
+				ranges: pull.ranges,
+			};
+		return { status: "malformed", kind: "full" };
+	}
+	if (kind === "unchanged") {
+		const previous = pair?.request?.previousResultId;
+		const resultId = report.resultId;
+		const priorId = priorFull?.resultId;
+		if (
+			boundedResultId(resultId) !== undefined &&
+			boundedResultId(previous) !== undefined &&
+			priorFull?.uri === uri &&
+			inWindow(priorFull.replyIndex, 0, pair.requestIndex) &&
+			previous === priorId
+		)
+			return {
+				status: "unchanged",
+				kind: "unchanged",
+				uri: priorFull.uri,
+				resultId,
+				digest: priorFull.digest,
+				count: priorFull.count,
+				ranges: priorFull.ranges,
+			};
+		return { status: "malformed", kind: "unchanged" };
+	}
+	return { status: "malformed", kind: kind ?? null };
+}
+
+/**
+ * Read a sequence of pull pairs through the validator in row order, resolving
+ * each unchanged answer to the last validated report before it. Returns the
+ * validated answers (publish-shaped), whether any pair was rejected, and the
+ * last resolved report (its inherited set with the latest returned token) for a
+ * continuing sequence.
+ */
+function readPullEvidence(pairs, priorFull, malformedResponse = false) {
+	const answers = [];
+	let rejected = malformedResponse === true;
+	let lastFull = priorFull;
+	for (const pair of [...(pairs ?? [])].sort(
+		(a, b) => (a.replyIndex ?? Infinity) - (b.replyIndex ?? Infinity),
+	)) {
+		const evidence = validatePullAnswer(pair, lastFull);
+		if (evidence.status === "full" || evidence.status === "unchanged") {
+			lastFull = { ...evidence, replyIndex: pair.replyIndex };
+			answers.push({
+				index: pair.index,
+				requestIndex: pair.requestIndex,
+				t: pair.t,
+				version: pair.version ?? null,
+				digest: evidence.digest,
+				count: evidence.count,
+				ranges: evidence.ranges,
+				kind: evidence.kind,
+			});
+		} else if (evidence.status !== "none") rejected = true;
+	}
+	return { answers, rejected, priorFull: lastFull };
+}
+
+/** The validated pull answers of every send window, and whether one was rejected. */
+function readPullAnswers(windows) {
+	const byWindow = new Map();
+	let priorFull;
+	let rejected = false;
+	for (const w of windows ?? []) {
+		const result = readPullEvidence(
+			(w?.pulls ?? []).map((pair) => ({ ...pair, version: w.version })),
+			priorFull,
+			w?.pullResponseRejected === true,
+		);
+		priorFull = result.priorFull;
+		rejected ||= result.rejected;
+		byWindow.set(w, result.answers);
+	}
+	return { answersOf: (w) => byWindow.get(w) ?? [], rejected };
 }
 
 /**
@@ -834,6 +1281,7 @@ export function sendWindows(rows, uri) {
  * read as a different set).
  */
 const setKey = (p) => {
+	if (p.digest !== undefined) return p.digest;
 	const ranges = [...(p.ranges ?? [])].sort(
 		(a, b) =>
 			(a?.[0] ?? -1) - (b?.[0] ?? -1) || (a?.[1] ?? -1) - (b?.[1] ?? -1),
@@ -874,12 +1322,19 @@ function stepAnswers(w, windows, publishes) {
 	);
 }
 
-/** Push rules are `n/a` for a server that pulls and published nothing. */
-function pushPrerequisite(windows, rows, capabilities) {
+/**
+ * Push rules are `n/a` for a server that pulls and published nothing. Only a
+ * classifier that consumes pull answers admits a pure pull server past this
+ * prerequisite (#6247 S3 B4); publish-only rules stay `n/a`.
+ */
+function pushPrerequisite(windows, rows, capabilities, consumesPulls = false) {
 	const publishes = windows.reduce((n, w) => n + w.publishes.length, 0);
 	if (publishes > 0) return undefined;
-	if (isPullServer(capabilities, rows))
+	if (isPullServer(capabilities, rows)) {
+		if (consumesPulls && windows.some((w) => w.pulls.length > 0))
+			return undefined;
 		return { cell: "n/a", raw: { reason: "pull server, no publish" } };
+	}
 	return {
 		cell: "inconclusive",
 		raw: { reason: "no publish for the document", sends: windows.length },
@@ -980,7 +1435,7 @@ export function classifyRepublishOnChange(
 	{ uri, capabilities, cleanVersion, cleanAgainVersion, resendVersion },
 ) {
 	const windows = sendWindows(rows, uri);
-	const missing = pushPrerequisite(windows, rows, capabilities);
+	const missing = pushPrerequisite(windows, rows, capabilities, true);
 	if (missing) return missing;
 	// The re-send and every send after it (#6279 slice 2: the save, the burst
 	// and the save-order change) are other rules' questions.
@@ -991,6 +1446,8 @@ export function classifyRepublishOnChange(
 	);
 	if (changes.length === 0)
 		return { cell: "inconclusive", raw: { reason: "no didChange sent" } };
+	const pull = isPullServer(capabilities, rows);
+	const pullEvidence = pull ? readPullAnswers(windows) : null;
 	const publishes = windows.flatMap((w) => w.publishes);
 	const stamps = publishes.some((p) => p.version !== null);
 	// Uncut on purpose, unlike `stepAnswers`: on a stamped server a publish
@@ -999,16 +1456,21 @@ export function classifyRepublishOnChange(
 	// server's change as a confirmed silence (#6279 slice 2 review r2 Q1);
 	// STALE and DOCUMENT_ANALYZED cut because the next step's text tells
 	// the lagging set apart.
-	const answersOf = (w) => answersTo(w, publishes);
+	const answersOf = (w) =>
+		pullEvidence ? pullEvidence.answersOf(w) : answersTo(w, publishes);
 	const unanswered = changes.filter((w) => answersOf(w).length === 0);
-	const versionless = unanswered.filter(
-		(w) => stamps && w.publishes.some((p) => p.version === null),
-	);
+	const versionless = pull
+		? []
+		: unanswered.filter(
+				(w) => stamps && w.publishes.some((p) => p.version === null),
+			);
 	const silent = unanswered.filter((w) => !versionless.includes(w));
-	const confirmed = silent.filter((w) =>
-		changes.some(
-			(later) => later.index > w.index && answersOf(later).length > 0,
-		),
+	const confirmed = silent.filter(
+		(w) =>
+			(!pull || w.pulls.length > 0) &&
+			changes.some(
+				(later) => later.index > w.index && answersOf(later).length > 0,
+			),
 	);
 	const answerKind = (version) => {
 		const w = windows.find(
@@ -1026,6 +1488,11 @@ export function classifyRepublishOnChange(
 	const latencies = changes
 		.map((w) => answersOf(w).at(-1)?.t - w.t)
 		.filter(Number.isFinite);
+	if (pullEvidence?.rejected)
+		return {
+			cell: "inconclusive",
+			raw: { reason: "malformed pull report, failed pull, or late pull reply" },
+		};
 	return {
 		cell:
 			confirmed.length > 0
@@ -1036,12 +1503,13 @@ export function classifyRepublishOnChange(
 		raw: {
 			// A pull server that also publishes may push only part of its
 			// answer (rust-analyzer pushes cargo check, pulls the rest).
-			...(isPullServer(capabilities, rows) ? { alsoPulls: true } : {}),
+			...(pull ? { alsoPulls: true } : {}),
 			changes: changes.length,
 			publishesPerSend: windows.map((w) => ({
 				method: w.method,
 				version: w.version,
 				publishes: w.publishes.length,
+				pulls: w.pulls.length,
 				answers: answersOf(w).length,
 			})),
 			silentAfter: confirmed.map((w) => w.version),
@@ -1087,23 +1555,41 @@ export function classifyResendIdentical(
 	{ uri, capabilities, resendVersion },
 ) {
 	const windows = sendWindows(rows, uri);
-	const missing = pushPrerequisite(windows, rows, capabilities);
+	const missing = pushPrerequisite(windows, rows, capabilities, true);
 	if (missing) return missing;
-	// The driver's first send is didOpen v1 and the re-send is v3 or later,
-	// so a re-send always has a change before it.
 	const at = windows.findIndex((w) => w.version === resendVersion);
 	if (at < 0)
 		return { cell: "inconclusive", raw: { reason: "no identical re-send" } };
+	const preceding = windows
+		.slice(0, at)
+		.findLast((w) => w.method === "textDocument/didChange");
+	if (!preceding)
+		return { cell: "inconclusive", raw: { reason: "no preceding didChange" } };
+	const pull = isPullServer(capabilities, rows);
+	const pullEvidence = pull ? readPullAnswers(windows) : null;
 	const publishes = windows.flatMap((w) => w.publishes);
 	// #6279 slice 2: the bare didSave after the re-send saves the same
 	// version, and a publish after it may be the save's own (a rescan).
 	const save = windows.slice(at + 1).find((w) => w.method === DID_SAVE);
-	const answers = answersTo(windows[at], publishes).filter(
-		(p) => save === undefined || p.index < save.index,
-	);
-	const lastAnswered = answersTo(windows[at - 1], publishes).length > 0;
-	const raw = { sent: resendVersion, answers: answers.length, lastAnswered };
-	if (!lastAnswered)
+	const answers = pullEvidence
+		? pullEvidence.answersOf(windows[at])
+		: answersTo(windows[at], publishes).filter(
+				(p) => save === undefined || p.index < save.index,
+			);
+	const lastAnswered = pullEvidence
+		? pullEvidence.answersOf(preceding).length > 0
+		: answersTo(preceding, publishes).length > 0;
+	if (pullEvidence?.rejected)
+		return {
+			cell: "inconclusive",
+			raw: { reason: "malformed pull report, failed pull, or late pull reply" },
+		};
+	const raw = {
+		sent: resendVersion,
+		answers: pull && windows[at].pulls.length === 0 ? null : answers.length,
+		lastAnswered,
+	};
+	if (!lastAnswered || (pull && windows[at].pulls.length === 0))
 		return {
 			cell: "inconclusive",
 			raw: {
@@ -1111,7 +1597,7 @@ export function classifyResendIdentical(
 				reason:
 					answers.length > 0
 						? "the preceding change was not answered; the re-send answer cannot be attributed"
-						: "the preceding change was not answered; resend silence cannot be attributed",
+						: "the preceding change was not answered or the re-send was not measured; resend silence cannot be attributed",
 			},
 		};
 	return { cell: answers.length > 0 ? "yes" : "no", raw };
@@ -1291,7 +1777,7 @@ export function classifyStaleAfterBurst(
 	{ uri, capabilities, burst, cleanVersion, resendVersion },
 ) {
 	const windows = sendWindows(rows, uri);
-	const missing = pushPrerequisite(windows, rows, capabilities);
+	const missing = pushPrerequisite(windows, rows, capabilities, true);
 	if (missing) return missing;
 	if (!burst)
 		return {
@@ -1303,11 +1789,17 @@ export function classifyStaleAfterBurst(
 	);
 	if (!newer)
 		return { cell: "inconclusive", raw: { reason: "no burst in the log" } };
+	const pull = isPullServer(capabilities, rows);
+	const pullEvidence = pull ? readPullAnswers(windows) : null;
 	const publishes = windows.flatMap((w) => w.publishes);
-	const left = (version) =>
-		windows
-			.find((w) => w.method !== DID_SAVE && w.version === version)
-			?.publishes.at(-1);
+	const left = (version) => {
+		const w = windows.find(
+			(x) => x.method !== DID_SAVE && x.version === version,
+		);
+		return pullEvidence
+			? pullEvidence.answersOf(w).at(-1)
+			: w?.publishes.at(-1);
+	};
 	const starts = (p) => (p?.ranges ?? []).map((r) => JSON.stringify(r));
 	const clean = left(cleanVersion);
 	const cleanStarts = new Set(starts(clean));
@@ -1317,9 +1809,19 @@ export function classifyStaleAfterBurst(
 			.filter((s) => !cleanStarts.has(s)),
 	);
 	const stamped = publishes.some((p) => p.version !== null);
-	const answers = stepAnswers(newer, windows, publishes);
+	const answers = pullEvidence
+		? pullEvidence.answersOf(newer)
+		: stepAnswers(newer, windows, publishes);
+	const seedKeys = new Set(
+		[left(1), left(seedAgainVersion(resendVersion))]
+			.filter((p) => p && setKey(p) !== (clean && setKey(clean)))
+			.map(setKey),
+	);
 	const isStale = (p) =>
-		p.count > 0 && starts(p).every((s) => seedStarts.has(s));
+		p.count > 0 &&
+		(pull
+			? seedKeys.has(setKey(p))
+			: starts(p).every((s) => seedStarts.has(s)));
 	const inWindow = answers.filter(isStale).length;
 	// The control (review r1 F2): the clean change sent alone. A stale-shaped
 	// answer stamped with its own version there too (lua's [4,0] at v2 and
@@ -1327,32 +1829,47 @@ export function classifyStaleAfterBurst(
 	const cleanSent = windows.find(
 		(w) => w.method !== DID_SAVE && w.version === cleanVersion,
 	);
-	const cleanAlone =
-		stamped && cleanSent
+	const cleanAlone = pullEvidence
+		? cleanSent
+			? pullEvidence.answersOf(cleanSent).filter(isStale).length
+			: 0
+		: stamped && cleanSent
 			? stepAnswers(cleanSent, windows, publishes).filter(isStale).length
 			: 0;
-	const stale = stamped
+	const stale = pull
 		? inWindow
-		: answers.length > 0 && isStale(answers.at(-1))
-			? 1
-			: 0;
+		: stamped
+			? inWindow
+			: answers.length > 0 && isStale(answers.at(-1))
+				? 1
+				: 0;
 	const raw = {
 		stamped,
 		answers: answers.length,
 		stale,
 		clean: clean?.count ?? null,
 		cleanAlone,
-		fence: {
-			stale: inWindow,
-			replyOrder: replyOrder(rows, newer, uri),
-			// Review r1 F4: with no clean answer or no seed start, nothing
-			// tells a stale publish from a fresh one.
-			holds:
-				stamped || !clean || seedStarts.size === 0
-					? null
-					: fenceHolds(rows, newer, uri, isStale),
-		},
+		fence: pull
+			? { stale: inWindow, replyOrder: null, holds: null }
+			: {
+					stale: inWindow,
+					replyOrder: replyOrder(rows, newer, uri),
+					// Review r1 F4: with no clean answer or no seed start, nothing
+					// tells a stale publish from a fresh one.
+					holds:
+						stamped || !clean || seedStarts.size === 0
+							? null
+							: fenceHolds(rows, newer, uri, isStale),
+				},
 	};
+	if (pullEvidence?.rejected)
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason: "malformed pull report, failed pull, or late pull reply",
+			},
+		};
 	if (!clean)
 		return {
 			cell: "inconclusive",
@@ -1361,7 +1878,7 @@ export function classifyStaleAfterBurst(
 				reason: "the clean change got no answer to compare against",
 			},
 		};
-	if (seedStarts.size === 0)
+	if (pull ? seedKeys.size === 0 : seedStarts.size === 0)
 		return {
 			cell: "inconclusive",
 			raw: { ...raw, reason: "no seed start that the clean text lacks" },
@@ -1375,6 +1892,14 @@ export function classifyStaleAfterBurst(
 			},
 		};
 	if (stale > 0) return { cell: "no", raw };
+	if (pull && answers.some((p) => setKey(p) !== setKey(clean)))
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason: "burst set matches neither validated seed nor clean control",
+			},
+		};
 	return {
 		cell: answers.length > 0 ? "yes" : "inconclusive",
 		raw:
@@ -1400,26 +1925,126 @@ export function classifyStaleAfterBurst(
  * was live after the save. `inconclusive` otherwise. A late answer to the
  * re-send lands in the save's window too; the re-send gets a full wait first.
  *
- * A pull server answers a change through the pull, which the probe never
- * sends (rust-analyzer pushes only its cargo check, on save), so a silent
- * change there is not measured: `changeAnswered` is null.
+ * A pull server answers a change through the probe's diagnostic pull after
+ * each change; `changeAnswered` reads that pull's report, and a save-window
+ * pull repeating the last pre-save report is a refresh repull, not a
+ * save-added answer.
  */
 export function classifySaveChangesAnswer(
 	rows,
 	{ uri, capabilities, resendVersion },
 ) {
 	const windows = sendWindows(rows, uri);
-	const missing = pushPrerequisite(windows, rows, capabilities);
+	const missing = pushPrerequisite(windows, rows, capabilities, true);
 	if (missing) return missing;
 	const at = windows.findIndex((w) => w.method === DID_SAVE);
 	if (at < 0)
 		return { cell: "inconclusive", raw: { reason: "no didSave sent" } };
+	const pull = isPullServer(capabilities, rows);
+	const pullEvidence = pull ? readPullAnswers(windows) : null;
+	if (pull) {
+		const changeWindow = windows.find(
+			(x) =>
+				x.method !== DID_SAVE && x.version === seedAgainVersion(resendVersion),
+		);
+		if (!changeWindow || changeWindow.pulls.length === 0)
+			return {
+				cell: "inconclusive",
+				raw: {
+					changeAnswered: null,
+					savePublishes: 0,
+					confirmed: false,
+					reason:
+						"pull server: the change was not measured through a diagnostic pull",
+				},
+			};
+		if (pullEvidence.rejected)
+			return {
+				cell: "inconclusive",
+				raw: {
+					changeAnswered: null,
+					savePublishes: 0,
+					confirmed: false,
+					reason:
+						"pull server: a pull report is malformed, failed, or its reply is late",
+				},
+			};
+		const seedAgain = seedAgainVersion(resendVersion);
+		const sameBytesVersions = new Set(
+			[seedAgain, resendVersion].filter((v) => v !== undefined),
+		);
+		const resendWindow = windows
+			.slice(0, at)
+			.find((x) => x.method !== DID_SAVE && x.version === resendVersion);
+		const changeAnswered =
+			pullEvidence.answersOf(changeWindow).length > 0 ||
+			(resendWindow !== undefined &&
+				pullEvidence.answersOf(resendWindow).length > 0);
+		const savedVersion = windows[at].version;
+		const selectedBaseline = windows
+			.slice(0, at)
+			.filter((w) => w.method !== DID_SAVE && sameBytesVersions.has(w.version))
+			.flatMap((w) => pullEvidence.answersOf(w))
+			.at(-1);
+		const saveAnswers = pullEvidence.answersOf(windows[at]);
+		if (
+			saveAnswers.length === 0 ||
+			saveAnswers.length !== windows[at].pulls.length
+		)
+			return {
+				cell: "inconclusive",
+				raw: {
+					reason:
+						"pull server: every save pull must answer with a valid report",
+				},
+			};
+		if (!sameBytesVersions.has(savedVersion))
+			return {
+				cell: "inconclusive",
+				raw: {
+					reason:
+						"pull server: didSave did not follow a known same-bytes change",
+				},
+			};
+		if (!selectedBaseline)
+			return {
+				cell: "inconclusive",
+				raw: {
+					reason:
+						"pull server: no validated same-bytes pull report before didSave",
+				},
+			};
+		const lastPreSave = selectedBaseline;
+		const savePublishes = pullEvidence
+			.answersOf(windows[at])
+			.filter((answer) => setKey(answer) !== setKey(lastPreSave)).length;
+		const confirmed = windows
+			.slice(at + 1)
+			.some((w) => pullEvidence.answersOf(w).length > 0);
+		const raw = {
+			changeAnswered,
+			savePublishes,
+			confirmed,
+			pulls: changeWindow.pulls.length,
+			saveText: rows[windows[at].index].saveText ?? null,
+		};
+		if (savePublishes > 0) return { cell: "no", raw };
+		if (changeAnswered && confirmed) return { cell: "yes", raw };
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason: changeAnswered
+					? "no later pull confirms the server remained live after didSave"
+					: "the preceding change pull was not answered",
+			},
+		};
+	}
 	const publishes = windows.flatMap((w) => w.publishes);
 	const answered =
 		settledAnswer(windows, publishes, seedAgainVersion(resendVersion)) !==
 		undefined;
-	const changeAnswered =
-		answered || !isPullServer(capabilities, rows) ? answered : null;
+	const changeAnswered = answered;
 	const savePublishes = windows[at].publishes.length;
 	const confirmed = windows.slice(at + 1).some((w) => w.publishes.length > 0);
 	const raw = {
@@ -1428,15 +2053,6 @@ export function classifySaveChangesAnswer(
 		confirmed,
 		saveText: rows[windows[at].index].saveText ?? null,
 	};
-	if (changeAnswered === null)
-		return {
-			cell: "inconclusive",
-			raw: {
-				...raw,
-				reason:
-					"pull server: the change was not measured through a diagnostic pull",
-			},
-		};
 	if (savePublishes > 0) return { cell: "no", raw };
 	if (changeAnswered && confirmed) return { cell: "yes", raw };
 	return {
@@ -2210,15 +2826,41 @@ export function classifyPullUnchanged(rows, { uri }) {
 	const raw = {
 		pulls: pulls.length,
 		reports: reports.map((p) => p.reply.report.kind),
-		withPrevious: pulls.filter((p) => p.request.previousResultId).length,
+		withPrevious: pulls.filter(
+			(p) =>
+				p.request.previousResultIdPresent ??
+				(p.request.previousResultId === true ||
+					typeof p.request.previousResultId === "string"),
+		).length,
 		errorCodes: pulls
 			.map((p) => p.reply?.errorCode)
 			.filter((c) => c !== undefined),
 	};
 	const unasked = reports.some(
-		(p) => p.reply.report.kind === "unchanged" && !p.request.previousResultId,
+		(p) =>
+			p.reply.report.kind === "unchanged" &&
+			!(
+				p.request.previousResultIdPresent ??
+				(p.request.previousResultId === true ||
+					typeof p.request.previousResultId === "string")
+			),
 	);
 	if (unasked) return { cell: "no", raw };
+	if (
+		pulls.some(
+			(p) =>
+				p.request.previousResultIdPresent &&
+				boundedResultId(p.request.previousResultId) === undefined,
+		)
+	)
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason:
+					"a sent previousResultId could not be retained within the wire-row bound",
+			},
+		};
 	return {
 		cell: reports.length === pulls.length ? "yes" : "inconclusive",
 		raw,
@@ -2269,8 +2911,9 @@ export function classifyPullRelatedDocuments(rows, { uri }) {
  * server that provides no pull diagnostics has none to refresh, so an
  * unexercised request there is `n/a`. On a pull server "Servers can use it"
  * does not require a request after a change, so zero requests is unexercised
- * and stays `inconclusive`. Observed requests stay inconclusive: the raw
- * driver does not exercise the client's repull handler.
+ * and stays `inconclusive`. An observed request reads `yes` only when its
+ * reply arrived and the probe sent a validated pull after it; a missing reply
+ * or repull stays `inconclusive`.
  */
 export function classifyDiagnosticRefresh(rows) {
 	const refreshes = rows.filter(
@@ -2310,12 +2953,81 @@ export function classifyDiagnosticRefresh(rows) {
 				},
 			};
 		}
+		const requests = rows
+			.map((row, index) => ({ row, index }))
+			.filter(
+				({ row }) =>
+					row.dir === "recv" &&
+					row.kind === "request" &&
+					row.method === "workspace/diagnostic/refresh",
+			);
+		const {
+			pairs: pullPairs,
+			malformedResponse,
+			admitted,
+		} = pullPairsIn(rows, {
+			from: 0,
+			to: rows.length,
+		});
+		const pullEvidence = readPullEvidence(
+			pullPairs,
+			undefined,
+			malformedResponse,
+		);
+		const answeredPullRequests = new Set(
+			pullEvidence.answers.map((answer) => answer.requestIndex),
+		);
+		const { duplicatePendingId } = admitted;
+		const replyTo = (request) => admitted.pairs.get(request.index);
+		const replyEvidence = (request) => {
+			const replyAt = replyTo(request);
+			return validatePullAnswer({
+				request: request.row,
+				reply: replyAt === undefined ? undefined : rows[replyAt],
+			});
+		};
+		const replied = requests.filter(
+			(r) => replyEvidence(r).status === "refresh",
+		).length;
+		const failedReply = requests.filter(
+			(r) => replyEvidence(r).status === "error",
+		).length;
+		const missingRepull = requests.filter((request, occurrence) => {
+			const replyAt = replyTo(request);
+			return !pullPairs.some(
+				(pair) =>
+					pair.request.refreshOccurrence === occurrence &&
+					pair.requestIndex > request.index &&
+					(replyAt === undefined || pair.requestIndex > replyAt) &&
+					answeredPullRequests.has(pair.requestIndex),
+			);
+		}).length;
+		const pullRejected = pullEvidence.rejected;
+		const raw = {
+			refreshes,
+			replied,
+			missingReply: refreshes - replied,
+			...(failedReply > 0 ? { failedReply } : {}),
+			...(duplicatePendingId ? { duplicatePendingId: true } : {}),
+			...(pullRejected ? { pullRejected: true } : {}),
+			missingRepull,
+		};
+		if (
+			!duplicatePendingId &&
+			!pullRejected &&
+			replied === refreshes &&
+			missingRepull === 0
+		)
+			return { cell: "yes", raw };
 		return {
 			cell: "inconclusive",
 			raw: {
-				reason:
-					"refresh requests observed; the raw driver does not exercise the client's repull handler",
-				refreshes,
+				...raw,
+				reason: duplicatePendingId
+					? "two pending refresh requests share an id"
+					: replied !== refreshes || missingRepull > 0
+						? "refresh requests observed; missing reply or repull after a refresh"
+						: "malformed or unpaired pull evidence in the capture",
 			},
 		};
 	}
@@ -2698,6 +3410,23 @@ export function classifyWatchedFilesNotice(
 		};
 	const close = sendOn("textDocument/didClose", changed);
 	const end = close < 0 ? rows.length : close;
+	const { pairs: watchedPairs, malformedResponse: watchedMalformedResponse } =
+		pullPairsIn(rows, {
+			from: open,
+			to: end,
+			uri: watchedUri,
+		});
+	const watchedEvidence = readPullEvidence(
+		watchedPairs,
+		undefined,
+		watchedMalformedResponse,
+	);
+	const pullDuringWatch =
+		isPullServer(capabilities, rows, open) ||
+		isPullServer(capabilities, rows, end) ||
+		watchedPairs.length > 0;
+	let malformedPull = pullDuringWatch && watchedEvidence.rejected;
+	const watchedPulls = watchedEvidence.answers;
 	const publishes = [...rows.entries()]
 		.filter(
 			([i, r]) =>
@@ -2712,24 +3441,35 @@ export function classifyWatchedFilesNotice(
 			count: r.count ?? 0,
 			ranges: r.ranges ?? [],
 		}));
-	const before = publishes.filter((p) => p.index < changed);
-	const after = publishes.filter((p) => p.index > changed);
+	const answers = pullDuringWatch ? watchedPulls : publishes;
+	// pullPairsIn already bounds requests at open; a reply before Changed
+	// therefore also has its request before Changed.
+	const before = answers.filter((p) => inWindow(p.index, open, changed));
+	const after = answers.filter((p) =>
+		inWindow(
+			p.index,
+			changed + 1,
+			end,
+			pullDuringWatch ? p.requestIndex : p.index,
+		),
+	);
 	// The control: the probed document's first answer to its open came within
 	// the span the watched document had open.
 	const span = (close < 0 ? rows.at(-1) : rows[close]).t - rows[open].t;
 	const probedOpen = sendWindows(rows, uri).find(
 		(w) => w.method === "textDocument/didOpen",
 	);
-	const controlMs = probedOpen?.publishes[0]
-		? probedOpen.publishes[0].t - probedOpen.t
-		: null;
-	// A pull server answers an open through the pull, which the step does not
-	// send (rust-analyzer pushes only cargo check), so its silence is no
-	// measurement (#6279 CR-3: judge by the mode in force during the watched
-	// interval, not after didClose).
-	const pullDuringWatch =
-		isPullServer(capabilities, rows, open) ||
-		isPullServer(capabilities, rows, end);
+	const controlMs = pullDuringWatch
+		? (() => {
+				const evidence = readPullAnswers(probedOpen ? [probedOpen] : []);
+				const answer = evidence.rejected
+					? undefined
+					: evidence.answersOf(probedOpen)[0];
+				return answer ? answer.t - probedOpen.t : null;
+			})()
+		: probedOpen?.publishes[0]
+			? probedOpen.publishes[0].t - probedOpen.t
+			: null;
 	// #6279 slice 4: fresh-document control (terraform, gleam). When the log
 	// opened a second fresh post-start document without a Created watched-files
 	// notice, check whether it was answered before didClose. If it stayed
@@ -2756,34 +3496,57 @@ export function classifyWatchedFilesNotice(
 				rows[ctrlOpen].t;
 			// #6279 F4: only a control observed for at least the watched span can
 			// downgrade watched silence; a shorter observation proves nothing.
-			if (ctrlSpan >= span)
-				freshControlAnswered = rows.some(
-					(r, i) =>
-						i > ctrlOpen &&
-						i < ctrlEnd &&
-						r.dir === "recv" &&
-						r.method === PUBLISH &&
-						r.uri === watchedControlUri,
-				);
+			if (ctrlSpan >= span) {
+				if (pullDuringWatch) {
+					const {
+						pairs: controlPairs,
+						malformedResponse: controlMalformedResponse,
+					} = pullPairsIn(rows, {
+						from: ctrlOpen,
+						to: ctrlEnd,
+						uri: watchedControlUri,
+					});
+					const controlEvidence = readPullEvidence(
+						controlPairs,
+						undefined,
+						controlMalformedResponse,
+					);
+					if (controlEvidence.rejected) malformedPull = true;
+					freshControlAnswered = controlEvidence.answers.some(
+						(answer) => answer.t - rows[ctrlOpen].t <= span,
+					);
+				} else
+					freshControlAnswered = rows.some(
+						(r, i) =>
+							i > ctrlOpen &&
+							i < ctrlEnd &&
+							r.dir === "recv" &&
+							r.method === PUBLISH &&
+							r.uri === watchedControlUri,
+					);
+			}
 		}
 	}
 	// #6279 R3-2: when a fresh control was sent, only a full-span answer clears
 	// watched silence; a shorter or missing observation proves nothing.
 	const controlSatisfied =
 		watchedControlUri === undefined || freshControlAnswered === true;
+	const pullWitness =
+		!pullDuringWatch ||
+		watchedPairs.some((p) => inWindow(p.requestIndex, open, changed));
 	const confirmed =
-		controlMs !== null &&
-		controlMs <= span &&
-		!pullDuringWatch &&
-		controlSatisfied;
-	const createdOpen =
-		before.length > 0
+		controlMs !== null && controlMs <= span && controlSatisfied && pullWitness;
+	const createdOpen = !pullWitness
+		? null
+		: before.length > 0
 			? "answered"
-			: publishes.length === 0 && confirmed
+			: !malformedPull && answers.length === 0 && confirmed
 				? "silent"
 				: null;
 	const echo =
-		before.length === 0
+		malformedPull ||
+		before.length === 0 ||
+		(pullDuringWatch && after.length === 0)
 			? null
 			: after.some((p) => setKey(p) !== setKey(before.at(-1)));
 	const raw = {
@@ -2793,16 +3556,29 @@ export function classifyWatchedFilesNotice(
 		before: before.length,
 		after: after.length,
 		controlMs,
+		...(pullDuringWatch ? { pull: true } : {}),
 		...(freshControlAnswered !== null ? { freshControlAnswered } : {}),
 	};
+	if (
+		malformedPull ||
+		(pullDuringWatch && createdOpen === "answered" && echo === null)
+	)
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason:
+					"malformed, failed, late, or unmeasured pull evidence in the watched window",
+			},
+		};
 	if (createdOpen === "silent" || echo === true) return { cell: "no", raw };
 	if (createdOpen === "answered") return { cell: "yes", raw };
 	return {
 		cell: "inconclusive",
 		raw: {
 			...raw,
-			reason: pullDuringWatch
-				? "pull server: push silence measures nothing"
+			reason: !pullWitness
+				? "pull server: no diagnostic pull after the watched event"
 				: freshControlAnswered === false
 					? "the fresh control open was not answered in the watched span"
 					: createdOpen === null && !confirmed
@@ -2815,8 +3591,9 @@ export function classifyWatchedFilesNotice(
 /**
  * The rows the artifact keeps for one server: every row a probe reads (the
  * `initialize` pair, capability registrations, every row on the probed
- * document, and the applyEdit requests and their answers), so the committed
- * log re-classifies to the same cells, plus the first MAX_OTHER_WIRE_ROWS of
+ * document, and the applyEdit requests and their answers), plus the first
+ * MAX_REQUEST_WIRE_ROWS request and MAX_MALFORMED_WIRE_ROWS malformed rows
+ * even when they match a probe read, and the first MAX_OTHER_WIRE_ROWS of
  * the rest (rust-analyzer sends about 160 `$/progress` notifications before
  * its first publish).
  */
@@ -2855,9 +3632,40 @@ export function artifactRows(rows, uri, also = []) {
 	const kept = [];
 	let others = 0;
 	let omitted = 0;
+	let requests = 0;
+	let malformed = 0;
+	let truncated;
 	for (const row of rows) {
-		if (read(row)) kept.push(row);
-		else if (others < MAX_OTHER_WIRE_ROWS) {
+		if (truncated) {
+			omitted += 1;
+			continue;
+		}
+		if (row.kind === "request" || row.envelope === "malformed") {
+			const kind = row.kind === "request" ? "request" : "malformed";
+			const limit =
+				kind === "request" ? MAX_REQUEST_WIRE_ROWS : MAX_MALFORMED_WIRE_ROWS;
+			const used = kind === "request" ? requests : malformed;
+			if (used >= limit) {
+				truncated = kind;
+				kept.push({
+					t: row.t,
+					dir: row.dir,
+					kind: row.kind,
+					envelope: "malformed",
+					overflow: kind,
+				});
+				continue;
+			}
+			if (kind === "request") requests += 1;
+			else malformed += 1;
+			kept.push(row);
+			continue;
+		}
+		if (read(row)) {
+			kept.push(row);
+			continue;
+		}
+		if (others < MAX_OTHER_WIRE_ROWS) {
 			others += 1;
 			kept.push(row);
 		} else omitted += 1;
@@ -4910,7 +5718,7 @@ export const DECLARED = {
 	},
 	DIAGNOSTIC_REFRESH: {
 		measures:
-			"the workspace/diagnostic/refresh requests a server sent; the optional request is n/a only without pull diagnostics; an unexercised pull server or observed request does not exercise the client's repull handler",
+			"the workspace/diagnostic/refresh requests a server sent; the optional request is n/a only without pull diagnostics; an observed request conforms only with its reply and a validated pull after it",
 		observe: (raw) => ({ refreshes: raw.refreshes ?? null }),
 	},
 	SERVER_CANCELLED_RETRIGGER: {
@@ -5337,10 +6145,21 @@ export function clientRuleRows(rules, servers = {}) {
  */
 export function clientRuleCells(rules, input) {
 	const ctx = probeContext(input);
+	const truncated = (input.rows ?? []).some((r) => r.overflow !== undefined);
 	return Object.fromEntries(
 		rules
 			.filter((rule) => rule.probe !== "pending" && PROBES[rule.probe])
-			.map((rule) => [rule.id, PROBES[rule.probe](input.rows ?? [], ctx)])
+			.map((rule) =>
+				truncated
+					? [
+							rule.id,
+							{
+								cell: "inconclusive",
+								raw: { reason: "the artifact wire capture was truncated" },
+							},
+						]
+					: [rule.id, PROBES[rule.probe](input.rows ?? [], ctx)],
+			)
 			.map(([id, { cell, raw }]) => [id, { cell, raw }]),
 	);
 }
@@ -5397,7 +6216,16 @@ export function sendPlan({
 		});
 	if (burst)
 		plan.push(
-			{ method: change, version: burst.older, text: texts[0], after: [] },
+			// #6247 S3 B9: the burst's older change sends back to back with the
+			// newer one, so the driver skips its post-step pulls and refresh
+			// repulls until the burst's last change.
+			{
+				method: change,
+				version: burst.older,
+				text: texts[0],
+				after: [],
+				pullsAfter: false,
+			},
 			{
 				method: change,
 				version: burst.newer,
@@ -5589,7 +6417,13 @@ export function serverRuleRows(rules, input) {
 		const declared = deviationFor?.(rule.id);
 		let entry;
 		if (rule.probe === "pending") entry = { probe: "pending", cell: "pending" };
-		else if (interrupted) {
+		else if (rows?.some((r) => r.overflow !== undefined)) {
+			entry = {
+				probe: rule.probe,
+				cell: "inconclusive",
+				raw: { reason: "the artifact wire capture was truncated" },
+			};
+		} else if (interrupted) {
 			entry = {
 				probe: rule.probe,
 				cell: "inconclusive",
@@ -6190,6 +7024,44 @@ export function trackConnectionRequests(connection, trackSend) {
 				? rawRequest(method, params)
 				: rawRequest(method, params, token),
 		);
+}
+
+/**
+ * One pull send inside a visit's server bound: check the bound before the
+ * request and after the bounded wait, outside the request's rejection swallow,
+ * so an endless refresh drain stops once the visit's outer bound aborts it.
+ *
+ * @param {{ checkpoint: () => void, sendRequest: () => Promise<unknown>, ms: number }} input
+ */
+export async function sendPullWithinBound({ checkpoint, sendRequest, ms }) {
+	checkpoint();
+	const request = sendRequest();
+	await settleWithin(
+		request.catch(() => {}),
+		ms,
+	);
+	checkpoint();
+}
+
+/**
+ * The production pull sender: one bounded diagnostic pull through the
+ * connection, with the server-bound checkpoint before sending and after the
+ * wait.
+ *
+ * @param {{ connection: { sendRequest: (method: string, params: unknown) => Promise<unknown> },
+ *   checkpoint: () => void, ms: number }} input
+ */
+export function createBoundedPullSender({ connection, checkpoint, ms }) {
+	return async (pullUri) => {
+		await sendPullWithinBound({
+			checkpoint,
+			sendRequest: () =>
+				connection.sendRequest("textDocument/diagnostic", {
+					textDocument: { uri: pullUri },
+				}),
+			ms,
+		});
+	};
 }
 
 /**
