@@ -2857,7 +2857,6 @@ async function analysePipeline(
 		analysisReadAtMs,
 		// #5258: the footer reads the same verdict as the write's line.
 		recordedUnchecked(dispatchResult.verdict),
-		normalizeMapKey(ctx.projectRoot ?? cwd),
 	);
 	// #502: emit the write batch's FINAL diagnostic state immediately after
 	// recordDiagnostics commits it — this call site runs after format,

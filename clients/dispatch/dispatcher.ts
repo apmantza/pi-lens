@@ -1592,15 +1592,7 @@ async function runGroup(
 				diagnosticCount: 0,
 				semantic: semantic,
 			});
-			recordRunner(
-				ctx.filePath,
-				runner.id,
-				"pending",
-				0,
-				0,
-				ctx.writeIndex,
-				ctx.projectRoot,
-			);
+			recordRunner(ctx.filePath, runner.id, "pending", 0, 0, ctx.writeIndex);
 			// #4484 r2: a run still in flight has observed nothing yet.
 			inconclusiveRunnerIds.push(runner.id);
 			collectLaterRunnerIds.push(runner.id);
@@ -1753,7 +1745,6 @@ async function runGroup(
 				result.diagnostics.length,
 				duration,
 				ctx.writeIndex,
-				ctx.projectRoot,
 			);
 
 		// #4484 r2: every finding names the runner that observed it, so a

@@ -375,14 +375,6 @@ interface FileRecord {
 	};
 	hasFinalDiagnosticsSnapshot: boolean;
 	/**
-	 * Normalized project context that last wrote this record (#6401 C1.1).
-	 * `recordDiagnostics`/`recordRunner` set it when the caller names one;
-	 * `clearWidgetFile` refuses to drop a record owned by another context, so
-	 * one project's ignore verdict cannot erase another project's findings for
-	 * the same path identity. Absent for legacy/scope-less writers.
-	 */
-	ownerRoot?: string;
-	/**
 	 * #5258: why no check of this file's kind completed in the run that wrote
 	 * the snapshot (`DispatchResult.verdict`, unchecked arm). An empty snapshot
 	 * of such a file is not a clean result, so no surface reads it as one: the
@@ -1265,7 +1257,6 @@ export function recordRunner(
 	diagnosticCount: number,
 	durationMs?: number,
 	writeIndex?: number,
-	ownerRoot?: string,
 ): void {
 	const key = fileMapKey(filePath);
 	if (!runnerWriteGuard.shouldWrite(key, writeIndex)) return;
@@ -1275,7 +1266,6 @@ export function recordRunner(
 	// landing after a newer runner state (and vice versa).
 	diagnosticsWriteGuard.shouldWrite(key, writeIndex);
 	const rec = getOrCreate(filePath);
-	if (ownerRoot !== undefined) rec.ownerRoot = ownerRoot;
 	rec.runners.set(runnerId, { status, count: diagnosticCount, durationMs });
 	rec.hasFinalDiagnosticsSnapshot = false;
 	rec.touchedAt = Date.now();
@@ -1337,7 +1327,6 @@ export function recordDiagnostics(
 	// produced `diagnostics` was unchecked (`recordedUnchecked(verdict)`).
 	// Omitted by a scan that answers for the file (a workspace LSP reconcile).
 	unchecked?: { reason: string; inapplicable?: true },
-	ownerRoot?: string,
 ): boolean {
 	// Drop a write that's superseded by a later same-turn edit to this file
 	// whose pipeline finished first (same race class as #555). No cache write,
@@ -1358,7 +1347,6 @@ export function recordDiagnostics(
 	// `observedAt`) is observed now.
 	const observedTs = observedAt ?? Date.now();
 	const rec = getOrCreate(filePath, key);
-	if (ownerRoot !== undefined) rec.ownerRoot = ownerRoot;
 	// Update the unchecked fields BEFORE `commitDiagnostics` notifies listeners:
 	// the store-change listener reads this record, and an empty snapshot with an
 	// unchecked reason must publish `⚠ N unchecked`, never the intermediate
@@ -2765,18 +2753,10 @@ export function getFileDiagnosticSummaries(): FileDiagnosticSummary[] {
  * contributing footer blockers and mode=all summaries. Returns true when a
  * record was removed.
  */
-export function clearWidgetFile(filePath: string, ownerRoot?: string): boolean {
+export function clearWidgetFile(filePath: string): boolean {
 	const key = fileMapKey(filePath);
 	const rec = files.get(key);
 	if (!rec) return false;
-	// #6401 C1.1: a record written in another project context is that
-	// context's cached findings; this context's ignore verdict does not own it.
-	if (
-		ownerRoot !== undefined &&
-		rec.ownerRoot !== undefined &&
-		rec.ownerRoot !== ownerRoot
-	)
-		return false;
 	files.delete(key);
 	renderedDependencyDriftFiles.delete(rec.filePath);
 	requestRender();

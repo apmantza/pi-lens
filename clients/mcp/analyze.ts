@@ -32,6 +32,7 @@ import {
 import { detectFileKind } from "../file-kinds.js";
 import { getProjectIgnoreMatcher } from "../file-utils.js";
 import { getDiagnosticTracker } from "../diagnostic-tracker.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
 import { getLSPService } from "../lsp/capabilities.js";
 import { PathKeyedMap } from "../path-keyed-map.js";
 import {
@@ -547,22 +548,26 @@ function ignoredPathResolvesThroughSymlink(
 	for (const segment of segments) {
 		current = current === "" ? segment : path.join(current, segment);
 		try {
-			if (fs.lstatSync(current).isSymbolicLink()) return true;
-		} catch {
+			const entry = fs.lstatSync(current, { throwIfNoEntry: false });
+			if (entry?.isSymbolicLink()) return true;
+		} catch (error) {
+			recordDegradationOnce({
+				kind: "mcp-ignored-clear-symlink-walk-failed",
+				subject: absPath,
+				reason: `the ignored path's symlink check could not stat ${current}: ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			});
 			return false;
 		}
 	}
 	return false;
 }
 
-/** Drop the stored record for an ignored path in this analyze context only. */
-function clearIgnoredWidgetRecord(
-	absPath: string,
-	cwd: string,
-	ownerRoot: string,
-): void {
+/** Drop the stored record for an ignored path unless its spelling links out. */
+function clearIgnoredWidgetRecord(absPath: string, cwd: string): void {
 	if (ignoredPathResolvesThroughSymlink(absPath, cwd)) return;
-	clearWidgetFile(normalizeMapKey(absPath), ownerRoot);
+	clearWidgetFile(normalizeMapKey(absPath));
 }
 
 /**
@@ -592,9 +597,6 @@ export async function analyzeFile(
 	// `file://` URL resolves as it does for every sibling tool, never as a name
 	// under `cwd`.
 	const absPath = resolveHostToolPath(filePath, cwd);
-	// #6401 C1.1: the project context that owns records this call writes or
-	// clears; two cwds analyze the same path identity under separate policies.
-	const recordOwnerRoot = normalizeMapKey(cwd);
 	// #6401: the pi per-edit path gates ignored files at `runtime-tool-result`
 	// before dispatch. This pull surface asks the same project ignore matcher
 	// (never a second implementation) before warm-up or dispatch, and returns an
@@ -606,8 +608,7 @@ export async function analyzeFile(
 	await ignoreMatcher.ensureTrackedIndex();
 	if (ignoreMatcher.isIgnored(absPath, false)) {
 		const reason = "ignored by project ignore config";
-		if (options.record !== false)
-			clearIgnoredWidgetRecord(absPath, cwd, recordOwnerRoot);
+		if (options.record !== false) clearIgnoredWidgetRecord(absPath, cwd);
 		return {
 			filePath: absPath,
 			cwd,
@@ -688,7 +689,6 @@ export async function analyzeFile(
 				observedAt,
 				// #5258: the footer reads the same verdict the dispatch gave.
 				recordedUnchecked(result.verdict),
-				recordOwnerRoot,
 			);
 			if (result.diagnostics.length > 0) {
 				getDiagnosticTracker().trackShown(result.diagnostics);
@@ -697,7 +697,7 @@ export async function analyzeFile(
 			// #6401 F9: the dispatcher's runners called recordRunner during
 			// dispatch, after the earlier gate accepted the file; drop that
 			// stored record so an in-flight now-ignored file leaves none behind.
-			clearIgnoredWidgetRecord(absPath, cwd, recordOwnerRoot);
+			clearIgnoredWidgetRecord(absPath, cwd);
 		}
 	}
 

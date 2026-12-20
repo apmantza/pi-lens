@@ -1700,6 +1700,13 @@ export type DegradationKind =
 	 */
 	| "mcp-ignored-arguments"
 	/**
+	 * `mcp-ignored-clear-symlink-walk-failed`: #6401 C2.1: the ignored-record
+	 * symlink guard walked a path component and `lstat` failed for a reason
+	 * other than absence, so the guard fell back to clearing the record. Subject
+	 * is the ignored path; once per path per session.
+	 */
+	| "mcp-ignored-clear-symlink-walk-failed"
+	/**
 	 * `mcp-warm-socket-held`: #5986: the project's workspace socket was taken
 	 * when this MCP server started, and a connect did not prove it stale (a live
 	 * listener answered, or the dial could not tell), so this server left it to

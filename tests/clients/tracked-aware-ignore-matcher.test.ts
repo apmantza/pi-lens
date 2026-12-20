@@ -18,6 +18,10 @@ import {
 	getFileDiagnosticSummaries,
 } from "../../clients/widget-state.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
@@ -549,6 +553,46 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 		}
 	}, 30_000);
 
+	it("records a degradation when the ignored path symlink check cannot stat a component", async () => {
+		const env = setupTestEnvironment("pi-lens-6401-symlink-stat-");
+		const flags = {
+			"no-ast-grep": true,
+			"no-opengrep": true,
+			"no-typos": true,
+		};
+		try {
+			initGitRepo(env.tmpDir);
+			createTempFile(env.tmpDir, "blocker.txt", "not a directory\n");
+			const ignored = path.join(env.tmpDir, "blocker.txt", "child.py");
+			createTempFile(
+				env.tmpDir,
+				".pi-lens.json",
+				JSON.stringify({
+					ignore: ["blocker.txt/child.py"],
+					dispatch: {
+						disabledRunners: ["pyright", "ruff-lint", "mypy"],
+					},
+				}),
+			);
+			resetDegradationLedger();
+			const result = await analyzeFile(ignored, env.tmpDir, { flags });
+			expect(result.ignored).toEqual({
+				reason: "ignored by project ignore config",
+			});
+			expect(getDegradationSummary()).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						kind: "mcp-ignored-clear-symlink-walk-failed",
+						count: 1,
+					}),
+				]),
+			);
+		} finally {
+			resetDegradationLedger();
+			env.cleanup();
+		}
+	}, 30_000);
+
 	it("keeps a live target's cached blocker when an ignored directory alias points at it", async () => {
 		const env = setupTestEnvironment("pi-lens-6401-symlink-");
 		const flags = {
@@ -592,59 +636,6 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 
 			const linkResult = await analyzeFile(linkFile, env.tmpDir, { flags });
 			expect(linkResult.ignored).toEqual({
-				reason: "ignored by project ignore config",
-			});
-			expect(getFileDiagnosticSummaries()).toEqual([
-				expect.objectContaining({ filePath: target, blocking: 1 }),
-			]);
-		} finally {
-			clearWidgetState();
-			env.cleanup();
-		}
-	}, 30_000);
-
-	it("keeps an inner checkout's record when the enclosing context ignores the same path", async () => {
-		const env = setupTestEnvironment("pi-lens-6401-contexts-");
-		const flags = {
-			"no-ast-grep": true,
-			"no-opengrep": true,
-			"no-typos": true,
-		};
-		try {
-			const outer = env.tmpDir;
-			const inner = path.join(outer, "inner");
-			initGitRepo(outer);
-			createTempFile(outer, ".gitignore", "inner/tests/*.py\n");
-			commitFile(outer, ".gitignore");
-
-			fs.mkdirSync(path.join(inner, "tests"), { recursive: true });
-			initGitRepo(inner);
-			createTempFile(
-				inner,
-				".pi-lens.json",
-				JSON.stringify({
-					dispatch: {
-						disabledRunners: ["pyright", "ruff-lint", "mypy"],
-					},
-				}),
-			);
-			const target = createTempFile(
-				inner,
-				"tests/live.py",
-				"import missing_module\n\ndef test_live():\n    assert True\n",
-			);
-			commitFile(inner, ".pi-lens.json");
-			commitFile(inner, "tests/live.py");
-			clearWidgetState();
-
-			const innerResult = await analyzeFile(target, inner, { flags });
-			expect(innerResult.ignored).toBeUndefined();
-			expect(getFileDiagnosticSummaries()).toEqual([
-				expect.objectContaining({ filePath: target, blocking: 1 }),
-			]);
-
-			const outerResult = await analyzeFile(target, outer, { flags });
-			expect(outerResult.ignored).toEqual({
 				reason: "ignored by project ignore config",
 			});
 			expect(getFileDiagnosticSummaries()).toEqual([
