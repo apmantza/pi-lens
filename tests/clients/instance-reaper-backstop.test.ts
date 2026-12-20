@@ -229,10 +229,11 @@ function enumerationRow(proc: {
 	command: string;
 }): string {
 	if (isWindows) {
-		// The age column PowerShell computes: a millisecond count, or an empty
-		// field when `CreationDate` was not a usable datetime.
+		// The shared Windows projection: pid, ppid, age, rss, kernel/user CPU,
+		// start and command. The age is PowerShell's millisecond delta, or an
+		// empty field when `CreationDate` was not a usable datetime.
 		const age = proc.ageMs === undefined ? "" : String(proc.ageMs);
-		return `${proc.pid}\t${proc.parentPid}\t${age}\t${proc.command}`;
+		return `${proc.pid}\t${proc.parentPid}\t${age}\t0\t0\t0\t\t${proc.command}`;
 	}
 	const etime =
 		proc.ageMs === undefined
@@ -1173,13 +1174,13 @@ describe("#1857: cost containment", () => {
 	// declared skipped off-Windows rather than returning early from a test
 	// that would otherwise report as passing without asserting anything.
 	it.skipIf(!isWindows)(
-		"the Windows enumeration filters on image-name equality and computes age in-shell",
+		"the Windows enumeration projects the full table and computes age in-shell",
 		async () => {
 			h.state.stdout = "";
 			await sweepUntrackedOrphans(FAST);
 
 			const script = h.spawns[0]?.args.at(-1) ?? "";
-			expect(script).toContain("Name = 'node.exe'");
+			expect(script).toContain("WorkingSetSize");
 			expect(script).not.toContain("CommandLine LIKE");
 			// The age must be a delta computed on the PowerShell side.
 			// `CreationDate.Ticks` is the LOCAL-time representation, so
