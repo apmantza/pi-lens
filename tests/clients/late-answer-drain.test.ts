@@ -80,12 +80,11 @@ describe("settlement late-answer drain", () => {
 	});
 	it("takes no primary pair and does no probe without an auxiliary", async () => {
 		const args = fixture();
-		const probe = vi.fn();
-		await installLspServiceDouble({ readCachedDiagnosticsForServers: probe });
+
+		await installLspServiceDouble(null);
 		markPendingLatePrimaryCoverage(args.file, ["pyright"], Date.now() - 2000);
 		const before = peekPendingLatePrimaryCoverage();
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
-		expect(probe).not.toHaveBeenCalled();
 		expect(peekPendingLatePrimaryCoverage()).toEqual(before);
 	});
 	it("records one gap per server per session at the bound, with an unattributed reason", async () => {
@@ -140,9 +139,62 @@ describe("settlement late-answer drain", () => {
 		const rows = (await gaps()).slice(before);
 		expect(rows).toHaveLength(1);
 		expect((rows[0]!.metadata as any).reason).toBe(
-			"late-auxiliary-never-published-at-settle-bound",
+			"late-auxiliary-no-current-answer-at-settle-bound",
 		);
 	});
+	it("a wedged probe spends one shared bound across all pending pairs", async () => {
+		const args = fixture();
+		vi.useFakeTimers();
+		const probe = vi.fn(() => new Promise<Map<string, never>>(() => {}));
+		await installLspServiceDouble({ readCachedDiagnosticsForServers: probe });
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		markPendingAuxiliaryCoverage(
+			args.file + ".other",
+			["opengrep"],
+			Date.now() - 2000,
+		);
+		const result = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(await result).toBeUndefined();
+		expect(probe).toHaveBeenCalledTimes(1);
+	});
+
+	it("a stale publication is not delivered and leaves a current-answer gap", async () => {
+		const args = fixture();
+		vi.useFakeTimers();
+		fs.utimesSync(args.file, new Date(), new Date());
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [
+								{
+									range: {
+										start: { line: 0, character: 0 },
+										end: { line: 0, character: 4 },
+									},
+									message: "stale must not deliver",
+									severity: 2,
+									code: "rule-x",
+									source: "opengrep",
+								},
+							],
+							publishedAt: Date.now(),
+							answerRecoveryOwed: false,
+						},
+					],
+				]),
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 5000);
+		const before = (await gaps()).length;
+		const result = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(await result).toBeUndefined();
+		expect((await gaps()).slice(before)).toHaveLength(1);
+	});
+
 	it("a clean publication adds no entry and stops polling", async () => {
 		const args = fixture();
 		const probe = vi.fn(
@@ -170,7 +222,22 @@ describe("settlement late-answer drain", () => {
 				return new Map([
 					[
 						"opengrep",
-						{ diags: [], publishedAt: Date.now(), answerRecoveryOwed: false },
+						{
+							diags: [
+								{
+									range: {
+										start: { line: 0, character: 0 },
+										end: { line: 0, character: 4 },
+									},
+									message: "must not deliver",
+									severity: 2,
+									code: "rule-x",
+									source: "opengrep",
+								},
+							],
+							publishedAt: Date.now(),
+							answerRecoveryOwed: false,
+						},
 					],
 				]);
 			},

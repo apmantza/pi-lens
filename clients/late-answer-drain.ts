@@ -180,10 +180,14 @@ export async function collectSettledLateAnswers(args: {
 	const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
 	if (waiting.length === 0) return undefined;
 	const service = getLSPService();
-	while (waiting.length > 0 && args.isCurrent() && !args.signal?.aborted) {
+	while (waiting.length > 0) {
 		const next: PendingAuxCoverageEntry[] = [];
 		// One LSP service owns these reads and recovery sends; preserve their order.
-		for (const pair of waiting) {
+		for (const [index, pair] of waiting.entries()) {
+			if (Date.now() >= deadline) {
+				next.push(...waiting.slice(index));
+				break;
+			}
 			let probe:
 				| Awaited<ReturnType<typeof service.readCachedDiagnosticsForServers>>
 				| undefined;
@@ -201,7 +205,7 @@ export async function collectSettledLateAnswers(args: {
 					},
 				);
 			} catch {
-				/* No answer: retain the pair for the bound's coverage-gap record. */
+				// none: the failed probe retains the pair for the bound coverage-gap record.
 			}
 			if (!args.isCurrent() || args.signal?.aborted) return undefined;
 			const entry = probe?.get(pair.serverId);
@@ -213,6 +217,7 @@ export async function collectSettledLateAnswers(args: {
 				try {
 					content = fs.readFileSync(pair.filePath, "utf-8");
 				} catch {
+					// none: unreadable content stays undefined; freshness still decides delivery.
 					content = undefined;
 				}
 				return content;
@@ -241,7 +246,6 @@ export async function collectSettledLateAnswers(args: {
 				next.push(pair);
 				continue;
 			}
-			if (entry.diags.length === 0) continue;
 			const answer = drainLateAnswer({
 				pair,
 				diags: entry.diags,
@@ -273,14 +277,14 @@ export async function collectSettledLateAnswers(args: {
 				ref: false,
 			});
 		} catch {
+			// none: cancellation of the poll is the normal aborted-run transition.
 			return undefined;
 		}
 	}
-	if (!args.isCurrent() || args.signal?.aborted) return undefined;
 	for (const pair of waiting) {
 		const reason = lastUnattributed.get(pair)
 			? "late-auxiliary-unattributed-publication-at-settle-bound"
-			: "late-auxiliary-never-published-at-settle-bound";
+			: "late-auxiliary-no-current-answer-at-settle-bound";
 		emitBounded(
 			"lsp_scanner_coverage_gap",
 			`settle:${pair.serverId}`,

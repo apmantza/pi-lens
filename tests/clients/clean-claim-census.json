@@ -786,7 +786,11 @@
 			"\"append-to-last-user\"",
 			"\"context\"",
 			"\"context_with_system\"",
-			"`pi-lens-issues publish skipped: ${err instanceof Error ? err.message : String(err)}`"
+			"`pi-lens-issues publish skipped: ${err instanceof Error ? err.message : String(err)}`",
+			"\"agent_before_settle\"",
+			"\"collectSettledLateAnswers\"",
+			"\"custom_message\"",
+			"\"late-auxiliary-findings\""
 		]
 	},
 	"clients/widget-state.ts": {
@@ -1365,7 +1369,6 @@
 			"`turn_end: code quality warning report failed: ${err}`",
 			"`; suppressed by disposition: ${lateAuxSuppressedHere} finding(s)`",
 			"`turn_end: late-auxiliary probe failed: ${err}`",
-			"`turn_end: late-auxiliary recovery failed: ${err}`",
 			"\"notify-stall-replacement-unavailable\"",
 			"\"late_auxiliary_findings\"",
 			"` (${entry.blockerCount} blocker(s)${clause})`",
@@ -1600,7 +1603,6 @@
 			"\"turn-end:late-aux\"",
 			"\"turn-end:late-aux-rearm\"",
 			"\"utf-8\"",
-			"\"recoverUnattributedAnswer\"",
 			"` ${displayLateAuxPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`",
 			"`🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\\n${lines.join(\"\\n\")}`",
 			"`🕐 Late primary diagnostics (${pair.serverId} answered after its clean verdict${lateAuxSuppressedNote}):\\n${lines.join(\"\\n\")}`",
@@ -1611,8 +1613,6 @@
 			"`${pair.serverId}:${normalizedPairPath}`",
 			"\"late-auxiliary\"",
 			"\"lsp-scanner-coverage-gap\"",
-			"\"late-auxiliary-recovery-failed\"",
-			"\"recovery notify send rejected; pair settled on its re-arm path\"",
 			"\"notify-stall replacement was not available before late-coverage ceiling\"",
 			"`… and ${dropped} more`",
 			"`${label}: `",
@@ -1643,7 +1643,10 @@
 			"\"deferred-servers\"",
 			"\"notify-stall\"",
 			"\"ceiling\"",
-			"\"late-auxiliary-never-published-at-rearm-ceiling\""
+			"\"late-auxiliary-never-published-at-rearm-ceiling\"",
+			"`turn_end: late-auxiliary recovery failed: ${recovery.error}`",
+			"\"unattributed\"",
+			"\"late-auxiliary-unattributed-publication-at-rearm-ceiling\""
 		]
 	},
 	"clients/runtime-tool-result.ts": {
