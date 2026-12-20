@@ -53,6 +53,7 @@ import {
 } from "./launch.js";
 import { getRubyVersionDirNamesSync } from "./ruby-drive-dirs.js";
 import type { RootFunction } from "./server-roots.js";
+import type { ServerDeviations } from "./spec-contract.js";
 import {
 	DEFAULT_LSP_SERVER_ROLE,
 	type LspResendRecheck,
@@ -1237,6 +1238,8 @@ interface InteractiveServerSpec {
 	runtime?: "java";
 	/** #4782 unchanged-bytes re-check; see {@link LspResendRecheck}. */
 	resendRecheck?: LspResendRecheck;
+	/** #6247 L5: declared deviations from the LSP rules, read by `deviationFor`. */
+	deviations?: ServerDeviations;
 }
 
 export function createInteractiveServer(
@@ -1258,6 +1261,7 @@ export function createInteractiveServer(
 		fallbackFor: spec.fallbackFor,
 		requiresProjectRoot: spec.requiresProjectRoot,
 		executesProjectCode: spec.executesProjectCode,
+		deviations: spec.deviations,
 		...(spec.resendRecheck !== undefined && {
 			resendRecheck: spec.resendRecheck,
 		}),

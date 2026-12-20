@@ -54,6 +54,20 @@ export const RubyServer: LSPServerInfo = {
 	id: "ruby",
 	idleEviction: "unmeasured",
 	role: "language",
+	deviations: {
+		DIAGNOSTIC_REFRESH: {
+			rule: "DIAGNOSTIC_REFRESH",
+			observed:
+				"Ruby LSP 0.26.11 provides pull diagnostics (11 pulls in the capture) and sends no workspace/diagnostic/refresh",
+			measuredIn: {
+				probe: "diagnostic-refresh",
+				server: "Ruby LSP 0.26.11",
+				asOf: "2026-12-20",
+				evidence:
+					"tool-smoke runs 50539622719, 50560021636, 50617397712 and 50619295900: DIAGNOSTIC_REFRESH cell inconclusive with raw { refreshes: 0 }; 0 refresh rows in ruby.jsonl",
+			},
+		},
+	},
 	name: "Ruby LSP",
 	executesProjectCode: true,
 	extensions: KIND_EXTENSIONS["ruby"],
@@ -546,6 +560,20 @@ export const BashServer: LSPServerInfo = launchedServer({
 export const ShuckServer: LSPServerInfo = createInteractiveServer({
 	orphanProcess: { names: ["shuck"], images: ["shuck.exe"] },
 	id: "shuck",
+	deviations: {
+		DIAGNOSTIC_REFRESH: {
+			rule: "DIAGNOSTIC_REFRESH",
+			observed:
+				"shuck 0.2.13 provides pull diagnostics (11 pulls in the capture) and sends no workspace/diagnostic/refresh",
+			measuredIn: {
+				probe: "diagnostic-refresh",
+				server: "shuck 0.2.13",
+				asOf: "2026-12-20",
+				evidence:
+					"tool-smoke runs 50539622719, 50560021636, 50617397712 and 50619295900: DIAGNOSTIC_REFRESH cell inconclusive with raw { refreshes: 0 }; 0 refresh rows in shuck.jsonl",
+			},
+		},
+	},
 	name: "Shuck",
 	extensions: [".zsh"],
 	root: serverRoot("shuck"),
@@ -664,6 +692,20 @@ export const JsonServer: LSPServerInfo = launchedServer({
 	id: "json",
 	idleEviction: "transparent",
 	role: "language",
+	deviations: {
+		DIAGNOSTIC_REFRESH: {
+			rule: "DIAGNOSTIC_REFRESH",
+			observed:
+				"vscode-json-language-server provides pull diagnostics (11 pulls in the capture) and sends no workspace/diagnostic/refresh",
+			measuredIn: {
+				probe: "diagnostic-refresh",
+				server: "vscode-json-language-server (serverInfo absent)",
+				asOf: "2026-12-20",
+				evidence:
+					"tool-smoke runs 50539622719, 50560021636, 50617397712 and 50619295900: DIAGNOSTIC_REFRESH cell inconclusive with raw { refreshes: 0 }; 0 refresh rows in json.jsonl",
+			},
+		},
+	},
 	name: "VSCode JSON Language Server",
 	extensions: KIND_EXTENSIONS["json"],
 	root: serverRoot("json"),
@@ -689,6 +731,20 @@ export const HtmlServer: LSPServerInfo = launchedServer({
 	id: "html",
 	idleEviction: "transparent",
 	role: "language",
+	deviations: {
+		DIAGNOSTIC_REFRESH: {
+			rule: "DIAGNOSTIC_REFRESH",
+			observed:
+				"vscode-html-language-server provides pull diagnostics (11 pulls in the capture) and sends no workspace/diagnostic/refresh",
+			measuredIn: {
+				probe: "diagnostic-refresh",
+				server: "vscode-html-language-server (serverInfo absent)",
+				asOf: "2026-12-20",
+				evidence:
+					"tool-smoke runs 50539622719, 50560021636, 50617397712 and 50619295900: DIAGNOSTIC_REFRESH cell inconclusive with raw { refreshes: 0 }; 0 refresh rows in html.jsonl",
+			},
+		},
+	},
 	name: "VSCode HTML Language Server",
 	extensions: KIND_EXTENSIONS["html"],
 	root: serverRoot("html"),
@@ -859,6 +915,20 @@ export const CssServer: LSPServerInfo = launchedServer({
 	id: "css",
 	idleEviction: "transparent",
 	role: "language",
+	deviations: {
+		DIAGNOSTIC_REFRESH: {
+			rule: "DIAGNOSTIC_REFRESH",
+			observed:
+				"vscode-css-language-server provides pull diagnostics (11 pulls in the capture) and sends no workspace/diagnostic/refresh",
+			measuredIn: {
+				probe: "diagnostic-refresh",
+				server: "vscode-css-language-server (serverInfo absent)",
+				asOf: "2026-12-20",
+				evidence:
+					"tool-smoke runs 50539622719, 50560021636, 50617397712 and 50619295900: DIAGNOSTIC_REFRESH cell inconclusive with raw { refreshes: 0 }; 0 refresh rows in css.jsonl",
+			},
+		},
+	},
 	name: "CSS Language Server",
 	extensions: KIND_EXTENSIONS["css"],
 	root: serverRoot("css"),

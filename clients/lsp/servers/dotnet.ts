@@ -178,6 +178,20 @@ export const CSharpServer: LSPServerInfo = launchedServer({
 	id: "csharp",
 	idleEviction: "unmeasured",
 	role: "language",
+	deviations: {
+		DIAGNOSTIC_REFRESH: {
+			rule: "DIAGNOSTIC_REFRESH",
+			observed:
+				"csharp-ls 0.30.0.0 provides pull diagnostics (14 pulls in the capture) and sends no workspace/diagnostic/refresh",
+			measuredIn: {
+				probe: "diagnostic-refresh",
+				server: "csharp-ls 0.30.0.0",
+				asOf: "2026-12-20",
+				evidence:
+					"tool-smoke runs 50539622719, 50560021636, 50617397712 and 50619295900: DIAGNOSTIC_REFRESH cell inconclusive with raw { refreshes: 0 }; 0 refresh rows in csharp.jsonl",
+			},
+		},
+	},
 	// Documented (#3750): csharp-ls needs a solution or project.
 	requiresProjectRoot: true,
 	// Measured (#4806): with none below its cwd csharp-ls aborts the process.

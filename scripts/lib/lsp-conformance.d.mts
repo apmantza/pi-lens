@@ -220,6 +220,8 @@ export interface ProbeContext {
 	watchedControlUri?: string;
 	/** #6279 slice 3: the document the client itself opened. */
 	clientUri?: string;
+	/** #6247 S5: the server's declared deviation for the rule being probed. */
+	declared?: { rule?: string } | undefined;
 }
 
 export function relativizeUri(
@@ -378,7 +380,10 @@ export function classifyPullRelatedDocuments(
 	rows: WireRow[],
 	ctx: ProbeContext,
 ): CellResult;
-export function classifyDiagnosticRefresh(rows: WireRow[]): CellResult;
+export function classifyDiagnosticRefresh(
+	rows: WireRow[],
+	ctx?: ProbeContext,
+): CellResult;
 export function classifyServerCancelledRetrigger(
 	rows: WireRow[],
 	ctx: ProbeContext,

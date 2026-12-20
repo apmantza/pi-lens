@@ -1316,6 +1316,41 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		expect(new Set(Object.keys(PROBES))).toEqual(named);
 	});
 
+	it("declares the measured DIAGNOSTIC_REFRESH deviation on the zero-refresh pull servers", () => {
+		assertNonEmptyScan(
+			"LSP servers checked for DIAGNOSTIC_REFRESH",
+			LSP_SERVERS.length,
+			30,
+		);
+		const declared = LSP_SERVERS.filter(
+			(server) => deviationFor(server, "DIAGNOSTIC_REFRESH") !== undefined,
+		)
+			.map((server) => server.id)
+			.sort();
+		expect(declared).toEqual([
+			"csharp",
+			"css",
+			"deno",
+			"html",
+			"json",
+			"ruby",
+			"shuck",
+		]);
+		for (const server of LSP_SERVERS) {
+			const deviation = deviationFor(server, "DIAGNOSTIC_REFRESH");
+			if (!deviation) continue;
+			expect(deviation.rule, server.id).toBe("DIAGNOSTIC_REFRESH");
+			expect(deviation.measuredIn.probe, server.id).toBe(
+				ruleProbeKey("DIAGNOSTIC_REFRESH"),
+			);
+			expect(deviation.measuredIn.probe, server.id).not.toBe("pending");
+			expect(deviation.measuredIn.asOf, server.id).toBe("2026-12-20");
+			expect(deviation.measuredIn.evidence, server.id).toMatch(/50617397712/);
+			expect(deviation.measuredIn.evidence, server.id).toMatch(/50619295900/);
+			expect(deviation.observed, server.id).toMatch(/refresh/);
+		}
+	});
+
 	it("files a declared deviation beside its own rule only", () => {
 		const server: { deviations: ServerDeviations } = {
 			deviations: {
@@ -1423,10 +1458,10 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 18 so earlier S3 evidence is never carried forward", () => {
-		expect(MATRIX_SCHEMA).toBe(18);
+	it("bumps the schema to 19 so earlier inconclusive refresh evidence is not carried forward", () => {
+		expect(MATRIX_SCHEMA).toBe(19);
 		const today = night("yes");
-		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17])
+		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17, 18])
 			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
@@ -8949,6 +8984,88 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			cell: "inconclusive",
 			raw: { refreshes: 1, replied: 0, missingReply: 1 },
 		});
+	});
+
+	it("judges a zero-refresh pull server as no from its declared DIAGNOSTIC_REFRESH deviation", () => {
+		const deviation: NonNullable<ServerDeviations["DIAGNOSTIC_REFRESH"]> = {
+			rule: "DIAGNOSTIC_REFRESH",
+			observed: "sends no workspace/diagnostic/refresh",
+			measuredIn: {
+				probe: "diagnostic-refresh",
+				server: "probe-fixture 1.0",
+				asOf: "2026-12-20",
+				evidence: "synthetic wire rows",
+			},
+		};
+		const rows: WireRow[] = [
+			...wireInitialize(),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1),
+		];
+		expect(classifyDiagnosticRefresh(rows)).toMatchObject({
+			cell: "inconclusive",
+			raw: { refreshes: 0 },
+		});
+		const judged = classifyDiagnosticRefresh(rows, { declared: deviation });
+		expect(judged).toMatchObject({ cell: "no", raw: { refreshes: 0 } });
+		expect(judged.raw?.reason).toMatch(/DIAGNOSTIC_REFRESH/);
+		const server = { deviations: { DIAGNOSTIC_REFRESH: deviation } };
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: DOC,
+			deviationFor: (id) => deviationFor(server, id as never),
+		}).DIAGNOSTIC_REFRESH;
+		expect(row).toMatchObject({ cell: "no", declared: deviation });
+	});
+
+	it("keeps a zero-refresh pull server inconclusive for a declaration on another rule", () => {
+		const rows: WireRow[] = [
+			...wireInitialize(),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1),
+		];
+		const wrong = {
+			rule: "PUBLISH_VERSION",
+			observed: "sends no workspace/diagnostic/refresh",
+			measuredIn: {
+				probe: "publish-version",
+				server: "probe-fixture 1.0",
+				asOf: "2026-12-20",
+				evidence: "synthetic wire rows",
+			},
+		};
+		expect(
+			classifyDiagnosticRefresh(rows, { declared: wrong as never }).cell,
+		).toBe("inconclusive");
+	});
+
+	it("keeps a non-pull server n/a and an observed refresh inconclusive under a declared deviation", () => {
+		const deviation: NonNullable<ServerDeviations["DIAGNOSTIC_REFRESH"]> = {
+			rule: "DIAGNOSTIC_REFRESH",
+			observed: "sends no workspace/diagnostic/refresh",
+			measuredIn: {
+				probe: "diagnostic-refresh",
+				server: "probe-fixture 1.0",
+				asOf: "2026-12-20",
+				evidence: "synthetic wire rows",
+			},
+		};
+		const push: WireRow[] = wireInitialize({ textDocumentSync: 2 });
+		expect(
+			classifyDiagnosticRefresh(push, { declared: deviation }),
+		).toMatchObject({
+			cell: "n/a",
+			raw: { refreshes: 0 },
+		});
+		const observed: WireRow[] = [
+			...wireInitialize(),
+			wireRefresh(10, 1),
+			wirePullReq(20, 2),
+			wirePullFull(21, 2),
+		];
+		expect(
+			classifyDiagnosticRefresh(observed, { declared: deviation }).cell,
+		).toBe("inconclusive");
 	});
 
 	it("requires a validated refresh repull after the client reply (C1/C4)", () => {
