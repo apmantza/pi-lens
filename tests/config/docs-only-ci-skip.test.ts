@@ -85,6 +85,8 @@ function evaluate(rawExpression: string, ctx: Ctx): boolean {
 		// step runs the same script, so it is the `changes` verdict of the diff.
 		if (token === "steps.scope.outputs.install")
 			return ctx.changes.install ?? "";
+		if (token === "steps.scope.outputs.hotpath")
+			return ctx.changes.hotpath ?? "";
 		throw new Error(`unsupported context in if: ${token}`);
 	};
 	function primary(): string | boolean {
@@ -454,12 +456,18 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			["a test-only diff", ["tests/clients/foo.test.ts"]],
 		])("reports and installs nothing on %s", (_label, files) => {
 			const { job, legs } = run("pull_request", files);
+			const hotpath =
+				simulate("pull_request", files).changes.hotpath === "true";
 			expect(job).toBe("success");
 			for (const os of ["ubuntu-latest", "windows-latest", "macos-latest"]) {
 				const names = legs[os].filter(
 					(name: string) => !name.startsWith("actions/"),
 				);
-				expect(names, os).toEqual([CLASSIFY, NOOP]);
+				expect(names, os).toEqual(
+					os === "macos-latest" && hotpath
+						? [CLASSIFY, NOOP, "POSIX case-insensitive anchors (APFS)"]
+						: [CLASSIFY, NOOP],
+				);
 			}
 		});
 
@@ -472,12 +480,15 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			[".github/workflows/ci.yml"],
 		])("runs every install step on a pull request that changes %s", (file) => {
 			const { legs } = run("pull_request", [file]);
-			// The no-op line and the macOS-only APFS step with its evaluated floor
-			// (#4518) are the three steps a pull request never runs; the APFS pair
-			// is a non-pull_request pair (#5112), so all three legs run the same.
+			const hotpath =
+				simulate("pull_request", [file]).changes.hotpath === "true";
+			// The no-op line is skipped; the macOS APFS floor is a non-PR gate, and
+			// its anchors step runs on a PR only when hot-path paths changed (#6412).
 			for (const os of ["ubuntu-latest", "windows-latest", "macos-latest"]) {
 				expect(legs[os], os).not.toContain(NOOP);
-				expect(legs[os], os).toHaveLength(total - 3);
+				expect(legs[os], os).toHaveLength(
+					os === "macos-latest" && hotpath ? total - 2 : total - 3,
+				);
 			}
 		});
 

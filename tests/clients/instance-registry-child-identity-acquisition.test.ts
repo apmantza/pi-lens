@@ -14,6 +14,7 @@ import {
 import { recordOwnedChild } from "../../clients/held-children.js";
 import { getLatencyLogPath } from "../../clients/latency-logger.js";
 import { flushAllNdjsonWriters } from "../../clients/ndjson-logger.js";
+import { waitFor } from "./interleaving-kit.js";
 import { cimRow } from "../support/cim-row.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { setPlatform } from "../support/platform-stub.js";
@@ -360,5 +361,86 @@ describe.each([
 				(group) => group.kind === "instance-registry-registration-superseded",
 			),
 		).toBeUndefined();
+	});
+});
+
+// #6412: session registration writes asynchronously after its own identity
+// query. A child row queued while that write is still in flight must wait its
+// turn on the mutation tail, not be dropped because the file is not on disk
+// yet (macOS, where the identity read spawns `ps`).
+describe("#6412 macOS in-flight registration", () => {
+	it("records an owned child queued before the host entry lands on disk", async () => {
+		const freshDir = path.join(dir, "in-flight");
+		fs.mkdirSync(freshDir, { recursive: true });
+		process.env.PI_LENS_HOME = freshDir;
+		__resetProcessSnapshotForTests();
+		h.spawns.length = 0;
+		setPlatform("darwin");
+		const corpus = fs
+			.readFileSync(
+				new URL(
+					"../fixtures/process-snapshot/macos-ps/darwin-ps-raw.txt",
+					import.meta.url,
+				),
+				"utf8",
+			)
+			.split(/\r?\n/)
+			.filter((line) => line.trim())
+			.slice(0, 2)
+			.map((line) => {
+				const match =
+					/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+\d+:\d+:\d+\s+\d+)\s+(.*)$/.exec(
+						line,
+					);
+				if (!match) throw new Error(`unparsed fixture line: ${line}`);
+				return { lstart: match[5] ?? "", command: match[6] ?? "" };
+			});
+		const selfRow = corpus[0]!;
+		const childRow = corpus[1]!;
+		let releaseSelf: (() => void) | undefined;
+		h.handler = (_command, args) => {
+			const pid = Number(args[1]);
+			if (args[0] === "-p" && pid === process.pid) {
+				const child = makeChild(
+					`  ${process.pid} ${selfRow.lstart} ${selfRow.command}\n`,
+					true,
+				);
+				releaseSelf = child.close;
+				return child;
+			}
+			if (args[0] === "-p" && pid === 4242) {
+				return makeChild(`  4242 ${childRow.lstart} ${childRow.command}\n`);
+			}
+			return makeChild("");
+		};
+		const registration = registerInstance("/proj");
+		await waitFor(
+			() => releaseSelf,
+			(value): value is () => void => value !== undefined,
+			{ yieldControl: () => new Promise<void>((r) => setImmediate(r)) },
+		);
+		// The host entry is not on disk yet: the registration write is still
+		// waiting on its own `ps` identity query.
+		expect(fs.existsSync(path.join(freshDir, "instances.json"))).toBe(false);
+		const write = recordOwnedChild({
+			pid: 4242,
+			serverId: "safe-spawn:real-harness-runner-5703",
+			command: "node",
+			spawnedAtMs: Date.now(),
+		});
+		releaseSelf?.();
+		await registration;
+		await write;
+		await _settleRegistryMutationsForTests();
+		const children =
+			(await readInstanceRegistry()).find((e) => e.pid === process.pid)
+				?.lspChildren ?? [];
+		expect(
+			children.some(
+				(c) =>
+					c.pid === 4242 &&
+					c.serverId === "safe-spawn:real-harness-runner-5703",
+			),
+		).toBe(true);
 	});
 });

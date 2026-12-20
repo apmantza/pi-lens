@@ -990,10 +990,6 @@ function queueChildRow(
 	missingHost: MissingHostEntry,
 ): Promise<void> {
 	if (!isInstanceRegistryEnabled()) return Promise.resolve();
-	if (missingHost === "drop" && !registryFileExists()) {
-		noteDroppedOwnedRow();
-		return Promise.resolve();
-	}
 	const generation = registrationGeneration().capture();
 	return acquireChildStart(entry).then((childStart) =>
 		queueRegistryMutation(() =>
