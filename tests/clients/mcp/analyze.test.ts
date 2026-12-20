@@ -340,6 +340,35 @@ describe("analyzeFile", () => {
 		expect(getFileDiagnosticSummaries()).toEqual([]);
 	});
 
+	it("does not record an in-flight analysis when the file becomes ignored before it returns", async () => {
+		let releaseDispatch: (() => void) | undefined;
+		const dispatchStarted = new Promise<void>((resolve) => {
+			vi.mocked(dispatchForFile).mockImplementation(async () => {
+				resolve();
+				await new Promise<void>((release) => {
+					releaseDispatch = release;
+				});
+				return {
+					...emptyResult,
+					diagnostics: [blockingDiagnostic],
+					blockers: [blockingDiagnostic],
+					hasBlockers: true,
+				};
+			});
+		});
+		const inFlight = analyzeFile(tsFile, tmpDir);
+		await dispatchStarted;
+
+		fs.writeFileSync(
+			path.join(tmpDir, ".pi-lens.json"),
+			JSON.stringify({ ignore: ["app.ts"] }),
+		);
+		releaseDispatch?.();
+		await inFlight;
+
+		expect(getFileDiagnosticSummaries()).toEqual([]);
+	});
+
 	it("attaches the latency report appended during this dispatch", async () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 

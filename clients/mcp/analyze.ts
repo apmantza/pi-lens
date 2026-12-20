@@ -620,25 +620,31 @@ export async function analyzeFile(
 	const durationMs = Date.now() - start;
 
 	if (options.record !== false) {
-		// Mirror pipeline.ts's recording so pilens_diagnostics (mode=all) and
-		// pilens_health see what this analysis found. #3160 F1: `absPath` here
-		// is derived raw from the agent-supplied `file` arg (path.resolve above)
-		// — unlike pipeline.ts, which always records ctx.filePath, already
-		// canonicalized to on-disk casing by createDispatchContext (#2016/
-		// #3098). Normalize before recording so a mis-cased analyze call lands
-		// under the SAME widget-state key a canonical per-edit write already
-		// uses, instead of an orphaned key no reader (raw or normalized) can
-		// reach.
-		recordDiagnostics(
-			normalizeMapKey(absPath),
-			result.diagnostics,
-			undefined,
-			observedAt,
-			// #5258: the footer reads the same verdict the dispatch gave.
-			recordedUnchecked(result.verdict),
-		);
-		if (result.diagnostics.length > 0) {
-			getDiagnosticTracker().trackShown(result.diagnostics);
+		// #6401: the gate answer can go stale while dispatch runs (an ignore
+		// config write can land mid-flight), so re-ask the matcher owner right
+		// before recording: a file ignored now must not gain a stored record.
+		const recordIgnoreMatcher = getProjectIgnoreMatcher(cwd);
+		if (!recordIgnoreMatcher.isIgnored(absPath, false)) {
+			// Mirror pipeline.ts's recording so pilens_diagnostics (mode=all) and
+			// pilens_health see what this analysis found. #3160 F1: `absPath` here
+			// is derived raw from the agent-supplied `file` arg (path.resolve above)
+			// — unlike pipeline.ts, which always records ctx.filePath, already
+			// canonicalized to on-disk casing by createDispatchContext (#2016/
+			// #3098). Normalize before recording so a mis-cased analyze call lands
+			// under the SAME widget-state key a canonical per-edit write already
+			// uses, instead of an orphaned key no reader (raw or normalized) can
+			// reach.
+			recordDiagnostics(
+				normalizeMapKey(absPath),
+				result.diagnostics,
+				undefined,
+				observedAt,
+				// #5258: the footer reads the same verdict the dispatch gave.
+				recordedUnchecked(result.verdict),
+			);
+			if (result.diagnostics.length > 0) {
+				getDiagnosticTracker().trackShown(result.diagnostics);
+			}
 		}
 	}
 
