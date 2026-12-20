@@ -1548,10 +1548,11 @@ jobs:
 
       # #6358 slice 5: macOS is the only real POSIX ps runtime in CI. When the
       # diff touches the shared process-scan/snapshot/sampler owners, upload the
-      # exact ps invocation's raw output so a committed corpus can replace the
-      # pending fixture, and run the parser/owner-tag suites plus a native probe
-      # through the production snapshot and sampler paths. This step is gating
-      # when it runs: a macOS failure is a real red.
+      # exact ps invocation's raw output (the committed fixture under
+      # tests/fixtures/process-snapshot/macos-ps comes from this upload), and
+      # run the parser/owner-tag suites plus a native probe through the
+      # production snapshot and sampler paths. This step is gating when it
+      # runs: a macOS failure is a real red.
       - name: POSIX process snapshot proof (macOS)
         if: matrix.os == 'macos-latest' && steps.scope.outputs.posix == 'true'
         shell: bash
@@ -1567,58 +1568,67 @@ jobs:
           import { execFileSync } from "node:child_process";
           import { writeFileSync } from "node:fs";
           import { buildProcessQuery } from "./scripts/lib/process-scan.mjs";
-          const outDir = process.env.OUT;
-          const fields = ["pid", "ppid", "rssBytes", "cpuTimeMs", "startedAt", "command"];
-          const query = buildProcessQuery(fields);
-          const raw = execFileSync(query.command, query.args, {
-            encoding: "utf8",
-            env: query.env ?? process.env,
-            maxBuffer: 32 * 1024 * 1024,
-          });
-          writeFileSync(`${outDir}/darwin-ps-raw.txt`, raw);
-          writeFileSync(
-            `${outDir}/darwin-ps-invocation.json`,
-            JSON.stringify({ platform: process.platform, command: query.command, args: query.args, fields }, null, 2) + "\n",
-          );
-          const { queryProcessTable, queryProcessIdentities } = await import("./clients/process-snapshot.js");
-          const table = await queryProcessTable(
-            { fields: ["pid", "ppid", "rssBytes", "cpuTimeMs", "startedAt", "command"] },
-            { timeoutMs: 5_000, purpose: "identity" },
-          );
-          if (table.status !== "ok" || !table.complete) {
-            throw new Error(`production snapshot query failed: ${table.status} complete=${table.complete}`);
+          // The snapshot owner unrefs its child, pipes and timeout timer so a
+          // settled one-shot pi can exit (#1155). This probe has no other
+          // handle, so it holds its own loop open while awaiting the queries;
+          // without it Node exits 13 with an unsettled top-level await.
+          const keepAlive = setInterval(() => {}, 60_000);
+          try {
+            const outDir = process.env.OUT;
+            const fields = ["pid", "ppid", "rssBytes", "cpuTimeMs", "startedAt", "command"];
+            const query = buildProcessQuery(fields);
+            const raw = execFileSync(query.command, query.args, {
+              encoding: "utf8",
+              env: query.env ?? process.env,
+              maxBuffer: 32 * 1024 * 1024,
+            });
+            writeFileSync(`${outDir}/darwin-ps-raw.txt`, raw);
+            writeFileSync(
+              `${outDir}/darwin-ps-invocation.json`,
+              JSON.stringify({ platform: process.platform, command: query.command, args: query.args, fields }, null, 2) + "\n",
+            );
+            const { queryProcessTable, queryProcessIdentities } = await import("./clients/process-snapshot.js");
+            const table = await queryProcessTable(
+              { fields: ["pid", "ppid", "rssBytes", "cpuTimeMs", "startedAt", "command"] },
+              { timeoutMs: 5_000, purpose: "identity" },
+            );
+            if (table.status !== "ok" || !table.complete) {
+              throw new Error(`production snapshot query failed: ${table.status} complete=${table.complete}`);
+            }
+            const self = table.rows.find((row) => row.pid === process.pid);
+            if (
+              !self ||
+              !Number.isFinite(self.rssBytes) ||
+              (self.rssBytes ?? 0) <= 0 ||
+              !Number.isFinite(self.cpuTimeMs) ||
+              (self.cpuTimeMs ?? -1) < 0 ||
+              typeof self.startedAt !== "string" ||
+              self.startedAt.length === 0
+            ) {
+              throw new Error(`production snapshot row for self missing usage fields: ${JSON.stringify(self)}`);
+            }
+            const identity = await queryProcessIdentities([process.pid], { timeoutMs: 5_000 });
+            if (identity.status !== "ok" || !identity.complete) {
+              throw new Error(`identity query failed: ${identity.status} complete=${identity.complete}`);
+            }
+            const start = identity.identities.get(process.pid)?.start;
+            if (!start) throw new Error("identity query returned no start for self");
+            const { sampleProcesses, __resetCpuHistoryForTests } = await import("./clients/resource-sampler.js");
+            __resetCpuHistoryForTests();
+            const usage = await sampleProcesses([process.pid]);
+            const selfUsage = usage?.get(process.pid);
+            if (!selfUsage || !(selfUsage.rssBytes > 0)) {
+              throw new Error(`production sampler returned no usage for self: ${JSON.stringify(selfUsage)}`);
+            }
+            console.log(JSON.stringify({
+              platform: process.platform,
+              psArgs: query.args,
+              self: { pid: self.pid, rssBytes: self.rssBytes, cpuTimeMs: self.cpuTimeMs, startedAt: self.startedAt, start },
+              usage: selfUsage,
+            }));
+          } finally {
+            clearInterval(keepAlive);
           }
-          const self = table.rows.find((row) => row.pid === process.pid);
-          if (
-            !self ||
-            !Number.isFinite(self.rssBytes) ||
-            (self.rssBytes ?? 0) <= 0 ||
-            !Number.isFinite(self.cpuTimeMs) ||
-            (self.cpuTimeMs ?? -1) < 0 ||
-            typeof self.startedAt !== "string" ||
-            self.startedAt.length === 0
-          ) {
-            throw new Error(`production snapshot row for self missing usage fields: ${JSON.stringify(self)}`);
-          }
-          const identity = await queryProcessIdentities([process.pid], { timeoutMs: 5_000 });
-          if (identity.status !== "ok" || !identity.complete) {
-            throw new Error(`identity query failed: ${identity.status} complete=${identity.complete}`);
-          }
-          const start = identity.identities.get(process.pid)?.start;
-          if (!start) throw new Error("identity query returned no start for self");
-          const { sampleProcesses, __resetCpuHistoryForTests } = await import("./clients/resource-sampler.js");
-          __resetCpuHistoryForTests();
-          const usage = await sampleProcesses([process.pid]);
-          const selfUsage = usage?.get(process.pid);
-          if (!selfUsage || !(selfUsage.rssBytes > 0)) {
-            throw new Error(`production sampler returned no usage for self: ${JSON.stringify(selfUsage)}`);
-          }
-          console.log(JSON.stringify({
-            platform: process.platform,
-            psArgs: query.args,
-            self: { pid: self.pid, rssBytes: self.rssBytes, cpuTimeMs: self.cpuTimeMs, startedAt: self.startedAt, start },
-            usage: selfUsage,
-          }));
           NODE
           node_modules/.bin/vitest run tests/scripts/process-scan.test.ts tests/clients/instance-reaper-posix-ps.test.ts tests/clients/process-snapshot-owner-tags.test.ts --configLoader runner
 

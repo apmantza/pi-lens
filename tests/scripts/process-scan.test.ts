@@ -649,6 +649,65 @@ describe("parseProcessTable: the extended projections (#2443)", () => {
 	});
 });
 
+describe("the recorded macOS ps corpus (#6358 slice 5)", () => {
+	const invocation = JSON.parse(
+		fs.readFileSync(
+			new URL(
+				"../fixtures/process-snapshot/macos-ps/darwin-ps-invocation.json",
+				import.meta.url,
+			),
+			"utf8",
+		),
+	) as {
+		platform: string;
+		command: string;
+		args: string[];
+		fields: Parameters<typeof buildProcessQuery>[0];
+	};
+	const raw = fs.readFileSync(
+		new URL(
+			"../fixtures/process-snapshot/macos-ps/darwin-ps-raw.txt",
+			import.meta.url,
+		),
+		"utf8",
+	);
+
+	it("matches the darwin ps invocation and parses every row with complete usage fields", () => {
+		const query = withPlatform("darwin", () =>
+			buildProcessQuery(invocation.fields),
+		);
+		expect(invocation.platform).toBe("darwin");
+		expect(query.command).toBe(invocation.command);
+		expect(query.args).toEqual(invocation.args);
+		expect(query.fields).toEqual(invocation.fields);
+		const parsed = parseProcessTableWithCompleteness(
+			raw,
+			query.tabSeparated,
+			query.fields,
+		);
+		expect(parsed.malformed).toBe(0);
+		expect(parsed.duplicates).toBe(0);
+		expect(parsed.rows).toHaveLength(460);
+		for (const row of parsed.rows) {
+			expect(Number.isFinite(row.rssBytes), `pid ${row.pid} rss`).toBe(true);
+			expect(row.rssBytes).toBeGreaterThan(0);
+			expect(Number.isFinite(row.cpuTimeMs), `pid ${row.pid} time`).toBe(true);
+			expect(row.cpuTimeMs).toBeGreaterThanOrEqual(0);
+			expect(row.startedAt, `pid ${row.pid} startedAt`).toMatch(
+				/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/,
+			);
+		}
+		expect(parsed.rows.find((row) => row.pid === 1)).toEqual({
+			pid: 1,
+			ppid: 0,
+			command: "/sbin/launchd",
+			rssBytes: 17552 * 1024,
+			cpuTimeMs: 5900,
+			startedAt: "2026-12-20T08:35:19.000Z",
+		});
+	});
+});
+
 describe("parseProcessTable", () => {
 	it("parses the Windows CIM tab-joined layout, command lines with tabs included", () => {
 		const rows = parseProcessTable(
