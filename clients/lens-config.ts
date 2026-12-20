@@ -128,8 +128,8 @@ export interface PiLensGlobalConfig {
 		/** Draw nothing while no error, warning or unchecked file is outstanding. */
 		hideWhenClean?: boolean;
 		/**
-		 * Retire a footer row at the first turn boundary more than this many
-		 * turns after the file's last evidence, when the row holds no finding,
+		 * Retire a footer row after this many full untouched turns, and only
+		 * once the file's last check completed and the row holds no finding,
 		 * unchecked notice, or formatter failure. A whole number; `0` (default)
 		 * keeps rows until a newer check replaces them.
 		 */

@@ -4214,10 +4214,15 @@ function activateExtension(hostPi: ExtensionAPI) {
 			repaintLspStatus?.();
 
 			// widget.autoClearTurns: one turn boundary passed. Age out footer rows
-			// untouched for more than N turns that hold no finding, unchecked
-			// notice, or formatter failure. Runs after the turn-end settles so this
-			// turn's folds and retirements are what gets aged.
-			advanceWidgetTurn(widgetAutoClearTurns);
+			// that hold no finding, unchecked notice, formatter failure, or pending
+			// evidence for N full untouched turns. Runs after the turn-end settles
+			// so this turn's folds and retirements are what gets aged. Only the
+			// coordinator session's turns advance the shared counter: a concurrent
+			// secondary's turn_end (#473) must not age the primary's rows, and a
+			// turn with no session id of its own is the coordinator's (#3613).
+			if (runtime.isCoordinatorSession(getStableSessionId(ctx))) {
+				advanceWidgetTurn(widgetAutoClearTurns);
+			}
 
 			// #190: persist this session's settled widget diagnostics so a later
 			// resume (`pi --session <id>`) can rehydrate them. Only when pi gave us

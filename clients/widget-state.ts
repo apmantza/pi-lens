@@ -533,15 +533,18 @@ function maybePruneInactiveFileRecords(): void {
 
 /**
  * What keeps a record in the store across a turn boundary: anything the footer
- * still has to say about the file. Any stored row (a finding, an advisory, a
- * retained-suppressed chip), an explicit unchecked notice (#5258), or a failed
- * formatter. A row with none of these is history, not a signal, and deleting
- * it is what idle eviction already does to the same record (`hasLiveDiagnostic`
- * plus its findings). Findings in particular never leave: the commit gate's
- * sweep reads them from this store (`getWidgetBlockingFilesForSweep`).
+ * still has to say about the file. An UNFINISHED record is signal (#6414 R1):
+ * deleting a runner-pending or stale-swept record flips the footer from
+ * pending/unverified to idle and clean, a verdict no check earned - only a
+ * completed check's quiet result is history, not a signal. The rest: any
+ * stored row (a finding, an advisory, a retained-suppressed chip), an explicit
+ * unchecked notice (#5258), or a failed formatter. Findings in particular
+ * never leave: the commit gate's sweep reads them from this store
+ * (`getWidgetBlockingFilesForSweep`).
  */
 function holdsAutoClearSignal(rec: FileRecord): boolean {
 	return (
+		!rec.hasFinalDiagnosticsSnapshot ||
 		rec.allDiagnostics.length > 0 ||
 		rec.uncheckedReason !== undefined ||
 		hasFailedFormatter(rec)
@@ -552,10 +555,11 @@ function holdsAutoClearSignal(rec: FileRecord): boolean {
  * One host turn boundary passed: advance the widget's turn counter and, when
  * `autoClearTurns` (`widget.autoClearTurns`, supplied by the caller — the store
  * stays config-free, like `renderWidget`'s `hideWhenClean` option) is positive,
- * retire records that hold no signal and were last touched more than
- * `autoClearTurns` turns ago. A record written during turn T therefore survives
- * the boundary closing T and leaves at the first later boundary with no new
- * evidence — `1` means "gone one full untouched turn after the touch".
+ * retire records that hold no signal after `autoClearTurns` full untouched
+ * turns. A record written during turn T therefore survives the boundary closing
+ * T and leaves at the first later boundary with no new evidence - `1` means
+ * "gone one full untouched turn after the touch". Only a completed check's
+ * quiet result expires: an unfinished record holds signal (#6414 R1).
  * `0` (unset) keeps today's behavior: rows stay until a newer check replaces
  * them, the stale sweep sheds them, or idle eviction drops them. Returns the
  * number of records retired.

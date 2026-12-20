@@ -188,9 +188,10 @@ describe("turn-based auto-clear (widget.autoClearTurns)", () => {
 	// The row's clock is the widget turn counter, not wall time: a record
 	// written during turn T survives the boundary that closes T and leaves at
 	// the first later boundary with no new evidence. A row that still has
-	// something to say - a stored row, an unchecked notice, a formatter
-	// failure - is never cleared: the footer keeps reporting it, and the
-	// commit gate's sweep reads blockers from this store.
+	// something to say - unfinished evidence (#6414 R1), a stored row, an
+	// unchecked notice, a formatter failure - is never cleared: the footer
+	// keeps reporting it, and the commit gate's sweep reads blockers from this
+	// store. Only a completed check's quiet result expires.
 	const cleanRow = (filePath: string) => recordDiagnostics(filePath, []);
 	const filePaths = () =>
 		__testing.getWidgetStateSnapshot().files.map((file) => file.filePath);
@@ -229,20 +230,69 @@ describe("turn-based auto-clear (widget.autoClearTurns)", () => {
 		expect(filePaths()).toContain("/repo/hint.ts");
 	});
 
-	it("keeps an unchecked notice and a failed formatter", () => {
+	it("keeps an unchecked notice and a failed formatter on finished rows", () => {
 		recordDiagnostics("/repo/open.ts", [], undefined, undefined, {
 			reason: "no primary checker",
 		});
+		cleanRow("/repo/fmt.ts"); // final, so the failure clause is what keeps it
 		recordFormatter("/repo/fmt.ts", "prettier", false, false);
 		for (let turn = 0; turn < 4; turn += 1) advanceWidgetTurn(1);
 		expect(filePaths()).toContain("/repo/open.ts");
 		expect(filePaths()).toContain("/repo/fmt.ts");
 	});
 
-	it("clears a changed-formatter row: history, not signal", () => {
-		recordFormatter("/repo/fmt.ts", "prettier", true, true);
+	// #6414 R1: deleting an unfinished record flips the footer from pending or
+	// unverified to idle and clean, a verdict no check earned.
+	it("keeps an unfinished row: a runner-pending write survives any boundaries", () => {
+		cleanRow("/repo/a.ts"); // completed quiet row at turn 0
+		advanceWidgetTurn(1);
+		recordRunner("/repo/a.ts", "eslint", "running", 0); // pending again
+		for (let turn = 0; turn < 5; turn += 1) advanceWidgetTurn(1);
+		expect(filePaths()).toContain("/repo/a.ts");
+	});
+
+	it("keeps a stale-swept record left unfinished", () => {
+		expect(
+			importWidgetState({
+				version: WIDGET_STATE_VERSION,
+				sessionLanguages: [],
+				files: [
+					{
+						filePath: "/repo/shed.ts",
+						runners: [],
+						formatters: [],
+						diagnostics: [],
+						allDiagnostics: [],
+						diagnosticCounts: { blocking: 0, errors: 0, warnings: 0 },
+						hasFinalDiagnosticsSnapshot: false,
+						touchedAt: Date.now() - 60 * 60_000,
+					},
+				],
+			} as Parameters<typeof importWidgetState>[0]),
+		).toBe(true);
+		for (let turn = 0; turn < 5; turn += 1) advanceWidgetTurn(1);
+		expect(filePaths()).toContain("/repo/shed.ts");
+	});
+
+	it("retires a formatter-changed row only after a check completes", () => {
+		recordFormatter("/repo/fmt.ts", "prettier", true, true); // unfinished: kept
 		for (let turn = 0; turn < 3; turn += 1) advanceWidgetTurn(1);
+		expect(filePaths()).toContain("/repo/fmt.ts");
+		cleanRow("/repo/fmt.ts"); // the completed quiet result now ages
+		expect(advanceWidgetTurn(1)).toBe(0); // boundary closing the touch turn
+		expect(advanceWidgetTurn(1)).toBe(1);
 		expect(filePaths()).toEqual([]);
+	});
+
+	it("a late formatter result renews a finished quiet row's clock", () => {
+		cleanRow("/repo/fmt.ts"); // stamp 0
+		advanceWidgetTurn(2); // boundary 1
+		recordFormatter("/repo/fmt.ts", "prettier", true, true); // stamp 1
+		// Without the formatter's touchedTurn stamp this row would age from 0
+		// and be gone at boundary 3 (diff 3 > N=2); with it, diff is 2: kept.
+		advanceWidgetTurn(2);
+		expect(advanceWidgetTurn(2)).toBe(0);
+		expect(filePaths()).toContain("/repo/fmt.ts");
 	});
 
 	it("imported records stamp the current turn and age from there", () => {
