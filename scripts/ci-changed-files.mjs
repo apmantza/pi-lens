@@ -216,13 +216,29 @@ export const INSTALL_PATHS = [
 
 /**
  * Paths that run the macOS POSIX process-snapshot proof (#6358 slice 5):
- * the shared parser, snapshot and sampler owners. `posix=true` makes
- * ci.yml's `Install test (macos-latest)` leg upload one real `ps` output
- * corpus and run the POSIX parser, owner-tag tests and a native probe.
+ * every owner of the production macOS query -> spawn/collect -> parse ->
+ * teardown path, plus the usage consumer. `posix=true` makes ci.yml's
+ * `Install test (macos-latest)` leg upload one real `ps` output corpus and run
+ * the POSIX parser, owner-tag tests and a native probe.
+ *
+ * Derived from the production call chain the proof exercises:
+ *   buildProcessQuery / parseProcessTableWithCompleteness -> process-scan.mjs
+ *   queryProcessTable / queryProcessIdentities -> process-snapshot.ts
+ *   spawnCollectStdoutResult / unrefChildAndPipes -> child-unref.ts
+ *   createBoundedOutputSink (every stdout chunk) -> spawn-output-cap.ts
+ *   terminateScannerChild / killPidTree (timeout teardown) -> instance-reaper.ts
+ *   realIsPidAlive (teardown liveness verdict) -> pid-liveness.ts
+ *   sampleProcesses -> resource-sampler.ts
+ * Shared plumbing (degradation ledger, latency log, path/env utils, process
+ * singletons, generation guard) is cross-cutting and stays off this list.
  */
 export const POSIX_PROCESS_PATHS = [
 	"clients/process-snapshot.ts",
 	"clients/resource-sampler.ts",
+	"clients/child-unref.ts",
+	"clients/spawn-output-cap.ts",
+	"clients/instance-reaper.ts",
+	"clients/pid-liveness.ts",
 	"scripts/lib/process-scan.mjs",
 	"scripts/lib/process-scan.d.mts",
 ];

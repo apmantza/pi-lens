@@ -402,10 +402,7 @@ async function sampleProcessesThroughSnapshot(
 	// POSIX `ps -p <pids>` exits 1 when none of the requested pids exist. That
 	// is the documented "absent, unsampled" outcome, not a failed query (#5261).
 	const allPidsGone =
-		!windows &&
-		query.status === "exit-error" &&
-		query.exitCode === 1 &&
-		query.rows.length === 0;
+		!windows && query.status === "exit-error" && query.exitCode === 1;
 	if (query.status !== "ok" && !allPidsGone) {
 		recordQueryFailure(
 			windows
@@ -420,7 +417,6 @@ async function sampleProcessesThroughSnapshot(
 		);
 		return null;
 	}
-	if (allPidsGone) return samples;
 	try {
 		const selected =
 			"rootPid" in target

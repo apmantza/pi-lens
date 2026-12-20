@@ -605,6 +605,8 @@ describe("parseProcessTable: the extended projections (#2443)", () => {
 		expect(parse("not-a-time")).toBeUndefined();
 		expect(parse("1:99")).toBeUndefined();
 		expect(parse("1:60:00")).toBeUndefined();
+		// Days without hours is not a ps shape ('days-HH:MM:SS' requires hours).
+		expect(parse("1-02:03")).toBeUndefined();
 	});
 
 	it("reads the Windows CPU/RSS row the resource sampler asks for", () => {

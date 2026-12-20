@@ -433,6 +433,24 @@ describe("classifyChangedFiles: the macOS POSIX process-snapshot proof (#6358)",
 		expect(posix(["docs/a.md", file])).toBe(true);
 	});
 
+	it("triggers for every required POSIX acquisition path, independently of the list", () => {
+		// Literal on purpose: a case derived from POSIX_PROCESS_PATHS itself
+		// deletes its own coverage when an entry is dropped (review r1 F2).
+		for (const file of [
+			"clients/child-unref.ts",
+			"clients/instance-reaper.ts",
+			"clients/pid-liveness.ts",
+			"clients/process-snapshot.ts",
+			"clients/resource-sampler.ts",
+			"clients/spawn-output-cap.ts",
+			"scripts/lib/process-scan.mjs",
+			"scripts/lib/process-scan.d.mts",
+		]) {
+			expect(posix([file]), file).toBe(true);
+			expect(POSIX_PROCESS_PATHS, file).toContain(file);
+		}
+	});
+
 	it.each([
 		["docs/a.md"],
 		["clients/index.ts"],

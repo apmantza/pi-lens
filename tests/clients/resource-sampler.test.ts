@@ -1234,9 +1234,10 @@ describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window
 		try {
 			const verdict = sampleProcessTreeCpuPercent(111, 1_000, 10);
 			await vi.runAllTimersAsync();
-			await expect(verdict).resolves.toMatchObject({
+			await expect(verdict).resolves.toEqual({
 				busy: true,
 				measured: true,
+				cpuPercent: 100,
 			});
 		} finally {
 			vi.useRealTimers();
@@ -1559,8 +1560,12 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 		await vi.advanceTimersByTimeAsync(12_000);
 		sampler.stop();
 
+		// Literal expectations, not the module's own constants: a test that
+		// recomputes the interval from the values it is pinning would follow any
+		// edit to them instead of catching it.
 		const gaps = spawnedAt.slice(1).map((at, i) => at - spawnedAt[i]);
-		expect(Math.min(...gaps)).toBeGreaterThanOrEqual(250);
+		expect(gaps.slice(0, 8)).toEqual([300, 300, 300, 300, 300, 300, 300, 300]);
+		expect(gaps.slice(8)).toEqual([600, 1_200, 2_400, 4_800]);
 		expect(Math.max(...gaps)).toBe(4_800);
 		expect(spawnedAt.length).toBeLessThan(20);
 	});
