@@ -635,6 +635,135 @@ describe("shared snapshot review regressions", () => {
 	});
 });
 
+// PR #6405 review round 5: a timeout is one transition (kill, verify, report),
+// and a caller joining a flight must not lose its own budget.
+describe("review round 5: timeout ownership and caller budgets", () => {
+	it("keeps the longest caller's timeout until the scanner reports its teardown", async () => {
+		setPlatform("linux");
+		vi.useFakeTimers();
+		const microtasks: Array<() => void> = [];
+		vi.stubGlobal("queueMicrotask", (cb: () => void) => microtasks.push(cb));
+		let child: FakeChild | undefined;
+		fakeSpawn = () =>
+			(child = makeFakeChild({ stdout: "111 node x\n", holdOpen: true }));
+		const onTimeout = vi.fn(async () => "gone" as const);
+		const work = queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 1000, onTimeout },
+		);
+		// The scheduler's microtask starts the flight in the next millisecond.
+		// Before the fix the caller's timer compared the later flight deadline
+		// against admission and settled the caller without the teardown verdict.
+		vi.setSystemTime(Date.now() + 1);
+		microtasks.shift()?.();
+		await vi.advanceTimersByTimeAsync(1001);
+		const result = await work;
+		expect(onTimeout).toHaveBeenCalledTimes(1);
+		expect(result.status).toBe("timeout");
+		expect(result.timeoutKill).toBe("gone");
+		expect(child?.kill).not.toHaveBeenCalled();
+	});
+
+	it("does not join a larger-deadline caller to a shorter flight", async () => {
+		setPlatform("linux");
+		vi.useFakeTimers();
+		let firstChild: FakeChild | undefined;
+		fakeSpawn = () => {
+			if (spawnCalls.length === 1) {
+				firstChild = makeFakeChild({
+					stdout: "111 node x\n",
+					holdOpen: true,
+				});
+				return firstChild;
+			}
+			return makeFakeChild({ stdout: "222 node y\n" });
+		};
+		const first = queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 2000, onTimeout: async () => "gone" },
+		);
+		await Promise.resolve();
+		const second = queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 5000, onTimeout: async () => "gone" },
+		);
+		expect(firstChild).toBeDefined();
+		await vi.advanceTimersByTimeAsync(2000);
+		const firstResult = await first;
+		expect(firstResult.status).toBe("timeout");
+		expect(firstResult.timeoutKill).toBe("gone");
+		const secondResult = await second;
+		expect(secondResult.status).toBe("ok");
+		expect(secondResult.rows.map((row) => row.pid)).toEqual([222]);
+		expect(spawnCalls).toHaveLength(2);
+	});
+
+	it("keeps percent signs literal in local Windows filters", async () => {
+		setPlatform("win32");
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: [
+					"111\t1\t0\t0\t0\t0\tstart\tC:\\Temp\\case%1\\sg.yml",
+					"222\t1\t0\t0\t0\t0\tstart\tC:\\Temp\\case1\\sg.yml",
+					"333\t1\t0\t0\t0\t0\tstart\tC:\\tools\\custom%1.exe --x",
+					"444\t1\t0\t0\t0\t0\tstart\tC:\\tools\\custom1.exe --y",
+				].join("\n"),
+			});
+		const commandLine = await queryProcessTable(
+			{
+				fields: ["pid"],
+				filter: {
+					column: "CommandLine",
+					op: "like",
+					values: ["C:\\Temp\\case%1\\sg.yml"],
+				},
+			},
+			{ timeoutMs: 2000 },
+		);
+		expect(commandLine.rows.map((row) => row.pid)).toEqual([111]);
+		const name = await queryProcessTable(
+			{
+				fields: ["pid"],
+				filter: { column: "Name", op: "like", values: ["custom%1.exe"] },
+			},
+			{ timeoutMs: 2000 },
+		);
+		expect(name.rows.map((row) => row.pid)).toEqual([333]);
+	});
+
+	it("treats a Windows table with the System Idle PID 0 row as complete", async () => {
+		setPlatform("win32");
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: [
+					"0\t0\t\t0\t0\t0\t\t",
+					"4\t0\t\t73728\t100\t200\t\tSystem",
+					"111\t4\t8358000\t40960\t300\t400\t2026-12-20T04:00:00.0000000Z\tnode a.js",
+				].join("\r\n"),
+			});
+		const result = await queryProcessTable(
+			{ fields: ["pid", "ppid", "command"] },
+			{ timeoutMs: 2000 },
+		);
+		expect(result.status).toBe("ok");
+		expect(result.complete).toBe(true);
+		expect(result.rows.map((row) => row.pid)).toEqual([4, 111]);
+	});
+
+	it("treats a scripts Windows listing with the PID 0 row as complete", async () => {
+		setPlatform("win32");
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: "0\t0\t\r\n4\t0\tSystem\r\n111\t4\tnode a.js\r\n",
+			});
+		const { snapshotProcesses } =
+			await import("../../scripts/lib/process-scan.mjs");
+		const result = await snapshotProcesses(["pid", "ppid", "command"]);
+		expect(result.ok).toBe(true);
+		expect(result.rows.map((row) => row.pid)).toEqual([4, 111]);
+	});
+});
+
 // F7: the standalone script shares parsing, but owns its process boundary.
 it("reports a malformed scripts listing as incomplete", async () => {
 	setPlatform("linux");

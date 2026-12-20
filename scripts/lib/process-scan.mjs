@@ -837,7 +837,12 @@ export function parseProcessTableWithCompleteness(
 			const at = layout.indexOf(field);
 			return at === -1 ? undefined : parts[at];
 		};
-		const pid = Number(value("pid"));
+		const pidText = String(value("pid") ?? "").trim();
+		// Windows Win32_Process includes the System Idle Process as a
+		// well-formed PID 0 row; it is not a process to track and is not a
+		// malformed row. Other non-positive or non-integer pids still are.
+		if (pidText === "0") continue;
+		const pid = Number(pidText);
 		if (!Number.isInteger(pid) || pid <= 0) {
 			malformed++;
 			continue;

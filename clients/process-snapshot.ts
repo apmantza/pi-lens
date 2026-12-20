@@ -153,6 +153,7 @@ interface Waiter {
 	filter?: ProcessFilter | undefined;
 	purpose: ProcessSnapshotPurpose;
 	timeoutMs: number;
+	deadline?: number | undefined;
 	onTimeout?: ProcessTableOptions["onTimeout"];
 	observedAfter: number;
 	resolve: (result: ProcessTableResult) => void;
@@ -169,6 +170,7 @@ interface SnapshotFlight {
 	filter?: ProcessFilter | undefined;
 	waiters: Waiter[];
 	timeoutMs: number;
+	deadline: number;
 	onTimeout?: ProcessTableOptions["onTimeout"];
 }
 
@@ -288,13 +290,11 @@ function filterRows(
 		return rows.filter((row) => {
 			const name = processImageName(row.command);
 			return filter.op === "like"
-				? wanted.some((value) => name.includes(value.replaceAll("%", "")))
+				? wanted.some((value) => name.includes(value))
 				: wanted.includes(name);
 		});
 	}
-	const needles = filter.values.map((value) =>
-		String(value).replaceAll("%", "").toLowerCase(),
-	);
+	const needles = filter.values.map((value) => String(value).toLowerCase());
 	return rows.filter((row) => {
 		const command = row.command.toLowerCase();
 		return filter.op === "like"
@@ -443,11 +443,14 @@ function acquireSnapshot(
 			done: false,
 		};
 		const flight = state.flight;
+		const waiterHasBudget =
+			Number.isFinite(waiter.timeoutMs) && waiter.timeoutMs > 0;
 		const compatible =
 			flight !== null &&
 			flight.begunAt >= waiter.observedAfter &&
 			waiter.excludeSelfPid === flight.excludeSelfPid &&
-			covers(flight.fields, flight.filter, fields, filter);
+			covers(flight.fields, flight.filter, fields, filter) &&
+			(!waiterHasBudget || waiter.timeoutMs <= flight.timeoutMs);
 		if (totalWaiters(state) >= MAX_SNAPSHOT_WAITERS) {
 			recordCap(
 				"waiters",
@@ -483,14 +486,16 @@ function acquireSnapshot(
 			}
 		};
 		signal?.addEventListener("abort", abort, { once: true });
-		if (Number.isFinite(waiter.timeoutMs) && waiter.timeoutMs > 0) {
+		if (waiterHasBudget) {
+			waiter.deadline = now + waiter.timeoutMs;
 			waiter.timer = setTimeout(() => {
 				const active = state.flight;
-				// The scanner deadline owns teardown for its longest caller. A shorter
-				// (including queue-delayed) caller leaves without releasing that slot.
+				// The scanner deadline owns teardown for its longest caller: a
+				// timeout is one kill, verify and report transition. A shorter
+				// caller leaves at its own deadline without releasing the slot.
 				if (
 					active?.waiters.includes(waiter) &&
-					active.begunAt + active.timeoutMs <= now + waiter.timeoutMs
+					active.deadline <= (waiter.deadline ?? now)
 				)
 					return;
 				settleWaiter(
@@ -553,6 +558,14 @@ function flushPending(state: SnapshotSchedulerState): void {
 		Math.max(0, ...waiterTimeouts) > 0
 			? Math.max(...waiterTimeouts)
 			: DEFAULT_SCANNER_TIMEOUT_MS;
+	const deadlines = batch
+		.map((waiter) => waiter.deadline)
+		.filter((deadline): deadline is number => deadline !== undefined);
+	const deadline =
+		deadlines.length > 0
+			? Math.max(...deadlines)
+			: begunAt + DEFAULT_SCANNER_TIMEOUT_MS;
+	const scanTimeoutMs = Math.max(1, deadline - begunAt);
 	const timeoutOwner =
 		batch.find((w) => w.timeoutMs === timeoutMs && w.onTimeout) ??
 		batch.find((w) => w.onTimeout);
@@ -564,6 +577,7 @@ function flushPending(state: SnapshotSchedulerState): void {
 		filter: shapeFilter,
 		waiters: [],
 		timeoutMs,
+		deadline: begunAt + scanTimeoutMs,
 		onTimeout: timeoutOwner?.onTimeout,
 	};
 	state.flight = flight;
@@ -572,7 +586,7 @@ function flushPending(state: SnapshotSchedulerState): void {
 	void runAcquisition(
 		shapeFields,
 		shapeFilter,
-		timeoutMs,
+		scanTimeoutMs,
 		flight.onTimeout,
 		shapeExcludeSelfPid,
 	).then((raw) => {

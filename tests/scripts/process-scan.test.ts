@@ -24,6 +24,7 @@ import {
 	parseLinuxStatStart,
 	parseLinuxStatUsage,
 	parseProcessTable,
+	parseProcessTableWithCompleteness,
 	posixPsPath,
 	readLinuxProcessStart,
 	snapshotProcesses,
@@ -668,6 +669,67 @@ describe("parseProcessTable", () => {
 		])) {
 			expect(Object.keys(row).sort()).toEqual(["command", "pid", "ppid"]);
 		}
+	});
+
+	it("skips a real Windows System Idle PID 0 row without counting it malformed", () => {
+		// Rows shaped like Get-CimInstance Win32_Process under the full Windows
+		// projection: PID 0 carries empty CreationDate and CommandLine.
+		const full = [
+			"pid",
+			"ppid",
+			"ageMs",
+			"rssBytes",
+			"cpuKernel100ns",
+			"cpuUser100ns",
+			"startedAt",
+			"command",
+		] as const;
+		const sample = [
+			"0\t0\t\t0\t0\t0\t\t",
+			"4\t0\t\t73728\t100\t200\t\tSystem",
+			"1234\t4\t8358000\t40960\t300\t400\t2026-12-20T04:00:00.0000000Z\tC:\\Windows\\System32\\node.exe a.js",
+		].join("\r\n");
+		const parsed = parseProcessTableWithCompleteness(sample, true, full);
+		expect(parsed.malformed).toBe(0);
+		expect(parsed.rows.map((row) => row.pid)).toEqual([4, 1234]);
+		expect(parsed.rows[1]).toMatchObject({
+			pid: 1234,
+			ppid: 4,
+			ageMs: 8358000,
+			rssBytes: 40960,
+			cpuKernel100ns: 300,
+			cpuUser100ns: 400,
+			startedAt: "2026-12-20T04:00:00.0000000Z",
+			command: "C:\\Windows\\System32\\node.exe a.js",
+		});
+	});
+
+	it("still counts a truncated PID 0 row, an empty pid, a negative pid and a non-integer pid as malformed", () => {
+		const full = [
+			"pid",
+			"ppid",
+			"ageMs",
+			"rssBytes",
+			"cpuKernel100ns",
+			"cpuUser100ns",
+			"startedAt",
+			"command",
+		] as const;
+		expect(
+			parseProcessTableWithCompleteness("0\t0", true, full).malformed,
+		).toBe(1);
+		expect(
+			parseProcessTableWithCompleteness("\t0\t\t0\t0\t0\t\t", true, full)
+				.malformed,
+		).toBe(1);
+		expect(
+			parseProcessTableWithCompleteness("-1\t0\t\t0\t0\t0\t\tcmd", true, full)
+				.malformed,
+		).toBe(1);
+		expect(
+			parseProcessTableWithCompleteness("1.5\t0\t\t0\t0\t0\t\tcmd", true, full)
+				.malformed,
+		).toBe(1);
 	});
 });
 
