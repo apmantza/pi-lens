@@ -2518,11 +2518,12 @@ export type DegradationKind =
 	 */
 	| "spawn-output-handler-fault"
 	/**
-	 * `spawn-usage-unsampled`: #6358: optional spawn-bracket usage sampling
-	 * produced no CPU/RSS sample for a child (it exited before the first lazy
-	 * tick, sampling was disabled, or the tick was unavailable). Subject is the
-	 * reason; counted so one retained row per reason shows how many spawns went
-	 * unsampled without one durable row per spawn.
+	 * `spawn-usage-unsampled`: #6358: optional spawn-bracket usage sampling was
+	 * unavailable for a child (a real loss of telemetry). Expected outcomes
+	 * (`short-lived` before the first lazy tick, or `disabled`) stay latency
+	 * rows only; unavailable records here with subject `unavailable`, counted
+	 * so one retained row shows how many spawns went unsampled without one
+	 * durable row per spawn.
 	 */
 	| "spawn-usage-unsampled"
 	/** `staged-delta-degraded`: #5553: the commit gate could not read the staged delta (a command it cannot replay, a git read that failed or was cut, an unreadable file, a lane that gave no answer, a throw or the bound) and refused the commit. Subject is the reason; once per reason per session. */
@@ -3404,21 +3405,7 @@ export function renderDegradationLines(
 	return [
 		"Degradations:",
 		...summary.map((group) => {
-			// #6404 review Glv1D: expected short-lived/disabled spawn usage
-			// outcomes are routine tallies, while an unavailable tick is a real
-			// degradation that keeps its warning marker. Subject-aware because
-			// one kind carries all three outcomes.
-			const expectedSpawnUsage =
-				group.kind === "spawn-usage-unsampled" &&
-				group.latestReasons.length > 0 &&
-				group.latestReasons.every(
-					(entry) =>
-						entry.subject === "short-lived" || entry.subject === "disabled",
-				);
-			if (
-				INFORMATIONAL_DEGRADATION_KINDS.has(group.kind) ||
-				expectedSpawnUsage
-			) {
+			if (INFORMATIONAL_DEGRADATION_KINDS.has(group.kind)) {
 				return `  ${group.kind}: ${group.count}`;
 			}
 			const latest = group.latestReasons.at(-1);

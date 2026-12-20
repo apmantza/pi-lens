@@ -2932,7 +2932,7 @@ export async function safeSpawnAsync(
 						outcome,
 					},
 				});
-				if (reason !== undefined) {
+				if (reason === "unavailable") {
 					incrementDegradationCount({
 						kind: "spawn-usage-unsampled",
 						subject: reason,
