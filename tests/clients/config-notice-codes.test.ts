@@ -221,6 +221,11 @@ const GLOBAL_CASES = [
 		'{ "widget": { "hideWhenClean": 1 } }',
 		"PILENS_CFG_0005",
 	],
+	[
+		"a widget autoClearTurns that is not a whole number of 0 or more",
+		'{ "widget": { "autoClearTurns": -1 } }',
+		"PILENS_CFG_0005",
+	],
 	// Controls: unchanged by #5140.
 	[
 		"an unknown tool name",

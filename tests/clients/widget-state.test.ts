@@ -15,6 +15,7 @@ import {
 } from "../../clients/dispatch/types.js";
 import {
 	__testing,
+	advanceWidgetTurn,
 	clearWidgetChangeCallback,
 	clearWidgetState,
 	drainRenderedDependencyDriftFilePaths,
@@ -180,6 +181,101 @@ describe("inactive file-record eviction", () => {
 		expect(
 			snapshot.files.some((file) => file.filePath === "inactive-0.ts"),
 		).toBe(true);
+	});
+});
+
+describe("turn-based auto-clear (widget.autoClearTurns)", () => {
+	// The row's clock is the widget turn counter, not wall time: a record
+	// written during turn T survives the boundary that closes T and leaves at
+	// the first later boundary with no new evidence. A row that still has
+	// something to say - a stored row, an unchecked notice, a formatter
+	// failure - is never cleared: the footer keeps reporting it, and the
+	// commit gate's sweep reads blockers from this store.
+	const cleanRow = (filePath: string) => recordDiagnostics(filePath, []);
+	const filePaths = () =>
+		__testing.getWidgetStateSnapshot().files.map((file) => file.filePath);
+
+	it("keeps every row when autoClearTurns is 0", () => {
+		cleanRow("/repo/a.ts");
+		for (let turn = 0; turn < 5; turn += 1) {
+			expect(advanceWidgetTurn(0)).toBe(0);
+		}
+		expect(__testing.getWidgetStateSnapshot().files).toHaveLength(1);
+	});
+
+	it("retires a clean row at the first boundary more than N turns after its last evidence", () => {
+		cleanRow("/repo/a.ts");
+		// The boundary closing the touch turn keeps the row: one full
+		// untouched turn must pass first.
+		expect(advanceWidgetTurn(1)).toBe(0);
+		expect(filePaths()).toContain("/repo/a.ts");
+		expect(advanceWidgetTurn(1)).toBe(1);
+		expect(filePaths()).toEqual([]);
+	});
+
+	it("a fresh write resets the row's clock", () => {
+		cleanRow("/repo/a.ts");
+		advanceWidgetTurn(1);
+		cleanRow("/repo/a.ts"); // new evidence this turn
+		expect(advanceWidgetTurn(1)).toBe(0);
+		expect(filePaths()).toContain("/repo/a.ts");
+	});
+
+	it("keeps a row that holds any stored finding, including an advisory", () => {
+		recordDiagnostics("/repo/warn.ts", [{ severity: "warning", message: "w" }]);
+		recordDiagnostics("/repo/hint.ts", [{ severity: "hint", message: "h" }]);
+		for (let turn = 0; turn < 4; turn += 1) advanceWidgetTurn(1);
+		expect(filePaths()).toContain("/repo/warn.ts");
+		expect(filePaths()).toContain("/repo/hint.ts");
+	});
+
+	it("keeps an unchecked notice and a failed formatter", () => {
+		recordDiagnostics("/repo/open.ts", [], undefined, undefined, {
+			reason: "no primary checker",
+		});
+		recordFormatter("/repo/fmt.ts", "prettier", false, false);
+		for (let turn = 0; turn < 4; turn += 1) advanceWidgetTurn(1);
+		expect(filePaths()).toContain("/repo/open.ts");
+		expect(filePaths()).toContain("/repo/fmt.ts");
+	});
+
+	it("clears a changed-formatter row: history, not signal", () => {
+		recordFormatter("/repo/fmt.ts", "prettier", true, true);
+		for (let turn = 0; turn < 3; turn += 1) advanceWidgetTurn(1);
+		expect(filePaths()).toEqual([]);
+	});
+
+	it("imported records stamp the current turn and age from there", () => {
+		const old = Date.now() - 60 * 60_000;
+		expect(
+			importWidgetState({
+				version: WIDGET_STATE_VERSION,
+				sessionLanguages: [],
+				files: [
+					{
+						filePath: "/repo/restored.ts",
+						runners: [],
+						formatters: [],
+						diagnostics: [],
+						allDiagnostics: [],
+						diagnosticCounts: { blocking: 0, errors: 0, warnings: 0 },
+						hasFinalDiagnosticsSnapshot: true,
+						touchedAt: old,
+					},
+				],
+			} as Parameters<typeof importWidgetState>[0]),
+		).toBe(true);
+		// A restore is a fresh observation of the snapshot, not an aged row.
+		expect(advanceWidgetTurn(1)).toBe(0);
+		expect(advanceWidgetTurn(1)).toBe(1);
+	});
+
+	it("clearWidgetState resets the turn counter", () => {
+		cleanRow("/repo/a.ts");
+		for (let turn = 0; turn < 3; turn += 1) advanceWidgetTurn(10);
+		expect(__testing.getWidgetStateSnapshot().turn).toBe(3);
+		clearWidgetState();
+		expect(__testing.getWidgetStateSnapshot().turn).toBe(0);
 	});
 });
 

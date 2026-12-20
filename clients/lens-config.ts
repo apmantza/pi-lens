@@ -37,6 +37,7 @@ export {
 } from "./config-locations.js";
 import {
 	ignoredRecordCollector,
+	type NoteIgnored,
 	readConfigDocument,
 	reportConfigReadFailure,
 	reportPiLensConfigRecords,
@@ -126,6 +127,13 @@ export interface PiLensGlobalConfig {
 		position?: "aboveEditor" | "belowEditor";
 		/** Draw nothing while no error, warning or unchecked file is outstanding. */
 		hideWhenClean?: boolean;
+		/**
+		 * Retire a footer row at the first turn boundary more than this many
+		 * turns after the file's last evidence, when the row holds no finding,
+		 * unchecked notice, or formatter failure. A whole number; `0` (default)
+		 * keeps rows until a newer check replaces them.
+		 */
+		autoClearTurns?: number;
 	};
 	/** Whether pi-lens runs at all this session (`--no-lens`). */
 	lens?: PiLensToggleConfig;
@@ -309,6 +317,55 @@ function reportGlobalConfigShadowing(): void {
 		},
 		code: "PILENS_CFG_0010",
 	});
+}
+
+/**
+ * Parse the `widget` section of a global config document. Extracted from
+ * `loadPiLensGlobalConfig` so a new widget key adds its branches here, not to
+ * the loader's complexity (#6049 review style). Present-but-wrong-type warns
+ * and is treated as absent; absent stays silent (#533).
+ */
+function parseWidgetSection(
+	widget: Record<string, unknown>,
+	warn: NoteIgnored,
+): NonNullable<PiLensGlobalConfig["widget"]> {
+	const widgetConfig: NonNullable<PiLensGlobalConfig["widget"]> = {};
+	if (typeof widget.visible === "boolean") {
+		widgetConfig.visible = widget.visible;
+	} else if ("visible" in widget) {
+		// #533: present-but-wrong-type warns; absent stays silent.
+		warn("widget.visible must be a boolean", "PILENS_CFG_0005");
+	}
+	if (widget.position === "aboveEditor" || widget.position === "belowEditor") {
+		widgetConfig.position = widget.position;
+	} else if ("position" in widget) {
+		warn(
+			'widget.position must be "aboveEditor" or "belowEditor"',
+			"PILENS_CFG_0005",
+		);
+	}
+	if (typeof widget.hideWhenClean === "boolean") {
+		widgetConfig.hideWhenClean = widget.hideWhenClean;
+	} else if ("hideWhenClean" in widget) {
+		warn("widget.hideWhenClean must be a boolean", "PILENS_CFG_0005");
+	}
+	// Same rule as the contextInjection caps: a whole number of 0 or more,
+	// out-of-range ignored with a warning, never clamped.
+	if (widget.autoClearTurns !== undefined) {
+		if (
+			typeof widget.autoClearTurns === "number" &&
+			Number.isInteger(widget.autoClearTurns) &&
+			widget.autoClearTurns >= 0
+		) {
+			widgetConfig.autoClearTurns = widget.autoClearTurns;
+		} else {
+			warn(
+				"widget.autoClearTurns must be a whole number of 0 or more (0 keeps rows until a newer check replaces them); ignored",
+				"PILENS_CFG_0005",
+			);
+		}
+	}
+	return widgetConfig;
 }
 
 export function loadPiLensGlobalConfig(
@@ -569,33 +626,7 @@ export function loadPiLensGlobalConfig(
 
 		const widget = asConfigObject(raw.widget);
 		if (widget) {
-			const widgetConfig: NonNullable<PiLensGlobalConfig["widget"]> = {};
-			if (typeof widget.visible === "boolean") {
-				widgetConfig.visible = widget.visible;
-			} else if ("visible" in widget) {
-				// #533: present-but-wrong-type warns; absent stays silent.
-				warnInvalid("widget.visible must be a boolean", "PILENS_CFG_0005");
-			}
-			if (
-				widget.position === "aboveEditor" ||
-				widget.position === "belowEditor"
-			) {
-				widgetConfig.position = widget.position;
-			} else if ("position" in widget) {
-				warnInvalid(
-					'widget.position must be "aboveEditor" or "belowEditor"',
-					"PILENS_CFG_0005",
-				);
-			}
-			if (typeof widget.hideWhenClean === "boolean") {
-				widgetConfig.hideWhenClean = widget.hideWhenClean;
-			} else if ("hideWhenClean" in widget) {
-				warnInvalid(
-					"widget.hideWhenClean must be a boolean",
-					"PILENS_CFG_0005",
-				);
-			}
-			config.widget = widgetConfig;
+			config.widget = parseWidgetSection(widget, warnInvalid);
 		}
 
 		const format = asConfigObject(raw.format);
