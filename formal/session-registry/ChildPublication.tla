@@ -22,15 +22,19 @@ Register == /\ gen = 2 /\ ~host /\ host' = TRUE
 CanPublish(op) == op.generation = gen
 \* Pre-fix: only missing-entry synthesis was fenced.
 MissingEntryOnly(op) == host \/ op.generation = gen
-Publish(op) ==
+PublishIf(op, admitted) ==
     /\ op \in pending
     /\ pending' = pending \ {op}
-    /\ IF CanPublish(op) /\ (host \/ op.kind = "lsp")
+    /\ IF admitted /\ (host \/ op.kind = "lsp")
        THEN /\ host' = TRUE /\ row' = op.generation
        ELSE UNCHANGED <<host, row>>
     /\ UNCHANGED <<gen, queued>>
+Publish(op) == PublishIf(op, CanPublish(op))
+BugPublish(op) == PublishIf(op, MissingEntryOnly(op))
 Next == End \/ Register \/ (\E op \in Ops : Intake(op) \/ Publish(op))
 Spec == Init /\ [][Next]_vars
+BugNext == End \/ Register \/ (\E op \in Ops : Intake(op) \/ BugPublish(op))
+BugSpec == Init /\ [][BugNext]_vars
 TypeOK == /\ gen \in 1..2 /\ host \in BOOLEAN /\ row \in 0..2
           /\ pending \subseteq Ops /\ queued \subseteq Ops
 NoForeignChild == row = 0 \/ row = gen

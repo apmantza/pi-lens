@@ -7,15 +7,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { recordOwnedChild } from "../../clients/held-children.js";
-import { getLatencyLogPath } from "../../clients/latency-logger.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { recordOwnedChild } from "../../clients/held-children.js";
+import { getLatencyLogPath } from "../../clients/latency-logger.js";
 import { flushAllNdjsonWriters } from "../../clients/ndjson-logger.js";
-import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { cimRow } from "../support/cim-row.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { setPlatform } from "../support/platform-stub.js";
 import { removeTempDirSync } from "./test-utils.js";
 
