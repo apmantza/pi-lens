@@ -29,8 +29,11 @@ full suite) skips no test job: the Unit shards and every
 other test job always run, because a docs edit can red tests outside tests/config
 (`docs/public-api-stability.md`, `docs/*_rules_catalog.md`). The one exception
 is the three `Install test` legs: outside `INSTALL_PATHS` in that script
-they report success without installing, and the macOS APFS step runs on
-non-pull_request events only. `Strict install (cold npm cache) (fast-fail)` is
+they report success without installing — except the macOS leg of a pull
+request that changed a `HOT_PATH_PATHS` path, which installs for the APFS
+anchors pair (a recorded anchor failure fails the required leg through the
+pair's evaluated floor, #6413). The pair otherwise runs on non-pull_request
+events. `Strict install (cold npm cache) (fast-fail)` is
 a job in `strict-install.yml` (#5002), its own workflow with no `pull_request`
 trigger, so a pull request shows no skipped row for it. The job runs on a
 push to `master` and on manual dispatch, not on the workflow's nightly

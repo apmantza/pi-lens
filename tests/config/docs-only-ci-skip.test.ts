@@ -452,23 +452,40 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 
 		it.each([
 			["docs-only", DOCS_ONLY],
-			["a code diff outside the install paths", ["clients/index.ts"]],
 			["a test-only diff", ["tests/clients/foo.test.ts"]],
 		])("reports and installs nothing on %s", (_label, files) => {
 			const { job, legs } = run("pull_request", files);
-			const hotpath =
-				simulate("pull_request", files).changes.hotpath === "true";
 			expect(job).toBe("success");
 			for (const os of ["ubuntu-latest", "windows-latest", "macos-latest"]) {
 				const names = legs[os].filter(
 					(name: string) => !name.startsWith("actions/"),
 				);
-				expect(names, os).toEqual(
-					os === "macos-latest" && hotpath
-						? [CLASSIFY, NOOP, "POSIX case-insensitive anchors (APFS)"]
-						: [CLASSIFY, NOOP],
-				);
+				expect(names, os).toEqual([CLASSIFY, NOOP]);
 			}
+		});
+
+		// #6413 F5: a clients-only pull request reads `hotpath=true` and
+		// `install=false`, and the APFS anchors step it selects runs `npm run build`
+		// and vitest, so the macOS leg installs for the pair even though the
+		// install verdict alone reads false (the no-op line still states that
+		// verdict); the other legs skip both.
+		it("installs for and floors the APFS pair on the macOS leg of a clients-only pull request", () => {
+			const files = ["clients/index.ts"];
+			const changes = simulate("pull_request", files).changes;
+			expect(changes.hotpath).toBe("true");
+			expect(changes.install).toBe("false");
+			const { legs } = run("pull_request", files);
+			const own = (names: string[]) =>
+				names.filter((name) => !name.startsWith("actions/"));
+			expect(own(legs["ubuntu-latest"])).toEqual([CLASSIFY, NOOP]);
+			expect(own(legs["windows-latest"])).toEqual([CLASSIFY, NOOP]);
+			expect(own(legs["macos-latest"]), "macos-latest").toEqual([
+				CLASSIFY,
+				NOOP,
+				"Install dependencies",
+				"POSIX case-insensitive anchors (APFS)",
+				"APFS anchors evaluated floor",
+			]);
 		});
 
 		it.each([
@@ -482,12 +499,14 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			const { legs } = run("pull_request", [file]);
 			const hotpath =
 				simulate("pull_request", [file]).changes.hotpath === "true";
-			// The no-op line is skipped; the macOS APFS floor is a non-PR gate, and
-			// its anchors step runs on a PR only when hot-path paths changed (#6412).
+			// The no-op line is skipped; the APFS pair runs on the macOS leg when
+			// hot-path paths changed (#6412), and its evaluated floor now runs under
+			// the same selection on a pull request too, so a recorded anchor
+			// failure fails the required leg (#6413 F1).
 			for (const os of ["ubuntu-latest", "windows-latest", "macos-latest"]) {
 				expect(legs[os], os).not.toContain(NOOP);
 				expect(legs[os], os).toHaveLength(
-					os === "macos-latest" && hotpath ? total - 2 : total - 3,
+					os === "macos-latest" && hotpath ? total - 1 : total - 3,
 				);
 			}
 		});
@@ -503,6 +522,40 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 				expect(legs["macos-latest"]).toHaveLength(total - 1);
 				expect(legs["macos-latest"]).toContain("APFS anchors evaluated floor");
 				expect(legs["ubuntu-latest"]).not.toContain(NOOP);
+			},
+		);
+
+		// #6413 F2: the acquisition-timing owners select the macOS APFS pair on a
+		// pull request: the POSIX `ps` listing seam (`scripts/lib/process-scan.mjs`,
+		// its `.d.mts` type twin) and the classifier that answers `hotpath` at all.
+		// Independent literal list: it pins the classifier's HOT_PATH_PATHS without
+		// importing it, so narrowing that list reddens here even though the
+		// classifier's own derived `it.each(HOT_PATH_PATHS)` in
+		// tests/scripts/ci-changed-files.test.ts stays green on a shorter list.
+		const ACQUISITION_TIMING_OWNERS = [
+			"scripts/lib/process-scan.mjs",
+			"scripts/lib/process-scan.d.mts",
+			"scripts/ci-changed-files.mjs",
+		];
+		it.each(ACQUISITION_TIMING_OWNERS)(
+			"selects, installs for, and floors the macOS APFS pair when %s alone changes",
+			(file) => {
+				const changes = simulate("pull_request", [file]).changes;
+				const { legs } = run("pull_request", [file]);
+				expect(changes.hotpath).toBe("true");
+				for (const os of ["ubuntu-latest", "windows-latest"]) {
+					expect(legs[os], os).not.toContain(
+						"POSIX case-insensitive anchors (APFS)",
+					);
+					expect(legs[os], os).not.toContain("APFS anchors evaluated floor");
+				}
+				// #6413 F5: the pair runs `npm run build` and vitest, so whatever the
+				// install verdict reads, the macOS leg installs for it.
+				expect(legs["macos-latest"]).toContain("Install dependencies");
+				expect(legs["macos-latest"]).toContain(
+					"POSIX case-insensitive anchors (APFS)",
+				);
+				expect(legs["macos-latest"]).toContain("APFS anchors evaluated floor");
 			},
 		);
 

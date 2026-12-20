@@ -991,6 +991,27 @@ function queueChildRow(
 ): Promise<void> {
 	if (!isInstanceRegistryEnabled()) return Promise.resolve();
 	const generation = registrationGeneration().capture();
+	// #6413 state table: only the synthesize row acquires before the tail. A
+	// drop-mode row decides inside the serialized op (#6412): a registration
+	// queued ahead on the same tail has landed by the time the op runs, so the
+	// in-op `registryFileExists()` answers "host entry or registration pending
+	// ahead", and the row is kept instead of dropped mid-registration. The
+	// identity acquisition runs only AFTER that check: a row with no host
+	// entry and nothing queued ahead (an MCP/CLI host that never registered, or
+	// a home removed after registration, #5745 r5/r6) drops without the `ps`
+	// read and without recreating any directory the write path would create.
+	// `recordLspChildNow` re-checks after the acquisition, so a home removed
+	// while the read ran still drops before taking the lock.
+	if (missingHost === "drop") {
+		return queueRegistryMutation(async () => {
+			if (!registryFileExists()) {
+				noteDroppedOwnedRow();
+				return;
+			}
+			const childStart = await acquireChildStart(entry);
+			await recordLspChildNow(entry, generation, missingHost, childStart);
+		});
+	}
 	return acquireChildStart(entry).then((childStart) =>
 		queueRegistryMutation(() =>
 			recordLspChildNow(entry, generation, missingHost, childStart),
