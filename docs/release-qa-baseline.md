@@ -130,9 +130,9 @@ hooks -- is the shipped code. The provider is not a stub of pi-lens's own
 assumption: a pi that stopped routing nested calls through the hooks fails the
 row.
 
-The row is SKIPPED, never PASS, on a pi older than 0.99.0 (no codemode tool) and
-on a pi whose own `pi-ai` cannot be located from the binary (the provider must be
-built on the host's stream class, not this repo's devDependency).
+The row is SKIPPED, never PASS, on a pi whose own `pi-ai` cannot be located from
+the binary (the provider must be built on the host's stream class, not this
+repo's devDependency).
 
 What it deliberately does not time: pi-lens's dispatch races turn_end's bounded
 wait on a loaded box (#3796), for top-level edits as much as nested ones. The
@@ -163,26 +163,21 @@ without anyone bumping a range. `tests/packaging.test.ts` derives the window
 from the floor and pins it against the hosts this matrix has passed on. A
 release-QA run on a newer host extends the `Verified hosts` table below: the
 table is evidence about a host, no longer a gate on the lane.
-P1 is one verified host per minor line from 0.86 onward; 0.86 onward are in-window,
-and every minor line below 0.86 falls outside the window entirely, so none needs
+P1 is one verified host per minor line from 1.5 onward; 1.5 onward are in-window,
+and every minor line below 1.5 falls outside the window entirely, so none needs
 a dedicated host. A minor line above the newest verified one is inside the window
 and tested by the gating lane, but not release-QA verified until its row lands.
 
-The floor is 0.86.1 (#4688, maintainer decision 2026-10-20). 0.80–0.85 are
-out of the window: since #4644 pi-lens injects context only from a `context`
-event that carries a system head, and those hosts keep the prompt in
-`agent.state.systemPrompt` and never emit `context_with_system`, so they
-receive no findings and no guidance. Raising the floor was chosen over reviving
-the old hosts; a real 0.80.10 session delivered the staged guidance at
-`91c939e10` and nothing at `e7a0a8aba` (`markerReachedProvider: false` on all
-3 requests).
+The floor is 1.5.0 (#6362, maintainer decision 2026-12-19). Hosts below 1.5.0
+are out of the window: pi-lens refuses to load on them and names the version it
+found.
 
 ### Verified hosts
 
-The certified policy is `>=0.86.1`, with no upper end (the newest stable pi is
+The certified policy is `>=1.5.0`, with no upper end (the newest stable pi is
 inside the window the day it ships, #5749), and this table is the whole verified set:
 `tests/packaging.test.ts` fails when it and the workflow's floor disagree. Each
-listed minor line through 1.4, 1.6 to 1.8, and 1.10 has a release-QA witness; 1.5
+listed minor line 1.6 to 1.8 and 1.10 has a release-QA witness; 1.5
 was certified by maintainer decision on 2026-11-02, with its witness blocked by
 the lane npm guard, and 1.9 has no release-QA witness and is intentionally
 absent. Add a host here, together with that test's list, after release-QA has
@@ -190,14 +185,6 @@ run on it.
 
 | host | date | pi-lens commit | result |
 | --- | --- | --- | --- |
-| 0.86.1 | 2026-10-08 | f58d769a66ae89ce85d6ed129c28ec90734a321f | 14 pass / 2 skipped (git-install-loads; codemode-nested-guard: pi < 0.99) |
-| 0.87.1 | 2026-10-08 | f58d769a66ae89ce85d6ed129c28ec90734a321f | 14 pass / 2 skipped (git-install-loads; codemode-nested-guard: pi < 0.99) |
-| 0.99.2 | 2026-10-08 | 08abd60e193e5a17ea28dd4fbf3603cc9a0cdbe0 | 15 pass / 1 skipped (git-install-loads) |
-| 1.0.4 | 2026-10-08 | 08abd60e193e5a17ea28dd4fbf3603cc9a0cdbe0 | 15 pass / 1 skipped (git-install-loads) |
-| 1.1.0 | 2026-10-08 | 2fda17a53d62267cd9035fa04380bbf0e2de4318 | 15 pass / 1 skipped (git-install-loads) |
-| 1.2.0 | 2026-10-16 | 9400454891d5a1beb0a4d2d9452dece276e22e71 | 15 pass / 1 skipped (git-install-loads) |
-| 1.3.0 | 2026-10-16 | 9400454891d5a1beb0a4d2d9452dece276e22e71 | 15 pass / 1 skipped (git-install-loads) |
-| 1.4.0 | 2026-10-22 | 75a1a3c893ed0ac44a3081dd3d475c1e72349099 | 15 pass / 1 skipped (git-install-loads) |
 | 1.5.0 | 2026-11-02 | e5017388815d476e783fc850b3d05c6ce98bd85e | Maintainer certification; release QA blocked by npm guard (17 untested) |
 | 1.6.1 | 2026-12-07 | ffd13405e8fea936ddcbe2163d051bb41504a6a3 | 19 pass |
 | 1.7.0 | 2026-12-07 | ffd13405e8fea936ddcbe2163d051bb41504a6a3 | 19 pass |
@@ -306,7 +293,7 @@ a row that is SKIPPED (no ref, no `bun` or `pnpm` on the host) or UNTESTED
 witnessed no `git:` install of the candidate, and a run that reported none at
 all witnessed none either. Either way the verdict is INCONCLUSIVE, exit 3, and
 the report's caveats name the rows. The verified-hosts table above records
-`git-install-loads` as SKIPPED on every host from 0.86.1 to 1.2.0: those were
+`git-install-loads` as SKIPPED on older working-tree runs: those were
 working-tree runs, and they are the reason the mode exists.
 
 ## Deliberately out of scope
