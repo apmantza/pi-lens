@@ -533,6 +533,11 @@ const SINK_FILES: Record<string, Classification> = {
 	"tools/symbol-search.ts": {
 		noFindings: "symbol matches for the caller's query",
 	},
+	"mcp/analyze-format.ts": {
+		// #6401: the `pilens_analyze` result formatter split out of
+		// `mcp/server.ts`; its sink is that surface's tool result.
+		delivers: ["mcp-server:analyze"],
+	},
 	"mcp/tool-arguments.ts": {
 		noFindings: "MCP argument validation errors",
 	},
