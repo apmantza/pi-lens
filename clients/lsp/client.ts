@@ -1694,6 +1694,11 @@ export interface LSPClientState {
 	 *  (csharp-ls 0.20/0.21 announce loading after that answer); later answers
 	 *  keep the row's own pullRetryBudgetMs. */
 	firstEmptyAnswerHeld: boolean;
+	/** #6077: a `$/progress` begin evicted an in-flight token at
+	 *  {@link MAX_ACTIVE_PROGRESS_TOKENS}, so ends of the retained set name no
+	 *  longer every token that is still active: readiness never writes ready
+	 *  from ends alone for the rest of this client session. */
+	progressTokensOverflowed: boolean;
 	/**
 	 * The count of `semgrep/rulesRefreshed` notifications this client's server
 	 * has sent: its rules generation. #4763: above 0, its rules are loaded and an
@@ -5515,16 +5520,16 @@ function noteProgress(
 		const tokens = (state.activeProgressTokens ??= new BoundedSet(
 			MAX_ACTIVE_PROGRESS_TOKENS,
 		));
-		const wasActive = tokens.has(key);
 		tokens.delete(key);
-		tokens.add(key);
-		if (!wasActive && answerRulesOf(state).progressAnnouncesLoading) {
+		if (tokens.add(key).length > 0) state.progressTokensOverflowed = true;
+		if (answerRulesOf(state).progressAnnouncesLoading) {
 			writeProgressReadiness(state, false);
 		}
 	} else if (kind === "end") {
 		state.activeProgressTokens?.delete(key);
 		if (
 			answerRulesOf(state).progressAnnouncesLoading &&
+			!state.progressTokensOverflowed &&
 			(state.activeProgressTokens?.size ?? 0) === 0
 		) {
 			writeProgressReadiness(state, true);
@@ -5824,14 +5829,20 @@ export async function clientWaitForDiagnostics(
 			strategy.pullRetryBudgetMs > 0
 				? Math.min(timeoutMs, strategy.pullRetryBudgetMs)
 				: 0;
-		const retryBudgetMs =
+		const startedAt = Date.now();
+		// #6077 F3/F5: the hold and its retry stay inside the caller's aggregate
+		// timeout, never past `pullDeadlineAt`.
+		const holdBudgetMs =
 			strategy.pullRetryBudgetMs > 0 && !state.firstEmptyAnswerHeld
 				? Math.min(
 						timeoutMs,
 						Math.max(strategy.pullRetryBudgetMs, FIRST_EMPTY_ANSWER_HOLD_MS),
 					)
 				: rowRetryBudgetMs;
-		const startedAt = Date.now();
+		const retryBudgetMs = Math.min(
+			holdBudgetMs,
+			Math.max(0, pullDeadlineAt - startedAt),
+		);
 		let retrySent = false;
 
 		// Hold an answer that is not `found` for the retry budget, so a publish or
@@ -5870,12 +5881,19 @@ export async function clientWaitForDiagnostics(
 			)
 				continue;
 			retrySent = true;
-			outcome = await clientRequestPullDiagnostics(
+			// #6077 F6: the retry goes through the readiness gate, so a load
+			// announced by `$/progress` is waited out within the aggregate deadline.
+			const retryOutcome = await pullDiagnosticsWhenReady(
 				state,
 				filePath,
 				retryRemainingMs,
-				callerSignal,
+				pullDeadlineAt,
+				combineAbortSignals(callerSignal, options.cancelSignal),
 			);
+			outcome =
+				retryOutcome === PULL_UNSETTLED
+					? { status: "unavailable" }
+					: retryOutcome;
 			if (outcome.status === "clean")
 				cleanGeneration = pullGenerationFor(state, normalizedPath);
 		}
@@ -8812,6 +8830,7 @@ export async function createLSPClient(options: {
 		emptyFirstPublishHoldSpent: false,
 		// #6077: one-shot, per client session.
 		firstEmptyAnswerHeld: false,
+		progressTokensOverflowed: false,
 		rulesGeneration: 0,
 		diagnosticFences: new Map(),
 		closedDocuments: new Set(),

@@ -147,6 +147,71 @@ describe("csharp-ls loading progress (#6077)", () => {
 		expect(state.serverStatus).toBeUndefined();
 	});
 
+	it("a server without the deviation writes no readiness state on end either", () => {
+		const state = createMockState({ serverId: "rust" });
+		const progress = progressHandler(state);
+
+		progress({ token: "t", value: { kind: "begin" } });
+		progress({ token: "t", value: { kind: "end" } });
+
+		expect(state.serverStatus).toBeUndefined();
+	});
+
+	it("two concurrent csharp tokens write ready only on the last end", () => {
+		const state = createMockState({ serverId: "csharp" });
+		const progress = progressHandler(state);
+
+		progress({ token: "a", value: { kind: "begin" } });
+		progress({ token: "b", value: { kind: "begin" } });
+		progress({ token: "a", value: { kind: "end" } });
+
+		expect(state.serverStatus).toEqual({
+			quiescent: false,
+			failed: false,
+			revision: 1,
+		});
+
+		progress({ token: "b", value: { kind: "end" } });
+		expect(state.serverStatus).toEqual({
+			quiescent: true,
+			failed: false,
+			revision: 2,
+		});
+	});
+
+	it("a repeated begin while loading writes no new revision", () => {
+		const state = createMockState({ serverId: "csharp" });
+		const progress = progressHandler(state);
+		const changed = vi.fn();
+		state.diagnosticEmitter.on("server-status-changed", changed);
+
+		progress({ token: "t", value: { kind: "begin" } });
+		progress({ token: "t", value: { kind: "begin" } });
+
+		expect(state.serverStatus).toEqual({
+			quiescent: false,
+			failed: false,
+			revision: 1,
+		});
+		expect(changed).toHaveBeenCalledTimes(1);
+	});
+
+	it("a token evicted at the 32-token cap never writes ready", () => {
+		const state = createMockState({ serverId: "csharp" });
+		const progress = progressHandler(state);
+
+		for (let i = 0; i < 33; i++)
+			progress({ token: `t${i}`, value: { kind: "begin" } });
+		for (let i = 1; i <= 32; i++)
+			progress({ token: `t${i}`, value: { kind: "end" } });
+
+		expect(state.serverStatus).toEqual({
+			quiescent: false,
+			failed: false,
+			revision: 1,
+		});
+	});
+
 	afterEach(() => {
 		vi.useRealTimers();
 		resetDegradationLedger();
@@ -181,6 +246,28 @@ describe("csharp-ls loading progress (#6077)", () => {
 				(row) => row.kind === "lsp-server-loading-gated",
 			),
 		).toBe(true);
+	});
+
+	it("does not send the semantic retry while a load token is open", async () => {
+		vi.useFakeTimers();
+		resetDegradationLedger();
+		const pullTimes: number[] = [];
+		const state = pullingState("csharp", (n, token) => {
+			pullTimes.push(Date.now());
+			return n === 1 ? empty() : held(n, token);
+		});
+		const progress = progressHandler(state);
+		setTimeout(
+			() => progress({ token: "load", value: { kind: "begin" } }),
+			100,
+		);
+
+		const wait = clientWaitForDiagnostics(state, FILE, 1_000);
+		await vi.advanceTimersByTimeAsync(1_000);
+
+		expect(await wait).toBe("deadline-expired");
+		expect(pullTimes).toHaveLength(1);
+		expect(state.serverStatus?.quiescent).toBe(false);
 	});
 
 	it("an empty answer a refresh made out of date never settles the wait clean", async () => {
