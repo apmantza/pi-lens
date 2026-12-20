@@ -268,9 +268,10 @@ jobs:
     # --per-server-seconds 90 (4 x 90 = 360 s) but the 3000 s budget still
     # stops the loop at the same point, so the step bound stays 55 min.
     # Provisioning cold build measured 4m10s (OCaml 5.2.1 + ocaml-lsp-server
-    # 1.21.0, podman ubuntu:24.04), plus downloads and Elixir pre-install, so
-    # its bound is 25 min; 51m19s + 25 min + 55 min = 131m19s, and 140 keeps
-    # the existing 8m41s margin.
+    # 1.21.0 + its dune 3.25.0 dependency, podman ubuntu:24.04); copying and
+    # linking dune from the same switch adds no install time, and downloads
+    # plus Elixir pre-install keep the bound at 25 min; 51m19s + 25 min + 55
+    # min = 131m19s, and 140 keeps the existing 8m41s margin.
     timeout-minutes: 140
     permissions:
       contents: read
@@ -451,7 +452,10 @@ jobs:
       # no registry entry today. nixd is deliberately not provisioned: it has
       # no release asset and is a C++/Meson project, so no pinned install path
       # exists here. Versions are pinned: elixir-ls v0.31.1, Lean v4.37.1,
-      # ocaml-lsp-server 1.21.0 on OCaml 5.2.1 (1.22+ needs OCaml 5.3/5.4),
+      # ocaml-lsp-server 1.21.0 on OCaml 5.2.1 (1.22+ needs OCaml 5.3/5.4)
+      # with its dune 3.25.0 dependency linked beside ocamllsp (ocaml-lsp runs
+      # `dune ocaml-merlin` for a dune project; run 50619295900 built dune in
+      # the switch but linked only ocamllsp, so ocaml answered -32600),
       # shuck v0.2.13. Each release asset goes through the fetch-verified helper
       # (SHA256 checked before use, cache hit checked too); each install
       # failure emits a warning naming the server and leaves it unavailable,
@@ -568,9 +572,11 @@ jobs:
           ln -sf "$1/bin/lean" "$2/lean"
           LEAN_PUBLISH_EOF
           read -r -d '' OCAML_PUBLISH <<'OCAML_PUBLISH_EOF' || true
-          rm -f "$2/ocamllsp"
+          rm -f "$2/ocamllsp" "$2/dune"
           "$1/ocamllsp" --version
+          "$1/dune" --version
           ln -sf "$1/ocamllsp" "$2/ocamllsp"
+          ln -sf "$1/dune" "$2/dune"
           OCAML_PUBLISH_EOF
           read -r -d '' SHUCK_INSTALL <<'SHUCK_INSTALL_EOF' || true
           mkdir -p "$1"
@@ -598,9 +604,11 @@ jobs:
               "$extra/lean-4.37.1-linux" "$bin"
 
           export OPAMROOT="$RUNNER_TEMP/opam-root"
+          # dune is the install marker so a cached tree from before dune was
+          # copied (ocamllsp alone) reinstalls the pair instead of skipping.
           provision_server "ocaml-lsp-server 1.21.0" 14m \
-            "$extra/ocamllsp-1.21.0/ocamllsp" \
-            "$extra/ocamllsp-1.21.0" ocamllsp --- \
+            "$extra/ocamllsp-1.21.0/dune" \
+            "$extra/ocamllsp-1.21.0" ocamllsp dune --- \
             bash -e -s -- "$extra/ocamllsp-1.21.0" --- \
             bash -e -c "$OCAML_PUBLISH" _ \
               "$extra/ocamllsp-1.21.0" "$bin" <<'OPAM_INSTALL'
@@ -611,9 +619,10 @@ jobs:
           opam repository set-url default https://opam.ocaml.org
           opam switch create 5.2.1 ocaml-base-compiler.5.2.1 -y
           eval "$(opam env)"
-          opam install -y ocaml-lsp-server.1.21.0
+          opam install -y ocaml-lsp-server.1.21.0 dune.3.25.0
           mkdir -p "$1"
           cp "$(opam var bin)/ocamllsp" "$1/ocamllsp"
+          cp "$(opam var bin)/dune" "$1/dune"
           OPAM_INSTALL
 
           provision_server "shuck v0.2.13" 1m \
@@ -624,6 +633,29 @@ jobs:
             bash -e -c "$SHUCK_PUBLISH" _ \
               "$extra/shuck-v0.2.13" "$bin"
           ls -l "$bin" || true
+
+      # #6247 S7: ocaml-lsp 1.21 runs `dune ocaml-merlin` for a dune project
+      # (the ocaml fixtures carry dune-project) and answers -32600 to every
+      # request when dune is missing. Run 50619295900 built dune 3.25.0 in the
+      # opam switch but linked only ocamllsp, so the ocaml row read four
+      # inconclusive shape cells. This check follows the provisioning policy
+      # above: when ocamllsp is installed without dune on PATH it emits one
+      # warning naming the server and withdraws the managed links so the ocaml
+      # row reads unavailable while every other language keeps running; when
+      # ocamllsp is absent it prints an explicit skip line. It never fails the
+      # job.
+      - name: Verify ocaml-lsp dune on PATH
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          if [ ! -x "$PI_LENS_HOME/bin/ocamllsp" ]; then
+            echo "ocamllsp not installed; dune precondition skipped"
+          elif ! command -v dune >/dev/null 2>&1; then
+            echo "::warning::ocaml-lsp-server is installed without dune on PATH; withdrawing ocamllsp"
+            rm -f "$PI_LENS_HOME/bin/ocamllsp" "$PI_LENS_HOME/bin/dune"
+          else
+            dune --version
+          fi
 
       # `id:` + a captured log (#2723): this is one of the six steps whose
       # outcome can actually turn the job red (no continue-on-error), so the

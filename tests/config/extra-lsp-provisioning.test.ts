@@ -7,6 +7,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +17,14 @@ import yaml from "../../clients/deps/js-yaml.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const WORKFLOW = resolve(ROOT, ".github/workflows/tool-smoke.yml");
-const LINK_NAMES = ["elixir-ls", "lake", "lean", "ocamllsp", "shuck"] as const;
+const LINK_NAMES = [
+	"dune",
+	"elixir-ls",
+	"lake",
+	"lean",
+	"ocamllsp",
+	"shuck",
+] as const;
 const PAYLOAD_DIRS = [
 	"elixir-ls-v0.31.1",
 	"lean-4.37.1-linux",
@@ -42,6 +50,13 @@ function helperStep(tool: string): any {
 			s.uses === "./.github/actions/fetch-verified" && s.with?.tool === tool,
 	);
 	expect(step).toBeDefined();
+	return step;
+}
+
+function namedStep(name: string): any {
+	const steps = loadWorkflow().jobs["tool-smoke"].steps as any[];
+	const step = steps.find((s) => s.name === name);
+	expect(step, `workflow step ${name}`).toBeDefined();
 	return step;
 }
 
@@ -126,6 +141,21 @@ function installStubs(stubDir: string, options: StubOptions): void {
 	}
 }
 
+function runBashScript(
+	script: string,
+	env: Record<string, string>,
+): { status: number | null; stdout: string; stderr: string } {
+	const result = spawnSync("bash", ["-e", "-c", script], {
+		env,
+		encoding: "utf8",
+	});
+	return {
+		status: result.status,
+		stdout: result.stdout ?? "",
+		stderr: result.stderr ?? "",
+	};
+}
+
 function runProvision(
 	options: StubOptions,
 	setup?: (context: RunContext) => void,
@@ -162,20 +192,17 @@ function runProvision(
 			makeExecutable: writeExecutable,
 		});
 		const script = String(extraStep().run);
-		const result = spawnSync("bash", ["-e", "-c", script], {
-			env: {
-				PATH: [stubDir, "/usr/bin", "/bin"].join(delimiter),
-				HOME: root,
-				TMPDIR: root,
-				PI_LENS_HOME: home,
-				RUNNER_TEMP: runnerTemp,
-				GITHUB_PATH: githubPath,
-				GITHUB_ENV: githubEnv,
-			},
-			encoding: "utf8",
+		const result = runBashScript(script, {
+			PATH: [stubDir, "/usr/bin", "/bin"].join(delimiter),
+			HOME: root,
+			TMPDIR: root,
+			PI_LENS_HOME: home,
+			RUNNER_TEMP: runnerTemp,
+			GITHUB_PATH: githubPath,
+			GITHUB_ENV: githubEnv,
 		});
-		const stdout = result.stdout ?? "";
-		const stderr = result.stderr ?? "";
+		const stdout = result.stdout;
+		const stderr = result.stderr;
 		return {
 			status: result.status,
 			stdout,
@@ -214,6 +241,10 @@ function seedServers(context: RunContext): void {
 	context.makeExecutable(
 		join(context.extra, "ocamllsp-1.21.0", "ocamllsp"),
 		"#!/bin/sh\necho 'ocaml-lsp-server 1.21.0'\nexit 0\n",
+	);
+	context.makeExecutable(
+		join(context.extra, "ocamllsp-1.21.0", "dune"),
+		"#!/bin/sh\necho 'dune 3.25.0'\nexit 0\n",
 	);
 	context.makeExecutable(
 		join(context.extra, "shuck-v0.2.13", "shuck"),
@@ -274,7 +305,7 @@ const SERVERS = [
 		key: "elixir",
 		warning: "elixir-ls",
 		bins: ["elixir-ls"],
-		remaining: ["lake", "lean", "ocamllsp", "shuck"],
+		remaining: ["dune", "lake", "lean", "ocamllsp", "shuck"],
 		lnTarget: "elixir-ls",
 		failVersion: undefined,
 		options: { elixir: "exit7" } as StubOptions,
@@ -286,7 +317,7 @@ const SERVERS = [
 		key: "lean",
 		warning: "Lean",
 		bins: ["lake", "lean"],
-		remaining: ["elixir-ls", "ocamllsp", "shuck"],
+		remaining: ["dune", "elixir-ls", "ocamllsp", "shuck"],
 		lnTarget: "lake",
 		failVersion: join("lean-4.37.1-linux", "bin", "lake") as string | undefined,
 		options: {} as StubOptions,
@@ -297,7 +328,7 @@ const SERVERS = [
 	{
 		key: "ocamllsp",
 		warning: "ocaml-lsp-server",
-		bins: ["ocamllsp"],
+		bins: ["dune", "ocamllsp"],
 		remaining: ["elixir-ls", "lake", "lean", "shuck"],
 		lnTarget: "ocamllsp",
 		failVersion: join("ocamllsp-1.21.0", "ocamllsp") as string | undefined,
@@ -310,7 +341,7 @@ const SERVERS = [
 		key: "shuck",
 		warning: "shuck",
 		bins: ["shuck"],
-		remaining: ["elixir-ls", "lake", "lean", "ocamllsp"],
+		remaining: ["dune", "elixir-ls", "lake", "lean", "ocamllsp"],
 		lnTarget: "shuck",
 		failVersion: join("shuck-v0.2.13", "shuck") as string | undefined,
 		options: {} as StubOptions,
@@ -392,6 +423,29 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 		}
 	});
 
+	it("provisions dune beside ocamllsp and gates the ocaml row on dune on PATH (#6247 S7)", () => {
+		const run = String(extraStep().run);
+		expect(run).toContain("dune.3.25.0");
+		expect(run).toContain('cp "$(opam var bin)/dune" "$1/dune"');
+		expect(run).toContain('"$1/dune" --version');
+		expect(run).toContain('ln -sf "$1/dune" "$2/dune"');
+		expect(run).toMatch(
+			/provision_server "ocaml-lsp-server 1\.21\.0" 14m \\\n\s+"\$extra\/ocamllsp-1\.21\.0\/dune" \\\n\s+"\$extra\/ocamllsp-1\.21\.0" ocamllsp dune ---/,
+		);
+		const precondition = namedStep("Verify ocaml-lsp dune on PATH");
+		const script = String(precondition.run);
+		expect(script).toContain("command -v dune");
+		expect(script).toContain("::warning::");
+		expect(script).not.toContain("::error::");
+		expect(script).not.toContain("exit 1");
+		expect(script).toContain(
+			'rm -f "$PI_LENS_HOME/bin/ocamllsp" "$PI_LENS_HOME/bin/dune"',
+		);
+		expect(script).toContain(
+			'echo "ocamllsp not installed; dune precondition skipped"',
+		);
+	});
+
 	it("drops nixd and pins working installs of the other four servers", () => {
 		const run = String(extraStep().run);
 		expect(run).not.toMatch(/cargo install.*nixd/);
@@ -465,6 +519,7 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 				expect(result.status, result.stderr).toBe(0);
 				expect(result.warnings).toEqual([]);
 				expect(result.binFiles).toEqual([
+					"dune",
 					"elixir-ls",
 					"lake",
 					"lean",
@@ -474,6 +529,7 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 				expect(result.stdout).toContain("elixir-ls version 0.31.1");
 				expect(result.stdout).toContain("Lean (version 4.37.1)");
 				expect(result.stdout).toContain("ocaml-lsp-server 1.21.0");
+				expect(result.stdout).toContain("dune 3.25.0");
 				expect(result.stdout).toContain("shuck 0.2.13");
 				expect(result.githubPath.trim()).toBe(result.binPath);
 				expect(result.githubEnv).toContain("MIX_INSTALL_DIR=");
@@ -610,6 +666,24 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 				},
 			);
 
+			it("state row 4 (ocamllsp): a failing dune version check warns once and removes both links", () => {
+				const result = runProvision({}, (context) => {
+					seedServers(context);
+					context.makeExecutable(
+						join(context.extra, "ocamllsp-1.21.0", "dune"),
+						"#!/bin/sh\nexit 7\n",
+					);
+				});
+				expect(result.status, result.stderr).toBe(0);
+				const matching = result.warnings.filter((line) =>
+					line.startsWith("::warning::ocaml-lsp-server"),
+				);
+				expect(matching).toHaveLength(1);
+				expect(matching[0]).toContain("link or version check failed (exit 7)");
+				expect(result.binFiles).not.toContain("ocamllsp");
+				expect(result.binFiles).not.toContain("dune");
+			});
+
 			it("state row 5: an opam build failure warns once and leaves ocamllsp unavailable", () => {
 				const result = runProvision({ sudo: "fail" }, (context) => {
 					seedServers(context);
@@ -625,6 +699,7 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 				expect(matching).toHaveLength(1);
 				expect(matching[0]).toContain("(exit 1)");
 				expect(result.binFiles).not.toContain("ocamllsp");
+				expect(result.binFiles).not.toContain("dune");
 				expect(result.binFiles).toEqual(
 					expect.arrayContaining(["elixir-ls", "lake", "lean", "shuck"]),
 				);
@@ -645,10 +720,103 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 				expect(matching).toHaveLength(1);
 				expect(matching[0]).toContain("(exit 124)");
 				expect(result.binFiles).not.toContain("ocamllsp");
+				expect(result.binFiles).not.toContain("dune");
 				expect(result.binFiles).toEqual(
 					expect.arrayContaining(["elixir-ls", "lake", "lean", "shuck"]),
 				);
 			});
+		},
+	);
+});
+
+function runDunePrecondition(
+	setup: (context: { bin: string; pathDir: string; extra: string }) => void,
+): {
+	status: number | null;
+	output: string;
+	warnings: string[];
+	bin: string;
+	binFiles: string[];
+	resolvedDune: string;
+} {
+	const step = namedStep("Verify ocaml-lsp dune on PATH");
+	const root = mkdtempSync(join(tmpdir(), "pi-lens-ocaml-precondition-"));
+	try {
+		const home = join(root, "lens-home");
+		const bin = join(home, "bin");
+		const extra = join(home, "tools", "extra-lsps");
+		const pathDir = join(root, "stubs");
+		mkdirSync(bin, { recursive: true });
+		mkdirSync(pathDir, { recursive: true });
+		setup({ bin, pathDir, extra });
+		const env = {
+			PATH: [bin, pathDir, "/usr/bin", "/bin"].join(delimiter),
+			HOME: root,
+			TMPDIR: root,
+			PI_LENS_HOME: home,
+		};
+		const result = runBashScript(String(step.run), env);
+		const resolved = runBashScript("command -v dune", env);
+		const output = `${result.stdout}${result.stderr}`;
+		return {
+			status: result.status,
+			output,
+			warnings: output
+				.split("\n")
+				.filter((line) => line.startsWith("::warning::")),
+			bin,
+			binFiles: ["dune", "ocamllsp"].filter((name) =>
+				existsSync(join(bin, name)),
+			),
+			resolvedDune: resolved.status === 0 ? resolved.stdout.trim() : "",
+		};
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+describe("ocaml-lsp dune on PATH precondition (#6247 S7)", () => {
+	it.skipIf(process.platform === "win32")(
+		"warns once and withdraws ocamllsp when ocamllsp is installed but dune is not on PATH",
+		() => {
+			const result = runDunePrecondition(({ bin, extra }) => {
+				const payload = join(extra, "ocamllsp-1.21.0");
+				writeExecutable(join(payload, "ocamllsp"), "#!/bin/sh\nexit 0\n");
+				symlinkSync(join(payload, "ocamllsp"), join(bin, "ocamllsp"));
+			});
+			expect(result.status, result.output).toBe(0);
+			expect(result.output).not.toContain("::error::");
+			expect(result.warnings).toHaveLength(1);
+			expect(result.warnings[0]).toContain("ocaml-lsp-server");
+			expect(result.warnings[0]).toContain("dune");
+			expect(result.binFiles).not.toContain("ocamllsp");
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"resolves dune from PI_LENS_HOME/bin and prints an explicit skip when ocamllsp is absent",
+		() => {
+			const missing = runDunePrecondition(() => {});
+			expect(missing.status, missing.output).toBe(0);
+			expect(missing.output).toContain(
+				"ocamllsp not installed; dune precondition skipped",
+			);
+			expect(missing.warnings).toEqual([]);
+
+			const present = runDunePrecondition(({ bin, extra }) => {
+				const payload = join(extra, "ocamllsp-1.21.0");
+				writeExecutable(join(payload, "ocamllsp"), "#!/bin/sh\nexit 0\n");
+				writeExecutable(
+					join(payload, "dune"),
+					"#!/bin/sh\necho 'dune 3.25.0'\n",
+				);
+				symlinkSync(join(payload, "ocamllsp"), join(bin, "ocamllsp"));
+				symlinkSync(join(payload, "dune"), join(bin, "dune"));
+			});
+			expect(present.status, present.output).toBe(0);
+			expect(present.output).toContain("dune 3.25.0");
+			expect(present.binFiles).toEqual(["dune", "ocamllsp"]);
+			expect(present.resolvedDune).toBe(join(present.bin, "dune"));
 		},
 	);
 });
