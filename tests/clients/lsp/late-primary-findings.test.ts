@@ -77,6 +77,18 @@ import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+
+/** One spawn seam for this file's fixture servers (the real-process-spawn
+ *  census admits one call site per helper; every case passes its own env). */
+async function spawnFakeServer(
+	cwd: string,
+	extraEnv: Record<string, string>,
+): Promise<Awaited<ReturnType<typeof spawnFakeLspServer>>> {
+	return spawnFakeLspServer({
+		cwd,
+		env: { ...process.env, ...extraEnv },
+	});
+}
 import { runHandlerExpectingNoThrow } from "../../support/handler-verdict.js";
 import {
 	installLspService,
@@ -129,15 +141,11 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 			idleEviction: "resident" as const,
 			root: async () => tmp,
 			spawn: async () => {
-				const proc = await spawnFakeLspServer({
-					cwd: tmp,
-					env: {
-						...process.env,
-						FAKE_LSP_PROGRESS_CHECK: "1",
-						FAKE_LSP_PROGRESS_PUBLISH_MS: "1200",
-						FAKE_LSP_RESPOND_PULL_WITH: "empty",
-						...extraEnv,
-					},
+				const proc = await spawnFakeServer(tmp, {
+					FAKE_LSP_PROGRESS_CHECK: "1",
+					FAKE_LSP_PROGRESS_PUBLISH_MS: "1200",
+					FAKE_LSP_RESPOND_PULL_WITH: "empty",
+					...extraEnv,
 				});
 				procs.push(proc);
 				return { process: proc, source: "test" };
@@ -2373,13 +2381,9 @@ describe("elixir's held early empty leaves a pending primary pair (#6423)", () =
 			idleEviction: "resident" as const,
 			root: async () => tmp,
 			spawn: async () => {
-				const proc = await spawnFakeLspServer({
-					cwd: tmp,
-					env: {
-						...process.env,
-						FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
-						FAKE_LSP_REPLAY_TRACE: tracePath,
-					},
+				const proc = await spawnFakeServer(tmp, {
+					FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+					FAKE_LSP_REPLAY_TRACE: tracePath,
 				});
 				return { process: proc, source: "test" };
 			},

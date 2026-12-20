@@ -1363,16 +1363,20 @@ export function holdEmptyAfterChangePublish(
 	if (docVersion === undefined) return false;
 	const current = state.documentVersions.get(normalizedPath);
 	if (current === undefined || docVersion !== current) return false;
-	const held = (dataOf(state).heldEmptyAfterChangeVersions ??= new Map());
 	if (!empty) {
-		held.delete(normalizedPath);
+		dataOf(state).heldEmptyAfterChangeVersions?.delete(normalizedPath);
 		return false;
 	}
-	if (held.get(normalizedPath) === docVersion) {
-		held.delete(normalizedPath);
+	const heldVersion =
+		dataOf(state).heldEmptyAfterChangeVersions?.get(normalizedPath);
+	if (heldVersion === docVersion) {
+		dataOf(state).heldEmptyAfterChangeVersions?.delete(normalizedPath);
 		return false;
 	}
-	held.set(normalizedPath, docVersion);
+	(dataOf(state).heldEmptyAfterChangeVersions ??= new Map()).set(
+		normalizedPath,
+		docVersion,
+	);
 	return true;
 }
 
