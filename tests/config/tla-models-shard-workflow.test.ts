@@ -556,6 +556,7 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 	});
 	it.each([
 		["tests/fixtures/tla-model-costs/6081-quit-r3.txt", 4],
+		["formal/session-registry/child-publication-measurements.txt", 2],
 		["formal/read-guard/5920-binding-measurements.txt", 4],
 		["formal/lsp-crash/5911-wait-measurements.txt", 6],
 		["formal/lsp-diagnostics-freshness/6115-pull-measurements.txt", 7],

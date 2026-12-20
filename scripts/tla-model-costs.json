@@ -31,7 +31,10 @@
 		"local-5999-r5 (formal/session-lifecycle: all seven TurnEndDelivery configs, TLC 1.7.4 one worker; command and counts in the family README; each under 1 s locally, seconds retain the 1.7 s small-config CI estimate; as-built 504 -> 4972 states)",
 		"local-5999-r6 (formal/session-lifecycle: all nine TurnEndDelivery configs, same command; each under 1 s locally, the two new ones get the 1.7 s estimate; as-built 4972 -> 10268 states)",
 		"local-6081-r3 (tests/fixtures/tla-model-costs/6081-quit-r3.txt; TLC 2.19 one worker; ExitRemovesLate moves the Shared and TwoDeadlines counts)",
-		"local-6230 (formal/lsp-diagnostics-freshness: the Backlog* and Mut*Backlog/ReadThrough configs, TLC 1.7.4 one worker, 0.65 s locally where FenceBaseline took 0.74 s, scaled to the table's 1.3 s; DiagnosticsFreshness states re-recorded after the #6230 backlog variables)"
+		"local-6230 (formal/lsp-diagnostics-freshness: the Backlog* and Mut*Backlog/ReadThrough configs, TLC 1.7.4 one worker, 0.65 s locally where FenceBaseline took 0.74 s, scaled to the table's 1.3 s; DiagnosticsFreshness states re-recorded after the #6230 backlog variables)",
+		"local-6405-r6 (formal/process-snapshot/AsBuilt.cfg: TLC 2.19 one worker, 1.6 s locally, 68049 distinct states after the #6405 r6 fits/teardown variables)",
+		"local-6405-r7 (formal/process-snapshot/AsBuilt.cfg: TLC 2.19 one worker, 1.6 s locally, 68049 distinct states after the #6405 r7 fit-input record and teardownPending variables; the count is unchanged because teardownPending is exactly tearing in the unmutated model)",
+		"local-6405-r10 (formal/session-registry/child-publication-measurements.txt; Temurin 21.0.5+11, TLC 1.7.4, one worker)"
 	],
 	"note": "Per-config TLC seconds (median over the source runs), read from `ok|FAIL formal/<family>/<Model>.cfg: ... (Ns)` lines the checker prints. scripts/tla-model-costs.json packs the TLA+ shards with these; a config with no row costs the table's MAX so an unmeasured config can never quietly become the tail.",
 	"files": {
@@ -1033,7 +1036,10 @@
 		"formal/turn-state-worklist/NoPartition.cfg": 0.58,
 		"formal/turn-state-worklist/PreFix.cfg": 0.597,
 		"formal/turn-state-worklist/PruneByLastWrite.cfg": 0.595,
-		"formal/turn-state-worklist/Shipped.cfg": 0.633
+		"formal/turn-state-worklist/Shipped.cfg": 0.633,
+		"formal/process-snapshot/AsBuilt.cfg": 1.6,
+		"formal/session-registry/ChildPublication.cfg": 1.0,
+		"formal/session-registry/ChildPublicationMissingOnly.cfg": 1.0
 	},
 	"states": {
 		"formal/adopted-root-trust/ManagerAsBuilt.cfg": 264,
@@ -2019,6 +2025,9 @@
 		"formal/turn-state-worklist/NoPartition.cfg": 13,
 		"formal/turn-state-worklist/PreFix.cfg": 13,
 		"formal/turn-state-worklist/PruneByLastWrite.cfg": 55,
-		"formal/turn-state-worklist/Shipped.cfg": 1400
+		"formal/turn-state-worklist/Shipped.cfg": 1400,
+		"formal/process-snapshot/AsBuilt.cfg": 68049,
+		"formal/session-registry/ChildPublication.cfg": 99,
+		"formal/session-registry/ChildPublicationMissingOnly.cfg": 23
 	}
 }

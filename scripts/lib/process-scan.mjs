@@ -291,11 +291,15 @@ export function buildProcessQuery(fields = ALL_PROCESS_FIELDS, options = {}) {
 			(layout.includes("startedAt")
 				? "$st = if ($_.CreationDate -is [datetime]) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' }; "
 				: "");
+		// Each field is emitted as UTF-8 base64 so a value (a CommandLine can
+		// hold newlines and tabs) cannot start a new row or shift a column.
+		const encoded = (expression) =>
+			`$([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string](${expression}))))`;
 		const row = layout
 			.map((field) => {
-				if (field === "ageMs") return "$age";
-				if (field === "startedAt") return "$st";
-				return `$($_.${FIELD_COLUMNS[field].wmi})`;
+				if (field === "ageMs") return encoded("$age");
+				if (field === "startedAt") return encoded("$st");
+				return encoded(`$_.${FIELD_COLUMNS[field].wmi}`);
 			})
 			.join("`t");
 		return {
@@ -643,22 +647,34 @@ export function buildEnvironmentQuery(pids) {
 /**
  * Read one variable per pid out of `buildEnvironmentQuery` output. `ps -E`
  * joins the arguments and the environment with spaces, so the value is the
- * token after `<name>=`.
+ * token after `<name>=`. A pid listed twice is dropped from `values` and
+ * reported in `duplicates`: never last-writer-wins, which would let one row
+ * forge an owner tag.
  *
  * @param {string} out
  * @param {string} name
- * @returns {Map<number, string>}
+ * @returns {{ values: Map<number, string>, duplicates: number[] }}
  */
 export function parseEnvironmentVariable(out, name) {
 	const values = new Map();
+	const seen = new Set();
+	const duplicates = new Set();
 	const pattern = new RegExp(`(?:^|\\s)${name}=(\\S+)`);
 	for (const line of String(out ?? "").split(/\r?\n/)) {
 		const row = /^\s*(\d+)\s+(.*)$/.exec(line);
 		if (!row) continue;
+		const pid = Number(row[1]);
+		if (duplicates.has(pid)) continue;
+		if (seen.has(pid)) {
+			values.delete(pid);
+			duplicates.add(pid);
+			continue;
+		}
+		seen.add(pid);
 		const value = pattern.exec(row[2]);
-		if (value) values.set(Number(row[1]), value[1]);
+		if (value) values.set(pid, value[1]);
 	}
-	return values;
+	return { values, duplicates: [...duplicates] };
 }
 
 /**
@@ -778,6 +794,27 @@ export function parseProcessTable(
 	tabSeparated,
 	fields = ALL_PROCESS_FIELDS,
 ) {
+	return parseProcessTableWithCompleteness(out, tabSeparated, fields).rows;
+}
+
+/**
+ * Same parse plus the count of non-empty lines that looked like table rows
+ * but could not be parsed. A malformed table is never complete evidence.
+ *
+ * Each `tabSeparated` field is base64 and decoded before the command-tail
+ * join. A pid seen more than once in one table is dropped, both of its rows,
+ * and counted in `duplicates`: never last-writer-wins.
+ *
+ * @param {string} out
+ * @param {boolean} tabSeparated
+ * @param {ReadonlyArray<ProcessField>} [fields]
+ * @returns {{ rows: ProcRow[], malformed: number, duplicates: number }}
+ */
+export function parseProcessTableWithCompleteness(
+	out,
+	tabSeparated,
+	fields = ALL_PROCESS_FIELDS,
+) {
 	const layout = normalizeProcessFields(fields);
 	const commandIndex = layout.indexOf("command");
 	const positional = tabSeparated
@@ -789,14 +826,19 @@ export function parseProcessTable(
 					.join("\\s+")}${commandIndex === -1 ? "\\s*$" : "\\s+(.*)$"}`,
 			);
 	const rows = [];
+	let malformed = 0;
 	for (const line of String(out ?? "").split(/\r?\n/)) {
 		if (!line.trim()) continue;
 		/** @type {string[]} */
 		let parts;
 		if (tabSeparated) {
-			const split = line.split("\t");
-			if (split.length < layout.length - (commandIndex === -1 ? 0 : 1))
+			const split = line
+				.split("\t")
+				.map((token) => Buffer.from(token, "base64").toString("utf8"));
+			if (split.length < layout.length - (commandIndex === -1 ? 0 : 1)) {
+				malformed++;
 				continue;
+			}
 			// The command is the tail: it may itself contain tabs.
 			parts =
 				commandIndex === -1
@@ -807,15 +849,26 @@ export function parseProcessTable(
 						];
 		} else {
 			const match = positional?.exec(line);
-			if (!match) continue;
+			if (!match) {
+				malformed++;
+				continue;
+			}
 			parts = match.slice(1);
 		}
 		const value = (field) => {
 			const at = layout.indexOf(field);
 			return at === -1 ? undefined : parts[at];
 		};
-		const pid = Number(value("pid"));
-		if (!Number.isInteger(pid) || pid <= 0) continue;
+		const pidText = String(value("pid") ?? "").trim();
+		// Windows Win32_Process includes the System Idle Process as a
+		// well-formed PID 0 row; it is not a process to track and is not a
+		// malformed row. Other non-positive or non-integer pids still are.
+		if (pidText === "0") continue;
+		const pid = Number(pidText);
+		if (!Number.isInteger(pid) || pid <= 0) {
+			malformed++;
+			continue;
+		}
 		const ppid = Number(value("ppid"));
 		/** @type {ProcRow} */
 		const row = {
@@ -840,7 +893,15 @@ export function parseProcessTable(
 		}
 		rows.push(row);
 	}
-	return rows;
+	const counts = new Map();
+	for (const row of rows) counts.set(row.pid, (counts.get(row.pid) ?? 0) + 1);
+	let duplicates = 0;
+	for (const count of counts.values()) if (count > 1) duplicates++;
+	return {
+		rows: rows.filter((row) => counts.get(row.pid) === 1),
+		malformed,
+		duplicates,
+	};
 }
 
 /**
@@ -919,12 +980,20 @@ export function snapshotProcesses(
 		// A non-zero exit (or a signal) means the listing is PARTIAL at best.
 		// Whatever it printed is not evidence of what is NOT running, which is
 		// exactly the question the orphan predicate asks of it.
-		child.once("close", (code, signal) =>
+		child.once("close", (code, signal) => {
+			const parsed = parseProcessTableWithCompleteness(
+				out,
+				query.tabSeparated,
+				query.fields,
+			);
 			finish(
-				parseProcessTable(out, query.tabSeparated, query.fields),
-				code === 0 && !signal,
-			),
-		);
+				parsed.rows,
+				code === 0 &&
+					!signal &&
+					parsed.malformed === 0 &&
+					parsed.duplicates === 0,
+			);
+		});
 	});
 }
 

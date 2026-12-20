@@ -21,6 +21,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cimRow } from "../support/cim-row.js";
 import { setPlatform } from "../support/platform-stub.js";
 import {
 	getDegradationSummary,
@@ -110,6 +111,42 @@ interface FakeChild {
 	unref: ReturnType<typeof vi.fn>;
 }
 
+/** Tests authored before the #6358 full Windows projection emit legacy
+ * 5/6-column rows; pad them to the full 8-column table shape the shared
+ * acquisition now requests, in the base64 wire encoding. */
+function fullProjectionStdout(stdout: string): string {
+	return stdout
+		.split(/\r?\n/)
+		.map((line) => {
+			if (!line.trim()) return line;
+			const parts = line.split("\t");
+			if (parts.length === 5)
+				return cimRow([
+					parts[0],
+					"1",
+					"0",
+					parts[1],
+					parts[2],
+					parts[3],
+					parts[4],
+					"node x",
+				]);
+			if (parts.length === 6)
+				return cimRow([
+					parts[0],
+					parts[1],
+					"0",
+					parts[2],
+					parts[3],
+					parts[4],
+					parts[5],
+					"node x",
+				]);
+			return cimRow(parts);
+		})
+		.join("\r\n");
+}
+
 function makeFakeChild(opts: {
 	stdout?: string;
 	code?: number;
@@ -118,6 +155,8 @@ function makeFakeChild(opts: {
 }): FakeChild {
 	const handlers = new Map<string, (...a: unknown[]) => void>();
 	const dataCbs: Array<(chunk: Buffer) => void> = [];
+	if (opts.stdout !== undefined)
+		opts = { ...opts, stdout: fullProjectionStdout(opts.stdout) };
 	const child = {
 		stdout: {
 			on: (event: string, cb: (chunk: Buffer) => void) => {
@@ -158,6 +197,63 @@ afterEach(() => {
 	timeoutControl.called = false;
 	delete process.env.PI_LENS_SPAWN_USAGE;
 	resetDegradationLedger();
+});
+
+// PR #6405 F2/B6: two consumers must share both acquisition and CPU rate.
+describe("shared Windows usage observations", () => {
+	beforeEach(() => {
+		setPlatform("win32");
+		__resetCpuHistoryForTests();
+		vi.useFakeTimers();
+		vi.setSystemTime(1000);
+	});
+	afterEach(() => vi.useRealTimers());
+	it("reuses one acquisition across staggered spawn usage ticks", async () => {
+		process.env.PI_LENS_SPAWN_USAGE = "1";
+		const spawn = vi.fn(() =>
+			makeFakeChild({ stdout: "111\t4096\t0\t0\tstart\n" }),
+		);
+		fakeSpawn = spawn;
+		const a = startSpawnUsageSampler(111, 100, 10000);
+		await vi.advanceTimersByTimeAsync(5);
+		const b = startSpawnUsageSampler(111, 100, 10000);
+		await vi.advanceTimersByTimeAsync(101);
+		a.stop();
+		b.stop();
+		expect(spawn).toHaveBeenCalledTimes(1);
+	});
+	it("keeps a reused counter reset unmeasured until a new observation", async () => {
+		fakeSpawn = () =>
+			makeFakeChild({ stdout: "111\t4096\t10000000\t0\tstart\n" });
+		await sampleProcesses([111]);
+		vi.setSystemTime(2000);
+		fakeSpawn = () => makeFakeChild({ stdout: "111\t4096\t0\t0\tstart\n" });
+		expect(requireMap(await sampleProcesses([111])).has(111)).toBe(false);
+		expect(requireMap(await sampleProcesses([111])).has(111)).toBe(false);
+		vi.setSystemTime(3000);
+		expect(requireMap(await sampleProcesses([111])).get(111)?.cpuBaseline).toBe(
+			true,
+		);
+	});
+
+	it("keeps the CPU rate and timestamp when a consumer reuses an observation", async () => {
+		fakeSpawn = () => makeFakeChild({ stdout: "111\t4096\t0\t0\tstart\n" });
+		await sampleProcesses([111]);
+		vi.setSystemTime(2000);
+		fakeSpawn = () =>
+			makeFakeChild({ stdout: "111\t4096\t5000000\t0\tstart\n" });
+		const first = requireMap(await sampleProcesses([111])).get(111);
+		vi.setSystemTime(2005);
+		const reused = requireMap(await sampleProcesses([111])).get(111);
+		expect(first?.cpuPercent).toBeCloseTo(50);
+		expect(reused).toEqual(first);
+		vi.setSystemTime(3000);
+		fakeSpawn = () =>
+			makeFakeChild({ stdout: "111\t4096\t10000000\t0\tstart\n" });
+		expect(
+			requireMap(await sampleProcesses([111])).get(111)?.cpuPercent,
+		).toBeCloseTo(50);
+	});
 });
 
 describe("UsageAccumulator (pure)", () => {
@@ -700,7 +796,9 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 		expect(spawn).toHaveBeenCalledExactlyOnceWith(
 			expect.any(String),
 			expect.arrayContaining([
-				expect.stringContaining("WHERE ProcessId=111 OR ProcessId=222"),
+				expect.stringContaining("WorkingSetSize"),
+				expect.stringContaining("KernelModeTime"),
+				expect.stringContaining("UserModeTime"),
 			]),
 			expect.any(Object),
 		);
@@ -812,16 +910,21 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 		});
 	}
 
-	it("caps dated PID history and evicts the oldest entry", async () => {
+	it("refuses an over-bound table instead of evicting into apparent absence", async () => {
 		const rows = Array.from(
 			{ length: 4_097 },
 			(_, index) => `${index + 1}\t1\t0\t0\t2026-08-30T00:00:${index}Z`,
 		).join("\r\n");
 		fakeSpawn = () => makeFakeChild({ stdout: rows });
-		await sampleProcesses(Array.from({ length: 4_097 }, (_, i) => i + 1));
-		expect(__cpuHistorySizeForTests()).toBeLessThanOrEqual(4_096);
-		expect(__cpuHistoryHasForTests(1, "2026-08-30T00:00:0Z")).toBe(false);
-		expect(__cpuHistoryHasForTests(4_097, "2026-08-30T00:00:4096Z")).toBe(true);
+		await expect(
+			sampleProcesses(Array.from({ length: 4_097 }, (_, i) => i + 1)),
+		).resolves.toBeNull();
+		expect(__cpuHistorySizeForTests()).toBe(0);
+		expect(
+			getDegradationSummary().find(
+				(g) => g.kind === "process-snapshot-cap-reached",
+			),
+		).toMatchObject({ count: 1 });
 	});
 
 	it("marks a missing target unmeasured while tolerating missing descendants", async () => {
@@ -970,6 +1073,7 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 			expect(spawn).toHaveBeenCalledTimes(1);
 			await vi.advanceTimersByTimeAsync(750);
 			expect(spawn).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(0);
 			expect(sampler.stop()).toMatchObject({
 				sampleCount: 2,
 				peakRssBytes: 400,

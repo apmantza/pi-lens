@@ -49,6 +49,7 @@ export interface OwnedChildLedger {
 		serverId: string;
 		command: string;
 		processStart?: string;
+		spawnedAtMs?: number;
 	}): Promise<void>;
 	remove(pid: number): Promise<void>;
 }
@@ -81,6 +82,7 @@ export function recordOwnedChild(entry: {
 	serverId: string;
 	command: string;
 	processStart?: string;
+	spawnedAtMs?: number;
 }): Promise<void> {
 	return cell().owned?.write(entry) ?? Promise.resolve();
 }

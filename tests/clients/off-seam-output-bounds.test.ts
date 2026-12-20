@@ -113,7 +113,11 @@ describe("spawnCollectStdoutResult output bound (#3383)", () => {
 		const pending = driveCollector(["  PID\n 1234\n"]);
 		await vi.advanceTimersByTimeAsync(10);
 		const result = await pending;
-		expect(result).toEqual({ stdout: "  PID\n 1234\n", status: "ok" });
+		expect(result).toEqual({
+			stdout: "  PID\n 1234\n",
+			status: "ok",
+			truncated: false,
+		});
 	});
 });
 

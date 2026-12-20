@@ -71,6 +71,9 @@ const h = vi.hoisted(() => ({
 	dir: "",
 	/** Every pid this file spawned: the only rows the reaper may see. */
 	mine: new Set<number>(),
+	groupObservation: undefined as
+		| { purpose?: string; observedAfter?: number }
+		| undefined,
 	/** Runs once, after the first identity query returns. */
 	afterFirstIdentityQuery: undefined as undefined | (() => Promise<void>),
 	/** The next identity query times out (one shot). */
@@ -131,6 +134,7 @@ vi.mock("../../clients/process-snapshot.js", async (importOriginal) => {
 					status: "timeout" as const,
 					serverSideFiltered: true,
 				};
+			if (request.fields.includes("pgid")) h.groupObservation = options;
 			if (request.fields.includes("pgid") && h.failNextGroupListing) {
 				h.failNextGroupListing = false;
 				return {
@@ -178,6 +182,8 @@ vi.mock("../../clients/process-snapshot.js", async (importOriginal) => {
 
 const { sweepOrphans, sweepUntrackedOrphans } =
 	await import("../../clients/instance-reaper.js");
+const { __resetProcessSnapshotForTests } =
+	await import("../../clients/process-snapshot.js");
 const { getResourceFootprint, _settleRegistryMutationsForTests } =
 	await import("../../clients/instance-registry.js");
 
@@ -318,6 +324,7 @@ beforeEach(() => {
 	recordSignals();
 });
 afterEach(() => {
+	__resetProcessSnapshotForTests();
 	process.kill = kill;
 	if (previousHome === undefined) delete process.env.PI_LENS_HOME;
 	else process.env.PI_LENS_HOME = previousHome;
@@ -1295,6 +1302,8 @@ describe.skipIf(process.platform !== "linux")(
 
 			await sweepOrphans();
 
+			expect(h.groupObservation?.purpose).toBe("signal");
+			expect(h.groupObservation?.observedAfter).toBeTypeOf("number");
 			expect(signals).toContain(`SIGKILL->-${leader}`);
 			// The sweep confirmed the group gone (`kill(-pgid, 0)` is ESRCH):
 			// no member runs, at most a zombie waits for its reaper.

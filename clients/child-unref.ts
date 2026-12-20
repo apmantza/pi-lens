@@ -64,7 +64,9 @@ export type SpawnCollectStatus =
 	| "ok"
 	| "spawn-error"
 	| "exit-error"
-	| "timeout";
+	| "timeout"
+	/** The collector or parser could not prove the table complete. */
+	| "unavailable";
 
 export interface SpawnCollectResult {
 	/** Text collected before settle. Partial output is kept on a timeout. */
@@ -78,6 +80,8 @@ export interface SpawnCollectResult {
 	exitSignal?: NodeJS.Signals | null;
 	/** Present only for `timeout`: what happened to the child that blew it. */
 	timeoutKill?: SpawnTimeoutKill;
+	/** True when the bounded output sink dropped at least one chunk. */
+	truncated: boolean;
 }
 
 export interface SpawnCollectOptions {
@@ -133,6 +137,12 @@ export function spawnCollectStdoutResult(
 ): Promise<SpawnCollectResult> {
 	return new Promise((resolve) => {
 		let settled = false;
+		// #6405 B10: once the scanner's teardown transition starts, its
+		// verdict owns the settle. A killed child closes with a signal while
+		// the terminator still verifies; that close must not settle
+		// `exit-error`, drop the `timeoutKill` verdict, or clear a shared
+		// flight for a second acquisition before the teardown reports.
+		let timingOut = false;
 		let timer: NodeJS.Timeout | undefined;
 		const settle = (result: SpawnCollectResult) => {
 			if (settled) return;
@@ -152,22 +162,36 @@ export function spawnCollectStdoutResult(
 			// kept is parsed, and the caller reads `status`.
 			const out = createBoundedOutputSink();
 			child.stdout?.on("data", (chunk) => out.append(chunk));
-			child.once("error", (error) =>
-				settle({ stdout: "", status: "spawn-error", error }),
-			);
+			child.once("error", (error) => {
+				// #6405 B11: `ChildProcess.kill()` emits 'error'
+				// synchronously for a kill errno other than ESRCH/EINVAL/ENOSYS,
+				// so a terminator whose kill fails can race its own verify
+				// step. Once teardown starts, the teardown verdict owns the
+				// settle — the same `timingOut` deferral `close` applies above.
+				if (timingOut) return;
+				settle({
+					stdout: "",
+					status: "spawn-error",
+					error,
+					truncated: out.truncated,
+				});
+			});
 			child.once(
 				"close",
-				(code: number | null, signal: NodeJS.Signals | null) =>
+				(code: number | null, signal: NodeJS.Signals | null) => {
+					if (timingOut) return;
 					settle(
 						code === 0 && signal === null
-							? { stdout: out.text, status: "ok" }
+							? { stdout: out.text, status: "ok", truncated: out.truncated }
 							: {
 									stdout: "",
 									status: "exit-error",
 									exitCode: code,
 									exitSignal: signal,
+									truncated: out.truncated,
 								},
-					),
+					);
+				},
 			);
 			const timeoutMs = collectOptions.timeoutMs;
 			if (typeof timeoutMs === "number" && timeoutMs > 0) {
@@ -175,15 +199,21 @@ export function spawnCollectStdoutResult(
 					// Settle only AFTER the child's fate is known. Killing and
 					// resolving in the same tick bounds the caller and abandons the
 					// child, which is the leak this timeout exists to prevent.
+					timingOut = true;
 					void terminateTimedOutChild(child, collectOptions.onTimeout).then(
 						(timeoutKill) =>
-							settle({ stdout: out.text, status: "timeout", timeoutKill }),
+							settle({
+								stdout: out.text,
+								status: "timeout",
+								timeoutKill,
+								truncated: out.truncated,
+							}),
 					);
 				}, timeoutMs);
 				timer.unref();
 			}
 		} catch (error) {
-			settle({ stdout: "", status: "spawn-error", error });
+			settle({ stdout: "", status: "spawn-error", error, truncated: false });
 		}
 	});
 }

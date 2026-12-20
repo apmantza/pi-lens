@@ -211,6 +211,7 @@ import {
 	scheduleUntrackedOrphanSweep,
 	sweepUntrackedOrphans as sweepUntrackedOrphansImpl,
 } from "../../clients/instance-reaper.js";
+import { __resetProcessSnapshotForTests } from "../../clients/process-snapshot.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -228,10 +229,11 @@ function enumerationRow(proc: {
 	command: string;
 }): string {
 	if (isWindows) {
-		// The age column PowerShell computes: a millisecond count, or an empty
-		// field when `CreationDate` was not a usable datetime.
+		// The shared Windows projection: pid, ppid, age, rss, kernel/user CPU,
+		// start and command. The age is PowerShell's millisecond delta, or an
+		// empty field when `CreationDate` was not a usable datetime.
 		const age = proc.ageMs === undefined ? "" : String(proc.ageMs);
-		return `${proc.pid}\t${proc.parentPid}\t${age}\t${proc.command}`;
+		return `${proc.pid}\t${proc.parentPid}\t${age}\t0\t0\t0\t\t${proc.command}`;
 	}
 	const etime =
 		proc.ageMs === undefined
@@ -274,6 +276,9 @@ let sweepIndex = 0;
 function sweepUntrackedOrphans(
 	options: Omit<BackstopSweepOptions, "getServers"> = {},
 ): ReturnType<typeof sweepUntrackedOrphansImpl> {
+	// Each invocation is a separate sweep over a mutated fake table; the
+	// production 250 ms discovery reuse is exercised by its own suite.
+	__resetProcessSnapshotForTests();
 	sweepIndex = h.latency.length;
 	return sweepUntrackedOrphansImpl({
 		...options,
@@ -345,6 +350,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+	__resetProcessSnapshotForTests();
 	h.spawns.length = 0;
 	h.latency.length = 0;
 	sweepIndex = 0;
@@ -697,7 +703,10 @@ describe("#1864 review F2: a grace-spared candidate is re-examined", () => {
 			// case runs them itself, after the direct sweep released the lock.
 			graceRetryScheduler: (delayMs, options) => {
 				armedDelayMs = delayMs;
-				runRetry = () => sweepUntrackedOrphansImpl(options);
+				runRetry = () => {
+					__resetProcessSnapshotForTests();
+					return sweepUntrackedOrphansImpl(options);
+				};
 			},
 			onComplete: () => {
 				completions += 1;
@@ -752,7 +761,13 @@ describe("#1864 review F2: a grace-spared candidate is re-examined", () => {
 		) => {
 			// Everything else (the enumeration child's own watchdog) stays real.
 			if (delay !== 5) return realSetTimeout(fire, delay);
-			armed.push({ fire, delay });
+			armed.push({
+				fire: () => {
+					__resetProcessSnapshotForTests();
+					fire();
+				},
+				delay,
+			});
 			return {
 				unref: () => {
 					unrefCalls += 1;
@@ -1159,13 +1174,13 @@ describe("#1857: cost containment", () => {
 	// declared skipped off-Windows rather than returning early from a test
 	// that would otherwise report as passing without asserting anything.
 	it.skipIf(!isWindows)(
-		"the Windows enumeration filters on image-name equality and computes age in-shell",
+		"the Windows enumeration projects the full table and computes age in-shell",
 		async () => {
 			h.state.stdout = "";
 			await sweepUntrackedOrphans(FAST);
 
 			const script = h.spawns[0]?.args.at(-1) ?? "";
-			expect(script).toContain("Name = 'node.exe'");
+			expect(script).toContain("WorkingSetSize");
 			expect(script).not.toContain("CommandLine LIKE");
 			// The age must be a delta computed on the PowerShell side.
 			// `CreationDate.Ticks` is the LOCAL-time representation, so
@@ -1181,7 +1196,12 @@ describe("#1857: cost containment", () => {
 	it.skipIf(!isWindows)(
 		"a negative age column reads as unknown, not as an ancient process",
 		async () => {
-			h.state.stdout = `5000\t4000\t-8358000\t${ORPHAN_COMMAND}`;
+			h.state.stdout = enumerationRow({
+				pid: 5000,
+				parentPid: 4000,
+				ageMs: -8358000,
+				command: ORPHAN_COMMAND,
+			});
 
 			const outcome = await sweepUntrackedOrphans(FAST);
 

@@ -2000,6 +2000,15 @@ export type DegradationKind =
 	 * `recordDegradation`. One entry per family per process.
 	 */
 	| "process-singleton-reset"
+	/** `process-snapshot-cap-reached`: shared process-table acquisition hit its row or waiter bound; the request is unavailable, never a clean absence. */
+	| "process-snapshot-cap-reached"
+	/**
+	 * `process-snapshot-duplicate-pid`: #6405 B14: one process table listed the
+	 * same pid more than once, so both rows were dropped and the acquisition
+	 * is unavailable, never a last-writer-wins identity. Once per session
+	 * (subject `table`).
+	 */
+	| "process-snapshot-duplicate-pid"
 	/**
 	 * `project-delta-generatedat-unparseable`: #3600: the projectDelta report carried diagnostics but its `generatedAt`
 	 * could not be parsed, so those rows fell back to the fold's `Date.now()`
