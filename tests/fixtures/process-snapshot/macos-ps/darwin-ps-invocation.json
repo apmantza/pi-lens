@@ -1,0 +1,16 @@
+{
+  "platform": "darwin",
+  "command": "/bin/ps",
+  "args": [
+    "-eo",
+    "pid=,ppid=,rss=,time=,lstart=,args="
+  ],
+  "fields": [
+    "pid",
+    "ppid",
+    "rssBytes",
+    "cpuTimeMs",
+    "startedAt",
+    "command"
+  ]
+}

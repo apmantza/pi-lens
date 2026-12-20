@@ -5215,25 +5215,27 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		expect(cached.get("opengrep-aux")?.publishedAt).toBeDefined();
 	});
 
-	// The demoted row skips the wait and reads the stamp alone: five cut
-	// touches demote the auxiliary, and touch 1's answer lands during touch 6.
-	it("a demoted auxiliary's late publication does not cover touch 6", async () => {
+	// #6369: repeated cutoffs no longer demote the auxiliary. Five cut touches
+	// keep it collected, and touch 6 still cuts off while touch 1's answer lands.
+	it("a late publication for an earlier send does not cover touch 6 after five cutoffs", async () => {
 		vi.stubEnv("PI_LENS_AUX_GRACE_MS", "100");
-		const { service, file, last, auxMessages, lastAuxRow } = await touches(
-			"with-auxiliary",
-			[DIRTY, DIRTY, DIRTY, DIRTY, DIRTY, CLEAN],
-			(touch, publish) => {
-				if (touch === 6) publish([AUX_FINDING]);
-			},
-			// On touch 6 the primary answers after the auxiliary's debounced store.
-			(touch) => touch === 6,
-		);
-		expect(lastAuxRow?.outcome).toBe("demoted");
-		// The cut touches' sends are still owed, and the demoted row says so.
+		const { service, file, results, last, auxMessages, lastAuxRow } =
+			await touches(
+				"with-auxiliary",
+				[DIRTY, DIRTY, DIRTY, DIRTY, DIRTY, CLEAN],
+				(touch, publish) => {
+					if (touch === 6) publish([AUX_FINDING]);
+				},
+				// On touch 6 the primary answers after the auxiliary's debounced store.
+				(touch) => touch === 6,
+			);
+		expect(lastAuxRow?.outcome).toBe("cut_off");
+		expect(results.at(-1)?.deferredServerIds).toEqual(["opengrep-aux"]);
+		// The cut touches' sends are still owed, and the cut row says so.
 		expect(lastAuxRow?.owedSends).toBeGreaterThan(0);
 		expect(auxMessages).toEqual([]);
 		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
-		// #6060 review F9: the demoted row keeps its collect-later mark, and the
+		// #6060 review F9: the touch keeps its collect-later mark, and the
 		// turn-end drain reads the cache through this call. It finds nothing to
 		// deliver: the stored publication still answers no send it can name.
 		const cached = await service.readCachedDiagnosticsForServers(
