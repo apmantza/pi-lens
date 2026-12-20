@@ -468,6 +468,23 @@ case is filed as a hypothesis with its trigger path and cost, for the
 maintainer to decide, not prescribed to the fixer (principles §1, speculative
 robustness).
 
+- **New census and ratchet findings.** A new fail-closed census or ratchet
+  needs fire data or a named recurrence before it is written. Once a NEW
+  census has not caught a real regression, a new spelling that escapes it is an
+  accepted residual, never a blocker: the maintainer's 2026-12-19 decision on
+  #6372 dropped the requirement for new censuses and closed #6399 after six
+  rounds of spelling escapes (#6372, #6399). Existing censuses keep the
+  fail-closed rule above; #6396 and #6397 keep theirs as regression pins only.
+- **LOW findings stay local.** Fix a LOW finding at its own site; do not
+  reshape a shared seam for it. #6368 round 8 changed `Scope.capture()` for a
+  LOW, rounds 10-12 added mechanism and new MEDIUMs, and round 13 unwound the
+  shared change and fixed the LOW locally (#6368).
+- **Review-body findings are findings.** Read the bot record's body findings
+  (`synopsis-record.py` C rows, `bot-gate.py` body classifiers), not only the
+  unresolved review threads, and give each a disposition. #6397 landed only
+  after the land gate refused an unanswered CodeRabbit review-body finding
+  (C6.1) that was a real regression, with sibling C6.2 in `rule-id-normalize`
+  (#6397).
 Start with one verdict: `merge-ready`, `needs changes`, `redesign`, or
 `conflicted`. Then give spec-compliance and standards-compliance findings under
 separate headings, red-run verification, test totals, CI judgement, and
@@ -483,7 +500,7 @@ merge-order interactions with other open PRs, plus:
   alerts exist, read and dispose of each one: list every unresolved review
   thread on the PR (`reviewThreads`, `isResolved == false`) and every open
   code-scanning alert on the branch, both read at the exact head with the
-  commands in `docs/pi-lens-fixer.md` "Fix rounds". Rate each one as a
+  commands in `docs/pi-lens-fixer.md` "Fix rounds". Read the review-body findings the bot record lists too (CodeRabbit's `Outside diff range`/`Nitpick`/`Additional` sections and the App's C rows); a body finding with no reply is undisposed (#6397). Rate each one as a
   finding with its probe, or `refuted` with the probe that refutes it, so an
   item nobody probed cannot read as cleared. A missing bot review is never
   evidence of anything: never wait for one, never read its absence as a clear
