@@ -10,6 +10,7 @@ import {
 	drainPendingAuxiliaryCoverageAtSettle,
 	hasNewerLatePublication,
 	isAuxBacklogPublished,
+	restoreSettledPendingPairs,
 } from "./lsp/pending-aux-coverage.js";
 
 import * as fs from "node:fs";
@@ -209,11 +210,43 @@ export async function collectSettledLateAnswers(args: {
 	const parts: string[] = [];
 	const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
 	if (waiting.length === 0) return undefined;
-	// Every pair the drain took ownership of: a switch off mid-drain drops them
-	// all — none delivers and none reaches a coverage-gap record (#6420 C4.1).
-	// One record per session says the settlement was interrupted, not empty.
-	const drainedPairs = waiting.length;
-	const stoppedForDelivery = (): undefined => {
+	// A pair leaves the store only when its answer is delivered or settled
+	// clean: every exit that delivers nothing puts the pairs still in hand back
+	// through the store owner's bounded settle order, keeping a newer producer
+	// mark by object identity (#6420 C3.1).
+	const restorePending = (pairs: readonly PendingAuxCoverageEntry[]): number =>
+		restoreSettledPendingPairs(pairs);
+	const emitCoverageGaps = (
+		pairs: readonly PendingAuxCoverageEntry[],
+	): void => {
+		for (const pair of pairs) {
+			const reason = lastUnattributed.get(pair)
+				? "late-auxiliary-unattributed-publication-at-settle-bound"
+				: "late-auxiliary-no-current-answer-at-settle-bound";
+			emitBounded(
+				"lsp_scanner_coverage_gap",
+				`settle:${pair.serverId}:${args.sessionId}`,
+				{
+					filePath: pair.filePath,
+					durationMs: 0,
+					metadata: {
+						source: "late-auxiliary",
+						serverIds: [pair.serverId],
+						reason,
+					},
+				},
+				{
+					ledgerKind: "lsp-scanner-coverage-gap",
+					reason,
+					risingEdgePer: "identity",
+				},
+			);
+		}
+	};
+	const stoppedForDelivery = (
+		pendingPairs: readonly PendingAuxCoverageEntry[],
+	): undefined => {
+		const restoredPairs = restorePending(pendingPairs);
 		if (
 			claimPhaseOncePerSession(
 				"late_auxiliary_settle:delivery-disabled",
@@ -228,19 +261,27 @@ export async function collectSettledLateAnswers(args: {
 				durationMs: Math.max(0, Date.now() - started),
 				metadata: {
 					outcome: "delivery-disabled",
-					droppedPairs: drainedPairs,
+					restoredPairs,
 				},
 			});
 		}
 		return undefined;
 	};
+	const stoppedForAbort = (
+		pendingPairs: readonly PendingAuxCoverageEntry[],
+	): undefined => {
+		emitCoverageGaps(pendingPairs);
+		restorePending(pendingPairs);
+		return undefined;
+	};
 	const service = getLSPService();
 	while (waiting.length > 0) {
-		if (!deliveryEnabled()) return stoppedForDelivery();
+		if (!deliveryEnabled()) return stoppedForDelivery(waiting);
 		const next: PendingAuxCoverageEntry[] = [];
 		// One LSP service owns these reads and recovery sends; preserve their order.
 		for (const [index, pair] of waiting.entries()) {
-			if (!deliveryEnabled()) return stoppedForDelivery();
+			if (!deliveryEnabled())
+				return stoppedForDelivery([...next, ...waiting.slice(index)]);
 			if (Date.now() >= deadline) {
 				next.push(...waiting.slice(index));
 				break;
@@ -262,10 +303,13 @@ export async function collectSettledLateAnswers(args: {
 			} catch {
 				// none: the failed probe retains the pair for the bound coverage-gap record.
 			}
-			if (!deliveryEnabled()) return stoppedForDelivery();
-			if (!args.isCurrent() || args.signal?.aborted) return undefined;
+			if (!deliveryEnabled())
+				return stoppedForDelivery([...next, ...waiting.slice(index)]);
+			if (!args.isCurrent()) return undefined;
 			const entry = probe?.get(pair.serverId);
 			lastUnattributed.set(pair, entry?.unattributed === true);
+			if (args.signal?.aborted)
+				return stoppedForAbort([...next, ...waiting.slice(index)]);
 			const readContent = (): string | undefined => {
 				try {
 					return fs.readFileSync(pair.filePath, "utf-8");
@@ -289,7 +333,11 @@ export async function collectSettledLateAnswers(args: {
 						hook: "agent_before_settle",
 					});
 				}
-				if (!deliveryEnabled()) return stoppedForDelivery();
+				if (!deliveryEnabled())
+					return stoppedForDelivery([...next, ...waiting.slice(index)]);
+				if (!args.isCurrent()) return undefined;
+				if (args.signal?.aborted)
+					return stoppedForAbort([...next, ...waiting.slice(index)]);
 				next.push(pair);
 				continue;
 			}
@@ -321,40 +369,23 @@ export async function collectSettledLateAnswers(args: {
 			}
 		}
 		waiting = next;
-		if (!deliveryEnabled()) return stoppedForDelivery();
+		if (!deliveryEnabled()) return stoppedForDelivery(waiting);
 		if (waiting.length === 0 || Date.now() >= deadline) break;
 		const slept = await settlePollDelay(
 			Math.min(250, deadline - Date.now()),
 			args.signal,
 		);
 		// none: cancellation of the poll is the normal aborted-run transition.
-		if (!slept) return undefined;
+		if (!slept) {
+			if (!args.isCurrent()) return undefined;
+			return stoppedForAbort(waiting);
+		}
 	}
-	if (!deliveryEnabled()) return stoppedForDelivery();
-	if (!args.isCurrent() || args.signal?.aborted) return undefined;
-	for (const pair of waiting) {
-		const reason = lastUnattributed.get(pair)
-			? "late-auxiliary-unattributed-publication-at-settle-bound"
-			: "late-auxiliary-no-current-answer-at-settle-bound";
-		emitBounded(
-			"lsp_scanner_coverage_gap",
-			`settle:${pair.serverId}:${args.sessionId}`,
-			{
-				filePath: pair.filePath,
-				durationMs: 0,
-				metadata: {
-					source: "late-auxiliary",
-					serverIds: [pair.serverId],
-					reason,
-				},
-			},
-			{
-				ledgerKind: "lsp-scanner-coverage-gap",
-				reason,
-				risingEdgePer: "identity",
-			},
-		);
-	}
+	if (!deliveryEnabled()) return stoppedForDelivery(waiting);
+	if (!args.isCurrent()) return undefined;
+	if (args.signal?.aborted) return stoppedForAbort(waiting);
+	emitCoverageGaps(waiting);
+	restorePending(waiting);
 	logLatency({
 		type: "phase",
 		toolName: "agent_before_settle",

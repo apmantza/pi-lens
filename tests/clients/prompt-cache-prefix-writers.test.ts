@@ -557,8 +557,11 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 	])(
 		"settlement: /%s during the settle wait delivers no late-auxiliary entry and stops probing",
 		async (command, notice) => {
-			const { markPendingAuxiliaryCoverage, resetPendingAuxiliaryCoverage } =
-				await import("../../clients/lsp/pending-aux-coverage.js");
+			const {
+				hasPendingAuxiliaryCoverage,
+				markPendingAuxiliaryCoverage,
+				resetPendingAuxiliaryCoverage,
+			} = await import("../../clients/lsp/pending-aux-coverage.js");
 			const { installLspServiceDouble } =
 				await import("../support/lsp-service-seam.js");
 			const handle = await startPiSession({
@@ -646,14 +649,15 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 					);
 				expect(entries).toHaveLength(0);
 				// The interrupt is recorded once: one late_auxiliary_settle row with
-				// the delivery-disabled outcome and the drained pair count.
+				// the delivery-disabled outcome and the restored pair count.
 				const settleRecords = disabledSettleRows(
 					await inProcessLatencyRows(),
 				).slice(before);
 				expect(settleRecords).toHaveLength(1);
 				expect(
-					(settleRecords[0]!.metadata as Record<string, unknown>).droppedPairs,
+					(settleRecords[0]!.metadata as Record<string, unknown>).restoredPairs,
 				).toBe(1);
+				expect(hasPendingAuxiliaryCoverage(file, "opengrep")).toBe(true);
 			} finally {
 				resetPendingAuxiliaryCoverage();
 			}

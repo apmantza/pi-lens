@@ -94,6 +94,10 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/runtime-turn.ts",
 		why: "the one post-await write for a drained pair (restore, re-arm, keep)",
 	},
+	restoreSettledPendingPairs: {
+		file: "clients/late-answer-drain.ts",
+		why: "settle bound/abort/switch-off exits restore the drained pairs through the shared settle order",
+	},
 	resetPendingAuxiliaryCoverage: {
 		file: "clients/runtime-session.ts",
 		why: "the session-boundary clear",

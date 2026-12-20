@@ -12,6 +12,7 @@ import {
 	resetPendingAuxiliaryCoverage,
 	peekPendingLatePrimaryCoverage,
 	drainPendingAuxiliaryCoverage,
+	hasPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
@@ -156,9 +157,15 @@ describe("settlement late-answer drain", () => {
 		});
 		await vi.advanceTimersByTimeAsync(3000);
 		expect(await other).toBeUndefined();
-		expect((await gaps()).slice(before)).toHaveLength(3);
+		// The restored ast-grep pair now reaches the second session too: one gap
+		// per server per session.
+		expect((await gaps()).slice(before)).toHaveLength(4);
 
-		expect(drainPendingAuxiliaryCoverage()).toEqual([]);
+		expect(hasPendingAuxiliaryCoverage(args.file, "opengrep")).toBe(true);
+		expect(hasPendingAuxiliaryCoverage(args.file, "ast-grep")).toBe(true);
+		expect(hasPendingAuxiliaryCoverage(args.file + ".other", "opengrep")).toBe(
+			true,
+		);
 	});
 	it("keeps no-publication gaps distinct from unattributed answers", async () => {
 		const args = fixture();
@@ -177,6 +184,99 @@ describe("settlement late-answer drain", () => {
 		expect((rows[0]!.metadata as any).reason).toBe(
 			"late-auxiliary-no-current-answer-at-settle-bound",
 		);
+	});
+	it("restores the unanswered pair at the settle bound so the next dispatch still sees it", async () => {
+		const args = fixture();
+		vi.useFakeTimers();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["ast-grep", { diags: [], answerRecoveryOwed: false }]]),
+		});
+		const markedAt = Date.now() - 2000;
+		markPendingAuxiliaryCoverage(args.file, ["ast-grep"], markedAt);
+		const before = (await gaps()).length;
+		const result = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+		expect(await result).toBeUndefined();
+		expect((await gaps()).slice(before)).toHaveLength(1);
+		expect(hasPendingAuxiliaryCoverage(args.file, "ast-grep")).toBe(true);
+		const [restored] = drainPendingAuxiliaryCoverage();
+		expect(restored?.filePath).toBe(args.file);
+		expect(restored?.serverId).toBe("ast-grep");
+		expect(restored?.markedAtMs).toBe(markedAt);
+		expect(restored?.rearmCount).toBe(1);
+		expect(restored?.lastRearmedAtMs).toBe(Date.now());
+	});
+	it("an aborted settle restores remaining pairs and records the gap", async () => {
+		const args = fixture();
+		const controller = new AbortController();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				controller.abort();
+				return new Map([
+					["opengrep", { diags: [], answerRecoveryOwed: false }],
+				]);
+			},
+		});
+		const markedAt = Date.now() - 2000;
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], markedAt);
+		const before = (await gaps()).length;
+		expect(
+			await collectSettledLateAnswers({
+				...args,
+				signal: controller.signal,
+			}),
+		).toBeUndefined();
+		expect((await gaps()).slice(before)).toHaveLength(1);
+		expect(hasPendingAuxiliaryCoverage(args.file, "opengrep")).toBe(true);
+		const [restored] = drainPendingAuxiliaryCoverage();
+		expect(restored?.filePath).toBe(args.file);
+		expect(restored?.markedAtMs).toBe(markedAt);
+		expect(restored?.rearmCount).toBe(1);
+	});
+	it("an abort during the settle poll restores the pair and records the gap", async () => {
+		const args = fixture();
+		vi.useFakeTimers();
+		const controller = new AbortController();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["opengrep", { diags: [], answerRecoveryOwed: false }]]),
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		const before = (await gaps()).length;
+		const result = collectSettledLateAnswers({
+			...args,
+			signal: controller.signal,
+		});
+		await vi.advanceTimersByTimeAsync(1);
+		controller.abort();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(await result).toBeUndefined();
+		expect((await gaps()).slice(before)).toHaveLength(1);
+		expect(hasPendingAuxiliaryCoverage(args.file, "opengrep")).toBe(true);
+	});
+	it("keeps a newer producer mark during the settle wait over the drained snapshot", async () => {
+		const args = fixture();
+		vi.useFakeTimers();
+		let newerMarkedAt = 0;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				if (newerMarkedAt === 0) {
+					newerMarkedAt = Date.now();
+					markPendingAuxiliaryCoverage(args.file, ["opengrep"], newerMarkedAt);
+				}
+				return new Map([
+					["opengrep", { diags: [], answerRecoveryOwed: false }],
+				]);
+			},
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		const result = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+		expect(await result).toBeUndefined();
+		const [restored] = drainPendingAuxiliaryCoverage();
+		expect(restored?.markedAtMs).toBe(newerMarkedAt);
+		expect(restored?.rearmCount).toBeUndefined();
 	});
 	it("a wedged probe spends one shared bound across all pending pairs", async () => {
 		const args = fixture();
@@ -363,7 +463,8 @@ describe("settlement late-answer drain", () => {
 		const rows = (await settleRows()).slice(before);
 		expect(rows).toHaveLength(1);
 		expect((rows[0]!.metadata as any).outcome).toBe("delivery-disabled");
-		expect((rows[0]!.metadata as any).droppedPairs).toBe(1);
+		expect((rows[0]!.metadata as any).restoredPairs).toBe(1);
+		expect(hasPendingAuxiliaryCoverage(args.file, "opengrep")).toBe(true);
 	});
 	it("a second delivery-disabled settle in the same session adds no second row", async () => {
 		const args = fixture();
