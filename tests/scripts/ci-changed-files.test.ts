@@ -445,10 +445,16 @@ describe("classifyChangedFiles: the macOS POSIX process-snapshot proof (#6358)",
 			"clients/spawn-output-cap.ts",
 			"scripts/lib/process-scan.mjs",
 			"scripts/lib/process-scan.d.mts",
+			".github/workflows/ci.yml",
 		]) {
 			expect(posix([file]), file).toBe(true);
 			expect(POSIX_PROCESS_PATHS, file).toContain(file);
 		}
+	});
+
+	it("triggers for a workflow-only diff (#6406 r5)", () => {
+		// The state table promises a workflow edit runs the proof.
+		expect(posix([".github/workflows/ci.yml"])).toBe(true);
 	});
 
 	it.each([

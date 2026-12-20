@@ -26,6 +26,7 @@ import {
 	parseEnvironmentVariable,
 	parseLinuxStatUsage,
 	parseProcessTable,
+	cpuTimeMsFromPosixTime,
 	parseProcessTableWithCompleteness,
 	posixPsPath,
 	readLinuxProcessStart,
@@ -605,8 +606,34 @@ describe("parseProcessTable: the extended projections (#2443)", () => {
 		expect(parse("not-a-time")).toBeUndefined();
 		expect(parse("1:99")).toBeUndefined();
 		expect(parse("1:60:00")).toBeUndefined();
+		expect(parse("1-02:60:04.07")).toBeUndefined();
+		expect(parse("125:60.00")).toBeUndefined();
 		// Days without hours is not a ps shape ('days-HH:MM:SS' requires hours).
 		expect(parse("1-02:03")).toBeUndefined();
+	});
+
+	it("reads total minutes past 60:00 from the macOS cumulative ps time shape (#6406 r5)", () => {
+		// Apple's ps prints cumulative CPU as total minutes:seconds.centiseconds
+		// (adv_cmds/ps/print.c), so the minute field is not a clock minute.
+		expect(cpuTimeMsFromPosixTime("60:00.00")).toBe(3_600_000);
+		expect(cpuTimeMsFromPosixTime("125:03.40")).toBe(7_503_400);
+		// A corpus-shaped row through the production parse path: a busy server
+		// past an hour must stay measured, not drop its sample.
+		const rows = parseProcessTable(
+			"  111     1  2048 125:03.40 Sun Dec 20 08:35:19 2026     /usr/bin/node server.js\n",
+			false,
+			["pid", "ppid", "rssBytes", "cpuTimeMs", "startedAt", "command"],
+		);
+		expect(rows).toEqual([
+			{
+				pid: 111,
+				ppid: 1,
+				command: "/usr/bin/node server.js",
+				rssBytes: 2048 * 1024,
+				cpuTimeMs: 7_503_400,
+				startedAt: "2026-12-20T08:35:19.000Z",
+			},
+		]);
 	});
 
 	it("reads the Windows CPU/RSS row the resource sampler asks for", () => {

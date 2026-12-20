@@ -76,7 +76,8 @@ const FIELD_COLUMNS = Object.freeze({
 	pid: { wmi: "ProcessId", ps: "pid", token: "int" },
 	ppid: { wmi: "ParentProcessId", ps: "ppid", token: "int" },
 	ageMs: { wmi: "CreationDate", ps: "etime", token: "age" },
-	// POSIX `ps rss` is KiB; `time` is cumulative [[dd-]hh:]mm:ss[.cc].
+	// POSIX `ps rss` is KiB; `time` is cumulative [[dd-]hh:]mm:ss[.cc] or total
+	// mm:ss[.cc] past 59 minutes.
 	rssBytes: { wmi: "WorkingSetSize", ps: "rss", token: "int" },
 	cpuTimeMs: { wmi: null, ps: "time", token: "cputime" },
 	cpuKernel100ns: { wmi: "KernelModeTime", ps: null, token: "int" },
@@ -695,9 +696,10 @@ function parseNonNegativeInt(raw) {
 }
 
 /**
- * Parse a `ps -o etime` token: `[[dd-]hh:]mm:ss`. Returns undefined for any
- * shape the column did not produce (a `ps` without the column emits the
- * command line where the token was expected).
+ * Parse a `ps -o time` token: `[[dd-]hh:]mm:ss[.cc]` or total
+ * `mm:ss[.cc]` with minutes past 59. Returns undefined for any shape the
+ * column did not produce (a `ps` without the column emits the command line
+ * where the token was expected).
  *
  * @param {string} raw
  * @returns {number|undefined}
@@ -716,9 +718,13 @@ export function cpuTimeMsFromPosixTime(raw) {
 	const seconds = Number(secondsText);
 	const fraction =
 		fractionText === undefined ? 0 : Number(fractionText.padEnd(2, "0")) * 10;
+	// Apple's ps prints cumulative CPU as total minutes (`60:00.00`,
+	// `125:03.40`), not clock minutes; bound the minute field only when an
+	// explicit hour or day component makes it a clock field (`HH:MM:SS`).
+	const clockMinutes = hoursText !== undefined || daysText !== undefined;
 	if (
 		![days, hours, minutes, seconds, fraction].every(Number.isFinite) ||
-		minutes >= 60 ||
+		(clockMinutes && minutes >= 60) ||
 		seconds >= 60
 	)
 		return undefined;
