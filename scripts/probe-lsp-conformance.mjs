@@ -84,7 +84,6 @@ import {
 	flagEvidence,
 	lastSentText,
 	MATRIX_SCHEMA,
-	probeChangeRange,
 	probePosition,
 	probeRequestWindowMs,
 	probeSequenceForFixture,
@@ -92,18 +91,18 @@ import {
 	renderSummary,
 	runGracefulShutdown,
 	saveKind,
-	sendPlan,
 	serverFlags,
 	setConformanceIdleEvictEnv,
 	serverRuleRows,
 	settleWithin,
 	splitRules,
+	startFixtureWithPreload,
 	syncKind,
 	tallyCells,
 	trackConnectionRequests,
 	visitFixtures,
-	watchedControlSpec,
 	watchedControlWindowMs,
+	writeWatchedControlIfNeeded,
 	wireRow,
 } from "./lib/lsp-conformance.mjs";
 import {
@@ -491,23 +490,28 @@ async function probeFixture(fx, entry, bound) {
 		const seedText = fs.readFileSync(absFile, "utf8");
 		const dir = path.dirname(absFile);
 		const base = path.basename(absFile);
-		const watchedControl = watchedControlSpec(fx, {
-			controlFile: path.join(dir, `watched-control-${base}`),
-			fallbackText: seedText,
+		const controlFile = path.join(dir, `watched-control-${base}`);
+		const editText = `\n${commentFor(fx.file)} conformance probe edit\n`;
+		const probePlan = probeSequenceForFixture(fx, {
+			seed: seedText,
+			edit: editText,
+			controlFile,
 		});
-		if (watchedControl.preloaded)
-			fs.writeFileSync(watchedControl.file, watchedControl.text);
 		bound.checkpoint();
-		const spawned = fx.auxiliaryServerIds?.length
-			? (
-					await lsp.getAuxiliaryClientsForFile(
-						absFile,
-						new Set([entry.serverId]),
-						undefined,
-						CLIENT_WAIT_MS,
-					)
-				).find((s) => s.info.id === entry.serverId)
-			: await lsp.getClientForFile(absFile, CLIENT_WAIT_MS);
+		const spawned = await startFixtureWithPreload(probePlan, {
+			writeFile: (file, text) => fs.writeFileSync(file, text),
+			start: async () =>
+				fx.auxiliaryServerIds?.length
+					? (
+							await lsp.getAuxiliaryClientsForFile(
+								absFile,
+								new Set([entry.serverId]),
+								undefined,
+								CLIENT_WAIT_MS,
+							)
+						).find((s) => s.info.id === entry.serverId)
+					: await lsp.getClientForFile(absFile, CLIENT_WAIT_MS),
+		});
 		client = spawned?.client;
 		entry.client = client;
 		bound.checkpoint();
@@ -520,10 +524,6 @@ async function probeFixture(fx, entry, bound) {
 		}
 		const uri = pathToFileURL(absFile).href;
 		const languageId = getLanguageId(absFile) ?? fx.lang;
-		const sequence = probeSequenceForFixture(fx, {
-			seed: seedText,
-			edit: `\n${commentFor(fx.file)} conformance probe edit\n`,
-		});
 		const { connection } = client;
 		const rawNotify = connection.sendNotification.bind(connection);
 		const trackSend = (method, run) => {
@@ -584,6 +584,13 @@ async function probeFixture(fx, entry, bound) {
 			}),
 		});
 		const incremental = syncKind(declared) === "incremental";
+		const sequence = probeSequenceForFixture(fx, {
+			seed: seedText,
+			edit: editText,
+			controlFile,
+			incremental,
+		});
+		const { watchedControl } = sequence;
 		const save = (text) =>
 			connection.sendNotification("textDocument/didSave", {
 				textDocument: { uri },
@@ -591,34 +598,22 @@ async function probeFixture(fx, entry, bound) {
 					? { text }
 					: {}),
 			});
-		const plan = sendPlan(sequence);
-		const rangedChanges = fx.kit?.rangedChanges === true;
-		let currentText = sequence.texts[0];
+		const plan = sequence.sends;
 		for (const step of plan) {
 			const { method, version, text, range, after } = step;
 			const pullAfterStep = step.pullsAfter !== false;
 			if (step.incremental && !incremental) continue;
 			if (method === "textDocument/didSave") await save(text);
-			else {
-				const changeRange = probeChangeRange({
-					incremental,
-					ranged: rangedChanges,
-					currentText,
-					range,
-				});
+			else
 				await connection.sendNotification(
 					method,
 					method === "textDocument/didOpen"
 						? { textDocument: { uri, languageId, version, text } }
 						: {
 								textDocument: { uri, version },
-								contentChanges: [
-									changeRange ? { range: changeRange, text } : { text },
-								],
+								contentChanges: [range ? { range, text } : { text }],
 							},
 				);
-				currentText = text;
-			}
 			if (step.saveAfter) await save(text);
 			if (step.symbols && declared?.documentSymbolProvider)
 				// The reply is read off the wire; its value and any error are not.
@@ -894,10 +889,10 @@ async function probeFixture(fx, entry, bound) {
 			// second fresh post-start document with no Created watched-files
 			// notice to separate a server that ignores Created from one that
 			// stays silent on any newly created document.
-			const controlFile = watchedControl.file;
-			const controlUri = pathToFileURL(controlFile).href;
-			if (!watchedControl.preloaded)
-				fs.writeFileSync(controlFile, watchedControl.text);
+			const controlUri = pathToFileURL(watchedControl.file).href;
+			writeWatchedControlIfNeeded(watchedControl, (file, text) =>
+				fs.writeFileSync(file, text),
+			);
 			await connection.sendNotification("textDocument/didOpen", {
 				textDocument: {
 					uri: controlUri,

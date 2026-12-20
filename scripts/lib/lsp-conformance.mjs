@@ -135,9 +135,9 @@ export function setConformanceIdleEvictEnv(perServerMs, env = process.env) {
  * (`confirmVersion`) follows the save instead, so an answer after it can
  * confirm a silent save.
  *
- * @param {{ seed: string, clean?: string, edit: string }} texts
+ * @param {{ seed: string, clean?: string, edit: string, burstText?: string }} texts
  */
-export function probeSequence({ seed, clean, edit }) {
+export function probeSequence({ seed, clean, edit, burstText }) {
 	if (clean === undefined)
 		return {
 			texts: [seed, `${seed}${edit}`],
@@ -149,7 +149,7 @@ export function probeSequence({ seed, clean, edit }) {
 		cleanVersion: 2,
 		cleanAgainVersion: 3,
 		resendVersion: 5,
-		burst: { older: 6, newer: 7 },
+		burst: { older: 6, newer: 7, text: burstText ?? clean },
 		saveOrderVersion: 8,
 	};
 }
@@ -171,16 +171,50 @@ export function wholeRange(text) {
 }
 
 /**
- * The conformance sequence for one fixture row. A fixture may carry a separate
- * `kit.conformanceCleanText` (e.g. gleam) so the shared smoke warm-clean text
- * stays untouched while the burst gets an answer distinct from the seed.
+ * The conformance probe plan for one fixture row: the sequence fields the
+ * classifiers read, the pre-spawn watched-control write, and the sends the
+ * driver makes. A fixture may carry a separate `kit.conformanceCleanText`
+ * (e.g. gleam) for the burst's newer text only, so the clean-only steps
+ * (cleanVersion, cleanAgainVersion, MIDWRITE_RECOVERY) keep the genuinely
+ * clean `kit.cleanText`. `kit.rangedChanges` turns each didChange on an
+ * incremental server into a ranged whole-document change.
  */
-export function probeSequenceForFixture(fx, { seed, edit }) {
-	return probeSequence({
-		seed,
-		clean: fx?.kit?.conformanceCleanText ?? fx?.kit?.cleanText,
-		edit,
+export function probeSequenceForFixture(
+	fx,
+	{ seed, edit, controlFile, incremental = false },
+) {
+	const watchedControl = watchedControlSpec(fx, {
+		controlFile,
+		fallbackText: seed,
 	});
+	const sequence = probeSequence({
+		seed,
+		clean: fx?.kit?.cleanText,
+		edit,
+		burstText: fx?.kit?.conformanceCleanText,
+	});
+	const ranged = fx?.kit?.rangedChanges === true;
+	let currentText = sequence.texts[0];
+	const sends = sendPlan(sequence).map((step) => {
+		if (step.method !== "textDocument/didChange") return step;
+		const change = probeChangeRange({
+			incremental,
+			ranged,
+			currentText,
+			range: step.range,
+		});
+		const { range: _explicit, ...rest } = step;
+		currentText = step.text;
+		return change ? { ...rest, range: change } : rest;
+	});
+	return {
+		...sequence,
+		watchedControl,
+		preload: watchedControl.preloaded
+			? { file: watchedControl.file, text: watchedControl.text }
+			: undefined,
+		sends,
+	};
 }
 
 /**
@@ -211,6 +245,24 @@ export function watchedControlSpec(fx, { controlFile, fallbackText }) {
 export function probeChangeRange({ incremental, ranged, currentText, range }) {
 	if (range) return range;
 	return incremental && ranged ? wholeRange(currentText) : undefined;
+}
+
+/**
+ * Writes a fixture's pre-spawn preload files and then starts its server, so
+ * a preloaded watched-control document exists when client startup begins.
+ */
+export function startFixtureWithPreload(plan, { writeFile, start }) {
+	if (plan.preload) writeFile(plan.preload.file, plan.preload.text);
+	return start();
+}
+
+/**
+ * Writes the watched-control document after the watched-files step for a
+ * fixture that did not preload it before spawn.
+ */
+export function writeWatchedControlIfNeeded(watchedControl, writeFile) {
+	if (!watchedControl.preloaded)
+		writeFile(watchedControl.file, watchedControl.text);
 }
 
 /** Diagnostic starts kept per publish. */
@@ -6223,8 +6275,8 @@ export function clientRuleCells(rules, input) {
  * burst, a `confirmVersion` change back to the seed follows the save.
  *
  * @param {{ texts: string[], resendVersion: number,
- *   burst?: { older: number, newer: number }, saveOrderVersion?: number,
- *   confirmVersion?: number }} sequence
+ *   burst?: { older: number, newer: number, text?: string },
+ *   saveOrderVersion?: number, confirmVersion?: number }} sequence
  */
 export function sendPlan({
 	texts,
@@ -6272,7 +6324,7 @@ export function sendPlan({
 			{
 				method: change,
 				version: burst.newer,
-				text: texts[1],
+				text: burst.text ?? texts[1],
 				symbols: true,
 				after: ["wait"],
 			},

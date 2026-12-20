@@ -157,9 +157,10 @@ import {
 	serverFlags,
 	serverRuleRows,
 	splitRules,
+	startFixtureWithPreload,
 	visitFixtures,
-	watchedControlSpec,
 	watchedControlWindowMs,
+	writeWatchedControlIfNeeded,
 	type WireRow,
 	wireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
@@ -10360,99 +10361,157 @@ describe("the probe's tracked connection preserves request params (#6247)", () =
 });
 
 describe("S4 watched-control and burst fixtures (#6247)", () => {
-	it("preloads a fixture's watched control text and falls back to the seed", () => {
-		expect(
-			watchedControlSpec(
-				{ kit: { watchedControlText: "control" } },
-				{ controlFile: "/w/control.tf", fallbackText: "seed" },
-			),
-		).toEqual({
-			file: "/w/control.tf",
+	const fixture = (kit: Record<string, unknown>) => ({ kit });
+	const planFor = (
+		fx: { kit?: Record<string, unknown> },
+		opts: { incremental?: boolean } = {},
+	) =>
+		probeSequenceForFixture(
+			fx as Parameters<typeof probeSequenceForFixture>[0],
+			{
+				seed: "seed",
+				edit: "+",
+				controlFile: "/w/watched-control-seed.tf",
+				...opts,
+			},
+		);
+	const change = (
+		plan: ReturnType<typeof probeSequenceForFixture>,
+		version: number,
+	) =>
+		plan.sends.find(
+			(step: { method: string; version?: number }) =>
+				step.method === "textDocument/didChange" && step.version === version,
+		);
+
+	it("preloads a fixture's watched control text before server start", () => {
+		const plan = planFor(
+			fixture({ cleanText: "clean", watchedControlText: "control" }),
+		);
+		expect(plan.watchedControl).toEqual({
+			file: "/w/watched-control-seed.tf",
 			text: "control",
 			preloaded: true,
 		});
-		expect(
-			watchedControlSpec(
-				{},
-				{ controlFile: "/w/control.tf", fallbackText: "seed" },
-			),
-		).toEqual({
-			file: "/w/control.tf",
+		expect(plan.preload).toEqual({
+			file: "/w/watched-control-seed.tf",
+			text: "control",
+		});
+		const calls: string[] = [];
+		const started = startFixtureWithPreload(plan, {
+			writeFile: (file, text) => calls.push(`write ${file} ${text}`),
+			start: () => {
+				calls.push("start");
+				return "server";
+			},
+		});
+		expect(started).toBe("server");
+		expect(calls).toEqual([
+			"write /w/watched-control-seed.tf control",
+			"start",
+		]);
+		const writes: Array<[string, string]> = [];
+		writeWatchedControlIfNeeded(plan.watchedControl, (file, text) =>
+			writes.push([file, text]),
+		);
+		expect(writes).toEqual([]);
+	});
+
+	it("writes the control after start only for a fixture without watchedControlText", () => {
+		const plan = planFor(fixture({ cleanText: "clean" }));
+		expect(plan.watchedControl).toEqual({
+			file: "/w/watched-control-seed.tf",
 			text: "seed",
 			preloaded: false,
 		});
-	});
-
-	it("uses a conformance clean text for the burst while the smoke clean text stays untouched", () => {
-		const fx = {
-			kit: {
-				cleanText: "smoke-clean",
-				conformanceCleanText: "burst-clean",
+		expect(plan.preload).toBeUndefined();
+		const calls: string[] = [];
+		startFixtureWithPreload(plan, {
+			writeFile: (file, text) => calls.push(`write ${file} ${text}`),
+			start: () => {
+				calls.push("start");
 			},
-		};
-		expect(
-			probeSequenceForFixture(fx, { seed: "seed", edit: "+" }).texts,
-		).toEqual(["seed", "burst-clean", "burst-clean+", "seed+"]);
-		expect(
-			probeSequenceForFixture(
-				{ kit: { cleanText: "smoke-clean" } },
-				{ seed: "seed", edit: "+" },
-			).texts,
-		).toEqual(["seed", "smoke-clean", "smoke-clean+", "seed+"]);
+		});
+		expect(calls).toEqual(["start"]);
+		const writes: Array<[string, string]> = [];
+		writeWatchedControlIfNeeded(plan.watchedControl, (file, text) =>
+			writes.push([file, text]),
+		);
+		expect(writes).toEqual([["/w/watched-control-seed.tf", "seed"]]);
 	});
 
-	it("sends a ranged whole-document change only on opted-in incremental fixtures", () => {
-		expect(
-			probeChangeRange({
-				incremental: true,
-				ranged: true,
-				currentText: "a\nb",
-			}),
-		).toEqual({
+	it("sends ranged whole-document changes only on opted-in incremental fixtures", () => {
+		const ranged = planFor(
+			fixture({ cleanText: "clean", rangedChanges: true }),
+			{ incremental: true },
+		);
+		expect(change(ranged, 2)?.range).toEqual({
 			start: { line: 0, character: 0 },
-			end: { line: 1, character: 1 },
+			end: { line: 0, character: 4 },
+		});
+		expect(change(ranged, 3)?.range).toEqual({
+			start: { line: 0, character: 0 },
+			end: { line: 0, character: 5 },
 		});
 		expect(
-			probeChangeRange({
-				incremental: false,
-				ranged: true,
-				currentText: "a\nb",
-			}),
+			ranged.sends.find(
+				(s: { method: string }) => s.method === "textDocument/didOpen",
+			)?.range,
 		).toBeUndefined();
-		expect(
-			probeChangeRange({
-				incremental: true,
-				ranged: false,
-				currentText: "a\nb",
-			}),
-		).toBeUndefined();
+		const nonRanged = planFor(fixture({ cleanText: "clean" }), {
+			incremental: true,
+		});
+		expect(change(nonRanged, 2)?.range).toBeUndefined();
+		const nonIncremental = planFor(
+			fixture({ cleanText: "clean", rangedChanges: true }),
+			{ incremental: false },
+		);
+		expect(change(nonIncremental, 2)?.range).toBeUndefined();
+		// Explicit step ranges win even when they differ from wholeRange.
 		const explicit = {
 			start: { line: 0, character: 0 },
-			end: { line: 0, character: 1 },
+			end: { line: 0, character: 0 },
 		};
 		expect(
 			probeChangeRange({
 				incremental: true,
 				ranged: true,
-				currentText: "a",
+				currentText: "a\nb",
 				range: explicit,
 			}),
 		).toEqual(explicit);
 	});
 
-	it("wires the pre-spawn control, ranged changes and burst clean text through the probe", () => {
-		const repoRoot = path.resolve(import.meta.dirname, "..", "..");
-		const source = fs.readFileSync(
-			path.join(repoRoot, "scripts", "probe-lsp-conformance.mjs"),
-			"utf8",
+	it("sends the conformance clean text only on the burst step", () => {
+		const plan = planFor(
+			fixture({
+				cleanText: "smoke-clean",
+				conformanceCleanText: "burst-clean",
+				rangedChanges: true,
+			}),
+			{ incremental: true },
 		);
-		expect(source).toMatch(
-			/watchedControlSpec\([\s\S]*?if \(watchedControl\.preloaded\)\s*fs\.writeFileSync/,
-		);
-		expect(source).toMatch(/probeSequenceForFixture\(fx/);
-		expect(source).toMatch(
-			/probeChangeRange\([\s\S]*?contentChanges: \[[\s\S]*?changeRange \? \{ range: changeRange, text \} : \{ text \}/,
-		);
+		expect(plan.texts).toEqual([
+			"seed",
+			"smoke-clean",
+			"smoke-clean+",
+			"seed+",
+		]);
+		expect(plan.cleanVersion).toBe(2);
+		expect(plan.cleanAgainVersion).toBe(3);
+		expect(
+			plan.sends
+				.filter((s: { text?: string }) => s.text === "burst-clean")
+				.map((s: { version?: number }) => s.version),
+		).toEqual([7]);
+		expect(change(plan, 2)?.text).toBe("smoke-clean");
+		expect(change(plan, 3)?.text).toBe("smoke-clean+");
+		expect(change(plan, 7)?.text).toBe("burst-clean");
+		const plain = planFor(fixture({ cleanText: "smoke-clean" }));
+		expect(change(plain, 7)?.text).toBe("smoke-clean");
+	});
+
+	it("gives the watched-control, ranged and burst fixture rows their opt-ins", () => {
 		const fixtures = LSP_FIXTURES as Array<{
 			lang: string;
 			kit?: {
@@ -10462,15 +10521,32 @@ describe("S4 watched-control and burst fixtures (#6247)", () => {
 				rangedChanges?: boolean;
 			};
 		}>;
-		for (const lang of ["terraform", "expert", "gleam"]) {
+		const plan = (lang: string, opts: { incremental?: boolean } = {}) => {
 			const fx = fixtures.find((f) => f.lang === lang);
-			expect(typeof fx?.kit?.watchedControlText, lang).toBe("string");
+			if (!fx) throw new Error(`missing fixture ${lang}`);
+			return probeSequenceForFixture(fx, {
+				seed: "seed",
+				edit: "+",
+				controlFile: `/w/${lang}.control`,
+				...opts,
+			});
+		};
+		for (const lang of ["terraform", "expert", "gleam"]) {
+			const p = plan(lang);
+			expect(p.preload?.file, lang).toBe(`/w/${lang}.control`);
+			expect(p.watchedControl.preloaded, lang).toBe(true);
 		}
 		for (const lang of ["ruby", "elixir"]) {
-			const fx = fixtures.find((f) => f.lang === lang);
-			expect(fx?.kit?.rangedChanges, lang).toBe(true);
+			const p = plan(lang, { incremental: true });
+			expect(change(p, 2)?.range, lang).toBeDefined();
 		}
-		const gleam = fixtures.find((f) => f.lang === "gleam");
-		expect(gleam?.kit?.conformanceCleanText).not.toBe(gleam?.kit?.cleanText);
+		const row = fixtures.find((f) => f.lang === "gleam");
+		expect(row?.kit?.conformanceCleanText).toBe(
+			"pub fn main() -> Int {\n  2\n}\n",
+		);
+		const gleam = plan("gleam");
+		expect(gleam.texts[1]).toBe(row?.kit?.cleanText);
+		expect(change(gleam, 7)?.text).toBe(row?.kit?.conformanceCleanText);
+		expect(row?.kit?.conformanceCleanText).not.toBe(row?.kit?.cleanText);
 	});
 });

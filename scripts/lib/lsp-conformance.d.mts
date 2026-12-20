@@ -19,6 +19,7 @@ export function probeSequence(texts: {
 	seed: string;
 	clean?: string;
 	edit: string;
+	burstText?: string;
 }): ProbeSequence;
 
 /** #6279 slice 2: the steps after the re-send, by version. */
@@ -27,7 +28,7 @@ export interface ProbeSequence {
 	cleanVersion?: number;
 	cleanAgainVersion?: number;
 	resendVersion: number;
-	burst?: { older: number; newer: number };
+	burst?: { older: number; newer: number; text?: string };
 	saveOrderVersion?: number;
 	confirmVersion?: number;
 }
@@ -37,10 +38,37 @@ export interface LspRange {
 	end: { line: number; character: number };
 }
 export function wholeRange(text: string): LspRange;
+export interface FixtureProbePlan extends ProbeSequence {
+	watchedControl: { file: string; text: string; preloaded: boolean };
+	preload?: { file: string; text: string };
+	sends: Array<{
+		method: string;
+		version?: number;
+		text?: string;
+		range?: LspRange;
+		after?: string[];
+		pullsAfter?: boolean;
+		symbols?: boolean;
+		incremental?: boolean;
+		saveAfter?: boolean;
+	}>;
+}
 export function probeSequenceForFixture(
-	fx: { kit?: { cleanText?: string; conformanceCleanText?: string } },
-	texts: { seed: string; edit: string },
-): ProbeSequence;
+	fx: {
+		kit?: {
+			cleanText?: string;
+			conformanceCleanText?: string;
+			watchedControlText?: string;
+			rangedChanges?: boolean;
+		};
+	},
+	opts: {
+		seed: string;
+		edit: string;
+		controlFile: string;
+		incremental?: boolean;
+	},
+): FixtureProbePlan;
 export function watchedControlSpec(
 	fx: { kit?: { watchedControlText?: string } },
 	opts: { controlFile: string; fallbackText: string },
@@ -51,6 +79,17 @@ export function probeChangeRange(opts: {
 	currentText: string;
 	range?: LspRange;
 }): LspRange | undefined;
+export function startFixtureWithPreload<T>(
+	plan: { preload?: { file: string; text: string } },
+	run: {
+		writeFile: (file: string, text: string) => void;
+		start: () => T;
+	},
+): T;
+export function writeWatchedControlIfNeeded(
+	watchedControl: { file: string; text: string; preloaded: boolean },
+	writeFile: (file: string, text: string) => void,
+): void;
 export function syncKind(
 	capabilities: Record<string, unknown> | undefined,
 ): "none" | "full" | "incremental" | "absent";

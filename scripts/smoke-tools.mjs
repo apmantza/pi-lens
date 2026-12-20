@@ -1915,8 +1915,7 @@ const LSP_FIXTURES = [
 		},
 		kit: {
 			cleanText: "pub fn main() -> Int {\n  1\n}\n",
-			conformanceCleanText:
-				'pub fn main() -> Int {\n  let value = 1\n  "still not an int"\n}\n',
+			conformanceCleanText: "pub fn main() -> Int {\n  2\n}\n",
 			watchedControlText: 'pub fn control() -> Int {\n  "not an int"\n}\n',
 		},
 		lspGateMarker: '"not an int"',
