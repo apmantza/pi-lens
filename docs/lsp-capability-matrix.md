@@ -448,9 +448,12 @@ first night characterize-lsp did not measure the server, kept until it does.
   version first, then the finding for that same version about 1.2 to 1.8 s later
   (run 50619295900 `[lsp-pub]` rows for docVersion 1; save-verdict arm
   `no-save=1@1855ms`). The `elixir` row declares `emptyFirstPublish: "after-change"`,
-  which holds the first empty publish per edited version; the next publish for
-  that version releases it, and a wait that ends with no second publish stays
-  unconfirmed and leaves a pending primary pair for turn-end collection.
+  which holds the first empty publish of an edited version (a version 0 cold
+  open's empty is the answer and stores at once). The hold stays spent for that
+  version, so the finding, a genuinely clean second empty and any later
+  withdrawal store normally; a wait whose held empty is not followed by a second
+  publish stays unconfirmed and leaves a pending primary pair for turn-end
+  collection.
 - **typescript's clean behavior is diagnostic-set-dependent (major probe finding).**
   On a DIRTY file it re-publishes (version-lessly) after every change — the dirty
   fixture measures 2\*. On a genuinely CLEAN file (the `typescript-clean` fixture)

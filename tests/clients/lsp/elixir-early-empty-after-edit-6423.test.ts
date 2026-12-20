@@ -12,6 +12,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	clearDiagnosticsForPath,
 	clientWaitForDiagnostics,
 	type LSPClientState,
 	type LSPDiagnostic,
@@ -147,6 +148,74 @@ describe("#6423 elixir's early empty publish after an edit", () => {
 		expect(await wait).toBe("answered");
 		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 		expect(emitted).toEqual([KEY]);
+	});
+
+	it("does not hold a clean cold-open empty publish at version 0", async () => {
+		const { state, publish, emitted } = arm("elixir", 0);
+		const baseline = state.evidence.diagnosticsVersion;
+		const wait = clientWaitForDiagnostics(state, FILE, BUDGET_MS, {
+			minVersion: baseline,
+		});
+		publish({ uri: URI, diagnostics: [], version: 0 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 3);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(emitted).toEqual([KEY]);
+		await vi.advanceTimersByTimeAsync(BUDGET_MS);
+		expect(await wait).toBe("answered");
+	});
+
+	it("keeps the hold spent for a version so a later empty withdraws the finding", async () => {
+		const { state, publish, emitted } = arm();
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
+		publish({ uri: URI, diagnostics: [FINDING], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([FINDING]);
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(emitted).toEqual([KEY, KEY]);
+	});
+
+	it("keeps the spent record after a released empty so a later withdrawal still lands", async () => {
+		const { state, publish } = arm();
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		publish({ uri: URI, diagnostics: [FINDING], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		publish({ uri: URI, diagnostics: [FINDING], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
+	});
+
+	it("holds a fresh early empty after the document version advances", async () => {
+		const { state, publish } = arm();
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
+		state.documentVersions.set(KEY, 2);
+		publish({ uri: URI, diagnostics: [], version: 2 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
+		publish({ uri: URI, diagnostics: [FINDING], version: 2 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([FINDING]);
+	});
+
+	it("resets the spent record when the path clears", async () => {
+		const { state, publish } = arm();
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
+		clearDiagnosticsForPath(state, KEY);
+		publish({ uri: URI, diagnostics: [], version: 1 });
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
 	});
 
 	it("does not hold an unversioned empty publish", async () => {

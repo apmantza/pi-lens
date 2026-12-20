@@ -153,6 +153,7 @@ import {
 	getMergedDiagnosticsForPath,
 	giveBackSaveRescan,
 	hasUnwithdrawnPushFinding,
+	heldEmptyAfterChangeForCurrentVersion,
 	holdEmptyEchoOfOwnNotice,
 	isNewestPullRequest,
 	noteAnalyzedVersion,
@@ -739,6 +740,9 @@ export interface LSPClientInfo {
 	 * published. Optional; a double that predates it reads as none pending.
 	 */
 	hasPendingPublication?(filePath: string): boolean;
+	/** #6423 F2: did the path's current document version have its early empty
+	 *  publish held? Optional; a double that predates it reads as no hold. */
+	hasHeldEmptyAfterChange?(filePath: string): boolean;
 	/**
 	 * #6094 r13: the progress-begin window wait. Resolves once this path's
 	 * stored answer holds a finding (read at once, then on each stored
@@ -3678,10 +3682,11 @@ export function setupIncomingHandlers(
 
 			// #6423: elixir-ls 0.31.1 publishes a versioned EMPTY set answering
 			// an edit, then the finding for that same version. Hold the first
-			// such empty unstored (it is not an answer); the next publish for
-			// that version releases the hold. A wait that ends with no second
-			// publish stays unconfirmed and leaves a pending primary pair for
-			// turn-end collection instead of reading confirmed clean.
+			// such empty of a CHANGED version (version 0 is the cold open, whose
+			// empty is the answer) unstored; later publishes for that version
+			// store normally. A wait that ends with no second publish stays
+			// unconfirmed and leaves a pending primary pair for turn-end
+			// collection instead of reading confirmed clean.
 			if (strategy.emptyFirstPublish === "after-change") {
 				const held = holdEmptyAfterChangePublish(
 					state,
@@ -9222,6 +9227,13 @@ export async function createLSPClient(options: {
 
 		hasPendingPublication(filePath) {
 			return hasPendingPublication(state, normalizeMapKey(filePath));
+		},
+
+		hasHeldEmptyAfterChange(filePath) {
+			return heldEmptyAfterChangeForCurrentVersion(
+				state,
+				normalizeMapKey(filePath),
+			);
 		},
 
 		waitForStoredFindings(filePath, deadlineAt) {

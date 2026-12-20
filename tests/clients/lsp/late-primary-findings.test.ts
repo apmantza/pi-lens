@@ -2359,6 +2359,90 @@ describe("elixir's held early empty leaves a pending primary pair (#6423)", () =
 		removeTempDirSync(tmp);
 	});
 
+	it("does not hold a clean cold-open empty publish", async () => {
+		const tracePath = path.join(tmp, "elixir-clean-open-trace.json");
+		fs.writeFileSync(tracePath, JSON.stringify([[{ atMs: 0, publish: 0 }]]));
+		const server = {
+			id: "elixir",
+			name: "fake-elixir",
+			extensions: [".ex"],
+			idleEviction: "resident" as const,
+			root: async () => tmp,
+			spawn: async () => {
+				const proc = await spawnFakeServer(tmp, {
+					FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+					FAKE_LSP_REPLAY_TRACE: tracePath,
+				});
+				return { process: proc, source: "test" };
+			},
+		};
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".ex") ? [server] : [],
+		);
+		const filePath = path.join(tmp, "lib", "clean.ex");
+		fs.mkdirSync(path.dirname(filePath), { recursive: true });
+		const clean = "defmodule Clean do\nend\n";
+		fs.writeFileSync(filePath, clean);
+		const options = {
+			diagnostics: "document" as const,
+			collectDiagnostics: true,
+			clientScope: "primary" as const,
+			source: "dispatch",
+		};
+		const warm = await service.touchFile(filePath, clean, options);
+		expect(warm?.inconclusive).toBeUndefined();
+		expect(warm?.diags ?? []).toEqual([]);
+		expect(
+			peekPendingLatePrimaryCoverage().some(
+				(pair) => pair.filePath === filePath && pair.serverId === "elixir",
+			),
+		).toBe(false);
+	}, 30_000);
+
+	it("does not mark a primary pair when no empty publish was held", async () => {
+		const tracePath = path.join(tmp, "elixir-silent-trace.json");
+		fs.writeFileSync(
+			tracePath,
+			JSON.stringify([[{ atMs: 0, publish: 0 }], []]),
+		);
+		const server = {
+			id: "elixir",
+			name: "fake-elixir",
+			extensions: [".ex"],
+			idleEviction: "resident" as const,
+			root: async () => tmp,
+			spawn: async () => {
+				const proc = await spawnFakeServer(tmp, {
+					FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+					FAKE_LSP_REPLAY_TRACE: tracePath,
+				});
+				return { process: proc, source: "test" };
+			},
+		};
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".ex") ? [server] : [],
+		);
+		const filePath = path.join(tmp, "lib", "silent.ex");
+		fs.mkdirSync(path.dirname(filePath), { recursive: true });
+		const clean = "defmodule Silent do\nend\n";
+		fs.writeFileSync(filePath, clean);
+		const options = {
+			diagnostics: "document" as const,
+			collectDiagnostics: true,
+			clientScope: "primary" as const,
+			source: "dispatch",
+		};
+		const warm = await service.touchFile(filePath, clean, options);
+		expect(warm?.inconclusive).toBeUndefined();
+		const edit = await service.touchFile(filePath, `${clean}\n`, options);
+		expect(edit?.inconclusive).toBe(true);
+		expect(
+			peekPendingLatePrimaryCoverage().some(
+				(pair) => pair.filePath === filePath && pair.serverId === "elixir",
+			),
+		).toBe(false);
+	}, 30_000);
+
 	it("marks the primary pair when the finding lands after the wait budget", async () => {
 		const tracePath = path.join(tmp, "elixir-trace.json");
 		fs.writeFileSync(

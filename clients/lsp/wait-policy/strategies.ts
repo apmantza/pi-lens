@@ -304,11 +304,13 @@ export interface DiagnosticStrategy {
 	 * finding for that version arrives (elixir-ls 0.31.1; run 50619295900's
 	 * `[lsp-pub]` rows show `diags=0` then `diags=2` for docVersion 1, and
 	 * `no-save=1@1855ms` places the finding after the 1500 ms default budget).
-	 * The hold applies once per changed document version: the first empty
-	 * publish for the current version is dropped unstored, and the next
-	 * publish for that version (the finding, or a genuinely clean second empty)
-	 * releases it. A wait that ends with no second publish stays unconfirmed
-	 * and leaves a pending primary pair for turn-end collection.
+	 * The hold applies once per changed document version (version 0 is the
+	 * cold open, whose clean empty is the answer): the first empty publish for
+	 * the changed version is dropped unstored, and every later publish for
+	 * that version (the finding, a genuinely clean second empty, or a later
+	 * withdrawal) stores normally. A wait that ends with no second publish
+	 * stays unconfirmed and leaves a pending primary pair for turn-end
+	 * collection.
 	 */
 	emptyFirstPublish?: "indexing" | "after-change";
 	/**

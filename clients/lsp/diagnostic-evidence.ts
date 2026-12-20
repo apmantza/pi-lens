@@ -32,8 +32,9 @@ interface EvidenceState {
 	diagnosticDocVersions: Map<string, number>;
 	diagnosticBindings: Map<string, StoredDiagnosticBinding>;
 	/** #6423: per-path document version whose first empty publish after a change
-	 *  was held (`emptyFirstPublish: "after-change"`). Presence marks the hold
-	 *  spent for that version; the next publish for it releases the hold. */
+	 *  was held (`emptyFirstPublish: "after-change"`). The record stays for that
+	 *  version so later publishes for it are not held again; a new version's
+	 *  hold or `clearDiagnosticsForPath` replaces or drops it. */
 	heldEmptyAfterChangeVersions?: Map<string, number>;
 	nonEmptyAnswerPhases?: Map<string, string>;
 	ownNoticeEchoes?: Map<string, OwnNoticeEcho>;
@@ -1348,11 +1349,13 @@ export function storePushAnswer(
 /**
  * #6423: should this publish be held as the early empty answer to a changed
  * document? Named operation over the evidence-owned per-path map. The FIRST
- * empty publish for the current document version holds and records that
- * version; the next publish for that same version (empty or a finding)
- * releases the hold, and a publish for a newer version is a new change that
- * holds its own first empty. An unversioned or superseded publish is never
- * held. Returns true when the caller must drop this publish unstored.
+ * empty publish for a changed document version holds and records that
+ * version; once recorded, every later publish for that same version (the
+ * finding, a clean second empty, or another empty after it) stores normally.
+ * A publish for a newer version is a new change that holds its own first
+ * empty. An unversioned, superseded, or pre-change (version 0 cold-open)
+ * publish is never held. Returns true when the caller must drop this publish
+ * unstored.
  */
 export function holdEmptyAfterChangePublish(
 	state: LSPClientState,
@@ -1363,21 +1366,34 @@ export function holdEmptyAfterChangePublish(
 	if (docVersion === undefined) return false;
 	const current = state.documentVersions.get(normalizedPath);
 	if (current === undefined || docVersion !== current) return false;
-	if (!empty) {
-		dataOf(state).heldEmptyAfterChangeVersions?.delete(normalizedPath);
-		return false;
-	}
+	// #6423 F1: a didOpen starts the document at version 0; only a didChange
+	// bumps it. A clean cold-open empty is the answer, not an early empty.
+	if (docVersion <= 0) return false;
+	if (!empty) return false;
+	const evidence = dataOf(state);
 	const heldVersion =
-		dataOf(state).heldEmptyAfterChangeVersions?.get(normalizedPath);
-	if (heldVersion === docVersion) {
-		dataOf(state).heldEmptyAfterChangeVersions?.delete(normalizedPath);
-		return false;
-	}
-	(dataOf(state).heldEmptyAfterChangeVersions ??= new Map()).set(
+		evidence.heldEmptyAfterChangeVersions?.get(normalizedPath);
+	if (heldVersion === docVersion) return false;
+	(evidence.heldEmptyAfterChangeVersions ??= new Map()).set(
 		normalizedPath,
 		docVersion,
 	);
 	return true;
+}
+
+/** #6423 F2: did this path's current document version have its early empty
+ *  publish held? Read when a wait times out to decide whether a pending
+ *  primary pair is owed; a silent or answered primary returns false. */
+export function heldEmptyAfterChangeForCurrentVersion(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	const heldVersion =
+		dataOf(state).heldEmptyAfterChangeVersions?.get(normalizedPath);
+	return (
+		heldVersion !== undefined &&
+		heldVersion === state.documentVersions.get(normalizedPath)
+	);
 }
 
 /** #6050: a new publish is a new check: the last analysed notice is not about
