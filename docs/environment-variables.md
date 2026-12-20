@@ -9,8 +9,8 @@ The variables read on each use (`PI_LENS_CASCADE_SETTLE_WAIT_MS`, `PI_LENS_LSP_D
 `PI_LENS_GRAPH_CHECKPOINT_MIN_INTERVAL_MS`, `PI_LENS_WORD_INDEX_PERSIST_DEBOUNCE_MS`,
 `PI_LENS_TOOL_REFRESH_INTERVAL_MS`, `PI_LENS_TOOL_REFRESH_RETRY_MS`,
 `PI_LENS_TOOL_REFRESH_MAX_PER_SESSION`, `PI_LENS_TOOL_REFRESH_DELAY_MS`,
-`PI_LENS_INSTALL_TIMEOUT_MS`, `PI_LENS_REVIEW_GRAPH_MAX_FILES` and
-`PI_LENS_WARMUP_DELAY_MS` (read when the warmup is scheduled: once per process,
+`PI_LENS_INSTALL_TIMEOUT_MS`, `PI_LENS_REVIEW_GRAPH_MAX_FILES`,
+`PI_LENS_SPAWN_USAGE` and `PI_LENS_WARMUP_DELAY_MS` (read when the warmup is scheduled: once per process,
 unless a warmup fails) also apply a value a host sets on `process.env`
 after start.
 
@@ -260,6 +260,18 @@ messages is hurting throughput in long, cache-sensitive sessions.
 This variable is bound into the flag registry, where **the env tier is highest**:
 `PI_LENS_NO_CONTEXT_INJECTION=1` outranks the `--no-lens-context` CLI flag and the
 `contextInjection.enabled` config key when they disagree.
+
+## Spawn usage sampling
+
+### `PI_LENS_SPAWN_USAGE`
+
+Set to `0` to disable optional CPU/RSS sampling of short-lived tool child
+processes (`spawn_resource_usage` records). Enabled by default; any value other
+than the literal `0` leaves it on. This switch does not disable heartbeat usage
+sampling or LSP CPU-liveness observations. A child that exits before the first
+750 ms tick, or a disabled sampler, records `sampleCount: 0` with a reason
+(`short-lived` or `disabled`) and no CPU/RSS values; unknown usage is never
+reported as zero.
 
 ## Concurrent-session guard
 

@@ -103,8 +103,8 @@ registerBackgroundWriteDrain(
 
 export interface SpawnResourceUsage {
 	sampleCount: number;
-	avgCpuPercent: number;
-	peakCpuPercent: number;
+	avgCpuPercent?: number;
+	peakCpuPercent?: number;
 	avgRssBytes: number;
 	peakRssBytes: number;
 }
@@ -2515,7 +2515,10 @@ export async function safeSpawnAsync(
 		// path, but none of those paths exist for a child that never settles —
 		// a hung `.cmd` shim whose tree survives `taskkill /F /T` kept polling
 		// for 5-6 hours in the report.
-		let usageSampler: { stop: () => SpawnResourceUsage | null };
+		type UsageStopResult =
+			| SpawnResourceUsage
+			| { sampleCount: 0; reason: string };
+		let usageSampler: { stop: () => UsageStopResult | null };
 		try {
 			usageSampler = startSpawnUsageSampler(
 				// The poll CADENCE is the sampler's own policy (it owns the backoff
@@ -2530,6 +2533,7 @@ export async function safeSpawnAsync(
 		} catch {
 			usageSampler = { stop: () => null };
 		}
+		const spawnStartedAt = Date.now();
 		const resourceLabel = options?.resourceLabel ?? command;
 		// #5703 r4: only a child the spawn-time ownership check accepted gets a
 		// row. A pid that is alive under another parent (a test double's
@@ -2886,24 +2890,60 @@ export async function safeSpawnAsync(
 		// #620: stop the poll and log peak/average CPU%+RSS for this invocation
 		// into the existing per-runner latency.log phase entries — best-effort,
 		// wrapped so a logging hiccup can never affect the resolved SpawnResult.
-		const finishResourceUsage = (): SpawnResourceUsage | undefined => {
-			const summary = usageSampler.stop();
+		// Stop once at child settlement so the pipe-drain wait cannot let a poll
+		// tick run after the child is already gone (#6358 review); keep the
+		// result and child lifetime for the log emitted after the drain
+		// (#6404 review Glv1H: elapsedMs must exclude the pipe-drain wait).
+		let retainedUsage: UsageStopResult | null | undefined;
+		let retainedElapsedMs: number | undefined;
+		const stopResourceUsage = (): UsageStopResult | null => {
+			if (retainedUsage === undefined) {
+				retainedUsage = usageSampler.stop();
+				retainedElapsedMs = Date.now() - spawnStartedAt;
+			}
+			return retainedUsage;
+		};
+		const finishResourceUsage = (
+			outcome: string,
+		): SpawnResourceUsage | undefined => {
+			const summary = stopResourceUsage();
 			if (!summary) return undefined;
+			const sampled = summary.sampleCount > 0;
+			const elapsedMs = retainedElapsedMs ?? Date.now() - spawnStartedAt;
+			const reason = sampled
+				? undefined
+				: ((summary as { reason?: string }).reason ?? "unavailable");
 			try {
 				logLatency({
 					type: "phase",
 					phase: "spawn_resource_usage",
 					filePath: "",
+					// durationMs is sampling work, not the child's lifetime (#5379).
 					durationMs: 0,
 					metadata: {
 						command: resourceLabel,
-						...summary,
+						...(sampled
+							? summary
+							: {
+									sampleCount: 0,
+									reason,
+								}),
+						elapsedMs,
+						outcome,
 					},
 				});
+				if (reason === "unavailable") {
+					incrementDegradationCount({
+						kind: "spawn-usage-unsampled",
+						subject: reason,
+						reason: `spawn usage unsampled: ${reason}`,
+						metadata: { command: resourceLabel, outcome, elapsedMs },
+					});
+				}
 			} catch {
 				// best-effort logging only
 			}
-			return summary;
+			return sampled ? (summary as SpawnResourceUsage) : undefined;
 		};
 
 		// #1656: wait for stdout/stderr to fall idle after exit instead of
@@ -3005,6 +3045,7 @@ export async function safeSpawnAsync(
 			clearTimeout(timeoutId);
 			abortSignal?.removeEventListener("abort", onAbort);
 			settleOwnership();
+			stopResourceUsage();
 			void finalize(code, signal);
 		};
 
@@ -3043,7 +3084,16 @@ export async function safeSpawnAsync(
 			resolved = true;
 			await waitForPipeIdle();
 			releaseRegistryChild();
-			const resourceUsage = finishResourceUsage();
+			const settledOutcome = timedOut
+				? "timeout"
+				: aborted
+					? "aborted"
+					: signal
+						? "signal"
+						: code === null || code < 0
+							? "spawn"
+							: "exited";
+			const resourceUsage = finishResourceUsage(settledOutcome);
 
 			const outputInfo = {
 				...(outputTruncated ? { outputTruncated: true } : {}),
@@ -3174,10 +3224,10 @@ export async function safeSpawnAsync(
 				clearTimeout(escalationTimer);
 			}
 			settleOwnership();
-			const resourceUsage = finishResourceUsage();
 			let failure: SpawnFailureKind = "spawn";
 			if (aborted) failure = "aborted";
 			else if (timedOut) failure = "timeout";
+			const resourceUsage = finishResourceUsage(failure);
 			const controlFailure = aborted
 				? new SpawnFailureError("killed", err.message, err)
 				: timedOut

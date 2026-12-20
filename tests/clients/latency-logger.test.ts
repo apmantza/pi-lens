@@ -260,6 +260,22 @@ describe("getLastLoggedPhase (loop_block attribution, #1122/#1123)", () => {
 		expect(getLastLoggedPhase()?.phase).toBe("lsp_touch_file");
 	});
 
+	it("does not let spawn usage telemetry crowd the recent-phase ring (#6358)", () => {
+		logLatency({
+			type: "phase",
+			phase: "word_index_build",
+			filePath: "<pi-lens>",
+			durationMs: 5,
+		});
+		logLatency({
+			type: "phase",
+			phase: "spawn_resource_usage",
+			filePath: "",
+			durationMs: 0,
+		});
+		expect(getLastLoggedPhase()?.phase).toBe("word_index_build");
+	});
+
 	it("does not let the cache usage session summary own stall attribution (#1996)", () => {
 		logLatency({
 			type: "phase",

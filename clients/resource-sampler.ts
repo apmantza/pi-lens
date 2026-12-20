@@ -51,7 +51,7 @@
 
 import { readFile } from "node:fs/promises";
 import pidusage from "pidusage";
-import { timerDelay } from "./env-utils.js";
+import { isSpawnUsageSamplingEnabled, timerDelay } from "./env-utils.js";
 import {
 	incrementDegradationCount,
 	recordDegradationOnce,
@@ -104,6 +104,8 @@ function runningOnLinux(): boolean {
 export interface ProcessUsage {
 	rssBytes: number;
 	cpuPercent: number;
+	/** True when this observation only seeded the CPU baseline (no rate yet). */
+	cpuBaseline?: boolean;
 }
 
 /**
@@ -217,7 +219,9 @@ function recordCpuSample(
 	}
 	cpuHistory.set(historyKey, { processIdentity, cpuMs, ts: now });
 	seen.add(pid);
-	samples.set(pid, { rssBytes, cpuPercent });
+	const sample: ProcessUsage = { rssBytes, cpuPercent };
+	if (prev === undefined) sample.cpuBaseline = true;
+	samples.set(pid, sample);
 }
 
 function pruneCpuHistory(seen: Set<number>, now: number): void {
@@ -512,6 +516,7 @@ export async function sampleProcesses(
  */
 export class UsageAccumulator {
 	private sampleCount = 0;
+	private cpuSampleCount = 0;
 	private cpuSum = 0;
 	private rssSum = 0;
 	private cpuPeak = 0;
@@ -519,28 +524,30 @@ export class UsageAccumulator {
 
 	addSample(usage: ProcessUsage): void {
 		this.sampleCount++;
-		this.cpuSum += usage.cpuPercent;
 		this.rssSum += usage.rssBytes;
-		if (usage.cpuPercent > this.cpuPeak) this.cpuPeak = usage.cpuPercent;
 		if (usage.rssBytes > this.rssPeak) this.rssPeak = usage.rssBytes;
+		// A baseline-only observation has no CPU rate yet; keep its RSS sample
+		// but leave CPU out of the summary instead of fabricating zero (#6358).
+		if (usage.cpuBaseline) return;
+		this.cpuSampleCount++;
+		this.cpuSum += usage.cpuPercent;
+		if (usage.cpuPercent > this.cpuPeak) this.cpuPeak = usage.cpuPercent;
 	}
 
 	get count(): number {
 		return this.sampleCount;
 	}
 
-	summarize(): {
-		sampleCount: number;
-		avgCpuPercent: number;
-		peakCpuPercent: number;
-		avgRssBytes: number;
-		peakRssBytes: number;
-	} | null {
+	summarize(): SpawnUsageSummary | null {
 		if (this.sampleCount === 0) return null;
 		return {
 			sampleCount: this.sampleCount,
-			avgCpuPercent: this.cpuSum / this.sampleCount,
-			peakCpuPercent: this.cpuPeak,
+			...(this.cpuSampleCount > 0
+				? {
+						avgCpuPercent: this.cpuSum / this.cpuSampleCount,
+						peakCpuPercent: this.cpuPeak,
+					}
+				: {}),
 			avgRssBytes: this.rssSum / this.sampleCount,
 			peakRssBytes: this.rssPeak,
 		};
@@ -549,11 +556,24 @@ export class UsageAccumulator {
 
 export interface SpawnUsageSummary {
 	sampleCount: number;
-	avgCpuPercent: number;
-	peakCpuPercent: number;
+	avgCpuPercent?: number;
+	peakCpuPercent?: number;
 	avgRssBytes: number;
 	peakRssBytes: number;
 }
+
+/**
+ * Explicit unsampled result (#6358): the child ended before the first lazy
+ * tick, sampling was disabled, or every attempted tick was unavailable. It
+ * never carries numeric CPU/RSS fields, so a reader cannot mistake an unknown
+ * usage for zero usage.
+ */
+export interface SpawnUsageUnsampled {
+	sampleCount: 0;
+	reason: "short-lived" | "disabled" | "unavailable";
+}
+
+export type SpawnUsageResult = SpawnUsageSummary | SpawnUsageUnsampled;
 
 export interface ProcessTreeCpuSample {
 	/** True when the process tree burned CPU above the liveness floor. */
@@ -729,9 +749,12 @@ export function startSpawnUsageSampler(
 	pid: number | undefined,
 	intervalMs = SPAWN_SAMPLE_INTERVAL_MS,
 	lifetimeCapMs: number,
-): { stop: () => SpawnUsageSummary | null } {
+): { stop: () => SpawnUsageResult | null } {
 	if (!Number.isFinite(pid) || (pid as number) <= 0) {
 		return { stop: () => null };
+	}
+	if (!isSpawnUsageSamplingEnabled()) {
+		return { stop: () => ({ sampleCount: 0, reason: "disabled" }) };
 	}
 	const targetPid = pid as number;
 	const accumulator = new UsageAccumulator();
@@ -751,11 +774,21 @@ export function startSpawnUsageSampler(
 			if (stopped || usageByPid.size === 0) return;
 			let rssBytes = 0;
 			let cpuPercent = 0;
+			let measuredCpu = false;
 			for (const usage of usageByPid.values()) {
 				rssBytes += usage.rssBytes;
-				cpuPercent += usage.cpuPercent;
+				if (!usage.cpuBaseline) {
+					cpuPercent += usage.cpuPercent;
+					measuredCpu = true;
+				}
 			}
-			accumulator.addSample({ rssBytes, cpuPercent });
+			// Keep the first post-interval observation's RSS as a sample even
+			// when its CPU observation only seeded the baseline (#6358 review).
+			accumulator.addSample(
+				measuredCpu
+					? { rssBytes, cpuPercent }
+					: { rssBytes, cpuPercent: 0, cpuBaseline: true },
+			);
 		} catch {
 			// Best-effort: a failed poll tick just misses one sample.
 		}
@@ -813,20 +846,24 @@ export function startSpawnUsageSampler(
 		arm(nextDelayMs());
 	}
 
-	// Fire one tick immediately (short-lived children can exit before the
-	// first interval elapses) plus a recurring poll.
-	tickCount = 1;
-	inFlight = true;
-	void tick().then(releaseInFlight, releaseInFlight);
-	arm(nextDelayMs());
+	// #6358: arm the first tick for the interval instead of querying
+	// immediately. A child that finishes first is explicitly unsampled.
+	arm(intervalMs);
+
+	const stoppedResult = (): SpawnUsageResult | null => {
+		const summary = accumulator.summarize();
+		if (summary) return summary;
+		if (tickCount === 0) return { sampleCount: 0, reason: "short-lived" };
+		return { sampleCount: 0, reason: "unavailable" };
+	};
 
 	return {
-		stop(): SpawnUsageSummary | null {
-			if (stopped) return accumulator.summarize();
+		stop(): SpawnUsageResult | null {
+			if (stopped) return stoppedResult();
 			stopped = true;
 			if (timer !== undefined) clearTimeout(timer);
 			timer = undefined;
-			return accumulator.summarize();
+			return stoppedResult();
 		},
 	};
 }

@@ -217,6 +217,9 @@ const LAST_PHASE_EXCLUDED = new Set([
 	"session_handoff_turn_state",
 	"format_late_resync_chained",
 	"lsp_created_import_scan_rollup",
+	// #6358: spawn-usage telemetry is a child's bracketed lifetime/outcome,
+	// not a phase of work; per-spawn unsampled rows must not crowd the stall ring.
+	"spawn_resource_usage",
 ]);
 
 /**

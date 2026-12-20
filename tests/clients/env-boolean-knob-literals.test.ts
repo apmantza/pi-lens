@@ -16,6 +16,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reverseDepsReuseEnabled } from "../../clients/dispatch/integration.js";
+import { isSpawnUsageSamplingEnabled } from "../../clients/env-utils.js";
 import { orphanBackstopSchedulingDisabled } from "../../clients/instance-reaper.js";
 import { seqFastpathEnabled } from "../../clients/review-graph/builder.js";
 import { snapshotWorkerEnabled } from "../../clients/project-snapshot.js";
@@ -84,6 +85,14 @@ const SWITCHES: readonly Switch[] = [
 		defaultOn: true,
 		flipLiteral: "1",
 		read: () => snapshotWorkerEnabled(),
+	},
+	// #6358: the optional spawn-bracket sampler is on by default; only the
+	// literal "0" disables it.
+	{
+		env: "PI_LENS_SPAWN_USAGE",
+		defaultOn: true,
+		flipLiteral: "0",
+		read: () => isSpawnUsageSamplingEnabled(),
 	},
 	// #5267: the harness opt-out for arming the orphan backstop. Arming is on
 	// by default and only the literal `"1"` skips the timer; a check loosened

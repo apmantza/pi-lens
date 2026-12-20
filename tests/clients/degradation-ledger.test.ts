@@ -357,6 +357,24 @@ describe("session degradation ledger", () => {
 		);
 	});
 
+	it("renders spawn-usage-unsampled unavailable as a warning and names its subject (#6404 review Glv1D)", () => {
+		const lines = renderDegradationLines([
+			{
+				kind: "spawn-usage-unsampled",
+				count: 1,
+				droppedCount: 0,
+				latestReasons: [
+					{
+						subject: "unavailable",
+						reason: "spawn usage unsampled: unavailable",
+					},
+				],
+			},
+		]);
+		expect(lines[1]).toContain("  ⚠ spawn-usage-unsampled: 1");
+		expect(lines[1]).toContain("unavailable");
+	});
+
 	it("renders newly wired degradation kinds", () => {
 		recordDegradation({
 			kind: "formatter-failure",

@@ -1050,10 +1050,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :129, :234, :277, :330, :360 (#5377: 6 -> 5, the shared record parse
 	// carries a `none:` line for the corrupt-body arm the fold moved into it)
 	"clients/resource-sampler.ts": {
-		silent: 5,
-		sites: "2332384ac3b15f7a",
+		silent: 4,
+		sites: "179b08348eea8bdf",
 		reason: PRE_RULE,
-	}, // :346, :503, :660, :713, :722
+	}, // :438, :620, :775, :827 (5 -> 4, #6358: the immediate tick's `.then`
+	// handler went with the lazy first tick)
 	"clients/reverse-deps.ts": {
 		silent: 2,
 		sites: "8eac48f0b9c61c8f",

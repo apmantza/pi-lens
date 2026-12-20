@@ -156,6 +156,7 @@ afterEach(() => {
 	fakeReadProcFile = undefined;
 	timeoutControl.handler = undefined;
 	timeoutControl.called = false;
+	delete process.env.PI_LENS_SPAWN_USAGE;
 	resetDegradationLedger();
 });
 
@@ -355,7 +356,11 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 	it("reads /proc/<pid>/stat and never calls pidusage on Linux", async () => {
 		const result = requireMap(await sampleProcesses([111]));
 		expect(pidusageMock).not.toHaveBeenCalled();
-		expect(result.get(111)).toEqual({ rssBytes: 8192, cpuPercent: 0 });
+		expect(result.get(111)).toEqual({
+			rssBytes: 8192,
+			cpuPercent: 0,
+			cpuBaseline: true,
+		});
 	});
 
 	it("parses comm names containing spaces and closing parens", async () => {
@@ -373,7 +378,11 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 			throw err;
 		};
 		const result = requireMap(await sampleProcesses([222]));
-		expect(result.get(222)).toEqual({ rssBytes: 12_288, cpuPercent: 0 });
+		expect(result.get(222)).toEqual({
+			rssBytes: 12_288,
+			cpuPercent: 0,
+			cpuBaseline: true,
+		});
 	});
 
 	it("computes CPU% from utime+stime delta over elapsed wall time on the second tick", async () => {
@@ -398,7 +407,11 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 
 			vi.setSystemTime(0);
 			const first = requireMap(await sampleProcesses([111]));
-			expect(first.get(111)).toEqual({ rssBytes: 16_384, cpuPercent: 0 });
+			expect(first.get(111)).toEqual({
+				rssBytes: 16_384,
+				cpuPercent: 0,
+				cpuBaseline: true,
+			});
 
 			vi.setSystemTime(1_000);
 			utime = 60; // +50 ticks = +500ms at CLK_TCK=100
@@ -448,7 +461,11 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 
 			vi.setSystemTime(0);
 			const first = requireMap(await sampleProcesses([111]));
-			expect(first.get(111)).toEqual({ rssBytes: 32_768, cpuPercent: 0 });
+			expect(first.get(111)).toEqual({
+				rssBytes: 32_768,
+				cpuPercent: 0,
+				cpuBaseline: true,
+			});
 
 			vi.setSystemTime(1_000);
 			utime = 125; // 125 / 250 = 500ms -> 50%
@@ -489,6 +506,21 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 			expect(replacement.get(111)?.cpuPercent).toBe(0);
 			expect(__cpuHistoryHasForTests(111, "100")).toBe(false);
 			expect(__cpuHistoryHasForTests(111, "999")).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps a baseline-only Linux tick's RSS sample without a CPU rate (#6358 review)", async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(0);
+			const sampler = startSpawnUsageSampler(111, 100, 60_000);
+			await vi.advanceTimersByTimeAsync(100);
+			const summary = sampler.stop();
+			expect(summary).toMatchObject({ sampleCount: 1, peakRssBytes: 8192 });
+			expect(summary).not.toHaveProperty("avgCpuPercent");
+			expect(summary).not.toHaveProperty("peakCpuPercent");
 		} finally {
 			vi.useRealTimers();
 		}
@@ -627,8 +659,7 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 			await vi.advanceTimersByTimeAsync(0);
 			await vi.advanceTimersByTimeAsync(1_000);
 			const summary = sampler.stop();
-			expect(summary).not.toBeNull();
-			expect(summary?.peakRssBytes).toBe(12_288);
+			expect(summary).toMatchObject({ peakRssBytes: 12_288 });
 			expect(pidusageMock).not.toHaveBeenCalled();
 		} finally {
 			vi.useRealTimers();
@@ -673,8 +704,16 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 			]),
 			expect.any(Object),
 		);
-		expect(result.get(111)).toEqual({ rssBytes: 4096, cpuPercent: 0 });
-		expect(result.get(222)).toEqual({ rssBytes: 8192, cpuPercent: 0 });
+		expect(result.get(111)).toEqual({
+			rssBytes: 4096,
+			cpuPercent: 0,
+			cpuBaseline: true,
+		});
+		expect(result.get(222)).toEqual({
+			rssBytes: 8192,
+			cpuPercent: 0,
+			cpuBaseline: true,
+		});
 	});
 
 	it("computes CPU% from the kernel+user delta over elapsed wall time on the second tick", async () => {
@@ -688,7 +727,11 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 					code: 0,
 				});
 			const first = requireMap(await sampleProcesses([111]));
-			expect(first.get(111)).toEqual({ rssBytes: 4096, cpuPercent: 0 });
+			expect(first.get(111)).toEqual({
+				rssBytes: 4096,
+				cpuPercent: 0,
+				cpuBaseline: true,
+			});
 
 			// 10s of wall time elapses; the process burned 5s of CPU.
 			// UserModeTime is in 100 ns units → 5000 ms = 5000 * 1e4 = 5e7 units.
@@ -922,6 +965,8 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 			fakeSpawn = (...args) => spawn(args[0], args[1] as string[]);
 			const sampler = startSpawnUsageSampler(111, 750, 60_000);
 			await vi.advanceTimersByTimeAsync(0);
+			expect(spawn).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(750);
 			expect(spawn).toHaveBeenCalledTimes(1);
 			await vi.advanceTimersByTimeAsync(750);
 			expect(spawn).toHaveBeenCalledTimes(2);
@@ -939,8 +984,8 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 		vi.useFakeTimers();
 		try {
 			const sampler = startSpawnUsageSampler(999, 100, 60_000);
-			await vi.advanceTimersByTimeAsync(0);
-			expect(sampler.stop()).toBeNull();
+			await vi.advanceTimersByTimeAsync(100);
+			expect(sampler.stop()).toEqual({ sampleCount: 0, reason: "unavailable" });
 			expect(
 				getDegradationSummary().find(
 					(g) => g.kind === "resource-sampler-query-failed",
@@ -1134,7 +1179,7 @@ describe("resource-sampler: fire-and-forget CIM spawns are unref'd (#1155)", () 
 		};
 
 		const sampler = startSpawnUsageSampler(999, 100, 60_000);
-		await vi.advanceTimersByTimeAsync(0); // flush the immediate tick
+		await vi.advanceTimersByTimeAsync(100); // first lazy tick
 		sampler.stop();
 
 		expect(spawned.length).toBeGreaterThanOrEqual(1);
@@ -1165,40 +1210,71 @@ describe("startSpawnUsageSampler", () => {
 		expect(startSpawnUsageSampler(-5, 100, 60_000).stop()).toBeNull();
 	});
 
-	it("samples immediately on start and again on each poll tick, aggregating into a summary", async () => {
+	it("waits one full interval before the first query and never queries at start (#6358)", async () => {
 		pidusageMock.mockResolvedValue({ "555": { cpu: 10, memory: 1000 } });
 
 		const sampler = startSpawnUsageSampler(555, 100, 60_000);
-		await vi.advanceTimersByTimeAsync(0); // flush the immediate tick
-		await vi.advanceTimersByTimeAsync(250); // ~2-3 more ticks at 100ms
+		await vi.advanceTimersByTimeAsync(0);
+		expect(pidusageMock).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(99);
+		expect(pidusageMock).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(pidusageMock).toHaveBeenCalledTimes(1);
+
+		const summary = sampler.stop();
+		expect(summary).toMatchObject({
+			sampleCount: 1,
+			peakCpuPercent: 10,
+			peakRssBytes: 1000,
+		});
+	});
+
+	it("samples on each lazy poll tick and aggregates into a summary", async () => {
+		pidusageMock.mockResolvedValue({ "555": { cpu: 10, memory: 1000 } });
+
+		const sampler = startSpawnUsageSampler(555, 100, 60_000);
+		await vi.advanceTimersByTimeAsync(350); // first tick at 100ms + two more
 
 		const summary = sampler.stop();
 		expect(summary).not.toBeNull();
-		expect(summary?.sampleCount).toBeGreaterThanOrEqual(2);
-		expect(summary?.peakCpuPercent).toBe(10);
-		expect(summary?.peakRssBytes).toBe(1000);
+		expect(
+			summary && "sampleCount" in summary && summary.sampleCount,
+		).toBeGreaterThanOrEqual(2);
+		expect(summary).toMatchObject({ peakCpuPercent: 10, peakRssBytes: 1000 });
 	});
 
-	it("stop() before any tick lands returns null (never a fabricated zero reading)", () => {
+	it("stop() before any tick lands returns an explicit short-lived unsampled result (never zero CPU/RSS)", () => {
 		pidusageMock.mockImplementation(() => new Promise(() => {})); // never resolves
 		const sampler = startSpawnUsageSampler(555, 100, 60_000);
-		expect(sampler.stop()).toBeNull();
+		expect(sampler.stop()).toEqual({ sampleCount: 0, reason: "short-lived" });
 	});
 
-	it("a poll tick that rejects is silently skipped, not fatal to the sampler", async () => {
+	it("PI_LENS_SPAWN_USAGE=0 disables optional spawn sampling without touching heartbeat reads", async () => {
+		process.env.PI_LENS_SPAWN_USAGE = "0";
+		pidusageMock.mockResolvedValue({ "555": { cpu: 10, memory: 1000 } });
+		const sampler = startSpawnUsageSampler(555, 100, 60_000);
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(pidusageMock).not.toHaveBeenCalled();
+		expect(sampler.stop()).toEqual({ sampleCount: 0, reason: "disabled" });
+
+		// Heartbeat usage keeps working with the optional spawn sampler off.
+		const heartbeat = requireMap(await sampleProcesses([555]));
+		expect(heartbeat.get(555)).toEqual({ cpuPercent: 10, rssBytes: 1000 });
+	});
+
+	it("a poll tick that rejects is silently skipped and stays explicitly unsampled", async () => {
 		pidusageMock.mockRejectedValue(new Error("pid gone"));
 
 		const sampler = startSpawnUsageSampler(555, 100, 60_000);
-		await vi.advanceTimersByTimeAsync(0);
 		await vi.advanceTimersByTimeAsync(300);
 
-		expect(sampler.stop()).toBeNull(); // zero samples landed, but no throw anywhere
+		expect(sampler.stop()).toEqual({ sampleCount: 0, reason: "unavailable" });
 	});
 
-	it("stop() is idempotent — calling it twice returns the same summary and doesn't throw", async () => {
+	it("stop() is idempotent — calling it twice returns the same result and doesn't throw", async () => {
 		pidusageMock.mockResolvedValue({ "555": { cpu: 5, memory: 500 } });
 		const sampler = startSpawnUsageSampler(555, 100, 60_000);
-		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(100);
 
 		const first = sampler.stop();
 		const second = sampler.stop();
@@ -1241,7 +1317,6 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 		pidusageMock.mockImplementation(() => new Promise(() => {})); // never settles
 		const sampler = startSpawnUsageSampler(555, 100, 60_000);
 
-		await vi.advanceTimersByTimeAsync(0); // the immediate tick
 		await vi.advanceTimersByTimeAsync(5_000);
 
 		expect(pidusageMock).toHaveBeenCalledTimes(1);
@@ -1250,7 +1325,7 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 				(group) => group.kind === "resource-sampler-tick-overlapped",
 			)?.count,
 		).toBeGreaterThanOrEqual(5);
-		expect(sampler.stop()).toBeNull();
+		expect(sampler.stop()).toEqual({ sampleCount: 0, reason: "unavailable" });
 	});
 
 	it("starts no second process-table query while the first is unsettled (Windows path)", async () => {
@@ -1266,7 +1341,6 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 		};
 		const sampler = startSpawnUsageSampler(999, 100, 60_000);
 
-		await vi.advanceTimersByTimeAsync(0);
 		await vi.advanceTimersByTimeAsync(1_500); // 15 unguarded ticks' worth
 
 		expect(spawned.length).toBe(1);
@@ -1280,7 +1354,6 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 		pidusageMock.mockResolvedValue({ "555": { cpu: 4, memory: 2048 } });
 		const sampler = startSpawnUsageSampler(555, 100, 1_000);
 
-		await vi.advanceTimersByTimeAsync(0);
 		await vi.advanceTimersByTimeAsync(1_000);
 		const callsAtCap = pidusageMock.mock.calls.length;
 		await vi.advanceTimersByTimeAsync(60_000); // a minute past the cap
@@ -1292,8 +1365,10 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 			)?.count,
 		).toBe(1);
 		const summary = sampler.stop();
-		expect(summary?.sampleCount).toBe(callsAtCap);
-		expect(summary?.peakRssBytes).toBe(2048);
+		expect(summary).toMatchObject({
+			sampleCount: callsAtCap,
+			peakRssBytes: 2048,
+		});
 	});
 
 	it("backs the interval off to the ceiling once the child outlives the short-lived window", async () => {
@@ -1307,7 +1382,6 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 		});
 		const sampler = startSpawnUsageSampler(555, 100, 60_000);
 
-		await vi.advanceTimersByTimeAsync(0);
 		await vi.advanceTimersByTimeAsync(10_000);
 		sampler.stop();
 
