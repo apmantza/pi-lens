@@ -2,10 +2,14 @@
 	"_comment": "Every `continue-on-error` site under .github/workflows/ (*.yml and *.yaml) and .github/actions/**/action.{yml,yaml}, with the reason it may read green without proving it evaluated anything (#4518). Nothing is excluded by file: a `floored` row names the step in the site's own job that carries the floor and the exact text proving it, which must sit in the argument list of a named measuring invocation (scripts/assert-evaluated.mjs, scripts/smoke-tools.mjs, scripts/complexity-report.mjs) on a top-level line the shell executes, so a printed command, a function or block body, a subshell, a chained command and a line after an exit all credit nothing; the floor step must NOT be continue-on-error, must come after the site, and its `if:` must be absent or a conjunction of always(), success(), !cancelled() and one github.event_name or matrix.<name> comparison the parsed document settles (the workflow's on: keys, that job's strategy.matrix list), so `!cancelled() && matrix.os == 'macos-latest'` counts only where the matrix declares that leg (every other expression, including a trivially true literal and a comparison no declared value satisfies, leaves the floor unproven, and so does a job whose own `if:` the document proves never true). A `\\`-continued line and a line the previous one left unfinished with &&, || or | are one command, so the measuring invocation must start the joined command, and an exit ends the script only in command position. A `no-floor` row states the reader that makes an empty result visible instead. A `governed-by` row names the issue and the tests that own the site. tests/config/nightly-evaluated-floors.test.ts derives the population from the parsed files (a deep walk of the document, so a `continue-on-error` inside a `run:` heredoc is text, not a key) and fails closed on: an unregistered site, a registered row with no site, a continue-on-error key at a location the reader does not classify, a producer file the reader does not classify, an unparseable producer file, and a non-file entry (a symlink or a directory named like a workflow). Measured floors behind the `floored` rows live in measurements.json (nonLspFloors) where a run measured them.",
 	"sites": {
 		".github/workflows/ci.yml#install-test#POSIX case-insensitive anchors (APFS)": {
-			"status": "floored",
-			"floorStep": "APFS anchors evaluated floor",
-			"evidence": "--count \"apfs-anchors=",
-			"reason": "The anchors stay advisory about test RESULTS, and the non-continue-on-error floor step below them reds the leg when fewer than 100 tests executed (223 on the measured macOS leg; measurements.json nonLspFloors)."
+			"status": "governed-by",
+			"governedBy": "#6412",
+			"tests": [
+				"tests/config/docs-only-ci-skip.test.ts",
+				"tests/config/nightly-evaluated-floors.test.ts",
+				"tests/scripts/floor-steps-executed.test.ts"
+			],
+			"reason": "The anchors stay advisory about test RESULTS, and the floor step below them shares their selection (a non-pull_request event or a hot-path pull request), so a recorded anchor failure reds the required macOS leg (#6413 F1). That selection reads steps.scope.outputs.hotpath, which this census's condition allowlist cannot prove, so #6412's tests own the proof: docs-only-ci-skip simulates the pair firing together on both legs, nightly-evaluated-floors pins the floor's continue-on-error absence, its position after the site, and the reporter wiring, and floor-steps-executed runs the floor text itself."
 		},
 		".github/workflows/ci.yml#install-test#Rule catalog report (non-blocking)": {
 			"status": "no-floor",

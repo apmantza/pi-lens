@@ -1543,7 +1543,14 @@ jobs:
           echo "$line" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install dependencies
-        if: steps.scope.outputs.install != 'false'
+        # #6413 F5: the macOS APFS anchors pair below runs `npm run build` and
+        # `node_modules/.bin/vitest` on a pull request the install verdict alone
+        # would skip (a clients-only diff: `hotpath=true`, `install=false`), in a
+        # fresh checkout with no dependencies. The added clause installs for that
+        # leg whenever the pair is selected (`prepare` included: the build and the
+        # grammar fetch the anchors run needs); every other leg keeps reading the
+        # install verdict alone — a non-pull_request event always installs.
+        if: steps.scope.outputs.install != 'false' || (matrix.os == 'macos-latest' && steps.scope.outputs.hotpath == 'true')
         run: npm install --no-audit --no-fund
 
       # #6358 slice 5: macOS is the only real POSIX ps runtime in CI. When the
@@ -1651,7 +1658,11 @@ jobs:
       # ADVISORY for now (`continue-on-error`) while this job's install/pack/
       # smoke steps gate: a macOS-only unit flake must not block an unrelated PR
       # on its first outings. Promotion to gating is a separate decision after
-      # several green legs (#3159 round 3).
+      # several green legs (#3159 round 3). #6413 F1: on a pull request that
+      # selects this step, the evaluated floor below now runs under the same
+      # condition and is NOT continue-on-error, so a recorded anchor failure
+      # fails the required `Install test (macos-latest)` leg; an unrelated PR
+      # (no hot-path path changed) still skips the pair entirely.
       #
       # #5699: the same step runs the host-exit files on macOS, the only
       # place a real macOS host exit is observed (no unit leg runs there): a
@@ -1664,7 +1675,7 @@ jobs:
       # real pi and an MCP host slower than the Linux shards these files were
       # measured on.
       - name: POSIX case-insensitive anchors (APFS)
-        if: github.event_name != 'pull_request' && matrix.os == 'macos-latest'
+        if: matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || steps.scope.outputs.hotpath == 'true')
         continue-on-error: true
         shell: bash
         env:
@@ -1685,15 +1696,17 @@ jobs:
       # measured 223: the step exists to catch a run that executed nothing, and
       # a tight margin would red the required leg on a legitimate test removal.
       #
-      # #5112: not a pull_request step, and neither is the step above. They
-      # share one condition so the floor never outlives its site, and the
-      # evaluated-floors registry admits a comparison of the event name. The
-      # anchors test is advisory and added a macOS build and a Vitest run to a
-      # leg a docs-only pull request now ends after the classify step. Master
-      # pushes keep it, after the merge, and the step is continue-on-error, so a
-      # case-insensitive regression shows as a failed step on a green leg.
+      # #5112: this step and the step above share one selection (non-PR events,
+      # or a pull request the classifier marks hot-path) so the floor never
+      # outlives its site, and the evaluated-floors registry admits a comparison
+      # of the event name. A docs-only pull request still ends after the classify
+      # step: docs are no hot-path path. Master pushes keep the pair, after the
+      # merge. The anchors step itself stays continue-on-error so a crash is
+      # recorded rather than hidden; the floor is the leg's gate: it reds on a
+      # run that evaluated nothing and on a recorded `numFailedTests !== 0`, on a
+      # pull request exactly as on a push (#6413 F1).
       - name: APFS anchors evaluated floor
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && matrix.os == 'macos-latest' }}
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || steps.scope.outputs.hotpath == 'true') }}
         shell: bash
         run: |
           set -uo pipefail

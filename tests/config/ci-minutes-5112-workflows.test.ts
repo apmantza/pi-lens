@@ -100,8 +100,9 @@ describe("Install test always reports and installs only on install paths (#5112)
 					// #6358 slice 5: the macOS POSIX proof pair is guarded by its own
 					// path classifier output, mirroring the install guard.
 					!(s.if ?? "").includes("steps.scope.outputs.posix == 'true'") &&
-					// The macOS-only APFS pair is a non-pull_request pair: it cannot run
-					// on the pull request this guard is about.
+					// The macOS-only APFS pair carries its own selection — a non-pull_request
+					// event or a hot-path pull request — so it is excused from the install
+					// verdict this guard is about (#6413).
 					!(s.if ?? "").includes("github.event_name != 'pull_request'"),
 			)
 			.map((s) => s.name);
