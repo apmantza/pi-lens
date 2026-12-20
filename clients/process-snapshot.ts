@@ -83,7 +83,9 @@ export type ProcessSnapshotPurpose =
 
 export interface ProcessTableOptions {
 	/** Hard wall-clock bound on this caller's wait. The shared scanner uses
-	 * the largest waiting caller's budget, never the first caller's. */
+	 * the largest waiting caller's budget, never the first caller's, and a
+	 * caller joins a running flight only when its own deadline fits within
+	 * the flight's. */
 	timeoutMs: number;
 	onTimeout?: (child: ChildProcess) => Promise<SpawnTimeoutKill>;
 	purpose?: ProcessSnapshotPurpose;
@@ -445,12 +447,17 @@ function acquireSnapshot(
 		const flight = state.flight;
 		const waiterHasBudget =
 			Number.isFinite(waiter.timeoutMs) && waiter.timeoutMs > 0;
+		// The join rule compares ABSOLUTE deadlines, never configured
+		// durations: a caller whose deadline outlives the flight's would be
+		// cut short by the flight's earlier teardown, so it queues for the
+		// next acquisition and keeps its own admission timer (#6405 F10).
+		const waiterDeadline = now + waiter.timeoutMs;
 		const compatible =
 			flight !== null &&
 			flight.begunAt >= waiter.observedAfter &&
 			waiter.excludeSelfPid === flight.excludeSelfPid &&
 			covers(flight.fields, flight.filter, fields, filter) &&
-			(!waiterHasBudget || waiter.timeoutMs <= flight.timeoutMs);
+			(!waiterHasBudget || waiterDeadline <= flight.deadline);
 		if (totalWaiters(state) >= MAX_SNAPSHOT_WAITERS) {
 			recordCap(
 				"waiters",
@@ -487,7 +494,7 @@ function acquireSnapshot(
 		};
 		signal?.addEventListener("abort", abort, { once: true });
 		if (waiterHasBudget) {
-			waiter.deadline = now + waiter.timeoutMs;
+			waiter.deadline = waiterDeadline;
 			waiter.timer = setTimeout(() => {
 				const active = state.flight;
 				// The scanner deadline owns teardown for its longest caller: a

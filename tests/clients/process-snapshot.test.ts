@@ -606,9 +606,12 @@ describe("shared snapshot review regressions", () => {
 			if (terminal === "abort") controller.abort();
 			else await vi.advanceTimersByTimeAsync(11);
 			await Promise.all(leaving);
+			// The replacement's absolute deadline must fit the flight's
+			// remaining window: the #6405 F10 join rule queues a caller whose
+			// deadline outlives the flight's for the next acquisition.
 			const replacement = queryProcessTable(
 				{ fields: ["pid"] },
-				{ timeoutMs: 2000 },
+				{ timeoutMs: terminal === "timeout" ? 10 : 2000 },
 			);
 			child?.finish();
 			await first;
@@ -761,6 +764,116 @@ describe("review round 5: timeout ownership and caller budgets", () => {
 		const result = await snapshotProcesses(["pid", "ppid", "command"]);
 		expect(result.ok).toBe(true);
 		expect(result.rows.map((row) => row.pid)).toEqual([4, 111]);
+	});
+});
+
+// PR #6405 review round 6: a caller joins a flight only if its ABSOLUTE
+// deadline fits the flight's, and the flight is held until the timeout
+// teardown verdict settles (F10/B9, B10).
+describe("review round 6: absolute deadlines and the teardown verdict", () => {
+	it("does not join an equal-budget late caller to a flight its deadline outlives", async () => {
+		// A 300 ms caller admitted 200 ms into a 300 ms flight has an absolute
+		// deadline 200 ms past the flight's: joining would cut it short. It
+		// queues and gets its own fresh observation instead.
+		setPlatform("linux");
+		vi.useFakeTimers();
+		let firstChild: FakeChild | undefined;
+		fakeSpawn = () => {
+			if (spawnCalls.length === 1) {
+				firstChild = makeFakeChild({
+					stdout: "111 node x\n",
+					holdOpen: true,
+				});
+				return firstChild;
+			}
+			return makeFakeChild({ stdout: "222 node y\n" });
+		};
+		const first = queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 300, onTimeout: async () => "gone" },
+		);
+		await Promise.resolve();
+		await vi.advanceTimersByTimeAsync(200);
+		const second = queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 300, onTimeout: async () => "gone" },
+		);
+		await vi.advanceTimersByTimeAsync(100);
+		const firstResult = await first;
+		expect(firstResult.status).toBe("timeout");
+		expect(firstResult.timeoutKill).toBe("gone");
+		const secondResult = await second;
+		expect(secondResult.status).toBe("ok");
+		expect(secondResult.rows.map((row) => row.pid)).toEqual([222]);
+		expect(spawnCalls).toHaveLength(2);
+	});
+
+	it("keeps the flight and its verdict while teardown verification runs", async () => {
+		// The timed-out child closes with a signal while the injected
+		// terminator still verifies: the close must not settle the collector,
+		// drop the kill verdict, or clear the flight for a second scan.
+		setPlatform("linux");
+		vi.useFakeTimers();
+		const onTimeout = vi.fn(async (child: { kill: () => void }) => {
+			child.kill();
+			await new Promise<void>((resolve) => setTimeout(resolve, 80));
+			return "gone" as const;
+		});
+		fakeSpawn = () => {
+			const handlers = new Map<string, (...args: unknown[]) => void>();
+			const dataCbs: Array<(chunk: Buffer) => void> = [];
+			const finish = (code: number | null, signal: string | null) => {
+				for (const cb of dataCbs) cb(Buffer.from("111 node x\n"));
+				(
+					handlers.get("close") as
+						| ((code: number | null, signal: string | null) => void)
+						| undefined
+				)?.(code, signal);
+			};
+			// The first child holds open until the terminator kills it; a
+			// fresh acquisition's child answers on its own.
+			queueMicrotask(() => {
+				if (spawnCalls.length > 1) finish(0, null);
+			});
+			return {
+				stdout: {
+					on: (event: string, cb: (chunk: Buffer) => void) => {
+						if (event === "data") dataCbs.push(cb);
+					},
+					unref: vi.fn(),
+				},
+				once: (event: string, cb: (...args: unknown[]) => void) => {
+					handlers.set(event, cb);
+				},
+				unref: vi.fn(),
+				kill: vi.fn(() => {
+					// A killed child closes with a signal, before the
+					// terminator's verification finishes.
+					finish(null, "SIGTERM");
+				}),
+				pid: 4242,
+			};
+		};
+		const first = queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 1000, onTimeout },
+		);
+		await Promise.resolve();
+		await vi.advanceTimersByTimeAsync(1000);
+		const second = queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 500 },
+		);
+		await vi.advanceTimersByTimeAsync(10);
+		// The flight is held through the teardown window: no second scan.
+		expect(spawnCalls).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(80);
+		const firstResult = await first;
+		expect(firstResult.status).toBe("timeout");
+		expect(firstResult.timeoutKill).toBe("gone");
+		const secondResult = await second;
+		expect(secondResult.status).toBe("ok");
+		expect(spawnCalls).toHaveLength(2);
 	});
 });
 

@@ -137,6 +137,12 @@ export function spawnCollectStdoutResult(
 ): Promise<SpawnCollectResult> {
 	return new Promise((resolve) => {
 		let settled = false;
+		// #6405 B10: once the scanner's teardown transition starts, its
+		// verdict owns the settle. A killed child closes with a signal while
+		// the terminator still verifies; that close must not settle
+		// `exit-error`, drop the `timeoutKill` verdict, or clear a shared
+		// flight for a second acquisition before the teardown reports.
+		let timingOut = false;
 		let timer: NodeJS.Timeout | undefined;
 		const settle = (result: SpawnCollectResult) => {
 			if (settled) return;
@@ -166,7 +172,8 @@ export function spawnCollectStdoutResult(
 			);
 			child.once(
 				"close",
-				(code: number | null, signal: NodeJS.Signals | null) =>
+				(code: number | null, signal: NodeJS.Signals | null) => {
+					if (timingOut) return;
 					settle(
 						code === 0 && signal === null
 							? { stdout: out.text, status: "ok", truncated: out.truncated }
@@ -177,7 +184,8 @@ export function spawnCollectStdoutResult(
 									exitSignal: signal,
 									truncated: out.truncated,
 								},
-					),
+					);
+				},
 			);
 			const timeoutMs = collectOptions.timeoutMs;
 			if (typeof timeoutMs === "number" && timeoutMs > 0) {
@@ -185,6 +193,7 @@ export function spawnCollectStdoutResult(
 					// Settle only AFTER the child's fate is known. Killing and
 					// resolving in the same tick bounds the caller and abandons the
 					// child, which is the leak this timeout exists to prevent.
+					timingOut = true;
 					void terminateTimedOutChild(child, collectOptions.onTimeout).then(
 						(timeoutKill) =>
 							settle({
