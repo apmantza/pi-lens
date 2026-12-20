@@ -62,6 +62,10 @@
  *     `terraform-ci-50003647855.jsonl` (terraform-ls 0.39.1) are the logs
  *     of the slice's tool-smoke dispatch, run 50003647855 (c8f0a29c46),
  *     byte for byte.
+ *   - `cmake-0.1.11-50619295900.jsonl` and `ocaml-1.21.0-50619295900.jsonl`
+ *     are the `cmake` and `ocaml` logs of tool-smoke run 50619295900
+ *     (94bcecb791, schema 18), byte for byte: the night capture S6 reads
+ *     cmake's missing diagnostics provider and ocaml's late publish from.
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
  * not a pi-lens server, so the probe cannot reach it, and rust-analyzer's log
  * here is the probe's own.
@@ -1458,10 +1462,10 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 19 so earlier inconclusive refresh evidence is not carried forward", () => {
-		expect(MATRIX_SCHEMA).toBe(19);
+	it("bumps the schema to 20 so earlier unexercised-diagnostics evidence is not carried forward", () => {
+		expect(MATRIX_SCHEMA).toBe(20);
 		const today = night("yes");
-		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17, 18])
+		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
 			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
@@ -6618,6 +6622,59 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		const pos = probePosition("// comment\nfn main() {\n}\n");
 		expect(pos.line).toBe(1);
 		expect(pos.character).toBeGreaterThan(0);
+	});
+});
+
+describe("the diagnostics prerequisite over the night capture (#6247 S6)", () => {
+	const diagnosticRules = [
+		"PUBLISH_VERSION",
+		"REPUBLISH_ON_CHANGE",
+		"FIRST_PUBLISH",
+		"STALE_AFTER_BURST",
+		"RESEND_IDENTICAL_ANSWERED",
+		"SAVE_CHANGES_ANSWER",
+		"MIDWRITE_RECOVERY",
+		"SAVE_AFTER_CHANGE_ORDER",
+	] as const;
+
+	it("reads cmake's diagnostic cells as n/a from its initialize capabilities, leaving its other cells", () => {
+		const rows = wire("cmake-0.1.11-50619295900");
+		const initialize = classifyInitializeRaw(rows);
+		expect(initialize.raw).toMatchObject({ diagnosticProvider: null });
+		expect(rows.some((r) => r.method === PUBLISH_METHOD)).toBe(false);
+		const result = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withCleanSequence(),
+		});
+		for (const id of diagnosticRules)
+			expect(result[id], id).toMatchObject({
+				cell: "n/a",
+				raw: {
+					reason: "no diagnostics provider",
+					diagnosticProvider: null,
+				},
+			});
+		expect(result.INITIALIZE_RAW.cell).toBe("yes");
+		expect(result.POSITION_ENCODING.cell).toBe("yes");
+	});
+
+	it("keeps a server that published diagnostics in the capture unconcluded on the document", () => {
+		const rows = wire("ocaml-1.21.0-50619295900");
+		const initialize = classifyInitializeRaw(rows);
+		expect(initialize.raw).toMatchObject({ diagnosticProvider: null });
+		const publish = rows.find((r) => r.method === PUBLISH_METHOD);
+		expect(publish).toBeDefined();
+		const result = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withCleanSequence(),
+		});
+		for (const id of diagnosticRules)
+			expect(result[id], id).toMatchObject({ cell: "inconclusive" });
+		expect(result.PUBLISH_VERSION.raw).toMatchObject({
+			reason: "no publish for the document",
+		});
 	});
 });
 

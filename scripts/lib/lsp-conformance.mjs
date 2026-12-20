@@ -70,9 +70,12 @@ export const CELLS = [
  * cell by cell with one.
  * 19 (#6247 S5) judges a zero-refresh pull server from its declared
  * DIAGNOSTIC_REFRESH deviation, so a schema-18 inconclusive cell is never
- * compared with a judged one.
+ * compared with a judged one. 20 (#6247 S6) reads a server whose initialize
+ * capabilities announced no diagnostics provider and whose log published
+ * none as n/a on the diagnostic rules, so a schema-19 inconclusive cell is
+ * never compared with an unexercisable one.
  */
-export const MATRIX_SCHEMA = 19;
+export const MATRIX_SCHEMA = 20;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -1421,6 +1424,27 @@ function stepAnswers(w, windows, publishes) {
 }
 
 /**
+ * The diagnostics prerequisite (#6247 S6): a server whose initialize reply
+ * announced no `diagnosticProvider` and whose log published no diagnostics
+ * anywhere has no diagnostics route to exercise, so a diagnostics rule reads
+ * `n/a`. A server that published anywhere still offers diagnostics even when
+ * this document's windows hold none (ocaml-lsp's late publish), and a log
+ * without an initialize reply stays inconclusive.
+ */
+function diagnosticsPrerequisite(capabilities, rows) {
+	if (!isRecord(capabilities)) return undefined;
+	if (rows.some((row) => row.dir === "recv" && row.method === PUBLISH))
+		return undefined;
+	return {
+		cell: "n/a",
+		raw: {
+			reason: "no diagnostics provider",
+			diagnosticProvider: capabilities.diagnosticProvider ?? null,
+		},
+	};
+}
+
+/**
  * Push rules are `n/a` for a server that pulls and published nothing. Only a
  * classifier that consumes pull answers admits a pure pull server past this
  * prerequisite (#6247 S3 B4); publish-only rules stay `n/a`.
@@ -1433,6 +1457,8 @@ function pushPrerequisite(windows, rows, capabilities, consumesPulls = false) {
 			return undefined;
 		return { cell: "n/a", raw: { reason: "pull server, no publish" } };
 	}
+	const none = diagnosticsPrerequisite(capabilities, rows);
+	if (none) return none;
 	return {
 		cell: "inconclusive",
 		raw: { reason: "no publish for the document", sends: windows.length },
@@ -3802,6 +3828,8 @@ export function classifyMidwriteRecovery(
 		return { cell: "n/a", raw: { reason: "pull server" } };
 	if (cleanVersion === undefined)
 		return { cell: "n/a", raw: { reason: "no clean step in sequence" } };
+	const none = diagnosticsPrerequisite(capabilities, rows);
+	if (none) return none;
 	const windows = sendWindows(rows, uri);
 	const publishes = windows.flatMap((w) => w.publishes);
 	const openW = windows.find((w) => w.method === "textDocument/didOpen");
