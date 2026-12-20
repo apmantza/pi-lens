@@ -9,6 +9,7 @@
 import * as fs from "node:fs";
 import fsModule from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { cimField, cimRow } from "../support/cim-row.js";
 import { withPlatform } from "../support/platform-stub.js";
 import {
 	ageMsFromPosixEtime,
@@ -22,6 +23,7 @@ import {
 	normalizeProcessFields,
 	parseLinuxAuxv,
 	parseLinuxStatStart,
+	parseEnvironmentVariable,
 	parseLinuxStatUsage,
 	parseProcessTable,
 	parseProcessTableWithCompleteness,
@@ -373,7 +375,9 @@ describe("process start times (#3538)", () => {
 		expect(script).toContain(
 			"$st = if ($_.CreationDate -is [datetime]) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' }; ",
 		);
-		expect(script).toContain('"$($_.ProcessId)`t$st"');
+		expect(script).toContain(
+			'"$([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]($_.ProcessId))))`t$([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]($st))))"',
+		);
 	});
 
 	it("parses a C-locale lstart row into an ISO start", () => {
@@ -560,7 +564,7 @@ describe("process start times (#3538)", () => {
 describe("parseProcessTable: the extended projections (#2443)", () => {
 	it("reads the Windows CPU/RSS row the resource sampler asks for", () => {
 		const rows = parseProcessTable(
-			"111\t4096\t10000000\t50000000\t2026-08-30T00:00:00Z",
+			cimRow([111, 4096, 10000000, 50000000, "2026-08-30T00:00:00Z"]),
 			true,
 			["pid", "rssBytes", "cpuKernel100ns", "cpuUser100ns", "startedAt"],
 		);
@@ -580,7 +584,7 @@ describe("parseProcessTable: the extended projections (#2443)", () => {
 	it("reads an UNKNOWN age as undefined, never as zero", () => {
 		// A zero age reads as "just spawned" and the spawn-grace guard spares
 		// the process forever; undefined routes it to the unknownAge bucket.
-		const windows = parseProcessTable("111\t7\t\tnode x", true, [
+		const windows = parseProcessTable(cimRow([111, 7, "", "node x"]), true, [
 			"pid",
 			"ppid",
 			"ageMs",
@@ -604,8 +608,12 @@ describe("parseProcessTable", () => {
 	it("parses the Windows CIM tab-joined layout, command lines with tabs included", () => {
 		const rows = parseProcessTable(
 			[
-				"1234\t5678\tnode C:\\repo\\tests\\fixtures\\fake-lsp-server.mjs",
-				"4\t0\tSystem",
+				cimRow([
+					1234,
+					5678,
+					"node C:\\repo\\tests\\fixtures\\fake-lsp-server.mjs",
+				]),
+				cimRow([4, 0, "System"]),
 				"", // trailing blank line
 			].join("\n"),
 			true,
@@ -639,9 +647,12 @@ describe("parseProcessTable", () => {
 	it("drops unparseable lines rather than inventing pid 0 or NaN", () => {
 		// A row with a bogus pid that survived here would be handed to
 		// process.kill.
-		expect(parseProcessTable("header line\n\nnot-a-pid\tx\ty", true)).toEqual(
-			[],
-		);
+		expect(
+			parseProcessTable(
+				["header line", "", cimRow(["not-a-pid", "x", "y"])].join("\n"),
+				true,
+			),
+		).toEqual([]);
 		expect(parseProcessTable("", true)).toEqual([]);
 	});
 
@@ -649,7 +660,7 @@ describe("parseProcessTable", () => {
 		// No ppid column at all: the command must still be taken whole, and the
 		// absent field must read 0 rather than swallowing the command's head.
 		expect(
-			parseProcessTable("1234\tnode /repo/x.mjs --port 0", true, [
+			parseProcessTable(cimRow([1234, "node /repo/x.mjs --port 0"]), true, [
 				"pid",
 				"command",
 			]),
@@ -663,7 +674,7 @@ describe("parseProcessTable", () => {
 	});
 
 	it("keeps one row shape regardless of the projection", () => {
-		for (const row of parseProcessTable("1234\tnode x", true, [
+		for (const row of parseProcessTable(cimRow([1234, "node x"]), true, [
 			"pid",
 			"command",
 		])) {
@@ -685,9 +696,18 @@ describe("parseProcessTable", () => {
 			"command",
 		] as const;
 		const sample = [
-			"0\t0\t\t0\t0\t0\t\t",
-			"4\t0\t\t73728\t100\t200\t\tSystem",
-			"1234\t4\t8358000\t40960\t300\t400\t2026-12-20T04:00:00.0000000Z\tC:\\Windows\\System32\\node.exe a.js",
+			cimRow([0, 0, "", 0, 0, 0, "", ""]),
+			cimRow([4, 0, "", 73728, 100, 200, "", "System"]),
+			cimRow([
+				1234,
+				4,
+				8358000,
+				40960,
+				300,
+				400,
+				"2026-12-20T04:00:00.0000000Z",
+				"C:\\Windows\\System32\\node.exe a.js",
+			]),
 		].join("\r\n");
 		const parsed = parseProcessTableWithCompleteness(sample, true, full);
 		expect(parsed.malformed).toBe(0);
@@ -716,20 +736,108 @@ describe("parseProcessTable", () => {
 			"command",
 		] as const;
 		expect(
-			parseProcessTableWithCompleteness("0\t0", true, full).malformed,
-		).toBe(1);
-		expect(
-			parseProcessTableWithCompleteness("\t0\t\t0\t0\t0\t\t", true, full)
+			parseProcessTableWithCompleteness(cimRow(["0", "0"]), true, full)
 				.malformed,
 		).toBe(1);
 		expect(
-			parseProcessTableWithCompleteness("-1\t0\t\t0\t0\t0\t\tcmd", true, full)
-				.malformed,
+			parseProcessTableWithCompleteness(
+				cimRow(["", "0", "", "0", "0", "0", "", ""]),
+				true,
+				full,
+			).malformed,
 		).toBe(1);
 		expect(
-			parseProcessTableWithCompleteness("1.5\t0\t\t0\t0\t0\t\tcmd", true, full)
-				.malformed,
+			parseProcessTableWithCompleteness(
+				cimRow([-1, 0, "", 0, 0, 0, "", "cmd"]),
+				true,
+				full,
+			).malformed,
 		).toBe(1);
+		expect(
+			parseProcessTableWithCompleteness(
+				cimRow(["1.5", 0, "", 0, 0, 0, "", "cmd"]),
+				true,
+				full,
+			).malformed,
+		).toBe(1);
+	});
+});
+
+describe("process-table row encoding (#6405 B14)", () => {
+	it("emits every Windows CIM field as base64, so no value can start a row", () => {
+		const query = withPlatform("win32", () =>
+			buildProcessQuery(["pid", "ppid", "command"]),
+		);
+		const script = query.args.at(-1) ?? "";
+		expect(script.match(/Convert\]::ToBase64String\(/g)).toHaveLength(3);
+		expect(script).toContain(
+			"[Text.Encoding]::UTF8.GetBytes([string]($_.ProcessId))",
+		);
+		expect(script).not.toContain('"$($_.');
+	});
+
+	it("keeps a multi-line Windows command line inside one row", () => {
+		const out = cimRow([111, 7, "node forged\n222\t7\tspoof"]);
+		const parsed = parseProcessTableWithCompleteness(out, true, [
+			"pid",
+			"ppid",
+			"command",
+		]);
+		expect(parsed).toEqual({
+			rows: [
+				{
+					pid: 111,
+					ppid: 7,
+					command: "node forged\n222\t7\tspoof",
+				},
+			],
+			malformed: 0,
+			duplicates: 0,
+		});
+	});
+
+	it("drops both rows of a duplicated pid, including a padded-base64 alias", () => {
+		const out = [
+			cimRow([111, 7, "node real.js"]),
+			cimRow([222, 7, "node other.js"]),
+			`${cimField(111)}=\t${cimField(7)}\t${cimField("node forged.js")}`,
+		].join("\r\n");
+		const parsed = parseProcessTableWithCompleteness(out, true, [
+			"pid",
+			"ppid",
+			"command",
+		]);
+		expect(parsed.duplicates).toBe(1);
+		expect(parsed.rows.map((row) => row.pid)).toEqual([222]);
+	});
+
+	it("drops both rows of a duplicated pid in the POSIX ps layout", () => {
+		const out = [
+			"  111     7 node real.js",
+			"  222     7 node other.js",
+			"  111   999 node forged.js",
+		].join("\n");
+		const parsed = parseProcessTableWithCompleteness(out, false, [
+			"pid",
+			"ppid",
+			"command",
+		]);
+		expect(parsed.duplicates).toBe(1);
+		expect(parsed.rows.map((row) => row.pid)).toEqual([222]);
+	});
+});
+
+describe("parseEnvironmentVariable", () => {
+	it("drops a duplicated pid instead of last-writer-wins", () => {
+		const out = [
+			"  7 /usr/bin/node x.js PI_LENS_OWNER=5:100@0b1c2d3e-4f50-4617-8193-a4b5c6d7e8f9",
+			"  8 /usr/bin/node y.js PI_LENS_OWNER=9:200@0b1c2d3e-4f50-4617-8193-a4b5c6d7e8f9",
+			"  7 /usr/bin/node forged.js PI_LENS_OWNER=6:300@0b1c2d3e-4f50-4617-8193-a4b5c6d7e8f9",
+		].join("\n");
+		expect(parseEnvironmentVariable(out, "PI_LENS_OWNER")).toEqual({
+			values: new Map([[8, "9:200@0b1c2d3e-4f50-4617-8193-a4b5c6d7e8f9"]]),
+			duplicates: [7],
+		});
 	});
 });
 

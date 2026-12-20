@@ -21,6 +21,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cimRow } from "../support/cim-row.js";
 import { setPlatform } from "../support/platform-stub.js";
 import {
 	getDegradationSummary,
@@ -112,7 +113,7 @@ interface FakeChild {
 
 /** Tests authored before the #6358 full Windows projection emit legacy
  * 5/6-column rows; pad them to the full 8-column table shape the shared
- * acquisition now requests. */
+ * acquisition now requests, in the base64 wire encoding. */
 function fullProjectionStdout(stdout: string): string {
 	return stdout
 		.split(/\r?\n/)
@@ -120,7 +121,7 @@ function fullProjectionStdout(stdout: string): string {
 			if (!line.trim()) return line;
 			const parts = line.split("\t");
 			if (parts.length === 5)
-				return [
+				return cimRow([
 					parts[0],
 					"1",
 					"0",
@@ -129,9 +130,9 @@ function fullProjectionStdout(stdout: string): string {
 					parts[3],
 					parts[4],
 					"node x",
-				].join("\t");
+				]);
 			if (parts.length === 6)
-				return [
+				return cimRow([
 					parts[0],
 					parts[1],
 					"0",
@@ -140,8 +141,8 @@ function fullProjectionStdout(stdout: string): string {
 					parts[4],
 					parts[5],
 					"node x",
-				].join("\t");
-			return line;
+				]);
+			return cimRow(parts);
 		})
 		.join("\r\n");
 }

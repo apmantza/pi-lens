@@ -15,6 +15,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getEventListeners } from "node:events";
+import { cimRow } from "../support/cim-row.js";
 import { setPlatform } from "../support/platform-stub.js";
 import {
 	getDegradationSummary,
@@ -45,8 +46,11 @@ vi.mock("node:child_process", async (importOriginal) => {
 // table is never read).
 vi.unmock("../../clients/process-snapshot.js");
 
-const { queryProcessTable, __resetProcessSnapshotForTests } =
-	await import("../../clients/process-snapshot.js");
+const {
+	queryProcessTable,
+	queryProcessIdentities,
+	__resetProcessSnapshotForTests,
+} = await import("../../clients/process-snapshot.js");
 
 interface FakeChild {
 	stdout: {
@@ -110,8 +114,28 @@ describe("queryProcessTable", () => {
 		setPlatform("win32");
 		fakeSpawn = () =>
 			makeFakeChild({
-				stdout:
-					"111\t7\t100\t4096\t0\t0\t2026-08-30T00:00:00Z\tnode a.js\r\n222\t7\t100\t4096\t0\t0\t2026-08-30T00:00:00Z\tnode b.js\r\n",
+				stdout: [
+					cimRow([
+						111,
+						7,
+						100,
+						4096,
+						0,
+						0,
+						"2026-08-30T00:00:00Z",
+						"node a.js",
+					]),
+					cimRow([
+						222,
+						7,
+						100,
+						4096,
+						0,
+						0,
+						"2026-08-30T00:00:00Z",
+						"node b.js",
+					]),
+				].join("\r\n"),
 			});
 
 		const result = await queryProcessTable(
@@ -163,7 +187,7 @@ describe("queryProcessTable", () => {
 		// caller that the resulting empty table means nothing.
 		setPlatform("win32");
 		fakeSpawn = () =>
-			makeFakeChild({ stdout: "111\t7\tnode a.js\r\n", code: 1 });
+			makeFakeChild({ stdout: cimRow([111, 7, "node a.js"]), code: 1 });
 
 		const result = await queryProcessTable(
 			{ fields: ["pid", "ppid", "command"] },
@@ -314,7 +338,7 @@ describe("shared snapshot review regressions", () => {
 			fakeSpawn = (_command, args) => {
 				const excluding = String((args as string[]).at(-1)).includes("$PID");
 				const child = makeFakeChild({
-					stdout: `${excluding ? 111 : 222}\t1\t0\t0\t0\t0\tstart\tnode x\n`,
+					stdout: `${cimRow([excluding ? 111 : 222, 1, 0, 0, 0, 0, "start", "node x"])}\n`,
 					holdOpen: phase === "flight" && spawnCalls.length === 1,
 				});
 				release = child.finish;
@@ -342,8 +366,10 @@ describe("shared snapshot review regressions", () => {
 		setPlatform("win32");
 		fakeSpawn = () =>
 			makeFakeChild({
-				stdout:
-					"111\t1\t0\t0\t0\t0\tstart\tnode x\n222\t1\t0\t0\t0\t0\tstart\tnode.exe x\n",
+				stdout: [
+					cimRow([111, 1, 0, 0, 0, 0, "start", "node x"]),
+					cimRow([222, 1, 0, 0, 0, 0, "start", "node.exe x"]),
+				].join("\n"),
 			});
 		const result = await queryProcessTable(
 			{
@@ -358,7 +384,9 @@ describe("shared snapshot review regressions", () => {
 	it("preserves Windows image suffixes other than exe", async () => {
 		setPlatform("win32");
 		fakeSpawn = () =>
-			makeFakeChild({ stdout: "111\t1\t0\t0\t0\t0\tstart\tcustom.com x\n" });
+			makeFakeChild({
+				stdout: cimRow([111, 1, 0, 0, 0, 0, "start", "custom.com x"]),
+			});
 		const result = await queryProcessTable(
 			{
 				fields: ["pid"],
@@ -706,10 +734,10 @@ describe("review round 5: timeout ownership and caller budgets", () => {
 		fakeSpawn = () =>
 			makeFakeChild({
 				stdout: [
-					"111\t1\t0\t0\t0\t0\tstart\tC:\\Temp\\case%1\\sg.yml",
-					"222\t1\t0\t0\t0\t0\tstart\tC:\\Temp\\case1\\sg.yml",
-					"333\t1\t0\t0\t0\t0\tstart\tC:\\tools\\custom%1.exe --x",
-					"444\t1\t0\t0\t0\t0\tstart\tC:\\tools\\custom1.exe --y",
+					cimRow([111, 1, 0, 0, 0, 0, "start", "C:\\Temp\\case%1\\sg.yml"]),
+					cimRow([222, 1, 0, 0, 0, 0, "start", "C:\\Temp\\case1\\sg.yml"]),
+					cimRow([333, 1, 0, 0, 0, 0, "start", "C:\\tools\\custom%1.exe --x"]),
+					cimRow([444, 1, 0, 0, 0, 0, "start", "C:\\tools\\custom1.exe --y"]),
 				].join("\n"),
 			});
 		const commandLine = await queryProcessTable(
@@ -739,9 +767,18 @@ describe("review round 5: timeout ownership and caller budgets", () => {
 		fakeSpawn = () =>
 			makeFakeChild({
 				stdout: [
-					"0\t0\t\t0\t0\t0\t\t",
-					"4\t0\t\t73728\t100\t200\t\tSystem",
-					"111\t4\t8358000\t40960\t300\t400\t2026-12-20T04:00:00.0000000Z\tnode a.js",
+					cimRow([0, 0, "", 0, 0, 0, "", ""]),
+					cimRow([4, 0, "", 73728, 100, 200, "", "System"]),
+					cimRow([
+						111,
+						4,
+						8358000,
+						40960,
+						300,
+						400,
+						"2026-12-20T04:00:00.0000000Z",
+						"node a.js",
+					]),
 				].join("\r\n"),
 			});
 		const result = await queryProcessTable(
@@ -757,7 +794,11 @@ describe("review round 5: timeout ownership and caller budgets", () => {
 		setPlatform("win32");
 		fakeSpawn = () =>
 			makeFakeChild({
-				stdout: "0\t0\t\r\n4\t0\tSystem\r\n111\t4\tnode a.js\r\n",
+				stdout: [
+					cimRow([0, 0, ""]),
+					cimRow([4, 0, "System"]),
+					cimRow([111, 4, "node a.js"]),
+				].join("\r\n"),
 			});
 		const { snapshotProcesses } =
 			await import("../../scripts/lib/process-scan.mjs");
@@ -874,6 +915,140 @@ describe("review round 6: absolute deadlines and the teardown verdict", () => {
 		const secondResult = await second;
 		expect(secondResult.status).toBe("ok");
 		expect(spawnCalls).toHaveLength(2);
+	});
+});
+
+// PR #6405 verify round 8 (B14): a Windows CIM row is base64-encoded per
+// field so no CommandLine value can start a new row; a duplicate pid in one
+// table is never last-writer-wins anywhere in the acquisition.
+describe("review round 8: process-table row injection (B14)", () => {
+	it("refuses a raw Windows table whose CommandLine forges a row for the queried pid", async () => {
+		setPlatform("win32");
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: [
+					"111\t7\t100\t4096\t0\t0\t2026-12-20T00:00:00Z\tnode real.js",
+					"222\t7\t100\t4096\t0\t0\t2026-12-20T00:00:00Z\tspoof\n111\t999\t999\t4096\t0\t0\t2026-12-20T09:00:00Z\tnode forged.js",
+				].join("\r\n"),
+			});
+		const result = await queryProcessIdentities([111], {
+			timeoutMs: 2000,
+			observedAfter: 0,
+		});
+		expect(result.status).toBe("unavailable");
+		expect(result.complete).toBe(false);
+		expect(result.identities.size).toBe(0);
+	});
+
+	it("reads a base64-encoded multi-line CommandLine as one identity row", async () => {
+		setPlatform("win32");
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: cimRow([
+					111,
+					7,
+					100,
+					4096,
+					0,
+					0,
+					"2026-12-20T00:00:00Z",
+					"node real.js\n222\t7\tspoof",
+				]),
+			});
+		const result = await queryProcessIdentities([111], {
+			timeoutMs: 2000,
+			observedAfter: 0,
+		});
+		expect(result.status).toBe("ok");
+		expect(result.complete).toBe(true);
+		expect(result.identities.get(111)).toEqual({
+			command: "node real.js\n222\t7\tspoof",
+			start: "2026-12-20T00:00:00Z",
+		});
+	});
+
+	it("refuses a base64 table with a duplicate pid and records the degradation once", async () => {
+		setPlatform("win32");
+		resetDegradationLedger();
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: [
+					cimRow([
+						111,
+						7,
+						100,
+						4096,
+						0,
+						0,
+						"2026-12-20T00:00:00Z",
+						"node real.js",
+					]),
+					cimRow([
+						111,
+						999,
+						999,
+						4096,
+						0,
+						0,
+						"2026-12-20T09:00:00Z",
+						"node forged.js",
+					]),
+				].join("\r\n"),
+			});
+		const result = await queryProcessIdentities([111], {
+			timeoutMs: 2000,
+			observedAfter: 0,
+		});
+		expect(result.status).toBe("unavailable");
+		expect(result.complete).toBe(false);
+		expect(result.identities.size).toBe(0);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "process-snapshot-duplicate-pid",
+			),
+		).toMatchObject({ count: 1 });
+	});
+
+	it("refuses a POSIX ps table with a duplicate pid", async () => {
+		setPlatform("linux");
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: "  111     7 node real.js\n  111   999 node forged.js\n",
+			});
+		const result = await queryProcessIdentities([111], {
+			timeoutMs: 2000,
+			observedAfter: 0,
+		});
+		expect(result.status).toBe("unavailable");
+		expect(result.complete).toBe(false);
+		expect(result.identities.size).toBe(0);
+	});
+
+	it("reports a scripts listing with a duplicate pid as not ok on both layouts", async () => {
+		const { snapshotProcesses } =
+			await import("../../scripts/lib/process-scan.mjs");
+		setPlatform("linux");
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: "  111     7 node real.js\n  111   999 node forged.js\n",
+			});
+		expect(await snapshotProcesses(["pid", "ppid", "command"])).toMatchObject({
+			ok: false,
+			rows: [],
+		});
+		__resetProcessSnapshotForTests();
+		setPlatform("win32");
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: [
+					cimRow([111, 7, "node real.js"]),
+					cimRow([111, 999, "node forged.js"]),
+				].join("\r\n"),
+			});
+		expect(await snapshotProcesses(["pid", "ppid", "command"])).toMatchObject({
+			ok: false,
+			rows: [],
+		});
 	});
 });
 

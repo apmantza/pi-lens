@@ -1,4 +1,5 @@
 // flake-shape: real-process-spawn — createLSPClient records the live child's pid and start in the instance registry, and the spawn marker is read from that real child's launch arguments; a stub process has no start to record and nothing to exit.
+import { cimRow } from "../../support/cim-row.js";
 import { makeFakeChild } from "../../support/fake-child.js";
 import { setPlatform } from "../../support/platform-stub.js";
 const acquisition = vi.hoisted(() => ({
@@ -22,7 +23,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 						self.stdout.emit(
 							"data",
 							Buffer.from(
-								`${process.pid}\t1\t0\t0\t0\t0\t${acquisition.selfStart}\tnode host\n`,
+								`${cimRow([process.pid, 1, 0, 0, 0, 0, acquisition.selfStart, "node host"])}\n`,
 							),
 						);
 						self.emit("close", 0, null);
@@ -230,7 +231,9 @@ it("removes a server that exits before its child identity acquisition settles", 
 		await _settleRegistryMutationsForTests();
 		scanner.stdout.emit(
 			"data",
-			Buffer.from(`${proc.pid}\t1\t0\t0\t0\t0\tchild-start\tnode server\n`),
+			Buffer.from(
+				`${cimRow([proc.pid, 1, 0, 0, 0, 0, "child-start", "node server"])}\n`,
+			),
 		);
 		scanner.emit("close", 0, null);
 		// The host boundary has delivered the table; let its promise continuations

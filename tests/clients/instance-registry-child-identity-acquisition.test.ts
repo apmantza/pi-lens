@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cimRow } from "../support/cim-row.js";
 import { setPlatform } from "../support/platform-stub.js";
 import { removeTempDirSync } from "./test-utils.js";
 
@@ -75,7 +76,7 @@ let dir = "";
 let previousHome: string | undefined;
 
 const row = (pid: number, start = "2026-08-30T00:00:00Z", ppid = 1) =>
-	`${pid}\t${ppid}\t0\t4096\t0\t0\t${start}\tnode child`;
+	cimRow([pid, ppid, 0, 4096, 0, 0, start, "node child"]);
 
 beforeEach(async () => {
 	__resetProcessSnapshotForTests();

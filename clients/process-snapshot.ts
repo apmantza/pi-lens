@@ -701,10 +701,20 @@ async function runAcquisition(
 		query.tabSeparated,
 		query.fields,
 	);
+	if (parsed.duplicates > 0) {
+		recordDegradationOnce({
+			kind: "process-snapshot-duplicate-pid",
+			subject: "table",
+			reason: `process table carried ${parsed.duplicates} duplicate pid(s); acquisition unavailable`,
+		});
+	}
 	let status: SpawnCollectStatus = result.status;
 	let rows = parsed.rows;
 	let complete =
-		result.status === "ok" && !result.truncated && parsed.malformed === 0;
+		result.status === "ok" &&
+		!result.truncated &&
+		parsed.malformed === 0 &&
+		parsed.duplicates === 0;
 	if (rows.length > MAX_SNAPSHOT_ROWS) {
 		recordCap(
 			"rows",
@@ -883,10 +893,8 @@ export async function readOwnerTags(
 		{ shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
 		options,
 	);
-	for (const [pid, value] of parseEnvironmentVariable(
-		result.stdout,
-		OWNER_TAG_ENV,
-	)) {
+	const parsed = parseEnvironmentVariable(result.stdout, OWNER_TAG_ENV);
+	for (const [pid, value] of parsed.values) {
 		const tag = parseOwnerTag(value);
 		if (tag) tags.set(pid, tag);
 	}
@@ -895,6 +903,7 @@ export async function readOwnerTags(
 	return {
 		tags,
 		status: result.status === "exit-error" ? "ok" : result.status,
+		...(parsed.duplicates.length > 0 ? { unreadable: parsed.duplicates } : {}),
 	};
 }
 
