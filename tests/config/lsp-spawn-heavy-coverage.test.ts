@@ -136,6 +136,8 @@ function isLspSpawnHeavy(source: string): boolean {
  * reds any exemption whose file stops being a candidate (#1735).
  */
 const SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
+	"tests/clients/lsp/progress-loading-feed-6077.test.ts":
+		"#6077: no spawn; the registry lookup only reads the declared server deviations while setupIncomingHandlers and clientWaitForDiagnostics run over createMockState.",
 	"tests/clients/lsp/vue-primary-5957.test.ts":
 		"#5957: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	"tests/index-5553-writer-baselines.test.ts":
