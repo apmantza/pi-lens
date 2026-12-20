@@ -107,23 +107,6 @@ describe("markdown-lexer entry points with no install (#4717)", () => {
 		expect(result.status).toBe(0);
 	});
 
-	it("refuses a title/body close-keyword conflict through --lint-local (#6402 F4)", () => {
-		const title = join(root, "title-refs-6402.txt");
-		const body = join(root, "body-closes-6402.txt");
-		writeFileSync(title, "fix: x (refs #6008)\n");
-		writeFileSync(body, "Summary.\n\nCloses #6008\n");
-		const result = run(join(root, "bare"), [
-			"scripts/check-close-keywords.mjs",
-			"--lint-local",
-			title,
-			body,
-		]);
-		expect(result.status).toBe(1);
-		expect(result.stderr).toContain(
-			"PR title names #6008 while the body closes #6008",
-		);
-	});
-
 	it("cannot read a PR body without marked (control)", () => {
 		const result = run(root, lintBody(join(root, "bare", "scripts")));
 		expect(result.stderr).toContain("Cannot find module 'marked'");

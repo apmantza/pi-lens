@@ -21,11 +21,6 @@ export declare function closeKeywordErrors(result: {
 	negatedLines: string[];
 }): string[];
 export declare function closeKeywordPlacementMessage(missing: number[]): string;
-export declare function titleRefsBodyCloses(
-	title?: string,
-	body?: string,
-): number[];
-export declare function titleRefsBodyClosesMessage(numbers?: number[]): string;
 export declare const COMMIT_CLOSE_KEYWORD_MESSAGE: string;
 export declare function lintCommitCloseKeywords(
 	commits?: Array<{ sha: string; message: string }>,

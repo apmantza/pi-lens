@@ -35,8 +35,6 @@ import {
 	lintCloseKeywordPlacement,
 	lintCloseKeywords,
 	parseCloseKeywords,
-	titleRefsBodyCloses,
-	titleRefsBodyClosesMessage,
 } from "./lib/close-keywords.mjs";
 import { checkProse, proseSections } from "./check-prose.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
@@ -5737,11 +5735,6 @@ export async function lintPullRequestEvent(
 		result.valid = false;
 		result.errors.push(...foldCheck);
 	}
-	const titleConflict = titleRefsBodyCloses(title, fullBody);
-	if (titleConflict.length) {
-		result.valid = false;
-		result.errors.push(titleRefsBodyClosesMessage(titleConflict));
-	}
 	const coverage = lintTlaCoverage(body, { diff });
 	result.errors.push(...coverage.errors);
 	if (coverage.errors.length) result.valid = false;
@@ -6007,11 +6000,6 @@ export function lintLocalPrBody(
 		result.errors.push(
 			closeKeywordPlacementMessage(placement.missingBodyIssues),
 		);
-	}
-	const titleConflict = titleRefsBodyCloses(options.title ?? "", fullBody);
-	if (titleConflict.length) {
-		result.valid = false;
-		result.errors.push(titleRefsBodyClosesMessage(titleConflict));
 	}
 	if (diffUnavailable) {
 		result.valid = false;

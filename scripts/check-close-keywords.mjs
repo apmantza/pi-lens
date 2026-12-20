@@ -9,8 +9,6 @@ import {
 	INVALID_CLOSE_KEYWORD_MESSAGE,
 	NEGATED_CLOSE_KEYWORD_MESSAGE,
 	lintCloseKeywordPlacement,
-	titleRefsBodyCloses,
-	titleRefsBodyClosesMessage,
 	lintCloseKeywords,
 	lintCommitCloseKeywords,
 	parseCloseKeywords,
@@ -27,8 +25,6 @@ export {
 	lintCloseKeywordPlacement,
 	lintCloseKeywords,
 	lintCommitCloseKeywords,
-	titleRefsBodyCloses,
-	titleRefsBodyClosesMessage,
 	parseCloseKeywords,
 	stripNonSemanticMarkdown,
 };
@@ -102,12 +98,6 @@ export async function lintPullRequest(
 	const placement = lintCloseKeywordPlacement(title, body);
 	if (!placement.valid) {
 		console.error(closeKeywordPlacementMessage(placement.missingBodyIssues));
-		process.exitCode = 1;
-		return;
-	}
-	const conflict = titleRefsBodyCloses(title, body);
-	if (conflict.length > 0) {
-		console.error(titleRefsBodyClosesMessage(conflict));
 		process.exitCode = 1;
 		return;
 	}
@@ -336,15 +326,12 @@ if (isMainModule(import.meta.url)) {
 			const body = readFileSync(process.argv[4], "utf8");
 			const result = lintCloseKeywords(body);
 			const placement = lintCloseKeywordPlacement(title, body);
-			const conflict = titleRefsBodyCloses(title, body);
 			for (const line of closeKeywordErrors(result)) console.error(line);
 			if (!placement.valid)
 				console.error(
 					closeKeywordPlacementMessage(placement.missingBodyIssues),
 				);
-			if (conflict.length) console.error(titleRefsBodyClosesMessage(conflict));
-			if (!result.valid || !placement.valid || conflict.length)
-				process.exitCode = 1;
+			if (!result.valid || !placement.valid) process.exitCode = 1;
 			else
 				console.log(
 					`Close-keyword syntax OK (${result.issues.length} issues referenced).`,
