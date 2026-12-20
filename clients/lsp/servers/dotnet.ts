@@ -179,6 +179,18 @@ export const CSharpServer: LSPServerInfo = launchedServer({
 	idleEviction: "unmeasured",
 	role: "language",
 	deviations: {
+		WORKDONE_PROGRESS_READY: {
+			rule: "WORKDONE_PROGRESS_READY",
+			observed:
+				"csharp-ls 0.20.0 and 0.21.0 answer textDocument/diagnostic with an empty full report while the workspace is still loading, and announce the load through $/progress (begin ≈ the first answer + 250 ms) without the client advertising window.workDoneProgress; the empty pre-load answer is not the finished answer (0.22.0–0.28.0 hold the pull until loaded)",
+			measuredIn: {
+				probe: "workdone-progress",
+				server: "csharp-ls 0.20.0",
+				asOf: "2026-12-11",
+				evidence:
+					"issue #6077 and #6076 round 2: 20 cold runs (7+3 begins inside the 250 ms hold), first two pulls empty then the finding 7/7; designer probe /home/akis/.plegma/tmp/design-6077/probe-6077.mjs",
+			},
+		},
 		DIAGNOSTIC_REFRESH: {
 			rule: "DIAGNOSTIC_REFRESH",
 			observed:
