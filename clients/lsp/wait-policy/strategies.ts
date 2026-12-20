@@ -298,8 +298,19 @@ export interface DiagnosticStrategy {
 	 * Mutually exclusive with `seedFirstPush` by construction — "the first push
 	 * is complete" and "the first push is provisional" cannot both hold; the
 	 * census pins that too.
+	 *
+	 * #6423: `"after-change"` extends the SAME hold to a server measured to
+	 * publish a versioned EMPTY set that answers a changed document before the
+	 * finding for that version arrives (elixir-ls 0.31.1; run 50619295900's
+	 * `[lsp-pub]` rows show `diags=0` then `diags=2` for docVersion 1, and
+	 * `no-save=1@1855ms` places the finding after the 1500 ms default budget).
+	 * The hold applies once per changed document version: the first empty
+	 * publish for the current version is dropped unstored, and the next
+	 * publish for that version (the finding, or a genuinely clean second empty)
+	 * releases it. A wait that ends with no second publish stays unconfirmed
+	 * and leaves a pending primary pair for turn-end collection.
 	 */
-	emptyFirstPublish?: "indexing";
+	emptyFirstPublish?: "indexing" | "after-change";
 	/**
 	 * #6050: the notification by which this server says it has finished with one
 	 * document version. Its params carry `textDocument: { uri, version }`. Until
@@ -823,6 +834,23 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// #6077: csharp-ls 0.20/0.21 answer the first pull empty while loading
 			// and the finding on a later pull; the hold sends one real retry.
 			expectSemanticSecondPush: true,
+		},
+		// elixir-ls 0.31.1 (#6423): a declared deviation for the push turn that
+		// follows an edit. After a change it publishes a versioned EMPTY set for
+		// the edited version first, then the finding for that same version 1.2 to
+		// 1.8 s later. MEASURED: run 50619295900 `[lsp-pub]` rows for docVersion 1
+		// (`diags=0` with pubVersion=1, then `diags=2` twice with pubVersion=1;
+		// run 50481301328 repeats it), the save-verdict arm `no-save=1@1855ms`,
+		// and the conformance didSave capture (empty at +5 ms, real set at
+		// +23..+25 ms). Every other field is DEFAULT_STRATEGY's on purpose:
+		// only the early-empty trait was measured.
+		elixir: {
+			seedFirstPush: false,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			emptyFirstPublish: "after-change",
 		},
 		// fsautocomplete (#6050) loads the project and type-checks it after
 		// `initialize` returns, so the publish for a seeded FS0001 lands inside the

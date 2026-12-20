@@ -6265,11 +6265,17 @@ export class LSPService {
 			if (options.collectDiagnostics === true) {
 				for (const entry of spawned) {
 					if (isAuxiliary(entry.info)) continue;
-					if (
-						!getStrategy(entry.info.id, entry.client.getLaunchVariant?.())
-							.workDoneProgress
-					)
-						continue;
+					const strategy = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					);
+					// #6423: an after-change early-empty primary whose hold ran out
+					// its budget answered nothing; keep the pair so turn-end can
+					// collect the finding that lands after the wait.
+					const heldAfterChange =
+						strategy.emptyFirstPublish === "after-change" &&
+						diagnosticsTimedOut;
+					if (!strategy.workDoneProgress && !heldAfterChange) continue;
 					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
 						continue;
 					markPendingLatePrimaryCoverage(

@@ -163,6 +163,7 @@ import {
 	notePullFailed,
 	notePullRequested,
 	noteScanReplyFailure,
+	holdEmptyAfterChangePublish,
 	noteSendsRead,
 	noteUnwithdrawnPushFinding,
 	publicationCountsForPath,
@@ -3673,6 +3674,40 @@ export function setupIncomingHandlers(
 				)
 			) {
 				return;
+			}
+
+			// #6423: elixir-ls 0.31.1 publishes a versioned EMPTY set answering
+			// an edit, then the finding for that same version. Hold the first
+			// such empty unstored (it is not an answer); the next publish for
+			// that version releases the hold. A wait that ends with no second
+			// publish stays unconfirmed and leaves a pending primary pair for
+			// turn-end collection instead of reading confirmed clean.
+			if (strategy.emptyFirstPublish === "after-change") {
+				const held = holdEmptyAfterChangePublish(
+					state,
+					normalizedPath,
+					docVersion,
+					newDiags.length === 0,
+				);
+				if (held) {
+					logLatency({
+						type: "phase",
+						phase: "lsp_empty_first_publish_held",
+						filePath: normalizedPath,
+						ageMs: Math.max(
+							0,
+							publishReceivedAt -
+								(state.documentOpenedAt.get(normalizedPath) ??
+									publishReceivedAt),
+						),
+						metadata: {
+							serverId: state.serverId,
+							emptyFirstPublish: strategy.emptyFirstPublish,
+							pubVersion: docVersion,
+						},
+					});
+					return;
+				}
 			}
 
 			// #4786: this non-empty receipt goes on to the store, so it stands for

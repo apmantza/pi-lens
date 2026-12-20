@@ -2329,3 +2329,85 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		}
 	});
 });
+
+// #6423: elixir-ls publishes a versioned empty set for an edited document,
+// then the finding ~1.8 s later. The held empty outlives the 1500 ms budget,
+// so the touch stays inconclusive and the primary pair is left pending for
+// turn-end collection.
+describe("elixir's held early empty leaves a pending primary pair (#6423)", () => {
+	let tmp: string;
+	let service: LSPService;
+	beforeEach(() => {
+		_setServersForFileForTests(getServersForFileWithConfig);
+		tmp = fs.realpathSync(
+			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-elixir-6423-")),
+		);
+		service = new LSPService();
+		resetPendingAuxiliaryCoverage();
+	});
+	afterEach(async () => {
+		await service.shutdown();
+		resetPendingAuxiliaryCoverage();
+		removeTempDirSync(tmp);
+	});
+
+	it("marks the primary pair when the finding lands after the wait budget", async () => {
+		const tracePath = path.join(tmp, "elixir-trace.json");
+		fs.writeFileSync(
+			tracePath,
+			JSON.stringify([
+				[
+					{ atMs: 0, publish: 0 },
+					{ atMs: 50, publish: 1 },
+				],
+				[
+					{ atMs: 0, publish: 0 },
+					{ atMs: 1900, publish: 1 },
+				],
+			]),
+		);
+		const server = {
+			id: "elixir",
+			name: "fake-elixir",
+			extensions: [".ex"],
+			idleEviction: "resident" as const,
+			root: async () => tmp,
+			spawn: async () => {
+				const proc = await spawnFakeLspServer({
+					cwd: tmp,
+					env: {
+						...process.env,
+						FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+						FAKE_LSP_REPLAY_TRACE: tracePath,
+					},
+				});
+				return { process: proc, source: "test" };
+			},
+		};
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".ex") ? [server] : [],
+		);
+		const dir = path.join(tmp, "lib");
+		fs.mkdirSync(dir, { recursive: true });
+		const filePath = path.join(dir, "bad.ex");
+		const dirty = "defmodule Bad do\n  def bad, do: nonexistent()\nend\n";
+		fs.writeFileSync(filePath, dirty);
+		const options = {
+			diagnostics: "document" as const,
+			collectDiagnostics: true,
+			clientScope: "primary" as const,
+			source: "dispatch",
+		};
+		const warm = await service.touchFile(filePath, dirty, options);
+		expect(warm?.diags?.[0]?.message).toContain("replayed type error");
+
+		const edit = await service.touchFile(filePath, `${dirty}\n`, options);
+		expect(edit?.inconclusive).toBe(true);
+		expect(edit?.diags ?? []).toEqual([]);
+		expect(
+			peekPendingLatePrimaryCoverage().some(
+				(pair) => pair.filePath === filePath && pair.serverId === "elixir",
+			),
+		).toBe(true);
+	}, 30_000);
+});

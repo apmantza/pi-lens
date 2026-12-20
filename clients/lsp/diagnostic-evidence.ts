@@ -31,6 +31,10 @@ interface EvidenceState {
 	pendingDiagnostics: Map<string, PendingReceipt>;
 	diagnosticDocVersions: Map<string, number>;
 	diagnosticBindings: Map<string, StoredDiagnosticBinding>;
+	/** #6423: per-path document version whose first empty publish after a change
+	 *  was held (`emptyFirstPublish: "after-change"`). Presence marks the hold
+	 *  spent for that version; the next publish for it releases the hold. */
+	heldEmptyAfterChangeVersions?: Map<string, number>;
 	nonEmptyAnswerPhases?: Map<string, string>;
 	ownNoticeEchoes?: Map<string, OwnNoticeEcho>;
 	unwithdrawnPushFindings?: Set<string>;
@@ -1025,6 +1029,7 @@ export function clearDiagnosticsForPath(
 	dataOf(state).diagnosticDocVersions?.delete(normalizedPath);
 	// #4786: the finding this phase stamp stood for is gone with the cache.
 	dataOf(state).nonEmptyAnswerPhases?.delete(normalizedPath);
+	dataOf(state).heldEmptyAfterChangeVersions?.delete(normalizedPath);
 	dataOf(state).ownNoticeEchoes?.delete(normalizedPath);
 	// #1095: a cleared path must never serve a stale content binding alongside a
 	// later publish — drop it with the diagnostics it described. (The last-sent
@@ -1338,6 +1343,37 @@ export function storePushAnswer(
 			};
 		}
 	}
+}
+
+/**
+ * #6423: should this publish be held as the early empty answer to a changed
+ * document? Named operation over the evidence-owned per-path map. The FIRST
+ * empty publish for the current document version holds and records that
+ * version; the next publish for that same version (empty or a finding)
+ * releases the hold, and a publish for a newer version is a new change that
+ * holds its own first empty. An unversioned or superseded publish is never
+ * held. Returns true when the caller must drop this publish unstored.
+ */
+export function holdEmptyAfterChangePublish(
+	state: LSPClientState,
+	normalizedPath: string,
+	docVersion: number | undefined,
+	empty: boolean,
+): boolean {
+	if (docVersion === undefined) return false;
+	const current = state.documentVersions.get(normalizedPath);
+	if (current === undefined || docVersion !== current) return false;
+	const held = (dataOf(state).heldEmptyAfterChangeVersions ??= new Map());
+	if (!empty) {
+		held.delete(normalizedPath);
+		return false;
+	}
+	if (held.get(normalizedPath) === docVersion) {
+		held.delete(normalizedPath);
+		return false;
+	}
+	held.set(normalizedPath, docVersion);
+	return true;
 }
 
 /** #6050: a new publish is a new check: the last analysed notice is not about
