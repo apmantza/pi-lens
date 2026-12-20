@@ -8530,7 +8530,7 @@ export async function createLSPClient(options: {
 	// and a process that crashes mid-initialize is still
 	// visible to the orphan reaper rather than silently untracked. Fire-and-
 	// forget: registry I/O must never block or fail LSP startup.
-	void recordLspChild({
+	const childRowWrite = recordLspChild({
 		pid: lspProcess.pid,
 		serverId,
 		command: lspProcess.command,
@@ -8561,18 +8561,19 @@ export async function createLSPClient(options: {
 	// spawn's marker guards the pid-recycling window, so a NEW child that
 	// claimed this pid stays listed.
 	const removeRow = (): void => {
-		void removeLspChild(
-			lspProcess.pid,
-			extractSpawnMarker(lspProcess.args),
-		).catch((err) => {
-			logLatency({
-				type: "phase",
-				phase: "lsp_registry_write_failed",
-				filePath: "",
-				durationMs: 0,
-				metadata: { op: "remove", pid: lspProcess.pid, error: String(err) },
+		void childRowWrite
+			.then(() =>
+				removeLspChild(lspProcess.pid, extractSpawnMarker(lspProcess.args)),
+			)
+			.catch((err) => {
+				logLatency({
+					type: "phase",
+					phase: "lsp_registry_write_failed",
+					filePath: "",
+					durationMs: 0,
+					metadata: { op: "remove", pid: lspProcess.pid, error: String(err) },
+				});
 			});
-		});
 	};
 	const forgetChild = (): void => {
 		releaseWhenGroupGone(lspProcess.pid, removeRow);

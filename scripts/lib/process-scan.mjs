@@ -945,12 +945,14 @@ export function snapshotProcesses(
 		// A non-zero exit (or a signal) means the listing is PARTIAL at best.
 		// Whatever it printed is not evidence of what is NOT running, which is
 		// exactly the question the orphan predicate asks of it.
-		child.once("close", (code, signal) =>
-			finish(
-				parseProcessTable(out, query.tabSeparated, query.fields),
-				code === 0 && !signal,
-			),
-		);
+		child.once("close", (code, signal) => {
+			const parsed = parseProcessTableWithCompleteness(
+				out,
+				query.tabSeparated,
+				query.fields,
+			);
+			finish(parsed.rows, code === 0 && !signal && parsed.malformed === 0);
+		});
 	});
 }
 

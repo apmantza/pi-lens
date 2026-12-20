@@ -1,6 +1,7 @@
 ---
 section: Changed
-audience: internal
+audience: user
+area: host
 ---
 
-- Share process-table acquisition through `clients/process-snapshot.ts`: concurrent child starts batch into one query, discovery/usage reuse for 250 ms, and malformed, truncated or over-bound tables answer unavailable. (refs #6358)
+- **Process snapshots share work while preserving caller coverage and freshness.** Concurrent child identity reads run before registry writes, discovery and usage share observations for 250 ms, signal checks stay fresh, and aborted or expired callers release their waiter capacity. Malformed process tables remain unavailable. (refs #6358)

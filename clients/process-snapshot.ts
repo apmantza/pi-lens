@@ -34,7 +34,6 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
-import { untilAborted } from "./deadline-utils.js";
 import { createGenerationSource } from "./generation-guard.js";
 import { logLatency } from "./latency-logger.js";
 import { basenameForShape } from "./path-utils.js";
@@ -159,6 +158,7 @@ interface Waiter {
 	resolve: (result: ProcessTableResult) => void;
 	done: boolean;
 	timer?: NodeJS.Timeout | undefined;
+	detach?: (() => void) | undefined;
 }
 
 interface SnapshotFlight {
@@ -268,7 +268,10 @@ function processImageName(command: string): string {
 	} else {
 		token = trimmed.split(/\s+/, 1)[0] ?? "";
 	}
-	return basenameForShape(token).toLowerCase();
+	const name = basenameForShape(token).toLowerCase();
+	return process.platform !== "win32" || name.includes(".")
+		? name
+		: `${name}.exe`;
 }
 
 function filterRows(
@@ -350,6 +353,7 @@ function settleWaiter(waiter: Waiter, result: ProcessTableResult): void {
 	if (waiter.done) return;
 	waiter.done = true;
 	if (waiter.timer) clearTimeout(waiter.timer);
+	waiter.detach?.();
 	waiter.resolve(result);
 }
 
@@ -367,20 +371,6 @@ function totalWaiters(state: SnapshotSchedulerState): number {
 
 function attachWaiterToFlight(flight: SnapshotFlight, waiter: Waiter): void {
 	flight.waiters.push(waiter);
-	if (waiter.timeoutMs > 0 && waiter.timeoutMs < flight.timeoutMs) {
-		waiter.timer = setTimeout(() => {
-			if (waiter.done) return;
-			settleWaiter(waiter, {
-				...unavailableResult(
-					snapshotGeneration.current(),
-					"timeout",
-					flight.begunAt,
-				),
-				settledAt: Date.now(),
-			});
-		}, waiter.timeoutMs);
-		waiter.timer.unref?.();
-	}
 }
 
 function acquireSnapshot(
@@ -397,9 +387,19 @@ function acquireSnapshot(
 		? [...request.fields]
 		: (["pid", ...request.fields] as ProcessField[]);
 	const filter = request.filter;
-	const ttlOnly =
-		(request.excludeSelfPid !== true && purpose === "discovery") ||
-		purpose === "usage";
+	const ttlOnly = purpose === "discovery" || purpose === "usage";
+	if (options.signal?.aborted)
+		return Promise.resolve(unavailableResult(snapshotGeneration.current()));
+	if (
+		process.platform === "win32" &&
+		!fieldsCover(WINDOWS_FULL_FIELDS, fields)
+	) {
+		recordCap(
+			"fields",
+			"Windows process snapshot does not cover the requested fields",
+		);
+		return Promise.resolve(unavailableResult(snapshotGeneration.current()));
+	}
 
 	if (ttlOnly && state.snapshot) {
 		const snapshot = state.snapshot;
@@ -410,7 +410,7 @@ function acquireSnapshot(
 			reuseWindowMs >= 0 &&
 			reuseWindowMs <= SNAPSHOT_REUSE_MS &&
 			snapshot.begunAt >= observedAfter &&
-			(!(request.excludeSelfPid === true) || snapshot.excludeSelfPid) &&
+			snapshot.excludeSelfPid === (request.excludeSelfPid === true) &&
 			covers(snapshot.fields, snapshot.filter, fields, filter)
 		) {
 			const waiter: Waiter = {
@@ -430,7 +430,7 @@ function acquireSnapshot(
 			state.snapshot = null;
 	}
 
-	const work = new Promise<ProcessTableResult>((resolve) => {
+	return new Promise<ProcessTableResult>((resolve) => {
 		const waiter: Waiter = {
 			fields,
 			excludeSelfPid: request.excludeSelfPid === true,
@@ -446,7 +446,7 @@ function acquireSnapshot(
 		const compatible =
 			flight !== null &&
 			flight.begunAt >= waiter.observedAfter &&
-			(!waiter.excludeSelfPid || flight.excludeSelfPid) &&
+			waiter.excludeSelfPid === flight.excludeSelfPid &&
 			covers(flight.fields, flight.filter, fields, filter);
 		if (totalWaiters(state) >= MAX_SNAPSHOT_WAITERS) {
 			recordCap(
@@ -455,6 +455,50 @@ function acquireSnapshot(
 			);
 			settleWaiter(waiter, unavailableResult(snapshotGeneration.current()));
 			return;
+		}
+		const signal = options.signal;
+		const abort = () =>
+			settleWaiter(waiter, unavailableResult(snapshotGeneration.current()));
+		waiter.detach = () => {
+			const pendingIndex = state.pending.indexOf(waiter);
+			if (pendingIndex >= 0) state.pending.splice(pendingIndex, 1);
+			const flightWaiters = state.flight?.waiters;
+			const flightIndex = flightWaiters?.indexOf(waiter) ?? -1;
+			if (flightIndex >= 0) flightWaiters?.splice(flightIndex, 1);
+			signal?.removeEventListener("abort", abort);
+			if (pendingIndex >= 0 && state.pending.length === 0) {
+				logLatency({
+					type: "phase",
+					phase: "process_snapshot_query",
+					filePath: "",
+					durationMs: Date.now() - now,
+					metadata: {
+						generation: snapshotGeneration.current(),
+						platform: process.platform,
+						outcome: signal?.aborted ? "aborted" : "timeout",
+						queried: false,
+						waiters: 0,
+					},
+				});
+			}
+		};
+		signal?.addEventListener("abort", abort, { once: true });
+		if (Number.isFinite(waiter.timeoutMs) && waiter.timeoutMs > 0) {
+			waiter.timer = setTimeout(() => {
+				const active = state.flight;
+				// The scanner deadline owns teardown for its longest caller. A shorter
+				// (including queue-delayed) caller leaves without releasing that slot.
+				if (
+					active?.waiters.includes(waiter) &&
+					active.begunAt + active.timeoutMs <= now + waiter.timeoutMs
+				)
+					return;
+				settleWaiter(
+					waiter,
+					unavailableResult(snapshotGeneration.current(), "timeout", now),
+				);
+			}, waiter.timeoutMs);
+			waiter.timer.unref?.();
 		}
 		if (compatible && flight) {
 			attachWaiterToFlight(flight, waiter);
@@ -469,11 +513,6 @@ function acquireSnapshot(
 			});
 		}
 	});
-	return untilAborted(
-		work,
-		options.signal,
-		unavailableResult(snapshotGeneration.current()),
-	);
 }
 
 function flushPending(state: SnapshotSchedulerState): void {
@@ -491,7 +530,7 @@ function flushPending(state: SnapshotSchedulerState): void {
 	for (const waiter of state.pending) {
 		if (waiter.done) continue;
 		if (
-			(!waiter.excludeSelfPid || shapeExcludeSelfPid) &&
+			waiter.excludeSelfPid === shapeExcludeSelfPid &&
 			covers(shapeFields, shapeFilter, waiter.fields, waiter.filter)
 		)
 			batch.push(waiter);
@@ -560,31 +599,28 @@ function flushPending(state: SnapshotSchedulerState): void {
 		for (const waiter of flight.waiters) {
 			purposes[waiter.purpose] = (purposes[waiter.purpose] ?? 0) + 1;
 		}
-		try {
-			logLatency({
-				type: "phase",
-				phase: "process_snapshot_query",
-				filePath: "",
-				durationMs: finishedAt - begunAt,
-				metadata: {
-					generation,
-					platform: process.platform,
-					purposes,
-					rows: raw.rows.length,
-					status: raw.status,
-					complete: raw.complete,
-					truncated: raw.truncated,
-					queryStartedAt: begunAt,
-					querySettledAt: finishedAt,
-					waiters: flight.waiters.length,
-					outcome: raw.complete ? "ok" : raw.status,
-					teardown: raw.timeoutKill ?? null,
-				},
-			});
-		} catch {
-			// best-effort observability
-		}
-		for (const waiter of flight.waiters) {
+		logLatency({
+			type: "phase",
+			phase: "process_snapshot_query",
+			filePath: "",
+			durationMs: finishedAt - begunAt,
+			metadata: {
+				generation,
+				platform: process.platform,
+				purposes,
+				rows: raw.rows.length,
+				status: raw.status,
+				complete: raw.complete,
+				truncated: raw.truncated,
+				queryStartedAt: begunAt,
+				querySettledAt: finishedAt,
+				waiters: flight.waiters.length,
+				outcome: raw.complete ? "ok" : raw.status,
+				queried: true,
+				teardown: raw.timeoutKill ?? null,
+			},
+		});
+		for (const waiter of flight.waiters.slice()) {
 			if (waiter.done) continue;
 			settleWaiter(waiter, projectResult(snapshot, waiter));
 		}

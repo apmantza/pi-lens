@@ -612,8 +612,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :58
 	"clients/instance-registry.ts": {
-		silent: 5,
-		sites: "254c65f43b509017",
+		silent: 4,
+		sites: "1926fad89c32584f",
 		reason: PRE_RULE,
 	}, // :261, :385, :400, :420, :1844
 	"clients/io-bridge.ts": {
@@ -963,8 +963,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :131 (#5616: the capture's catch moved here from runtime-tool-call.ts with `captureWriterSeeds`)
 	"clients/process-snapshot.ts": {
-		silent: 2,
-		sites: "3217660e60901c69",
+		silent: 1,
+		sites: "768a7d96f8691229",
 		reason: PRE_RULE,
 	}, // :598, :636
 	"clients/project-changes.ts": {

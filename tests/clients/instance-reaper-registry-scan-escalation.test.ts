@@ -283,6 +283,19 @@ describe("#3538 review F3: the Windows marker-search kill asks again before its 
 		await sweepOrphans();
 	}
 
+	it("observes each Windows marker after the preceding marker query", async () => {
+		const { sweepOrphans } = await loadInstanceReaperFor("win32");
+		const otherMarker = "C:/temp/pi-lens-ast-grep/y.yml";
+		h.state.registry = [
+			deadParentInstanceWithChild({ pid: 100, marker: MARKER }),
+			deadParentInstanceWithChild({ pid: 101, marker: otherMarker }),
+		];
+		const row = `4242\t1\t0\t0\t0\t0\t2026-09-26T09:00:00.0000000Z\tast-grep.exe lsp --config ${otherMarker}\r\n`;
+		h.state.stdoutByScanner = { 3: row, 4: row };
+		await sweepOrphans();
+		expect(taskkills()).toHaveLength(1);
+	});
+
 	it("a pid that no longer carries the marker is not killed", async () => {
 		await sweepWithRecheckCommand("C:\\Windows\\notepad.exe other.txt");
 

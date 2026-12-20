@@ -198,6 +198,63 @@ afterEach(() => {
 	resetDegradationLedger();
 });
 
+// PR #6405 F2/B6: two consumers must share both acquisition and CPU rate.
+describe("shared Windows usage observations", () => {
+	beforeEach(() => {
+		setPlatform("win32");
+		__resetCpuHistoryForTests();
+		vi.useFakeTimers();
+		vi.setSystemTime(1000);
+	});
+	afterEach(() => vi.useRealTimers());
+	it("reuses one acquisition across staggered spawn usage ticks", async () => {
+		process.env.PI_LENS_SPAWN_USAGE = "1";
+		const spawn = vi.fn(() =>
+			makeFakeChild({ stdout: "111\t4096\t0\t0\tstart\n" }),
+		);
+		fakeSpawn = spawn;
+		const a = startSpawnUsageSampler(111, 100, 10000);
+		await vi.advanceTimersByTimeAsync(5);
+		const b = startSpawnUsageSampler(111, 100, 10000);
+		await vi.advanceTimersByTimeAsync(101);
+		a.stop();
+		b.stop();
+		expect(spawn).toHaveBeenCalledTimes(1);
+	});
+	it("keeps a reused counter reset unmeasured until a new observation", async () => {
+		fakeSpawn = () =>
+			makeFakeChild({ stdout: "111\t4096\t10000000\t0\tstart\n" });
+		await sampleProcesses([111]);
+		vi.setSystemTime(2000);
+		fakeSpawn = () => makeFakeChild({ stdout: "111\t4096\t0\t0\tstart\n" });
+		expect(requireMap(await sampleProcesses([111])).has(111)).toBe(false);
+		expect(requireMap(await sampleProcesses([111])).has(111)).toBe(false);
+		vi.setSystemTime(3000);
+		expect(requireMap(await sampleProcesses([111])).get(111)?.cpuBaseline).toBe(
+			true,
+		);
+	});
+
+	it("keeps the CPU rate and timestamp when a consumer reuses an observation", async () => {
+		fakeSpawn = () => makeFakeChild({ stdout: "111\t4096\t0\t0\tstart\n" });
+		await sampleProcesses([111]);
+		vi.setSystemTime(2000);
+		fakeSpawn = () =>
+			makeFakeChild({ stdout: "111\t4096\t5000000\t0\tstart\n" });
+		const first = requireMap(await sampleProcesses([111])).get(111);
+		vi.setSystemTime(2005);
+		const reused = requireMap(await sampleProcesses([111])).get(111);
+		expect(first?.cpuPercent).toBeCloseTo(50);
+		expect(reused).toEqual(first);
+		vi.setSystemTime(3000);
+		fakeSpawn = () =>
+			makeFakeChild({ stdout: "111\t4096\t10000000\t0\tstart\n" });
+		expect(
+			requireMap(await sampleProcesses([111])).get(111)?.cpuPercent,
+		).toBeCloseTo(50);
+	});
+});
+
 describe("UsageAccumulator (pure)", () => {
 	it("returns null when no sample was ever added", () => {
 		const acc = new UsageAccumulator();

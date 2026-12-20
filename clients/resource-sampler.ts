@@ -156,6 +156,8 @@ interface CpuHistoryEntry {
 	processIdentity: string;
 	cpuMs: number;
 	ts: number;
+	observation?: number;
+	sample?: ProcessUsage;
 }
 const cpuHistory = new Map<string, CpuHistoryEntry>();
 const CPU_HISTORY_MAX_AGE_MS = 60_000;
@@ -192,6 +194,7 @@ function recordCpuSample(
 	cpuMs: number,
 	rssBytes: number,
 	now: number,
+	observation?: number,
 ): void {
 	const historyKey = `${pid}:${processIdentity}`;
 	// A reused PID must start a fresh rate window. Drop every prior identity
@@ -204,11 +207,22 @@ function recordCpuSample(
 			cpuHistory.delete(key);
 		}
 	}
-	const prev = cpuHistory.get(historyKey);
+	const previous = cpuHistory.get(historyKey);
+	if (observation !== undefined && previous?.observation === observation) {
+		seen.add(pid);
+		if (previous.sample) samples.set(pid, previous.sample);
+		return;
+	}
+	const prev = previous?.sample === undefined ? undefined : previous;
 	if (prev && cpuMs < prev.cpuMs) {
-		// A counter reset is not a flat sample. Retire the baseline so the
-		// next valid observation starts a new rate window.
-		cpuHistory.delete(historyKey);
+		// Retain the rejected observation's identity, but no CPU baseline. Every
+		// consumer sees the same unknown; the next observation starts a new window.
+		cpuHistory.set(historyKey, {
+			processIdentity,
+			cpuMs,
+			ts: now,
+			...(observation === undefined ? {} : { observation }),
+		});
 		return;
 	}
 	let cpuPercent = 0;
@@ -219,11 +233,18 @@ function recordCpuSample(
 			if (!Number.isFinite(cpuPercent) || cpuPercent < 0) cpuPercent = 0;
 		}
 	}
-	cpuHistory.set(historyKey, { processIdentity, cpuMs, ts: now });
+
 	seen.add(pid);
 	const sample: ProcessUsage = { rssBytes, cpuPercent };
 	if (prev === undefined) sample.cpuBaseline = true;
 	samples.set(pid, sample);
+	cpuHistory.set(historyKey, {
+		processIdentity,
+		cpuMs,
+		ts: now,
+		...(observation === undefined ? {} : { observation }),
+		sample,
+	});
 }
 
 function pruneCpuHistory(seen: Set<number>, now: number): void {
@@ -412,7 +433,7 @@ async function sampleProcessesWindows(
 						),
 					])
 				: null;
-		const now = Date.now();
+		const now = query.begunAt;
 		const seen = new Set<number>();
 		for (const row of query.rows) {
 			const pid = row.pid;
@@ -441,6 +462,7 @@ async function sampleProcessesWindows(
 				cpuMs,
 				workingSet,
 				now,
+				query.generation,
 			);
 		}
 		pruneCpuHistory(seen, now);
@@ -773,7 +795,7 @@ export function startSpawnUsageSampler(
 		if (stopped) return;
 		try {
 			const usageByPid = runningOnWindows()
-				? await sampleProcessesWindows({ rootPid: targetPid }, Date.now())
+				? await sampleProcessesWindows({ rootPid: targetPid })
 				: await sampleProcesses([targetPid]);
 			if (usageByPid === null) return;
 			if (stopped || usageByPid.size === 0) return;

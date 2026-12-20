@@ -65,6 +65,7 @@ const { queryProcessTable, __resetProcessSnapshotForTests } =
 const {
 	registerInstance,
 	recordLspChild,
+	removeLspChild,
 	readInstanceRegistry,
 	_settleRegistryMutationsForTests,
 } = await import("../../clients/instance-registry.js");
@@ -193,4 +194,45 @@ describe("#6358 child identity acquisition", () => {
 		expect(result.status).toBe("unavailable");
 		expect(result.rows).toEqual([]);
 	});
+});
+
+// B2: observation waits outside the serialized durable mutation owner.
+it("does not hold unrelated registry writes behind a child identity query", async () => {
+	let release: (() => void) | undefined;
+	h.handler = () => {
+		const child = makeChild(row(777, "child"), true);
+		release = child.close;
+		return child;
+	};
+	const write = recordLspChild({ pid: 777, serverId: "s", command: "node" });
+	const { queueRegistryMutation } =
+		await import("../../clients/instance-registry-tail.js");
+	const marker = path.join(dir, "tail-progress");
+	const unrelated = queueRegistryMutation(async () => {
+		fs.writeFileSync(marker, "landed");
+	});
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	const progressed = fs.existsSync(marker);
+	release?.();
+	await Promise.all([write, unrelated]);
+	expect(progressed).toBe(true);
+});
+
+it("keeps child removal after its unresolved identity intake", async () => {
+	let release: (() => void) | undefined;
+	h.handler = () => {
+		const child = makeChild(row(777, "child"), true);
+		release = child.close;
+		return child;
+	};
+	const write = recordLspChild({ pid: 777, serverId: "s", command: "node" });
+	// The LSP and owned-command callers chain removal to their matching write.
+	const remove = write.then(() => removeLspChild(777));
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	release?.();
+	await Promise.all([write, remove]);
+	expect(
+		(await readInstanceRegistry()).find((row) => row.pid === process.pid)
+			?.lspChildren ?? [],
+	).toEqual([]);
 });

@@ -1,105 +1,90 @@
 ---------------------------- MODULE ProcessSnapshot ----------------------------
-(* Acquisition lifecycle for #6358 slices 3+4: one shared process-table
-   observation owner with generation, joins, abort, timeout, bounded waiters,
-   and a fresh-signal path that never takes the reuse window. *)
-EXTENDS Naturals
-
+(* As-built #6358 scheduler. Exclusion abstracts the shape compatibility key;
+   logical generations abstract request/acquisition timestamps. Fresh callers
+   arriving after launch require the NEXT generation. Expire abstracts 250 ms.
+   Failures are not cached/suppressed by the implementation. Scanner timeout
+   includes collector teardown; caller deadlines independently detach callers. *)
+EXTENDS Naturals, FiniteSets
 CONSTANTS MaxGen, MaxWaiters
+Callers == 1..MaxWaiters
+VARIABLES generation, active, pending, waiters, lower, exclusion,
+          flightBegun, flightShape, snapshotBegun, snapshotShape, reusable,
+          outcome, queried, answerCovered
+vars == <<generation, active, pending, waiters, lower, exclusion,
+          flightBegun, flightShape, snapshotBegun, snapshotShape, reusable,
+          outcome, queried, answerCovered>>
 
-VARIABLES
-    generation,
-    state,          \* "empty" | "in-flight" | "ready" | "failed"
-    flightBegun,
-    snapshotBegun,
-    pending,
-    outcome,
-    queried
+Init == /\ generation = 0 /\ active = FALSE /\ pending = {} /\ waiters = {}
+        /\ lower = [c \in Callers |-> 0]
+        /\ exclusion = [c \in Callers |-> FALSE]
+        /\ flightBegun = 0 /\ flightShape = FALSE
+        /\ snapshotBegun = 0 /\ snapshotShape = FALSE /\ reusable = FALSE
+        /\ outcome = "idle" /\ queried = FALSE /\ answerCovered = TRUE
 
-vars == <<generation, state, flightBegun, snapshotBegun, pending, outcome, queried>>
+Request(c, fresh, shape) ==
+    /\ c \notin pending \cup waiters
+    /\ lower' = [lower EXCEPT ![c] = IF fresh THEN generation + 1 ELSE 0]
+    /\ exclusion' = [exclusion EXCEPT ![c] = shape]
+    /\ IF active /\ ~fresh /\ shape = flightShape
+       THEN /\ waiters' = waiters \cup {c} /\ UNCHANGED pending
+       ELSE /\ pending' = pending \cup {c} /\ UNCHANGED waiters
+    /\ UNCHANGED <<generation, active, flightBegun, flightShape, snapshotBegun,
+                    snapshotShape, reusable, outcome, queried, answerCovered>>
 
-Init ==
-    /\ generation = 0
-    /\ state = "empty"
-    /\ flightBegun = 0
-    /\ snapshotBegun = 0
-    /\ pending = 0
-    /\ outcome = "idle"
-    /\ queried = FALSE
+Launch(c) ==
+    /\ ~active /\ c \in pending /\ generation < MaxGen
+    /\ generation' = generation + 1 /\ active' = TRUE
+    /\ flightBegun' = generation + 1 /\ flightShape' = exclusion[c]
+    /\ waiters' = {w \in pending : exclusion[w] = exclusion[c]}
+    /\ pending' = pending \ waiters'
+    /\ outcome' = "running" /\ queried' = TRUE
+    /\ UNCHANGED <<lower, exclusion, snapshotBegun, snapshotShape, reusable,
+                    answerCovered>>
 
-Launch ==
-    /\ generation < MaxGen
-    /\ state \in {"empty", "ready"}
-    /\ state' = "in-flight"
-    /\ generation' = generation + 1
-    /\ flightBegun' = generation + 1
-    /\ snapshotBegun' = snapshotBegun
-    /\ pending' = 1
-    /\ outcome' = "idle"
-    /\ queried' = TRUE
+Reuse(fresh, shape) ==
+    /\ reusable /\ ~fresh /\ shape = snapshotShape
+    /\ outcome' = "reused" /\ queried' = FALSE
+    /\ answerCovered' = (~fresh /\ shape = snapshotShape)
+    /\ UNCHANGED <<generation, active, pending, waiters, lower, exclusion,
+                    flightBegun, flightShape, snapshotBegun, snapshotShape, reusable>>
 
-Join ==
-    /\ state = "in-flight"
-    /\ pending < MaxWaiters
-    /\ pending' = pending + 1
-    /\ UNCHANGED <<generation, state, flightBegun, snapshotBegun, outcome, queried>>
+Detach(c, reason) ==
+    /\ c \in pending \cup waiters
+    /\ pending' = pending \ {c} /\ waiters' = waiters \ {c}
+    /\ IF c \in pending /\ pending' = {} THEN
+          /\ outcome' = reason /\ queried' = FALSE
+       ELSE UNCHANGED <<outcome, queried>>
+    /\ UNCHANGED <<generation, active, lower, exclusion, flightBegun,
+                    flightShape, snapshotBegun, snapshotShape, reusable, answerCovered>>
 
-FreshSignal ==
-    \* A signal check carries its request-time lower bound; it never reuses a
-    \* ready snapshot and starts its own generation.
-    /\ state = "ready"
-    /\ generation < MaxGen
-    /\ state' = "in-flight"
-    /\ generation' = generation + 1
-    /\ flightBegun' = generation + 1
-    /\ snapshotBegun' = snapshotBegun
-    /\ pending' = 1
-    /\ outcome' = "idle"
-    /\ queried' = TRUE
+Settle(result) ==
+    /\ active /\ active' = FALSE /\ waiters' = {}
+    /\ outcome' = result /\ queried' = TRUE
+    /\ answerCovered' = (\A c \in waiters :
+                            lower[c] <= flightBegun /\ exclusion[c] = flightShape)
+    /\ IF result = "ok" THEN
+          /\ snapshotBegun' = flightBegun /\ snapshotShape' = flightShape
+          /\ reusable' = TRUE
+       ELSE UNCHANGED <<snapshotBegun, snapshotShape, reusable>>
+    /\ UNCHANGED <<generation, pending, lower, exclusion, flightBegun, flightShape>>
 
-Publish ==
-    /\ state = "in-flight"
-    /\ state' = "ready"
-    /\ snapshotBegun' = flightBegun
-    /\ outcome' = "ok"
-    /\ UNCHANGED <<generation, flightBegun, pending, queried>>
+Expire == /\ reusable /\ reusable' = FALSE
+          /\ UNCHANGED <<generation, active, pending, waiters, lower, exclusion,
+                          flightBegun, flightShape, snapshotBegun, snapshotShape,
+                          outcome, queried, answerCovered>>
 
-Timeout ==
-    /\ state = "in-flight"
-    /\ state' = "failed"
-    /\ outcome' = "timeout"
-    /\ UNCHANGED <<generation, flightBegun, snapshotBegun, pending, queried>>
-
-Abort ==
-    \* One caller leaves; the shared acquisition remains for siblings.
-    /\ state = "in-flight"
-    /\ pending > 0
-    /\ pending' = pending - 1
-    /\ outcome' = "aborted"
-    /\ UNCHANGED <<generation, state, flightBegun, snapshotBegun, queried>>
-
-Retire ==
-    /\ state = "ready"
-    /\ state' = "empty"
-    /\ UNCHANGED <<generation, flightBegun, snapshotBegun, pending, outcome, queried>>
-
-Next == Launch \/ Join \/ FreshSignal \/ Publish \/ Timeout \/ Abort \/ Retire
-
+Next == (\E c \in Callers, fresh \in BOOLEAN, shape \in BOOLEAN : Request(c,fresh,shape))
+        \/ (\E c \in Callers : Launch(c) \/ Detach(c,"aborted") \/ Detach(c,"timeout"))
+        \/ (\E fresh \in BOOLEAN, shape \in BOOLEAN : Reuse(fresh,shape))
+        \/ Settle("ok") \/ Settle("failed") \/ Settle("timeout") \/ Expire
 Spec == Init /\ [][Next]_vars
-
-TypeOK ==
-    /\ state \in {"empty", "in-flight", "ready", "failed"}
-    /\ generation \in 0..MaxGen
-    /\ pending \in 0..MaxWaiters
-
-Bounds == pending <= MaxWaiters
-
-\* A ready snapshot was begun by the flight that published it, never by an
-\* older generation.
-PublishedFresh == state = "ready" => snapshotBegun = flightBegun
-
-\* Fresh signal checks start a new generation, never the ready one.
-FreshSignalAdvances == state = "ready" => generation >= flightBegun
-
-WithoutReuse == state = "in-flight" => snapshotBegun <= flightBegun
-
+TypeOK == /\ generation \in 0..MaxGen /\ active \in BOOLEAN
+          /\ pending \subseteq Callers /\ waiters \subseteq Callers
+          /\ lower \in [Callers -> 0..(MaxGen+1)]
+          /\ exclusion \in [Callers -> BOOLEAN] /\ reusable \in BOOLEAN
+Bounds == Cardinality(pending \cup waiters) <= MaxWaiters /\ pending \cap waiters = {}
+PublishedFresh == reusable => snapshotBegun <= generation
+FreshSignalAdvances == \A c \in waiters : lower[c] <= flightBegun
+WithoutReuse == answerCovered
+SlotRetained == ~active => waiters = {}
 =============================================================================

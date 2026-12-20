@@ -256,9 +256,7 @@ function acquireChildStart(
 		...options,
 		purpose: "child",
 		observedAfter: entry.spawnedAtMs ?? Date.now(),
-	})
-		.then((start) => ({ resolved: true as const, start }))
-		.catch(() => ({ resolved: true as const, start: undefined }));
+	}).then((start) => ({ resolved: true as const, start }));
 }
 
 /**
@@ -997,9 +995,10 @@ function queueChildRow(
 		return Promise.resolve();
 	}
 	const generation = registrationGeneration().capture();
-	const childStart = acquireChildStart(entry);
-	return queueRegistryMutation(async () =>
-		recordLspChildNow(entry, generation, missingHost, await childStart),
+	return acquireChildStart(entry).then((childStart) =>
+		queueRegistryMutation(() =>
+			recordLspChildNow(entry, generation, missingHost, childStart),
+		),
 	);
 }
 

@@ -446,6 +446,8 @@ async function findPidsByMarkerWindows(marker: string): Promise<number[]> {
 		},
 		{
 			timeoutMs: BACKSTOP_SCAN_TIMEOUT_MS,
+			purpose: "signal",
+			observedAfter: Date.now(),
 			// #2527 review F2: omitting `onTimeout` falls through to
 			// child-unref.ts's default — one bare, unverified `child.kill()`, no
 			// tree kill, no identity-carrying record — inside the orphan backstop
@@ -1845,6 +1847,8 @@ async function groupOwnedBy(
 ): Promise<boolean | undefined> {
 	const options = {
 		timeoutMs: BACKSTOP_SCAN_TIMEOUT_MS,
+		purpose: "signal" as const,
+		observedAfter: Date.now(),
 		onTimeout: (child: ChildProcess) =>
 			terminateScannerChild(child, {
 				kind: "orphan-backstop-scanner-escalated",

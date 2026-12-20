@@ -100,6 +100,8 @@ afterEach(() => {
 	fakeSpawn = () => makeFakeChild({ stdout: "" });
 	spawnCalls.length = 0;
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 });
 
 describe("queryProcessTable", () => {
@@ -296,5 +298,284 @@ describe("queryProcessTable", () => {
 		// A timed-out listing is bounded, not discarded: whatever it printed
 		// before the deadline is parsed, and `status` carries the warning.
 		expect(result.rows).toEqual([]);
+	});
+});
+
+// PR #6405 review: compatibility and caller lifetimes are independent axes.
+describe("shared snapshot review regressions", () => {
+	it.each(["batch", "flight", "reuse"])(
+		"keeps exclusion shapes separate at %s",
+		async (phase) => {
+			setPlatform("win32");
+			vi.useFakeTimers({ toFake: ["Date"] });
+			vi.setSystemTime(1000);
+			let release: (() => void) | undefined;
+			fakeSpawn = (_command, args) => {
+				const excluding = String((args as string[]).at(-1)).includes("$PID");
+				const child = makeFakeChild({
+					stdout: `${excluding ? 111 : 222}\t1\t0\t0\t0\t0\tstart\tnode x\n`,
+					holdOpen: phase === "flight" && spawnCalls.length === 1,
+				});
+				release = child.finish;
+				return child;
+			};
+			const narrow = queryProcessTable(
+				{ fields: ["pid"], excludeSelfPid: true },
+				{ timeoutMs: 2000, purpose: "usage" },
+			);
+			if (phase === "flight") await Promise.resolve();
+			if (phase === "reuse") await narrow;
+			const broad = queryProcessTable(
+				{ fields: ["pid"] },
+				{ timeoutMs: 2000, purpose: "usage" },
+			);
+			release?.();
+			await narrow;
+			const result = await broad;
+			expect(spawnCalls).toHaveLength(2);
+			expect(result.rows.map((row) => row.pid)).toEqual([222]);
+		},
+	);
+
+	it("keeps extensionless Windows images in Name results", async () => {
+		setPlatform("win32");
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout:
+					"111\t1\t0\t0\t0\t0\tstart\tnode x\n222\t1\t0\t0\t0\t0\tstart\tnode.exe x\n",
+			});
+		const result = await queryProcessTable(
+			{
+				fields: ["pid"],
+				filter: { column: "Name", op: "eq", values: ["node.exe"] },
+			},
+			{ timeoutMs: 2000 },
+		);
+		expect(result.rows.map((row) => row.pid)).toEqual([111, 222]);
+	});
+
+	it("preserves Windows image suffixes other than exe", async () => {
+		setPlatform("win32");
+		fakeSpawn = () =>
+			makeFakeChild({ stdout: "111\t1\t0\t0\t0\t0\tstart\tcustom.com x\n" });
+		const result = await queryProcessTable(
+			{
+				fields: ["pid"],
+				filter: { column: "Name", op: "eq", values: ["custom.com"] },
+			},
+			{ timeoutMs: 2000 },
+		);
+		expect(result.rows.map((row) => row.pid)).toEqual([111]);
+	});
+
+	it("does not acquire for a signal already aborted at intake", async () => {
+		const controller = new AbortController();
+		controller.abort();
+		expect(
+			(
+				await queryProcessTable(
+					{ fields: ["pid"] },
+					{ timeoutMs: 1000, signal: controller.signal },
+				)
+			).status,
+		).toBe("unavailable");
+		expect(spawnCalls).toHaveLength(0);
+	});
+	it.each([NaN, Infinity, -1, 0])(
+		"keeps invalid caller budgets bounded by the scanner at %s",
+		async (timeoutMs) => {
+			setPlatform("linux");
+			vi.useFakeTimers();
+			let child: FakeChild | undefined;
+			fakeSpawn = () =>
+				(child = makeFakeChild({ stdout: "111\n", holdOpen: true }));
+			let settled = false;
+			const work = queryProcessTable({ fields: ["pid"] }, { timeoutMs }).then(
+				(r) => {
+					settled = true;
+					return r;
+				},
+			);
+			await vi.advanceTimersByTimeAsync(1);
+			const premature = settled;
+			child?.finish();
+			expect((await work).status).toBe("ok");
+			expect(premature).toBe(false);
+		},
+	);
+	it("keeps POSIX image names unchanged when narrowing a reused table", async () => {
+		setPlatform("linux");
+		fakeSpawn = () => makeFakeChild({ stdout: "111 node x\n" });
+		await queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 1000 },
+		);
+		const result = await queryProcessTable(
+			{
+				fields: ["pid", "command"],
+				filter: { column: "Name", op: "eq", values: ["node"] },
+			},
+			{ timeoutMs: 1000 },
+		);
+		expect(result.rows.map((row) => row.pid)).toEqual([111]);
+		expect(spawnCalls).toHaveLength(1);
+	});
+	it("never reuses a narrower POSIX filter for a broader request", async () => {
+		setPlatform("linux");
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: spawnCalls.length === 1 ? "111 node x\n" : "222 node y\n",
+			});
+		await queryProcessTable(
+			{
+				fields: ["pid", "command"],
+				filter: { column: "ProcessId", op: "eq", values: [111] },
+			},
+			{ timeoutMs: 1000 },
+		);
+		const result = await queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 1000 },
+		);
+		expect(result.rows.map((row) => row.pid)).toEqual([222]);
+		expect(spawnCalls).toHaveLength(2);
+	});
+	it("never reuses a narrower POSIX projection", async () => {
+		setPlatform("linux");
+		fakeSpawn = () =>
+			makeFakeChild({ stdout: spawnCalls.length === 1 ? "111\n" : "111 7\n" });
+		await queryProcessTable({ fields: ["pid"] }, { timeoutMs: 1000 });
+		const result = await queryProcessTable(
+			{ fields: ["pid", "pgid"] },
+			{ timeoutMs: 1000 },
+		);
+		expect(result.rows[0]?.pgid).toBe(7);
+		expect(spawnCalls).toHaveLength(2);
+	});
+
+	it("aborts a pending waiter without launching a scanner", async () => {
+		setPlatform("linux");
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const controller = new AbortController();
+		const remove = vi.spyOn(controller.signal, "removeEventListener");
+		const work = queryProcessTable(
+			{ fields: ["pid"] },
+			{ timeoutMs: 2000, signal: controller.signal },
+		);
+		controller.abort();
+		expect((await work).status).toBe("unavailable");
+		expect(spawnCalls).toHaveLength(0);
+		expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+		const { flushLatencyLog, getLatencyLogPath } =
+			await import("../../clients/latency-logger.js");
+		const { readNdjsonRows } = await import("../support/ndjson-rows.js");
+		await flushLatencyLog();
+		const sink = readNdjsonRows(getLatencyLogPath());
+		expect(sink.skipped).toBe(0);
+		expect(sink.rows).toContainEqual(
+			expect.objectContaining({
+				phase: "process_snapshot_query",
+				metadata: expect.objectContaining({
+					outcome: "aborted",
+					queried: false,
+				}),
+			}),
+		);
+	});
+
+	it("starts a queued caller deadline before the preceding flight settles", async () => {
+		setPlatform("linux");
+		vi.useFakeTimers();
+		let child: FakeChild | undefined;
+		fakeSpawn = () =>
+			(child = makeFakeChild({ stdout: "111 node x\n", holdOpen: true }));
+		const first = queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 2000 },
+		);
+		await Promise.resolve();
+		vi.setSystemTime(Date.now() + 1);
+		let settled = false;
+		const queued = queryProcessTable(
+			{ fields: ["pid"] },
+			{ timeoutMs: 10, purpose: "signal" },
+		).then((r) => {
+			settled = true;
+			return r;
+		});
+		await vi.advanceTimersByTimeAsync(11);
+		const beforeRelease = settled;
+		child?.finish();
+		await first;
+		await vi.runAllTimersAsync();
+		await queued;
+		expect(beforeRelease).toBe(true);
+		expect(spawnCalls).toHaveLength(1);
+	});
+
+	it.each(["abort", "timeout"])(
+		"releases flight waiter capacity on %s",
+		async (terminal) => {
+			setPlatform("linux");
+			vi.useFakeTimers();
+			let child: FakeChild | undefined;
+			fakeSpawn = () =>
+				(child = makeFakeChild({ stdout: "111 node x\n", holdOpen: true }));
+			const first = queryProcessTable(
+				{ fields: ["pid", "command"] },
+				{ timeoutMs: 2000 },
+			);
+			await Promise.resolve();
+			const controller = new AbortController();
+			const remove = vi.spyOn(controller.signal, "removeEventListener");
+			const leaving = Array.from({ length: 4095 }, () =>
+				queryProcessTable(
+					{ fields: ["pid"] },
+					{
+						timeoutMs: terminal === "timeout" ? 10 : 2000,
+						signal: controller.signal,
+					},
+				),
+			);
+			if (terminal === "abort") controller.abort();
+			else await vi.advanceTimersByTimeAsync(11);
+			await Promise.all(leaving);
+			const replacement = queryProcessTable(
+				{ fields: ["pid"] },
+				{ timeoutMs: 2000 },
+			);
+			child?.finish();
+			await first;
+			expect((await replacement).status).toBe("ok");
+			expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+		},
+	);
+
+	it("settles an uncovered Windows projection without scheduling a retry", async () => {
+		setPlatform("win32");
+		const microtasks: Array<() => void> = [];
+		vi.stubGlobal("queueMicrotask", (cb: () => void) => microtasks.push(cb));
+		let result: Awaited<ReturnType<typeof queryProcessTable>> | undefined;
+		void queryProcessTable({ fields: ["pid", "pgid"] }, { timeoutMs: 10 }).then(
+			(r) => (result = r),
+		);
+		// One scheduler turn is enough; capturing the host queue bounds the pre-fix spin.
+		microtasks.shift()?.();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(result?.status).toBe("unavailable");
+		expect(microtasks).toHaveLength(0);
+		expect(spawnCalls).toHaveLength(0);
+	});
+});
+
+// F7: the standalone script shares parsing, but owns its process boundary.
+it("reports a malformed scripts listing as incomplete", async () => {
+	setPlatform("linux");
+	fakeSpawn = () => makeFakeChild({ stdout: "111 1 node x\nnot-a-row\n" });
+	const { snapshotProcesses } =
+		await import("../../scripts/lib/process-scan.mjs");
+	expect(await snapshotProcesses(["pid", "ppid", "command"])).toMatchObject({
+		ok: false,
 	});
 });
