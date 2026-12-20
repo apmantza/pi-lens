@@ -6703,7 +6703,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								filePath: pair.filePath,
 								serverId: pair.serverId,
 							});
-						if (settled === "ceiling")
+						if (
+							settled === "ceiling" &&
+							!isPrimaryPair &&
+							pair.deliveredAnswerAtMs === undefined &&
+							cachedEntry.publishedAt === undefined
+						)
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
@@ -6711,29 +6716,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							});
 						continue;
 					}
-					// A demoted auxiliary still answers through this late path. Feed the
-					// publication-minus-mark interval into the re-promotion streak. This is
-					// delivery latency observed by the drain, not the scanner's total scan
-					// latency. Cache priming is
-					// below the freshness gate so a changed file cannot resurrect stale data.
-					if (
-						!isPrimaryPair &&
-						typeof service.observeLateAuxiliaryAnswer === "function"
-					) {
-						await bounded(
-							service.observeLateAuxiliaryAnswer(
-								lateAuxPath,
-								pair.serverId,
-								cachedEntry.publishedAt - pair.markedAtMs,
-							),
-							{
-								ms: Math.max(1, lateObserverDeadline - Date.now()),
-								signal: deps.signal /* late observer */,
-								hook: "turn_end",
-								label: "observeLateAuxiliaryAnswer",
-							},
-						);
-					}
+
 					if (rawDiags.length === 0) {
 						if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
 							// CR R7-T3: the absorb ran before the drain, so a clean settle

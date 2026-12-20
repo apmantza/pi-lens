@@ -5233,9 +5233,9 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		expect(lastAuxRow?.owedSends).toBeGreaterThan(0);
 		expect(auxMessages).toEqual([]);
 		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
-		// #6369: the demoted row makes no collect-later mark; the read-only cache
-		// probe still finds nothing to deliver because the stored publication
-		// answers no send it can name.
+		// #6060 review F9: the demoted row keeps its collect-later mark, and the
+		// turn-end drain reads the cache through this call. It finds nothing to
+		// deliver: the stored publication still answers no send it can name.
 		const cached = await service.readCachedDiagnosticsForServers(
 			file,
 			new Set(["opengrep-aux"]),

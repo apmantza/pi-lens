@@ -791,14 +791,6 @@ export interface RunnerResult {
 	 */
 	deferredServerIds?: readonly string[];
 	/**
-	 * #6369: unconfirmed auxiliary servers demoted on wait pressure. They are
-	 * not deferred and make no turn-end promise; the coverage notice names
-	 * them demoted with their measured cause.
-	 */
-	demotedServerIds?: readonly string[];
-	/** #6369: per-server measured demotion causes for `demotedServerIds`. */
-	demotedServerCauses?: Readonly<Record<string, string>>;
-	/**
 	 * #5727: on a run that reached no verdict, the servers whose answer about
 	 * these bytes it holds all the same (an auxiliary that answered while the
 	 * primary did not). Set only from the touch's own list, never inferred

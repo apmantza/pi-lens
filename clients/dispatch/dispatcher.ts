@@ -706,9 +706,6 @@ export interface RunnerLatency {
 	claimSource?: RunnerClaimSource;
 	unconfirmedServerIds?: readonly string[];
 	deferredServerIds?: readonly string[];
-	/** #6369: demoted auxiliary servers and their measured causes. */
-	demotedServerIds?: readonly string[];
-	demotedServerCauses?: Readonly<Record<string, string>>;
 	/** #5812 r5: the runner's own `answeredServerIds`. */
 	answeredServerIds?: readonly string[];
 	/** #4403: the runner's own `primaryUnavailableCause`. */
@@ -805,15 +802,6 @@ function buildCoverageNotice(
 		const deferredIds = new Set(
 			relevant.flatMap((r) => r.deferredServerIds ?? []),
 		);
-		const demotedIds = new Set(
-			relevant.flatMap((r) => r.demotedServerIds ?? []),
-		);
-		const demotedCausesById = new Map<string, string>();
-		for (const r of relevant) {
-			for (const [id, cause] of Object.entries(r.demotedServerCauses ?? {})) {
-				demotedCausesById.set(id, cause);
-			}
-		}
 		const markerFor = (ids: readonly string[]) => {
 			const shown = ids.slice(0, 4);
 			const remainder = ids.length - shown.length;
@@ -822,20 +810,9 @@ function buildCoverageNotice(
 		const deferredServerIds = unconfirmedServerIds.filter((id) =>
 			deferredIds.has(id),
 		);
-		const demotedServerIds = unconfirmedServerIds.filter(
-			(id) => !deferredIds.has(id) && demotedIds.has(id),
-		);
 		const silentServerIds = unconfirmedServerIds.filter(
-			(id) => !deferredIds.has(id) && !demotedIds.has(id),
+			(id) => !deferredIds.has(id),
 		);
-		const demotedCauseText =
-			[
-				...new Set(
-					demotedServerIds
-						.map((id) => demotedCausesById.get(id))
-						.filter((cause): cause is string => Boolean(cause)),
-				),
-			].join("; ") || "session wait pressure";
 		// The marker describes this exact scanner set. A scanner can recover
 		// while another goes dark on the same file, so the set belongs in the
 		// session dedupe identity rather than only kind and path.
@@ -865,7 +842,7 @@ function buildCoverageNotice(
 		const inconclusiveKey = [...new Set(inconclusiveDetails)]
 			.sort((a, b) => Number(a > b) - Number(a < b))
 			.join("; ");
-		const onceKey = `${sessionKey}${ctx.kind}:partial:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}|${dedupeSet(demotedServerIds)}:${demotedCauseText}|${inconclusiveKey}`;
+		const onceKey = `${sessionKey}${ctx.kind}:partial:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}|${inconclusiveKey}`;
 		// #5008 review r2 (F1): the latch suppresses the NOTICE, never the CLAIM.
 		// This block is one of the rule's "found no full coverage" answers, so it
 		// carries the unchecked verdict on BOTH returns exactly as the no-coverage
@@ -879,10 +856,6 @@ function buildCoverageNotice(
 		const statusParts: string[] = [];
 		if (deferredServerIds.length > 0)
 			statusParts.push(`${markerFor(deferredServerIds)} deferred`);
-		if (demotedServerIds.length > 0)
-			statusParts.push(
-				`${markerFor(demotedServerIds)} demoted — ${demotedCauseText}`,
-			);
 		if (silentServerIds.length > 0)
 			statusParts.push(`${markerFor(silentServerIds)} silent`);
 		const verdict = unchecked(
@@ -896,11 +869,6 @@ function buildCoverageNotice(
 		if (deferredServerIds.length > 0) {
 			coverageParts.push(
 				`coverage: ${markerFor(deferredServerIds)} deferred — diagnostics are incomplete; findings arrive at turn end if the scan lands.`,
-			);
-		}
-		if (demotedServerIds.length > 0) {
-			coverageParts.push(
-				`coverage: ${markerFor(demotedServerIds)} demoted — ${demotedCauseText}; diagnostics are incomplete (not a clean result).`,
 			);
 		}
 		if (silentServerIds.length > 0) {
@@ -1723,12 +1691,6 @@ async function runGroup(
 			}),
 			...(result.deferredServerIds !== undefined && {
 				deferredServerIds: result.deferredServerIds,
-			}),
-			...(result.demotedServerIds !== undefined && {
-				demotedServerIds: result.demotedServerIds,
-			}),
-			...(result.demotedServerCauses !== undefined && {
-				demotedServerCauses: result.demotedServerCauses,
 			}),
 			...(result.answeredServerIds !== undefined && {
 				answeredServerIds: result.answeredServerIds,

@@ -4,4 +4,4 @@ audience: user
 area: lsp
 ---
 
-- **A demoted scanner now says it is demoted, not deferred.** The edit verdict and coverage notice name the scanner and the measured wait budget that demoted it, once per session, without promising turn-end delivery. A pending pair that never publishes retires at its re-arm ceiling with one coverage-gap record. (refs #6369)
+- **Slow auxiliary scanners keep their late delivery.** Repeated scan cutoffs no longer disable collection for the session. Edits report deferred coverage, and the existing turn-end drain collects current answers. An unanswered auxiliary pair retires at its re-arm ceiling with a bounded coverage-gap record. (refs #6369)

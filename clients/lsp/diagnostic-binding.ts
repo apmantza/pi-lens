@@ -212,23 +212,13 @@ export interface TouchFileResult {
 	/**
 	 * #2810: the subset of {@link TouchDiagnosticsResult.unconfirmedServerIds}
 	 * this touch handed to the collect-later store, i.e. the only scanners a
-	 * turn-end drain can still deliver findings for (`cut_off`, `silent`,
-	 * `died` or `aborted`, each with no publication for these bytes).
-	 * Deliberately NOT the #1459 resync deferrals or #6369 demoted servers:
-	 * neither is marked collect-later, and nothing arrives for them — they
-	 * keep the honest incomplete half of the coverage notice.
+	 * turn-end drain can still deliver findings for (`cut_off`, `silent`, `died`
+	 * or `aborted`, each with no publication for these bytes). Deliberately NOT the
+	 * #1459 resync deferrals: those never received the content, are never marked
+	 * collect-later, and nothing arrives for them — they stay in the silent half
+	 * of the coverage notice, which is what says the result is incomplete.
 	 */
 	deferredServerIds?: string[];
-	/**
-	 * #6369: the subset of {@link TouchDiagnosticsResult.unconfirmedServerIds}
-	 * whose auxiliary wait was demoted by session wait pressure. A demoted
-	 * auxiliary is not waited on and is NOT marked collect-later, so it makes
-	 * no turn-end delivery promise; the verdict and notice name it demoted
-	 * with the measured cause. Absent when no uncovered auxiliary was demoted.
-	 */
-	demotedServerIds?: string[];
-	/** #6369: per-server measured demotion causes for {@link demotedServerIds}. */
-	demotedServerCauses?: Record<string, string>;
 	/**
 	 * #3528 r2: servers whose notify queue did not send this touch's content (a
 	 * later read was sent instead, the path was closing or renamed away, or the
@@ -639,7 +629,6 @@ type AuxiliaryWaitOutcome =
 	| "died"
 	| "cut_off"
 	| "deferred"
-	| "demoted"
 	| "aborted"
 	| "unbound";
 
@@ -653,8 +642,7 @@ export interface AuxiliaryWaitEvidence {
 	 * hash, or (version-less publishers) a per-path publication stamp that
 	 * advanced past the touch's pre-notify baseline. The stamp form cannot prove
 	 * the bytes matched (a late publication of the previous revision also
-	 * advances it); only the demoted outcome row admits that form. The other
-	 * rows retain binding-only master semantics.
+	 * advances it); coverage rows retain binding-only semantics.
 	 * Absent/false → this touch has no publication of its own to point at.
 	 */
 	publishedThisContent?: boolean;
@@ -668,11 +656,9 @@ export interface AuxiliaryWaitEvidence {
  * the stamp alone cannot prove that the bytes matched. The pre-notify boolean
  * passed as `bindingMatchesContent` preserves a binding that the notify
  * cleared, while the live stamp covers a publication that landed after the
- * wait began. This predicate is the union. Four callers use it; only the
- * demoted row's `publishedThisContent` takes the union — the sibling and
- * aggregate rows compute that field from `auxCoversThisContent` directly
- * (#2914), while their `outcome` field still reads the stamp through this
- * predicate. Absent evidence fails closed.
+ * wait began. This predicate is the union. Coverage rows compute `publishedThisContent` from `auxCoversThisContent`
+ * directly (#2914), while their `outcome` field still reads the stamp through
+ * this predicate. Absent evidence fails closed.
  *
  * #6041: the stamp proves a publication landed, not which send it answers. A
  * late answer to an earlier send of other bytes moves it just the same.

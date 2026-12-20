@@ -235,8 +235,6 @@ const lspRunner: RunnerDefinition = {
 		// diagnostics means clean".
 		let unconfirmedServerIds: readonly string[] = [];
 		let deferredServerIds: readonly string[] = [];
-		let demotedServerIds: readonly string[] = [];
-		let demotedServerCauses: Readonly<Record<string, string>> | undefined;
 		// #5727: auxiliaries that answered these bytes on an inconclusive touch.
 		let answeredServerIds: readonly string[] = [];
 		// #5008: did the PRIMARY answer these bytes? A collecting touch says so by
@@ -328,12 +326,6 @@ const lspRunner: RunnerDefinition = {
 						...(answer.unconfirmedServerIds !== undefined && {
 							unconfirmedServerIds: answer.unconfirmedServerIds,
 						}),
-						...(answer.demotedServerIds !== undefined && {
-							demotedServerIds: answer.demotedServerIds,
-						}),
-						...(answer.demotedServerCauses !== undefined && {
-							demotedServerCauses: answer.demotedServerCauses,
-						}),
 						...(answer.answeredServerIds !== undefined && {
 							answeredServerIds: answer.answeredServerIds,
 						}),
@@ -404,8 +396,6 @@ const lspRunner: RunnerDefinition = {
 					]),
 				];
 				deferredServerIds = touched.deferredServerIds ?? [];
-				demotedServerIds = touched.demotedServerIds ?? [];
-				demotedServerCauses = touched.demotedServerCauses;
 				answeredServerIds = touched.answeredServerIds ?? [];
 				// #5051: the cascade's confirmed-touch display reads the same
 				// verdict through the same reader.
@@ -655,12 +645,6 @@ const lspRunner: RunnerDefinition = {
 									...fields,
 								},
 					);
-		const demotedFields = {
-			...(demotedServerIds.length > 0 && {
-				demotedServerIds: [...demotedServerIds],
-			}),
-			...(demotedServerCauses && { demotedServerCauses }),
-		};
 		if (lspDiags.length === 0) {
 			// #5008: the primary's empty answer is a verdict about ITS blockers even
 			// while an auxiliary is unconfirmed or deferred. The named ids are what
@@ -672,19 +656,13 @@ const lspRunner: RunnerDefinition = {
 					? {
 							unconfirmedServerIds: [...unconfirmedServerIds],
 							deferredServerIds: [...deferredServerIds],
-							...demotedFields,
 							...answered,
 						}
 					: unconfirmedServerIds.length > 0
-						? {
-								unconfirmedServerIds: [...unconfirmedServerIds],
-								...demotedFields,
-								...answered,
-							}
+						? { unconfirmedServerIds: [...unconfirmedServerIds], ...answered }
 						: {
 								rawOutput: "no-diagnostics",
 								...(withheldNotice !== undefined && { withheldNotice }),
-								...demotedFields,
 								...answered,
 							};
 			return finishLaneRun({
@@ -712,7 +690,6 @@ const lspRunner: RunnerDefinition = {
 				...(unconfirmedServerIds.length > 0 && {
 					unconfirmedServerIds: [...unconfirmedServerIds],
 				}),
-				...demotedFields,
 				...answered,
 			});
 		}
@@ -878,7 +855,6 @@ const lspRunner: RunnerDefinition = {
 			...(deferredServerIds.length > 0 && {
 				deferredServerIds: [...deferredServerIds],
 			}),
-			...demotedFields,
 			...(answeredServerIds.length > 0 && {
 				answeredServerIds: [...answeredServerIds],
 			}),
