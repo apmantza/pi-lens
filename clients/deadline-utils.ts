@@ -182,6 +182,42 @@ export function withBudget<T>(
 }
 
 /**
+ * An absolute `Date.now()`-based deadline `ms` from now. Polling loops that
+ * probe against one shared bound read the deadline from here, so the
+ * `Date.now() + budget` spelling stays at the deadline owner.
+ */
+export function deadlineAfter(ms: number): number {
+	return Date.now() + ms;
+}
+
+/**
+ * Wait `ms` unless `signal` aborts first. Resolves `true` when the delay
+ * elapsed and `false` on abort.
+ *
+ * The combined operation a bounded poll needs: `withDeadline` owns only the
+ * timer and `untilAborted` only the abort race, so composing them abandons
+ * the loser's resource on the winning path. This owns one unref'd timer (a
+ * turn-end wait must not hold the event loop open) and `untilAborted`'s one
+ * listener, and clears both in `finally` on every settle path.
+ */
+export async function sleep(
+	ms: number,
+	signal: AbortSignal | undefined,
+): Promise<boolean> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const wait = new Promise<true>((resolve) => {
+		timer = setTimeout(() => resolve(true), ms);
+		timer.unref?.();
+	});
+	const aborted = Symbol("pi-lens/sleep/aborted");
+	try {
+		return (await untilAborted(wait, signal, aborted)) !== aborted;
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
+/**
  * The abort half of a bound, as a value the race can settle on. A symbol, not
  * `undefined`, so `bounded` can tell "the signal fired" from "the awaited work
  * genuinely resolved `undefined`" — the distinction AGENTS.md defect shape 10

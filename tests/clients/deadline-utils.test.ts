@@ -9,9 +9,11 @@
  */
 
 import { getEventListeners } from "node:events";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	combineAbortSignals,
+	deadlineAfter,
+	sleep,
 	untilAborted,
 	withBudget,
 	withDeadline,
@@ -171,6 +173,72 @@ describe("the named adapter preserves its exact semantics", () => {
 		await expect(withBudget(slowReject("boom", 5), 1000)).rejects.toThrow(
 			"boom",
 		);
+	});
+});
+
+describe("deadlineAfter", () => {
+	it("returns an absolute deadline ms ahead of now", () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+			const now = Date.now();
+			expect(deadlineAfter(3000)).toBe(now + 3000);
+			vi.setSystemTime(now + 1500);
+			expect(deadlineAfter(3000) - Date.now()).toBe(3000);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe("sleep", () => {
+	it("resolves true when the delay elapses and clears its timer", async () => {
+		vi.useFakeTimers();
+		try {
+			let settled: boolean | undefined;
+			const waited = sleep(250, undefined).then((value) => {
+				settled = value;
+				return value;
+			});
+			expect(vi.getTimerCount()).toBe(1);
+			await vi.advanceTimersByTimeAsync(249);
+			expect(settled).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(settled).toBe(true);
+			await expect(waited).resolves.toBe(true);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("resolves false on abort, removes its listener and clears its timer", async () => {
+		vi.useFakeTimers();
+		try {
+			const controller = new AbortController();
+			const waited = sleep(250, controller.signal);
+			expect(vi.getTimerCount()).toBe(1);
+			expect(getEventListeners(controller.signal, "abort")).toHaveLength(1);
+			controller.abort();
+			await expect(waited).resolves.toBe(false);
+			expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("settles false immediately for an already-aborted signal and arms nothing", async () => {
+		vi.useFakeTimers();
+		try {
+			const controller = new AbortController();
+			controller.abort();
+			await expect(sleep(250, controller.signal)).resolves.toBe(false);
+			expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
