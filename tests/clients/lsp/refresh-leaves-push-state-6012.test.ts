@@ -68,6 +68,9 @@ function wire(mode: "pull" | "push-only", serverId = "test-server") {
 				mode === "pull" ? "documentDiagnosticProvider" : "none",
 		},
 	});
+	// #6077: these cells pin the replacement pull evidence against the row's
+	// 250 ms hold; the one-shot 400 ms first-answer hold has its own suite.
+	state.firstEmptyAnswerHeld = true;
 	state.openDocuments.add(TEST_KEY);
 	state.openDocumentUris?.set(TEST_KEY, URI);
 	state.documentVersions.set(TEST_KEY, 3);
