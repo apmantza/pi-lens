@@ -67,19 +67,18 @@ export type HostPortsOverrides = {
 };
 
 /**
- * Headless/test implementation. Its feature-detection defaults deliberately
- * match the pre-ports absent-host paths: unknown trust/mode, fail-open spawn,
- * and no-op delivery surfaces.
+ * Headless/test implementation: unknown trust, TUI mode, fail-open spawn, and
+ * no-op delivery surfaces.
  */
 export function createDefaultHostPorts(
 	overrides: HostPortsOverrides = {},
 ): HostPorts {
-	const unknownMode = (): ExtensionRunMode => "unknown";
+	const defaultMode = (): ExtensionRunMode => "tui";
 	const defaults: HostPorts = {
 		notify: { user: () => {} },
 		trust: { isProjectTrusted: () => "unknown" },
 		mode: {
-			current: unknownMode,
+			current: defaultMode,
 			supportsTuiWidget: () => true,
 			suppressesUserNotify: () => false,
 		},

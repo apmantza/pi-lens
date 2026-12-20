@@ -256,12 +256,6 @@ describe("widget mounting is mode-derived (#1334 S2)", () => {
 		expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
 	});
 
-	it("mounts the widget on an older host with no mode field", async () => {
-		const ctx = await toggleTwice(null);
-
-		expect(mounts(ctx)).toHaveLength(1);
-	});
-
 	it("re-mounts on the live UI when the host replaces it (#1381)", async () => {
 		const pi = createPiMock();
 		extension(pi.asExtensionAPI());

@@ -3752,7 +3752,7 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 	);
 
 	it(
-		"registers the pilens:turn-summary message renderer (feature-detected)",
+		"registers the pilens:turn-summary message renderer",
 		async () => {
 			mockSuiteDeps();
 			const { default: registerExtension } = await import("../index.js");
@@ -3760,33 +3760,6 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 			registerExtension(pi as any);
 
 			expect(messageRenderers.has("pilens:turn-summary")).toBe(true);
-		},
-		INTEGRATION_TIMEOUT_MS,
-	);
-
-	it(
-		"never throws when the host lacks sendMessage/registerMessageRenderer (feature-detect no-op)",
-		async () => {
-			vi.doMock("../clients/pipeline.js", () => ({
-				runPipeline: vi.fn(async () => workingPipelineResult()),
-			}));
-			mockSuiteDeps();
-
-			const filePath = path.join(tmpDir, "src", "app.ts");
-			fs.mkdirSync(path.dirname(filePath), { recursive: true });
-			fs.writeFileSync(filePath, "export const x = 1;\n");
-
-			const { default: registerExtension } = await import("../index.js");
-			const { pi, handlers } = createMockPi({ turnSummary: { enabled: true } });
-			// Simulate an older host lacking both APIs entirely — registerExtension
-			// feature-detects registerMessageRenderer at setup time, and the
-			// quiet-window task feature-detects sendMessage at emit time.
-			delete (pi as unknown as Record<string, unknown>).sendMessage;
-			delete (pi as unknown as Record<string, unknown>).registerMessageRenderer;
-			registerExtension(pi as any);
-
-			await driveEditThenTurnEnd(handlers, filePath);
-			await expect(fireAgentSettled(handlers)).resolves.not.toThrow();
 		},
 		INTEGRATION_TIMEOUT_MS,
 	);

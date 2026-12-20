@@ -150,9 +150,9 @@ export function supportsMidConvoSystemMessages(
  * definitions rather than the full inline list.
  *
  * Read the host's own decision off `ctx.model.compat`. A grep census over
- * `pi-ai/dist/api/*.js` on the floor (0.86.1), 1.4.0 and 1.5.0 found FOUR
- * paths in which the transport does NOT resend the whole tool list, and the
- * predicate carries all four (#5361 r2-r3). The line numbers are pi-ai 1.5.0:
+ * `pi-ai/dist/api/*.js` on the supported floor (1.5.0) found FOUR paths in
+ * which the transport does NOT resend the whole tool list, and the predicate
+ * carries all four (#5361 r2-r3). The line numbers are pi-ai 1.5.0:
  *  - `api/openai-responses.js:242` with azure (`:130`) and codex (`:376`) —
  *    `getResponsesToolSupport` (`api/openai-responses-shared.js:73-77`) returns
  *    "additions" when `compat.supportsToolSearch` is set, and

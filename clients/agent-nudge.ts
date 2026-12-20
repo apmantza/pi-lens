@@ -418,10 +418,10 @@ export function noteAuthoritativeContentAttachment(
 }
 
 export interface WireAgentNudgeSubscriberArgs {
-	/** `pi.events` from the extension API, or undefined on older hosts. */
-	events:
-		| { on?: (channel: string, handler: (data: unknown) => void) => () => void }
-		| undefined;
+	/** `pi.events` from the extension API. */
+	events: {
+		on: (channel: string, handler: (data: unknown) => void) => () => void;
+	};
 	/** Resolve the live ReadGuard lazily (session-scoped, created on first use). */
 	getReadGuard: () => ReadGuard | undefined;
 	dbg?: (msg: string) => void;
@@ -430,14 +430,12 @@ export interface WireAgentNudgeSubscriberArgs {
 /**
  * Subscribe to `pilens:files:touched` on pi's shared event bus. Called once
  * at extension factory time from index.ts, mirroring `wireBusEmitter`'s
- * placement (clients/bus-publish.ts). No-ops silently when `pi.events` or
- * `.on` is unavailable (older pi host) — never throws.
+ * placement (clients/bus-publish.ts). Never throws.
  */
 export function wireAgentNudgeSubscriber(
 	args: WireAgentNudgeSubscriberArgs,
 ): void {
 	const { events, getReadGuard, dbg } = args;
-	if (!events?.on) return;
 
 	try {
 		events.on(BUS_FILES_TOUCHED_EVENT, (data: unknown) => {
@@ -450,7 +448,7 @@ export function wireAgentNudgeSubscriber(
 			}
 		});
 	} catch (err) {
-		dbg?.(`agent-nudge: subscribe failed (older pi host?): ${err}`);
+		dbg?.(`agent-nudge: subscribe failed: ${err}`);
 	}
 }
 

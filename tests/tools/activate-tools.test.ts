@@ -4,6 +4,11 @@ import {
 	type ActivatableToolInfo,
 } from "../../tools/activate-tools.js";
 
+const NOOP_HOST = {
+	getActiveTools: () => [],
+	setActiveTools: () => {},
+};
+
 const CATALOG: ActivatableToolInfo[] = [
 	{ name: "ast_grep_search", summary: "Structural search." },
 	{ name: "ast_grep_replace", summary: "Structural replace." },
@@ -12,7 +17,7 @@ const CATALOG: ActivatableToolInfo[] = [
 
 describe("pi_lens_activate_tools", () => {
 	it("has the expected name and lists every catalog entry in the invalid-call result", async () => {
-		const tool = createActivateToolsTool({}, CATALOG);
+		const tool = createActivateToolsTool(NOOP_HOST, CATALOG);
 		expect(tool.name).toBe("pi_lens_activate_tools");
 		const result = await tool.execute(
 			"metadata-pin",
@@ -189,30 +194,10 @@ describe("pi_lens_activate_tools", () => {
 		expect(String(result.content[0]?.text)).toContain("No valid tool names");
 	});
 
-	it("is a no-op that still returns cleanly when the host has no setActiveTools", async () => {
-		// Mirrors the feature-detection fallback: on a host without dynamic
-		// tooling, index.ts never deactivates these tools in the first place, so
-		// this call is unnecessary but must not throw.
-		const tool = createActivateToolsTool({}, CATALOG);
-
-		const result = await tool.execute(
-			"3",
-			{ tools: ["ast_grep_search"] },
-			new AbortController().signal,
-			null,
-		);
-
-		expect(result.isError).toBeUndefined();
-		expect(result.details).toEqual({
-			matches: ["ast_grep_search"],
-			added: ["ast_grep_search"],
-		});
-	});
-
 	it("derives the activation example from the enabled catalog (#2967)", () => {
 		// CATALOG is the enabled-only projection index.ts passes; with every
 		// entry enabled the example is the first one, never a hard-coded name.
-		const full = createActivateToolsTool({}, CATALOG);
+		const full = createActivateToolsTool(NOOP_HOST, CATALOG);
 		expect(full.description).toContain("ast_grep_search");
 		expect(full.description).not.toContain("lsp_navigation");
 		const fullParamDescription = (
@@ -225,7 +210,7 @@ describe("pi_lens_activate_tools", () => {
 		// The #2967 symptom: the example tool is disabled, so it must not be
 		// named even though other situational tools survive.
 		const withoutExample = createActivateToolsTool(
-			{},
+			NOOP_HOST,
 			CATALOG.filter((tool) => tool.name !== "ast_grep_search"),
 		);
 		expect(withoutExample.description).toContain("ast_grep_replace");
@@ -234,7 +219,7 @@ describe("pi_lens_activate_tools", () => {
 	});
 
 	it("drops the example when the enabled catalog is empty (#2967)", () => {
-		const tool = createActivateToolsTool({}, []);
+		const tool = createActivateToolsTool(NOOP_HOST, []);
 		expect(tool.description).toBe(
 			"Activate registered situational tools for the next turn.",
 		);

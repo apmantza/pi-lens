@@ -34,35 +34,27 @@
  * no latched global to go stale across a session replacement.
  */
 
-/** `ExtensionMode` plus the "older host, no `mode` field" case. */
-export type ExtensionRunMode = "tui" | "rpc" | "json" | "print" | "unknown";
-
-const KNOWN_MODES = new Set<string>(["tui", "rpc", "json", "print"]);
+/** `pi`'s four documented run modes. */
+export type ExtensionRunMode = "tui" | "rpc" | "json" | "print";
 
 /**
- * Feature-detected read of `ctx.mode`.
- *
- * Returns `"unknown"` for a host that predates the field, or for any value
- * outside the four documented modes (a future pi may add one; treating an
- * unrecognized mode as "unknown" keeps current behavior rather than guessing
- * a suppression that could hide output).
+ * Read `ctx.mode`. A value outside the four documented modes keeps the
+ * fail-open TUI posture rather than guessing a suppression that could hide
+ * output.
  */
 export function readExtensionMode(ctx: unknown): ExtensionRunMode {
-	try {
-		const mode = (ctx as { mode?: unknown } | null | undefined)?.mode;
-		if (typeof mode !== "string" || !KNOWN_MODES.has(mode)) return "unknown";
-		return mode as ExtensionRunMode;
-	} catch {
-		return "unknown";
-	}
+	const mode = (ctx as { mode?: unknown } | null | undefined)?.mode;
+	if (mode === "tui" || mode === "rpc" || mode === "json" || mode === "print")
+		return mode;
+	return "tui";
 }
 
 /**
  * Whether a terminal-only custom component (the pi-lens diagnostics widget) can
- * be mounted. `"unknown"` mounts — older hosts must behave exactly as before.
+ * be mounted.
  */
 export function supportsTuiWidget(mode: ExtensionRunMode): boolean {
-	return mode === "tui" || mode === "unknown";
+	return mode === "tui";
 }
 
 /**

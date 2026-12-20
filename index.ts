@@ -575,12 +575,7 @@ export function createHostPorts(
 			: options.getContext()) as any;
 	const currentMode = () => readExtensionMode(context());
 	const emit = (channel: string, payload: unknown): void => {
-		const bus = pi.events;
-		bus?.emit?.call(bus, channel, payload);
-	};
-	const activeTools = pi as unknown as {
-		getActiveTools?: () => string[];
-		setActiveTools?: (names: string[]) => void;
+		pi.events.emit(channel, payload);
 	};
 	return createDefaultHostPorts({
 		notify: {
@@ -642,8 +637,8 @@ export function createHostPorts(
 				typeof (
 					pi as unknown as { getTool?: (tool: string) => unknown }
 				).getTool?.(name) !== "undefined",
-			getActive: () => activeTools.getActiveTools?.() ?? [],
-			setActive: (names) => activeTools.setActiveTools?.(names),
+			getActive: () => pi.getActiveTools(),
+			setActive: (names) => pi.setActiveTools(names),
 		},
 	});
 }
@@ -1634,22 +1629,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 		return true;
 	}
 
-	// #484: turn-summary custom message renderer. Feature-detected — older pi
-	// hosts without registerMessageRenderer simply never get a renderer
-	// registered (the raw `content` fallback text still shows since sendMessage
-	// itself is guarded the same way at the emit site below).
-	if (
-		typeof (pi as { registerMessageRenderer?: unknown })
-			.registerMessageRenderer === "function"
-	) {
-		try {
-			pi.registerMessageRenderer(
-				TURN_SUMMARY_CUSTOM_TYPE,
-				renderTurnSummaryMessage,
-			);
-		} catch (registerRendererErr) {
-			dbg(`turn-summary renderer registration failed: ${registerRendererErr}`);
-		}
+	// #484: turn-summary custom message renderer.
+	try {
+		pi.registerMessageRenderer(
+			TURN_SUMMARY_CUSTOM_TYPE,
+			renderTurnSummaryMessage,
+		);
+	} catch (registerRendererErr) {
+		dbg(`turn-summary renderer registration failed: ${registerRendererErr}`);
 	}
 	// --- Commands ---
 
@@ -2322,43 +2309,34 @@ function activateExtension(hostPi: ExtensionAPI) {
 			return undefined;
 		}
 	};
-	const activateToolsTool = createActivateToolsTool(
-		pi as unknown as {
-			getActiveTools?: () => string[];
-			setActiveTools?: (names: string[]) => void;
+	const activateToolsTool = createActivateToolsTool(pi, filteredLazyCatalog, {
+		isEnabled: isToolEnabled,
+		onActivated: (names, ctx) => {
+			observeSituationalToolActivation(names);
+			// #3612: the calling session's scope owns its activations (#4723 r4).
+			rememberLazyTools(scopeOfSession(getStableSessionId(ctx)), names);
 		},
-		filteredLazyCatalog,
-		{
-			isEnabled: isToolEnabled,
-			onActivated: (names, ctx) => {
-				observeSituationalToolActivation(names);
-				// #3612: the calling session's scope owns its activations (#4723 r4).
-				rememberLazyTools(scopeOfSession(getStableSessionId(ctx)), names);
-			},
-			onRejected: (name) => {
-				if (
-					LENS_TOOL_NAMES.includes(name as (typeof LENS_TOOL_NAMES)[number])
-				) {
-					recordDegradationOnce({
-						kind: "tool-disabled",
-						subject: name,
-						reason: `disabled by tools.${name}.enabled or --no-tool`,
-					});
-				}
-			},
-			deferredToolSupport: (ctx) => {
-				try {
-					return supportsDeferredTools(
-						(ctx as { model?: Parameters<typeof supportsDeferredTools>[0] })
-							?.model,
-					);
-				} catch {
-					return false;
-				}
-			},
-			onMutation: recordToolSetMutation,
+		onRejected: (name) => {
+			if (LENS_TOOL_NAMES.includes(name as (typeof LENS_TOOL_NAMES)[number])) {
+				recordDegradationOnce({
+					kind: "tool-disabled",
+					subject: name,
+					reason: `disabled by tools.${name}.enabled or --no-tool`,
+				});
+			}
 		},
-	);
+		deferredToolSupport: (ctx) => {
+			try {
+				return supportsDeferredTools(
+					(ctx as { model?: Parameters<typeof supportsDeferredTools>[0] })
+						?.model,
+				);
+			} catch {
+				return false;
+			}
+		},
+		onMutation: recordToolSetMutation,
+	});
 
 	// #1327: opt-in compact one-line tool rendering. The flag-off path registers
 	// the ORIGINAL tool definitions untouched — byte-identical to pre-#1327
@@ -2518,10 +2496,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 	// touches another session's set; #473 only keeps a secondary out of
 	// handleSessionStart.
 	//
-	// Feature-detected: `pi.getActiveTools`/`setActiveTools` aren't guaranteed
-	// present on every host the broad `@earendil-works/pi-coding-agent` peer
-	// dependency allows. Under `--no-lazy-tools` the plan is the eager one,
-	// which keeps every enabled tool active (a no-op on a host start).
+	// Under `--no-lazy-tools` the plan is the eager one, which keeps every
+	// enabled tool active (a no-op on a host start).
 	//
 	// #4687 item 7: whether the lazy tools start inactive follows `tools.lazy`
 	// (`lazyToolsApply`): lazy on every model by default; under `"auto"`, a
@@ -2538,15 +2514,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 		trigger: "session_start" | "model_select" = "session_start",
 	): void => {
 		try {
-			const piWithActiveTools = pi as unknown as {
-				getActiveTools?: () => string[];
-				setActiveTools?: (names: string[]) => void;
-			};
-			if (
-				typeof piWithActiveTools.getActiveTools !== "function" ||
-				typeof piWithActiveTools.setActiveTools !== "function"
-			)
-				return;
 			const model = (
 				ctx as { model?: Parameters<typeof lazyToolsApply>[1] } | undefined
 			)?.model;
@@ -2563,7 +2530,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			});
 			const lazyNames = new Set(enabledLazyTools);
 			const plan = planToolSet(
-				piWithActiveTools.getActiveTools(),
+				pi.getActiveTools(),
 				lazyNames,
 				lazy ? getRememberedLazyTools(scope) : lazyNames,
 				// #4913: `--no-tool <name>` arrives after registration, so the
@@ -2571,7 +2538,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 				new Set(disabledToolNames()),
 			);
 			if (!plan.changed) return;
-			piWithActiveTools.setActiveTools(plan.desired);
+			pi.setActiveTools(plan.desired);
 			// #4913: a policy removal (config or `--no-tool`) has its own row; the
 			// lazy posture's row counts only what the posture itself added or removed.
 			const lazyRemoved = plan.removedCount - plan.policyDisabledCount;
@@ -2595,9 +2562,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 					deferralApplies: supportsDeferredTools(model),
 				});
 		} catch (toolSetErr) {
-			dbg(
-				`dynamic tool set restore failed (older pi host lacking getActiveTools/setActiveTools, or a genuine host error): ${toolSetErr}`,
-			);
+			dbg(`dynamic tool set restore failed: ${toolSetErr}`);
 		}
 	};
 
@@ -4329,8 +4294,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 	// across the run's turns (never cleared at beginTurn) and is consumed
 	// exactly once here; empty run ⇒ no entry, no latency phase. Task
 	// contract per clients/quiet-window.ts: never throws (each task is
-	// try/caught by the scheduler, and sendMessage is additionally
-	// feature-detected + guarded so an older host degrades to a dbg line).
+	// try/caught by the scheduler, and sendMessage is guarded so a host
+	// failure degrades to a dbg line).
 	// Registration is once-per-process (the quiet-window registry outlives
 	// factory re-activation); the ctx holder keeps the closure current.
 	if (!_turnSummaryEmitRegistered) {
@@ -4371,34 +4336,25 @@ function activateExtension(hostPi: ExtensionAPI) {
 				(fp) => toRunnerDisplayPath(cwd, fp),
 			);
 			const line = formatTurnSummaryLine(details);
-			const sendMessage = (
-				emitCtx.pi as { sendMessage?: (msg: unknown) => void }
-			).sendMessage;
-			if (typeof sendMessage === "function") {
-				try {
-					sendMessage.call(emitCtx.pi, {
-						customType: TURN_SUMMARY_CUSTOM_TYPE,
-						content: line,
-						display: true,
-						details,
-					});
-					recordTurnEndAdvisoryBytes(
-						emitCtx.runtime.telemetrySessionId,
-						Buffer.byteLength(line, "utf8"),
-					);
-				} catch (sendErr) {
-					if (isStaleExtensionCtxError(sendErr)) {
-						dbg(
-							"turn_summary_emit: skipped emit — pi ctx went stale (session replaced/reloaded)",
-						);
-						return;
-					}
-					dbg(`turn-summary sendMessage failed: ${sendErr}`);
-				}
-			} else {
-				dbg(
-					"turn-summary: pi.sendMessage unavailable on this host, skipping emit",
+			try {
+				emitCtx.pi.sendMessage({
+					customType: TURN_SUMMARY_CUSTOM_TYPE,
+					content: line,
+					display: true,
+					details,
+				});
+				recordTurnEndAdvisoryBytes(
+					emitCtx.runtime.telemetrySessionId,
+					Buffer.byteLength(line, "utf8"),
 				);
+			} catch (sendErr) {
+				if (isStaleExtensionCtxError(sendErr)) {
+					dbg(
+						"turn_summary_emit: skipped emit — pi ctx went stale (session replaced/reloaded)",
+					);
+					return;
+				}
+				dbg(`turn-summary sendMessage failed: ${sendErr}`);
 			}
 			logLatency({
 				type: "phase",

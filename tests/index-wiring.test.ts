@@ -604,43 +604,40 @@ describe("index.ts extension wiring", () => {
 		// failure. Keep the matrix across both registration-time feature flags and
 		// assert each registration group so a bypassed group cannot hide behind a
 		// passing helper-only test.
-		it.each([{ supportsActiveTools: false }, { supportsActiveTools: true }])(
-			"registers non-empty descriptions through the host seam (dynamic=$supportsActiveTools)",
-			({ supportsActiveTools }) => {
-				activationToolFactoryOverride.enabled = true;
-				activationToolFactoryOverride.description = undefined;
-				try {
-					const pi = createPiMock({ supportsActiveTools });
-					extension(pi.asExtensionAPI());
-					expect(
-						(pi.getTool("pi_lens_activate_tools") as { description?: unknown })
-							.description,
-					).toBe("Use the pi_lens_activate_tools tool.");
+		it("registers non-empty descriptions through the host seam", () => {
+			activationToolFactoryOverride.enabled = true;
+			activationToolFactoryOverride.description = undefined;
+			try {
+				const pi = createPiMock();
+				extension(pi.asExtensionAPI());
+				expect(
+					(pi.getTool("pi_lens_activate_tools") as { description?: unknown })
+						.description,
+				).toBe("Use the pi_lens_activate_tools tool.");
 
-					for (const [group, names] of Object.entries({
-						alwaysActive: ALWAYS_ACTIVE_TOOLS,
-						activation: ACTIVATION_TOOLS,
-						lazy: LAZY_TOOLS,
-					})) {
-						for (const name of names) {
-							expect(pi.getTool(name), `${group} tool: ${name}`).toBeDefined();
-						}
+				for (const [group, names] of Object.entries({
+					alwaysActive: ALWAYS_ACTIVE_TOOLS,
+					activation: ACTIVATION_TOOLS,
+					lazy: LAZY_TOOLS,
+				})) {
+					for (const name of names) {
+						expect(pi.getTool(name), `${group} tool: ${name}`).toBeDefined();
 					}
-
-					for (const [name, tool] of pi.tools) {
-						const description = (tool as { description?: unknown }).description;
-						expect(description, `description: ${name}`).toBeTypeOf("string");
-						expect(
-							(description as string).trim(),
-							`description: ${name}`,
-						).not.toBe("");
-					}
-				} finally {
-					activationToolFactoryOverride.enabled = false;
-					activationToolFactoryOverride.description = undefined;
 				}
-			},
-		);
+
+				for (const [name, tool] of pi.tools) {
+					const description = (tool as { description?: unknown }).description;
+					expect(description, `description: ${name}`).toBeTypeOf("string");
+					expect(
+						(description as string).trim(),
+						`description: ${name}`,
+					).not.toBe("");
+				}
+			} finally {
+				activationToolFactoryOverride.enabled = false;
+				activationToolFactoryOverride.description = undefined;
+			}
+		});
 
 		it("registers every expected flag, command, tool, and lifecycle hook", () => {
 			const pi = createPiMock();
@@ -788,40 +785,6 @@ describe("index.ts extension wiring", () => {
 			expect(properties).toHaveProperty("lang");
 			expect(properties).toHaveProperty("query");
 			expect(properties).toHaveProperty("limit");
-		});
-
-		// Slice 6 of #4632 moved the dynamic-tooling cases that a real host can
-		// drive to `tests/index-4632-s6-dynamic-tooling.test.ts` (tier 2): pi's own
-		// active tool set, the real `pi_lens_activate_tools` tool, and pi's own
-		// new/resume/fork/reload replacements. Two claims stay here, each a payload
-		// this host cannot produce: a host WITHOUT `getActiveTools`/`setActiveTools`
-		// (the feature-detection fallback), and a `/new` whose successor names the
-		// CURRENT session file (pi always mints a fresh one).
-		// #643: assert through session_start, the call's new (correct) home.
-		it("falls back to all tools statically active on a host without dynamic-tooling support", async () => {
-			const tmp = fs.mkdtempSync(
-				path.join(os.tmpdir(), "pi-lens-wiring-session-start-fallback-"),
-			);
-			const prevDataDir = process.env.PILENS_DATA_DIR;
-			process.env.PILENS_DATA_DIR = path.join(tmp, "data");
-			try {
-				const pi = createPiMock({ supportsActiveTools: false });
-
-				expect(() => extension(pi.asExtensionAPI())).not.toThrow();
-				await pi.emit("session_start", {}, makeCtx({ cwd: tmp }));
-
-				for (const t of EXPECTED_TOOLS) {
-					expect(pi.getTool(t), `tool registered: ${t}`).toBeDefined();
-					// Every tool — including the normally-lazy 6 — stays active because
-					// index.ts never found getActiveTools/setActiveTools to call, so it
-					// skipped the deactivation step entirely (the graceful fallback).
-					expect(pi.activeTools.has(t), `should stay active: ${t}`).toBe(true);
-				}
-			} finally {
-				if (prevDataDir === undefined) delete process.env.PILENS_DATA_DIR;
-				else process.env.PILENS_DATA_DIR = prevDataDir;
-				removeTempDirSync(tmp);
-			}
 		});
 
 		it("clears remembered posture for the new conversation's current session file", async () => {
