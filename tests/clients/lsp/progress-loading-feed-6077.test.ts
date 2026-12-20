@@ -182,4 +182,50 @@ describe("csharp-ls loading progress (#6077)", () => {
 			),
 		).toBe(true);
 	});
+
+	it("an empty answer a refresh made out of date never settles the wait clean", async () => {
+		vi.useFakeTimers();
+		resetDegradationLedger();
+		const state = pullingState("csharp", (n, token) => {
+			if (n === 1) return empty();
+			// The refresh pool's re-pull answers empty after the load cycle; every
+			// later pull is held.
+			if (n === 2)
+				return new Promise((resolve) =>
+					setTimeout(() => resolve({ kind: "full", items: [] }), 596),
+				);
+			return held(n, token);
+		});
+		const key = normalizeMapKey(FILE);
+		state.openDocuments.add(key);
+		state.openDocumentUris?.set(key, `file://${FILE}`);
+		const notifications = new Map<string, (params: unknown) => void>();
+		const requests = new Map<string, (params: unknown) => Promise<unknown>>();
+		state.connection.onNotification = vi.fn(
+			(method: string, handler: (params: unknown) => void) => {
+				notifications.set(method, handler);
+			},
+		) as unknown as typeof state.connection.onNotification;
+		state.connection.onRequest = vi.fn(
+			(method: string, handler: (params: unknown) => Promise<unknown>) => {
+				requests.set(method, handler);
+			},
+		) as unknown as typeof state.connection.onRequest;
+		setupIncomingHandlers(state, {});
+		const progress = notifications.get("$/progress")!;
+		const refresh = requests.get("workspace/diagnostic/refresh")!;
+
+		const wait = clientWaitForDiagnostics(state, FILE, BUDGET);
+		setTimeout(
+			() => progress({ token: "load", value: { kind: "begin" } }),
+			250,
+		);
+		setTimeout(() => progress({ token: "load", value: { kind: "end" } }), 650);
+		await vi.advanceTimersByTimeAsync(100);
+		await refresh({});
+		await vi.advanceTimersByTimeAsync(BUDGET);
+
+		expect(await wait).toBe("deadline-expired");
+		expect(readStoredAnswer(state, key).kind).not.toBe("clean");
+	});
 });
