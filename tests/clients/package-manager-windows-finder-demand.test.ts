@@ -15,6 +15,12 @@ const realStatSync = vi.hoisted(() => ({
 	current: undefined as typeof import("node:fs").statSync | undefined,
 }));
 const safeSpawnAsyncMock = vi.hoisted(() => vi.fn());
+const resolveWindowsCommandAdmittedMock = vi.hoisted(() => vi.fn());
+const realResolveWindowsCommandAdmitted = vi.hoisted(() => ({
+	current: undefined as
+		| typeof import("../../clients/safe-spawn.js").resolveWindowsCommandAdmitted
+		| undefined,
+}));
 const WIN_BIN = "C:\\__pm_finder_demand__\\bin";
 const ALL_WIN_FILES = [
 	`${WIN_BIN}\\npm.cmd`,
@@ -33,10 +39,17 @@ vi.mock("node:fs", async (importOriginal) => {
 	};
 });
 
-vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
-	safeSpawnAsync: safeSpawnAsyncMock,
-}));
+vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../clients/safe-spawn.js")>();
+	realResolveWindowsCommandAdmitted.current =
+		actual.resolveWindowsCommandAdmitted;
+	return {
+		...actual,
+		safeSpawnAsync: safeSpawnAsyncMock,
+		resolveWindowsCommandAdmitted: resolveWindowsCommandAdmittedMock,
+	};
+});
 
 import * as latencyLogger from "../../clients/latency-logger.js";
 import {
@@ -95,6 +108,14 @@ beforeEach(() => {
 		return actualStatSync(candidate as fs.PathLike);
 	});
 	safeSpawnAsyncMock.mockReset();
+	resolveWindowsCommandAdmittedMock.mockReset();
+	const actualResolve = realResolveWindowsCommandAdmitted.current;
+	if (!actualResolve)
+		throw new Error("real resolveWindowsCommandAdmitted was not captured");
+	resolveWindowsCommandAdmittedMock.mockImplementation(
+		(command: string, cwd: string | undefined, env: NodeJS.ProcessEnv) =>
+			actualResolve(command, cwd, env),
+	);
 	setProjectTrustState("trusted");
 	delete process.env.PATHEXT;
 	resetSafeSpawnWindowsCommandCache();
@@ -199,13 +220,23 @@ describe("Windows package-manager availability is resolved in process (#6358)", 
 			).toEqual([]);
 			const checks = statSyncMock.mock.calls.length;
 			expect(checks).toBeGreaterThan(0);
+			const resolverCalls = resolveWindowsCommandAdmittedMock.mock.calls.length;
+			expect(resolverCalls).toBeGreaterThan(0);
 			// Both latches hold: a second resolve and directory walk re-check nothing.
 			expect(
 				await withPlatform("win32", () => resolveNodePackageManager(cwd)),
 			).toBe("npm");
 			expect(
+				resolveWindowsCommandAdmittedMock.mock.calls.length,
+				"second resolve must hit the availability latch, not the resolver",
+			).toBe(resolverCalls);
+			expect(
 				await withPlatform("win32", () => allAvailableGlobalBinDirs()),
 			).toEqual([]);
+			expect(
+				resolveWindowsCommandAdmittedMock.mock.calls.length,
+				"directory walk must hit the availability latch, not the resolver",
+			).toBe(resolverCalls);
 			expect(statSyncMock.mock.calls.length).toBe(checks);
 		} finally {
 			if (previousPath === undefined) delete process.env.PATH;
