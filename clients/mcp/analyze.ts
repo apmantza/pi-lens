@@ -645,6 +645,11 @@ export async function analyzeFile(
 			if (result.diagnostics.length > 0) {
 				getDiagnosticTracker().trackShown(result.diagnostics);
 			}
+		} else {
+			// #6401 F9: the dispatcher's runners called recordRunner during
+			// dispatch, after the earlier gate accepted the file; drop that
+			// stored record so an in-flight now-ignored file leaves none behind.
+			clearWidgetFile(normalizeMapKey(absPath));
 		}
 	}
 

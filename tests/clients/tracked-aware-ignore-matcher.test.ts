@@ -13,6 +13,10 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { analyzeFile } from "../../clients/mcp/analyze.js";
+import {
+	clearWidgetState,
+	getFileDiagnosticSummaries,
+} from "../../clients/widget-state.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
@@ -433,6 +437,80 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 
 			expect(fs.readFileSync(archive)).toEqual(archiveBytesBefore);
 		} finally {
+			env.cleanup();
+		}
+	}, 30_000);
+
+	it("clears the dispatcher's runner record when a file becomes ignored mid-flight", async () => {
+		const env = setupTestEnvironment("pi-lens-6401-inflight-");
+		const flags = {
+			"no-ast-grep": true,
+			"no-opengrep": true,
+			"no-typos": true,
+		};
+		try {
+			initGitRepo(env.tmpDir);
+			const controlRel = "tests/test_control.py";
+			const control = createTempFile(
+				env.tmpDir,
+				controlRel,
+				"import missing_module\n\ndef test_control():\n    assert True\n",
+			);
+			const configPath = path.join(env.tmpDir, ".pi-lens.json");
+			const baseConfig = {
+				dispatch: {
+					disabledRunners: ["pyright", "ruff-lint", "mypy"],
+				},
+			};
+			fs.writeFileSync(configPath, JSON.stringify(baseConfig));
+			commitFile(env.tmpDir, controlRel);
+			clearWidgetState();
+
+			// The LSP double writes the ignore config while dispatch is in flight,
+			// after the gate accepted the file: the real dispatcher still calls
+			// recordRunner for its runners, so the record-site recheck must drop
+			// that stored record too, not only skip recordDiagnostics.
+			let wroteIgnore = false;
+			await installLspServiceDouble({
+				supportsLSP: () => true,
+				touchFile: async () => {
+					if (!wroteIgnore) {
+						wroteIgnore = true;
+						fs.writeFileSync(
+							configPath,
+							JSON.stringify({
+								...baseConfig,
+								ignore: [controlRel],
+							}),
+						);
+					}
+					return {
+						diags: [
+							{
+								severity: 1 as const,
+								message: 'Import "missing_module" could not be resolved',
+								range: {
+									start: { line: 0, character: 0 },
+									end: { line: 0, character: 1 },
+								},
+								code: "reportMissingImports",
+								source: "Pyright",
+								serverId: "python",
+							},
+						],
+						confirmation: "confirmed",
+						binding: { boundToCurrentDisk: true },
+						answeredServerIds: ["python"],
+					};
+				},
+			});
+
+			const result = await analyzeFile(control, env.tmpDir, { flags });
+			expect(result.ignored).toBeUndefined();
+			expect(wroteIgnore).toBe(true);
+			expect(getFileDiagnosticSummaries()).toEqual([]);
+		} finally {
+			clearWidgetState();
 			env.cleanup();
 		}
 	}, 30_000);
