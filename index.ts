@@ -4263,6 +4263,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 							sessionId,
 							signal,
 							isCurrent: () => fence.isCurrent(),
+							isDeliveryEnabled: () => lensEnabled && contextInjectionEnabled,
 						}),
 					{
 						ms: HOOK_WALL_BUDGET_MS.agent_before_settle,
@@ -4271,7 +4272,13 @@ function activateExtension(hostPi: ExtensionAPI) {
 						label: "collectSettledLateAnswers",
 					},
 				);
-				if (!content || !fence.isCurrent()) return;
+				if (
+					!content ||
+					!fence.isCurrent() ||
+					!lensEnabled ||
+					!contextInjectionEnabled
+				)
+					return;
 				// @delivery-surface: index:settle-late-auxiliary
 				return {
 					entries: [

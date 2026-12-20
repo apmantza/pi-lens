@@ -539,6 +539,105 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 		},
 	);
 
+	it.each([
+		["lens-toggle", "pi-lens disabled for this session."],
+		["lens-context-toggle", "pi-lens context injection disabled"],
+	])(
+		"settlement: /%s during the settle wait delivers no late-auxiliary entry and stops probing",
+		async (command, notice) => {
+			const { markPendingAuxiliaryCoverage, resetPendingAuxiliaryCoverage } =
+				await import("../../clients/lsp/pending-aux-coverage.js");
+			const { installLspServiceDouble } =
+				await import("../support/lsp-service-seam.js");
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: projectDir(`writer-settlement-toggle-${command}`),
+				startupMode: "quick",
+				captureUi: true,
+				inlineFactory: async () => (await import("../../index.js")).default,
+				responses: [
+					fauxAssistantMessage("only answer"),
+					fauxAssistantMessage("unexpected continuation"),
+				],
+			});
+			const file = `${handle.cwd}/slow.py`;
+			fs.writeFileSync(file, "value = 1\n");
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 2000);
+			let probes = 0;
+			let enteredSettleProbe!: () => void;
+			const settleProbeEntered = new Promise<void>((resolve) => {
+				enteredSettleProbe = resolve;
+			});
+			let releaseSettleProbe!: () => void;
+			const settleProbeGate = new Promise<void>((resolve) => {
+				releaseSettleProbe = resolve;
+			});
+			await installLspServiceDouble({
+				readCachedDiagnosticsForServers: async () => {
+					probes += 1;
+					if (probes === 2) {
+						enteredSettleProbe();
+						await settleProbeGate;
+					}
+					return new Map([
+						[
+							"opengrep",
+							probes <= 2
+								? { diags: [], answerRecoveryOwed: false }
+								: {
+										diags: [
+											{
+												range: {
+													start: { line: 0, character: 0 },
+													end: { line: 0, character: 4 },
+												},
+												message: "TOGGLE_SETTLE_FINDING_6420",
+												severity: 2,
+												code: "rule-x",
+												source: "opengrep",
+											},
+										],
+										publishedAt: Date.now(),
+										answerRecoveryOwed: false,
+									},
+						],
+					]);
+				},
+			});
+			try {
+				const prompt = handle.prompt("finish the task");
+				await settleProbeEntered;
+				// The host's command path: interactive submit calls session.prompt
+				// with streamingBehavior while a run (here its settle wait) is active.
+				await handle.session.prompt(`/${command}`, {
+					streamingBehavior: "steer",
+				});
+				expect(
+					handle.notifications.map((entry) => entry.message).join("\n"),
+				).toContain(notice);
+				releaseSettleProbe();
+				await prompt;
+				expect(probes).toBe(2);
+				expect(handle.requests).toHaveLength(1);
+				expect(JSON.stringify(handle.requests)).not.toContain(
+					"TOGGLE_SETTLE_FINDING_6420",
+				);
+				const entries = handle.session.sessionManager
+					.getEntries()
+					.filter(
+						(e) =>
+							e.type === "custom_message" &&
+							e.customType === "late-auxiliary-findings",
+					);
+				expect(entries).toHaveLength(0);
+			} finally {
+				resetPendingAuxiliaryCoverage();
+			}
+		},
+	);
+
 	it("settlement: a failed provider run adds no finding entry or continuation", async () => {
 		const { markPendingAuxiliaryCoverage, resetPendingAuxiliaryCoverage } =
 			await import("../../clients/lsp/pending-aux-coverage.js");

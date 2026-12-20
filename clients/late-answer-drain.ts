@@ -198,18 +198,24 @@ export async function collectSettledLateAnswers(args: {
 	sessionId: string;
 	signal: AbortSignal | undefined;
 	isCurrent: () => boolean;
+	/** The live delivery switches; a toggle off during the wait stops probing and delivery. */
+	isDeliveryEnabled?: () => boolean;
 }): Promise<string | undefined> {
 	const started = Date.now();
 	const deadline = started + LATE_AUX_SETTLE_BOUND_MS;
+	const deliveryEnabled = () => args.isDeliveryEnabled?.() !== false;
+	if (!deliveryEnabled()) return undefined;
 	let waiting = drainPendingAuxiliaryCoverageAtSettle();
 	const parts: string[] = [];
 	const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
 	if (waiting.length === 0) return undefined;
 	const service = getLSPService();
 	while (waiting.length > 0) {
+		if (!deliveryEnabled()) return undefined;
 		const next: PendingAuxCoverageEntry[] = [];
 		// One LSP service owns these reads and recovery sends; preserve their order.
 		for (const [index, pair] of waiting.entries()) {
+			if (!deliveryEnabled()) return undefined;
 			if (Date.now() >= deadline) {
 				next.push(...waiting.slice(index));
 				break;
@@ -231,6 +237,7 @@ export async function collectSettledLateAnswers(args: {
 			} catch {
 				// none: the failed probe retains the pair for the bound coverage-gap record.
 			}
+			if (!deliveryEnabled()) return undefined;
 			if (!args.isCurrent() || args.signal?.aborted) return undefined;
 			const entry = probe?.get(pair.serverId);
 			lastUnattributed.set(pair, entry?.unattributed === true);
@@ -257,6 +264,7 @@ export async function collectSettledLateAnswers(args: {
 						hook: "agent_before_settle",
 					});
 				}
+				if (!deliveryEnabled()) return undefined;
 				next.push(pair);
 				continue;
 			}
@@ -288,6 +296,7 @@ export async function collectSettledLateAnswers(args: {
 			}
 		}
 		waiting = next;
+		if (!deliveryEnabled()) return undefined;
 		if (waiting.length === 0 || Date.now() >= deadline) break;
 		const slept = await settlePollDelay(
 			Math.min(250, deadline - Date.now()),
@@ -296,6 +305,7 @@ export async function collectSettledLateAnswers(args: {
 		// none: cancellation of the poll is the normal aborted-run transition.
 		if (!slept) return undefined;
 	}
+	if (!deliveryEnabled()) return undefined;
 	if (!args.isCurrent() || args.signal?.aborted) return undefined;
 	for (const pair of waiting) {
 		const reason = lastUnattributed.get(pair)
