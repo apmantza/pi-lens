@@ -15,6 +15,10 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setPlatform } from "../support/platform-stub.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
 
 type SpawnFn = (...args: unknown[]) => unknown;
 let fakeSpawn: SpawnFn = () => makeFakeChild({ stdout: "" });
@@ -197,6 +201,35 @@ describe("queryProcessTable", () => {
 		expect(spawned).toHaveLength(1);
 		expect(spawned[0]?.unref).toHaveBeenCalled();
 		expect(spawned[0]?.stdout.unref).toHaveBeenCalled();
+	});
+
+	it("answers unavailable when the waiter bound overflows", async () => {
+		setPlatform("linux");
+		resetDegradationLedger();
+		fakeSpawn = () => makeFakeChild({ stdout: "111 node a.js\n" });
+		const requests = Array.from({ length: 4_097 }, () =>
+			queryProcessTable(
+				{ fields: ["pid", "command"] },
+				{ timeoutMs: 2_000, purpose: "signal" },
+			),
+		);
+		const results = await Promise.all(requests);
+		const overflow = results[4_096];
+		expect(overflow).toMatchObject({
+			status: "unavailable",
+			rows: [],
+			complete: false,
+		});
+		expect(results[0]?.status).toBe("ok");
+		expect(spawnCalls).toHaveLength(1);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "process-snapshot-cap-reached",
+			),
+		).toMatchObject({
+			count: 1,
+			latestReasons: [{ subject: "waiters" }],
+		});
 	});
 
 	it("hands a timed-out child to the caller's own terminator", async () => {
