@@ -70,9 +70,12 @@ export const CELLS = [
  * cell by cell with one.
  * 19 (#6247 S5) judges a zero-refresh pull server from its declared
  * DIAGNOSTIC_REFRESH deviation, so a schema-18 inconclusive cell is never
- * compared with a judged one.
+ * compared with a judged one. 20 (#6247 S6) reads a server whose row declares
+ * it publishes no diagnostics, and whose capture agrees (initialize
+ * capabilities present, no publish), as n/a on the diagnostic rules, so a
+ * schema-19 inconclusive cell is never compared with an unexercisable one.
  */
-export const MATRIX_SCHEMA = 19;
+export const MATRIX_SCHEMA = 20;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -1420,12 +1423,73 @@ function stepAnswers(w, windows, publishes) {
 	);
 }
 
+const PUSH_DIAGNOSTIC_RULES = new Set([
+	"PUBLISH_VERSION",
+	"REPUBLISH_ON_CHANGE",
+	"FIRST_PUBLISH",
+	"STALE_AFTER_BURST",
+	"RESEND_IDENTICAL_ANSWERED",
+	"SAVE_CHANGES_ANSWER",
+	"SAVE_AFTER_CHANGE_ORDER",
+	"MIDWRITE_RECOVERY",
+]);
+
+/** Whether a server-row declaration is a complete, measured no-diagnostics fact. */
+function declaresNoDiagnostics(declared) {
+	if (!isRecord(declared)) return false;
+	if (!PUSH_DIAGNOSTIC_RULES.has(declared.rule)) return false;
+	if (typeof declared.observed !== "string" || !declared.observed.trim())
+		return false;
+	const measured = declared.measuredIn;
+	return (
+		isRecord(measured) &&
+		typeof measured.probe === "string" &&
+		measured.probe !== "pending" &&
+		typeof measured.server === "string" &&
+		Boolean(measured.server.trim()) &&
+		typeof measured.asOf === "string" &&
+		Boolean(measured.asOf.trim()) &&
+		typeof measured.evidence === "string" &&
+		Boolean(measured.evidence.trim())
+	);
+}
+
+/**
+ * The diagnostics prerequisite (#6247 S6): a server whose row declares it
+ * publishes no diagnostics, and whose capture agrees (initialize capabilities
+ * present, no publish anywhere), has no diagnostics route to exercise, so a
+ * diagnostics rule reads `n/a`. An undeclared server stays `inconclusive`: push
+ * diagnostics need no capability, so a silent capture alone cannot prove the
+ * server never offers them. A server that published anywhere still offers
+ * diagnostics even when this document's windows hold none (ocaml-lsp's late
+ * publish), and a log without an initialize reply stays inconclusive.
+ */
+function diagnosticsPrerequisite(capabilities, rows, declared) {
+	if (!declaresNoDiagnostics(declared)) return undefined;
+	if (!isRecord(capabilities)) return undefined;
+	if (rows.some((row) => row.dir === "recv" && row.method === PUBLISH))
+		return undefined;
+	return {
+		cell: "n/a",
+		raw: {
+			reason: "no diagnostics provider",
+			diagnosticProvider: capabilities.diagnosticProvider ?? null,
+		},
+	};
+}
+
 /**
  * Push rules are `n/a` for a server that pulls and published nothing. Only a
  * classifier that consumes pull answers admits a pure pull server past this
  * prerequisite (#6247 S3 B4); publish-only rules stay `n/a`.
  */
-function pushPrerequisite(windows, rows, capabilities, consumesPulls = false) {
+function pushPrerequisite(
+	windows,
+	rows,
+	capabilities,
+	consumesPulls = false,
+	noDiagnostics,
+) {
 	const publishes = windows.reduce((n, w) => n + w.publishes.length, 0);
 	if (publishes > 0) return undefined;
 	if (isPullServer(capabilities, rows)) {
@@ -1433,6 +1497,8 @@ function pushPrerequisite(windows, rows, capabilities, consumesPulls = false) {
 			return undefined;
 		return { cell: "n/a", raw: { reason: "pull server, no publish" } };
 	}
+	const none = diagnosticsPrerequisite(capabilities, rows, noDiagnostics);
+	if (none) return none;
 	return {
 		cell: "inconclusive",
 		raw: { reason: "no publish for the document", sends: windows.length },
@@ -1455,9 +1521,18 @@ function pushPrerequisite(windows, rows, capabilities, consumesPulls = false) {
  * whose window is empty is FIRST_PUBLISH's or REPUBLISH_ON_CHANGE's question,
  * not this rule's.
  */
-export function classifyPublishVersion(rows, { uri, capabilities }) {
+export function classifyPublishVersion(
+	rows,
+	{ uri, capabilities, noDiagnostics },
+) {
 	const windows = sendWindows(rows, uri);
-	const missing = pushPrerequisite(windows, rows, capabilities);
+	const missing = pushPrerequisite(
+		windows,
+		rows,
+		capabilities,
+		false,
+		noDiagnostics,
+	);
 	if (missing) return missing;
 	const publishes = windows.flatMap((w) => w.publishes);
 	const versioned = publishes.filter((p) => p.version !== null).length;
@@ -1530,10 +1605,23 @@ export function classifyPublishVersion(rows, { uri, capabilities }) {
 // change but gives no deadline; an unconfirmed bounded silence stays unknown.
 export function classifyRepublishOnChange(
 	rows,
-	{ uri, capabilities, cleanVersion, cleanAgainVersion, resendVersion },
+	{
+		uri,
+		capabilities,
+		cleanVersion,
+		cleanAgainVersion,
+		resendVersion,
+		noDiagnostics,
+	},
 ) {
 	const windows = sendWindows(rows, uri);
-	const missing = pushPrerequisite(windows, rows, capabilities, true);
+	const missing = pushPrerequisite(
+		windows,
+		rows,
+		capabilities,
+		true,
+		noDiagnostics,
+	);
 	if (missing) return missing;
 	// The re-send and every send after it (#6279 slice 2: the save, the burst
 	// and the save-order change) are other rules' questions.
@@ -1650,10 +1738,16 @@ export function classifyRepublishOnChange(
  */
 export function classifyResendIdentical(
 	rows,
-	{ uri, capabilities, resendVersion },
+	{ uri, capabilities, resendVersion, noDiagnostics },
 ) {
 	const windows = sendWindows(rows, uri);
-	const missing = pushPrerequisite(windows, rows, capabilities, true);
+	const missing = pushPrerequisite(
+		windows,
+		rows,
+		capabilities,
+		true,
+		noDiagnostics,
+	);
 	if (missing) return missing;
 	const at = windows.findIndex((w) => w.version === resendVersion);
 	if (at < 0)
@@ -1735,10 +1829,16 @@ const seedAgainVersion = (resendVersion) =>
  */
 export function classifyFirstPublish(
 	rows,
-	{ uri, capabilities, resendVersion },
+	{ uri, capabilities, resendVersion, noDiagnostics },
 ) {
 	const windows = sendWindows(rows, uri);
-	const missing = pushPrerequisite(windows, rows, capabilities);
+	const missing = pushPrerequisite(
+		windows,
+		rows,
+		capabilities,
+		false,
+		noDiagnostics,
+	);
 	if (missing) return missing;
 	const open = windows.find((w) => w.method === "textDocument/didOpen");
 	const publishes = windows.flatMap((w) => w.publishes);
@@ -1872,10 +1972,16 @@ function fenceHolds(rows, w, uri, isStale) {
  */
 export function classifyStaleAfterBurst(
 	rows,
-	{ uri, capabilities, burst, cleanVersion, resendVersion },
+	{ uri, capabilities, burst, cleanVersion, resendVersion, noDiagnostics },
 ) {
 	const windows = sendWindows(rows, uri);
-	const missing = pushPrerequisite(windows, rows, capabilities, true);
+	const missing = pushPrerequisite(
+		windows,
+		rows,
+		capabilities,
+		true,
+		noDiagnostics,
+	);
 	if (missing) return missing;
 	if (!burst)
 		return {
@@ -2030,10 +2136,16 @@ export function classifyStaleAfterBurst(
  */
 export function classifySaveChangesAnswer(
 	rows,
-	{ uri, capabilities, resendVersion },
+	{ uri, capabilities, resendVersion, noDiagnostics },
 ) {
 	const windows = sendWindows(rows, uri);
-	const missing = pushPrerequisite(windows, rows, capabilities, true);
+	const missing = pushPrerequisite(
+		windows,
+		rows,
+		capabilities,
+		true,
+		noDiagnostics,
+	);
 	if (missing) return missing;
 	const at = windows.findIndex((w) => w.method === DID_SAVE);
 	if (at < 0)
@@ -2183,10 +2295,16 @@ export function classifySaveChangesAnswer(
  */
 export function classifySaveAfterChangeOrder(
 	rows,
-	{ uri, capabilities, saveOrderVersion, resendVersion },
+	{ uri, capabilities, saveOrderVersion, resendVersion, noDiagnostics },
 ) {
 	const windows = sendWindows(rows, uri);
-	const missing = pushPrerequisite(windows, rows, capabilities);
+	const missing = pushPrerequisite(
+		windows,
+		rows,
+		capabilities,
+		false,
+		noDiagnostics,
+	);
 	if (missing) return missing;
 	const sync = syncKind(capabilities);
 	if (saveKind(capabilities) === "none")
@@ -3796,12 +3914,14 @@ export function artifactRows(rows, uri, also = []) {
  */
 export function classifyMidwriteRecovery(
 	rows,
-	{ uri, cleanVersion, capabilities },
+	{ uri, cleanVersion, capabilities, noDiagnostics },
 ) {
 	if (isPullServer(capabilities, rows))
 		return { cell: "n/a", raw: { reason: "pull server" } };
 	if (cleanVersion === undefined)
 		return { cell: "n/a", raw: { reason: "no clean step in sequence" } };
+	const none = diagnosticsPrerequisite(capabilities, rows, noDiagnostics);
+	if (none) return none;
 	const windows = sendWindows(rows, uri);
 	const publishes = windows.flatMap((w) => w.publishes);
 	const openW = windows.find((w) => w.method === "textDocument/didOpen");
@@ -6484,6 +6604,7 @@ function probeContext(input) {
 		watchedUri,
 		watchedControlUri,
 		clientUri,
+		noDiagnostics,
 	} = input;
 	return {
 		uri,
@@ -6497,6 +6618,7 @@ function probeContext(input) {
 		watchedUri,
 		watchedControlUri,
 		clientUri,
+		noDiagnostics,
 	};
 }
 

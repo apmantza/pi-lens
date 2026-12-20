@@ -686,6 +686,7 @@ export function serverRuleRows(
 		watchedUri?: string;
 		watchedControlUri?: string;
 		clientUri?: string;
+		noDiagnostics?: unknown;
 		deviationFor?: (ruleId: string) => unknown;
 	},
 ): Record<string, RuleRow>;

@@ -606,6 +606,20 @@ export const CMakeServer: LSPServerInfo = launchedServer({
 	executesProjectCode: true,
 	idleEviction: "unmeasured",
 	role: "language",
+	deviations: {
+		noDiagnostics: {
+			rule: "REPUBLISH_ON_CHANGE",
+			observed:
+				"cmake-language-server 0.1.11 announces no diagnostics provider and publishes no textDocument/publishDiagnostics",
+			measuredIn: {
+				probe: "republish-on-change",
+				server: "cmake-language-server 0.1.11",
+				asOf: "2026-12-20",
+				evidence:
+					"tool-smoke run 50619295900 (94bcecb791, schema 18): cmake.jsonl INITIALIZE_RAW.raw.diagnosticProvider: null and 0 textDocument/publishDiagnostics rows",
+			},
+		},
+	},
 	name: "CMake Language Server",
 	// CMake's canonical project file has no .cmake suffix. The configured-server
 	// matcher supports exact basenames as well as extensions.

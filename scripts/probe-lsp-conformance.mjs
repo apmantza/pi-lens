@@ -228,7 +228,7 @@ const { isAuxiliary } = await imp("dist/clients/lsp/server-traits.js");
 const { setLspWireTap } = await imp("dist/clients/lsp/client.js");
 const { wireSummaryFor } = await imp("dist/clients/lsp/wire-observability.js");
 const { getLanguageId } = await imp("dist/clients/lsp/language.js");
-const { SPEC_RULES, deviationFor } = await imp(
+const { SPEC_RULES, deviationFor, noDiagnosticsDeclarationFor } = await imp(
 	"dist/clients/lsp/spec-contract.js",
 );
 const { SERVER_DIAGNOSTIC_STRATEGIES } = await imp(
@@ -397,6 +397,7 @@ async function visit(fx) {
 			serverRuleRows(rules, {
 				interrupted: entry.client !== undefined ? interrupted : undefined,
 				exitedAt: entry.exitedAt,
+				noDiagnostics: noDiagnosticsDeclarationFor(entry.info),
 				deviationFor: (id) => deviationFor(entry.info, id),
 			}),
 		...(entry.capabilities ? { capabilities: entry.capabilities } : {}),
@@ -997,6 +998,7 @@ async function probeFixture(fx, entry, bound) {
 			watchedUri,
 			watchedControlUri,
 			clientUri,
+			noDiagnostics: noDiagnosticsDeclarationFor(entry.info),
 			deviationFor: (id) => deviationFor(entry.info, id),
 		};
 		entry.rows = serverRuleRows(rules, input);
