@@ -437,10 +437,6 @@ const lspSpawnHeavyInclude = [
 	"tests/tools/diagnostics-route-switch-matrix-cols-6.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix-cols-7.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix.test.ts",
-	// #6418: the denied-auxiliary witness over real stdio fake-server children
-	// (JSON primary and Opengrep shim), the same #1022/#2332 contention class
-	// as its lane siblings.
-	"tests/tools/lsp-diagnostics-config-disabled-6418.test.ts",
 	// #5123: launches the fake server THROUGH the production built-in
 	// `GroovyServer` (a PATH shim) and waits on a real initialize handshake plus
 	// a push round or a push-budget timeout per case -- the same #1022/#2332
@@ -463,6 +459,10 @@ const lspSpawnHeavyInclude = [
 	// #5258: the production lsp_diagnostics handler and LSPService over a real
 	// stdio fake-server child whose warning the severity filter drops.
 	"tests/tools/lsp-diagnostics-classify-5258.test.ts",
+	// #6418: the denied-auxiliary witness over real stdio fake-server children
+	// (JSON primary and Opengrep shim), the same #1022/#2332 contention class
+	// as its lane siblings.
+	"tests/tools/lsp-diagnostics-config-disabled-6418.test.ts",
 	// #4320: the production LSPService and the workspace-diagnostics cache over a
 	// real stdio fake-server child configured as a project custom server; waits on
 	// a real handshake and two diagnostics rounds like its lane siblings.
