@@ -34,6 +34,7 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
+import { untilAborted } from "./deadline-utils.js";
 import { logLatency } from "./latency-logger.js";
 import { getProcessSingleton } from "./process-singletons.js";
 import {
@@ -152,8 +153,6 @@ interface Waiter {
 	resolve: (result: ProcessTableResult) => void;
 	done: boolean;
 	timer?: NodeJS.Timeout | undefined;
-	signal?: AbortSignal | undefined;
-	abortListener?: (() => void) | undefined;
 }
 
 interface SnapshotFlight {
@@ -348,9 +347,6 @@ function settleWaiter(waiter: Waiter, result: ProcessTableResult): void {
 	if (waiter.done) return;
 	waiter.done = true;
 	if (waiter.timer) clearTimeout(waiter.timer);
-	if (waiter.signal && waiter.abortListener) {
-		waiter.signal.removeEventListener("abort", waiter.abortListener);
-	}
 	waiter.resolve(result);
 }
 
@@ -381,14 +377,6 @@ function attachWaiterToFlight(
 			});
 		}, waiter.timeoutMs);
 		waiter.timer.unref?.();
-	}
-	if (waiter.signal) {
-		const listener = () => {
-			settleWaiter(waiter, unavailableResult(state.generation));
-		};
-		waiter.abortListener = listener;
-		if (waiter.signal.aborted) listener();
-		else waiter.signal.addEventListener("abort", listener, { once: true });
 	}
 }
 
@@ -439,7 +427,7 @@ function acquireSnapshot(
 			state.snapshot = null;
 	}
 
-	return new Promise((resolve) => {
+	const work = new Promise<ProcessTableResult>((resolve) => {
 		const waiter: Waiter = {
 			fields,
 			excludeSelfPid: request.excludeSelfPid === true,
@@ -450,12 +438,7 @@ function acquireSnapshot(
 			observedAfter,
 			resolve,
 			done: false,
-			signal: options.signal,
 		};
-		if (options.signal?.aborted) {
-			settleWaiter(waiter, unavailableResult(state.generation));
-			return;
-		}
 		const flight = state.flight;
 		const compatible =
 			flight !== null &&
@@ -483,6 +466,11 @@ function acquireSnapshot(
 			});
 		}
 	});
+	return untilAborted(
+		work,
+		options.signal,
+		unavailableResult(state.generation),
+	);
 }
 
 function flushPending(state: SnapshotSchedulerState): void {

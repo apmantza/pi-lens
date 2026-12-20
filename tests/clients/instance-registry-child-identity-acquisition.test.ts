@@ -132,16 +132,21 @@ describe("#6358 child identity acquisition", () => {
 
 	it("never serves a child from an acquisition that began before it spawned", async () => {
 		let releaseFirst: (() => void) | undefined;
-		h.handler = (() => {
-			const first = makeChild(row(601, "start-601"), true);
-			releaseFirst = first.close;
-			h.handler = () => makeChild(row(602, "start-602"), false);
-			queueMicrotask(() => {
-				// second call happens after the first query was launched
-				setTimeout(() => {}, 0);
-			});
-			return first;
-		}) as SpawnHandler;
+		let firstSpawnedResolve: (() => void) | undefined;
+		const firstSpawned = new Promise<void>((resolve) => {
+			firstSpawnedResolve = resolve;
+		});
+		let spawnCount = 0;
+		h.handler = () => {
+			spawnCount += 1;
+			if (spawnCount === 1) {
+				const first = makeChild(row(601, "start-601"), true);
+				releaseFirst = first.close;
+				firstSpawnedResolve?.();
+				return first;
+			}
+			return makeChild(row(602, "start-602"), false);
+		};
 
 		const first = recordLspChild({
 			pid: 601,
@@ -149,16 +154,14 @@ describe("#6358 child identity acquisition", () => {
 			command: "node",
 			spawnedAtMs: Date.now() - 10,
 		});
-		// wait for the microtask batch to launch the first acquisition
-		await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		await firstSpawned;
 		const second = recordLspChild({
 			pid: 602,
 			serverId: "s",
 			command: "node",
 			spawnedAtMs: Date.now() + 1,
 		});
-		await new Promise<void>((resolve) => setTimeout(resolve, 0));
-		expect(releaseFirst).toBeDefined();
+		await Promise.resolve();
 		releaseFirst?.();
 		await Promise.all([first, second]);
 		await _settleRegistryMutationsForTests();
