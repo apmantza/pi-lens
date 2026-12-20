@@ -78,6 +78,7 @@ import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import type { LspServerTraitDeclaration } from "../../clients/lsp/server-traits.js";
 import {
 	deviationFor,
+	noDiagnosticsDeclarationFor,
 	RULE_IDS,
 	ruleProbeKey,
 	type ServerDeviations,
@@ -1353,6 +1354,32 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			expect(deviation.measuredIn.evidence, server.id).toMatch(/50619295900/);
 			expect(deviation.observed, server.id).toMatch(/refresh/);
 		}
+	});
+
+	it("declares the measured no-diagnostics prerequisite on cmake only", () => {
+		assertNonEmptyScan(
+			"LSP servers checked for a no-diagnostics declaration",
+			LSP_SERVERS.length,
+			30,
+		);
+		const declared = LSP_SERVERS.filter(
+			(server) => noDiagnosticsDeclarationFor(server) !== undefined,
+		)
+			.map((server) => server.id)
+			.sort();
+		expect(declared).toEqual(["cmake"]);
+		const declaration = noDiagnosticsDeclarationFor(
+			LSP_SERVERS.find((server) => server.id === "cmake"),
+		);
+		expect(declaration).toBeDefined();
+		expect(declaration?.rule).toBe("REPUBLISH_ON_CHANGE");
+		expect(declaration?.measuredIn.probe).toBe(
+			ruleProbeKey("REPUBLISH_ON_CHANGE"),
+		);
+		expect(declaration?.measuredIn.probe).not.toBe("pending");
+		expect(declaration?.measuredIn.asOf).toBe("2026-12-20");
+		expect(declaration?.measuredIn.evidence).toMatch(/50619295900/);
+		expect(declaration?.observed).toMatch(/diagnostics/i);
 	});
 
 	it("files a declared deviation beside its own rule only", () => {
@@ -6637,15 +6664,20 @@ describe("the diagnostics prerequisite over the night capture (#6247 S6)", () =>
 		"SAVE_AFTER_CHANGE_ORDER",
 	] as const;
 
-	it("reads cmake's diagnostic cells as n/a from its initialize capabilities, leaving its other cells", () => {
+	it("reads cmake's diagnostic cells as n/a from its declared prerequisite, leaving its other cells", () => {
 		const rows = wire("cmake-0.1.11-50619295900");
 		const initialize = classifyInitializeRaw(rows);
 		expect(initialize.raw).toMatchObject({ diagnosticProvider: null });
 		expect(rows.some((r) => r.method === PUBLISH_METHOD)).toBe(false);
+		const noDiagnostics = noDiagnosticsDeclarationFor(
+			LSP_SERVERS.find((server) => server.id === "cmake"),
+		);
+		expect(noDiagnostics).toBeDefined();
 		const result = serverRuleRows(rules, {
 			rows,
 			uri: opened(rows),
 			...withCleanSequence(),
+			noDiagnostics,
 		});
 		for (const id of diagnosticRules)
 			expect(result[id], id).toMatchObject({
@@ -6657,6 +6689,83 @@ describe("the diagnostics prerequisite over the night capture (#6247 S6)", () =>
 			});
 		expect(result.INITIALIZE_RAW.cell).toBe("yes");
 		expect(result.POSITION_ENCODING.cell).toBe("yes");
+	});
+
+	it("keeps an undeclared push server with no publish on the document inconclusive", () => {
+		const rows = wire("cmake-0.1.11-50619295900");
+		expect(classifyInitializeRaw(rows).raw).toMatchObject({
+			diagnosticProvider: null,
+		});
+		expect(rows.some((r) => r.method === PUBLISH_METHOD)).toBe(false);
+		const result = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withCleanSequence(),
+		});
+		for (const id of diagnosticRules)
+			expect(result[id], id).toMatchObject({ cell: "inconclusive" });
+		expect(result.PUBLISH_VERSION.raw).toMatchObject({
+			reason: "no publish for the document",
+		});
+	});
+
+	it("refuses a malformed or wrong-rule no-diagnostics declaration", () => {
+		const rows = wire("cmake-0.1.11-50619295900");
+		const valid = noDiagnosticsDeclarationFor(
+			LSP_SERVERS.find((server) => server.id === "cmake"),
+		);
+		expect(valid).toBeDefined();
+		const declarations = [
+			{},
+			{ ...valid, rule: "DIAGNOSTIC_REFRESH" },
+			{ ...valid, observed: "" },
+			{
+				...valid,
+				measuredIn: { ...valid?.measuredIn, evidence: "" },
+			},
+		];
+		for (const noDiagnostics of declarations) {
+			const result = serverRuleRows(rules, {
+				rows,
+				uri: opened(rows),
+				...withCleanSequence(),
+				noDiagnostics,
+			});
+			for (const id of diagnosticRules)
+				expect(result[id], id).toMatchObject({ cell: "inconclusive" });
+		}
+	});
+
+	it("keeps a declared server inconclusive when the capture disagrees", () => {
+		const noDiagnostics = noDiagnosticsDeclarationFor(
+			LSP_SERVERS.find((server) => server.id === "cmake"),
+		);
+		expect(noDiagnostics).toBeDefined();
+		const published = wire("ocaml-1.21.0-50619295900");
+		const withPublish = serverRuleRows(rules, {
+			rows: published,
+			uri: opened(published),
+			...withCleanSequence(),
+			noDiagnostics,
+		});
+		for (const id of diagnosticRules)
+			expect(withPublish[id], id).toMatchObject({ cell: "inconclusive" });
+		const noReply = wire("cmake-0.1.11-50619295900").filter(
+			(row) => !(row.dir === "recv" && row.id === 0),
+		);
+		expect(classifyInitializeRaw(noReply).raw).toMatchObject({
+			reason: "no initialize reply",
+		});
+		const withoutInitialize = serverRuleRows(rules, {
+			rows: noReply,
+			uri: opened(noReply),
+			...withCleanSequence(),
+			noDiagnostics,
+		});
+		for (const id of diagnosticRules)
+			expect(withoutInitialize[id], id).toMatchObject({
+				cell: "inconclusive",
+			});
 	});
 
 	it("keeps a server that published diagnostics in the capture unconcluded on the document", () => {

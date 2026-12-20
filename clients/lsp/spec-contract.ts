@@ -842,9 +842,24 @@ export interface Deviation<R extends RuleId = RuleId> {
 	};
 }
 
+/**
+ * #6247 S6: a measured declaration that a server publishes no diagnostics at
+ * all. `rule` names the push-diagnostics rule whose prerequisite the server
+ * lacks; `measuredIn` carries the capture. Read through
+ * `noDiagnosticsDeclarationFor`, beside the per-rule deviations.
+ */
+export type NoDiagnosticsDeclaration = Deviation<RuleId>;
+
 /** A server's deviations, keyed by the rule each one departs from. */
 export type ServerDeviations = {
 	readonly [R in RuleId]?: Deviation<R>;
+} & {
+	/**
+	 * #6247 S6: the measured declaration that this server publishes no
+	 * diagnostics, so the conformance matrix's push-diagnostics cells can
+	 * read `n/a` while the capture agrees (capabilities present, no publish).
+	 */
+	readonly noDiagnostics?: NoDiagnosticsDeclaration;
 };
 
 /** Anything that may declare deviations: a server definition. */
@@ -860,5 +875,16 @@ export function deviationFor<R extends RuleId>(
 	server: DeviationBearer | undefined,
 	rule: R,
 ): Deviation<R> | undefined {
-	return server?.deviations?.[rule];
+	return server?.deviations?.[rule] as Deviation<R> | undefined;
+}
+
+/**
+ * The one read path for a server's no-diagnostics declaration (#6247 S6).
+ * `undefined` means the server declares nothing, so a silent capture stays
+ * `inconclusive`, never `n/a`.
+ */
+export function noDiagnosticsDeclarationFor(
+	server: DeviationBearer | undefined,
+): NoDiagnosticsDeclaration | undefined {
+	return server?.deviations?.noDiagnostics;
 }

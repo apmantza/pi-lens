@@ -3,4 +3,4 @@ section: Fixed
 audience: internal
 ---
 
-- Read a server with no diagnostics provider and no diagnostics on the wire as `n/a` on the conformance matrix's diagnostic rules, so cmake's eight unexercisable cells leave `inconclusive`. (refs #6247)
+- Read a conformance matrix diagnostic cell as `n/a` only when the server row declares it publishes no diagnostics and the capture agrees; cmake's eight unexercisable cells read `n/a` while an undeclared silent server stays `inconclusive`. (refs #6247)
