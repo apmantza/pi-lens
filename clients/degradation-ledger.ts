@@ -1912,6 +1912,13 @@ export type DegradationKind =
 	 */
 	| "persist-worker-message-contained"
 	/**
+	 * `pi-host-unsupported`: #6362: pi-lens loaded on a pi host below the
+	 * 1.5.0 floor; the recorded reason names the supported floor and the host
+	 * release string found. Emitted once per process through the host-SDK
+	 * `VERSION` lookup.
+	 */
+	| "pi-host-unsupported"
+	/**
 	 * `pid-liveness-unprobeable`: `realIsPidAlive` (`clients/pid-liveness.ts`) read a `process.kill(pid, 0)`
 	 * error that is neither ESRCH (dead) nor EPERM (alive, not signalable) as
 	 * alive: a pid Node refuses to signal at all, such as one above 2^31-1
