@@ -14,6 +14,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getEventListeners } from "node:events";
 import { setPlatform } from "../support/platform-stub.js";
 import {
 	getDegradationSummary,
@@ -494,16 +495,18 @@ describe("shared snapshot review regressions", () => {
 	it("aborts a pending waiter without launching a scanner", async () => {
 		setPlatform("linux");
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const controller = new AbortController();
-		const remove = vi.spyOn(controller.signal, "removeEventListener");
+
 		const work = queryProcessTable(
 			{ fields: ["pid"] },
 			{ timeoutMs: 2000, signal: controller.signal },
 		);
 		controller.abort();
+		expect(vi.getTimerCount()).toBe(0);
 		expect((await work).status).toBe("unavailable");
 		expect(spawnCalls).toHaveLength(0);
-		expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+		expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
 		const { flushLatencyLog, getLatencyLogPath } =
 			await import("../../clients/latency-logger.js");
 		const { readNdjsonRows } = await import("../support/ndjson-rows.js");
@@ -565,7 +568,7 @@ describe("shared snapshot review regressions", () => {
 			);
 			await Promise.resolve();
 			const controller = new AbortController();
-			const remove = vi.spyOn(controller.signal, "removeEventListener");
+
 			const leaving = Array.from({ length: 4095 }, () =>
 				queryProcessTable(
 					{ fields: ["pid"] },
@@ -585,7 +588,7 @@ describe("shared snapshot review regressions", () => {
 			child?.finish();
 			await first;
 			expect((await replacement).status).toBe("ok");
-			expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+			expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
 		},
 	);
 
