@@ -57,13 +57,18 @@ reviews:
   # Per-path instructions point CodeRabbit at the repo contract instead of
   # restating it here. Path globs and instruction limits:
   # https://docs.coderabbit.ai/reference/configuration
+  # Source rule for the **/* findings rule below: docs/pi-lens-reviewer.md
+  # "Findings and verdict" (#6407).
   path_instructions:
     - path: "**/*"
       instructions: >-
         Check the change against the "Recurring defect shapes" catalog in
         docs/defect-shapes.md and the invariants in docs/invariants/ (knowledge
         files, see knowledge_base below). Report only findings that a code path
-        or test can demonstrate; do not comment on style that the lint gates
+        or test can demonstrate; report a race, interleaving or timing finding
+        only with the production caller sequence that triggers it, otherwise
+        prefix it "Hypothesis:"; on a re-review, report only lines changed since
+        your previous review; do not comment on style that the lint gates
         enforce.
     - path: ".github/workflows/**"
       instructions: >-
