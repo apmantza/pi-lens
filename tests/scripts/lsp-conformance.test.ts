@@ -9680,28 +9680,67 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 	});
 
 	it("R13 bounds request and malformed artifacts and fails a truncated capture closed", () => {
-		const request = (i: number): WireRow => ({
+		const request = (i: number, extra: Partial<WireRow> = {}): WireRow => ({
 			t: i,
 			dir: "recv",
 			kind: "request",
 			envelope: "request",
 			id: 1000 + i,
 			method: "custom/unrelated",
+			...extra,
 		});
-		const malformedRow = (i: number): WireRow => ({
+		const malformedRow = (
+			i: number,
+			extra: Partial<WireRow> = {},
+		): WireRow => ({
 			t: i,
 			dir: "recv",
 			kind: "notification",
 			envelope: "malformed",
 			method: "custom/bad",
+			...extra,
 		});
-		for (const [kind, filler] of [
-			["request", request],
-			["malformed", malformedRow],
-		] as const) {
+		const variants: Array<
+			readonly [string, "request" | "malformed", (i: number) => WireRow]
+		> = [
+			["request", "request", (i) => request(i)],
+			["malformed", "malformed", (i) => malformedRow(i)],
+			[
+				"request with the probed URI",
+				"request",
+				(i) => request(i, { uri: DOC }),
+			],
+			[
+				"request with a recognized method",
+				"request",
+				(i) => request(i, { method: "window/showMessage" }),
+			],
+			[
+				"malformed with the probed URI",
+				"malformed",
+				(i) => malformedRow(i, { uri: DOC }),
+			],
+			[
+				"malformed with a recognized method",
+				"malformed",
+				(i) => malformedRow(i, { method: "window/showMessage" }),
+			],
+			[
+				"malformed with registrations",
+				"malformed",
+				(i) =>
+					malformedRow(i, {
+						registrations: [{ id: "reg-1", method: "textDocument/diagnostic" }],
+					}),
+			],
+		];
+		const clientRules = (SPEC_RULES as readonly SpecRule[]).filter(
+			(r) => r.decidedBy === "client",
+		);
+		for (const [label, kind, filler] of variants) {
 			const padded = [
 				...wireInitialize(),
-				...Array.from({ length: 500 }, (_, i) => filler(i)),
+				...Array.from({ length: 1000 }, (_, i) => filler(i)),
 				wireSend(300, "didOpen", 1),
 				wireSend(301, "didChange", 2),
 				wirePullReq(302, 1),
@@ -9709,11 +9748,11 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				wireSend(304, "didClose"),
 			];
 			const kept = artifactRows(padded, DOC);
-			expect(kept.omitted, kind).toBeGreaterThan(0);
-			expect(kept.rows.length, kind).toBeLessThan(padded.length);
+			expect(kept.omitted, label).toBeGreaterThan(0);
+			expect(kept.rows.length, label).toBeLessThan(padded.length);
 			expect(
 				kept.rows.some((r) => r.overflow === kind),
-				kind,
+				label,
 			).toBe(true);
 			const row = serverRuleRows(rules, {
 				rows: kept.rows,
@@ -9721,7 +9760,21 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			});
 			for (const rule of SPEC_RULES) {
 				if ((rule.probe as string) === "pending") continue;
-				expect(row[rule.id].cell, `${kind} ${rule.id}`).toBe("inconclusive");
+				expect(row[rule.id].cell, `${label} ${rule.id}`).toBe("inconclusive");
+				expect(row[rule.id].raw?.reason, `${label} ${rule.id}`).toBe(
+					"the artifact wire capture was truncated",
+				);
+			}
+			const cells = clientRuleCells(clientRules, {
+				rows: kept.rows,
+				uri: DOC,
+			});
+			for (const rule of clientRules) {
+				if ((rule.probe as string) === "pending") continue;
+				expect(cells[rule.id], `${label} client ${rule.id}`).toEqual({
+					cell: "inconclusive",
+					raw: { reason: "the artifact wire capture was truncated" },
+				});
 			}
 		}
 	});

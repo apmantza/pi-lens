@@ -3591,8 +3591,9 @@ export function classifyWatchedFilesNotice(
 /**
  * The rows the artifact keeps for one server: every row a probe reads (the
  * `initialize` pair, capability registrations, every row on the probed
- * document, and the applyEdit requests and their answers), so the committed
- * log re-classifies to the same cells, plus the first MAX_OTHER_WIRE_ROWS of
+ * document, and the applyEdit requests and their answers), plus the first
+ * MAX_REQUEST_WIRE_ROWS request and MAX_MALFORMED_WIRE_ROWS malformed rows
+ * even when they match a probe read, and the first MAX_OTHER_WIRE_ROWS of
  * the rest (rust-analyzer sends about 160 `$/progress` notifications before
  * its first publish).
  */
@@ -3639,10 +3640,6 @@ export function artifactRows(rows, uri, also = []) {
 			omitted += 1;
 			continue;
 		}
-		if (read(row)) {
-			kept.push(row);
-			continue;
-		}
 		if (row.kind === "request" || row.envelope === "malformed") {
 			const kind = row.kind === "request" ? "request" : "malformed";
 			const limit =
@@ -3661,6 +3658,10 @@ export function artifactRows(rows, uri, also = []) {
 			}
 			if (kind === "request") requests += 1;
 			else malformed += 1;
+			kept.push(row);
+			continue;
+		}
+		if (read(row)) {
 			kept.push(row);
 			continue;
 		}
