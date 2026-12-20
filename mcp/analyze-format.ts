@@ -3,7 +3,7 @@
  * so the ignored-result branch is testable without starting the stdio entry.
  */
 import * as path from "node:path";
-import type { McpAnalyzeResult } from "../clients/mcp/analyze.js";
+import type { McpAnalyzeResult } from "../clients/lens-engine.js";
 import { verdictUncheckedReason } from "../clients/dispatch/types.js";
 import { renderToolText as toolText } from "../tools/render-compact.js";
 
