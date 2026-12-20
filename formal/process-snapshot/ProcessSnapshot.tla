@@ -8,16 +8,21 @@
    Teardown abstracts the scanner deadline's kill+verify transition: once it
    starts, only the teardown verdict settles the acquisition, so the flight
    is held (not cleared for a second acquisition) until the verdict lands
-   (#6405 B10); caller deadlines independently detach callers. *)
+   (#6405 B10); caller deadlines independently detach callers. `fit`
+   records the actual `fits` input of a joined caller (#6405 B12), and
+   `teardownPending` tracks the awaited verdict independently of
+   `active`/`tearing` (#6405 B13): Teardown arms it, only Settle("timeout") —
+   the verdict — clears it, and `PendingHoldsFlight` holds the flight until
+   then. *)
 EXTENDS Naturals, FiniteSets
 CONSTANTS MaxGen, MaxWaiters
 Callers == 1..MaxWaiters
 VARIABLES generation, active, pending, waiters, lower, exclusion,
           flightBegun, flightShape, snapshotBegun, snapshotShape, reusable,
-          outcome, queried, answerCovered, tearing, fit
+          outcome, queried, answerCovered, tearing, fit, teardownPending
 vars == <<generation, active, pending, waiters, lower, exclusion,
           flightBegun, flightShape, snapshotBegun, snapshotShape, reusable,
-          outcome, queried, answerCovered, tearing, fit>>
+          outcome, queried, answerCovered, tearing, fit, teardownPending>>
 
 Init == /\ generation = 0 /\ active = FALSE /\ pending = {} /\ waiters = {}
         /\ lower = [c \in Callers |-> 0]
@@ -25,7 +30,7 @@ Init == /\ generation = 0 /\ active = FALSE /\ pending = {} /\ waiters = {}
         /\ fit = [c \in Callers |-> FALSE]
         /\ flightBegun = 0 /\ flightShape = FALSE
         /\ snapshotBegun = 0 /\ snapshotShape = FALSE /\ reusable = FALSE
-        /\ tearing = FALSE
+        /\ tearing = FALSE /\ teardownPending = FALSE
         /\ outcome = "idle" /\ queried = FALSE /\ answerCovered = TRUE
 
 Request(c, fresh, shape, fits) ==
@@ -33,12 +38,13 @@ Request(c, fresh, shape, fits) ==
     /\ lower' = [lower EXCEPT ![c] = IF fresh THEN generation + 1 ELSE 0]
     /\ exclusion' = [exclusion EXCEPT ![c] = shape]
     /\ IF active /\ ~fresh /\ shape = flightShape /\ fits
-       THEN /\ waiters' = waiters \cup {c} /\ fit' = [fit EXCEPT ![c] = TRUE]
+       THEN /\ waiters' = waiters \cup {c} /\ fit' = [fit EXCEPT ![c] = fits]
             /\ UNCHANGED pending
        ELSE /\ pending' = pending \cup {c}
             /\ UNCHANGED <<waiters, fit>>
-    /\ UNCHANGED <<generation, active, tearing, flightBegun, flightShape,
-                    snapshotBegun, snapshotShape, reusable, outcome, queried,
+    /\ UNCHANGED <<generation, active, tearing, teardownPending,
+                    flightBegun, flightShape, snapshotBegun,
+                    snapshotShape, reusable, outcome, queried,
                     answerCovered>>
 
 Launch(c) ==
@@ -48,7 +54,7 @@ Launch(c) ==
     /\ waiters' = {w \in pending : exclusion[w] = exclusion[c]}
     /\ pending' = pending \ waiters'
     /\ fit' = [x \in Callers |-> IF x \in waiters' THEN TRUE ELSE fit[x]]
-    /\ tearing' = FALSE
+    /\ tearing' = FALSE /\ teardownPending' = teardownPending
     /\ outcome' = "running" /\ queried' = TRUE
     /\ UNCHANGED <<lower, exclusion, snapshotBegun, snapshotShape, reusable,
                     answerCovered>>
@@ -59,7 +65,7 @@ Reuse(fresh, shape) ==
     /\ answerCovered' = (~fresh /\ shape = snapshotShape)
     /\ UNCHANGED <<generation, active, pending, waiters, lower, exclusion,
                     flightBegun, flightShape, snapshotBegun, snapshotShape,
-                    reusable, tearing, fit>>
+                    reusable, tearing, fit, teardownPending>>
 
 Detach(c, reason) ==
     /\ c \in pending \cup waiters
@@ -67,15 +73,19 @@ Detach(c, reason) ==
     /\ IF c \in pending /\ pending' = {} THEN
           /\ outcome' = reason /\ queried' = FALSE
        ELSE UNCHANGED <<outcome, queried>>
-    /\ UNCHANGED <<generation, active, tearing, lower, exclusion, fit,
-                    flightBegun, flightShape, snapshotBegun, snapshotShape,
-                    reusable, answerCovered>>
+    /\ UNCHANGED <<generation, active, tearing, teardownPending, lower,
+                    exclusion, fit, flightBegun, flightShape,
+                    snapshotBegun, snapshotShape, reusable,
+                    answerCovered>>
 
 (* The scanner deadline fired: the kill+verify transition starts. The
    flight stays active and holds its waiters; only Settle("timeout") ends it,
-   so a close racing the terminator cannot clear the flight early. *)
+   so a close racing the terminator cannot clear the flight early.
+   `teardownPending` is armed here and cleared only by the timeout verdict,
+   independently of `active`/`tearing` (Settle clears both), so its
+   invariant holds the flight through the whole transition (#6405 B13). *)
 Teardown ==
-    /\ active /\ ~tearing /\ tearing' = TRUE
+    /\ active /\ ~tearing /\ tearing' = TRUE /\ teardownPending' = TRUE
     /\ UNCHANGED <<generation, active, pending, waiters, lower, exclusion, fit,
                     flightBegun, flightShape, snapshotBegun, snapshotShape,
                     reusable, outcome, queried, answerCovered>>
@@ -83,6 +93,8 @@ Teardown ==
 Settle(result) ==
     /\ active /\ active' = FALSE /\ waiters' = {} /\ tearing' = FALSE
     /\ IF result = "timeout" THEN tearing ELSE ~tearing
+    /\ teardownPending' = IF result = "timeout"
+                          THEN FALSE ELSE teardownPending
     /\ outcome' = result /\ queried' = TRUE
     /\ answerCovered' = (\A c \in waiters :
                             lower[c] <= flightBegun /\ exclusion[c] = flightShape)
@@ -94,10 +106,10 @@ Settle(result) ==
                     flightShape>>
 
 Expire == /\ reusable /\ reusable' = FALSE
-          /\ UNCHANGED <<generation, active, tearing, pending, waiters, lower,
-                          exclusion, fit, flightBegun, flightShape,
-                          snapshotBegun, snapshotShape, outcome, queried,
-                          answerCovered>>
+          /\ UNCHANGED <<generation, active, tearing, teardownPending, pending,
+                          waiters, lower, exclusion, fit, flightBegun,
+                          flightShape, snapshotBegun, snapshotShape, outcome,
+                          queried, answerCovered>>
 
 Next == (\E c \in Callers, fresh \in BOOLEAN, shape \in BOOLEAN, fits \in BOOLEAN :
             Request(c,fresh,shape,fits))
@@ -106,7 +118,8 @@ Next == (\E c \in Callers, fresh \in BOOLEAN, shape \in BOOLEAN, fits \in BOOLEA
         \/ (\E fresh \in BOOLEAN, shape \in BOOLEAN : Reuse(fresh,shape))
         \/ Settle("ok") \/ Settle("failed") \/ Settle("timeout") \/ Expire
 Spec == Init /\ [][Next]_vars
-TypeOK == /\ generation \in 0..MaxGen /\ active \in BOOLEAN /\ tearing \in BOOLEAN
+TypeOK == /\ generation \in 0..MaxGen /\ active \in BOOLEAN
+          /\ tearing \in BOOLEAN /\ teardownPending \in BOOLEAN
           /\ pending \subseteq Callers /\ waiters \subseteq Callers
           /\ lower \in [Callers -> 0..(MaxGen+1)]
           /\ exclusion \in [Callers -> BOOLEAN]
@@ -117,5 +130,6 @@ FreshSignalAdvances == \A c \in waiters : lower[c] <= flightBegun
 WithoutReuse == answerCovered
 SlotRetained == ~active => waiters = {}
 TeardownHoldsFlight == tearing => active
+PendingHoldsFlight == teardownPending => active
 NoUnfitJoin == \A c \in waiters : fit[c]
 =============================================================================

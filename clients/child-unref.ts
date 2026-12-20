@@ -162,14 +162,20 @@ export function spawnCollectStdoutResult(
 			// kept is parsed, and the caller reads `status`.
 			const out = createBoundedOutputSink();
 			child.stdout?.on("data", (chunk) => out.append(chunk));
-			child.once("error", (error) =>
+			child.once("error", (error) => {
+				// #6405 B11: `ChildProcess.kill()` emits 'error'
+				// synchronously for a kill errno other than ESRCH/EINVAL/ENOSYS,
+				// so a terminator whose kill fails can race its own verify
+				// step. Once teardown starts, the teardown verdict owns the
+				// settle — the same `timingOut` deferral `close` applies above.
+				if (timingOut) return;
 				settle({
 					stdout: "",
 					status: "spawn-error",
 					error,
 					truncated: out.truncated,
-				}),
-			);
+				});
+			});
 			child.once(
 				"close",
 				(code: number | null, signal: NodeJS.Signals | null) => {
