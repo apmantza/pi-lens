@@ -55,13 +55,15 @@ reviews:
       enabled: false # https://docs.coderabbit.ai/reference/configuration
 
   # Skip files whose CodeRabbit findings were noise: formal models, agent-local
-  # skills, and the conformance, headroom and probe scripts. `!` exclusions use
-  # the reference's glob syntax over repository-relative paths; the exact globs
-  # come from `git ls-files`.
+  # skills and agents, and the conformance, headroom and probe scripts.
+  # `.claude/settings.json` (hook registration) stays reviewed. `!` exclusions
+  # use the reference's glob syntax over repository-relative paths; the exact
+  # globs come from `git ls-files`.
   # https://docs.coderabbit.ai/reference/configuration (fetched 2026-12-20)
   path_filters:
     - "!formal/**"
-    - "!.claude/**"
+    - "!.claude/agents/**"
+    - "!.claude/skills/**"
     - "!scripts/check-test-timeout-headroom*"
     - "!scripts/guard-bash-probe.mjs"
     - "!scripts/lib/lsp-conformance*"

@@ -267,14 +267,15 @@ exactly the lane facts.
 
 ## Round-count rail (orchestrator)
 
-A change that touches lifecycle, identity, session, ownership or resume
-semantics writes its state table (states × events, owners) in the brief or PR
-body before the first edit of round 1, not only after a third patch-only
-round: #6405 converged at round 6 once the table existed, and the round-themes
-audit counted 29 rounds on this theme. When a verify round reports that a fix
-round introduced a NEW defect on the same record or seam (not merely left
-one), the next fix brief opens with AGENTS.md's state-space step — invariants,
-writers × axes, the cell list — and the fixer is Opus. Never send a third
+Before the first edit of round 1, a brief or PR body for a change that touches
+lifecycle, identity, session, ownership or resume semantics states what
+`docs/engineering-principles.md` §1 "Identity and lifecycle rules are stated
+before the first edit" requires: #6405 converged at round 6 once it was
+written, and the round-themes audit counted 29 rounds on this theme. When a
+verify round reports that a fix round introduced a NEW defect on the same
+record or seam (not merely left one), the next fix brief opens with the
+state-space table `docs/engineering-principles.md` §3 "The same reviewer
+verifies each fix round" requires, and the fixer is Opus. Never send a third
 patch-only round: #2528 went r2 → r3 → r4 on one cache record, each round
 fixing three findings and adding two, until the model was demanded.
 
@@ -424,9 +425,8 @@ operator's private notes, so a different orchestrator can run the same train.
   as a behaviour finding did in #2649 r2 and #2654 r2. Say which in the fixer
   brief so the reviewer is not re-armed by reflex. A verify that
   reports a NEW defect in the last round's lines triggers the round-count rail
-  above. A hypothesis never routes a fix round or blocks land, and from the
-  second verify on a new finding on untouched code files or records instead
-  (`docs/pi-lens-reviewer.md` "Findings and verdict", #6405 B10, B11).
+  above. Hypothesis routing follows `docs/pi-lens-reviewer.md` "Findings and
+  verdict" (#6405 B10, B11).
 - **Retargeting a PR's base does not re-arm CI.** `ci.yml` fires on
   `opened`/`synchronize`/`reopened`; `gh pr edit --base` is an `edited`
   event, so the required checks stay ABSENT and `ci-verdict` reports "absent,
@@ -786,7 +786,7 @@ Each row cost a lane at least once; the prose above carries the record.
 | Judging master from the local checkout | `git fetch origin` and read `origin/master`; #2693 r1 reported a catalog row missing that had merged an hour earlier, and the orchestrator's own branch that morning was cut from a master six commits behind |
 | Swapping reviewers between rounds | Same reviewer verifies; the probes and the mutation set are the continuity |
 | Trusting the fixer's "CI green" | Read ci-verdict on the exact head SHA yourself; absent required checks are not green |
-| A lifecycle, identity, session, ownership or resume change without a state table | Round-count rail: state table in the brief or PR body before the first edit |
+| A lifecycle, identity, session, ownership or resume change whose brief or PR body omits the required rules | Round-count rail: write them before round 1's first edit per principles §1 |
 | Merging a `refs` PR with no remainder comment | Post the remainder or close the issue crediting the PR |
 | Dispatching independent agents one message at a time | All independent Agent calls in one message; the quota gate is read once before the batch |
 | Resuming a fixer whose tree was reaped | Spawn a fresh fixer on the branch, or export `PILENS_HYGIENE_KEEP_AGENT_TREES=1` for the session up front |

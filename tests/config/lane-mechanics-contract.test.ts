@@ -516,17 +516,17 @@ describe("confirmed means reproduced through production (#6407)", () => {
 		);
 	});
 
-	it("routes the same way in the merge policy and the orchestration procedure", () => {
+	it("points hypothesis routing at its reviewer home in the merge policy and the orchestration procedure", () => {
 		for (const name of [
 			"pi-lens-merge-policy.md",
 			"pi-lens-orchestration.md",
 		]) {
 			const routed = text(name);
 			expect(routed, name).toMatch(
-				/A hypothesis never routes a fix round or blocks land, and from the second verify on a new finding on untouched code files or records instead/,
+				/Hypothesis routing follows `docs\/pi-lens-reviewer\.md` "Findings and verdict" \(#6405 B10, B11\)\./,
 			);
-			expect(routed, name).toContain(
-				'`docs/pi-lens-reviewer.md` "Findings and verdict"',
+			expect(routed, name).not.toContain(
+				"A hypothesis never routes a fix round or blocks land",
 			);
 		}
 	});
@@ -552,10 +552,15 @@ describe("state table in round 1 and dependent pins after a contract change (#64
 	it("requires the state table before the first edit when semantics are touched", () => {
 		const merge = text("pi-lens-merge-policy.md");
 		expect(merge).toMatch(
-			/A change that touches lifecycle, identity, session, ownership or resume semantics writes its state table \(states × events, owners\) in the brief or PR body before the first edit of round 1, not only after a third patch-only round/,
+			/Before the first edit of round 1, a brief or PR body for a change that touches lifecycle, identity, session, ownership or resume semantics states what `docs\/engineering-principles\.md` §1 "Identity and lifecycle rules are stated before the first edit" requires/,
 		);
-		expect(merge).toMatch(/#6405 converged at round 6 once the table existed/);
+		expect(merge).toMatch(/#6405 converged at round 6 once it was written/);
 		expect(merge).toMatch(/round-themes audit counted 29 rounds/);
+		expect(merge).toMatch(
+			/state-space table `docs\/engineering-principles\.md` §3 "The same reviewer verifies each fix round" requires/,
+		);
+		expect(merge).not.toContain("states × events, owners");
+		expect(merge).not.toContain("AGENTS.md's state-space step");
 		expect(merge).not.toContain("A third patch-only round on one seam");
 	});
 

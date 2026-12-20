@@ -479,11 +479,8 @@ changed, a CI red, or an unfixed earlier finding blocks. The reviewer files a
 new finding on untouched code, or records it as a hypothesis.
 
 - **Verdict checks rest on structured input.** A check that decides a verdict
-  recognizes input in the order producer change, real parser, exact-literal
-  allowlist, anchored regex over a closed format; a verdict-deciding regex over
-  open input (code, shell, Markdown, YAML, command lines) is a reviewer finding
-  in itself (principles §1, "A verdict never rests on a regex over open
-  input"; #6405 B14, #6399, #6402).
+  follows `docs/engineering-principles.md` §1 "A verdict never rests on a regex
+  over open input" (#6405 B14, #6399, #6402).
 - **New census and ratchet findings.** A new fail-closed census or ratchet
   needs fire data or a named recurrence before it is written. Once a NEW
   census has not caught a real regression, a new spelling that escapes it is an

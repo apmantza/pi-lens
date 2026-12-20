@@ -68,11 +68,8 @@ brief misnamed; #5254 read "turn" as a prompt).
   reason in the PR body. Writing "mirrors \<owner\>" in a PR body is a
   shape-83 instance, not a design (#6149 r3, maintainer decision
   2026-12-14).
-- A check that decides a verdict recognizes input in the order producer
-  change, real parser, exact-literal allowlist, anchored regex over a closed
-  format; a verdict-deciding regex over open input (code, shell, Markdown, YAML,
-  command lines) is a reviewer finding in itself (principles §1, "A verdict
-  never rests on a regex over open input"; #6405 B14, #6399, #6402).
+- A check that decides a verdict follows `docs/engineering-principles.md` §1
+  "A verdict never rests on a regex over open input" (#6405 B14, #6399, #6402).
 
 Before mocking a `clients/` module, look for its test seam (`set*`, `adopt*`, or
 `reset*`). The pre-flight must list the mock dependents of any module whose
