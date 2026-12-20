@@ -82,6 +82,10 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/runtime-turn.ts",
 		why: "the turn-end drain takes the whole store before its probe awaits",
 	},
+	drainPendingAuxiliaryCoverageAtSettle: {
+		file: "clients/late-answer-drain.ts",
+		why: "settlement consumes only the auxiliary population",
+	},
 	drainPendingAuxCapEvictedCount: {
 		file: "clients/runtime-turn.ts",
 		why: "the turn-end drain folds cap evictions into its reconciliation sum",

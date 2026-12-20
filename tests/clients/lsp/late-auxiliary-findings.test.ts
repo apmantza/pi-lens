@@ -1541,6 +1541,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 							progressActive: false,
 							publishPending: false,
 							answerRecoveryOwed: true,
+							unattributed: true,
 						},
 					],
 				]),

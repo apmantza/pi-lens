@@ -634,6 +634,16 @@ export function drainPendingAuxiliaryCoverage(): PendingAuxCoverageEntry[] {
 	return drained;
 }
 
+/** Settlement takes only auxiliary pairs; primary pair ownership stays with turn end. */
+export function drainPendingAuxiliaryCoverageAtSettle(): PendingAuxCoverageEntry[] {
+	const drained = [...pending.values()].filter(
+		(pair) => pair.role !== "primary",
+	);
+	for (const pair of drained)
+		pending.delete(pairKey(pair.filePath, pair.serverId, pair.sessionId));
+	return drained;
+}
+
 /** Current pending pair count for bounded reconciliation telemetry. */
 export function pendingAuxiliaryCoverageSize(): number {
 	return pending.size;

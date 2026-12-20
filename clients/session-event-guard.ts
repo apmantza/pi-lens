@@ -236,6 +236,7 @@ function guardSessionEvent<E, C, R>(
 			eventName === "session_start" ||
 			eventName === "turn_end" ||
 			eventName === "agent_end" ||
+			eventName === "agent_before_settle" ||
 			eventName === "agent_settled"
 		)
 			return eventName;

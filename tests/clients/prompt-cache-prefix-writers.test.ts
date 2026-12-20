@@ -372,6 +372,104 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 		}
 	});
 
+	it("settlement: a slow auxiliary appends one entry and continues once while retaining injected bytes", async () => {
+		const { CacheManager } = await import("../../clients/cache-manager.js");
+		const { markPendingAuxiliaryCoverage, resetPendingAuxiliaryCoverage } =
+			await import("../../clients/lsp/pending-aux-coverage.js");
+		const { installLspServiceDouble } =
+			await import("../support/lsp-service-seam.js");
+		const handle = await startPiSession({
+			inlineFactory: async () => (await import("../../index.js")).default,
+			root: fixture.root,
+			cwd: projectDir("writer-settlement"),
+			startupMode: "quick",
+			flags: new Map([["lens-retain-injections", true]]),
+			responses: [
+				fauxAssistantMessage("first answer"),
+				fauxAssistantMessage("last answer before scan"),
+				fauxAssistantMessage("I see the late finding"),
+				fauxAssistantMessage("later answer"),
+			],
+		});
+		new CacheManager(false).writeCache(
+			"session-start-guidance",
+			{ content: "RETAINED_BEFORE_SETTLE_6369" },
+			handle.cwd,
+		);
+		await handle.prompt("first question");
+		const before = handle.requests[0]!;
+		expect(JSON.stringify(before)).toContain("RETAINED_BEFORE_SETTLE_6369");
+		const file = `${handle.cwd}/slow.ts`;
+		fs.writeFileSync(file, "export const value = 1;\n");
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(file, past, past);
+		markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 2000);
+		let probes = 0;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				probes += 1;
+				// Turn end and the first settlement probe still see the scan in flight.
+				return new Map([
+					[
+						"opengrep",
+						probes < 3
+							? { diags: [], answerRecoveryOwed: false }
+							: {
+									diags: [
+										{
+											range: {
+												start: { line: 0, character: 0 },
+												end: { line: 0, character: 5 },
+											},
+											severity: 2,
+											code: "late-rule",
+											source: "opengrep",
+											message: "SETTLE_FINDING_6369",
+										},
+									],
+									publishedAt: Date.now(),
+									answerRecoveryOwed: false,
+								},
+					],
+				]);
+			},
+		});
+		try {
+			await handle.prompt("finish the task");
+			expect(handle.requests).toHaveLength(3);
+			const [first, last, continued] = handle.requests;
+			expect(JSON.stringify(last)).not.toContain("SETTLE_FINDING_6369");
+			expect(JSON.stringify(continued)).toContain("SETTLE_FINDING_6369");
+			expect(
+				continued!.filter((m) =>
+					JSON.stringify(m).includes("SETTLE_FINDING_6369"),
+				),
+			).toHaveLength(1);
+			expect(JSON.stringify(continued!.slice(0, last!.length))).toBe(
+				JSON.stringify(last),
+			);
+			expect(JSON.stringify(continued!.slice(0, first!.length))).toBe(
+				JSON.stringify(first),
+			);
+			expect(collapsedHead(continued!)).toBe(collapsedHead(first!));
+			const entries = handle.session.sessionManager
+				.getEntries()
+				.filter(
+					(e) =>
+						e.type === "custom_message" &&
+						JSON.stringify(e).includes("SETTLE_FINDING_6369"),
+				);
+			expect(entries).toHaveLength(1);
+			await handle.prompt("one later question");
+			expect(handle.requests).toHaveLength(4);
+			expect(
+				JSON.stringify(handle.requests[3]!.slice(0, continued!.length)),
+			).toBe(JSON.stringify(continued));
+		} finally {
+			resetPendingAuxiliaryCoverage();
+		}
+	});
+
 	it("blocker repeat: the repeat rides the new prompt's tail and neither head moves (#5240)", async () => {
 		// RECURRENCE GUARDED: #5240 adds a writer, the repeat of an unresolved
 		// blocker at a later prompt's first request. A write before the newest

@@ -1244,6 +1244,12 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["validateAdvisoryProvenance("],
 		{ evidenceMin: 3 },
 	),
+	"index:settle-late-auxiliary": gated(
+		"index.ts",
+		"Final settlement appends auxiliary answers through the shared late-answer drain.",
+		["collectSettledLateAnswers"],
+		["collectSettledLateAnswers({"],
+	),
 	"index:turn-summary": labeled(
 		"index.ts",
 		"One-line turn summary custom entry (`--lens-turn-summary`).",

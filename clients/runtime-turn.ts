@@ -167,7 +167,6 @@ import {
 	type DrainedPairSettlement,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
-	hasNewerLatePublication,
 	isAuxBacklogPublished,
 	isForeignDrainedPair,
 	isPendingAuxiliaryPastRearmTtl,
@@ -176,7 +175,11 @@ import {
 	settleDrainedPendingPair,
 } from "./lsp/pending-aux-coverage.js";
 import type { LSPDiagnostic } from "./lsp/client.js";
-import { drainLateAnswer } from "./late-answer-drain.js";
+import {
+	drainLateAnswer,
+	lateAuxAnswerPending,
+	recoverLateAnswer,
+} from "./late-answer-drain.js";
 import {
 	findingsResult,
 	hasEntries,
@@ -6486,7 +6489,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const lateAuxCoverageGapPairs: Array<{
 		filePath: string;
 		serverId: string;
-		kind: "notify-stall" | "ceiling";
+		kind: "notify-stall" | "ceiling" | "unattributed";
 	}> = [];
 	let lateAuxCoverageGapDetailCount = 0;
 	let lateAuxCoverageGapDropCount = 0;
@@ -6509,6 +6512,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						publishedAt?: number;
 						progressActive?: boolean;
 						answerRecoveryOwed?: boolean;
+						unattributed?: boolean;
 						notifyStallDemoted?: boolean;
 						demotedAt?: number;
 					}
@@ -6632,31 +6636,21 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							recoveryContent !== undefined &&
 							recoveryReadStamp !== undefined
 						) {
-							try {
-								const recovered = await bounded(
-									service.recoverUnattributedAnswer(
-										lateAuxPath,
-										pair.serverId,
-										recoveryContent,
-										recoveryReadStamp,
-									),
-									{
-										ms: Math.max(1, lateObserverDeadline - Date.now()),
-										signal: deps.signal,
-										hook: "turn_end",
-										label: "recoverUnattributedAnswer",
-									},
-								);
-								if (recovered === true) lateAuxRecovered += 1;
-							} catch (err) {
+							const recovery = await recoverLateAnswer({
+								filePath: lateAuxPath,
+								serverId: pair.serverId,
+								content: recoveryContent,
+								readStamp: recoveryReadStamp,
+								deadline: lateObserverDeadline,
+								signal: deps.signal,
+								hook: "turn_end",
+							});
+							if (recovery.recovered) lateAuxRecovered += 1;
+							if (recovery.failed) {
 								lateAuxRecoveryFailed += 1;
-								incrementDegradationCount({
-									kind: "late-auxiliary-recovery-failed",
-									subject: `late-auxiliary:${pair.serverId}`,
-									reason:
-										"recovery notify send rejected; pair settled on its re-arm path",
-								});
-								dbg(`turn_end: late-auxiliary recovery failed: ${err}`);
+								dbg(
+									`turn_end: late-auxiliary recovery failed: ${recovery.error}`,
+								);
 								const settled = settleLateAux(pair);
 								countLateAuxSettlement(settled);
 								if (settled === "rearmed" && lateAuxStuckPairs.length < 20)
@@ -6678,8 +6672,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					if (
 						// #6206: newer than the mark, and than the answer a kept
 						// primary pair already delivered (Ea6Y_).
-						!hasNewerLatePublication(pair, cachedEntry.publishedAt) ||
-						backlogPending ||
+						lateAuxAnswerPending(pair, cachedEntry.publishedAt) ||
 						// CR Jh / r3 / r13 Db3: the one predicate the commit-gate
 						// absorb reads too — active progress, the begin window, or
 						// a publish still in the client's quiet window keeps a
@@ -6709,7 +6702,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
-								kind: "ceiling",
+								kind: cachedEntry.unattributed ? "unattributed" : "ceiling",
 							});
 						continue;
 					}
@@ -6897,7 +6890,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const isNotifyStall = pair.kind === "notify-stall";
 			const reason = isNotifyStall
 				? "notify-stall-replacement-unavailable"
-				: "late-auxiliary-never-published-at-rearm-ceiling";
+				: pair.kind === "unattributed"
+					? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
+					: "late-auxiliary-never-published-at-rearm-ceiling";
 			const emitted = emitBounded(
 				"lsp_scanner_coverage_gap",
 				`${pair.serverId}:${normalizedPairPath}`,

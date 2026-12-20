@@ -123,6 +123,7 @@ const EXPECTED_SURFACE_IDS = [
 	"lsp-navigation:workspace-diagnostics-path",
 	"lsp-navigation:tracked-snapshot",
 	"runtime-context:persisted-findings",
+	"index:settle-late-auxiliary",
 	"index:turn-summary",
 	"lens-engine:project-scan",
 	"mcp-server:analyze",

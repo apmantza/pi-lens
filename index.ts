@@ -289,6 +289,7 @@ import {
 	handleToolResult,
 	publishSettledSweepDrift,
 } from "./clients/runtime-tool-result.js";
+import { collectSettledLateAnswers } from "./clients/late-answer-drain.js";
 import { cancelLSPIdleReset, handleTurnEnd } from "./clients/runtime-turn.js";
 import {
 	registerBuiltinQuietWindowTasks,
@@ -4245,6 +4246,45 @@ function activateExtension(hostPi: ExtensionAPI) {
 		}
 	};
 	pi.on("turn_end", wrapSessionEventHandler("turn_end", onTurnEnd, { dbg }));
+
+	pi.on(
+		"agent_before_settle",
+		wrapSessionEventHandler(
+			"agent_before_settle",
+			async (event, ctx) => {
+				if (event.outcome !== "completed") return;
+				const fence = (scope ?? runtime.sessionScope).capture();
+				const content = await bounded(
+					(signal) =>
+						collectSettledLateAnswers({
+							cwd: ctx.cwd,
+							signal,
+							isCurrent: () => fence.isCurrent(),
+						}),
+					{
+						ms: HOOK_WALL_BUDGET_MS.agent_before_settle,
+						signal: ctx.signal,
+						hook: "agent_before_settle",
+						label: "collectSettledLateAnswers",
+					},
+				);
+				if (!content || !fence.isCurrent()) return;
+				// @delivery-surface: index:settle-late-auxiliary
+				return {
+					entries: [
+						{
+							type: "custom_message" as const,
+							customType: "late-auxiliary-findings",
+							content,
+							display: true,
+						},
+					],
+					continue: true,
+				};
+			},
+			{ dbg },
+		),
+	);
 
 	// --- Quiet window (#483): pi 0.80.6 agent_settled — fires once the whole
 	// agent run (incl. any retry/continue loop) is fully idle, on both normal

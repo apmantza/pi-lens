@@ -5,7 +5,22 @@ import { retagAuxiliaryDiagnostics } from "./dispatch/auxiliary-lsp.js";
 import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
 import { detectFileRole } from "./file-role.js";
 import type { LSPDiagnostic } from "./lsp/client.js";
-import { type PendingAuxCoverageEntry } from "./lsp/pending-aux-coverage.js";
+import {
+	type PendingAuxCoverageEntry,
+	drainPendingAuxiliaryCoverageAtSettle,
+	hasNewerLatePublication,
+	isAuxBacklogPublished,
+} from "./lsp/pending-aux-coverage.js";
+
+import * as fs from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import { bounded } from "./deadline-utils.js";
+import { emitBounded } from "./bounded-telemetry.js";
+import { getLSPService } from "./lsp/capabilities.js";
+import { logLatency } from "./latency-logger.js";
+import { toDisplayPath } from "./path-utils.js";
+import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
+import { incrementDegradationCount } from "./degradation-ledger.js";
 
 /** The post-publication half of the drain; pair ownership stays with its caller. */
 export function drainLateAnswer(args: {
@@ -94,4 +109,204 @@ export function drainLateAnswer(args: {
 		stale: gate.stale.length,
 		content,
 	};
+}
+
+/** The publication/backlog admission read by both drain callers. */
+export function lateAuxAnswerPending(
+	pair: PendingAuxCoverageEntry,
+	publishedAt: number | undefined,
+): boolean {
+	return (
+		!hasNewerLatePublication(pair, publishedAt) || !isAuxBacklogPublished(pair)
+	);
+}
+
+/** Recovery shares the notify owner, deadline and failure record across both callers. */
+export async function recoverLateAnswer(args: {
+	filePath: string;
+	serverId: string;
+	content: string;
+	readStamp: number;
+	deadline: number;
+	signal: AbortSignal | undefined;
+	hook: "turn_end" | "agent_before_settle";
+}) {
+	try {
+		const recovered = await bounded(
+			getLSPService().recoverUnattributedAnswer(
+				args.filePath,
+				args.serverId,
+				args.content,
+				args.readStamp,
+			),
+			{
+				ms: Math.max(1, args.deadline - Date.now()),
+				signal: args.signal,
+				hook: args.hook,
+				label: "recoverUnattributedAnswer",
+			},
+		);
+		return { recovered: recovered === true, failed: false };
+	} catch (error) {
+		incrementDegradationCount({
+			kind: "late-auxiliary-recovery-failed",
+			subject: `late-auxiliary:${args.serverId}`,
+			reason:
+				args.hook === "turn_end"
+					? "recovery notify send rejected; pair settled on its re-arm path"
+					: "recovery notify send rejected; pair recorded as a settle bound gap",
+		});
+		return { recovered: false, failed: true, error };
+	}
+}
+
+/**
+ * Measured from opengrep lsp_aux_wait_outcome rows (2026-12-20).
+ * Raw extraction: tests/fixtures/lsp-ux/late-aux-latency-6369.jsonl.
+ * Answered p95 2482 ms, max 2502 ms; 3000 leaves one 250 ms poll plus jitter.
+ */
+export const LATE_AUX_SETTLE_BOUND_MS = 3000;
+
+/** Final caller of the same publication, freshness, and disposition drain. */
+export async function collectSettledLateAnswers(args: {
+	cwd: string;
+	signal: AbortSignal | undefined;
+	isCurrent: () => boolean;
+}): Promise<string | undefined> {
+	const started = Date.now();
+	const deadline = started + LATE_AUX_SETTLE_BOUND_MS;
+	let waiting = drainPendingAuxiliaryCoverageAtSettle();
+	const parts: string[] = [];
+	const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
+	if (waiting.length === 0) return undefined;
+	const service = getLSPService();
+	while (waiting.length > 0 && args.isCurrent() && !args.signal?.aborted) {
+		const next: PendingAuxCoverageEntry[] = [];
+		// One LSP service owns these reads and recovery sends; preserve their order.
+		for (const pair of waiting) {
+			let probe:
+				| Awaited<ReturnType<typeof service.readCachedDiagnosticsForServers>>
+				| undefined;
+			try {
+				probe = await bounded(
+					service.readCachedDiagnosticsForServers(
+						pair.filePath,
+						new Set([pair.serverId]),
+					),
+					{
+						ms: Math.max(1, deadline - Date.now()),
+						signal: args.signal,
+						hook: "agent_before_settle",
+						label: "readCachedDiagnosticsForServers",
+					},
+				);
+			} catch {
+				/* No answer: retain the pair for the bound's coverage-gap record. */
+			}
+			if (!args.isCurrent() || args.signal?.aborted) return undefined;
+			const entry = probe?.get(pair.serverId);
+			lastUnattributed.set(pair, entry?.unattributed === true);
+			let content: string | undefined;
+			let readStamp: number | undefined;
+			const readContent = () => {
+				readStamp = performance.now();
+				try {
+					content = fs.readFileSync(pair.filePath, "utf-8");
+				} catch {
+					content = undefined;
+				}
+				return content;
+			};
+			if (entry?.answerRecoveryOwed === true) {
+				const latest = readContent();
+				if (latest !== undefined) {
+					await recoverLateAnswer({
+						filePath: pair.filePath,
+						serverId: pair.serverId,
+						content: latest,
+						readStamp: readStamp!,
+						deadline,
+						signal: args.signal,
+						hook: "agent_before_settle",
+					});
+				}
+				next.push(pair);
+				continue;
+			}
+			if (
+				!entry ||
+				entry.notifyStallDemoted ||
+				lateAuxAnswerPending(pair, entry.publishedAt)
+			) {
+				next.push(pair);
+				continue;
+			}
+			if (entry.diags.length === 0) continue;
+			const answer = drainLateAnswer({
+				pair,
+				diags: entry.diags,
+				cwd: args.cwd,
+				readContent,
+			});
+			if (answer.kind === "stale") {
+				next.push(pair);
+				continue;
+			}
+			if (answer.kept.length > 0) {
+				const displayPath = toDisplayPath(
+					toRunnerDisplayPath(args.cwd, pair.filePath),
+				);
+				const note =
+					answer.suppressed > 0
+						? `; suppressed by disposition: ${answer.suppressed} finding(s)`
+						: "";
+				parts.push(
+					`🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${note}):\n${answer.kept.map((f) => `  ${displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`).join("\n")}`,
+				);
+			}
+		}
+		waiting = next;
+		if (waiting.length === 0 || Date.now() >= deadline) break;
+		try {
+			await delay(Math.min(250, deadline - Date.now()), undefined, {
+				signal: args.signal,
+				ref: false,
+			});
+		} catch {
+			return undefined;
+		}
+	}
+	if (!args.isCurrent() || args.signal?.aborted) return undefined;
+	for (const pair of waiting) {
+		const reason = lastUnattributed.get(pair)
+			? "late-auxiliary-unattributed-publication-at-settle-bound"
+			: "late-auxiliary-never-published-at-settle-bound";
+		emitBounded(
+			"lsp_scanner_coverage_gap",
+			`settle:${pair.serverId}`,
+			{
+				filePath: pair.filePath,
+				durationMs: 0,
+				metadata: {
+					source: "late-auxiliary",
+					serverIds: [pair.serverId],
+					reason,
+				},
+			},
+			{
+				ledgerKind: "lsp-scanner-coverage-gap",
+				reason,
+				risingEdgePer: "identity",
+			},
+		);
+	}
+	logLatency({
+		type: "phase",
+		toolName: "agent_before_settle",
+		phase: "late_auxiliary_settle",
+		filePath: args.cwd,
+		durationMs: Date.now() - started,
+		metadata: { deliveredParts: parts.length, gaps: waiting.length },
+	});
+	return parts.length > 0 ? parts.join("\n\n") : undefined;
 }
