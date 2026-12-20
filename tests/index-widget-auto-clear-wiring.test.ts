@@ -103,4 +103,54 @@ describe("widget.autoClearTurns turn_end wiring (#6414)", () => {
 			await session.dispose();
 		},
 	);
+
+	it(
+		"a non-coordinator session's turn boundary leaves the turn counter alone",
+		{ timeout: TURN_TIMEOUT_MS },
+		async () => {
+			const primary = projectWithQuietFile("non-coordinator/primary");
+			const secondary = projectWithQuietFile("non-coordinator/secondary");
+			vi.stubEnv(
+				"PI_LENS_CONFIG_PATH",
+				writeConfig("non-coordinator", { widget: { autoClearTurns: 1 } }),
+			);
+			const coordinator = await startPiSession({
+				root: fixture.root,
+				cwd: primary.proj,
+				responses: [endTurn("first"), endTurn("second")],
+				inlineFactory: async () => (await import("../index.js")).default,
+			});
+			const subagent = await startPiSession({
+				root: fixture.root,
+				cwd: secondary.proj,
+				responses: [
+					endTurn("sub one"),
+					endTurn("sub two"),
+					endTurn("sub three"),
+				],
+				inlineFactory: async () => (await import("../index.js")).default,
+			});
+			// The coordinator's start reset the store; seed a completed quiet row.
+			recordDiagnostics(primary.file, []);
+			expect(quietPaths()).toContain(primary.file);
+
+			// Three boundaries from the concurrent secondary: with N=1 an unguarded
+			// counter would retire the row at the second boundary.
+			for (const prompt of ["sub turn one", "sub turn two", "sub turn three"]) {
+				await subagent.prompt(prompt);
+			}
+			expect(quietPaths()).toContain(primary.file);
+			expect(subagent.errors).toEqual([]);
+
+			// Control: the coordinator's boundaries advance the shared counter; the
+			// boundary closing its touch turn keeps the row and the next retires it.
+			await coordinator.prompt("turn one");
+			expect(quietPaths()).toContain(primary.file);
+			await coordinator.prompt("turn two");
+			expect(quietPaths()).not.toContain(primary.file);
+			expect(coordinator.errors).toEqual([]);
+			await subagent.dispose();
+			await coordinator.dispose();
+		},
+	);
 });
