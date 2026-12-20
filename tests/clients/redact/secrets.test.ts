@@ -269,6 +269,42 @@ describe("redactSecrets", () => {
 		expect(redactSecrets(GITHUB_TOKEN)).toBe("[REDACTED:github-token]");
 	});
 
+	it("redacts credential-bearing key/value pairs and Bearer/Basic values", () => {
+		const message =
+			"auth failed token=ghp_SECRET123, GH_TOKEN=ghp_SECRET456, " +
+			'Authorization: Bearer eyJhbGci.secret.sig, "api_key": "sk-secret", ' +
+			"password=hunter2, X-API-KEY: xkeysecret, AWS_SECRET_ACCESS_KEY=awssecret, " +
+			"bearer standaloneBearerSecret, --token=flagsecret, dune error";
+		const redacted = redactSecrets(message);
+		for (const secret of [
+			"ghp_SECRET123",
+			"ghp_SECRET456",
+			"eyJhbGci.secret.sig",
+			"sk-secret",
+			"hunter2",
+			"xkeysecret",
+			"awssecret",
+			"standaloneBearerSecret",
+			"flagsecret",
+		]) {
+			expect(redacted).not.toContain(secret);
+		}
+		expect(redacted).toContain("token=[REDACTED:credential]");
+		expect(redacted).toContain("--token=[REDACTED:credential]");
+		expect(redacted).toContain("bearer [REDACTED:credential]");
+		expect(redacted).toContain("dune error");
+	});
+
+	it("keeps a specific token marker inside a key/value pair", () => {
+		expect(redactSecrets(`token=${GITHUB_TOKEN}`)).toBe(
+			"token=[REDACTED:github-token]",
+		);
+		expect(redactSecrets(`Authorization: Bearer ${JWT}`)).toBe(
+			"Authorization: [REDACTED:credential]",
+		);
+		expect(redactSecrets(`bearer ${JWT}`)).toBe("bearer [REDACTED:jwt]");
+	});
+
 	it("walks past non-private PEM blocks to reach later private keys", () => {
 		const cert = [
 			"-----BEGIN CERTIFICATE-----",

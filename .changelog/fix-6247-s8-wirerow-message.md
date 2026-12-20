@@ -1,6 +1,7 @@
 ---
 section: Fixed
-audience: internal
+audience: user
+area: security
 ---
 
-- Keep a bounded, redacted server `errorMessage` on conformance error rows and a value-free request `paramsShape` on request rows, so a refused request can be diagnosed from the nightly artifact without carrying machine paths or credential-like text. (refs #6247)
+- **Credential-like values are now redacted from logs and error text.** Key/value pairs and Bearer/Basic values are scrubbed by the shared secrets redactor, and LSP conformance error rows keep a bounded redacted message while request rows keep a value-free params shape. (refs #6247)

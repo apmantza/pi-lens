@@ -24,11 +24,14 @@
 // read as `no`. `n/a` means the server lacks the prerequisite, such as a pull
 // server for a push rule.
 //
-// Node builtins only, and no `dist/` import: the rule list arrives as an
-// argument, so a test passes the real `SPEC_RULES` and the driver the built one.
+// Node builtins plus the pure client credential redactor
+// (`clients/redact/secrets.js`, the in-place twin; no `dist/` import): the rule
+// list arrives as an argument, so a test passes the real `SPEC_RULES` and the
+// driver the built one.
 
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
+import { redactSecrets } from "../../clients/redact/secrets.js";
 
 /** The cell vocabulary. */
 export const CELLS = [
@@ -286,7 +289,6 @@ const MAX_PARAMS_SHAPE_KEYS = 12;
 const MAX_PARAMS_SHAPE_DEPTH = 2;
 const MAX_PARAMS_SHAPE_NODES = 48;
 const OUTSIDE_WORKSPACE = "/outside-workspace";
-const REDACTED_CREDENTIAL = "[REDACTED:credential]";
 
 /** Longest pull resultId or previousResultId kept in a wire row. */
 const MAX_RESULT_ID_LENGTH = 256;
@@ -466,30 +468,11 @@ function isWorkspacePlaceholder(path) {
 }
 
 /**
- * Redact credential-bearing key/value pairs and Bearer/Basic values. A server
- * error message is arbitrary server-controlled text and servers inherit the
- * environment (and some receive tokens explicitly), so token and env values can
- * reach the message and must not reach the artifact (#6424).
- */
-function redactCredentials(text) {
-	return text
-		.replace(
-			/(?<![A-Za-z0-9_])(["']?)((?:[A-Za-z0-9]+[_.-])*(?:authorization|credentials?|access[_-]?key|private[_-]?key|api[_-]?key|apikey|passphrase|password|passwd|pwd|secret|token|auth|cookie)(?:[_.-][A-Za-z0-9]+)*)\1(\s*[:=]\s*)("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+|[^\s,;)\]}]+)/gi,
-			(_whole, quote, key, separator) =>
-				`${quote}${key}${quote}${separator}${REDACTED_CREDENTIAL}`,
-		)
-		.replace(
-			/(?<![A-Za-z0-9_])(Bearer|Basic)(\s+)[^\s"'`,;)>}\]]{4,}/gi,
-			(_whole, scheme, space) => `${scheme}${space}${REDACTED_CREDENTIAL}`,
-		);
-}
-
-/**
  * A server error message bounded to MAX_ERROR_MESSAGE and stripped of machine
  * paths and credential-like text: workspace paths become `/workspace` (or
  * `file:///workspace`), the home directory becomes `~`, every other absolute
- * path becomes `/outside-workspace`, and credential values become
- * `[REDACTED:credential]` (#6247 S8).
+ * path becomes `/outside-workspace`, and credentials are redacted through the
+ * shared `redactSecrets` owner (#6247 S8, #6424).
  */
 function redactErrorMessage(message, workspaceUri) {
 	let text = message;
@@ -533,7 +516,7 @@ function redactErrorMessage(message, workspaceUri) {
 	text = text.replace(/(?<![A-Za-z0-9_:/.-~])\/[^\s"'`<>(),;:]+/g, (token) =>
 		isWorkspacePlaceholder(token) ? token : OUTSIDE_WORKSPACE,
 	);
-	text = redactCredentials(text);
+	text = redactSecrets(text);
 	return text.slice(0, MAX_ERROR_MESSAGE);
 }
 

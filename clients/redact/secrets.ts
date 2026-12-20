@@ -538,6 +538,45 @@ function redactPrivateKeyBlocks(text: string): string {
 	return result;
 }
 
+const REDACTED_CREDENTIAL = "[REDACTED:credential]";
+
+/**
+ * Credential-bearing key/value pairs and standalone Bearer/Basic values. A
+ * server error message or log line is arbitrary text and servers inherit the
+ * environment (and some receive tokens explicitly), so token and env values can
+ * reach it and must not reach the artifact (#6424). The key is matched broadly
+ * and validated by `isCredentialKey`, so the pattern has no nested quantifier
+ * over an unbounded prefix.
+ */
+const CREDENTIAL_PAIR_PATTERN =
+	/(?<![A-Za-z0-9_.-])(["']?)(-*[A-Za-z0-9_][A-Za-z0-9_.-]*)\1(\s*[:=]\s*)(?!\[REDACTED:)(?:"(?:\\.|(?!["\\]).)*"|'(?:\\.|(?!['\\]).)*'|(?:Bearer|Basic)\s+(?:\[REDACTED:[^\]]+\]|[A-Za-z0-9._~+/=-]+)|[^\s,;)\]}]+)/gi;
+const CREDENTIAL_KEY_PATTERN =
+	/^(?:[A-Za-z0-9]+[_.-])*(?:authorization|credentials?|access[_-]?key|private[_-]?key|api[_-]?key|apikey|passphrase|password|passwd|pwd|secret|token|auth|cookie)(?:[_.-][A-Za-z0-9]+)*$/i;
+const BEARER_VALUE_PATTERN =
+	/(?<![A-Za-z0-9_])(Bearer|Basic)(\s+)(?!\[REDACTED:)[^\s"'`,;)>}\]]{4,}/gi;
+const CREDENTIAL_HINT_PATTERN =
+	/authorization|credentials?|access[_-]?key|private[_-]?key|api[_-]?key|apikey|passphrase|password|passwd|pwd|secret|token|auth|cookie|bearer|basic/i;
+
+function isCredentialKey(key: string): boolean {
+	return CREDENTIAL_KEY_PATTERN.test(key.replace(/^-+/, ""));
+}
+
+function redactInlineCredentials(text: string): string {
+	if (!CREDENTIAL_HINT_PATTERN.test(text)) return text;
+	return text
+		.replace(CREDENTIAL_PAIR_PATTERN, (whole, quote, key, separator) =>
+			isCredentialKey(key)
+				? `${quote}${key}${quote}${separator}${REDACTED_CREDENTIAL}`
+				: whole,
+		)
+		.replace(
+			BEARER_VALUE_PATTERN,
+			(_whole, scheme, space) => `${scheme}${space}${REDACTED_CREDENTIAL}`,
+		);
+}
+
 export function redactSecrets(text: string): string {
-	return redactJwtSecrets(redactTokenSecrets(redactPrivateKeyBlocks(text)));
+	return redactInlineCredentials(
+		redactJwtSecrets(redactTokenSecrets(redactPrivateKeyBlocks(text))),
+	);
 }
