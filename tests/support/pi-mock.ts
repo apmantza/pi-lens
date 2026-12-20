@@ -480,9 +480,8 @@ export function makeCtx(
 		sessionId: string;
 		sessionFile?: string;
 		/**
-		 * #1334 S5: host project-trust decision. Omit entirely to simulate an
-		 * older host with no `isProjectTrusted` on the ctx — pi-lens must then
-		 * behave exactly as it did before the trust gate existed.
+		 * #1334 S5: host project-trust decision. pi 1.5.0's `ExtensionContext`
+		 * always carries `isProjectTrusted()`; the default is `true`.
 		 */
 		isProjectTrusted: boolean;
 		/**
@@ -555,15 +554,8 @@ export function makeCtx(
 		compact: () => {},
 		getSystemPrompt: () => "",
 		waitForIdle: async () => {},
+		isProjectTrusted: () => overrides.isProjectTrusted ?? true,
 	};
-
-	// Only present when the test asked for it — an absent accessor is the
-	// "older host, no trust surface" case; repository-owned LSP executables
-	// must fail closed without an explicit host grant (#1334 S5).
-	if (overrides.isProjectTrusted !== undefined) {
-		(ctx as Record<string, unknown>).isProjectTrusted = () =>
-			overrides.isProjectTrusted;
-	}
 
 	// `mode: null` means "older host, no mode field at all" — delete it rather
 	// than leaving a null the feature detection would have to special-case.

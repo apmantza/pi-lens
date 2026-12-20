@@ -785,8 +785,8 @@
    "\"append-to-last-user\"",
    "\"context_with_system\"",
    "`pi-lens-issues publish skipped: ${err instanceof Error ? err.message : String(err)}`",
-   "`${refusal}\\n`",
    "\"pi-host-unsupported\"",
+   "\"pi-host-version-unreadable\"",
    "\"pi host floor\""
   ]
  },

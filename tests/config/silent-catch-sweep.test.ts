@@ -485,11 +485,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "1879f8774a1001a4",
 		reason: PRE_RULE,
 	}, // :399, :409, :491
-	"clients/extension-mode.ts": {
-		silent: 1,
-		sites: "ad69b14699cae21a",
-		reason: PRE_RULE,
-	}, // :55
 	"clients/file-mutation-queue.ts": {
 		silent: 1,
 		sites: "e565938cd754236c",
@@ -1414,7 +1409,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // handler became a PATH walk that does not throw.
 // 1138 -> 1112 (#6216): the report owner reads each report, so 21 handlers
 // that guarded a bare `JSON.parse` are gone and 5 more rows shrank by one.
-const PINNED_TOTAL = 1112;
+const PINNED_TOTAL = 1111;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;

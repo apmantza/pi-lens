@@ -7045,7 +7045,7 @@ export async function installTool(
  * half is switched off here — the request degrades to the existing
  * `allowInstall:false` discovery-only path rather than failing outright, so an
  * already-present binary keeps working while nothing is downloaded or executed
- * on behalf of an untrusted project. A host with no trust surface at all
+ * on behalf of an untrusted project. A caller with no adopted host decision
  * (`"unknown"`) is unaffected.
  */
 export async function ensureTool(

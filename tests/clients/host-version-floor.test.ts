@@ -39,4 +39,18 @@ describe("supported pi host floor (#6362)", () => {
 			),
 		).toBe(true);
 	});
+
+	it("records an unreadable host SDK version under pi-host-version-unreadable", () => {
+		resetDegradationLedger();
+		recordDegradationOnce({
+			kind: "pi-host-version-unreadable",
+			subject: "pi host floor",
+			reason: "host SDK import failed",
+		});
+		expect(
+			getDegradationSummary().some(
+				(entry) => entry.kind === "pi-host-version-unreadable",
+			),
+		).toBe(true);
+	});
 });

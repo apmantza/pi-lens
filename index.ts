@@ -595,7 +595,12 @@ export function createHostPorts(
 				context()?.ui?.notify?.(message, level ?? "warning");
 			},
 		},
-		trust: { isProjectTrusted: () => readProjectTrustFromContext(context()) },
+		trust: {
+			isProjectTrusted: () => {
+				const ctx = context();
+				return ctx ? readProjectTrustFromContext(ctx) : "unknown";
+			},
+		},
 		mode: {
 			current: currentMode,
 			supportsTuiWidget: () => supportsTuiWidget(currentMode()),
@@ -843,21 +848,27 @@ function activateExtension(hostPi: ExtensionAPI) {
 	const loadHostSdk = () => import("@earendil-works/pi-coding-agent");
 	setHostProjectTrustLoader(loadHostSdk);
 	setHostFileMutationQueueLoader(loadHostSdk);
+	let pendingHostFloorWarning: string | undefined;
 	void loadHostSdk()
 		.then((sdk) => {
 			const refusal = hostVersionRefusal(
 				(sdk as { VERSION?: unknown }).VERSION,
 			);
-			if (refusal) {
-				recordDegradationOnce({
-					kind: "pi-host-unsupported",
-					subject: "pi host floor",
-					reason: refusal,
-				});
-				process.stderr.write(`${refusal}\n`);
-			}
+			if (!refusal) return;
+			recordDegradationOnce({
+				kind: "pi-host-unsupported",
+				subject: "pi host floor",
+				reason: refusal,
+			});
+			pendingHostFloorWarning = refusal;
 		})
-		.catch(() => {});
+		.catch((err) => {
+			recordDegradationOnce({
+				kind: "pi-host-version-unreadable",
+				subject: "pi host floor",
+				reason: String(err),
+			});
+		});
 	const testRunnerDeliveryOwnerId = `activation-${++_nextTestRunnerDeliveryOwnerId}`;
 	// Event contexts belong to the activation that owns this factory closure.
 	// The process-global latest ctx remains only a boot-window fallback.
@@ -2723,8 +2734,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 					// `project_trust` event — answering that question on the user's behalf
 					// is the host's/user's job. Re-read here and on every turn_start because
 					// fork/reload/resume can change cwd and trust can change mid-session.
-					// Feature-detected:
-					// a host without the accessor yields "unknown" and nothing is gated.
 					const trustState = adoptProjectTrustFromPorts(hostPorts);
 					if (trustState !== "unknown") {
 						dbg(`session_start: project trust = ${trustState}`);
@@ -2735,13 +2744,20 @@ function activateExtension(hostPi: ExtensionAPI) {
 						);
 					}
 					// #6098: told once per session start, to the user here and to the
-					// model through the session-start guidance. `unknown` (an MCP host, a
-					// pi without the accessor) stays silent: nothing says the project is
-					// untrusted.
+					// model through the session-start guidance. `unknown` (an MCP host or
+					// before any decision is adopted) stays silent: nothing says the
+					// project is untrusted.
 					const projectTrustNotice =
 						trustState === "untrusted" ? UNTRUSTED_PROJECT_NOTICE : undefined;
 					if (projectTrustNotice !== undefined)
 						notifyUi(ctx, projectTrustNotice, "warning");
+					// #6362: the host-floor warning arrives asynchronously during load,
+					// before pi hands us an event ctx; deliver it on the first
+					// session_start through the mode-aware notify seam.
+					if (pendingHostFloorWarning !== undefined) {
+						notifyUi(ctx, pendingHostFloorWarning, "warning");
+						pendingHostFloorWarning = undefined;
+					}
 
 					// #190: pi's session lifecycle. `reason` distinguishes new/resume/fork/
 					// reload/startup; the STABLE session id comes from the session manager

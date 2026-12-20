@@ -1919,6 +1919,12 @@ export type DegradationKind =
 	 */
 	| "pi-host-unsupported"
 	/**
+	 * `pi-host-version-unreadable`: #6362: the host-SDK `VERSION` lookup failed
+	 * while checking the 1.5.0 floor, so the host version could not be read.
+	 * The recorded reason carries the import failure; emitted once per process.
+	 */
+	| "pi-host-version-unreadable"
+	/**
 	 * `pid-liveness-unprobeable`: `realIsPidAlive` (`clients/pid-liveness.ts`) read a `process.kill(pid, 0)`
 	 * error that is neither ESRCH (dead) nor EPERM (alive, not signalable) as
 	 * alive: a pid Node refuses to signal at all, such as one above 2^31-1

@@ -37,12 +37,10 @@
  * there is no write side to this module at all, so the origin flag #482
  * defined for its own future consumers has nothing to trip here.
  *
- * Feature detection: `pi.events.on(channel, handler)` per
- * node_modules/@earendil-works/pi-coding-agent/dist/core/event-bus.d.ts;
- * `pi.events` itself is typed at
- * dist/core/extensions/types.d.ts:977. Both are guarded with optional
- * chaining / try-catch so an older host that lacks `pi.events` (or a future
- * host that removes `.on`) simply never wires the subscriber — no throw, no
+ * `pi.events.on(channel, handler)` is per pi 1.5.0's host types
+ * (`dist/core/event-bus.d.ts`; `pi.events` is typed at
+ * `dist/core/extensions/types.d.ts`). Subscription is wrapped in try/catch so
+ * a host that removes `.on` simply never wires the subscriber — no throw, no
  * behavior change beyond "no nudges".
  */
 import type { FilesTouchedPayload } from "./bus-publish.js";

@@ -35,13 +35,12 @@ describe("readProjectTrustFromContext (#1334 S5)", () => {
 		);
 	});
 
-	it("reports 'unknown' when the host has no trust surface at all", () => {
-		expect(readProjectTrustFromContext({})).toBe("unknown");
-		expect(readProjectTrustFromContext(undefined)).toBe("unknown");
-		expect(readProjectTrustFromContext(null)).toBe("unknown");
-		// Present but not callable — an older/foreign host shape.
+	it("fails closed on a ctx without the required trust accessor", () => {
+		expect(readProjectTrustFromContext({})).toBe("untrusted");
+		expect(readProjectTrustFromContext(undefined)).toBe("untrusted");
+		expect(readProjectTrustFromContext(null)).toBe("untrusted");
 		expect(readProjectTrustFromContext({ isProjectTrusted: true })).toBe(
-			"unknown",
+			"untrusted",
 		);
 	});
 
@@ -110,9 +109,9 @@ describe("project-trust policy gates", () => {
 		);
 		expect(isLspSpawnAllowedByTrust()).toBe(true);
 
-		// …and an older host re-reads as "unknown", not as a sticky denial.
-		expect(adoptProjectTrustFromContext({})).toBe("unknown");
-		expect(isToolInstallAllowedByTrust()).toBe(true);
-		expect(isLspSpawnAllowedByTrust()).toBe(true);
+		// A malformed ctx fails closed rather than carrying a sticky grant.
+		expect(adoptProjectTrustFromContext({})).toBe("untrusted");
+		expect(isToolInstallAllowedByTrust()).toBe(false);
+		expect(isLspSpawnAllowedByTrust()).toBe(false);
 	});
 });

@@ -153,6 +153,8 @@ const ACTIVATION_STATE: Readonly<Record<string, string>> = {
 	ownedSecondaryRoot:
 		"the root this declined activation asked to hold under its own holder id, released by its own shutdown (#3849)",
 	ownedSessionRole: "this activation's primary or secondary role (#1996)",
+	pendingHostFloorWarning:
+		"the pre-1.5 host-floor warning read asynchronously at load; delivered once through notifyUi on the first session_start and cleared there (#6362)",
 	renderInvalidator: "this activation's widget repaint callback",
 	scope: "this activation's session scope (#3611)",
 	startInFlight:

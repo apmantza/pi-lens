@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import extension from "../index.js";
-import { resolveToolCommand } from "../clients/dispatch/runners/utils/runner-helpers.js";
 import {
 	getProjectTrustState,
 	UNTRUSTED_PROJECT_NOTICE,
@@ -131,23 +130,6 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 		expect(getProjectTrustState()).toBe("trusted");
 	});
 
-	it("stays 'unknown' on a host that exposes no trust accessor", async () => {
-		const pi = createPiMock();
-		extension(pi.asExtensionAPI());
-
-		// #4300: a non-pi startup grant must not widen a subsequent pi session.
-		const cwd = tmpProject();
-		const bin = path.join(cwd, "node_modules", ".bin");
-		fs.mkdirSync(bin, { recursive: true });
-		fs.writeFileSync(path.join(bin, "oxlint"), "");
-		fs.writeFileSync(path.join(bin, "oxlint.cmd"), "");
-		setProjectTrustState("trusted");
-		await pi.emit("session_start", {}, makeCtx({ cwd }));
-
-		expect(getProjectTrustState()).toBe("unknown");
-		expect(resolveToolCommand(cwd, "oxlint")).toBe("oxlint");
-	});
-
 	it("re-reads on every session_start so a denial is not sticky", async () => {
 		const pi = createPiMock();
 		extension(pi.asExtensionAPI());
@@ -215,17 +197,6 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 			expect(noticesOf(ctx)).toEqual([]);
 		});
 
-		it("silent with no trust accessor", async () => {
-			const pi = createPiMock();
-			extension(pi.asExtensionAPI());
-			const ctx = makeCtx({ cwd: tmpProject() });
-
-			await pi.emit("session_start", {}, ctx);
-
-			expect(getProjectTrustState()).toBe("unknown");
-			expect(noticesOf(ctx)).toEqual([]);
-		});
-
 		it("silent in print mode", async () => {
 			const pi = createPiMock();
 			extension(pi.asExtensionAPI());
@@ -239,5 +210,35 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 
 			expect(noticesOf(ctx)).toEqual([]);
 		});
+	});
+});
+
+describe("host-floor warning (#6362)", () => {
+	it("delivers one version-naming warning through the host notify seam", async () => {
+		vi.resetModules();
+		vi.doMock("@earendil-works/pi-coding-agent", () => ({
+			VERSION: "1.4.9",
+		}));
+		try {
+			const { default: freshExtension } = await import("../index.js");
+			const pi = createPiMock();
+			freshExtension(pi.asExtensionAPI());
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			const ctx = makeCtx({ cwd: tmpProject(), isProjectTrusted: true });
+
+			await pi.emit("session_start", {}, ctx);
+
+			expect(
+				ctx.notifications.filter(
+					(n) =>
+						n.type === "warning" &&
+						n.message.includes("1.5.0") &&
+						n.message.includes("1.4.9"),
+				),
+			).toHaveLength(1);
+		} finally {
+			vi.doUnmock("@earendil-works/pi-coding-agent");
+			vi.resetModules();
+		}
 	});
 });
