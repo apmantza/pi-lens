@@ -129,7 +129,7 @@ export function setConformanceIdleEvictEnv(perServerMs, env = process.env) {
  * a bare didSave (SAVE_CHANGES_ANSWER); with clean text, the `burst`, the
  * seed as `older` and the clean text as `newer` in one tick
  * (STALE_AFTER_BURST); and `saveOrderVersion`, the last text again as a
- * ranged change from the clean text with a didSave in the same tick
+ * ranged change from the burst's sent text with a didSave in the same tick
  * (SAVE_AFTER_CHANGE_ORDER). Without clean text no two contents can be told
  * apart, so the last two are not sent; one more change back to the seed
  * (`confirmVersion`) follows the save instead, so an answer after it can
@@ -2164,9 +2164,10 @@ export function classifySaveChangesAnswer(
 /**
  * SAVE_AFTER_CHANGE_ORDER (#6279 slice 2): a server handles a didSave after
  * every didChange sent ahead of it. The driver sends the last text as a
- * ranged change from the clean text (`wholeRange`) and a didSave in the same
- * tick (`saveOrderVersion`), only to an incremental server: a server that
- * handles the save first applies the range to the saved text a second time
+ * ranged change from the burst's sent text (`wholeRange`) and a didSave in
+ * the same tick (`saveOrderVersion`), only to an incremental server: a
+ * server that handles the save first applies the range to the saved text a
+ * second time
  * (#6218, fsautocomplete 0.87.0), so its answer is not the one the same text
  * got as the seed-again change.
  *
@@ -6269,10 +6270,10 @@ export function clientRuleCells(rules, input) {
  * `burst`, the seed (`older`) and the clean text (`newer`) with no pause
  * between, the newer one flagged `symbols` (the driver asks for document
  * symbols right after it, where the server provides them); and with a
- * `saveOrderVersion`, the last text as a ranged change over the whole clean
- * text with a didSave in the same tick (`saveAfter`), flagged `incremental`
- * (the driver sends it only to a server with incremental sync). Without a
- * burst, a `confirmVersion` change back to the seed follows the save.
+ * `saveOrderVersion`, the last text as a ranged change over the whole text
+ * the burst sent with a didSave in the same tick (`saveAfter`), flagged
+ * `incremental` (the driver sends it only to a server with incremental sync).
+ * Without a burst, a `confirmVersion` change back to the seed follows the save.
  *
  * @param {{ texts: string[], resendVersion: number,
  *   burst?: { older: number, newer: number, text?: string },
@@ -6286,6 +6287,7 @@ export function sendPlan({
 	confirmVersion,
 }) {
 	const last = texts.length - 1;
+	const burstText = burst?.text ?? texts[1];
 	const change = "textDocument/didChange";
 	const plan = [
 		...texts.map((text, i) => ({
@@ -6324,7 +6326,7 @@ export function sendPlan({
 			{
 				method: change,
 				version: burst.newer,
-				text: burst.text ?? texts[1],
+				text: burstText,
 				symbols: true,
 				after: ["wait"],
 			},
@@ -6334,7 +6336,7 @@ export function sendPlan({
 			method: change,
 			version: saveOrderVersion,
 			text: texts[last],
-			range: wholeRange(texts[1]),
+			range: wholeRange(burstText),
 			incremental: true,
 			saveAfter: true,
 			after: ["wait"],

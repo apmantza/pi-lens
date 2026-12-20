@@ -10482,6 +10482,45 @@ describe("S4 watched-control and burst fixtures (#6247)", () => {
 		).toEqual(explicit);
 	});
 
+	it("replaces the whole burst document at v8 so the server holds the planned text", () => {
+		const plan = probeSequenceForFixture(
+			fixture({ cleanText: "a", conformanceCleanText: "ab" }),
+			{
+				seed: "s",
+				edit: "+",
+				controlFile: "/w/watched-control-s.tf",
+				incremental: true,
+			},
+		);
+		let serverText = "";
+		let afterV8: string | undefined;
+		for (const step of plan.sends) {
+			if (step.method === "textDocument/didSave") continue;
+			const text = step.text;
+			if (text === undefined) continue;
+			if (step.method === "textDocument/didOpen") {
+				serverText = text;
+				continue;
+			}
+			if (step.range) {
+				const lines = serverText.split("\n");
+				const offset = (position: { line: number; character: number }) =>
+					lines
+						.slice(0, position.line)
+						.reduce((total, line) => total + line.length + 1, 0) +
+					position.character;
+				serverText =
+					serverText.slice(0, offset(step.range.start)) +
+					text +
+					serverText.slice(offset(step.range.end));
+			} else {
+				serverText = text;
+			}
+			if (step.version === 8) afterV8 = serverText;
+		}
+		expect(afterV8).toBe(plan.texts.at(-1));
+	});
+
 	it("sends the conformance clean text only on the burst step", () => {
 		const plan = planFor(
 			fixture({
