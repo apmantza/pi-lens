@@ -62,6 +62,7 @@ import { CacheManager } from "./clients/cache-manager.js";
 // the commit.
 import { resolveSkillPaths } from "./clients/skills-resolver.js";
 import {
+	advanceWidgetTurn,
 	getFailedLspServerIds,
 	getSessionLanguages,
 	getWidgetSummary,
@@ -1507,6 +1508,10 @@ function activateExtension(hostPi: ExtensionAPI) {
 	const widgetPlacement: "aboveEditor" | "belowEditor" =
 		globalConfig?.widget?.position ?? "belowEditor";
 	const widgetHideWhenClean = globalConfig?.widget?.hideWhenClean === true;
+	// widget.autoClearTurns: footer rows for files untouched for more than this
+	// many turns retire at a later turn boundary (`advanceWidgetTurn`, called
+	// from `turn_end`). 0 (unset) keeps rows until a newer check replaces them.
+	const widgetAutoClearTurns = globalConfig?.widget?.autoClearTurns ?? 0;
 
 	/** True when a mouse event is the widget's collapse toggle: an unmodified
 	 * left `click` on row 0, on row 1 while collapsed, or on the last row while
@@ -4207,6 +4212,17 @@ function activateExtension(hostPi: ExtensionAPI) {
 				resetFormatService,
 			});
 			repaintLspStatus?.();
+
+			// widget.autoClearTurns: one turn boundary passed. Age out footer rows
+			// that hold no finding, unchecked notice, formatter failure, or pending
+			// evidence for N full untouched turns. Runs after the turn-end settles
+			// so this turn's folds and retirements are what gets aged. Only the
+			// coordinator session's turns advance the shared counter: a concurrent
+			// secondary's turn_end (#473) must not age the primary's rows, and a
+			// turn with no session id of its own is the coordinator's (#3613).
+			if (runtime.isCoordinatorSession(getStableSessionId(ctx))) {
+				advanceWidgetTurn(widgetAutoClearTurns);
+			}
 
 			// #190: persist this session's settled widget diagnostics so a later
 			// resume (`pi --session <id>`) can rehydrate them. Only when pi gave us

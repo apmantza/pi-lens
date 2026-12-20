@@ -965,6 +965,40 @@ describe("global pi-lens config", () => {
 			expect(warnedFor("widget.hideWhenClean must be")).toBe(true);
 		});
 
+		it("parses widget.autoClearTurns; 0 is kept, invalid values warn and drop", () => {
+			const home = makeTempHome();
+			const okPath = writeConfig(
+				home,
+				JSON.stringify({ widget: { autoClearTurns: 3 } }),
+			);
+			expect(loadPiLensGlobalConfig(okPath)?.widget?.autoClearTurns).toBe(3);
+			// 0 is the documented "keep rows" value, not an absent key.
+			const zeroPath = writeConfig(
+				makeTempHome(),
+				JSON.stringify({ widget: { autoClearTurns: 0 } }),
+			);
+			expect(loadPiLensGlobalConfig(zeroPath)?.widget?.autoClearTurns).toBe(0);
+			const badPath = writeConfig(
+				makeTempHome(),
+				JSON.stringify({ widget: { autoClearTurns: "2" } }),
+			);
+			expect(
+				loadPiLensGlobalConfig(badPath)?.widget?.autoClearTurns,
+			).toBeUndefined();
+			expect(warnedFor("widget.autoClearTurns must be")).toBe(true);
+			// A negative and a fraction drop too (the warn-once latch keys on the
+			// record, so these fresh paths each carry their own notice).
+			for (const bad of [-1, 2.5]) {
+				const path = writeConfig(
+					makeTempHome(),
+					JSON.stringify({ widget: { autoClearTurns: bad } }),
+				);
+				expect(
+					loadPiLensGlobalConfig(path)?.widget?.autoClearTurns,
+				).toBeUndefined();
+			}
+		});
+
 		it("warns once on a present-but-invalid format.mode; absent stays silent", () => {
 			const home = makeTempHome();
 			const badPath = writeConfig(

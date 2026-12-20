@@ -105,6 +105,10 @@ const CONVERSATION_MODULE_STATE: Readonly<Record<string, readonly string[]>> = {
 		// holds one callback and no conversation facts, and `clearWidgetState`
 		// deliberately keeps it so a reset still reaches the projection.
 		"widgetChangeFn",
+		// widget.autoClearTurns: the turn counter rows age against. Not a store:
+		// it holds no conversation facts, every record's `touchedTurn` is
+		// relative to it, and `clearWidgetState` resets both together.
+		"widgetTurn",
 	],
 	"index.ts": [
 		"_bridgeGetFlag",
