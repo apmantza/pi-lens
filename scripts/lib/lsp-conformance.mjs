@@ -68,8 +68,11 @@ export const CELLS = [
  * 15 (#6247 S3 review N1) keeps the pull resultId and previousResultId values
  * in the wire row instead of booleans, so schema-14 nights are never compared
  * cell by cell with one.
+ * 19 (#6247 S5) judges a zero-refresh pull server from its declared
+ * DIAGNOSTIC_REFRESH deviation, so a schema-18 inconclusive cell is never
+ * compared with a judged one.
  */
-export const MATRIX_SCHEMA = 18;
+export const MATRIX_SCHEMA = 19;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -3007,11 +3010,13 @@ export function classifyPullRelatedDocuments(rows, { uri }) {
  * server that provides no pull diagnostics has none to refresh, so an
  * unexercised request there is `n/a`. On a pull server "Servers can use it"
  * does not require a request after a change, so zero requests is unexercised
- * and stays `inconclusive`. An observed request reads `yes` only when its
- * reply arrived and the probe sent a validated pull after it; a missing reply
- * or repull stays `inconclusive`.
+ * and stays `inconclusive`, unless the server declares the measured
+ * DIAGNOSTIC_REFRESH deviation: then the zero requests are the admitted
+ * departure and the cell reads `no` (#6247 S5). An observed request reads
+ * `yes` only when its reply arrived and the probe sent a validated pull after
+ * it; a missing reply or repull stays `inconclusive`.
  */
-export function classifyDiagnosticRefresh(rows) {
+export function classifyDiagnosticRefresh(rows, { declared } = {}) {
 	const refreshes = rows.filter(
 		(r) =>
 			r.dir === "recv" &&
@@ -3037,6 +3042,15 @@ export function classifyDiagnosticRefresh(rows) {
 					raw: {
 						reason:
 							"the server provides no pull diagnostics; workspace/diagnostic/refresh does not apply",
+						refreshes: 0,
+					},
+				};
+			if (declared?.rule === "DIAGNOSTIC_REFRESH")
+				return {
+					cell: "no",
+					raw: {
+						reason:
+							"the server provides pull diagnostics and sent no workspace/diagnostic/refresh; its declared DIAGNOSTIC_REFRESH deviation admits the departure",
 						refreshes: 0,
 					},
 				};
@@ -5605,7 +5619,7 @@ export const PROBES = {
 	"pull-unchanged": (rows, ctx) => classifyPullUnchanged(rows, ctx),
 	"pull-related-documents": (rows, ctx) =>
 		classifyPullRelatedDocuments(rows, ctx),
-	"diagnostic-refresh": (rows) => classifyDiagnosticRefresh(rows),
+	"diagnostic-refresh": (rows, ctx) => classifyDiagnosticRefresh(rows, ctx),
 	"server-cancelled-retrigger": (rows, ctx) =>
 		classifyServerCancelledRetrigger(rows, ctx),
 	"position-encoding": (rows) => classifyPositionEncoding(rows),
@@ -6537,7 +6551,7 @@ export function serverRuleRows(rules, input) {
 		else {
 			const probe = PROBES[rule.probe];
 			const { cell, raw } = probe
-				? probe(rows, ctx)
+				? probe(rows, { ...ctx, declared })
 				: { cell: "inconclusive", raw: { reason: "unknown probe" } };
 			entry = { probe: rule.probe, cell, raw };
 		}
