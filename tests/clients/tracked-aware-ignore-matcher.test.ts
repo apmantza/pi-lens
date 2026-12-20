@@ -549,6 +549,113 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 		}
 	}, 30_000);
 
+	it("keeps a live target's cached blocker when an ignored directory alias points at it", async () => {
+		const env = setupTestEnvironment("pi-lens-6401-symlink-");
+		const flags = {
+			"no-ast-grep": true,
+			"no-opengrep": true,
+			"no-typos": true,
+		};
+		try {
+			initGitRepo(env.tmpDir);
+			const targetRel = "target/live.py";
+			const target = createTempFile(
+				env.tmpDir,
+				targetRel,
+				"import missing_module\n\ndef test_live():\n    assert True\n",
+			);
+			commitFile(env.tmpDir, targetRel);
+			const linkDir = path.join(env.tmpDir, "link");
+			fs.symlinkSync(
+				path.join(env.tmpDir, "target"),
+				linkDir,
+				process.platform === "win32" ? "junction" : "dir",
+			);
+			const linkFile = path.join(linkDir, "live.py");
+			createTempFile(
+				env.tmpDir,
+				".pi-lens.json",
+				JSON.stringify({
+					ignore: ["link/live.py"],
+					dispatch: {
+						disabledRunners: ["pyright", "ruff-lint", "mypy"],
+					},
+				}),
+			);
+			clearWidgetState();
+
+			const liveResult = await analyzeFile(target, env.tmpDir, { flags });
+			expect(liveResult.ignored).toBeUndefined();
+			expect(getFileDiagnosticSummaries()).toEqual([
+				expect.objectContaining({ filePath: target, blocking: 1 }),
+			]);
+
+			const linkResult = await analyzeFile(linkFile, env.tmpDir, { flags });
+			expect(linkResult.ignored).toEqual({
+				reason: "ignored by project ignore config",
+			});
+			expect(getFileDiagnosticSummaries()).toEqual([
+				expect.objectContaining({ filePath: target, blocking: 1 }),
+			]);
+		} finally {
+			clearWidgetState();
+			env.cleanup();
+		}
+	}, 30_000);
+
+	it("keeps an inner checkout's record when the enclosing context ignores the same path", async () => {
+		const env = setupTestEnvironment("pi-lens-6401-contexts-");
+		const flags = {
+			"no-ast-grep": true,
+			"no-opengrep": true,
+			"no-typos": true,
+		};
+		try {
+			const outer = env.tmpDir;
+			const inner = path.join(outer, "inner");
+			initGitRepo(outer);
+			createTempFile(outer, ".gitignore", "inner/tests/*.py\n");
+			commitFile(outer, ".gitignore");
+
+			fs.mkdirSync(path.join(inner, "tests"), { recursive: true });
+			initGitRepo(inner);
+			createTempFile(
+				inner,
+				".pi-lens.json",
+				JSON.stringify({
+					dispatch: {
+						disabledRunners: ["pyright", "ruff-lint", "mypy"],
+					},
+				}),
+			);
+			const target = createTempFile(
+				inner,
+				"tests/live.py",
+				"import missing_module\n\ndef test_live():\n    assert True\n",
+			);
+			commitFile(inner, ".pi-lens.json");
+			commitFile(inner, "tests/live.py");
+			clearWidgetState();
+
+			const innerResult = await analyzeFile(target, inner, { flags });
+			expect(innerResult.ignored).toBeUndefined();
+			expect(getFileDiagnosticSummaries()).toEqual([
+				expect.objectContaining({ filePath: target, blocking: 1 }),
+			]);
+
+			const outerResult = await analyzeFile(target, outer, { flags });
+			expect(outerResult.ignored).toEqual({
+				reason: "ignored by project ignore config",
+			});
+			expect(getFileDiagnosticSummaries()).toEqual([
+				expect.objectContaining({ filePath: target, blocking: 1 }),
+			]);
+		} finally {
+			clearWidgetState();
+			env.cleanup();
+		}
+	}, 30_000);
+
 	it("skips the tracked archive through the real pi tool_result path and turn-end findings while the live control still blocks", async () => {
 		const env = setupTestEnvironment("pi-lens-6401-pi-");
 		const flags = new Set([

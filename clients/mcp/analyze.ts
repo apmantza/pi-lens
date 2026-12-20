@@ -34,7 +34,11 @@ import { getProjectIgnoreMatcher } from "../file-utils.js";
 import { getDiagnosticTracker } from "../diagnostic-tracker.js";
 import { getLSPService } from "../lsp/capabilities.js";
 import { PathKeyedMap } from "../path-keyed-map.js";
-import { normalizeMapKey, resolveHostToolPath } from "../path-utils.js";
+import {
+	normalizeMapKey,
+	relativeInside,
+	resolveHostToolPath,
+} from "../path-utils.js";
 import { loadProjectSnapshot } from "../project-snapshot.js";
 import { buildOrUpdateGraph } from "../review-graph/service.js";
 import {
@@ -523,6 +527,45 @@ async function warmLspForFile(
 }
 
 /**
+ * Whether the ignored path reaches its bytes through a symlinked component
+ * below `cwd` (#6401 C2.1). The ignore matcher judges a link by its workspace
+ * spelling, while `normalizeMapKey` resolves the link to its target's path
+ * identity; clearing through that identity would drop a live target's record.
+ * Components at or above `cwd` are not walked, so a workspace rooted at a
+ * symlinked directory keeps its ordinary record clear.
+ */
+function ignoredPathResolvesThroughSymlink(
+	absPath: string,
+	cwd: string,
+): boolean {
+	const relative = relativeInside(cwd, absPath);
+	const outside = relative === undefined;
+	const segments = outside
+		? [absPath]
+		: relative.split("/").filter((part) => part !== "" && part !== ".");
+	let current = outside ? "" : cwd;
+	for (const segment of segments) {
+		current = current === "" ? segment : path.join(current, segment);
+		try {
+			if (fs.lstatSync(current).isSymbolicLink()) return true;
+		} catch {
+			return false;
+		}
+	}
+	return false;
+}
+
+/** Drop the stored record for an ignored path in this analyze context only. */
+function clearIgnoredWidgetRecord(
+	absPath: string,
+	cwd: string,
+	ownerRoot: string,
+): void {
+	if (ignoredPathResolvesThroughSymlink(absPath, cwd)) return;
+	clearWidgetFile(normalizeMapKey(absPath), ownerRoot);
+}
+
+/**
  * Run the dispatch pipeline on `filePath` and return a structured result.
  *
  * Unlike pi's per-edit path this defaults to the *full* analysis (warnings +
@@ -549,6 +592,9 @@ export async function analyzeFile(
 	// `file://` URL resolves as it does for every sibling tool, never as a name
 	// under `cwd`.
 	const absPath = resolveHostToolPath(filePath, cwd);
+	// #6401 C1.1: the project context that owns records this call writes or
+	// clears; two cwds analyze the same path identity under separate policies.
+	const recordOwnerRoot = normalizeMapKey(cwd);
 	// #6401: the pi per-edit path gates ignored files at `runtime-tool-result`
 	// before dispatch. This pull surface asks the same project ignore matcher
 	// (never a second implementation) before warm-up or dispatch, and returns an
@@ -560,7 +606,8 @@ export async function analyzeFile(
 	await ignoreMatcher.ensureTrackedIndex();
 	if (ignoreMatcher.isIgnored(absPath, false)) {
 		const reason = "ignored by project ignore config";
-		if (options.record !== false) clearWidgetFile(normalizeMapKey(absPath));
+		if (options.record !== false)
+			clearIgnoredWidgetRecord(absPath, cwd, recordOwnerRoot);
 		return {
 			filePath: absPath,
 			cwd,
@@ -641,6 +688,7 @@ export async function analyzeFile(
 				observedAt,
 				// #5258: the footer reads the same verdict the dispatch gave.
 				recordedUnchecked(result.verdict),
+				recordOwnerRoot,
 			);
 			if (result.diagnostics.length > 0) {
 				getDiagnosticTracker().trackShown(result.diagnostics);
@@ -649,7 +697,7 @@ export async function analyzeFile(
 			// #6401 F9: the dispatcher's runners called recordRunner during
 			// dispatch, after the earlier gate accepted the file; drop that
 			// stored record so an in-flight now-ignored file leaves none behind.
-			clearWidgetFile(normalizeMapKey(absPath));
+			clearIgnoredWidgetRecord(absPath, cwd, recordOwnerRoot);
 		}
 	}
 
