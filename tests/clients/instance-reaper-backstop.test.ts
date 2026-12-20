@@ -211,6 +211,7 @@ import {
 	scheduleUntrackedOrphanSweep,
 	sweepUntrackedOrphans as sweepUntrackedOrphansImpl,
 } from "../../clients/instance-reaper.js";
+import { __resetProcessSnapshotForTests } from "../../clients/process-snapshot.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -274,6 +275,9 @@ let sweepIndex = 0;
 function sweepUntrackedOrphans(
 	options: Omit<BackstopSweepOptions, "getServers"> = {},
 ): ReturnType<typeof sweepUntrackedOrphansImpl> {
+	// Each invocation is a separate sweep over a mutated fake table; the
+	// production 250 ms discovery reuse is exercised by its own suite.
+	__resetProcessSnapshotForTests();
 	sweepIndex = h.latency.length;
 	return sweepUntrackedOrphansImpl({
 		...options,
@@ -345,6 +349,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+	__resetProcessSnapshotForTests();
 	h.spawns.length = 0;
 	h.latency.length = 0;
 	sweepIndex = 0;
@@ -697,7 +702,10 @@ describe("#1864 review F2: a grace-spared candidate is re-examined", () => {
 			// case runs them itself, after the direct sweep released the lock.
 			graceRetryScheduler: (delayMs, options) => {
 				armedDelayMs = delayMs;
-				runRetry = () => sweepUntrackedOrphansImpl(options);
+				runRetry = () => {
+					__resetProcessSnapshotForTests();
+					return sweepUntrackedOrphansImpl(options);
+				};
 			},
 			onComplete: () => {
 				completions += 1;
@@ -752,7 +760,13 @@ describe("#1864 review F2: a grace-spared candidate is re-examined", () => {
 		) => {
 			// Everything else (the enumeration child's own watchdog) stays real.
 			if (delay !== 5) return realSetTimeout(fire, delay);
-			armed.push({ fire, delay });
+			armed.push({
+				fire: () => {
+					__resetProcessSnapshotForTests();
+					fire();
+				},
+				delay,
+			});
 			return {
 				unref: () => {
 					unrefCalls += 1;
