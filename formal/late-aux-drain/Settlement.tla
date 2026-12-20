@@ -31,5 +31,6 @@ Spec == Init /\ [][Next]_vars
 TailOnly == prefix = <<"earlier-injection">>
 ContinueWithEntry == continues = Len(entries) /\ continues <= 1
 NoUnattributedClean == (phase = "done" /\ live /\ answer = "unattributed") => gaps = 1
+NoCancelledGap == ~live => gaps = 0
 NoSilentBound == (phase = "done" /\ live /\ answer = "pending") => gaps = 1
 =============================================================================

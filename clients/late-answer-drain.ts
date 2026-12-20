@@ -168,6 +168,13 @@ export async function recoverLateAnswer(args: {
  */
 export const LATE_AUX_SETTLE_BOUND_MS = 3000;
 
+interface SettledLateProbeEntry {
+	diags: LSPDiagnostic[];
+	publishedAt?: number;
+	answerRecoveryOwed: boolean;
+	unattributed?: boolean;
+}
+
 /** Final caller of the same publication, freshness, and disposition drain. */
 export async function collectSettledLateAnswers(args: {
 	cwd: string;
@@ -190,9 +197,7 @@ export async function collectSettledLateAnswers(args: {
 				next.push(...waiting.slice(index));
 				break;
 			}
-			let probe:
-				| Awaited<ReturnType<typeof service.readCachedDiagnosticsForServers>>
-				| undefined;
+			let probe: ReadonlyMap<string, SettledLateProbeEntry> | undefined;
 			try {
 				probe = await bounded(
 					service.readCachedDiagnosticsForServers(
@@ -203,7 +208,7 @@ export async function collectSettledLateAnswers(args: {
 						ms: Math.max(1, deadline - Date.now()),
 						signal: args.signal,
 						hook: "agent_before_settle",
-						label: "readCachedDiagnosticsForServers",
+						label: "settledLateAuxiliaryProbe",
 					},
 				);
 			} catch {
@@ -212,19 +217,16 @@ export async function collectSettledLateAnswers(args: {
 			if (!args.isCurrent() || args.signal?.aborted) return undefined;
 			const entry = probe?.get(pair.serverId);
 			lastUnattributed.set(pair, entry?.unattributed === true);
-			let content: string | undefined;
-			let readStamp: number | undefined;
-			const readContent = () => {
-				readStamp = performance.now();
+			const readContent = (): string | undefined => {
 				try {
-					content = fs.readFileSync(pair.filePath, "utf-8");
+					return fs.readFileSync(pair.filePath, "utf-8");
 				} catch {
 					// none: unreadable content stays undefined; freshness still decides delivery.
-					content = undefined;
+					return undefined;
 				}
-				return content;
 			};
 			if (entry?.answerRecoveryOwed === true) {
+				const readStamp = performance.now();
 				const latest = readContent();
 				if (latest !== undefined) {
 					await recoverLateAnswer({
@@ -232,7 +234,7 @@ export async function collectSettledLateAnswers(args: {
 						filePath: pair.filePath,
 						serverId: pair.serverId,
 						content: latest,
-						readStamp: readStamp!,
+						readStamp,
 						deadline,
 						signal: args.signal,
 						hook: "agent_before_settle",
@@ -280,6 +282,7 @@ export async function collectSettledLateAnswers(args: {
 			return undefined;
 		}
 	}
+	if (!args.isCurrent() || args.signal?.aborted) return undefined;
 	for (const pair of waiting) {
 		const reason = lastUnattributed.get(pair)
 			? "late-auxiliary-unattributed-publication-at-settle-bound"
@@ -311,5 +314,13 @@ export async function collectSettledLateAnswers(args: {
 		durationMs: Date.now() - started,
 		metadata: { deliveredParts: parts.length, gaps: waiting.length },
 	});
-	return parts.length > 0 ? parts.join("\n\n") : undefined;
+	if (parts.length === 0) return undefined;
+	let text = parts.join("\n\n");
+	if (waiting.length > 0) {
+		const servers = [...new Set(waiting.map((pair) => pair.serverId))].join(
+			", ",
+		);
+		text += `\n\nAuxiliary coverage remains incomplete: ${servers}. No current answer arrived before the final wait ended.`;
+	}
+	return text;
 }

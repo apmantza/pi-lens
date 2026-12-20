@@ -327,6 +327,74 @@ describe("settlement late-answer drain", () => {
 		expect(content).toContain("suppressed by disposition: 1 finding(s)");
 	});
 
+	it("discloses incomplete coverage in the one entry when another server is still pending", async () => {
+		const args = fixture();
+		vi.useFakeTimers();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [
+								{
+									range: {
+										start: { line: 0, character: 0 },
+										end: { line: 0, character: 4 },
+									},
+									message: "partial finding",
+									severity: 2,
+									code: "rule-x",
+									source: "opengrep",
+								},
+							],
+							publishedAt: Date.now(),
+							answerRecoveryOwed: false,
+						},
+					],
+					["ast-grep", { diags: [], answerRecoveryOwed: false }],
+				]),
+		});
+		markPendingAuxiliaryCoverage(
+			args.file,
+			["opengrep", "ast-grep"],
+			Date.now() - 2000,
+		);
+		const result = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(3000);
+		const content = await result;
+		expect(content).toContain("partial finding");
+		expect(content).toContain(
+			"Auxiliary coverage remains incomplete: ast-grep",
+		);
+	});
+
+	it("a scope retired during recovery emits no bound gap", async () => {
+		const args = fixture();
+		vi.useFakeTimers();
+		let current = true;
+		await installLspServiceDouble({
+			recoverUnattributedAnswer: async () => {
+				current = false;
+				vi.setSystemTime(Date.now() + 3000);
+				return false;
+			},
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"opengrep",
+						{ diags: [], answerRecoveryOwed: true, unattributed: true },
+					],
+				]),
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		const before = (await gaps()).length;
+		expect(
+			await collectSettledLateAnswers({ ...args, isCurrent: () => current }),
+		).toBeUndefined();
+		expect((await gaps()).slice(before)).toHaveLength(0);
+	});
+
 	it("a clean publication adds no entry and stops polling", async () => {
 		const args = fixture();
 		const probe = vi.fn(
