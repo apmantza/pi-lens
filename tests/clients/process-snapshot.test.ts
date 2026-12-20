@@ -206,7 +206,7 @@ describe("queryProcessTable", () => {
 		setPlatform("linux");
 
 		const result = await queryProcessTable(
-			{ fields: ["pid", "rssBytes"] },
+			{ fields: ["pid", "cpuKernel100ns"] },
 			{ timeoutMs: 2_000 },
 		);
 

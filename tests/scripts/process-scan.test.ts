@@ -338,8 +338,18 @@ describe("buildProcessQuery (#2443: the one composed platform listing)", () => {
 		// A ps invocation with an unknown column prints usage to stderr and
 		// exits with an EMPTY table, which reads exactly like "no such process".
 		expect(() =>
-			withPlatform("linux", () => buildProcessQuery(["pid", "rssBytes"])),
+			withPlatform("linux", () => buildProcessQuery(["pid", "cpuKernel100ns"])),
 		).toThrow(/no POSIX ps column/);
+	});
+
+	it("projects POSIX RSS and cumulative CPU time on macOS (#6358 slice 5)", () => {
+		const query = withPlatform("darwin", () =>
+			buildProcessQuery(["pid", "rssBytes", "cpuTimeMs", "startedAt"], {
+				filter: { column: "ProcessId", op: "eq", values: [111] },
+			}),
+		);
+		expect(query.args).toEqual(["-p", "111", "-o", "pid=,rss=,time=,lstart="]);
+		expect(query.env).toMatchObject({ LC_ALL: "C", TZ: "UTC0" });
 	});
 });
 
@@ -562,6 +572,41 @@ describe("process start times (#3538)", () => {
 });
 
 describe("parseProcessTable: the extended projections (#2443)", () => {
+	it("reads a POSIX RSS and cumulative CPU time row into bytes and ms (#6358 slice 5)", () => {
+		const rows = parseProcessTable(
+			"  111  2048  14:27.26 Sat Sep 26 09:26:02 2026 /usr/bin/node x.js\n",
+			false,
+			["pid", "rssBytes", "cpuTimeMs", "startedAt", "command"],
+		);
+		expect(rows).toEqual([
+			{
+				pid: 111,
+				ppid: 0,
+				command: "/usr/bin/node x.js",
+				rssBytes: 2048 * 1024,
+				cpuTimeMs: (14 * 60 + 27) * 1000 + 260,
+				startedAt: "2026-09-26T09:26:02.000Z",
+			},
+		]);
+	});
+
+	it("parses macOS centisecond and multi-unit cumulative CPU time shapes, rejecting malformed tokens", () => {
+		const parse = (token: string) =>
+			parseProcessTable(
+				`  111  1024  ${token} Sat Sep 26 09:26:02 2026 node\n`,
+				false,
+				["pid", "rssBytes", "cpuTimeMs", "startedAt", "command"],
+			)[0]?.cpuTimeMs;
+		expect(parse("0:00.02")).toBe(20);
+		expect(parse("1:01:02")).toBe((3600 + 60 + 2) * 1000);
+		expect(parse("1-02:03:04.07")).toBe(
+			(((24 + 2) * 60 + 3) * 60 + 4) * 1000 + 70,
+		);
+		expect(parse("not-a-time")).toBeUndefined();
+		expect(parse("1:99")).toBeUndefined();
+		expect(parse("1:60:00")).toBeUndefined();
+	});
+
 	it("reads the Windows CPU/RSS row the resource sampler asks for", () => {
 		const rows = parseProcessTable(
 			cimRow([111, 4096, 10000000, 50000000, "2026-08-30T00:00:00Z"]),

@@ -47,6 +47,7 @@ type Ctx = {
 		smoke?: string;
 		hotpath?: string;
 		install?: string;
+		posix?: string;
 		trust?: string;
 	};
 	results: Record<string, string>;
@@ -85,6 +86,7 @@ function evaluate(rawExpression: string, ctx: Ctx): boolean {
 		// step runs the same script, so it is the `changes` verdict of the diff.
 		if (token === "steps.scope.outputs.install")
 			return ctx.changes.install ?? "";
+		if (token === "steps.scope.outputs.posix") return ctx.changes.posix ?? "";
 		throw new Error(`unsupported context in if: ${token}`);
 	};
 	function primary(): string | boolean {
@@ -391,6 +393,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			smoke: "false",
 			hotpath: "false",
 			install: "false",
+			posix: "false",
 			trust: "false",
 		});
 		// Recurrence (#5082): the four shard jobs of a diff that cannot change
@@ -477,7 +480,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			// is a non-pull_request pair (#5112), so all three legs run the same.
 			for (const os of ["ubuntu-latest", "windows-latest", "macos-latest"]) {
 				expect(legs[os], os).not.toContain(NOOP);
-				expect(legs[os], os).toHaveLength(total - 3);
+				expect(legs[os], os).toHaveLength(total - 5);
 			}
 		});
 
@@ -487,8 +490,9 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			(event) => {
 				const { job, legs } = run(event, DOCS_ONLY);
 				expect(job).toBe("success");
-				// everything but the no-op line, and the APFS pair on macOS only
-				expect(legs["ubuntu-latest"]).toHaveLength(total - 3);
+				// everything but the no-op line, the POSIX macOS proof pair off
+				// macOS, and the APFS pair on macOS only
+				expect(legs["ubuntu-latest"]).toHaveLength(total - 5);
 				expect(legs["macos-latest"]).toHaveLength(total - 1);
 				expect(legs["macos-latest"]).toContain("APFS anchors evaluated floor");
 				expect(legs["ubuntu-latest"]).not.toContain(NOOP);
@@ -534,6 +538,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			smoke: "true",
 			hotpath: "true",
 			install: "true",
+			posix: "true",
 			trust: "true",
 		});
 		for (const id of [
@@ -565,6 +570,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 					smoke: "true",
 					hotpath,
 					install: "true",
+					posix: "true",
 					trust: "true",
 				});
 				expect(results[TLA_SHARDS]).toBe("skipped");

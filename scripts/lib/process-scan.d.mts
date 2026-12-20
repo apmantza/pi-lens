@@ -23,6 +23,7 @@ export type ProcessField =
 	| "ppid"
 	| "ageMs"
 	| "rssBytes"
+	| "cpuTimeMs"
 	| "cpuKernel100ns"
 	| "cpuUser100ns"
 	| "startedAt"
@@ -37,6 +38,7 @@ export interface ProcRow {
 	 *  emitted a value that could not be trusted. */
 	ageMs?: number;
 	rssBytes?: number;
+	cpuTimeMs?: number;
 	cpuKernel100ns?: number;
 	cpuUser100ns?: number;
 	startedAt?: string;
@@ -131,6 +133,8 @@ export function escapeWqlLikeValue(value: string | number): string;
 export function escapeWqlStringValue(value: string | number): string;
 
 export function ageMsFromPosixEtime(raw: string): number | undefined;
+
+export function cpuTimeMsFromPosixTime(raw: string): number | undefined;
 
 export function normalizeProcessFields(
 	fields: readonly ProcessField[] | null | undefined,

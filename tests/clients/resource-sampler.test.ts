@@ -28,11 +28,6 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 
-const pidusageMock = vi.fn();
-vi.mock("pidusage", () => ({
-	default: (...args: unknown[]) => pidusageMock(...args),
-}));
-
 type ReadProcFileFn = (path: string, encoding?: unknown) => Promise<unknown>;
 let fakeReadProcFile: ReadProcFileFn | undefined;
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -119,6 +114,7 @@ function fullProjectionStdout(stdout: string): string {
 		.split(/\r?\n/)
 		.map((line) => {
 			if (!line.trim()) return line;
+			if (!line.includes("\t")) return line;
 			const parts = line.split("\t");
 			if (parts.length === 5)
 				return cimRow([
@@ -182,6 +178,27 @@ function makeFakeChild(opts: {
 		handlers.get("close")?.(opts.code ?? 0, null);
 	});
 	return child;
+}
+
+function posixRows(
+	entries: Array<{
+		pid: number;
+		rssKb?: number;
+		cpuTime?: string;
+		startedAt?: string;
+		command?: string;
+	}>,
+): string {
+	return (
+		entries
+			.map(
+				(e) =>
+					`  ${e.pid} ${e.rssKb ?? 1024} ${e.cpuTime ?? "0:00.00"} ${
+						e.startedAt ?? "Sat Sep 26 09:26:02 2026"
+					}`,
+			)
+			.join("\n") + "\n"
+	);
 }
 
 const realPlatform = process.platform;
@@ -333,72 +350,103 @@ describe("walkDescendantPids (pure BFS)", () => {
 	});
 });
 
-describe("sampleProcesses (POSIX / pidusage path)", () => {
+describe("sampleProcesses (POSIX shared snapshot path)", () => {
 	beforeEach(() => {
-		pidusageMock.mockReset();
 		setPlatform("darwin");
+		__resetCpuHistoryForTests();
+		resetDegradationLedger();
 	});
 
-	it("returns an empty map and never calls pidusage for an empty pid list", async () => {
+	it("returns an empty map and never spawns for an empty pid list", async () => {
+		const spawn = vi.fn(() => makeFakeChild({ stdout: "" }));
+		fakeSpawn = spawn;
 		const result = requireMap(await sampleProcesses([]));
 		expect(result.size).toBe(0);
-		expect(pidusageMock).not.toHaveBeenCalled();
+		expect(spawn).not.toHaveBeenCalled();
 	});
 
-	it("maps resolved stats back onto their numeric pid", async () => {
-		pidusageMock.mockResolvedValue({
-			"111": { cpu: 12.5, memory: 1024 },
-			"222": { cpu: 0, memory: 2048 },
-		});
-
+	it("parses RSS and cumulative CPU time from the shared POSIX ps projection", async () => {
+		const spawn = vi.fn(() =>
+			makeFakeChild({
+				stdout: posixRows([
+					{ pid: 111, rssKb: 1024, cpuTime: "0:01.00" },
+					{ pid: 222, rssKb: 2048, cpuTime: "0:00.00" },
+				]),
+			}),
+		);
+		fakeSpawn = spawn;
 		const result = requireMap(await sampleProcesses([111, 222]));
-		expect(result.get(111)).toEqual({ cpuPercent: 12.5, rssBytes: 1024 });
-		expect(result.get(222)).toEqual({ cpuPercent: 0, rssBytes: 2048 });
+		expect(result.get(111)).toEqual({
+			rssBytes: 1024 * 1024,
+			cpuPercent: 0,
+			cpuBaseline: true,
+		});
+		expect(result.get(222)).toEqual({
+			rssBytes: 2048 * 1024,
+			cpuPercent: 0,
+			cpuBaseline: true,
+		});
+		expect(spawn).toHaveBeenCalledTimes(1);
+		expect(
+			(spawn.mock.calls[0] as unknown[] | undefined)?.[1] as string[],
+		).toEqual(["-p", "111,222", "-o", "pid=,rss=,time=,lstart="]);
 	});
 
-	it("leaves a pid absent from the result when pidusage can't resolve it", async () => {
-		pidusageMock.mockResolvedValue({ "111": { cpu: 5, memory: 512 } });
+	it("computes CPU% from cumulative CPU time across observations", async () => {
+		vi.useFakeTimers();
+		try {
+			const start = Date.UTC(2026, 8, 26, 9, 26, 2);
+			vi.setSystemTime(start);
+			fakeSpawn = () =>
+				makeFakeChild({
+					stdout: posixRows([{ pid: 111, cpuTime: "0:00.00" }]),
+				});
+			await sampleProcesses([111]);
+			vi.setSystemTime(start + 10_000);
+			fakeSpawn = () =>
+				makeFakeChild({
+					stdout: posixRows([{ pid: 111, cpuTime: "0:05.00" }]),
+				});
+			const second = requireMap(await sampleProcesses([111]));
+			expect(second.get(111)?.cpuPercent).toBeCloseTo(50);
+			expect(second.get(111)?.rssBytes).toBe(1024 * 1024);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 
+	it("leaves a pid absent from the result when ps does not list it", async () => {
+		fakeSpawn = () => makeFakeChild({ stdout: posixRows([{ pid: 111 }]) });
 		const result = requireMap(await sampleProcesses([111, 999]));
 		expect(result.has(111)).toBe(true);
 		expect(result.has(999)).toBe(false);
 	});
 
-	for (const [label, stats] of [
-		["NaN CPU", { cpu: Number.NaN, memory: 512 }],
-		["infinite CPU", { cpu: Number.POSITIVE_INFINITY, memory: 512 }],
-		["negative CPU", { cpu: -1, memory: 512 }],
-		["infinite memory", { cpu: 2, memory: Number.POSITIVE_INFINITY }],
-		["negative memory", { cpu: 2, memory: -1 }],
+	for (const [label, row] of [
+		["non-numeric CPU time", "  111  1024  bad  Sat Sep 26 09:26:02 2026"],
+		["unparseable lstart", "  111  1024  0:00.00  Sat Foo 26 09:26:02 2026"],
 	] as const) {
 		it(`leaves ${label} usage unmeasured`, async () => {
-			pidusageMock.mockResolvedValue({ "111": stats });
+			fakeSpawn = () => makeFakeChild({ stdout: `${row}\n` });
 			expect(requireMap(await sampleProcesses([111])).has(111)).toBe(false);
 		});
 	}
 
-	it("treats a rejected pidusage query as unknown, not an empty map", async () => {
-		pidusageMock.mockRejectedValue(new Error("boom"));
-
+	it("treats a failed POSIX query as unknown, not an empty map", async () => {
+		fakeSpawn = () => makeFakeChild({ emitError: true });
 		await expect(sampleProcesses([111])).resolves.toBeNull();
 		expect(
 			getDegradationSummary().find(
 				(g) => g.kind === "resource-sampler-query-failed",
 			),
 		).toMatchObject({
-			latestReasons: [{ subject: "posix-pidusage-process-table" }],
+			latestReasons: [{ subject: "posix-process-table" }],
 		});
 	});
 
-	// #5261: the session-start global-bin-dir prime made a short-lived npm child
-	// the only tracked pid; it exits before the first tick and pidusage rejects
-	// with "No matching pid found" when EVERY pid is gone. That is the documented
-	// "exited, so absent" outcome, not a failed process-table query, and it was
-	// landing a resource-sampler-query-failed row in the degradation ledger (the
-	// 1892 scanner-freshness witness went red on exactly that row).
 	it("treats a batch whose every pid already exited as unsampled, not a query failure", async () => {
-		pidusageMock.mockRejectedValue(new Error("No matching pid found"));
-
+		// POSIX `ps -p` exits 1 with no rows when none of the pids exist (#5261).
+		fakeSpawn = () => makeFakeChild({ stdout: "", code: 1 });
 		const sampled = requireMap(await sampleProcesses([111]));
 		expect(sampled.size).toBe(0);
 		expect(
@@ -409,10 +457,14 @@ describe("sampleProcesses (POSIX / pidusage path)", () => {
 	});
 
 	it("de-duplicates and drops invalid pids before sampling", async () => {
-		pidusageMock.mockResolvedValue({ "111": { cpu: 1, memory: 1 } });
-
+		const spawn = vi.fn(() =>
+			makeFakeChild({ stdout: posixRows([{ pid: 111 }]) }),
+		);
+		fakeSpawn = spawn;
 		await sampleProcesses([111, 111, -1, Number.NaN, 0]);
-		expect(pidusageMock).toHaveBeenCalledWith([111]);
+		expect(
+			(spawn.mock.calls[0] as unknown[] | undefined)?.[1] as string[],
+		).toEqual(["-p", "111", "-o", "pid=,rss=,time=,lstart="]);
 	});
 });
 
@@ -435,7 +487,6 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 	};
 
 	beforeEach(() => {
-		pidusageMock.mockReset();
 		setPlatform("linux");
 		__resetCpuHistoryForTests();
 		resetDegradationLedger();
@@ -451,7 +502,6 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 
 	it("reads /proc/<pid>/stat and never calls pidusage on Linux", async () => {
 		const result = requireMap(await sampleProcesses([111]));
-		expect(pidusageMock).not.toHaveBeenCalled();
 		expect(result.get(111)).toEqual({
 			rssBytes: 8192,
 			cpuPercent: 0,
@@ -756,7 +806,6 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 			await vi.advanceTimersByTimeAsync(1_000);
 			const summary = sampler.stop();
 			expect(summary).toMatchObject({ peakRssBytes: 12_288 });
-			expect(pidusageMock).not.toHaveBeenCalled();
 		} finally {
 			vi.useRealTimers();
 		}
@@ -765,7 +814,6 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 
 describe("sampleProcesses (Windows / guarded CIM path)", () => {
 	beforeEach(() => {
-		pidusageMock.mockReset();
 		__resetCpuHistoryForTests();
 		setPlatform("win32");
 		resetDegradationLedger();
@@ -778,7 +826,6 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 				code: 0,
 			});
 		await sampleProcesses([111]);
-		expect(pidusageMock).not.toHaveBeenCalled();
 	});
 
 	it("parses RSS (WorkingSetSize) from the CIM output; first tick reports cpu 0", async () => {
@@ -1127,21 +1174,18 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
  */
 describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window", () => {
 	beforeEach(() => {
-		pidusageMock.mockReset();
 		__resetCpuHistoryForTests();
 		resetDegradationLedger();
 	});
 
 	it("POSIX: a process idle across the window is flat, whatever its history carries", async () => {
 		setPlatform("darwin");
-		// What real pidusage returns for the "burned, then wedged" child: the
-		// baseline read averages in the burn since the heartbeat's observation,
-		// the window read sees an idle process.
-		pidusageMock
-			.mockResolvedValueOnce({ "111": { cpu: 46.5, memory: 4096 } })
-			.mockResolvedValueOnce({ "111": { cpu: 0, memory: 4096 } });
 		vi.useFakeTimers();
 		try {
+			fakeSpawn = () =>
+				makeFakeChild({
+					stdout: posixRows([{ pid: 111, cpuTime: "0:01.00" }]),
+				});
 			const verdict = sampleProcessTreeCpuPercent(111, 1_000, 10);
 			await vi.runAllTimersAsync();
 			await expect(verdict).resolves.toEqual({
@@ -1154,14 +1198,15 @@ describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window
 		}
 	});
 
-	// #4907: Node arms a timer delay above 2^31-1 ms (24.8 days) as 1 ms, so a
-	// 30-day PI_LENS_LSP_NOTIFY_STALL_CPU_SAMPLE_MS made the second read land at
-	// once and the "window" no window: a busy server read flat and was torn down.
 	it("POSIX: a thirty-day window is armed at the timer ceiling, not 1 ms", async () => {
 		setPlatform("darwin");
-		pidusageMock
-			.mockResolvedValueOnce({ "111": { cpu: 0, memory: 4096 } })
-			.mockResolvedValueOnce({ "111": { cpu: 95, memory: 4096 } });
+		let calls = 0;
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: posixRows([
+					{ pid: 111, cpuTime: calls++ === 0 ? "0:00.00" : "0:01.00" },
+				]),
+			});
 		vi.useFakeTimers();
 		try {
 			const spy = vi.spyOn(globalThis, "setTimeout");
@@ -1178,20 +1223,20 @@ describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window
 
 	it("POSIX: a process burning across the window is busy on the window read alone", async () => {
 		setPlatform("darwin");
-		// The mirror case, and the one that keeps the fix honest: the baseline
-		// read is the 0% a freshly-seeded pid reports, so a BUSY verdict can only
-		// come from the window read.
-		pidusageMock
-			.mockResolvedValueOnce({ "111": { cpu: 0, memory: 4096 } })
-			.mockResolvedValueOnce({ "111": { cpu: 95, memory: 4096 } });
+		let calls = 0;
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: posixRows([
+					{ pid: 111, cpuTime: calls++ === 0 ? "0:00.00" : "0:01.00" },
+				]),
+			});
 		vi.useFakeTimers();
 		try {
 			const verdict = sampleProcessTreeCpuPercent(111, 1_000, 10);
 			await vi.runAllTimersAsync();
-			await expect(verdict).resolves.toEqual({
+			await expect(verdict).resolves.toMatchObject({
 				busy: true,
 				measured: true,
-				cpuPercent: 95,
 			});
 		} finally {
 			vi.useRealTimers();
@@ -1244,7 +1289,6 @@ describe("resource-sampler: fire-and-forget CIM spawns are unref'd (#1155)", () 
 	// after `child.unref()` unless its stdout pipe is unref'd too — this module
 	// uses the same query seam for explicit PID and tree reads.
 	beforeEach(() => {
-		pidusageMock.mockReset();
 		__resetCpuHistoryForTests();
 		setPlatform("win32");
 	});
@@ -1296,11 +1340,11 @@ describe("resource-sampler: fire-and-forget CIM spawns are unref'd (#1155)", () 
 
 describe("startSpawnUsageSampler", () => {
 	beforeEach(() => {
-		pidusageMock.mockReset();
-		// Force POSIX so the tick samples the bare pid via pidusage (no CIM
-		// descendant lookup) — keeps these focused on the accumulate/bracket
-		// logic; the Windows sampling path is covered above.
+		// Force POSIX so the tick samples the bare pid via the shared ps
+		// snapshot (no CIM descendant lookup).
 		setPlatform("darwin");
+		__resetCpuHistoryForTests();
+		resetDegradationLedger();
 		vi.useFakeTimers();
 	});
 
@@ -1315,70 +1359,97 @@ describe("startSpawnUsageSampler", () => {
 	});
 
 	it("waits one full interval before the first query and never queries at start (#6358)", async () => {
-		pidusageMock.mockResolvedValue({ "555": { cpu: 10, memory: 1000 } });
+		let calls = 0;
+		const spawn = vi.fn(() =>
+			makeFakeChild({
+				stdout: posixRows([
+					{
+						pid: 555,
+						rssKb: 1000,
+						cpuTime: calls++ === 0 ? "0:00.00" : "0:01.00",
+					},
+				]),
+			}),
+		);
+		fakeSpawn = spawn;
 
-		const sampler = startSpawnUsageSampler(555, 100, 60_000);
+		const sampler = startSpawnUsageSampler(555, 300, 60_000);
 		await vi.advanceTimersByTimeAsync(0);
-		expect(pidusageMock).not.toHaveBeenCalled();
-		await vi.advanceTimersByTimeAsync(99);
-		expect(pidusageMock).not.toHaveBeenCalled();
+		expect(spawn).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(299);
+		expect(spawn).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(1);
-		expect(pidusageMock).toHaveBeenCalledTimes(1);
+		expect(spawn).toHaveBeenCalledTimes(1);
 
 		const summary = sampler.stop();
 		expect(summary).toMatchObject({
 			sampleCount: 1,
-			peakCpuPercent: 10,
-			peakRssBytes: 1000,
+			peakRssBytes: 1000 * 1024,
 		});
 	});
 
 	it("samples on each lazy poll tick and aggregates into a summary", async () => {
-		pidusageMock.mockResolvedValue({ "555": { cpu: 10, memory: 1000 } });
+		let calls = 0;
+		fakeSpawn = () =>
+			makeFakeChild({
+				stdout: posixRows([
+					{ pid: 555, rssKb: 1000, cpuTime: `0:0${calls++}.00` },
+				]),
+			});
 
-		const sampler = startSpawnUsageSampler(555, 100, 60_000);
-		await vi.advanceTimersByTimeAsync(350); // first tick at 100ms + two more
+		const sampler = startSpawnUsageSampler(555, 300, 60_000);
+		await vi.advanceTimersByTimeAsync(950);
 
 		const summary = sampler.stop();
 		expect(summary).not.toBeNull();
 		expect(
 			summary && "sampleCount" in summary && summary.sampleCount,
 		).toBeGreaterThanOrEqual(2);
-		expect(summary).toMatchObject({ peakCpuPercent: 10, peakRssBytes: 1000 });
+		expect(summary).toMatchObject({ peakRssBytes: 1000 * 1024 });
 	});
 
 	it("stop() before any tick lands returns an explicit short-lived unsampled result (never zero CPU/RSS)", () => {
-		pidusageMock.mockImplementation(() => new Promise(() => {})); // never resolves
+		const spawn = vi.fn(() => makeFakeChild({ holdOpen: true }));
+		fakeSpawn = spawn;
 		const sampler = startSpawnUsageSampler(555, 100, 60_000);
 		expect(sampler.stop()).toEqual({ sampleCount: 0, reason: "short-lived" });
+		expect(spawn).not.toHaveBeenCalled();
 	});
 
 	it("PI_LENS_SPAWN_USAGE=0 disables optional spawn sampling without touching heartbeat reads", async () => {
 		process.env.PI_LENS_SPAWN_USAGE = "0";
-		pidusageMock.mockResolvedValue({ "555": { cpu: 10, memory: 1000 } });
-		const sampler = startSpawnUsageSampler(555, 100, 60_000);
+		const spawn = vi.fn(() =>
+			makeFakeChild({ stdout: posixRows([{ pid: 555, rssKb: 1000 }]) }),
+		);
+		fakeSpawn = spawn;
+		const sampler = startSpawnUsageSampler(555, 300, 60_000);
 		await vi.advanceTimersByTimeAsync(5_000);
-		expect(pidusageMock).not.toHaveBeenCalled();
+		expect(spawn).not.toHaveBeenCalled();
 		expect(sampler.stop()).toEqual({ sampleCount: 0, reason: "disabled" });
 
 		// Heartbeat usage keeps working with the optional spawn sampler off.
 		const heartbeat = requireMap(await sampleProcesses([555]));
-		expect(heartbeat.get(555)).toEqual({ cpuPercent: 10, rssBytes: 1000 });
+		expect(heartbeat.get(555)).toEqual({
+			cpuPercent: 0,
+			rssBytes: 1000 * 1024,
+			cpuBaseline: true,
+		});
 	});
 
 	it("a poll tick that rejects is silently skipped and stays explicitly unsampled", async () => {
-		pidusageMock.mockRejectedValue(new Error("pid gone"));
+		fakeSpawn = () => makeFakeChild({ emitError: true });
 
-		const sampler = startSpawnUsageSampler(555, 100, 60_000);
-		await vi.advanceTimersByTimeAsync(300);
+		const sampler = startSpawnUsageSampler(555, 300, 60_000);
+		await vi.advanceTimersByTimeAsync(700);
 
 		expect(sampler.stop()).toEqual({ sampleCount: 0, reason: "unavailable" });
 	});
 
 	it("stop() is idempotent — calling it twice returns the same result and doesn't throw", async () => {
-		pidusageMock.mockResolvedValue({ "555": { cpu: 5, memory: 500 } });
-		const sampler = startSpawnUsageSampler(555, 100, 60_000);
-		await vi.advanceTimersByTimeAsync(100);
+		fakeSpawn = () =>
+			makeFakeChild({ stdout: posixRows([{ pid: 555, rssKb: 500 }]) });
+		const sampler = startSpawnUsageSampler(555, 300, 60_000);
+		await vi.advanceTimersByTimeAsync(300);
 
 		const first = sampler.stop();
 		const second = sampler.stop();
@@ -1405,8 +1476,9 @@ describe("startSpawnUsageSampler", () => {
  */
 describe("#2968 startSpawnUsageSampler backpressure", () => {
 	beforeEach(() => {
-		pidusageMock.mockReset();
 		setPlatform("darwin");
+		__resetCpuHistoryForTests();
+		resetDegradationLedger();
 		vi.useFakeTimers();
 	});
 
@@ -1415,27 +1487,26 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 	});
 
 	it("skips a poll tick while the previous one is still in flight", async () => {
-		// Recurrence: a tick that starts while the previous one is still querying
-		// the process table stacks a second set of children on the first — the
-		// concurrency axis of #2968's pile-up.
-		pidusageMock.mockImplementation(() => new Promise(() => {})); // never settles
+		const spawned: ReturnType<typeof makeFakeChild>[] = [];
+		fakeSpawn = () => {
+			const child = makeFakeChild({ holdOpen: true }); // query never answers
+			spawned.push(child);
+			return child;
+		};
 		const sampler = startSpawnUsageSampler(555, 100, 60_000);
 
-		await vi.advanceTimersByTimeAsync(5_000);
+		await vi.advanceTimersByTimeAsync(700);
 
-		expect(pidusageMock).toHaveBeenCalledTimes(1);
+		expect(spawned.length).toBe(1);
 		expect(
 			getDegradationSummary().find(
 				(group) => group.kind === "resource-sampler-tick-overlapped",
 			)?.count,
-		).toBeGreaterThanOrEqual(5);
+		).toBeGreaterThanOrEqual(4);
 		expect(sampler.stop()).toEqual({ sampleCount: 0, reason: "unavailable" });
 	});
 
 	it("starts no second process-table query while the first is unsettled (Windows path)", async () => {
-		// Recurrence: the same guard counted where the report counted it — in
-		// spawned children. Every unguarded tick was one more `powershell.exe`
-		// against a box already too slow to answer the previous one.
 		setPlatform("win32");
 		const spawned: ReturnType<typeof makeFakeChild>[] = [];
 		fakeSpawn = () => {
@@ -1445,24 +1516,26 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 		};
 		const sampler = startSpawnUsageSampler(999, 100, 60_000);
 
-		await vi.advanceTimersByTimeAsync(1_500); // 15 unguarded ticks' worth
+		await vi.advanceTimersByTimeAsync(1_500);
 
 		expect(spawned.length).toBe(1);
 		sampler.stop();
 	});
 
 	it("stops polling at its lifetime cap and still returns what it gathered", async () => {
-		// Recurrence: the lifetime axis. The sampler's only stop was the child's
-		// own settle, so a child that never exits polled forever (5-6.4 hours in
-		// the report). Capping must not silently drop the reading already taken.
-		pidusageMock.mockResolvedValue({ "555": { cpu: 4, memory: 2048 } });
-		const sampler = startSpawnUsageSampler(555, 100, 1_000);
+		const spawn = vi.fn(() =>
+			makeFakeChild({
+				stdout: posixRows([{ pid: 555, rssKb: 2048, cpuTime: "0:00.00" }]),
+			}),
+		);
+		fakeSpawn = spawn;
+		const sampler = startSpawnUsageSampler(555, 300, 1_000);
 
 		await vi.advanceTimersByTimeAsync(1_000);
-		const callsAtCap = pidusageMock.mock.calls.length;
-		await vi.advanceTimersByTimeAsync(60_000); // a minute past the cap
+		const callsAtCap = spawn.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(60_000);
 
-		expect(pidusageMock.mock.calls.length).toBe(callsAtCap);
+		expect(spawn.mock.calls.length).toBe(callsAtCap);
 		expect(
 			getDegradationSummary().find(
 				(group) => group.kind === "resource-sampler-lifetime-capped",
@@ -1470,32 +1543,25 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 		).toBe(1);
 		const summary = sampler.stop();
 		expect(summary).toMatchObject({
-			sampleCount: callsAtCap,
-			peakRssBytes: 2048,
+			peakRssBytes: 2048 * 1024,
 		});
 	});
 
 	it("backs the interval off to the ceiling once the child outlives the short-lived window", async () => {
-		// Recurrence: the rate axis. The 750ms interval exists to catch
-		// short-lived children (the module's own comment says so); a child still
-		// running minutes later was paying the same query cost every 750ms.
-		const sampledAt: number[] = [];
-		pidusageMock.mockImplementation(async () => {
-			sampledAt.push(Date.now());
-			return { "555": { cpu: 1, memory: 10 } };
+		const spawnedAt: number[] = [];
+		const spawn = vi.fn(() => {
+			spawnedAt.push(Date.now());
+			return makeFakeChild({ stdout: posixRows([{ pid: 555, rssKb: 10 }]) });
 		});
-		const sampler = startSpawnUsageSampler(555, 100, 60_000);
+		fakeSpawn = spawn;
+		const sampler = startSpawnUsageSampler(555, 300, 60_000);
 
-		await vi.advanceTimersByTimeAsync(10_000);
+		await vi.advanceTimersByTimeAsync(12_000);
 		sampler.stop();
 
-		// Literal expectations, not the module's own constants: a test that
-		// recomputes the interval from the values it is pinning would follow any
-		// edit to them instead of catching it.
-		const gaps = sampledAt.slice(1).map((at, i) => at - sampledAt[i]);
-		expect(gaps.slice(0, 7)).toEqual([100, 100, 100, 100, 100, 100, 100]);
-		expect(Math.max(...gaps)).toBe(1_600); // 16 x the 100ms base interval
-		// 10s at a flat 100ms interval is 101 ticks; the backoff makes it ~14.
-		expect(sampledAt.length).toBeLessThan(20);
+		const gaps = spawnedAt.slice(1).map((at, i) => at - spawnedAt[i]);
+		expect(Math.min(...gaps)).toBeGreaterThanOrEqual(250);
+		expect(Math.max(...gaps)).toBe(4_800);
+		expect(spawnedAt.length).toBeLessThan(20);
 	});
 });

@@ -60,6 +60,7 @@ import {
  */
 export {
 	type LinuxAuxvConstants,
+	type ProcessField,
 	parseLinuxAuxv,
 	parseLinuxStatUsage,
 	windowsExe,
@@ -312,6 +313,8 @@ function projectRow(row: ProcRow, fields: readonly ProcessField[]): ProcRow {
 		if (field === "ageMs" && row.ageMs !== undefined) out.ageMs = row.ageMs;
 		else if (field === "rssBytes" && row.rssBytes !== undefined)
 			out.rssBytes = row.rssBytes;
+		else if (field === "cpuTimeMs" && row.cpuTimeMs !== undefined)
+			out.cpuTimeMs = row.cpuTimeMs;
 		else if (field === "cpuKernel100ns" && row.cpuKernel100ns !== undefined)
 			out.cpuKernel100ns = row.cpuKernel100ns;
 		else if (field === "cpuUser100ns" && row.cpuUser100ns !== undefined)
