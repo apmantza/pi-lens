@@ -58,6 +58,7 @@ import {
 } from "./degradation-ledger.js";
 import { terminateScannerChild } from "./instance-reaper.js";
 import {
+	__resetProcessSnapshotForTests,
 	type LinuxAuxvConstants,
 	parseLinuxAuxv,
 	parseLinuxStatUsage,
@@ -169,6 +170,7 @@ let linuxSystemConstantsPromise: Promise<LinuxAuxvConstants> | undefined;
 export function __resetCpuHistoryForTests(): void {
 	cpuHistory.clear();
 	linuxSystemConstantsPromise = undefined;
+	__resetProcessSnapshotForTests();
 }
 
 export function __cpuHistorySizeForTests(): number {
@@ -351,6 +353,7 @@ async function sampleProcessesLinux(
  */
 async function sampleProcessesWindows(
 	target: { pids: number[] } | { rootPid: number },
+	observedAfter?: number,
 ): Promise<Map<number, ProcessUsage> | null> {
 	const samples = new Map<number, ProcessUsage>();
 	const fields = [
@@ -379,6 +382,8 @@ async function sampleProcessesWindows(
 				},
 		{
 			timeoutMs: RESOURCE_SAMPLE_QUERY_TIMEOUT_MS,
+			purpose: "usage",
+			...(observedAfter === undefined ? {} : { observedAfter }),
 			onTimeout: (child) =>
 				terminateScannerChild(child, {
 					kind: "resource-sampler-scanner-escalated",
@@ -616,7 +621,7 @@ export async function sampleProcessTreeCpuPercent(
 	} | null> => {
 		try {
 			const usageByPid = runningOnWindows()
-				? await sampleProcessesWindows({ rootPid: targetPid })
+				? await sampleProcessesWindows({ rootPid: targetPid }, Date.now())
 				: await sampleProcesses([targetPid]);
 			if (usageByPid === null) return null;
 			const targetUsage = usageByPid.get(targetPid);
@@ -768,7 +773,7 @@ export function startSpawnUsageSampler(
 		if (stopped) return;
 		try {
 			const usageByPid = runningOnWindows()
-				? await sampleProcessesWindows({ rootPid: targetPid })
+				? await sampleProcessesWindows({ rootPid: targetPid }, Date.now())
 				: await sampleProcesses([targetPid]);
 			if (usageByPid === null) return;
 			if (stopped || usageByPid.size === 0) return;

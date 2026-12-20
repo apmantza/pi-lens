@@ -178,6 +178,8 @@ vi.mock("../../clients/process-snapshot.js", async (importOriginal) => {
 
 const { sweepOrphans, sweepUntrackedOrphans } =
 	await import("../../clients/instance-reaper.js");
+const { __resetProcessSnapshotForTests } =
+	await import("../../clients/process-snapshot.js");
 const { getResourceFootprint, _settleRegistryMutationsForTests } =
 	await import("../../clients/instance-registry.js");
 
@@ -318,6 +320,7 @@ beforeEach(() => {
 	recordSignals();
 });
 afterEach(() => {
+	__resetProcessSnapshotForTests();
 	process.kill = kill;
 	if (previousHome === undefined) delete process.env.PI_LENS_HOME;
 	else process.env.PI_LENS_HOME = previousHome;

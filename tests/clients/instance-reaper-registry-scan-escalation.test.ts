@@ -274,9 +274,11 @@ describe("#3538 review F3: the Windows marker-search kill asks again before its 
 		];
 		// 1: the sweep's identity query (nothing alive); 2: the marker search
 		// finds pid 4242; 3: the identity query right before the kill.
+		const fullRow = (cmd: string) =>
+			`4242\t1\t0\t0\t0\t0\t2026-09-26T09:00:00.0000000Z\t${cmd}\r\n`;
 		h.state.stdoutByScanner = {
-			2: "4242\r\n",
-			3: `4242\t2026-09-26T09:00:00.0000000Z\t${command}\r\n`,
+			2: fullRow(`ast-grep.exe lsp --config ${MARKER}`),
+			3: fullRow(command),
 		};
 		await sweepOrphans();
 	}

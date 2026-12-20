@@ -2166,6 +2166,8 @@ export type DegradationKind =
 	| "resource-sampler-lifetime-capped"
 	/** `resource-sampler-query-failed`: A process-table resource sample failed or timed out; it is unknown. */
 	| "resource-sampler-query-failed"
+	/** `process-snapshot-cap-reached`: shared process-table acquisition hit its row or waiter bound; the request is unavailable, never a clean absence. */
+	| "process-snapshot-cap-reached"
 	/**
 	 * `resource-sampler-scanner-escalated`: #2524: the resource sampler's OWN process-table scanner (heartbeat CPU/RSS
 	 * sampling, `RESOURCE_SAMPLE_QUERY_TIMEOUT_MS` 2000ms — a much tighter and

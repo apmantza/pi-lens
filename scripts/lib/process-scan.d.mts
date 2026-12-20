@@ -147,6 +147,12 @@ export function parseProcessTable(
 	fields?: readonly ProcessField[],
 ): ProcRow[];
 
+export function parseProcessTableWithCompleteness(
+	out: string,
+	tabSeparated: boolean,
+	fields?: readonly ProcessField[],
+): { rows: ProcRow[]; malformed: number };
+
 export function snapshotProcesses(
 	fields?: readonly ProcessField[],
 	timeoutMs?: number,

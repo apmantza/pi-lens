@@ -51,7 +51,6 @@ import {
 	judgeLinuxGroup,
 	type OwnerTag,
 	ownProcessStartIfKnown,
-	readProcessStart,
 	windowsExe,
 } from "./process-snapshot.js";
 import { startSpawnUsageSampler } from "./resource-sampler.js";
@@ -2555,13 +2554,13 @@ export async function safeSpawnAsync(
 			registryChildPid === undefined
 				? Promise.resolve()
 				: trackOwnedChildLedger(
-						readProcessStart(registryChildPid, { timeoutMs: 1_000 })
-							.then((processStart) =>
+						Promise.resolve()
+							.then(() =>
 								recordOwnedChild({
 									pid: registryChildPid,
 									serverId: `safe-spawn:${resourceLabel}`,
 									command: spawnCmd,
-									...(processStart === undefined ? {} : { processStart }),
+									spawnedAtMs: spawnStartedAt,
 								}),
 							)
 							.catch((err) => noteOwnedChildLedgerFailure("record", err)),

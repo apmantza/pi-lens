@@ -8535,6 +8535,7 @@ export async function createLSPClient(options: {
 		serverId,
 		command: lspProcess.command,
 		marker: extractSpawnMarker(lspProcess.args),
+		spawnedAtMs: Date.now(),
 		sessionIdentity: {
 			projectRoot: sessionCwd ?? process.cwd(),
 			rootSource: sessionCwd ? "service-cwd" : "lsp-fallback",

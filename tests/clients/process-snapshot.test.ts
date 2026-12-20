@@ -40,7 +40,8 @@ vi.mock("node:child_process", async (importOriginal) => {
 // table is never read).
 vi.unmock("../../clients/process-snapshot.js");
 
-const { queryProcessTable } = await import("../../clients/process-snapshot.js");
+const { queryProcessTable, __resetProcessSnapshotForTests } =
+	await import("../../clients/process-snapshot.js");
 
 interface FakeChild {
 	stdout: {
@@ -85,6 +86,7 @@ function makeFakeChild(opts: {
 const realPlatform = process.platform;
 
 afterEach(() => {
+	__resetProcessSnapshotForTests();
 	setPlatform(realPlatform);
 	fakeSpawn = () => makeFakeChild({ stdout: "" });
 	spawnCalls.length = 0;
@@ -95,7 +97,10 @@ describe("queryProcessTable", () => {
 	it("spawns the composed query and returns its parsed rows", async () => {
 		setPlatform("win32");
 		fakeSpawn = () =>
-			makeFakeChild({ stdout: "111\t7\tnode a.js\r\n222\t7\tnode b.js\r\n" });
+			makeFakeChild({
+				stdout:
+					"111\t7\t100\t4096\t0\t0\t2026-08-30T00:00:00Z\tnode a.js\r\n222\t7\t100\t4096\t0\t0\t2026-08-30T00:00:00Z\tnode b.js\r\n",
+			});
 
 		const result = await queryProcessTable(
 			{ fields: ["pid", "ppid", "command"] },

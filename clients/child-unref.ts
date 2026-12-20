@@ -64,7 +64,9 @@ export type SpawnCollectStatus =
 	| "ok"
 	| "spawn-error"
 	| "exit-error"
-	| "timeout";
+	| "timeout"
+	/** The collector or parser could not prove the table complete. */
+	| "unavailable";
 
 export interface SpawnCollectResult {
 	/** Text collected before settle. Partial output is kept on a timeout. */
@@ -78,6 +80,8 @@ export interface SpawnCollectResult {
 	exitSignal?: NodeJS.Signals | null;
 	/** Present only for `timeout`: what happened to the child that blew it. */
 	timeoutKill?: SpawnTimeoutKill;
+	/** True when the bounded output sink dropped at least one chunk. */
+	truncated: boolean;
 }
 
 export interface SpawnCollectOptions {
@@ -153,19 +157,25 @@ export function spawnCollectStdoutResult(
 			const out = createBoundedOutputSink();
 			child.stdout?.on("data", (chunk) => out.append(chunk));
 			child.once("error", (error) =>
-				settle({ stdout: "", status: "spawn-error", error }),
+				settle({
+					stdout: "",
+					status: "spawn-error",
+					error,
+					truncated: out.truncated,
+				}),
 			);
 			child.once(
 				"close",
 				(code: number | null, signal: NodeJS.Signals | null) =>
 					settle(
 						code === 0 && signal === null
-							? { stdout: out.text, status: "ok" }
+							? { stdout: out.text, status: "ok", truncated: out.truncated }
 							: {
 									stdout: "",
 									status: "exit-error",
 									exitCode: code,
 									exitSignal: signal,
+									truncated: out.truncated,
 								},
 					),
 			);
@@ -177,13 +187,18 @@ export function spawnCollectStdoutResult(
 					// child, which is the leak this timeout exists to prevent.
 					void terminateTimedOutChild(child, collectOptions.onTimeout).then(
 						(timeoutKill) =>
-							settle({ stdout: out.text, status: "timeout", timeoutKill }),
+							settle({
+								stdout: out.text,
+								status: "timeout",
+								timeoutKill,
+								truncated: out.truncated,
+							}),
 					);
 				}, timeoutMs);
 				timer.unref();
 			}
 		} catch (error) {
-			settle({ stdout: "", status: "spawn-error", error });
+			settle({ stdout: "", status: "spawn-error", error, truncated: false });
 		}
 	});
 }

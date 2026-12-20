@@ -958,6 +958,11 @@ vi.mock("../../clients/process-snapshot.js", async (importOriginal) => {
 						rows: [],
 						status: "ok" as const,
 						serverSideFiltered: true,
+						complete: true,
+						truncated: false,
+						begunAt: Date.now(),
+						settledAt: Date.now(),
+						generation: 0,
 					})
 				: original.queryProcessTable(request, options),
 	};

@@ -223,7 +223,14 @@ function processStartForRegistry(
 	// this file joins the spawn census population (the census regex reads the
 	// clause across the preceding `import * as`), and this module spawns
 	// nothing itself.
-	const options: ProcessTableOptions = {
+	const options = registryProcessTableOptions();
+	return childPid === undefined
+		? ownProcessStart(options)
+		: readProcessStart(childPid, options);
+}
+
+function registryProcessTableOptions(): ProcessTableOptions {
+	return {
 		timeoutMs: BACKSTOP_SCAN_TIMEOUT_MS,
 		onTimeout: (child) =>
 			terminateScannerChild(child, {
@@ -231,9 +238,27 @@ function processStartForRegistry(
 				timeoutMs: BACKSTOP_SCAN_TIMEOUT_MS,
 			}),
 	};
-	return childPid === undefined
-		? ownProcessStart(options)
-		: readProcessStart(childPid, options);
+}
+
+/**
+ * Resolve a child's start at registry intake, before the serialized write.
+ * Resolved `undefined` is a known unknown and never retried in the tail.
+ */
+function acquireChildStart(
+	entry: RecordLspChildInput,
+): Promise<{ resolved: true; start: string | undefined }> {
+	if (entry.processStart !== undefined)
+		return Promise.resolve({ resolved: true, start: entry.processStart });
+	if (exitRemovalState().quitDeadline !== undefined)
+		return Promise.resolve({ resolved: true, start: undefined });
+	const options = registryProcessTableOptions();
+	return readProcessStart(entry.pid, {
+		...options,
+		purpose: "child",
+		observedAfter: entry.spawnedAtMs ?? Date.now(),
+	})
+		.then((start) => ({ resolved: true as const, start }))
+		.catch(() => ({ resolved: true as const, start: undefined }));
 }
 
 /**
@@ -858,6 +883,9 @@ export interface RecordLspChildInput {
 	serverId: string;
 	command: string;
 	marker?: string;
+	/** Epoch-ms spawn boundary captured by the producer; a shared query begun
+	 * before it must not serve this child. */
+	spawnedAtMs?: number;
 	processStart?: string;
 	/** Session identity used if this child arrives before host registration. */
 	sessionIdentity?: {
@@ -963,9 +991,15 @@ function queueChildRow(
 	entry: RecordLspChildInput,
 	missingHost: MissingHostEntry,
 ): Promise<void> {
+	if (!isInstanceRegistryEnabled()) return Promise.resolve();
+	if (missingHost === "drop" && !registryFileExists()) {
+		noteDroppedOwnedRow();
+		return Promise.resolve();
+	}
 	const generation = registrationGeneration().capture();
-	return queueRegistryMutation(() =>
-		recordLspChildNow(entry, generation, missingHost),
+	const childStart = acquireChildStart(entry);
+	return queueRegistryMutation(async () =>
+		recordLspChildNow(entry, generation, missingHost, await childStart),
 	);
 }
 
@@ -1003,6 +1037,7 @@ async function recordLspChildNow(
 	entry: RecordLspChildInput,
 	generation: GenerationHandle,
 	missingHost: MissingHostEntry,
+	resolvedChildStart: { resolved: true; start: string | undefined },
 ): Promise<void> {
 	if (!isInstanceRegistryEnabled()) return;
 	if (missingHost === "drop" && !registryFileExists()) {
@@ -1012,12 +1047,8 @@ async function recordLspChildNow(
 	armExitRemoval();
 	const pid = process.pid;
 	const now = new Date().toISOString();
-	const [selfStart, childStart] = await Promise.all([
-		processStartForRegistry(),
-		entry.processStart === undefined
-			? processStartForRegistry(entry.pid)
-			: Promise.resolve(entry.processStart),
-	]);
+	const selfStart = await processStartForRegistry();
+	const childStart = resolvedChildStart.start;
 	const childEntry: LspChildEntry = {
 		pid: entry.pid,
 		serverId: entry.serverId,

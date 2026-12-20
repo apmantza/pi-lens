@@ -30,12 +30,17 @@ import {
 	type SpawnTimeoutKill,
 	spawnCollectStdoutResult,
 } from "./child-unref.js";
-import { recordDegradationOnce } from "./degradation-ledger.js";
+import {
+	incrementDegradationCount,
+	recordDegradationOnce,
+} from "./degradation-ledger.js";
+import { logLatency } from "./latency-logger.js";
+import { getProcessSingleton } from "./process-singletons.js";
 import {
 	buildEnvironmentQuery,
 	buildProcessQuery,
 	parseEnvironmentVariable,
-	parseProcessTable,
+	parseProcessTableWithCompleteness,
 	type ProcessField,
 	type ProcessFilter,
 	type ProcRow,
@@ -67,52 +72,575 @@ export interface ProcessTableRequest {
 	excludeSelfPid?: boolean;
 }
 
+export type ProcessSnapshotPurpose =
+	| "discovery"
+	| "usage"
+	| "identity"
+	| "signal"
+	| "child";
+
 export interface ProcessTableOptions {
-	/** Hard wall-clock bound on the listing child. */
+	/** Hard wall-clock bound on this caller's wait. The shared scanner uses
+	 * the largest waiting caller's budget, never the first caller's. */
 	timeoutMs: number;
-	/**
-	 * How to terminate a child that blew `timeoutMs`. Omitted means
-	 * `child-unref.ts`'s default single unverified signal; callers that own a
-	 * tree-kill (the reaper, the sampler) pass theirs.
-	 */
 	onTimeout?: (child: ChildProcess) => Promise<SpawnTimeoutKill>;
+	purpose?: ProcessSnapshotPurpose;
+	/** Epoch-ms lower bound: observation must have begun at or after this. */
+	observedAfter?: number;
+	/** Optional caller abort; leaves the shared acquisition running. */
+	signal?: AbortSignal;
 }
 
 export interface ProcessTableResult {
 	rows: ProcRow[];
-	/** `ok` only when the child ran AND exited zero. Anything else means the
-	 *  rows are partial at best, and an absence from them is not evidence. */
+	/** `ok` only when the child ran, exited zero, and the whole table parsed
+	 *  and fit the bound. Anything else means absence is not evidence. */
 	status: SpawnCollectStatus;
 	exitCode?: number | null;
 	timeoutKill?: SpawnTimeoutKill;
-	/**
-	 * Whether the platform applied `filter` itself. False means the caller
-	 * holds the WHOLE table and must narrow it in JS — the POSIX case for a
-	 * `Name`/`CommandLine` filter, which `ps` cannot express.
-	 */
+	/** Whether the platform applied `filter` itself. False means the caller
+	 *  holds the WHOLE table and must narrow it in JS. */
 	serverSideFiltered: boolean;
+	complete: boolean;
+	truncated: boolean;
+	begunAt: number;
+	settledAt: number;
+	generation: number;
 }
 
-/**
- * Run one process-table query on the extension's spawn rails.
- *
- * Never throws and never rejects: an unbuildable query (a Windows-only column
- * asked for on POSIX, an empty filter) resolves as `spawn-error` with no rows,
- * the same shape every other failure takes, because every caller here is
- * best-effort instrumentation or a best-effort sweep.
- */
-export async function queryProcessTable(
+const SNAPSHOT_REUSE_MS = 250;
+const MAX_SNAPSHOT_ROWS = 4096;
+const MAX_SNAPSHOT_WAITERS = 4096;
+const DEFAULT_SCANNER_TIMEOUT_MS = 5_000;
+const SNAPSHOT_FAMILY = "process-snapshot.scheduler";
+const SNAPSHOT_VERSION = 1;
+const WINDOWS_FULL_FIELDS: readonly ProcessField[] = [
+	"pid",
+	"ppid",
+	"ageMs",
+	"rssBytes",
+	"cpuKernel100ns",
+	"cpuUser100ns",
+	"startedAt",
+	"command",
+];
+
+interface SnapshotRecord {
+	generation: number;
+	rows: ProcRow[];
+	fields: readonly ProcessField[];
+	excludeSelfPid: boolean;
+	filter?: ProcessFilter | undefined;
+	status: SpawnCollectStatus;
+	exitCode?: number | null | undefined;
+	timeoutKill?: SpawnTimeoutKill | undefined;
+	serverSideFiltered: boolean;
+	complete: boolean;
+	truncated: boolean;
+	begunAt: number;
+	settledAt: number;
+}
+
+interface Waiter {
+	fields: readonly ProcessField[];
+	excludeSelfPid: boolean;
+	filter?: ProcessFilter | undefined;
+	purpose: ProcessSnapshotPurpose;
+	timeoutMs: number;
+	onTimeout?: ProcessTableOptions["onTimeout"];
+	observedAfter: number;
+	resolve: (result: ProcessTableResult) => void;
+	done: boolean;
+	timer?: NodeJS.Timeout | undefined;
+	signal?: AbortSignal | undefined;
+	abortListener?: (() => void) | undefined;
+}
+
+interface SnapshotFlight {
+	generation: number;
+	begunAt: number;
+	fields: readonly ProcessField[];
+	excludeSelfPid: boolean;
+	filter?: ProcessFilter | undefined;
+	waiters: Waiter[];
+	timeoutMs: number;
+	onTimeout?: ProcessTableOptions["onTimeout"];
+}
+
+interface SnapshotSchedulerState {
+	generation: number;
+	snapshot: SnapshotRecord | null;
+	flight: SnapshotFlight | null;
+	pending: Waiter[];
+	microtaskQueued: boolean;
+	ownStart: Promise<string | undefined> | null;
+	ownStartValue?: string | undefined;
+}
+
+function schedulerState(): SnapshotSchedulerState {
+	return getProcessSingleton<SnapshotSchedulerState>(
+		SNAPSHOT_FAMILY,
+		SNAPSHOT_VERSION,
+		() => ({
+			generation: 0,
+			snapshot: null,
+			flight: null,
+			pending: [],
+			microtaskQueued: false,
+			ownStart: null,
+			ownStartValue: undefined,
+		}),
+	);
+}
+
+/** TEST-ONLY: clear the shared snapshot, flight, pending batch and own-start memo. */
+export function __resetProcessSnapshotForTests(): void {
+	const state = schedulerState();
+	state.generation += 1;
+	state.snapshot = null;
+	state.flight = null;
+	state.pending = [];
+	state.microtaskQueued = false;
+	state.ownStart = null;
+	state.ownStartValue = undefined;
+}
+
+function unavailableResult(
+	generation: number,
+	status: SpawnCollectStatus = "unavailable",
+	begunAt = Date.now(),
+): ProcessTableResult {
+	return {
+		rows: [],
+		status,
+		serverSideFiltered: false,
+		complete: false,
+		truncated: false,
+		begunAt,
+		settledAt: Date.now(),
+		generation,
+	};
+}
+
+function fieldsCover(
+	acquired: readonly ProcessField[],
+	requested: readonly ProcessField[],
+): boolean {
+	const have = new Set(acquired);
+	return requested.every((field) => field === "pid" || have.has(field));
+}
+
+function sameFilter(
+	a: ProcessFilter | undefined,
+	b: ProcessFilter | undefined,
+): boolean {
+	if (a === undefined || b === undefined) return a === b;
+	return (
+		a.column === b.column &&
+		a.op === b.op &&
+		a.values.length === b.values.length &&
+		a.values.every((value, index) => String(value) === String(b.values[index]))
+	);
+}
+
+function covers(
+	acquiredFields: readonly ProcessField[],
+	acquiredFilter: ProcessFilter | undefined,
+	requestFields: readonly ProcessField[],
+	requestFilter: ProcessFilter | undefined,
+): boolean {
+	if (!fieldsCover(acquiredFields, requestFields)) return false;
+	if (acquiredFilter === undefined) return true;
+	return sameFilter(acquiredFilter, requestFilter);
+}
+
+function processImageName(command: string): string {
+	const trimmed = command.trimStart();
+	let token: string;
+	if (trimmed.startsWith('"')) {
+		const end = trimmed.indexOf('"', 1);
+		token = end >= 0 ? trimmed.slice(1, end) : trimmed.slice(1);
+	} else {
+		token = trimmed.split(/\s+/, 1)[0] ?? "";
+	}
+	const base = token.includes("\\")
+		? token.slice(token.lastIndexOf("\\") + 1)
+		: token;
+	return base.slice(base.lastIndexOf("/") + 1).toLowerCase();
+}
+
+function filterRows(
+	rows: readonly ProcRow[],
+	filter: ProcessFilter | undefined,
+): ProcRow[] {
+	if (filter === undefined) return [...rows];
+	if (filter.column === "ProcessId") {
+		const pids = new Set(filter.values.map((value) => Number(value)));
+		return rows.filter((row) => pids.has(row.pid));
+	}
+	if (filter.column === "Name") {
+		const wanted = filter.values.map((value) => String(value).toLowerCase());
+		return rows.filter((row) => {
+			const name = processImageName(row.command);
+			return filter.op === "like"
+				? wanted.some((value) => name.includes(value.replaceAll("%", "")))
+				: wanted.includes(name);
+		});
+	}
+	const needles = filter.values.map((value) =>
+		String(value).replaceAll("%", "").toLowerCase(),
+	);
+	return rows.filter((row) => {
+		const command = row.command.toLowerCase();
+		return filter.op === "like"
+			? needles.some((value) => command.includes(value))
+			: needles.includes(command);
+	});
+}
+
+function projectRow(row: ProcRow, fields: readonly ProcessField[]): ProcRow {
+	const out: ProcRow = { pid: row.pid, ppid: row.ppid, command: row.command };
+	for (const field of fields) {
+		if (field === "pid" || field === "ppid" || field === "command") continue;
+		if (field === "ageMs" && row.ageMs !== undefined) out.ageMs = row.ageMs;
+		else if (field === "rssBytes" && row.rssBytes !== undefined)
+			out.rssBytes = row.rssBytes;
+		else if (field === "cpuKernel100ns" && row.cpuKernel100ns !== undefined)
+			out.cpuKernel100ns = row.cpuKernel100ns;
+		else if (field === "cpuUser100ns" && row.cpuUser100ns !== undefined)
+			out.cpuUser100ns = row.cpuUser100ns;
+		else if (field === "startedAt" && row.startedAt !== undefined)
+			out.startedAt = row.startedAt;
+		else if (field === "pgid" && row.pgid !== undefined) out.pgid = row.pgid;
+	}
+	return out;
+}
+
+function projectResult(
+	snapshot: SnapshotRecord,
+	waiter: Waiter,
+): ProcessTableResult {
+	const applyLocalFilter =
+		process.platform === "win32" ||
+		snapshot.filter === undefined ||
+		snapshot.serverSideFiltered;
+	const selected = applyLocalFilter
+		? filterRows(snapshot.rows, waiter.filter)
+		: [...snapshot.rows];
+	return {
+		rows: selected.map((row) => projectRow(row, waiter.fields)),
+		status: snapshot.status,
+		exitCode: snapshot.exitCode,
+		timeoutKill: snapshot.timeoutKill,
+		serverSideFiltered:
+			snapshot.filter !== undefined &&
+			sameFilter(snapshot.filter, waiter.filter) &&
+			snapshot.serverSideFiltered,
+		complete: snapshot.complete,
+		truncated: snapshot.truncated,
+		begunAt: snapshot.begunAt,
+		settledAt: snapshot.settledAt,
+		generation: snapshot.generation,
+	};
+}
+
+function settleWaiter(waiter: Waiter, result: ProcessTableResult): void {
+	if (waiter.done) return;
+	waiter.done = true;
+	if (waiter.timer) clearTimeout(waiter.timer);
+	if (waiter.signal && waiter.abortListener) {
+		waiter.signal.removeEventListener("abort", waiter.abortListener);
+	}
+	waiter.resolve(result);
+}
+
+function recordCap(subject: string, reason: string): void {
+	incrementDegradationCount({
+		kind: "process-snapshot-cap-reached",
+		subject,
+		reason,
+	});
+}
+
+function totalWaiters(state: SnapshotSchedulerState): number {
+	return state.pending.length + (state.flight?.waiters.length ?? 0);
+}
+
+function attachWaiterToFlight(
+	state: SnapshotSchedulerState,
+	flight: SnapshotFlight,
+	waiter: Waiter,
+): void {
+	flight.waiters.push(waiter);
+	if (waiter.timeoutMs > 0 && waiter.timeoutMs < flight.timeoutMs) {
+		waiter.timer = setTimeout(() => {
+			if (waiter.done) return;
+			settleWaiter(waiter, {
+				...unavailableResult(state.generation, "timeout", flight.begunAt),
+				settledAt: Date.now(),
+			});
+		}, waiter.timeoutMs);
+		waiter.timer.unref?.();
+	}
+	if (waiter.signal) {
+		const listener = () => {
+			settleWaiter(waiter, unavailableResult(state.generation));
+		};
+		waiter.abortListener = listener;
+		if (waiter.signal.aborted) listener();
+		else waiter.signal.addEventListener("abort", listener, { once: true });
+	}
+}
+
+function acquireSnapshot(
 	request: ProcessTableRequest,
 	options: ProcessTableOptions,
+	purpose: ProcessSnapshotPurpose,
 ): Promise<ProcessTableResult> {
+	const state = schedulerState();
+	const now = Date.now();
+	const observedAfter =
+		options.observedAfter ??
+		(purpose === "discovery" || purpose === "usage" ? 0 : now);
+	const fields = request.fields.includes("pid")
+		? [...request.fields]
+		: (["pid", ...request.fields] as ProcessField[]);
+	const filter = request.filter;
+	const ttlOnly =
+		(request.excludeSelfPid !== true && purpose === "discovery") ||
+		purpose === "usage";
+
+	if (ttlOnly && state.snapshot) {
+		const snapshot = state.snapshot;
+		const reuseWindowMs = now - snapshot.begunAt;
+		if (
+			snapshot.complete &&
+			snapshot.status === "ok" &&
+			reuseWindowMs >= 0 &&
+			reuseWindowMs <= SNAPSHOT_REUSE_MS &&
+			snapshot.begunAt >= observedAfter &&
+			(!(request.excludeSelfPid === true) || snapshot.excludeSelfPid) &&
+			covers(snapshot.fields, snapshot.filter, fields, filter)
+		) {
+			const waiter: Waiter = {
+				fields,
+				excludeSelfPid: request.excludeSelfPid === true,
+				filter,
+				purpose,
+				timeoutMs: options.timeoutMs,
+				onTimeout: options.onTimeout,
+				observedAfter,
+				resolve: () => {},
+				done: false,
+			};
+			return Promise.resolve(projectResult(snapshot, waiter));
+		}
+		if (reuseWindowMs > SNAPSHOT_REUSE_MS || reuseWindowMs < 0)
+			state.snapshot = null;
+	}
+
+	return new Promise((resolve) => {
+		const waiter: Waiter = {
+			fields,
+			excludeSelfPid: request.excludeSelfPid === true,
+			filter,
+			purpose,
+			timeoutMs: options.timeoutMs,
+			onTimeout: options.onTimeout,
+			observedAfter,
+			resolve,
+			done: false,
+			signal: options.signal,
+		};
+		if (options.signal?.aborted) {
+			settleWaiter(waiter, unavailableResult(state.generation));
+			return;
+		}
+		const flight = state.flight;
+		const compatible =
+			flight !== null &&
+			flight.begunAt >= waiter.observedAfter &&
+			(!waiter.excludeSelfPid || flight.excludeSelfPid) &&
+			covers(flight.fields, flight.filter, fields, filter);
+		if (totalWaiters(state) >= MAX_SNAPSHOT_WAITERS) {
+			recordCap(
+				"waiters",
+				`process snapshot waiter bound (${MAX_SNAPSHOT_WAITERS}) reached; request unavailable`,
+			);
+			settleWaiter(waiter, unavailableResult(state.generation));
+			return;
+		}
+		if (compatible && flight) {
+			attachWaiterToFlight(state, flight, waiter);
+			return;
+		}
+		state.pending.push(waiter);
+		if (!state.microtaskQueued && state.flight === null) {
+			state.microtaskQueued = true;
+			queueMicrotask(() => {
+				state.microtaskQueued = false;
+				flushPending(state);
+			});
+		}
+	});
+}
+
+function flushPending(state: SnapshotSchedulerState): void {
+	if (state.flight || state.pending.length === 0) return;
+	const first = state.pending[0];
+	if (!first) return;
+	const windows = process.platform === "win32";
+	const shapeFields: readonly ProcessField[] = windows
+		? WINDOWS_FULL_FIELDS
+		: first.fields;
+	const shapeFilter = windows ? undefined : first.filter;
+	const shapeExcludeSelfPid = first.excludeSelfPid;
+	const batch: Waiter[] = [];
+	const remaining: Waiter[] = [];
+	for (const waiter of state.pending) {
+		if (waiter.done) continue;
+		if (
+			(!waiter.excludeSelfPid || shapeExcludeSelfPid) &&
+			covers(shapeFields, shapeFilter, waiter.fields, waiter.filter)
+		)
+			batch.push(waiter);
+		else remaining.push(waiter);
+	}
+	state.pending = remaining;
+	if (batch.length === 0) {
+		if (remaining.length > 0) queueMicrotask(() => flushPending(state));
+		return;
+	}
+	const generation = ++state.generation;
+	const begunAt = Date.now();
+	const waiterTimeouts = batch.map((waiter) =>
+		Number.isFinite(waiter.timeoutMs) && waiter.timeoutMs > 0
+			? waiter.timeoutMs
+			: 0,
+	);
+	const timeoutMs =
+		Math.max(0, ...waiterTimeouts) > 0
+			? Math.max(...waiterTimeouts)
+			: DEFAULT_SCANNER_TIMEOUT_MS;
+	const timeoutOwner =
+		batch.find((w) => w.timeoutMs === timeoutMs && w.onTimeout) ??
+		batch.find((w) => w.onTimeout);
+	const flight: SnapshotFlight = {
+		generation,
+		begunAt,
+		fields: shapeFields,
+		excludeSelfPid: shapeExcludeSelfPid,
+		filter: shapeFilter,
+		waiters: [],
+		timeoutMs,
+		onTimeout: timeoutOwner?.onTimeout,
+	};
+	state.flight = flight;
+	for (const waiter of batch) attachWaiterToFlight(state, flight, waiter);
+
+	void runAcquisition(
+		shapeFields,
+		shapeFilter,
+		timeoutMs,
+		flight.onTimeout,
+		shapeExcludeSelfPid,
+	).then((raw) => {
+		const finishedAt = Date.now();
+		const snapshot: SnapshotRecord = {
+			generation,
+			rows: raw.rows,
+			fields: shapeFields,
+			excludeSelfPid: shapeExcludeSelfPid,
+			filter: shapeFilter,
+			status: raw.status,
+			exitCode: raw.exitCode,
+			timeoutKill: raw.timeoutKill,
+			serverSideFiltered: windows ? false : raw.serverSideFiltered,
+			complete: raw.complete,
+			truncated: raw.truncated,
+			begunAt,
+			settledAt: finishedAt,
+		};
+		if (
+			state.generation === generation &&
+			raw.status === "ok" &&
+			raw.complete
+		) {
+			state.snapshot = snapshot;
+		} else if (state.snapshot?.generation === generation) {
+			state.snapshot = null;
+		}
+		const purposes: Record<string, number> = {};
+		for (const waiter of flight.waiters) {
+			purposes[waiter.purpose] = (purposes[waiter.purpose] ?? 0) + 1;
+		}
+		try {
+			logLatency({
+				type: "phase",
+				phase: "process_snapshot_query",
+				filePath: "",
+				durationMs: finishedAt - begunAt,
+				metadata: {
+					generation,
+					platform: process.platform,
+					purposes,
+					rows: raw.rows.length,
+					status: raw.status,
+					complete: raw.complete,
+					truncated: raw.truncated,
+					queryStartedAt: begunAt,
+					querySettledAt: finishedAt,
+					waiters: flight.waiters.length,
+					outcome: raw.complete ? "ok" : raw.status,
+					teardown: raw.timeoutKill ?? null,
+				},
+			});
+		} catch {
+			// best-effort observability
+		}
+		for (const waiter of flight.waiters) {
+			if (waiter.done) continue;
+			settleWaiter(waiter, projectResult(snapshot, waiter));
+		}
+		if (state.flight === flight) state.flight = null;
+		if (state.pending.length > 0) queueMicrotask(() => flushPending(state));
+	});
+}
+
+interface RawAcquisition {
+	rows: ProcRow[];
+	status: SpawnCollectStatus;
+	exitCode?: number | null;
+	timeoutKill?: SpawnTimeoutKill;
+	serverSideFiltered: boolean;
+	truncated: boolean;
+	complete: boolean;
+}
+
+async function runAcquisition(
+	fields: readonly ProcessField[],
+	filter: ProcessFilter | undefined,
+	timeoutMs: number,
+	onTimeout: ProcessTableOptions["onTimeout"],
+	excludeSelfPid: boolean,
+): Promise<RawAcquisition> {
 	let query: ReturnType<typeof buildProcessQuery>;
 	try {
-		query = buildProcessQuery(request.fields, {
-			filter: request.filter,
-			excludeSelfPid: request.excludeSelfPid,
+		query = buildProcessQuery(fields, {
+			...(filter ? { filter } : {}),
+			...(process.platform === "win32" &&
+			(excludeSelfPid || filter !== undefined)
+				? { excludeSelfPid: true }
+				: {}),
 		});
 	} catch {
-		return { rows: [], status: "spawn-error", serverSideFiltered: false };
+		return {
+			rows: [],
+			status: "spawn-error",
+			serverSideFiltered: false,
+			truncated: false,
+			complete: false,
+		};
 	}
 	const result = await spawnCollectStdoutResult(
 		query.command,
@@ -123,20 +651,49 @@ export async function queryProcessTable(
 			stdio: ["ignore", "pipe", "ignore"],
 			env: query.env,
 		},
-		{ timeoutMs: options.timeoutMs, onTimeout: options.onTimeout },
+		{ timeoutMs, ...(onTimeout ? { onTimeout } : {}) },
 	);
+	const parsed = parseProcessTableWithCompleteness(
+		result.stdout,
+		query.tabSeparated,
+		query.fields,
+	);
+	let status: SpawnCollectStatus = result.status;
+	let rows = parsed.rows;
+	let complete =
+		result.status === "ok" && !result.truncated && parsed.malformed === 0;
+	if (rows.length > MAX_SNAPSHOT_ROWS) {
+		recordCap(
+			"rows",
+			`process snapshot row bound (${MAX_SNAPSHOT_ROWS}) exceeded; acquisition unavailable`,
+		);
+		rows = [];
+		status = "unavailable";
+		complete = false;
+	} else if (result.status === "ok" && !complete) {
+		status = "unavailable";
+	}
 	return {
-		// Whatever the collector kept is parsed rather than discarded here: it
-		// drops stdout on a non-zero exit (that output is not evidence of what
-		// is NOT running) but KEEPS the partial table from a timed-out child,
-		// and the caller decides what a partial table is worth by reading
-		// `status`. Re-deciding that here would be a second policy.
-		rows: parseProcessTable(result.stdout, query.tabSeparated, query.fields),
-		status: result.status,
+		rows,
+		status,
 		exitCode: result.exitCode,
 		timeoutKill: result.timeoutKill,
 		serverSideFiltered: query.serverSideFiltered,
+		truncated: result.truncated,
+		complete,
 	};
+}
+
+/**
+ * Query the process table through the shared acquisition owner.
+ * Discovery and usage callers reuse a compatible complete observation for up
+ * to 250 ms; every other caller asks for a fresh observation.
+ */
+export function queryProcessTable(
+	request: ProcessTableRequest,
+	options: ProcessTableOptions,
+): Promise<ProcessTableResult> {
+	return acquireSnapshot(request, options, options.purpose ?? "discovery");
 }
 
 /**
@@ -163,9 +720,7 @@ function validPids(pids: readonly number[]): number[] {
 
 /**
  * The identity of each live pid in `pids`, in one query. Pids that are gone
- * are absent. `status` is the listing's own status (see
- * `ProcessTableResult.status`); on POSIX `ps -p` exits non-zero when none of
- * the pids exist, which the caller may read as a clean empty result.
+ * are absent. A non-ok or incomplete table is never a clean absence.
  */
 export async function queryProcessIdentities(
 	pids: readonly number[],
@@ -173,17 +728,23 @@ export async function queryProcessIdentities(
 ): Promise<{
 	identities: Map<number, ProcessIdentity>;
 	status: SpawnCollectStatus;
+	complete: boolean;
 }> {
 	const valid = validPids(pids);
 	const identities = new Map<number, ProcessIdentity>();
-	if (valid.length === 0) return { identities, status: "ok" };
+	if (valid.length === 0) return { identities, status: "ok", complete: true };
 	const linux = process.platform === "linux";
-	const result = await queryProcessTable(
+	const result = await acquireSnapshot(
 		{
 			fields: linux ? ["pid", "command"] : ["pid", "startedAt", "command"],
 			filter: { column: "ProcessId", op: "eq", values: valid },
 		},
-		options,
+		{
+			...options,
+			purpose: options.purpose ?? "identity",
+			observedAfter: options.observedAfter ?? Date.now(),
+		},
+		options.purpose ?? "identity",
 	);
 	for (const row of result.rows) {
 		const start = linux ? readLinuxProcessStart(row.pid) : row.startedAt;
@@ -192,7 +753,7 @@ export async function queryProcessIdentities(
 			start: start ? start : undefined,
 		});
 	}
-	return { identities, status: result.status };
+	return { identities, status: result.status, complete: result.complete };
 }
 
 /**
@@ -398,14 +959,6 @@ export function ownPidNamespace(): string | undefined {
 		: undefined;
 }
 
-interface OwnStartCell {
-	promise: Promise<string | undefined>;
-	value?: string;
-}
-
-/** This process's start, once read. A failed read is not kept. */
-let ownStart: OwnStartCell | null = null;
-
 /**
  * This process's OS start time, read once. Linux reads it synchronously; the
  * other platforms query the process table the first time. A failed read is
@@ -416,16 +969,24 @@ export function ownProcessStart(
 ): Promise<string | undefined> {
 	if (process.platform === "linux")
 		return Promise.resolve(readLinuxProcessStart(process.pid));
-	if (ownStart) return ownStart.promise;
-	const cell: OwnStartCell = {
-		promise: readProcessStart(process.pid, options).then((start) => {
-			if (start === undefined) ownStart = null;
-			else cell.value = start;
-			return start;
-		}),
-	};
-	ownStart = cell;
-	return cell.promise;
+	const state = schedulerState();
+	if (state.ownStartValue !== undefined)
+		return Promise.resolve(state.ownStartValue);
+	if (state.ownStart) return state.ownStart;
+	const promise = readProcessStart(process.pid, {
+		...options,
+		purpose: "identity",
+		observedAfter: 0,
+	}).then((start) => {
+		if (start === undefined) state.ownStart = null;
+		else {
+			state.ownStartValue = start;
+			state.ownStart = promise;
+		}
+		return start;
+	});
+	state.ownStart = promise;
+	return promise;
 }
 
 /** One pid's OS start time, or undefined when it cannot be read. */
@@ -434,12 +995,16 @@ export async function readProcessStart(
 	options: ProcessTableOptions,
 ): Promise<string | undefined> {
 	if (process.platform === "linux") return readLinuxProcessStart(pid);
-	return (await queryProcessIdentities([pid], options)).identities.get(pid)
-		?.start;
+	const result = await queryProcessIdentities([pid], {
+		...options,
+		purpose: options.purpose ?? "identity",
+		observedAfter: options.observedAfter ?? Date.now(),
+	});
+	return result.identities.get(pid)?.start;
 }
 
 /** This process's start if it is already known, without waiting. */
 export function ownProcessStartIfKnown(): string | undefined {
 	if (process.platform === "linux") return readLinuxProcessStart(process.pid);
-	return ownStart?.value;
+	return schedulerState().ownStartValue;
 }

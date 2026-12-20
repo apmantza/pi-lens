@@ -778,6 +778,23 @@ export function parseProcessTable(
 	tabSeparated,
 	fields = ALL_PROCESS_FIELDS,
 ) {
+	return parseProcessTableWithCompleteness(out, tabSeparated, fields).rows;
+}
+
+/**
+ * Same parse plus the count of non-empty lines that looked like table rows
+ * but could not be parsed. A malformed table is never complete evidence.
+ *
+ * @param {string} out
+ * @param {boolean} tabSeparated
+ * @param {ReadonlyArray<ProcessField>} [fields]
+ * @returns {{ rows: ProcRow[], malformed: number }}
+ */
+export function parseProcessTableWithCompleteness(
+	out,
+	tabSeparated,
+	fields = ALL_PROCESS_FIELDS,
+) {
 	const layout = normalizeProcessFields(fields);
 	const commandIndex = layout.indexOf("command");
 	const positional = tabSeparated
@@ -789,14 +806,17 @@ export function parseProcessTable(
 					.join("\\s+")}${commandIndex === -1 ? "\\s*$" : "\\s+(.*)$"}`,
 			);
 	const rows = [];
+	let malformed = 0;
 	for (const line of String(out ?? "").split(/\r?\n/)) {
 		if (!line.trim()) continue;
 		/** @type {string[]} */
 		let parts;
 		if (tabSeparated) {
 			const split = line.split("\t");
-			if (split.length < layout.length - (commandIndex === -1 ? 0 : 1))
+			if (split.length < layout.length - (commandIndex === -1 ? 0 : 1)) {
+				malformed++;
 				continue;
+			}
 			// The command is the tail: it may itself contain tabs.
 			parts =
 				commandIndex === -1
@@ -807,7 +827,10 @@ export function parseProcessTable(
 						];
 		} else {
 			const match = positional?.exec(line);
-			if (!match) continue;
+			if (!match) {
+				malformed++;
+				continue;
+			}
 			parts = match.slice(1);
 		}
 		const value = (field) => {
@@ -815,7 +838,10 @@ export function parseProcessTable(
 			return at === -1 ? undefined : parts[at];
 		};
 		const pid = Number(value("pid"));
-		if (!Number.isInteger(pid) || pid <= 0) continue;
+		if (!Number.isInteger(pid) || pid <= 0) {
+			malformed++;
+			continue;
+		}
 		const ppid = Number(value("ppid"));
 		/** @type {ProcRow} */
 		const row = {
@@ -840,7 +866,7 @@ export function parseProcessTable(
 		}
 		rows.push(row);
 	}
-	return rows;
+	return { rows, malformed };
 }
 
 /**
