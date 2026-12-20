@@ -53,6 +53,7 @@ export type HookBudgetKey =
 	| "turn_start"
 	| "turn_end"
 	| "agent_end"
+	| "agent_before_settle"
 	| "agent_settled"
 	| "tool_result_read_only"
 	| "tool_result_edit"
@@ -80,6 +81,8 @@ export const HOOK_WALL_BUDGET_MS: Readonly<Record<HookBudgetKey, number>> =
 		agent_end: 1000,
 		/** The designated place for settled-time sweeps; the widest non-edit budget. */
 		agent_settled: 10000,
+		/** Measured 3000 ms auxiliary bound plus 500 ms hook overhead. */
+		agent_before_settle: 3500,
 		/** Read/Grep/Glob/Bash: must never await analyzer bootstrap (AC5). */
 		tool_result_read_only: 500,
 		/** The ONLY path the contract lets block the host, and only this long. */

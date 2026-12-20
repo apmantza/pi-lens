@@ -903,8 +903,8 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		// one the late-RUNNER lane needed are now one `applyPushedFindingPolicy`
 		// call, so the gate and the evidence name that call. Same stack, same
 		// identities — only the spelling moved.
-		["gateFindingsByPathFreshness", "applyPushedFindingPolicy"],
-		['"late-auxiliary-findings": {', "applyPushedFindingPolicy(gate.live, {"],
+		["drainLateAnswer"],
+		["drainLateAnswer({"],
 	),
 	// #6094: a primary server's late answer rides the SAME drain as its
 	// auxiliary twin (one population in the pending store, one loop), but
@@ -916,8 +916,8 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		RUNTIME_TURN_FILE,
 		"Turn-end late primary LSP findings (collect-later probe of primary " +
 			"client caches whose checking work published after a clean verdict).",
-		["gateFindingsByPathFreshness", "applyPushedFindingPolicy"],
-		['"late-primary-findings": {', "applyPushedFindingPolicy(gate.live, {"],
+		["drainLateAnswer"],
+		["drainLateAnswer({"],
 	),
 	"runtime-turn:late-runner-findings": gated(
 		RUNTIME_TURN_FILE,
@@ -1243,6 +1243,12 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		// peekTurnEndFindings, consumeTurnEndFindings, peekTestFindings.
 		["validateAdvisoryProvenance("],
 		{ evidenceMin: 3 },
+	),
+	"index:settle-late-auxiliary": gated(
+		"index.ts",
+		"Final settlement appends auxiliary answers through the shared late-answer drain.",
+		["collectSettledLateAnswers"],
+		["collectSettledLateAnswers({"],
 	),
 	"index:turn-summary": labeled(
 		"index.ts",

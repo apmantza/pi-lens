@@ -572,6 +572,59 @@ describe("ast-grep-napi runner — aux-runner-findings-lost degradation (#2324 R
 		}
 	});
 
+	// #6420 C3.1: a settle that hit its 3000 ms bound with an unanswered
+	// ast-grep pair consumed it, so the next dispatch's Gate B read
+	// covered-by-primary where master (pair re-armed) read inconclusive.
+	it("stays inconclusive after a settle bound restored the pending ast-grep pair (#6420 C3.1)", async () => {
+		const env = setupTestEnvironment("pi-lens-ast-grep-gate-b-settle-");
+		vi.useFakeTimers();
+		const ledger = await import("../../../../clients/degradation-ledger.js");
+		ledger.resetDegradationLedger();
+		try {
+			const filePath = path.join(env.tmpDir, "file.ts");
+			fs.writeFileSync(filePath, "const x = 1;\n");
+			const pendingAux =
+				await import("../../../../clients/lsp/pending-aux-coverage.js");
+			pendingAux.resetPendingAuxiliaryCoverage();
+			const { collectSettledLateAnswers, LATE_AUX_SETTLE_BOUND_MS } =
+				await import("../../../../clients/late-answer-drain.js");
+			pendingAux.markPendingAuxiliaryCoverage(
+				filePath,
+				["ast-grep"],
+				Date.now() - 2000,
+			);
+			mockAuxiliaryLspPublished.mockResolvedValue(true);
+			mockWorkingSgLoad();
+			const mod =
+				await import("../../../../clients/dispatch/runners/ast-grep-napi.js");
+			const { reachedNoVerdict } =
+				await import("../../../../clients/dispatch/types.js");
+			const settle = collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "gate-b-settle-session",
+				signal: undefined,
+				isCurrent: () => true,
+			});
+			await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+			expect(await settle).toBeUndefined();
+			expect(pendingAux.hasPendingAuxiliaryCoverage(filePath, "ast-grep")).toBe(
+				true,
+			);
+			const result = await mod.default.run(
+				createCtx(filePath, { hasTool: async () => false }) as any,
+			);
+			expect(result.status).toBe("skipped");
+			expect(result.skipReason).toBeUndefined();
+			expect(result.coveredBy).toBeUndefined();
+			expect(reachedNoVerdict(result)).toBe(true);
+			pendingAux.resetPendingAuxiliaryCoverage();
+			ledger.resetDegradationLedger();
+		} finally {
+			vi.useRealTimers();
+			env.cleanup();
+		}
+	});
+
 	// Recurrence (#4484 round 6, verify probe P27): Gate B's verdict counted
 	// for napi's whole record, but on a ranged edit the server's gate withholds
 	// a blocking finding outside the edit, under another identity. A napi

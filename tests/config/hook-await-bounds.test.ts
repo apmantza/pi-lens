@@ -1660,6 +1660,13 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"read, the same double-count the secrets lane's entry below avoids.",
 		owner: "#3274",
 	},
+	"clients/runtime-turn.ts#handleTurnEnd:43ee684b~58f62e62": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The shared recovery drain bounds its one notify send against the same turn-end deadline and deps.signal; its registered bounded call replaces the inline recovery bound.",
+		owner: "#6369",
+	},
 	"clients/runtime-turn.ts#handleTurnEnd:756411f6~249e7096": {
 		family: "hook-await",
 		site: "turn_end",
@@ -2408,6 +2415,7 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/instance-registry.ts",
 	"clients/json-cache-read.ts",
 	"clients/language-profile.ts",
+	"clients/late-answer-drain.ts",
 	"clients/lens-engine.ts",
 	"clients/log-cleanup.ts",
 	"clients/lsp-budget.ts",
@@ -2615,6 +2623,17 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			signal:
 				"`undefined` is intentional: pi quit has no caller abort signal. This join spends only the shared shutdown deadline; expiry retains recovery evidence and records the abandoned wait.",
 		},
+	"call:clients/late-answer-drain.ts#collectSettledLateAnswers:df18bffa~cd6898d9":
+		{
+			work: "pure-read",
+			signal:
+				"args.signal is the thunk signal of the agent_before_settle outer bounded call; it aborts on Escape or hook deadline. Standalone unit tests pass undefined and retain the measured inner deadline.",
+		},
+	"call:clients/late-answer-drain.ts#recoverLateAnswer:df18bffa~1c5be765": {
+		work: "outlives:client notify queue; the original pending pair remains bounded by its caller",
+		signal:
+			"args.signal comes from the live hook ctx.signal, passed through the shared late-answer drain; absent only in MCP and standalone unit harnesses, where its deadline still bounds the send.",
+	},
 	"call:clients/lsp/index.ts#LSPService:4da1e4ca~3228bbca": {
 		work: "pure-read",
 		signal:
@@ -2900,15 +2919,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"dependency was sent); a missing signal is an explicit " +
 			"standalone-harness case.",
 	},
-	"call:clients/runtime-turn.ts#handleTurnEnd:2b57f8b9~404f0b0f": {
-		work: "outlives:recovery notify send (the abandoned send settles on the client's notify queue; the pair is already settled and rearmed)",
-		signal:
-			"`deps.signal` — the live `turn_end` ctx.signal in the pi host, optional " +
-			"only in the standalone MCP adapter and unit harnesses. The same shared " +
-			"late-drain deadline (HOOK_WALL_BUDGET_MS.turn_end from the drain's start) " +
-			"bounds every recovery send, so a missing abort provenance still caps the " +
-			"loop at one turn_end budget rather than once per pair.",
-	},
+
 	"call:clients/runtime-turn.ts#handleTurnEnd:2b57f8b9~67c7ff0d": {
 		work: "pure-read",
 		signal:
@@ -3055,6 +3066,11 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 		signal:
 			"The session_start handler receives the live pi ctx.signal; the shared " +
 			"session_start budget bounds the handler await.",
+	},
+	"call:index.ts#activateExtension:c06d5cf4~ef3dc985": {
+		work: "threaded",
+		signal:
+			"ctx.signal is the live pi agent_before_settle signal. The bounded thunk passes its child signal to the shared drain so deadline and Escape cancel polling and refuse later delivery.",
 	},
 };
 
