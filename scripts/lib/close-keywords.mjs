@@ -45,10 +45,14 @@ export function stripNonSemanticMarkdown(body = "") {
 				fence = null;
 			continue;
 		}
-		if (/^(?: {4}|\t)/.test(line) || /^\s*>/.test(line)) continue;
-		const opening = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-		if (opening) {
-			fence = opening;
+		if (/^\s*>/.test(line)) continue;
+		const opening = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+		// A backtick fence's info string may not contain a backtick; otherwise
+		// the line is an inline code span, not a fence (#6402 F1). Indented code
+		// is not stripped: Markdown indentation is ambiguous in list
+		// continuations, and stripping it dropped real close keywords (#6402 F1).
+		if (opening && !(opening[1][0] === "`" && opening[2].includes("`"))) {
+			fence = opening[1];
 			continue;
 		}
 		kept.push(line.replace(/`[^`\n]*`/g, ""));
@@ -156,25 +160,38 @@ export function lintCloseKeywordPlacement(title = "", body = "") {
 	};
 }
 
-const TITLE_REF = /\brefs?\s+(#\d+(?:\s*,\s*#\d+)*)\b/gi;
+// #6371: a PR title that names an issue the body closes must use the one
+// known-good form `(closes #N)`. The title check is an admit-list: any other
+// title spelling of a body-closed issue, or an omission beside another issue
+// the body closes, is refused; a title that names no issue the body closes
+// passes. Land.sh's closes-check enforces the same agreement after the
+// merge-ready verdict (AGENTS shape 34, #6402 F2).
+const TITLE_GOOD_CLOSE = /\(\s*closes\s+#(\d+)\s*\)/gi;
+const TITLE_ISSUE = /#(\d+)\b/g;
 
-/**
- * #6371: a PR title that says `refs #N` while the body closes `#N` is refused
- * by land.sh's closes-check after the merge-ready verdict. Catch the same
- * mismatch at lint time: the title and body must agree on the keyword.
- */
 export function titleRefsBodyCloses(title = "", body = "") {
-	const titleRefs = new Set(
-		[...String(title).matchAll(TITLE_REF)].flatMap((match) =>
-			[...match[1].matchAll(/#(\d+)/g)].map((number) => Number(number[1])),
-		),
+	const titleText = String(title);
+	const bodyCloses = [...new Set(parseCloseKeywords(body).issues)];
+	if (bodyCloses.length === 0) return [];
+	const titleIssues = new Set(
+		[...titleText.matchAll(TITLE_ISSUE)].map((match) => Number(match[1])),
 	);
-	const bodyCloses = new Set(parseCloseKeywords(body).issues);
-	return [...titleRefs].filter((number) => bodyCloses.has(number));
+	if (!bodyCloses.some((number) => titleIssues.has(number))) return [];
+	const goodCloses = new Set(
+		[...titleText.matchAll(TITLE_GOOD_CLOSE)].map((match) => Number(match[1])),
+	);
+	const remaining = titleText.replace(TITLE_GOOD_CLOSE, "");
+	const otherIssues = new Set(
+		[...remaining.matchAll(TITLE_ISSUE)].map((match) => Number(match[1])),
+	);
+	return bodyCloses.filter(
+		(number) => !goodCloses.has(number) || otherIssues.has(number),
+	);
 }
 
 export function titleRefsBodyClosesMessage(numbers = []) {
-	return `PR title says refs #${numbers.join(", #")} while the body closes ${numbers.map((n) => `#${n}`).join(", ")}: change the title keyword to closes (#${numbers.join(", #")}) or the body to Refs (#6371).`;
+	const forms = numbers.map((number) => `(closes #${number})`).join(" ");
+	return `PR title names ${numbers.map((n) => `#${n}`).join(", ")} while the body closes ${numbers.map((n) => `#${n}`).join(", ")}: name each in the title as ${forms} or change the body to Refs (#6371).`;
 }
 
 export function closeKeywordPlacementMessage(missing) {

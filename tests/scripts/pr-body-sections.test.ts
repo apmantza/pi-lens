@@ -244,7 +244,8 @@ const PR_5865: Fixture[] = [
 	{ path: "tests/support/session-state-registry.ts" },
 	{ path: "vitest.config.ts" },
 ];
-const TITLE_5865 = "fix(installer): verify the venv's pip before use (#5827)";
+const TITLE_5865 =
+	"fix(installer): verify the venv's pip before use (closes #5827)";
 // The stub run: a red run of the two new test files, as the fixer pastes it.
 const RED_5865 = vitestJson([
 	{
@@ -504,7 +505,7 @@ describe("Tests transcript", () => {
 		const errors = lint(
 			fillJudgement(body, "Closes #5861").replace(TESTS_FILLED, TEMPLATE_TESTS),
 			[testFile],
-			"fix: x (#5861)",
+			"fix: x (closes #5861)",
 		).errors.join("\n");
 		expect(errors).toContain('"## Tests"');
 	});
@@ -522,9 +523,9 @@ describe("Tests transcript", () => {
 			"### Class sweep",
 			"### Mutations\n\n<fill: one row>\n\n### Class sweep",
 		);
-		expect(lint(filled, files, "fix: x (#5861)").errors.join("\n")).toContain(
-			"needs a Mutation section naming that file",
-		);
+		expect(
+			lint(filled, files, "fix: x (closes #5861)").errors.join("\n"),
+		).toContain("needs a Mutation section naming that file");
 	});
 
 	// Recurrence (review of #5869 F5): skipped and todo tests were not counted,
@@ -736,7 +737,7 @@ describe("Fold check", () => {
 			"### Fold check\n\nnone: fold-candidates ran and listed no candidate for this change.",
 		);
 		expect(
-			lint(fillJudgement(body, "Closes #5861"), files, "docs: x (#5861)")
+			lint(fillJudgement(body, "Closes #5861"), files, "docs: x (closes #5861)")
 				.errors,
 		).toEqual([]);
 	});
@@ -820,7 +821,7 @@ describe("Observability", () => {
 			lint(
 				fillJudgement(body, "Closes #5861").replace(OBS_FILLED, "<fill: x>"),
 				files,
-				"fix: x (#5861)",
+				"fix: x (closes #5861)",
 			).errors.join("\n"),
 		).toContain("Observability");
 	});
@@ -877,7 +878,7 @@ describe("docs-only defaults", () => {
 				"A docs change.\n\nCloses #5861",
 			)
 			.replace(TEMPLATE_NOTES, "- Docs only.");
-		expect(lint(filled, files, "docs: x (#5861)").errors).toEqual([]);
+		expect(lint(filled, files, "docs: x (closes #5861)").errors).toEqual([]);
 	});
 
 	// Recurrence (Greptile P2 on #5869, PRRT_kwDORt8rec69-3iW): the Notes stub
@@ -922,11 +923,11 @@ describe("class sweep and Alignment stubs", () => {
 			flags: ["--fold-none"],
 		});
 		const base = fillJudgement(body, "Closes #5861");
-		expect(lint(base, files, "fix: x (#5861)").errors).toEqual([]);
+		expect(lint(base, files, "fix: x (closes #5861)").errors).toEqual([]);
 		for (const line of SWEEP_FILLED) {
 			const open = base.replace(line, "<fill: x>");
 			expect(
-				lint(open, files, "fix: x (#5861)").errors.length,
+				lint(open, files, "fix: x (closes #5861)").errors.length,
 				line,
 			).toBeGreaterThan(0);
 		}
@@ -959,9 +960,9 @@ describe("TLA+ unaffected line", () => {
 		expect(errors).toEqual([]);
 		// The stub is no answer: the lint still demands the line until it is
 		// filled, and its error names the family the scaffold named.
-		expect(lint(body, mapped, "fix: x (#5827)").errors.join("\n")).toContain(
-			"is modelled by formal/session-lifecycle/",
-		);
+		expect(
+			lint(body, mapped, "fix: x (closes #5827)").errors.join("\n"),
+		).toContain("is modelled by formal/session-lifecycle/");
 	});
 
 	it("passes the lint once the stub's reason is filled", () => {
@@ -971,7 +972,7 @@ describe("TLA+ unaffected line", () => {
 			TLA_LINE,
 		);
 		expect(filled).toContain(TLA_LINE);
-		expect(lint(filled, mapped, "fix: x (#5827)").errors).toEqual([]);
+		expect(lint(filled, mapped, "fix: x (closes #5827)").errors).toEqual([]);
 	});
 
 	it("writes one stub in a mixed diff, only for the mapped file", () => {
@@ -1019,7 +1020,8 @@ describe("TLA+ unaffected line", () => {
 		const { body } = scaffold(files, { flags: ["--fold-none"] });
 		expect(body).not.toContain("TLA+ unaffected");
 		expect(
-			lint(fillJudgement(body, "Closes #5827"), files, "fix: x (#5827)").errors,
+			lint(fillJudgement(body, "Closes #5827"), files, "fix: x (closes #5827)")
+				.errors,
 		).toEqual([]);
 	});
 
@@ -1041,9 +1043,9 @@ describe("TLA+ unaffected line", () => {
 		const { body, errors } = scaffold(files, { flags: ["--fold-none"] });
 		expect(body).toMatch(/^TLA\+ unaffected: <fill: session-lifecycle/m);
 		expect(errors.join("\n")).not.toContain("anchored");
-		expect(lint(body, files, "fix: x (#5861)").errors.join("\n")).toContain(
-			"formal/session-lifecycle/",
-		);
+		expect(
+			lint(body, files, "fix: x (closes #5861)").errors.join("\n"),
+		).toContain("formal/session-lifecycle/");
 	});
 
 	it("notes file-locks without an unaffected stub", () => {

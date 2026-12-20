@@ -5737,6 +5737,11 @@ export async function lintPullRequestEvent(
 		result.valid = false;
 		result.errors.push(...foldCheck);
 	}
+	const titleConflict = titleRefsBodyCloses(title, fullBody);
+	if (titleConflict.length) {
+		result.valid = false;
+		result.errors.push(titleRefsBodyClosesMessage(titleConflict));
+	}
 	const coverage = lintTlaCoverage(body, { diff });
 	result.errors.push(...coverage.errors);
 	if (coverage.errors.length) result.valid = false;

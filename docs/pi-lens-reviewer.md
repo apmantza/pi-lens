@@ -468,11 +468,13 @@ case is filed as a hypothesis with its trigger path and cost, for the
 maintainer to decide, not prescribed to the fixer (principles §1, speculative
 robustness).
 
-- **Census and ratchet findings.** A new fail-closed census or ratchet needs
-  fire data or a named recurrence before it is written. Once a census has not
-  caught a real regression, a new spelling that escapes it is an accepted
-  residual, never a blocker: the maintainer's 2026-12-19 decision on #6372
-  closed #6399 after six rounds of spelling escapes (#6372, #6399).
+- **New census and ratchet findings.** A new fail-closed census or ratchet
+  needs fire data or a named recurrence before it is written. Once a NEW
+  census has not caught a real regression, a new spelling that escapes it is an
+  accepted residual, never a blocker: the maintainer's 2026-12-19 decision on
+  #6372 dropped the requirement for new censuses and closed #6399 after six
+  rounds of spelling escapes (#6372, #6399). Existing censuses keep the
+  fail-closed rule above; #6396 and #6397 keep theirs as regression pins only.
 - **LOW findings stay local.** Fix a LOW finding at its own site; do not
   reshape a shared seam for it. #6368 round 8 changed `Scope.capture()` for a
   LOW, rounds 10-12 added mechanism and new MEDIUMs, and round 13 unwound the

@@ -143,13 +143,28 @@ describe("close-keyword parser (#1320)", () => {
 		expect(result.issues).toEqual([99]);
 	});
 
-	it("ignores close keywords inside tilde fences and indented code", () => {
+	it("ignores close keywords inside tilde fences", () => {
 		expect(
 			lintCloseKeywords("Real.\n~~~text\nCloses #1, #2\n~~~\nCloses #99."),
 		).toMatchObject({ valid: true, issues: [99] });
+	});
+
+	it("ignores close keywords inside fence-type and closing-length guards (#6402 F3)", () => {
 		expect(
-			lintCloseKeywords("Real.\n    Closes #1, #2\nCloses #99."),
+			lintCloseKeywords("Real.\n```\n~~~\nCloses #1\n```\nCloses #99."),
 		).toMatchObject({ valid: true, issues: [99] });
+		expect(
+			lintCloseKeywords("Real.\n````\n```\nCloses #1\n````\nCloses #99."),
+		).toMatchObject({ valid: true, issues: [99] });
+	});
+
+	it("reads a close keyword on an indented paragraph continuation (#6402 F1)", () => {
+		expect(
+			lintCloseKeywords("Summary line\n    Closes #6008\nDone."),
+		).toMatchObject({ valid: true, issues: [6008] });
+		expect(lintCloseKeywords("```Closes #6008```\nCloses #6009")).toMatchObject(
+			{ valid: true, issues: [6009] },
+		);
 	});
 
 	it("ignores close keywords in blockquotes and inline code", () => {
@@ -1141,7 +1156,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`;
 			expect(process.exitCode).toBe(1);
 			expect(log).not.toHaveBeenCalled();
 			expect(errorLog.mock.calls.flat().join("\n")).toContain(
-				"PR title says refs #6008 while the body closes #6008",
+				"PR title names #6008 while the body closes #6008",
 			);
 			errorLog.mockRestore();
 			log.mockRestore();
