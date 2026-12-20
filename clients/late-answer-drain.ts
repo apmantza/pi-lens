@@ -13,7 +13,6 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 
 import * as fs from "node:fs";
-import { setTimeout as delay } from "node:timers/promises";
 import { bounded } from "./deadline-utils.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { getLSPService } from "./lsp/capabilities.js";
@@ -168,6 +167,29 @@ export async function recoverLateAnswer(args: {
  */
 export const LATE_AUX_SETTLE_BOUND_MS = 3000;
 
+/** Unref'd poll delay that honours the settle signal under fake timers too. */
+function settlePollDelay(
+	ms: number,
+	signal: AbortSignal | undefined,
+): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(new Error("settle poll aborted"));
+			return;
+		}
+		const onAbort = () => {
+			clearTimeout(timer);
+			reject(new Error("settle poll aborted"));
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		timer.unref?.();
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 interface SettledLateProbeEntry {
 	diags: LSPDiagnostic[];
 	publishedAt?: number;
@@ -273,10 +295,7 @@ export async function collectSettledLateAnswers(args: {
 		waiting = next;
 		if (waiting.length === 0 || Date.now() >= deadline) break;
 		try {
-			await delay(Math.min(250, deadline - Date.now()), undefined, {
-				signal: args.signal,
-				ref: false,
-			});
+			await settlePollDelay(Math.min(250, deadline - Date.now()), args.signal);
 		} catch {
 			// none: cancellation of the poll is the normal aborted-run transition.
 			return undefined;
