@@ -396,6 +396,8 @@ describe("shared snapshot review regressions", () => {
 					return r;
 				},
 			);
+			await Promise.resolve();
+			expect(vi.getTimerCount()).toBe(1);
 			await vi.advanceTimersByTimeAsync(1);
 			const premature = settled;
 			child?.finish();
@@ -451,6 +453,42 @@ describe("shared snapshot review regressions", () => {
 		);
 		expect(result.rows[0]?.pgid).toBe(7);
 		expect(spawnCalls).toHaveLength(2);
+	});
+
+	it("launches a covered pending batch in one scheduler turn", async () => {
+		setPlatform("linux");
+		vi.useFakeTimers();
+		const microtasks: Array<() => void> = [];
+		vi.stubGlobal("queueMicrotask", (cb: () => void) => microtasks.push(cb));
+		let child: FakeChild | undefined;
+		fakeSpawn = () =>
+			(child = makeFakeChild({ stdout: "111\n", holdOpen: true }));
+		const work = queryProcessTable({ fields: ["pid"] }, { timeoutMs: 1000 });
+		microtasks.shift()?.();
+		expect(spawnCalls).toHaveLength(1);
+		child?.finish();
+		expect((await work).status).toBe("ok");
+	});
+	it("joins a covered caller to the running observation", async () => {
+		setPlatform("linux");
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(1000);
+		let child: FakeChild | undefined;
+		fakeSpawn = () => {
+			const next = makeFakeChild({
+				stdout: spawnCalls.length === 1 ? "111\n" : "222\n",
+				holdOpen: spawnCalls.length === 1,
+			});
+			if (spawnCalls.length === 1) child = next;
+			return next;
+		};
+		const first = queryProcessTable({ fields: ["pid"] }, { timeoutMs: 1000 });
+		await Promise.resolve();
+		const second = queryProcessTable({ fields: ["pid"] }, { timeoutMs: 1000 });
+		child?.finish();
+		expect((await first).rows.map((row) => row.pid)).toEqual([111]);
+		expect((await second).rows.map((row) => row.pid)).toEqual([111]);
+		expect(spawnCalls).toHaveLength(1);
 	});
 
 	it("aborts a pending waiter without launching a scanner", async () => {

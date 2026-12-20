@@ -3,6 +3,8 @@ import { makeFakeChild } from "../../support/fake-child.js";
 import { setPlatform } from "../../support/platform-stub.js";
 const acquisition = vi.hoisted(() => ({
 	child: undefined as ReturnType<typeof makeFakeChild> | undefined,
+	calls: 0,
+	selfStart: "",
 }));
 vi.mock("node:child_process", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:child_process")>();
@@ -12,14 +14,31 @@ vi.mock("node:child_process", async (importOriginal) => {
 			if (
 				acquisition.child &&
 				String(args[0]).toLowerCase().includes("powershell.exe")
-			)
+			) {
+				acquisition.calls++;
+				if (acquisition.calls > 1) {
+					const self = makeFakeChild();
+					queueMicrotask(() => {
+						self.stdout.emit(
+							"data",
+							Buffer.from(
+								`${process.pid}\t1\t0\t0\t0\t0\t${acquisition.selfStart}\tnode host\n`,
+							),
+						);
+						self.emit("close", 0, null);
+					});
+					return self as unknown as ReturnType<typeof actual.spawn>;
+				}
 				return acquisition.child as unknown as ReturnType<typeof actual.spawn>;
+			}
 			return actual.spawn(...args);
 		},
 	};
 });
 vi.unmock("../../../clients/process-snapshot.js");
 import * as fs from "node:fs";
+import { once } from "node:events";
+import { withDeadline } from "../../../clients/deadline-utils.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -164,10 +183,36 @@ it("removes a server that exits before its child identity acquisition settles", 
 	process.env.PI_LENS_HOME = fixture.tmpDir;
 	__resetProcessSnapshotForTests();
 	await registerInstance(fixture.tmpDir);
+	acquisition.selfStart =
+		(await readInstanceRegistry()).find((row) => row.pid === process.pid)
+			?.processStart ?? "";
+	expect(acquisition.selfStart).not.toBe("");
 	const proc = await spawnFakeLspServer({ cwd: fixture.tmpDir });
 	const scanner = makeFakeChild();
 	acquisition.child = scanner;
+	acquisition.calls = 0;
 	setPlatform("win32");
+	let sawRecord = false;
+	let removalObserved: (() => void) | undefined;
+	const removal = new Promise<true>((resolve) => {
+		removalObserved = () => resolve(true);
+	});
+	const actualRename = fs.promises.rename;
+	const rename = vi
+		.spyOn(fs.promises, "rename")
+		.mockImplementation(async (from, to) => {
+			await actualRename(from, to);
+			if (String(to) === path.join(fixture.tmpDir, "instances.json")) {
+				const file = JSON.parse(fs.readFileSync(to, "utf8")) as {
+					instances: Array<{ lspChildren: Array<{ pid: number }> }>;
+				};
+				const present = file.instances.some((row) =>
+					row.lspChildren.some((child) => child.pid === proc.pid),
+				);
+				if (present) sawRecord = true;
+				else if (sawRecord) removalObserved?.();
+			}
+		});
 	let client: Awaited<ReturnType<typeof createLSPClient>> | undefined;
 	try {
 		client = await createLSPClient({
@@ -175,7 +220,14 @@ it("removes a server that exits before its child identity acquisition settles", 
 			process: proc,
 			root: fixture.tmpDir,
 		});
+		expect(acquisition.calls).toBe(1);
+		const exited =
+			proc.process.exitCode === null && proc.process.signalCode === null
+				? once(proc.process, "exit")
+				: Promise.resolve();
 		await client.shutdown();
+		await exited;
+		await _settleRegistryMutationsForTests();
 		scanner.stdout.emit(
 			"data",
 			Buffer.from(`${proc.pid}\t1\t0\t0\t0\t0\tchild-start\tnode server\n`),
@@ -183,7 +235,10 @@ it("removes a server that exits before its child identity acquisition settles", 
 		scanner.emit("close", 0, null);
 		// The host boundary has delivered the table; let its promise continuations
 		// enqueue their real writes before joining the real durable mutation tail.
-		await fs.promises.stat(fixture.tmpDir);
+		expect(
+			await withDeadline(removal, { ms: 1000, onTimeout: "undefined" }),
+		).toBe(true);
+		expect(sawRecord).toBe(true);
 		await _settleRegistryMutationsForTests();
 		const host = (await readInstanceRegistry()).find(
 			(row) => row.pid === process.pid,
@@ -194,6 +249,7 @@ it("removes a server that exits before its child identity acquisition settles", 
 		scanner.emit("close", 0, null);
 		setPlatform(priorPlatform);
 		acquisition.child = undefined;
+		rename.mockRestore();
 		if (client) await client.shutdown();
 		await _settleRegistryMutationsForTests();
 		fixture.cleanup();
