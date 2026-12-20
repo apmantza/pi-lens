@@ -972,7 +972,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 			"process-wide: shared LSP pool: one service the process builds and tears down for every session",
 		resetName: "resetLSPService",
 		reason:
-			"The service is torn down and rebuilt per session; this reset also clears the adaptive auxiliary wait streak and demotion set, alongside the sweep hold and TS-repair guard resets.",
+			"The service is torn down and rebuilt per session, alongside the sweep hold and TS-repair guard resets.",
 	},
 	{
 		id: "lsp-mutation:noBridgeDbgLogged",
@@ -2738,7 +2738,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// (exempted above, pinned at 5); the service gained its `notifyPacer` field.
 	// #6236: 14 -> 15. The service gained its `workspaceSweep` field;
 	// `WorkspaceSweep` itself holds only its host reference and no mutable state.
-	"lsp/index.ts": 15,
+	// #6369: 15 -> 11. The wait-pressure, fast-answer, demotion and budget
+	// containers are deleted; slow auxiliaries keep their collect-later pairs.
+	"lsp/index.ts": 11,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
