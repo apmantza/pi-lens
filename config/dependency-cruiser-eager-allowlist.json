@@ -39,6 +39,7 @@
   "./clients/io-bridge.js",
   "./clients/issues-status.js",
   "./clients/language-profile.js",
+  // #6369: runtime-turn already loads this graph; settlement shares its drain.
   "./clients/late-answer-drain.js",
   "./clients/latency-logger.js",
   "./clients/lens-config.js",

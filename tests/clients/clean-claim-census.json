@@ -1645,7 +1645,6 @@
 			"\"ceiling\"",
 			"\"late-auxiliary-never-published-at-rearm-ceiling\"",
 			"`turn_end: late-auxiliary recovery failed: ${recovery.error}`",
-			"\"unattributed\"",
 			"\"late-auxiliary-unattributed-publication-at-rearm-ceiling\""
 		]
 	},

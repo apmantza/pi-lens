@@ -6489,7 +6489,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const lateAuxCoverageGapPairs: Array<{
 		filePath: string;
 		serverId: string;
-		kind: "notify-stall" | "ceiling" | "unattributed";
+		kind: "notify-stall" | "ceiling";
+		unattributed?: boolean;
 	}> = [];
 	let lateAuxCoverageGapDetailCount = 0;
 	let lateAuxCoverageGapDropCount = 0;
@@ -6702,7 +6703,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
-								kind: cachedEntry.unattributed ? "unattributed" : "ceiling",
+								kind: "ceiling",
+								unattributed: cachedEntry.unattributed,
 							});
 						continue;
 					}
@@ -6890,7 +6892,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const isNotifyStall = pair.kind === "notify-stall";
 			const reason = isNotifyStall
 				? "notify-stall-replacement-unavailable"
-				: pair.kind === "unattributed"
+				: pair.unattributed
 					? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
 					: "late-auxiliary-never-published-at-rearm-ceiling";
 			const emitted = emitBounded(

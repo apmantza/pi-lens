@@ -41,7 +41,13 @@ function fixture() {
 	fs.writeFileSync(file, "value = 1\n");
 	const past = new Date(Date.now() - 10_000);
 	fs.utimesSync(file, past, past);
-	return { file, cwd: env.tmpDir, signal: undefined, isCurrent: () => true };
+	return {
+		file,
+		cwd: env.tmpDir,
+		sessionId: "settle-test-session",
+		signal: undefined,
+		isCurrent: () => true,
+	};
 }
 
 async function gaps() {
@@ -101,7 +107,11 @@ describe("settlement late-answer drain", () => {
 		});
 		const before = (await gaps()).length;
 		for (let round = 0; round < 2; round++) {
-			markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+			markPendingAuxiliaryCoverage(
+				args.file,
+				["opengrep", "ast-grep"],
+				Date.now() - 2000,
+			);
 			markPendingAuxiliaryCoverage(
 				args.file + ".other",
 				["opengrep"],
@@ -118,10 +128,22 @@ describe("settlement late-answer drain", () => {
 			expect(await result).toBeUndefined();
 		}
 		const rows = (await gaps()).slice(before);
-		expect(rows).toHaveLength(1);
-		expect((rows[0]!.metadata as any).reason).toBe(
-			"late-auxiliary-unattributed-publication-at-settle-bound",
-		);
+		expect(rows).toHaveLength(2);
+		expect(
+			(
+				rows.find((r) => (r.metadata as any)?.serverIds?.includes("opengrep"))!
+					.metadata as any
+			).reason,
+		).toBe("late-auxiliary-unattributed-publication-at-settle-bound");
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		const other = collectSettledLateAnswers({
+			...args,
+			sessionId: "another-live-session",
+		});
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(await other).toBeUndefined();
+		expect((await gaps()).slice(before)).toHaveLength(3);
+
 		expect(drainPendingAuxiliaryCoverage()).toEqual([]);
 	});
 	it("keeps no-publication gaps distinct from unattributed answers", async () => {
@@ -195,6 +217,116 @@ describe("settlement late-answer drain", () => {
 		expect((await gaps()).slice(before)).toHaveLength(1);
 	});
 
+	it("recovers ambiguous latest content through the notify owner before delivering", async () => {
+		const args = fixture();
+		vi.useFakeTimers();
+		let recovered = false;
+		const recover = vi.fn(
+			async (
+				_file: string,
+				_serverId: string,
+				_content: string,
+				_readStamp: number,
+			) => {
+				recovered = true;
+				return true;
+			},
+		);
+		await installLspServiceDouble({
+			recoverUnattributedAnswer: recover,
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"opengrep",
+						recovered
+							? {
+									diags: [
+										{
+											range: {
+												start: { line: 0, character: 0 },
+												end: { line: 0, character: 4 },
+											},
+											message: "RECOVERED_SETTLE_FINDING",
+											severity: 2,
+											code: "rule-x",
+											source: "opengrep",
+										},
+									],
+									publishedAt: Date.now(),
+									answerRecoveryOwed: false,
+								}
+							: { diags: [], answerRecoveryOwed: true, unattributed: true },
+					],
+				]),
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		const result = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(250);
+		expect(await result).toContain("RECOVERED_SETTLE_FINDING");
+		expect(recover).toHaveBeenCalledTimes(1);
+		expect(recover.mock.calls[0]?.[0]).toBe(args.file);
+	});
+	it("does not recover a file whose content cannot be read", async () => {
+		const args = fixture();
+		vi.useFakeTimers();
+		fs.unlinkSync(args.file);
+		const recover = vi.fn(async () => false);
+		await installLspServiceDouble({
+			recoverUnattributedAnswer: recover,
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"opengrep",
+						{ diags: [], answerRecoveryOwed: true, unattributed: true },
+					],
+				]),
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		const result = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(await result).toBeUndefined();
+		expect(recover).not.toHaveBeenCalled();
+	});
+
+	it("settlement preserves policy suppression and its delivery note", async () => {
+		const args = fixture();
+		fs.writeFileSync(
+			path.join(args.cwd, ".pi-lens.json"),
+			JSON.stringify({ rules: { security: { disable: ["opengrep:rule-x"] } } }),
+		);
+		const d = (code: string, message: string) => ({
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 4 },
+			},
+			message,
+			severity: 2,
+			code,
+			source: "opengrep",
+		});
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [
+								d("rule-x", "suppressed finding"),
+								d("other-rule", "kept finding"),
+							],
+							publishedAt: Date.now(),
+							answerRecoveryOwed: false,
+						},
+					],
+				]),
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		const content = await collectSettledLateAnswers(args);
+		expect(content).toContain("kept finding");
+		expect(content).not.toContain("suppressed finding");
+		expect(content).toContain("suppressed by disposition: 1 finding(s)");
+	});
+
 	it("a clean publication adds no entry and stops polling", async () => {
 		const args = fixture();
 		const probe = vi.fn(
@@ -211,44 +343,47 @@ describe("settlement late-answer drain", () => {
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
 		expect(probe).toHaveBeenCalledTimes(1);
 	});
-	it("abort and session replacement discard an answer after the probe await", async () => {
-		const args = fixture();
-		const controller = new AbortController();
-		let current = true;
-		await installLspServiceDouble({
-			readCachedDiagnosticsForServers: async () => {
-				controller.abort();
-				current = false;
-				return new Map([
-					[
-						"opengrep",
-						{
-							diags: [
-								{
-									range: {
-										start: { line: 0, character: 0 },
-										end: { line: 0, character: 4 },
+	it.each([false, true])(
+		"discards an answer after interruption (abort=%s)",
+		async (abort) => {
+			const args = fixture();
+			const controller = new AbortController();
+			let current = true;
+			await installLspServiceDouble({
+				readCachedDiagnosticsForServers: async () => {
+					if (abort) controller.abort();
+					else current = false;
+					return new Map([
+						[
+							"opengrep",
+							{
+								diags: [
+									{
+										range: {
+											start: { line: 0, character: 0 },
+											end: { line: 0, character: 4 },
+										},
+										message: "must not deliver",
+										severity: 2,
+										code: "rule-x",
+										source: "opengrep",
 									},
-									message: "must not deliver",
-									severity: 2,
-									code: "rule-x",
-									source: "opengrep",
-								},
-							],
-							publishedAt: Date.now(),
-							answerRecoveryOwed: false,
-						},
-					],
-				]);
-			},
-		});
-		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
-		expect(
-			await collectSettledLateAnswers({
-				...args,
-				signal: controller.signal,
-				isCurrent: () => current,
-			}),
-		).toBeUndefined();
-	});
+								],
+								publishedAt: Date.now(),
+								answerRecoveryOwed: false,
+							},
+						],
+					]);
+				},
+			});
+			markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+			expect(
+				await collectSettledLateAnswers({
+					...args,
+					signal: controller.signal,
+					isCurrent: () => current,
+				}),
+			).toBeUndefined();
+		},
+	);
 });

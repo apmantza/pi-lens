@@ -457,7 +457,7 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 				.filter(
 					(e) =>
 						e.type === "custom_message" &&
-						JSON.stringify(e).includes("SETTLE_FINDING_6369"),
+						e.customType === "late-auxiliary-findings",
 				);
 			expect(entries).toHaveLength(1);
 			await handle.prompt("one later question");
@@ -465,6 +465,68 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 			expect(
 				JSON.stringify(handle.requests[3]!.slice(0, continued!.length)),
 			).toBe(JSON.stringify(continued));
+		} finally {
+			resetPendingAuxiliaryCoverage();
+		}
+	});
+
+	it("settlement: a failed provider run adds no finding entry or continuation", async () => {
+		const { markPendingAuxiliaryCoverage, resetPendingAuxiliaryCoverage } =
+			await import("../../clients/lsp/pending-aux-coverage.js");
+		const { installLspServiceDouble } =
+			await import("../support/lsp-service-seam.js");
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd: projectDir("writer-settlement-error"),
+			startupMode: "quick",
+			inlineFactory: async () => (await import("../../index.js")).default,
+			responses: [
+				fauxAssistantMessage("provider failed", {
+					stopReason: "error",
+					errorMessage: "fixture provider failure",
+				}),
+				fauxAssistantMessage("unexpected continuation"),
+			],
+		});
+		handle.session.setAutoRetryEnabled(false);
+		const file = `${handle.cwd}/slow.py`;
+		fs.writeFileSync(file, "value = 1\n");
+		const past = new Date(Date.now() - 10000);
+		fs.utimesSync(file, past, past);
+		markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 2000);
+		let probes = 0;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"opengrep",
+						++probes === 1
+							? { diags: [], answerRecoveryOwed: false }
+							: {
+									diags: [
+										{
+											range: {
+												start: { line: 0, character: 0 },
+												end: { line: 0, character: 4 },
+											},
+											message: "ERROR_RUN_LATE_FINDING_6369",
+											severity: 2,
+											code: "rule-x",
+											source: "opengrep",
+										},
+									],
+									publishedAt: Date.now(),
+									answerRecoveryOwed: false,
+								},
+					],
+				]),
+		});
+		try {
+			await handle.prompt("finish the task");
+			expect(handle.requests).toHaveLength(1);
+			expect(
+				JSON.stringify(handle.session.sessionManager.getEntries()),
+			).not.toContain("ERROR_RUN_LATE_FINDING_6369");
 		} finally {
 			resetPendingAuxiliaryCoverage();
 		}

@@ -170,6 +170,7 @@ export const LATE_AUX_SETTLE_BOUND_MS = 3000;
 /** Final caller of the same publication, freshness, and disposition drain. */
 export async function collectSettledLateAnswers(args: {
 	cwd: string;
+	sessionId: string;
 	signal: AbortSignal | undefined;
 	isCurrent: () => boolean;
 }): Promise<string | undefined> {
@@ -238,11 +239,7 @@ export async function collectSettledLateAnswers(args: {
 				next.push(pair);
 				continue;
 			}
-			if (
-				!entry ||
-				entry.notifyStallDemoted ||
-				lateAuxAnswerPending(pair, entry.publishedAt)
-			) {
+			if (!entry || lateAuxAnswerPending(pair, entry.publishedAt)) {
 				next.push(pair);
 				continue;
 			}
@@ -287,7 +284,7 @@ export async function collectSettledLateAnswers(args: {
 			: "late-auxiliary-no-current-answer-at-settle-bound";
 		emitBounded(
 			"lsp_scanner_coverage_gap",
-			`settle:${pair.serverId}`,
+			`settle:${pair.serverId}:${args.sessionId}`,
 			{
 				filePath: pair.filePath,
 				durationMs: 0,

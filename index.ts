@@ -4253,11 +4253,13 @@ function activateExtension(hostPi: ExtensionAPI) {
 			"agent_before_settle",
 			async (event, ctx) => {
 				if (event.outcome !== "completed") return;
+				const sessionId = ctx.sessionManager.getSessionId();
 				const fence = (scope ?? runtime.sessionScope).capture();
 				const content = await bounded(
 					(signal) =>
 						collectSettledLateAnswers({
 							cwd: ctx.cwd,
+							sessionId,
 							signal,
 							isCurrent: () => fence.isCurrent(),
 						}),
@@ -4282,7 +4284,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 					continue: true,
 				};
 			},
-			{ dbg },
+			{ dbg, budgetKey: "agent_before_settle" },
 		),
 	);
 

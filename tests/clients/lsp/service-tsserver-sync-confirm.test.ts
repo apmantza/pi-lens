@@ -5248,6 +5248,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			progressActive: false,
 			publishPending: false,
 			answerRecoveryOwed: false,
+			unattributed: true,
 		});
 	}, 15_000);
 
