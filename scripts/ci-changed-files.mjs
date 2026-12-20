@@ -126,6 +126,14 @@ export const PR_SMOKE_PATHS = [
  * workflow itself. An entry is a file, a `dir/**` prefix, or a file name with
  * `*` standing for any run of characters inside one path segment
  * (`tsconfig*.json`). Pushes and pull requests use this same list.
+ *
+ * #6413 F2: the same verdict also selects the macOS APFS anchors pair in
+ * `Install test`, so the list carries the acquisition-timing owners beside
+ * the hot paths: `scripts/lib/process-scan.mjs` is the POSIX `ps` listing
+ * seam that session_start reads through `clients/process-snapshot.ts` (its
+ * `.d.mts` is its type twin), and `scripts/ci-changed-files.mjs` is the
+ * classifier that answers `hotpath` at all — an edit that narrows either
+ * must still run the lanes it selects.
  */
 export const HOT_PATH_PATHS = [
 	"clients/**",
@@ -137,6 +145,9 @@ export const HOT_PATH_PATHS = [
 	"scripts/hot-path-sample.mjs",
 	"scripts/check-hot-path-latency.mjs",
 	"scripts/lib/latency-stats.mjs",
+	"scripts/lib/process-scan.mjs",
+	"scripts/lib/process-scan.d.mts",
+	"scripts/ci-changed-files.mjs",
 	".github/workflows/ci.yml",
 ];
 
