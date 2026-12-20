@@ -205,8 +205,6 @@ export type DegradationKind =
 	 * after the count-bound stops naming files.
 	 */
 	| "aux-runner-findings-lost"
-	| "aux_wait_demoted"
-	| "aux_wait_repromoted"
 	/** `availability-probe-overrun`: An availability probe exceeded its advertised wall-clock budget (#2131). */
 	| "availability-probe-overrun"
 	/**

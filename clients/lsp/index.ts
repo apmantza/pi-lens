@@ -210,10 +210,6 @@ function textDocumentSaveOf(client: {
 }
 
 const WORKSPACE_ATTRIBUTION_CLIENT_CAP = 16;
-const AUX_WAIT_DEMOTION_THRESHOLD = 5;
-const AUX_WAIT_DEMOTION_RATIO = 0.9;
-const AUX_WAIT_REPROMOTION_THRESHOLD = 5;
-const AUX_WAIT_REPROMOTION_RATIO = 0.5;
 
 /**
  * Request-local attribution for no-filePath workspace queries. The fixed site
@@ -926,11 +922,6 @@ export class LSPService {
 			readers: number;
 		}
 	>();
-	/** Session-scoped adaptive demotion for budget-hitting auxiliaries. */
-	private readonly auxWaitPressureStreak = new Map<string, number>();
-	private readonly auxWaitFastAnswerStreak = new Map<string, number>();
-	private readonly demotedAuxiliaryServerIds = new Set<string>();
-	private readonly demotedAuxiliaryBudgets = new Map<string, number>();
 	/**
 	 * Last non-empty diagnostic result per normalized file path.
 	 * Returned as a fallback when no live LSP clients are available so the
@@ -1124,65 +1115,6 @@ export class LSPService {
 				"custom server has no pull provider and no publish evidence after first contact wait",
 		});
 		return true;
-	}
-
-	private isAuxiliaryWaitDemoted(serverId: string, root: string): boolean {
-		return this.demotedAuxiliaryServerIds.has(
-			`${serverId}:${normalizeMapKey(root ?? "")}`,
-		);
-	}
-
-	private noteAuxiliaryWait(
-		key: string,
-		budgetMs: number,
-		elapsedMs: number,
-	): void {
-		if (this.demotedAuxiliaryServerIds.has(key)) return;
-		if (elapsedMs < AUX_WAIT_DEMOTION_RATIO * budgetMs) {
-			this.auxWaitPressureStreak.delete(key);
-			return;
-		}
-		const streak = (this.auxWaitPressureStreak.get(key) ?? 0) + 1;
-		if (streak >= AUX_WAIT_DEMOTION_THRESHOLD) {
-			this.demotedAuxiliaryServerIds.add(key);
-			this.demotedAuxiliaryBudgets.set(key, budgetMs);
-			this.auxWaitPressureStreak.delete(key);
-			this.auxWaitFastAnswerStreak.delete(key);
-			recordDegradationOnce({
-				kind: "aux_wait_demoted",
-				subject: key,
-				reason:
-					"auxiliary reached at least 90% of its declared wait budget for five consecutive dispatches",
-			});
-			return;
-		}
-		this.auxWaitPressureStreak.set(key, streak);
-	}
-
-	private noteAuxiliaryLateAnswer(key: string, elapsedMs: number): void {
-		if (!this.demotedAuxiliaryServerIds.has(key)) return;
-		const budgetMs = this.demotedAuxiliaryBudgets.get(key);
-		if (
-			budgetMs === undefined ||
-			elapsedMs >= AUX_WAIT_REPROMOTION_RATIO * budgetMs
-		) {
-			this.auxWaitFastAnswerStreak.delete(key);
-			return;
-		}
-		const streak = (this.auxWaitFastAnswerStreak.get(key) ?? 0) + 1;
-		if (streak < AUX_WAIT_REPROMOTION_THRESHOLD) {
-			this.auxWaitFastAnswerStreak.set(key, streak);
-			return;
-		}
-		this.demotedAuxiliaryServerIds.delete(key);
-		this.demotedAuxiliaryBudgets.delete(key);
-		this.auxWaitFastAnswerStreak.delete(key);
-		recordDegradationOnce({
-			kind: "aux_wait_repromoted",
-			subject: key,
-			reason:
-				"auxiliary produced five consecutive late answers below half its declared wait budget",
-		});
 	}
 
 	/** Guard: return true if service is shutting down or shut down. Public so a
@@ -2551,27 +2483,6 @@ export class LSPService {
 			return sent;
 		}
 		return false;
-	}
-
-	/** Record a fast answer observed by the turn-end late-results path. */
-	async observeLateAuxiliaryAnswer(
-		filePath: string,
-		serverId: string,
-		elapsedMs: number,
-	): Promise<void> {
-		for (const server of getServersForFileWithConfig(filePath)) {
-			if (server.id !== serverId) continue;
-			const root = await this.clientRegistry.resolveServerRoot(
-				server,
-				filePath,
-			);
-			if (root === undefined) return;
-			this.noteAuxiliaryLateAnswer(
-				`${serverId}:${normalizeMapKey(root)}`,
-				elapsedMs,
-			);
-			return;
-		}
 	}
 
 	/**
@@ -4258,10 +4169,6 @@ export class LSPService {
 			// exactly the servers whose findings a turn-end drain can still deliver.
 			// Written by the ONE producer that marks them, from the same array it
 			// marks, so the promise the agent is shown cannot drift from the store.
-			// Round 3 derived the promise from the #1459 resync deferrals instead —
-			// the one set `pending-aux-coverage.ts` never marks — so the notice
-			// promised delivery that could not happen, while the demoted server,
-			// which IS marked, was reported as an unexplained silence on every edit.
 			let lateDeliveryServerIds: string[] | undefined;
 			// #707: tsserver sync clean-confirm state. `tsserverSyncEligible` is the
 			// full gate (evaluated once, before the wait); `tsserverSyncConfirmed`
@@ -4754,20 +4661,9 @@ export class LSPService {
 						}
 					}
 				}
-				// #6013: the auxiliary demotion measures from here, where each wait
-				// arms, not from the capability-snapshot awaits above.
+				// Primary confirmation deadlines start when the waits arm.
 				const waitArmedAt = Date.now();
 				const perServerWaits = spawned.map((entry, entryIndex) => {
-					if (
-						hasTouchAuxiliaries &&
-						isAuxiliary(entry.info) &&
-						this.isAuxiliaryWaitDemoted(
-							entry.info.id,
-							entry.client.root ?? filePath,
-						)
-					) {
-						return Promise.resolve(undefined);
-					}
 					if (
 						this.state.diagnosticsUnsupported.has(entry.info.id) ||
 						diagnosticsUnsupportedServerIds.includes(entry.info.id)
@@ -5223,20 +5119,10 @@ export class LSPService {
 									isAuxiliary(spawned[i].info)
 										? {
 												promise: p,
-												// #6013: when this aux's own wait ended, settled
-												// either way, so the demotion measures it from the
-												// notify.
-												settledAt: Promise.allSettled([p]).then(() =>
-													Date.now(),
-												),
 												serverId: spawned[i].info.id,
 												client: spawned[i].client,
 												baseline: diagnosticBaselines.get(spawned[i].client),
 												budgetMs: perServerRaceBudgets[i],
-												demoted: this.isAuxiliaryWaitDemoted(
-													spawned[i].info.id,
-													spawned[i].client.root ?? filePath,
-												),
 												root: spawned[i].client.root ?? filePath,
 												// #5895 r6: the grace-cut cancel for this aux's loser wait.
 												cancel: auxRaceCancels?.get(i),
@@ -5248,14 +5134,12 @@ export class LSPService {
 										x,
 									): x is {
 										promise: Promise<void | undefined>;
-										settledAt: Promise<number>;
 										serverId: string;
 										root: string;
 										client: (typeof spawned)[number]["client"];
 										baseline: number | undefined;
 										budgetMs: number;
 										cancel: AbortController | undefined;
-										demoted: boolean;
 									} => x !== null,
 								);
 							// After all primaries settle, use the same per-auxiliary budget
@@ -5274,33 +5158,7 @@ export class LSPService {
 								const outcomes = await Promise.all(
 									auxWaits.map(async (aux) => {
 										const { budgetMs } = aux;
-										if (aux.demoted) {
-											const demotedPublished = auxiliaryPublicationEvidence({
-												bindingMatchesContent: auxCoversThisContent(
-													aux.serverId,
-												),
-												baseline: aux.baseline,
-												currentPathVersion: readPathVersion(aux.client),
-												earlierSendMayAnswer: auxEarlierSendMayAnswer(
-													aux.serverId,
-												),
-											});
-											return {
-												serverId: aux.serverId,
-												outcome: deferredResyncServerIds.has(aux.serverId)
-													? ("deferred" as const)
-													: ("demoted" as const),
-												publishedThisContent: demotedPublished,
-												publishedCount: auxPublishedCount(
-													aux.client,
-													demotedPublished,
-												),
-												owedSends: auxOwedSends(aux.serverId),
-												budgetMs,
-												elapsedMs: 0,
-												elapsedSinceNotifyMs: 0,
-											};
-										}
+
 										let timer: ReturnType<typeof setTimeout> | undefined;
 										const timeout = new Promise<false>((resolve) => {
 											timer = setTimeout(() => resolve(false), budgetMs);
@@ -5382,25 +5240,13 @@ export class LSPService {
 																? ("aborted" as const)
 																: ("silent" as const);
 										const elapsedMs = Date.now() - auxWaitStartedAt;
-										if (outcome !== "deferred") {
-											// #6013: the aux's own wait, from the notify. Measured
-											// from the primaries' settle, an aux that ran to its
-											// own deadline read short whenever the primary was
-											// slow, and was never demoted (#2810). A cut-off aux
-											// is measured to the cut.
-											this.noteAuxiliaryWait(
-												`${aux.serverId}:${normalizeMapKey(aux.root)}`,
-												budgetMs,
-												(raced ? await aux.settledAt : Date.now()) -
-													waitArmedAt,
-											);
-										}
+
 										return {
 											serverId: aux.serverId,
 											outcome,
 											// #1493: carried into the coverage-gap policy so a silent
 											// auxiliary that already published for these exact bytes is
-											// not demoted. Logged too — it is the reason a `silent` row
+											// not uncovered. Logged too — it is the reason a `silent` row
 											// did not narrow the touch.
 											// #1586: through the one predicate, so this row and the merge
 											// below cannot disagree about the same scanner.
@@ -5455,8 +5301,7 @@ export class LSPService {
 												// #5911 r2: was labelled silent, and keeps its mark.
 												o.outcome === "died" ||
 												// #5911 r3: labelled aborted, and keeps the silent mark.
-												o.outcome === "aborted" ||
-												o.outcome === "demoted") &&
+												o.outcome === "aborted") &&
 											// #2324 R2-A/R3-A: ast-grep's napi fallback is a
 											// SECOND producer of coverage for this exact pair,
 											// dispatched CONCURRENTLY with this whole touch

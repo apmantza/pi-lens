@@ -1249,6 +1249,8 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText:
 				'variable "name" {\n  type    = string\n  default = "demo"\n}\n\noutput "greeting" {\n  value = var.name\n}\n',
+			watchedControlText:
+				'variable "control" {\n  type    = string\n  default = "demo"\n}\n\noutput "control_greeting" {\n  value = var.does_not_exist_control\n}\n',
 		},
 		lspGateMarker: "var.does_not_exist_gate_seed",
 		dir: "tests/fixtures/tool-smoke/terraform",
@@ -1484,6 +1486,7 @@ const LSP_FIXTURES = [
 		kit: {
 			cleanText:
 				"# frozen_string_literal: true\n\ndef greet\n  puts 'hello'\nend\n",
+			rangedChanges: true,
 		},
 		lspGateMarker: "x = 'unterminated",
 		dir: "tests/fixtures/tool-smoke/ruby",
@@ -1836,6 +1839,7 @@ const LSP_FIXTURES = [
 		},
 		kit: {
 			cleanText: "defmodule Smoke do\n  def greet do\n    :ok\n  end\nend\n",
+			rangedChanges: true,
 		},
 		setup: "mix deps.get",
 		lspGateMarker: "undefined_function()",
@@ -1876,6 +1880,8 @@ const LSP_FIXTURES = [
 		},
 		kit: {
 			cleanText: "defmodule Smoke do\n  def greet do\n    :ok\n  end\nend\n",
+			watchedControlText:
+				"defmodule SmokeControl do\n  def greet do\n    undefined_function()\n  end\nend\n",
 		},
 		serverId: "expert",
 		dir: "tests/fixtures/tool-smoke/elixir-mix",
@@ -1909,6 +1915,8 @@ const LSP_FIXTURES = [
 		},
 		kit: {
 			cleanText: "pub fn main() -> Int {\n  1\n}\n",
+			conformanceCleanText: "pub fn main() -> Int {\n  2\n}\n",
+			watchedControlText: 'pub fn control() -> Int {\n  "not an int"\n}\n',
 		},
 		lspGateMarker: '"not an int"',
 		dir: "tests/fixtures/tool-smoke/gleam",

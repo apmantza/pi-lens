@@ -6489,6 +6489,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const lateAuxCoverageGapPairs: Array<{
 		filePath: string;
 		serverId: string;
+		kind: "notify-stall" | "ceiling";
 	}> = [];
 	let lateAuxCoverageGapDetailCount = 0;
 	let lateAuxCoverageGapDropCount = 0;
@@ -6617,6 +6618,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
+								kind: "notify-stall",
 							});
 						}
 						continue;
@@ -6701,31 +6703,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								filePath: pair.filePath,
 								serverId: pair.serverId,
 							});
+						if (
+							settled === "ceiling" &&
+							!isPrimaryPair &&
+							pair.deliveredAnswerAtMs === undefined &&
+							cachedEntry.publishedAt === undefined
+						)
+							lateAuxCoverageGapPairs.push({
+								filePath: pair.filePath,
+								serverId: pair.serverId,
+								kind: "ceiling",
+							});
 						continue;
 					}
-					// A demoted auxiliary still answers through this late path. Feed the
-					// publication-minus-mark interval into the re-promotion streak. This is
-					// delivery latency observed by the drain, not the scanner's total scan
-					// latency. Cache priming is
-					// below the freshness gate so a changed file cannot resurrect stale data.
-					if (
-						!isPrimaryPair &&
-						typeof service.observeLateAuxiliaryAnswer === "function"
-					) {
-						await bounded(
-							service.observeLateAuxiliaryAnswer(
-								lateAuxPath,
-								pair.serverId,
-								cachedEntry.publishedAt - pair.markedAtMs,
-							),
-							{
-								ms: Math.max(1, lateObserverDeadline - Date.now()),
-								signal: deps.signal /* late observer */,
-								hook: "turn_end",
-								label: "observeLateAuxiliaryAnswer",
-							},
-						);
-					}
+
 					if (rawDiags.length === 0) {
 						if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
 							// CR R7-T3: the absorb ran before the drain, so a clean settle
@@ -7007,6 +6998,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// preserving the server/file identity in both the ledger and latency row.
 		for (const pair of lateAuxCoverageGapPairs) {
 			const normalizedPairPath = normalizeMapKey(pair.filePath);
+			const isNotifyStall = pair.kind === "notify-stall";
+			const reason = isNotifyStall
+				? "notify-stall-replacement-unavailable"
+				: "late-auxiliary-never-published-at-rearm-ceiling";
 			const emitted = emitBounded(
 				"lsp_scanner_coverage_gap",
 				`${pair.serverId}:${normalizedPairPath}`,
@@ -7016,14 +7011,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					metadata: {
 						source: "late-auxiliary",
 						serverIds: [pair.serverId],
-						reason: "notify-stall-replacement-unavailable",
-						reRaised: true,
+						reason,
+						...(isNotifyStall && { reRaised: true }),
 					},
 				},
 				{
 					ledgerKind: "lsp-scanner-coverage-gap",
-					reason:
-						"notify-stall replacement was not available before late-coverage ceiling",
+					reason: isNotifyStall
+						? "notify-stall replacement was not available before late-coverage ceiling"
+						: reason,
 					capPerTurn: {
 						limit: LATE_AUX_COVERAGE_GAP_DETAIL_CAP_PER_TURN,
 						turnIndex: runtime.turnIndex,
@@ -7060,7 +7056,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				dispositionSuppressed: lateAuxDispositionSuppressed,
 				auxSuppressed: lateAuxAuxSuppressed,
 				notifyStallDemoted: lateAuxNotifyStallDemoted,
-				coverageGapReRaised: lateAuxCoverageGapPairs.length,
+				coverageGapReRaised: lateAuxCoverageGapPairs.filter(
+					(pair) => pair.kind === "notify-stall",
+				).length,
+				coverageGapAtCeiling: lateAuxCoverageGapPairs.filter(
+					(pair) => pair.kind === "ceiling",
+				).length,
 				coverageGapReRaisedDetailed: lateAuxCoverageGapDetailCount,
 				coverageGapReRaisedDropped: lateAuxCoverageGapDropCount,
 				capEvicted: lateAuxCapEvicted,

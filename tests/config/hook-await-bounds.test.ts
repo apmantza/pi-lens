@@ -2993,15 +2993,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"`TurnEndDeps.signal`; it may be absent only in direct harnesses, while " +
 			"the madge availability probe remains wall-bounded and best effort.",
 	},
-	"call:clients/runtime-turn.ts#handleTurnEnd:e953bca9~404f0b0f": {
-		work: "pure-read",
-		signal:
-			"The late auxiliary re-promotion observer receives the live `turn_end` " +
-			"ctx.signal from `deps.signal` when pi supplies one, but that signal is " +
-			"optional on the MCP adapter and unit harness. One shared turn-end deadline " +
-			"bounds the entire drained-pair loop, so missing abort provenance cannot " +
-			"multiply the wall budget by the 50-pair cap.",
-	},
+
 	"call:clients/session-event-guard.ts#guardSessionEvent:04249a13~4951798b": {
 		work: "outlives:registered session handler (the guard walls the host's wait, the handler owns its own tail)",
 		signal:

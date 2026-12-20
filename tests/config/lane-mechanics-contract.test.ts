@@ -473,3 +473,104 @@ describe("Core-first role contract wrappers (#5860)", () => {
 		expect(reviewerCore).toContain("#5319");
 	});
 });
+
+// Recurrence: #6405 (B10, B11) took ten review rounds because verifiers marked
+// hand-ordered race probes confirmed, and each push drew a fresh bot finding
+// on untouched code. Confirmed now requires a production-caller probe, a
+// hypothesis never routes a round or blocks land, and later verifies judge
+// the delta.
+describe("confirmed means reproduced through production (#6407)", () => {
+	const text = (name: string): string => flat(blankMarkdown(doc(name)));
+
+	it("gates confirmed on a production-caller probe and names the non-production kinds", () => {
+		const reviewer = text("pi-lens-reviewer.md");
+		expect(reviewer).toMatch(
+			/Mark a finding `confirmed` only when its probe enters through a production caller\./,
+		);
+		expect(reviewer).toMatch(
+			/A hand-ordered interleaving, a stubbed timer that forces the order, or an input the real producer cannot emit makes it `hypothesis` \(#6405 B10, B11\)\./,
+		);
+	});
+
+	it("records a hypothesis without routing a round or blocking land", () => {
+		const reviewer = text("pi-lens-reviewer.md");
+		expect(reviewer).toMatch(
+			/Record a hypothesis on the tracking issue with its trigger path and cost; it never routes a fix round and never blocks land\./,
+		);
+	});
+
+	it("caps a fail-safe outcome at LOW", () => {
+		const reviewer = text("pi-lens-reviewer.md");
+		expect(reviewer).toMatch(
+			/a finding whose worst outcome is a fail-safe answer \(unavailable, held, no signal\) is at most LOW\./,
+		);
+	});
+
+	it("judges verify rounds two and later on the delta", () => {
+		const reviewer = text("pi-lens-reviewer.md");
+		expect(reviewer).toMatch(
+			/From the second verify round on, only a regression in the lines the last round changed, a CI red, or an unfixed earlier finding blocks\./,
+		);
+		expect(reviewer).toMatch(
+			/The reviewer files a new finding on untouched code, or records it as a hypothesis\./,
+		);
+	});
+
+	it("points hypothesis routing at its reviewer home in the merge policy and the orchestration procedure", () => {
+		for (const name of [
+			"pi-lens-merge-policy.md",
+			"pi-lens-orchestration.md",
+		]) {
+			const routed = text(name);
+			expect(routed, name).toMatch(
+				/Hypothesis routing follows `docs\/pi-lens-reviewer\.md` "Findings and verdict" \(#6405 B10, B11\)\./,
+			);
+			expect(routed, name).not.toContain(
+				"A hypothesis never routes a fix round or blocks land",
+			);
+		}
+	});
+
+	it("admits hypothesis in the FINDINGS row status schema", () => {
+		const raw = doc("pi-lens-reviewer.md");
+		expect(raw).toContain('"status": "confirmed|refuted|hypothesis"');
+		expect(raw).toContain('`status: "confirmed"|"refuted"|"hypothesis"`');
+		const reviewer = text("pi-lens-reviewer.md");
+		expect(reviewer).toMatch(
+			/Every bot row also carries `status`, `confirmed`, `refuted`, or `hypothesis` by your probe; only a production-caller probe marks `confirmed`\./,
+		);
+	});
+});
+
+// Recurrence: the round-themes audit (2026-12-20) attributed 29 rounds to the
+// lifecycle/identity/state-table theme and 20 to stale fixtures after a
+// contract change. #6405 converged at round 6 once the state table existed;
+// #6329 took five rounds.
+describe("state table in round 1 and dependent pins after a contract change (#6407)", () => {
+	const text = (name: string): string => flat(blankMarkdown(doc(name)));
+
+	it("requires the state table before the first edit when semantics are touched", () => {
+		const merge = text("pi-lens-merge-policy.md");
+		expect(merge).toMatch(
+			/Before the first edit of round 1, a brief or PR body for a change that touches lifecycle, identity, session, ownership or resume semantics states what `docs\/engineering-principles\.md` §1 "Identity and lifecycle rules are stated before the first edit" requires/,
+		);
+		expect(merge).toMatch(/#6405 converged at round 6 once it was written/);
+		expect(merge).toMatch(/round-themes audit counted 29 rounds/);
+		expect(merge).toMatch(
+			/state-space table `docs\/engineering-principles\.md` §3 "The same reviewer verifies each fix round" requires/,
+		);
+		expect(merge).not.toContain("states × events, owners");
+		expect(merge).not.toContain("AGENTS.md's state-space step");
+		expect(merge).not.toContain("A third patch-only round on one seam");
+	});
+
+	it("requires a contract change's pins, fixtures and ratchets before pushing", () => {
+		const fixer = text("pi-lens-fixer.md");
+		expect(fixer).toMatch(
+			/A round that changes a contract, record shape or wire\/output format runs that seam's existing pins, fixtures and ratchets before pushing and lists them in its hand-back/,
+		);
+		expect(fixer).toMatch(
+			/\(#6405: two Windows fixtures and the F9 row; #6329: five rounds\)/,
+		);
+	});
+});
