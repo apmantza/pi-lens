@@ -638,18 +638,22 @@ jobs:
       # (the ocaml fixtures carry dune-project) and answers -32600 to every
       # request when dune is missing. Run 50619295900 built dune 3.25.0 in the
       # opam switch but linked only ocamllsp, so the ocaml row read four
-      # inconclusive shape cells. An unavailable ocamllsp install still
-      # degrades to a warning; an installed ocamllsp without dune on PATH is a
-      # provisioning defect, so fail the night loudly before any ocaml row runs.
+      # inconclusive shape cells. This check follows the provisioning policy
+      # above: when ocamllsp is installed without dune on PATH it emits one
+      # warning naming the server and withdraws the managed links so the ocaml
+      # row reads unavailable while every other language keeps running; when
+      # ocamllsp is absent it prints an explicit skip line. It never fails the
+      # job.
       - name: Verify ocaml-lsp dune on PATH
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -euo pipefail
-          if [ -x "$PI_LENS_HOME/bin/ocamllsp" ]; then
-            if ! command -v dune >/dev/null 2>&1; then
-              echo "::error::dune is not on PATH; ocaml-lsp-server needs it for dune projects"
-              exit 1
-            fi
+          if [ ! -x "$PI_LENS_HOME/bin/ocamllsp" ]; then
+            echo "ocamllsp not installed; dune precondition skipped"
+          elif ! command -v dune >/dev/null 2>&1; then
+            echo "::warning::ocaml-lsp-server is installed without dune on PATH; withdrawing ocamllsp"
+            rm -f "$PI_LENS_HOME/bin/ocamllsp" "$PI_LENS_HOME/bin/dune"
+          else
             dune --version
           fi
 

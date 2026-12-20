@@ -1111,6 +1111,24 @@
 			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 5: an opam timeout warns once instead of failing the step",
 			"lane": "win32",
 			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (ocamllsp): a failing dune version check warns once and removes both links",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "ocaml-lsp dune on PATH precondition (#6247 S7) > warns once and withdraws ocamllsp when ocamllsp is installed but dune is not on PATH",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "ocaml-lsp dune on PATH precondition (#6247 S7) > resolves dune from PI_LENS_HOME/bin and prints an explicit skip when ocamllsp is absent",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
 		}
 	]
 }

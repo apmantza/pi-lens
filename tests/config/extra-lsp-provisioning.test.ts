@@ -7,6 +7,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -434,8 +435,15 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 		const precondition = namedStep("Verify ocaml-lsp dune on PATH");
 		const script = String(precondition.run);
 		expect(script).toContain("command -v dune");
-		expect(script).toContain("::error::");
-		expect(script).toContain("exit 1");
+		expect(script).toContain("::warning::");
+		expect(script).not.toContain("::error::");
+		expect(script).not.toContain("exit 1");
+		expect(script).toContain(
+			'rm -f "$PI_LENS_HOME/bin/ocamllsp" "$PI_LENS_HOME/bin/dune"',
+		);
+		expect(script).toContain(
+			'echo "ocamllsp not installed; dune precondition skipped"',
+		);
 	});
 
 	it("drops nixd and pins working installs of the other four servers", () => {
@@ -722,26 +730,45 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 });
 
 function runDunePrecondition(
-	setup: (context: { bin: string; pathDir: string }) => void,
-): { status: number | null; output: string } {
+	setup: (context: { bin: string; pathDir: string; extra: string }) => void,
+): {
+	status: number | null;
+	output: string;
+	warnings: string[];
+	bin: string;
+	binFiles: string[];
+	resolvedDune: string;
+} {
 	const step = namedStep("Verify ocaml-lsp dune on PATH");
 	const root = mkdtempSync(join(tmpdir(), "pi-lens-ocaml-precondition-"));
 	try {
 		const home = join(root, "lens-home");
 		const bin = join(home, "bin");
+		const extra = join(home, "tools", "extra-lsps");
 		const pathDir = join(root, "stubs");
 		mkdirSync(bin, { recursive: true });
 		mkdirSync(pathDir, { recursive: true });
-		setup({ bin, pathDir });
-		const result = runBashScript(String(step.run), {
-			PATH: [pathDir, "/usr/bin", "/bin"].join(delimiter),
+		setup({ bin, pathDir, extra });
+		const env = {
+			PATH: [bin, pathDir, "/usr/bin", "/bin"].join(delimiter),
 			HOME: root,
 			TMPDIR: root,
 			PI_LENS_HOME: home,
-		});
+		};
+		const result = runBashScript(String(step.run), env);
+		const resolved = runBashScript("command -v dune", env);
+		const output = `${result.stdout}${result.stderr}`;
 		return {
 			status: result.status,
-			output: `${result.stdout}${result.stderr}`,
+			output,
+			warnings: output
+				.split("\n")
+				.filter((line) => line.startsWith("::warning::")),
+			bin,
+			binFiles: ["dune", "ocamllsp"].filter((name) =>
+				existsSync(join(bin, name)),
+			),
+			resolvedDune: resolved.status === 0 ? resolved.stdout.trim() : "",
 		};
 	} finally {
 		rmSync(root, { recursive: true, force: true });
@@ -750,31 +777,46 @@ function runDunePrecondition(
 
 describe("ocaml-lsp dune on PATH precondition (#6247 S7)", () => {
 	it.skipIf(process.platform === "win32")(
-		"fails loudly when ocamllsp is installed but dune is not on PATH",
+		"warns once and withdraws ocamllsp when ocamllsp is installed but dune is not on PATH",
 		() => {
-			const result = runDunePrecondition(({ bin }) => {
-				writeExecutable(join(bin, "ocamllsp"), "#!/bin/sh\nexit 0\n");
+			const result = runDunePrecondition(({ bin, extra }) => {
+				const payload = join(extra, "ocamllsp-1.21.0");
+				writeExecutable(join(payload, "ocamllsp"), "#!/bin/sh\nexit 0\n");
+				symlinkSync(join(payload, "ocamllsp"), join(bin, "ocamllsp"));
 			});
-			expect(result.status).not.toBe(0);
-			expect(result.output).toContain("::error::");
-			expect(result.output).toContain("dune is not on PATH");
+			expect(result.status, result.output).toBe(0);
+			expect(result.output).not.toContain("::error::");
+			expect(result.warnings).toHaveLength(1);
+			expect(result.warnings[0]).toContain("ocaml-lsp-server");
+			expect(result.warnings[0]).toContain("dune");
+			expect(result.binFiles).not.toContain("ocamllsp");
 		},
 	);
 
 	it.skipIf(process.platform === "win32")(
-		"passes when dune is on PATH and skips when ocamllsp is absent",
+		"resolves dune from PI_LENS_HOME/bin and prints an explicit skip when ocamllsp is absent",
 		() => {
 			const missing = runDunePrecondition(() => {});
 			expect(missing.status, missing.output).toBe(0);
-			const present = runDunePrecondition(({ bin, pathDir }) => {
-				writeExecutable(join(bin, "ocamllsp"), "#!/bin/sh\nexit 0\n");
+			expect(missing.output).toContain(
+				"ocamllsp not installed; dune precondition skipped",
+			);
+			expect(missing.warnings).toEqual([]);
+
+			const present = runDunePrecondition(({ bin, extra }) => {
+				const payload = join(extra, "ocamllsp-1.21.0");
+				writeExecutable(join(payload, "ocamllsp"), "#!/bin/sh\nexit 0\n");
 				writeExecutable(
-					join(pathDir, "dune"),
+					join(payload, "dune"),
 					"#!/bin/sh\necho 'dune 3.25.0'\n",
 				);
+				symlinkSync(join(payload, "ocamllsp"), join(bin, "ocamllsp"));
+				symlinkSync(join(payload, "dune"), join(bin, "dune"));
 			});
 			expect(present.status, present.output).toBe(0);
 			expect(present.output).toContain("dune 3.25.0");
+			expect(present.binFiles).toEqual(["dune", "ocamllsp"]);
+			expect(present.resolvedDune).toBe(join(present.bin, "dune"));
 		},
 	);
 });
