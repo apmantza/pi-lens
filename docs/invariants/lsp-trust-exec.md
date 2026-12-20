@@ -55,8 +55,10 @@
   Global manager discovery (`allAvailableGlobalBinDirs`) derives admission by
   default and runs only on real fallback demand. On Windows the availability
   probe resolves in process through the spawn seam's trust admission
-  (`resolveWindowsCommandAdmitted`); on POSIX its finder and the directory
-  query share the scoped environment and refused-root spawn scope. Availability
+  (`resolveWindowsCommandAdmitted`), which keeps an admission refusal distinct
+  from an absent command and records the refusal as the refused spawn the POSIX
+  finder path classifies; on POSIX its finder and the directory query share the
+  scoped environment and refused-root spawn scope. Availability
   and directory evidence are reused only for the same trust, root, cwd, and
   environment.
   `tests/clients/session-repository-trust-4530.test.ts` pins the file-link,

@@ -94,8 +94,11 @@ function mockAvailable(...available: string[]): void {
 	);
 	resolveWindowsCommandAdmitted.mockImplementation((command: string) =>
 		set.has(command)
-			? { resolvedPath: `C:\\stub\\${command}.cmd`, ext: ".cmd" }
-			: null,
+			? {
+					admitted: true as const,
+					resolved: { resolvedPath: `C:\\stub\\${command}.cmd`, ext: ".cmd" },
+				}
+			: { admitted: true as const, resolved: null },
 	);
 }
 

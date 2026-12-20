@@ -38,6 +38,7 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync: safeSpawnAsyncMock,
 }));
 
+import * as latencyLogger from "../../clients/latency-logger.js";
 import {
 	_resetPackageManagerCache,
 	allAvailableGlobalBinDirs,
@@ -62,7 +63,25 @@ function finderCalls(): string[] {
 		.filter((line) => /^(?:where|which)(?:\.exe)?\b/i.test(line));
 }
 
+const logLatencyMock = vi.hoisted(() => vi.fn());
+
+/** Availability decision metadata rows for one manager, oldest first. */
+function decisionsFor(tool: string): Array<Record<string, unknown>> {
+	return logLatencyMock.mock.calls
+		.map((call) => call[0] as Record<string, unknown>)
+		.filter(
+			(entry) =>
+				entry?.phase === "availability_decision" &&
+				(entry.metadata as Record<string, unknown> | undefined)?.tool === tool,
+		)
+		.map((entry) => entry.metadata as Record<string, unknown>);
+}
+
 beforeEach(() => {
+	vi.spyOn(latencyLogger, "logLatency").mockImplementation((entry) => {
+		logLatencyMock(entry);
+	});
+	logLatencyMock.mockReset();
 	WIN_FILES = new Set(ALL_WIN_FILES);
 	const actualStatSync = realStatSync.current;
 	if (!actualStatSync) throw new Error("real statSync was not captured");
@@ -83,6 +102,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	resetProjectTrust();
 	delete process.env.PATHEXT;
 	_resetPackageManagerCache();
@@ -193,6 +213,48 @@ describe("Windows package-manager availability is resolved in process (#6358)", 
 			env.cleanup();
 		}
 	});
+	it("records an admission refusal as a refused spawn, not as missing", async () => {
+		const env = setupTestEnvironment("pi-lens-pm-win-refused-");
+		const previousCwd = process.cwd();
+		const previousPath = process.env.PATH;
+		try {
+			const root = env.tmpDir;
+			const cwd = path.join(root, "project");
+			fs.mkdirSync(cwd, { recursive: true });
+			fs.writeFileSync(path.join(cwd, "pnpm-lock.yaml"), "");
+			const candidate = path.win32.join(path.win32.normalize(root), "pnpm.cmd");
+			WIN_FILES = new Set([candidate]);
+			resetSafeSpawnWindowsCommandCache();
+			process.chdir(root);
+			process.env.PATH = root;
+			process.env.PATHEXT = ".CMD";
+			const pm = await withPlatform("win32", () =>
+				withUnadmittedRootSpawns(root, () => resolveNodePackageManager(cwd)),
+			);
+			expect(pm).toBe("npm");
+			expect(decisionsFor("pnpm").at(-1)).toMatchObject({
+				verdict: "unavailable",
+				outcome: "transient",
+				cause: "probe-rejected",
+				latched: false,
+				classifiedBy: "caller",
+				evidence: expect.objectContaining({
+					spawnFailureKind: "trust-refused",
+				}),
+			});
+			// A manager that is genuinely absent still latches as missing/not-found.
+			expect(decisionsFor("npm").at(-1)).toMatchObject({
+				outcome: "missing",
+				cause: "not-found",
+				latched: true,
+			});
+		} finally {
+			process.chdir(previousCwd);
+			if (previousPath === undefined) delete process.env.PATH;
+			else process.env.PATH = previousPath;
+			env.cleanup();
+		}
+	});
 	it("refuses a manager resolved inside an unadmitted root", () => {
 		const env = setupTestEnvironment("pi-lens-pm-win-unadmitted-");
 		const previousCwd = process.cwd();
@@ -210,7 +272,13 @@ describe("Windows package-manager availability is resolved in process (#6358)", 
 					}),
 				),
 			);
-			expect(resolved).toBeNull();
+			expect(resolved).toMatchObject({
+				admitted: false,
+				executable: candidate,
+				refusal: {
+					spawnFailure: { kind: "trust-refused" },
+				},
+			});
 		} finally {
 			process.chdir(previousCwd);
 			env.cleanup();

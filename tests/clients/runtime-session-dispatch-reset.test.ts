@@ -450,8 +450,14 @@ describe("dispatch availability suppression is reset at session start (#1266)", 
 			}) as never);
 			resolveWindowsCommandAdmittedMock.mockImplementation((command: string) =>
 				command === "npm" || (command === "pnpm" && pnpmInstalled)
-					? { resolvedPath: `C:\\stub\\${command}.cmd`, ext: ".cmd" }
-					: null,
+					? {
+							admitted: true as const,
+							resolved: {
+								resolvedPath: `C:\\stub\\${command}.cmd`,
+								ext: ".cmd",
+							},
+						}
+					: { admitted: true as const, resolved: null },
 			);
 		};
 		installProbe(false);

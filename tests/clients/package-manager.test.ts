@@ -114,8 +114,13 @@ function onlyAvailable(...available: string[]): void {
 	});
 	const inProcess = vi.mocked(resolveWindowsCommandAdmittedImport);
 	inProcess.mockImplementation((command: string) => {
-		if (process.platform !== "win32" || !set.has(command)) return null;
-		return { resolvedPath: `C:\\stub\\${command}.cmd`, ext: ".cmd" };
+		if (process.platform !== "win32" || !set.has(command)) {
+			return { admitted: true as const, resolved: null };
+		}
+		return {
+			admitted: true as const,
+			resolved: { resolvedPath: `C:\\stub\\${command}.cmd`, ext: ".cmd" },
+		};
 	});
 }
 
