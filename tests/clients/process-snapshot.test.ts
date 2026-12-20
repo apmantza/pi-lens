@@ -529,6 +529,7 @@ describe("shared snapshot review regressions", () => {
 
 	it("starts a queued caller deadline before the preceding flight settles", async () => {
 		setPlatform("linux");
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		vi.useFakeTimers();
 		let child: FakeChild | undefined;
 		fakeSpawn = () =>
@@ -552,9 +553,30 @@ describe("shared snapshot review regressions", () => {
 		child?.finish();
 		await first;
 		await vi.runAllTimersAsync();
-		await queued;
+		expect((await queued).status).toBe("timeout");
 		expect(beforeRelease).toBe(true);
 		expect(spawnCalls).toHaveLength(1);
+		const { flushLatencyLog, getLatencyLogPath } =
+			await import("../../clients/latency-logger.js");
+		const { readNdjsonRows } = await import("../support/ndjson-rows.js");
+		await flushLatencyLog();
+		const sink = readNdjsonRows(getLatencyLogPath());
+		expect(sink.skipped).toBe(0);
+		expect(sink.rows).toContainEqual(
+			expect.objectContaining({
+				phase: "process_snapshot_query",
+				metadata: expect.objectContaining({ outcome: "ok", queried: true }),
+			}),
+		);
+		expect(sink.rows).toContainEqual(
+			expect.objectContaining({
+				phase: "process_snapshot_query",
+				metadata: expect.objectContaining({
+					outcome: "timeout",
+					queried: false,
+				}),
+			}),
+		);
 	});
 
 	it.each(["abort", "timeout"])(
