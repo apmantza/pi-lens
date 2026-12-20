@@ -468,11 +468,10 @@ export async function collectSettledLateAnswers(args: {
 	});
 	if (parts.length === 0) return undefined;
 	let text = parts.join("\n\n");
-	const remainingAux = waiting.filter((pair) => pair.role !== "primary");
-	if (remainingAux.length > 0) {
-		const servers = [
-			...new Set(remainingAux.map((pair) => pair.serverId)),
-		].join(", ");
+	if (waiting.length > 0) {
+		const servers = [...new Set(waiting.map((pair) => pair.serverId))].join(
+			", ",
+		);
 		text += `\n\nAuxiliary coverage remains incomplete: ${servers}. No current answer arrived before the final wait ended.`;
 	}
 	return text;

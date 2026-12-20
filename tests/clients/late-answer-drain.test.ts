@@ -144,6 +144,7 @@ describe("settlement late-answer drain", () => {
 				]),
 		);
 		await installLspServiceDouble({ readCachedDiagnosticsForServers: probe });
+		const beforeRows = (await settleRows()).length;
 		const markedAt = Date.now() - 2000;
 		markPendingLatePrimaryCoverage(
 			args.file,
@@ -159,6 +160,13 @@ describe("settlement late-answer drain", () => {
 		expect(probe.mock.calls[0]?.[1]).toEqual(new Set(["rust-analyzer"]));
 		expect(peekPendingLatePrimaryCoverage()).toEqual([]);
 		expect(peekLatePrimaryPairsToSettle()).toEqual([]);
+		const rows = (await settleRows()).slice(beforeRows);
+		expect(rows).toHaveLength(1);
+		const metadata = rows[0]!.metadata as Record<string, unknown>;
+		expect(metadata.deliveredPrimaryParts).toBe(1);
+		expect(metadata.deliveredParts).toBe(0);
+		expect(metadata.restoredPrimaryPairs).toBe(0);
+		expect(metadata.primaryGaps).toBe(0);
 	});
 	it("leaves a foreign session's primary pair verbatim and unprobed at settle", async () => {
 		const args = fixture();
@@ -274,6 +282,7 @@ describe("settlement late-answer drain", () => {
 				args.sessionId,
 			);
 			const before = (await gaps()).length;
+			const beforeRows = (await settleRows()).length;
 			const result = collectSettledLateAnswers({
 				...args,
 				signal: controller.signal,
@@ -286,6 +295,14 @@ describe("settlement late-answer drain", () => {
 				"late-primary-answer-never-published-at-settle-bound",
 			);
 			expect((rows[0]!.metadata as any).source).toBe("late-primary");
+			if (!abort) {
+				const settleMetadata = (await settleRows()).slice(beforeRows)[0]!
+					.metadata as Record<string, unknown>;
+				expect(settleMetadata.deliveredPrimaryParts).toBe(0);
+				expect(settleMetadata.restoredPrimaryPairs).toBe(1);
+				expect(settleMetadata.primaryGaps).toBe(1);
+				expect(settleMetadata.gaps).toBe(0);
+			}
 			const [restored] = peekLatePrimaryPairsToSettle();
 			expect(restored?.filePath).toBe(args.file);
 			expect(restored?.serverId).toBe("rust-analyzer");
