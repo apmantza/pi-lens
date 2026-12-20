@@ -473,3 +473,71 @@ describe("Core-first role contract wrappers (#5860)", () => {
 		expect(reviewerCore).toContain("#5319");
 	});
 });
+
+// Recurrence: #6405 (B10, B11) took ten review rounds because verifiers marked
+// hand-ordered race probes confirmed, and each push drew a fresh bot finding
+// on untouched code. Confirmed now requires a production-caller probe, a
+// hypothesis never routes a round or blocks land, and later verifies judge
+// the delta.
+describe("confirmed means reproduced through production (#6407)", () => {
+	const text = (name: string): string => flat(blankMarkdown(doc(name)));
+
+	it("gates confirmed on a production-caller probe and names the non-production kinds", () => {
+		const reviewer = text("pi-lens-reviewer.md");
+		expect(reviewer).toMatch(
+			/Mark a finding `confirmed` only when its probe enters through a production caller\./,
+		);
+		expect(reviewer).toMatch(
+			/A hand-ordered interleaving, a stubbed timer that forces the order, or an input the real producer cannot emit makes it `hypothesis` \(#6405 B10, B11\)\./,
+		);
+	});
+
+	it("records a hypothesis without routing a round or blocking land", () => {
+		const reviewer = text("pi-lens-reviewer.md");
+		expect(reviewer).toMatch(
+			/Record a hypothesis on the tracking issue with its trigger path and cost; it never routes a fix round and never blocks land\./,
+		);
+	});
+
+	it("caps a fail-safe outcome at LOW", () => {
+		const reviewer = text("pi-lens-reviewer.md");
+		expect(reviewer).toMatch(
+			/a finding whose worst outcome is a fail-safe answer \(unavailable, held, no signal\) is at most LOW\./,
+		);
+	});
+
+	it("judges verify rounds two and later on the delta", () => {
+		const reviewer = text("pi-lens-reviewer.md");
+		expect(reviewer).toMatch(
+			/From the second verify round on, only a regression in the lines the last round changed, a CI red, or an unfixed earlier finding blocks\./,
+		);
+		expect(reviewer).toMatch(
+			/The reviewer files a new finding on untouched code, or records it as a hypothesis\./,
+		);
+	});
+
+	it("routes the same way in the merge policy and the orchestration procedure", () => {
+		for (const name of [
+			"pi-lens-merge-policy.md",
+			"pi-lens-orchestration.md",
+		]) {
+			const routed = text(name);
+			expect(routed, name).toMatch(
+				/A hypothesis never routes a fix round or blocks land, and from the second verify on a new finding on untouched code files or records instead/,
+			);
+			expect(routed, name).toContain(
+				'`docs/pi-lens-reviewer.md` "Findings and verdict"',
+			);
+		}
+	});
+
+	it("admits hypothesis in the FINDINGS row status schema", () => {
+		const raw = doc("pi-lens-reviewer.md");
+		expect(raw).toContain('"status": "confirmed|refuted|hypothesis"');
+		expect(raw).toContain('`status: "confirmed"|"refuted"|"hypothesis"`');
+		const reviewer = text("pi-lens-reviewer.md");
+		expect(reviewer).toMatch(
+			/Every bot row also carries `status`, `confirmed`, `refuted`, or `hypothesis` by your probe; only a production-caller probe marks `confirmed`\./,
+		);
+	});
+});

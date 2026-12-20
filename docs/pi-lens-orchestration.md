@@ -13,6 +13,9 @@ per-PR loop itself is `docs/pi-lens-merge-policy.md`.
 - After every completion, push, verdict, merge, or status request, trigger the
   next named owner in the same pass, and keep the handoff (exact head, verdict,
   dispositions, next owner) on the PR or the ledger.
+- A hypothesis never routes a fix round or blocks land, and from the second
+  verify on a new finding on untouched code files or records instead
+  (`docs/pi-lens-reviewer.md` "Findings and verdict", #6405 B10, B11).
 - Review intake generalizes before it routes. For every HIGH, MEDIUM or
   CRITICAL finding, name the defect shape, grep the tree for other members, and
   record a verdict before the fix round dispatches: contained in this PR (with

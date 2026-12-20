@@ -419,7 +419,10 @@ operator's private notes, so a different orchestrator can run the same train.
   worst change, not its count: one verify-class change makes it a verify round,
   as a behaviour finding did in #2649 r2 and #2654 r2. Say which in the fixer
   brief so the reviewer is not re-armed by reflex. A verify that
-  reports a NEW defect triggers the round-count rail above.
+  reports a NEW defect in the last round's lines triggers the round-count rail
+  above. A hypothesis never routes a fix round or blocks land, and from the
+  second verify on a new finding on untouched code files or records instead
+  (`docs/pi-lens-reviewer.md` "Findings and verdict", #6405 B10, B11).
 - **Retargeting a PR's base does not re-arm CI.** `ci.yml` fires on
   `opened`/`synchronize`/`reopened`; `gh pr edit --base` is an `edited`
   event, so the required checks stay ABSENT and `ci-verdict` reports "absent,
