@@ -48,8 +48,16 @@ export interface WireRow {
 	t: number;
 	dir: "send" | "recv";
 	kind: string;
+	envelope?: "request" | "notification" | "response" | "malformed";
+	/** #6347 R13: explicit artifact truncation marker for the bounded bypass. */
+	overflow?: "request" | "malformed";
+	refreshOccurrence?: number;
 	method?: string;
 	id?: number | string;
+	/** #6247 S3 review r7: whether a response row carried an id. */
+	responseIdPresent?: boolean;
+	/** #6247 S3 review r7: whether a response row's id is a JSON-RPC string or integer. */
+	responseIdValid?: boolean;
 	uri?: string;
 	version?: number;
 	count?: number;
@@ -102,14 +110,21 @@ export interface WireRow {
 	resultType?: string;
 	/** #6279 slice 3: on a `$/cancelRequest`, the id it cancels. */
 	cancels?: number | string;
-	/** #6279 slice 3: on a pull, whether it carried a previous result id. */
-	previousResultId?: boolean;
+	/** #6279 slice 3: on a pull, the previous result id it carried. */
+	previousResultId?: string;
+	previousResultIdPresent?: boolean;
 	/** #6279 slice 3: a watched-files notification's events. */
 	watched?: Array<{ uri?: string; type?: number }>;
 	/** #6279 slice 3: a ServerCancelled error's `retriggerRequest`. */
 	retrigger?: boolean | null;
 	/** #6279 slice 3: a pull's report. */
-	report?: { kind: "full" | "unchanged"; resultId: boolean; related: number };
+	report?: {
+		kind: "full" | "unchanged";
+		resultId?: string | null;
+		related: number;
+	};
+	/** #6247 S3: validated count, display starts, and complete-set digest. */
+	pull?: { count: number; ranges: Array<[number, number]>; digest: string };
 	/** #6279 slice 2: a didChange whose content change carries a range. */
 	ranged?: boolean;
 	/** #6279 slice 2: on a didSave, whether it carried the text. */
@@ -181,9 +196,36 @@ export interface SendWindow {
 		count: number;
 		ranges: Array<[number, number]>;
 	}>;
+	/** #6247 S3 review r7: a receive-response row in the window failed identity validation. */
+	pullResponseRejected?: boolean;
 }
 
 export function sendWindows(rows: WireRow[], uri: string): SendWindow[];
+export function isPullServer(
+	capabilities: Record<string, unknown> | undefined,
+	rows: WireRow[],
+	until?: number,
+): boolean;
+export interface PullProbe {
+	isPull(): boolean;
+	pullDocument(uri: string): Promise<boolean>;
+	repullOnRefresh(uri: string): Promise<void>;
+	watchPull(uri: string): Promise<void>;
+	controlPulls(
+		uri: string,
+		waitControlWindow: () => Promise<void> | void,
+	): Promise<void>;
+}
+export function createPullProbe(input: {
+	capabilities: Record<string, unknown> | undefined;
+	rows: () => WireRow[];
+	sendPull: (uri: string) => Promise<void> | void;
+	messages?: () => Array<{
+		type: string;
+		message: Record<string, unknown>;
+		refreshOccurrence?: number;
+	}>;
+}): PullProbe;
 export function classifyInitializeRaw(rows: WireRow[]): CellResult;
 /** How the driver's edit command ended (#6276 r1 C5). */
 export interface EditProbeOutcome {
@@ -469,6 +511,8 @@ export interface SendStep {
 	saveAfter?: true;
 	/** A documentSymbol request follows, where the server provides one. */
 	symbols?: true;
+	/** #6247 S3 B9: false on the burst's older change, which defers pulls. */
+	pullsAfter?: boolean;
 }
 export function sendPlan(sequence: ProbeSequence): SendStep[];
 export function lastSentText(plan: SendStep[], incremental: boolean): string;
@@ -626,6 +670,18 @@ export function trackConnectionRequests(
 	connection: { sendRequest: (...args: any[]) => any },
 	trackSend: <T>(method: string, run: () => T) => T,
 ): void;
+export function sendPullWithinBound(input: {
+	checkpoint: () => void;
+	sendRequest: () => Promise<unknown>;
+	ms: number;
+}): Promise<void>;
+export function createBoundedPullSender(input: {
+	connection: {
+		sendRequest: (method: string, params: unknown) => Promise<unknown>;
+	};
+	checkpoint: () => void;
+	ms: number;
+}): (uri: string) => Promise<void>;
 export function settleWithin(
 	promise: Promise<unknown>,
 	ms: number,
