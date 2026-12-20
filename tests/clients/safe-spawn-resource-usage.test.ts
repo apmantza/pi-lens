@@ -228,32 +228,53 @@ describe("safeSpawnAsync resource-usage bracketing (#620)", () => {
 		expect(result.resourceUsage).toBeUndefined();
 	});
 
-	it("a ~1s real child keeps its first post-tick RSS sample without a fabricated CPU rate (#6358 review)", async () => {
+	it("a real child keeps its first post-baseline tick's RSS sample on baseline platforms and macOS's measured CPU on pidusage (#6358 review)", async () => {
 		const { startSpawnUsageSampler: realStart } = await vi.importActual<
 			typeof import("../../clients/resource-sampler.js")
 		>("../../clients/resource-sampler.js");
 		type StopResult = {
 			sampleCount: number;
 			reason?: string;
+			avgCpuPercent?: number;
+			peakCpuPercent?: number;
 			avgRssBytes?: number;
 			peakRssBytes?: number;
 		};
+		// Delay readiness by 600ms to model a slow Node boot: the sampler starts
+		// on the readiness signal, so its 750ms tick window and the child's
+		// 1100ms post-ready lifetime do not depend on boot time (#6404 Glv1K).
 		const child = nodeSpawn(
 			NODE,
-			["-e", "setTimeout(() => process.exit(0), 1000)"],
-			{ stdio: "ignore" },
+			[
+				"-e",
+				'setTimeout(() => { process.stdout.write("ready"); setTimeout(() => process.exit(0), 1100); }, 600)',
+			],
+			{ stdio: ["ignore", "pipe", "ignore"] },
 		);
-		const sampler = realStart(child.pid, undefined, 30_000);
-		const { code } = await new Promise<{ code: number | null }>((resolve) =>
+		const closed = new Promise<{ code: number | null }>((resolve) =>
 			child.once("close", (exitCode) => resolve({ code: exitCode })),
 		);
+		const ready = new Promise<void>((resolve, reject) => {
+			child.once("error", reject);
+			child.stdout?.once("data", () => resolve());
+		});
+		await ready;
+		const sampler = realStart(child.pid, undefined, 30_000);
+		const { code } = await closed;
 		const result = sampler.stop() as StopResult | null;
 
 		expect(code).toBe(0);
-		expect(result?.sampleCount).toBeGreaterThanOrEqual(1);
+		expect(result?.sampleCount).toBe(1);
 		expect(result?.avgRssBytes).toBeGreaterThan(0);
-		expect(result).not.toHaveProperty("avgCpuPercent");
-		expect(result).not.toHaveProperty("peakCpuPercent");
+		if (process.platform === "linux" || process.platform === "win32") {
+			// Linux /proc and Windows CIM seed a CPU baseline on the first tick.
+			expect(result).not.toHaveProperty("avgCpuPercent");
+			expect(result).not.toHaveProperty("peakCpuPercent");
+		} else {
+			// The macOS pidusage path reports a measured CPU rate immediately.
+			expect(typeof result?.avgCpuPercent).toBe("number");
+			expect(typeof result?.peakCpuPercent).toBe("number");
+		}
 		expect(result?.reason).toBeUndefined();
 	}, 30_000);
 });

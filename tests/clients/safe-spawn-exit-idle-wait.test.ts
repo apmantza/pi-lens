@@ -35,7 +35,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	flushLatencyLog,
+	getLatencyLogPath,
+} from "../../clients/latency-logger.js";
 import { makeFakeChild } from "../support/fake-child.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 
 const spawnMock = vi.fn();
 vi.mock("node:child_process", async (importOriginal) => {
@@ -199,6 +204,44 @@ describe("safeSpawnAsync post-exit pipe-idle wait (#1656)", () => {
 		const result = await resultPromise;
 		expect(result.status).toBe(0);
 		expect(procReadCount.value).toBe(0);
+	});
+
+	it("captures elapsedMs at child exit instead of after the pipe-drain wait (#6404 review Glv1H)", async () => {
+		const previousTestMode = process.env.PI_LENS_TEST_MODE;
+		process.env.PI_LENS_TEST_MODE = "0";
+		try {
+			const child = makeFakeChild(2_147_000_001);
+			spawnMock.mockReturnValue(child);
+
+			const resultPromise = safeSpawnAsync("fake-cmd", [], {
+				timeout: 30_000,
+				resourceLabel: "pipe-drain-elapsed-witness",
+			});
+			// Child lifetime at exit is 700ms; the pipe then stays open for the
+			// full 100ms idle-grace window before finalize logs the row.
+			await vi.advanceTimersByTimeAsync(700);
+			child.emit("exit", 0, null);
+			await vi.advanceTimersByTimeAsync(100);
+			const result = await resultPromise;
+			expect(result.status).toBe(0);
+
+			await flushLatencyLog();
+			const { rows, skipped } = readNdjsonRows<{
+				phase?: string;
+				metadata?: { command?: string; elapsedMs?: number };
+			}>(getLatencyLogPath());
+			expect(skipped).toBe(0);
+			const rowsForSpawn = rows.filter(
+				(row) =>
+					row.phase === "spawn_resource_usage" &&
+					row.metadata?.command === "pipe-drain-elapsed-witness",
+			);
+			expect(rowsForSpawn).toHaveLength(1);
+			expect(rowsForSpawn[0]?.metadata?.elapsedMs).toBe(700);
+		} finally {
+			if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
+			else process.env.PI_LENS_TEST_MODE = previousTestMode;
+		}
 	});
 
 	it("settles right after 'close' instead of paying out the full idle-grace window when nothing holds the child's stdio open (#1673 review F2)", async () => {

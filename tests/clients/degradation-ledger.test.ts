@@ -357,6 +357,36 @@ describe("session degradation ledger", () => {
 		);
 	});
 
+	it("renders spawn-usage-unsampled expected outcomes without a warning marker and keeps unavailable as a warning (#6404 review Glv1D)", () => {
+		const linesFor = (subjects: string[]) =>
+			renderDegradationLines([
+				{
+					kind: "spawn-usage-unsampled",
+					count: subjects.length,
+					droppedCount: 0,
+					latestReasons: subjects.map((subject) => ({
+						subject,
+						reason: `spawn usage unsampled: ${subject}`,
+					})),
+				},
+			]);
+		for (const subject of ["short-lived", "disabled"]) {
+			const line = linesFor([subject])[1];
+			expect(line).toBe("  spawn-usage-unsampled: 1");
+			expect(line).not.toContain("⚠");
+		}
+		expect(linesFor(["unavailable"])[1]).toContain(
+			"  ⚠ spawn-usage-unsampled: 1",
+		);
+		expect(linesFor(["short-lived", "disabled", "unavailable"])[1]).toContain(
+			"⚠ spawn-usage-unsampled: 3",
+		);
+		// Order must not hide unavailable behind a later expected subject.
+		expect(linesFor(["unavailable", "short-lived"])[1]).toContain(
+			"⚠ spawn-usage-unsampled: 2",
+		);
+	});
+
 	it("renders newly wired degradation kinds", () => {
 		recordDegradation({
 			kind: "formatter-failure",

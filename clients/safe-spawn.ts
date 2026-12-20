@@ -2892,10 +2892,15 @@ export async function safeSpawnAsync(
 		// wrapped so a logging hiccup can never affect the resolved SpawnResult.
 		// Stop once at child settlement so the pipe-drain wait cannot let a poll
 		// tick run after the child is already gone (#6358 review); keep the
-		// result for the log emitted after the drain.
+		// result and child lifetime for the log emitted after the drain
+		// (#6404 review Glv1H: elapsedMs must exclude the pipe-drain wait).
 		let retainedUsage: UsageStopResult | null | undefined;
+		let retainedElapsedMs: number | undefined;
 		const stopResourceUsage = (): UsageStopResult | null => {
-			if (retainedUsage === undefined) retainedUsage = usageSampler.stop();
+			if (retainedUsage === undefined) {
+				retainedUsage = usageSampler.stop();
+				retainedElapsedMs = Date.now() - spawnStartedAt;
+			}
 			return retainedUsage;
 		};
 		const finishResourceUsage = (
@@ -2904,7 +2909,7 @@ export async function safeSpawnAsync(
 			const summary = stopResourceUsage();
 			if (!summary) return undefined;
 			const sampled = summary.sampleCount > 0;
-			const elapsedMs = Date.now() - spawnStartedAt;
+			const elapsedMs = retainedElapsedMs ?? Date.now() - spawnStartedAt;
 			const reason = sampled
 				? undefined
 				: ((summary as { reason?: string }).reason ?? "unavailable");

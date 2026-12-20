@@ -3404,7 +3404,21 @@ export function renderDegradationLines(
 	return [
 		"Degradations:",
 		...summary.map((group) => {
-			if (INFORMATIONAL_DEGRADATION_KINDS.has(group.kind)) {
+			// #6404 review Glv1D: expected short-lived/disabled spawn usage
+			// outcomes are routine tallies, while an unavailable tick is a real
+			// degradation that keeps its warning marker. Subject-aware because
+			// one kind carries all three outcomes.
+			const expectedSpawnUsage =
+				group.kind === "spawn-usage-unsampled" &&
+				group.latestReasons.length > 0 &&
+				group.latestReasons.every(
+					(entry) =>
+						entry.subject === "short-lived" || entry.subject === "disabled",
+				);
+			if (
+				INFORMATIONAL_DEGRADATION_KINDS.has(group.kind) ||
+				expectedSpawnUsage
+			) {
 				return `  ${group.kind}: ${group.count}`;
 			}
 			const latest = group.latestReasons.at(-1);
