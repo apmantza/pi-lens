@@ -19,12 +19,18 @@ import {
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
 
+const resolveWindowsCommandAdmitted = vi.hoisted(() => vi.fn());
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
 	isCommandAvailableAsync: vi.fn(),
 	safeSpawnAsync: vi.fn(),
+	resolveWindowsCommandAdmitted,
 }));
-import { SpawnFailureError, safeSpawnAsync } from "../../clients/safe-spawn.js";
+import {
+	SpawnFailureError,
+	resolveWindowsCommandAdmitted as resolveWindowsCommandAdmittedImport,
+	safeSpawnAsync,
+} from "../../clients/safe-spawn.js";
 import { unadmittedSpawnRoot } from "../../clients/session-repository.js";
 import {
 	_resetPackageManagerCache,
@@ -106,6 +112,16 @@ function onlyAvailable(...available: string[]): void {
 		if (queryResponder) return queryResponder(cmd, args ?? []);
 		return { stdout: "", stderr: "", status: 1 };
 	});
+	const inProcess = vi.mocked(resolveWindowsCommandAdmittedImport);
+	inProcess.mockImplementation((command: string) => {
+		if (process.platform !== "win32" || !set.has(command)) {
+			return { admitted: true as const, resolved: null };
+		}
+		return {
+			admitted: true as const,
+			resolved: { resolvedPath: `C:\\stub\\${command}.cmd`, ext: ".cmd" },
+		};
+	});
 }
 
 /** Override process.platform for a test; restored in afterEach. */
@@ -119,6 +135,7 @@ beforeEach(() => {
 	setProjectTrustState("trusted");
 	_resetPackageManagerCache();
 	vi.mocked(safeSpawnAsync).mockReset();
+	vi.mocked(resolveWindowsCommandAdmittedImport).mockReset();
 	queryResponder = null;
 	queryCalls = [];
 });
