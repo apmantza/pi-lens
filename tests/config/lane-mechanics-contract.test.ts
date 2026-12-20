@@ -541,3 +541,31 @@ describe("confirmed means reproduced through production (#6407)", () => {
 		);
 	});
 });
+
+// Recurrence: the round-themes audit (2026-12-20) attributed 29 rounds to the
+// lifecycle/identity/state-table theme and 20 to stale fixtures after a
+// contract change. #6405 converged at round 6 once the state table existed;
+// #6329 took five rounds.
+describe("state table in round 1 and dependent pins after a contract change (#6407)", () => {
+	const text = (name: string): string => flat(blankMarkdown(doc(name)));
+
+	it("requires the state table before the first edit when semantics are touched", () => {
+		const merge = text("pi-lens-merge-policy.md");
+		expect(merge).toMatch(
+			/A change that touches lifecycle, identity, session, ownership or resume semantics writes its state table \(states × events, owners\) in the brief or PR body before the first edit of round 1, not only after a third patch-only round/,
+		);
+		expect(merge).toMatch(/#6405 converged at round 6 once the table existed/);
+		expect(merge).toMatch(/round-themes audit counted 29 rounds/);
+		expect(merge).not.toContain("A third patch-only round on one seam");
+	});
+
+	it("requires a contract change's pins, fixtures and ratchets before pushing", () => {
+		const fixer = text("pi-lens-fixer.md");
+		expect(fixer).toMatch(
+			/A round that changes a contract, record shape or wire\/output format runs that seam's existing pins, fixtures and ratchets before pushing and lists them in its hand-back/,
+		);
+		expect(fixer).toMatch(
+			/\(#6405: two Windows fixtures and the F9 row; #6329: five rounds\)/,
+		);
+	});
+});

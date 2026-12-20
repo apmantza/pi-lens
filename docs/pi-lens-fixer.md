@@ -296,6 +296,10 @@ checklist and the merge policy point here.
   spawn-heavy lanes for real child or LSP tests.
 - Before pushing, run `npm run astgrep:self-scan`; the pre-push hook runs the
   same scan over tracked files, after its build.
+- A round that changes a contract, record shape or wire/output format runs
+  that seam's existing pins, fixtures and ratchets before pushing and lists
+  them in its hand-back (#6405: two Windows fixtures and the F9 row; #6329:
+  five rounds).
 - Reproduce CI-only failures in the CI command shape.
 - Run `npx oxfmt --check` on every touched file with the symlinked pinned
   devDependency. Never `npm install oxfmt --no-save`: it replaces the linked
