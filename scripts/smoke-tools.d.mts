@@ -76,7 +76,13 @@ export interface LspFixture {
 	lensFull?: boolean;
 	/** #5949: the phase grid's per-row inputs: the clean text the fix phases
 	 *  write, and the created-module kit (#4320/#4346, `runCreatedModuleWitness`). */
-	kit?: { cleanText: string; createdModule?: CreatedModuleWitness };
+	kit?: {
+		cleanText: string;
+		createdModule?: CreatedModuleWitness;
+		watchedControlText?: string;
+		conformanceCleanText?: string;
+		rangedChanges?: boolean;
+	};
 	/** #4521/#4532: the config-file and root-marker phases the clean gate runs
 	 *  on this fixture once its server is up (`runBornAfterStartConfigWitness`). */
 	bornAfterStartConfig?: BornAfterStartConfigWitness;

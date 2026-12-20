@@ -68,6 +68,8 @@ brief misnamed; #5254 read "turn" as a prompt).
   reason in the PR body. Writing "mirrors \<owner\>" in a PR body is a
   shape-83 instance, not a design (#6149 r3, maintainer decision
   2026-12-14).
+- A check that decides a verdict follows `docs/engineering-principles.md` §1
+  "A verdict never rests on a regex over open input" (#6405 B14, #6399, #6402).
 
 Before mocking a `clients/` module, look for its test seam (`set*`, `adopt*`, or
 `reset*`). The pre-flight must list the mock dependents of any module whose
@@ -291,6 +293,10 @@ checklist and the merge policy point here.
   spawn-heavy lanes for real child or LSP tests.
 - Before pushing, run `npm run astgrep:self-scan`; the pre-push hook runs the
   same scan over tracked files, after its build.
+- A round that changes a contract, record shape or wire/output format runs
+  that seam's existing pins, fixtures and ratchets before pushing and lists
+  them in its hand-back (#6405: two Windows fixtures and the F9 row; #6329:
+  five rounds).
 - Reproduce CI-only failures in the CI command shape.
 - Run `npx oxfmt --check` on every touched file with the symlinked pinned
   devDependency. Never `npm install oxfmt --no-save`: it replaces the linked

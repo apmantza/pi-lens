@@ -36,7 +36,6 @@ const CUT_AFTER_LABEL_LINES = 18;
 beforeEach(async () => {
 	await installLspServiceDouble({
 		readCachedDiagnosticsForServers,
-		observeLateAuxiliaryAnswer: async () => undefined,
 	});
 	readCachedDiagnosticsForServers.mockReset();
 });

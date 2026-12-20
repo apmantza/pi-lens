@@ -395,105 +395,6 @@ function lastAuxOutcome(
 	return outcomes.at(-1)?.outcome;
 }
 
-async function exerciseDemotedCoverageCell({
-	filePath,
-	content,
-	evidence,
-	demotionFilePath = filePath,
-}: {
-	filePath: string;
-	content: string;
-	evidence: "version" | "versionless" | "none" | "older";
-	demotionFilePath?: string;
-}) {
-	const { LSPService } = await import("../../../clients/lsp/index.js");
-	const { clearPendingAuxiliaryCoverage, drainPendingAuxiliaryCoverage } =
-		await import("../../../clients/lsp/pending-aux-coverage.js");
-	const service = new LSPService();
-	const primaryClient = makeClient(0, [makeDiagnostic("primary")], {
-		serverId: "ts-primary",
-	});
-	const auxiliaryClient = makeClient(1470, [makeDiagnostic("fast typos")], {
-		serverId: "typos",
-	});
-	let openCount = 0;
-	const binding =
-		evidence === "version"
-			? { contentHash: hashDiagnosticContent(content) }
-			: evidence === "older"
-				? { contentHash: hashDiagnosticContent("older content") }
-				: undefined;
-	(
-		auxiliaryClient as typeof auxiliaryClient & {
-			getDiagnosticBinding: ReturnType<typeof vi.fn>;
-		}
-	).getDiagnosticBinding = vi.fn(() => binding);
-	const originalOpen = auxiliaryClient.notify.open;
-	auxiliaryClient.notify.open = vi.fn(async (...args) => {
-		openCount += 1;
-		await originalOpen(...args);
-	});
-	auxiliaryClient.getDiagnosticsVersionForPath = vi.fn(() =>
-		evidence === "version" || evidence === "versionless"
-			? openCount > 5
-				? 1
-				: 0
-			: 0,
-	);
-	getServersForFileWithConfig.mockReturnValue([
-		makePrimaryServer("ts-primary"),
-		makeAuxServer("typos"),
-	]);
-	createLSPClient
-		.mockResolvedValueOnce(primaryClient)
-		.mockResolvedValueOnce(auxiliaryClient);
-	await service.getClientsForFile(FILE);
-	for (let i = 0; i < 5; i += 1) {
-		const pressure = service.touchFile(demotionFilePath, `pressure-${i}`, {
-			clientScope: "with-auxiliary",
-			auxiliaryServerIds: ["typos"],
-			collectDiagnostics: true,
-			diagnostics: "document",
-		});
-		await vi.advanceTimersByTimeAsync(1500);
-		await pressure;
-		drainPendingAuxiliaryCoverage();
-	}
-	const result = await (async () => {
-		const touch = service.touchFile(filePath, content, {
-			clientScope: "with-auxiliary",
-			auxiliaryServerIds: ["typos"],
-			collectDiagnostics: true,
-			diagnostics: "document",
-		});
-		await vi.advanceTimersByTimeAsync(1500);
-		return touch;
-	})();
-	const pairs = drainPendingAuxiliaryCoverage().filter(
-		(pair) => pair.filePath === filePath && pair.serverId === "typos",
-	);
-	expect(
-		lastAuxOutcome(
-			logLatency.mock.calls.map(([row]) => row),
-			"typos",
-			filePath.slice(filePath.lastIndexOf("/") + 1),
-		),
-	).toBe("demoted");
-	if (evidence === "version" || evidence === "versionless") {
-		expect(result?.deferredServerIds).toBeUndefined();
-		expect(result?.unconfirmedServerIds).toBeUndefined();
-		expect(result?.diags.map((diagnostic) => diagnostic.message)).toContain(
-			"fast typos",
-		);
-		expect(pairs).toEqual([]);
-	} else {
-		expect(result?.deferredServerIds).toEqual(["typos"]);
-		expect(result?.unconfirmedServerIds).toContain("typos");
-		expect(pairs).toHaveLength(1);
-	}
-	clearPendingAuxiliaryCoverage(filePath, "typos");
-}
-
 describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 	beforeEach(async () => {
 		vi.useFakeTimers();
@@ -673,573 +574,126 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 		expect(messages).toContain("aux finding");
 	});
 
-	it("demotes an auxiliary after five budget-hitting waits and preserves late delivery", async () => {
+	it("keeps the sixth over-budget auxiliary touch deferred and delivers its answer at turn end", async () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const { clearPendingAuxiliaryCoverage, drainPendingAuxiliaryCoverage } =
+		const { installLspService } =
+			await import("../../support/lsp-service-seam.js");
+		const { setupTestEnvironment } = await import("../test-utils.js");
+		const { RuntimeCoordinator } =
+			await import("../../../clients/runtime-coordinator.js");
+		const { CacheManager } = await import("../../../clients/cache-manager.js");
+		const { handleTurnEnd } = await import("../../../clients/runtime-turn.js");
+		const { normalizeMapKey } = await import("../../../clients/path-utils.js");
+		const { pendingAuxiliaryCoverageSize } =
 			await import("../../../clients/lsp/pending-aux-coverage.js");
-		const { getDegradationSummary, resetDegradationLedger } =
-			await import("../../../clients/degradation-ledger.js");
-		resetDegradationLedger();
+		const env = setupTestEnvironment("pi-lens-sixth-aux-");
 		const service = new LSPService();
-		const primaryClient = makeClient(0, [makeDiagnostic("primary")], {
-			serverId: "ts-primary",
-		});
-		const auxiliaryClient = makeClient(1470, [makeDiagnostic("late typos")], {
-			serverId: "typos",
-		});
-		getServersForFileWithConfig.mockReturnValue([
-			makePrimaryServer("ts-primary"),
-			makeAuxServer("typos"),
-		]);
-		createLSPClient
-			.mockResolvedValueOnce(primaryClient)
-			.mockResolvedValueOnce(auxiliaryClient);
-		await service.getClientsForFile(FILE);
-
-		for (let i = 0; i < 5; i += 1) {
-			const touch = service.touchFile(FILE, `budget-hit-${i}`, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1500);
-			await touch;
-		}
-
-		const sixth = service.touchFile(FILE, "demoted", {
-			clientScope: "with-auxiliary",
-			auxiliaryServerIds: ["typos"],
-			collectDiagnostics: true,
-			diagnostics: "document",
-		});
-		await vi.advanceTimersByTimeAsync(1500);
-		const result = await sixth;
-		const rows = logLatency.mock.calls
-			.map(([entry]) => entry)
-			.filter((entry) => entry.phase === "lsp_aux_wait_outcome");
-		const demoted = rows
-			.at(-1)
-			?.metadata?.outcomes?.find(
-				(entry: { serverId: string }) => entry.serverId === "typos",
+		try {
+			const file = path.join(env.tmpDir, "main.ts");
+			let publishedAt: number | undefined;
+			let content = "";
+			const finding = makeDiagnostic("sixth deferred finding");
+			const auxiliaryClient = Object.assign(
+				makeClient(5000, [], { serverId: "typos" }),
+				{
+					getAllDiagnostics: () =>
+						new Map([
+							[
+								normalizeMapKey(file),
+								{ diags: publishedAt ? [finding] : [], ts: publishedAt },
+							],
+						]),
+					getDiagnosticBinding: () =>
+						publishedAt
+							? { contentHash: hashDiagnosticContent(content) }
+							: undefined,
+				},
 			);
-		expect(demoted).toEqual(
-			// #4763: the demoted row carries the count too (0: it published nothing
-			// for this touch).
-			expect.objectContaining({
-				outcome: "demoted",
-				elapsedMs: 0,
-				publishedCount: 0,
-			}),
-		);
-		expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(5);
-		expect(drainPendingAuxiliaryCoverage()).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ filePath: FILE, serverId: "typos" }),
-			]),
-		);
-		expect(rows.at(-1)?.durationMs).toBeLessThan(1500);
-		expect(result?.diags.map((diagnostic) => diagnostic.message)).toContain(
-			"primary",
-		);
-		const summary = getDegradationSummary().find(
-			(group) => group.kind === "aux_wait_demoted",
-		);
-		expect(summary?.count).toBe(1);
-		expect(summary?.latestReasons[0]?.subject).toMatch(/^typos:/);
-		clearPendingAuxiliaryCoverage(FILE, "typos");
-		resetDegradationLedger();
-	});
-
-	// Recurrence: #6013. The demotion measured the aux's wait from the
-	// primaries' settle, so an aux that took 93% of its own budget from the
-	// notify read 400 ms behind a 1000 ms primary and was never demoted.
-	it("demotes an auxiliary measured from the notify behind a slow primary", async () => {
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const { clearPendingAuxiliaryCoverage } =
-			await import("../../../clients/lsp/pending-aux-coverage.js");
-		const { getDegradationSummary, resetDegradationLedger } =
-			await import("../../../clients/degradation-ledger.js");
-		resetDegradationLedger();
-		const service = new LSPService();
-		const primaryClient = makeClient(1000, [makeDiagnostic("primary")], {
-			serverId: "ts-primary",
-		});
-		const auxiliaryClient = makeClient(1400, [makeDiagnostic("late typos")], {
-			serverId: "typos",
-		});
-		getServersForFileWithConfig.mockReturnValue([
-			makePrimaryServer("ts-primary"),
-			makeAuxServer("typos"),
-		]);
-		createLSPClient
-			.mockResolvedValueOnce(primaryClient)
-			.mockResolvedValueOnce(auxiliaryClient);
-		await service.getClientsForFile(FILE);
-
-		const firstRow = logLatency.mock.calls.length;
-		for (let i = 0; i < 6; i += 1) {
-			const touch = service.touchFile(FILE, `slow-primary-${i}`, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1500);
-			await touch;
-		}
-
-		const outcomes = logLatency.mock.calls
-			.slice(firstRow)
-			.map(([entry]) => entry)
-			.filter((entry) => entry.phase === "lsp_aux_wait_outcome")
-			.map(
-				(entry) =>
-					entry.metadata?.outcomes?.find(
-						(o: { serverId: string }) => o.serverId === "typos",
-					)?.outcome,
+			getServersForFileWithConfig.mockReturnValue([
+				makePrimaryServer("ts-primary"),
+				makeAuxServer("typos"),
+			]);
+			createLSPClient
+				.mockResolvedValueOnce(
+					makeClient(0, [makeDiagnostic("primary")], {
+						serverId: "ts-primary",
+					}),
+				)
+				.mockResolvedValueOnce(auxiliaryClient);
+			await service.getClientsForFile(file);
+			for (let i = 0; i < 6; i += 1) {
+				content = `export const value = ${i};\n`;
+				fs.writeFileSync(file, content);
+				fs.utimesSync(
+					file,
+					new Date(Date.now() - 1000),
+					new Date(Date.now() - 1000),
+				);
+				const touch = service.touchFile(file, content, {
+					clientScope: "with-auxiliary",
+					auxiliaryServerIds: ["typos"],
+					collectDiagnostics: true,
+					diagnostics: "document",
+				});
+				await vi.advanceTimersByTimeAsync(1500);
+				const result = await touch;
+				if (i === 5) {
+					expect(result?.deferredServerIds).toEqual(["typos"]);
+					expect(result?.unconfirmedServerIds).toContain("typos");
+					expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(6);
+				}
+				expect(pendingAuxiliaryCoverageSize()).toBe(1);
+			}
+			publishedAt = Date.now();
+			vi.useRealTimers();
+			installLspService(service);
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "sixth-aux" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"sixth-aux",
 			);
-		expect(outcomes).toEqual([
-			"answered",
-			"answered",
-			"answered",
-			"answered",
-			"answered",
-			"demoted",
-		]);
-		expect(
-			getDegradationSummary().find((g) => g.kind === "aux_wait_demoted")?.count,
-		).toBe(1);
-		clearPendingAuxiliaryCoverage(FILE, "typos");
-		resetDegradationLedger();
-	});
-
-	// Recurrence: the measure is the aux's own wait, not the time the grace
-	// race resolved. A fast aux behind a primary slower than 90% of the aux's
-	// budget must never be demoted for the primary's time.
-	it("never demotes a fast auxiliary for a slow primary", async () => {
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const { getDegradationSummary, resetDegradationLedger } =
-			await import("../../../clients/degradation-ledger.js");
-		resetDegradationLedger();
-		const service = new LSPService();
-		const primaryClient = makeClient(1400, [makeDiagnostic("primary")], {
-			serverId: "ts-primary",
-		});
-		const auxiliaryClient = makeClient(10, [makeDiagnostic("fast typos")], {
-			serverId: "typos",
-		});
-		getServersForFileWithConfig.mockReturnValue([
-			makePrimaryServer("ts-primary"),
-			makeAuxServer("typos"),
-		]);
-		createLSPClient
-			.mockResolvedValueOnce(primaryClient)
-			.mockResolvedValueOnce(auxiliaryClient);
-		await service.getClientsForFile(FILE);
-
-		for (let i = 0; i < 6; i += 1) {
-			const touch = service.touchFile(FILE, `fast-aux-${i}`, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1500);
-			await touch;
+			await handleTurnEnd({
+				ctxCwd: env.tmpDir,
+				getFlag: () => false,
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				knipClient: {
+					ensureAvailable: async () => false,
+					analyze: async () => ({
+						success: true,
+						issues: [],
+						unusedExports: [],
+						unusedFiles: [],
+						unusedDeps: [],
+						unlistedDeps: [],
+						summary: "skipped",
+					}),
+				},
+				deadCodeClients: [],
+				depChecker: { ensureAvailable: async () => false },
+				testRunnerClient: { getTestRunTarget: () => null },
+				resetLSPService: () => {},
+				resetFormatService: () => {},
+			} as any);
+			expect(
+				cacheManager.readCache<{ content: string }>(
+					"turn-end-findings",
+					env.tmpDir,
+				)?.data?.content,
+			).toContain("sixth deferred finding");
+			expect(pendingAuxiliaryCoverageSize()).toBe(0);
+		} finally {
+			await service.shutdown();
+			env.cleanup();
 		}
-
-		expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(6);
-		expect(
-			getDegradationSummary().find((g) => g.kind === "aux_wait_demoted"),
-		).toBeUndefined();
-		resetDegradationLedger();
-	});
-
-	// Recurrence: review of #6021 (C4). The measure started before the
-	// capability-snapshot awaits that precede the waits, so a slow snapshot
-	// counted against a fast auxiliary's budget and demoted it.
-	it("never demotes a fast auxiliary for a slow capability snapshot", async () => {
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const { getDegradationSummary, resetDegradationLedger } =
-			await import("../../../clients/degradation-ledger.js");
-		resetDegradationLedger();
-		const service = new LSPService();
-		// The snapshot stays open until the test releases it, 1400 ms into the
-		// touch on the fake clock.
-		const releaseSnapshot: Array<() => void> = [];
-		vi.spyOn(service, "getCapabilitySnapshots").mockImplementation(
-			() =>
-				new Promise((resolve) => {
-					releaseSnapshot.push(() => resolve([]));
-				}),
-		);
-		const primaryClient = makeClient(10, [makeDiagnostic("primary")], {
-			serverId: "ts-primary",
-		});
-		const auxiliaryClient = makeClient(10, [makeDiagnostic("fast typos")], {
-			serverId: "typos",
-		});
-		getServersForFileWithConfig.mockReturnValue([
-			makePrimaryServer("ts-primary"),
-			{ ...makeAuxServer("typos"), custom: true },
-		]);
-		createLSPClient
-			.mockResolvedValueOnce(primaryClient)
-			.mockResolvedValueOnce(auxiliaryClient);
-		await service.getClientsForFile(FILE);
-
-		for (let i = 0; i < 6; i += 1) {
-			const touch = service.touchFile(FILE, `slow-snapshot-`, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1400);
-			releaseSnapshot.shift()?.();
-			await vi.advanceTimersByTimeAsync(200);
-			await touch;
-		}
-
-		expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(6);
-		expect(
-			getDegradationSummary().find((g) => g.kind === "aux_wait_demoted"),
-		).toBeUndefined();
-		resetDegradationLedger();
-	});
-
-	it("keeps a published demoted auxiliary covered on a small file under a demoted root", async () => {
-		await exerciseDemotedCoverageCell({
-			filePath: OTHER_FILE,
-			content: "small-current",
-			evidence: "version",
-			demotionFilePath: FILE,
-		});
-	});
-
-	it("keeps a published demoted auxiliary covered on the heavy file", async () => {
-		await exerciseDemotedCoverageCell({
-			filePath: FILE,
-			content: "heavy-current",
-			evidence: "version",
-		});
-	});
-
-	it("keeps a version-less demoted publication covered on a small file", async () => {
-		await exerciseDemotedCoverageCell({
-			filePath: OTHER_FILE,
-			content: "small-versionless",
-			evidence: "versionless",
-			demotionFilePath: FILE,
-		});
-	});
-
-	it("keeps a version-less demoted publication covered on the heavy file", async () => {
-		await exerciseDemotedCoverageCell({
-			filePath: FILE,
-			content: "heavy-versionless",
-			evidence: "versionless",
-		});
-	});
-
-	it("marks a demoted small file with no publication as uncovered", async () => {
-		await exerciseDemotedCoverageCell({
-			filePath: OTHER_FILE,
-			content: "small-none",
-			evidence: "none",
-			demotionFilePath: FILE,
-		});
-	});
-
-	it("marks a demoted heavy file with no publication as uncovered", async () => {
-		await exerciseDemotedCoverageCell({
-			filePath: FILE,
-			content: "heavy-none",
-			evidence: "none",
-		});
-	});
-
-	it("marks an older demoted publication on a small file as uncovered", async () => {
-		await exerciseDemotedCoverageCell({
-			filePath: OTHER_FILE,
-			content: "small-older",
-			evidence: "older",
-			demotionFilePath: FILE,
-		});
-	});
-
-	it("marks an older demoted publication on the heavy file as uncovered", async () => {
-		await exerciseDemotedCoverageCell({
-			filePath: FILE,
-			content: "heavy-older",
-			evidence: "older",
-		});
-	});
-
-	it("keeps an auxiliary that answers at half budget awaited", async () => {
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const service = new LSPService();
-		const primaryClient = makeClient(0, [makeDiagnostic("primary")], {
-			serverId: "ts-primary",
-		});
-		const auxiliaryClient = makeClient(750, [makeDiagnostic("fast typos")], {
-			serverId: "typos",
-		});
-		getServersForFileWithConfig.mockReturnValue([
-			makePrimaryServer("ts-primary"),
-			makeAuxServer("typos"),
-		]);
-		createLSPClient
-			.mockResolvedValueOnce(primaryClient)
-			.mockResolvedValueOnce(auxiliaryClient);
-		await service.getClientsForFile(FILE);
-		for (let i = 0; i < 6; i += 1) {
-			const touch = service.touchFile(FILE, `fast-${i}`, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(750);
-			await touch;
-		}
-		expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(6);
-	});
-
-	it("re-promotes after five fast answers observed by the late path", async () => {
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const { getDegradationSummary, resetDegradationLedger } =
-			await import("../../../clients/degradation-ledger.js");
-		resetDegradationLedger();
-		const service = new LSPService();
-		const primaryClient = makeClient(0, [makeDiagnostic("primary")], {
-			serverId: "ts-primary",
-		});
-		const auxiliaryClient = makeClient(1470, [makeDiagnostic("typos")], {
-			serverId: "typos",
-		});
-		getServersForFileWithConfig.mockReturnValue([
-			makePrimaryServer("ts-primary"),
-			makeAuxServer("typos"),
-		]);
-		createLSPClient
-			.mockResolvedValueOnce(primaryClient)
-			.mockResolvedValueOnce(auxiliaryClient);
-		await service.getClientsForFile(FILE);
-		for (let i = 0; i < 5; i += 1) {
-			const touch = service.touchFile(FILE, `demote-${i}`, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1470);
-			await touch;
-		}
-		for (let i = 0; i < 5; i += 1) {
-			await service.observeLateAuxiliaryAnswer(FILE, "typos", 100);
-		}
-		const next = service.touchFile(FILE, "re-promoted", {
-			clientScope: "with-auxiliary",
-			auxiliaryServerIds: ["typos"],
-			collectDiagnostics: true,
-			diagnostics: "document",
-		});
-		await vi.advanceTimersByTimeAsync(1470);
-		await next;
-		expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(6);
-		expect(
-			getDegradationSummary().find(
-				(group) => group.kind === "aux_wait_repromoted",
-			)?.latestReasons[0]?.subject,
-		).toMatch(/^typos:/);
-		resetDegradationLedger();
-	});
-
-	it("keeps a slow demoted auxiliary demoted until five genuinely fast late answers", async () => {
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const service = new LSPService();
-		const primaryClient = makeClient(0, [], { serverId: "ts-primary" });
-		const auxiliaryClient = makeClient(1470, [], { serverId: "typos" });
-		getServersForFileWithConfig.mockReturnValue([
-			makePrimaryServer("ts-primary"),
-			makeAuxServer("typos"),
-		]);
-		createLSPClient
-			.mockResolvedValueOnce(primaryClient)
-			.mockResolvedValueOnce(auxiliaryClient);
-		await service.getClientsForFile(FILE);
-		for (let i = 0; i < 5; i += 1) {
-			const touch = service.touchFile(FILE, `slow-${i}`, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1470);
-			await touch;
-		}
-		for (let i = 0; i < 5; i += 1) {
-			await service.observeLateAuxiliaryAnswer(FILE, "typos", 1400);
-		}
-		const stillDemoted = service.touchFile(FILE, "still-demoted", {
-			clientScope: "with-auxiliary",
-			auxiliaryServerIds: ["typos"],
-			collectDiagnostics: true,
-			diagnostics: "document",
-		});
-		await vi.advanceTimersByTimeAsync(1470);
-		await stillDemoted;
-		expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(5);
-	});
-
-	it("scopes demotion by the auxiliary server root", async () => {
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const service = new LSPService();
-		const primaryA = makeClient(0, [], {
-			serverId: "ts-primary",
-			root: "C:/a",
-		});
-		const auxA = makeClient(1470, [], { serverId: "typos", root: "C:/a" });
-		const fileA = "C:/a/main.ts";
-		let root = "C:/a";
-		getServersForFileWithConfig.mockImplementation(() => [
-			makePrimaryServer("ts-primary", ".ts"),
-			makeAuxServer("typos", ".ts", root),
-		]);
-		createLSPClient.mockResolvedValueOnce(primaryA).mockResolvedValueOnce(auxA);
-		await service.getClientsForFile(fileA);
-		for (let i = 0; i < 5; i += 1) {
-			const touch = service.touchFile(fileA, `root-a-${i}`, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1470);
-			await touch;
-		}
-		root = "C:/b";
-		for (let i = 0; i < 5; i += 1) {
-			await service.observeLateAuxiliaryAnswer(fileA, "typos", 100);
-		}
-		root = "C:/a";
-		const touchB = service.touchFile(fileA, "root-a-still-demoted", {
-			clientScope: "with-auxiliary",
-			auxiliaryServerIds: ["typos"],
-			collectDiagnostics: true,
-			diagnostics: "document",
-		});
-		await vi.advanceTimersByTimeAsync(1470);
-		await touchB;
-		expect(auxA.waitForDiagnostics).toHaveBeenCalledTimes(5);
-	});
-
-	it("resets pressure after an under-budget answer before the sixth dispatch", async () => {
-		// #2810 S1 (three rounds on this axis): the reset threshold is the
-		// DEMOTION ratio (90% of budget), not the re-promotion ratio (50%). The
-		// original control answered at exactly 750ms = 50% of the 1500ms budget,
-		// so it was true under both readings and could not tell them apart —
-		// AGENTS.md documented "below 50% resets" while the code reset below 90%.
-		// 1200ms = 80% sits in the band that separates them.
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const service = new LSPService();
-		const primaryClient = makeClient(0, [makeDiagnostic("primary")], {
-			serverId: "ts-primary",
-		});
-		const auxiliaryClient = makeClient(1470, [makeDiagnostic("typos")], {
-			serverId: "typos",
-			delays: [1470, 1470, 1470, 1470, 1200, 1470, 1470],
-		});
-		getServersForFileWithConfig.mockReturnValue([
-			makePrimaryServer("ts-primary"),
-			makeAuxServer("typos"),
-		]);
-		createLSPClient
-			.mockResolvedValueOnce(primaryClient)
-			.mockResolvedValueOnce(auxiliaryClient);
-		await service.getClientsForFile(FILE);
-		for (let i = 0; i < 7; i += 1) {
-			const touch = service.touchFile(FILE, `mixed-${i}`, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(i === 4 ? 1200 : 1470);
-			await touch;
-		}
-		expect(auxiliaryClient.waitForDiagnostics).toHaveBeenCalledTimes(7);
-	});
-
-	it("promises late delivery for a demoted auxiliary instead of reporting it silent", async () => {
-		// #2810 round-4 F1. Round 3 bound the touch's "findings arrive late" set
-		// to the #1459 resync deferrals — the one set `pending-aux-coverage.ts`
-		// says is NEVER marked collect-later — and dropped the DEMOTED server,
-		// which IS marked, out of it. The user-visible result was "typos silent —
-		// diagnostics are incomplete" on every edit for a scanner whose findings
-		// the turn-end drain does deliver.
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const { clearPendingAuxiliaryCoverage, drainPendingAuxiliaryCoverage } =
-			await import("../../../clients/lsp/pending-aux-coverage.js");
-		const service = new LSPService();
-		const primaryClient = makeClient(0, [makeDiagnostic("primary")], {
-			serverId: "ts-primary",
-		});
-		const auxiliaryClient = makeClient(1470, [makeDiagnostic("typos")], {
-			serverId: "typos",
-		});
-		getServersForFileWithConfig.mockReturnValue([
-			makePrimaryServer("ts-primary"),
-			makeAuxServer("typos"),
-		]);
-		createLSPClient
-			.mockResolvedValueOnce(primaryClient)
-			.mockResolvedValueOnce(auxiliaryClient);
-		await service.getClientsForFile(FILE);
-		for (let i = 0; i < 5; i += 1) {
-			const touch = service.touchFile(FILE, `pressure-${i}`, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1500);
-			await touch;
-		}
-		const sixth = service.touchFile(FILE, "after-demotion", {
-			clientScope: "with-auxiliary",
-			auxiliaryServerIds: ["typos"],
-			collectDiagnostics: true,
-			diagnostics: "document",
-		});
-		await vi.advanceTimersByTimeAsync(1500);
-		const result = await sixth;
-		expect(
-			lastAuxOutcome(
-				logLatency.mock.calls.map(([row]) => row),
-				"typos",
-				"main.ts",
-			),
-		).toBe("demoted");
-		expect(result?.deferredServerIds).toEqual(["typos"]);
-		expect(result?.unconfirmedServerIds).toContain("typos");
-		// Observability: the promise is joinable to the pending pair that has to
-		// honour it, on the same `lsp_touch_file` row that carries the gap.
-		const touchRow = logLatency.mock.calls
-			.map(([row]) => row)
-			.filter((row: { phase?: string }) => row.phase === "lsp_touch_file")
-			.at(-1);
-		expect(touchRow?.metadata?.lateDeliveryServerIds).toEqual(["typos"]);
-		expect(touchRow?.metadata?.auxUnconfirmedServerIds).toEqual(["typos"]);
-		expect(
-			drainPendingAuxiliaryCoverage()
-				.filter((pair) => pair.filePath === FILE)
-				.map((pair) => pair.serverId),
-		).toEqual(["typos"]);
-		clearPendingAuxiliaryCoverage(FILE, "typos");
-	});
+	}, 20000);
 
 	it("never promises late delivery for a resync-deferred auxiliary", async () => {
 		// #2810 round-4 F1, the other direction: a #1459-deferred scanner never
@@ -1303,77 +757,6 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 		}
 	});
 
-	it("keeps a demoted auxiliary unmarked and unpromised when the resync gate defers it", async () => {
-		// #2810 round-4 F3 (mutation E, green for three rounds): the demoted
-		// early return must still classify a #1459 deferral as `deferred`, or a
-		// scanner that never received these bytes is marked collect-later and the
-		// turn-end drain replays its PREVIOUS revision's cache.
-		process.env.PI_LENS_LSP_NOTIFY_BUDGET_MS = "100";
-		try {
-			const { LSPService } = await import("../../../clients/lsp/index.js");
-			const { drainPendingAuxiliaryCoverage } =
-				await import("../../../clients/lsp/pending-aux-coverage.js");
-			const service = new LSPService();
-			const aux = makeWedgeableAux(1470, [makeDiagnostic("typos")]);
-			getServersForFileWithConfig.mockReturnValue([
-				makePrimaryServer("ts-primary"),
-				makeAuxServer("typos"),
-			]);
-			createLSPClient.mockImplementation(
-				async (options: { serverId?: string }) =>
-					options?.serverId === "typos"
-						? aux.client
-						: makeClient(0, [makeDiagnostic("primary")], {
-								serverId: "ts-primary",
-							}),
-			);
-			await service.getClientsForFile(FILE);
-			for (let i = 0; i < 5; i += 1) {
-				const touch = service.touchFile(FILE, `pressure-${i}`, {
-					clientScope: "with-auxiliary",
-					auxiliaryServerIds: ["typos"],
-					collectDiagnostics: true,
-					diagnostics: "document",
-				});
-				await vi.advanceTimersByTimeAsync(1500);
-				await touch;
-			}
-			drainPendingAuxiliaryCoverage();
-			aux.wedgeOn(OTHER_FILE);
-			const wedging = service.touchFile(OTHER_FILE, "wedge", {
-				clientScope: "all",
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1);
-			const demotedAndDeferred = service.touchFile(FILE, "deferred-content", {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(20_000);
-			aux.release();
-			await vi.advanceTimersByTimeAsync(20_000);
-			const [, result] = await Promise.all([wedging, demotedAndDeferred]);
-			expect(
-				lastAuxOutcome(
-					logLatency.mock.calls.map(([row]) => row),
-					"typos",
-					"main.ts",
-				),
-			).toBe("deferred");
-			expect(result?.deferredServerIds).toBeUndefined();
-			expect(
-				drainPendingAuxiliaryCoverage().filter(
-					(pair) => pair.filePath === FILE && pair.serverId === "typos",
-				),
-			).toEqual([]);
-		} finally {
-			delete process.env.PI_LENS_LSP_NOTIFY_BUDGET_MS;
-		}
-	});
-
 	it("PROBE-CUTOFF-STAMP keeps an advanced unbound cutoff auxiliary partial", async () => {
 		process.env.PI_LENS_AUX_GRACE_MS = "2000";
 		const { LSPService } = await import("../../../clients/lsp/index.js");
@@ -1417,97 +800,6 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 		).toBe("cut_off");
 		expect(result?.confirmation).toBe("partial");
 		expect(result?.unconfirmedServerIds).toEqual(["opengrep"]);
-	});
-
-	it("neither counts nor resets the pressure streak on a resync deferral", async () => {
-		// #2810 round-4 F2 (mutation H, green for two rounds): a deferred
-		// placeholder's ~0ms wait must not reach `noteAuxiliaryWait`. Without the
-		// guard it takes the under-ratio branch and DELETES the streak, so an
-		// auxiliary whose fan-out gate defers it every few dispatches — the #1459
-		// case, the busiest scanner there is — can never accumulate five
-		// consecutive pressure waits and adaptive demotion never fires for it.
-		process.env.PI_LENS_LSP_NOTIFY_BUDGET_MS = "100";
-		try {
-			const { LSPService } = await import("../../../clients/lsp/index.js");
-			const { drainPendingAuxiliaryCoverage } =
-				await import("../../../clients/lsp/pending-aux-coverage.js");
-			const service = new LSPService();
-			const aux = makeWedgeableAux(1470, [makeDiagnostic("typos")]);
-			getServersForFileWithConfig.mockReturnValue([
-				makePrimaryServer("ts-primary"),
-				makeAuxServer("typos"),
-			]);
-			createLSPClient.mockImplementation(
-				async (options: { serverId?: string }) =>
-					options?.serverId === "typos"
-						? aux.client
-						: makeClient(0, [makeDiagnostic("primary")], {
-								serverId: "ts-primary",
-							}),
-			);
-			await service.getClientsForFile(FILE);
-			// Four consecutive at-budget answers: pressure 4/5.
-			for (let i = 0; i < 4; i += 1) {
-				const touch = service.touchFile(FILE, `pressure-${i}`, {
-					clientScope: "with-auxiliary",
-					auxiliaryServerIds: ["typos"],
-					collectDiagnostics: true,
-					diagnostics: "document",
-				});
-				await vi.advanceTimersByTimeAsync(1500);
-				await touch;
-			}
-			expect(aux.waitsOn(FILE)).toBe(4);
-			// A genuine #1459 deferral in the middle of the sequence.
-			aux.wedgeOn(OTHER_FILE);
-			const wedging = service.touchFile(OTHER_FILE, "wedge", {
-				clientScope: "all",
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1);
-			const deferred = service.touchFile(FILE, "deferred-content", {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(20_000);
-			aux.release();
-			await vi.advanceTimersByTimeAsync(20_000);
-			await Promise.all([wedging, deferred]);
-			expect(aux.waitsOn(FILE)).toBe(4);
-			// The fifth qualifying wait completes the streak…
-			const fifth = service.touchFile(FILE, "pressure-4", {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1500);
-			await fifth;
-			expect(aux.waitsOn(FILE)).toBe(5);
-			// …so the NEXT dispatch is demoted, not awaited.
-			const sixth = service.touchFile(FILE, "after-demotion", {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
-				collectDiagnostics: true,
-				diagnostics: "document",
-			});
-			await vi.advanceTimersByTimeAsync(1500);
-			await sixth;
-			expect(aux.waitsOn(FILE)).toBe(5);
-			expect(
-				lastAuxOutcome(
-					logLatency.mock.calls.map(([row]) => row),
-					"typos",
-					"main.ts",
-				),
-			).toBe("demoted");
-			drainPendingAuxiliaryCoverage();
-		} finally {
-			delete process.env.PI_LENS_LSP_NOTIFY_BUDGET_MS;
-		}
 	});
 
 	it("gives an auxiliary its declared budget up to the global ceiling", async () => {
@@ -2344,7 +1636,7 @@ describe("#1470 — cut-off auxiliary honesty", () => {
 		expect(result?.confirmation).toBe("partial");
 		expect(result?.unconfirmedServerIds).toEqual(["opengrep"]);
 		// #2810: a cut-off scanner is marked collect-later, so the touch promises
-		// late delivery for it — the same partition the demoted case joins, and
+		// late delivery for it — the same deferred partition, and
 		// the reason the runner reports `deferred` rather than `skipped`.
 		expect(result?.deferredServerIds).toEqual(["opengrep"]);
 		// NARROWED, not collapsed — the primary answered, so the touch is not
@@ -3519,7 +2811,7 @@ describe("R8 — aux grace: ast-grep napi/aux-grace mark ordering (#2324 R2-A)",
  * previous revision pose as coverage of this one. Rewriting either row as the
  * stamp union flips its `publishedThisContent` to true and reds its test.
  */
-describe("#2914 — non-demoted aux rows stay binding-only", () => {
+describe("#2914 — aux rows stay binding-only", () => {
 	beforeEach(async () => {
 		vi.useFakeTimers();
 		vi.resetModules();

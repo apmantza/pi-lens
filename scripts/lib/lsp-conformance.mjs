@@ -129,15 +129,15 @@ export function setConformanceIdleEvictEnv(perServerMs, env = process.env) {
  * a bare didSave (SAVE_CHANGES_ANSWER); with clean text, the `burst`, the
  * seed as `older` and the clean text as `newer` in one tick
  * (STALE_AFTER_BURST); and `saveOrderVersion`, the last text again as a
- * ranged change from the clean text with a didSave in the same tick
+ * ranged change from the burst's sent text with a didSave in the same tick
  * (SAVE_AFTER_CHANGE_ORDER). Without clean text no two contents can be told
  * apart, so the last two are not sent; one more change back to the seed
  * (`confirmVersion`) follows the save instead, so an answer after it can
  * confirm a silent save.
  *
- * @param {{ seed: string, clean?: string, edit: string }} texts
+ * @param {{ seed: string, clean?: string, edit: string, burstText?: string }} texts
  */
-export function probeSequence({ seed, clean, edit }) {
+export function probeSequence({ seed, clean, edit, burstText }) {
 	if (clean === undefined)
 		return {
 			texts: [seed, `${seed}${edit}`],
@@ -149,7 +149,7 @@ export function probeSequence({ seed, clean, edit }) {
 		cleanVersion: 2,
 		cleanAgainVersion: 3,
 		resendVersion: 5,
-		burst: { older: 6, newer: 7 },
+		burst: { older: 6, newer: 7, text: burstText ?? clean },
 		saveOrderVersion: 8,
 	};
 }
@@ -168,6 +168,101 @@ export function wholeRange(text) {
 		start: { line: 0, character: 0 },
 		end: { line: lines.length - 1, character: lines.at(-1).length },
 	};
+}
+
+/**
+ * The conformance probe plan for one fixture row: the sequence fields the
+ * classifiers read, the pre-spawn watched-control write, and the sends the
+ * driver makes. A fixture may carry a separate `kit.conformanceCleanText`
+ * (e.g. gleam) for the burst's newer text only, so the clean-only steps
+ * (cleanVersion, cleanAgainVersion, MIDWRITE_RECOVERY) keep the genuinely
+ * clean `kit.cleanText`. `kit.rangedChanges` turns each didChange on an
+ * incremental server into a ranged whole-document change.
+ */
+export function probeSequenceForFixture(
+	fx,
+	{ seed, edit, controlFile, incremental = false },
+) {
+	const watchedControl = watchedControlSpec(fx, {
+		controlFile,
+		fallbackText: seed,
+	});
+	const sequence = probeSequence({
+		seed,
+		clean: fx?.kit?.cleanText,
+		edit,
+		burstText: fx?.kit?.conformanceCleanText,
+	});
+	const ranged = fx?.kit?.rangedChanges === true;
+	let currentText = sequence.texts[0];
+	const sends = sendPlan(sequence).map((step) => {
+		if (step.method !== "textDocument/didChange") return step;
+		const change = probeChangeRange({
+			incremental,
+			ranged,
+			currentText,
+			range: step.range,
+		});
+		const { range: _explicit, ...rest } = step;
+		currentText = step.text;
+		return change ? { ...rest, range: change } : rest;
+	});
+	return {
+		...sequence,
+		watchedControl,
+		preload: watchedControl.preloaded
+			? { file: watchedControl.file, text: watchedControl.text }
+			: undefined,
+		sends,
+	};
+}
+
+/**
+ * The fresh control document for WATCHED_FILES_NOTICE. A fixture that names
+ * `kit.watchedControlText` has that text written before the server starts, so
+ * the control open is a known project document rather than a brand-new file
+ * the server never indexes.
+ */
+export function watchedControlSpec(fx, { controlFile, fallbackText }) {
+	const preloadedText = fx?.kit?.watchedControlText;
+	return {
+		file: controlFile,
+		text:
+			typeof preloadedText === "string" && preloadedText.length > 0
+				? preloadedText
+				: fallbackText,
+		preloaded: typeof preloadedText === "string" && preloadedText.length > 0,
+	};
+}
+
+/**
+ * The range for a didChange on an incremental-sync server whose fixture opts
+ * into ranged full-document changes (`kit.rangedChanges`). Servers that
+ * otherwise ignore a full-text contentChanges entry on incremental sync (ruby,
+ * elixir) then receive a spec-shaped replacement range; all other servers keep
+ * the existing full-text change shape. An explicit step range always wins.
+ */
+export function probeChangeRange({ incremental, ranged, currentText, range }) {
+	if (range) return range;
+	return incremental && ranged ? wholeRange(currentText) : undefined;
+}
+
+/**
+ * Writes a fixture's pre-spawn preload files and then starts its server, so
+ * a preloaded watched-control document exists when client startup begins.
+ */
+export function startFixtureWithPreload(plan, { writeFile, start }) {
+	if (plan.preload) writeFile(plan.preload.file, plan.preload.text);
+	return start();
+}
+
+/**
+ * Writes the watched-control document after the watched-files step for a
+ * fixture that did not preload it before spawn.
+ */
+export function writeWatchedControlIfNeeded(watchedControl, writeFile) {
+	if (!watchedControl.preloaded)
+		writeFile(watchedControl.file, watchedControl.text);
 }
 
 /** Diagnostic starts kept per publish. */
@@ -2069,9 +2164,10 @@ export function classifySaveChangesAnswer(
 /**
  * SAVE_AFTER_CHANGE_ORDER (#6279 slice 2): a server handles a didSave after
  * every didChange sent ahead of it. The driver sends the last text as a
- * ranged change from the clean text (`wholeRange`) and a didSave in the same
- * tick (`saveOrderVersion`), only to an incremental server: a server that
- * handles the save first applies the range to the saved text a second time
+ * ranged change from the burst's sent text (`wholeRange`) and a didSave in
+ * the same tick (`saveOrderVersion`), only to an incremental server: a
+ * server that handles the save first applies the range to the saved text a
+ * second time
  * (#6218, fsautocomplete 0.87.0), so its answer is not the one the same text
  * got as the seed-again change.
  *
@@ -6174,14 +6270,14 @@ export function clientRuleCells(rules, input) {
  * `burst`, the seed (`older`) and the clean text (`newer`) with no pause
  * between, the newer one flagged `symbols` (the driver asks for document
  * symbols right after it, where the server provides them); and with a
- * `saveOrderVersion`, the last text as a ranged change over the whole clean
- * text with a didSave in the same tick (`saveAfter`), flagged `incremental`
- * (the driver sends it only to a server with incremental sync). Without a
- * burst, a `confirmVersion` change back to the seed follows the save.
+ * `saveOrderVersion`, the last text as a ranged change over the whole text
+ * the burst sent with a didSave in the same tick (`saveAfter`), flagged
+ * `incremental` (the driver sends it only to a server with incremental sync).
+ * Without a burst, a `confirmVersion` change back to the seed follows the save.
  *
  * @param {{ texts: string[], resendVersion: number,
- *   burst?: { older: number, newer: number }, saveOrderVersion?: number,
- *   confirmVersion?: number }} sequence
+ *   burst?: { older: number, newer: number, text?: string },
+ *   saveOrderVersion?: number, confirmVersion?: number }} sequence
  */
 export function sendPlan({
 	texts,
@@ -6191,6 +6287,7 @@ export function sendPlan({
 	confirmVersion,
 }) {
 	const last = texts.length - 1;
+	const burstText = burst?.text ?? texts[1];
 	const change = "textDocument/didChange";
 	const plan = [
 		...texts.map((text, i) => ({
@@ -6229,7 +6326,7 @@ export function sendPlan({
 			{
 				method: change,
 				version: burst.newer,
-				text: texts[1],
+				text: burstText,
 				symbols: true,
 				after: ["wait"],
 			},
@@ -6239,7 +6336,7 @@ export function sendPlan({
 			method: change,
 			version: saveOrderVersion,
 			text: texts[last],
-			range: wholeRange(texts[1]),
+			range: wholeRange(burstText),
 			incremental: true,
 			saveAfter: true,
 			after: ["wait"],

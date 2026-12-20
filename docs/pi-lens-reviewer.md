@@ -63,9 +63,9 @@ writes at most 8 rows (`{id, attack, expectedVulnerableIf, probeSketch}`) to
 `BLIND_ATTACKS_<pr>.json`. In step 4, probe every `BA*` row through the production
 path and quote the output in `REVIEW.md`. Before step 6 copies to
 `FINDINGS_<pr>.blind.json`, add one `FINDINGS_<pr>.json` row per id with
-`source: "blind-adversarial"`, `status: "confirmed"|"refuted"`, and `matched`
-naming `"reviewer"` if the diff pass found it too. Refuted rows block nothing;
-confirmed rows route by severity. Retire the pass if three triggered PRs in a row
+`source: "blind-adversarial"`, `status: "confirmed"|"refuted"|"hypothesis"`, and `matched`
+naming `"reviewer"` if the diff pass found it too. Refuted and hypothesis rows
+block nothing; confirmed rows route by severity. Retire the pass if three triggered PRs in a row
 produce zero confirmed rows with `matched: []`.
 
 1. Merge state first: `gh pr view <N> --json mergeable,mergeStateStatus`, or
@@ -463,11 +463,24 @@ the reproduction command or probe output, expected and observed behaviour, the
 root cause, cost, and a concrete remedy, and whether it is an
 issue-acceptance or a repository-standard finding. Severity requires a
 reproduced failure; a high-severity hypothesis without a failure scenario is
-at most medium. A remedy that adds mechanism for an unreproduced race or edge
-case is filed as a hypothesis with its trigger path and cost, for the
-maintainer to decide, not prescribed to the fixer (principles §1, speculative
+at most medium, and a finding whose worst outcome is a fail-safe answer
+(unavailable, held, no signal) is at most LOW. Mark a finding `confirmed` only
+when its probe enters through a production caller. A hand-ordered
+interleaving, a stubbed timer that forces the order, or an input the real
+producer cannot emit makes it `hypothesis` (#6405 B10, B11). Record a
+hypothesis on the tracking issue with its trigger path and cost; it never
+routes a fix round and never blocks land. A remedy that adds mechanism for an
+unreproduced race or edge case stays a hypothesis for the maintainer to
+decide. Never prescribe it to the fixer (principles §1, speculative
 robustness).
 
+From the second verify round on, only a regression in the lines the last round
+changed, a CI red, or an unfixed earlier finding blocks. The reviewer files a
+new finding on untouched code, or records it as a hypothesis.
+
+- **Verdict checks rest on structured input.** A check that decides a verdict
+  follows `docs/engineering-principles.md` §1 "A verdict never rests on a regex
+  over open input" (#6405 B14, #6399, #6402).
 - **New census and ratchet findings.** A new fail-closed census or ratchet
   needs fire data or a named recurrence before it is written. Once a NEW
   census has not caught a real regression, a new spelling that escapes it is an
@@ -516,7 +529,7 @@ never commit it. The orchestrator's validator reads it before routing the
 round. Shape:
 
 ```json
-{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|blind-adversarial|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted"}]}
+{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|blind-adversarial|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted|hypothesis"}]}
 ```
 
 Write one entry per finding, with the same ids as the prose. `remedy: null`
@@ -534,9 +547,10 @@ added from a bot finding. The names stand for the GitHub logins
 order. PR-Synopsis and SonarCloud are not sources: they stay unread until
 step 6, and their rows are never scored. Every row with a `source` carries `matched`, the
 other sources that found the same defect (`[]` when none). Every bot row also
-carries `status`, `confirmed` or `refuted` by your probe. A refuted row still
-gets a row, so the comparison counts it, but it routes nothing and blocks
-nothing. After step 6, fill in only `FINDINGS_<pr>.json`; the scoreboard reads
+carries `status`, `confirmed`, `refuted`, or `hypothesis` by your probe; only a
+production-caller probe marks `confirmed`. A refuted or hypothesis row still
+appears in the file, so the comparison counts it, but it routes nothing and
+blocks nothing. After step 6, fill in only `FINDINGS_<pr>.json`; the scoreboard reads
 the blind copy for what you found blind.
 The prose report stays the record a human reads;
 the JSON is what routing reads, so the two must agree. This exists because

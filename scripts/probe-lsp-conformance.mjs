@@ -86,22 +86,23 @@ import {
 	MATRIX_SCHEMA,
 	probePosition,
 	probeRequestWindowMs,
-	probeSequence,
+	probeSequenceForFixture,
 	resultShapeProbePlan,
 	renderSummary,
 	runGracefulShutdown,
 	saveKind,
-	sendPlan,
 	serverFlags,
 	setConformanceIdleEvictEnv,
 	serverRuleRows,
 	settleWithin,
 	splitRules,
+	startFixtureWithPreload,
 	syncKind,
 	tallyCells,
 	trackConnectionRequests,
 	visitFixtures,
 	watchedControlWindowMs,
+	writeWatchedControlIfNeeded,
 	wireRow,
 } from "./lib/lsp-conformance.mjs";
 import {
@@ -486,17 +487,31 @@ async function probeFixture(fx, entry, bound) {
 				return;
 			}
 		}
+		const seedText = fs.readFileSync(absFile, "utf8");
+		const dir = path.dirname(absFile);
+		const base = path.basename(absFile);
+		const controlFile = path.join(dir, `watched-control-${base}`);
+		const editText = `\n${commentFor(fx.file)} conformance probe edit\n`;
+		const probePlan = probeSequenceForFixture(fx, {
+			seed: seedText,
+			edit: editText,
+			controlFile,
+		});
 		bound.checkpoint();
-		const spawned = fx.auxiliaryServerIds?.length
-			? (
-					await lsp.getAuxiliaryClientsForFile(
-						absFile,
-						new Set([entry.serverId]),
-						undefined,
-						CLIENT_WAIT_MS,
-					)
-				).find((s) => s.info.id === entry.serverId)
-			: await lsp.getClientForFile(absFile, CLIENT_WAIT_MS);
+		const spawned = await startFixtureWithPreload(probePlan, {
+			writeFile: (file, text) => fs.writeFileSync(file, text),
+			start: async () =>
+				fx.auxiliaryServerIds?.length
+					? (
+							await lsp.getAuxiliaryClientsForFile(
+								absFile,
+								new Set([entry.serverId]),
+								undefined,
+								CLIENT_WAIT_MS,
+							)
+						).find((s) => s.info.id === entry.serverId)
+					: await lsp.getClientForFile(absFile, CLIENT_WAIT_MS),
+		});
 		client = spawned?.client;
 		entry.client = client;
 		bound.checkpoint();
@@ -509,11 +524,6 @@ async function probeFixture(fx, entry, bound) {
 		}
 		const uri = pathToFileURL(absFile).href;
 		const languageId = getLanguageId(absFile) ?? fx.lang;
-		const sequence = probeSequence({
-			seed: fs.readFileSync(absFile, "utf8"),
-			clean: fx.kit?.cleanText,
-			edit: `\n${commentFor(fx.file)} conformance probe edit\n`,
-		});
 		const { connection } = client;
 		const rawNotify = connection.sendNotification.bind(connection);
 		const trackSend = (method, run) => {
@@ -574,6 +584,13 @@ async function probeFixture(fx, entry, bound) {
 			}),
 		});
 		const incremental = syncKind(declared) === "incremental";
+		const sequence = probeSequenceForFixture(fx, {
+			seed: seedText,
+			edit: editText,
+			controlFile,
+			incremental,
+		});
+		const { watchedControl } = sequence;
 		const save = (text) =>
 			connection.sendNotification("textDocument/didSave", {
 				textDocument: { uri },
@@ -581,7 +598,7 @@ async function probeFixture(fx, entry, bound) {
 					? { text }
 					: {}),
 			});
-		const plan = sendPlan(sequence);
+		const plan = sequence.sends;
 		for (const step of plan) {
 			const { method, version, text, range, after } = step;
 			const pullAfterStep = step.pullsAfter !== false;
@@ -823,8 +840,6 @@ async function probeFixture(fx, entry, bound) {
 			textDocument: { uri },
 		});
 		bound.checkpoint();
-		const dir = path.dirname(absFile);
-		const base = path.basename(absFile);
 		// #6279 slice 3, WATCHED_FILES_NOTICE: a server that registered a
 		// watcher, or that carries a flag naming the rule, gets a Created
 		// event for a new unopened document, its open, and after a settle a
@@ -874,15 +889,16 @@ async function probeFixture(fx, entry, bound) {
 			// second fresh post-start document with no Created watched-files
 			// notice to separate a server that ignores Created from one that
 			// stays silent on any newly created document.
-			const controlFile = path.join(dir, `watched-control-${base}`);
-			const controlUri = pathToFileURL(controlFile).href;
-			fs.writeFileSync(controlFile, seedText);
+			const controlUri = pathToFileURL(watchedControl.file).href;
+			writeWatchedControlIfNeeded(watchedControl, (file, text) =>
+				fs.writeFileSync(file, text),
+			);
 			await connection.sendNotification("textDocument/didOpen", {
 				textDocument: {
 					uri: controlUri,
 					languageId,
 					version: 1,
-					text: seedText,
+					text: watchedControl.text,
 				},
 			});
 			// #6279 R3-2: the control runs at least the watched document's real
