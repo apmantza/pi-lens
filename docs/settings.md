@@ -46,8 +46,10 @@ For a single toggle, highest priority first:
 2. **CLI flag**.
 3. **Nearest project `.pi-lens.json`** that defines the key — for the
    project-scoped keys only: the three mutation controls (`format.enabled`,
-   `autofix.enabled`, `actionableWarnings.autoFix.enabled`) and the per-tool
-   switches `tools.<name>.enabled` (`tools.lazy` itself stays global-only). In a
+   `autofix.enabled`, `actionableWarnings.autoFix.enabled`), the per-tool
+   switches `tools.<name>.enabled` (`tools.lazy` itself stays global-only),
+   and the auxiliary kill switches (`opengrep.enabled`, `astGrep.enabled`,
+   `zizmor.enabled`, `typos.enabled`). In a
    monorepo the closest config to the edited file wins for the three mutation
    controls. The per-tool switches are read once per session from the
    repository's `.pi-lens.json` files at your working directory, up to the git
@@ -81,10 +83,10 @@ column is the effective behavior when nothing is set.
 | `--no-delta` | `delta.enabled` | global | delta mode **on** (new diagnostics only) |
 | `--lens-guard` | `guard.enabled` | global | **off** |
 | `--lens-checkout-guard` | `guard.sharedCheckout` | global | **off** |
-| `--no-opengrep` | `opengrep.enabled` | global | Opengrep scanner **on** |
-| `--no-ast-grep` | `astGrep.enabled` | global | ast-grep auxiliary server **on** |
-| `--no-zizmor` | `zizmor.enabled` | global | zizmor auxiliary server **on** |
-| `--no-typos` | `typos.enabled` | global | typos auxiliary server **on** |
+| `--no-opengrep` | `opengrep.enabled` | project | Opengrep scanner **on** |
+| `--no-ast-grep` | `astGrep.enabled` | project | ast-grep auxiliary server **on** |
+| `--no-zizmor` | `zizmor.enabled` | project | zizmor auxiliary server **on** |
+| `--no-typos` | `typos.enabled` | project | typos auxiliary server **on** |
 | `--lens-spotbugs` | `spotbugs.enabled` | global | SpotBugs **off** |
 | `--no-read-guard` | `readGuard.enabled` | global | read-before-edit monitor **on** |
 | `--no-read-expansion` | `readGuard.expandReads` | global | read widening **on** (guard stays active when disabled) |
@@ -233,6 +235,8 @@ A project file honors **only**:
 
 - the three mutation controls — `format.enabled`, `autofix.enabled`,
   `actionableWarnings.autoFix.enabled`;
+- the auxiliary kill switches — `opengrep.enabled`, `astGrep.enabled`,
+  `zizmor.enabled`, `typos.enabled`;
 - `ignore`, `rules`, `maxProjectFiles`, `reviewGraph`, `trivy`, and `helm`;
 - `opaqueScan.nonWriterTools`, honored only when the host trusts the project.
 

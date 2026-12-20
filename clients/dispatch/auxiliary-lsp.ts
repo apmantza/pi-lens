@@ -25,6 +25,7 @@ import type { FileRole } from "../file-role.js";
 import { findLocalOpengrepConfig } from "../opengrep-config.js";
 import { findLocalTyposConfig } from "../typos-config.js";
 import { findLocalZizmorConfig } from "../zizmor-config.js";
+import { isServerDisabled } from "../lsp/config.js";
 import { classifyDefect } from "./diagnostic-taxonomy.js";
 import {
 	isRuleIgnoredForPath,
@@ -326,10 +327,13 @@ export function enabledAuxiliaryLspServerIds(getFlag: GetFlag): string[] {
  */
 export function configDisabledAuxiliaryLspServerIds(
 	getFlag: GetFlag,
+	filePath?: string,
 ): ReadonlySet<string> {
 	return new Set(
 		AUXILIARY_LSP_PROFILES.flatMap((p) =>
-			p.enabledByDefault && !isEnabledByConfiguration(p, getFlag)
+			p.enabledByDefault &&
+			(!isEnabledByConfiguration(p, getFlag) ||
+				(filePath !== undefined && isServerDisabled(p.serverId, filePath)))
 				? [p.serverId]
 				: [],
 		),
@@ -361,9 +365,12 @@ export function enabledOptInAuxiliaryLspServerIds(
  * answer for `lsp_diagnostics` and the `lens_diagnostics` mode=full sweep, so
  * the two never name different sets.
  */
-export function auxiliaryServersNotRun(getFlag: GetFlag): ReadonlySet<string> {
+export function auxiliaryServersNotRun(
+	getFlag: GetFlag,
+	filePath?: string,
+): ReadonlySet<string> {
 	return new Set([
-		...configDisabledAuxiliaryLspServerIds(getFlag),
+		...configDisabledAuxiliaryLspServerIds(getFlag, filePath),
 		...enabledOptInAuxiliaryLspServerIds(getFlag),
 	]);
 }

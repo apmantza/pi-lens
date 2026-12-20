@@ -976,8 +976,9 @@ export function createLensDiagnosticsTool(
 					// (`--no-ast-grep`, `astGrep.enabled=false`) unstarted, as the
 					// `source=lsp` probe does; #5287: and an opt-in one they turned on.
 					...(getFlag && {
-						excludeServerIds: auxiliaryServersNotRun((name) =>
-							getFlag(name, cwd),
+						excludeServerIds: auxiliaryServersNotRun(
+							(name) => getFlag(name, cwd),
+							cwd,
 						),
 					}),
 				});

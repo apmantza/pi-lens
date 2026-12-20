@@ -309,7 +309,10 @@ const lspRunner: RunnerDefinition = {
 			const answer = attached?.available
 				? dropExcludedServers(
 						attached.response,
-						configDisabledAuxiliaryLspServerIds((f) => ctx.pi.getFlag(f)),
+						configDisabledAuxiliaryLspServerIds(
+							(f) => ctx.pi.getFlag(f),
+							ctx.filePath,
+						),
 					)
 				: undefined;
 			const touched = answer

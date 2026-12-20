@@ -22,6 +22,7 @@ import {
 	type WorkspaceDiagnosticsCacheContext,
 } from "../clients/lsp/workspace-diagnostics-cache.js";
 import {
+	auxiliaryServerAppliesToFile,
 	getServersForFileWithConfig,
 	primaryServerId,
 	resolveLspCwdForFile,
@@ -660,7 +661,7 @@ export function createLspDiagnosticsTool(
 			// operator switched off, and an opt-in one they turned on (the all-server
 			// door never starts it), so the report names both as not run.
 			const excludeServerIds = getFlag
-				? auxiliaryServersNotRun((name) => getFlag(name, cwd))
+				? auxiliaryServersNotRun((name) => getFlag(name, cwd), cwd)
 				: undefined;
 
 			const lspService = getService();
@@ -2440,9 +2441,9 @@ async function runFileDiagnostics(
 	// primary-only check never asks an auxiliary, so it keeps the plain line.
 	const notRunServerIds =
 		serverScope === "all" && excludeServerIds && excludeServerIds.size > 0
-			? getServersForFileWithConfig(absPath).flatMap((server) =>
-					excludeServerIds.has(server.id) ? [server.id] : [],
-				)
+			? [...excludeServerIds]
+					.filter((id) => auxiliaryServerAppliesToFile(id, absPath))
+					.sort()
 			: [];
 	// #4956 F2: an enabled opt-in server is not "switched off"; the all-server
 	// door simply does not start it (its findings arrive with edits).

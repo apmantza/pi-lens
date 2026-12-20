@@ -187,7 +187,7 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 		configKey: "opengrep.enabled",
 		negated: true,
 		default: false,
-		scope: "global",
+		scope: "project",
 	},
 	{
 		name: "no-ast-grep",
@@ -196,7 +196,7 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 		configKey: "astGrep.enabled",
 		negated: true,
 		default: false,
-		scope: "global",
+		scope: "project",
 	},
 	{
 		name: "no-zizmor",
@@ -205,7 +205,7 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 		configKey: "zizmor.enabled",
 		negated: true,
 		default: false,
-		scope: "global",
+		scope: "project",
 	},
 	{
 		name: "no-typos",
@@ -214,7 +214,7 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 		configKey: "typos.enabled",
 		negated: true,
 		default: false,
-		scope: "global",
+		scope: "project",
 	},
 	globalOptInFlag(
 		"lens-spotbugs",

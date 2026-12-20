@@ -1403,8 +1403,9 @@ export function createLspNavigationTool(
 
 					// #4323: an explicit diagnostics read leaves an auxiliary the
 					// operator turned off unstarted, as `lsp_diagnostics` does.
-					const excludeServerIds = configDisabledAuxiliaryLspServerIds((name) =>
-						getFlag(name, ctx.cwd),
+					const excludeServerIds = configDisabledAuxiliaryLspServerIds(
+						(name) => getFlag(name, ctx.cwd),
+						filePath,
 					);
 					// #4532 gap 13: the same forced drift sweep `lsp_diagnostics` runs, so
 					// a held file changed outside pi is re-pushed before this read.
@@ -1526,7 +1527,10 @@ export function createLspNavigationTool(
 				// #4323: the snapshot starts no server, but an auxiliary the
 				// operator turned off may still be running; leave its rows out.
 				const allDiagnostics = await lspService.getAllDiagnostics(
-					configDisabledAuxiliaryLspServerIds((name) => getFlag(name, ctx.cwd)),
+					configDisabledAuxiliaryLspServerIds(
+						(name) => getFlag(name, ctx.cwd),
+						policyCwd,
+					),
 				);
 				// #1634: a tracked snapshot replays what each client last published,
 				// so every row passes the same finding policy as the path read and

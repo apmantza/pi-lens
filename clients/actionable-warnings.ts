@@ -886,7 +886,7 @@ export async function buildActionableWarningsReport(
 	const records: ActionableWarningRecord[] = [...args.dispatchWarnings];
 	const lspService = getLSPService();
 	const excludeServerIds = args.getFlag
-		? configDisabledAuxiliaryLspServerIds(args.getFlag)
+		? configDisabledAuxiliaryLspServerIds(args.getFlag, cwd)
 		: undefined;
 	// #2504 review round 5 (F2): when each file's LSP observation FINISHED,
 	// keyed by normalized path. assembleReport used to stamp every entry with

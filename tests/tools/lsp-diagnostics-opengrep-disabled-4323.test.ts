@@ -235,7 +235,7 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 
 		expect(result.text).toBe(
 			"Primary LSP (json): confirmed clean.\n\n" +
-				"No auxiliary findings. Switched off, not run: opengrep.",
+				"No auxiliary findings. Switched off, not run: ast-grep, opengrep, typos.",
 		);
 	});
 
@@ -265,7 +265,7 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 
 		expect(result.text).toBe(
 			"Primary LSP (typescript): confirmed clean.\n\n" +
-				"No auxiliary findings. Switched off, not run: opengrep. Opt-in, not run by this check: fallow.",
+				"No auxiliary findings. Switched off, not run: ast-grep, opengrep, typos. Opt-in, not run by this check: fallow.",
 		);
 		expect(confirmed.map((info) => info.coveredSources)).toEqual([["lsp"]]);
 	});
@@ -278,7 +278,7 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 
 		expect(result.text).toBe(
 			"Primary LSP (typescript): confirmed clean.\n\n" +
-				"No auxiliary findings. Switched off, not run: opengrep.",
+				"No auxiliary findings. Switched off, not run: ast-grep, opengrep, typos.",
 		);
 		expect(confirmed.map((info) => info.coveredSources)).toEqual([["lsp"]]);
 	});
