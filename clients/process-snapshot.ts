@@ -35,7 +35,9 @@ import {
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
 import { untilAborted } from "./deadline-utils.js";
+import { createGenerationSource } from "./generation-guard.js";
 import { logLatency } from "./latency-logger.js";
+import { basenameForShape } from "./path-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
 import {
 	buildEnvironmentQuery,
@@ -115,6 +117,10 @@ const MAX_SNAPSHOT_WAITERS = 4096;
 const DEFAULT_SCANNER_TIMEOUT_MS = 5_000;
 const SNAPSHOT_FAMILY = "process-snapshot.scheduler";
 const SNAPSHOT_VERSION = 1;
+const snapshotGeneration = createGenerationSource(
+	"process-snapshot-scheduler",
+	() => schedulerState(),
+);
 const WINDOWS_FULL_FIELDS: readonly ProcessField[] = [
 	"pid",
 	"ppid",
@@ -195,7 +201,7 @@ function schedulerState(): SnapshotSchedulerState {
 /** TEST-ONLY: clear the shared snapshot, flight, pending batch and own-start memo. */
 export function __resetProcessSnapshotForTests(): void {
 	const state = schedulerState();
-	state.generation += 1;
+	snapshotGeneration.bump();
 	state.snapshot = null;
 	state.flight = null;
 	state.pending = [];
@@ -262,10 +268,7 @@ function processImageName(command: string): string {
 	} else {
 		token = trimmed.split(/\s+/, 1)[0] ?? "";
 	}
-	const base = token.includes("\\")
-		? token.slice(token.lastIndexOf("\\") + 1)
-		: token;
-	return base.slice(base.lastIndexOf("/") + 1).toLowerCase();
+	return basenameForShape(token).toLowerCase();
 }
 
 function filterRows(
@@ -362,17 +365,17 @@ function totalWaiters(state: SnapshotSchedulerState): number {
 	return state.pending.length + (state.flight?.waiters.length ?? 0);
 }
 
-function attachWaiterToFlight(
-	state: SnapshotSchedulerState,
-	flight: SnapshotFlight,
-	waiter: Waiter,
-): void {
+function attachWaiterToFlight(flight: SnapshotFlight, waiter: Waiter): void {
 	flight.waiters.push(waiter);
 	if (waiter.timeoutMs > 0 && waiter.timeoutMs < flight.timeoutMs) {
 		waiter.timer = setTimeout(() => {
 			if (waiter.done) return;
 			settleWaiter(waiter, {
-				...unavailableResult(state.generation, "timeout", flight.begunAt),
+				...unavailableResult(
+					snapshotGeneration.current(),
+					"timeout",
+					flight.begunAt,
+				),
 				settledAt: Date.now(),
 			});
 		}, waiter.timeoutMs);
@@ -450,11 +453,11 @@ function acquireSnapshot(
 				"waiters",
 				`process snapshot waiter bound (${MAX_SNAPSHOT_WAITERS}) reached; request unavailable`,
 			);
-			settleWaiter(waiter, unavailableResult(state.generation));
+			settleWaiter(waiter, unavailableResult(snapshotGeneration.current()));
 			return;
 		}
 		if (compatible && flight) {
-			attachWaiterToFlight(state, flight, waiter);
+			attachWaiterToFlight(flight, waiter);
 			return;
 		}
 		state.pending.push(waiter);
@@ -469,7 +472,7 @@ function acquireSnapshot(
 	return untilAborted(
 		work,
 		options.signal,
-		unavailableResult(state.generation),
+		unavailableResult(snapshotGeneration.current()),
 	);
 }
 
@@ -499,7 +502,8 @@ function flushPending(state: SnapshotSchedulerState): void {
 		if (remaining.length > 0) queueMicrotask(() => flushPending(state));
 		return;
 	}
-	const generation = ++state.generation;
+	const generation = snapshotGeneration.bump();
+	const flightHandle = snapshotGeneration.capture();
 	const begunAt = Date.now();
 	const waiterTimeouts = batch.map((waiter) =>
 		Number.isFinite(waiter.timeoutMs) && waiter.timeoutMs > 0
@@ -524,7 +528,7 @@ function flushPending(state: SnapshotSchedulerState): void {
 		onTimeout: timeoutOwner?.onTimeout,
 	};
 	state.flight = flight;
-	for (const waiter of batch) attachWaiterToFlight(state, flight, waiter);
+	for (const waiter of batch) attachWaiterToFlight(flight, waiter);
 
 	void runAcquisition(
 		shapeFields,
@@ -549,14 +553,8 @@ function flushPending(state: SnapshotSchedulerState): void {
 			begunAt,
 			settledAt: finishedAt,
 		};
-		if (
-			state.generation === generation &&
-			raw.status === "ok" &&
-			raw.complete
-		) {
+		if (flightHandle.isCurrent() && raw.status === "ok" && raw.complete) {
 			state.snapshot = snapshot;
-		} else if (state.snapshot?.generation === generation) {
-			state.snapshot = null;
 		}
 		const purposes: Record<string, number> = {};
 		for (const waiter of flight.waiters) {

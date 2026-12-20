@@ -56,6 +56,7 @@ interface FakeChild {
 	unref: ReturnType<typeof vi.fn>;
 	kill: ReturnType<typeof vi.fn>;
 	pid: number;
+	finish: () => void;
 }
 
 function makeFakeChild(opts: {
@@ -65,6 +66,10 @@ function makeFakeChild(opts: {
 }): FakeChild {
 	const handlers = new Map<string, (...a: unknown[]) => void>();
 	const dataCbs: Array<(chunk: Buffer) => void> = [];
+	const finish = () => {
+		if (opts.stdout) for (const cb of dataCbs) cb(Buffer.from(opts.stdout));
+		handlers.get("close")?.(opts.code ?? 0, null);
+	};
 	const child: FakeChild = {
 		stdout: {
 			on: (event: string, cb: (chunk: Buffer) => void) => {
@@ -78,11 +83,11 @@ function makeFakeChild(opts: {
 		unref: vi.fn(),
 		kill: vi.fn(),
 		pid: 4242,
+		finish,
 	};
 	queueMicrotask(() => {
 		if (opts.holdOpen) return;
-		if (opts.stdout) for (const cb of dataCbs) cb(Buffer.from(opts.stdout));
-		handlers.get("close")?.(opts.code ?? 0, null);
+		finish();
 	});
 	return child;
 }
@@ -230,6 +235,43 @@ describe("queryProcessTable", () => {
 			count: 1,
 			latestReasons: [{ subject: "waiters" }],
 		});
+	});
+
+	it("does not publish a snapshot from a flight a reset retired", async () => {
+		setPlatform("linux");
+		let release: (() => void) | undefined;
+		let firstSpawnedResolve: (() => void) | undefined;
+		const firstSpawned = new Promise<void>((resolve) => {
+			firstSpawnedResolve = resolve;
+		});
+		fakeSpawn = () => {
+			if (release === undefined) {
+				const child = makeFakeChild({
+					stdout: "111 node a.js\n",
+					holdOpen: true,
+				});
+				release = child.finish;
+				firstSpawnedResolve?.();
+				return child;
+			}
+			return makeFakeChild({ stdout: "222 node b.js\n" });
+		};
+
+		const first = queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 2_000, purpose: "discovery" },
+		);
+		await firstSpawned;
+		__resetProcessSnapshotForTests();
+		release?.();
+		await first;
+		const second = await queryProcessTable(
+			{ fields: ["pid", "command"] },
+			{ timeoutMs: 2_000, purpose: "discovery" },
+		);
+
+		expect(spawnCalls).toHaveLength(2);
+		expect(second.rows).toMatchObject([{ pid: 222, command: "node b.js" }]);
 	});
 
 	it("hands a timed-out child to the caller's own terminator", async () => {

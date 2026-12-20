@@ -106,8 +106,9 @@ const DEFERRED_COUNT = 147;
 // `PublishesChanges`, `Late` (server and host behaviour, environment).
 // #6230: +3, lsp-diagnostics-freshness `PreOwed` (a burst's earlier answer is
 // still owed, a scenario bound) and `OncePerRead`, `Coalesce` (how the server
-// answers the contents it reads, environment).
-const NOT_CODE_CHOICE_COUNT = 280;
+// answers the contents it reads, environment). #6358: +2, process-snapshot
+// `MaxGen` (a scenario bound) and `MaxWaiters` (the waiter cap at model scale).
+const NOT_CODE_CHOICE_COUNT = 282;
 
 interface PinTest {
 	test: string;
