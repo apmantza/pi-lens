@@ -14,12 +14,22 @@
  */
 
 import { createRequire } from "node:module";
+import { positiveIntEnv } from "../../env-utils.js";
 import {
 	isTsgoLaunchVariant,
 	type LspLaunchVariant,
 } from "../server-traits.js";
 
 const _require = createRequire(import.meta.url);
+
+/** #6077: how long a client's FIRST empty pull answer is held, so a server
+ *  that announces workspace loading through `$/progress` after that answer
+ *  (csharp-ls 0.20/0.21 begin ≈ first answer + 250 ms) can raise loading
+ *  inside the hold. Once per client; later empty answers keep the row budget. */
+export const FIRST_EMPTY_ANSWER_HOLD_MS = positiveIntEnv(
+	"PI_LENS_LSP_FIRST_ANSWER_HOLD_MS",
+	400,
+);
 
 /**
  * Platform/arch → `@ast-grep/cli-<platform>-<arch>[-msvc|-gnu]` native
@@ -85,9 +95,10 @@ export interface DiagnosticStrategy {
 	 *  True for servers whose first push is known to be complete. */
 	seedFirstPush: boolean;
 	/** How long a wait holds a first pull that found nothing before it takes the
-	 *  answer (ms), so a publish or a readiness notice can still follow. The hold
-	 *  sends another pull only when PI_LENS_LSP_PULL_RETRY_INTERVAL_MS (250 by
-	 *  default) is below this budget. 0 = no hold. */
+	 *  answer (ms), so a publish or a readiness notice can still follow. A hold
+	 *  for a row with `expectSemanticSecondPush` sends a real retry pull inside
+	 *  the budget, paced by PI_LENS_LSP_PULL_RETRY_INTERVAL_MS capped at half the
+	 *  remaining budget. 0 = no hold. */
 	pullRetryBudgetMs: number;
 	/** Debounce window for push diagnostics (ms). Applied in both the notification
 	 *  handler and the waitForDiagnostics listener. */
@@ -96,9 +107,8 @@ export interface DiagnosticStrategy {
 	 *  Overrides the global DIAGNOSTICS_AGGREGATE_WAIT_MS in the service layer. */
 	aggregateWaitMs: number;
 	/** Whether this server benefits from a second pull after an empty fast first
-	 *  pull. TypeScript: no (rely on push). No row sets it today (#5485 deleted
-	 *  the only `true` row, which never applied); `clients/lsp/index.ts` still
-	 *  honours it. */
+	 *  pull. Gates the hold loop's retry pull (#6077): only csharp's row sets it
+	 *  true; DEFAULT_STRATEGY stays false until the nightly measures others. */
 	expectSemanticSecondPush: boolean;
 	/** Re-sync a re-edited document with didClose+didOpen instead of didChange.
 	 *  Default false (language servers re-analyze on didChange). True for scanners
@@ -810,7 +820,9 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			pullRetryBudgetMs: 250,
 			debounceMs: 150,
 			aggregateWaitMs: 6000,
-			expectSemanticSecondPush: false,
+			// #6077: csharp-ls 0.20/0.21 answer the first pull empty while loading
+			// and the finding on a later pull; the hold sends one real retry.
+			expectSemanticSecondPush: true,
 		},
 		// fsautocomplete (#6050) loads the project and type-checks it after
 		// `initialize` returns, so the publish for a seeded FS0001 lands inside the

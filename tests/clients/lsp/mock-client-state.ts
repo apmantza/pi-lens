@@ -87,6 +87,8 @@ export function createMockState(
 		openDocuments: new Set(),
 		// #3310: mirrors createLSPClient's own initial state literal.
 		emptyFirstPublishHoldSpent: false,
+		// #6077: mirrors createLSPClient's own initial state literal.
+		firstEmptyAnswerHeld: false,
 		diagnosticFences: new Map(),
 		closedDocuments: new Set(),
 		// #1669 review F8: REQUIRED, not left to the `?.`-optional default —
