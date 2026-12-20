@@ -1564,7 +1564,7 @@ jobs:
           npm run build
           OUT="$RUNNER_TEMP/posix-process"
           mkdir -p "$OUT/home"
-          HOME="$OUT/home" PI_LENS_HOME="$OUT/pi-lens-home" PILENS_DATA_DIR="$OUT/data" OUT="$OUT" node --input-type=module <<'NODE'
+          env HOME="$OUT/home" PI_LENS_HOME="$OUT/pi-lens-home" PILENS_DATA_DIR="$OUT/data" OUT="$OUT" node --input-type=module <<'NODE'
           import { execFileSync } from "node:child_process";
           import { writeFileSync } from "node:fs";
           import { buildProcessQuery } from "./scripts/lib/process-scan.mjs";
