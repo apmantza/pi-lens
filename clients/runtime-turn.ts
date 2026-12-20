@@ -176,8 +176,7 @@ import {
 	settleDrainedPendingPair,
 } from "./lsp/pending-aux-coverage.js";
 import type { LSPDiagnostic } from "./lsp/client.js";
-import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
-import { retagAuxiliaryDiagnostics } from "./dispatch/auxiliary-lsp.js";
+import { drainLateAnswer } from "./late-answer-drain.js";
 import {
 	findingsResult,
 	hasEntries,
@@ -208,11 +207,9 @@ import {
 } from "./cascade-format.js";
 import { peekOutstandingCascadeTouches } from "./lsp/cascade-tier.js";
 import {
-	applyPushedFindingPolicy,
 	applyPushedFindingPolicyByFile,
 	filterFindingsByDisposition,
 } from "./dispatch/finding-policy.js";
-import { detectFileRole } from "./file-role.js";
 import {
 	absorbLatePrimaryBlockers,
 	judgeDeferredRunnerFindings,
@@ -6739,125 +6736,24 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						lateAuxCleanConfirmed += 1;
 						continue;
 					}
-					// `convertLspDiagnostics` drops entries with no start line, which
-					// would break the 1:1 index alignment `retagAuxiliaryDiagnostics`
-					// needs. Partition first so `converted[i]` IS `anchored[i]` —
-					// the same pre-partition `applyLspFindingPolicy` does.
-					const anchored = rawDiags.filter(
-						(d) => d.range?.start?.line !== undefined,
-					);
-					if (anchored.length === 0) {
-						lateAuxMissing += rawDiags.length;
-						lateAuxAnswered += 1;
-						continue;
-					}
-					const lateAuxContent = readLateAuxContent();
-					// CR ETUq4: primary language-server findings use the primary tool
-					// convention (`"lsp"`, the default), matching `coveredSourcesForCheck`;
-					// auxiliaries keep their own `pair.serverId` before retagging.
-					const converted = convertLspDiagnostics(
-						anchored,
-						lateAuxPath,
-						isPrimaryPair ? undefined : { tool: pair.serverId },
-					);
-					// #3046/#3047: the auxiliary's REAL tool id (and its own native
-					// inline suppression — opengrep's `# nosemgrep`, ast-grep's
-					// test-file gate), from the ONE shared derivation every other
-					// surface anchors a mark against. These diagnostics come straight
-					// off the aux client's cache, so nothing upstream applied it.
-					// #6094: a primary's findings carry no auxiliary profile to
-					// retag or natively suppress; they take only the shared
-					// freshness + policy stack below, like any inline answer.
-					const retained = isPrimaryPair
-						? converted
-						: retagAuxiliaryDiagnostics(
-								converted,
-								anchored,
-								lateAuxContent ?? "",
-								{
-									cwd,
-									fileRole: detectFileRole(lateAuxPath, lateAuxContent),
-								},
-							);
-					lateAuxAuxSuppressed += converted.length - retained.length;
-					if (retained.length === 0) {
-						lateAuxAnswered += 1;
-						continue;
-					}
-					// Freshness kernel (#1634 gated surface): stat the cited file
-					// against the mark timestamp. Missing → drop (no remediation for
-					// a deleted file); mtime drifted past the mark → drop too, NOT
-					// demote — unlike the cached-blocker gates these findings were
-					// NEVER delivered before, and the edit that drifted the file
-					// already re-touched it (a fresh pending pair supersedes this
-					// one), so a stale-arm replay would double-report old content.
-					// Both drops are COUNTED here and in the latency record below —
-					// never silent (shape 10).
-					const gate = isPrimaryPair
-						? gateFindingsByPathFreshness({
-								cwd,
-								sources: {
-									"late-primary-findings": {
-										findings: retained,
-										scannedAt: pair.markedAtMs,
-										citedPath: () => lateAuxPath,
-									},
-								},
-							})["late-primary-findings"]
-						: gateFindingsByPathFreshness({
-								cwd,
-								sources: {
-									"late-auxiliary-findings": {
-										findings: retained,
-										scannedAt: pair.markedAtMs,
-										citedPath: () => lateAuxPath,
-									},
-								},
-							})["late-auxiliary-findings"];
-					lateAuxStale += gate.stale.length;
-					lateAuxMissing +=
-						retained.length - gate.live.length - gate.stale.length;
-					if (gate.live.length === 0) {
-						if (gate.stale.length > 0) {
-							// Stale findings mean the scan predates the last edit. Re-arm
-							// with the SAME baseline and carry the ceiling count (#3482:
-							// a refreshed baseline absorbed the edit, so an older queued
-							// scan that published later passed both gates).
+					const answer = drainLateAnswer({
+						pair,
+						diags: rawDiags,
+						cwd,
+						readContent: readLateAuxContent,
+					});
+					lateAuxAuxSuppressed += answer.auxSuppressed;
+					lateAuxStale += answer.stale;
+					lateAuxMissing += answer.missing;
+					if (answer.kind !== "answered") {
+						if (answer.kind === "stale")
 							countLateAuxSettlement(settleLateAux(pair));
-						} else {
-							lateAuxAnswered += 1;
-						}
+						else lateAuxAnswered += 1;
 						continue;
 					}
-					// #2810 round 4: this drain does NOT write the hash-bound
-					// last-known record. The prime it used to call could only fire when
-					// a record already existed at the pair's hash — which requires a
-					// FULLY covered touch of those exact bytes, the one case where the
-					// scanner's findings are already in the record — so it was a no-op
-					// in the demoted steady state it was added for, and a #570/#1470
-					// hazard everywhere else (an auxiliary-only array replacing the
-					// merged one). Late findings reach the agent as the gated advisory
-					// below; the turn-end hash-guarded fast path stays cold for a file
-					// whose touch was partial, which is exactly what #1470 requires.
-					// #3102: the survivors are what the agent READS, so they take the
-					// same `clients/dispatch/finding-policy.ts` stack — inline
-					// `pi-lens-ignore` → stored dispositions → `.pi-lens.json` rule
-					// policy — the per-edit dispatcher, `mode=full` and the
-					// `source=lsp` probe lane apply. Without it a finding the agent
-					// marked `false-positive` re-reported on every turn that drained
-					// a late pair. Runs AFTER the freshness gate, like the #1625
-					// govulncheck/secrets filters: the anchor is derived from the
-					// post-gate identity, never the raw pre-gate set.
-					// #3248: the four arguments moved into
-					// `applyPushedFindingPolicy` so the late-RUNNER drain below
-					// cannot make a second copy of them. Same stack, same
-					// identities, same fail-open content rule.
-					const { kept: lateAuxKept, suppressed: lateAuxSuppressedHere } =
-						applyPushedFindingPolicy(gate.live, {
-							cwd,
-							filePath: lateAuxPath,
-							content: lateAuxContent,
-						});
+					const lateAuxContent = answer.content;
+					const lateAuxKept = answer.kept;
+					const lateAuxSuppressedHere = answer.suppressed;
 					lateAuxDispositionSuppressed += lateAuxSuppressedHere;
 					/**
 					 * #6206 (Ea6Y_): this answer recorded a blocker, so delivering it
