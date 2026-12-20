@@ -13,7 +13,7 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 
 import * as fs from "node:fs";
-import { bounded } from "./deadline-utils.js";
+import { bounded, untilAborted } from "./deadline-utils.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { getLSPService } from "./lsp/capabilities.js";
 import { logLatency } from "./latency-logger.js";
@@ -167,27 +167,22 @@ export async function recoverLateAnswer(args: {
  */
 export const LATE_AUX_SETTLE_BOUND_MS = 3000;
 
-/** Unref'd poll delay that honours the settle signal under fake timers too. */
-function settlePollDelay(
+/** Unref'd poll delay raced through the shared abort owner; false on abort. */
+async function settlePollDelay(
 	ms: number,
 	signal: AbortSignal | undefined,
-): Promise<void> {
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(new Error("settle poll aborted"));
-			return;
-		}
-		const onAbort = () => {
-			clearTimeout(timer);
-			reject(new Error("settle poll aborted"));
-		};
-		const timer = setTimeout(() => {
-			signal?.removeEventListener("abort", onAbort);
-			resolve();
-		}, ms);
+): Promise<boolean> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const wait = new Promise<void>((resolve) => {
+		timer = setTimeout(resolve, ms);
 		timer.unref?.();
-		signal?.addEventListener("abort", onAbort, { once: true });
 	});
+	const aborted = Symbol("settle-poll-aborted");
+	try {
+		return (await untilAborted(wait, signal, aborted)) !== aborted;
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
 }
 
 interface SettledLateProbeEntry {
@@ -294,12 +289,12 @@ export async function collectSettledLateAnswers(args: {
 		}
 		waiting = next;
 		if (waiting.length === 0 || Date.now() >= deadline) break;
-		try {
-			await settlePollDelay(Math.min(250, deadline - Date.now()), args.signal);
-		} catch {
-			// none: cancellation of the poll is the normal aborted-run transition.
-			return undefined;
-		}
+		const slept = await settlePollDelay(
+			Math.min(250, deadline - Date.now()),
+			args.signal,
+		);
+		// none: cancellation of the poll is the normal aborted-run transition.
+		if (!slept) return undefined;
 	}
 	if (!args.isCurrent() || args.signal?.aborted) return undefined;
 	for (const pair of waiting) {
