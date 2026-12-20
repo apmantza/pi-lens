@@ -581,7 +581,7 @@ The four primary host hooks are:
   The late-auxiliary drain may re-send the latest content once through the
   notify seam when a version-less burst left its answers unattributed with no
   sends owed.
-- Only the write/edit `tool_result` path may block the host; `session_start`, `turn_end`, `agent_end`, `agent_settled`, and read-only `tool_result` are bounded by the outer wall; new hook awaits register in `tests/config/hook-await-bounds.test.ts`.
+- Only the write/edit `tool_result` path may block the host; `session_start`, `turn_end`, `agent_before_settle`, `agent_end`, `agent_settled`, and read-only `tool_result` are bounded by the outer wall; new hook awaits register in `tests/config/hook-await-bounds.test.ts`.
 
 `RuntimeCoordinator.recordProjectMutation` is the one mutation bookkeeping seam.
 Do not pair `bumpFileSeq` and change-log writes at a new call site. The mutation

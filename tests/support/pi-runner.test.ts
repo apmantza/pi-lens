@@ -29,6 +29,7 @@ const DECLARED_HANDLERS = [
 	"turn_start",
 	"agent_end",
 	"turn_end",
+	"agent_before_settle",
 	"agent_settled",
 	"session_shutdown",
 	"message_end",

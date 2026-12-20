@@ -623,6 +623,30 @@ export function settleDrainedPendingPair(
 }
 
 /**
+ * #6420: put back the pairs a final settlement held when its exit delivered
+ * nothing (the 3000 ms bound, an abort, or a delivery switch off). Each pair
+ * goes through {@link settleDrainedPendingPair}'s one post-drain order, so a
+ * newer producer mark at the same key wins by object identity and a spent
+ * pair retires by the shared TTL/ceiling rule. Returns how many drained pairs
+ * the store holds again.
+ */
+export function restoreSettledPendingPairs(
+	pairs: readonly PendingAuxCoverageEntry[],
+	nowMs: number = Date.now(),
+): number {
+	let restored = 0;
+	for (const pair of pairs) {
+		const settled = settleDrainedPendingPair(pair, {
+			drainSessionId: undefined,
+			nowMs,
+		});
+		if (settled === "rearmed" || settled === "kept" || settled === "restored")
+			restored += 1;
+	}
+	return restored;
+}
+
+/**
  * Drain ALL pending pairs (removing them from the store) and return them in
  * insertion order. After its probe await, the consumer writes each pair it
  * does not consume back through {@link settleDrainedPendingPair}, which
@@ -631,6 +655,16 @@ export function settleDrainedPendingPair(
 export function drainPendingAuxiliaryCoverage(): PendingAuxCoverageEntry[] {
 	const drained = [...pending.values()];
 	pending.clear();
+	return drained;
+}
+
+/** Settlement takes only auxiliary pairs; primary pair ownership stays with turn end. */
+export function drainPendingAuxiliaryCoverageAtSettle(): PendingAuxCoverageEntry[] {
+	const drained = [...pending.values()].filter(
+		(pair) => pair.role !== "primary",
+	);
+	for (const pair of drained)
+		pending.delete(pairKey(pair.filePath, pair.serverId, pair.sessionId));
 	return drained;
 }
 

@@ -405,6 +405,14 @@ interface FileRecord {
 	 */
 	deferredCoverageOwed?: DeferredCoverageOwed;
 	touchedAt: number;
+	/**
+	 * The widget turn counter's value when this record last received evidence
+	 * (a diagnostics commit, a formatter or runner write). `advanceWidgetTurn`
+	 * ages untouched rows against it under `widget.autoClearTurns`. Unlike
+	 * `touchedAt`, the stale sweep does NOT stamp it: a sweep sheds evidence and
+	 * observes nothing new, so a swept record keeps aging toward auto-clear.
+	 */
+	touchedTurn: number;
 }
 
 /** Which deferred coverage a widget record owes (see `deferredCoverageOwed`). */
@@ -493,6 +501,13 @@ const lspServers = new BoundedFifoMap<string, LspRecord>(
 // for every record in a large diagnostics reconciliation; the full-scan path
 // can legitimately create thousands of records in one synchronous batch.
 let nextInactivePruneSize = MAX_INACTIVE_FILE_RECORDS + 1;
+/**
+ * The widget's turn counter. `advanceWidgetTurn` moves it once per host turn
+ * boundary; every record stamps it when it receives evidence. Session state:
+ * `clearWidgetState` resets it, and records imported on resume stamp the
+ * session-start value (a restore is a fresh observation of the snapshot).
+ */
+let widgetTurn = 0;
 
 function pruneInactiveFileRecords(now = Date.now()): void {
 	if (files.size <= MAX_INACTIVE_FILE_RECORDS) return;
@@ -514,6 +529,53 @@ function maybePruneInactiveFileRecords(): void {
 	// A live-heavy map may remain above the soft bound. Do not rescan it for
 	// every subsequent file; the next lifecycle starts with a fresh state map.
 	nextInactivePruneSize = Number.POSITIVE_INFINITY;
+}
+
+/**
+ * What keeps a record in the store across a turn boundary: anything the footer
+ * still has to say about the file. An UNFINISHED record is signal (#6414 R1):
+ * deleting a runner-pending or stale-swept record flips the footer from
+ * pending/unverified to idle and clean, a verdict no check earned - only a
+ * completed check's quiet result is history, not a signal. The rest: any
+ * stored row (a finding, an advisory, a retained-suppressed chip), an explicit
+ * unchecked notice (#5258), or a failed formatter. Findings in particular
+ * never leave: the commit gate's sweep reads them from this store
+ * (`getWidgetBlockingFilesForSweep`).
+ */
+function holdsAutoClearSignal(rec: FileRecord): boolean {
+	return (
+		!rec.hasFinalDiagnosticsSnapshot ||
+		rec.allDiagnostics.length > 0 ||
+		rec.uncheckedReason !== undefined ||
+		hasFailedFormatter(rec)
+	);
+}
+
+/**
+ * One host turn boundary passed: advance the widget's turn counter and, when
+ * `autoClearTurns` (`widget.autoClearTurns`, supplied by the caller — the store
+ * stays config-free, like `renderWidget`'s `hideWhenClean` option) is positive,
+ * retire records that hold no signal after `autoClearTurns` full untouched
+ * turns. A record written during turn T therefore survives the boundary closing
+ * T and leaves at the first later boundary with no new evidence - `1` means
+ * "gone one full untouched turn after the touch". Only a completed check's
+ * quiet result expires: an unfinished record holds signal (#6414 R1).
+ * `0` (unset) keeps today's behavior: rows stay until a newer check replaces
+ * them, the stale sweep sheds them, or idle eviction drops them. Returns the
+ * number of records retired.
+ */
+export function advanceWidgetTurn(autoClearTurns: number): number {
+	widgetTurn += 1;
+	if (!Number.isInteger(autoClearTurns) || autoClearTurns <= 0) return 0;
+	let cleared = 0;
+	for (const [key, rec] of files) {
+		if (widgetTurn - rec.touchedTurn <= autoClearTurns) continue;
+		if (holdsAutoClearSignal(rec)) continue;
+		files.delete(key);
+		cleared += 1;
+	}
+	if (cleared > 0) requestRender();
+	return cleared;
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -869,6 +931,7 @@ export function clearWidgetState(): void {
 	renderedDependencyDriftFiles.clear();
 	lspServers.clear();
 	sessionLanguages = [];
+	widgetTurn = 0;
 	requestRenderFn = null;
 	resetClearHide();
 	diagnosticsWriteGuard.clear();
@@ -1128,6 +1191,7 @@ export function importWidgetState(
 				}),
 			}),
 			touchedAt: recordTouchedAt,
+			touchedTurn: widgetTurn,
 		});
 	}
 	pruneInactiveFileRecords();
@@ -1246,6 +1310,7 @@ export function recordFormatter(
 		return;
 	rec.formatters.set(formatter, { changed, success, outcome });
 	rec.touchedAt = Date.now();
+	rec.touchedTurn = widgetTurn;
 	files.set(fileMapKey(filePath), rec);
 	requestRender();
 }
@@ -1269,6 +1334,7 @@ export function recordRunner(
 	rec.runners.set(runnerId, { status, count: diagnosticCount, durationMs });
 	rec.hasFinalDiagnosticsSnapshot = false;
 	rec.touchedAt = Date.now();
+	rec.touchedTurn = widgetTurn;
 	files.set(fileMapKey(filePath), rec);
 	requestRender();
 }
@@ -1646,6 +1712,9 @@ function commitDiagnostics(
 	rec.touchedAt = unfinished
 		? priorTouchedAt
 		: freshestObservation(normalized, observedAt ?? Date.now());
+	// The turn stamp moves on every commit, including a `keepUnfinished` merge:
+	// rows arrived, which is new evidence even when the clock stays (#5258).
+	rec.touchedTurn = widgetTurn;
 	files.set(key, rec);
 	requestRender();
 }
@@ -2343,6 +2412,8 @@ export async function reconcileStaleWidgetFiles(
 		rec.diagnosticCounts = countDiagnostics(v.survivors);
 		rec.hasFinalDiagnosticsSnapshot = false;
 		rec.touchedAt = Math.max(Date.now(), v.mtimeMs);
+		// No `touchedTurn` stamp: the sweep sheds stale evidence and observes
+		// nothing new, so the record keeps aging toward auto-clear.
 	}
 	if (changed > 0) requestRender();
 	return changed;
@@ -2861,6 +2932,7 @@ export function retireWidgetCitedRows(
 /** @internal Test-only helpers. Do not use in production code. */
 export const __testing = {
 	getWidgetStateSnapshot(): {
+		turn: number;
 		files: Array<{
 			filePath: string;
 			storedDiagnostics: number;
@@ -2870,6 +2942,7 @@ export const __testing = {
 		}>;
 	} {
 		return {
+			turn: widgetTurn,
 			files: [...files.values()].map((rec) => ({
 				filePath: rec.filePath,
 				storedDiagnostics: rec.diagnostics.length,
@@ -3543,6 +3616,7 @@ function getOrCreate(filePath: string, key = fileMapKey(filePath)): FileRecord {
 			diagnosticCounts: { blocking: 0, errors: 0, warnings: 0 },
 			hasFinalDiagnosticsSnapshot: false,
 			touchedAt: Date.now(),
+			touchedTurn: widgetTurn,
 		}
 	);
 }

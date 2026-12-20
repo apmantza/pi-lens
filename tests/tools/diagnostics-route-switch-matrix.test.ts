@@ -329,6 +329,11 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 		exempt:
 			"turn-end late coverage reads cached rows of the server ids the dispatch already named; it starts no server",
 	},
+	"clients/late-answer-drain.ts#collectSettledLateAnswers:readCachedDiagnosticsForServers":
+		{
+			exempt:
+				"#6369: the final settlement's read-only cached-diagnostics probe for the auxiliary servers the edit's deferred sends already named; it creates no client, starts no switched-off server, and gives no verdict itself (the shared drain's freshness and policy verdict decides delivery). Pinned by tests/clients/late-answer-drain.test.ts and tests/clients/prompt-cache-prefix-writers.test.ts",
+		},
 	'clients/runtime-session.ts#igniteDominantLanguageWarm:touchFile{clientScope: "primary", diagnostics: "none"}':
 		{
 			exempt:

@@ -66,6 +66,7 @@ import { CacheManager } from "./clients/cache-manager.js";
 // the commit.
 import { resolveSkillPaths } from "./clients/skills-resolver.js";
 import {
+	advanceWidgetTurn,
 	getFailedLspServerIds,
 	getSessionLanguages,
 	getWidgetSummary,
@@ -293,6 +294,7 @@ import {
 	handleToolResult,
 	publishSettledSweepDrift,
 } from "./clients/runtime-tool-result.js";
+import { collectSettledLateAnswers } from "./clients/late-answer-drain.js";
 import { cancelLSPIdleReset, handleTurnEnd } from "./clients/runtime-turn.js";
 import {
 	registerBuiltinQuietWindowTasks,
@@ -1545,6 +1547,10 @@ function activateExtension(hostPi: ExtensionAPI) {
 	const widgetPlacement: "aboveEditor" | "belowEditor" =
 		globalConfig?.widget?.position ?? "belowEditor";
 	const widgetHideWhenClean = globalConfig?.widget?.hideWhenClean === true;
+	// widget.autoClearTurns: footer rows for files untouched for more than this
+	// many turns retire at a later turn boundary (`advanceWidgetTurn`, called
+	// from `turn_end`). 0 (unset) keeps rows until a newer check replaces them.
+	const widgetAutoClearTurns = globalConfig?.widget?.autoClearTurns ?? 0;
 
 	/** True when a mouse event is the widget's collapse toggle: an unmodified
 	 * left `click` on row 0, on row 1 while collapsed, or on the last row while
@@ -4218,6 +4224,17 @@ function activateExtension(hostPi: ExtensionAPI) {
 			});
 			repaintLspStatus?.();
 
+			// widget.autoClearTurns: one turn boundary passed. Age out footer rows
+			// that hold no finding, unchecked notice, formatter failure, or pending
+			// evidence for N full untouched turns. Runs after the turn-end settles
+			// so this turn's folds and retirements are what gets aged. Only the
+			// coordinator session's turns advance the shared counter: a concurrent
+			// secondary's turn_end (#473) must not age the primary's rows, and a
+			// turn with no session id of its own is the coordinator's (#3613).
+			if (runtime.isCoordinatorSession(getStableSessionId(ctx))) {
+				advanceWidgetTurn(widgetAutoClearTurns);
+			}
+
 			// #190: persist this session's settled widget diagnostics so a later
 			// resume (`pi --session <id>`) can rehydrate them. Only when pi gave us
 			// a stable session id (else the file would be orphaned, never loaded).
@@ -4255,6 +4272,55 @@ function activateExtension(hostPi: ExtensionAPI) {
 		}
 	};
 	pi.on("turn_end", wrapSessionEventHandler("turn_end", onTurnEnd, { dbg }));
+
+	pi.on(
+		"agent_before_settle",
+		wrapSessionEventHandler(
+			"agent_before_settle",
+			async (event, ctx) => {
+				if (!lensEnabled || !contextInjectionEnabled) return;
+				if (event.outcome !== "completed") return;
+				const sessionId = ctx.sessionManager.getSessionId();
+				const fence = (scope ?? runtime.sessionScope).capture();
+				const content = await bounded(
+					(signal) =>
+						collectSettledLateAnswers({
+							cwd: ctx.cwd,
+							sessionId,
+							signal,
+							isCurrent: () => fence.isCurrent(),
+							isDeliveryEnabled: () => lensEnabled && contextInjectionEnabled,
+						}),
+					{
+						ms: HOOK_WALL_BUDGET_MS.agent_before_settle,
+						signal: ctx.signal,
+						hook: "agent_before_settle",
+						label: "collectSettledLateAnswers",
+					},
+				);
+				if (
+					!content ||
+					!fence.isCurrent() ||
+					!lensEnabled ||
+					!contextInjectionEnabled
+				)
+					return;
+				// @delivery-surface: index:settle-late-auxiliary
+				return {
+					entries: [
+						{
+							type: "custom_message" as const,
+							customType: "late-auxiliary-findings",
+							content,
+							display: true,
+						},
+					],
+					continue: true,
+				};
+			},
+			{ dbg, budgetKey: "agent_before_settle" },
+		),
+	);
 
 	// --- Quiet window (#483): pi 0.80.6 agent_settled — fires once the whole
 	// agent run (incl. any retry/continue loop) is fully idle, on both normal
