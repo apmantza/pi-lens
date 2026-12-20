@@ -13,14 +13,12 @@ const LEDGER = path.join(process.cwd(), "clients/degradation-ledger.ts");
  * purpose, and the exact count in the assertion below moves with it in the same
  * change. `mode-suppression` and `grammar-blocked` gained their docs in the
  * #5400 kind split, which is where each one's single meaning was settled; the
- * other 34 predate #5401 and have no doc yet.
+ * other 32 predate #5401 and have no doc yet.
  */
 const UNDOCUMENTED_KINDS: readonly string[] = [
 	"ast-grep-napi-unavailable",
 	"ast-grep-rule-invalid",
 	"autofix-agreement-unavailable",
-	"aux_wait_demoted",
-	"aux_wait_repromoted",
 	"bash-view-clipped",
 	"bus-stale",
 	"cascade-budget-override-disarmed",
@@ -127,7 +125,7 @@ describe("DegradationKind doc blocks name their own kind (#5401)", () => {
 		expect(
 			UNDOCUMENTED_KINDS.length,
 			"lower the count when a kind gains docs: remove its entry from UNDOCUMENTED_KINDS and set this number to the new length",
-		).toBe(34);
+		).toBe(32);
 		const members = readUnionMembers(fs.readFileSync(LEDGER, "utf8"));
 		// Floor: the union had 311 members when this pin landed. A parse that finds
 		// far fewer must fail rather than pass over an empty population.

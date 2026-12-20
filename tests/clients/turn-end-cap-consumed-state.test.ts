@@ -252,7 +252,6 @@ function ledgerCount(kind: string): number {
 beforeEach(async () => {
 	await installLspServiceDouble({
 		readCachedDiagnosticsForServers,
-		observeLateAuxiliaryAnswer: async () => undefined,
 	});
 	_resetStateCacheForTests();
 	resetDegradationLedger();

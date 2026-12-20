@@ -24,7 +24,6 @@ import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
 
 const readCachedDiagnosticsForServers = vi.hoisted(() => vi.fn());
 const recoverUnattributedAnswer = vi.hoisted(() => vi.fn());
-const observeLateAuxiliaryAnswer = vi.hoisted(() => vi.fn());
 // Only `getLSPService` crosses this seam in handleTurnEnd's import graph; the
 // double still carries the full surface so a method this path grows later
 // cannot throw into a swallow-all catch (#2582).
@@ -57,6 +56,7 @@ import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import {
 	captureAuxPublicationBacklog,
 	drainPendingAuxiliaryCoverage,
+	rearmPendingAuxiliaryCoverage,
 	isAuxBacklogPublished,
 	markPendingAuxiliaryCoverage,
 	MAX_LATE_AUX_REARMS,
@@ -84,6 +84,7 @@ import {
 } from "../../../clients/lsp/config.js";
 import {
 	flushLatencyLog,
+	clearLatencyLog,
 	getLatencyLogPath,
 } from "../../../clients/latency-logger.js";
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
@@ -186,12 +187,9 @@ beforeEach(async () => {
 	await installLspServiceDouble({
 		readCachedDiagnosticsForServers,
 		recoverUnattributedAnswer,
-		observeLateAuxiliaryAnswer,
 	});
 	readCachedDiagnosticsForServers.mockReset();
 	recoverUnattributedAnswer.mockReset();
-	observeLateAuxiliaryAnswer.mockReset();
-	observeLateAuxiliaryAnswer.mockResolvedValue(undefined);
 	logLatency.mockClear();
 	resetPendingAuxiliaryCoverage();
 	resetBoundedTelemetry();
@@ -206,45 +204,6 @@ afterEach(() => {
 });
 
 describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
-	it("PROBE-REPROMOTE-DRAIN: handleTurnEnd observes five fast late publications", async () => {
-		const env = setupTestEnvironment("pi-lens-late-aux-repromote-") as any;
-		try {
-			const runtime = new RuntimeCoordinator();
-			runtime.setTelemetryIdentity({ sessionId: "late-aux-repromote" });
-			const cacheManager = new CacheManager(false);
-			const file = path.join(env.tmpDir, "src", "repromote.ts");
-			// The observer is a mock here: this test pins that the drain CALLS it
-			// with the publish-minus-mark elapsed time; re-promotion itself is pinned
-			// against the real service in service-aux-grace.test.ts.
-			observeLateAuxiliaryAnswer.mockImplementation(async () => {});
-			readCachedDiagnosticsForServers.mockImplementation(
-				async () =>
-					new Map([
-						[
-							"opengrep",
-							{ diags: [diag(1, "late typo")], publishedAt: Date.now() },
-						],
-					]),
-			);
-
-			const deliveredPerTurn: number[] = [];
-			for (let turn = 0; turn < 5; turn += 1) {
-				runtime.beginTurn();
-				registerEdit(env, "late-aux-repromote", cacheManager, file);
-				markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 100);
-				await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
-				deliveredPerTurn.push(lateAuxRecord()?.metadata?.delivered ?? 0);
-			}
-
-			expect(deliveredPerTurn).toEqual([1, 1, 1, 1, 1]);
-			expect(observeLateAuxiliaryAnswer).toHaveBeenCalledTimes(5);
-			// Re-promotion itself is pinned one seam lower (service-aux-grace.test.ts);
-			// this test pins the drain's observe call and its publish-minus-mark metric.
-		} finally {
-			env.cleanup();
-		}
-	});
-
 	it("delivers findings an auxiliary published after its grace window expired", async () => {
 		const env = setupTestEnvironment("pi-lens-late-aux-deliver-") as any;
 		try {
@@ -407,7 +366,11 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 
 	it("retires a never-published pair at the re-arm ceiling", async () => {
 		const env = setupTestEnvironment("pi-lens-late-aux-ceiling-") as any;
+		const previousTestMode = process.env.PI_LENS_TEST_MODE;
+		process.env.PI_LENS_TEST_MODE = "0";
 		try {
+			clearLatencyLog();
+			await flushLatencyLog();
 			process.env.PI_LENS_LATE_AUX_REARM_TTL_MS = "600000";
 			const runtime = new RuntimeCoordinator();
 			runtime.setTelemetryIdentity({ sessionId: "late-aux-ceiling" });
@@ -432,13 +395,112 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 				.filter((entry: any) => entry?.phase === "late_auxiliary_findings");
 			expect(records.at(-1)?.metadata).toMatchObject({
 				pairCreated: 1,
+				coverageGapAtCeiling: 1,
 				ceilingExhausted: 1,
 				pendingAfter: 0,
 			});
+			await flushLatencyLog();
+			const { rows: sinkRows, skipped } = readNdjsonRows(getLatencyLogPath());
+			expect(skipped).toBe(0);
+			const gapRows = sinkRows.filter(
+				(entry: any) =>
+					entry?.phase === "lsp_scanner_coverage_gap" &&
+					entry?.metadata?.reason ===
+						"late-auxiliary-never-published-at-rearm-ceiling",
+			);
+			expect(gapRows).toHaveLength(1);
+			expect(gapRows[0]?.metadata).toMatchObject({
+				source: "late-auxiliary",
+				serverIds: ["opengrep"],
+			});
+			const gapLedger = getDegradationSummary().find(
+				(group) => group.kind === "lsp-scanner-coverage-gap",
+			);
+			expect(gapLedger?.count).toBe(1);
 		} finally {
+			if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
+			else process.env.PI_LENS_TEST_MODE = previousTestMode;
 			env.cleanup();
 		}
 	});
+
+	it.each([
+		{ role: "primary" as const, delivered: false, published: false },
+		{ role: "primary" as const, delivered: true, published: false },
+		{ role: undefined, delivered: true, published: false },
+		{ role: undefined, delivered: false, published: true },
+	])(
+		"does not report a never-published auxiliary gap for $role delivered=$delivered published=$published",
+		async ({ role, delivered, published }) => {
+			const env = setupTestEnvironment(
+				"pi-lens-late-aux-answered-ceiling-",
+			) as any;
+			const previousTestMode = process.env.PI_LENS_TEST_MODE;
+			process.env.PI_LENS_TEST_MODE = "0";
+			try {
+				clearLatencyLog();
+				await flushLatencyLog();
+				const runtime = new RuntimeCoordinator();
+				runtime.setTelemetryIdentity({ sessionId: "answered-ceiling" });
+				runtime.beginTurn();
+				const cacheManager = new CacheManager(false);
+				const file = path.join(env.tmpDir, "ceiling.ts");
+				registerEdit(env, "answered-ceiling", cacheManager, file);
+				const markedAtMs = Date.now() - 1000;
+				markPendingAuxiliaryCoverage(
+					file,
+					["opengrep"],
+					markedAtMs,
+					Date.now(),
+					MAX_LATE_AUX_REARMS,
+					undefined,
+					role,
+				);
+				if (delivered) {
+					const [pair] = drainPendingAuxiliaryCoverage();
+					rearmPendingAuxiliaryCoverage({
+						...pair!,
+						rearmCount: MAX_LATE_AUX_REARMS - 1,
+						deliveredAnswerAtMs: markedAtMs + 10,
+					});
+				}
+				readCachedDiagnosticsForServers.mockResolvedValue(
+					new Map([
+						[
+							"opengrep",
+							{
+								diags: [],
+								publishedAt: published ? markedAtMs - 10 : undefined,
+							},
+						],
+					]),
+				);
+				await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
+				expect(drainPendingAuxiliaryCoverage()).toHaveLength(0);
+				await flushLatencyLog();
+				const { rows, skipped } = readNdjsonRows(getLatencyLogPath());
+				expect(skipped).toBe(0);
+				expect(
+					rows.filter(
+						(row: any) =>
+							row.phase === "lsp_scanner_coverage_gap" &&
+							row.metadata?.reason ===
+								"late-auxiliary-never-published-at-rearm-ceiling",
+					),
+				).toHaveLength(0);
+				expect(
+					getDegradationSummary().find(
+						(group) => group.kind === "lsp-scanner-coverage-gap",
+					),
+				).toBeUndefined();
+			} finally {
+				if (previousTestMode === undefined)
+					delete process.env.PI_LENS_TEST_MODE;
+				else process.env.PI_LENS_TEST_MODE = previousTestMode;
+				env.cleanup();
+			}
+		},
+	);
 
 	it("retires a stale-looping pair at the re-arm ceiling with a distinct outcome (#2167)", async () => {
 		// The no-publication ceiling above bounds the "still scanning" branch.
