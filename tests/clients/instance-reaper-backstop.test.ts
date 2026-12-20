@@ -1196,7 +1196,12 @@ describe("#1857: cost containment", () => {
 	it.skipIf(!isWindows)(
 		"a negative age column reads as unknown, not as an ancient process",
 		async () => {
-			h.state.stdout = `5000\t4000\t-8358000\t${ORPHAN_COMMAND}`;
+			h.state.stdout = enumerationRow({
+				pid: 5000,
+				parentPid: 4000,
+				ageMs: -8358000,
+				command: ORPHAN_COMMAND,
+			});
 
 			const outcome = await sweepUntrackedOrphans(FAST);
 
