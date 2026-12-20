@@ -753,6 +753,9 @@ const CONFIG_LOOKUP =
 const BINARY_LOOKUP =
 	"a binary, grammar or node_modules lookup that climbs for an executable or an install, not a root: which tool runs is the resolver's question (#5410), and the spawn root still comes from tool-cwd";
 
+const HOST_PACKAGE_LOOKUP =
+	"the running host package manifest is a module-install lookup, not a project root: host-version finds the installed @earendil-works/pi-coding-agent package.json from process.argv, process.execPath or this module's node_modules, never a user project root (#6362)";
+
 const GIT_BOUNDARY =
 	"a git boundary: whether a file sits in a repository, a nested repository or a foreign checkout, and where its .git or .gitignore root is; a repository is not a tool's project root";
 
@@ -919,6 +922,14 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["c1f8088a", "resolveKtfmtGradleStyle:8b4f396a"],
 			reason: CONFIG_LOOKUP,
 		},
+		"clients/host-version.ts#root-climb": {
+			sites: [
+				"c1f8088a",
+				"manifestDirsForEntry:191c640e",
+				"hostPackageCandidates:cbdc6e17",
+			],
+			reason: HOST_PACKAGE_LOOKUP,
+		}, // :15 import, :75, :92
 		"clients/knip-client.ts#marker-list": {
 			sites: ["readOverridePinnedPackageNames:ddc2c932"],
 			reason: CONFIG_LOOKUP,

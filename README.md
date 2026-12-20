@@ -20,7 +20,7 @@ pi install npm:pi-lens
 
 Or from git: `pi install git:github.com/apmantza/pi-lens`.
 
-Requirements: Node.js >=22.19.0 and a pi host of 1.5.0 or newer. On an older pi host, pi-lens refuses to load and names the version it found. [Release QA baseline](docs/release-qa-baseline.md) lists the certified hosts. See [Troubleshooting](#troubleshooting) for npm v12, Android, and skills-manifest notes.
+Requirements: Node.js >=22.19.0 and a pi host of 1.5.0 or newer. On an older pi host, pi-lens loads with a warning that names the version it found. [Release QA baseline](docs/release-qa-baseline.md) lists the certified hosts. See [Troubleshooting](#troubleshooting) for npm v12, Android, and skills-manifest notes.
 
 Install it and start a session. The language servers and many linters start with no setup. Some tools need your project's config, and a few are opt-in. See [What runs by default](#what-runs-by-default) and [Settings](docs/settings.md).
 

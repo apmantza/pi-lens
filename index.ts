@@ -43,7 +43,10 @@ import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { hostVersionRefusal } from "./clients/host-version.js";
+import {
+	checkHostVersionFloor,
+	claimHostVersionFloorDelivery,
+} from "./clients/host-version.js";
 import {
 	createDefaultHostPorts,
 	type HostPorts,
@@ -533,6 +536,36 @@ function notifyUi(
 }
 
 /**
+ * Deliver the process's one pre-1.5 host-floor notice on the first
+ * session_start after activation. A UI mode gets the version-naming warning
+ * through the mode-aware notify seam; a suppressed mode records the same text
+ * in the degradation ledger, because there is no UI surface to show it.
+ */
+function deliverHostFloorNotice(ctx: Parameters<typeof notifyUi>[0]): void {
+	const notice = claimHostVersionFloorDelivery();
+	if (!notice) return;
+	if (notice.refusal !== undefined) {
+		if (readExtensionMode(ctx) !== "tui") {
+			recordDegradationOnce({
+				kind: "pi-host-unsupported",
+				subject: "pi host floor",
+				reason: notice.refusal,
+			});
+		} else {
+			notifyUi(ctx, notice.refusal, "warning");
+		}
+		return;
+	}
+	if (notice.unreadable !== undefined) {
+		recordDegradationOnce({
+			kind: "pi-host-version-unreadable",
+			subject: "pi host floor",
+			reason: notice.unreadable,
+		});
+	}
+}
+
+/**
  * Best-effort read of the STABLE pi session id off an event ctx
  * (`ctx.sessionManager.getSessionId()`), the same accessor #473's
  * session_start handling and #791's deferred-format ownership tagging both
@@ -848,27 +881,11 @@ function activateExtension(hostPi: ExtensionAPI) {
 	const loadHostSdk = () => import("@earendil-works/pi-coding-agent");
 	setHostProjectTrustLoader(loadHostSdk);
 	setHostFileMutationQueueLoader(loadHostSdk);
-	let pendingHostFloorWarning: string | undefined;
-	void loadHostSdk()
-		.then((sdk) => {
-			const refusal = hostVersionRefusal(
-				(sdk as { VERSION?: unknown }).VERSION,
-			);
-			if (!refusal) return;
-			recordDegradationOnce({
-				kind: "pi-host-unsupported",
-				subject: "pi host floor",
-				reason: refusal,
-			});
-			pendingHostFloorWarning = refusal;
-		})
-		.catch((err) => {
-			recordDegradationOnce({
-				kind: "pi-host-version-unreadable",
-				subject: "pi host floor",
-				reason: String(err),
-			});
-		});
+	// #6362: read the host package manifest once per process at activation.
+	// The read is a small file read, not a host-SDK import, so it stays off
+	// session_start's critical path; the first session_start delivers the
+	// process's one notice through `deliverHostFloorNotice`.
+	checkHostVersionFloor();
 	const testRunnerDeliveryOwnerId = `activation-${++_nextTestRunnerDeliveryOwnerId}`;
 	// Event contexts belong to the activation that owns this factory closure.
 	// The process-global latest ctx remains only a boot-window fallback.
@@ -2751,13 +2768,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 						trustState === "untrusted" ? UNTRUSTED_PROJECT_NOTICE : undefined;
 					if (projectTrustNotice !== undefined)
 						notifyUi(ctx, projectTrustNotice, "warning");
-					// #6362: the host-floor warning arrives asynchronously during load,
-					// before pi hands us an event ctx; deliver it on the first
-					// session_start through the mode-aware notify seam.
-					if (pendingHostFloorWarning !== undefined) {
-						notifyUi(ctx, pendingHostFloorWarning, "warning");
-						pendingHostFloorWarning = undefined;
-					}
 
 					// #190: pi's session lifecycle. `reason` distinguishes new/resume/fork/
 					// reload/startup; the STABLE session id comes from the session manager
@@ -2919,6 +2929,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 									discardedSlot,
 								},
 							});
+						deliverHostFloorNotice(ctx);
 						return;
 					}
 
@@ -3164,6 +3175,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 						hook: "session_start",
 						label: "handleSessionStart",
 					});
+					// After handleSessionStart's session reset (which clears the
+					// degradation ledger), deliver the process's one host-floor notice.
+					deliverHostFloorNotice(ctx);
 					if (ctx.ui) updateLspStatus(ctx.ui.setStatus, ctx.ui.theme);
 					// #3612: the coordinator's fresh guard is this scope's read-guard
 					// cell, which the read-guard stores snapshot and restore.

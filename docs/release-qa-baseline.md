@@ -169,8 +169,8 @@ a dedicated host. A minor line above the newest verified one is inside the windo
 and tested by the gating lane, but not release-QA verified until its row lands.
 
 The floor is 1.5.0 (#6362, maintainer decision 2026-12-19). Hosts below 1.5.0
-are out of the window: pi-lens refuses to load on them and names the version it
-found.
+are out of the window: pi-lens loads on them with a warning that names the
+version it found.
 
 ### Verified hosts
 

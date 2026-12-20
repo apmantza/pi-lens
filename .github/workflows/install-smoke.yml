@@ -209,7 +209,7 @@ env:
   # tests/packaging.test.ts), no longer a gate on the lane. P1 is one verified
   # host per minor line from 1.5 onward; 1.5 onward are in-window, and every
   # minor line below 1.5 falls outside the window and needs no dedicated host.
-  # pi-lens refuses to load on a host below 1.5.0 (#6362).
+  # pi-lens warns on a host below 1.5.0 (#6362).
 
 jobs:
   # #4291: classify the diff once. `smoke` is true when a pull request touches
