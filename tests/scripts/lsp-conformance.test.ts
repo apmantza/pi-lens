@@ -6678,6 +6678,63 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		expect(row.errorMessage).not.toContain("/tmp/ws");
 	});
 
+	it("wireRow redacts credential-like text in errorMessage", () => {
+		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
+		const row = wireRow(
+			{
+				type: "receive-response",
+				timestamp: 5,
+				message: {
+					id: 1,
+					error: {
+						code: -32600,
+						message:
+							"auth failed token=ghp_SECRET123, GH_TOKEN=ghp_SECRET456, " +
+							'Authorization: Bearer eyJhbGci.secret.sig, "api_key": "sk-secret", ' +
+							"password=hunter2, X-API-KEY: xkeysecret, AWS_SECRET_ACCESS_KEY=awssecret, " +
+							"bearer standaloneBearerSecret, dune error",
+					},
+				},
+			},
+			opts,
+		);
+		for (const secret of [
+			"ghp_SECRET123",
+			"ghp_SECRET456",
+			"eyJhbGci.secret.sig",
+			"sk-secret",
+			"hunter2",
+			"xkeysecret",
+			"awssecret",
+			"standaloneBearerSecret",
+		]) {
+			expect(row.errorMessage).not.toContain(secret);
+		}
+		expect(JSON.stringify(row)).not.toContain("hunter2");
+		expect(JSON.stringify(row)).not.toContain("ghp_SECRET123");
+		expect(row.errorMessage).toContain(
+			"auth failed token=[REDACTED:credential]",
+		);
+		expect(row.errorMessage).toContain("dune error");
+		const flagRow = wireRow(
+			{
+				type: "receive-response",
+				timestamp: 5,
+				message: {
+					id: 1,
+					error: {
+						code: -32600,
+						message: "dune error with --token=flagsecret",
+					},
+				},
+			},
+			opts,
+		);
+		expect(flagRow.errorMessage).toBe(
+			"dune error with --token=[REDACTED:credential]",
+		);
+	});
+
 	it("wireRow records the method-level request params shape without values", () => {
 		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
 		const request = (params: unknown) =>

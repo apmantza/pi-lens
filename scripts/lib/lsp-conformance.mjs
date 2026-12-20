@@ -15,7 +15,8 @@
 // `t` is milliseconds since the first row. `ranges` holds the first
 // MAX_RANGES diagnostic starts as [line, character]. `result` is kept only on
 // the `initialize` reply, as { capabilities, serverInfo }. `errorMessage` is a
-// bounded, redacted server error text; `paramsShape` is a request's
+// bounded server error text redacted of machine paths and credentials;
+// `paramsShape` is a request's
 // method-level params shape with no values.
 //
 // Every cell is one of CELLS. `inconclusive` means the log cannot tell (no
@@ -285,6 +286,7 @@ const MAX_PARAMS_SHAPE_KEYS = 12;
 const MAX_PARAMS_SHAPE_DEPTH = 2;
 const MAX_PARAMS_SHAPE_NODES = 48;
 const OUTSIDE_WORKSPACE = "/outside-workspace";
+const REDACTED_CREDENTIAL = "[REDACTED:credential]";
 
 /** Longest pull resultId or previousResultId kept in a wire row. */
 const MAX_RESULT_ID_LENGTH = 256;
@@ -464,10 +466,30 @@ function isWorkspacePlaceholder(path) {
 }
 
 /**
+ * Redact credential-bearing key/value pairs and Bearer/Basic values. A server
+ * error message is arbitrary server-controlled text and servers inherit the
+ * environment (and some receive tokens explicitly), so token and env values can
+ * reach the message and must not reach the artifact (#6424).
+ */
+function redactCredentials(text) {
+	return text
+		.replace(
+			/(?<![A-Za-z0-9_])(["']?)((?:[A-Za-z0-9]+[_.-])*(?:authorization|credentials?|access[_-]?key|private[_-]?key|api[_-]?key|apikey|passphrase|password|passwd|pwd|secret|token|auth|cookie)(?:[_.-][A-Za-z0-9]+)*)\1(\s*[:=]\s*)("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+|[^\s,;)\]}]+)/gi,
+			(_whole, quote, key, separator) =>
+				`${quote}${key}${quote}${separator}${REDACTED_CREDENTIAL}`,
+		)
+		.replace(
+			/(?<![A-Za-z0-9_])(Bearer|Basic)(\s+)[^\s"'`,;)>}\]]{4,}/gi,
+			(_whole, scheme, space) => `${scheme}${space}${REDACTED_CREDENTIAL}`,
+		);
+}
+
+/**
  * A server error message bounded to MAX_ERROR_MESSAGE and stripped of machine
- * paths: workspace paths become `/workspace` (or `file:///workspace`), the home
- * directory becomes `~`, and every other absolute path becomes
- * `/outside-workspace` (#6247 S8).
+ * paths and credential-like text: workspace paths become `/workspace` (or
+ * `file:///workspace`), the home directory becomes `~`, every other absolute
+ * path becomes `/outside-workspace`, and credential values become
+ * `[REDACTED:credential]` (#6247 S8).
  */
 function redactErrorMessage(message, workspaceUri) {
 	let text = message;
@@ -511,6 +533,7 @@ function redactErrorMessage(message, workspaceUri) {
 	text = text.replace(/(?<![A-Za-z0-9_:/.-~])\/[^\s"'`<>(),;:]+/g, (token) =>
 		isWorkspacePlaceholder(token) ? token : OUTSIDE_WORKSPACE,
 	);
+	text = redactCredentials(text);
 	return text.slice(0, MAX_ERROR_MESSAGE);
 }
 

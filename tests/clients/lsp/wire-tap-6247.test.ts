@@ -312,6 +312,7 @@ describe("the LSP wire tap (#6247)", () => {
 		const longMessage =
 			"dune binary not found at " +
 			`${workspace}/src/main.ml, ${homeProbe} and /opt/tools/dune/bin/dune ` +
+			"token=ghp_SECRET123 Authorization: Bearer tapBearerSecret " +
 			"x".repeat(500);
 		setLspWireTap(tapInto([]));
 		const client = await startClient("error", false, false, longMessage);
@@ -341,9 +342,18 @@ describe("the LSP wire tap (#6247)", () => {
 		);
 		expect(reply?.errorMessage).toContain("dune binary not found");
 		expect(reply?.errorMessage).toContain("/workspace/src/main.ml");
-		expect(reply?.errorMessage).not.toContain(workspace);
+		const unexpectedPaths = reply?.errorMessage?.replaceAll(
+			"/workspace/src/main.ml",
+			"",
+		);
+		expect(unexpectedPaths).not.toContain(workspace);
 		if (homeProbe) expect(reply?.errorMessage).not.toContain(home);
 		expect(reply?.errorMessage).not.toContain("/opt/tools/dune");
+		expect(reply?.errorMessage).not.toContain("ghp_SECRET123");
+		expect(reply?.errorMessage).not.toContain("tapBearerSecret");
+		expect(JSON.stringify(rows)).not.toContain("ghp_SECRET123");
+		expect(JSON.stringify(rows)).not.toContain("tapBearerSecret");
+		expect(reply?.errorMessage).toContain("[REDACTED:credential]");
 		expect(reply?.errorMessage?.length).toBe(300);
 		const request = rows.find(
 			(row) =>
