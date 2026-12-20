@@ -43,6 +43,7 @@ import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { hostVersionRefusal } from "./clients/host-version.js";
 import {
 	createDefaultHostPorts,
 	type HostPorts,
@@ -842,6 +843,21 @@ function activateExtension(hostPi: ExtensionAPI) {
 	const loadHostSdk = () => import("@earendil-works/pi-coding-agent");
 	setHostProjectTrustLoader(loadHostSdk);
 	setHostFileMutationQueueLoader(loadHostSdk);
+	void loadHostSdk()
+		.then((sdk) => {
+			const refusal = hostVersionRefusal(
+				(sdk as { VERSION?: unknown }).VERSION,
+			);
+			if (refusal) {
+				recordDegradationOnce({
+					kind: "pi-host-unsupported",
+					subject: "pi host floor",
+					reason: refusal,
+				});
+				process.stderr.write(`${refusal}\n`);
+			}
+		})
+		.catch(() => {});
 	const testRunnerDeliveryOwnerId = `activation-${++_nextTestRunnerDeliveryOwnerId}`;
 	// Event contexts belong to the activation that owns this factory closure.
 	// The process-global latest ctx remains only a boot-window fallback.
