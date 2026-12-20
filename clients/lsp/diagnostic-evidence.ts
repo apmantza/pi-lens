@@ -1598,6 +1598,10 @@ export interface AnswerRules {
 	 *  (-32802) whose data asks for a retrigger (true or absent) is asked
 	 *  again once. `false` (a declared deviation): the cancellation stands. */
 	readonly serverCancelledRetrigger: boolean;
+	/** WORKDONE_PROGRESS_READY: this server announces workspace loading through
+	 *  `$/progress` (a declared deviation); a progress begin is not ready and
+	 *  its last end is ready again (#6077). Default false. */
+	readonly progressAnnouncesLoading: boolean;
 }
 
 /** The rules of a server that follows the specification and declares no
@@ -1607,6 +1611,7 @@ export const CONFORMANT_ANSWER_RULES: AnswerRules = {
 	firstPushComplete: false,
 	emptyUntilAnalyzed: false,
 	serverCancelledRetrigger: true,
+	progressAnnouncesLoading: false,
 };
 
 export function answerRulesOf(state: LSPClientState): AnswerRules {

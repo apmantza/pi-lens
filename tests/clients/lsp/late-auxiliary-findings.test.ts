@@ -1918,6 +1918,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 				answerRules: {
 					publishOrder: "out-of-order",
 					serverCancelledRetrigger: true,
+					progressAnnouncesLoading: false,
 					firstPushComplete: false,
 					emptyUntilAnalyzed: false,
 				},
@@ -1977,6 +1978,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 				answerRules: {
 					publishOrder: "out-of-order",
 					serverCancelledRetrigger: true,
+					progressAnnouncesLoading: false,
 					firstPushComplete: false,
 					emptyUntilAnalyzed: false,
 				},

@@ -487,10 +487,14 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 		const echoed = new Map<string, unknown>();
 		installSendRequest(state, async (method, params) => {
 			if (method !== "textDocument/diagnostic") return undefined;
-			echoed.set(
-				identifierOf(params) ?? "bare",
-				(params as { previousResultId?: unknown }).previousResultId,
-			);
+			const id = identifierOf(params) ?? "bare";
+			// #6077: the row's hold can send one semantic retry after the first
+			// pull stores `fresh`; the resync contract is the first next pull.
+			if (!echoed.has(id))
+				echoed.set(
+					id,
+					(params as { previousResultId?: unknown }).previousResultId,
+				);
 			return { kind: "full", resultId: "fresh", items: [] };
 		});
 		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });

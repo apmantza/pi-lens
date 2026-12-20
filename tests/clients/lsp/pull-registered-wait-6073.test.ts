@@ -27,9 +27,9 @@ import { createMockState } from "./mock-client-state.js";
 
 const FILE = "/project/Program.cs";
 const BUDGET = 6_000;
-/** The pull branch's retry window (250 ms) can run past a pull that used the
- *  whole budget, on this path as on every pull server's; then a 0 ms timer. */
-const LATEST = BUDGET + 251;
+/** The pull branch's first-answer hold (400 ms) can run past a pull that used
+ *  the whole budget, on this path as on every pull server's; then a 0 ms timer. */
+const LATEST = BUDGET + 401;
 const FINDING = {
 	range: {
 		start: { line: 6, character: 16 },
@@ -151,18 +151,18 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 	});
 
 	// The rule for a cold empty answer stays the pull branch's: an empty pull
-	// ends the wait once the strategy's retry window (250 ms) has passed.
-	it("takes an empty pull only after the pull branch's retry window", async () => {
+	// ends the wait once the client's first-answer hold (400 ms) has passed.
+	it("takes an empty pull only after the pull branch's first-answer hold", async () => {
 		const { state } = pullingState(clean);
 		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
 		await vi.advanceTimersByTimeAsync(50);
 
 		register(state);
-		await vi.advanceTimersByTimeAsync(200);
+		await vi.advanceTimersByTimeAsync(250);
 		expect(seen.outcome).toBeUndefined();
-		await vi.advanceTimersByTimeAsync(60);
+		await vi.advanceTimersByTimeAsync(150);
 
-		expect(seen).toEqual({ outcome: "answered", atMs: 300 });
+		expect(seen).toEqual({ outcome: "answered", atMs: 450 });
 	});
 
 	it("never reads a server that stays loading as answered", async () => {
@@ -299,17 +299,17 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		state.serverStatus = { quiescent: true, failed: false, revision: 2 };
 	}
 
-	it("a server that loads again after every answer ends at the first deadline", async () => {
+	it("a server that keeps announcing loading after every answer ends at the first deadline", async () => {
 		const { state, pulls } = pullingState(clean);
 		register(state);
 		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
 		// Revision 1 would be a first notice of "ready", which no loading precedes.
 		for (let revision = 2; revision <= 60; revision++) {
 			await vi.advanceTimersByTimeAsync(200);
-			state.serverStatus = { quiescent: true, failed: false, revision };
+			state.serverStatus = { quiescent: false, failed: false, revision };
 		}
 
-		expect(pulls.length).toBeGreaterThan(5);
+		expect(pulls.length).toBeGreaterThanOrEqual(2);
 		expect(seen.outcome).toBe("deadline-expired");
 		expect(seen.atMs).toBeLessThanOrEqual(LATEST);
 	});
@@ -354,13 +354,13 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		await vi.advanceTimersByTimeAsync(BUDGET);
 
 		expect(pulls).toHaveLength(2);
-		expect(seen).toEqual({ outcome: "answered", atMs: 250 });
+		expect(seen).toEqual({ outcome: "answered", atMs: 400 });
 	});
 
-	// The hold sends a second pull only with the interval below the budget, and
-	// the interval is read when the module loads. A finding that pull returns is
-	// the answer at once, though the server started loading in between.
-	it("a finding pulled during the hold answers, whatever the readiness", async () => {
+	// The hold sends a second pull for a row that expects one, paced by the
+	// interval capped at half the remaining budget; the interval is read when the
+	// module loads. #6077 F6: the retry waits for the announced readiness.
+	it("a finding pulled during the hold answers once the announced load ends", async () => {
 		vi.stubEnv("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", "50");
 		vi.resetModules();
 		const fresh =
@@ -370,16 +370,21 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		const seen = track(fresh.clientWaitForDiagnostics(state, FILE, BUDGET));
 		await vi.advanceTimersByTimeAsync(20);
 		state.serverStatus = { quiescent: false, failed: false, revision: 1 };
+		await vi.advanceTimersByTimeAsync(40);
+		expect(pulls).toHaveLength(1);
+		state.serverStatus = { quiescent: true, failed: false, revision: 2 };
+		state.diagnosticEmitter.emit("server-status-changed");
 		await vi.advanceTimersByTimeAsync(BUDGET);
 
 		expect(pulls).toHaveLength(2);
-		expect(seen).toEqual({ outcome: "answered", atMs: 50 });
+		expect(seen).toEqual({ outcome: "answered", atMs: 60 });
 	});
 
-	// #6114: a real timer can wake just before the hold ends. The owner's
-	// 5 ms floor admits a retry at 245 ms and refuses one at 246 ms.
-	it.each([245, 246])(
-		"uses the usable retry floor after a %i ms hold (#6114)",
+	// #6077: the hold sleep is capped at half the remaining 400 ms first-answer
+	// budget (200 ms). An interval below the cap paces the retry; one above it
+	// waits the cap, never the whole hold.
+	it.each([199, 201])(
+		"caps the hold sleep at half the remaining budget (%i ms interval)",
 		async (interval) => {
 			vi.stubEnv("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", String(interval));
 			vi.resetModules();
@@ -392,10 +397,10 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 			const seen = track(fresh.clientWaitForDiagnostics(state, FILE, BUDGET));
 			await vi.advanceTimersByTimeAsync(BUDGET);
 
-			expect(pulls).toHaveLength(interval === 245 ? 2 : 1);
+			expect(pulls).toHaveLength(2);
 			expect(seen).toEqual({
 				outcome: "answered",
-				atMs: interval === 245 ? 245 : 250,
+				atMs: Math.min(interval, 200),
 			});
 			expect(
 				ledger
@@ -475,7 +480,7 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		await vi.advanceTimersByTimeAsync(100);
 		loadingPassed(state);
 		await vi.advanceTimersByTimeAsync(300);
-		expect(pulls).toHaveLength(2);
+		expect(pulls).toHaveLength(3);
 
 		turn.abort();
 		await vi.advanceTimersByTimeAsync(0);
@@ -516,5 +521,96 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		expect(abortSeen).toEqual({ outcome: "aborted", atMs: 100 });
 		expect(cancelSeen.outcome).toBe("cancelled");
 		expect(diedSeen.outcome).toBe("client-died");
+	});
+
+	it("holds the FIRST empty answer of a client for the first-answer window", async () => {
+		const { state } = pullingState(clean);
+		register(state);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(250);
+		expect(seen.outcome).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(150);
+		expect(seen).toEqual({ outcome: "answered", atMs: 400 });
+	});
+
+	it("later empty answers keep the row's own hold", async () => {
+		const { state } = pullingState(clean);
+		register(state);
+		const first = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(400);
+		expect(first).toEqual({ outcome: "answered", atMs: 400 });
+		const second = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(249);
+		expect(second.outcome).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(second).toEqual({ outcome: "answered", atMs: 250 });
+	});
+
+	it("PI_LENS_LSP_FIRST_ANSWER_HOLD_MS overrides the window", async () => {
+		vi.stubEnv("PI_LENS_LSP_FIRST_ANSWER_HOLD_MS", "700");
+		vi.resetModules();
+		const fresh = await import("../../../clients/lsp/client.js");
+		const { state } = pullingState(clean);
+		register(state);
+		const seen = track(fresh.clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(400);
+		expect(seen.outcome).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(300);
+		expect(seen).toEqual({ outcome: "answered", atMs: 700 });
+	});
+
+	it("dispatches a real second pull inside the hold for an expectSemanticSecondPush row", async () => {
+		const { state, pulls } = pullingState((n, token) =>
+			n === 1 ? clean() : held(n, token),
+		);
+		register(state);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(200);
+		expect(pulls).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(200);
+		expect(seen).toEqual({ outcome: "answered", atMs: 400 });
+		expect(pulls).toHaveLength(2);
+	});
+
+	it("sends no second pull for a false row", async () => {
+		const { state, pulls } = pullingState(clean, "rust");
+		register(state);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(BUDGET);
+		expect(seen).toEqual({ outcome: "answered", atMs: 400 });
+		expect(pulls).toHaveLength(1);
+	});
+
+	it("sends the semantic retry at most once inside the hold", async () => {
+		const { state, pulls } = pullingState(clean);
+		register(state);
+		const seen = track(clientWaitForDiagnostics(state, FILE, BUDGET));
+		await vi.advanceTimersByTimeAsync(BUDGET);
+		expect(pulls).toHaveLength(2);
+		expect(seen).toEqual({ outcome: "answered", atMs: 400 });
+	});
+
+	it("keeps the first-answer hold and its retry inside the caller timeout", async () => {
+		let resolveFirst!: (value: unknown) => void;
+		const firstAnswer = new Promise((resolve) => {
+			resolveFirst = resolve;
+		});
+		const pullTimes: number[] = [];
+		let startedAt = 0;
+		const { state, pulls } = pullingState((n, token) => {
+			pullTimes.push(Date.now() - startedAt);
+			if (n === 1) return firstAnswer;
+			return held(n, token);
+		});
+		register(state);
+		startedAt = Date.now();
+		const seen = track(clientWaitForDiagnostics(state, FILE, 300));
+		await vi.advanceTimersByTimeAsync(200);
+		resolveFirst({ kind: "full", items: [] });
+		await vi.advanceTimersByTimeAsync(1_000);
+
+		expect(seen).toEqual({ outcome: "answered", atMs: 300 });
+		expect(pulls).toHaveLength(2);
+		expect(pullTimes[1]).toBeLessThanOrEqual(300);
 	});
 });

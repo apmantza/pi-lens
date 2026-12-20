@@ -81,10 +81,11 @@ describe("lane B project-loading diagnostic strategies (#3402)", () => {
 	// the r2 entry also flipped `pullRetryBudgetMs` from the default 250 to 0 for
 	// a `mode=pull` server with nothing measuring it; the equality below is what
 	// keeps an unmeasured field from riding along.
-	it("moves csharp's measured aggregate budget and no other field", () => {
+	it("moves csharp's measured aggregate budget and second-pull flag only", () => {
 		expect(getStrategy("csharp")).toEqual({
 			...defaults,
 			aggregateWaitMs: 6000,
+			expectSemanticSecondPush: true,
 		});
 	});
 

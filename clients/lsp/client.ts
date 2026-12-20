@@ -103,7 +103,10 @@ import {
 	TSSERVER_REQUEST_COMMAND,
 } from "./tsserver-sync.js";
 import type { RuleId, ServerDeviations } from "./spec-contract.js";
-import { getStrategy } from "./wait-policy/index.js";
+import {
+	FIRST_EMPTY_ANSWER_HOLD_MS,
+	getStrategy,
+} from "./wait-policy/index.js";
 import {
 	isAuxiliary,
 	type LspLaunchVariant,
@@ -1686,6 +1689,16 @@ export interface LSPClientState {
 	 * re-publishes — resolves on its first publish exactly as before.
 	 */
 	emptyFirstPublishHoldSpent: boolean;
+	/** #6077: whether this client's ONE-SHOT first-empty-answer hold has been
+	 *  spent. The first empty pull answer is held for the first-answer window
+	 *  (csharp-ls 0.20/0.21 announce loading after that answer); later answers
+	 *  keep the row's own pullRetryBudgetMs. */
+	firstEmptyAnswerHeld: boolean;
+	/** #6077: a `$/progress` begin evicted an in-flight token at
+	 *  {@link MAX_ACTIVE_PROGRESS_TOKENS}, so ends of the retained set name no
+	 *  longer every token that is still active: readiness never writes ready
+	 *  from ends alone for the rest of this client session. */
+	progressTokensOverflowed: boolean;
 	/**
 	 * The count of `semgrep/rulesRefreshed` notifications this client's server
 	 * has sent: its rules generation. #4763: above 0, its rules are loaded and an
@@ -5481,6 +5494,20 @@ function waitForStoredFindings(
 }
 
 /** #6094: record one `$/progress` notice. Malformed notices are ignored. */
+function writeProgressReadiness(
+	state: LSPClientState,
+	quiescent: boolean,
+): void {
+	const previous = state.serverStatus;
+	if (previous?.quiescent === quiescent && previous.failed === false) return;
+	state.serverStatus = {
+		quiescent,
+		failed: false,
+		revision: (previous?.revision ?? 0) + 1,
+	};
+	state.diagnosticEmitter.emit(SERVER_STATUS_CHANGED);
+}
+
 function noteProgress(
 	state: LSPClientState,
 	params: { token?: unknown; value?: { kind?: unknown } } | undefined,
@@ -5494,9 +5521,19 @@ function noteProgress(
 			MAX_ACTIVE_PROGRESS_TOKENS,
 		));
 		tokens.delete(key);
-		tokens.add(key);
+		if (tokens.add(key).length > 0) state.progressTokensOverflowed = true;
+		if (answerRulesOf(state).progressAnnouncesLoading) {
+			writeProgressReadiness(state, false);
+		}
 	} else if (kind === "end") {
 		state.activeProgressTokens?.delete(key);
+		if (
+			answerRulesOf(state).progressAnnouncesLoading &&
+			!state.progressTokensOverflowed &&
+			(state.activeProgressTokens?.size ?? 0) === 0
+		) {
+			writeProgressReadiness(state, true);
+		}
 	}
 }
 
@@ -5788,18 +5825,34 @@ export async function clientWaitForDiagnostics(
 		const heldUnder = state.serverStatus?.revision;
 
 		const strategy = getStrategy(state.serverId, state.launchVariant);
-		const retryBudgetMs =
+		const rowRetryBudgetMs =
 			strategy.pullRetryBudgetMs > 0
 				? Math.min(timeoutMs, strategy.pullRetryBudgetMs)
 				: 0;
 		const startedAt = Date.now();
+		// #6077 F3/F5: the hold and its retry stay inside the caller's aggregate
+		// timeout, never past `pullDeadlineAt`.
+		const holdBudgetMs =
+			strategy.pullRetryBudgetMs > 0 && !state.firstEmptyAnswerHeld
+				? Math.min(
+						timeoutMs,
+						Math.max(strategy.pullRetryBudgetMs, FIRST_EMPTY_ANSWER_HOLD_MS),
+					)
+				: rowRetryBudgetMs;
+		const retryBudgetMs = Math.min(
+			holdBudgetMs,
+			Math.max(0, pullDeadlineAt - startedAt),
+		);
+		let retrySent = false;
 
 		// Hold an answer that is not `found` for the retry budget, so a publish or
-		// a readiness notice that follows still counts. A second pull is sent only
-		// with PI_LENS_LSP_PULL_RETRY_INTERVAL_MS below the budget (both default to
-		// 250 ms). #5911 r2: a caller that left ends the hold (a sleep already
-		// running ends on its own). A death or a race cancel runs to the budget,
-		// which sends nothing to a dead client; the push wait's arm settles it.
+		// a readiness notice that follows still counts. A row whose
+		// `expectSemanticSecondPush` is true sends a real retry pull inside the
+		// hold, its sleep capped at half the remaining budget so a dispatch fits
+		// before the hold ends (#6077). #5911 r2: a caller that left ends the hold
+		// (a sleep already running ends on its own). A death or a race cancel runs
+		// to the budget, which sends nothing to a dead client; the push wait's arm
+		// settles it.
 		while (
 			outcome.status !== "found" &&
 			// #6014: a refused pull made the server push-only
@@ -5809,22 +5862,38 @@ export async function clientWaitForDiagnostics(
 			Date.now() - startedAt < retryBudgetMs &&
 			!callerSignal?.aborted
 		) {
+			state.firstEmptyAnswerHeld = true;
 			const remainingMs = retryBudgetMs - (Date.now() - startedAt);
-			await new Promise((resolve) =>
-				setTimeout(
-					resolve,
-					Math.min(PULL_DIAGNOSTICS_RETRY_INTERVAL_MS, remainingMs),
-				),
-			);
+			const sleepMs = strategy.expectSemanticSecondPush
+				? Math.min(
+						PULL_DIAGNOSTICS_RETRY_INTERVAL_MS,
+						Math.max(1, remainingMs / 2),
+					)
+				: Math.min(PULL_DIAGNOSTICS_RETRY_INTERVAL_MS, remainingMs);
+			await new Promise((resolve) => setTimeout(resolve, sleepMs));
 			const retryRemainingMs = retryBudgetMs - (Date.now() - startedAt);
 			// Keep the full hold even when no usable retry fits before its end.
 			if (retryRemainingMs < PULL_MIN_USABLE_BUDGET_MS) continue;
-			outcome = await clientRequestPullDiagnostics(
+			if (
+				retrySent ||
+				outcome.status !== "clean" ||
+				!strategy.expectSemanticSecondPush
+			)
+				continue;
+			retrySent = true;
+			// #6077 F6: the retry goes through the readiness gate, so a load
+			// announced by `$/progress` is waited out within the aggregate deadline.
+			const retryOutcome = await pullDiagnosticsWhenReady(
 				state,
 				filePath,
 				retryRemainingMs,
-				callerSignal,
+				pullDeadlineAt,
+				combineAbortSignals(callerSignal, options.cancelSignal),
 			);
+			outcome =
+				retryOutcome === PULL_UNSETTLED
+					? { status: "unavailable" }
+					: retryOutcome;
 			if (outcome.status === "clean")
 				cleanGeneration = pullGenerationFor(state, normalizedPath);
 		}
@@ -8759,6 +8828,9 @@ export async function createLSPClient(options: {
 		),
 		// #3310: one-shot, per client session.
 		emptyFirstPublishHoldSpent: false,
+		// #6077: one-shot, per client session.
+		firstEmptyAnswerHeld: false,
+		progressTokensOverflowed: false,
 		rulesGeneration: 0,
 		diagnosticFences: new Map(),
 		closedDocuments: new Set(),
