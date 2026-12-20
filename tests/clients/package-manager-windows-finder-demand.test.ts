@@ -11,6 +11,9 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const statSyncMock = vi.hoisted(() => vi.fn());
+const realStatSync = vi.hoisted(() => ({
+	current: undefined as typeof import("node:fs").statSync | undefined,
+}));
 const safeSpawnAsyncMock = vi.hoisted(() => vi.fn());
 const WIN_BIN = "C:\\__pm_finder_demand__\\bin";
 const ALL_WIN_FILES = [
@@ -23,6 +26,7 @@ let WIN_FILES = new Set(ALL_WIN_FILES);
 
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
+	realStatSync.current = actual.statSync;
 	return {
 		...actual,
 		statSync: statSyncMock,
@@ -36,6 +40,7 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 
 import {
 	_resetPackageManagerCache,
+	allAvailableGlobalBinDirs,
 	findNodeToolBinary,
 	resolveNodePackageManager,
 } from "../../clients/package-manager.js";
@@ -59,8 +64,8 @@ function finderCalls(): string[] {
 
 beforeEach(() => {
 	WIN_FILES = new Set(ALL_WIN_FILES);
-	const actualStatSync =
-		fs.statSync as unknown as typeof import("node:fs").statSync;
+	const actualStatSync = realStatSync.current;
+	if (!actualStatSync) throw new Error("real statSync was not captured");
 	statSyncMock.mockReset();
 	statSyncMock.mockImplementation((candidate: unknown) => {
 		const file = String(candidate);
@@ -153,6 +158,38 @@ describe("Windows package-manager availability is resolved in process (#6358)", 
 				else process.env.PATH = previousPath;
 			}
 		} finally {
+			env.cleanup();
+		}
+	});
+	it("treats a null resolver answer as absent and latches the miss", async () => {
+		const env = setupTestEnvironment("pi-lens-pm-win-null-");
+		const previousPath = process.env.PATH;
+		try {
+			const cwd = path.join(env.tmpDir, "project");
+			fs.mkdirSync(cwd, { recursive: true });
+			fs.writeFileSync(path.join(cwd, "pnpm-lock.yaml"), "");
+			WIN_FILES = new Set();
+			process.env.PATH = WIN_BIN;
+			process.env.PATHEXT = ".CMD;.EXE";
+			expect(
+				await withPlatform("win32", () => resolveNodePackageManager(cwd)),
+			).toBe("npm");
+			expect(
+				await withPlatform("win32", () => allAvailableGlobalBinDirs()),
+			).toEqual([]);
+			const checks = statSyncMock.mock.calls.length;
+			expect(checks).toBeGreaterThan(0);
+			// Both latches hold: a second resolve and directory walk re-check nothing.
+			expect(
+				await withPlatform("win32", () => resolveNodePackageManager(cwd)),
+			).toBe("npm");
+			expect(
+				await withPlatform("win32", () => allAvailableGlobalBinDirs()),
+			).toEqual([]);
+			expect(statSyncMock.mock.calls.length).toBe(checks);
+		} finally {
+			if (previousPath === undefined) delete process.env.PATH;
+			else process.env.PATH = previousPath;
 			env.cleanup();
 		}
 	});
