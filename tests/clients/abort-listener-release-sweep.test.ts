@@ -285,6 +285,11 @@ const ADMITTED_SITES: Readonly<
 		release: "paired",
 		reason: "the one race of a promise against a caller's abort signal",
 	},
+	"clients/process-snapshot.ts#acquireSnapshot addEventListener": {
+		release: "paired",
+		reason:
+			"#6405: the caller lifetime owns pending/flight membership and its deadline; untilAborted cannot detach that state. process-snapshot.test.ts checks the actual abort listeners and active timers after settlement.",
+	},
 	"clients/lsp/client.ts#clientWaitForDiagnostics addEventListener": {
 		release: "paired",
 		reason:

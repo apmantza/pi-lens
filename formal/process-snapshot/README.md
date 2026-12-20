@@ -1,11 +1,9 @@
 # Process snapshot acquisition (#6358)
 
-Models the shared acquisition owner in `clients/process-snapshot.ts`: one
-observation generation at a time, concurrent joins, a fresh signal check that
-never reuses a ready snapshot, caller abort leaving siblings alive, timeout
-without publishing a snapshot, and bounded waiters. `AsBuilt.cfg` passes the
-generation, publication and bound invariants.
-The terminal `failed` and capped `ready` states stop the search, so the config
-turns off TLC's deadlock check. The expected next configuration under
-`MaxGen` can always launch, so a deadlock in an intermediate state is not
-expected either.
+[ProcessSnapshot.tla](ProcessSnapshot.tla) defines the as-built scheduler:
+`Request`, `Launch`, `Detach`, `Settle`, `Reuse` and `Expire`.
+[AsBuilt.cfg](AsBuilt.cfg) checks coverage, generation, slot and waiter bounds.
+The model abstracts field/filter coverage as the exclusion shape and elapsed
+reuse time as `Expire`; it checks safety rather than scheduling fairness.
+The module header records the remaining design gap in failure suppression.
+`MaxGen` bounds the search, so the configuration disables deadlock checking.
