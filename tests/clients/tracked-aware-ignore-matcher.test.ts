@@ -8,8 +8,20 @@
  * the same fixture shape as `git-tracked-ignore.test.ts` (#701).
  */
 import { execFileSync } from "../support/git-fixture-env.js";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { analyzeFile } from "../../clients/mcp/analyze.js";
+import {
+	clearWidgetState,
+	getFileDiagnosticSummaries,
+} from "../../clients/widget-state.js";
+import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { handleToolResult } from "../../clients/runtime-tool-result.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
+import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import {
 	_resetTrackedFilesCacheForTests,
 	parseTrackedFilesOutput,
@@ -34,6 +46,15 @@ function commitFile(cwd: string, relativePath: string): void {
 	// matching ignore pattern" scenario #703 describes.
 	execFileSync("git", ["add", "-f", relativePath], { cwd });
 	execFileSync("git", ["commit", "-q", "-m", `add ${relativePath}`], { cwd });
+}
+
+/** The rendered text a pi host tool result carries, never the JSON wire form. */
+function renderedResultText(result: unknown): string {
+	const content = (result as { content?: Array<{ text?: string }> } | undefined)
+		?.content;
+	return Array.isArray(content)
+		? content.map((part) => part.text ?? "").join("\n")
+		: "";
 }
 
 describe("tracked-aware ignore matcher (#703)", () => {
@@ -304,4 +325,416 @@ describe("tracked-aware ignore matcher (#703)", () => {
 		);
 		expect(ids.size).toBe(2);
 	});
+});
+
+// #6401: the MCP per-edit analyze facade used to dispatch a tracked archive
+// copy without consulting the project ignore matcher. The archive matches a
+// `.pi-lens.json` `ignore` line; the live control file does not.
+describe("analyzeFile consults the project ignore matcher (#6401)", () => {
+	let onTouchFile: (() => void) | undefined;
+	beforeEach(async () => {
+		onTouchFile = undefined;
+		_resetTrackedFilesCacheForTests();
+		resetProjectLensConfigCache();
+		await installLspServiceDouble({
+			supportsLSP: () => true,
+			touchFile: async (filePath: string) => {
+				onTouchFile?.();
+				const source = fs.readFileSync(filePath, "utf8");
+				const imported =
+					/^import ([A-Za-z0-9_]+)/m.exec(source)?.[1] ?? "missing";
+				return {
+					diags: [
+						{
+							severity: 1 as const,
+							message: `Import "${imported}" could not be resolved`,
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 1 },
+							},
+							code: "reportMissingImports",
+							source: "Pyright",
+							serverId: "python",
+						},
+					],
+					confirmation: "confirmed",
+					binding: { boundToCurrentDisk: true },
+					answeredServerIds: ["python"],
+				};
+			},
+		});
+	});
+
+	afterEach(() => {
+		_resetTrackedFilesCacheForTests();
+		resetProjectLensConfigCache();
+	});
+
+	it("skips a tracked archive copy matching ignore while the live control still reports reportMissingImports", async () => {
+		const env = setupTestEnvironment("pi-lens-6401-");
+		const flags = {
+			"no-ast-grep": true,
+			"no-opengrep": true,
+			"no-typos": true,
+		};
+		try {
+			initGitRepo(env.tmpDir);
+			const archiveRel =
+				".momotron/plans/issue-2/runs/20261219-01/artifacts/workspace/tests/test_completion.py";
+			const archive = createTempFile(
+				env.tmpDir,
+				archiveRel,
+				"import test_integration\n\ndef test_ok():\n    assert True\n",
+			);
+			const controlRel = "tests/test_control.py";
+			const control = createTempFile(
+				env.tmpDir,
+				controlRel,
+				"import missing_module\n\ndef test_control():\n    assert True\n",
+			);
+			createTempFile(
+				env.tmpDir,
+				".pi-lens.json",
+				JSON.stringify({
+					ignore: [".momotron/plans/*/runs/*/artifacts/workspace/**"],
+					dispatch: {
+						disabledRunners: ["pyright", "ruff-lint", "mypy"],
+					},
+				}),
+			);
+			commitFile(env.tmpDir, ".pi-lens.json");
+			commitFile(env.tmpDir, archiveRel);
+			commitFile(env.tmpDir, controlRel);
+			const archiveBytesBefore = fs.readFileSync(archive);
+
+			const archiveResult = await analyzeFile(archive, env.tmpDir, {
+				flags,
+				record: false,
+			});
+			expect(
+				archiveResult.diagnostics.some(
+					(diagnostic) => diagnostic.rule === "Pyright:reportMissingImports",
+				),
+			).toBe(false);
+			expect(archiveResult.ignored).toMatchObject({
+				reason: expect.stringContaining("ignore"),
+			});
+			expect(archiveResult.verdict).toEqual({
+				checked: false,
+				reason: "ignored by project ignore config",
+			});
+			expect(archiveResult.hasBlockers).toBe(false);
+			expect(archiveResult.counts.diagnostics).toBe(0);
+			expect(archiveResult.diagnostics).toEqual([]);
+
+			const controlResult = await analyzeFile(control, env.tmpDir, {
+				flags,
+				record: false,
+			});
+			expect(controlResult.hasBlockers).toBe(true);
+			expect(
+				controlResult.diagnostics.some(
+					(diagnostic) => diagnostic.rule === "Pyright:reportMissingImports",
+				),
+			).toBe(true);
+
+			expect(fs.readFileSync(archive)).toEqual(archiveBytesBefore);
+		} finally {
+			env.cleanup();
+		}
+	}, 30_000);
+
+	it("keeps the dispatch result when a file becomes ignored mid-flight, matching pi", async () => {
+		const env = setupTestEnvironment("pi-lens-6401-inflight-");
+		const flags = {
+			"no-ast-grep": true,
+			"no-opengrep": true,
+			"no-typos": true,
+		};
+		try {
+			initGitRepo(env.tmpDir);
+			const controlRel = "tests/test_control.py";
+			const control = createTempFile(
+				env.tmpDir,
+				controlRel,
+				"import missing_module\n\ndef test_control():\n    assert True\n",
+			);
+			const configPath = path.join(env.tmpDir, ".pi-lens.json");
+			const baseConfig = {
+				dispatch: {
+					disabledRunners: ["pyright", "ruff-lint", "mypy"],
+				},
+			};
+			fs.writeFileSync(configPath, JSON.stringify(baseConfig));
+			commitFile(env.tmpDir, controlRel);
+			clearWidgetState();
+
+			// The LSP double writes the ignore config while dispatch is in flight,
+			// after the gate accepted the file: the real dispatcher still calls
+			// recordRunner for its runners. Like pi, MCP records that accepted
+			// analysis without an ignore recheck or a record clear.
+			let wroteIgnore = false;
+			await installLspServiceDouble({
+				supportsLSP: () => true,
+				touchFile: async () => {
+					if (!wroteIgnore) {
+						wroteIgnore = true;
+						fs.writeFileSync(
+							configPath,
+							JSON.stringify({
+								...baseConfig,
+								ignore: [controlRel],
+							}),
+						);
+					}
+					return {
+						diags: [
+							{
+								severity: 1 as const,
+								message: 'Import "missing_module" could not be resolved',
+								range: {
+									start: { line: 0, character: 0 },
+									end: { line: 0, character: 1 },
+								},
+								code: "reportMissingImports",
+								source: "Pyright",
+								serverId: "python",
+							},
+						],
+						confirmation: "confirmed",
+						binding: { boundToCurrentDisk: true },
+						answeredServerIds: ["python"],
+					};
+				},
+			});
+
+			const result = await analyzeFile(control, env.tmpDir, { flags });
+			expect(result.ignored).toBeUndefined();
+			expect(wroteIgnore).toBe(true);
+			expect(getFileDiagnosticSummaries()).toEqual([
+				expect.objectContaining({ filePath: control, blocking: 1 }),
+			]);
+		} finally {
+			clearWidgetState();
+			env.cleanup();
+		}
+	}, 30_000);
+
+	it("analyzes a tracked .gitignore-matching file on a cold process (primes the tracked index before the gate)", async () => {
+		const env = setupTestEnvironment("pi-lens-6401-cold-");
+		const flags = {
+			"no-ast-grep": true,
+			"no-opengrep": true,
+			"no-typos": true,
+		};
+		try {
+			initGitRepo(env.tmpDir);
+			const liveRel = "tests/test_tracked_live.py";
+			const live = createTempFile(
+				env.tmpDir,
+				liveRel,
+				"import missing_module\n\ndef test_live():\n    assert True\n",
+			);
+			commitFile(env.tmpDir, liveRel);
+			createTempFile(env.tmpDir, ".gitignore", "tests/test_*.py\n");
+			_resetTrackedFilesCacheForTests();
+
+			const result = await analyzeFile(live, env.tmpDir, {
+				flags,
+				record: false,
+			});
+			expect(result.ignored).toBeUndefined();
+			expect(
+				result.diagnostics.some(
+					(diagnostic) => diagnostic.rule === "Pyright:reportMissingImports",
+				),
+			).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	}, 30_000);
+
+	it("skips the tracked archive through the real pi tool_result path and turn-end findings while the live control still blocks", async () => {
+		const env = setupTestEnvironment("pi-lens-6401-pi-");
+		clearWidgetState();
+		const flags = new Set([
+			"no-autofix",
+			"no-autoformat",
+			"no-complexity",
+			"no-tests",
+		]);
+		try {
+			initGitRepo(env.tmpDir);
+			const archiveRel =
+				".momotron/plans/issue-2/runs/20261219-01/artifacts/workspace/tests/test_completion.py";
+			const archive = createTempFile(
+				env.tmpDir,
+				archiveRel,
+				"import test_integration\n\ndef test_ok():\n    assert True\n",
+			);
+			const controlRel = "tests/test_control.py";
+			const control = createTempFile(
+				env.tmpDir,
+				controlRel,
+				"import missing_module\n\ndef test_control():\n    assert True\n",
+			);
+			createTempFile(
+				env.tmpDir,
+				".pi-lens.json",
+				JSON.stringify({
+					ignore: [".momotron/plans/*/runs/*/artifacts/workspace/**"],
+					dispatch: {
+						disabledRunners: ["pyright", "ruff-lint", "mypy"],
+					},
+				}),
+			);
+			commitFile(env.tmpDir, ".pi-lens.json");
+			commitFile(env.tmpDir, archiveRel);
+			commitFile(env.tmpDir, controlRel);
+			const archiveBytesBefore = fs.readFileSync(archive);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.setTelemetryIdentity({ sessionId: "pi-6401" });
+			const cacheManager = new CacheManager(false);
+			const getFlag = (name: string) => flags.has(name);
+			const deps = (target: string, content: string, toolCallId: string) =>
+				({
+					event: {
+						toolName: "write",
+						toolCallId,
+						input: { path: target, content },
+						content: [{ type: "text" as const, text: "ok" }],
+					},
+					getFlag,
+					dbg: () => {},
+					runtime,
+					cacheManager,
+					resetLSPService: () => {},
+					agentBehaviorRecord: () => [],
+					formatBehaviorWarnings: () => "",
+					sessionId: "pi-6401",
+					cwd: env.tmpDir,
+				}) as Parameters<typeof handleToolResult>[0];
+
+			const archiveResult = await handleToolResult(
+				deps(archive, fs.readFileSync(archive, "utf8"), "w-archive"),
+			);
+			const archiveText = renderedResultText(archiveResult);
+			expect(archiveText).not.toContain("reportMissingImports");
+			expect(archiveText).not.toContain("test_completion.py");
+
+			const controlResult = await handleToolResult(
+				deps(control, fs.readFileSync(control, "utf8"), "w-control"),
+			);
+			const controlText = renderedResultText(controlResult);
+			expect(controlText).toContain("missing_module");
+			expect(controlText).toContain("could not be resolved");
+
+			const turnEndDeps = {
+				ctxCwd: env.tmpDir,
+				getFlag: (name: string) =>
+					name === "no-lsp" || name === "no-tests" || name === "no-complexity",
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				knipClient: {
+					ensureAvailable: async () => false,
+					analyze: async () => ({
+						success: true,
+						issues: [],
+						unusedExports: [],
+						unusedFiles: [],
+						unusedDeps: [],
+						unlistedDeps: [],
+						summary: "skipped",
+					}),
+				},
+				deadCodeClients: [],
+				depChecker: { ensureAvailable: async () => false },
+				testRunnerClient: { getTestRunTarget: () => null },
+				resetLSPService: () => {},
+				resetFormatService: () => {},
+			};
+			await handleTurnEnd(turnEndDeps as never);
+			const findings = consumeTurnEndFindings(
+				cacheManager,
+				env.tmpDir,
+				runtime,
+				"pi-6401",
+			);
+			const findingsText = (findings?.messages ?? [])
+				.map((message) => message.content)
+				.join("\n");
+			expect(findingsText).not.toContain("test_completion.py");
+			expect(findingsText).not.toContain("test_integration");
+			expect(findingsText).toContain("test_control.py");
+			expect(findingsText).toContain("missing_module");
+			const blockersText = JSON.stringify(
+				runtime.blockers.getInlineBlockersSnapshot(),
+			);
+			expect(blockersText).not.toContain("test_completion.py");
+			expect(blockersText).toContain("test_control.py");
+
+			expect(fs.readFileSync(archive)).toEqual(archiveBytesBefore);
+			// #6401 round 9: pi keeps an existing row when the gate skips,
+			// and records an accepted analysis even if ignore changes in flight.
+			const configPath = path.join(env.tmpDir, ".pi-lens.json");
+			const baseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
+			const ignoreControl = () =>
+				fs.writeFileSync(
+					configPath,
+					JSON.stringify({
+						...baseConfig,
+						ignore: [...baseConfig.ignore, controlRel],
+					}),
+				);
+			const beforeIgnore = getFileDiagnosticSummaries();
+			expect(beforeIgnore).toEqual([
+				expect.objectContaining({ filePath: control, blocking: 1 }),
+			]);
+			ignoreControl();
+			await handleToolResult(
+				deps(control, fs.readFileSync(control, "utf8"), "w-ignored"),
+			);
+			expect(getFileDiagnosticSummaries()).toEqual(beforeIgnore);
+			await handleTurnEnd(turnEndDeps as never);
+			expect(getFileDiagnosticSummaries()).toEqual(beforeIgnore);
+			console.log(
+				"PI_GATE_AND_TURN_END",
+				JSON.stringify(
+					getFileDiagnosticSummaries().map((row) => ({
+						blocking: row.blocking,
+					})),
+				),
+			);
+
+			fs.writeFileSync(configPath, JSON.stringify(baseConfig));
+			clearWidgetState();
+			fs.appendFileSync(control, "\nimport missing_midflight\n");
+			onTouchFile = ignoreControl;
+			await handleToolResult(
+				deps(control, fs.readFileSync(control, "utf8"), "w-midflight"),
+			);
+			expect(
+				getProjectIgnoreMatcher(env.tmpDir).isIgnored(control, false),
+			).toBe(true);
+			expect(getFileDiagnosticSummaries()).toEqual([
+				expect.objectContaining({ filePath: control, blocking: 1 }),
+			]);
+			await handleTurnEnd(turnEndDeps as never);
+			expect(getFileDiagnosticSummaries()).toEqual([
+				expect.objectContaining({ filePath: control, blocking: 1 }),
+			]);
+			console.log(
+				"PI_MIDFLIGHT_AND_TURN_END",
+				JSON.stringify(
+					getFileDiagnosticSummaries().map((row) => ({
+						blocking: row.blocking,
+					})),
+				),
+			);
+		} finally {
+			env.cleanup();
+		}
+	}, 60_000);
 });

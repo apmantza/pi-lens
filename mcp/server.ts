@@ -44,7 +44,6 @@ import {
 	recordDegradationOnce,
 	renderDegradationLines,
 } from "../clients/degradation-ledger.js";
-import { verdictUncheckedReason } from "../clients/dispatch/types.js";
 import {
 	acknowledgeTurnEnd,
 	analyzeFile,
@@ -66,7 +65,6 @@ import {
 	isEffectiveFileViewError,
 	probeIpcSocketListener,
 	lspStatus,
-	type McpAnalyzeResult,
 	moduleReport,
 	projectReport,
 	projectReportViewIsJson,
@@ -152,6 +150,7 @@ import {
 	WARN_ONLY_STALE_TOOLS,
 } from "./build-staleness.js";
 import { schemaWithCwd } from "./input-schema.js";
+import { formatAnalyze } from "./analyze-format.js";
 
 // Any stray stdout write corrupts the JSON-RPC stream; force it onto stderr.
 console.log = (...args: unknown[]) => {
@@ -1025,38 +1024,6 @@ function enabledToolsForCwd(cwd: string) {
 			resolveLensToolEnabled(entry.name, global, project.raw)
 		);
 	});
-}
-
-function formatAnalyze(
-	result: McpAnalyzeResult,
-	cwd: string,
-	mode: "warm" | "fresh",
-	servedBy?: string,
-): { content: { type: "text"; text: string }[] } {
-	// Surface the LSP outcome so a cold/indexing server's "0" is never silently
-	// read as "clean" — a known limit on large projects (warm mode / re-run once
-	// the persistent server has indexed gives complete LSP coverage).
-	const lspNote = result.lsp
-		? ` · lsp ${result.lsp.diagnosticCount} (${result.lsp.status}${result.lsp.failureKind ? `: ${result.lsp.failureKind}` : ""}, ${result.lsp.durationMs}ms)`
-		: "";
-	const notChecked = verdictUncheckedReason(result.verdict);
-	const summary =
-		`${path.relative(cwd, result.filePath) || result.filePath} [${mode}] — ` +
-		`${result.counts.blockers} blocking, ${result.counts.warnings} warning(s), ` +
-		// #2420: advisories (hint/info-tier style opinions) are reported under
-		// their own label so they are no longer folded into the warning count.
-		`${result.counts.advisories} advisory(ies), ` +
-		`${result.counts.diagnostics} total` +
-		// #5287: zero counts beside a check that never completed are not a clean
-		// file, so the summary says so beside them.
-		// A worker reply from an older build carries no verdict (the facade casts
-		// it unvalidated), which the shared reader also treats as unchecked.
-		(notChecked === undefined ? "" : ` · not checked: ${notChecked}`) +
-		(result.latency ? ` · ${result.latency.totalDurationMs}ms` : "") +
-		lspNote +
-		(result.counts.fixed > 0 ? ` · ${result.counts.fixed} auto-fixed` : "") +
-		(servedBy ? `\n\nservedBy: ${servedBy}` : "");
-	return toolText(summary, servedBy ? { ...result, servedBy } : result);
 }
 
 /** The per-tier and per-code counts `pilens_health` reports for a resolution. */

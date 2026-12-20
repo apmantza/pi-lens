@@ -7,7 +7,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import { recordOwnedChild } from "../../clients/held-children.js";
+import { getLatencyLogPath } from "../../clients/latency-logger.js";
+import { flushAllNdjsonWriters } from "../../clients/ndjson-logger.js";
 import { cimRow } from "../support/cim-row.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { setPlatform } from "../support/platform-stub.js";
 import { removeTempDirSync } from "./test-utils.js";
 
@@ -65,6 +73,7 @@ const { queryProcessTable, __resetProcessSnapshotForTests } =
 	await import("../../clients/process-snapshot.js");
 const {
 	registerInstance,
+	deregisterInstance,
 	recordLspChild,
 	removeLspChild,
 	readInstanceRegistry,
@@ -79,6 +88,7 @@ const row = (pid: number, start = "2026-08-30T00:00:00Z", ppid = 1) =>
 	cimRow([pid, ppid, 0, 4096, 0, 0, start, "node child"]);
 
 beforeEach(async () => {
+	resetDegradationLedger();
 	__resetProcessSnapshotForTests();
 	h.spawns.length = 0;
 	h.handler = null;
@@ -91,6 +101,7 @@ beforeEach(async () => {
 	h.spawns.length = 0;
 });
 afterEach(() => {
+	vi.unstubAllEnvs();
 	__resetProcessSnapshotForTests();
 	setPlatform(realPlatform);
 	if (previousHome === undefined) delete process.env.PI_LENS_HOME;
@@ -236,4 +247,118 @@ it("keeps child removal after its unresolved identity intake", async () => {
 		(await readInstanceRegistry()).find((row) => row.pid === process.pid)
 			?.lspChildren ?? [],
 	).toEqual([]);
+});
+
+// B15: identity intake belongs to the session that called it, even when
+// acquisition completes after the replacement's row has already landed.
+describe.each([
+	["LSP", recordLspChild],
+	["owned command", recordOwnedChild],
+] as const)("%s publication generation", (_kind, writeChild) => {
+	it.each(["ended", "replacement", "newer same-pid child"])(
+		"drops an old child after %s while identity acquisition waits",
+		async (state) => {
+			vi.stubEnv("PI_LENS_TEST_MODE", "0");
+			await flushAllNdjsonWriters();
+			const logPath = getLatencyLogPath();
+			const fromByte = fs.existsSync(logPath) ? fs.statSync(logPath).size : 0;
+			let release: (() => void) | undefined;
+			let started!: () => void;
+			const acquiring = new Promise<void>((resolve) => {
+				started = resolve;
+			});
+			h.handler = () => {
+				const child = makeChild(row(777, "old-start"), true);
+				release = child.close;
+				started();
+				return child;
+			};
+			const oldWrite = writeChild({
+				pid: 777,
+				serverId: "old-session",
+				command: "old-command",
+			});
+			await acquiring;
+			try {
+				deregisterInstance();
+				if (state !== "ended") await registerInstance("/replacement");
+				if (state === "newer same-pid child") {
+					await writeChild({
+						pid: 777,
+						serverId: "new-session",
+						command: "new-command",
+						processStart: "new-start",
+					});
+				}
+			} finally {
+				release?.();
+				await oldWrite;
+			}
+			const own = (await readInstanceRegistry()).find(
+				(entry) => entry.pid === process.pid,
+			);
+			if (state === "ended") expect(own).toBeUndefined();
+			else {
+				expect(own?.projectRoot).toBe("/replacement");
+				if (state === "newer same-pid child") {
+					expect(own?.lspChildren).toEqual([
+						expect.objectContaining({
+							pid: 777,
+							serverId: "new-session",
+							command: "new-command",
+							processStart: "new-start",
+						}),
+					]);
+				} else expect(own?.lspChildren).toEqual([]);
+			}
+			// Both intakes have no right to publish after their generation ends.
+			expect(
+				getDegradationSummary().find(
+					(group) => group.kind === "instance-registry-registration-superseded",
+				)?.count,
+			).toBe(1);
+			await flushAllNdjsonWriters();
+			const sink = readNdjsonRows(logPath, fromByte);
+			expect(sink.skipped).toBe(0);
+			expect(sink.rows).toContainEqual(
+				expect.objectContaining({
+					phase: "degradation_ledger",
+					metadata: expect.objectContaining({
+						kind: "instance-registry-registration-superseded",
+						count: 1,
+					}),
+				}),
+			);
+		},
+	);
+
+	it("publishes a current child and replaces its same-pid row", async () => {
+		await writeChild({
+			pid: 777,
+			serverId: "current",
+			command: "first",
+			processStart: "current-start",
+		});
+		await writeChild({
+			pid: 777,
+			serverId: "current",
+			command: "second",
+			processStart: "current-start",
+		});
+		const own = (await readInstanceRegistry()).find(
+			(entry) => entry.pid === process.pid,
+		);
+		expect(own?.lspChildren).toEqual([
+			expect.objectContaining({
+				pid: 777,
+				command: "second",
+				processStart: "current-start",
+			}),
+		]);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "instance-registry-registration-superseded",
+			),
+		).toBeUndefined();
+	});
 });

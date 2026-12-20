@@ -117,6 +117,12 @@
       "spawn:eslint via tests/clients/dispatch/clean-exit-dispatch.test.ts:160"
     ]
   },
+  "clients/dispatch/integration.test.ts": {
+    "reason": "drives the production analyzeFile facade, which awaits the project ignore matcher's tracked-files index (git ls-files) before the ignore gate; the git lookup is production code under test and a mock would replace the matcher contract.",
+    "routes": [
+      "spawn:git via tests/clients/dispatch/integration.test.ts:248"
+    ]
+  },
   "clients/dispatch/runners/ast-grep-catalog-rules.test.ts": {
     "reason": "starts real `ast-grep` child process(es) (spawnSync), called from the file itself (tests/clients/dispatch/runners/ast-grep-catalog-rules.test.ts:293), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -664,6 +670,19 @@
       "spawn:git via tests/clients/lsp/workspace-diagnostics-warm-attach.test.ts:468",
       "exec:getconf via tests/clients/lsp/workspace-diagnostics-warm-attach.test.ts:468",
       "execFile:getconf via tests/clients/lsp/workspace-diagnostics-warm-attach.test.ts:468"
+    ]
+  },
+  "clients/mcp/analyze.test.ts": {
+    "reason": "drives the production analyzeFile facade, which awaits the project ignore matcher's tracked-files index (git ls-files) before the ignore gate; the git lookup is production code under test and a mock would replace the matcher contract.",
+    "routes": [
+      "spawn:git via tests/clients/mcp/analyze.test.ts:151",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:200",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:224",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:248",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:261",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:281",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:310",
+      "spawn:git via tests/clients/mcp/analyze.test.ts:323"
     ]
   },
   "clients/mcp/review.test.ts": {

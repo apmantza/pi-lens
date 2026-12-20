@@ -304,3 +304,12 @@ their existing callbacks and are outside this model.
 
 The quit model's `entry` means a row proven to belong to the host. Conservative
 identity refusal remains outside that model and has a physical-exit test.
+
+## Child publication after acquisition
+
+`ChildPublication.tla` covers the child row's session generation across an
+identity read outside the mutation tail (#6405 B15). Both LSP and owned-command
+intakes may land after replacement or a newer row for the same pid. The
+as-built config fences every publication; `ChildPublicationMissingOnly.cfg`
+replays the former missing-entry-only check and violates `NoForeignChild`.
+Lock and shutdown mechanics remain in the sibling models.

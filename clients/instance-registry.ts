@@ -1059,6 +1059,12 @@ async function recordLspChildNow(
 	const hostIdentity = getSubagentIdentity();
 	await writeRegistryWithRetry(
 		(file) => {
+			// Both synthesis and existing-entry updates belong to the intake's
+			// session, even when identity acquisition outlives its replacement.
+			const guessedRoot = normalizeFilePath(
+				entry.sessionIdentity?.projectRoot ?? process.cwd(),
+			);
+			if (!registrationIsCurrent(generation, guessedRoot)) return undefined;
 			const idx = file.instances.findIndex((inst) =>
 				isOwnEntry(inst, selfStart),
 			);
@@ -1067,13 +1073,6 @@ async function recordLspChildNow(
 				return undefined;
 			}
 			if (idx === -1) {
-				// #3498: a child recorded before the session ended must not
-				// re-create the ended session's entry. Its own shutdown path kills
-				// it, and the OS-table backstop still sees it.
-				const guessedRoot = normalizeFilePath(
-					entry.sessionIdentity?.projectRoot ?? process.cwd(),
-				);
-				if (!registrationIsCurrent(generation, guessedRoot)) return undefined;
 				// registerInstance hasn't run yet in this process (or was reaped) —
 				// synthesize a minimal entry so the child is still tracked.
 				recordDegradationOnce({
