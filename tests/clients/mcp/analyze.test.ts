@@ -313,7 +313,7 @@ describe("analyzeFile", () => {
 		}
 	});
 
-	it("clears a file's stored record when a newly ignored file skips dispatch", async () => {
+	it("keeps a file's stored record when newly ignored, matching pi", async () => {
 		vi.mocked(dispatchForFile).mockResolvedValue({
 			...emptyResult,
 			diagnostics: [blockingDiagnostic],
@@ -337,10 +337,12 @@ describe("analyzeFile", () => {
 			reason: "ignored by project ignore config",
 		});
 		expect(vi.mocked(dispatchForFile)).not.toHaveBeenCalled();
-		expect(getFileDiagnosticSummaries()).toEqual([]);
+		expect(getFileDiagnosticSummaries()).toEqual([
+			expect.objectContaining({ filePath: tsFile, blocking: 1 }),
+		]);
 	});
 
-	it("does not record an in-flight analysis when the file becomes ignored before it returns", async () => {
+	it("records an in-flight analysis when ignore changes, matching pi", async () => {
 		let releaseDispatch: (() => void) | undefined;
 		const dispatchStarted = new Promise<void>((resolve) => {
 			vi.mocked(dispatchForFile).mockImplementation(async () => {
@@ -366,7 +368,9 @@ describe("analyzeFile", () => {
 		releaseDispatch?.();
 		await inFlight;
 
-		expect(getFileDiagnosticSummaries()).toEqual([]);
+		expect(getFileDiagnosticSummaries()).toEqual([
+			expect.objectContaining({ filePath: tsFile, blocking: 1 }),
+		]);
 	});
 
 	it("attaches the latency report appended during this dispatch", async () => {

@@ -18,10 +18,6 @@ import {
 	getFileDiagnosticSummaries,
 } from "../../clients/widget-state.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
-import {
-	getDegradationSummary,
-	resetDegradationLedger,
-} from "../../clients/degradation-ledger.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
@@ -335,12 +331,15 @@ describe("tracked-aware ignore matcher (#703)", () => {
 // copy without consulting the project ignore matcher. The archive matches a
 // `.pi-lens.json` `ignore` line; the live control file does not.
 describe("analyzeFile consults the project ignore matcher (#6401)", () => {
+	let onTouchFile: (() => void) | undefined;
 	beforeEach(async () => {
+		onTouchFile = undefined;
 		_resetTrackedFilesCacheForTests();
 		resetProjectLensConfigCache();
 		await installLspServiceDouble({
 			supportsLSP: () => true,
 			touchFile: async (filePath: string) => {
+				onTouchFile?.();
 				const source = fs.readFileSync(filePath, "utf8");
 				const imported =
 					/^import ([A-Za-z0-9_]+)/m.exec(source)?.[1] ?? "missing";
@@ -445,7 +444,7 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 		}
 	}, 30_000);
 
-	it("clears the dispatcher's runner record when a file becomes ignored mid-flight", async () => {
+	it("keeps the dispatch result when a file becomes ignored mid-flight, matching pi", async () => {
 		const env = setupTestEnvironment("pi-lens-6401-inflight-");
 		const flags = {
 			"no-ast-grep": true,
@@ -472,8 +471,8 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 
 			// The LSP double writes the ignore config while dispatch is in flight,
 			// after the gate accepted the file: the real dispatcher still calls
-			// recordRunner for its runners, so the record-site recheck must drop
-			// that stored record too, not only skip recordDiagnostics.
+			// recordRunner for its runners. Like pi, MCP records that accepted
+			// analysis without an ignore recheck or a record clear.
 			let wroteIgnore = false;
 			await installLspServiceDouble({
 				supportsLSP: () => true,
@@ -512,7 +511,9 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 			const result = await analyzeFile(control, env.tmpDir, { flags });
 			expect(result.ignored).toBeUndefined();
 			expect(wroteIgnore).toBe(true);
-			expect(getFileDiagnosticSummaries()).toEqual([]);
+			expect(getFileDiagnosticSummaries()).toEqual([
+				expect.objectContaining({ filePath: control, blocking: 1 }),
+			]);
 		} finally {
 			clearWidgetState();
 			env.cleanup();
@@ -553,102 +554,9 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 		}
 	}, 30_000);
 
-	it("records a degradation when the ignored path symlink check cannot stat a component", async () => {
-		const env = setupTestEnvironment("pi-lens-6401-symlink-stat-");
-		const flags = {
-			"no-ast-grep": true,
-			"no-opengrep": true,
-			"no-typos": true,
-		};
-		try {
-			initGitRepo(env.tmpDir);
-			createTempFile(env.tmpDir, "blocker.txt", "not a directory\n");
-			const ignored = path.join(env.tmpDir, "blocker.txt", "child.py");
-			createTempFile(
-				env.tmpDir,
-				".pi-lens.json",
-				JSON.stringify({
-					ignore: ["blocker.txt/child.py"],
-					dispatch: {
-						disabledRunners: ["pyright", "ruff-lint", "mypy"],
-					},
-				}),
-			);
-			resetDegradationLedger();
-			const result = await analyzeFile(ignored, env.tmpDir, { flags });
-			expect(result.ignored).toEqual({
-				reason: "ignored by project ignore config",
-			});
-			expect(getDegradationSummary()).toEqual(
-				expect.arrayContaining([
-					expect.objectContaining({
-						kind: "mcp-ignored-clear-symlink-walk-failed",
-						count: 1,
-					}),
-				]),
-			);
-		} finally {
-			resetDegradationLedger();
-			env.cleanup();
-		}
-	}, 30_000);
-
-	it("keeps a live target's cached blocker when an ignored directory alias points at it", async () => {
-		const env = setupTestEnvironment("pi-lens-6401-symlink-");
-		const flags = {
-			"no-ast-grep": true,
-			"no-opengrep": true,
-			"no-typos": true,
-		};
-		try {
-			initGitRepo(env.tmpDir);
-			const targetRel = "target/live.py";
-			const target = createTempFile(
-				env.tmpDir,
-				targetRel,
-				"import missing_module\n\ndef test_live():\n    assert True\n",
-			);
-			commitFile(env.tmpDir, targetRel);
-			const linkDir = path.join(env.tmpDir, "link");
-			fs.symlinkSync(
-				path.join(env.tmpDir, "target"),
-				linkDir,
-				process.platform === "win32" ? "junction" : "dir",
-			);
-			const linkFile = path.join(linkDir, "live.py");
-			createTempFile(
-				env.tmpDir,
-				".pi-lens.json",
-				JSON.stringify({
-					ignore: ["link/live.py"],
-					dispatch: {
-						disabledRunners: ["pyright", "ruff-lint", "mypy"],
-					},
-				}),
-			);
-			clearWidgetState();
-
-			const liveResult = await analyzeFile(target, env.tmpDir, { flags });
-			expect(liveResult.ignored).toBeUndefined();
-			expect(getFileDiagnosticSummaries()).toEqual([
-				expect.objectContaining({ filePath: target, blocking: 1 }),
-			]);
-
-			const linkResult = await analyzeFile(linkFile, env.tmpDir, { flags });
-			expect(linkResult.ignored).toEqual({
-				reason: "ignored by project ignore config",
-			});
-			expect(getFileDiagnosticSummaries()).toEqual([
-				expect.objectContaining({ filePath: target, blocking: 1 }),
-			]);
-		} finally {
-			clearWidgetState();
-			env.cleanup();
-		}
-	}, 30_000);
-
 	it("skips the tracked archive through the real pi tool_result path and turn-end findings while the live control still blocks", async () => {
 		const env = setupTestEnvironment("pi-lens-6401-pi-");
+		clearWidgetState();
 		const flags = new Set([
 			"no-autofix",
 			"no-autoformat",
@@ -722,7 +630,7 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 			expect(controlText).toContain("missing_module");
 			expect(controlText).toContain("could not be resolved");
 
-			await handleTurnEnd({
+			const turnEndDeps = {
 				ctxCwd: env.tmpDir,
 				getFlag: (name: string) =>
 					name === "no-lsp" || name === "no-tests" || name === "no-complexity",
@@ -746,7 +654,8 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 				testRunnerClient: { getTestRunTarget: () => null },
 				resetLSPService: () => {},
 				resetFormatService: () => {},
-			} as never);
+			};
+			await handleTurnEnd(turnEndDeps as never);
 			const findings = consumeTurnEndFindings(
 				cacheManager,
 				env.tmpDir,
@@ -767,6 +676,63 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 			expect(blockersText).toContain("test_control.py");
 
 			expect(fs.readFileSync(archive)).toEqual(archiveBytesBefore);
+			// #6401 round 9: pi keeps an existing row when the gate skips,
+			// and records an accepted analysis even if ignore changes in flight.
+			const configPath = path.join(env.tmpDir, ".pi-lens.json");
+			const baseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
+			const ignoreControl = () =>
+				fs.writeFileSync(
+					configPath,
+					JSON.stringify({
+						...baseConfig,
+						ignore: [...baseConfig.ignore, controlRel],
+					}),
+				);
+			const beforeIgnore = getFileDiagnosticSummaries();
+			expect(beforeIgnore).toEqual([
+				expect.objectContaining({ filePath: control, blocking: 1 }),
+			]);
+			ignoreControl();
+			await handleToolResult(
+				deps(control, fs.readFileSync(control, "utf8"), "w-ignored"),
+			);
+			expect(getFileDiagnosticSummaries()).toEqual(beforeIgnore);
+			await handleTurnEnd(turnEndDeps as never);
+			expect(getFileDiagnosticSummaries()).toEqual(beforeIgnore);
+			console.log(
+				"PI_GATE_AND_TURN_END",
+				JSON.stringify(
+					getFileDiagnosticSummaries().map((row) => ({
+						blocking: row.blocking,
+					})),
+				),
+			);
+
+			fs.writeFileSync(configPath, JSON.stringify(baseConfig));
+			clearWidgetState();
+			fs.appendFileSync(control, "\nimport missing_midflight\n");
+			onTouchFile = ignoreControl;
+			await handleToolResult(
+				deps(control, fs.readFileSync(control, "utf8"), "w-midflight"),
+			);
+			expect(
+				getProjectIgnoreMatcher(env.tmpDir).isIgnored(control, false),
+			).toBe(true);
+			expect(getFileDiagnosticSummaries()).toEqual([
+				expect.objectContaining({ filePath: control, blocking: 1 }),
+			]);
+			await handleTurnEnd(turnEndDeps as never);
+			expect(getFileDiagnosticSummaries()).toEqual([
+				expect.objectContaining({ filePath: control, blocking: 1 }),
+			]);
+			console.log(
+				"PI_MIDFLIGHT_AND_TURN_END",
+				JSON.stringify(
+					getFileDiagnosticSummaries().map((row) => ({
+						blocking: row.blocking,
+					})),
+				),
+			);
 		} finally {
 			env.cleanup();
 		}

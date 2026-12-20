@@ -32,21 +32,12 @@ import {
 import { detectFileKind } from "../file-kinds.js";
 import { getProjectIgnoreMatcher } from "../file-utils.js";
 import { getDiagnosticTracker } from "../diagnostic-tracker.js";
-import { recordDegradationOnce } from "../degradation-ledger.js";
 import { getLSPService } from "../lsp/capabilities.js";
 import { PathKeyedMap } from "../path-keyed-map.js";
-import {
-	normalizeMapKey,
-	relativeInside,
-	resolveHostToolPath,
-} from "../path-utils.js";
+import { normalizeMapKey, resolveHostToolPath } from "../path-utils.js";
 import { loadProjectSnapshot } from "../project-snapshot.js";
 import { buildOrUpdateGraph } from "../review-graph/service.js";
-import {
-	classifyDiagnosticTier,
-	clearWidgetFile,
-	recordDiagnostics,
-} from "../widget-state.js";
+import { classifyDiagnosticTier, recordDiagnostics } from "../widget-state.js";
 import {
 	deserializeWordIndex,
 	removeWordIndexDocumentAsync,
@@ -528,49 +519,6 @@ async function warmLspForFile(
 }
 
 /**
- * Whether the ignored path reaches its bytes through a symlinked component
- * below `cwd` (#6401 C2.1). The ignore matcher judges a link by its workspace
- * spelling, while `normalizeMapKey` resolves the link to its target's path
- * identity; clearing through that identity would drop a live target's record.
- * Components at or above `cwd` are not walked, so a workspace rooted at a
- * symlinked directory keeps its ordinary record clear.
- */
-function ignoredPathResolvesThroughSymlink(
-	absPath: string,
-	cwd: string,
-): boolean {
-	const relative = relativeInside(cwd, absPath);
-	const outside = relative === undefined;
-	const segments = outside
-		? [absPath]
-		: relative.split("/").filter((part) => part !== "" && part !== ".");
-	let current = outside ? "" : cwd;
-	for (const segment of segments) {
-		current = current === "" ? segment : path.join(current, segment);
-		try {
-			const entry = fs.lstatSync(current, { throwIfNoEntry: false });
-			if (entry?.isSymbolicLink()) return true;
-		} catch (error) {
-			recordDegradationOnce({
-				kind: "mcp-ignored-clear-symlink-walk-failed",
-				subject: absPath,
-				reason: `the ignored path's symlink check could not stat ${current}: ${
-					error instanceof Error ? error.message : String(error)
-				}`,
-			});
-			return false;
-		}
-	}
-	return false;
-}
-
-/** Drop the stored record for an ignored path unless its spelling links out. */
-function clearIgnoredWidgetRecord(absPath: string, cwd: string): void {
-	if (ignoredPathResolvesThroughSymlink(absPath, cwd)) return;
-	clearWidgetFile(normalizeMapKey(absPath));
-}
-
-/**
  * Run the dispatch pipeline on `filePath` and return a structured result.
  *
  * Unlike pi's per-edit path this defaults to the *full* analysis (warnings +
@@ -608,7 +556,6 @@ export async function analyzeFile(
 	await ignoreMatcher.ensureTrackedIndex();
 	if (ignoreMatcher.isIgnored(absPath, false)) {
 		const reason = "ignored by project ignore config";
-		if (options.record !== false) clearIgnoredWidgetRecord(absPath, cwd);
 		return {
 			filePath: absPath,
 			cwd,
@@ -668,36 +615,25 @@ export async function analyzeFile(
 	const durationMs = Date.now() - start;
 
 	if (options.record !== false) {
-		// #6401: the gate answer can go stale while dispatch runs (an ignore
-		// config write can land mid-flight), so re-ask the matcher owner right
-		// before recording: a file ignored now must not gain a stored record.
-		const recordIgnoreMatcher = getProjectIgnoreMatcher(cwd);
-		if (!recordIgnoreMatcher.isIgnored(absPath, false)) {
-			// Mirror pipeline.ts's recording so pilens_diagnostics (mode=all) and
-			// pilens_health see what this analysis found. #3160 F1: `absPath` here
-			// is derived raw from the agent-supplied `file` arg (path.resolve above)
-			// — unlike pipeline.ts, which always records ctx.filePath, already
-			// canonicalized to on-disk casing by createDispatchContext (#2016/
-			// #3098). Normalize before recording so a mis-cased analyze call lands
-			// under the SAME widget-state key a canonical per-edit write already
-			// uses, instead of an orphaned key no reader (raw or normalized) can
-			// reach.
-			recordDiagnostics(
-				normalizeMapKey(absPath),
-				result.diagnostics,
-				undefined,
-				observedAt,
-				// #5258: the footer reads the same verdict the dispatch gave.
-				recordedUnchecked(result.verdict),
-			);
-			if (result.diagnostics.length > 0) {
-				getDiagnosticTracker().trackShown(result.diagnostics);
-			}
-		} else {
-			// #6401 F9: the dispatcher's runners called recordRunner during
-			// dispatch, after the earlier gate accepted the file; drop that
-			// stored record so an in-flight now-ignored file leaves none behind.
-			clearIgnoredWidgetRecord(absPath, cwd);
+		// Mirror pipeline.ts's recording so pilens_diagnostics (mode=all) and
+		// pilens_health see what this analysis found. #3160 F1: `absPath` here
+		// is derived raw from the agent-supplied `file` arg (path.resolve above)
+		// — unlike pipeline.ts, which always records ctx.filePath, already
+		// canonicalized to on-disk casing by createDispatchContext (#2016/
+		// #3098). Normalize before recording so a mis-cased analyze call lands
+		// under the SAME widget-state key a canonical per-edit write already
+		// uses, instead of an orphaned key no reader (raw or normalized) can
+		// reach.
+		recordDiagnostics(
+			normalizeMapKey(absPath),
+			result.diagnostics,
+			undefined,
+			observedAt,
+			// #5258: the footer reads the same verdict the dispatch gave.
+			recordedUnchecked(result.verdict),
+		);
+		if (result.diagnostics.length > 0) {
+			getDiagnosticTracker().trackShown(result.diagnostics);
 		}
 	}
 
