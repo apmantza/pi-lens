@@ -374,6 +374,7 @@ describe("the floors outside the LSP nightly are measured and wired (#4518)", ()
 		expect(floorRun).toContain('"$RUNNER_TEMP/apfs-anchors.json"');
 		expect(floorRun).toContain("j.numPassedTests+j.numFailedTests");
 		expect(floorRun).toContain("j.numFailedTests!==0");
+		expect(floorRun).toContain("j.numFailedTestSuites!==0");
 		expect(floorRun).toMatch(/--count "apfs-anchors=\$\{count\}"/);
 		// 100 of the measured 223 is a decision (review r1 F5): the leg is
 		// required, the step exists to catch a run that executed nothing, and a

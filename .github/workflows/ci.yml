@@ -1703,14 +1703,16 @@ jobs:
       # step: docs are no hot-path path. Master pushes keep the pair, after the
       # merge. The anchors step itself stays continue-on-error so a crash is
       # recorded rather than hidden; the floor is the leg's gate: it reds on a
-      # run that evaluated nothing and on a recorded `numFailedTests !== 0`, on a
-      # pull request exactly as on a push (#6413 F1).
+      # run that evaluated nothing and on a recorded `numFailedTests !== 0` or
+      # `numFailedTestSuites !== 0` (a file that fails to load is counted only in
+      # the suite total), on a pull request exactly as on a push (#6413 F1,
+      # #6413 C1.1).
       - name: APFS anchors evaluated floor
         if: ${{ !cancelled() && matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || steps.scope.outputs.hotpath == 'true') }}
         shell: bash
         run: |
           set -uo pipefail
-          count="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(j.numFailedTests!==0){console.error("APFS anchors recorded "+j.numFailedTests+" failed test file(s)");process.exit(1)}console.log(j.numPassedTests+j.numFailedTests)}catch{process.exit(1)}' "$RUNNER_TEMP/apfs-anchors.json")"
+          count="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(j.numFailedTests!==0||j.numFailedTestSuites!==0){console.error("APFS anchors recorded "+j.numFailedTests+" failed test(s) and "+j.numFailedTestSuites+" failed suite(s)");process.exit(1)}console.log(j.numPassedTests+j.numFailedTests)}catch{process.exit(1)}' "$RUNNER_TEMP/apfs-anchors.json")"
           node scripts/assert-evaluated.mjs --count "apfs-anchors=${count}" --floor 100
 
       - name: Rule catalog report (non-blocking)
