@@ -37,6 +37,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cimRow } from "../support/cim-row.js";
 import { setPlatform } from "../support/platform-stub.js";
 
 interface SpawnRecord {
@@ -275,7 +276,7 @@ describe("#3538 review F3: the Windows marker-search kill asks again before its 
 		// 1: the sweep's identity query (nothing alive); 2: the marker search
 		// finds pid 4242; 3: the identity query right before the kill.
 		const fullRow = (cmd: string) =>
-			`4242\t1\t0\t0\t0\t0\t2026-09-26T09:00:00.0000000Z\t${cmd}\r\n`;
+			`${cimRow([4242, 1, 0, 0, 0, 0, "2026-09-26T09:00:00.0000000Z", cmd])}\r\n`;
 		h.state.stdoutByScanner = {
 			2: fullRow(`ast-grep.exe lsp --config ${MARKER}`),
 			3: fullRow(command),
@@ -290,7 +291,7 @@ describe("#3538 review F3: the Windows marker-search kill asks again before its 
 			deadParentInstanceWithChild({ pid: 100, marker: MARKER }),
 			deadParentInstanceWithChild({ pid: 101, marker: otherMarker }),
 		];
-		const row = `4242\t1\t0\t0\t0\t0\t2026-09-26T09:00:00.0000000Z\tast-grep.exe lsp --config ${otherMarker}\r\n`;
+		const row = `${cimRow([4242, 1, 0, 0, 0, 0, "2026-09-26T09:00:00.0000000Z", `ast-grep.exe lsp --config ${otherMarker}`])}\r\n`;
 		h.state.stdoutByScanner = { 3: row, 4: row };
 		await sweepOrphans();
 		expect(taskkills()).toHaveLength(1);

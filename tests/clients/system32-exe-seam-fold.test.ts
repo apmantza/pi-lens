@@ -20,6 +20,7 @@
  * expectation also holds with the seam in place.
  */
 // flake-shape: real-process-spawn — the taskkill tree-kill case needs a real live child of this process: safeSpawnAsync's ownership guard reads its /proc ppid, which no double carries; the mock beside it on the same module would otherwise hide that spawn (#5064)
+import { cimRow } from "../support/cim-row.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -313,9 +314,9 @@ async function windowsBackstop(
 		const table = [
 			...rows.map(
 				(row) =>
-					`${row.pid}\t4000\t600000\t0\t0\t0\t2026-09-26T08:00:00Z\t${row.command}\n`,
+					`${cimRow([row.pid, 4000, 600000, 0, 0, 0, "2026-09-26T08:00:00Z", row.command])}\n`,
 			),
-			`4000\t1\t600000\t0\t0\t0\t${parentStart}\tunrelated.exe\n`,
+			`${cimRow([4000, 1, 600000, 0, 0, 0, parentStart, "unrelated.exe"])}\n`,
 		].join("");
 		const { spawns } = doubleChildProcess((call) => {
 			const child = new FakeChild(4402);
