@@ -170,6 +170,49 @@ export function wholeRange(text) {
 	};
 }
 
+/**
+ * The conformance sequence for one fixture row. A fixture may carry a separate
+ * `kit.conformanceCleanText` (e.g. gleam) so the shared smoke warm-clean text
+ * stays untouched while the burst gets an answer distinct from the seed.
+ */
+export function probeSequenceForFixture(fx, { seed, edit }) {
+	return probeSequence({
+		seed,
+		clean: fx?.kit?.conformanceCleanText ?? fx?.kit?.cleanText,
+		edit,
+	});
+}
+
+/**
+ * The fresh control document for WATCHED_FILES_NOTICE. A fixture that names
+ * `kit.watchedControlText` has that text written before the server starts, so
+ * the control open is a known project document rather than a brand-new file
+ * the server never indexes.
+ */
+export function watchedControlSpec(fx, { controlFile, fallbackText }) {
+	const preloadedText = fx?.kit?.watchedControlText;
+	return {
+		file: controlFile,
+		text:
+			typeof preloadedText === "string" && preloadedText.length > 0
+				? preloadedText
+				: fallbackText,
+		preloaded: typeof preloadedText === "string" && preloadedText.length > 0,
+	};
+}
+
+/**
+ * The range for a didChange on an incremental-sync server whose fixture opts
+ * into ranged full-document changes (`kit.rangedChanges`). Servers that
+ * otherwise ignore a full-text contentChanges entry on incremental sync (ruby,
+ * elixir) then receive a spec-shaped replacement range; all other servers keep
+ * the existing full-text change shape. An explicit step range always wins.
+ */
+export function probeChangeRange({ incremental, ranged, currentText, range }) {
+	if (range) return range;
+	return incremental && ranged ? wholeRange(currentText) : undefined;
+}
+
 /** Diagnostic starts kept per publish. */
 const MAX_RANGES = 20;
 

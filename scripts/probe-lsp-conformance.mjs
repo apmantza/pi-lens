@@ -84,9 +84,10 @@ import {
 	flagEvidence,
 	lastSentText,
 	MATRIX_SCHEMA,
+	probeChangeRange,
 	probePosition,
 	probeRequestWindowMs,
-	probeSequence,
+	probeSequenceForFixture,
 	resultShapeProbePlan,
 	renderSummary,
 	runGracefulShutdown,
@@ -101,6 +102,7 @@ import {
 	tallyCells,
 	trackConnectionRequests,
 	visitFixtures,
+	watchedControlSpec,
 	watchedControlWindowMs,
 	wireRow,
 } from "./lib/lsp-conformance.mjs";
@@ -486,6 +488,15 @@ async function probeFixture(fx, entry, bound) {
 				return;
 			}
 		}
+		const seedText = fs.readFileSync(absFile, "utf8");
+		const dir = path.dirname(absFile);
+		const base = path.basename(absFile);
+		const watchedControl = watchedControlSpec(fx, {
+			controlFile: path.join(dir, `watched-control-${base}`),
+			fallbackText: seedText,
+		});
+		if (watchedControl.preloaded)
+			fs.writeFileSync(watchedControl.file, watchedControl.text);
 		bound.checkpoint();
 		const spawned = fx.auxiliaryServerIds?.length
 			? (
@@ -509,9 +520,8 @@ async function probeFixture(fx, entry, bound) {
 		}
 		const uri = pathToFileURL(absFile).href;
 		const languageId = getLanguageId(absFile) ?? fx.lang;
-		const sequence = probeSequence({
-			seed: fs.readFileSync(absFile, "utf8"),
-			clean: fx.kit?.cleanText,
+		const sequence = probeSequenceForFixture(fx, {
+			seed: seedText,
 			edit: `\n${commentFor(fx.file)} conformance probe edit\n`,
 		});
 		const { connection } = client;
@@ -582,21 +592,33 @@ async function probeFixture(fx, entry, bound) {
 					: {}),
 			});
 		const plan = sendPlan(sequence);
+		const rangedChanges = fx.kit?.rangedChanges === true;
+		let currentText = sequence.texts[0];
 		for (const step of plan) {
 			const { method, version, text, range, after } = step;
 			const pullAfterStep = step.pullsAfter !== false;
 			if (step.incremental && !incremental) continue;
 			if (method === "textDocument/didSave") await save(text);
-			else
+			else {
+				const changeRange = probeChangeRange({
+					incremental,
+					ranged: rangedChanges,
+					currentText,
+					range,
+				});
 				await connection.sendNotification(
 					method,
 					method === "textDocument/didOpen"
 						? { textDocument: { uri, languageId, version, text } }
 						: {
 								textDocument: { uri, version },
-								contentChanges: [range ? { range, text } : { text }],
+								contentChanges: [
+									changeRange ? { range: changeRange, text } : { text },
+								],
 							},
 				);
+				currentText = text;
+			}
 			if (step.saveAfter) await save(text);
 			if (step.symbols && declared?.documentSymbolProvider)
 				// The reply is read off the wire; its value and any error are not.
@@ -823,8 +845,6 @@ async function probeFixture(fx, entry, bound) {
 			textDocument: { uri },
 		});
 		bound.checkpoint();
-		const dir = path.dirname(absFile);
-		const base = path.basename(absFile);
 		// #6279 slice 3, WATCHED_FILES_NOTICE: a server that registered a
 		// watcher, or that carries a flag naming the rule, gets a Created
 		// event for a new unopened document, its open, and after a settle a
@@ -874,15 +894,16 @@ async function probeFixture(fx, entry, bound) {
 			// second fresh post-start document with no Created watched-files
 			// notice to separate a server that ignores Created from one that
 			// stays silent on any newly created document.
-			const controlFile = path.join(dir, `watched-control-${base}`);
+			const controlFile = watchedControl.file;
 			const controlUri = pathToFileURL(controlFile).href;
-			fs.writeFileSync(controlFile, seedText);
+			if (!watchedControl.preloaded)
+				fs.writeFileSync(controlFile, watchedControl.text);
 			await connection.sendNotification("textDocument/didOpen", {
 				textDocument: {
 					uri: controlUri,
 					languageId,
 					version: 1,
-					text: seedText,
+					text: watchedControl.text,
 				},
 			});
 			// #6279 R3-2: the control runs at least the watched document's real

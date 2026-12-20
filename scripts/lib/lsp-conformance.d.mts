@@ -37,6 +37,20 @@ export interface LspRange {
 	end: { line: number; character: number };
 }
 export function wholeRange(text: string): LspRange;
+export function probeSequenceForFixture(
+	fx: { kit?: { cleanText?: string; conformanceCleanText?: string } },
+	texts: { seed: string; edit: string },
+): ProbeSequence;
+export function watchedControlSpec(
+	fx: { kit?: { watchedControlText?: string } },
+	opts: { controlFile: string; fallbackText: string },
+): { file: string; text: string; preloaded: boolean };
+export function probeChangeRange(opts: {
+	incremental: boolean;
+	ranged: boolean;
+	currentText: string;
+	range?: LspRange;
+}): LspRange | undefined;
 export function syncKind(
 	capabilities: Record<string, unknown> | undefined,
 ): "none" | "full" | "incremental" | "absent";

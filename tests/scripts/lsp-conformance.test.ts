@@ -146,8 +146,10 @@ import {
 	MATRIX_SCHEMA,
 	type MatrixServer,
 	PROBES,
+	probeChangeRange,
 	probeRequestWindowMs,
 	probeSequence,
+	probeSequenceForFixture,
 	renderSummary,
 	runGracefulShutdown,
 	setConformanceIdleEvictEnv,
@@ -156,6 +158,7 @@ import {
 	serverRuleRows,
 	splitRules,
 	visitFixtures,
+	watchedControlSpec,
 	watchedControlWindowMs,
 	type WireRow,
 	wireRow,
@@ -10353,5 +10356,121 @@ describe("the probe's tracked connection preserves request params (#6247)", () =
 		source.dispose();
 		connection.dispose();
 		await pending;
+	});
+});
+
+describe("S4 watched-control and burst fixtures (#6247)", () => {
+	it("preloads a fixture's watched control text and falls back to the seed", () => {
+		expect(
+			watchedControlSpec(
+				{ kit: { watchedControlText: "control" } },
+				{ controlFile: "/w/control.tf", fallbackText: "seed" },
+			),
+		).toEqual({
+			file: "/w/control.tf",
+			text: "control",
+			preloaded: true,
+		});
+		expect(
+			watchedControlSpec(
+				{},
+				{ controlFile: "/w/control.tf", fallbackText: "seed" },
+			),
+		).toEqual({
+			file: "/w/control.tf",
+			text: "seed",
+			preloaded: false,
+		});
+	});
+
+	it("uses a conformance clean text for the burst while the smoke clean text stays untouched", () => {
+		const fx = {
+			kit: {
+				cleanText: "smoke-clean",
+				conformanceCleanText: "burst-clean",
+			},
+		};
+		expect(
+			probeSequenceForFixture(fx, { seed: "seed", edit: "+" }).texts,
+		).toEqual(["seed", "burst-clean", "burst-clean+", "seed+"]);
+		expect(
+			probeSequenceForFixture(
+				{ kit: { cleanText: "smoke-clean" } },
+				{ seed: "seed", edit: "+" },
+			).texts,
+		).toEqual(["seed", "smoke-clean", "smoke-clean+", "seed+"]);
+	});
+
+	it("sends a ranged whole-document change only on opted-in incremental fixtures", () => {
+		expect(
+			probeChangeRange({
+				incremental: true,
+				ranged: true,
+				currentText: "a\nb",
+			}),
+		).toEqual({
+			start: { line: 0, character: 0 },
+			end: { line: 1, character: 1 },
+		});
+		expect(
+			probeChangeRange({
+				incremental: false,
+				ranged: true,
+				currentText: "a\nb",
+			}),
+		).toBeUndefined();
+		expect(
+			probeChangeRange({
+				incremental: true,
+				ranged: false,
+				currentText: "a\nb",
+			}),
+		).toBeUndefined();
+		const explicit = {
+			start: { line: 0, character: 0 },
+			end: { line: 0, character: 1 },
+		};
+		expect(
+			probeChangeRange({
+				incremental: true,
+				ranged: true,
+				currentText: "a",
+				range: explicit,
+			}),
+		).toEqual(explicit);
+	});
+
+	it("wires the pre-spawn control, ranged changes and burst clean text through the probe", () => {
+		const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+		const source = fs.readFileSync(
+			path.join(repoRoot, "scripts", "probe-lsp-conformance.mjs"),
+			"utf8",
+		);
+		expect(source).toMatch(
+			/watchedControlSpec\([\s\S]*?if \(watchedControl\.preloaded\)\s*fs\.writeFileSync/,
+		);
+		expect(source).toMatch(/probeSequenceForFixture\(fx/);
+		expect(source).toMatch(
+			/probeChangeRange\([\s\S]*?contentChanges: \[[\s\S]*?changeRange \? \{ range: changeRange, text \} : \{ text \}/,
+		);
+		const fixtures = LSP_FIXTURES as Array<{
+			lang: string;
+			kit?: {
+				cleanText?: string;
+				watchedControlText?: string;
+				conformanceCleanText?: string;
+				rangedChanges?: boolean;
+			};
+		}>;
+		for (const lang of ["terraform", "expert", "gleam"]) {
+			const fx = fixtures.find((f) => f.lang === lang);
+			expect(typeof fx?.kit?.watchedControlText, lang).toBe("string");
+		}
+		for (const lang of ["ruby", "elixir"]) {
+			const fx = fixtures.find((f) => f.lang === lang);
+			expect(fx?.kit?.rangedChanges, lang).toBe(true);
+		}
+		const gleam = fixtures.find((f) => f.lang === "gleam");
+		expect(gleam?.kit?.conformanceCleanText).not.toBe(gleam?.kit?.cleanText);
 	});
 });
