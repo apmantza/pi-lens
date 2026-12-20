@@ -288,10 +288,9 @@ const EXPECTED_HOOKS = [
 	"turn_start",
 	"agent_end",
 	"turn_end",
-	"context",
-	// #4631: pi 0.87+ delivers the full request transcript (system head in
-	// place) to this hook and strips system messages from `context`; pi-lens
-	// registers both so exactly one of them injects per request.
+	// #4631: pi delivers the full request transcript (system head in place) to
+	// this hook and strips system messages from `context`; pi-lens injects from
+	// this hook alone.
 	"context_with_system",
 ];
 
@@ -1190,9 +1189,7 @@ describe("stale extension ctx tolerance in event handlers (#1925)", () => {
 		// `session_start crashed: …` / `context event error: …` and counted
 		// nowhere, so `expectStaleSkipRecorded` is what reds on pre-fix code.
 		{ event: "session_start", payload: makeSessionStartEvent() },
-		// #4631: the INJECTING hook on pi 0.87+. `context` above sees the
-		// conversation without system messages and answers `undefined` without
-		// reading the event at all, so it is that later hook which touches ctx.
+		// #4631: the INJECTING hook, which sees the full transcript.
 		{ event: "context_with_system", payload: makeContextWithSystemEvent() },
 	];
 
@@ -1209,36 +1206,15 @@ describe("stale extension ctx tolerance in event handlers (#1925)", () => {
 		});
 	}
 
-	it("hands the host its own message list back when context gets a stale ctx (#1929)", async () => {
-		// `context` is the one wrapped handler whose return value the host
-		// consumes. The stale path must answer `undefined` — pi's "this extension
-		// contributed nothing" — so the host keeps the transcript it already had.
-		// Any other value (a partial injection, an echoed array) would change what
-		// pi builds the request from at the exact moment pi-lens knows least.
-		const pi = createPiMock();
-		extension(pi.asExtensionAPI());
-		const existing = [{ role: "user", content: "keep me" }];
-
-		const result = await pi.emit(
-			"context",
-			{ messages: existing },
-			makeStaleCtx(),
-		);
-
-		expect(result).toBeUndefined();
-		expect(existing).toEqual([{ role: "user", content: "keep me" }]);
-		expectStaleSkipRecorded("context");
-	});
-
 	/**
 	 * A ctx that PASSES the pre-dispatch probe and dies afterwards (#1929).
 	 *
 	 * `makeStaleCtx` is dead on arrival, so the wrapper's probe catches it and
 	 * the handler never runs. The other half of the race is a swap that lands
 	 * while the handler is already inside its own body. `session_start` and the
-	 * two request hooks (`context`, `context_with_system`) each wrap their body in
-	 * a total catch, so without an explicit rethrow that catch eats the stale
-	 * throw and the wrapper never sees it.
+	 * `context_with_system` request hook each wrap their body in a total catch,
+	 * so without an explicit rethrow that catch eats the stale throw and the
+	 * wrapper never sees it.
 	 */
 	function makeCtxThatDiesMidHandler() {
 		const ctx = makeCtx({ sessionId: "dies-mid-handler" });
@@ -1256,7 +1232,7 @@ describe("stale extension ctx tolerance in event handlers (#1925)", () => {
 
 	for (const { event, payload } of [
 		{ event: "session_start", payload: makeSessionStartEvent() },
-		// #4631: the hook that reads ctx to build an injection on pi 0.87+.
+		// #4631: the hook that reads ctx to build an injection.
 		{ event: "context_with_system", payload: makeContextWithSystemEvent() },
 	]) {
 		it(`hands a MID-handler stale throw to the wrapper from ${event} (#1929)`, async () => {

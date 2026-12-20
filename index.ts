@@ -358,7 +358,6 @@ import {
 	startSituationalToolTelemetrySession,
 } from "./clients/situational-tool-telemetry.js";
 import {
-	type CacheContextInjectionHook,
 	type CacheContextInjectionSlice,
 	type CacheContextPlacement,
 	type CacheContextRetention,
@@ -5028,31 +5027,21 @@ function activateExtension(hostPi: ExtensionAPI) {
 		}
 		return [...content, { type: "text", text: injectedText }];
 	};
-	// #4631: pi 0.87+ splits the request transform in two. A `context` handler
-	// sees the conversation WITHOUT its system messages, and a changed list makes
-	// pi rebuild one merged system head from every system message
+	// #4631: pi splits the request transform in two. A `context` handler sees
+	// the conversation WITHOUT its system messages, and a changed list makes pi
+	// rebuild one merged system head from every system message
 	// (`restoreSystemMessages` in the host's core/extensions/runner). A transcript
 	// carrying a mid-list system message — pi appends one whenever prompt sections
 	// or tools change, which `pi_lens_activate_tools` and a reload both do — then
 	// got a head the provider had never cached, so every injecting turn missed the
 	// prompt cache (#4631: 22.8k cacheRead on injecting turns against 212k+ on
-	// quiet ones). `context_with_system` runs later in the SAME request, receives
-	// the full transcript, and its returned list is used verbatim, so the head
-	// stays byte-identical.
-	//
-	// The host generation is read from the EVENT, never from a version string: a
-	// `context` event whose first message is a system message is a pre-0.87 host
-	// (there the handler's return is assigned verbatim, so injecting is safe); one
-	// without it is 0.87+, and this hook then contributes NOTHING so the later
-	// `context_with_system` is the only injector. `pi.on` stores an unknown event
-	// name silently, so registering both is inert on an older host.
+	// quiet ones). `context_with_system` receives the full transcript and its
+	// returned list is used verbatim, so the head stays byte-identical; pi-lens
+	// injects from that hook alone.
 	type ContextEventMessages = Array<{ role: string; content: unknown }>;
-	const carriesSystemHead = (messages: ContextEventMessages): boolean =>
-		messages[0]?.role === "system";
 	const injectIntoRequest = async (
 		event: { messages?: ContextEventMessages } | unknown,
 		ctx: { cwd?: string; model?: { api?: unknown } },
-		injectionHook: CacheContextInjectionHook,
 	) => {
 		// #1018: context telemetry deliberately runs even when the lens or its
 		// injection toggle is off, so an A/B run has a no-injection observation.
@@ -5098,10 +5087,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 				injectionEnabled: effectiveInjectionEnabled,
 				injectionSlices,
 				placement,
-				// #4631: which request hook delivered this observation, so a
-				// reader can tell a 0.87+ full-transcript observation from a
-				// pre-0.87 one without guessing from the host version.
-				injectionHook,
+				// #4631: this observation came from the full-transcript request
+				// hook, never the `context` hook that filters system messages out.
+				injectionHook: "context_with_system",
 				injectedPositions,
 				...(retention ? { retention } : {}),
 				dbg,
@@ -5382,13 +5370,12 @@ function activateExtension(hostPi: ExtensionAPI) {
 			dbg(`context event error: ${err}`);
 		}
 	};
-	// #1929: `context` and `context_with_system` are reachable with a ctx the SDK
-	// already invalidated, exactly like the five handlers #1925 wrapped. They
-	// cannot use the void wrapper because the host CONSUMES their return value on
-	// the live path, so they use the value-returning variant and state their own
-	// stale-path answer below. Before this, a stale ctx surfaced as
-	// `context event error: …`, indistinguishable from a real handler bug, and
-	// counted nothing.
+	// #1929: `context_with_system` is reachable with a ctx the SDK already
+	// invalidated, exactly like the five handlers #1925 wrapped. It cannot use the
+	// void wrapper because the host CONSUMES its return value on the live path, so
+	// it uses the value-returning variant and states its own stale-path answer
+	// below. Before this, a stale ctx surfaced as `context event error: …`,
+	// indistinguishable from a real handler bug, and counted nothing.
 	const contextInjectionGuard = {
 		dbg,
 		// #1929: a dead ctx means pi-lens contributes NOTHING to this request.
@@ -5398,28 +5385,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 		// effects and may not have run.
 		onStaleResult: () => undefined,
 	};
-	// biome-ignore lint/suspicious/noExplicitAny: pi.on("context") overload has TS resolution bug
-	(pi as any).on(
-		"context",
-		wrapSessionEventHandlerWithResult(
-			"context",
-			async (
-				event: { messages?: ContextEventMessages } | unknown,
-				ctx: { cwd?: string },
-			) => {
-				const messages =
-					(event as { messages?: ContextEventMessages })?.messages ?? [];
-				// #4631 gate: a `context` event that carries the transcript's system
-				// head is a pre-0.87 host. On 0.87+ the head is filtered out here and
-				// the full transcript arrives at `context_with_system` later in this
-				// same request, so this hook must return `undefined` (pi's "this
-				// extension contributed nothing") and leave pi's list untouched.
-				if (!carriesSystemHead(messages)) return undefined;
-				return injectIntoRequest(event, ctx, "context");
-			},
-			contextInjectionGuard,
-		),
-	);
 	// biome-ignore lint/suspicious/noExplicitAny: pi.on("context_with_system") overload has TS resolution bug
 	(pi as any).on(
 		"context_with_system",
@@ -5428,7 +5393,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			(
 				event: { messages?: ContextEventMessages } | unknown,
 				ctx: { cwd?: string },
-			) => injectIntoRequest(event, ctx, "context_with_system"),
+			) => injectIntoRequest(event, ctx),
 			contextInjectionGuard,
 		),
 	);

@@ -24,15 +24,14 @@
  *      first-message stability with an unbounded hash and never truncates.
  *
  *   3. Request-side prefix stability (`cache_prefix_break`) — a content hash of
- *      `messages[0]` observed on every request hook that sees the list the
- *      provider receives first (`context_with_system` on pi 0.87+, `context`
- *      before it). After #1016 the first message must stay byte-stable across a
- *      whole session; a logged CHANGE flags that something (pi-lens or
- *      otherwise) broke the cache prefix. This remains a local observation,
- *      never a provider cache-miss claim. #4631: the observer must move with
- *      the injector, because 0.87+'s `context` event never carries the system
- *      head, and hashing the conversation instead made a rewritten head look
- *      stable.
+ *      `messages[0]` observed on `context_with_system`, the request hook that
+ *      sees the list the provider receives first. After #1016 the first message
+ *      must stay byte-stable across a whole session; a logged CHANGE flags that
+ *      something (pi-lens or otherwise) broke the cache prefix. This remains a
+ *      local observation, never a provider cache-miss claim. #4631: the observer
+ *      must move with the injector, because pi's `context` event never carries
+ *      the system head, and hashing the conversation instead made a rewritten
+ *      head look stable.
  *
  * #1071 adds miss ATTRIBUTION on top of those three. Each `cache_usage` record
  * carries the inter-turn gap and a `cacheMissCause` verdict, and each
@@ -101,13 +100,13 @@ export type CachePrefixObservation =
 	| "empty";
 
 /**
- * The request hook that carried pi-lens's injection (#4631). pi 0.87+ runs
- * `context` handlers over the conversation WITHOUT its system messages and then
+ * The request hook that carried pi-lens's injection (#4631). pi runs `context`
+ * handlers over the conversation WITHOUT its system messages and then
  * `context_with_system` handlers over the full transcript; pi-lens injects from
- * exactly one of them, so a record naming the hook is also the record of which
- * generation's request shape was observed.
+ * `context_with_system`, so a record naming the hook identifies the observed
+ * request shape.
  */
-export type CacheContextInjectionHook = "context" | "context_with_system";
+export type CacheContextInjectionHook = "context_with_system";
 
 /**
  * Why a turn read less from the provider prompt cache than the turn before it
@@ -1665,9 +1664,8 @@ export function observeCacheContext(args: {
 			metadata: {
 				version: 1,
 				observedStage: "pi-lens-context-handler",
-				// #4631: `context` on a pre-0.87 host, `context_with_system` on
-				// 0.87+. The two see different message lists, so a reader needs
-				// this to compare an observation against a host generation.
+				// #4631: pi-lens injects from `context_with_system`, the hook
+				// that sees the full transcript pi sends to the provider.
 				injectionHook: args.injectionHook ?? null,
 				observationId: `ctx-${(++contextObservationCounter).toString(36)}`,
 				sessionId: sessionKey(args.sessionId),
@@ -2272,9 +2270,9 @@ function recordSessionHash(key: string, hash: string): void {
  * Does nothing on an empty transcript (nothing to anchor a prefix to yet).
  *
  * #4631: the caller must pass the message list the PROVIDER receives first, so
- * this runs in whichever request hook sees it — `context_with_system` on pi
- * 0.87+, whose `context` event filters system messages out — and never in the
- * hook that sees only the conversation. Observing the conversation there hashed
+ * this runs in `context_with_system`, which sees the full transcript, and never
+ * in pi's `context` hook, which filters system messages out. Observing the
+ * conversation there hashed
  * a message the provider does not send first, so a rewritten SYSTEM head read as
  * a stable prefix and every affected turn ended in `cacheMissCause: unknown`.
  * `firstMessageRole` names which message the prefix is anchored to, so a head
