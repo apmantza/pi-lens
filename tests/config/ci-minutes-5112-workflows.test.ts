@@ -97,8 +97,9 @@ describe("Install test always reports and installs only on install paths (#5112)
 			.filter(
 				(s) =>
 					!(s.if ?? "").includes("steps.scope.outputs.install") &&
-					// The macOS-only APFS pair is a non-pull_request pair: it cannot run
-					// on the pull request this guard is about.
+					// The macOS-only APFS pair carries its own selection — a non-pull_request
+					// event or a hot-path pull request — so it is excused from the install
+					// verdict this guard is about (#6413).
 					!(s.if ?? "").includes("github.event_name != 'pull_request'"),
 			)
 			.map((s) => s.name);

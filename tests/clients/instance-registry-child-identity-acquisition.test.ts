@@ -14,6 +14,7 @@ import {
 import { recordOwnedChild } from "../../clients/held-children.js";
 import { getLatencyLogPath } from "../../clients/latency-logger.js";
 import { flushAllNdjsonWriters } from "../../clients/ndjson-logger.js";
+import { waitFor } from "./interleaving-kit.js";
 import { cimRow } from "../support/cim-row.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { setPlatform } from "../support/platform-stub.js";
@@ -281,6 +282,11 @@ describe.each([
 			await acquiring;
 			try {
 				deregisterInstance();
+				// #6413: a drop-mode row acquires INSIDE its serialized op, so a held
+				// acquisition pins the tail until it resolves. Release it before
+				// queueing the replacement behind it (the synthesize arm's op only
+				// queues after its own pre-tail acquisition resolves either way).
+				release?.();
 				if (state !== "ended") await registerInstance("/replacement");
 				if (state === "newer same-pid child") {
 					await writeChild({
@@ -291,7 +297,6 @@ describe.each([
 					});
 				}
 			} finally {
-				release?.();
 				await oldWrite;
 			}
 			const own = (await readInstanceRegistry()).find(
@@ -360,5 +365,208 @@ describe.each([
 				(group) => group.kind === "instance-registry-registration-superseded",
 			),
 		).toBeUndefined();
+	});
+});
+
+// #6412: session registration writes asynchronously after its own identity
+// query. A child row queued while that write is still in flight must wait its
+// turn on the mutation tail, not be dropped because the file is not on disk
+// yet (macOS, where the identity read spawns `ps`).
+describe("#6412 macOS in-flight registration", () => {
+	it("records an owned child queued before the host entry lands on disk", async () => {
+		const freshDir = path.join(dir, "in-flight");
+		fs.mkdirSync(freshDir, { recursive: true });
+		process.env.PI_LENS_HOME = freshDir;
+		__resetProcessSnapshotForTests();
+		h.spawns.length = 0;
+		setPlatform("darwin");
+		const corpus = fs
+			.readFileSync(
+				new URL(
+					"../fixtures/process-snapshot/macos-ps/darwin-ps-raw.txt",
+					import.meta.url,
+				),
+				"utf8",
+			)
+			.split(/\r?\n/)
+			.filter((line) => line.trim())
+			.slice(0, 2)
+			.map((line) => {
+				const match =
+					/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+\d+:\d+:\d+\s+\d+)\s+(.*)$/.exec(
+						line,
+					);
+				if (!match) throw new Error(`unparsed fixture line: ${line}`);
+				return { lstart: match[5] ?? "", command: match[6] ?? "" };
+			});
+		const selfRow = corpus[0]!;
+		const childRow = corpus[1]!;
+		let releaseSelf: (() => void) | undefined;
+		h.handler = (_command, args) => {
+			const pid = Number(args[1]);
+			if (args[0] === "-p" && pid === process.pid) {
+				const child = makeChild(
+					`  ${process.pid} ${selfRow.lstart} ${selfRow.command}\n`,
+					true,
+				);
+				releaseSelf = child.close;
+				return child;
+			}
+			if (args[0] === "-p" && pid === 4242) {
+				return makeChild(`  4242 ${childRow.lstart} ${childRow.command}\n`);
+			}
+			return makeChild("");
+		};
+		const registration = registerInstance("/proj");
+		await waitFor(
+			() => releaseSelf,
+			(value): value is () => void => value !== undefined,
+			{ yieldControl: () => new Promise<void>((r) => setImmediate(r)) },
+		);
+		// The host entry is not on disk yet: the registration write is still
+		// waiting on its own `ps` identity query.
+		expect(fs.existsSync(path.join(freshDir, "instances.json"))).toBe(false);
+		const write = recordOwnedChild({
+			pid: 4242,
+			serverId: "safe-spawn:real-harness-runner-5703",
+			command: "node",
+			spawnedAtMs: Date.now(),
+		});
+		releaseSelf?.();
+		await registration;
+		await write;
+		await _settleRegistryMutationsForTests();
+		const children =
+			(await readInstanceRegistry()).find((e) => e.pid === process.pid)
+				?.lspChildren ?? [];
+		expect(
+			children.some(
+				(c) =>
+					c.pid === 4242 &&
+					c.serverId === "safe-spawn:real-harness-runner-5703",
+			),
+		).toBe(true);
+	});
+});
+
+// #6413 state table (review r1 F3): a drop-mode owned-child row decides inside
+// the serialized mutation tail, and acquires the child identity only AFTER the
+// in-tail host check passes. One test per row, each through the production
+// `queueChildRow` path (`recordOwnedChild` for drop mode, `recordLspChild`
+// for synthesize), forced to darwin where the acquisition differs (there the
+// identity read spawns `ps`; a row that must not acquire answers with zero
+// spawns). Row 2 (a registration queued ahead in the tail) is the #6412 test
+// above.
+describe("#6413 state table: owned-child row queueing", () => {
+	const START = "2026-12-20T08:35:19.000Z";
+
+	// The darwin `ps -p <pid> -o pid=,lstart=,args=` answer for any pid: the
+	// C-locale lstart token, which the scanner normalizes to `START`.
+	const answerDarwinPid = () => {
+		h.handler = (_command, args) => {
+			const pid = Number(args[1]);
+			if (args[0] !== "-p" || !Number.isFinite(pid)) return makeChild("");
+			return makeChild(`  ${pid} Sun Dec 20 08:35:19 2026 node child-${pid}\n`);
+		};
+	};
+
+	// Row 1: the host entry is on disk, so the row is kept; acquisition (the
+	// child `ps` read) runs inside the serialized op and the row lands with
+	// the start it read.
+	it("writes a drop-mode row with its acquired start when the host entry is on disk", async () => {
+		setPlatform("darwin");
+		answerDarwinPid();
+		h.spawns.length = 0;
+		await recordOwnedChild({
+			pid: 4242,
+			serverId: "safe-spawn:runner",
+			command: "node",
+			spawnedAtMs: Date.now(),
+		});
+		await _settleRegistryMutationsForTests();
+		const children =
+			(await readInstanceRegistry()).find((e) => e.pid === process.pid)
+				?.lspChildren ?? [];
+		expect(children.find((c) => c.pid === 4242)?.processStart).toBe(START);
+	});
+
+	// Row 3: no host entry and nothing queued ahead (an MCP/CLI host that never
+	// registered): the row drops with one bounded record for the session, and
+	// neither the identity read nor the registry write path may run — no `ps`
+	// spawn, no registry row or lock directory. Test mode suppresses the
+	// latency log; in production logging mode that bounded record still writes
+	// through it, which recreates PI_LENS_HOME (unchanged from master).
+	it("drops without acquiring when no host entry exists and nothing is queued ahead", async () => {
+		const missingHome = path.join(dir, "row3-home");
+		process.env.PI_LENS_HOME = missingHome;
+		setPlatform("darwin");
+		answerDarwinPid();
+		h.spawns.length = 0;
+		await recordOwnedChild({
+			pid: 4242,
+			serverId: "safe-spawn:mcp-cli-host",
+			command: "node",
+			spawnedAtMs: Date.now(),
+		});
+		await recordOwnedChild({
+			pid: 4243,
+			serverId: "safe-spawn:mcp-cli-host",
+			command: "node",
+			spawnedAtMs: Date.now(),
+		});
+		await _settleRegistryMutationsForTests();
+		expect(h.spawns).toHaveLength(0);
+		expect(fs.existsSync(missingHome)).toBe(false);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "instance-registry-registration-missing",
+			)?.count,
+		).toBe(1);
+		expect(await readInstanceRegistry()).toEqual([]);
+	});
+
+	// Row 4 (#5745 r6): the home is removed after registration. The drop
+	// branch performs no identity acquisition (`ps`) and writes no registry
+	// row or lock directory. The bounded degradation record still goes through
+	// the latency log in production logging mode, which recreates PI_LENS_HOME;
+	// Vitest test mode suppresses that write, so the home stays absent here
+	// (unchanged from master).
+	it("drops without acquiring identity or writing a row when the home was removed after registration", async () => {
+		fs.rmSync(dir, { recursive: true, force: true });
+		setPlatform("darwin");
+		answerDarwinPid();
+		h.spawns.length = 0;
+		await recordOwnedChild({
+			pid: 4242,
+			serverId: "safe-spawn:after-removal",
+			command: "node",
+			spawnedAtMs: Date.now(),
+		});
+		await _settleRegistryMutationsForTests();
+		expect(h.spawns).toHaveLength(0);
+		expect(fs.existsSync(dir)).toBe(false);
+	});
+
+	// Row 5: an LSP child synthesizes a missing host entry (#3071), so its
+	// acquisition is shared and unchanged: it runs (the `ps` read), the entry
+	// is synthesized, and the row lands with the start it read.
+	it("acquires and synthesizes for an LSP child with no host entry", async () => {
+		const synthesizedHome = path.join(dir, "row5-home");
+		process.env.PI_LENS_HOME = synthesizedHome;
+		setPlatform("darwin");
+		answerDarwinPid();
+		h.spawns.length = 0;
+		await recordLspChild({ pid: 4242, serverId: "s", command: "node" });
+		await _settleRegistryMutationsForTests();
+		expect(h.spawns.length).toBeGreaterThan(0);
+		expect(fs.existsSync(path.join(synthesizedHome, "instances.json"))).toBe(
+			true,
+		);
+		const own = (await readInstanceRegistry()).find(
+			(entry) => entry.pid === process.pid,
+		);
+		expect(own?.lspChildren.find((c) => c.pid === 4242)?.processStart).toBe(
+			START,
+		);
 	});
 });
