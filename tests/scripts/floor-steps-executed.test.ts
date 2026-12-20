@@ -186,7 +186,11 @@ describe("ci.yml APFS floor step, executed (#4518)", () => {
 		return runStep(step, dir, {});
 	}
 	const tests = (passed: number, failed = 0) =>
-		JSON.stringify({ numPassedTests: passed, numFailedTests: failed });
+		JSON.stringify({
+			numPassedTests: passed,
+			numFailedTests: failed,
+			numFailedTestSuites: failed === 0 ? 0 : 1,
+		});
 
 	// Recurrence: a leg that executed nothing reading as an ordinary advisory
 	// red, or green when vitest's filter matched nothing.
@@ -202,6 +206,17 @@ describe("ci.yml APFS floor step, executed (#4518)", () => {
 	it("passes at the floor, but reds when the report records failures", () => {
 		expect(leg(tests(floor)).status).toBe(0);
 		expect(leg(tests(floor - 10, 10)).status).toBe(1);
+	});
+
+	// #6413 C1.1: a suite that fails to load is counted in numFailedTestSuites,
+	// not numFailedTests, so the floor must fail on either field.
+	it("reds when a test file fails to load but no individual test is counted", () => {
+		const report = JSON.stringify({
+			numPassedTests: floor,
+			numFailedTests: 0,
+			numFailedTestSuites: 1,
+		});
+		expect(leg(report).status).toBe(1);
 	});
 });
 

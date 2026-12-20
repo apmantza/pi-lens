@@ -53,8 +53,8 @@ function runningOnWindows() {
 const DEFAULT_SNAPSHOT_TIMEOUT_MS = 4_000;
 
 /**
- * @typedef {"pid" | "ppid" | "ageMs" | "rssBytes" | "cpuKernel100ns" | "cpuUser100ns" | "startedAt" | "pgid" | "command"} ProcessField
- * @typedef {{ pid: number, ppid: number, command: string, ageMs?: number, rssBytes?: number, cpuKernel100ns?: number, cpuUser100ns?: number, startedAt?: string, pgid?: number, cwd?: string }} ProcRow
+ * @typedef {"pid" | "ppid" | "ageMs" | "rssBytes" | "cpuTimeMs" | "cpuKernel100ns" | "cpuUser100ns" | "startedAt" | "pgid" | "command"} ProcessField
+ * @typedef {{ pid: number, ppid: number, command: string, ageMs?: number, rssBytes?: number, cpuTimeMs?: number, cpuKernel100ns?: number, cpuUser100ns?: number, startedAt?: string, pgid?: number, cwd?: string }} ProcRow
  * @typedef {{ column: "ProcessId" | "Name" | "CommandLine", op: "eq" | "like", values: ReadonlyArray<string|number> }} ProcessFilter
  */
 
@@ -76,7 +76,10 @@ const FIELD_COLUMNS = Object.freeze({
 	pid: { wmi: "ProcessId", ps: "pid", token: "int" },
 	ppid: { wmi: "ParentProcessId", ps: "ppid", token: "int" },
 	ageMs: { wmi: "CreationDate", ps: "etime", token: "age" },
-	rssBytes: { wmi: "WorkingSetSize", ps: null, token: "int" },
+	// POSIX `ps rss` is KiB; `time` is cumulative [[dd-]hh:]mm:ss[.cc] or total
+	// mm:ss[.cc] past 59 minutes.
+	rssBytes: { wmi: "WorkingSetSize", ps: "rss", token: "int" },
+	cpuTimeMs: { wmi: null, ps: "time", token: "cputime" },
 	cpuKernel100ns: { wmi: "KernelModeTime", ps: null, token: "int" },
 	cpuUser100ns: { wmi: "UserModeTime", ps: null, token: "int" },
 	startedAt: { wmi: "CreationDate", ps: "lstart", token: "lstart" },
@@ -95,9 +98,9 @@ const FIELD_ORDER = Object.freeze(Object.keys(FIELD_COLUMNS));
 /**
  * The DEFAULT projection: the three columns every platform can answer, which
  * is what a caller that names no fields gets. It is deliberately NOT the full
- * field set — `rssBytes`/`cpuKernel100ns`/`cpuUser100ns`/`startedAt` exist
- * only on the Windows side, so defaulting to them would make an unprojected
- * listing throw on POSIX instead of doing the obvious thing.
+ * field set — `cpuKernel100ns`/`cpuUser100ns` exist only on Windows and `pgid`
+ * only on POSIX, so defaulting to them would make an unprojected listing throw
+ * on the other platform instead of doing the obvious thing.
  */
 export const ALL_PROCESS_FIELDS = Object.freeze(["pid", "ppid", "command"]);
 
@@ -693,13 +696,43 @@ function parseNonNegativeInt(raw) {
 }
 
 /**
- * Parse a `ps -o etime` token: `[[dd-]hh:]mm:ss`. Returns undefined for any
- * shape the column did not produce (a `ps` without the column emits the
- * command line where the token was expected).
+ * Parse a `ps -o time` token: `[[dd-]hh:]mm:ss[.cc]` or total
+ * `mm:ss[.cc]` with minutes past 59. Returns undefined for any shape the
+ * column did not produce (a `ps` without the column emits the command line
+ * where the token was expected).
  *
  * @param {string} raw
  * @returns {number|undefined}
  */
+export function cpuTimeMsFromPosixTime(raw) {
+	const token = String(raw ?? "").trim();
+	const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)(?:\.(\d{1,2}))?$/.exec(
+		token,
+	);
+	if (!match) return undefined;
+	const [, daysText, hoursText, minutesText, secondsText, fractionText] = match;
+	if (daysText !== undefined && hoursText === undefined) return undefined;
+	const days = daysText === undefined ? 0 : Number(daysText);
+	const hours = hoursText === undefined ? 0 : Number(hoursText);
+	const minutes = Number(minutesText);
+	const seconds = Number(secondsText);
+	const fraction =
+		fractionText === undefined ? 0 : Number(fractionText.padEnd(2, "0")) * 10;
+	// Apple's ps prints cumulative CPU as total minutes (`60:00.00`,
+	// `125:03.40`), not clock minutes; bound the minute field only when an
+	// explicit hour or day component makes it a clock field (`HH:MM:SS`).
+	const clockMinutes = hoursText !== undefined || daysText !== undefined;
+	if (
+		![days, hours, minutes, seconds, fraction].every(Number.isFinite) ||
+		(clockMinutes && minutes >= 60) ||
+		seconds >= 60
+	)
+		return undefined;
+	return (
+		(((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000 + fraction
+	);
+}
+
 export function ageMsFromPosixEtime(raw) {
 	const token = String(raw ?? "").trim();
 	if (!/^(?:\d+-)?(?:\d+:)?\d+:\d+$/.test(token)) return undefined;
@@ -727,6 +760,7 @@ export function ageMsFromPosixEtime(raw) {
 function posixTokenPattern(field) {
 	const token = FIELD_COLUMNS[field].token;
 	if (token === "age") return "(\\S+)";
+	if (token === "cputime") return "(\\S+)";
 	// `lstart` in the C locale: "Sat Sep 26 09:26:02 2026", five tokens.
 	if (token === "lstart")
 		return "(\\S+\\s+\\S+\\s+\\d+\\s+\\d+:\\d+:\\d+\\s+\\d+)";
@@ -887,6 +921,13 @@ export function parseProcessTableWithCompleteness(
 				row.startedAt = tabSeparated
 					? String(raw ?? "").trim()
 					: isoFromLstart(raw ?? "");
+			} else if (field === "rssBytes") {
+				const kib = parseNonNegativeInt(raw);
+				row.rssBytes = tabSeparated || kib === undefined ? kib : kib * 1024;
+			} else if (field === "cpuTimeMs") {
+				row.cpuTimeMs = tabSeparated
+					? parseNonNegativeInt(raw)
+					: cpuTimeMsFromPosixTime(raw ?? "");
 			} else {
 				row[field] = parseNonNegativeInt(raw);
 			}

@@ -18,6 +18,7 @@ import {
 	parseArgs,
 	pathsFromPrFiles,
 	HOT_PATH_PATHS,
+	POSIX_PROCESS_PATHS,
 	PR_FILES_API_CAP,
 	PR_SMOKE_PATHS,
 	TRUST_BOUNDARY_PATHS,
@@ -417,6 +418,73 @@ describe("classifyChangedFiles: the Install test lane (#5112)", () => {
 		);
 		expect(install(capped)).toBe(true);
 		expect(install(capped.slice(0, PR_FILES_API_CAP - 1))).toBe(false);
+	});
+});
+
+// #6358 slice 5: `posix` decides whether ci.yml's macOS install-test leg runs
+// the POSIX process-snapshot proof (raw ps corpus upload, parser/owner-tag
+// suites, native snapshot probe). Recurrence it keeps out: a macOS parser or
+// probe regression shipping unrun because no macOS unit leg exists.
+describe("classifyChangedFiles: the macOS POSIX process-snapshot proof (#6358)", () => {
+	const posix = (paths: string[]) => classifyChangedFiles(paths).posix;
+
+	it.each(POSIX_PROCESS_PATHS)("turns on for %s", (file) => {
+		expect(posix([file])).toBe(true);
+		expect(posix(["docs/a.md", file])).toBe(true);
+	});
+
+	it("triggers for every required POSIX acquisition path, independently of the list", () => {
+		// Literal on purpose: a case derived from POSIX_PROCESS_PATHS itself
+		// deletes its own coverage when an entry is dropped (review r1 F2).
+		for (const file of [
+			"clients/child-unref.ts",
+			"clients/instance-reaper.ts",
+			"clients/pid-liveness.ts",
+			"clients/process-snapshot.ts",
+			"clients/resource-sampler.ts",
+			"clients/spawn-output-cap.ts",
+			"scripts/lib/process-scan.mjs",
+			"scripts/lib/process-scan.d.mts",
+			".github/workflows/ci.yml",
+		]) {
+			expect(posix([file]), file).toBe(true);
+			expect(POSIX_PROCESS_PATHS, file).toContain(file);
+		}
+	});
+
+	it("triggers for a workflow-only diff (#6406 r5)", () => {
+		// The state table promises a workflow edit runs the proof.
+		expect(posix([".github/workflows/ci.yml"])).toBe(true);
+	});
+
+	it.each([
+		["docs/a.md"],
+		["clients/index.ts"],
+		["tests/clients/resource-sampler.test.ts"],
+		["scripts/ci-verdict.mjs"],
+		["clients/process-snapshot-notes.ts"],
+	])("stays off for %s", (file) => {
+		expect(posix([file])).toBe(false);
+	});
+
+	it("counts the old path of a rename out of a POSIX process file", () => {
+		const paths = pathsFromPrFiles([
+			{
+				filename: "clients/old-sampler.ts",
+				previous_filename: "clients/resource-sampler.ts",
+			},
+		]);
+		expect(posix(paths)).toBe(true);
+	});
+
+	it("fails closed for an empty or capped list", () => {
+		expect(posix([])).toBe(true);
+		const capped = Array.from(
+			{ length: PR_FILES_API_CAP },
+			(_, i) => `docs/f${i}.md`,
+		);
+		expect(posix(capped)).toBe(true);
+		expect(posix(capped.slice(0, PR_FILES_API_CAP - 1))).toBe(false);
 	});
 });
 
@@ -842,10 +910,11 @@ describe("run (the CLI the changes job calls)", () => {
 				smoke: "false",
 				hotpath: "false",
 				install: "false",
+				posix: "false",
 				trust: "false",
 			});
 			expect(fs.readFileSync(files.summary, "utf8")).toMatch(
-				/^changes: code=false formal=false smoke=false hotpath=false install=false trust=false -- docs-only diff/,
+				/^changes: code=false formal=false smoke=false hotpath=false install=false posix=false trust=false -- docs-only diff/,
 			);
 		});
 	});
@@ -867,10 +936,11 @@ describe("run (the CLI the changes job calls)", () => {
 				smoke: "false",
 				hotpath: "false",
 				install: "false",
+				posix: "false",
 				trust: "true",
 			});
 			expect(fs.readFileSync(files.summary, "utf8")).toMatch(
-				/^changes: code=false formal=false smoke=false hotpath=false install=false trust=true -- docs-only diff/,
+				/^changes: code=false formal=false smoke=false hotpath=false install=false posix=false trust=true -- docs-only diff/,
 			);
 		});
 	});
@@ -896,6 +966,7 @@ describe("run (the CLI the changes job calls)", () => {
 					smoke: "true",
 					hotpath: "true",
 					install: "true",
+					posix: "true",
 					trust: "true",
 				});
 			});
@@ -920,6 +991,7 @@ describe("run (the CLI the changes job calls)", () => {
 				smoke: "true",
 				hotpath: "true",
 				install: "true",
+				posix: "true",
 				trust: "true",
 			});
 		});
@@ -1024,6 +1096,7 @@ describe("run on a push (#3878)", () => {
 		smoke: "true",
 		hotpath: "true",
 		install: "true",
+		posix: "true",
 		trust: "true",
 	};
 	function push(

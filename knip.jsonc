@@ -184,7 +184,12 @@
 		// version and spawns it through `npm exec --package esbuild@<version>`,
 		// never an import, so knip cannot credit it. It is a direct dependency
 		// because pi 1.2 dropped the host package that carried it into the lock.
-		"esbuild"
+		"esbuild",
+		// #6358 slice 5 removes the last import of pidusage from
+		// clients/resource-sampler.ts. The design leaves dependency-manifest
+		// cleanup outside this slice; keep knip quiet until that change lands.
+		"pidusage",
+		"@types/pidusage"
 	],
 	"ignoreBinaries": [
 		// .github/workflows/lint.yml installs this with `--no-save`
