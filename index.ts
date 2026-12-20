@@ -4252,6 +4252,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 		wrapSessionEventHandler(
 			"agent_before_settle",
 			async (event, ctx) => {
+				if (!lensEnabled || !contextInjectionEnabled) return;
 				if (event.outcome !== "completed") return;
 				const sessionId = ctx.sessionManager.getSessionId();
 				const fence = (scope ?? runtime.sessionScope).capture();

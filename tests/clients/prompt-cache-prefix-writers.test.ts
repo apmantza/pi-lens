@@ -470,6 +470,75 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 		}
 	});
 
+	it.each([["no-lens-context"], ["no-lens"]])(
+		"settlement: %s delivers no late-auxiliary entry and sends one request",
+		async (flag) => {
+			const { markPendingAuxiliaryCoverage, resetPendingAuxiliaryCoverage } =
+				await import("../../clients/lsp/pending-aux-coverage.js");
+			const { installLspServiceDouble } =
+				await import("../support/lsp-service-seam.js");
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: projectDir(`writer-settlement-${flag}`),
+				inlineFactory: async () => (await import("../../index.js")).default,
+				flags: new Map([[flag, true]]),
+				responses: [
+					fauxAssistantMessage("only answer"),
+					fauxAssistantMessage("unexpected continuation"),
+				],
+			});
+			const file = `${handle.cwd}/slow.py`;
+			fs.writeFileSync(file, "value = 1\n");
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 2000);
+			let probes = 0;
+			await installLspServiceDouble({
+				readCachedDiagnosticsForServers: async () =>
+					new Map([
+						[
+							"opengrep",
+							++probes === 1
+								? { diags: [], answerRecoveryOwed: false }
+								: {
+										diags: [
+											{
+												range: {
+													start: { line: 0, character: 0 },
+													end: { line: 0, character: 4 },
+												},
+												message: "OPT_OUT_SETTLE_FINDING_6420",
+												severity: 2,
+												code: "rule-x",
+												source: "opengrep",
+											},
+										],
+										publishedAt: Date.now(),
+										answerRecoveryOwed: false,
+									},
+						],
+					]),
+			});
+			try {
+				await handle.prompt("finish the task");
+				expect(handle.requests).toHaveLength(1);
+				expect(JSON.stringify(handle.requests)).not.toContain(
+					"OPT_OUT_SETTLE_FINDING_6420",
+				);
+				const entries = handle.session.sessionManager
+					.getEntries()
+					.filter(
+						(e) =>
+							e.type === "custom_message" &&
+							e.customType === "late-auxiliary-findings",
+					);
+				expect(entries).toHaveLength(0);
+			} finally {
+				resetPendingAuxiliaryCoverage();
+			}
+		},
+	);
+
 	it("settlement: a failed provider run adds no finding entry or continuation", async () => {
 		const { markPendingAuxiliaryCoverage, resetPendingAuxiliaryCoverage } =
 			await import("../../clients/lsp/pending-aux-coverage.js");
