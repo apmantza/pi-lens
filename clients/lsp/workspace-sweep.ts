@@ -1024,6 +1024,10 @@ export class WorkspaceSweep {
 		// (this sweep's `excludeServerIds` differs from that tool's).
 		const workspaceDiagnosticsCacheCtx =
 			createWorkspaceDiagnosticsCacheContext(root);
+		// #6418: pair each recorded entry with the scope key its touch actually
+		// used, so a project switch that flips mid-sweep cannot key rows under a
+		// scope that did not produce them.
+		const scopeKeyAtTouch = new Map<string, string>();
 		const touchScopedOpenDependencies = async (
 			filePath: string,
 		): Promise<boolean> => {
@@ -1427,11 +1431,13 @@ export class WorkspaceSweep {
 				// #4944: the incumbent answers every auxiliary; drop the rows and the
 				// coverage-gap names of the ones this sweep's exclusion set (the
 				// scope key below claims) leaves out, and read the answer from here.
+				const excludedServerIds = sweepExcludedServerIdsForFile(filePath);
+				scopeKeyAtTouch.set(
+					normalizeMapKey(filePath),
+					buildScopeKey("all", [...excludedServerIds]),
+				);
 				const answer = attached?.available
-					? dropExcludedServers(
-							attached.response,
-							sweepExcludedServerIdsForFile(filePath),
-						)
+					? dropExcludedServers(attached.response, excludedServerIds)
 					: undefined;
 				const touchResult = answer
 					? {
@@ -1483,7 +1489,7 @@ export class WorkspaceSweep {
 								// `opengrep-client.ts` CLI extractor (one project-wide scan,
 								// cached, read via extractors.ts) instead — see the
 								// `excludeServerIds` doc on `LSPTouchFileOptions`.
-								excludeServerIds: sweepExcludedServerIdsForFile(filePath),
+								excludeServerIds: excludedServerIds,
 								// #645: lets a workspaceIndexing server (marksman) pay its
 								// full wait budget only once across this whole sweep.
 								sweepIndexGate,
@@ -1971,7 +1977,8 @@ export class WorkspaceSweep {
 			// exactly as before.
 			workspaceDiagnosticsCacheCtx.record(
 				result.filePath,
-				sweepScopeKeyForFile(result.filePath),
+				scopeKeyAtTouch.get(normalizeMapKey(result.filePath)) ??
+					sweepScopeKeyForFile(result.filePath),
 				result.diagnostics,
 				scannedAt,
 				result.contentHash,

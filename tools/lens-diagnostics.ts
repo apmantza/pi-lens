@@ -2831,10 +2831,16 @@ async function formatFullMode(
 	const excludeServerIdsForFile = resolveExcludedForFile
 		? (filePath: string): ReadonlySet<string> | undefined => {
 				const ids = resolveExcludedForFile(filePath) ?? new Set<string>();
-				sweptExcludedServerIds =
-					sweptExcludedServerIds === undefined
-						? new Set(ids)
-						: new Set([...sweptExcludedServerIds].filter((id) => ids.has(id)));
+				// #6418: the sweep may visit files outside a requested directory
+				// scope; only files inside the report scope narrow its notice.
+				if (includeFile(filePath)) {
+					sweptExcludedServerIds =
+						sweptExcludedServerIds === undefined
+							? new Set(ids)
+							: new Set(
+									[...sweptExcludedServerIds].filter((id) => ids.has(id)),
+								);
+				}
 				return ids;
 			}
 		: undefined;

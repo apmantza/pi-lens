@@ -16,7 +16,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getFailedLspServerIds } from "../../../clients/widget-state.js";
 import { removeTempDirSync } from "../test-utils.js";
 
-const launchLSP = vi.fn(async (..._args: unknown[]) => ({}));
+const { launchLSP } = vi.hoisted(() => ({
+	launchLSP: vi.fn(async (..._args: unknown[]) => ({})),
+}));
 vi.mock("../../../clients/lsp/launch.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../../clients/lsp/launch.js")>()),
 	launchLSP,

@@ -22,6 +22,13 @@ import {
 	type WorkspaceSweepHost,
 	type WorkspaceSweepTouchOptions,
 } from "../../../clients/lsp/workspace-sweep.js";
+import {
+	buildScopeKey,
+	cacheKeyFor,
+	clearWorkspaceDiagnosticsCache,
+	loadWorkspaceDiagnosticsCache,
+} from "../../../clients/lsp/workspace-diagnostics-cache.js";
+import { removeTempDirSync, setupTestEnvironment } from "../test-utils.js";
 
 function makeFakeHost(overrides: Partial<WorkspaceSweepHost> = {}): {
 	host: WorkspaceSweepHost;
@@ -314,6 +321,49 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 
 		expect(openFn).not.toHaveBeenCalled();
 		expect(ctx.preOpenCalls).toHaveLength(0);
+	});
+
+	it("records the cache entry under the scope its touch used (#6418)", async () => {
+		const env = setupTestEnvironment("pi-lens-sweep-scope-6418-");
+		const dir = fs.realpathSync(env.tmpDir);
+		const fileA = path.join(dir, "a.ts");
+		fs.writeFileSync(fileA, "export const a = 1;\n", "utf8");
+		clearWorkspaceDiagnosticsCache(dir);
+		let switchedOff = true;
+		const ctx = makeFakeHost({
+			touchFile: async (filePath, content, options) => {
+				ctx.touchCalls.push({ filePath, content, options });
+				if (options?.source === "lsp_sweep_warmup") {
+					ctx.ready.add(`typescript:${path.dirname(filePath)}`);
+					return { diags: [], primaryAnswered: true };
+				}
+				// A project switch flips after the touch computes its exclusions.
+				switchedOff = false;
+				return {
+					diags: [],
+					primaryAnswered: true,
+					binding: {
+						contentHash: hashDiagnosticContent(content),
+						boundToCurrentDisk: true,
+					},
+				};
+			},
+		});
+		try {
+			const sweep = new WorkspaceSweep(ctx.host);
+			await sweep.runWorkspaceDiagnostics(dir, {
+				files: [fileA],
+				excludeServerIdsForFile: () => new Set(switchedOff ? ["ast-grep"] : []),
+			});
+			const entry =
+				loadWorkspaceDiagnosticsCache(dir)?.entries[cacheKeyFor(fileA)];
+			expect(entry?.scopeKey).toBe(
+				buildScopeKey("all", ["opengrep", "ast-grep"]),
+			);
+		} finally {
+			clearWorkspaceDiagnosticsCache(dir);
+			removeTempDirSync(dir);
+		}
 	});
 
 	it("uses the workspace/diagnostic pull fast path when enabled and supported", async () => {
