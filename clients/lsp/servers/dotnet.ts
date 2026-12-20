@@ -188,7 +188,7 @@ export const CSharpServer: LSPServerInfo = launchedServer({
 				server: "csharp-ls 0.20.0",
 				asOf: "2026-12-11",
 				evidence:
-					"issue #6077 and #6076 round 2: 20 cold runs (7+3 begins inside the 250 ms hold), first two pulls empty then the finding 7/7; designer probe /home/akis/.plegma/tmp/design-6077/probe-6077.mjs",
+					"issue #6077 and #6076 round 2: 20 cold runs (7+3 begins inside the 250 ms hold), first two pulls empty then the finding 7/7; designer probe probe-6077.mjs (design lane, #6077)",
 			},
 		},
 		DIAGNOSTIC_REFRESH: {
