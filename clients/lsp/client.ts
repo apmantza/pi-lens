@@ -5481,6 +5481,20 @@ function waitForStoredFindings(
 }
 
 /** #6094: record one `$/progress` notice. Malformed notices are ignored. */
+function writeProgressReadiness(
+	state: LSPClientState,
+	quiescent: boolean,
+): void {
+	const previous = state.serverStatus;
+	if (previous?.quiescent === quiescent && previous.failed === false) return;
+	state.serverStatus = {
+		quiescent,
+		failed: false,
+		revision: (previous?.revision ?? 0) + 1,
+	};
+	state.diagnosticEmitter.emit(SERVER_STATUS_CHANGED);
+}
+
 function noteProgress(
 	state: LSPClientState,
 	params: { token?: unknown; value?: { kind?: unknown } } | undefined,
@@ -5493,10 +5507,20 @@ function noteProgress(
 		const tokens = (state.activeProgressTokens ??= new BoundedSet(
 			MAX_ACTIVE_PROGRESS_TOKENS,
 		));
+		const wasActive = tokens.has(key);
 		tokens.delete(key);
 		tokens.add(key);
+		if (!wasActive && answerRulesOf(state).progressAnnouncesLoading) {
+			writeProgressReadiness(state, false);
+		}
 	} else if (kind === "end") {
 		state.activeProgressTokens?.delete(key);
+		if (
+			answerRulesOf(state).progressAnnouncesLoading &&
+			(state.activeProgressTokens?.size ?? 0) === 0
+		) {
+			writeProgressReadiness(state, true);
+		}
 	}
 }
 
