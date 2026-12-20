@@ -97,6 +97,8 @@ export function saveKind(
 	capabilities: Record<string, unknown> | undefined,
 ): "none" | "save" | "save+text";
 
+export type ParamShape = string | { [key: string]: ParamShape };
+
 export interface WireRow {
 	t: number;
 	dir: "send" | "recv";
@@ -134,6 +136,10 @@ export interface WireRow {
 	resultShape?: Record<string, unknown>;
 	resultEdit?: Record<string, unknown>;
 	errorCode?: number;
+	/** #6247 S8: bounded, redacted server error message. */
+	errorMessage?: string;
+	/** #6247 S8: a request's method-level params shape, with no values. */
+	paramsShape?: ParamShape;
 	result?: { capabilities: Record<string, unknown>; serverInfo?: unknown };
 	/** #6247: on the client's `initialize` request. */
 	declares?: {

@@ -14,6 +14,7 @@
  * versioned diagnostic for each `didOpen`.
  */
 import { EventEmitter } from "node:events";
+import { homedir } from "node:os";
 import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
@@ -40,6 +41,7 @@ async function startClient(
 	serverId: string,
 	malformed = false,
 	refresh = false,
+	errorMessage?: string,
 ) {
 	const toServer = new PassThrough();
 	const toClient = new PassThrough();
@@ -103,13 +105,19 @@ async function startClient(
 				}
 				if (refresh && message.method === "probe/noise")
 					send({ id: 91, method: "textDocument/diagnostic", params: {} });
-				send({
-					id: message.id,
-					result:
-						message.method === "textDocument/diagnostic"
-							? { kind: "full", items: [] }
-							: null,
-				});
+				if (message.method === "tap/error" && errorMessage !== undefined)
+					send({
+						id: message.id,
+						error: { code: -32600, message: errorMessage },
+					});
+				else
+					send({
+						id: message.id,
+						result:
+							message.method === "textDocument/diagnostic"
+								? { kind: "full", items: [] }
+								: null,
+					});
 			} else if (message.method === "textDocument/didOpen") {
 				const doc = message.params?.textDocument;
 				send({
@@ -291,6 +299,64 @@ describe("the LSP wire tap (#6247)", () => {
 		});
 		const ctx = { uri: "file:///workspace/tap-probe.txt" };
 		expect(classifyPublishVersion(rows, ctx).cell).toBe("yes");
+	});
+
+	it("R9 captures a bounded redacted server error message and request params shape through the real tap", async () => {
+		const workspace = process.cwd();
+		const workspaceUri = pathToFileURL(workspace).href;
+		const home = homedir();
+		const homeProbe =
+			home && home !== "/" && home !== "\\"
+				? `${home}/.opam/default/bin/dune`
+				: "";
+		const longMessage =
+			"dune binary not found at " +
+			`${workspace}/src/main.ml, ${homeProbe} and /opt/tools/dune/bin/dune ` +
+			"x".repeat(500);
+		setLspWireTap(tapInto([]));
+		const client = await startClient("error", false, false, longMessage);
+		await client.connection
+			.sendRequest("tap/error", {
+				textDocument: { uri: `${workspaceUri}/src/main.ml` },
+				position: { line: 1, character: 2 },
+				query: "secret-query-value",
+			})
+			.catch(() => {});
+		type Raw = {
+			type: string;
+			timestamp: number;
+			message: { error?: { message?: string } };
+		};
+		const records = () => raw as Raw[];
+		await waitFor(records, (seen) =>
+			seen.some(
+				(record) => record.type === "receive-response" && record.message?.error,
+			),
+		);
+		const rows = records().map((record) =>
+			wireRow(record as never, { t0: 0, workspaceUri }),
+		);
+		const reply = rows.find(
+			(row) => row.dir === "recv" && row.errorCode === -32600,
+		);
+		expect(reply?.errorMessage).toContain("dune binary not found");
+		expect(reply?.errorMessage).toContain("/workspace/src/main.ml");
+		expect(reply?.errorMessage).not.toContain(workspace);
+		if (homeProbe) expect(reply?.errorMessage).not.toContain(home);
+		expect(reply?.errorMessage).not.toContain("/opt/tools/dune");
+		expect(reply?.errorMessage?.length).toBe(300);
+		const request = rows.find(
+			(row) =>
+				row.dir === "send" &&
+				row.kind === "request" &&
+				row.method === "tap/error",
+		);
+		expect(request?.paramsShape).toEqual({
+			textDocument: { uri: "string" },
+			position: { line: "number", character: "number" },
+			query: "string",
+		});
+		expect(JSON.stringify(request)).not.toContain("secret-query-value");
 	});
 
 	it("leaves a client created after the tap is cleared untapped", async () => {

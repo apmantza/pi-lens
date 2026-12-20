@@ -10,10 +10,13 @@
 //
 // A wire row:
 //   { t, dir: "send" | "recv", kind: "request" | "notification" | "response",
-//     method?, id?, uri?, version?, count?, ranges?, errorCode?, result? }
+//     method?, id?, uri?, version?, count?, ranges?, errorCode?, errorMessage?,
+//     paramsShape?, result? }
 // `t` is milliseconds since the first row. `ranges` holds the first
 // MAX_RANGES diagnostic starts as [line, character]. `result` is kept only on
-// the `initialize` reply, as { capabilities, serverInfo }.
+// the `initialize` reply, as { capabilities, serverInfo }. `errorMessage` is a
+// bounded, redacted server error text; `paramsShape` is a request's
+// method-level params shape with no values.
 //
 // Every cell is one of CELLS. `inconclusive` means the log cannot tell (no
 // publish at all, so a silent server and a dead one look alike); it is never
@@ -24,6 +27,7 @@
 // argument, so a test passes the real `SPEC_RULES` and the driver the built one.
 
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 
 /** The cell vocabulary. */
 export const CELLS = [
@@ -74,8 +78,11 @@ export const CELLS = [
  * it publishes no diagnostics, and whose capture agrees (initialize
  * capabilities present, no publish), as n/a on the diagnostic rules, so a
  * schema-19 inconclusive cell is never compared with an unexercisable one.
+ * 21 (#6247 S8) keeps a bounded, redacted `errorMessage` on error responses and
+ * a value-free `paramsShape` on requests, so a schema-20 capture is not
+ * compared cell by cell with one carrying the refused request's evidence.
  */
-export const MATRIX_SCHEMA = 20;
+export const MATRIX_SCHEMA = 21;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -273,6 +280,11 @@ export function writeWatchedControlIfNeeded(watchedControl, writeFile) {
 
 /** Diagnostic starts kept per publish. */
 const MAX_RANGES = 20;
+const MAX_ERROR_MESSAGE = 300;
+const MAX_PARAMS_SHAPE_KEYS = 12;
+const MAX_PARAMS_SHAPE_DEPTH = 2;
+const MAX_PARAMS_SHAPE_NODES = 48;
+const OUTSIDE_WORKSPACE = "/outside-workspace";
 
 /** Longest pull resultId or previousResultId kept in a wire row. */
 const MAX_RESULT_ID_LENGTH = 256;
@@ -416,6 +428,115 @@ function relativizeWatcherBase(uri, workspaceUri) {
 		: "file:///outside-workspace";
 }
 
+/** Every spelling a workspace root can take in an error message (#6247 S8). */
+function workspaceRootSpellings(workspaceUri) {
+	const raw = typeof workspaceUri === "string" ? workspaceUri : "";
+	const noScheme = raw.replace(/^file:\/\//i, "");
+	let decoded = noScheme;
+	try {
+		decoded = decodeURI(noScheme);
+	} catch {
+		// A malformed URI stays as the probe spelled it.
+	}
+	const roots = new Set();
+	for (const value of [noScheme, decoded]) {
+		const trimmed = value.replace(/[\\/]+$/, "");
+		if (trimmed === "") continue;
+		roots.add(trimmed);
+		if (/^\/?[A-Za-z]:[\\/]/.test(trimmed)) {
+			const drive = trimmed.replace(/^\//, "");
+			roots.add(drive);
+			roots.add(drive.replace(/\//g, "\\"));
+			roots.add(drive.replace(/\\/g, "/"));
+		}
+	}
+	return [...roots].sort((a, b) => b.length - a.length);
+}
+
+function isWorkspacePlaceholder(path) {
+	return (
+		path === "/workspace" ||
+		path.startsWith("/workspace/") ||
+		path.startsWith("/workspace\\") ||
+		path === OUTSIDE_WORKSPACE ||
+		path.startsWith(`${OUTSIDE_WORKSPACE}/`)
+	);
+}
+
+/**
+ * A server error message bounded to MAX_ERROR_MESSAGE and stripped of machine
+ * paths: workspace paths become `/workspace` (or `file:///workspace`), the home
+ * directory becomes `~`, and every other absolute path becomes
+ * `/outside-workspace` (#6247 S8).
+ */
+function redactErrorMessage(message, workspaceUri) {
+	let text = message;
+	if (typeof workspaceUri === "string" && workspaceUri !== "")
+		text = text.replaceAll(workspaceUri, "file:///workspace");
+	for (const root of workspaceRootSpellings(workspaceUri))
+		text = text.replaceAll(root, "/workspace");
+	const home = homedir();
+	if (home && home !== "/" && home !== "\\") {
+		const posixHome = home.replace(/\\/g, "/");
+		const homes = new Set([
+			home.replace(/[\\/]+$/, ""),
+			posixHome.replace(/[\\/]+$/, ""),
+			`file://${posixHome}`.replace(/\/+$/, ""),
+			`file:///${posixHome.replace(/^\/+/, "")}`.replace(/\/+$/, ""),
+		]);
+		for (const spelling of [...homes]
+			.filter(Boolean)
+			.sort((a, b) => b.length - a.length))
+			text = text.replaceAll(spelling, "~");
+	}
+	text = text.replace(
+		/(["'`])((?:[A-Za-z]:[\\/]|\\\\|\/)[^"'`\r\n]*)\1/g,
+		(whole, quote, path) =>
+			isWorkspacePlaceholder(path)
+				? whole
+				: `${quote}${OUTSIDE_WORKSPACE}${quote}`,
+	);
+	text = text.replace(/file:\/\/[^\s"'`<>()]+/g, (uri) =>
+		uri === "file:///workspace" || uri.startsWith("file:///workspace/")
+			? uri
+			: "file:///outside-workspace",
+	);
+	text = text.replace(
+		/(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s"'`<>(),;:]*/g,
+		(token) => (isWorkspacePlaceholder(token) ? token : OUTSIDE_WORKSPACE),
+	);
+	text = text.replace(/\\\\[^\s"'`<>(),;:\\]+\\[^\s"'`<>(),;:]*/g, (token) =>
+		isWorkspacePlaceholder(token) ? token : OUTSIDE_WORKSPACE,
+	);
+	text = text.replace(/(?<![A-Za-z0-9_:/.-~])\/[^\s"'`<>(),;:]+/g, (token) =>
+		isWorkspacePlaceholder(token) ? token : OUTSIDE_WORKSPACE,
+	);
+	return text.slice(0, MAX_ERROR_MESSAGE);
+}
+
+/** A request params shape with types and keys only, never values (#6247 S8). */
+function paramsShape(params) {
+	if (params === undefined) return "absent";
+	return shapeValue(params, 0, { nodes: MAX_PARAMS_SHAPE_NODES });
+}
+
+function shapeValue(value, depth, budget) {
+	if (budget.nodes <= 0) return "pruned";
+	budget.nodes -= 1;
+	if (value === null) return "null";
+	if (Array.isArray(value)) return `array(${value.length})`;
+	if (isRecord(value)) {
+		if (depth >= MAX_PARAMS_SHAPE_DEPTH) return "object";
+		const shape = {};
+		for (const key of Object.keys(value).slice(0, MAX_PARAMS_SHAPE_KEYS)) {
+			if (budget.nodes <= 0) break;
+			shape[key] = shapeValue(value[key], depth + 1, budget);
+		}
+		return shape;
+	}
+	return typeof value;
+}
+
 /** Admit only the four JSON-RPC envelope forms before lossy summarization. */
 function admitEnvelope(message) {
 	if (!isRecord(message) || message.jsonrpc !== "2.0") return "malformed";
@@ -463,6 +584,8 @@ export function wireRow(record, { t0, workspaceUri }) {
 	if (record.refreshOccurrence !== undefined)
 		row.refreshOccurrence = record.refreshOccurrence;
 	if (typeof message.method === "string") row.method = message.method;
+	if (direction === "send" && kind === "request")
+		row.paramsShape = paramsShape(message.params);
 	const idValid = validJsonRpcId(message.id);
 	if (message.id !== undefined && message.id !== null) row.id = message.id;
 	if (row.dir === "recv" && row.kind === "response") {
@@ -522,6 +645,8 @@ export function wireRow(record, { t0, workspaceUri }) {
 		});
 	if (message.error && typeof message.error.code === "number")
 		row.errorCode = message.error.code;
+	if (message.error && typeof message.error.message === "string")
+		row.errorMessage = redactErrorMessage(message.error.message, workspaceUri);
 	// #6279 slice 2: a ranged change (SAVE_AFTER_CHANGE_ORDER sends one), and
 	// the kind of each work-done progress report (WORKDONE_PROGRESS_READY).
 	if (

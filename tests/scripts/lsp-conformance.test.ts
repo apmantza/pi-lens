@@ -71,6 +71,7 @@
  * here is the probe's own.
  */
 import * as fs from "node:fs";
+import { homedir } from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
@@ -1489,10 +1490,10 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 20 so earlier unexercised-diagnostics evidence is not carried forward", () => {
-		expect(MATRIX_SCHEMA).toBe(20);
+	it("bumps the schema to 21 so earlier capture rows are not compared cell by cell", () => {
+		expect(MATRIX_SCHEMA).toBe(21);
 		const today = night("yes");
-		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
 			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
@@ -1548,6 +1549,33 @@ describe("the two-night count (#6247)", () => {
 			reproduced: null,
 			nights: 1,
 		});
+	});
+
+	it("parses every committed capture and legacy matrix fixture", () => {
+		const dir = path.join(__dirname, "../fixtures/lsp-conformance");
+		const files = fs.readdirSync(dir);
+		const captures = files.filter((file) => file.endsWith(".jsonl"));
+		expect(captures.length).toBeGreaterThan(40);
+		for (const file of captures) {
+			const { rows, skipped } = readNdjsonRows<
+				WireRow & Record<string, unknown>
+			>(path.join(dir, file));
+			expect(skipped, file).toBe(0);
+			expect(rows.length, file).toBeGreaterThan(0);
+			for (const row of rows) {
+				expect(typeof row.t, file).toBe("number");
+				expect(["send", "recv"], file).toContain(row.dir);
+				expect(typeof row.kind, file).toBe("string");
+			}
+		}
+		const matrices = files.filter((file) => file.endsWith(".json"));
+		expect(matrices.length).toBeGreaterThan(0);
+		for (const file of matrices) {
+			const legacy = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
+			expect(typeof legacy.schema, file).toBe("number");
+			if (legacy.schema !== MATRIX_SCHEMA)
+				expect(carryNights(night("yes"), legacy), file).toBe("schema-mismatch");
+		}
 	});
 });
 
@@ -6585,8 +6613,43 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		expect(input({}).workspaceSymbol).toBeNull();
 	});
 
-	it("wireRow records errorCode and never the server's message text", () => {
+	it("wireRow keeps errorCode and a bounded errorMessage", () => {
 		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
+		const prefix = "dune binary not found: ";
+		const row = wireRow(
+			{
+				type: "receive-response",
+				timestamp: 5,
+				message: {
+					id: 1,
+					error: { code: -32098, message: prefix + "x".repeat(500) },
+				},
+			},
+			opts,
+		);
+		expect(row.errorCode).toBe(-32098);
+		expect(row.errorMessage?.length).toBe(300);
+		expect(row.errorMessage).toBe(prefix + "x".repeat(300 - prefix.length));
+		expect(
+			"errorMessage" in
+				wireRow(
+					{
+						type: "receive-response",
+						timestamp: 5,
+						message: { id: 1, error: { code: -32603 } },
+					},
+					opts,
+				),
+		).toBe(false);
+	});
+
+	it("wireRow redacts workspace, home and outside absolute paths in errorMessage", () => {
+		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
+		const home = homedir();
+		const homePath =
+			home && home !== "/" && home !== "\\"
+				? `${home}/.opam/default/bin/dune`
+				: "";
 		const row = wireRow(
 			{
 				type: "receive-response",
@@ -6594,16 +6657,61 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 				message: {
 					id: 1,
 					error: {
-						code: -32098,
-						message: "no feature at /home/runner/secret.tf token=ghp_SECRET123",
+						code: -32600,
+						message: `refused /tmp/ws/src/a.ts, file:///tmp/ws/src/b.ts, ${homePath}, /opt/tools/dune, C:\\tools\\dune.exe, \\\\server\\share\\file and "/quoted path/file"`,
 					},
 				},
 			},
 			opts,
 		);
-		expect(row.errorCode).toBe(-32098);
-		expect("errorMessage" in row).toBe(false);
-		expect(JSON.stringify(row)).not.toContain("ghp_SECRET123");
+		expect(row.errorMessage).toContain("/workspace/src/a.ts");
+		expect(row.errorMessage).toContain("file:///workspace/src/b.ts");
+		if (homePath) {
+			expect(row.errorMessage).toContain("~/.opam/default/bin/dune");
+			expect(row.errorMessage).not.toContain(home);
+		}
+		expect(row.errorMessage).not.toContain("/opt/tools/dune");
+		expect(row.errorMessage).not.toContain("C:\\tools\\dune.exe");
+		expect(row.errorMessage).not.toContain("\\\\server\\share");
+		expect(row.errorMessage).not.toContain("/quoted path/file");
+		expect(row.errorMessage).toContain('"/outside-workspace"');
+		expect(row.errorMessage).not.toContain("/tmp/ws");
+	});
+
+	it("wireRow records the method-level request params shape without values", () => {
+		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
+		const request = (params: unknown) =>
+			wireRow(
+				{
+					type: "send-request",
+					timestamp: 5,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						method: "textDocument/rename",
+						...(params === undefined ? {} : { params }),
+					},
+				},
+				opts,
+			);
+		expect(
+			request({
+				textDocument: { uri: "file:///tmp/ws/a.ts" },
+				position: { line: 2, character: 3 },
+				newName: "secretName",
+			}).paramsShape,
+		).toEqual({
+			textDocument: { uri: "string" },
+			position: { line: "number", character: "number" },
+			newName: "string",
+		});
+		expect(JSON.stringify(request({ query: "secret-query" }))).not.toContain(
+			"secret-query",
+		);
+		expect(request([{ textDocument: {} }, null]).paramsShape).toBe("array(2)");
+		expect(request(undefined).paramsShape).toBe("absent");
+		expect(request(null).paramsShape).toBe("null");
+		expect(request("raw-string").paramsShape).toBe("string");
 	});
 
 	it("probePosition uses the text the server holds after skipped incremental steps", () => {
