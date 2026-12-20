@@ -225,6 +225,39 @@ export const INSTALL_PATHS = [
 	".github/workflows/install-cells.yml",
 ];
 
+/**
+ * Paths that run the macOS POSIX process-snapshot proof (#6358 slice 5):
+ * every owner of the production macOS query -> spawn/collect -> parse ->
+ * teardown path, the usage consumer, and the workflow that runs the proof.
+ * `posix=true` makes ci.yml's `Install test (macos-latest)` leg upload one
+ * real `ps` output corpus and run the POSIX parser, owner-tag tests and a
+ * native probe.
+ *
+ * Derived from the production call chain the proof exercises:
+ *   buildProcessQuery / parseProcessTableWithCompleteness -> process-scan.mjs
+ *   queryProcessTable / queryProcessIdentities -> process-snapshot.ts
+ *   spawnCollectStdoutResult / unrefChildAndPipes -> child-unref.ts
+ *   createBoundedOutputSink (every stdout chunk) -> spawn-output-cap.ts
+ *   terminateScannerChild / killPidTree (timeout teardown) -> instance-reaper.ts
+ *   realIsPidAlive (teardown liveness verdict) -> pid-liveness.ts
+ *   sampleProcesses -> resource-sampler.ts
+ *   the proof step itself -> .github/workflows/ci.yml
+ * Shared plumbing (degradation ledger, latency log, path/env utils, process
+ * singletons, generation guard) is cross-cutting and stays off this list.
+ */
+export const POSIX_PROCESS_PATHS = [
+	"clients/process-snapshot.ts",
+	"clients/resource-sampler.ts",
+	"clients/child-unref.ts",
+	"clients/spawn-output-cap.ts",
+	"clients/instance-reaper.ts",
+	"clients/pid-liveness.ts",
+	"scripts/lib/process-scan.mjs",
+	"scripts/lib/process-scan.d.mts",
+	// The workflow that runs the proof: its edited lines must run all of the above.
+	".github/workflows/ci.yml",
+];
+
 /** Label that forces `trust=true` on a PR or its linked issue (#5855). */
 export const TRUST_LABEL = "area:security";
 
@@ -429,6 +462,7 @@ export function classifyChangedFiles(paths, options = {}) {
 			smoke: true,
 			hotpath: true,
 			install: true,
+			posix: true,
 			trust: true,
 			reason: "no changed files listed",
 		};
@@ -439,12 +473,16 @@ export function classifyChangedFiles(paths, options = {}) {
 			smoke: true,
 			hotpath: true,
 			install: true,
+			posix: true,
 			trust: true,
 			reason: `${paths.length} files reaches the API listing cap`,
 		};
 	const smoke = paths.some((path) => matchesPathList(path, PR_SMOKE_PATHS));
 	const hotpath = paths.some((path) => matchesPathList(path, HOT_PATH_PATHS));
 	const install = paths.some((path) => matchesPathList(path, INSTALL_PATHS));
+	const posix = paths.some((path) =>
+		matchesPathList(path, POSIX_PROCESS_PATHS),
+	);
 	const labels = Array.isArray(options.labels) ? options.labels : [];
 	const hasSecurityLabel = labels.some(
 		(label) =>
@@ -466,6 +504,7 @@ export function classifyChangedFiles(paths, options = {}) {
 			smoke,
 			hotpath,
 			install,
+			posix,
 			trust,
 			reason: `code paths in the diff: ${nonDocs.slice(0, 3).join(", ")}${nonDocs.length > 3 ? `, +${nonDocs.length - 3} more` : ""}`,
 		};
@@ -475,6 +514,7 @@ export function classifyChangedFiles(paths, options = {}) {
 		smoke,
 		hotpath,
 		install,
+		posix,
 		trust,
 		reason: `docs-only diff (${paths.length} files)`,
 	};
@@ -627,6 +667,7 @@ export function run(argv, io = {}) {
 			smoke: true,
 			hotpath: true,
 			install: true,
+			posix: true,
 			trust: true,
 			reason: `${options.event} runs the full suite`,
 		};
@@ -660,17 +701,18 @@ export function run(argv, io = {}) {
 				smoke: true,
 				hotpath: true,
 				install: true,
+				posix: true,
 				trust: true,
 				reason: `changed files unreadable (${message.split("\n")[0]})`,
 			};
 		}
 	}
-	const line = `changes: code=${result.code} formal=${result.formal} smoke=${result.smoke} hotpath=${result.hotpath} install=${result.install} trust=${result.trust} -- ${result.reason}`;
+	const line = `changes: code=${result.code} formal=${result.formal} smoke=${result.smoke} hotpath=${result.hotpath} install=${result.install} posix=${result.posix} trust=${result.trust} -- ${result.reason}`;
 	log(line);
 	if (env.GITHUB_OUTPUT)
 		fs.appendFileSync(
 			env.GITHUB_OUTPUT,
-			`code=${result.code}\nformal=${result.formal}\nsmoke=${result.smoke}\nhotpath=${result.hotpath}\ninstall=${result.install}\ntrust=${result.trust}\n`,
+			`code=${result.code}\nformal=${result.formal}\nsmoke=${result.smoke}\nhotpath=${result.hotpath}\ninstall=${result.install}\nposix=${result.posix}\ntrust=${result.trust}\n`,
 		);
 	if (env.GITHUB_STEP_SUMMARY)
 		fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);

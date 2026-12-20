@@ -17,24 +17,15 @@
  * `scripts/lib/process-scan.mjs`) instead of `pidusage`: `pidusage`'s
  * procfile helper leaks freshly opened `/proc/<pid>/stat` file descriptors
  * whenever a read errors, gradually accumulating unclosed descriptors in
- * long-lived host processes. On **macOS** (remaining POSIX) it uses
- * `pidusage` (`ps`), a small pure-JS package (one transitive dep,
- * `safe-buffer`) that bundles cleanly without needing an EXTERNAL entry in
- * `scripts/bundle-dist.mjs`.
+ * long-lived host processes.
  *
- * On **Windows** it does NOT use `pidusage`: pidusage's Windows path shells out
- * to `gwmi` via an internal `spawn(..., { shell: "powershell.exe" })` that has
- * NO try/catch, and it runs that spawn from inside a ChildProcess `close`
- * callback (a detached async context). Under real Windows handle/commit
- * pressure that `spawn()` can throw `spawn UNKNOWN` (errno -4094)
- * **synchronously in that detached callback**, which no `try { await pidusage }
- * catch {}` at the call site can catch → uncaughtException → the pi host
- * crashes (#620, #533). pidusage 4.0.1 exposes no option to avoid the gwmi
- * path. So on Windows this module asks the shared, fully guarded process-table
- * seam (`clients/process-snapshot.ts` over `scripts/lib/process-scan.mjs`,
- * #2443) for the CPU/RSS columns instead, and computes CPU% from the same
- * KernelModeTime/UserModeTime delta-over-elapsed formula gwmi uses — so a
- * spawn failure can only ever lose a data point, never throw.
+ * On **Windows and macOS** this module asks the shared, fully guarded
+ * process-table owner (`clients/process-snapshot.ts` over
+ * `scripts/lib/process-scan.mjs`, #2443/#6358) for RSS and CPU columns.
+ * Windows projects `Get-CimInstance` kernel/user CPU counters; macOS projects
+ * the POSIX `ps` RSS (KiB) and cumulative CPU time columns and computes CPU%
+ * from the cumulative-time delta over elapsed wall time. No direct `pidusage`
+ * acquisition remains.
  *
  * Every export here is best-effort: a sampling failure (pid already exited,
  * `pidusage` throwing, permission denied, etc.) must never throw into the
@@ -50,7 +41,6 @@
  */
 
 import { readFile } from "node:fs/promises";
-import pidusage from "pidusage";
 import { isSpawnUsageSamplingEnabled, timerDelay } from "./env-utils.js";
 import {
 	incrementDegradationCount,
@@ -60,6 +50,7 @@ import { terminateScannerChild } from "./instance-reaper.js";
 import {
 	__resetProcessSnapshotForTests,
 	type LinuxAuxvConstants,
+	type ProcessField,
 	parseLinuxAuxv,
 	parseLinuxStatUsage,
 	queryProcessTable,
@@ -356,49 +347,45 @@ async function sampleProcessesLinux(
 }
 
 /**
- * Windows-only CPU%/RSS sampling through the FULLY GUARDED process-table
- * seam: a synchronous throw from
- * `spawn` (the `spawn UNKNOWN` crash vector, #620), a `child` `error` event,
- * or a non-zero/garbage exit all resolve to an errored/absent map — this
- * function can NEVER throw or reject. Deliberately does NOT call `pidusage`,
- * whose unguarded internal `gwmi` spawn is the crash we're fixing.
+ * Windows and macOS CPU%/RSS sampling through the FULLY GUARDED shared
+ * process-table seam: a synchronous throw from `spawn`, a `child` `error`
+ * event, or a non-zero/garbage exit all resolve to an errored/absent map —
+ * this function can NEVER throw or reject.
  *
- * RSS comes from `WorkingSetSize` (`rssBytes`); CPU% from `KernelModeTime`
- * plus `UserModeTime` (both in 100 ns units → ms via `/1e4`) differenced
- * against this pid's prior sample over the elapsed wall time — the same
- * computation pidusage's gwmi path uses. The first time a pid is seen it has
- * no prior sample, so CPU% is reported as 0 for that tick and a real rate
- * lands on the next one. The process creation date (`startedAt`) is the
- * pid-reuse discriminator: a recycled pid must not inherit the previous
- * process's CPU baseline.
+ * Windows reads `WorkingSetSize` and `KernelModeTime`/`UserModeTime` (100 ns
+ * units); macOS reads POSIX `ps` RSS (KiB → bytes) and cumulative CPU time
+ * (ms). Both difference cumulative CPU against this pid's prior sample over
+ * the elapsed wall time. The first time a pid is seen it has no prior sample,
+ * so CPU% is reported as a baseline and a real rate lands on the next one.
+ * The process start (`startedAt`) is the pid-reuse discriminator: a recycled
+ * pid must not inherit the previous process's CPU baseline.
  */
-async function sampleProcessesWindows(
+async function sampleProcessesThroughSnapshot(
 	target: { pids: number[] } | { rootPid: number },
 	observedAfter?: number,
 ): Promise<Map<number, ProcessUsage> | null> {
 	const samples = new Map<number, ProcessUsage>();
-	const fields = [
-		"pid",
-		"rssBytes",
-		"cpuKernel100ns",
-		"cpuUser100ns",
-		"startedAt",
-	] as const;
-
-	// Tree reads project usage alongside parent PIDs in one snapshot. Explicit
-	// PID reads still narrow the query at the source. The shared query supplies
-	// fire-and-forget spawn rails
-	// (#1155: the child and its piped stdout are unref'd, so this one-shot
-	// query cannot keep a settled `pi --print` alive past its own close) and
-	// absorbs every failure mode this function used to guard inline — a
-	// synchronous `spawn` throw (the `spawn UNKNOWN` crash vector, #620), an
-	// async `error` event, a timeout, or a non-zero exit — reporting each
-	// through `status` rather than as an indistinguishable empty table.
+	const windows = runningOnWindows();
+	const fields: readonly ProcessField[] = windows
+		? ["pid", "rssBytes", "cpuKernel100ns", "cpuUser100ns", "startedAt"]
+		: ["pid", "rssBytes", "cpuTimeMs", "startedAt"];
+	const queryFields: readonly ProcessField[] =
+		"rootPid" in target
+			? [
+					"pid",
+					"ppid",
+					"rssBytes",
+					...(windows
+						? (["cpuKernel100ns", "cpuUser100ns"] as const)
+						: (["cpuTimeMs"] as const)),
+					"startedAt",
+				]
+			: fields;
 	const query = await queryProcessTable(
 		"rootPid" in target
-			? { fields: [...fields, "ppid"] }
+			? { fields: queryFields }
 			: {
-					fields,
+					fields: queryFields,
 					filter: { column: "ProcessId", op: "eq", values: target.pids },
 				},
 		{
@@ -412,11 +399,19 @@ async function sampleProcessesWindows(
 				}),
 		},
 	);
-	if (query.status !== "ok") {
+	// POSIX `ps -p <pids>` exits 1 when none of the requested pids exist. That
+	// is the documented "absent, unsampled" outcome, not a failed query (#5261).
+	const allPidsGone =
+		!windows && query.status === "exit-error" && query.exitCode === 1;
+	if (query.status !== "ok" && !allPidsGone) {
 		recordQueryFailure(
-			"rootPid" in target
-				? "windows-descendant-process-table"
-				: "windows-process-table",
+			windows
+				? "rootPid" in target
+					? "windows-descendant-process-table"
+					: "windows-process-table"
+				: "rootPid" in target
+					? "posix-descendant-process-table"
+					: "posix-process-table",
 			query.status,
 			query.exitCode,
 		);
@@ -438,29 +433,27 @@ async function sampleProcessesWindows(
 		for (const row of query.rows) {
 			const pid = row.pid;
 			if (selected && !selected.has(pid)) continue;
-			const workingSet = row.rssBytes;
-			const kernel100ns = row.cpuKernel100ns;
-			const user100ns = row.cpuUser100ns;
+			const rssBytes = row.rssBytes;
 			const processIdentity = row.startedAt ?? "";
-			// The seam already rejects a non-integer or negative column as
-			// UNKNOWN (undefined), so an absent value here means the row cannot
-			// be sampled — never that the process used zero.
+			const cpuMs = windows
+				? row.cpuKernel100ns === undefined || row.cpuUser100ns === undefined
+					? undefined
+					: Math.round(row.cpuKernel100ns / 1e4) +
+						Math.round(row.cpuUser100ns / 1e4)
+				: row.cpuTimeMs;
 			if (
-				workingSet === undefined ||
-				kernel100ns === undefined ||
-				user100ns === undefined ||
+				rssBytes === undefined ||
+				cpuMs === undefined ||
 				processIdentity.length === 0
 			)
 				continue;
-
-			const cpuMs = Math.round(kernel100ns / 1e4) + Math.round(user100ns / 1e4);
 			recordCpuSample(
 				samples,
 				seen,
 				pid,
 				processIdentity,
 				cpuMs,
-				workingSet,
+				rssBytes,
 				now,
 				query.generation,
 			);
@@ -478,11 +471,8 @@ async function sampleProcessesWindows(
  * from the returned map — callers MUST treat "absent" as "unsampled this
  * tick", never as zero usage.
  *
- * On Windows this uses a guarded CIM query (`sampleProcessesWindows`) and
- * never touches `pidusage`, whose unguarded internal spawn could crash the
- * host (#620, #533). On Linux it reads `/proc/<pid>/stat` directly via
- * `fs.promises.readFile`, avoiding `pidusage`'s FD leak. On remaining POSIX
- * platforms (macOS) it uses `pidusage`.
+ * On Windows and macOS this uses the shared guarded snapshot owner; Linux
+ * reads `/proc/<pid>/stat` directly via `fs.promises.readFile`.
  */
 export async function sampleProcesses(
 	pids: number[],
@@ -491,50 +481,10 @@ export async function sampleProcesses(
 	const valid = [...new Set(pids.filter((p) => Number.isFinite(p) && p > 0))];
 	if (valid.length === 0) return result;
 
-	if (runningOnWindows()) {
-		// Fully guarded; cannot throw/reject.
-		return await sampleProcessesWindows({ pids: valid });
-	}
 	if (runningOnLinux()) {
 		return await sampleProcessesLinux(valid);
 	}
-
-	try {
-		// pidusage rejects with this exact message when the batch has no live pid
-		// to report: on Linux only a one-pid batch whose pid already exited (a lone
-		// short-lived child) rejects, a larger batch resolves with the dead pids
-		// absent; the macOS `ps` path rejects for any all-dead batch. That is the
-		// "absent, unsampled" outcome this function documents, not a failed
-		// process-table query (#5261).
-		const stats = await pidusage(valid).catch((err: unknown) => {
-			// none: every pid exited is the documented unsampled outcome, no failure.
-			if (err instanceof Error && err.message === "No matching pid found") {
-				return {} as Awaited<ReturnType<typeof pidusage>>;
-			}
-			throw err;
-		});
-		for (const pid of valid) {
-			const stat = stats[String(pid)];
-			if (!stat) continue; // pidusage couldn't resolve this pid — leave absent
-			if (
-				!Number.isFinite(stat.cpu) ||
-				stat.cpu < 0 ||
-				!Number.isFinite(stat.memory) ||
-				stat.memory < 0
-			)
-				continue;
-			result.set(pid, {
-				rssBytes: stat.memory,
-				cpuPercent: stat.cpu,
-			});
-		}
-	} catch {
-		recordQueryFailure("posix-pidusage-process-table", "spawn-error");
-		// Best-effort: sampling failure loses this tick's data for every pid in
-		// the batch, but must never throw into the heartbeat/spawn path.
-		return null;
-	}
-	return result;
+	return await sampleProcessesThroughSnapshot({ pids: valid });
 }
 
 /**
@@ -643,7 +593,10 @@ export async function sampleProcessTreeCpuPercent(
 	} | null> => {
 		try {
 			const usageByPid = runningOnWindows()
-				? await sampleProcessesWindows({ rootPid: targetPid }, Date.now())
+				? await sampleProcessesThroughSnapshot(
+						{ rootPid: targetPid },
+						Date.now(),
+					)
 				: await sampleProcesses([targetPid]);
 			if (usageByPid === null) return null;
 			const targetUsage = usageByPid.get(targetPid);
@@ -656,7 +609,7 @@ export async function sampleProcessTreeCpuPercent(
 		}
 	};
 	// The FIRST read is a BASELINE, not evidence: it re-anchors this pid's CPU
-	// history (Windows' own map, pidusage's on POSIX) so the second read is a
+	// history (shared CPU history map) so the second read is a
 	// rate over `windowMs` and nothing else. Both reads must retain the target;
 	// disappearance or query failure is explicitly unmeasured, never flat.
 	const first = await readOnce();
@@ -684,7 +637,7 @@ export async function sampleProcessTreeCpuPercent(
 	// #2358 (post-#2382): the verdict is the WINDOW read alone. Whatever the
 	// baseline read reports is a rate since the LAST caller's observation —
 	// clients/quiet-window.ts's heartbeat samples every recorded LSP child once
-	// per tick, and pidusage keeps 60 s of per-pid history — so folding it in
+	// per tick, and the shared history keeps 60 s of per-pid history — so folding it in
 	// (`Math.max(first, second)`) let CPU the process had already stopped
 	// burning vote "busy". A scanner that drained its burst and then wedged (the
 	// issue's own opengrep evidence) was therefore deferred as progressing and
@@ -795,7 +748,7 @@ export function startSpawnUsageSampler(
 		if (stopped) return;
 		try {
 			const usageByPid = runningOnWindows()
-				? await sampleProcessesWindows({ rootPid: targetPid })
+				? await sampleProcessesThroughSnapshot({ rootPid: targetPid })
 				: await sampleProcesses([targetPid]);
 			if (usageByPid === null) return;
 			if (stopped || usageByPid.size === 0) return;

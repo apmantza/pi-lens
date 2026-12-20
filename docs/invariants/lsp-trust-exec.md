@@ -53,9 +53,14 @@
     directory with the same judge before returning or running it.
   An admitted root is unchanged.
   Global manager discovery (`allAvailableGlobalBinDirs`) derives admission by
-  default and runs only on real fallback demand. Its finder and query share the
-  scoped environment and refused-root spawn scope; availability and directory
-  evidence are reused only for the same trust, root, cwd, and environment.
+  default and runs only on real fallback demand. On Windows the availability
+  probe resolves in process through the spawn seam's trust admission
+  (`resolveWindowsCommandAdmitted`), which keeps an admission refusal distinct
+  from an absent command and records the refusal as the refused spawn the POSIX
+  finder path classifies; on POSIX its finder and the directory query share the
+  scoped environment and refused-root spawn scope. Availability
+  and directory evidence are reused only for the same trust, root, cwd, and
+  environment.
   `tests/clients/session-repository-trust-4530.test.ts` pins the file-link,
   planted-finder, warm-answer, and concurrent-root controls.
   `tests/clients/lsp/managed-fallback-after-trust-refusal-4515.test.ts` and

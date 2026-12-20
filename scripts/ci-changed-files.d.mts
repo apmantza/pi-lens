@@ -2,6 +2,7 @@ export declare const PR_FILES_API_CAP: number;
 export declare const PR_SMOKE_PATHS: string[];
 export declare const HOT_PATH_PATHS: string[];
 export declare const INSTALL_PATHS: string[];
+export declare const POSIX_PROCESS_PATHS: string[];
 export declare const TRUST_LABEL: string;
 export declare const TRUST_BOUNDARY_PATHS: string[];
 export declare function classifyChangedFiles(
@@ -13,6 +14,7 @@ export declare function classifyChangedFiles(
 	smoke: boolean;
 	hotpath: boolean;
 	install: boolean;
+	posix: boolean;
 	trust: boolean;
 	reason: string;
 };

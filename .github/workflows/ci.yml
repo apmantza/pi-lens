@@ -1553,6 +1553,100 @@ jobs:
         if: steps.scope.outputs.install != 'false' || (matrix.os == 'macos-latest' && steps.scope.outputs.hotpath == 'true')
         run: npm install --no-audit --no-fund
 
+      # #6358 slice 5: macOS is the only real POSIX ps runtime in CI. When the
+      # diff touches the shared process-scan/snapshot/sampler owners, upload the
+      # exact ps invocation's raw output (the committed fixture under
+      # tests/fixtures/process-snapshot/macos-ps comes from this upload), and
+      # run the parser/owner-tag suites plus a native probe through the
+      # production snapshot and sampler paths. This step is gating when it
+      # runs: a macOS failure is a real red.
+      - name: POSIX process snapshot proof (macOS)
+        if: matrix.os == 'macos-latest' && steps.scope.outputs.posix == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -d node_modules ]; then
+            npm install --no-audit --no-fund
+          fi
+          npm run build
+          OUT="$RUNNER_TEMP/posix-process"
+          mkdir -p "$OUT/home"
+          env HOME="$OUT/home" PI_LENS_HOME="$OUT/pi-lens-home" PILENS_DATA_DIR="$OUT/data" OUT="$OUT" node --input-type=module <<'NODE'
+          import { execFileSync } from "node:child_process";
+          import { writeFileSync } from "node:fs";
+          import { buildProcessQuery } from "./scripts/lib/process-scan.mjs";
+          // The snapshot owner unrefs its child, pipes and timeout timer so a
+          // settled one-shot pi can exit (#1155). This probe has no other
+          // handle, so it holds its own loop open while awaiting the queries;
+          // without it Node exits 13 with an unsettled top-level await.
+          const keepAlive = setInterval(() => {}, 60_000);
+          try {
+            const outDir = process.env.OUT;
+            const fields = ["pid", "ppid", "rssBytes", "cpuTimeMs", "startedAt", "command"];
+            const query = buildProcessQuery(fields);
+            const raw = execFileSync(query.command, query.args, {
+              encoding: "utf8",
+              env: query.env ?? process.env,
+              maxBuffer: 32 * 1024 * 1024,
+            });
+            writeFileSync(`${outDir}/darwin-ps-raw.txt`, raw);
+            writeFileSync(
+              `${outDir}/darwin-ps-invocation.json`,
+              JSON.stringify({ platform: process.platform, command: query.command, args: query.args, fields }, null, 2) + "\n",
+            );
+            const { queryProcessTable, queryProcessIdentities } = await import("./clients/process-snapshot.js");
+            const table = await queryProcessTable(
+              { fields: ["pid", "ppid", "rssBytes", "cpuTimeMs", "startedAt", "command"] },
+              { timeoutMs: 5_000, purpose: "identity" },
+            );
+            if (table.status !== "ok" || !table.complete) {
+              throw new Error(`production snapshot query failed: ${table.status} complete=${table.complete}`);
+            }
+            const self = table.rows.find((row) => row.pid === process.pid);
+            if (
+              !self ||
+              !Number.isFinite(self.rssBytes) ||
+              (self.rssBytes ?? 0) <= 0 ||
+              !Number.isFinite(self.cpuTimeMs) ||
+              (self.cpuTimeMs ?? -1) < 0 ||
+              typeof self.startedAt !== "string" ||
+              self.startedAt.length === 0
+            ) {
+              throw new Error(`production snapshot row for self missing usage fields: ${JSON.stringify(self)}`);
+            }
+            const identity = await queryProcessIdentities([process.pid], { timeoutMs: 5_000 });
+            if (identity.status !== "ok" || !identity.complete) {
+              throw new Error(`identity query failed: ${identity.status} complete=${identity.complete}`);
+            }
+            const start = identity.identities.get(process.pid)?.start;
+            if (!start) throw new Error("identity query returned no start for self");
+            const { sampleProcesses, __resetCpuHistoryForTests } = await import("./clients/resource-sampler.js");
+            __resetCpuHistoryForTests();
+            const usage = await sampleProcesses([process.pid]);
+            const selfUsage = usage?.get(process.pid);
+            if (!selfUsage || !(selfUsage.rssBytes > 0)) {
+              throw new Error(`production sampler returned no usage for self: ${JSON.stringify(selfUsage)}`);
+            }
+            console.log(JSON.stringify({
+              platform: process.platform,
+              psArgs: query.args,
+              self: { pid: self.pid, rssBytes: self.rssBytes, cpuTimeMs: self.cpuTimeMs, startedAt: self.startedAt, start },
+              usage: selfUsage,
+            }));
+          } finally {
+            clearInterval(keepAlive);
+          }
+          NODE
+          node_modules/.bin/vitest run tests/scripts/process-scan.test.ts tests/clients/instance-reaper-posix-ps.test.ts tests/clients/process-snapshot-owner-tags.test.ts --configLoader runner
+
+      - name: Upload macOS ps corpus output
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' && steps.scope.outputs.posix == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-ps-process-corpus
+          path: ${{ runner.temp }}/posix-process
+          if-no-files-found: error
+
       # refs #3098: the ONLY case-insensitive POSIX filesystem in CI is this
       # leg's macOS APFS. The cross-case anchor cases in these two files
       # manufacture their fixture with a case-variant symlink on the
@@ -1609,14 +1703,16 @@ jobs:
       # step: docs are no hot-path path. Master pushes keep the pair, after the
       # merge. The anchors step itself stays continue-on-error so a crash is
       # recorded rather than hidden; the floor is the leg's gate: it reds on a
-      # run that evaluated nothing and on a recorded `numFailedTests !== 0`, on a
-      # pull request exactly as on a push (#6413 F1).
+      # run that evaluated nothing and on a recorded `numFailedTests !== 0` or
+      # `numFailedTestSuites !== 0` (a file that fails to load is counted only in
+      # the suite total), on a pull request exactly as on a push (#6413 F1,
+      # #6413 C1.1).
       - name: APFS anchors evaluated floor
         if: ${{ !cancelled() && matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || steps.scope.outputs.hotpath == 'true') }}
         shell: bash
         run: |
           set -uo pipefail
-          count="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(j.numFailedTests!==0){console.error("APFS anchors recorded "+j.numFailedTests+" failed test file(s)");process.exit(1)}console.log(j.numPassedTests+j.numFailedTests)}catch{process.exit(1)}' "$RUNNER_TEMP/apfs-anchors.json")"
+          count="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(j.numFailedTests!==0||j.numFailedTestSuites!==0){console.error("APFS anchors recorded "+j.numFailedTests+" failed test(s) and "+j.numFailedTestSuites+" failed suite(s)");process.exit(1)}console.log(j.numPassedTests+j.numFailedTests)}catch{process.exit(1)}' "$RUNNER_TEMP/apfs-anchors.json")"
           node scripts/assert-evaluated.mjs --count "apfs-anchors=${count}" --floor 100
 
       - name: Rule catalog report (non-blocking)

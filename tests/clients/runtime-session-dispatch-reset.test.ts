@@ -21,10 +21,14 @@ import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { resetLSPConfigStateForTests } from "../../clients/lsp/config.js";
 import { pinFixtureHome } from "./test-utils.js";
 
+const { resolveWindowsCommandAdmittedMock } = vi.hoisted(() => ({
+	resolveWindowsCommandAdmittedMock: vi.fn(),
+}));
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
 	safeSpawn: vi.fn(() => ({ stdout: "", stderr: "", status: 1 })),
 	safeSpawnAsync: vi.fn(async () => ({ stdout: "", stderr: "", status: 1 })),
+	resolveWindowsCommandAdmitted: resolveWindowsCommandAdmittedMock,
 	resetSafeSpawnWindowsCommandCache: vi.fn(),
 }));
 
@@ -125,6 +129,7 @@ describe("dispatch availability suppression is reset at session start (#1266)", 
 		// owner) were still installed for every later case. `mockReset()` puts
 		// back the factory's original implementation.
 		vi.mocked(safeSpawnAsync).mockReset();
+		resolveWindowsCommandAdmittedMock.mockReset();
 		tmpDir = setupTestEnvironment("pi-lens-dispatch-reset-").tmpDir;
 	});
 
@@ -433,13 +438,29 @@ describe("dispatch availability suppression is reset at session start (#1266)", 
 		const spawnMod = await import("../../clients/safe-spawn.js");
 		const spawnMock = vi.mocked(spawnMod.safeSpawnAsync);
 		const finder = process.platform === "win32" ? "where" : "which";
-		spawnMock.mockImplementation((async (cmd: unknown, args: unknown) => {
-			const argv = Array.isArray(args) ? args : [];
-			if (String(cmd) === finder && argv[0] === "pnpm") {
-				return { stdout: "", stderr: "", status: 1 };
-			}
-			return { stdout: "npm\n", stderr: "", status: 0 };
-		}) as never);
+		const installProbe = (pnpmInstalled: boolean): void => {
+			spawnMock.mockImplementation((async (cmd: unknown, args: unknown) => {
+				const argv = Array.isArray(args) ? args : [];
+				if (String(cmd) === finder && argv[0] === "pnpm") {
+					return pnpmInstalled
+						? { stdout: "pnpm\n", stderr: "", status: 0 }
+						: { stdout: "", stderr: "", status: 1 };
+				}
+				return { stdout: "npm\n", stderr: "", status: 0 };
+			}) as never);
+			resolveWindowsCommandAdmittedMock.mockImplementation((command: string) =>
+				command === "npm" || (command === "pnpm" && pnpmInstalled)
+					? {
+							admitted: true as const,
+							resolved: {
+								resolvedPath: `C:\\stub\\${command}.cmd`,
+								ext: ".cmd",
+							},
+						}
+					: { admitted: true as const, resolved: null },
+			);
+		};
+		installProbe(false);
 
 		const { resolveNodePackageManager } =
 			await import("../../clients/package-manager.js");
@@ -452,6 +473,9 @@ describe("dispatch availability suppression is reset at session start (#1266)", 
 				(call) =>
 					String(call[0]) === finder &&
 					(call[1] as string[] | undefined)?.[0] === "pnpm",
+			).length +
+			resolveWindowsCommandAdmittedMock.mock.calls.filter(
+				([command]) => command === "pnpm",
 			).length;
 
 		// pnpm declared, genuinely absent right now: falls back to npm and
@@ -465,13 +489,7 @@ describe("dispatch availability suppression is reset at session start (#1266)", 
 		// pnpm gets installed mid-day; a fresh session must re-probe it rather
 		// than trusting the previous session's "missing" verdict.
 		await handleSessionStart(makeDeps(tmpDir));
-		spawnMock.mockImplementation((async (cmd: unknown, args: unknown) => {
-			const argv = Array.isArray(args) ? args : [];
-			if (String(cmd) === finder && argv[0] === "pnpm") {
-				return { stdout: "pnpm\n", stderr: "", status: 0 };
-			}
-			return { stdout: "npm\n", stderr: "", status: 0 };
-		}) as never);
+		installProbe(true);
 
 		expect(await resolveNodePackageManager(tmpDir)).toBe("pnpm");
 		expect(pnpmProbes()).toBeGreaterThan(afterFirst);

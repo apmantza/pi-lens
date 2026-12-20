@@ -27,7 +27,11 @@ import {
 	logAvailabilityDecision,
 	startHostStallSampler,
 } from "./dispatch/runners/utils/availability-policy.js";
-import { safeSpawnAsync, trustScopedEnvironment } from "./safe-spawn.js";
+import {
+	resolveWindowsCommandAdmitted,
+	safeSpawnAsync,
+	trustScopedEnvironment,
+} from "./safe-spawn.js";
 import { probeToolAsync } from "./tool-probe.js";
 import { createAvailabilityProbeFlight } from "./availability-probe-flight.js";
 import {
@@ -198,17 +202,63 @@ async function probeAvailability(
 	latch: AvailabilityLatch,
 ): Promise<boolean> {
 	const startedAt = Date.now();
-	const finder = onWindows() ? "where" : "which";
 	const sampler = startHostStallSampler();
 	let result: Awaited<ReturnType<typeof safeSpawnAsync>>;
 	let hostStallMs: number;
-	try {
-		result = await probeToolAsync(finder, [pm], {
-			timeout: PROBE_TIMEOUT_MS,
-			env,
-		});
-	} finally {
-		hostStallMs = sampler.stop();
+	if (onWindows()) {
+		let resolution: ReturnType<typeof resolveWindowsCommandAdmitted>;
+		try {
+			resolution = resolveWindowsCommandAdmitted(pm, undefined, env);
+		} finally {
+			hostStallMs = sampler.stop();
+		}
+		if (!resolution.admitted) {
+			// Report the refusal through the same classify-and-log tail as a
+			// refused finder spawn on POSIX, never as a missing manager.
+			result = resolution.refusal;
+		} else {
+			if (!resolution.resolved) {
+				const elapsedMs = Date.now() - startedAt;
+				const retryAfterMs = latch.noteUnavailable("missing", "not-found");
+				logAvailabilityDecision({
+					tool: pm,
+					verdict: "unavailable",
+					outcome: "missing",
+					cause: "not-found",
+					elapsedMs,
+					latched: true,
+					hostStallMs,
+					...(retryAfterMs > 0 && { retryAfterMs }),
+					budgetMs: PROBE_TIMEOUT_MS,
+					classifiedBy: "probe",
+				});
+				return false;
+			}
+			const elapsedMs = Date.now() - startedAt;
+			latch.noteAvailable();
+			logAvailabilityDecision({
+				tool: pm,
+				verdict: "available",
+				outcome: "success",
+				cause: "ok",
+				elapsedMs,
+				latched: true,
+				hostStallMs,
+				budgetMs: PROBE_TIMEOUT_MS,
+				classifiedBy: "probe",
+			});
+			return true;
+		}
+	} else {
+		const finder = "which";
+		try {
+			result = await probeToolAsync(finder, [pm], {
+				timeout: PROBE_TIMEOUT_MS,
+				env,
+			});
+		} finally {
+			hostStallMs = sampler.stop();
+		}
 	}
 	const elapsedMs = Date.now() - startedAt;
 

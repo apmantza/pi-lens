@@ -47,6 +47,7 @@ type Ctx = {
 		smoke?: string;
 		hotpath?: string;
 		install?: string;
+		posix?: string;
 		trust?: string;
 	};
 	results: Record<string, string>;
@@ -85,6 +86,7 @@ function evaluate(rawExpression: string, ctx: Ctx): boolean {
 		// step runs the same script, so it is the `changes` verdict of the diff.
 		if (token === "steps.scope.outputs.install")
 			return ctx.changes.install ?? "";
+		if (token === "steps.scope.outputs.posix") return ctx.changes.posix ?? "";
 		if (token === "steps.scope.outputs.hotpath")
 			return ctx.changes.hotpath ?? "";
 		throw new Error(`unsupported context in if: ${token}`);
@@ -393,6 +395,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			smoke: "false",
 			hotpath: "false",
 			install: "false",
+			posix: "false",
 			trust: "false",
 		});
 		// Recurrence (#5082): the four shard jobs of a diff that cannot change
@@ -494,7 +497,6 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			["scripts/download-grammars.js"],
 			["scripts/install-selftest.mjs"],
 			["clients/installer/registry.ts"],
-			[".github/workflows/ci.yml"],
 		])("runs every install step on a pull request that changes %s", (file) => {
 			const { legs } = run("pull_request", [file]);
 			const hotpath =
@@ -506,9 +508,23 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			for (const os of ["ubuntu-latest", "windows-latest", "macos-latest"]) {
 				expect(legs[os], os).not.toContain(NOOP);
 				expect(legs[os], os).toHaveLength(
-					os === "macos-latest" && hotpath ? total - 1 : total - 3,
+					os === "macos-latest" && hotpath ? total - 3 : total - 5,
 				);
 			}
+		});
+
+		it("runs the POSIX proof with the install steps on a ci.yml pull request (#6406 r5)", () => {
+			const { legs } = run("pull_request", [".github/workflows/ci.yml"]);
+			for (const os of ["ubuntu-latest", "windows-latest"]) {
+				expect(legs[os], os).not.toContain(NOOP);
+				expect(legs[os], os).toHaveLength(total - 5);
+			}
+			expect(legs["macos-latest"]).not.toContain(NOOP);
+			expect(legs["macos-latest"]).toHaveLength(total - 1);
+			expect(legs["macos-latest"]).toContain(
+				"POSIX process snapshot proof (macOS)",
+			);
+			expect(legs["macos-latest"]).toContain("Upload macOS ps corpus output");
 		});
 
 		// Every non-PR event installs, including bot dispatches.
@@ -517,8 +533,9 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			(event) => {
 				const { job, legs } = run(event, DOCS_ONLY);
 				expect(job).toBe("success");
-				// everything but the no-op line, and the APFS pair on macOS only
-				expect(legs["ubuntu-latest"]).toHaveLength(total - 3);
+				// everything but the no-op line, the POSIX macOS proof pair off
+				// macOS, and the APFS pair on macOS only
+				expect(legs["ubuntu-latest"]).toHaveLength(total - 5);
 				expect(legs["macos-latest"]).toHaveLength(total - 1);
 				expect(legs["macos-latest"]).toContain("APFS anchors evaluated floor");
 				expect(legs["ubuntu-latest"]).not.toContain(NOOP);
@@ -598,6 +615,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			smoke: "true",
 			hotpath: "true",
 			install: "true",
+			posix: "true",
 			trust: "true",
 		});
 		for (const id of [
@@ -629,6 +647,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 					smoke: "true",
 					hotpath,
 					install: "true",
+					posix: "true",
 					trust: "true",
 				});
 				expect(results[TLA_SHARDS]).toBe("skipped");
