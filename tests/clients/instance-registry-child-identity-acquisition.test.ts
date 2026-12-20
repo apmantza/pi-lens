@@ -492,8 +492,10 @@ describe("#6413 state table: owned-child row queueing", () => {
 
 	// Row 3: no host entry and nothing queued ahead (an MCP/CLI host that never
 	// registered): the row drops with one bounded record for the session, and
-	// neither the identity read nor the write path may run — no `ps` spawn, no
-	// directory created.
+	// neither the identity read nor the registry write path may run — no `ps`
+	// spawn, no registry row or lock directory. Test mode suppresses the
+	// latency log; in production logging mode that bounded record still writes
+	// through it, which recreates PI_LENS_HOME (unchanged from master).
 	it("drops without acquiring when no host entry exists and nothing is queued ahead", async () => {
 		const missingHome = path.join(dir, "row3-home");
 		process.env.PI_LENS_HOME = missingHome;
@@ -523,10 +525,13 @@ describe("#6413 state table: owned-child row queueing", () => {
 		expect(await readInstanceRegistry()).toEqual([]);
 	});
 
-	// Row 4 (#5745 r6): the home is removed after registration. The row drops
-	// and nothing recreates the home: no `ps` spawn, no lock directory, no
-	// latency log.
-	it("drops without recreating a home that was removed after registration", async () => {
+	// Row 4 (#5745 r6): the home is removed after registration. The drop
+	// branch performs no identity acquisition (`ps`) and writes no registry
+	// row or lock directory. The bounded degradation record still goes through
+	// the latency log in production logging mode, which recreates PI_LENS_HOME;
+	// Vitest test mode suppresses that write, so the home stays absent here
+	// (unchanged from master).
+	it("drops without acquiring identity or writing a row when the home was removed after registration", async () => {
 		fs.rmSync(dir, { recursive: true, force: true });
 		setPlatform("darwin");
 		answerDarwinPid();
