@@ -501,7 +501,7 @@ export async function runTestTargetsBounded<T, R>(args: {
 
 interface TurnEndDeps {
 	ctxCwd?: string;
-	getFlag: (name: string) => boolean | string | undefined;
+	getFlag: (name: string, filePath?: string) => boolean | string | undefined;
 	dbg: (msg: string) => void;
 	runtime: RuntimeCoordinator;
 	cacheManager: CacheManager;

@@ -687,9 +687,10 @@ export interface BuildActionableWarningsArgs {
 	 * use), so the cold LSP read leaves the auxiliaries the operator turned off
 	 * (`--no-opengrep`, `opengrep.enabled=false`) unstarted. Omitted by callers
 	 * that run no cold read (persistent re-verify passes the touch's own
-	 * diagnostics) and in tests, where no flag is set.
+	 * diagnostics) and in tests, where no flag is set. #6418: receives the
+	 * target file so a nested project's switch decides that file.
 	 */
-	getFlag?: (name: string) => boolean | string | undefined;
+	getFlag?: (name: string, filePath?: string) => boolean | string | undefined;
 }
 
 /** One file's LSP enrichment plan, resolved before any fresh pull happens. */
@@ -722,12 +723,6 @@ interface LspEnrichmentDeps {
 	 * session boundary had deliberately retired the one it started with.
 	 */
 	lspService: ReturnType<typeof getLSPService>;
-	/**
-	 * #4323: auxiliaries the operator's configuration turns off, resolved once
-	 * per build from `BuildActionableWarningsArgs.getFlag`; the cold read never
-	 * acquires them.
-	 */
-	excludeServerIds?: ReadonlySet<string> | undefined;
 	/** Per-round-trip timeout; the bound a between-files deadline cannot give. */
 	pullTimeoutMs: number;
 	/**
@@ -885,9 +880,6 @@ export async function buildActionableWarningsReport(
 	const cwd = path.resolve(args.cwd);
 	const records: ActionableWarningRecord[] = [...args.dispatchWarnings];
 	const lspService = getLSPService();
-	const excludeServerIds = args.getFlag
-		? configDisabledAuxiliaryLspServerIds(args.getFlag, cwd)
-		: undefined;
 	// #2504 review round 5 (F2): when each file's LSP observation FINISHED,
 	// keyed by normalized path. assembleReport used to stamp every entry with
 	// one `new Date()` taken at ASSEMBLY -- which for the deferred loop is the
@@ -1022,7 +1014,6 @@ export async function buildActionableWarningsReport(
 		// deferral must not be the only path that is bounded.
 		const inBandDeps: LspEnrichmentDeps = {
 			lspService,
-			excludeServerIds,
 			pullTimeoutMs,
 			// #2504 review round 4 (F2). This is the AWAITED hook: the batch
 			// budget has to bound what happens INSIDE a file, not only how many
@@ -1104,7 +1095,6 @@ export async function buildActionableWarningsReport(
 					combineAbortSignals(args.signal, deferredSignal) ?? deferredSignal;
 				const deferredDeps: LspEnrichmentDeps = {
 					lspService,
-					excludeServerIds,
 					pullTimeoutMs,
 					signal: loopSignal,
 					// OFF the hook by construction: this loop is the answer to
@@ -1277,9 +1267,13 @@ export async function enrichFileFromLsp(
 					return out;
 				}
 			}
+			// #6418: a project-scoped auxiliary switch resolves for THIS target
+			// file, so a nested project's override is read instead of the root's.
+			const excludeServerIds = args.getFlag
+				? configDisabledAuxiliaryLspServerIds(args.getFlag, filePath)
+				: undefined;
 			const pulled = await boundedLspCall(
-				() =>
-					lspService.getDiagnostics(filePath, "full", deps.excludeServerIds),
+				() => lspService.getDiagnostics(filePath, "full", excludeServerIds),
 				deps,
 			);
 			if (pulled === undefined) {

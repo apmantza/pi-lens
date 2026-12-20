@@ -285,7 +285,10 @@ export function isOptInAuxiliaryServerId(serverId: string): boolean {
 	);
 }
 
-export type GetFlag = (flag: string) => boolean | string | undefined;
+export type GetFlag = (
+	flag: string,
+	filePath?: string,
+) => boolean | string | undefined;
 
 /** The auxiliary server ids enabled for this turn (the lsp runner passes these
  *  to `touchFile` since it — not the LSP service — owns flag access).
@@ -296,7 +299,10 @@ export type GetFlag = (flag: string) => boolean | string | undefined;
  * language server per file is unaffected. This is a per-SESSION degrade, not
  * per-file: once over budget, this session never spawns its auxiliary fleet,
  * rather than flip-flopping file to file. */
-export function enabledAuxiliaryLspServerIds(getFlag: GetFlag): string[] {
+export function enabledAuxiliaryLspServerIds(
+	getFlag: GetFlag,
+	filePath?: string,
+): string[] {
 	// #449 slice 2 (budget): skip auxiliaries when machine-wide LSP budget is
 	// exceeded. #713 (subagent light mode): reuse the same seam — a subagent
 	// session also skips auxiliaries; the parent session already runs them on
@@ -304,7 +310,7 @@ export function enabledAuxiliaryLspServerIds(getFlag: GetFlag): string[] {
 	// isSubagentSession() returning false.
 	if (shouldDegradeAuxiliaryLsp() || isSubagentSession()) return [];
 	return AUXILIARY_LSP_PROFILES.flatMap((p) =>
-		isEnabledByConfiguration(p, getFlag) ? [p.serverId] : [],
+		isEnabledByConfiguration(p, getFlag, filePath) ? [p.serverId] : [],
 	);
 }
 
@@ -332,7 +338,7 @@ export function configDisabledAuxiliaryLspServerIds(
 	return new Set(
 		AUXILIARY_LSP_PROFILES.flatMap((p) =>
 			p.enabledByDefault &&
-			(!isEnabledByConfiguration(p, getFlag) ||
+			(!isEnabledByConfiguration(p, getFlag, filePath) ||
 				(filePath !== undefined && isServerDisabled(p.serverId, filePath)))
 				? [p.serverId]
 				: [],
@@ -349,10 +355,11 @@ export function configDisabledAuxiliaryLspServerIds(
  */
 export function enabledOptInAuxiliaryLspServerIds(
 	getFlag: GetFlag,
+	filePath?: string,
 ): ReadonlySet<string> {
 	return new Set(
 		AUXILIARY_LSP_PROFILES.flatMap((p) =>
-			!p.enabledByDefault && isEnabledByConfiguration(p, getFlag)
+			!p.enabledByDefault && isEnabledByConfiguration(p, getFlag, filePath)
 				? [p.serverId]
 				: [],
 		),
@@ -371,7 +378,7 @@ export function auxiliaryServersNotRun(
 ): ReadonlySet<string> {
 	return new Set([
 		...configDisabledAuxiliaryLspServerIds(getFlag, filePath),
-		...enabledOptInAuxiliaryLspServerIds(getFlag),
+		...enabledOptInAuxiliaryLspServerIds(getFlag, filePath),
 	]);
 }
 
@@ -402,16 +409,22 @@ export function auxiliaryNotRunSentences(
 function isEnabledByConfiguration(
 	profile: AuxiliaryLspProfile,
 	getFlag: GetFlag,
+	filePath?: string,
 ): boolean {
 	// #4929: an opt-in profile admits exactly one value, `true`, from its own
 	// flag. Everything else (absent, a string, a number, a flag the registry
 	// does not know) is off; the kill switch is not consulted for it.
+	// #6418: the project-scoped kill switch resolves for the target file, so a
+	// nested project's override decides that file, not the caller's cwd.
 	if (!profile.enabledByDefault) {
 		return (
-			profile.optInFlag !== undefined && getFlag(profile.optInFlag) === true
+			profile.optInFlag !== undefined &&
+			getFlag(profile.optInFlag, filePath) === true
 		);
 	}
-	return !(profile.killSwitchFlag && getFlag(profile.killSwitchFlag) === true);
+	return !(
+		profile.killSwitchFlag && getFlag(profile.killSwitchFlag, filePath) === true
+	);
 }
 
 // #277 R7: `findAuxiliaryProfileForSource` is called once per diagnostic, and a

@@ -227,6 +227,9 @@ type LSPServiceLike = ReturnType<typeof getLSPService> & {
 			nextWriteIndex?: () => number;
 			files?: string[];
 			excludeServerIds?: ReadonlySet<string>;
+			excludeServerIdsForFile?: (
+				filePath: string,
+			) => ReadonlySet<string> | undefined;
 		},
 	) => Promise<WorkspaceLspDiagnosticResult[]>;
 };
@@ -975,11 +978,14 @@ export function createLensDiagnosticsTool(
 					// #4944: the sweep leaves an auxiliary the operator turned off
 					// (`--no-ast-grep`, `astGrep.enabled=false`) unstarted, as the
 					// `source=lsp` probe does; #5287: and an opt-in one they turned on.
+					// #6418: resolved per target file, so a nested project's switch
+					// decides that file.
 					...(getFlag && {
-						excludeServerIds: auxiliaryServersNotRun(
-							(name) => getFlag(name, cwd),
-							cwd,
-						),
+						excludeServerIdsForFile: (filePath: string) =>
+							auxiliaryServersNotRun(
+								(name, path) => getFlag(name, path, cwd),
+								filePath,
+							),
 					}),
 				});
 			}
@@ -2724,6 +2730,10 @@ async function formatFullMode(
 		nextWriteIndex?: () => number;
 		/** Auxiliary servers the operator's configuration turns off (#4944). */
 		excludeServerIds?: ReadonlySet<string>;
+		/** #6418: per-target-file form of {@link excludeServerIds}. */
+		excludeServerIdsForFile?: (
+			filePath: string,
+		) => ReadonlySet<string> | undefined;
 		runtime?: import("../clients/runtime-coordinator.js").RuntimeCoordinator;
 		/**
 		 * #1107 phase 2 review: scan WITHOUT the generated/artifact NAME-
@@ -2813,6 +2823,21 @@ async function formatFullMode(
 				failed: [],
 				timings: {},
 			});
+	// #6418: the sweep's exclusions are per target file; accumulate their
+	// intersection so the summary names only a scanner switched off for every
+	// file the sweep checked.
+	let sweptExcludedServerIds: ReadonlySet<string> | undefined;
+	const resolveExcludedForFile = options.excludeServerIdsForFile;
+	const excludeServerIdsForFile = resolveExcludedForFile
+		? (filePath: string): ReadonlySet<string> | undefined => {
+				const ids = resolveExcludedForFile(filePath) ?? new Set<string>();
+				sweptExcludedServerIds =
+					sweptExcludedServerIds === undefined
+						? new Set(ids)
+						: new Set([...sweptExcludedServerIds].filter((id) => ids.has(id)));
+				return ids;
+			}
+		: undefined;
 	const [rawLspResults, rawProjectSnapshot, extracted] = await Promise.all([
 		runWorkspaceDiagnostics.call(lspService, cwd, {
 			maxFiles: options.maxLspFiles,
@@ -2821,7 +2846,9 @@ async function formatFullMode(
 			onServerReady: options.onServerReady,
 			nextWriteIndex: options.nextWriteIndex,
 			files: explicitFiles,
-			excludeServerIds: options.excludeServerIds,
+			...(excludeServerIdsForFile
+				? { excludeServerIdsForFile }
+				: { excludeServerIds: options.excludeServerIds }),
 		}),
 		getProjectDiagnosticsSnapshotForFullMode(cwd, {
 			...options,
@@ -3372,8 +3399,13 @@ async function formatFullMode(
 	// which ast-grep did not run. Code-unit order, for the same determinism as
 	// the lane names above. #5287: an opt-in server the operator turned on is
 	// named too ("Opt-in, not run by this check"), as `lsp_diagnostics` does.
+	const summaryExcludedServerIds =
+		sweptExcludedServerIds ??
+		(options.excludeServerIdsForFile
+			? options.excludeServerIdsForFile(explicitFiles?.[0] ?? cwd)
+			: options.excludeServerIds);
 	const notRunSentences = auxiliaryNotRunSentences(
-		[...(options.excludeServerIds ?? [])].sort(
+		[...(summaryExcludedServerIds ?? [])].sort(
 			(a, b) => Number(a > b) - Number(a < b),
 		),
 		"Switched off, not run (auxiliary LSP)",

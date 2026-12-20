@@ -1518,6 +1518,63 @@ describe("lsp_navigation tool", () => {
 		}
 	});
 
+	it("resolves an auxiliary switch for the target file on nested project config (#6418)", async () => {
+		const env = setupTestEnvironment("pi-lens-lsp-nav-nested-6418-");
+		const root = fs.realpathSync(env.tmpDir);
+		const pkg = path.join(root, "pkg");
+		fs.mkdirSync(pkg, { recursive: true });
+		fs.writeFileSync(
+			path.join(root, ".pi-lens.json"),
+			JSON.stringify({ astGrep: { enabled: false } }),
+		);
+		fs.writeFileSync(
+			path.join(pkg, ".pi-lens.json"),
+			JSON.stringify({ astGrep: { enabled: true } }),
+		);
+		const target = path.join(pkg, "diag.ts");
+		fs.writeFileSync(target, "const value = 1;\n");
+		const service = mocked.service as {
+			getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
+			getDiagnostics: ReturnType<typeof vi.fn>;
+		};
+		service.getWorkspaceDiagnosticsSupport = vi
+			.fn()
+			.mockResolvedValue({ mode: "pull" });
+		service.getDiagnostics = vi.fn().mockResolvedValue([]);
+		const { loadPiLensProjectConfig } =
+			await import("../../clients/project-lens-config.js");
+		const { resolvePiLensFlag } = await import("../../clients/lens-config.js");
+		try {
+			const tool = createLspNavigationTool((name, cwd, filePath) => {
+				if (name === "lens-lsp") return true;
+				const projectRoot = cwd ?? root;
+				return resolvePiLensFlag(
+					name,
+					undefined,
+					undefined,
+					loadPiLensProjectConfig(projectRoot),
+					filePath,
+					projectRoot,
+				);
+			});
+			const result = await tool.execute(
+				"nested-6418",
+				{ operation: "workspaceDiagnostics", path: target },
+				new AbortController().signal,
+				null,
+				{ cwd: root },
+			);
+			expect(result.isError).toBeUndefined();
+			expect(service.getDiagnostics).toHaveBeenCalledWith(
+				target,
+				undefined,
+				new Set(),
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("renders a file diagnostic pull timeout instead of an empty envelope", async () => {
 		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));

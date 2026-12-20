@@ -1394,8 +1394,9 @@ const astGrepNapiRunner: RunnerDefinition = {
 		// the shipped baseline ruleset via `--config`. Skip here so we don't double-
 		// report against the LSP's `tool: ast-grep` diagnostics. Resume ONLY as the
 		// fallback when the binary is absent / can't spawn (Gate B).
-		const astGrepLspEnabled = enabledAuxiliaryLspServerIds((f) =>
-			ctx.pi?.getFlag?.(f),
+		const astGrepLspEnabled = enabledAuxiliaryLspServerIds(
+			(f, filePath) => ctx.pi?.getFlag?.(f, filePath),
+			ctx.filePath,
 		).includes("ast-grep");
 		// Gate B asks whether the LSP has proved it can handle this root, not
 		// whether an ast-grep process or binary merely exists.

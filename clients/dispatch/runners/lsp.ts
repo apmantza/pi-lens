@@ -278,8 +278,9 @@ const lspRunner: RunnerDefinition = {
 		// Cross-cutting auxiliary scanners (opengrep, …) attach alongside the
 		// primary language server when enabled — collected on the with-auxiliary
 		// path so their warm diagnostics merge into this same result.
-		const auxiliaryServerIds = enabledAuxiliaryLspServerIds((f) =>
-			ctx.pi.getFlag(f),
+		const auxiliaryServerIds = enabledAuxiliaryLspServerIds(
+			(f, filePath) => ctx.pi.getFlag(f, filePath),
+			ctx.filePath,
 		);
 		try {
 			const attached = await tryWarmAttachedDiagnostics(
@@ -310,7 +311,7 @@ const lspRunner: RunnerDefinition = {
 				? dropExcludedServers(
 						attached.response,
 						configDisabledAuxiliaryLspServerIds(
-							(f) => ctx.pi.getFlag(f),
+							(f, filePath) => ctx.pi.getFlag(f, filePath),
 							ctx.filePath,
 						),
 					)

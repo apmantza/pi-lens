@@ -217,16 +217,22 @@ type BatchOptions = {
 	// #4323: auxiliaries the operator's configuration turns off; never acquired.
 	// #4956: and an enabled opt-in one, which the all-server door never starts.
 	excludeServerIds?: ReadonlySet<string>;
+	// #6418: per-target-file exclusions, so a nested project's switch decides
+	// that file rather than the caller's cwd.
+	excludeServerIdsForFile?: (file: string) => ReadonlySet<string> | undefined;
 };
 
 /**
  * #4323: the host's flag resolver (`getLensFlag` in pi, the config-backed
- * `createMcpHost().getFlag` in the MCP server), for the project `cwd` the call
- * runs in.
+ * `createMcpHost().getFlag` in the MCP server), for a target file and its
+ * project root. #6418: the second argument is the target file, so a nested
+ * project's switch decides that file; the optional third is the call's project
+ * root for a per-request host (MCP).
  */
 export type LspDiagnosticsFlagReader = (
 	name: string,
-	cwd: string,
+	filePath?: string,
+	projectRoot?: string,
 ) => boolean | string | undefined;
 
 type FileDiag = {
@@ -660,8 +666,14 @@ export function createLspDiagnosticsTool(
 			// #4956 F2: the servers this check leaves unstarted: an auxiliary the
 			// operator switched off, and an opt-in one they turned on (the all-server
 			// door never starts it), so the report names both as not run.
-			const excludeServerIds = getFlag
-				? auxiliaryServersNotRun((name) => getFlag(name, cwd), cwd)
+			// #6418: a project-scoped auxiliary switch resolves for the target file,
+			// so a nested project's override decides that file instead of the cwd.
+			const excludeServerIdsForFile = getFlag
+				? (filePath: string) =>
+						auxiliaryServersNotRun(
+							(name, path) => getFlag(name, path, cwd),
+							filePath,
+						)
 				: undefined;
 
 			const lspService = getService();
@@ -786,7 +798,7 @@ export function createLspDiagnosticsTool(
 						serverScope,
 						cwd,
 						onConfirmedNoBlockers,
-						excludeServerIds,
+						excludeServerIdsForFile,
 					},
 					expanded,
 				);
@@ -856,7 +868,7 @@ export function createLspDiagnosticsTool(
 					serverScope,
 					cwd,
 					onConfirmedNoBlockers,
-					excludeServerIds,
+					excludeServerIdsForFile,
 				});
 			}
 			return runFileDiagnostics(
@@ -868,7 +880,7 @@ export function createLspDiagnosticsTool(
 				serverScope,
 				cwd,
 				onConfirmedNoBlockers,
-				excludeServerIds,
+				excludeServerIdsForFile?.(absPath),
 			);
 		},
 	};
@@ -2899,7 +2911,14 @@ async function collectBatchDiagnostics(
 	const resolvedCwd = options.cwd ?? process.cwd();
 	const cacheCtx = createWorkspaceDiagnosticsCacheContext(resolvedCwd);
 	const serverScope = options.serverScope ?? "all";
-	const scopeKey = buildProbeScopeKey(serverScope, options.excludeServerIds);
+	// #6418: each file's exclusions and cache scope key come from its target
+	// config when the caller supplies a per-file resolver.
+	const excludeForFile = (file: string): ReadonlySet<string> | undefined =>
+		options.excludeServerIdsForFile
+			? options.excludeServerIdsForFile(file)
+			: options.excludeServerIds;
+	const scopeKeyFor = (file: string): string =>
+		buildProbeScopeKey(serverScope, excludeForFile(file));
 	const resultsByIndex = new Map<number, FileDiagnosticResult>();
 	let completed = 0;
 	const pendingIndices = new Map<string, number[]>();
@@ -2918,7 +2937,7 @@ async function collectBatchDiagnostics(
 	// import of it changed outside pi then refuses the entry it would replay.
 	const servedClean: string[] = [];
 	const unanswered = files.filter((file) => {
-		if (!cacheCtx.servesClean(file, scopeKey)) return true;
+		if (!cacheCtx.servesClean(file, scopeKeyFor(file))) return true;
 		servedClean.push(file);
 		return false;
 	});
@@ -2963,10 +2982,10 @@ async function collectBatchDiagnostics(
 						options.nextWriteIndex,
 						options.serverScope,
 						cacheCtx,
-						scopeKey,
+						scopeKeyFor(file),
 						resolvedCwd,
 						options.onConfirmedNoBlockers,
-						options.excludeServerIds,
+						excludeForFile(file),
 					);
 					const bounded = withDeadline(work, {
 						ms: batchFileDeadlineMs(),

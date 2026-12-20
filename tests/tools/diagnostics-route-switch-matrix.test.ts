@@ -39,12 +39,13 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Lang, parse } from "@ast-grep/napi";
 import { afterAll, describe, expect, it } from "vitest";
 import type { SgNode } from "../../clients/deps/ast-grep-napi.js";
 import { getLensFlagSpec } from "../../clients/lens-flag-registry.js";
 import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
+import { clearWorkspaceDiagnosticsCache } from "../../clients/lsp/workspace-diagnostics-cache.js";
 import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
@@ -52,6 +53,7 @@ import {
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { makeSessionStartEvent } from "../support/host-event-factory.js";
 import { createPiMock, makeCtx } from "../support/pi-mock.js";
+import { McpHarness } from "../mcp/harness.js";
 import {
 	auditRegistry,
 	findEnclosingSymbol,
@@ -71,6 +73,7 @@ import {
 	type RouteId,
 	type ToolLike,
 	columnsOfFile,
+	fakeServer,
 	makeFixture,
 	navigationEnvelope,
 	navigationVerdict,
@@ -1065,6 +1068,280 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 			}
 			for (const route of Object.keys(NO_VERDICT_SURFACE))
 				expect(ROUTES).toContain(route);
+		},
+		scaledTestTimeout(10_000),
+	);
+
+	// #6418: a project-scoped auxiliary switch is resolved for the target file,
+	// not the workspace root. A nested project that re-enables a scanner the
+	// root switched off must start it on every explicit route, including through
+	// the pi adapter's flag callback.
+	it(
+		"resolves a project switch for the target file on a nested override",
+		async () => {
+			const env = setupTestEnvironment("pi-lens-6418-nested-");
+			const workspace = fs.realpathSync(env.tmpDir);
+			const pkg = path.join(workspace, "pkg");
+			const marker = path.join(workspace, "ast-grep-starts.txt");
+			const opengrepMarker = path.join(workspace, "opengrep-starts.txt");
+			const savedInstall = process.env.PI_LENS_DISABLE_LSP_INSTALL;
+			const savedTrust = await import("../../clients/project-trust.js");
+			const writeShim = (name: string, lines: string[]) => {
+				const file = path.join(workspace, name);
+				fs.writeFileSync(
+					file,
+					[
+						...lines,
+						`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
+						"",
+					].join("\n"),
+				);
+				return [process.execPath, file];
+			};
+			try {
+				process.env.PI_LENS_DISABLE_LSP_INSTALL = "1";
+				savedTrust.setProjectTrustState("trusted");
+				fs.mkdirSync(pkg, { recursive: true });
+				fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
+				fs.writeFileSync(
+					path.join(workspace, "package.json"),
+					'{"name":"nested-6418","private":true}\n',
+				);
+				const jsonCmd = writeShim("json-server.mjs", [
+					'process.env.FAKE_LSP_RESPOND_PULL_WITH = "empty";',
+				]);
+				const astGrepCmd = writeShim("ast-grep-server.mjs", [
+					'import { appendFileSync } from "node:fs";',
+					`appendFileSync(${JSON.stringify(marker)}, process.pid + "\\n");`,
+					'process.env.FAKE_LSP_RESPOND_PULL_WITH = "empty";',
+				]);
+				const opengrepCmd = writeShim("opengrep-server.mjs", [
+					'import { appendFileSync } from "node:fs";',
+					`appendFileSync(${JSON.stringify(opengrepMarker)}, process.pid + "\\n");`,
+					'process.env.FAKE_LSP_RESPOND_PULL_WITH = "empty";',
+				]);
+				fs.writeFileSync(
+					path.join(workspace, ".pi-lens.json"),
+					JSON.stringify({
+						astGrep: { enabled: false },
+						opengrep: { enabled: false },
+						lsp: {
+							disabledServers: ["zizmor"],
+							serverOverrides: {
+								json: { command: jsonCmd },
+								"ast-grep": { command: astGrepCmd },
+								opengrep: { command: opengrepCmd },
+							},
+						},
+					}),
+				);
+				fs.writeFileSync(
+					path.join(pkg, ".pi-lens.json"),
+					JSON.stringify({
+						astGrep: { enabled: true },
+						opengrep: { enabled: true },
+					}),
+				);
+				const nestedProbe = path.join(pkg, "nested.json");
+				fs.writeFileSync(nestedProbe, '{"nested":1}\n');
+				setConfigPath(
+					path.join(workspace, "global-config.json"),
+					JSON.stringify({
+						actionableWarnings: {
+							enabled: true,
+							includeLspCodeActions: true,
+						},
+					}),
+				);
+				const config = await import("../../clients/lsp/config.js");
+				await config.initLSPConfig(workspace);
+				const { default: extension } = await import("../../index.js");
+				const pi = createPiMock();
+				extension(pi.asExtensionAPI());
+				const ctx = makeCtx({
+					cwd: workspace,
+					sessionId: "matrix-4403-nested-6418",
+					isProjectTrusted: true,
+				});
+				let sessionStarted = false;
+				try {
+					await pi.emit("session_start", makeSessionStartEvent(), ctx);
+					sessionStarted = true;
+					await pi.emit("turn_start", {}, ctx);
+					const lens = pi.tools.get("lens_diagnostics") as ToolLike;
+					const nav = pi.tools.get("lsp_navigation") as ToolLike;
+					const starts = (file = marker) =>
+						fs.existsSync(file)
+							? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).length
+							: 0;
+					const reset = () => {
+						fs.rmSync(marker, { force: true });
+						fs.rmSync(opengrepMarker, { force: true });
+						clearWorkspaceDiagnosticsCache(workspace);
+						resetLSPService();
+						getLSPService();
+					};
+
+					reset();
+					const lspText = String(
+						(
+							await lens.execute(
+								"nested-6418-lsp",
+								{
+									source: "lsp",
+									path: nestedProbe,
+									serverScope: "all",
+									waitMs: 3000,
+								},
+								undefined,
+								null,
+								{ cwd: workspace },
+							)
+						).content[0]?.text,
+					);
+					expect(lspText).not.toContain("Switched off, not run: ast-grep.");
+					expect(starts()).toBeGreaterThan(0);
+
+					reset();
+					const fullText = String(
+						(
+							await lens.execute(
+								"nested-6418-full",
+								{ mode: "full", paths: [nestedProbe] },
+								undefined,
+								null,
+								{ cwd: workspace },
+							)
+						).content[0]?.text,
+					);
+					expect(fullText).not.toContain(
+						"Switched off, not run (auxiliary LSP): ast-grep",
+					);
+					expect(starts()).toBeGreaterThan(0);
+
+					reset();
+					await nav.execute(
+						"nested-6418-nav",
+						{
+							operation: "workspaceDiagnostics",
+							path: nestedProbe,
+							view: "json",
+						},
+						new AbortController().signal,
+						null,
+						ctx,
+					);
+					expect(starts()).toBeGreaterThan(0);
+
+					// #6418: the turn-end actionable-warnings cold read resolves the
+					// same per-file switch through the pi adapter's flag callback.
+					// The edit suppresses its own dispatch so only the cold read can
+					// start Opengrep.
+					reset();
+					pi.setFlag("no-lsp", true);
+					await pi.emit(
+						"tool_result",
+						{
+							toolName: "edit",
+							input: { path: nestedProbe },
+							details: { diff: "+ 1 changed();" },
+							content: [{ type: "text", text: "changed" }],
+						},
+						ctx,
+					);
+					const { flushDebouncedToolResults } =
+						await import("../../clients/runtime-tool-result.js");
+					await flushDebouncedToolResults();
+					pi.setFlag("no-lsp", false);
+					pi.setFlag("lens-actionable-warnings", true);
+					pi.setFlag("lens-actionable-warning-actions", true);
+					reset();
+					await pi.emit("turn_end", {}, ctx);
+					const { _awaitDeferredLspPullForTest } =
+						await import("../../clients/actionable-warnings.js");
+					await _awaitDeferredLspPullForTest();
+					expect(starts(opengrepMarker)).toBeGreaterThan(0);
+
+					// #6418: the MCP route's adapter resolves the nested switch too.
+					reset();
+					const mcp = new McpHarness({
+						cwd: workspace,
+						env: {
+							PI_LENS_CONFIG_PATH: path.join(workspace, "global-config.json"),
+							PI_LENS_DISABLE_LSP_INSTALL: "1",
+							PI_LENS_DISABLE_TOOL_INSTALL: "1",
+						},
+					});
+					try {
+						await mcp.request(1, "initialize", {
+							protocolVersion: "2025-06-18",
+							capabilities: {},
+							clientInfo: { name: "matrix-4403-nested", version: "0" },
+						});
+						mcp.notify("notifications/initialized");
+						const response = await mcp.request(
+							2,
+							"tools/call",
+							{
+								name: "pilens_diagnostics",
+								arguments: {
+									source: "lsp",
+									path: nestedProbe,
+									serverScope: "all",
+									waitMs: 3000,
+								},
+							},
+							scaledTestTimeout(60_000),
+						);
+						const mcpText = String(
+							(
+								response.result as {
+									content?: Array<{ text?: string }>;
+								}
+							).content?.[0]?.text ?? "",
+						);
+						expect(mcpText).not.toContain("Switched off, not run: ast-grep.");
+						expect(starts()).toBeGreaterThan(0);
+					} finally {
+						mcp.dispose();
+					}
+
+					await pi.emit("session_shutdown", { reason: "quit" }, ctx);
+					sessionStarted = false;
+				} finally {
+					if (sessionStarted)
+						await pi.emit("session_shutdown", { reason: "quit" }, ctx);
+				}
+			} finally {
+				resetLSPService();
+				savedTrust.resetProjectTrust();
+				if (savedInstall === undefined)
+					delete process.env.PI_LENS_DISABLE_LSP_INSTALL;
+				else process.env.PI_LENS_DISABLE_LSP_INSTALL = savedInstall;
+				await cleanupTestEnvironmentsDrained("pi-lens-6418-nested-", {
+					beforeDrain: async () => {
+						await getLSPService().shutdown();
+					},
+				});
+			}
+		},
+		scaledTestTimeout(180_000),
+	);
+
+	// #6418: a project-config column must exercise `.pi-lens.json`, never a CLI
+	// switch. CLI values win before project lookup, so a project column that
+	// also sets `flag` still passes when pi ignores the project setting.
+	it(
+		"drives project-config columns from .pi-lens.json, not a CLI switch",
+		() => {
+			const projectColumns = COLUMNS.filter((column) =>
+				column.id.startsWith("project "),
+			);
+			expect(projectColumns.length).toBe(4);
+			for (const column of projectColumns) {
+				expect(column.flag, column.id).toBeUndefined();
+				expect(column.projectConfig, column.id).toBeDefined();
+			}
 		},
 		scaledTestTimeout(10_000),
 	);

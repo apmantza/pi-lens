@@ -169,7 +169,7 @@ export const column = (
 			}
 		: {}),
 	flag:
-		switches.switchedOff && !switches.viaConfig
+		switches.switchedOff && !switches.viaConfig && !switches.viaProject
 			? SWITCH_FLAG[switches.switchedOff]
 			: undefined,
 	primary,

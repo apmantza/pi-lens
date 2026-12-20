@@ -838,14 +838,20 @@ async function openFileBestEffort(
 
 export function createLspNavigationTool(
 	/**
-	 * Resolves a flag, optionally scoped to a call's `cwd` (#792). Callers that
-	 * need per-request project config (e.g. the MCP host, which has no single
+	 * Resolves a flag, optionally scoped to a call's `cwd` (#792) and to a
+	 * target file for a project-scoped switch (#6418). Callers that need
+	 * per-request project config (e.g. the MCP host, which has no single
 	 * "current project root" the way an in-pi session does) can rebuild their
 	 * flag resolver against `cwd` instead of whatever directory the tool was
 	 * constructed in; callers that only have a single fixed project root (e.g.
-	 * pi's own `getLensFlag`) may ignore the second argument.
+	 * pi's own `getLensFlag`) may ignore the second argument and use the target
+	 * file as their edited path.
 	 */
-	getFlag: (name: string, cwd?: string) => boolean | string | undefined,
+	getFlag: (
+		name: string,
+		cwd?: string,
+		filePath?: string,
+	) => boolean | string | undefined,
 	mutationDeps?: Pick<
 		LspMutationContext,
 		"runtime" | "cacheManager" | "readGuard" | "dbg"
@@ -1404,7 +1410,7 @@ export function createLspNavigationTool(
 					// #4323: an explicit diagnostics read leaves an auxiliary the
 					// operator turned off unstarted, as `lsp_diagnostics` does.
 					const excludeServerIds = configDisabledAuxiliaryLspServerIds(
-						(name) => getFlag(name, ctx.cwd),
+						(name, path) => getFlag(name, ctx.cwd, path),
 						filePath,
 					);
 					// #4532 gap 13: the same forced drift sweep `lsp_diagnostics` runs, so
