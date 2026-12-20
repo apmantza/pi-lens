@@ -123,6 +123,7 @@ export function lateAuxAnswerPending(
 
 /** Recovery shares the notify owner, deadline and failure record across both callers. */
 export async function recoverLateAnswer(args: {
+	service: Pick<ReturnType<typeof getLSPService>, "recoverUnattributedAnswer">;
 	filePath: string;
 	serverId: string;
 	content: string;
@@ -133,7 +134,7 @@ export async function recoverLateAnswer(args: {
 }) {
 	try {
 		const recovered = await bounded(
-			getLSPService().recoverUnattributedAnswer(
+			args.service.recoverUnattributedAnswer(
 				args.filePath,
 				args.serverId,
 				args.content,
@@ -227,6 +228,7 @@ export async function collectSettledLateAnswers(args: {
 				const latest = readContent();
 				if (latest !== undefined) {
 					await recoverLateAnswer({
+						service,
 						filePath: pair.filePath,
 						serverId: pair.serverId,
 						content: latest,

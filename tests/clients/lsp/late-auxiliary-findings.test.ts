@@ -204,6 +204,39 @@ afterEach(() => {
 });
 
 describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
+	it("keeps recovery on the service captured before the probe await", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-service-generation-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "captured-recovery" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "late.ts");
+			registerEdit(env, "captured-recovery", cacheManager, file);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 2000);
+			const successorRecover = vi.fn(async () => true);
+			recoverUnattributedAnswer.mockResolvedValue(false);
+			readCachedDiagnosticsForServers.mockImplementationOnce(async () => {
+				await installLspServiceDouble({
+					readCachedDiagnosticsForServers: async () => new Map(),
+					recoverUnattributedAnswer: successorRecover,
+				});
+				return new Map([
+					[
+						"opengrep",
+						{ diags: [], answerRecoveryOwed: true, unattributed: true },
+					],
+				]);
+			});
+			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
+			expect(successorRecover).not.toHaveBeenCalled();
+			expect(recoverUnattributedAnswer).toHaveBeenCalledTimes(1);
+			expect(lateAuxRecord()?.metadata?.recovered).toBe(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("delivers findings an auxiliary published after its grace window expired", async () => {
 		const env = setupTestEnvironment("pi-lens-late-aux-deliver-") as any;
 		try {

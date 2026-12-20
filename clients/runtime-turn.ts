@@ -6638,6 +6638,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							recoveryReadStamp !== undefined
 						) {
 							const recovery = await recoverLateAnswer({
+								service,
 								filePath: lateAuxPath,
 								serverId: pair.serverId,
 								content: recoveryContent,

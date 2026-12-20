@@ -1660,7 +1660,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"read, the same double-count the secrets lane's entry below avoids.",
 		owner: "#3274",
 	},
-	"clients/runtime-turn.ts#handleTurnEnd:43ee684b~99deaba7": {
+	"clients/runtime-turn.ts#handleTurnEnd:43ee684b~58f62e62": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
