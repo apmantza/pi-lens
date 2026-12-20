@@ -62,6 +62,7 @@ import {
 	renderWidget,
 } from "../../../clients/widget-state.js";
 import { analyzeFile } from "../../../clients/mcp/analyze.js";
+import { invalidateProjectIgnoreMatcherForPath } from "../../../clients/file-utils.js";
 import { verdictUncheckedReason } from "../../../clients/dispatch/types.js";
 import { createLensDiagnosticMarkTool } from "../../../tools/lens-diagnostic-mark.js";
 import { createCaseAliasFixture, pinFixtureHome } from "../test-utils.js";
@@ -310,6 +311,66 @@ describe("analyzeFile", () => {
 			expect(result.counts.diagnostics).toBe(0);
 			expect(result.verdict).toEqual(verdict);
 		}
+	});
+
+	it("keeps a file's stored record when newly ignored, matching pi", async () => {
+		vi.mocked(dispatchForFile).mockResolvedValue({
+			...emptyResult,
+			diagnostics: [blockingDiagnostic],
+			blockers: [blockingDiagnostic],
+			hasBlockers: true,
+		});
+		await analyzeFile(tsFile, tmpDir);
+		expect(getFileDiagnosticSummaries()).toEqual([
+			expect.objectContaining({
+				filePath: tsFile,
+				blocking: 1,
+			}),
+		]);
+		vi.mocked(dispatchForFile).mockClear();
+
+		fs.writeFileSync(path.join(tmpDir, ".gitignore"), "app.ts\n");
+		invalidateProjectIgnoreMatcherForPath(path.join(tmpDir, ".gitignore"));
+		const result = await analyzeFile(tsFile, tmpDir);
+
+		expect(result.ignored).toMatchObject({
+			reason: "ignored by project ignore config",
+		});
+		expect(vi.mocked(dispatchForFile)).not.toHaveBeenCalled();
+		expect(getFileDiagnosticSummaries()).toEqual([
+			expect.objectContaining({ filePath: tsFile, blocking: 1 }),
+		]);
+	});
+
+	it("records an in-flight analysis when ignore changes, matching pi", async () => {
+		let releaseDispatch: (() => void) | undefined;
+		const dispatchStarted = new Promise<void>((resolve) => {
+			vi.mocked(dispatchForFile).mockImplementation(async () => {
+				resolve();
+				await new Promise<void>((release) => {
+					releaseDispatch = release;
+				});
+				return {
+					...emptyResult,
+					diagnostics: [blockingDiagnostic],
+					blockers: [blockingDiagnostic],
+					hasBlockers: true,
+				};
+			});
+		});
+		const inFlight = analyzeFile(tsFile, tmpDir);
+		await dispatchStarted;
+
+		fs.writeFileSync(
+			path.join(tmpDir, ".pi-lens.json"),
+			JSON.stringify({ ignore: ["app.ts"] }),
+		);
+		releaseDispatch?.();
+		await inFlight;
+
+		expect(getFileDiagnosticSummaries()).toEqual([
+			expect.objectContaining({ filePath: tsFile, blocking: 1 }),
+		]);
 	});
 
 	it("attaches the latency report appended during this dispatch", async () => {
@@ -904,6 +965,10 @@ describe("analyzeFile", () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 		const { home, restore } = pinFixtureHome("mcp-analyze-host-cwd");
 		try {
+			// The fixture home lives under the checkout's gitignored `.probe-home`;
+			// mark home itself as the project root so the #6401 ignore gate does
+			// not classify the fixture file under the checkout's `.gitignore`.
+			fs.mkdirSync(path.join(home, ".git"));
 			const homeFile = path.join(home, "app.ts");
 			fs.writeFileSync(homeFile, "export const a = 1;\n");
 			const result = await analyzeFile("app.ts", "~", {

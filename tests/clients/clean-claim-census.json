@@ -909,6 +909,7 @@
 	"mcp/analyze-cli.ts": {
 		"claim": {},
 		"finding": [
+			"`🔎 pi-lens: ${rel} — ignored: ${result.ignored.reason} (not analyzed)`",
 			"`🔎 pi-lens: ${rel} — ${result.counts.blockers} blocking, ${result.counts.warnings} warning(s), ${result.counts.advisories} advisory(ies)`",
 			"` ⚠ not checked: ${notChecked} (no findings is not a clean result)`",
 			"\"🔴\"",
