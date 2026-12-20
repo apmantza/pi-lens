@@ -84,7 +84,11 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 	},
 	drainPendingAuxiliaryCoverageAtSettle: {
 		file: "clients/late-answer-drain.ts",
-		why: "settlement consumes only the auxiliary population",
+		why: "settlement takes auxiliary pairs plus the settling session's own primary pairs",
+	},
+	keepSettledPrimaryPair: {
+		file: "clients/late-answer-drain.ts",
+		why: "settlement keeps a blocker answer's primary pair watermarked through the shared settle order",
 	},
 	drainPendingAuxCapEvictedCount: {
 		file: "clients/runtime-turn.ts",

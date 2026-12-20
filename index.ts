@@ -4279,6 +4279,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 							sessionId,
 							signal,
 							isCurrent: () => fence.isCurrent(),
+							runtime,
 							isDeliveryEnabled: () => lensEnabled && contextInjectionEnabled,
 						}),
 					{

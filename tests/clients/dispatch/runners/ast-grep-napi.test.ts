@@ -8,6 +8,7 @@ import {
 import { installLspServiceDouble } from "../../../support/lsp-service-seam.js";
 import { pinFixtureHome, setupTestEnvironment } from "../../test-utils.js";
 import { plantGateConfig } from "../../../support/gate-config-fixtures.js";
+import { RuntimeCoordinator } from "../../../../clients/runtime-coordinator.js";
 
 const { mockAuxiliaryLspPublished, fsSyncOverrides } = vi.hoisted(() => ({
 	mockAuxiliaryLspPublished: vi.fn().mockResolvedValue(false),
@@ -604,6 +605,7 @@ describe("ast-grep-napi runner — aux-runner-findings-lost degradation (#2324 R
 				sessionId: "gate-b-settle-session",
 				signal: undefined,
 				isCurrent: () => true,
+				runtime: new RuntimeCoordinator(),
 			});
 			await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
 			expect(await settle).toBeUndefined();

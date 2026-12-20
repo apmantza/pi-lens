@@ -633,17 +633,39 @@ export function settleDrainedPendingPair(
 export function restoreSettledPendingPairs(
 	pairs: readonly PendingAuxCoverageEntry[],
 	nowMs: number = Date.now(),
-): number {
+): { restored: number; restoredPrimary: number } {
 	let restored = 0;
+	let restoredPrimary = 0;
 	for (const pair of pairs) {
 		const settled = settleDrainedPendingPair(pair, {
 			drainSessionId: undefined,
 			nowMs,
 		});
-		if (settled === "rearmed" || settled === "kept" || settled === "restored")
+		if (settled === "rearmed" || settled === "kept" || settled === "restored") {
 			restored += 1;
+			if (pair.role === "primary") restoredPrimary += 1;
+		}
 	}
-	return restored;
+	return { restored, restoredPrimary };
+}
+
+/**
+ * #6094: keep a settle-delivered primary pair watermarked with the publication
+ * that recorded its blocker, through the one post-drain settlement order
+ * (#6206), so a later clean publication releases the commit gate through the
+ * absorb. Named here so settlement never writes the store itself.
+ */
+export function keepSettledPrimaryPair(
+	pair: PendingAuxCoverageEntry,
+	deliveredBlockerAtMs: number,
+	drainSessionId: string | undefined,
+	nowMs: number = Date.now(),
+): DrainedPairSettlement {
+	return settleDrainedPendingPair(pair, {
+		drainSessionId,
+		deliveredBlockerAtMs,
+		nowMs,
+	});
 }
 
 /**
@@ -658,10 +680,19 @@ export function drainPendingAuxiliaryCoverage(): PendingAuxCoverageEntry[] {
 	return drained;
 }
 
-/** Settlement takes only auxiliary pairs; primary pair ownership stays with turn end. */
-export function drainPendingAuxiliaryCoverageAtSettle(): PendingAuxCoverageEntry[] {
+/**
+ * Settlement takes auxiliary pairs (unchanged) plus the settling session's
+ * own primary pairs (a session-less primary mark reads as the settling
+ * session's); a foreign session's primary pair stays for its owner (#6094).
+ */
+export function drainPendingAuxiliaryCoverageAtSettle(
+	sessionId?: string,
+): PendingAuxCoverageEntry[] {
 	const drained = [...pending.values()].filter(
-		(pair) => pair.role !== "primary",
+		(pair) =>
+			pair.role !== "primary" ||
+			pair.sessionId === undefined ||
+			pair.sessionId === sessionId,
 	);
 	for (const pair of drained)
 		pending.delete(pairKey(pair.filePath, pair.serverId, pair.sessionId));

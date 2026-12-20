@@ -10,8 +10,14 @@ import {
 	drainPendingAuxiliaryCoverageAtSettle,
 	hasNewerLatePublication,
 	isAuxBacklogPublished,
+	keepSettledPrimaryPair,
 	restoreSettledPendingPairs,
 } from "./lsp/pending-aux-coverage.js";
+import {
+	latePrimaryAnswerUnsettled,
+	reconcileLatePrimaryAnswer,
+} from "./deferred-runner-blockers.js";
+import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 
 import * as fs from "node:fs";
 import { bounded, untilAborted } from "./deadline-utils.js";
@@ -189,6 +195,8 @@ async function settlePollDelay(
 interface SettledLateProbeEntry {
 	diags: LSPDiagnostic[];
 	publishedAt?: number;
+	progressActive?: boolean;
+	publishPending?: boolean;
 	answerRecoveryOwed: boolean;
 	unattributed?: boolean;
 }
@@ -199,6 +207,8 @@ export async function collectSettledLateAnswers(args: {
 	sessionId: string;
 	signal: AbortSignal | undefined;
 	isCurrent: () => boolean;
+	/** The live coordinator whose blocker ledger a primary answer reconciles. */
+	runtime: RuntimeCoordinator;
 	/** The live delivery switches; a toggle off during the wait stops probing and delivery, and records the interrupt once per session. */
 	isDeliveryEnabled?: () => boolean;
 }): Promise<string | undefined> {
@@ -206,23 +216,34 @@ export async function collectSettledLateAnswers(args: {
 	const deadline = started + LATE_AUX_SETTLE_BOUND_MS;
 	const deliveryEnabled = () => args.isDeliveryEnabled?.() !== false;
 	if (!deliveryEnabled()) return undefined;
-	let waiting = drainPendingAuxiliaryCoverageAtSettle();
+	let waiting = drainPendingAuxiliaryCoverageAtSettle(args.sessionId);
 	const parts: string[] = [];
+	let auxParts = 0;
+	let deliveredPrimaryParts = 0;
+	let auxGaps = 0;
+	let primaryGaps = 0;
 	const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
 	if (waiting.length === 0) return undefined;
 	// A pair leaves the store only when its answer is delivered or settled
 	// clean: every exit that delivers nothing puts the pairs still in hand back
 	// through the store owner's bounded settle order, keeping a newer producer
 	// mark by object identity (#6420 C3.1).
-	const restorePending = (pairs: readonly PendingAuxCoverageEntry[]): number =>
+	const restorePending = (
+		pairs: readonly PendingAuxCoverageEntry[],
+	): { restored: number; restoredPrimary: number } =>
 		restoreSettledPendingPairs(pairs);
 	const emitCoverageGaps = (
 		pairs: readonly PendingAuxCoverageEntry[],
 	): void => {
 		for (const pair of pairs) {
-			const reason = lastUnattributed.get(pair)
-				? "late-auxiliary-unattributed-publication-at-settle-bound"
-				: "late-auxiliary-no-current-answer-at-settle-bound";
+			const isPrimaryPair = pair.role === "primary";
+			const reason = isPrimaryPair
+				? "late-primary-answer-never-published-at-settle-bound"
+				: lastUnattributed.get(pair)
+					? "late-auxiliary-unattributed-publication-at-settle-bound"
+					: "late-auxiliary-no-current-answer-at-settle-bound";
+			if (isPrimaryPair) primaryGaps += 1;
+			else auxGaps += 1;
 			emitBounded(
 				"lsp_scanner_coverage_gap",
 				`settle:${pair.serverId}:${args.sessionId}`,
@@ -230,7 +251,7 @@ export async function collectSettledLateAnswers(args: {
 					filePath: pair.filePath,
 					durationMs: 0,
 					metadata: {
-						source: "late-auxiliary",
+						source: isPrimaryPair ? "late-primary" : "late-auxiliary",
 						serverIds: [pair.serverId],
 						reason,
 					},
@@ -246,7 +267,7 @@ export async function collectSettledLateAnswers(args: {
 	const stoppedForDelivery = (
 		pendingPairs: readonly PendingAuxCoverageEntry[],
 	): undefined => {
-		const restoredPairs = restorePending(pendingPairs);
+		const restored = restorePending(pendingPairs);
 		if (
 			claimPhaseOncePerSession(
 				"late_auxiliary_settle:delivery-disabled",
@@ -261,7 +282,8 @@ export async function collectSettledLateAnswers(args: {
 				durationMs: Math.max(0, Date.now() - started),
 				metadata: {
 					outcome: "delivery-disabled",
-					restoredPairs,
+					restoredPairs: restored.restored - restored.restoredPrimary,
+					restoredPrimaryPairs: restored.restoredPrimary,
 				},
 			});
 		}
@@ -341,7 +363,12 @@ export async function collectSettledLateAnswers(args: {
 				next.push(pair);
 				continue;
 			}
-			if (!entry || lateAuxAnswerPending(pair, entry.publishedAt)) {
+			if (
+				!entry ||
+				entry.publishedAt === undefined ||
+				lateAuxAnswerPending(pair, entry.publishedAt) ||
+				(pair.role === "primary" && latePrimaryAnswerUnsettled(pair, entry))
+			) {
 				next.push(pair);
 				continue;
 			}
@@ -355,7 +382,35 @@ export async function collectSettledLateAnswers(args: {
 				next.push(pair);
 				continue;
 			}
-			if (answer.kept.length > 0) {
+			const isPrimaryPair = pair.role === "primary";
+			if (isPrimaryPair) {
+				const kept = answer.kind === "answered" ? answer.kept : [];
+				const bytes =
+					answer.kind === "answered"
+						? answer.content !== undefined
+							? Buffer.from(answer.content)
+							: undefined
+						: (() => {
+								const latest = readContent();
+								return latest !== undefined ? Buffer.from(latest) : undefined;
+							})();
+				reconcileLatePrimaryAnswer(
+					args.runtime,
+					pair.filePath,
+					pair.serverId,
+					kept,
+					pair.markedAtMs,
+					bytes,
+					pair.sessionId ?? args.sessionId,
+				);
+			}
+			const deliveredBlockerAtMs =
+				isPrimaryPair &&
+				answer.kind === "answered" &&
+				answer.kept.some((f) => f.semantic === "blocking")
+					? entry.publishedAt
+					: undefined;
+			if (answer.kind === "answered" && answer.kept.length > 0) {
 				const displayPath = toDisplayPath(
 					toRunnerDisplayPath(args.cwd, pair.filePath),
 				);
@@ -363,9 +418,20 @@ export async function collectSettledLateAnswers(args: {
 					answer.suppressed > 0
 						? `; suppressed by disposition: ${answer.suppressed} finding(s)`
 						: "";
-				parts.push(
-					`🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${note}):\n${answer.kept.map((f) => `  ${displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`).join("\n")}`,
-				);
+				if (isPrimaryPair) {
+					parts.push(
+						`🕐 Late primary diagnostics (${pair.serverId} answered after its touch verdict${note}):\n${answer.kept.map((f) => `  ${displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`).join("\n")}`,
+					);
+					deliveredPrimaryParts += 1;
+				} else {
+					parts.push(
+						`🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${note}):\n${answer.kept.map((f) => `  ${displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`).join("\n")}`,
+					);
+					auxParts += 1;
+				}
+			}
+			if (isPrimaryPair && deliveredBlockerAtMs !== undefined) {
+				keepSettledPrimaryPair(pair, deliveredBlockerAtMs, args.sessionId);
 			}
 		}
 		waiting = next;
@@ -385,21 +451,28 @@ export async function collectSettledLateAnswers(args: {
 	if (!args.isCurrent()) return undefined;
 	if (args.signal?.aborted) return stoppedForAbort(waiting);
 	emitCoverageGaps(waiting);
-	restorePending(waiting);
+	const restored = restorePending(waiting);
 	logLatency({
 		type: "phase",
 		toolName: "agent_before_settle",
 		phase: "late_auxiliary_settle",
 		filePath: args.cwd,
 		durationMs: Date.now() - started,
-		metadata: { deliveredParts: parts.length, gaps: waiting.length },
+		metadata: {
+			deliveredParts: auxParts,
+			gaps: auxGaps,
+			deliveredPrimaryParts,
+			restoredPrimaryPairs: restored.restoredPrimary,
+			primaryGaps,
+		},
 	});
 	if (parts.length === 0) return undefined;
 	let text = parts.join("\n\n");
-	if (waiting.length > 0) {
-		const servers = [...new Set(waiting.map((pair) => pair.serverId))].join(
-			", ",
-		);
+	const remainingAux = waiting.filter((pair) => pair.role !== "primary");
+	if (remainingAux.length > 0) {
+		const servers = [
+			...new Set(remainingAux.map((pair) => pair.serverId)),
+		].join(", ");
 		text += `\n\nAuxiliary coverage remains incomplete: ${servers}. No current answer arrived before the final wait ended.`;
 	}
 	return text;
