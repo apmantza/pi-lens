@@ -1,0 +1,76 @@
+#6405 B15: two session-registry child-publication configs.
+Command: java -Djava.io.tmpdir=$TMPDIR/model-N -XX:+UseParallelGC -cp .cache/tla2tools.jar tlc2.TLC -workers 1 -metadir $TMPDIR/model-N -config <config> ChildPublication.tla
+Temurin JRE 21.0.5+11; TLC jar 1.7.4; one timed sample per config.
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 102 and seed 8622278382504965394 with 1 worker on 32 cores with 27305MB heap and 64MB offheap memory [pid: 818123] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.5 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxvjtyfm-215/formal/session-registry/ChildPublication.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/fix-6405-r10-tmp/measured-model-0/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module ChildPublication
+Starting... (2026-12-20 10:15:33)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 10:15:33.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 5.4E-16
+199 states generated, 99 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 11.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-12-20 10:15:33)
+
+ok   formal/session-registry/ChildPublication.cfg: expected pass, got pass (1.0s, 99 distinct states)
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 130 and seed -8226075910013270731 with 1 worker on 32 cores with 27305MB heap and 64MB offheap memory [pid: 818536] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.5 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/akis/.plegma/work/sub-mxvjtyfm-215/formal/session-registry/ChildPublication.tla
+Parsing file /home/akis/.local/share/pi-lens-orchestrator/tmp/fix-6405-r10-tmp/measured-model-1/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module ChildPublication
+Starting... (2026-12-20 10:15:34)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 10:15:34.
+Error: Invariant NoForeignChild is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ pending = {}
+/\ host = TRUE
+/\ gen = 1
+/\ row = 0
+/\ queued = {}
+
+State 2: <Intake line 14, col 15 to line 17, col 45 of module ChildPublication>
+/\ pending = {[generation |-> 1, kind |-> "lsp"]}
+/\ host = TRUE
+/\ gen = 1
+/\ row = 0
+/\ queued = {[generation |-> 1, kind |-> "lsp"]}
+
+State 3: <End line 18, col 8 to line 19, col 39 of module ChildPublication>
+/\ pending = {[generation |-> 1, kind |-> "lsp"]}
+/\ host = FALSE
+/\ gen = 2
+/\ row = 0
+/\ queued = {[generation |-> 1, kind |-> "lsp"]}
+
+State 4: <Register line 20, col 13 to line 21, col 54 of module ChildPublication>
+/\ pending = {[generation |-> 1, kind |-> "lsp"]}
+/\ host = TRUE
+/\ gen = 2
+/\ row = 0
+/\ queued = {[generation |-> 1, kind |-> "lsp"]}
+
+State 5: <PublishIf line 33, col 19 to line 33, col 53 of module ChildPublication>
+/\ pending = {}
+/\ host = TRUE
+/\ gen = 2
+/\ row = 1
+/\ queued = {[generation |-> 1, kind |-> "lsp"]}
+
+29 states generated, 23 distinct states found, 9 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-12-20 10:15:34)
+
+ok   formal/session-registry/ChildPublicationMissingOnly.cfg: expected violated NoForeignChild, got violated NoForeignChild (1.0s, 23 distinct states)
