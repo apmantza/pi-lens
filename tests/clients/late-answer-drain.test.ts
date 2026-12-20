@@ -20,6 +20,7 @@ import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
 import {
 	flushLatencyLog,
 	getLatencyLogPath,
+	resetOncePerSessionPhases,
 } from "../../clients/latency-logger.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 
@@ -28,6 +29,7 @@ beforeEach(() => {
 	resetPendingAuxiliaryCoverage();
 	resetBoundedTelemetry();
 	resetDegradationLedger();
+	resetOncePerSessionPhases();
 });
 afterEach(() => {
 	vi.useRealTimers();
@@ -59,6 +61,18 @@ async function gaps() {
 			r.phase === "lsp_scanner_coverage_gap" &&
 			String((r.metadata as any)?.identity).startsWith("settle:"),
 	);
+}
+
+/** Every settle row, optionally only the delivery-disabled interrupt rows. */
+async function settleRows(outcome?: "delivery-disabled") {
+	await flushLatencyLog();
+	const read = readNdjsonRows(getLatencyLogPath());
+	expect(read.skipped).toBe(0);
+	return read.rows.filter((r) => {
+		if (r.phase !== "late_auxiliary_settle") return false;
+		const metadata = r.metadata as Record<string, unknown> | undefined;
+		return outcome === undefined ? true : metadata?.outcome === outcome;
+	});
 }
 
 describe("settlement late-answer drain", () => {
@@ -327,6 +341,85 @@ describe("settlement late-answer drain", () => {
 		expect(content).toContain("suppressed by disposition: 1 finding(s)");
 	});
 
+	it("a delivery switch off during the settle wait records one delivery-disabled row", async () => {
+		const args = fixture();
+		let enabled = true;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				enabled = false;
+				return new Map([
+					["opengrep", { diags: [], answerRecoveryOwed: false }],
+				]);
+			},
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		const before = (await settleRows()).length;
+		expect(
+			await collectSettledLateAnswers({
+				...args,
+				isDeliveryEnabled: () => enabled,
+			}),
+		).toBeUndefined();
+		const rows = (await settleRows()).slice(before);
+		expect(rows).toHaveLength(1);
+		expect((rows[0]!.metadata as any).outcome).toBe("delivery-disabled");
+		expect((rows[0]!.metadata as any).droppedPairs).toBe(1);
+	});
+	it("a second delivery-disabled settle in the same session adds no second row", async () => {
+		const args = fixture();
+		let calls = 0;
+		let enabled = true;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				calls += 1;
+				if (calls <= 2) {
+					enabled = false;
+					return new Map([
+						["opengrep", { diags: [], answerRecoveryOwed: false }],
+					]);
+				}
+				return new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							answerRecoveryOwed: false,
+							publishedAt: Date.now(),
+						},
+					],
+				]);
+			},
+		});
+		const before = (await settleRows()).length;
+		for (let round = 0; round < 2; round++) {
+			enabled = true;
+			markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+			expect(
+				await collectSettledLateAnswers({
+					...args,
+					isDeliveryEnabled: () => enabled,
+				}),
+			).toBeUndefined();
+		}
+		expect(
+			(await settleRows())
+				.slice(before)
+				.filter((r) => (r.metadata as any).outcome === "delivery-disabled"),
+		).toHaveLength(1);
+		// The claim is event-scoped: an uninterrupted settle after the interrupt
+		// still records its normal row shape.
+		enabled = true;
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		await collectSettledLateAnswers({
+			...args,
+			isDeliveryEnabled: () => enabled,
+		});
+		const rows = (await settleRows()).slice(before);
+		expect(rows).toHaveLength(2);
+		expect((rows[0]!.metadata as any).outcome).toBe("delivery-disabled");
+		expect((rows[1]!.metadata as any).outcome).toBeUndefined();
+		expect((rows[1]!.metadata as any).gaps).toBe(0);
+	});
 	it("discloses incomplete coverage in the one entry when another server is still pending", async () => {
 		const args = fixture();
 		vi.useFakeTimers();

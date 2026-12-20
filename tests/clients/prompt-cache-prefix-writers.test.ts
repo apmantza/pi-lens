@@ -191,6 +191,18 @@ function usageRows(
 	});
 }
 
+/** The delivery-disabled settlement interrupt rows the sink carries. */
+function disabledSettleRows(
+	rows: ReadonlyArray<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+	return rows.filter(
+		(row) =>
+			row.phase === "late_auxiliary_settle" &&
+			(row.metadata as Record<string, unknown> | undefined)?.outcome ===
+				"delivery-disabled",
+	);
+}
+
 /** A fresh project directory for one case, under this file's one fixture. */
 function projectDir(segment: string): string {
 	return `${fixture.root}/${segment}/proj`;
@@ -607,6 +619,7 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 				},
 			});
 			try {
+				const before = disabledSettleRows(await inProcessLatencyRows()).length;
 				const prompt = handle.prompt("finish the task");
 				await settleProbeEntered;
 				// The host's command path: interactive submit calls session.prompt
@@ -632,6 +645,15 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 							e.customType === "late-auxiliary-findings",
 					);
 				expect(entries).toHaveLength(0);
+				// The interrupt is recorded once: one late_auxiliary_settle row with
+				// the delivery-disabled outcome and the drained pair count.
+				const settleRecords = disabledSettleRows(
+					await inProcessLatencyRows(),
+				).slice(before);
+				expect(settleRecords).toHaveLength(1);
+				expect(
+					(settleRecords[0]!.metadata as Record<string, unknown>).droppedPairs,
+				).toBe(1);
 			} finally {
 				resetPendingAuxiliaryCoverage();
 			}

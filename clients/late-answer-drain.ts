@@ -16,7 +16,7 @@ import * as fs from "node:fs";
 import { bounded, untilAborted } from "./deadline-utils.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { getLSPService } from "./lsp/capabilities.js";
-import { logLatency } from "./latency-logger.js";
+import { claimPhaseOncePerSession, logLatency } from "./latency-logger.js";
 import { toDisplayPath } from "./path-utils.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
@@ -198,7 +198,7 @@ export async function collectSettledLateAnswers(args: {
 	sessionId: string;
 	signal: AbortSignal | undefined;
 	isCurrent: () => boolean;
-	/** The live delivery switches; a toggle off during the wait stops probing and delivery. */
+	/** The live delivery switches; a toggle off during the wait stops probing and delivery, and records the interrupt once per session. */
 	isDeliveryEnabled?: () => boolean;
 }): Promise<string | undefined> {
 	const started = Date.now();
@@ -209,13 +209,38 @@ export async function collectSettledLateAnswers(args: {
 	const parts: string[] = [];
 	const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
 	if (waiting.length === 0) return undefined;
+	// Every pair the drain took ownership of: a switch off mid-drain drops them
+	// all — none delivers and none reaches a coverage-gap record (#6420 C4.1).
+	// One record per session says the settlement was interrupted, not empty.
+	const drainedPairs = waiting.length;
+	const stoppedForDelivery = (): undefined => {
+		if (
+			claimPhaseOncePerSession(
+				"late_auxiliary_settle:delivery-disabled",
+				args.sessionId,
+			)
+		) {
+			logLatency({
+				type: "phase",
+				toolName: "agent_before_settle",
+				phase: "late_auxiliary_settle",
+				filePath: args.cwd,
+				durationMs: Math.max(0, Date.now() - started),
+				metadata: {
+					outcome: "delivery-disabled",
+					droppedPairs: drainedPairs,
+				},
+			});
+		}
+		return undefined;
+	};
 	const service = getLSPService();
 	while (waiting.length > 0) {
-		if (!deliveryEnabled()) return undefined;
+		if (!deliveryEnabled()) return stoppedForDelivery();
 		const next: PendingAuxCoverageEntry[] = [];
 		// One LSP service owns these reads and recovery sends; preserve their order.
 		for (const [index, pair] of waiting.entries()) {
-			if (!deliveryEnabled()) return undefined;
+			if (!deliveryEnabled()) return stoppedForDelivery();
 			if (Date.now() >= deadline) {
 				next.push(...waiting.slice(index));
 				break;
@@ -237,7 +262,7 @@ export async function collectSettledLateAnswers(args: {
 			} catch {
 				// none: the failed probe retains the pair for the bound coverage-gap record.
 			}
-			if (!deliveryEnabled()) return undefined;
+			if (!deliveryEnabled()) return stoppedForDelivery();
 			if (!args.isCurrent() || args.signal?.aborted) return undefined;
 			const entry = probe?.get(pair.serverId);
 			lastUnattributed.set(pair, entry?.unattributed === true);
@@ -264,7 +289,7 @@ export async function collectSettledLateAnswers(args: {
 						hook: "agent_before_settle",
 					});
 				}
-				if (!deliveryEnabled()) return undefined;
+				if (!deliveryEnabled()) return stoppedForDelivery();
 				next.push(pair);
 				continue;
 			}
@@ -296,7 +321,7 @@ export async function collectSettledLateAnswers(args: {
 			}
 		}
 		waiting = next;
-		if (!deliveryEnabled()) return undefined;
+		if (!deliveryEnabled()) return stoppedForDelivery();
 		if (waiting.length === 0 || Date.now() >= deadline) break;
 		const slept = await settlePollDelay(
 			Math.min(250, deadline - Date.now()),
@@ -305,7 +330,7 @@ export async function collectSettledLateAnswers(args: {
 		// none: cancellation of the poll is the normal aborted-run transition.
 		if (!slept) return undefined;
 	}
-	if (!deliveryEnabled()) return undefined;
+	if (!deliveryEnabled()) return stoppedForDelivery();
 	if (!args.isCurrent() || args.signal?.aborted) return undefined;
 	for (const pair of waiting) {
 		const reason = lastUnattributed.get(pair)
