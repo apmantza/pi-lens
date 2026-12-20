@@ -27,7 +27,11 @@ import {
 	logAvailabilityDecision,
 	startHostStallSampler,
 } from "./dispatch/runners/utils/availability-policy.js";
-import { safeSpawnAsync, trustScopedEnvironment } from "./safe-spawn.js";
+import {
+	resolveWindowsCommandAdmitted,
+	safeSpawnAsync,
+	trustScopedEnvironment,
+} from "./safe-spawn.js";
 import { probeToolAsync } from "./tool-probe.js";
 import { createAvailabilityProbeFlight } from "./availability-probe-flight.js";
 import {
@@ -198,10 +202,48 @@ async function probeAvailability(
 	latch: AvailabilityLatch,
 ): Promise<boolean> {
 	const startedAt = Date.now();
-	const finder = onWindows() ? "where" : "which";
 	const sampler = startHostStallSampler();
-	let result: Awaited<ReturnType<typeof safeSpawnAsync>>;
+	let result: Awaited<ReturnType<typeof safeSpawnAsync>> | undefined;
 	let hostStallMs: number;
+	if (onWindows()) {
+		let resolved: ReturnType<typeof resolveWindowsCommandAdmitted>;
+		try {
+			resolved = resolveWindowsCommandAdmitted(pm, undefined, env);
+		} finally {
+			hostStallMs = sampler.stop();
+		}
+		const elapsedMs = Date.now() - startedAt;
+		if (resolved) {
+			latch.noteAvailable();
+			logAvailabilityDecision({
+				tool: pm,
+				verdict: "available",
+				outcome: "success",
+				cause: "ok",
+				elapsedMs,
+				latched: true,
+				hostStallMs,
+				budgetMs: PROBE_TIMEOUT_MS,
+				classifiedBy: "probe",
+			});
+			return true;
+		}
+		const retryAfterMs = latch.noteUnavailable("missing", "not-found");
+		logAvailabilityDecision({
+			tool: pm,
+			verdict: "unavailable",
+			outcome: "missing",
+			cause: "not-found",
+			elapsedMs,
+			latched: true,
+			hostStallMs,
+			...(retryAfterMs > 0 && { retryAfterMs }),
+			budgetMs: PROBE_TIMEOUT_MS,
+			classifiedBy: "probe",
+		});
+		return false;
+	}
+	const finder = "which";
 	try {
 		result = await probeToolAsync(finder, [pm], {
 			timeout: PROBE_TIMEOUT_MS,

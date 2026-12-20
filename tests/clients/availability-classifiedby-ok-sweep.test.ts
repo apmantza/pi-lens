@@ -58,7 +58,9 @@ describe("availability_decision classifiedBy sweep (#2131)", () => {
 			// delegates to the checker, whose `cause: "ok"` site already counts.
 			// #5410: 19 -> 18 — jvm-runtime's own `runJavaProbe` held one stamped
 			// `cause: "ok"` site; java now asks the registry checker.
-			expect(OK_SITES.length).toBe(18);
+			// #6358 slice 6: 18 -> 19 — the Windows in-process manager probe
+			// stamps classifiedBy:"probe" on its own cause:"ok" site.
+			expect(OK_SITES.length).toBe(19);
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);

@@ -1615,6 +1615,22 @@ export function resolveWindowsCommandForEnvironment(
 	return resolved;
 }
 
+/**
+ * Trust-admitted Windows PATH + PATHEXT lookup for a caller that needs the
+ * resolved executable without spawning one (a package-manager presence probe).
+ * The admission runs through the same `admitSpawn` seam the spawn path uses,
+ * so an untrusted project entry is refused and recorded identically.
+ */
+export function resolveWindowsCommandAdmitted(
+	command: string,
+	cwd: string | undefined,
+	env: NodeJS.ProcessEnv,
+): ResolvedWindowsCommand | null {
+	const admission = admitSpawn(command, cwd, env);
+	if (!admission.admitted) return null;
+	return resolveWindowsCommandForEnvironment(command, cwd, admission.env);
+}
+
 /** Cached `where`-equivalent for the effective child environment. */
 function resolveWindowsCommand(
 	command: string,
