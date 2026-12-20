@@ -2517,6 +2517,14 @@ export type DegradationKind =
 	 * Subject is the command label; the reason names the stream and the error.
 	 */
 	| "spawn-output-handler-fault"
+	/**
+	 * `spawn-usage-unsampled`: #6358: optional spawn-bracket usage sampling
+	 * produced no CPU/RSS sample for a child (it exited before the first lazy
+	 * tick, sampling was disabled, or the tick was unavailable). Subject is the
+	 * reason; counted so one retained row per reason shows how many spawns went
+	 * unsampled without one durable row per spawn.
+	 */
+	| "spawn-usage-unsampled"
 	/** `staged-delta-degraded`: #5553: the commit gate could not read the staged delta (a command it cannot replay, a git read that failed or was cut, an unreadable file, a lane that gave no answer, a throw or the bound) and refused the commit. Subject is the reason; once per reason per session. */
 	| "staged-delta-degraded"
 	/** `startup-analyzer-disabled`: A configured analyzer was deliberately skipped for this session. */

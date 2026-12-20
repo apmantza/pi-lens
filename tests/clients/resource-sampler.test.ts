@@ -511,13 +511,16 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 		}
 	});
 
-	it("does not count a baseline-only Linux tick as a CPU sample (#6358 review)", async () => {
+	it("keeps a baseline-only Linux tick's RSS sample without a CPU rate (#6358 review)", async () => {
 		vi.useFakeTimers();
 		try {
 			vi.setSystemTime(0);
 			const sampler = startSpawnUsageSampler(111, 100, 60_000);
 			await vi.advanceTimersByTimeAsync(100);
-			expect(sampler.stop()).toEqual({ sampleCount: 0, reason: "unavailable" });
+			const summary = sampler.stop();
+			expect(summary).toMatchObject({ sampleCount: 1, peakRssBytes: 8192 });
+			expect(summary).not.toHaveProperty("avgCpuPercent");
+			expect(summary).not.toHaveProperty("peakCpuPercent");
 		} finally {
 			vi.useRealTimers();
 		}
@@ -968,7 +971,7 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 			await vi.advanceTimersByTimeAsync(750);
 			expect(spawn).toHaveBeenCalledTimes(2);
 			expect(sampler.stop()).toMatchObject({
-				sampleCount: 1,
+				sampleCount: 2,
 				peakRssBytes: 400,
 			});
 		} finally {

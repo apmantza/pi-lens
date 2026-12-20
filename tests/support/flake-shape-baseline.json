@@ -108,7 +108,7 @@
     "clients/safe-spawn-group-ledger-5985.test.ts": 6,
     "clients/safe-spawn-input.test.ts": 4,
     "clients/safe-spawn-kill-ownership.test.ts": 1,
-    "clients/safe-spawn-resource-usage.test.ts": 10,
+    "clients/safe-spawn-resource-usage.test.ts": 8,
     "clients/safe-spawn-timeout-teardown.test.ts": 3,
     "clients/safe-spawn-windows-command.test.ts": 13,
     "clients/scanner-linked-worktree-exclusion.test.ts": 1,

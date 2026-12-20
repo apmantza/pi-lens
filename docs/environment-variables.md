@@ -9,8 +9,8 @@ The variables read on each use (`PI_LENS_CASCADE_SETTLE_WAIT_MS`, `PI_LENS_LSP_D
 `PI_LENS_GRAPH_CHECKPOINT_MIN_INTERVAL_MS`, `PI_LENS_WORD_INDEX_PERSIST_DEBOUNCE_MS`,
 `PI_LENS_TOOL_REFRESH_INTERVAL_MS`, `PI_LENS_TOOL_REFRESH_RETRY_MS`,
 `PI_LENS_TOOL_REFRESH_MAX_PER_SESSION`, `PI_LENS_TOOL_REFRESH_DELAY_MS`,
-`PI_LENS_INSTALL_TIMEOUT_MS`, `PI_LENS_REVIEW_GRAPH_MAX_FILES` and
-`PI_LENS_WARMUP_DELAY_MS` (read when the warmup is scheduled: once per process,
+`PI_LENS_INSTALL_TIMEOUT_MS`, `PI_LENS_REVIEW_GRAPH_MAX_FILES`,
+`PI_LENS_SPAWN_USAGE` and `PI_LENS_WARMUP_DELAY_MS` (read when the warmup is scheduled: once per process,
 unless a warmup fails) also apply a value a host sets on `process.env`
 after start.
 

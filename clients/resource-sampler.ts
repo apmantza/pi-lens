@@ -516,6 +516,7 @@ export async function sampleProcesses(
  */
 export class UsageAccumulator {
 	private sampleCount = 0;
+	private cpuSampleCount = 0;
 	private cpuSum = 0;
 	private rssSum = 0;
 	private cpuPeak = 0;
@@ -523,28 +524,30 @@ export class UsageAccumulator {
 
 	addSample(usage: ProcessUsage): void {
 		this.sampleCount++;
-		this.cpuSum += usage.cpuPercent;
 		this.rssSum += usage.rssBytes;
-		if (usage.cpuPercent > this.cpuPeak) this.cpuPeak = usage.cpuPercent;
 		if (usage.rssBytes > this.rssPeak) this.rssPeak = usage.rssBytes;
+		// A baseline-only observation has no CPU rate yet; keep its RSS sample
+		// but leave CPU out of the summary instead of fabricating zero (#6358).
+		if (usage.cpuBaseline) return;
+		this.cpuSampleCount++;
+		this.cpuSum += usage.cpuPercent;
+		if (usage.cpuPercent > this.cpuPeak) this.cpuPeak = usage.cpuPercent;
 	}
 
 	get count(): number {
 		return this.sampleCount;
 	}
 
-	summarize(): {
-		sampleCount: number;
-		avgCpuPercent: number;
-		peakCpuPercent: number;
-		avgRssBytes: number;
-		peakRssBytes: number;
-	} | null {
+	summarize(): SpawnUsageSummary | null {
 		if (this.sampleCount === 0) return null;
 		return {
 			sampleCount: this.sampleCount,
-			avgCpuPercent: this.cpuSum / this.sampleCount,
-			peakCpuPercent: this.cpuPeak,
+			...(this.cpuSampleCount > 0
+				? {
+						avgCpuPercent: this.cpuSum / this.cpuSampleCount,
+						peakCpuPercent: this.cpuPeak,
+					}
+				: {}),
 			avgRssBytes: this.rssSum / this.sampleCount,
 			peakRssBytes: this.rssPeak,
 		};
@@ -553,8 +556,8 @@ export class UsageAccumulator {
 
 export interface SpawnUsageSummary {
 	sampleCount: number;
-	avgCpuPercent: number;
-	peakCpuPercent: number;
+	avgCpuPercent?: number;
+	peakCpuPercent?: number;
 	avgRssBytes: number;
 	peakRssBytes: number;
 }
@@ -779,9 +782,13 @@ export function startSpawnUsageSampler(
 					measuredCpu = true;
 				}
 			}
-			// A baseline-only tick has no CPU rate; do not count it as a sample.
-			if (!measuredCpu) return;
-			accumulator.addSample({ rssBytes, cpuPercent });
+			// Keep the first post-interval observation's RSS as a sample even
+			// when its CPU observation only seeded the baseline (#6358 review).
+			accumulator.addSample(
+				measuredCpu
+					? { rssBytes, cpuPercent }
+					: { rssBytes, cpuPercent: 0, cpuBaseline: true },
+			);
 		} catch {
 			// Best-effort: a failed poll tick just misses one sample.
 		}

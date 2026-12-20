@@ -103,8 +103,8 @@ registerBackgroundWriteDrain(
 
 export interface SpawnResourceUsage {
 	sampleCount: number;
-	avgCpuPercent: number;
-	peakCpuPercent: number;
+	avgCpuPercent?: number;
+	peakCpuPercent?: number;
 	avgRssBytes: number;
 	peakRssBytes: number;
 }
@@ -2904,25 +2904,37 @@ export async function safeSpawnAsync(
 			const summary = stopResourceUsage();
 			if (!summary) return undefined;
 			const sampled = summary.sampleCount > 0;
+			const elapsedMs = Date.now() - spawnStartedAt;
+			const reason = sampled
+				? undefined
+				: ((summary as { reason?: string }).reason ?? "unavailable");
 			try {
 				logLatency({
 					type: "phase",
 					phase: "spawn_resource_usage",
 					filePath: "",
-					durationMs: Date.now() - spawnStartedAt,
+					// durationMs is sampling work, not the child's lifetime (#5379).
+					durationMs: 0,
 					metadata: {
 						command: resourceLabel,
 						...(sampled
 							? summary
 							: {
 									sampleCount: 0,
-									reason:
-										(summary as { reason?: string }).reason ?? "unavailable",
+									reason,
 								}),
-						elapsedMs: Date.now() - spawnStartedAt,
+						elapsedMs,
 						outcome,
 					},
 				});
+				if (reason !== undefined) {
+					incrementDegradationCount({
+						kind: "spawn-usage-unsampled",
+						subject: reason,
+						reason: `spawn usage unsampled: ${reason}`,
+						metadata: { command: resourceLabel, outcome, elapsedMs },
+					});
+				}
 			} catch {
 				// best-effort logging only
 			}
