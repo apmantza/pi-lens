@@ -158,6 +158,42 @@ describe("settlement late-answer drain", () => {
 		).toBe(false);
 	});
 
+	it("C1.1 does not reconcile a pair cleared by clean absorb during its own probe", async () => {
+		const args = fixture();
+		const mark = Date.now() - 2000;
+		let absorbing = false;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				if (absorbing)
+					return new Map([
+						["rust-analyzer", { diags: [], publishedAt: mark + 2000 }],
+					]);
+				absorbing = true;
+				await absorbLatePrimaryBlockers(args.runtime, args.cwd, args.sessionId);
+				return new Map([
+					[
+						"rust-analyzer",
+						{
+							diags: [rustDiag("CLEARED_DURING_PROBE")],
+							publishedAt: mark + 1000,
+						},
+					],
+				]);
+			},
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			mark,
+			undefined,
+			args.sessionId,
+		);
+		expect(await collectSettledLateAnswers(args)).toBeUndefined();
+		expect(
+			args.runtime.blockers.getInlineBlockerDiagnostics(args.file) ?? [],
+		).toEqual([]);
+	});
+
 	it("C2.1 does not evict a live claim when a producer replaces the newest pair at cap", async () => {
 		const args = fixture();
 		const abortA = new AbortController();

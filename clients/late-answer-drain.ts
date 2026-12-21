@@ -12,6 +12,7 @@ import {
 	type PendingAuxCoverageEntry,
 	consumeSettledPendingPair,
 	hasNewerLatePublication,
+	hasPendingAuxiliaryCoverage,
 	isAuxBacklogPublished,
 	keepSettledPrimaryPair,
 	releaseClaimedSettledPairs,
@@ -336,6 +337,15 @@ export async function collectSettledLateAnswers(args: {
 				if (!deliveryEnabled())
 					return stoppedForDelivery(inHand([...next, ...waiting.slice(index)]));
 				if (!args.isCurrent()) return undefined;
+				// An absorb or cap eviction during the probe already retired this key.
+				if (
+					!hasPendingAuxiliaryCoverage(
+						pair.filePath,
+						pair.serverId,
+						pair.sessionId,
+					)
+				)
+					continue;
 				const entry = probe?.get(pair.serverId);
 				lastUnattributed.set(pair, entry?.unattributed === true);
 				if (args.signal?.aborted)
