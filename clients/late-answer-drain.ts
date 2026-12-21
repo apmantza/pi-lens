@@ -224,7 +224,6 @@ export async function collectSettledLateAnswers(args: {
 			pair: PendingAuxCoverageEntry;
 			answer: ReturnType<typeof drainLateAnswer>;
 			publishedAt: number | undefined;
-			bytes: Buffer | undefined;
 			isPrimary: boolean;
 		}> = [];
 		const emitCoverageGaps = (
@@ -412,11 +411,39 @@ export async function collectSettledLateAnswers(args: {
 								const latest = readContent();
 								return latest !== undefined ? Buffer.from(latest) : undefined;
 							})();
+				// Reconcile before another await can absorb a newer clean answer.
+				if (isPrimaryPair) {
+					const kept = answer.kind === "answered" ? answer.kept : [];
+					const owner = args.runtime.blockers.inlineBlockerOwner(pair.filePath);
+					const outcome = reconcileLatePrimaryAnswer(
+						args.runtime,
+						pair.filePath,
+						pair.serverId,
+						kept,
+						pair.markedAtMs,
+						bytes,
+						pair.sessionId ?? args.sessionId,
+					);
+
+					if (args.lensGuardEnabled && outcome.retired > 0) {
+						const inCheckout = checkoutInScopeAt(args.cwd);
+						resyncGitGuardAfterRetire({
+							runtime: args.runtime,
+							cacheManager: args.cacheManager,
+							cwd: args.cwd,
+							filePath: pair.filePath,
+							owner,
+							lensGuardEnabled: args.lensGuardEnabled,
+							analysisRootMode: classifyAnalysisRoot(pair.filePath, args.cwd)
+								.mode,
+							inCheckout,
+						});
+					}
+				}
 				processed.push({
 					pair,
 					answer,
 					publishedAt: entry.publishedAt,
-					bytes,
 					isPrimary: isPrimaryPair,
 				});
 				// #6430 F1/C6.1: a kept pair already delivered its answer; a newer
@@ -473,25 +500,13 @@ export async function collectSettledLateAnswers(args: {
 		if (args.signal?.aborted) return stoppedForAbort(waiting);
 		emitCoverageGaps(waiting);
 		const restored = releaseClaimedSettledPairs(waiting);
-		const retiredOwners = new Map<string, string | undefined>();
 		for (const item of processed) {
-			const { pair, answer, publishedAt, bytes, isPrimary } = item;
+			const { pair, answer, publishedAt, isPrimary } = item;
 			if (!isPrimary) {
 				consumeSettledPendingPair(pair);
 				continue;
 			}
 			const kept = answer.kind === "answered" ? answer.kept : [];
-			const owner = args.runtime.blockers.inlineBlockerOwner(pair.filePath);
-			const outcome = reconcileLatePrimaryAnswer(
-				args.runtime,
-				pair.filePath,
-				pair.serverId,
-				kept,
-				pair.markedAtMs,
-				bytes,
-				pair.sessionId ?? args.sessionId,
-			);
-			if (outcome.retired > 0) retiredOwners.set(pair.filePath, owner);
 			const blocking =
 				answer.kind === "answered" &&
 				kept.some((finding) => finding.semantic === "blocking");
@@ -499,21 +514,6 @@ export async function collectSettledLateAnswers(args: {
 				keepSettledPrimaryPair(pair, publishedAt);
 			} else {
 				consumeSettledPendingPair(pair);
-			}
-		}
-		if (args.lensGuardEnabled) {
-			const inCheckout = checkoutInScopeAt(args.cwd);
-			for (const [filePath, owner] of retiredOwners) {
-				resyncGitGuardAfterRetire({
-					runtime: args.runtime,
-					cacheManager: args.cacheManager,
-					cwd: args.cwd,
-					filePath,
-					owner,
-					lensGuardEnabled: args.lensGuardEnabled,
-					analysisRootMode: classifyAnalysisRoot(filePath, args.cwd).mode,
-					inCheckout,
-				});
 			}
 		}
 		logLatency({

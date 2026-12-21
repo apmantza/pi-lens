@@ -95,6 +95,144 @@ async function settleRows(outcome?: "delivery-disabled") {
 }
 
 describe("settlement late-answer drain", () => {
+	it("C1.1 does not resurrect a blocker after a clean absorb during the next probe", async () => {
+		const args = fixture();
+		const other = path.join(args.cwd, "other.py");
+		fs.copyFileSync(args.file, other);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(other, past, past);
+		const mark = Date.now() - 2000;
+		let phase = 0;
+		let retiredDuringProbe = -1;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (file: string) => {
+				if (phase === 2)
+					return file === args.file
+						? new Map([
+								["rust-analyzer", { diags: [], publishedAt: mark + 2000 }],
+							])
+						: new Map();
+				if (phase++ === 0)
+					return new Map([
+						[
+							"rust-analyzer",
+							{
+								diags: [rustDiag("STALE_BLOCKER_C11")],
+								publishedAt: mark + 1000,
+							},
+						],
+					]);
+				retiredDuringProbe = (
+					await absorbLatePrimaryBlockers(
+						args.runtime,
+						args.cwd,
+						args.sessionId,
+					)
+				).retired;
+				return new Map([
+					["rust-analyzer", { diags: [], publishedAt: mark + 1000 }],
+				]);
+			},
+		});
+		for (const file of [args.file, other])
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust-analyzer"],
+				mark,
+				undefined,
+				args.sessionId,
+			);
+		await collectSettledLateAnswers(args);
+		expect(retiredDuringProbe).toBe(1);
+		expect(
+			args.runtime.blockers.getInlineBlockerDiagnostics(args.file) ?? [],
+		).toEqual([]);
+		expect(
+			evaluateGitGuard(
+				args.runtime,
+				args.cacheManager,
+				args.cwd,
+				"pi",
+				args.sessionId,
+			).block,
+		).toBe(false);
+	});
+
+	it("C2.1 does not evict a live claim when a producer replaces the newest pair at cap", async () => {
+		const args = fixture();
+		const abortA = new AbortController();
+		const abortB = new AbortController();
+		let enter!: () => void;
+		let release!: () => void;
+		const entered = new Promise<void>((resolve) => {
+			enter = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let first = true;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				if (first) {
+					first = false;
+					enter();
+					await gate;
+				} else abortB.abort();
+				return new Map();
+			},
+		});
+		const mark = Date.now() - 2000;
+		for (let i = 1; i <= 50; i++)
+			markPendingAuxiliaryCoverage(args.file, [`syn-aux-${i}`], mark);
+		const settle = collectSettledLateAnswers({
+			...args,
+			signal: abortA.signal,
+		});
+		await entered;
+		let drained: string[] = [];
+		try {
+			markPendingAuxiliaryCoverage(args.file, ["syn-aux-50"], mark + 500);
+			await collectSettledLateAnswers({
+				...args,
+				sessionId: "B",
+				signal: abortB.signal,
+			});
+			drained = drainPendingAuxiliaryCoverage().map((pair) => pair.serverId);
+		} finally {
+			abortA.abort();
+			release();
+			await settle;
+		}
+		expect(drained).not.toContain("syn-aux-1");
+		expect(drained).toContain("syn-aux-50");
+	});
+
+	it("C3.1 does not restore a cap-evicted claimed pair over the new producer mark", async () => {
+		const args = fixture();
+		let enabled = true;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				markPendingAuxiliaryCoverage(args.file, ["syn-new"], Date.now());
+				enabled = false;
+				return new Map();
+			},
+		});
+		for (let i = 1; i <= 50; i++)
+			markPendingAuxiliaryCoverage(
+				args.file,
+				[`syn-aux-${i}`],
+				Date.now() - 2000,
+			);
+		expect(
+			await collectSettledLateAnswers({
+				...args,
+				isDeliveryEnabled: () => enabled,
+			}),
+		).toBeUndefined();
+		expect(hasPendingAuxiliaryCoverage(args.file, "syn-new")).toBe(true);
+		expect(hasPendingAuxiliaryCoverage(args.file, "syn-aux-1")).toBe(false);
+	});
+
 	it("pins the measured bound to all 66 raw extraction rows", () => {
 		const read = readNdjsonRows(
 			fileURLToPath(

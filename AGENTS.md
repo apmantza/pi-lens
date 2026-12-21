@@ -582,7 +582,10 @@ The four primary host hooks are:
   The late-auxiliary drain may re-send the latest content once through the
   notify seam when a version-less burst left its answers unattributed with no
   sends owed. The settlement drain reads the settling session's own primary
-  pairs as well as auxiliary pairs in place and marks them in flight, consumes
+  pairs as well as auxiliary pairs in place and marks them in flight through
+  weak object membership without a separate cap; release never inserts an
+  evicted or replaced object. It reconciles each primary answer before the
+  next await and consumes
   them only on hand-off (or a clean settle), leaves a foreign session's primary
   pairs verbatim, never spends a primary pair's re-arm budget, keeps a
   blocker-delivering primary pair watermarked without polling or gapping it

@@ -53,7 +53,7 @@
  * to supersede it.
  */
 
-import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
+import { BoundedFifoMap } from "../bounded-cache.js";
 import { nonNegativeIntEnv } from "../env-utils.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
 
@@ -255,11 +255,10 @@ const pending = new BoundedFifoMap<string, PendingAuxCoverageEntry>(
  * #6430: primary and auxiliary pairs a settle drain claimed and is still
  * probing. The pair stays in `pending` (every reader, including the git-guard
  * absorb, still sees it); only a second claim or a turn-end drain skips it.
- * The cap matches the pair store's, and every exit clears its claims.
+ * Weak membership has no independent cap and retains no evicted or replaced
+ * objects. The call owns its bounded snapshot; every exit clears its claims.
  */
-const claimedPairs = new BoundedSet<PendingAuxCoverageEntry>(
-	MAX_PENDING_AUX_ENTRIES,
-);
+let claimedPairs = new WeakSet<PendingAuxCoverageEntry>();
 
 /**
  * #2168: pairs evicted at the cap have no other retirement record — the
@@ -668,14 +667,14 @@ export function releaseClaimedSettledPairs(
 	let restored = 0;
 	let restoredPrimary = 0;
 	for (const pair of pairs) {
+		if (
+			pending.get(pairKey(pair.filePath, pair.serverId, pair.sessionId)) !==
+			pair
+		)
+			continue;
 		if (pair.role === "primary") {
-			if (
-				pending.get(pairKey(pair.filePath, pair.serverId, pair.sessionId)) ===
-				pair
-			) {
-				restored += 1;
-				restoredPrimary += 1;
-			}
+			restored += 1;
+			restoredPrimary += 1;
 			continue;
 		}
 		const settled = settleDrainedPendingPair(pair, {
@@ -768,7 +767,7 @@ export function pendingAuxiliaryCoverageSize(): number {
 
 /** Test seam: how many pairs one live settle call currently holds in flight. */
 export function pendingAuxiliaryCoverageClaimCountForTests(): number {
-	return claimedPairs.size;
+	return [...pending.values()].filter((pair) => claimedPairs.has(pair)).length;
 }
 
 /**
@@ -843,7 +842,7 @@ export function resetNapiFallbackCoverageForTests(): void {
  */
 export function resetPendingAuxiliaryCoverage(): void {
 	pending.clear();
-	claimedPairs.clear();
+	claimedPairs = new WeakSet();
 	capEvictedCount = 0;
 	napiFallbackCoverage.clear();
 }
