@@ -12,7 +12,7 @@
  * dirs and restored afterwards. The real HOME is never touched.
  */
 import * as fs from "node:fs";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
@@ -228,12 +228,12 @@ describe("project data-dir slug (#2874)", () => {
 		expect(getProjectDataDir(root)).toBe(old);
 	});
 
-	it("bounds generated root names while retaining the old identity hash (#6047)", () => {
+	it("bounds generated root names while retaining the old identity hash (#6047)", async () => {
 		// Recurrence: roots longer than NAME_MAX must retain distinct hashes.
 		const base = isolateDataDir();
 		const parent = makeScratch("pi-lens-property-max-");
-		fc.assert(
-			fc.property(
+		await fc.assert(
+			fc.asyncProperty(
 				fc.array(fc.stringMatching(/^[a-zA-Z0-9-]{40,80}$/), {
 					minLength: 1,
 					maxLength: 20,

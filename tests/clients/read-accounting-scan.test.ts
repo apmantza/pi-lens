@@ -18,7 +18,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterAll, describe, expect, it } from "vitest";
 import { normalizeToLF } from "../../clients/host-edit-normalize.js";
 import { lineContentHash, scanFileLines } from "../../clients/read-guard.js";
@@ -111,19 +111,21 @@ function assertParity(bytes: Buffer, ranges: Array<[number, number]>) {
 }
 
 describe("scanFileLines matches the released split (#1649)", () => {
-	it("gives the released count and hashes for small files", () => {
-		fc.assert(
-			fc.property(bodyArb, fc.array(rangeArb, { maxLength: 4 }), (b, r) =>
+	it("gives the released count and hashes for small files", async () => {
+		await fc.assert(
+			fc.asyncProperty(bodyArb, fc.array(rangeArb, { maxLength: 4 }), (b, r) =>
 				assertParity(b, r),
 			),
 			{ numRuns: 300 },
 		);
 	});
 
-	it("gives the released count and hashes across the first chunk boundary", () => {
-		fc.assert(
-			fc.property(straddleArb, fc.array(rangeArb, { maxLength: 4 }), (b, r) =>
-				assertParity(b, r),
+	it("gives the released count and hashes across the first chunk boundary", async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				straddleArb,
+				fc.array(rangeArb, { maxLength: 4 }),
+				(b, r) => assertParity(b, r),
 			),
 			{ numRuns: 120 },
 		);

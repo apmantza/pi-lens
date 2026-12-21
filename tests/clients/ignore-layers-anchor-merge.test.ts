@@ -16,7 +16,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadProjectRulePolicy } from "../../clients/dispatch/finding-policy.js";
 import { applyRulePolicy } from "../../clients/dispatch/rule-policy.js";
@@ -300,7 +300,7 @@ describe("root `ignore` anchoring and merge, per layout (#5871)", () => {
 
 	// Recurrence: the property ran with no `.git`, so the git-root ceiling
 	// (`ignore` stopped at the repo, `ignorePaths` read to `$HOME`) never split.
-	it("both fields answer alike for any no-negation lines in a two-file chain, with or without a repo", () => {
+	it("both fields answer alike for any no-negation lines in a two-file chain, with or without a repo", async () => {
 		const line = fc.constantFrom(
 			"*.gen.ts",
 			"/gen/**",
@@ -311,8 +311,8 @@ describe("root `ignore` anchoring and merge, per layout (#5871)", () => {
 		);
 		const lines = fc.uniqueArray(line, { maxLength: 3 });
 		let run = 0;
-		fc.assert(
-			fc.property(
+		await fc.assert(
+			fc.asyncProperty(
 				lines,
 				lines,
 				fc.constantFrom("a", "a/b", "a/b/src"),

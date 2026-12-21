@@ -39,7 +39,7 @@
 
 import nodeFs from "node:fs";
 import * as path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
 	afterAll,
 	afterEach,

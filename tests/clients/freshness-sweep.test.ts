@@ -21,7 +21,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
 	freshnessFromMtime,
@@ -159,7 +159,7 @@ describe("freshness kernel coverage (#1739)", () => {
  * between hosts.
  */
 describe("freshnessFromMtime property (#4928)", () => {
-	it("keeps the verdict monotone, tie-fresh and tolerance-honoring", () => {
+	it("keeps the verdict monotone, tie-fresh and tolerance-honoring", async () => {
 		const referenceArb = fc.double({
 			min: 1e12,
 			max: 2e12,
@@ -175,8 +175,8 @@ describe("freshnessFromMtime property (#4928)", () => {
 			referenceMs: number,
 			toleranceMs?: number,
 		) => freshnessFromMtime({ mtimeMs, referenceMs, toleranceMs });
-		fc.assert(
-			fc.property(
+		await fc.assert(
+			fc.asyncProperty(
 				referenceArb,
 				spanArb,
 				spanArb,

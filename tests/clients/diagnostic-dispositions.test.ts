@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCaseAliasFixture, removeTempDirSync } from "./test-utils.js";
 
@@ -1423,7 +1423,7 @@ describe("anchor properties (#4928)", () => {
 		};
 	};
 
-	it("keeps a mark on its finding and off every other, over arbitrary spellings", () => {
+	it("keeps a mark on its finding and off every other, over arbitrary spellings", async () => {
 		const project = cwd();
 		fs.mkdirSync(project, { recursive: true });
 		fs.writeFileSync(filePath(), "");
@@ -1432,8 +1432,8 @@ describe("anchor properties (#4928)", () => {
 			content: string,
 			line: number | undefined,
 		) => anchorsForDiagnostic(project, filePath(), { ...d, line }, content);
-		fc.assert(
-			fc.property(
+		await fc.assert(
+			fc.asyncProperty(
 				fc.record({
 					above: fc.array(lineArb, { maxLength: 4 }),
 					own: lineArb,
@@ -1584,14 +1584,14 @@ describe("stored disposition rows property (#4928)", () => {
 		row !== null &&
 		(row as { disposition?: unknown }).disposition === disposition;
 
-	it("drops only the finding a false-positive or suppress row names", () => {
+	it("drops only the finding a false-positive or suppress row names", async () => {
 		const project = cwd();
 		fs.mkdirSync(project, { recursive: true });
 		fs.writeFileSync(filePath(), "");
 		fs.mkdirSync(path.dirname(statePath()), { recursive: true });
 		const content = ["line 0", "line 1", "line 2", "line 3"].join("\n");
-		fc.assert(
-			fc.property(
+		await fc.assert(
+			fc.asyncProperty(
 				fc.oneof(
 					fc.record({ raw: notAMapArb }),
 					fc.record({

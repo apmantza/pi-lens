@@ -6,7 +6,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
@@ -3276,9 +3276,9 @@ describe("lineContentHash property (#4928)", () => {
 		typeof w === "number" ? String.fromCodePoint(w) : w,
 	);
 
-	it("ignores whitespace and follows every other edit", () => {
-		fc.assert(
-			fc.property(
+	it("ignores whitespace and follows every other edit", async () => {
+		await fc.assert(
+			fc.asyncProperty(
 				fc.string({
 					unit: fc.constantFrom(...NON_WS),
 					minLength: 12,

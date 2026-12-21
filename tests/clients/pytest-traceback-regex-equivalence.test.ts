@@ -4,7 +4,7 @@
  * `OLD_TRACEBACK` is that replaced form, kept here only as the oracle; the
  * new side runs through `parsePytestOutput`.
  */
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { TestRunnerClient } from "../../clients/test-runner-client.js";
 
@@ -50,9 +50,9 @@ function productionStack(output: string): string | undefined {
 }
 
 describe("pytest traceback regex equivalence (#4148)", () => {
-	it("captures the same stack as the replaced regex on any rule, whitespace and error mix", () => {
-		fc.assert(
-			fc.property(tail, (rest) => {
+	it("captures the same stack as the replaced regex on any rule, whitespace and error mix", async () => {
+		await fc.assert(
+			fc.asyncProperty(tail, (rest) => {
 				const output = `${HEADER}${rest}`;
 				expect(productionStack(output)).toBe(oracleStack(`${output}\n`));
 			}),
