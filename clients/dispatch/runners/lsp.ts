@@ -290,10 +290,6 @@ const lspRunner: RunnerDefinition = {
 				"per-edit",
 				auxiliaryServerIds,
 			);
-			usedWarmAttach = attached?.available === true;
-			if (attached?.available) {
-				incumbentProjectIdentity = attached.response.projectIdentity;
-			}
 			// #1179 (shape-5 structural fix): both branches normalize to the
 			// `touchFile` wrapper shape. The warm-attach IPC branch resolves a plain
 			// diagnostics array — `available` no longer implies a fully confirmed
@@ -309,7 +305,7 @@ const lspRunner: RunnerDefinition = {
 			// returns the wrapper.
 			// #4944: the incumbent answers every auxiliary; a switched-off one's
 			// rows and coverage-gap name are not this process's answer.
-			const answer = attached?.available
+			const warmAnswer = attached?.available
 				? dropExcludedServers(
 						attached.response,
 						configDisabledAuxiliaryLspServerIds(
@@ -318,6 +314,14 @@ const lspRunner: RunnerDefinition = {
 						),
 					)
 				: undefined;
+			// The incumbent owns its pending pairs. A deferred warm answer cannot
+			// promise this requester's turn-end delivery; the existing local touch
+			// below acquires its own clients and pending pairs instead (#6427 C2.1).
+			const answer = warmAnswer?.deferredServerIds?.length
+				? undefined
+				: warmAnswer;
+			usedWarmAttach = answer !== undefined;
+			incumbentProjectIdentity = answer?.projectIdentity;
 			const touched = answer
 				? {
 						diags: answer.diagnostics,

@@ -569,26 +569,30 @@ describe("#1253 — warm-attach serves the touch confirmation", () => {
 	// `auxiliaryServerIds`. The bumped version makes the incumbent refuse it
 	// through the existing request-version check instead of answering a
 	// partial-coverage primary-only clean as if every auxiliary were covered.
-	it("refuses an old requester's v1 request fixture through the version check (#6418)", async () => {
-		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
-		const fixture = JSON.parse(
-			fs.readFileSync(
-				new URL(
-					"../fixtures/warm-attach/diagnostics-request-v1.json",
-					import.meta.url,
+	it.each([1, 2])(
+		"refuses an old requester's v%i request fixture through the version check (#6418)",
+		async (version) => {
+			touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+			const fixture = JSON.parse(
+				fs.readFileSync(
+					new URL(
+						"../fixtures/warm-attach/diagnostics-request-v1.json",
+						import.meta.url,
+					),
+					"utf8",
 				),
-				"utf8",
-			),
-		) as Record<string, unknown>;
-		const { _serveWarmRequestForTests } =
-			await import("../../clients/warm-attach.js");
-		const served = await _serveWarmRequestForTests({
-			...fixture,
-			deadlineAt: Date.now() + 60_000,
-		} as never);
-		expect(served.error).toBe("schema mismatch");
-		expect(touchFile).not.toHaveBeenCalled();
-	});
+			) as Record<string, unknown>;
+			const { _serveWarmRequestForTests } =
+				await import("../../clients/warm-attach.js");
+			const served = await _serveWarmRequestForTests({
+				...fixture,
+				version,
+				deadlineAt: Date.now() + 60_000,
+			} as never);
+			expect(served.error).toBe("schema mismatch");
+			expect(touchFile).not.toHaveBeenCalled();
+		},
+	);
 
 	it("survives the JSON round trip the socket actually performs", async () => {
 		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });

@@ -363,15 +363,17 @@ describe("requestWarmDiagnostics", () => {
 	// primary-only clean with `confirmation: "confirmed"`. The bumped wire
 	// version makes the existing result-version check refuse that answer, so a
 	// new requester never accepts or caches it as covering the auxiliaries.
-	it.skipIf(PID_NAME_SHARED)(
-		"refuses an old-incumbent v1 response fixture through the version check (#6418)",
-		async () => {
+	// v2 has the same response shape for clean answers but drops deferred ids.
+	it.skipIf(PID_NAME_SHARED).each([1, 2])(
+		"refuses an old-incumbent v%i response fixture through the version check (#6418)",
+		async (version) => {
 			const fixture = JSON.parse(
 				fs.readFileSync(
 					new URL("diagnostics-response-v1.json", WARM_FIXTURES),
 					"utf8",
 				),
 			) as Record<string, unknown>;
+			fixture.version = version;
 			const cwd = fs.mkdtempSync(
 				path.join(os.tmpdir(), "pi-lens-ipc-v1-resp-"),
 			);

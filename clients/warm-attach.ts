@@ -272,6 +272,7 @@ async function serveRequest(
 			...(coverageGap.length > 0 && {
 				unconfirmedServerIds: [...coverageGap],
 			}),
+			deferredServerIds: touched?.deferredServerIds ?? [],
 			// #6105: the auxiliaries that answered these bytes judge their own
 			// recorded blockers on the reader's side too.
 			...(touched?.answeredServerIds !== undefined && {

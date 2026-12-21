@@ -29,12 +29,11 @@ import type { DiagnosticBinding } from "../lsp/diagnostic-binding.js";
 import type { TsserverProjectIdentity } from "../lsp/tsserver-sync.js";
 import type { McpAnalyzeResult } from "./analyze.js";
 
-// v2 (#6418) adds `auxiliaryServerIds` to the diagnostics request. A v1
-// incumbent ignores the field and answers a primary-only clean as if the
-// auxiliaries were covered, so the bumped version routes either skew through
-// the existing version checks: a v1 incumbent refuses the v2 request, and a v2
-// requester refuses a v1 response.
-export const WARM_DIAGNOSTICS_SCHEMA_VERSION = 2;
+// v3 (#6427) carries deferred auxiliary ids. A v2 incumbent drops them,
+// leaving the requester without local late-delivery ownership. Older peers
+// use the existing version refusal and local fallback (v1 also lacks the
+// requested auxiliary population added in v2, #6418).
+export const WARM_DIAGNOSTICS_SCHEMA_VERSION = 3;
 export const WARM_CODE_ACTION_LOOKUP_LIMIT = 6;
 
 /**
@@ -435,6 +434,8 @@ export interface WarmDiagnosticsResponse {
 	 * diagnostics array.
 	 */
 	unconfirmedServerIds?: string[];
+	/** Auxiliaries still running in the incumbent; per-edit readers collect locally. */
+	deferredServerIds?: string[];
 	/**
 	 * #6105: the auxiliaries that answered for these bytes
 	 * (`TouchFileResult.answeredServerIds`). Absent when none did, and from an
