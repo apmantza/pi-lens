@@ -397,9 +397,22 @@ const lspRunner: RunnerDefinition = {
 						: undefined;
 				const localAnswered = localTouched?.answeredServerIds ?? [];
 				const localAnsweredSet = new Set(localAnswered);
-				const localAuxAnswered = localRows?.answeredServerIds ?? [];
+				// #6427 HO8UH: the aggregate binding is false when any contributor is
+				// stale, so it cannot prove an auxiliary stale. An inconclusive touch
+				// names the servers that did answer (`answeredServerIds`), so keep
+				// those current contributor rows and credit beside the retained warm
+				// answer, as the stale-contributor filter below does. A
+				// primary-unavailable touch names no current contributor.
+				const localContributorRows =
+					localRows ??
+					(localTouched !== undefined &&
+					localTouched.inconclusive === true &&
+					localTouched.inconclusiveReason !== "primary-unavailable"
+						? localTouched
+						: undefined);
+				const localAuxAnswered = localContributorRows?.answeredServerIds ?? [];
 				const localAuxAnsweredSet = new Set(localAuxAnswered);
-				const localAuxRows = (localRows?.diags ?? []).filter(
+				const localAuxRows = (localContributorRows?.diags ?? []).filter(
 					(d) =>
 						d.serverId !== undefined && localAuxAnsweredSet.has(d.serverId),
 				);

@@ -1332,4 +1332,74 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 			expect(result.unconfirmedServerIds ?? []).not.toContain("opengrep");
 		},
 	);
+
+	it.skipIf(ambientSocketNameIsShared(process.ppid))(
+		"keeps a current local auxiliary row beside the warm primary when the local retry is stale-bound and inconclusive (#6427 HO8UH)",
+		async () => {
+			const warmPrimary = {
+				serverId: "typescript",
+				source: "typescript",
+				severity: 1,
+				message: "warm primary finding",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+			};
+			const warmAux = {
+				serverId: "opengrep",
+				source: "opengrep",
+				severity: 1,
+				message: "warm timely opengrep finding",
+				range: {
+					start: { line: 0, character: 2 },
+					end: { line: 0, character: 3 },
+				},
+			};
+			const localAux = {
+				serverId: "ast-grep",
+				source: "ast-grep",
+				severity: 1,
+				message: "local aux finding",
+				range: {
+					start: { line: 1, character: 0 },
+					end: { line: 1, character: 1 },
+				},
+			};
+			const result = await runDeferredWarm(async (_file, content, options) => {
+				const hash = hashDiagnosticContent(content);
+				if (options.source === "warm-attach-incumbent") {
+					return {
+						diags: [warmPrimary, warmAux],
+						confirmation: "partial",
+						primaryAnswered: true,
+						unconfirmedServerIds: ["ast-grep"],
+						deferredServerIds: ["ast-grep"],
+						answeredServerIds: ["opengrep"],
+						binding: { contentHash: hash, boundToCurrentDisk: true },
+					};
+				}
+				return {
+					diags: [localAux],
+					inconclusive: true,
+					inconclusiveReason: "diagnostics-timeout" as const,
+					inconclusiveServerIds: ["typescript"],
+					answeredServerIds: ["ast-grep"],
+					binding: { contentHash: hash, boundToCurrentDisk: false },
+				};
+			});
+			const messages = result.diagnostics.map((d) => d.message);
+			expect(result.status).not.toBe("skipped");
+			for (const message of [
+				"warm primary finding",
+				"warm timely opengrep finding",
+				"local aux finding",
+			]) {
+				expect(messages.filter((m) => m.includes(message))).toHaveLength(1);
+			}
+			expect(result.answeredServerIds ?? []).toContain("ast-grep");
+			expect(result.answeredServerIds ?? []).toContain("opengrep");
+			expect(result.unconfirmedServerIds ?? []).not.toContain("ast-grep");
+		},
+	);
 });
