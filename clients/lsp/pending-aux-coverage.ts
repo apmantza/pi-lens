@@ -701,8 +701,7 @@ export function releaseClaimedSettledPairs(
 			continue;
 		}
 		if (settled === "expired" || settled === "ceiling") {
-			const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
-			if (pending.get(key) === pair) pending.delete(key);
+			pending.delete(pairKey(pair.filePath, pair.serverId, pair.sessionId));
 		}
 	}
 	return { restored, restoredPrimary };

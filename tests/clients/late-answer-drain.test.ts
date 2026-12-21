@@ -1693,6 +1693,144 @@ describe("settlement late-answer drain", () => {
 		expect(remaining[0]?.markedAtMs).toBe(newMarkedAt);
 	});
 
+	it("keeps a blocking pair's newer producer mark when another pair's probe await re-marks it", async () => {
+		const args = fixture();
+		const other = path.join(args.cwd, "other.py");
+		fs.copyFileSync(args.file, other);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(other, past, past);
+		const t0 = Date.now() - 4000;
+		const t1 = t0 + 1000;
+		const newMarkedAt = Date.now() - 500;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (file: string) => {
+				if (file === args.file)
+					return new Map([
+						[
+							"rust-analyzer",
+							{
+								diags: [rustDiag("blocking A")],
+								publishedAt: t1,
+								answerRecoveryOwed: false,
+							},
+						],
+					]);
+				if (file === other) {
+					markPendingLatePrimaryCoverage(
+						args.file,
+						["rust-analyzer"],
+						newMarkedAt,
+						undefined,
+						args.sessionId,
+					);
+					return new Map([
+						[
+							"rust-analyzer",
+							{ diags: [], publishedAt: t1, answerRecoveryOwed: false },
+						],
+					]);
+				}
+				return new Map();
+			},
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			t0,
+			undefined,
+			args.sessionId,
+		);
+		markPendingLatePrimaryCoverage(
+			other,
+			["rust-analyzer"],
+			t0,
+			undefined,
+			args.sessionId,
+		);
+		const text = await collectSettledLateAnswers(args);
+		expect(text).toContain("Late primary diagnostics (rust-analyzer");
+		expect(text).toContain("blocking A");
+		expect(
+			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
+		).toBe(1);
+		const pairsA = peekLatePrimaryPairsToSettle().filter(
+			(pair) => pair.filePath === args.file,
+		);
+		expect(pairsA).toHaveLength(1);
+		expect(pairsA[0]?.markedAtMs).toBe(newMarkedAt);
+		expect(pairsA[0]?.deliveredAnswerAtMs).toBeUndefined();
+		expect(pendingAuxiliaryCoverageClaimCountForTests()).toBe(0);
+	});
+
+	it("keeps a non-blocking pair's newer producer mark when another pair's probe await re-marks it", async () => {
+		const args = fixture();
+		const other = path.join(args.cwd, "other.py");
+		fs.copyFileSync(args.file, other);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(other, past, past);
+		const t0 = Date.now() - 4000;
+		const t1 = t0 + 1000;
+		const newMarkedAt = Date.now() - 500;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (file: string) => {
+				if (file === args.file)
+					return new Map([
+						[
+							"rust-analyzer",
+							{
+								diags: [rustDiag("warning A", 2)],
+								publishedAt: t1,
+								answerRecoveryOwed: false,
+							},
+						],
+					]);
+				if (file === other) {
+					markPendingLatePrimaryCoverage(
+						args.file,
+						["rust-analyzer"],
+						newMarkedAt,
+						undefined,
+						args.sessionId,
+					);
+					return new Map([
+						[
+							"rust-analyzer",
+							{ diags: [], publishedAt: t1, answerRecoveryOwed: false },
+						],
+					]);
+				}
+				return new Map();
+			},
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			t0,
+			undefined,
+			args.sessionId,
+		);
+		markPendingLatePrimaryCoverage(
+			other,
+			["rust-analyzer"],
+			t0,
+			undefined,
+			args.sessionId,
+		);
+		const text = await collectSettledLateAnswers(args);
+		expect(text).toContain("Late primary diagnostics (rust-analyzer");
+		expect(text).toContain("warning A");
+		expect(
+			args.runtime.blockers.getInlineBlockerDiagnostics(args.file) ?? [],
+		).toEqual([]);
+		const pairsA = peekLatePrimaryPairsToSettle().filter(
+			(pair) => pair.filePath === args.file,
+		);
+		expect(pairsA).toHaveLength(1);
+		expect(pairsA[0]?.markedAtMs).toBe(newMarkedAt);
+		expect(pairsA[0]?.deliveredAnswerAtMs).toBeUndefined();
+		expect(pendingAuxiliaryCoverageClaimCountForTests()).toBe(0);
+	});
+
 	it("releases its claim when the LSP service factory throws so a later drain sees the pair", async () => {
 		const args = fixture();
 		const markedAt = Date.now() - 2000;
