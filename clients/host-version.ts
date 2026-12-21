@@ -22,20 +22,27 @@ const HOST_PACKAGE_NAME = ["@earendil-works", "pi-coding-agent"].join("/");
 const HOST_FLOOR_FAMILY = "host-version-floor";
 const HOST_FLOOR_VERSION = 1;
 
-function parse(reported: unknown): [number, number, number] | null {
+function parse(reported: unknown): [number, number, number, boolean] | null {
 	if (typeof reported !== "string") return null;
 	const match =
-		/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(
+		/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(
 			reported.trim(),
 		);
 	if (!match) return null;
-	return [Number(match[1]), Number(match[2]), Number(match[3])];
+	return [
+		Number(match[1]),
+		Number(match[2]),
+		Number(match[3]),
+		match[4] !== undefined,
+	];
 }
 
 /**
  * Return one version-naming warning when the host is below the floor, else
- * undefined. An unreadable host release string is not refused here: it would
- * make an unknown host silently degrade, which is the state this floor removes.
+ * undefined. SemVer 2.0 precedence sorts a prerelease below its release, and
+ * the floor is a release, so a prerelease of the same core is below it. An
+ * unreadable host release string is not refused here: it would make an unknown
+ * host silently degrade, which is the state this floor removes.
  */
 export function hostVersionRefusal(reported: unknown): string | undefined {
 	const found = parse(reported);
@@ -44,7 +51,10 @@ export function hostVersionRefusal(reported: unknown): string | undefined {
 	const below =
 		found[0] < floor[0] ||
 		(found[0] === floor[0] &&
-			(found[1] < floor[1] || (found[1] === floor[1] && found[2] < floor[2])));
+			(found[1] < floor[1] ||
+				(found[1] === floor[1] &&
+					(found[2] < floor[2] ||
+						(found[2] === floor[2] && found[3] && !floor[3])))));
 	if (!below) return undefined;
 	return `pi-lens requires pi ${MIN_SUPPORTED_PI_VERSION} or newer; found pi ${String(reported)}. Upgrade pi.`;
 }

@@ -26,10 +26,18 @@ describe("supported pi host floor (#6362)", () => {
 		expect(hostVersionRefusal("1.10.0")).toBeUndefined();
 	});
 
-	it("admits valid prerelease and build suffixes", () => {
-		expect(hostVersionRefusal("1.5.0-rc.1")).toBeUndefined();
+	it("admits build suffixes on the floor and a newer prerelease", () => {
 		expect(hostVersionRefusal("1.5.0+build.7")).toBeUndefined();
 		expect(hostVersionRefusal("v1.5.0")).toBeUndefined();
+		expect(hostVersionRefusal("1.6.0-rc.1")).toBeUndefined();
+	});
+
+	it("orders a prerelease of the floor below the floor by SemVer precedence", () => {
+		for (const version of ["1.5.0-rc.1", "1.5.0-rc.9", "1.5.0-alpha"]) {
+			const refusal = hostVersionRefusal(version);
+			expect(refusal).toContain(MIN_SUPPORTED_PI_VERSION);
+			expect(refusal).toContain(version);
+		}
 	});
 
 	it("does not guess a refusal from an unreadable or malformed version", () => {

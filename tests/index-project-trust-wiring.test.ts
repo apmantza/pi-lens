@@ -51,9 +51,15 @@ vi.mock("../clients/bootstrap.js", async () => {
 		},
 	}));
 });
-vi.mock("../clients/runtime-session.js", () => ({
-	handleSessionStart: async () => {},
-}));
+vi.mock("../clients/runtime-session.js", async () => {
+	const { resetDegradationLedger } =
+		await import("../clients/degradation-ledger.js");
+	return {
+		handleSessionStart: async () => {
+			resetDegradationLedger();
+		},
+	};
+});
 
 const tmpDirs: string[] = [];
 
@@ -295,7 +301,6 @@ describe("host-floor warning (#6362)", () => {
 			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.5.0");
 			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.4.9");
 
-			resetDegradationLedger();
 			const second = await startSession(mode);
 
 			expect(warningNotices(second)).toEqual([]);
@@ -314,7 +319,6 @@ describe("host-floor warning (#6362)", () => {
 			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.5.0");
 			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.4.9");
 
-			resetDegradationLedger();
 			const second = await startSession(mode);
 
 			expect(warningNotices(second)).toEqual([]);
@@ -334,7 +338,6 @@ describe("host-floor warning (#6362)", () => {
 				"not a version",
 			);
 
-			resetDegradationLedger();
 			const second = await startSession();
 
 			expect(warningNotices(second)).toEqual([]);
@@ -342,7 +345,7 @@ describe("host-floor warning (#6362)", () => {
 		},
 	);
 
-	it.each(["1.5.0-rc.1", "1.5.0+build.7", "v1.5.0"])(
+	it.each(["1.5.0", "1.5.0+build.7", "1.6.0-rc.1", "v1.5.0"])(
 		"accepts the valid supported release %s",
 		async (version) => {
 			vi.stubEnv("PI_PACKAGE_DIR", hostManifest(version));
@@ -350,6 +353,23 @@ describe("host-floor warning (#6362)", () => {
 
 			expect(ctx.notifications).toEqual([]);
 			expect(unsupportedRows()).toEqual([]);
+			expect(unreadableRows()).toEqual([]);
+		},
+	);
+
+	it.each(["1.5.0-rc.1", "1.5.0-alpha"])(
+		"warns on the prerelease %s of the floor and records pi-host-unsupported",
+		async (version) => {
+			vi.stubEnv("PI_PACKAGE_DIR", hostManifest(version));
+			const ctx = await startSession("tui");
+
+			expect(
+				ctx.notifications.filter(
+					(n) => n.type === "warning" && n.message.includes(version),
+				),
+			).toHaveLength(1);
+			expect(unsupportedRows()).toHaveLength(1);
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain(version);
 			expect(unreadableRows()).toEqual([]);
 		},
 	);
@@ -382,7 +402,6 @@ describe("host-floor warning (#6362)", () => {
 			"not a JSON object",
 		);
 
-		resetDegradationLedger();
 		const second = await startSession();
 
 		expect(warningNotices(second)).toEqual([]);
@@ -399,7 +418,6 @@ describe("host-floor warning (#6362)", () => {
 			"not found",
 		);
 
-		resetDegradationLedger();
 		const second = await startSession();
 
 		expect(warningNotices(second)).toEqual([]);
@@ -418,7 +436,6 @@ describe("host-floor warning (#6362)", () => {
 			"unreadable",
 		);
 
-		resetDegradationLedger();
 		const second = await startSession();
 
 		expect(warningNotices(second)).toEqual([]);
