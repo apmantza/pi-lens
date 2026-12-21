@@ -209,12 +209,13 @@ export async function collectSettledLateAnswers(args: {
 	if (!deliveryEnabled()) return undefined;
 	// #6430 interface A: read in place, consume on hand-off. An auxiliary pair
 	// leaves the store only when its part reaches the host or it settles clean;
-	// a primary pair is never consumed here (#6430 r9 G1), only delivered and
-	// watermarked, so the commit absorb and turn end still see every newer
-	// publication. The owner releases this call's claim on every exit, so
-	// nothing is lost to another pair's abort, the git-guard absorb still sees
-	// every pair during the probe await, and settle never spends the re-arm
-	// budget.
+	// a primary pair is never consumed here (#6430 r9 G1), only watermarked
+	// when its answer delivered a finding (#6430 r10 B1), so the commit absorb
+	// and turn end still see every newer publication and a clean judgement
+	// leaves the pair visible and unwatermarked. The owner releases this
+	// call's claim on every exit, so nothing is lost to another pair's abort,
+	// the git-guard absorb still sees every pair during the probe await, and
+	// settle never spends the re-arm budget.
 	return withPendingPairClaimsAtSettle(args.sessionId, async (claimed) => {
 		let waiting = claimed;
 		if (waiting.length === 0) return undefined;
@@ -521,17 +522,20 @@ export async function collectSettledLateAnswers(args: {
 		emitCoverageGaps(waiting);
 		const restored = releaseClaimedSettledPairs(waiting);
 		for (const item of processed) {
-			const { pair, publishedAt, isPrimary } = item;
+			const { pair, answer, publishedAt, isPrimary } = item;
 			if (!isPrimary) {
 				consumeSettledPendingPair(pair);
 				continue;
 			}
-			// #6430 r9 G1: settle delivers and watermarks every processed primary
-			// pair at the publication it judged, never consumes it. Primary
+			// #6430 r9 G1: settle never consumes a primary pair; primary
 			// consumption belongs to the commit absorb (a newer clean answer
-			// clears the pair) and turn end; consuming here made a blocker
-			// published during another pair's probe await invisible to them.
-			keepSettledPrimaryPair(pair, publishedAt);
+			// clears the pair) and turn end. #6430 r10 B1: only an answer that
+			// delivered a finding sets the delivered watermark; a clean or empty
+			// judgement leaves the pair visible and unwatermarked so a newer
+			// warning is delivered.
+			if (answer.kind === "answered" && answer.kept.length > 0) {
+				keepSettledPrimaryPair(pair, publishedAt);
+			}
 		}
 		logLatency({
 			type: "phase",

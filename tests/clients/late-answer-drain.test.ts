@@ -523,8 +523,9 @@ describe("settlement late-answer drain", () => {
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
 		).toBe(1);
-		// A settled newer clean publication retires the blocker and watermarks the
-		// kept pair at the clean publication (#6430 r9 G1: never consumed here).
+		// A settled newer clean publication retires the blocker and leaves the
+		// delivered watermark at the blocker publication (#6430 r9 G1: never
+		// consumed here; r10 B1: a clean judgement sets no delivered watermark).
 		answer = {
 			diags: [],
 			publishedAt: cleanPublishedAt,
@@ -532,7 +533,7 @@ describe("settlement late-answer drain", () => {
 		};
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
 		const [released] = peekLatePrimaryPairsToSettle();
-		expect(released?.deliveredAnswerAtMs).toBe(cleanPublishedAt);
+		expect(released?.deliveredAnswerAtMs).toBe(blockingPublishedAt);
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
 		).toBe(0);
@@ -1425,13 +1426,16 @@ describe("settlement late-answer drain", () => {
 		});
 		const second = await collectSettledLateAnswers(args);
 		expect(second).toContain("LOST_ON_ABORT");
-		// Both processed primary pairs stay kept at their processed publication.
+		// The warning-delivering pair keeps its delivered watermark; the clean
+		// judgement leaves its pair visible and unwatermarked.
 		const kept = peekLatePrimaryPairsToSettle();
 		expect(kept.map((pair) => pair.serverId).sort()).toEqual([
 			"pyright",
 			"rust-analyzer",
 		]);
-		expect(kept.every((pair) => pair.deliveredAnswerAtMs === tWarn)).toBe(true);
+		const byServer = new Map(kept.map((pair) => [pair.serverId, pair]));
+		expect(byServer.get("pyright")?.deliveredAnswerAtMs).toBe(tWarn);
+		expect(byServer.get("rust-analyzer")?.deliveredAnswerAtMs).toBeUndefined();
 	});
 
 	it("keeps a claimed primary pair visible and unclaimed while settle waits on a probe", async () => {
@@ -1557,7 +1561,7 @@ describe("settlement late-answer drain", () => {
 		});
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
 		const [released] = peekLatePrimaryPairsToSettle();
-		expect(released?.deliveredAnswerAtMs).toBe(t2);
+		expect(released?.deliveredAnswerAtMs).toBe(t1);
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
 		).toBe(0);
@@ -1997,22 +2001,18 @@ describe("settlement late-answer drain", () => {
 		expect(drained[0]?.deliveredAnswerAtMs).toBe(t1);
 	});
 
-	it("keeps a clean-settled primary pair watermarked so a later settle probes only for newer publications", async () => {
+	it("keeps a clean-settled primary pair visible and unwatermarked so a later settle probes it again", async () => {
 		const args = fixture();
 		const markedAt = Date.now() - 2000;
 		const t1 = markedAt + 1000;
+		const answer = {
+			diags: [],
+			publishedAt: t1,
+			answerRecoveryOwed: false,
+		};
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: async () =>
-				new Map([
-					[
-						"rust-analyzer",
-						{
-							diags: [],
-							publishedAt: t1,
-							answerRecoveryOwed: false,
-						},
-					],
-				]),
+				new Map([["rust-analyzer", answer]]),
 		});
 		markPendingLatePrimaryCoverage(
 			args.file,
@@ -2023,16 +2023,53 @@ describe("settlement late-answer drain", () => {
 		);
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
 		const [kept] = peekLatePrimaryPairsToSettle();
-		expect(kept?.deliveredAnswerAtMs).toBe(t1);
-		const probe = vi.fn(async () => new Map());
+		expect(kept?.deliveredAnswerAtMs).toBeUndefined();
+		const probe = vi.fn(async () => new Map([["rust-analyzer", answer]]));
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: probe,
 		});
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
-		// Kept for newer publications: probed read-only, never consumed or gapped.
+		// A clean judgement set no delivered watermark: the pair stays visible,
+		// so a later settle probes again and a newer publication will be delivered.
 		expect(probe).toHaveBeenCalledTimes(1);
 		const [stillKept] = peekLatePrimaryPairsToSettle();
-		expect(stillKept?.deliveredAnswerAtMs).toBe(t1);
+		expect(stillKept?.deliveredAnswerAtMs).toBeUndefined();
+	});
+
+	it("delivers a newer warning after a clean settle and watermarks it once", async () => {
+		const args = fixture();
+		const markedAt = Date.now() - 2000;
+		const t1 = markedAt + 1000;
+		const t2 = t1 + 1000;
+		let answer: {
+			diags: Array<ReturnType<typeof rustDiag>>;
+			publishedAt: number;
+			answerRecoveryOwed: boolean;
+		} = { diags: [], publishedAt: t1, answerRecoveryOwed: false };
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["rust-analyzer", answer]]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			markedAt,
+			undefined,
+			args.sessionId,
+		);
+		expect(await collectSettledLateAnswers(args)).toBeUndefined();
+		answer = {
+			diags: [rustDiag("LATE_WARNING_AFTER_CLEAN", 2)],
+			publishedAt: t2,
+			answerRecoveryOwed: false,
+		};
+		const delivered = await collectSettledLateAnswers(args);
+		expect(delivered).toContain("Late primary diagnostics (rust-analyzer");
+		expect(delivered).toContain("LATE_WARNING_AFTER_CLEAN");
+		const [kept] = peekLatePrimaryPairsToSettle();
+		expect(kept?.deliveredAnswerAtMs).toBe(t2);
+		// The delivered publication is watermarked, so the same warning is not re-sent.
+		expect(await collectSettledLateAnswers(args)).toBeUndefined();
 	});
 
 	it("clears an in-flight claim at session reset so a new mark and settle see the new pair", async () => {
@@ -2244,7 +2281,7 @@ describe("settlement late-answer drain", () => {
 		).toBe(true);
 	});
 
-	it("G1 keeps a primary pair watermarked so a blocker published during another probe await blocks the commit", async () => {
+	it("G1 keeps a clean primary pair visible so a blocker published during another probe await blocks the commit", async () => {
 		const args = fixture();
 		const other = path.join(args.cwd, "other.py");
 		fs.copyFileSync(args.file, other);
@@ -2294,7 +2331,7 @@ describe("settlement late-answer drain", () => {
 		expect(probedOther).toBe(true);
 		const kept = peekLatePrimaryPairsToSettle();
 		expect(kept).toHaveLength(1);
-		expect(kept[0]?.deliveredAnswerAtMs).toBe(t1);
+		expect(kept[0]?.deliveredAnswerAtMs).toBeUndefined();
 		const absorbed = await absorbLatePrimaryBlockers(
 			args.runtime,
 			args.cwd,

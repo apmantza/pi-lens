@@ -142,12 +142,12 @@ export interface PendingAuxCoverageEntry {
 	 */
 	readonly backlog?: AuxPublicationBacklog;
 	/**
-	 * #6206 (Ea6Y_): a primary pair whose answer recorded a blocker is kept
-	 * after the drain delivers it, so a later clean publication can release
-	 * the gate. This is the publication time of the answer it delivered:
-	 * only a publication newer than it is a new answer
-	 * ({@link hasNewerLatePublication}). `markedAtMs` stays the freshness
-	 * baseline.
+	 * #6206 (Ea6Y_): a pair whose answer delivered a finding is kept after the
+	 * settle or drain delivers it, so a later clean publication can release the
+	 * gate. This is the publication time of the answer it delivered: only a
+	 * publication newer than it is a new answer
+	 * ({@link hasNewerLatePublication}). A clean or empty judgement never sets
+	 * it (#6430 r10 B1). `markedAtMs` stays the freshness baseline.
 	 */
 	readonly deliveredAnswerAtMs?: number;
 }
@@ -711,7 +711,8 @@ export function releaseClaimedSettledPairs(
  * #6430: auxiliary hand-off consumes the exact settled pair object. A producer
  * re-mark during the probe await allocated a new object at this key and
  * stays. Primary pairs are never consumed at settle (#6430 r9 G1); they are
- * kept watermarked through {@link keepSettledPrimaryPair}.
+ * kept watermarked through {@link keepSettledPrimaryPair} when their answer
+ * delivered a finding.
  */
 export function consumeSettledPendingPair(
 	pair: PendingAuxCoverageEntry,
@@ -722,12 +723,12 @@ export function consumeSettledPendingPair(
 }
 
 /**
- * #6094/#6430: keep a settle-processed primary pair watermarked with the
- * publication it judged, without spending the re-arm budget (rearmCount and
- * lastRearmedAtMs stay exactly). Every processed primary pair takes this
- * write (#6430 r9 G1), not only a blocker-delivering one: a later publication
- * is then still visible to the commit absorb and turn end, which own primary
- * consumption. Only the exact stored object is updated; a newer producer mark
+ * #6094/#6430: keep a settle-delivered primary pair watermarked with the
+ * publication that delivered its finding, without spending the re-arm budget
+ * (rearmCount and lastRearmedAtMs stay exactly). Only an answer that kept a
+ * finding takes this write (#6430 r10 B1); a clean or empty judgement sets no
+ * delivered watermark, so the pair stays visible and a newer warning is still
+ * delivered. Only the exact stored object is updated; a newer producer mark
  * wins by identity.
  */
 export function keepSettledPrimaryPair(
@@ -763,7 +764,8 @@ export function drainPendingAuxiliaryCoverage(): PendingAuxCoverageEntry[] {
  * session's) in place and marks them in flight; a foreign session's primary
  * pair stays for its owner. Nothing leaves the store here: the hand-off
  * consumes an auxiliary pair only after its part reaches the host or it
- * settles clean, while a primary pair stays watermarked.
+ * settles clean, while a primary pair stays in place, watermarked when its
+ * answer delivered a finding.
  */
 function claimPendingAuxiliaryCoverageAtSettle(
 	sessionId?: string,

@@ -1,27 +1,30 @@
 ----------------------------- MODULE Settlement -----------------------------
 (***************************************************************************)
-(* Final settlement drain (#6369 + #6094 slice 1, #6430 r2, #6430 r9).      *)
+(* Final settlement drain (#6369 + #6094 slice 1, #6430 r2/r9/r10).        *)
 (*                                                                         *)
 (* One appended custom_message entry and one continuation may leave the    *)
 (* settle path, at the tail of the message stream; the injected transcript *)
 (* prefix is never rewritten. The auxiliary pair resolves as before         *)
 (* (#6369). The settling session's OWN primary pair is read in place and   *)
-(* marked in flight, then delivered and kept watermarked on hand-off       *)
-(* (#6430 interface A, r9 G1): settle never consumes a primary pair. A     *)
-(* publication newer than its floor delivers what it holds and keeps the   *)
-(* pair watermarked with that publication, spending no re-arm budget so a  *)
-(* later publication is still visible to the commit absorb and turn end: a *)
-(* clean empty answer keeps it with no part, a warning answer delivers a   *)
-(* part and keeps it, a blocking answer records a blocker, delivers a part *)
-(* and keeps it. A standing answer that does not clear the supersede floor *)
-(* never processes the pair. A FOREIGN session's primary pair stays in the *)
-(* store, unprobed. An uncollected fresh own primary pair (no superseding   *)
-(* answer at the bound, or an abort) stays verbatim and records exactly one *)
-(* primary gap. A kept primary pair (deliveredAnswerAtMs set) is never      *)
-(* polled, never gapped, and never delivers a second part: a newer          *)
-(* same-blocker publication just reconciles and keeps the watermark, and a *)
-(* newer clean publication retires the blocker and keeps the pair          *)
-(* watermarked at that publication.                                        *)
+(* marked in flight, then delivered on hand-off, kept watermarked only     *)
+(* when it delivers a finding (#6430 interface A, r9 G1, r10 B1): settle   *)
+(* never consumes a primary pair. A publication newer than its floor      *)
+(* delivers what it holds, spending no re-arm budget so a later            *)
+(* re-arm budget so a later publication is still visible to the commit     *)
+(* absorb and turn end: a clean empty answer delivers no part and sets no  *)
+(* delivered watermark (#6430 r10 B1), leaving the pair visible for a      *)
+(* newer publication; a warning answer delivers a part and keeps it        *)
+(* watermarked at that publication; a blocking answer records a blocker,   *)
+(* delivers a part and keeps it watermarked at that publication. A         *)
+(* standing answer that does not clear the supersede floor never processes *)
+(* the pair.                                                               *)
+(* A FOREIGN session's primary pair stays in the store, unprobed. An        *)
+(* uncollected fresh own primary pair (no superseding answer at the bound, *)
+(* or an abort) stays verbatim and records exactly one primary gap. A kept  *)
+(* primary pair (deliveredAnswerAtMs set) is never polled, never gapped,   *)
+(* and never delivers a second part: a newer same-blocker publication just *)
+(* reconciles and keeps the watermark, and a newer clean publication       *)
+(* retires the blocker and leaves the pair at its delivered watermark.     *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 CONSTANT Bound
@@ -54,7 +57,7 @@ PrimaryOutcome(p, liveNow) ==
   ELSE IF p = "own-none" THEN "own-restored-none"
   ELSE IF p = "own-standing" THEN "own-restored-standing"
   ELSE IF p = "own-unsettled" THEN "own-restored-unsettled"
-  ELSE IF p = "own-clean" THEN "own-kept-clean"
+  ELSE IF p = "own-clean" THEN "own-clean-unwatermarked"
   ELSE IF p = "own-warning" THEN "own-kept-warning"
   ELSE IF p = "kept-clean" THEN "kept-clean"
   ELSE IF p = "kept-unchanged" THEN "kept-unchanged"
@@ -101,7 +104,7 @@ PrimaryRestoredGapped == (phase = "done" /\ primary \in
 PrimaryStandingNotDelivered == (phase = "done" /\ primary = "own-restored-standing") =>
   primaryGaps = 1 /\ (IF answer = "finding" THEN continues = 1 ELSE continues = 0)
 PrimarySupersedingDelivered == (phase = "done" /\
-  primary \in {"own-kept-clean", "own-kept-warning", "own-kept",
+  primary \in {"own-clean-unwatermarked", "own-kept-warning", "own-kept",
                "kept-clean", "kept-unchanged", "kept-republish"}) => primaryGaps = 0
 PrimaryForeignUntouched == (phase = "done" /\ primary = "foreign") =>
   primaryGaps = 0 /\ (IF live /\ answer = "finding" THEN continues = 1 ELSE continues = 0)
@@ -113,13 +116,14 @@ PrimaryJoinedEntry == (phase = "done" /\ answer = "finding" /\
   primary \in {"own-kept-warning", "own-kept"}) =>
   Len(entries) = 1 /\ continues = 1
 KeptOutputs == {"kept-unchanged", "kept-republish", "kept-restored-abort",
-                "kept-clean", "own-kept-clean"}
+                "kept-clean"}
 KeptNeverGapped == (phase = "done" /\ primary \in KeptOutputs) =>
   primaryGaps = 0
 KeptNoSecondPart == (phase = "done" /\ primary \in KeptOutputs /\
   answer /= "finding") => continues = 0
 KeptCleanRetired == (phase = "done" /\ primary = "kept-clean") =>
   continues = (IF answer = "finding" THEN 1 ELSE 0) /\ primaryGaps = 0
-PrimaryCleanKept == (phase = "done" /\ primary = "own-kept-clean") =>
+PrimaryCleanUnwatermarked == (phase = "done" /\
+  primary = "own-clean-unwatermarked") =>
   continues = (IF answer = "finding" THEN 1 ELSE 0) /\ primaryGaps = 0
 =============================================================================
