@@ -335,6 +335,10 @@ describe("lsp_diagnostics tool", () => {
 				321,
 				"sweep",
 				["opengrep", "ast-grep", "zizmor", "typos"],
+				undefined,
+				// #6433: the standalone query's local touch is a saved touch, so
+				// its warm request carries the same declaration.
+				true,
 			);
 			expect(ensureWarmForSweep).not.toHaveBeenCalled();
 			expect(touchFile).not.toHaveBeenCalled();

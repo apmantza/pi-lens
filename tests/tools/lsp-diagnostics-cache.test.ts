@@ -931,10 +931,19 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 				// Shape 73: an install above the fixture would make the gap cells vacuous.
 				expect(hasResolvableNodeModules(tmpDir)).toBe(false);
 				probe = vi.fn();
-				touchFile.mockResolvedValue({
-					diags: [{ ...declaredGap }],
-					confirmation: "confirmed",
-				});
+				// #6433: a confirmed touch answers every requested auxiliary, so
+				// the incumbent's response carries them as `answeredServerIds`.
+				touchFile.mockImplementation(
+					async (
+						_file: string,
+						_content: string,
+						options?: { auxiliaryServerIds?: string[] },
+					) => ({
+						diags: [{ ...declaredGap }],
+						confirmation: "confirmed",
+						answeredServerIds: options?.auxiliaryServerIds ?? [],
+					}),
+				);
 				mocked.service = installLspService(
 					makeLspServiceDouble({
 						touchFile,

@@ -203,6 +203,9 @@ async function serveRequest(
 		collectDiagnostics: true,
 		clientScope: "with-auxiliary",
 		auxiliaryServerIds: req.auxiliaryServerIds ?? [],
+		// #6433: a judged per-edit requester is a saved touch on the local path;
+		// forwarding its declaration lets a save-only server (fallow) refresh.
+		...(req.saved === true && { saved: true }),
 		maxClientWaitMs: Math.max(1, req.deadlineAt - Date.now()),
 		maxDiagnosticsWaitMs: Math.max(1, req.deadlineAt - Date.now()),
 		// #6015 r3: the tsserver sync requests end when the reply must go out,
@@ -229,7 +232,27 @@ async function serveRequest(
 	// #1470: the coverage gap is read through the shared helper, never re-derived
 	// from `confirmation === "partial"`: a primary that gives no diagnostics
 	// leaves a gap and no confirmation (#6105). One reader, one rule.
-	const coverageGap = touchCoverageGap(touched);
+	const touchGap = new Set(touchCoverageGap(touched));
+	const answeredServerIds = new Set(touched?.answeredServerIds ?? []);
+	// #6433: a requested auxiliary the incumbent never ran — its own policy
+	// denied it, its root declined, or its spawn failed — has no answer and no
+	// touch-side gap. Report it as a coverage gap so the requester never caches
+	// the answer as covering that scanner.
+	const requestedGapServerIds = (req.auxiliaryServerIds ?? []).filter(
+		(serverId) => !answeredServerIds.has(serverId) && !touchGap.has(serverId),
+	);
+	for (const serverId of requestedGapServerIds) {
+		incrementDegradationCount({
+			kind: "lsp-scanner-coverage-gap",
+			subject: `${serverId}:${normalizeFilePath(req.file)}`,
+			reason: "requested by the warm-attach peer, not run by the incumbent",
+		});
+	}
+	const coverageGap = [...new Set([...touchGap, ...requestedGapServerIds])];
+	const confirmation =
+		touched?.confirmation === "confirmed" && coverageGap.length > 0
+			? ("partial" as const)
+			: touched?.confirmation;
 	if (
 		servedAt <= req.deadlineAt &&
 		touched !== undefined &&
@@ -270,9 +293,9 @@ async function serveRequest(
 			// #1470: a PARTIAL touch crosses as itself, so the reader can tell which
 			// coverage is real. #6105: only the touch's own word says so. A primary
 			// that gives no diagnostics leaves a coverage gap and no confirmation.
-			...(touched?.confirmation !== undefined && {
-				confirmation: touched.confirmation,
-			}),
+			// #6433: an added requested-server gap narrows an otherwise confirmed
+			// touch to partial for the same reason.
+			...(confirmation !== undefined && { confirmation }),
 			// #6083: the shared primary-answer verdict crosses as its own
 			// enumerable DTO field, like `confirmation` above.
 			...(touched?.primaryAnswered !== undefined && {
@@ -398,6 +421,7 @@ export async function tryWarmAttachedDiagnostics(
 	source: "per-edit" | "sweep" = "per-edit",
 	auxiliaryServerIds?: readonly string[],
 	sessionId?: string,
+	saved?: boolean,
 ): Promise<WarmDiagnosticsResult | undefined> {
 	if (state.local || !state.cwd || !state.incumbentPid) return undefined;
 	const entries = await readInstanceRegistry();
@@ -414,6 +438,7 @@ export async function tryWarmAttachedDiagnostics(
 		timeoutMs,
 		auxiliaryServerIds,
 		sessionId,
+		saved,
 	);
 	if (!result.available) {
 		// #3255 H1: a confirmed-alive incumbent whose endpoint has no listener is
