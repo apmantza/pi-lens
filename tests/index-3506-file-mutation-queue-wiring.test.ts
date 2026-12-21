@@ -60,7 +60,7 @@ describe("index.ts registers pi's mutation queue for pi-lens' writers (#3506)", 
 			const filePath = path.join(tmp, "a.ts");
 			fs.writeFileSync(filePath, "export const a = 1;\n");
 			const { default: registerExtension } = await import("../index.js");
-			registerExtension(createPiMock({}).asExtensionAPI() as never);
+			registerExtension(createPiMock().asExtensionAPI() as never);
 			// Resolve the lookup first, so the ordering below is the queue's.
 			await withHostFileMutationQueue(path.join(tmp, "warm"), async () => {});
 
@@ -112,7 +112,7 @@ describe("index.ts registers pi's mutation queue for pi-lens' writers (#3506)", 
 			resetDegradationLedger();
 			vi.mocked(logExtension).mockClear();
 			const { default: registerExtension } = await import("../index.js");
-			const pi = createPiMock({});
+			const pi = createPiMock();
 			registerExtension(pi.asExtensionAPI() as never);
 			const ctx = Object.assign(makeCtx({ cwd: tmp }), { sessionManager });
 			await pi.emit("session_start", makeSessionStartEvent(), ctx);

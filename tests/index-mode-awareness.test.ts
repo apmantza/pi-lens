@@ -91,7 +91,7 @@ afterEach(() => {
  * the mount under test.
  */
 describe("widget mounting is mode-derived (#1334 S2)", () => {
-	async function toggleTwice(mode: "tui" | "rpc" | "json" | "print" | null) {
+	async function toggleTwice(mode: "tui" | "rpc" | "json" | "print") {
 		const pi = createPiMock();
 		extension(pi.asExtensionAPI());
 		const ctx = makeCtx({ cwd: tmpProject(), mode });
@@ -256,12 +256,6 @@ describe("widget mounting is mode-derived (#1334 S2)", () => {
 		expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
 	});
 
-	it("mounts the widget on an older host with no mode field", async () => {
-		const ctx = await toggleTwice(null);
-
-		expect(mounts(ctx)).toHaveLength(1);
-	});
-
 	it("re-mounts on the live UI when the host replaces it (#1381)", async () => {
 		const pi = createPiMock();
 		extension(pi.asExtensionAPI());
@@ -353,16 +347,6 @@ describe("notify chatter is mode-derived (#1334 S2)", () => {
 			expect(ctx.notifications).toHaveLength(1);
 		});
 	}
-
-	it("still notifies on an older host with no mode field", async () => {
-		const pi = createPiMock();
-		extension(pi.asExtensionAPI());
-		const ctx = makeCtx({ cwd: tmpProject(), mode: null });
-
-		await pi.runCommand("lens-toggle", "", ctx);
-
-		expect(ctx.notifications).toHaveLength(1);
-	});
 });
 
 // The widget's header row is a click target: a plain left click collapses every

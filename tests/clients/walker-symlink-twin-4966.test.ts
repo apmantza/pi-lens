@@ -70,6 +70,11 @@ import {
 import { detectPythonTargetVersion } from "../../clients/python-environment.js";
 import { findLocalSgconfig } from "../../clients/sgconfig.js";
 import { findToolConfig } from "../../clients/tool-config-presence.js";
+import {
+	_resetHostVersionFloorForTests,
+	checkHostVersionFloor,
+	hostVersionRefusal,
+} from "../../clients/host-version.js";
 import { resolveToolCwd } from "../../clients/tool-cwd.js";
 import { hasNearestPackageJsonDependency } from "../../clients/tool-policy.js";
 import { findLocalTyposConfig } from "../../clients/typos-config.js";
@@ -218,6 +223,10 @@ function canon(value: unknown): unknown {
 
 const PKG = "{}\n";
 const OWNER_DEP = '{ "dependencies": { "twin-owner-dep": "1.0.0" } }\n';
+const HOST_PKG = JSON.stringify({
+	name: "@earendil-works/pi-coding-agent",
+	version: "1.4.9",
+});
 const GIT_HEAD = "ref: refs/heads/main\n";
 
 const WALKERS: readonly Walker[] = [
@@ -270,6 +279,31 @@ const WALKERS: readonly Walker[] = [
 				if (fs.existsSync(path.join(dir, "package.json"))) return dir;
 			return undefined;
 		},
+	},
+	{
+		id: "hostPackageManifestDir",
+		files: ["clients/host-version.ts"],
+		input: "file",
+		markers: { "package.json": HOST_PKG },
+		decoy: {
+			"package.json": JSON.stringify({
+				name: "@earendil-works/pi-coding-agent",
+				version: "9.9.9",
+			}),
+		},
+		run: (start) => {
+			const savedArgv1 = process.argv[1];
+			process.argv[1] = start;
+			try {
+				_resetHostVersionFloorForTests();
+				const notice = checkHostVersionFloor();
+				return notice.refusal ?? notice.unreadable ?? "admitted";
+			} finally {
+				process.argv[1] = savedArgv1;
+				_resetHostVersionFloorForTests();
+			}
+		},
+		expected: () => hostVersionRefusal("1.4.9") ?? "admitted",
 	},
 	// --- config finders ---
 	{

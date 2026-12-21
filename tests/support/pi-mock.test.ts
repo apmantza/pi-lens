@@ -106,6 +106,11 @@ describe("createPiMock", () => {
 		}
 	});
 
+	it("defaults makeCtx to an untrusted project", () => {
+		expect(makeCtx().isProjectTrusted()).toBe(false);
+		expect(makeCtx({ isProjectTrusted: true }).isProjectTrusted()).toBe(true);
+	});
+
 	it("runCommand invokes the handler and captures notifications", async () => {
 		const pi = createPiMock();
 		pi.registerCommand("greet", {

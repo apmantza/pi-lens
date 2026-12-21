@@ -667,6 +667,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/call-graph.ts": 4,
 		"clients/codebase-model.ts": 3,
 		"clients/grammar-source.ts": 5,
+		// #6362: reads the host package manifest's literal version field and its
+		// host-floor release string; not a pi-lens generation identity.
+		"clients/host-version.ts": 8,
 		"clients/install-diagnostics.ts": 3,
 		// 60 -> 54 (#5624): vale's asset names drop their pinned `version` constant.
 		"clients/installer/index.ts": 54,

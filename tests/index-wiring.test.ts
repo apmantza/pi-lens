@@ -288,10 +288,9 @@ const EXPECTED_HOOKS = [
 	"turn_start",
 	"agent_end",
 	"turn_end",
-	"context",
-	// #4631: pi 0.87+ delivers the full request transcript (system head in
-	// place) to this hook and strips system messages from `context`; pi-lens
-	// registers both so exactly one of them injects per request.
+	// #4631: pi delivers the full request transcript (system head in place) to
+	// this hook and strips system messages from `context`; pi-lens injects from
+	// this hook alone.
 	"context_with_system",
 ];
 
@@ -358,9 +357,15 @@ describe("index.ts extension wiring", () => {
 			const parent = createPiMock();
 			const parentApi = parent.asExtensionAPI();
 			(
-				parentApi as unknown as { events: { emit: ReturnType<typeof vi.fn> } }
+				parentApi as unknown as {
+					events: {
+						emit: ReturnType<typeof vi.fn>;
+						on: () => () => void;
+					};
+				}
 			).events = {
 				emit: vi.fn(),
+				on: () => () => {},
 			};
 			extension(parentApi);
 			await parent.emit(
@@ -409,9 +414,12 @@ describe("index.ts extension wiring", () => {
 			const subagent = createPiMock();
 			const subagentApi = subagent.asExtensionAPI();
 			(
-				subagentApi as unknown as { events: { emit: typeof recoveredEmit } }
+				subagentApi as unknown as {
+					events: { emit: typeof recoveredEmit; on: () => () => void };
+				}
 			).events = {
 				emit: recoveredEmit,
+				on: () => () => {},
 			};
 			extension(subagentApi);
 			// Model another activation winning the module singleton after factory
@@ -465,8 +473,13 @@ describe("index.ts extension wiring", () => {
 			const ownerEmit = vi.fn();
 			const owner = createPiMock();
 			const ownerApi = owner.asExtensionAPI();
-			(ownerApi as unknown as { events: { emit: typeof ownerEmit } }).events = {
+			(
+				ownerApi as unknown as {
+					events: { emit: typeof ownerEmit; on: () => () => void };
+				}
+			).events = {
 				emit: ownerEmit,
+				on: () => () => {},
 			};
 			extension(ownerApi);
 			await owner.emit("session_start", { reason: "startup" }, liveCtx);
@@ -514,8 +527,13 @@ describe("index.ts extension wiring", () => {
 			const ownerEmit = vi.fn();
 			const owner = createPiMock();
 			const ownerApi = owner.asExtensionAPI();
-			(ownerApi as unknown as { events: { emit: typeof ownerEmit } }).events = {
+			(
+				ownerApi as unknown as {
+					events: { emit: typeof ownerEmit; on: () => () => void };
+				}
+			).events = {
 				emit: ownerEmit,
+				on: () => () => {},
 			};
 			extension(ownerApi);
 			await owner.emit("session_start", { reason: "startup" }, staleOwnerCtx);
@@ -577,8 +595,13 @@ describe("index.ts extension wiring", () => {
 			const bootEmit = vi.fn();
 			const boot = createPiMock();
 			const bootApi = boot.asExtensionAPI();
-			(bootApi as unknown as { events: { emit: typeof bootEmit } }).events = {
+			(
+				bootApi as unknown as {
+					events: { emit: typeof bootEmit; on: () => () => void };
+				}
+			).events = {
 				emit: bootEmit,
+				on: () => () => {},
 			};
 			extension(bootApi);
 			// Boot activation never receives an event of its own -- its
@@ -605,43 +628,40 @@ describe("index.ts extension wiring", () => {
 		// failure. Keep the matrix across both registration-time feature flags and
 		// assert each registration group so a bypassed group cannot hide behind a
 		// passing helper-only test.
-		it.each([{ supportsActiveTools: false }, { supportsActiveTools: true }])(
-			"registers non-empty descriptions through the host seam (dynamic=$supportsActiveTools)",
-			({ supportsActiveTools }) => {
-				activationToolFactoryOverride.enabled = true;
-				activationToolFactoryOverride.description = undefined;
-				try {
-					const pi = createPiMock({ supportsActiveTools });
-					extension(pi.asExtensionAPI());
-					expect(
-						(pi.getTool("pi_lens_activate_tools") as { description?: unknown })
-							.description,
-					).toBe("Use the pi_lens_activate_tools tool.");
+		it("registers non-empty descriptions through the host seam", () => {
+			activationToolFactoryOverride.enabled = true;
+			activationToolFactoryOverride.description = undefined;
+			try {
+				const pi = createPiMock();
+				extension(pi.asExtensionAPI());
+				expect(
+					(pi.getTool("pi_lens_activate_tools") as { description?: unknown })
+						.description,
+				).toBe("Use the pi_lens_activate_tools tool.");
 
-					for (const [group, names] of Object.entries({
-						alwaysActive: ALWAYS_ACTIVE_TOOLS,
-						activation: ACTIVATION_TOOLS,
-						lazy: LAZY_TOOLS,
-					})) {
-						for (const name of names) {
-							expect(pi.getTool(name), `${group} tool: ${name}`).toBeDefined();
-						}
+				for (const [group, names] of Object.entries({
+					alwaysActive: ALWAYS_ACTIVE_TOOLS,
+					activation: ACTIVATION_TOOLS,
+					lazy: LAZY_TOOLS,
+				})) {
+					for (const name of names) {
+						expect(pi.getTool(name), `${group} tool: ${name}`).toBeDefined();
 					}
-
-					for (const [name, tool] of pi.tools) {
-						const description = (tool as { description?: unknown }).description;
-						expect(description, `description: ${name}`).toBeTypeOf("string");
-						expect(
-							(description as string).trim(),
-							`description: ${name}`,
-						).not.toBe("");
-					}
-				} finally {
-					activationToolFactoryOverride.enabled = false;
-					activationToolFactoryOverride.description = undefined;
 				}
-			},
-		);
+
+				for (const [name, tool] of pi.tools) {
+					const description = (tool as { description?: unknown }).description;
+					expect(description, `description: ${name}`).toBeTypeOf("string");
+					expect(
+						(description as string).trim(),
+						`description: ${name}`,
+					).not.toBe("");
+				}
+			} finally {
+				activationToolFactoryOverride.enabled = false;
+				activationToolFactoryOverride.description = undefined;
+			}
+		});
 
 		it("registers every expected flag, command, tool, and lifecycle hook", () => {
 			const pi = createPiMock();
@@ -789,40 +809,6 @@ describe("index.ts extension wiring", () => {
 			expect(properties).toHaveProperty("lang");
 			expect(properties).toHaveProperty("query");
 			expect(properties).toHaveProperty("limit");
-		});
-
-		// Slice 6 of #4632 moved the dynamic-tooling cases that a real host can
-		// drive to `tests/index-4632-s6-dynamic-tooling.test.ts` (tier 2): pi's own
-		// active tool set, the real `pi_lens_activate_tools` tool, and pi's own
-		// new/resume/fork/reload replacements. Two claims stay here, each a payload
-		// this host cannot produce: a host WITHOUT `getActiveTools`/`setActiveTools`
-		// (the feature-detection fallback), and a `/new` whose successor names the
-		// CURRENT session file (pi always mints a fresh one).
-		// #643: assert through session_start, the call's new (correct) home.
-		it("falls back to all tools statically active on a host without dynamic-tooling support", async () => {
-			const tmp = fs.mkdtempSync(
-				path.join(os.tmpdir(), "pi-lens-wiring-session-start-fallback-"),
-			);
-			const prevDataDir = process.env.PILENS_DATA_DIR;
-			process.env.PILENS_DATA_DIR = path.join(tmp, "data");
-			try {
-				const pi = createPiMock({ supportsActiveTools: false });
-
-				expect(() => extension(pi.asExtensionAPI())).not.toThrow();
-				await pi.emit("session_start", {}, makeCtx({ cwd: tmp }));
-
-				for (const t of EXPECTED_TOOLS) {
-					expect(pi.getTool(t), `tool registered: ${t}`).toBeDefined();
-					// Every tool — including the normally-lazy 6 — stays active because
-					// index.ts never found getActiveTools/setActiveTools to call, so it
-					// skipped the deactivation step entirely (the graceful fallback).
-					expect(pi.activeTools.has(t), `should stay active: ${t}`).toBe(true);
-				}
-			} finally {
-				if (prevDataDir === undefined) delete process.env.PILENS_DATA_DIR;
-				else process.env.PILENS_DATA_DIR = prevDataDir;
-				removeTempDirSync(tmp);
-			}
 		});
 
 		it("clears remembered posture for the new conversation's current session file", async () => {
@@ -1190,9 +1176,7 @@ describe("stale extension ctx tolerance in event handlers (#1925)", () => {
 		// `session_start crashed: …` / `context event error: …` and counted
 		// nowhere, so `expectStaleSkipRecorded` is what reds on pre-fix code.
 		{ event: "session_start", payload: makeSessionStartEvent() },
-		// #4631: the INJECTING hook on pi 0.87+. `context` above sees the
-		// conversation without system messages and answers `undefined` without
-		// reading the event at all, so it is that later hook which touches ctx.
+		// #4631: the INJECTING hook, which sees the full transcript.
 		{ event: "context_with_system", payload: makeContextWithSystemEvent() },
 	];
 
@@ -1209,36 +1193,15 @@ describe("stale extension ctx tolerance in event handlers (#1925)", () => {
 		});
 	}
 
-	it("hands the host its own message list back when context gets a stale ctx (#1929)", async () => {
-		// `context` is the one wrapped handler whose return value the host
-		// consumes. The stale path must answer `undefined` — pi's "this extension
-		// contributed nothing" — so the host keeps the transcript it already had.
-		// Any other value (a partial injection, an echoed array) would change what
-		// pi builds the request from at the exact moment pi-lens knows least.
-		const pi = createPiMock();
-		extension(pi.asExtensionAPI());
-		const existing = [{ role: "user", content: "keep me" }];
-
-		const result = await pi.emit(
-			"context",
-			{ messages: existing },
-			makeStaleCtx(),
-		);
-
-		expect(result).toBeUndefined();
-		expect(existing).toEqual([{ role: "user", content: "keep me" }]);
-		expectStaleSkipRecorded("context");
-	});
-
 	/**
 	 * A ctx that PASSES the pre-dispatch probe and dies afterwards (#1929).
 	 *
 	 * `makeStaleCtx` is dead on arrival, so the wrapper's probe catches it and
 	 * the handler never runs. The other half of the race is a swap that lands
 	 * while the handler is already inside its own body. `session_start` and the
-	 * two request hooks (`context`, `context_with_system`) each wrap their body in
-	 * a total catch, so without an explicit rethrow that catch eats the stale
-	 * throw and the wrapper never sees it.
+	 * `context_with_system` request hook each wrap their body in a total catch,
+	 * so without an explicit rethrow that catch eats the stale throw and the
+	 * wrapper never sees it.
 	 */
 	function makeCtxThatDiesMidHandler() {
 		const ctx = makeCtx({ sessionId: "dies-mid-handler" });
@@ -1256,7 +1219,7 @@ describe("stale extension ctx tolerance in event handlers (#1925)", () => {
 
 	for (const { event, payload } of [
 		{ event: "session_start", payload: makeSessionStartEvent() },
-		// #4631: the hook that reads ctx to build an injection on pi 0.87+.
+		// #4631: the hook that reads ctx to build an injection.
 		{ event: "context_with_system", payload: makeContextWithSystemEvent() },
 	]) {
 		it(`hands a MID-handler stale throw to the wrapper from ${event} (#1929)`, async () => {

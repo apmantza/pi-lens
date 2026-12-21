@@ -4,8 +4,7 @@
  * decide that.
  *
  * Round 3 opens with the state table (PR body, `STATE_TABLE.md`): a grep census
- * over `pi-ai/dist/api/*.js` on three installed hosts (pi-0.86.1, pi-1.4.0,
- * pi-1.5.0) enumerates every place that decides how tools reach the model. Four
+ * over `pi-ai/dist/api/*.js` on installed hosts through pi-1.5.0 enumerates every place that decides how tools reach the model. Four
  * of those paths do NOT resend the full tool list, so the predicate has to carry
  * four arms; the table's rows are cited per arm below.
  *   A `api/openai-responses.js:242` → `getResponsesToolSupport`
@@ -30,7 +29,7 @@
  *
  * The guard reads the host install's OWN catalog
  * (`<pi-ai>/dist/providers/all.js`, `getBuiltinProviders` +
- * `getBuiltinModels` — the export the 0.86.1 floor also has, review r2 F5) and
+ * `getBuiltinModels` — the export the 1.5.0 floor also has, review r2 F5) and
  * selects its models by the compat shape, never by an id that a catalog refresh
  * may drop. Recurrence it names: pi renames a compat flag or moves an arm's
  * gate, and the field silently reports false on a host that supports the

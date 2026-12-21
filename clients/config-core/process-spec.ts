@@ -24,8 +24,9 @@
  *   fields would otherwise be a permanent capability token.
  *
  * `unknown` does not pass for repo tiers. Elsewhere in pi-lens `unknown` is
- * fail-open, because an older host that never had `isProjectTrusted` never had
- * a decision to honor. Here it is fail-closed, and the asymmetry is deliberate:
+ * fail-open, because a caller with no adopted host decision (MCP server, CLI,
+ * tests) has no decision to honor. Here it is fail-closed, and the asymmetry is
+ * deliberate:
  * `isToolInstallAllowedByTrust` gates pi-lens's OWN managed tools, while this
  * gates a command string a repository wrote. The downstream LSP backstop also
  * requires an explicit trusted host signal for every raw server entry.

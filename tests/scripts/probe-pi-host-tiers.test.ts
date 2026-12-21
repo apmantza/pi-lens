@@ -60,7 +60,7 @@ const installedHost = resolveHostPackage(REPO_HOST_ROOT);
  * Three versions for the spread cases: two this box does not carry, and the one
  * it does, so both branches of `runSpread` are exercised.
  */
-const certified = ["0.86.1", "0.87.1", installedHost?.version].filter(
+const certified = ["1.6.1", "1.7.0", installedHost?.version].filter(
 	(version): version is string => typeof version === "string",
 );
 const hosts = installedHost ? [installedHost] : [];
@@ -125,11 +125,11 @@ describe("certified hosts come from the baseline doc, fail-closed (#4632 accepta
 			true,
 		);
 		expect([...versions].sort(compareVersions)).toEqual(versions);
-		expect(versions).toContain("0.86.1");
+		expect(versions).toContain("1.5.0");
 	});
 
 	it("reports a row it cannot read instead of dropping it", () => {
-		// Recurrence (#4688 R2 F2): a row spelled `| 1.4 |` was a host the
+		// Recurrence (#4688 R2 F2): a row spelled `| 1.5 |` was a host the
 		// ratchet did not carry and the window excluded, and a reader that drops
 		// it turns an unreadable certified set into a shorter green one.
 		const doc = [
@@ -137,19 +137,19 @@ describe("certified hosts come from the baseline doc, fail-closed (#4632 accepta
 			"",
 			"| host | date | pi-lens commit | result |",
 			"| --- | --- | --- | --- |",
-			"| 1.3.0 | 2026-10-16 | abc1234 | pass |",
-			"| 1.4 | 2026-10-20 | abc1234 | pass |",
+			"| 1.6.1 | 2026-10-16 | abc1234 | pass |",
+			"| 1.5 | 2026-10-20 | abc1234 | pass |",
 			"",
 			"## Next section",
 			"",
 			"| 9.9.9 | not a host row |",
 		].join("\n");
 		const { versions, unparseable } = certifiedHosts(doc);
-		expect(versions).toEqual(["1.3.0"]);
-		expect(unparseable).toEqual(["| 1.4 | 2026-10-20 | abc1234 | pass |"]);
+		expect(versions).toEqual(["1.6.1"]);
+		expect(unparseable).toEqual(["| 1.5 | 2026-10-20 | abc1234 | pass |"]);
 		// The table stops at the next `## ` heading, so a later table is not one.
 		expect(parseVerifiedHostRows(doc).rows.map((row) => row.version)).toEqual([
-			"1.3.0",
+			"1.6.1",
 			null,
 		]);
 	});
@@ -164,23 +164,23 @@ describe("certified hosts come from the baseline doc, fail-closed (#4632 accepta
 			"",
 			"| host | date |",
 			"| --- | --- |",
-			"| 0.86.1 | 2026-10-08 |",
-			"| 1.3.0 | 2026-10-16 |",
+			"| 1.5.0 | 2026-10-08 |",
+			"| 1.6.1 | 2026-10-16 |",
 		].join("\n");
 		expect(
 			parseVerifiedHostRows(withHeader).rows.map((row) => row.version),
-		).toEqual(["0.86.1", "1.3.0"]);
+		).toEqual(["1.5.0", "1.6.1"]);
 		expect(parseVerifiedHostRows(withHeader).hasHeader).toBe(true);
 
 		const headerless = [
 			"### Verified hosts",
 			"",
-			"| 0.86.1 | 2026-10-08 |",
-			"| 1.3.0 | 2026-10-16 |",
+			"| 1.5.0 | 2026-10-08 |",
+			"| 1.6.1 | 2026-10-16 |",
 		].join("\n");
 		const parsed = parseVerifiedHostRows(headerless);
 		// Nothing is dropped: the refusal is explicit, not a shorter list.
-		expect(parsed.rows.map((row) => row.version)).toEqual(["0.86.1", "1.3.0"]);
+		expect(parsed.rows.map((row) => row.version)).toEqual(["1.5.0", "1.6.1"]);
 		expect(parsed.hasHeader).toBe(false);
 		expect(certifiedHosts(headerless).problem).toContain("no header row");
 	});
@@ -193,24 +193,24 @@ describe("certified hosts come from the baseline doc, fail-closed (#4632 accepta
 		const doc = [
 			"### Verified hosts",
 			"",
-			"| 0.86.1 | 2026-10-08 |",
+			"| 1.5.0 | 2026-10-08 |",
 			"| --- | --- |",
-			"| 1.3.0 | 2026-10-16 |",
+			"| 1.6.1 | 2026-10-16 |",
 		].join("\n");
 		const parsed = parseVerifiedHostRows(doc);
 		// Nothing is dropped: the host above the separator is a host row.
-		expect(parsed.rows.map((row) => row.version)).toEqual(["0.86.1", "1.3.0"]);
+		expect(parsed.rows.map((row) => row.version)).toEqual(["1.5.0", "1.6.1"]);
 		expect(parsed.hasHeader).toBe(false);
 		const { versions, problem } = certifiedHosts(doc);
 		expect(problem).toContain("names a host, not a header");
 		// The refusal is what the caller acts on; the set it also returns is the
 		// full table, never a silently shorter one.
-		expect(versions).toEqual(["0.86.1", "1.3.0"]);
+		expect(versions).toEqual(["1.5.0", "1.6.1"]);
 	});
 
 	it("orders versions numerically, not lexically", () => {
-		expect(["1.10.0", "1.9.3", "0.99.2"].sort(compareVersions)).toEqual([
-			"0.99.2",
+		expect(["1.10.0", "1.9.3", "1.5.0"].sort(compareVersions)).toEqual([
+			"1.5.0",
 			"1.9.3",
 			"1.10.0",
 		]);
@@ -320,12 +320,12 @@ describe.skipIf(installedHost === undefined)(
 			expect(calls.map((call) => call.suite.tier)).toEqual(["tier1", "tier2"]);
 			expect(spread.rows).toHaveLength(certified.length);
 			expect(spread.rows[0]).toMatchObject({
-				version: "0.86.1",
+				version: "1.6.1",
 				installed: false,
 				failed: false,
 			});
 			const lines = spread.rows.map(renderHostLine);
-			expect(lines[0]).toBe(`${HOST_PACKAGE} 0.86.1: not installed`);
+			expect(lines[0]).toBe(`${HOST_PACKAGE} 1.6.1: not installed`);
 			const installedLine = lines.find((line) =>
 				line.startsWith(`${HOST_PACKAGE} ${installedHost?.version} (`),
 			);
@@ -475,14 +475,14 @@ describe("the CLI's own decisions (no child spawned)", () => {
 			"",
 			"| host | date |",
 			"| --- | --- |",
-			"| 1.4 | 2026-10-20 |",
+			"| 1.5 | 2026-10-20 |",
 		].join("\n");
 		const cli = runCli([], {
 			readFile: () => doc,
 			baselineDoc: "synthetic.md",
 		});
 		expect(await cli.promise).toBe(EXIT.usage);
-		expect(cli.err.join("")).toContain("| 1.4 | 2026-10-20 |");
+		expect(cli.err.join("")).toContain("| 1.5 | 2026-10-20 |");
 		expect(cli.err.join("")).toContain("unreadable");
 		expect(cli.calls).toHaveLength(0);
 	});
@@ -536,8 +536,8 @@ describe("the CLI's own decisions (no child spawned)", () => {
 		const doc = [
 			"### Verified hosts",
 			"",
-			"| 0.86.1 | 2026-10-08 | abc1234 | pass |",
-			"| 1.3.0 | 2026-10-16 | abc1234 | pass |",
+			"| 1.5.0 | 2026-10-08 | abc1234 | pass |",
+			"| 1.6.1 | 2026-10-16 | abc1234 | pass |",
 		].join("\n");
 		const cli = runCli([], {
 			readFile: () => doc,

@@ -2527,9 +2527,7 @@ describe("tmp-fixture-hygiene", () => {
 				);
 				// The raw-literal class in the same file, and an unrelated one
 				// elsewhere, so the needle is not a single-fixture special case.
-				expect(
-					ownerForTmpEntry("pi-lens-wiring-session-start-fallback-AbCdEf"),
-				).toBe(WIRING);
+				expect(ownerForTmpEntry("pi-lens-compact-widget-AbCdEf")).toBe(WIRING);
 				expect(ownerForTmpEntry("pi-lens-crash-surface-AbCdEf")).toBe(WIRING);
 				// A prefix no tests/ file spells still has no owner: the census must
 				// keep saying so rather than inventing one.
@@ -2573,7 +2571,7 @@ describe("tmp-fixture-hygiene", () => {
 				// in the fork, so the unanimous-owner filter above excused it, yet the
 				// creators record named a file that DID run: a leak this run made.
 				const leaked = "pi-lens-wiring-fresh-file-iCpHXp";
-				const sibling = "pi-lens-wiring-session-start-fallback-AbCdEf";
+				const sibling = "pi-lens-compact-widget-AbCdEf";
 				const record = path.join(
 					TMP_HYGIENE_HOME,
 					`tmp-hygiene-creators-foreign-4354-${process.pid}.log`,

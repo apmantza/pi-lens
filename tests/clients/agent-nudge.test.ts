@@ -112,21 +112,6 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		expect(consumeAgentNudge()).toBeUndefined();
 	});
 
-	it("feature-detects a missing pi.events.on and no-ops without throwing", () => {
-		expect(() =>
-			wireAgentNudgeSubscriber({
-				events: undefined,
-				getReadGuard: () => createReadGuard("s1"),
-			}),
-		).not.toThrow();
-		expect(() =>
-			wireAgentNudgeSubscriber({
-				events: {},
-				getReadGuard: () => createReadGuard("s1"),
-			}),
-		).not.toThrow();
-	});
-
 	it("relevance filter: nudges for a file the session has READ", () => {
 		const guard = createReadGuard("s1");
 		guard.recordRead(createReadRecord("/repo/src/a.ts"));

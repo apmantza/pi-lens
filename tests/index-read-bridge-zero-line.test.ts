@@ -75,7 +75,7 @@ describe("#3654 F1: index.ts's read shim records a v1 zero-line read through v2"
 		tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-3654-zero-line-"));
 		prevDataDir = process.env.PILENS_DATA_DIR;
 		process.env.PILENS_DATA_DIR = path.join(tmp, "data");
-		const pi = createPiMock({});
+		const pi = createPiMock();
 		extension(pi.asExtensionAPI());
 		await pi.emit(
 			"session_start",

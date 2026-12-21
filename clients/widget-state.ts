@@ -871,16 +871,16 @@ registerWidgetDispositionReconciler((cwd, target, disposition) =>
 );
 
 export interface WidgetDispositionEvents {
-	events:
-		| { on?: (channel: string, handler: (data: unknown) => void) => unknown }
-		| undefined;
+	events: {
+		on: (channel: string, handler: (data: unknown) => void) => unknown;
+	};
 }
 
 /** Consume the host-side disposition event and refresh the real widget store. */
 export function wireWidgetDispositionSubscriber(
 	args: WidgetDispositionEvents,
 ): void {
-	args.events?.on?.("pilens:diagnostic:disposition", (data) => {
+	args.events.on("pilens:diagnostic:disposition", (data) => {
 		if (!data || typeof data !== "object") return;
 		const payload = data as Record<string, unknown>;
 		if (payload.source !== "pi-lens" || typeof payload.cwd !== "string") return;

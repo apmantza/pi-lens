@@ -185,11 +185,11 @@ env:
   pnpm_config_fetch_retries: 5
   pnpm_config_fetch_retry_maxtimeout: 120000
   # Single source of truth for "the oldest host we promise" (#731, raised to
-  # 0.86.1 by #4688) -- both the existing pi-load/mise-repro pins below AND
+  # 1.5.0 by #6362) -- both the existing pi-load/mise-repro pins below AND
   # host-range-smoke's floor matrix cell read this ONE value, so the pin can
   # never drift apart between sites the way three independent hardcoded
   # literals eventually would.
-  PI_HOST_FLOOR_VERSION: "0.86.1"
+  PI_HOST_FLOOR_VERSION: "1.5.0"
   # The supported pi window has NO hand-kept ceiling (#5749, maintainer
   # decision 2026-11-22): its lower end is the floor above, its upper end is
   # always the newest stable pi, the npm dist-tag `latest` of
@@ -207,11 +207,9 @@ env:
   # here and in docs/release-qa-baseline.md only. release-qa verification is
   # evidence about a host (the `Verified hosts` table, pinned by
   # tests/packaging.test.ts), no longer a gate on the lane. P1 is one verified
-  # host per minor line from 0.86 onward; 0.86 onward are in-window, and every
-  # minor line below 0.86 falls outside the window and needs no dedicated host.
-  # A pi below 0.86 emits no `context_with_system`, so pi-lens delivers no
-  # findings there since #4644 (#4688: the floor moved rather than reviving the
-  # old hosts).
+  # host per minor line from 1.5 onward; 1.5 onward are in-window, and every
+  # minor line below 1.5 falls outside the window and needs no dedicated host.
+  # pi-lens warns on a host below 1.5.0 (#6362).
 
 jobs:
   # #4291: classify the diff once. `smoke` is true when a pull request touches

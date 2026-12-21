@@ -140,7 +140,8 @@ export const PUBLISH_TOOLCHAIN_ROW_ID = "publish-toolchain-pinned";
  * script's nested `tools.edit` goes through pi-lens's `tool_call` and
  * `tool_result` hooks like a top-level call, so the read guard still blocks an
  * edit with no read and the turn_end check still reaches the next request.
- * Reachable only on a pi that ships codemode (0.99.0 and later).
+ * Reachable on every supported host (the floor is pi 1.5.0, above the 0.99.0
+ * that introduced codemode).
  */
 export const CODEMODE_NESTED_ROW_ID = "codemode-nested-guard";
 
@@ -1122,13 +1123,6 @@ export function runPublishToolchainProbe(ctx) {
 	};
 }
 
-/**
- * pi's first release with the built-in `codemode` tool: the earliest pi on
- * which the codemode row can run. It is not pi-lens's supported pi range; the
- * devDependency pins pi-coding-agent at `^1.5.0`.
- */
-const CODEMODE_MIN_PI_VERSION = Object.freeze([0, 99, 0]);
-
 /** The text pi-lens's read guard puts on an edit of a file the agent never read. */
 const READ_GUARD_EDIT_NEEDLE = "Edit without read";
 
@@ -1148,10 +1142,11 @@ export function parsePiVersion(text) {
 
 /**
  * Is the `codemode-nested-guard` row reachable on this pi? Decided BEFORE the
- * run (hard rule 2): a pi older than 0.99.0 has no codemode tool, and a pi
- * whose pi-ai the scripted provider cannot be pointed at (a compiled binary
- * carries no node_modules) cannot be given a scripted turn. Either way the row
- * is SKIPPED with the reason, never a PASS that measured nothing.
+ * run (hard rule 2): the row runs on every supported host (the floor is pi
+ * 1.5.0, above the 0.99.0 that introduced codemode), and a pi whose pi-ai the
+ * scripted provider cannot be pointed at (a compiled binary carries no
+ * node_modules) cannot be given a scripted turn. Either way the row is
+ * SKIPPED with the reason, never a PASS that measured nothing.
  *
  * @param {{ piVersionText?: string, piAiIndex?: string | null }} plan
  * @returns {{ reachable: boolean, reason: string }}
@@ -1162,20 +1157,6 @@ export function planCodemodeRow(plan) {
 		return {
 			reachable: false,
 			reason: `could not read a pi version from ${JSON.stringify(plan?.piVersionText ?? "")}`,
-		};
-	}
-	const [major, minor, patch] = version;
-	const [minMajor, minMinor, minPatch] = CODEMODE_MIN_PI_VERSION;
-	const old =
-		major !== minMajor
-			? major < minMajor
-			: minor !== minMinor
-				? minor < minMinor
-				: patch < minPatch;
-	if (old) {
-		return {
-			reachable: false,
-			reason: `pi ${version.join(".")} has no built-in codemode tool (added in ${CODEMODE_MIN_PI_VERSION.join(".")})`,
 		};
 	}
 	if (!plan?.piAiIndex) {

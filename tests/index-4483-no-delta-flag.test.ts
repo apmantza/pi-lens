@@ -67,8 +67,11 @@ const boundary = vi.hoisted(() => {
 			return { stdout: "version: 0.10.0", stderr: "", status: 0 };
 		return {
 			stdout: "",
-			stderr: "command not found",
-			status: 127,
+			stderr: "",
+			status: null,
+			error: Object.assign(new Error(`spawn ${command} ENOENT`), {
+				code: "ENOENT",
+			}),
 			failure: "spawn" as const,
 			spawnFailure: { kind: "tool-not-found" as const },
 		};

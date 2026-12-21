@@ -33,6 +33,7 @@
   "./clients/generation-guard.js",
 	"./clients/hook-budgets.js",
   "./clients/host-ports.js",
+  "./clients/host-version.js",
   "./clients/installer/index.js",
   "./clients/instance-reaper.js",
   "./clients/instance-registry.js",

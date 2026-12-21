@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import extension from "../index.js";
-import { resolveToolCommand } from "../clients/dispatch/runners/utils/runner-helpers.js";
 import {
 	getProjectTrustState,
 	UNTRUSTED_PROJECT_NOTICE,
@@ -12,6 +11,11 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../clients/project-trust.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../clients/degradation-ledger.js";
+import { _resetHostVersionFloorForTests } from "../clients/host-version.js";
 import { endMockSessions } from "./support/mock-session-teardown.js";
 import { createPiMock, makeCtx } from "./support/pi-mock.js";
 import { removeTempDirSync } from "./clients/test-utils.js";
@@ -47,9 +51,15 @@ vi.mock("../clients/bootstrap.js", async () => {
 		},
 	}));
 });
-vi.mock("../clients/runtime-session.js", () => ({
-	handleSessionStart: async () => {},
-}));
+vi.mock("../clients/runtime-session.js", async () => {
+	const { resetDegradationLedger } =
+		await import("../clients/degradation-ledger.js");
+	return {
+		handleSessionStart: async () => {
+			resetDegradationLedger();
+		},
+	};
+});
 
 const tmpDirs: string[] = [];
 
@@ -131,23 +141,6 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 		expect(getProjectTrustState()).toBe("trusted");
 	});
 
-	it("stays 'unknown' on a host that exposes no trust accessor", async () => {
-		const pi = createPiMock();
-		extension(pi.asExtensionAPI());
-
-		// #4300: a non-pi startup grant must not widen a subsequent pi session.
-		const cwd = tmpProject();
-		const bin = path.join(cwd, "node_modules", ".bin");
-		fs.mkdirSync(bin, { recursive: true });
-		fs.writeFileSync(path.join(bin, "oxlint"), "");
-		fs.writeFileSync(path.join(bin, "oxlint.cmd"), "");
-		setProjectTrustState("trusted");
-		await pi.emit("session_start", {}, makeCtx({ cwd }));
-
-		expect(getProjectTrustState()).toBe("unknown");
-		expect(resolveToolCommand(cwd, "oxlint")).toBe("oxlint");
-	});
-
 	it("re-reads on every session_start so a denial is not sticky", async () => {
 		const pi = createPiMock();
 		extension(pi.asExtensionAPI());
@@ -215,17 +208,6 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 			expect(noticesOf(ctx)).toEqual([]);
 		});
 
-		it("silent with no trust accessor", async () => {
-			const pi = createPiMock();
-			extension(pi.asExtensionAPI());
-			const ctx = makeCtx({ cwd: tmpProject() });
-
-			await pi.emit("session_start", {}, ctx);
-
-			expect(getProjectTrustState()).toBe("unknown");
-			expect(noticesOf(ctx)).toEqual([]);
-		});
-
 		it("silent in print mode", async () => {
 			const pi = createPiMock();
 			extension(pi.asExtensionAPI());
@@ -239,5 +221,224 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 
 			expect(noticesOf(ctx)).toEqual([]);
 		});
+	});
+});
+
+describe("host-floor warning (#6362)", () => {
+	function hostManifest(version: string | undefined): string {
+		const dir = tmpProject();
+		fs.writeFileSync(
+			path.join(dir, "package.json"),
+			JSON.stringify({
+				name: "@earendil-works/pi-coding-agent",
+				...(version !== undefined ? { version } : {}),
+			}),
+		);
+		return dir;
+	}
+
+	function warningNotices(ctx: ReturnType<typeof makeCtx>) {
+		return ctx.notifications.filter(
+			(n) =>
+				n.type === "warning" &&
+				n.message.includes("1.5.0") &&
+				n.message.includes("1.4.9"),
+		);
+	}
+
+	function unsupportedRows() {
+		return getDegradationSummary().filter(
+			(entry) => entry.kind === "pi-host-unsupported",
+		);
+	}
+
+	function unreadableRows() {
+		return getDegradationSummary().filter(
+			(entry) => entry.kind === "pi-host-version-unreadable",
+		);
+	}
+
+	async function startSession(mode: "tui" | "rpc" | "json" | "print" = "tui") {
+		const pi = createPiMock();
+		extension(pi.asExtensionAPI());
+		const ctx = makeCtx({
+			cwd: tmpProject(),
+			isProjectTrusted: true,
+			mode,
+		});
+		await pi.emit("session_start", {}, ctx);
+		return ctx;
+	}
+
+	beforeEach(() => {
+		_resetHostVersionFloorForTests();
+		resetDegradationLedger();
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		_resetHostVersionFloorForTests();
+		resetDegradationLedger();
+	});
+
+	it("stays silent on the installed supported host manifest", async () => {
+		vi.stubEnv("PI_PACKAGE_DIR", "");
+		const ctx = await startSession();
+
+		expect(ctx.notifications).toEqual([]);
+		expect(unsupportedRows()).toEqual([]);
+		expect(unreadableRows()).toEqual([]);
+	});
+
+	it.each(["tui", "rpc"] as const)(
+		"delivers one version-naming warning per process and records the ledger row per session in %s mode",
+		async (mode) => {
+			vi.stubEnv("PI_PACKAGE_DIR", hostManifest("1.4.9"));
+			const first = await startSession(mode);
+
+			expect(warningNotices(first)).toHaveLength(1);
+			expect(unsupportedRows()).toHaveLength(1);
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.5.0");
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.4.9");
+
+			const second = await startSession(mode);
+
+			expect(warningNotices(second)).toEqual([]);
+			expect(unsupportedRows()).toHaveLength(1);
+		},
+	);
+
+	it.each(["print", "json"] as const)(
+		"records the refusal text once per session without a UI notice in %s mode",
+		async (mode) => {
+			vi.stubEnv("PI_PACKAGE_DIR", hostManifest("1.4.9"));
+			const first = await startSession(mode);
+
+			expect(warningNotices(first)).toEqual([]);
+			expect(unsupportedRows()).toHaveLength(1);
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.5.0");
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.4.9");
+
+			const second = await startSession(mode);
+
+			expect(warningNotices(second)).toEqual([]);
+			expect(unsupportedRows()).toHaveLength(1);
+		},
+	);
+
+	it.each(["not-a-version", "1.5.0garbage", "1.4.9garbage"])(
+		"records a malformed manifest version %s as unreadable once per session",
+		async (version) => {
+			vi.stubEnv("PI_PACKAGE_DIR", hostManifest(version));
+			const first = await startSession();
+
+			expect(warningNotices(first)).toEqual([]);
+			expect(unreadableRows()).toHaveLength(1);
+			expect(unreadableRows()[0]?.latestReasons[0]?.reason).toContain(
+				"not a version",
+			);
+
+			const second = await startSession();
+
+			expect(warningNotices(second)).toEqual([]);
+			expect(unreadableRows()).toHaveLength(1);
+		},
+	);
+
+	it.each(["1.5.0", "1.5.0+build.7", "1.6.0-rc.1", "v1.5.0"])(
+		"accepts the valid supported release %s",
+		async (version) => {
+			vi.stubEnv("PI_PACKAGE_DIR", hostManifest(version));
+			const ctx = await startSession();
+
+			expect(ctx.notifications).toEqual([]);
+			expect(unsupportedRows()).toEqual([]);
+			expect(unreadableRows()).toEqual([]);
+		},
+	);
+
+	it.each(["1.5.0-rc.1", "1.5.0-alpha"])(
+		"warns on the prerelease %s of the floor and records pi-host-unsupported",
+		async (version) => {
+			vi.stubEnv("PI_PACKAGE_DIR", hostManifest(version));
+			const ctx = await startSession("tui");
+
+			expect(
+				ctx.notifications.filter(
+					(n) => n.type === "warning" && n.message.includes(version),
+				),
+			).toHaveLength(1);
+			expect(unsupportedRows()).toHaveLength(1);
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain(version);
+			expect(unreadableRows()).toEqual([]);
+		},
+	);
+
+	it("rejects a manifest that names another package instead of warning", async () => {
+		const dir = tmpProject();
+		fs.writeFileSync(
+			path.join(dir, "package.json"),
+			JSON.stringify({ name: "not-the-host", version: "1.4.9" }),
+		);
+		vi.stubEnv("PI_PACKAGE_DIR", dir);
+		const ctx = await startSession();
+
+		expect(warningNotices(ctx)).toEqual([]);
+		expect(unreadableRows()).toHaveLength(1);
+		expect(unreadableRows()[0]?.latestReasons[0]?.reason).toContain(
+			"names another package",
+		);
+	});
+
+	it("records a JSON-null manifest as unreadable once per session", async () => {
+		const dir = tmpProject();
+		fs.writeFileSync(path.join(dir, "package.json"), "null");
+		vi.stubEnv("PI_PACKAGE_DIR", dir);
+		const first = await startSession();
+
+		expect(warningNotices(first)).toEqual([]);
+		expect(unreadableRows()).toHaveLength(1);
+		expect(unreadableRows()[0]?.latestReasons[0]?.reason).toContain(
+			"not a JSON object",
+		);
+
+		const second = await startSession();
+
+		expect(warningNotices(second)).toEqual([]);
+		expect(unreadableRows()).toHaveLength(1);
+	});
+
+	it("records a missing host manifest once per session", async () => {
+		vi.stubEnv("PI_PACKAGE_DIR", tmpProject());
+		const first = await startSession();
+
+		expect(warningNotices(first)).toEqual([]);
+		expect(unreadableRows()).toHaveLength(1);
+		expect(unreadableRows()[0]?.latestReasons[0]?.reason).toContain(
+			"not found",
+		);
+
+		const second = await startSession();
+
+		expect(warningNotices(second)).toEqual([]);
+		expect(unreadableRows()).toHaveLength(1);
+	});
+
+	it("records an unreadable host version once per session and warns nothing", async () => {
+		const dir = tmpProject();
+		fs.writeFileSync(path.join(dir, "package.json"), "{not json");
+		vi.stubEnv("PI_PACKAGE_DIR", dir);
+		const first = await startSession();
+
+		expect(warningNotices(first)).toEqual([]);
+		expect(unreadableRows()).toHaveLength(1);
+		expect(unreadableRows()[0]?.latestReasons[0]?.reason).toContain(
+			"unreadable",
+		);
+
+		const second = await startSession();
+
+		expect(warningNotices(second)).toEqual([]);
+		expect(unreadableRows()).toHaveLength(1);
 	});
 });

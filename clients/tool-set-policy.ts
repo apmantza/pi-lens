@@ -150,9 +150,9 @@ export function supportsMidConvoSystemMessages(
  * definitions rather than the full inline list.
  *
  * Read the host's own decision off `ctx.model.compat`. A grep census over
- * `pi-ai/dist/api/*.js` on the floor (0.86.1), 1.4.0 and 1.5.0 found FOUR
- * paths in which the transport does NOT resend the whole tool list, and the
- * predicate carries all four (#5361 r2-r3). The line numbers are pi-ai 1.5.0:
+ * `pi-ai/dist/api/*.js` on the supported floor (1.5.0) found FOUR paths in
+ * which the transport does NOT resend the whole tool list, and the predicate
+ * carries all four (#5361 r2-r3). The line numbers are pi-ai 1.5.0:
  *  - `api/openai-responses.js:242` with azure (`:130`) and codex (`:376`) —
  *    `getResponsesToolSupport` (`api/openai-responses-shared.js:73-77`) returns
  *    "additions" when `compat.supportsToolSearch` is set, and
@@ -198,8 +198,6 @@ export function supportsDeferredTools(
 
 /**
  * A fresh logical conversation, for the `tool_set_mutation` reason label.
- * `undefined` is included because older hosts fire `session_start` with no
- * `reason` at all.
  *
  * Every OTHER reason (fork/reload/resume) is a session REBUILD: the host
  * constructs a brand-new AgentSession with `includeAllExtensionTools: true`
@@ -208,7 +206,7 @@ export function supportsDeferredTools(
  * posture, not skip.
  */
 export function isFreshSessionStart(reason: unknown): boolean {
-	return reason === undefined || reason === "startup" || reason === "new";
+	return reason === "startup" || reason === "new";
 }
 
 export interface ToolSetPlan {

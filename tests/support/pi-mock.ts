@@ -209,7 +209,7 @@ export interface PiMock {
 	 * #dynamic-tooling: tools registered via `registerTool` are active by
 	 * default (mirrors the real host — see docs' `getActiveTools`/
 	 * `setActiveTools` example, which starts from "all registered tools" and
-	 * filters DOWN). Only meaningful when `supportsActiveTools` is true.
+	 * filters DOWN).
 	 */
 	readonly activeTools: Set<string>;
 	/** Number of host active-tool mutations, for lifecycle wiring assertions. */
@@ -275,23 +275,19 @@ export interface PiMock {
 	asExtensionAPI(): ExtensionAPI;
 }
 
-export interface PiMockOptions {
-	/**
-	 * #dynamic-tooling: whether this mocked host exposes
-	 * `pi.getActiveTools`/`pi.setActiveTools`. Default true (current pi).
-	 * Set false to simulate an older host with no dynamic-tooling support —
-	 * `index.ts`'s feature-detection must fall back to leaving every tool
-	 * statically active rather than throwing.
-	 */
-	supportsActiveTools?: boolean;
-}
-
-export function createPiMock(options: PiMockOptions = {}): PiMock {
-	const supportsActiveTools = options.supportsActiveTools ?? true;
+export function createPiMock(): PiMock {
 	const flags = new Map<string, RecordedFlag>();
 	const commands = new Map<string, RecordedCommand>();
 	const tools = new Map<string, unknown>();
 	const handlers = new Map<string, Hook[]>();
+	// Model the required 1.5 EventBus surface without cross-extension
+	// self-delivery; a case that asserts emits overrides `pi.events`.
+	const events = {
+		on(_channel: string, _handler: (data: unknown) => void) {
+			return () => {};
+		},
+		emit(_channel: string, _data: unknown) {},
+	};
 	// No flag value exists before the factory registers its flag (#4913 part D).
 	const flagValues = new Map<string, boolean | string>();
 	const messageRenderers = new Map<string, unknown>();
@@ -453,14 +449,13 @@ export function createPiMock(options: PiMockOptions = {}): PiMock {
 		},
 		asExtensionAPI() {
 			const api: Record<string, unknown> = { ...mock };
-			if (supportsActiveTools) {
-				api.getActiveTools = () => Array.from(activeTools);
-				api.setActiveTools = (names: string[]) => {
-					activeToolSetCalls.push([...names]);
-					activeTools.clear();
-					for (const name of names) activeTools.add(name);
-				};
-			}
+			api.events = events;
+			api.getActiveTools = () => Array.from(activeTools);
+			api.setActiveTools = (names: string[]) => {
+				activeToolSetCalls.push([...names]);
+				activeTools.clear();
+				for (const name of names) activeTools.add(name);
+			};
 			return api as unknown as ExtensionAPI;
 		},
 	};
@@ -480,17 +475,16 @@ export function makeCtx(
 		sessionId: string;
 		sessionFile?: string;
 		/**
-		 * #1334 S5: host project-trust decision. Omit entirely to simulate an
-		 * older host with no `isProjectTrusted` on the ctx — pi-lens must then
-		 * behave exactly as it did before the trust gate existed.
+		 * #1334 S5: host project-trust decision. pi 1.5.0's `ExtensionContext`
+		 * always carries `isProjectTrusted()`; the default is `false`, keeping the
+		 * pre-PR fail-closed behaviour for a double that never declared trust.
 		 */
 		isProjectTrusted: boolean;
 		/**
 		 * #1334 S2: the host run mode (`ExtensionContext.mode`). Defaults to
-		 * "tui". Pass `null` to simulate an older host with NO `mode` field —
-		 * pi-lens must then behave exactly as it did before mode awareness.
+		 * "tui".
 		 */
-		mode: "tui" | "rpc" | "json" | "print" | null;
+		mode: "tui" | "rpc" | "json" | "print";
 		/**
 		 * #1655 item 2: the host's live `Model` behind `ctx.model`
 		 * (`ExtensionContext.model` → `AgentSession.model`). pi-lens reads its
@@ -528,7 +522,7 @@ export function makeCtx(
 		notifications,
 		statusCalls,
 		widgetCalls,
-		mode: "tui",
+		mode: overrides.mode ?? "tui",
 		hasUI: true,
 		cwd: overrides.cwd ?? process.cwd(),
 		// Read-only session manager (#190). Tests pass `sessionId` to drive
@@ -555,23 +549,8 @@ export function makeCtx(
 		compact: () => {},
 		getSystemPrompt: () => "",
 		waitForIdle: async () => {},
+		isProjectTrusted: () => overrides.isProjectTrusted ?? false,
 	};
-
-	// Only present when the test asked for it — an absent accessor is the
-	// "older host, no trust surface" case; repository-owned LSP executables
-	// must fail closed without an explicit host grant (#1334 S5).
-	if (overrides.isProjectTrusted !== undefined) {
-		(ctx as Record<string, unknown>).isProjectTrusted = () =>
-			overrides.isProjectTrusted;
-	}
-
-	// `mode: null` means "older host, no mode field at all" — delete it rather
-	// than leaving a null the feature detection would have to special-case.
-	if (overrides.mode === null) {
-		delete (ctx as Record<string, unknown>).mode;
-	} else if (overrides.mode !== undefined) {
-		(ctx as Record<string, unknown>).mode = overrides.mode;
-	}
 
 	return ctx as unknown as MockCtx;
 }

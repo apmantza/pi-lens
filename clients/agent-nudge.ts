@@ -37,12 +37,10 @@
  * there is no write side to this module at all, so the origin flag #482
  * defined for its own future consumers has nothing to trip here.
  *
- * Feature detection: `pi.events.on(channel, handler)` per
- * node_modules/@earendil-works/pi-coding-agent/dist/core/event-bus.d.ts;
- * `pi.events` itself is typed at
- * dist/core/extensions/types.d.ts:977. Both are guarded with optional
- * chaining / try-catch so an older host that lacks `pi.events` (or a future
- * host that removes `.on`) simply never wires the subscriber — no throw, no
+ * `pi.events.on(channel, handler)` is per pi 1.5.0's host types
+ * (`dist/core/event-bus.d.ts`; `pi.events` is typed at
+ * `dist/core/extensions/types.d.ts`). Subscription is wrapped in try/catch so
+ * a host that removes `.on` simply never wires the subscriber — no throw, no
  * behavior change beyond "no nudges".
  */
 import type { FilesTouchedPayload } from "./bus-publish.js";
@@ -418,10 +416,10 @@ export function noteAuthoritativeContentAttachment(
 }
 
 export interface WireAgentNudgeSubscriberArgs {
-	/** `pi.events` from the extension API, or undefined on older hosts. */
-	events:
-		| { on?: (channel: string, handler: (data: unknown) => void) => () => void }
-		| undefined;
+	/** `pi.events` from the extension API. */
+	events: {
+		on: (channel: string, handler: (data: unknown) => void) => () => void;
+	};
 	/** Resolve the live ReadGuard lazily (session-scoped, created on first use). */
 	getReadGuard: () => ReadGuard | undefined;
 	dbg?: (msg: string) => void;
@@ -430,14 +428,12 @@ export interface WireAgentNudgeSubscriberArgs {
 /**
  * Subscribe to `pilens:files:touched` on pi's shared event bus. Called once
  * at extension factory time from index.ts, mirroring `wireBusEmitter`'s
- * placement (clients/bus-publish.ts). No-ops silently when `pi.events` or
- * `.on` is unavailable (older pi host) — never throws.
+ * placement (clients/bus-publish.ts). Never throws.
  */
 export function wireAgentNudgeSubscriber(
 	args: WireAgentNudgeSubscriberArgs,
 ): void {
 	const { events, getReadGuard, dbg } = args;
-	if (!events?.on) return;
 
 	try {
 		events.on(BUS_FILES_TOUCHED_EVENT, (data: unknown) => {
@@ -450,7 +446,7 @@ export function wireAgentNudgeSubscriber(
 			}
 		});
 	} catch (err) {
-		dbg?.(`agent-nudge: subscribe failed (older pi host?): ${err}`);
+		dbg?.(`agent-nudge: subscribe failed: ${err}`);
 	}
 }
 

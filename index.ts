@@ -44,6 +44,10 @@ import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+	checkHostVersionFloor,
+	claimHostVersionFloorWarning,
+} from "./clients/host-version.js";
+import {
 	createDefaultHostPorts,
 	type HostPorts,
 } from "./clients/host-ports.js";
@@ -360,7 +364,6 @@ import {
 	startSituationalToolTelemetrySession,
 } from "./clients/situational-tool-telemetry.js";
 import {
-	type CacheContextInjectionHook,
 	type CacheContextInjectionSlice,
 	type CacheContextPlacement,
 	type CacheContextRetention,
@@ -512,8 +515,8 @@ function rememberEventCtx(ctx: any): void {
  * goes through here so terminal ownership is derived from the HOST's
  * `ctx.mode`, not from pi-lens guessing. In "print"/"json" the message is
  * logged instead of rendered — those modes are one-shot pipelines whose stdout
- * belongs to the run's actual output, not to extension chatter. "tui", "rpc"
- * and an older host with no `mode` field all notify exactly as before.
+ * belongs to the run's actual output, not to extension chatter. "tui" and
+ * "rpc" notify exactly as before.
  */
 function notifyUi(
 	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous pi event ctx shapes
@@ -535,11 +538,41 @@ function notifyUi(
 }
 
 /**
+ * Record the cached host-floor verdict once in this session's degradation
+ * ledger, and deliver the process's one pre-1.5 UI warning on the first
+ * session with a UI. A session reset clears the ledger, so the record is
+ * re-recorded from the cached read after every session reset; the warning is
+ * process-scoped and rides the mode-aware notify seam.
+ */
+function deliverHostFloorNotice(ctx: Parameters<typeof notifyUi>[0]): void {
+	const notice = checkHostVersionFloor();
+	if (notice.refusal !== undefined) {
+		recordDegradationOnce({
+			kind: "pi-host-unsupported",
+			subject: "pi host floor",
+			reason: notice.refusal,
+		});
+		if (!suppressesUserNotify(readExtensionMode(ctx))) {
+			const refusalText = claimHostVersionFloorWarning();
+			if (refusalText !== undefined) notifyUi(ctx, refusalText, "warning");
+		}
+		return;
+	}
+	if (notice.unreadable !== undefined) {
+		recordDegradationOnce({
+			kind: "pi-host-version-unreadable",
+			subject: "pi host floor",
+			reason: notice.unreadable,
+		});
+	}
+}
+
+/**
  * Best-effort read of the STABLE pi session id off an event ctx
  * (`ctx.sessionManager.getSessionId()`), the same accessor #473's
  * session_start handling and #791's deferred-format ownership tagging both
  * rely on. Never throws — returns `undefined` on any unexpected ctx shape
- * or accessor error (older host, inconclusive probe, etc).
+ * or accessor error.
  */
 function getStableSessionId(ctx: unknown): string | undefined {
 	try {
@@ -578,12 +611,7 @@ export function createHostPorts(
 			: options.getContext()) as any;
 	const currentMode = () => readExtensionMode(context());
 	const emit = (channel: string, payload: unknown): void => {
-		const bus = pi.events;
-		bus?.emit?.call(bus, channel, payload);
-	};
-	const activeTools = pi as unknown as {
-		getActiveTools?: () => string[];
-		setActiveTools?: (names: string[]) => void;
+		pi.events.emit(channel, payload);
 	};
 	return createDefaultHostPorts({
 		notify: {
@@ -602,7 +630,12 @@ export function createHostPorts(
 				context()?.ui?.notify?.(message, level ?? "warning");
 			},
 		},
-		trust: { isProjectTrusted: () => readProjectTrustFromContext(context()) },
+		trust: {
+			isProjectTrusted: () => {
+				const ctx = context();
+				return ctx ? readProjectTrustFromContext(ctx) : "unknown";
+			},
+		},
 		mode: {
 			current: currentMode,
 			supportsTuiWidget: () => supportsTuiWidget(currentMode()),
@@ -645,8 +678,8 @@ export function createHostPorts(
 				typeof (
 					pi as unknown as { getTool?: (tool: string) => unknown }
 				).getTool?.(name) !== "undefined",
-			getActive: () => activeTools.getActiveTools?.() ?? [],
-			setActive: (names) => activeTools.setActiveTools?.(names),
+			getActive: () => pi.getActiveTools(),
+			setActive: (names) => pi.setActiveTools(names),
 		},
 	});
 }
@@ -850,6 +883,12 @@ function activateExtension(hostPi: ExtensionAPI) {
 	const loadHostSdk = () => import("@earendil-works/pi-coding-agent");
 	setHostProjectTrustLoader(loadHostSdk);
 	setHostFileMutationQueueLoader(loadHostSdk);
+	// #6362: read the host package manifest once per process at activation.
+	// The read is a small file read, not a host-SDK import, so it stays off
+	// session_start's critical path; each session_start records the cached
+	// verdict and the first UI session delivers the process's one notice
+	// through `deliverHostFloorNotice`.
+	checkHostVersionFloor();
 	const testRunnerDeliveryOwnerId = `activation-${++_nextTestRunnerDeliveryOwnerId}`;
 	// Event contexts belong to the activation that owns this factory closure.
 	// The process-global latest ctx remains only a boot-window fallback.
@@ -1557,8 +1596,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 	 * types say so — *"Use `"tui"` to guard terminal-only UI such as custom
 	 * components"* — so mounting is gated on the mode pi reports, not attempted
 	 * blindly. `rpc` is excluded despite `hasUI: true`: dialogs travel over the
-	 * protocol there, a belowEditor component does not. An older host with no
-	 * `mode` field reads "unknown" and mounts exactly as before.
+	 * protocol there, a belowEditor component does not.
 	 */
 	function mountLensWidget(
 		ui: LensWidgetUi | undefined,
@@ -1641,22 +1679,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 		return true;
 	}
 
-	// #484: turn-summary custom message renderer. Feature-detected — older pi
-	// hosts without registerMessageRenderer simply never get a renderer
-	// registered (the raw `content` fallback text still shows since sendMessage
-	// itself is guarded the same way at the emit site below).
-	if (
-		typeof (pi as { registerMessageRenderer?: unknown })
-			.registerMessageRenderer === "function"
-	) {
-		try {
-			pi.registerMessageRenderer(
-				TURN_SUMMARY_CUSTOM_TYPE,
-				renderTurnSummaryMessage,
-			);
-		} catch (registerRendererErr) {
-			dbg(`turn-summary renderer registration failed: ${registerRendererErr}`);
-		}
+	// #484: turn-summary custom message renderer.
+	try {
+		pi.registerMessageRenderer(
+			TURN_SUMMARY_CUSTOM_TYPE,
+			renderTurnSummaryMessage,
+		);
+	} catch (registerRendererErr) {
+		dbg(`turn-summary renderer registration failed: ${registerRendererErr}`);
 	}
 	// --- Commands ---
 
@@ -2329,43 +2359,34 @@ function activateExtension(hostPi: ExtensionAPI) {
 			return undefined;
 		}
 	};
-	const activateToolsTool = createActivateToolsTool(
-		pi as unknown as {
-			getActiveTools?: () => string[];
-			setActiveTools?: (names: string[]) => void;
+	const activateToolsTool = createActivateToolsTool(pi, filteredLazyCatalog, {
+		isEnabled: isToolEnabled,
+		onActivated: (names, ctx) => {
+			observeSituationalToolActivation(names);
+			// #3612: the calling session's scope owns its activations (#4723 r4).
+			rememberLazyTools(scopeOfSession(getStableSessionId(ctx)), names);
 		},
-		filteredLazyCatalog,
-		{
-			isEnabled: isToolEnabled,
-			onActivated: (names, ctx) => {
-				observeSituationalToolActivation(names);
-				// #3612: the calling session's scope owns its activations (#4723 r4).
-				rememberLazyTools(scopeOfSession(getStableSessionId(ctx)), names);
-			},
-			onRejected: (name) => {
-				if (
-					LENS_TOOL_NAMES.includes(name as (typeof LENS_TOOL_NAMES)[number])
-				) {
-					recordDegradationOnce({
-						kind: "tool-disabled",
-						subject: name,
-						reason: `disabled by tools.${name}.enabled or --no-tool`,
-					});
-				}
-			},
-			deferredToolSupport: (ctx) => {
-				try {
-					return supportsDeferredTools(
-						(ctx as { model?: Parameters<typeof supportsDeferredTools>[0] })
-							?.model,
-					);
-				} catch {
-					return false;
-				}
-			},
-			onMutation: recordToolSetMutation,
+		onRejected: (name) => {
+			if (LENS_TOOL_NAMES.includes(name as (typeof LENS_TOOL_NAMES)[number])) {
+				recordDegradationOnce({
+					kind: "tool-disabled",
+					subject: name,
+					reason: `disabled by tools.${name}.enabled or --no-tool`,
+				});
+			}
 		},
-	);
+		deferredToolSupport: (ctx) => {
+			try {
+				return supportsDeferredTools(
+					(ctx as { model?: Parameters<typeof supportsDeferredTools>[0] })
+						?.model,
+				);
+			} catch {
+				return false;
+			}
+		},
+		onMutation: recordToolSetMutation,
+	});
 
 	// #1327: opt-in compact one-line tool rendering. The flag-off path registers
 	// the ORIGINAL tool definitions untouched — byte-identical to pre-#1327
@@ -2525,10 +2546,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 	// touches another session's set; #473 only keeps a secondary out of
 	// handleSessionStart.
 	//
-	// Feature-detected: `pi.getActiveTools`/`setActiveTools` aren't guaranteed
-	// present on every host the broad `@earendil-works/pi-coding-agent` peer
-	// dependency allows. Under `--no-lazy-tools` the plan is the eager one,
-	// which keeps every enabled tool active (a no-op on a host start).
+	// Under `--no-lazy-tools` the plan is the eager one, which keeps every
+	// enabled tool active (a no-op on a host start).
 	//
 	// #4687 item 7: whether the lazy tools start inactive follows `tools.lazy`
 	// (`lazyToolsApply`): lazy on every model by default; under `"auto"`, a
@@ -2545,15 +2564,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 		trigger: "session_start" | "model_select" = "session_start",
 	): void => {
 		try {
-			const piWithActiveTools = pi as unknown as {
-				getActiveTools?: () => string[];
-				setActiveTools?: (names: string[]) => void;
-			};
-			if (
-				typeof piWithActiveTools.getActiveTools !== "function" ||
-				typeof piWithActiveTools.setActiveTools !== "function"
-			)
-				return;
 			const model = (
 				ctx as { model?: Parameters<typeof lazyToolsApply>[1] } | undefined
 			)?.model;
@@ -2570,7 +2580,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			});
 			const lazyNames = new Set(enabledLazyTools);
 			const plan = planToolSet(
-				piWithActiveTools.getActiveTools(),
+				pi.getActiveTools(),
 				lazyNames,
 				lazy ? getRememberedLazyTools(scope) : lazyNames,
 				// #4913: `--no-tool <name>` arrives after registration, so the
@@ -2578,7 +2588,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 				new Set(disabledToolNames()),
 			);
 			if (!plan.changed) return;
-			piWithActiveTools.setActiveTools(plan.desired);
+			pi.setActiveTools(plan.desired);
 			// #4913: a policy removal (config or `--no-tool`) has its own row; the
 			// lazy posture's row counts only what the posture itself added or removed.
 			const lazyRemoved = plan.removedCount - plan.policyDisabledCount;
@@ -2602,9 +2612,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 					deferralApplies: supportsDeferredTools(model),
 				});
 		} catch (toolSetErr) {
-			dbg(
-				`dynamic tool set restore failed (older pi host lacking getActiveTools/setActiveTools, or a genuine host error): ${toolSetErr}`,
-			);
+			dbg(`dynamic tool set restore failed: ${toolSetErr}`);
 		}
 	};
 
@@ -2749,8 +2757,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 					// `project_trust` event — answering that question on the user's behalf
 					// is the host's/user's job. Re-read here and on every turn_start because
 					// fork/reload/resume can change cwd and trust can change mid-session.
-					// Feature-detected:
-					// a host without the accessor yields "unknown" and nothing is gated.
 					const trustState = adoptProjectTrustFromPorts(hostPorts);
 					if (trustState !== "unknown") {
 						dbg(`session_start: project trust = ${trustState}`);
@@ -2761,9 +2767,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 						);
 					}
 					// #6098: told once per session start, to the user here and to the
-					// model through the session-start guidance. `unknown` (an MCP host, a
-					// pi without the accessor) stays silent: nothing says the project is
-					// untrusted.
+					// model through the session-start guidance. `unknown` (an MCP host or
+					// before any decision is adopted) stays silent: nothing says the
+					// project is untrusted.
 					const projectTrustNotice =
 						trustState === "untrusted" ? UNTRUSTED_PROJECT_NOTICE : undefined;
 					if (projectTrustNotice !== undefined)
@@ -2929,6 +2935,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 									discardedSlot,
 								},
 							});
+						deliverHostFloorNotice(ctx);
 						return;
 					}
 
@@ -3174,6 +3181,10 @@ function activateExtension(hostPi: ExtensionAPI) {
 						hook: "session_start",
 						label: "handleSessionStart",
 					});
+					// After handleSessionStart's session reset (which clears the
+					// degradation ledger), re-record the cached host-floor verdict and
+					// deliver the process's one UI notice.
+					deliverHostFloorNotice(ctx);
 					if (ctx.ui) updateLspStatus(ctx.ui.setStatus, ctx.ui.theme);
 					// #3612: the coordinator's fresh guard is this scope's read-guard
 					// cell, which the read-guard stores snapshot and restore.
@@ -3771,7 +3782,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 	// formatting files the agent is still actively working on mid-retry.
 	type DeferredDrainCtx = {
 		cwd?: string;
-		signal?: AbortSignal;
+		signal?: AbortSignal | undefined;
 		ui?: {
 			setStatus?: (id: string, text: string | undefined) => void;
 			theme?: LspStatusTheme;
@@ -4319,12 +4330,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 	// so the next turn sees fresh state; this is a second, more generous
 	// attempt for anything still carried over, plus other deferrable work.
 	//
-	// Registration is safe on older pi hosts with no `agent_settled` event:
-	// the SDK's `pi.on` pushes onto a plain Map keyed by the event string with
-	// no validation, so an unknown event name is simply never looked up on
-	// emit — this handler would just never fire. try/catch below is
-	// defensive belt-and-braces, not load-bearing.
-	//
 	// The SDK awaits each handler in sequence before `_runAgentPrompt`
 	// returns, so this handler must NOT await the task chain itself — that
 	// would hold up the host returning control (e.g. blocking the user from
@@ -4396,8 +4401,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 	// across the run's turns (never cleared at beginTurn) and is consumed
 	// exactly once here; empty run ⇒ no entry, no latency phase. Task
 	// contract per clients/quiet-window.ts: never throws (each task is
-	// try/caught by the scheduler, and sendMessage is additionally
-	// feature-detected + guarded so an older host degrades to a dbg line).
+	// try/caught by the scheduler, and sendMessage is guarded so a host
+	// failure degrades to a dbg line).
 	// Registration is once-per-process (the quiet-window registry outlives
 	// factory re-activation); the ctx holder keeps the closure current.
 	if (!_turnSummaryEmitRegistered) {
@@ -4438,34 +4443,25 @@ function activateExtension(hostPi: ExtensionAPI) {
 				(fp) => toRunnerDisplayPath(cwd, fp),
 			);
 			const line = formatTurnSummaryLine(details);
-			const sendMessage = (
-				emitCtx.pi as { sendMessage?: (msg: unknown) => void }
-			).sendMessage;
-			if (typeof sendMessage === "function") {
-				try {
-					sendMessage.call(emitCtx.pi, {
-						customType: TURN_SUMMARY_CUSTOM_TYPE,
-						content: line,
-						display: true,
-						details,
-					});
-					recordTurnEndAdvisoryBytes(
-						emitCtx.runtime.telemetrySessionId,
-						Buffer.byteLength(line, "utf8"),
-					);
-				} catch (sendErr) {
-					if (isStaleExtensionCtxError(sendErr)) {
-						dbg(
-							"turn_summary_emit: skipped emit — pi ctx went stale (session replaced/reloaded)",
-						);
-						return;
-					}
-					dbg(`turn-summary sendMessage failed: ${sendErr}`);
-				}
-			} else {
-				dbg(
-					"turn-summary: pi.sendMessage unavailable on this host, skipping emit",
+			try {
+				emitCtx.pi.sendMessage({
+					customType: TURN_SUMMARY_CUSTOM_TYPE,
+					content: line,
+					display: true,
+					details,
+				});
+				recordTurnEndAdvisoryBytes(
+					emitCtx.runtime.telemetrySessionId,
+					Buffer.byteLength(line, "utf8"),
 				);
+			} catch (sendErr) {
+				if (isStaleExtensionCtxError(sendErr)) {
+					dbg(
+						"turn_summary_emit: skipped emit — pi ctx went stale (session replaced/reloaded)",
+					);
+					return;
+				}
+				dbg(`turn-summary sendMessage failed: ${sendErr}`);
 			}
 			logLatency({
 				type: "phase",
@@ -4609,19 +4605,15 @@ function activateExtension(hostPi: ExtensionAPI) {
 			throw settledErr;
 		}
 	};
-	try {
-		// #1925: #1924's inline stale-ctx guard moved onto the shared wrapper
-		// (clients/session-event-guard.ts), so `agent_settled` is a consumer of
-		// the central path rather than the one handler with its own copy of the
-		// policy. Behavior is unchanged — the run is skipped and nothing throws
-		// into the host — and the skip is now counted in the degradation ledger.
-		(pi as any).on(
-			"agent_settled",
-			wrapSessionEventHandler("agent_settled", onAgentSettled, { dbg }),
-		);
-	} catch (registerErr) {
-		dbg(`agent_settled registration failed (older pi host?): ${registerErr}`);
-	}
+	// #1925: #1924's inline stale-ctx guard moved onto the shared wrapper
+	// (clients/session-event-guard.ts), so `agent_settled` is a consumer of
+	// the central path rather than the one handler with its own copy of the
+	// policy. Behavior is unchanged — the run is skipped and nothing throws
+	// into the host — and the skip is now counted in the degradation ledger.
+	pi.on(
+		"agent_settled",
+		wrapSessionEventHandler("agent_settled", onAgentSettled, { dbg }),
+	);
 
 	// #3611: retire this activation's scope once, with pi's shutdown reason.
 	const retireOwnScope = (
@@ -4985,66 +4977,55 @@ function activateExtension(hostPi: ExtensionAPI) {
 
 	// --- Prompt-cache response-side usage observability (#1018) ---
 	// On each assistant message_end, append ONE `cache_usage` latency record with
-	// the provider-reported token/cost breakdown. `message_end` is a newer host
-	// event; register defensively (clients/agent-nudge.ts pattern) — guard `pi.on`,
-	// wrap in try/catch, and never throw out of the handler — so an older pi host
-	// that never fires it simply produces no records rather than crashing wireup.
-	try {
-		// biome-ignore lint/suspicious/noExplicitAny: message_end overload absent on older host types
-		(pi as any).on?.("message_end", (event: unknown, ctx: unknown) => {
-			if (!lensEnabled) return;
-			try {
-				const sessionId = getStableSessionId(ctx);
-				// #1956: a CONFIRMED-stale ctx has no stable session id, so the
-				// cache_usage row below writes unattributed. That is right — the
-				// `message` payload is valid provider token/cost data and must
-				// keep writing; skipping it would lose real usage numbers. The
-				// lost attribution is still a degrade, and one a session
-				// replacement can repeat for every queued message_end, so it is
-				// counted through the bounded ledger (`cache-usage-attribution-
-				// stale`, subject `message_end`; durable `degradation_ledger`
-				// rows at the first and power-of-two milestones). Never a skip,
-				// and never recorded for a LIVE ctx that merely lacks a session
-				// id — `probeCtxActive` returning `false` is the proof.
-				const ctxActive = probeCtxActive(ctx);
-				const staleCtx = ctxActive === false;
-				if (ctxActive === true) {
-					noteLiveMessageEndSessionId(sessionId);
-				}
-				logCacheUsage((event as { message?: unknown })?.message, dbg, {
-					sessionId,
-					sessionRole: classifyOwnedSessionEmission(ctx, sessionId),
-					turnIndex: runtime.turnIndex,
-				});
-				if (staleCtx) {
-					const degradation = {
-						kind: "cache-usage-attribution-stale",
-						subject: "message_end",
-						reason:
-							"message_end met a stale extension ctx; cache_usage row wrote without a stable session id",
-						metadata: {
-							sessionId: getLastLiveMessageEndSessionId() ?? "unknown",
-						},
-					};
-					// Keep the stale-only guard narrow: live and inconclusive probes
-					// must not be classified as attribution loss.
-					// The cache_usage row is priority; this is best-effort.
-					incrementDegradationCount(degradation);
-				}
-			} catch (err) {
-				// #2884 class sweep: the ninth member. The issue's grep looked for
-				// `… crashed: ` and this one says `handler error`, so it was not in
-				// the table — same shape, same fix.
-				surfaceHandlerCrash("message_end", err, { dbg });
+	// the provider-reported token/cost breakdown. The handler never throws out
+	// to the host.
+	pi.on("message_end", (event: unknown, ctx: unknown) => {
+		if (!lensEnabled) return;
+		try {
+			const sessionId = getStableSessionId(ctx);
+			// #1956: a CONFIRMED-stale ctx has no stable session id, so the
+			// cache_usage row below writes unattributed. That is right — the
+			// `message` payload is valid provider token/cost data and must
+			// keep writing; skipping it would lose real usage numbers. The
+			// lost attribution is still a degrade, and one a session
+			// replacement can repeat for every queued message_end, so it is
+			// counted through the bounded ledger (`cache-usage-attribution-
+			// stale`, subject `message_end`; durable `degradation_ledger`
+			// rows at the first and power-of-two milestones). Never a skip,
+			// and never recorded for a LIVE ctx that merely lacks a session
+			// id — `probeCtxActive` returning `false` is the proof.
+			const ctxActive = probeCtxActive(ctx);
+			const staleCtx = ctxActive === false;
+			if (ctxActive === true) {
+				noteLiveMessageEndSessionId(sessionId);
 			}
-		});
-	} catch (err) {
-		// NOT the same class: this catch guards the `pi.on` REGISTRATION against
-		// an older host that has no `message_end` event, so it must keep
-		// swallowing under the runner too — a host-capability probe is not a
-		// handler crash. Same for the `agent_settled` registration above.
-		dbg(`message_end subscribe failed (older pi host?): ${err}`);
-	}
+			logCacheUsage((event as { message?: unknown })?.message, dbg, {
+				sessionId,
+				sessionRole: classifyOwnedSessionEmission(ctx, sessionId),
+				turnIndex: runtime.turnIndex,
+			});
+			if (staleCtx) {
+				const degradation = {
+					kind: "cache-usage-attribution-stale",
+					subject: "message_end",
+					reason:
+						"message_end met a stale extension ctx; cache_usage row wrote without a stable session id",
+					metadata: {
+						sessionId: getLastLiveMessageEndSessionId() ?? "unknown",
+					},
+				};
+				// Keep the stale-only guard narrow: live and inconclusive probes
+				// must not be classified as attribution loss.
+				// The cache_usage row is priority; this is best-effort.
+				incrementDegradationCount(degradation);
+			}
+		} catch (err) {
+			// #2884 class sweep: the ninth member. The issue's grep looked for
+			// `… crashed: ` and this one says `handler error`, so it was not in
+			// the table — same shape, same fix.
+			surfaceHandlerCrash("message_end", err, { dbg });
+		}
+	});
 
 	// --- Inject turn-end findings into next agent turn ---
 	// jscpd, madge, and turn-end delta results are cached at turn_end and consumed here
@@ -5094,31 +5075,21 @@ function activateExtension(hostPi: ExtensionAPI) {
 		}
 		return [...content, { type: "text", text: injectedText }];
 	};
-	// #4631: pi 0.87+ splits the request transform in two. A `context` handler
-	// sees the conversation WITHOUT its system messages, and a changed list makes
-	// pi rebuild one merged system head from every system message
+	// #4631: pi splits the request transform in two. A `context` handler sees
+	// the conversation WITHOUT its system messages, and a changed list makes pi
+	// rebuild one merged system head from every system message
 	// (`restoreSystemMessages` in the host's core/extensions/runner). A transcript
 	// carrying a mid-list system message — pi appends one whenever prompt sections
 	// or tools change, which `pi_lens_activate_tools` and a reload both do — then
 	// got a head the provider had never cached, so every injecting turn missed the
 	// prompt cache (#4631: 22.8k cacheRead on injecting turns against 212k+ on
-	// quiet ones). `context_with_system` runs later in the SAME request, receives
-	// the full transcript, and its returned list is used verbatim, so the head
-	// stays byte-identical.
-	//
-	// The host generation is read from the EVENT, never from a version string: a
-	// `context` event whose first message is a system message is a pre-0.87 host
-	// (there the handler's return is assigned verbatim, so injecting is safe); one
-	// without it is 0.87+, and this hook then contributes NOTHING so the later
-	// `context_with_system` is the only injector. `pi.on` stores an unknown event
-	// name silently, so registering both is inert on an older host.
+	// quiet ones). `context_with_system` receives the full transcript and its
+	// returned list is used verbatim, so the head stays byte-identical; pi-lens
+	// injects from that hook alone.
 	type ContextEventMessages = Array<{ role: string; content: unknown }>;
-	const carriesSystemHead = (messages: ContextEventMessages): boolean =>
-		messages[0]?.role === "system";
 	const injectIntoRequest = async (
 		event: { messages?: ContextEventMessages } | unknown,
 		ctx: { cwd?: string; model?: { api?: unknown } },
-		injectionHook: CacheContextInjectionHook,
 	) => {
 		// #1018: context telemetry deliberately runs even when the lens or its
 		// injection toggle is off, so an A/B run has a no-injection observation.
@@ -5164,10 +5135,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 				injectionEnabled: effectiveInjectionEnabled,
 				injectionSlices,
 				placement,
-				// #4631: which request hook delivered this observation, so a
-				// reader can tell a 0.87+ full-transcript observation from a
-				// pre-0.87 one without guessing from the host version.
-				injectionHook,
+				// #4631: this observation came from the full-transcript request
+				// hook, never the `context` hook that filters system messages out.
+				injectionHook: "context_with_system",
 				injectedPositions,
 				...(retention ? { retention } : {}),
 				dbg,
@@ -5301,7 +5271,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// #4631 round 5 (F3): drain the nudge for the scope THIS request
 			// belongs to, not the activation-wide `scope` above. `session_start`
 			// reassigns that variable (both the primary and the declined-secondary
-			// arms), and on 0.87+ this consume runs in `context_with_system` — the
+			// arms), and this consume runs in `context_with_system` — the
 			// LAST phase of the host's `emitContext`, after every other extension's
 			// `context` handler has been awaited. A concurrent in-process session
 			// start (#473) landing in that window used to reassign `scope`, so this
@@ -5448,13 +5418,12 @@ function activateExtension(hostPi: ExtensionAPI) {
 			dbg(`context event error: ${err}`);
 		}
 	};
-	// #1929: `context` and `context_with_system` are reachable with a ctx the SDK
-	// already invalidated, exactly like the five handlers #1925 wrapped. They
-	// cannot use the void wrapper because the host CONSUMES their return value on
-	// the live path, so they use the value-returning variant and state their own
-	// stale-path answer below. Before this, a stale ctx surfaced as
-	// `context event error: …`, indistinguishable from a real handler bug, and
-	// counted nothing.
+	// #1929: `context_with_system` is reachable with a ctx the SDK already
+	// invalidated, exactly like the five handlers #1925 wrapped. It cannot use the
+	// void wrapper because the host CONSUMES its return value on the live path, so
+	// it uses the value-returning variant and states its own stale-path answer
+	// below. Before this, a stale ctx surfaced as `context event error: …`,
+	// indistinguishable from a real handler bug, and counted nothing.
 	const contextInjectionGuard = {
 		dbg,
 		// #1929: a dead ctx means pi-lens contributes NOTHING to this request.
@@ -5464,28 +5433,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 		// effects and may not have run.
 		onStaleResult: () => undefined,
 	};
-	// biome-ignore lint/suspicious/noExplicitAny: pi.on("context") overload has TS resolution bug
-	(pi as any).on(
-		"context",
-		wrapSessionEventHandlerWithResult(
-			"context",
-			async (
-				event: { messages?: ContextEventMessages } | unknown,
-				ctx: { cwd?: string },
-			) => {
-				const messages =
-					(event as { messages?: ContextEventMessages })?.messages ?? [];
-				// #4631 gate: a `context` event that carries the transcript's system
-				// head is a pre-0.87 host. On 0.87+ the head is filtered out here and
-				// the full transcript arrives at `context_with_system` later in this
-				// same request, so this hook must return `undefined` (pi's "this
-				// extension contributed nothing") and leave pi's list untouched.
-				if (!carriesSystemHead(messages)) return undefined;
-				return injectIntoRequest(event, ctx, "context");
-			},
-			contextInjectionGuard,
-		),
-	);
 	// biome-ignore lint/suspicious/noExplicitAny: pi.on("context_with_system") overload has TS resolution bug
 	(pi as any).on(
 		"context_with_system",
@@ -5494,7 +5441,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			(
 				event: { messages?: ContextEventMessages } | unknown,
 				ctx: { cwd?: string },
-			) => injectIntoRequest(event, ctx, "context_with_system"),
+			) => injectIntoRequest(event, ctx),
 			contextInjectionGuard,
 		),
 	);

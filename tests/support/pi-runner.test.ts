@@ -33,10 +33,9 @@ const DECLARED_HANDLERS = [
 	"agent_settled",
 	"session_shutdown",
 	"message_end",
-	"context",
-	// #4631: the 0.87+ request hook. `context` injects on a pre-0.87 host and
-	// defers here; the roster is pinned in both directions, so a second
-	// registration is a change to this line, never a silent extra.
+	// #4631: the full-transcript request hook pi-lens injects from; the roster
+	// is pinned in both directions, so a second registration is a change to
+	// this line, never a silent extra.
 	"context_with_system",
 	// #4687: a model switch re-decides the lazy-tools posture for the new model.
 	"model_select",

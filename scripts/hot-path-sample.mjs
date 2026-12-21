@@ -143,6 +143,7 @@ function crossThreshold() {
 function makeHost() {
 	const handlers = new Map();
 	const flags = new Map();
+	const bus = new Map();
 	const pi = {
 		registerFlag: (name, o) => flags.set(name, o?.default),
 		registerCommand: () => {},
@@ -154,6 +155,17 @@ function makeHost() {
 			const list = handlers.get(event) ?? [];
 			list.push(handler);
 			handlers.set(event, list);
+		},
+		events: {
+			on: (channel, handler) => {
+				const list = bus.get(channel) ?? [];
+				list.push(handler);
+				bus.set(channel, list);
+				return () => {};
+			},
+			emit: (channel, data) => {
+				for (const handler of bus.get(channel) ?? []) handler(data);
+			},
 		},
 		getActiveTools: () => [],
 		setActiveTools: () => {},

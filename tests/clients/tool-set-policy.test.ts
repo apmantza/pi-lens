@@ -95,7 +95,6 @@ describe("tool-set cache policy", () => {
 	});
 
 	it("classifies only startup and new as fresh logical sessions", () => {
-		expect(isFreshSessionStart(undefined)).toBe(true);
 		expect(isFreshSessionStart("startup")).toBe(true);
 		expect(isFreshSessionStart("new")).toBe(true);
 		for (const reason of ["fork", "reload", "resume"]) {
@@ -104,7 +103,7 @@ describe("tool-set cache policy", () => {
 	});
 
 	it("reads the host's own deferred-tool capability flag", () => {
-		// Pi 0.86.1 (the supported floor) through 1.5.0 gate the host's deferred
+		// Pi 1.5.0 (the supported floor) and later gate the host's deferred
 		// (searchable) tool definitions on FOUR paths, and the field must follow
 		// all of them (#5361 r2-r3; the row-per-path census is in the PR body):
 		//  - `api/openai-responses.js:242` (azure, codex share it):

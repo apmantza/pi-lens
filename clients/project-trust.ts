@@ -8,15 +8,15 @@
  * is a consumer — it must never register the handler and answer the trust
  * question on the user's behalf.
  *
- * Verified against the pinned host types
+ * Verified against pi 1.5.0's host types
  * (`@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts`):
- *   - `ExtensionContext.isProjectTrusted(): boolean`  (line 234)
- *   - `ProjectTrustEventDecision = "yes" | "no" | "undecided"`  (line 390)
+ *   - `ExtensionContext.isProjectTrusted(): boolean`  (line 257)
+ *   - `ProjectTrustEventDecision = "yes" | "no" | "undecided"`  (line 558)
  *
  * Note the asymmetry: the *event* has a three-valued decision, but the *ctx*
- * accessor collapses it to a boolean. So the only distinctions pi-lens can make
- * are "host says trusted", "host says NOT trusted", and "host gave no signal at
- * all" (older hosts with no `isProjectTrusted` on the ctx).
+ * accessor collapses it to a boolean. pi 1.5.0 declares the accessor on every
+ * `ExtensionContext`, so the remaining `unknown` state is "no decision has been
+ * adopted yet" (MCP hosts, CLI, tests, adopted roots), never a missing method.
  *
  * Policy:
  *   - `untrusted` — the host said no or its accessor failed. Block every
@@ -27,9 +27,10 @@
  *     grammar follows its unavailable path.
  *   - `trusted` — project executable fields may be admitted by the LSP
  *     registry compiler.
- *   - `unknown` — install policy remains compatible for pi-lens-owned tools,
- *     but project-sourced LSP executable fields fail closed at the compiler;
- *     an older host must not silently run repository commands.
+ *   - `unknown` — no host decision has been adopted yet. Install policy
+ *     remains compatible for pi-lens-owned tools, but project-sourced LSP
+ *     executable fields fail closed at the compiler; an unknown caller must
+ *     not silently run repository commands.
  *
  * Process-wide singleton on purpose: `ensureTool()` and the LSP service sit
  * many layers below any `ctx`, and threading trust through every call site
@@ -84,24 +85,21 @@ function latchProjectTrustState(next: ProjectTrustState): void {
 }
 
 /**
- * Feature-detected read of the host trust decision off an event ctx.
- *
- * Returns `"unknown"` when the host predates the accessor, when the accessor
- * throws, or when it returns a non-boolean — never guesses "untrusted" from a
- * missing surface, because that would silently disable pi-lens on every older
- * host.
+ * Read the host trust decision off an event ctx. pi 1.5.0's
+ * `ExtensionContext` declares `isProjectTrusted(): boolean`, so a missing or
+ * malformed ctx/accessor throws and latches `"untrusted"` (fail-closed).
+ * A non-boolean return stays `"unknown"` because the host gave no usable
+ * signal.
  */
 export function readProjectTrustFromContext(ctx: unknown): ProjectTrustState {
 	try {
-		const accessor = (ctx as { isProjectTrusted?: unknown } | null | undefined)
-			?.isProjectTrusted;
-		if (typeof accessor !== "function") return "unknown";
-		const trusted = (accessor as () => unknown).call(ctx);
+		const trusted = (
+			ctx as { isProjectTrusted: () => unknown }
+		).isProjectTrusted();
 		if (typeof trusted !== "boolean") return "unknown";
 		return trusted ? "trusted" : "untrusted";
 	} catch (accessorErr) {
-		// The accessor exists, so this is not the absent older-host signal. If it
-		// fails, executable content must remain gated until a later adoption works.
+		// Executable content must remain gated until a later adoption works.
 		// Log it (#1350 delta review): a host whose accessor throws on every call
 		// permanently gates installs/LSP, and without this line the only trace is
 		// indirect refusal logs.
@@ -202,7 +200,8 @@ export function assertInstallAllowed(context: string): boolean {
 /**
  * False only when the host actively denied trust. The registry compiler gates
  * repository-owned LSP fields when the host signal is absent; this downstream
- * helper preserves the legacy raw-server behavior for older hosts.
+ * helper preserves the raw-server behavior for unknown-trust callers (MCP,
+ * CLI, tests).
  */
 export function isLspSpawnAllowedByTrust(): boolean {
 	return trustState !== "untrusted";
