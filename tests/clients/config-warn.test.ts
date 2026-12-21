@@ -387,6 +387,13 @@ describe("warnIgnoredConfigOnce parse-error reason redaction (#2431)", () => {
 		expect(reason).toBe("SyntaxError");
 	});
 
+	it("keeps ordinary Basic prose and code examples in a non-SyntaxError message", () => {
+		const message =
+			"Basic usage error: password: string expected for auth = check()";
+		const reason = normalizeParseErrorReason(new Error(message));
+		expect(reason).toBe(message);
+	});
+
 	it("routes a non-SyntaxError caught error (a fs error, a hand-thrown validation error) through redact/secrets.ts", () => {
 		// Not `JSON.parse`'s own SyntaxError, so the message is not DOCUMENTED
 		// to embed file content — but still defense-in-depth redacted (#2431

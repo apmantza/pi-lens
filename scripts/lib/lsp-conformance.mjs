@@ -10,28 +10,26 @@
 //
 // A wire row:
 //   { t, dir: "send" | "recv", kind: "request" | "notification" | "response",
-//     method?, id?, uri?, version?, count?, ranges?, errorCode?, errorMessage?,
-//     paramsShape?, result? }
+//     method?, id?, uri?, version?, count?, ranges?, errorCode?,
+//     errorMessageLength?, reason?, paramsShape?, result? }
 // `t` is milliseconds since the first row. `ranges` holds the first
 // MAX_RANGES diagnostic starts as [line, character]. `result` is kept only on
-// the `initialize` reply, as { capabilities, serverInfo }. `errorMessage` is a
-// bounded server error text redacted of machine paths and credentials;
-// `paramsShape` is a request's
-// method-level params shape with no values.
+// the `initialize` reply, as { capabilities, serverInfo }. A response error
+// keeps only its numeric `errorCode`, the UTF-16 `errorMessageLength`, and a
+// closed `reason` label looked up from the server's literal message prefixes;
+// no server text, hash, or `error.data` is retained. `paramsShape` is a
+// request's method-level params shape with ordered child-type lists and no
+// keys or values.
 //
 // Every cell is one of CELLS. `inconclusive` means the log cannot tell (no
 // publish at all, so a silent server and a dead one look alike); it is never
 // read as `no`. `n/a` means the server lacks the prerequisite, such as a pull
 // server for a push rule.
 //
-// Node builtins plus the pure client credential redactor
-// (`clients/redact/secrets.js`, the in-place twin; no `dist/` import): the rule
-// list arrives as an argument, so a test passes the real `SPEC_RULES` and the
-// driver the built one.
+// Node builtins only, and no `dist/` import: the rule list arrives as an
+// argument, so a test passes the real `SPEC_RULES` and the driver the built one.
 
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
-import { redactSecrets } from "../../clients/redact/secrets.js";
 
 /** The cell vocabulary. */
 export const CELLS = [
@@ -82,11 +80,13 @@ export const CELLS = [
  * it publishes no diagnostics, and whose capture agrees (initialize
  * capabilities present, no publish), as n/a on the diagnostic rules, so a
  * schema-19 inconclusive cell is never compared with an unexercisable one.
- * 21 (#6247 S8) keeps a bounded, redacted `errorMessage` on error responses and
- * a value-free `paramsShape` on requests, so a schema-20 capture is not
- * compared cell by cell with one carrying the refused request's evidence.
+ * 21 (#6247 S8) kept a bounded, redacted `errorMessage` on error responses and
+ * a value-free `paramsShape` on requests; 22 (#6424) replaces the message text
+ * with the error code, message length and a per-server reason label, and drops
+ * copied property names from `paramsShape`, so schema-20 and schema-21
+ * captures are never compared cell by cell with one or relabelled.
  */
-export const MATRIX_SCHEMA = 21;
+export const MATRIX_SCHEMA = 22;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -284,11 +284,9 @@ export function writeWatchedControlIfNeeded(watchedControl, writeFile) {
 
 /** Diagnostic starts kept per publish. */
 const MAX_RANGES = 20;
-const MAX_ERROR_MESSAGE = 300;
 const MAX_PARAMS_SHAPE_KEYS = 12;
 const MAX_PARAMS_SHAPE_DEPTH = 2;
 const MAX_PARAMS_SHAPE_NODES = 48;
-const OUTSIDE_WORKSPACE = "/outside-workspace";
 
 /** Longest pull resultId or previousResultId kept in a wire row. */
 const MAX_RESULT_ID_LENGTH = 256;
@@ -432,113 +430,128 @@ function relativizeWatcherBase(uri, workspaceUri) {
 		: "file:///outside-workspace";
 }
 
-/** Every spelling a workspace root can take in an error message (#6247 S8). */
-function workspaceRootSpellings(workspaceUri) {
-	const raw = typeof workspaceUri === "string" ? workspaceUri : "";
-	const noScheme = raw.replace(/^file:\/\//i, "");
-	let decoded = noScheme;
-	try {
-		decoded = decodeURI(noScheme);
-	} catch {
-		// A malformed URI stays as the probe spelled it.
-	}
-	const roots = new Set();
-	for (const value of [noScheme, decoded]) {
-		const trimmed = value.replace(/[\\/]+$/, "");
-		if (trimmed === "") continue;
-		roots.add(trimmed);
-		if (/^\/?[A-Za-z]:[\\/]/.test(trimmed)) {
-			const drive = trimmed.replace(/^\//, "");
-			roots.add(drive);
-			roots.add(drive.replace(/\//g, "\\"));
-			roots.add(drive.replace(/\\/g, "/"));
-		}
-	}
-	return [...roots].sort((a, b) => b.length - a.length);
-}
-
-function isWorkspacePlaceholder(path) {
-	return (
-		path === "/workspace" ||
-		path.startsWith("/workspace/") ||
-		path.startsWith("/workspace\\") ||
-		path === OUTSIDE_WORKSPACE ||
-		path.startsWith(`${OUTSIDE_WORKSPACE}/`)
-	);
-}
-
 /**
- * A server error message bounded to MAX_ERROR_MESSAGE and stripped of machine
- * paths and credential-like text: workspace paths become `/workspace` (or
- * `file:///workspace`), the home directory becomes `~`, every other absolute
- * path becomes `/outside-workspace`, and credentials are redacted through the
- * shared `redactSecrets` owner (#6247 S8, #6424).
+ * Per-server literal error-message prefixes, mapped to the closed `reason`
+ * label a wire row keeps instead of any server text (#6424). Matching is
+ * `String.prototype.startsWith` against our own literals; no regex runs over
+ * server text. The common protocol prefixes seed the standard JSON-RPC/LSP
+ * error messages the current nightly captures report; ocaml's dune refusal is
+ * the observed server-specific prefix. Any other message is `unrecognized`.
  */
-function redactErrorMessage(message, workspaceUri) {
-	let text = message;
-	if (typeof workspaceUri === "string" && workspaceUri !== "")
-		text = text.replaceAll(workspaceUri, "file:///workspace");
-	for (const root of workspaceRootSpellings(workspaceUri))
-		text = text.replaceAll(root, "/workspace");
-	const home = homedir();
-	if (home && home !== "/" && home !== "\\") {
-		const posixHome = home.replace(/\\/g, "/");
-		const homes = new Set([
-			home.replace(/[\\/]+$/, ""),
-			posixHome.replace(/[\\/]+$/, ""),
-			`file://${posixHome}`.replace(/\/+$/, ""),
-			`file:///${posixHome.replace(/^\/+/, "")}`.replace(/\/+$/, ""),
-		]);
-		for (const spelling of [...homes]
-			.filter(Boolean)
-			.sort((a, b) => b.length - a.length))
-			text = text.replaceAll(spelling, "~");
+const COMMON_ERROR_PREFIXES = Object.freeze([
+	{ prefix: "Parse error", reason: "parse-error" },
+	{ prefix: "parse error", reason: "parse-error" },
+	{ prefix: "Invalid Request", reason: "invalid-request" },
+	{ prefix: "Invalid request", reason: "invalid-request" },
+	{ prefix: "invalid request", reason: "invalid-request" },
+	{ prefix: "Method not found", reason: "method-not-found" },
+	{ prefix: "Method Not Found", reason: "method-not-found" },
+	{ prefix: "method not found", reason: "method-not-found" },
+	{ prefix: "Invalid params", reason: "invalid-params" },
+	{ prefix: "Invalid Params", reason: "invalid-params" },
+	{ prefix: "invalid params", reason: "invalid-params" },
+	{ prefix: "Internal error", reason: "internal-error" },
+	{ prefix: "internal error", reason: "internal-error" },
+	{ prefix: "Request cancelled", reason: "request-cancelled" },
+	{ prefix: "request cancelled", reason: "request-cancelled" },
+	{ prefix: "Content modified", reason: "content-modified" },
+	{ prefix: "content modified", reason: "content-modified" },
+	{ prefix: "Server cancelled", reason: "server-cancelled" },
+	{ prefix: "server cancelled", reason: "server-cancelled" },
+	{ prefix: "Request failed", reason: "request-failed" },
+	{ prefix: "request failed", reason: "request-failed" },
+	{ prefix: "Server not initialized", reason: "server-not-initialized" },
+	{ prefix: "server not initialized", reason: "server-not-initialized" },
+]);
+const OCAML_ERROR_PREFIXES = Object.freeze([
+	...COMMON_ERROR_PREFIXES,
+	{ prefix: "dune binary not found", reason: "dune-binary-not-found" },
+]);
+const ERROR_REASON_PREFIXES = Object.freeze({
+	"ast-grep": COMMON_ERROR_PREFIXES,
+	bash: COMMON_ERROR_PREFIXES,
+	clojure: COMMON_ERROR_PREFIXES,
+	cmake: COMMON_ERROR_PREFIXES,
+	cpp: COMMON_ERROR_PREFIXES,
+	csharp: COMMON_ERROR_PREFIXES,
+	css: COMMON_ERROR_PREFIXES,
+	cue: COMMON_ERROR_PREFIXES,
+	dart: COMMON_ERROR_PREFIXES,
+	deno: COMMON_ERROR_PREFIXES,
+	docker: COMMON_ERROR_PREFIXES,
+	"docker-official": COMMON_ERROR_PREFIXES,
+	elixir: COMMON_ERROR_PREFIXES,
+	expert: COMMON_ERROR_PREFIXES,
+	fallow: COMMON_ERROR_PREFIXES,
+	fish: COMMON_ERROR_PREFIXES,
+	fsharp: COMMON_ERROR_PREFIXES,
+	gleam: COMMON_ERROR_PREFIXES,
+	go: COMMON_ERROR_PREFIXES,
+	groovy: COMMON_ERROR_PREFIXES,
+	haskell: COMMON_ERROR_PREFIXES,
+	html: COMMON_ERROR_PREFIXES,
+	java: COMMON_ERROR_PREFIXES,
+	json: COMMON_ERROR_PREFIXES,
+	kotlin: COMMON_ERROR_PREFIXES,
+	lean: COMMON_ERROR_PREFIXES,
+	lua: COMMON_ERROR_PREFIXES,
+	marksman: COMMON_ERROR_PREFIXES,
+	nix: COMMON_ERROR_PREFIXES,
+	ocaml: OCAML_ERROR_PREFIXES,
+	omnisharp: COMMON_ERROR_PREFIXES,
+	opengrep: COMMON_ERROR_PREFIXES,
+	php: COMMON_ERROR_PREFIXES,
+	powershell: COMMON_ERROR_PREFIXES,
+	prisma: COMMON_ERROR_PREFIXES,
+	python: COMMON_ERROR_PREFIXES,
+	"python-jedi": COMMON_ERROR_PREFIXES,
+	ruby: COMMON_ERROR_PREFIXES,
+	rust: COMMON_ERROR_PREFIXES,
+	shuck: COMMON_ERROR_PREFIXES,
+	svelte: COMMON_ERROR_PREFIXES,
+	swift: COMMON_ERROR_PREFIXES,
+	terraform: COMMON_ERROR_PREFIXES,
+	tinymist: COMMON_ERROR_PREFIXES,
+	toml: COMMON_ERROR_PREFIXES,
+	typescript: COMMON_ERROR_PREFIXES,
+	typos: COMMON_ERROR_PREFIXES,
+	vue: COMMON_ERROR_PREFIXES,
+	yaml: COMMON_ERROR_PREFIXES,
+	zig: COMMON_ERROR_PREFIXES,
+	zizmor: COMMON_ERROR_PREFIXES,
+});
+
+/** A closed reason label for one server error message, or `unrecognized`. */
+function errorReason(serverId, message) {
+	const entries =
+		serverId && Object.hasOwn(ERROR_REASON_PREFIXES, serverId)
+			? ERROR_REASON_PREFIXES[serverId]
+			: undefined;
+	if (!entries) return "unrecognized";
+	for (const entry of entries) {
+		if (message.startsWith(entry.prefix)) return entry.reason;
 	}
-	text = text.replace(
-		/(["'`])((?:[A-Za-z]:[\\/]|\\\\|\/)[^"'`\r\n]*)\1/g,
-		(whole, quote, path) =>
-			isWorkspacePlaceholder(path)
-				? whole
-				: `${quote}${OUTSIDE_WORKSPACE}${quote}`,
-	);
-	text = text.replace(/file:\/\/[^\s"'`<>()]+/g, (uri) =>
-		uri === "file:///workspace" || uri.startsWith("file:///workspace/")
-			? uri
-			: "file:///outside-workspace",
-	);
-	text = text.replace(
-		/(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s"'`<>(),;:]*/g,
-		(token) => (isWorkspacePlaceholder(token) ? token : OUTSIDE_WORKSPACE),
-	);
-	text = text.replace(/\\\\[^\s"'`<>(),;:\\]+\\[^\s"'`<>(),;:]*/g, (token) =>
-		isWorkspacePlaceholder(token) ? token : OUTSIDE_WORKSPACE,
-	);
-	text = text.replace(/(?<![A-Za-z0-9_:/.-~])\/[^\s"'`<>(),;:]+/g, (token) =>
-		isWorkspacePlaceholder(token) ? token : OUTSIDE_WORKSPACE,
-	);
-	text = redactSecrets(text);
-	return text.slice(0, MAX_ERROR_MESSAGE);
+	return "unrecognized";
 }
 
-/** A request params shape with types and keys only, never values (#6247 S8). */
+/** A request params shape of ordered child types only, never values or keys (#6247 S8). */
 function paramsShape(params) {
 	if (params === undefined) return "absent";
 	return shapeValue(params, 0, { nodes: MAX_PARAMS_SHAPE_NODES });
 }
 
 function shapeValue(value, depth, budget) {
-	if (budget.nodes <= 0) return "pruned";
 	budget.nodes -= 1;
 	if (value === null) return "null";
 	if (Array.isArray(value)) return `array(${value.length})`;
 	if (isRecord(value)) {
 		if (depth >= MAX_PARAMS_SHAPE_DEPTH) return "object";
-		const shape = {};
+		const children = [];
 		for (const key of Object.keys(value).slice(0, MAX_PARAMS_SHAPE_KEYS)) {
 			if (budget.nodes <= 0) break;
-			shape[key] = shapeValue(value[key], depth + 1, budget);
+			children.push(shapeValue(value[key], depth + 1, budget));
 		}
-		return shape;
+		return { object: children };
 	}
 	return typeof value;
 }
@@ -578,7 +591,7 @@ function admitEnvelope(message) {
  * @param {{ type: string, message: Record<string, any>, timestamp: number }} record
  * @param {{ t0: number, workspaceUri: string }} opts
  */
-export function wireRow(record, { t0, workspaceUri }) {
+export function wireRow(record, { t0, workspaceUri, serverId }) {
 	const [direction, kind] = String(record.type).split("-");
 	const message = record.message ?? {};
 	const row = {
@@ -651,8 +664,14 @@ export function wireRow(record, { t0, workspaceUri }) {
 		});
 	if (message.error && typeof message.error.code === "number")
 		row.errorCode = message.error.code;
-	if (message.error && typeof message.error.message === "string")
-		row.errorMessage = redactErrorMessage(message.error.message, workspaceUri);
+	if (
+		row.envelope === "response" &&
+		message.error &&
+		typeof message.error.message === "string"
+	) {
+		row.errorMessageLength = message.error.message.length;
+		row.reason = errorReason(serverId, message.error.message);
+	}
 	// #6279 slice 2: a ranged change (SAVE_AFTER_CHANGE_ORDER sends one), and
 	// the kind of each work-done progress report (WORKDONE_PROGRESS_READY).
 	if (

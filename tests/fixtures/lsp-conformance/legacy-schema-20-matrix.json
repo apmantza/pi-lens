@@ -1,0 +1,22 @@
+{
+	"schema": 20,
+	"complete": true,
+	"servers": {
+		"x": {
+			"status": "measured",
+			"serverInfo": { "name": "x-ls", "version": "1.0" },
+			"rows": {
+				"PULL_UNCHANGED": {
+					"probe": "pull-unchanged",
+					"cell": "yes",
+					"raw": {
+						"pulls": 2,
+						"reports": ["full", "unchanged"],
+						"withPrevious": 1
+					},
+					"nights": 2
+				}
+			}
+		}
+	}
+}
