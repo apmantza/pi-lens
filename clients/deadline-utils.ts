@@ -192,7 +192,8 @@ export function deadlineAfter(ms: number): number {
 
 /**
  * Wait `ms` unless `signal` aborts first. Resolves `true` when the delay
- * elapsed and `false` on abort.
+ * elapsed and `false` on abort. An already-aborted signal resolves `false`
+ * before arming a timer.
  *
  * The combined operation a bounded poll needs: `withDeadline` owns only the
  * timer and `untilAborted` only the abort race, so composing them abandons
@@ -204,6 +205,7 @@ export async function sleep(
 	ms: number,
 	signal: AbortSignal | undefined,
 ): Promise<boolean> {
+	if (signal?.aborted) return false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const wait = new Promise<true>((resolve) => {
 		timer = setTimeout(() => resolve(true), ms);

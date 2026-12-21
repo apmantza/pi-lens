@@ -230,13 +230,16 @@ describe("sleep", () => {
 
 	it("settles false immediately for an already-aborted signal and arms nothing", async () => {
 		vi.useFakeTimers();
+		const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
 		try {
 			const controller = new AbortController();
 			controller.abort();
 			await expect(sleep(250, controller.signal)).resolves.toBe(false);
+			expect(setTimeoutSpy).not.toHaveBeenCalled();
 			expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
 			expect(vi.getTimerCount()).toBe(0);
 		} finally {
+			setTimeoutSpy.mockRestore();
 			vi.useRealTimers();
 		}
 	});
