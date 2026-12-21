@@ -106,11 +106,11 @@ export interface PendingAuxCoverageEntry {
 	/** #6094: absent reads as `"auxiliary"` (every pre-#6094 mark). */
 	readonly role?: PendingLateRole;
 	/**
-	 * #6094 CR: the producing session (pi session id, the form turn-end
-	 * snapshots filter by). A primary pair is delivered and recorded for
-	 * this session, never for whichever session's turn end drains first.
-	 * Absent on pre-fix marks and on auxiliary scans (whose producers pass
-	 * none); consumers fall back to their own session then.
+	 * #6094 CR, #6427 C3.1: the producing session (pi session id, the form
+	 * turn-end snapshots filter by). A primary or auxiliary pair is delivered
+	 * and recorded for this session, never for whichever session's turn end
+	 * drains first. Absent on pre-fix marks and on local scans whose producer
+	 * passed none; consumers fall back to their own session then.
 	 */
 	readonly sessionId?: string;
 	/**
@@ -280,13 +280,12 @@ function storeEntry(key: string, entry: PendingAuxCoverageEntry): void {
 }
 
 /**
- * #6094 r4 (EHS3J): the identity axis. A primary pair is owned by its
+ * #6094 r4 (EHS3J), #6427 C3.1: the identity axis. A pair is owned by its
  * producing session, so the key partitions by that session whenever the
  * producer supplies one; two sessions collecting the same file/server
  * before the late answer keep separate entries (own baseline, backlog,
  * and re-arm budget) instead of the later mark overwriting the earlier
- * session's ownership. Auxiliary marks carry no session and keep the
- * legacy empty partition, so their behaviour is unchanged.
+ * session's ownership. Legacy marks with no session keep the empty partition.
  */
 function pairKey(
 	filePath: string,
@@ -507,8 +506,9 @@ export function isStoredPendingAuxiliaryPair(
 export function clearPendingAuxiliaryCoverage(
 	filePath: string,
 	serverId: string,
+	sessionId?: string,
 ): void {
-	pending.delete(pairKey(filePath, serverId));
+	pending.delete(pairKey(filePath, serverId, sessionId));
 }
 
 /**
@@ -550,15 +550,16 @@ function restoreEntry(pair: PendingAuxCoverageEntry): boolean {
 }
 
 /**
- * Is this drained pair another session's primary pair? The drain takes the
- * whole store, so it holds pairs it may not settle (CR J9).
+ * Is this drained pair another session's pair (primary or auxiliary)? The
+ * drain takes the whole store, so it holds pairs it may not settle (CR J9,
+ * #6427 C3.1: an incumbent's turn end must not deliver a peer's late
+ * auxiliary finding to its own agent).
  */
 export function isForeignDrainedPair(
 	pair: PendingAuxCoverageEntry,
 	drainSessionId: string | undefined,
 ): boolean {
 	return (
-		pair.role === "primary" &&
 		pair.sessionId !== undefined &&
 		drainSessionId !== undefined &&
 		pair.sessionId !== drainSessionId
@@ -598,8 +599,8 @@ export type DrainedPairSettlement =
  * #6206: the one write for a pair the turn-end drain took, after its probe
  * await. It owns the order every drain branch used to repeat (the r7 ETUrf
  * catch branch was a copy that skipped the first step):
- *  1. another session's primary pair goes back verbatim, whatever the probe
- *     said: no budget spent, no TTL moved;
+ *  1. another session's pair (primary or auxiliary) goes back verbatim,
+ *     whatever the probe said: no budget spent, no TTL moved;
  *  2. past the TTL or at the ceiling, nothing is written;
  *  3. otherwise the pair is re-armed (no settling answer yet: the probe
  *     failed, nothing newer, unsettled, stale) or, given
@@ -759,13 +760,12 @@ export function drainPendingAuxiliaryCoverage(): PendingAuxCoverageEntry[] {
 }
 
 /**
- * #6094/#6430: settlement reads the settling session's auxiliary pairs plus
- * its own primary pairs (a session-less primary mark reads as the settling
- * session's) in place and marks them in flight; a foreign session's primary
- * pair stays for its owner. Nothing leaves the store here: the hand-off
- * consumes an auxiliary pair only after its part reaches the host or it
- * settles clean, while a primary pair stays in place, watermarked when its
- * answer delivered a finding.
+ * #6094/#6430: settlement reads the settling session's pairs (a session-less
+ * mark reads as the settling session's) in place and marks them in flight;
+ * a foreign session's pair stays for its owner. Nothing leaves the store here:
+ * the hand-off consumes an auxiliary pair only after its part reaches the host
+ * or it settles clean, while a primary pair stays in place, watermarked when
+ * its answer delivered a finding.
  */
 function claimPendingAuxiliaryCoverageAtSettle(
 	sessionId?: string,
@@ -773,9 +773,7 @@ function claimPendingAuxiliaryCoverageAtSettle(
 	const claimed = [...pending.values()].filter(
 		(pair) =>
 			!claimedPairs.has(pair) &&
-			(pair.role !== "primary" ||
-				pair.sessionId === undefined ||
-				pair.sessionId === sessionId),
+			(pair.sessionId === undefined || pair.sessionId === sessionId),
 	);
 	for (const pair of claimed) claimedPairs.add(pair);
 	return claimed;

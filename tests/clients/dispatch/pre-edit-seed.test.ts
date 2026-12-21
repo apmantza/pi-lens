@@ -7,13 +7,18 @@
  * being seeded against the maintainer's linters-only scope. The behaviour
  * through the real host chain is tests/index-4483-first-write-seed-witness.test.ts.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	MAX_PRE_EDIT_SEED_FINDINGS,
 	classifyPreExisting,
 	seedFromCapture,
 } from "../../../clients/dispatch/pre-edit-seed.js";
+import { loadDispatchIntegration } from "../../../clients/dispatch/lazy.js";
+import { captureWriterSeeds } from "../../../clients/pre-edit-capture.js";
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
+import { setupTestEnvironment } from "../../clients/test-utils.js";
 
 function finding(line: number, runnerId: string): Diagnostic {
 	return {
@@ -150,5 +155,38 @@ describe("seedFromCapture", () => {
 			expect(preExisting.map((d) => d.runnerId)).toEqual(["shellcheck"]);
 			expect(nextSeed.map((d) => d.runnerId)).toEqual(["shellcheck"]);
 		});
+	});
+});
+
+describe("writer seed flag forwarding (#6418)", () => {
+	it("forwards the target file to getFlag for the capture's first flag read", async () => {
+		const env = setupTestEnvironment("pi-lens-pre-edit-flag-6418-");
+		try {
+			// Pay the cold dispatch-graph import outside the bounded capture: the
+			// first flag read then happens in the capture's opening microtask, with
+			// no wall-clock dependency on an import landing inside the 1500 ms budget.
+			await loadDispatchIntegration();
+			const file = path.join(env.tmpDir, "nested.ts");
+			fs.writeFileSync(file, "export const x = 1;\n");
+			const calls: Array<[string, string | undefined]> = [];
+			await captureWriterSeeds(
+				[file],
+				{
+					projectRoot: env.tmpDir,
+					session: { isCurrent: () => true },
+					getFlag: (name, filePath) => {
+						calls.push([name, filePath]);
+						return name === "no-delta" ? true : undefined;
+					},
+					signal: undefined,
+					hook: "tool_call",
+				},
+				true,
+				"disk",
+			);
+			expect(calls).toContainEqual(["no-delta", file]);
+		} finally {
+			env.cleanup();
+		}
 	});
 });

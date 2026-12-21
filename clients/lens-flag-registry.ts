@@ -183,38 +183,38 @@ export const LENS_FLAGS: readonly LensFlagSpec[] = [
 	{
 		name: "no-opengrep",
 		description:
-			"Disable the Opengrep security scanner (a default-on auxiliary LSP; auto-installs, uses repo rules if present, else the registry pack pi-lens refreshes into its cache, else the login-free 'auto' ruleset). Also via opengrep.enabled=false in ~/.pi-lens/config.json.",
+			"Disable the Opengrep security scanner (a default-on auxiliary LSP; auto-installs, uses repo rules if present, else the registry pack pi-lens refreshes into its cache, else the login-free 'auto' ruleset). Also via opengrep.enabled=false in ~/.pi-lens/config.json or a project .pi-lens.json.",
 		configKey: "opengrep.enabled",
 		negated: true,
 		default: false,
-		scope: "global",
+		scope: "project",
 	},
 	{
 		name: "no-ast-grep",
 		description:
-			"Disable the ast-grep auxiliary LSP server (default-on; serves the bundled and repo ast-grep rules). Also via astGrep.enabled=false in ~/.pi-lens/config.json.",
+			"Disable the ast-grep auxiliary LSP server (default-on; serves the bundled and repo ast-grep rules). Also via astGrep.enabled=false in ~/.pi-lens/config.json or a project .pi-lens.json.",
 		configKey: "astGrep.enabled",
 		negated: true,
 		default: false,
-		scope: "global",
+		scope: "project",
 	},
 	{
 		name: "no-zizmor",
 		description:
-			"Disable the zizmor auxiliary LSP server (default-on; audits GitHub Actions workflows). Also via zizmor.enabled=false in ~/.pi-lens/config.json.",
+			"Disable the zizmor auxiliary LSP server (default-on; audits GitHub Actions workflows). Also via zizmor.enabled=false in ~/.pi-lens/config.json or a project .pi-lens.json.",
 		configKey: "zizmor.enabled",
 		negated: true,
 		default: false,
-		scope: "global",
+		scope: "project",
 	},
 	{
 		name: "no-typos",
 		description:
-			"Disable the typos auxiliary LSP server (default-on; flags known misspellings in source and Markdown). Also via typos.enabled=false in ~/.pi-lens/config.json.",
+			"Disable the typos auxiliary LSP server (default-on; flags known misspellings in source and Markdown). Also via typos.enabled=false in ~/.pi-lens/config.json or a project .pi-lens.json.",
 		configKey: "typos.enabled",
 		negated: true,
 		default: false,
-		scope: "global",
+		scope: "project",
 	},
 	globalOptInFlag(
 		"lens-spotbugs",

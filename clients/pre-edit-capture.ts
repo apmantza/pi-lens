@@ -18,7 +18,7 @@ export interface WriterSeedDeps {
 	projectRoot: string;
 	/** The session the seed belongs to, captured by the hook (#5616). */
 	session: { isCurrent(): boolean };
-	getFlag: (name: string) => boolean | string | undefined;
+	getFlag: (name: string, filePath?: string) => boolean | string | undefined;
 	signal: AbortSignal | undefined;
 	/** The hook whose wait a lapsed bound names. */
 	hook: BoundedOptions["hook"];
@@ -165,7 +165,7 @@ function capturePreEditSeed(
 	before: ((signal?: AbortSignal) => Promise<PreEditBytes>) | undefined,
 ): Promise<PreEditCaptureResult> {
 	const workspaceRoot = deps.projectRoot || process.cwd();
-	const pi = { getFlag: (flag: string) => deps.getFlag(flag) };
+	const pi = { getFlag: (flag: string) => deps.getFlag(flag, filePath) };
 	return loadDispatchIntegration()
 		.then(({ capturePreEditLinterFindings }) =>
 			capturePreEditLinterFindings(

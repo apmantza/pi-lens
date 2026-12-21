@@ -334,6 +334,7 @@ describe("lsp_diagnostics tool", () => {
 				"const value = 1;\n",
 				321,
 				"sweep",
+				["opengrep", "ast-grep", "zizmor", "typos"],
 			);
 			expect(ensureWarmForSweep).not.toHaveBeenCalled();
 			expect(touchFile).not.toHaveBeenCalled();
@@ -398,9 +399,17 @@ describe("lsp_diagnostics tool", () => {
 
 			// The control: with the switch unset the fixture does deliver the row.
 			expect(await run()).toContain("from incumbent ast-grep");
+			const controlAux = mocked.attachedDiagnostics.mock.calls.at(-1)?.[4] as
+				| string[]
+				| undefined;
+			expect(controlAux).toContain("ast-grep");
 			const off = await run((name) => name === "no-ast-grep");
 			expect(off).toContain("from incumbent ts");
 			expect(off).not.toContain("from incumbent ast-grep");
+			const offAux = mocked.attachedDiagnostics.mock.calls.at(-1)?.[4] as
+				| string[]
+				| undefined;
+			expect(offAux).not.toContain("ast-grep");
 		} finally {
 			removeTempDirSync(tmpDir);
 		}

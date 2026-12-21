@@ -1686,6 +1686,38 @@ describe("#1470 — cut-off auxiliary honesty", () => {
 		expect(Math.abs((pair?.markedAtMs ?? 0) - notifiedAt)).toBeLessThan(50);
 	});
 
+	it("carries the touch's sessionId onto the marked auxiliary pair (C3.1)", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { drainPendingAuxiliaryCoverage } =
+			await import("../../../clients/lsp/pending-aux-coverage.js");
+		const service = new LSPService();
+		getServersForFileWithConfig.mockReturnValue([
+			makePrimaryServer("ts-primary"),
+			makeAuxServer("opengrep"),
+		]);
+		createLSPClient
+			.mockResolvedValueOnce(makeClient(800, [], { serverId: "ts-primary" }))
+			.mockResolvedValueOnce(
+				makeClient(3000, [makeDiagnostic("never")], { serverId: "opengrep" }),
+			);
+		await service.getClientsForFile(FILE);
+
+		const touch = service.touchFile(FILE, "probe", {
+			clientScope: "with-auxiliary",
+			auxiliaryServerIds: ["opengrep"],
+			collectDiagnostics: true,
+			diagnostics: "document",
+			sessionId: "requester-session",
+		});
+		await vi.advanceTimersByTimeAsync(3000);
+		await touch;
+
+		const [pair] = drainPendingAuxiliaryCoverage().filter(
+			(p) => p.filePath === FILE && p.serverId === "opengrep",
+		);
+		expect(pair?.sessionId).toBe("requester-session");
+	});
+
 	// CLASS SWEEP (#1470's own acceptance criterion). opengrep is the scanner the
 	// issue was reported against, and under today's DEFAULTS it is the only
 	// auxiliary that can reach the cut-off shape: `budgetMs = Math.min(

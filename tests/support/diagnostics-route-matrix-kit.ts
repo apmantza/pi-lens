@@ -92,7 +92,11 @@ export type ColumnId =
 	| "--no-typos"
 	| "typos.enabled=false"
 	| "--no-zizmor"
-	| "zizmor.enabled=false";
+	| "zizmor.enabled=false"
+	| "project opengrep.enabled=false"
+	| "project astGrep.enabled=false"
+	| "project typos.enabled=false"
+	| "project zizmor.enabled=false";
 
 /** The auxiliary servers an operator switch turns off, and the flag naming each. */
 export type SwitchedServer = "opengrep" | "ast-grep" | "typos" | "zizmor";
@@ -114,6 +118,8 @@ export interface Column {
 	id: ColumnId;
 	/** `~/.pi-lens/config.json`, through PI_LENS_CONFIG_PATH. */
 	globalConfig: Record<string, unknown>;
+	/** Project `.pi-lens.json` at the fixture root (project-tier switches). */
+	projectConfig?: Record<string, unknown>;
 	/** A CLI flag the factory registers; set after `extension(...)`, as pi applies it. */
 	flag: (typeof SWITCH_FLAG)[SwitchedServer] | undefined;
 	/**
@@ -140,18 +146,30 @@ export const column = (
 	id: ColumnId,
 	primary: Column["primary"],
 	aux: boolean,
-	switches: { switchedOff?: SwitchedServer; viaConfig?: boolean } = {},
+	switches: {
+		switchedOff?: SwitchedServer;
+		viaConfig?: boolean;
+		viaProject?: boolean;
+	} = {},
 ): Column => ({
 	id,
-	globalConfig: switches.viaConfig
+	globalConfig:
+		switches.viaConfig && !switches.viaProject
+			? {
+					[SWITCH_SECTION[switches.switchedOff ?? "opengrep"]]: {
+						enabled: false,
+					},
+				}
+			: {},
+	...(switches.viaProject && switches.switchedOff
 		? {
-				[SWITCH_SECTION[switches.switchedOff ?? "opengrep"]]: {
-					enabled: false,
+				projectConfig: {
+					[SWITCH_SECTION[switches.switchedOff]]: { enabled: false },
 				},
 			}
-		: {},
+		: {}),
 	flag:
-		switches.switchedOff && !switches.viaConfig
+		switches.switchedOff && !switches.viaConfig && !switches.viaProject
 			? SWITCH_FLAG[switches.switchedOff]
 			: undefined,
 	primary,
@@ -200,11 +218,27 @@ export const COLUMNS: readonly Column[] = [
 		switchedOff: "zizmor",
 		viaConfig: true,
 	}),
+	column("project opengrep.enabled=false", "fake", true, {
+		switchedOff: "opengrep",
+		viaProject: true,
+	}),
+	column("project astGrep.enabled=false", "fake", true, {
+		switchedOff: "ast-grep",
+		viaProject: true,
+	}),
+	column("project typos.enabled=false", "fake", true, {
+		switchedOff: "typos",
+		viaProject: true,
+	}),
+	column("project zizmor.enabled=false", "fake", true, {
+		switchedOff: "zizmor",
+		viaProject: true,
+	}),
 ];
 
 /** Columns per `diagnostics-route-switch-matrix-cols-N` file, and the file count. */
 export const COLUMNS_PER_FILE = 3;
-export const COLUMN_FILE_COUNT = 5;
+export const COLUMN_FILE_COUNT = 7;
 
 /** The slice of {@link COLUMNS} file `fileNumber` (1-based) runs. */
 export function columnsOfFile(fileNumber: number): readonly Column[] {
@@ -366,10 +400,12 @@ export function fileSecondLine(
 	// the file (`getServersForFileWithConfig`). zizmor audits workflow files
 	// only (`isZizmorAuditTarget`), so a JSON fixture shows no line for it; the
 	// `mode=full` sweep line below names it whatever the file (#4946).
-	return column.switchedOff &&
-		column.switchedOff !== "zizmor" &&
-		ROUTE_SCOPE[route] === "all"
-		? `No auxiliary findings. Switched off, not run: ${column.switchedOff}.`
+	// zizmor audits workflow files only, so a JSON fixture names no zizmor
+	// sentence; every other switched-off auxiliary applies here, including one
+	// denied through lsp.disabledServers (#6418 slice 2).
+	const switchedOff = [...column.off].filter((id) => id !== "zizmor").sort();
+	return ROUTE_SCOPE[route] === "all" && switchedOff.length > 0
+		? `No auxiliary findings. Switched off, not run: ${switchedOff.join(", ")}.`
 		: "No auxiliary findings.";
 }
 
@@ -432,19 +468,26 @@ export function expectedLines(route: RouteId, column: Column): string[] {
 			return clean
 				? ["ok=true status=empty"]
 				: ["ok=true status=empty unconfirmed", fileLine(column)];
-		case "lens_diagnostics mode=full":
+		case "lens_diagnostics mode=full": {
 			// #4403 N3: no retry hint where only a denial kept the server out.
 			// #4944 F5: a server an operator switch turned off is named, as the
 			// single-file renderer names it. #4947 r2 N2: as an auxiliary LSP
 			// server, because this result can carry the project scan's
 			// `ast-grep-napi` rows, which the switch does not turn off.
+			// #6418: a server denied through lsp.disabledServers (zizmor in every
+			// column's fixture config) is named the same way.
+			const notRun = [...new Set([...column.off, "zizmor"])].sort();
+			const switchedOffNote =
+				notRun.length > 0
+					? [`Switched off, not run (auxiliary LSP): ${notRun.join(", ")}.`]
+					: [];
 			return clean
-				? column.switchedOff
-					? [`Switched off, not run (auxiliary LSP): ${column.switchedOff}.`]
-					: []
+				? switchedOffNote
 				: [
 						`⚠ LSP sweep: 0 file(s) confirmed via LSP, 1 unconfirmed (no primary language server answered (${CAUSE[primary]})) — NOT the same as 0 diagnostics for: <ws>/sweep${ext}. These files' LSP contribution is excluded from this result${primary === "disabled" ? "" : "; re-run mode=full to retry them"} (they may still show findings above from cached/project-runner state).`,
+						...switchedOffNote,
 					];
+		}
 		case "turn-end actionable warnings":
 			return [];
 	}
@@ -702,6 +745,12 @@ export function makeFixture(column: Column): Fixture {
 			warmFiles: ["no-such-warm-file.json"],
 		}),
 	);
+	if (column.projectConfig) {
+		fs.writeFileSync(
+			path.join(workspace, ".pi-lens.json"),
+			`${JSON.stringify(column.projectConfig)}\n`,
+		);
+	}
 	// Outside `.pi-lens`, so it is a global config file only.
 	const configPath = path.join(workspace, "global-config.json");
 	// The actionable-warning switches are on in every column (#4913 part D: they

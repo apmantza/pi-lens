@@ -427,13 +427,15 @@ const lspSpawnHeavyInclude = [
 	// pi's hooks and tools, plus a real MCP server child per column; waits on
 	// real handshakes and pull rounds like #4320's. The MCP bin receives the
 	// fixture path, so the marker census cannot see that half; stated here by
-	// hand like analyze-cli above. #3801: the 15 columns run from five
+	// hand like analyze-cli above. #3801: the 19 columns run from seven
 	// `-cols-N` files so the sequencer can balance them; the route scan stays here.
 	"tests/tools/diagnostics-route-switch-matrix-cols-1.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix-cols-2.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix-cols-3.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix-cols-4.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix-cols-5.test.ts",
+	"tests/tools/diagnostics-route-switch-matrix-cols-6.test.ts",
+	"tests/tools/diagnostics-route-switch-matrix-cols-7.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix.test.ts",
 	// #5123: launches the fake server THROUGH the production built-in
 	// `GroovyServer` (a PATH shim) and waits on a real initialize handshake plus
@@ -457,6 +459,10 @@ const lspSpawnHeavyInclude = [
 	// #5258: the production lsp_diagnostics handler and LSPService over a real
 	// stdio fake-server child whose warning the severity filter drops.
 	"tests/tools/lsp-diagnostics-classify-5258.test.ts",
+	// #6418: the denied-auxiliary witness over real stdio fake-server children
+	// (JSON primary and Opengrep shim), the same #1022/#2332 contention class
+	// as its lane siblings.
+	"tests/tools/lsp-diagnostics-config-disabled-6418.test.ts",
 	// #4320: the production LSPService and the workspace-diagnostics cache over a
 	// real stdio fake-server child configured as a project custom server; waits on
 	// a real handshake and two diagnostics rounds like its lane siblings.

@@ -1518,6 +1518,271 @@ describe("lsp_navigation tool", () => {
 		}
 	});
 
+	it("resolves an auxiliary switch for the target file on nested project config (#6418)", async () => {
+		const env = setupTestEnvironment("pi-lens-lsp-nav-nested-6418-");
+		const root = fs.realpathSync(env.tmpDir);
+		const pkg = path.join(root, "pkg");
+		fs.mkdirSync(pkg, { recursive: true });
+		fs.writeFileSync(
+			path.join(root, ".pi-lens.json"),
+			JSON.stringify({ astGrep: { enabled: false } }),
+		);
+		fs.writeFileSync(
+			path.join(pkg, ".pi-lens.json"),
+			JSON.stringify({ astGrep: { enabled: true } }),
+		);
+		const target = path.join(pkg, "diag.ts");
+		fs.writeFileSync(target, "const value = 1;\n");
+		const rootTarget = path.join(root, "diag.ts");
+		fs.writeFileSync(rootTarget, "const value = 1;\n");
+		const service = mocked.service as {
+			getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
+			getDiagnostics: ReturnType<typeof vi.fn>;
+		};
+		service.getWorkspaceDiagnosticsSupport = vi
+			.fn()
+			.mockResolvedValue({ mode: "pull" });
+		service.getDiagnostics = vi.fn().mockResolvedValue([]);
+		const { loadPiLensProjectConfig } =
+			await import("../../clients/project-lens-config.js");
+		const { resolvePiLensFlag } = await import("../../clients/lens-config.js");
+		try {
+			const tool = createLspNavigationTool((name, cwd, filePath) => {
+				if (name === "lens-lsp") return true;
+				const projectRoot = cwd ?? root;
+				return resolvePiLensFlag(
+					name,
+					undefined,
+					undefined,
+					loadPiLensProjectConfig(projectRoot),
+					filePath,
+					projectRoot,
+				);
+			});
+			const result = await tool.execute(
+				"nested-6418",
+				{ operation: "workspaceDiagnostics", path: target },
+				new AbortController().signal,
+				null,
+				{ cwd: root },
+			);
+			expect(result.isError).toBeUndefined();
+			expect(service.getDiagnostics).toHaveBeenCalledWith(
+				target,
+				undefined,
+				new Set(),
+			);
+			service.getDiagnostics.mockClear();
+			await tool.execute(
+				"nested-6418-root",
+				{ operation: "workspaceDiagnostics", path: rootTarget },
+				new AbortController().signal,
+				null,
+				{ cwd: root },
+			);
+			expect(service.getDiagnostics).toHaveBeenCalledWith(
+				rootTarget,
+				undefined,
+				new Set(["ast-grep"]),
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("filters the path-less workspaceDiagnostics snapshot per tracked file (#6418)", async () => {
+		const env = setupTestEnvironment("pi-lens-lsp-nav-snapshot-6418-");
+		const root = fs.realpathSync(env.tmpDir);
+		const pkg = path.join(root, "pkg");
+		fs.mkdirSync(pkg, { recursive: true });
+		fs.writeFileSync(
+			path.join(root, ".pi-lens.json"),
+			JSON.stringify({ astGrep: { enabled: false } }),
+		);
+		fs.writeFileSync(
+			path.join(pkg, ".pi-lens.json"),
+			JSON.stringify({ astGrep: { enabled: true } }),
+		);
+		const rootFile = path.join(root, "root.ts");
+		const nestedFile = path.join(pkg, "nested.ts");
+		fs.writeFileSync(rootFile, "const root = 1;\n");
+		fs.writeFileSync(nestedFile, "const nested = 1;\n");
+		const row = (message: string) => ({
+			severity: 1,
+			message,
+			source: "ast-grep",
+			serverId: "ast-grep",
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 1 },
+			},
+		});
+		const service = mocked.service as {
+			getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
+			getAllDiagnostics: ReturnType<typeof vi.fn>;
+		};
+		service.getWorkspaceDiagnosticsSupport = vi
+			.fn()
+			.mockResolvedValue({ mode: "pull" });
+		service.getAllDiagnostics = vi.fn(
+			async (
+				_excludeServerIds?: ReadonlySet<string>,
+				excludeServerIdsForFile?: (
+					filePath: string,
+				) => ReadonlySet<string> | undefined,
+			) => {
+				const rows = new Map<
+					string,
+					{ diags: ReturnType<typeof row>[]; ts: number }
+				>();
+				for (const [file, message] of [
+					[nestedFile, "nested ast-grep"],
+					[rootFile, "root ast-grep"],
+				] as const) {
+					rows.set(file, {
+						diags: excludeServerIdsForFile?.(file)?.has("ast-grep")
+							? []
+							: [row(message)],
+						ts: Date.now(),
+					});
+				}
+				return rows;
+			},
+		);
+		const { loadPiLensProjectConfig } =
+			await import("../../clients/project-lens-config.js");
+		const { resolvePiLensFlag } = await import("../../clients/lens-config.js");
+		try {
+			const tool = createLspNavigationTool((name, cwd, filePath) => {
+				if (name === "lens-lsp") return true;
+				const projectRoot = cwd ?? root;
+				return resolvePiLensFlag(
+					name,
+					undefined,
+					undefined,
+					loadPiLensProjectConfig(projectRoot),
+					filePath,
+					projectRoot,
+				);
+			});
+			const result = await tool.execute(
+				"nested-6418-snapshot",
+				{ operation: "workspaceDiagnostics" },
+				new AbortController().signal,
+				null,
+				{ cwd: root },
+			);
+			const envelope = parseToolJson(result);
+			const rows = (
+				envelope.result as Array<{
+					filePath: string;
+					diagnostics: unknown[];
+				}>
+			).map((entry) => [entry.filePath, entry.diagnostics.length]);
+			expect(rows).toEqual([
+				[nestedFile, 1],
+				[rootFile, 0],
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("drops a nested-disabled auxiliary from the path-less snapshot while keeping the root's rows (#6418)", async () => {
+		const env = setupTestEnvironment("pi-lens-lsp-nav-snapshot-off-6418-");
+		const root = fs.realpathSync(env.tmpDir);
+		const pkg = path.join(root, "pkg");
+		fs.mkdirSync(pkg, { recursive: true });
+		fs.writeFileSync(
+			path.join(root, ".pi-lens.json"),
+			JSON.stringify({ astGrep: { enabled: true } }),
+		);
+		fs.writeFileSync(
+			path.join(pkg, ".pi-lens.json"),
+			JSON.stringify({ astGrep: { enabled: false } }),
+		);
+		const rootFile = path.join(root, "root.ts");
+		const nestedFile = path.join(pkg, "nested.ts");
+		fs.writeFileSync(rootFile, "const root = 1;\n");
+		fs.writeFileSync(nestedFile, "const nested = 1;\n");
+		const row = () => ({
+			severity: 1,
+			message: "ast-grep finding",
+			source: "ast-grep",
+			serverId: "ast-grep",
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 1 },
+			},
+		});
+		const service = mocked.service as {
+			getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
+			getAllDiagnostics: ReturnType<typeof vi.fn>;
+		};
+		service.getWorkspaceDiagnosticsSupport = vi
+			.fn()
+			.mockResolvedValue({ mode: "pull" });
+		service.getAllDiagnostics = vi.fn(
+			async (
+				_excludeServerIds?: ReadonlySet<string>,
+				excludeServerIdsForFile?: (
+					filePath: string,
+				) => ReadonlySet<string> | undefined,
+			) => {
+				const rows = new Map<
+					string,
+					{ diags: ReturnType<typeof row>[]; ts: number }
+				>();
+				for (const file of [nestedFile, rootFile]) {
+					rows.set(file, {
+						diags: excludeServerIdsForFile?.(file)?.has("ast-grep")
+							? []
+							: [row()],
+						ts: Date.now(),
+					});
+				}
+				return rows;
+			},
+		);
+		const { loadPiLensProjectConfig } =
+			await import("../../clients/project-lens-config.js");
+		const { resolvePiLensFlag } = await import("../../clients/lens-config.js");
+		try {
+			const tool = createLspNavigationTool((name, cwd, filePath) => {
+				if (name === "lens-lsp") return true;
+				const projectRoot = cwd ?? root;
+				return resolvePiLensFlag(
+					name,
+					undefined,
+					undefined,
+					loadPiLensProjectConfig(projectRoot),
+					filePath,
+					projectRoot,
+				);
+			});
+			const result = await tool.execute(
+				"nested-6418-snapshot-off",
+				{ operation: "workspaceDiagnostics" },
+				new AbortController().signal,
+				null,
+				{ cwd: root },
+			);
+			const envelope = parseToolJson(result);
+			const rows = (
+				envelope.result as Array<{
+					filePath: string;
+					diagnostics: unknown[];
+				}>
+			).map((entry) => [entry.filePath, entry.diagnostics.length]);
+			expect(rows).toEqual([
+				[nestedFile, 0],
+				[rootFile, 1],
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("renders a file diagnostic pull timeout instead of an empty envelope", async () => {
 		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));

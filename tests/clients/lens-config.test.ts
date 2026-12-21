@@ -1203,6 +1203,41 @@ describe("global pi-lens config", () => {
 			).toEqual({ value: true, source: "project" });
 		});
 
+		it("reads the auxiliary kill switches from project config, in both directions", () => {
+			const off = {
+				...EMPTY_PROJECT_CONFIG,
+				opengrep: { enabled: false },
+				astGrep: { enabled: false },
+				zizmor: { enabled: false },
+				typos: { enabled: false },
+			};
+			for (const flag of [
+				"no-opengrep",
+				"no-ast-grep",
+				"no-zizmor",
+				"no-typos",
+			]) {
+				expect(
+					resolvePiLensFlagWithSource(flag, false, undefined, off),
+				).toEqual({ value: true, source: "project" });
+			}
+			const on = {
+				...EMPTY_PROJECT_CONFIG,
+				opengrep: { enabled: true },
+			};
+			expect(
+				resolvePiLensFlagWithSource(
+					"no-opengrep",
+					false,
+					{ opengrep: { enabled: false } },
+					on,
+				),
+			).toEqual({ value: false, source: "project" });
+			expect(
+				resolvePiLensFlagWithSource("no-opengrep", true, undefined, on),
+			).toEqual({ value: true, source: "cli" });
+		});
+
 		it("reports source=global when only global config decides", () => {
 			expect(
 				resolvePiLensFlagWithSource("no-autofix", false, {
@@ -1510,6 +1545,10 @@ describe("global pi-lens config", () => {
 				"no-autoformat",
 				"no-autofix",
 				"lens-package-wide-autofix",
+				"no-opengrep",
+				"no-ast-grep",
+				"no-zizmor",
+				"no-typos",
 				"lens-actionable-warning-autofix",
 				"no-knip",
 				"no-jscpd",

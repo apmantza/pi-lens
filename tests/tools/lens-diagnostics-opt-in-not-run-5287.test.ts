@@ -66,11 +66,22 @@ describe("lens_diagnostics mode=full names an enabled opt-in as not run (#5287)"
 			{ cwd: tmp } as never,
 		)) as { content: Array<{ text: string }> };
 		const calls = runWorkspaceDiagnostics.mock.calls as unknown as Array<
-			[string, { excludeServerIds?: ReadonlySet<string> }]
+			[
+				string,
+				{
+					excludeServerIds?: ReadonlySet<string>;
+					excludeServerIdsForFile?: (
+						filePath: string,
+					) => ReadonlySet<string> | undefined;
+				},
+			]
 		>;
+		const options = calls[0]?.[1];
+		const excludedIds =
+			options?.excludeServerIdsForFile?.(file) ?? options?.excludeServerIds;
 		return {
 			text: result.content.map((c) => c.text).join("\n"),
-			excluded: [...(calls[0]?.[1].excludeServerIds ?? [])].sort(),
+			excluded: [...(excludedIds ?? [])].sort(),
 		};
 	}
 

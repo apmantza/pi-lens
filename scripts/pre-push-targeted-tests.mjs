@@ -132,7 +132,7 @@ let recordWriteWarningEmitted = false;
 const REAL_HARNESS_CI_ONLY =
 	"real pi sessions in the serialized real-harness lane (maxWorkers 1, its own phase), and any tests/ change arms all 14 registered suites: 134 s of CI time together (the 14 rows of scripts/test-shard-weights.json), and 117 s locally with the route matrix on 2026-10-21, the whole 120s pre-push budget (#4724). Runs in the gating Unit tests job (the default vitest collection; the advisory CI job that also admitted it via --include-ci-only was removed in #3215) and, with --include-ci-only, in a local run.";
 const ROUTE_MATRIX_COLUMNS_CI_ONLY =
-	"real LSP handshakes in the serialized lsp-spawn-heavy lane (maxWorkers 1, its own phase): three columns of the diagnostics route matrix, split out of tests/tools/diagnostics-route-switch-matrix.test.ts (#3801), 20 to 29 s each locally on 2026-10-31, and any production change arms them through their imports. Runs in the gating Unit tests job (the default vitest collection) and, with --include-ci-only, in a local run.";
+	"real LSP handshakes in the serialized lsp-spawn-heavy lane (maxWorkers 1, its own phase): the split columns of the diagnostics route matrix, split out of tests/tools/diagnostics-route-switch-matrix.test.ts (#3801), 20 to 29 s each locally on 2026-10-31, and any production change arms them through their imports. Runs in the gating Unit tests job (the default vitest collection) and, with --include-ci-only, in a local run.";
 export const CI_ONLY_PRE_PUSH_TESTS = {
 	"tests/scripts/guard-bash-hook.test.ts":
 		"spawns ~1,270 real hook child processes: the transcript corpus alone measured 169s and the file measured 211s end to end, over the 120s pre-push budget. Runs in the gating Unit tests job (the default vitest collection; the advisory CI job that also admitted it via --include-ci-only was removed in #3215) and, with --include-ci-only, in a local run.",
@@ -147,6 +147,10 @@ export const CI_ONLY_PRE_PUSH_TESTS = {
 	"tests/tools/diagnostics-route-switch-matrix-cols-4.test.ts":
 		ROUTE_MATRIX_COLUMNS_CI_ONLY,
 	"tests/tools/diagnostics-route-switch-matrix-cols-5.test.ts":
+		ROUTE_MATRIX_COLUMNS_CI_ONLY,
+	"tests/tools/diagnostics-route-switch-matrix-cols-6.test.ts":
+		ROUTE_MATRIX_COLUMNS_CI_ONLY,
+	"tests/tools/diagnostics-route-switch-matrix-cols-7.test.ts":
 		ROUTE_MATRIX_COLUMNS_CI_ONLY,
 	"tests/real-harness/bridge-reload-ts.test.ts": REAL_HARNESS_CI_ONLY,
 	"tests/real-harness/bridge-reload.test.ts": REAL_HARNESS_CI_ONLY,

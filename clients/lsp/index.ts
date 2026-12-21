@@ -5346,6 +5346,8 @@ export class LSPService {
 													?.client,
 												filePath,
 											),
+											undefined,
+											options.sessionId,
 										);
 									}
 								}
@@ -8404,6 +8406,17 @@ export class LSPService {
 		 * pruned; only their rows are left out of the result.
 		 */
 		excludeServerIds?: ReadonlySet<string>,
+		/**
+		 * #6418: per-file form of {@link excludeServerIds}, for callers whose
+		 * servers' switches resolve for each tracked file. An excluded server
+		 * contributes nothing for that file: no rows, timestamp, closed flag,
+		 * binding or entry. Applied before `mergeLspDiagnostics` dedupes, so an
+		 * excluded server's row can never displace an enabled server's identical
+		 * finding.
+		 */
+		excludeServerIdsForFile?: (
+			filePath: string,
+		) => ReadonlySet<string> | undefined,
 	): Promise<
 		Map<
 			string,
@@ -8458,6 +8471,12 @@ export class LSPService {
 			if (excludeServerIds?.has(client.serverId)) continue;
 			const clientDiags = client.getAllDiagnostics();
 			for (const [filePath, entry] of clientDiags) {
+				// #6418: an excluded server contributes nothing for this file: skip it
+				// before the merge keeps its rows out of the dedupe and leaves its
+				// timestamp, closed flag, binding and phantom row out of the result.
+				if (excludeServerIdsForFile?.(filePath)?.has(client.serverId)) {
+					continue;
+				}
 				const attributed = attributeDiagnostics(client.serverId, entry.diags);
 				const existing = all.get(filePath);
 				if (existing) {

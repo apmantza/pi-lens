@@ -1,0 +1,15 @@
+{
+  "route": "diagnostics",
+  "version": 1,
+  "diagnostics": [],
+  "contentHash": "95befdd6e691d4d89031a2a2901cc74fc6242109980b060e08ddf87829924483",
+  "servedAt": 1793402515668,
+  "fresh": true,
+  "inconclusive": false,
+  "binding": {
+    "contentHash": "95befdd6e691d4d89031a2a2901cc74fc6242109980b060e08ddf87829924483",
+    "boundToCurrentDisk": true
+  },
+  "confirmation": "confirmed",
+  "primaryAnswered": true
+}

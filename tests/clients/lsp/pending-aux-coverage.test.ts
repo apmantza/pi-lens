@@ -16,6 +16,7 @@ import {
 	captureAuxPublicationBacklog,
 	clearPendingAuxiliaryCoverage,
 	hasNewerLatePublication,
+	hasPendingAuxiliaryCoverage,
 	isAuxBacklogPublished,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
@@ -28,6 +29,7 @@ import {
 	readLateAuxRearmTtlMs,
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
+	isForeignDrainedPair,
 	settleDrainedPendingPair,
 } from "../../../clients/lsp/pending-aux-coverage.js";
 
@@ -76,6 +78,40 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 
 		const drained = drainPendingAuxiliaryCoverage();
 		expect(drained.map((e) => e.serverId)).toEqual(["typos"]);
+	});
+
+	it("partitions has and clear by session and keeps legacy untagged marks in the empty partition (#6427 HKOGK)", () => {
+		markPendingAuxiliaryCoverage(
+			"/w/a.ts",
+			["ast-grep"],
+			1000,
+			undefined,
+			undefined,
+			undefined,
+			"auxiliary",
+			"session-x",
+		);
+		expect(
+			hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-x"),
+		).toBe(true);
+		expect(hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep")).toBe(false);
+		expect(
+			hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-y"),
+		).toBe(false);
+		clearPendingAuxiliaryCoverage("/w/a.ts", "ast-grep");
+		expect(
+			hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-x"),
+		).toBe(true);
+		clearPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-x");
+		expect(pendingAuxiliaryCoverageSize()).toBe(0);
+
+		markPendingAuxiliaryCoverage("/w/b.ts", ["ast-grep"], 1000);
+		expect(hasPendingAuxiliaryCoverage("/w/b.ts", "ast-grep")).toBe(true);
+		expect(
+			hasPendingAuxiliaryCoverage("/w/b.ts", "ast-grep", "session-x"),
+		).toBe(false);
+		clearPendingAuxiliaryCoverage("/w/b.ts", "ast-grep");
+		expect(pendingAuxiliaryCoverageSize()).toBe(0);
 	});
 
 	it("mixed-separator spellings of one file share one pair per server", () => {
@@ -415,5 +451,26 @@ describe("settleDrainedPendingPair owns the post-drain order (#6206)", () => {
 			(entry as { markedAtMs: number }).markedAtMs = 9999;
 		}).toThrow(TypeError);
 		expect(peekLatePrimaryPairsToSettle()[0]?.markedAtMs).toBe(1000);
+	});
+	it("restores another session's auxiliary pair verbatim without delivering it (C3.1)", () => {
+		markPendingAuxiliaryCoverage(
+			FILE,
+			["opengrep"],
+			1000,
+			undefined,
+			undefined,
+			undefined,
+			"auxiliary",
+			"session-a",
+		);
+		const pair = drainOne();
+		expect(isForeignDrainedPair(pair, "session-b")).toBe(true);
+		expect(
+			settleDrainedPendingPair(pair, { drainSessionId: "session-b" }),
+		).toBe("restored");
+		const [back] = drainPendingAuxiliaryCoverage();
+		expect(back).toBe(pair);
+		expect(back?.sessionId).toBe("session-a");
+		expect(back?.markedAtMs).toBe(1000);
 	});
 });

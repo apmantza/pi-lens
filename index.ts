@@ -2250,7 +2250,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 			() => Boolean(getLensFlag("lens-guard")),
 			// #4323: `--no-opengrep` / `opengrep.enabled=false` keep the explicit
 			// `source=lsp` probe from starting Opengrep, as they do for dispatch.
-			(name) => getLensFlag(name),
+			// #6418: a project switch resolves per target file, so forward it.
+			(name, filePath) => getLensFlag(name, filePath),
 		),
 		createSymbolSearchTool(() => runtime.projectRoot),
 		createEffectiveConfigTool(() => runtime.projectRoot, noToolFlag),
@@ -2300,13 +2301,16 @@ function activateExtension(hostPi: ExtensionAPI) {
 			(name, cwd) => getLensFlag(name, cwd),
 		),
 		createAstGrepOutlineTool(astGrepClient),
-		createLspNavigationTool((name, cwd) => getLensFlag(name, cwd), {
-			runtime,
-			cacheManager,
-			readGuard: runtime.readGuard,
-			readGuardFor: (sessionId) => runtime.readGuardFor(sessionId),
-			dbg,
-		}),
+		createLspNavigationTool(
+			(name, cwd, filePath) => getLensFlag(name, filePath ?? cwd),
+			{
+				runtime,
+				cacheManager,
+				readGuard: runtime.readGuard,
+				readGuardFor: (sessionId) => runtime.readGuardFor(sessionId),
+				dbg,
+			},
+		),
 		createLensDiagnosticMarkTool(
 			() => runtime.projectRoot,
 			() => ({
@@ -3356,7 +3360,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			event: event as unknown as Parameters<typeof handleToolCall>[0]["event"],
 			ctx: ctx as unknown as Parameters<typeof handleToolCall>[0]["ctx"],
 			lensEnabled,
-			getFlag: (name: string) => getLensFlag(name),
+			getFlag: (name: string, filePath?: string) => getLensFlag(name, filePath),
 			dbg,
 			runtime,
 			cacheManager,
@@ -4181,7 +4185,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 				await loadBootstrapClients();
 			await handleTurnEnd({
 				ctxCwd: ctx.cwd,
-				getFlag: (name: string) => getLensFlag(name),
+				getFlag: (name: string, filePath?: string) =>
+					getLensFlag(name, filePath),
 				dbg,
 				runtime,
 				cacheManager,

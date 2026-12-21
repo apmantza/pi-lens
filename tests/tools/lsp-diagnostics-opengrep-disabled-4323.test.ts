@@ -69,7 +69,7 @@ type ConfirmedNoBlockers = { filePath: string; coveredSources?: string[] };
 
 async function diagnose(
 	params: Record<string, unknown>,
-	getFlag?: (name: string) => boolean,
+	getFlag?: (name: string, filePath?: string) => boolean | string | undefined,
 	confirmed?: ConfirmedNoBlockers[],
 ): Promise<{ text: string; details: Record<string, unknown> }> {
 	const { createLspDiagnosticsTool } =
@@ -79,7 +79,7 @@ async function diagnose(
 		undefined,
 		confirmed ? (info) => confirmed.push(info) : undefined,
 		getLSPService,
-		getFlag ? (name) => getFlag(name) : undefined,
+		getFlag ? (name, filePath) => getFlag(name, filePath) : undefined,
 	).execute(
 		"probe-4323",
 		{ serverScope: "all", waitMs: 3000, ...params },
@@ -189,6 +189,19 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 		fs.writeFileSync(secondYamlProbe, "b: 2\n");
 		fs.mkdirSync(nested);
 		fs.writeFileSync(path.join(nested, "inner.json"), '{"c": 3}\n');
+		// #6418: a project switch is readable per target file. The root turns
+		// Opengrep off; the nested package turns it back on.
+		fs.writeFileSync(
+			path.join(workspace, ".pi-lens.json"),
+			JSON.stringify({ opengrep: { enabled: false } }),
+		);
+		const reEnabled = path.join(workspace, "re-enabled");
+		fs.mkdirSync(reEnabled, { recursive: true });
+		fs.writeFileSync(
+			path.join(reEnabled, ".pi-lens.json"),
+			JSON.stringify({ opengrep: { enabled: true } }),
+		);
+		fs.writeFileSync(path.join(reEnabled, "nested.json"), '{"nested": 4}\n');
 		const config = await import("../../clients/lsp/config.js");
 		await config.initLSPConfig(workspace);
 	});
@@ -235,7 +248,7 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 
 		expect(result.text).toBe(
 			"Primary LSP (json): confirmed clean.\n\n" +
-				"No auxiliary findings. Switched off, not run: opengrep.",
+				"No auxiliary findings. Switched off, not run: ast-grep, opengrep, typos.",
 		);
 	});
 
@@ -265,7 +278,7 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 
 		expect(result.text).toBe(
 			"Primary LSP (typescript): confirmed clean.\n\n" +
-				"No auxiliary findings. Switched off, not run: opengrep. Opt-in, not run by this check: fallow.",
+				"No auxiliary findings. Switched off, not run: ast-grep, opengrep, typos. Opt-in, not run by this check: fallow.",
 		);
 		expect(confirmed.map((info) => info.coveredSources)).toEqual([["lsp"]]);
 	});
@@ -278,7 +291,7 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 
 		expect(result.text).toBe(
 			"Primary LSP (typescript): confirmed clean.\n\n" +
-				"No auxiliary findings. Switched off, not run: opengrep.",
+				"No auxiliary findings. Switched off, not run: ast-grep, opengrep, typos.",
 		);
 		expect(confirmed.map((info) => info.coveredSources)).toEqual([["lsp"]]);
 	});
@@ -556,7 +569,10 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 		 */
 		async function buildReport(
 			files: string[],
-			getFlag?: (name: string) => boolean,
+			getFlag?: (
+				name: string,
+				filePath?: string,
+			) => boolean | string | undefined,
 		): Promise<void> {
 			const { buildActionableWarningsReport, _awaitDeferredLspPullForTest } =
 				await import("../../clients/actionable-warnings.js");
@@ -572,6 +588,31 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 			});
 			await _awaitDeferredLspPullForTest();
 		}
+
+		it("resolves a project switch for the target file, not the workspace root (#6418)", async () => {
+			const reEnabledFile = path.join(workspace, "re-enabled", "nested.json");
+			const { loadPiLensProjectConfig } =
+				await import("../../clients/project-lens-config.js");
+			const { resolvePiLensFlag } =
+				await import("../../clients/lens-config.js");
+			const projectConfig = loadPiLensProjectConfig(workspace);
+			const getFlag = (name: string, filePath?: string) =>
+				resolvePiLensFlag(
+					name,
+					undefined,
+					undefined,
+					projectConfig,
+					filePath,
+					workspace,
+				);
+			// The root file stays switched off, so the test fails on a build that
+			// ignores project config instead of passing on the nested direction.
+			await buildReport([probe], getFlag);
+			expect(opengrepStarts()).toBe(0);
+
+			await buildReport([reEnabledFile], getFlag);
+			expect(opengrepStarts()).toBeGreaterThan(0);
+		});
 
 		it("does not start Opengrep for a cold file read after a primed one", async () => {
 			// The in-band loop: a primed file is read from the service's last-known

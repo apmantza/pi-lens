@@ -166,10 +166,17 @@ describe("requestWarmDiagnostics", () => {
 		async () => {
 			const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-ipc-diag-"));
 			const pid = 99001;
+			let seen:
+				| { contentHash: string; auxiliaryServerIds?: string[] }
+				| undefined;
 			activeServer = net.createServer((socket) => {
 				socket.setEncoding("utf8");
 				socket.once("data", (chunk: string) => {
-					const request = JSON.parse(chunk.trim()) as { contentHash: string };
+					const request = JSON.parse(chunk.trim()) as {
+						contentHash: string;
+						auxiliaryServerIds?: string[];
+					};
+					seen = request;
 					socket.end(
 						`${JSON.stringify({
 							result: {
@@ -197,11 +204,13 @@ describe("requestWarmDiagnostics", () => {
 				"/x/app.ts",
 				"const x = 1;",
 				1000,
+				["ast-grep"],
 			);
 			expect(result.available).toBe(true);
 			expect(result.available && result.response.contentHash).toBe(
 				contentHash("const x = 1;"),
 			);
+			expect(seen?.auxiliaryServerIds).toEqual(["ast-grep"]);
 			removeTempDirSync(cwd);
 		},
 	);
@@ -282,13 +291,15 @@ describe("requestWarmDiagnostics", () => {
 		},
 	);
 
-	// #5030 corpus: every diagnostics response shape a released build has put on
-	// the socket (`tests/fixtures/warm-attach/`) still parses on the current
-	// transport, and `warmAnswerBinding` reads it as that build meant. The
+	// #5030 corpus: the binding field shapes a released build has put on the
+	// socket (`tests/fixtures/warm-attach/`) still parse on the current
+	// transport, and `warmAnswerBinding` reads them as that build meant. The
 	// pre-#5030 shape has no binding, so it reads as not current: a session on
 	// this build attached to an incumbent on an older one withholds the rows
-	// instead of reading them as the current bytes. A response shape a released
-	// build adds gets a fixture and a row here.
+	// instead of reading them as the current bytes. These fixture files keep
+	// their released v1 wire version; the transport test stamps the current
+	// version onto the shape, and the old-incumbent test below refuses the raw
+	// v1 response through the existing version check (#6418).
 	const WARM_FIXTURES = new URL("../../fixtures/warm-attach/", import.meta.url);
 	const READ_AS = {
 		"diagnostics-response-pre-5030.json": { boundToCurrentDisk: false },
@@ -316,6 +327,7 @@ describe("requestWarmDiagnostics", () => {
 						`${JSON.stringify({
 							result: {
 								...fixture,
+								version: WARM_DIAGNOSTICS_SCHEMA_VERSION,
 								contentHash: request.contentHash,
 								servedAt: Date.now(),
 							},
@@ -341,6 +353,69 @@ describe("requestWarmDiagnostics", () => {
 				if (!result.available) return;
 				expect(result.response.diagnostics).toEqual(fixture.diagnostics);
 				expect(warmAnswerBinding(result.response)).toEqual(READ_AS[name]);
+			} finally {
+				removeTempDirSync(cwd);
+			}
+		},
+	);
+
+	// #6418: a v1 incumbent ignores `auxiliaryServerIds` and answers a
+	// primary-only clean with `confirmation: "confirmed"`. The bumped wire
+	// version makes the existing result-version check refuse that answer, so a
+	// new requester never accepts or caches it as covering the auxiliaries.
+	// v2 has the same response shape for clean answers but drops deferred ids.
+	it.skipIf(PID_NAME_SHARED).each([1, 2, 3])(
+		"refuses an old-incumbent v%i response fixture through the version check (#6418)",
+		async (version) => {
+			const fixture = JSON.parse(
+				fs.readFileSync(
+					new URL("diagnostics-response-v1.json", WARM_FIXTURES),
+					"utf8",
+				),
+			) as Record<string, unknown>;
+			fixture.version = version;
+			const cwd = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-ipc-v1-resp-"),
+			);
+			const pid = 99006;
+			let seenVersion: unknown;
+			activeServer = net.createServer((socket) => {
+				socket.setEncoding("utf8");
+				socket.once("data", (chunk: string) => {
+					const request = JSON.parse(chunk.trim()) as {
+						version?: unknown;
+						contentHash: string;
+					};
+					seenVersion = request.version;
+					socket.end(
+						`${JSON.stringify({
+							result: {
+								...fixture,
+								contentHash: request.contentHash,
+								servedAt: Date.now(),
+							},
+						})}\n`,
+					);
+				});
+			});
+			await new Promise<void>((resolve) =>
+				activeServer?.listen(
+					boundUnixSocketPath(diagnosticsIpcPathForCwd(cwd, pid)),
+					resolve,
+				),
+			);
+			try {
+				await expect(
+					requestWarmDiagnostics(
+						cwd,
+						pid,
+						"/x/app.ts",
+						"const x = 1;\n",
+						1000,
+						["ast-grep"],
+					),
+				).resolves.toEqual({ available: false, reason: "schema-mismatch" });
+				expect(seenVersion).toBe(WARM_DIAGNOSTICS_SCHEMA_VERSION);
 			} finally {
 				removeTempDirSync(cwd);
 			}

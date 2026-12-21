@@ -838,14 +838,20 @@ async function openFileBestEffort(
 
 export function createLspNavigationTool(
 	/**
-	 * Resolves a flag, optionally scoped to a call's `cwd` (#792). Callers that
-	 * need per-request project config (e.g. the MCP host, which has no single
+	 * Resolves a flag, optionally scoped to a call's `cwd` (#792) and to a
+	 * target file for a project-scoped switch (#6418). Callers that need
+	 * per-request project config (e.g. the MCP host, which has no single
 	 * "current project root" the way an in-pi session does) can rebuild their
 	 * flag resolver against `cwd` instead of whatever directory the tool was
 	 * constructed in; callers that only have a single fixed project root (e.g.
-	 * pi's own `getLensFlag`) may ignore the second argument.
+	 * pi's own `getLensFlag`) may ignore the second argument and use the target
+	 * file as their edited path.
 	 */
-	getFlag: (name: string, cwd?: string) => boolean | string | undefined,
+	getFlag: (
+		name: string,
+		cwd?: string,
+		filePath?: string,
+	) => boolean | string | undefined,
 	mutationDeps?: Pick<
 		LspMutationContext,
 		"runtime" | "cacheManager" | "readGuard" | "dbg"
@@ -1403,8 +1409,9 @@ export function createLspNavigationTool(
 
 					// #4323: an explicit diagnostics read leaves an auxiliary the
 					// operator turned off unstarted, as `lsp_diagnostics` does.
-					const excludeServerIds = configDisabledAuxiliaryLspServerIds((name) =>
-						getFlag(name, ctx.cwd),
+					const excludeServerIds = configDisabledAuxiliaryLspServerIds(
+						(name, path) => getFlag(name, ctx.cwd, path),
+						filePath,
 					);
 					// #4532 gap 13: the same forced drift sweep `lsp_diagnostics` runs, so
 					// a held file changed outside pi is re-pushed before this read.
@@ -1523,10 +1530,17 @@ export function createLspNavigationTool(
 					);
 				}
 
-				// #4323: the snapshot starts no server, but an auxiliary the
-				// operator turned off may still be running; leave its rows out.
+				// #4323/#6418: the snapshot starts no server, but an auxiliary turned
+				// off for a tracked file may still be running; resolve each tracked
+				// file's exclusions through the auxiliary owner before the service
+				// merges, so an excluded row cannot win the merge's dedupe.
 				const allDiagnostics = await lspService.getAllDiagnostics(
-					configDisabledAuxiliaryLspServerIds((name) => getFlag(name, ctx.cwd)),
+					undefined,
+					(trackedFile) =>
+						configDisabledAuxiliaryLspServerIds(
+							(name, path) => getFlag(name, ctx.cwd, path),
+							trackedFile,
+						),
 				);
 				// #1634: a tracked snapshot replays what each client last published,
 				// so every row passes the same finding policy as the path read and

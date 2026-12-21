@@ -235,6 +235,10 @@ const lspRunner: RunnerDefinition = {
 		// diagnostics means clean".
 		let unconfirmedServerIds: readonly string[] = [];
 		let deferredServerIds: readonly string[] = [];
+		// Deferred warm auxiliaries whose local retry failed and owns no pair.
+		let deferredWarmServerIds: readonly string[] = [];
+		// Warm coverage-gap ids carried when no local client was ready.
+		let warmGapServerIds: readonly string[] = [];
 		// #5727: auxiliaries that answered these bytes on an inconclusive touch.
 		let answeredServerIds: readonly string[] = [];
 		// #5008: did the PRIMARY answer these bytes? A collecting touch says so by
@@ -278,19 +282,19 @@ const lspRunner: RunnerDefinition = {
 		// Cross-cutting auxiliary scanners (opengrep, …) attach alongside the
 		// primary language server when enabled — collected on the with-auxiliary
 		// path so their warm diagnostics merge into this same result.
-		const auxiliaryServerIds = enabledAuxiliaryLspServerIds((f) =>
-			ctx.pi.getFlag(f),
+		const auxiliaryServerIds = enabledAuxiliaryLspServerIds(
+			(f, filePath) => ctx.pi.getFlag(f, filePath),
+			ctx.filePath,
 		);
 		try {
 			const attached = await tryWarmAttachedDiagnostics(
 				ctx.filePath,
 				content,
 				Math.max(LSP_SPAWN_BUDGET_MS, LSP_DIAGNOSTICS_WAIT_MS),
+				"per-edit",
+				auxiliaryServerIds,
+				ctx.sessionId,
 			);
-			usedWarmAttach = attached?.available === true;
-			if (attached?.available) {
-				incumbentProjectIdentity = attached.response.projectIdentity;
-			}
 			// #1179 (shape-5 structural fix): both branches normalize to the
 			// `touchFile` wrapper shape. The warm-attach IPC branch resolves a plain
 			// diagnostics array — `available` no longer implies a fully confirmed
@@ -306,63 +310,216 @@ const lspRunner: RunnerDefinition = {
 			// returns the wrapper.
 			// #4944: the incumbent answers every auxiliary; a switched-off one's
 			// rows and coverage-gap name are not this process's answer.
-			const answer = attached?.available
+			const warmAnswer = attached?.available
 				? dropExcludedServers(
 						attached.response,
-						configDisabledAuxiliaryLspServerIds((f) => ctx.pi.getFlag(f)),
+						configDisabledAuxiliaryLspServerIds(
+							(f, filePath) => ctx.pi.getFlag(f, filePath),
+							ctx.filePath,
+						),
 					)
 				: undefined;
-			const touched = answer
-				? {
-						diags: answer.diagnostics,
-						// #5008: `confirmation` is what says the PRIMARY answered
-						// (`primaryAnswered` below). The incumbent's DTO carries it for
-						// exactly this reason, and dropping it here would read every warm
-						// answer as a primary that never completed its policy — the #1179
-						// side-channel loss class, one field further on.
-						...(answer.confirmation !== undefined && {
-							confirmation: answer.confirmation,
-						}),
-						...(answer.unconfirmedServerIds !== undefined && {
-							unconfirmedServerIds: answer.unconfirmedServerIds,
-						}),
-						...(answer.answeredServerIds !== undefined && {
-							answeredServerIds: answer.answeredServerIds,
-						}),
-						// #6083: the incumbent's shared primary-answer verdict
-						// crosses as a DTO field; an older incumbent's
-						// confirmation stands in for it.
-						primaryAnswered: touchPrimaryAnswered(answer),
-						...(answer.skipReason === "outside-project-root" && {
-							skipReason: "outside-project-root" as const,
-						}),
-						// #5030: the incumbent's content binding, so a stale-bound answer
-						// takes the same withholding below as a local one. An incumbent
-						// that sends none reads as not current (`warmAnswerBinding`).
-						binding: warmAnswerBinding(answer),
+			// The incumbent owns its pending pairs. A deferred warm answer cannot
+			// promise this requester's turn-end delivery; the existing local touch
+			// below acquires its own clients and pending pairs instead (#6427 C2.1).
+			const answer = warmAnswer?.deferredServerIds?.length
+				? undefined
+				: warmAnswer;
+			const warmTouch = (warm: NonNullable<typeof warmAnswer>) => ({
+				diags: warm.diagnostics,
+				// #5008: `confirmation` is what says the PRIMARY answered
+				// (`primaryAnswered` below). The incumbent's DTO carries it for
+				// exactly this reason, and dropping it here would read every warm
+				// answer as a primary that never completed its policy — the #1179
+				// side-channel loss class, one field further on.
+				...(warm.confirmation !== undefined && {
+					confirmation: warm.confirmation,
+				}),
+				...(warm.unconfirmedServerIds !== undefined && {
+					unconfirmedServerIds: warm.unconfirmedServerIds,
+				}),
+				...(warm.answeredServerIds !== undefined && {
+					answeredServerIds: warm.answeredServerIds,
+				}),
+				// #6083: the incumbent's shared primary-answer verdict
+				// crosses as a DTO field; an older incumbent's
+				// confirmation stands in for it.
+				primaryAnswered: touchPrimaryAnswered(warm),
+				...(warm.skipReason === "outside-project-root" && {
+					skipReason: "outside-project-root" as const,
+				}),
+				// #5030: the incumbent's content binding, so a stale-bound answer
+				// takes the same withholding below as a local one. An incumbent
+				// that sends none reads as not current (`warmAnswerBinding`).
+				binding: warmAnswerBinding(warm),
+			});
+			let usedWarmFallback = false;
+			let touched: Awaited<ReturnType<typeof lspService.touchFile>>;
+			if (answer) {
+				touched = warmTouch(answer);
+			} else {
+				const localTouched = await lspService.touchFile(ctx.filePath, content, {
+					diagnostics: "document",
+					collectDiagnostics: true,
+					clientScope:
+						auxiliaryServerIds.length > 0 ? "with-auxiliary" : "primary",
+					auxiliaryServerIds,
+					maxClientWaitMs: LSP_SPAWN_BUDGET_MS,
+					maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
+					source: "dispatch-lsp-runner",
+					// #6173 r2: this judged touch is a saved touch — one file,
+					// caller-initiated, bytes just written to disk and now
+					// judged — joining the #3405 invariant's enumerated saved
+					// callers. It is the only foreground path that reaches
+					// auxiliary servers (the pipeline's saved touch is
+					// primary-scoped), so a save-only auxiliary (fallow,
+					// whose change answer arrives via didSave) answers here
+					// and nowhere else. Background touches (sweep, cascade,
+					// warm-up) keep `saved` unset and send no save.
+					saved: true,
+					readStamp,
+					sessionId: ctx.sessionId,
+				});
+				// #6427 C1.1, HKOF3, BODY-A: a deferred warm answer already holds
+				// the primary answer for these bytes. When the local retry cannot
+				// answer for the primary (cold clients, outside-project-root, an
+				// inconclusive empty answer over non-empty warm rows, or
+				// primary-unavailable with or without auxiliary rows), keep that
+				// primary evidence; a locally answered auxiliary row stays when it
+				// is current, and its server stops reading unconfirmed. When the
+				// local retry replaces the warm answer, keep the warm rows for
+				// servers that answered the warm touch but not locally, and name
+				// every server the local retry did not cover.
+				const localBinding = readBoundToCurrentDisk(localTouched);
+				const localRows =
+					localTouched !== undefined && localBinding !== false
+						? localTouched
+						: undefined;
+				const localAnswered = localTouched?.answeredServerIds ?? [];
+				const localAnsweredSet = new Set(localAnswered);
+				// #6427 HO8UH: the aggregate binding is false when any contributor is
+				// stale, so it cannot prove an auxiliary stale. An inconclusive touch
+				// names the servers that did answer (`answeredServerIds`), so keep
+				// those current contributor rows and credit beside the retained warm
+				// answer, as the stale-contributor filter below does. A
+				// primary-unavailable touch names no current contributor.
+				const localContributorRows =
+					localRows ??
+					(localTouched !== undefined &&
+					localTouched.inconclusive === true &&
+					localTouched.inconclusiveReason !== "primary-unavailable"
+						? localTouched
+						: undefined);
+				const localAuxAnswered = localContributorRows?.answeredServerIds ?? [];
+				const localAuxAnsweredSet = new Set(localAuxAnswered);
+				const localAuxRows = (localContributorRows?.diags ?? []).filter(
+					(d) =>
+						d.serverId !== undefined && localAuxAnsweredSet.has(d.serverId),
+				);
+				// #6427 HMtJO: stale warm evidence is not an observation of these
+				// bytes; never retain it over a current local answer.
+				const retainWarm =
+					warmAnswer !== undefined &&
+					warmAnswerBinding(warmAnswer).boundToCurrentDisk !== false &&
+					(localTouched === undefined ||
+						localBinding === false ||
+						localTouched.skipReason === "outside-project-root" ||
+						(localTouched.inconclusive === true &&
+							(localTouched.inconclusiveReason === "primary-unavailable" ||
+								(localTouched.diags.length === 0 &&
+									warmAnswer.diagnostics.length > 0))));
+				if (retainWarm && warmAnswer !== undefined) {
+					const warmBase = warmTouch(warmAnswer);
+					const warmAnswered = warmBase.answeredServerIds ?? [];
+					const answered = [...new Set([...warmAnswered, ...localAuxAnswered])];
+					const answeredSet = new Set(answered);
+					const unconfirmed = [
+						...new Set([
+							...(warmBase.unconfirmedServerIds ?? []),
+							...(localRows?.unconfirmedServerIds ?? []),
+						]),
+					].filter((id) => !answeredSet.has(id));
+					touched = {
+						...warmBase,
+						diags: [
+							...warmBase.diags.filter(
+								(d) =>
+									d.serverId === undefined ||
+									!localAuxAnsweredSet.has(d.serverId),
+							),
+							...localAuxRows,
+						],
+						unconfirmedServerIds: unconfirmed,
+						answeredServerIds: answered,
+					};
+					usedWarmFallback = true;
+				} else {
+					deferredWarmServerIds = warmAnswer?.deferredServerIds ?? [];
+					warmGapServerIds = [
+						...new Set([
+							...(warmAnswer?.unconfirmedServerIds ?? []),
+							...deferredWarmServerIds,
+						]),
+					];
+					touched = localTouched;
+					if (warmAnswer !== undefined && localTouched !== undefined) {
+						const warmBinding =
+							warmAnswerBinding(warmAnswer).boundToCurrentDisk;
+						const retainedWarmServers = new Set(
+							warmBinding !== false
+								? (warmAnswer.answeredServerIds ?? []).filter(
+										(id) => !localAnsweredSet.has(id),
+									)
+								: [],
+						);
+						const warmRowsRetained =
+							retainedWarmServers.size > 0
+								? warmAnswer.diagnostics.filter(
+										(d) =>
+											d.serverId !== undefined &&
+											retainedWarmServers.has(d.serverId),
+									)
+								: [];
+						// #6427 C-A1: a current warm answer credits the scanners it
+						// answered (clean or not) unless the local retry superseded them.
+						const carriedAnswered = [
+							...new Set([...localAnswered, ...retainedWarmServers]),
+						];
+						const carriedAnsweredSet = new Set(carriedAnswered);
+						const warmGapIds = [
+							...(warmAnswer.unconfirmedServerIds ?? []),
+							...(warmAnswer.deferredServerIds ?? []),
+						].filter(
+							(id) => !localAnsweredSet.has(id) && !retainedWarmServers.has(id),
+						);
+						if (
+							warmRowsRetained.length > 0 ||
+							warmGapIds.length > 0 ||
+							retainedWarmServers.size > 0
+						) {
+							touched = {
+								...localTouched,
+								diags: [...localTouched.diags, ...warmRowsRetained],
+								...(carriedAnswered.length > 0 && {
+									answeredServerIds: carriedAnswered,
+								}),
+								unconfirmedServerIds: [
+									...new Set([
+										...(localTouched.unconfirmedServerIds ?? []),
+										...warmGapIds,
+									]),
+								].filter((id) => !carriedAnsweredSet.has(id)),
+								deferredServerIds: (
+									localTouched.deferredServerIds ?? []
+								).filter((id) => !carriedAnsweredSet.has(id)),
+							};
+						}
 					}
-				: await lspService.touchFile(ctx.filePath, content, {
-						diagnostics: "document",
-						collectDiagnostics: true,
-						clientScope:
-							auxiliaryServerIds.length > 0 ? "with-auxiliary" : "primary",
-						auxiliaryServerIds,
-						maxClientWaitMs: LSP_SPAWN_BUDGET_MS,
-						maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
-						source: "dispatch-lsp-runner",
-						// #6173 r2: this judged touch is a saved touch — one file,
-						// caller-initiated, bytes just written to disk and now
-						// judged — joining the #3405 invariant's enumerated saved
-						// callers. It is the only foreground path that reaches
-						// auxiliary servers (the pipeline's saved touch is
-						// primary-scoped), so a save-only auxiliary (fallow,
-						// whose change answer arrives via didSave) answers here
-						// and nowhere else. Background touches (sweep, cascade,
-						// warm-up) keep `saved` unset and send no save.
-						saved: true,
-						readStamp,
-						sessionId: ctx.sessionId,
-					});
+				}
+			}
+			usedWarmAttach = answer !== undefined || usedWarmFallback;
+			incumbentProjectIdentity = (usedWarmFallback ? warmAnswer : answer)
+				?.projectIdentity;
 			// #6105: the touch declined the file and asked no server, so its empty
 			// list is no answer. The skip states its own cause: no server failed.
 			if (touched?.skipReason === "outside-project-root")
@@ -577,6 +734,9 @@ const lspRunner: RunnerDefinition = {
 				diagnostics: [],
 				semantic: "none",
 				primaryUnavailableCause: "unstarted",
+				...(warmGapServerIds.length > 0 && {
+					unconfirmedServerIds: warmGapServerIds,
+				}),
 			};
 		}
 
@@ -589,6 +749,15 @@ const lspRunner: RunnerDefinition = {
 			// #4484: a skip without a stated reason reaches no verdict
 			// (`reachedNoVerdict`), so this empty result never retires a recorded
 			// blocker.
+			const answeredSet = new Set(answeredServerIds);
+			const skipUnconfirmedServerIds = [
+				...new Set([
+					...(inconclusiveReason !== "primary-unavailable"
+						? inconclusiveServerIds
+						: []),
+					...deferredWarmServerIds.filter((id) => !answeredSet.has(id)),
+				]),
+			];
 			return {
 				status: "skipped",
 				diagnostics: [],
@@ -596,10 +765,9 @@ const lspRunner: RunnerDefinition = {
 				...(inconclusiveReason !== undefined && {
 					inconclusiveReason,
 				}),
-				...(inconclusiveServerIds.length > 0 &&
-					inconclusiveReason !== "primary-unavailable" && {
-						unconfirmedServerIds: [...inconclusiveServerIds],
-					}),
+				...(skipUnconfirmedServerIds.length > 0 && {
+					unconfirmedServerIds: skipUnconfirmedServerIds,
+				}),
 				// #5727: the run has no verdict, but these servers answered clean.
 				...(answeredServerIds.length > 0 && {
 					answeredServerIds: [...answeredServerIds],

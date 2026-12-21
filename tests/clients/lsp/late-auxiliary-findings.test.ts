@@ -3669,3 +3669,88 @@ describe("turn-end late-auxiliary advisory applies the finding policy (#3102)", 
 		}
 	});
 });
+
+describe("turn-end ownership of auxiliary pairs tagged with a producing session (C3.1)", () => {
+	it("skips an incumbent turn end's delivery for a peer session's auxiliary pair", async () => {
+		const env = setupTestEnvironment("pi-lens-late-peer-aux-") as any;
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "incumbent-session" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "peer.ts");
+			registerEdit(env, "incumbent-session", cacheManager, file);
+			markPendingAuxiliaryCoverage(
+				file,
+				["opengrep"],
+				Date.now() - 2000,
+				undefined,
+				undefined,
+				undefined,
+				"auxiliary",
+				"peer-session",
+			);
+			readCachedDiagnosticsForServers.mockResolvedValue(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [diag(0, "peer late finding")],
+							publishedAt: Date.now(),
+						},
+					],
+				]),
+			);
+			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
+			expect(turnEndContent(cacheManager, env.tmpDir)).not.toContain(
+				"Late auxiliary diagnostics",
+			);
+			const restored = drainPendingAuxiliaryCoverage().filter(
+				(pair) => pair.sessionId === "peer-session",
+			);
+			expect(restored).toHaveLength(1);
+			expect(restored[0]?.markedAtMs).toBeLessThanOrEqual(Date.now() - 2000);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("still delivers a turn's own session-tagged auxiliary pair", async () => {
+		const env = setupTestEnvironment("pi-lens-late-own-aux-") as any;
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "own-session" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "own.ts");
+			registerEdit(env, "own-session", cacheManager, file);
+			markPendingAuxiliaryCoverage(
+				file,
+				["opengrep"],
+				Date.now() - 2000,
+				undefined,
+				undefined,
+				undefined,
+				"auxiliary",
+				"own-session",
+			);
+			readCachedDiagnosticsForServers.mockResolvedValue(
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [diag(0, "own late finding")],
+							publishedAt: Date.now(),
+						},
+					],
+				]),
+			);
+			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
+			const content = turnEndContent(cacheManager, env.tmpDir);
+			expect(content).toContain("Late auxiliary diagnostics");
+			expect(content).toContain("own late finding");
+		} finally {
+			env.cleanup();
+		}
+	});
+});

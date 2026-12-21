@@ -85,6 +85,7 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 			"const x = 1;\n",
 			15_000,
 			"sweep",
+			["ast-grep", "zizmor", "typos"],
 		);
 		expect(createLSPClient).not.toHaveBeenCalled();
 		expect(warmup).not.toHaveBeenCalled();
@@ -561,5 +562,73 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 		});
 		expect(tryWarmAttachedDiagnostics).toHaveBeenCalledTimes(1);
 		expect(off?.diagnostics).toEqual([]);
+	});
+
+	it("anchors a warm-attached sweep entry to the exclusion set captured before the await (#6418)", async () => {
+		fs.mkdirSync(path.join(tmp, ".pi-lens"));
+		const file = path.join(tmp, "a.ts");
+		fs.writeFileSync(file, "const x = 1;\n");
+		let excluded = new Set(["ast-grep"]);
+		tryWarmAttachedDiagnostics.mockImplementation(async () => {
+			// A project switch flips while the incumbent is answering.
+			excluded = new Set();
+			return {
+				available: true,
+				response: {
+					binding: { boundToCurrentDisk: true },
+					diagnostics: [],
+					confirmation: "confirmed",
+					primaryAnswered: true,
+				},
+			};
+		});
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const [result] = await new LSPService().runWorkspaceDiagnostics(tmp, {
+			files: [file],
+			excludeServerIdsForFile: () => excluded,
+		});
+		expect(result?.count).toBe(0);
+		const { buildScopeKey, cacheKeyFor, loadWorkspaceDiagnosticsCache } =
+			await import("../../../clients/lsp/workspace-diagnostics-cache.js");
+		const entry =
+			loadWorkspaceDiagnosticsCache(tmp)?.entries[cacheKeyFor(file)];
+		expect(entry?.scopeKey).toBe(
+			buildScopeKey("all", ["opengrep", "ast-grep"]),
+		);
+	});
+
+	it("carries the target file's enabled auxiliary ids into the warm request (#6418)", async () => {
+		const auxiliary = {
+			id: "ast-grep",
+			name: "ast-grep",
+			role: "auxiliary",
+			extensions: [".ts"],
+			idleEviction: "resident",
+			root: async () => "C:/repo",
+			spawn: vi.fn(async () => ({ process: {}, source: "test" })),
+		};
+		const server = makeServer();
+		getServersForFileWithConfig.mockImplementation((filePath: string) =>
+			filePath.endsWith(".ts") ? [server, auxiliary] : [],
+		);
+		const on = path.join(tmp, "on.ts");
+		const off = path.join(tmp, "off.ts");
+		fs.writeFileSync(on, "const a = 1;\n");
+		fs.writeFileSync(off, "const b = 2;\n");
+		tryWarmAttachedDiagnostics.mockResolvedValue({
+			available: true,
+			response: { diagnostics: [], binding: { boundToCurrentDisk: true } },
+		});
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await service.runWorkspaceDiagnostics(tmp, { files: [on] });
+		await service.runWorkspaceDiagnostics(tmp, {
+			files: [off],
+			excludeServerIdsForFile: () => new Set(["ast-grep"]),
+		});
+		expect(tryWarmAttachedDiagnostics.mock.calls[0]?.[4]).toContain("ast-grep");
+		expect(tryWarmAttachedDiagnostics.mock.calls[1]?.[4]).not.toContain(
+			"ast-grep",
+		);
 	});
 });

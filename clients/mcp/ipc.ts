@@ -29,7 +29,13 @@ import type { DiagnosticBinding } from "../lsp/diagnostic-binding.js";
 import type { TsserverProjectIdentity } from "../lsp/tsserver-sync.js";
 import type { McpAnalyzeResult } from "./analyze.js";
 
-export const WARM_DIAGNOSTICS_SCHEMA_VERSION = 1;
+// v4 (#6427 C3.1) carries the requester session id so a pending auxiliary
+// pair the incumbent marks for that peer is foreign to its own turn end. A v3
+// incumbent ignores the field and would still attribute the peer's late
+// finding to its own turn. Older peers use the existing version refusal and
+// local fallback (v3 lacked the requester session; v2 lacked deferred ids; v1
+// lacked the requested auxiliary population added in v2, #6418).
+export const WARM_DIAGNOSTICS_SCHEMA_VERSION = 4;
 export const WARM_CODE_ACTION_LOOKUP_LIMIT = 6;
 
 /**
@@ -379,6 +385,19 @@ export interface WarmDiagnosticsRequest {
 	content: string;
 	contentHash: string;
 	deadlineAt: number;
+	/**
+	 * #6418: the target file's enabled auxiliary server ids, so the incumbent's
+	 * with-auxiliary touch starts the same scanners the requester would have.
+	 * Requires schema version 2: an incumbent built before it ignores the field.
+	 */
+	auxiliaryServerIds?: string[];
+	/**
+	 * #6427 C3.1: the requester's producing session, carried so a pending
+	 * auxiliary pair the incumbent marks for this peer is skipped by the
+	 * incumbent's own turn end. Requires schema version 4: a v3 incumbent
+	 * ignores it and leaves the pair unattributed.
+	 */
+	sessionId?: string;
 }
 
 export interface WarmDiagnosticsResponse {
@@ -409,7 +428,7 @@ export interface WarmDiagnosticsResponse {
 	 * (`TouchFileResult.primaryAnswered`, read on the far side through
 	 * `touchPrimaryAnswered`). Absent from an incumbent built before the
 	 * field, whose reader falls back to `confirmation` above. An older
-	 * reader ignores it, so the schema version stays 1.
+	 * reader ignores it, so that field did not bump the schema version.
 	 */
 	primaryAnswered?: boolean;
 	/**
@@ -424,6 +443,8 @@ export interface WarmDiagnosticsResponse {
 	 * diagnostics array.
 	 */
 	unconfirmedServerIds?: string[];
+	/** Auxiliaries still running in the incumbent; per-edit readers collect locally. */
+	deferredServerIds?: string[];
 	/**
 	 * #6105: the auxiliaries that answered for these bytes
 	 * (`TouchFileResult.answeredServerIds`). Absent when none did, and from an
@@ -456,7 +477,7 @@ export interface WarmDiagnosticsResponse {
 	 * `warmAnswerBinding` (`clients/lsp/diagnostic-binding.ts`), which reads an
 	 * absent or unreadable one as `boundToCurrentDisk: false`: not current, never
 	 * current. An older reader ignores the field (nothing here validates keys), so
-	 * the schema version stays 1.
+	 * that field did not bump the schema version.
 	 */
 	binding?: DiagnosticBinding;
 }
@@ -615,6 +636,8 @@ export function requestWarmDiagnostics(
 	file: string,
 	content: string,
 	timeoutMs: number,
+	auxiliaryServerIds?: readonly string[],
+	sessionId?: string,
 ): Promise<WarmDiagnosticsResult> {
 	const expectedHash = contentHash(content);
 	return requestOverWarmIpc<WarmDiagnosticsResponse>(
@@ -631,6 +654,10 @@ export function requestWarmDiagnostics(
 			content,
 			contentHash: expectedHash,
 			deadlineAt,
+			...(auxiliaryServerIds !== undefined && {
+				auxiliaryServerIds: [...auxiliaryServerIds],
+			}),
+			...(sessionId !== undefined && { sessionId }),
 		}),
 		(result, deadlineAt) => {
 			if (

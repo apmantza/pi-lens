@@ -2058,6 +2058,26 @@ function primaryServerEntry(filePath: string): LSPServerInfo | undefined {
  * primary/auxiliary classification instead of hand-copying it — both tools
  * now report the same primary-vs-auxiliary split for the same file.
  */
+/**
+ * #6418: would this server attach to `filePath` if it were not denied by
+ * `lsp.disabledServers`? Uses the same extension/path-filter gates as
+ * {@link getServersForFileWithConfig} with the disabled denial lifted, so a
+ * "Switched off, not run" sentence names only scanners that would have applied
+ * to this file.
+ */
+export function auxiliaryServerAppliesToFile(
+	serverId: string,
+	filePath: string,
+): boolean {
+	const config = getConfigForFile(filePath);
+	const server = registeredServers(config, LSP_SERVERS).find(
+		(s) => s.id === serverId,
+	);
+	if (!server) return false;
+	const { ext, base } = fileMatchKeys(filePath);
+	return fileMatchReason(server, filePath, ext, base) === "selected";
+}
+
 export function primaryServerId(filePath: string): string | undefined {
 	return primaryServerEntry(filePath)?.id;
 }

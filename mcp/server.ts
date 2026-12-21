@@ -781,7 +781,13 @@ const lensDiagnosticsTool = createLensDiagnosticsTool(
 	// #4323: `opengrep.enabled=false` keeps the explicit `source=lsp` probe from
 	// starting Opengrep, as it does for `pilens_analyze`. Resolved per call
 	// against the call's own project, like `lspNavigationTool` below (#792).
-	(name, cwd) => createMcpHost(undefined, cwd).getFlag(name),
+	// #6418: a project switch resolves for the target file, with the call's
+	// project root as its bound.
+	(name, filePath, projectRoot) =>
+		createMcpHost(undefined, projectRoot ?? DEFAULT_CWD).getFlag(
+			name,
+			filePath,
+		),
 );
 const astGrepClient = new AstGrepClient();
 const astGrepSearchTool = createAstGrepSearchTool(astGrepClient);
@@ -798,8 +804,8 @@ const astGrepReplaceTool = createAstGrepReplaceTool(
 // whatever `.pi-lens.json` happens to sit there, never the caller's project.
 // Resolve lazily against the call's own `cwd` instead (config loads are
 // mtime-cached, so this stays cheap).
-const lspNavigationTool = createLspNavigationTool((name, cwd) =>
-	createMcpHost(undefined, cwd ?? DEFAULT_CWD).getFlag(name),
+const lspNavigationTool = createLspNavigationTool((name, cwd, filePath) =>
+	createMcpHost(undefined, cwd ?? DEFAULT_CWD).getFlag(name, filePath),
 );
 
 // #5138 PR 3: the catalog's `description`/`inputSchema` come from the pi tool

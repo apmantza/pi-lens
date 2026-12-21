@@ -15,6 +15,7 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import { resolveLensToolEnabled } from "../../clients/tool-config.js";
+import { readFlagConfigValue } from "../../clients/lens-flag-registry.js";
 import { FRESHNESS_CADENCE_MS } from "../../clients/freshness-cadence.js";
 import { isPathIgnoredByProject } from "../../clients/file-utils.js";
 import { removeTempDirSync } from "./test-utils.js";
@@ -605,6 +606,28 @@ describe("loadPiLensProjectConfig", () => {
 			expect(widgetNotice).not.toContain("pass the matching CLI flag");
 			// It is NOT reported as a typo — it is a real key, wrong scope.
 			expect(warnedFor('unknown key "delta"')).toBe(false);
+		});
+
+		it("honors the auxiliary kill switches at project scope with no notice (#6418)", () => {
+			fs.writeFileSync(
+				path.join(tmpDir, ".pi-lens.json"),
+				JSON.stringify({
+					opengrep: { enabled: false },
+					astGrep: { enabled: false },
+					zizmor: { enabled: false },
+					typos: { enabled: false },
+				}),
+			);
+			const cfg = loadPiLensProjectConfig(tmpDir);
+			for (const key of [
+				"opengrep.enabled",
+				"astGrep.enabled",
+				"zizmor.enabled",
+				"typos.enabled",
+			]) {
+				expect(readFlagConfigValue(cfg, key), key).toBe(false);
+			}
+			expect(console.error).not.toHaveBeenCalled();
 		});
 
 		it("does NOT call `lsp` a global-only key any more (#2426)", () => {

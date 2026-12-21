@@ -16,6 +16,7 @@ import { recordDegradationOnce } from "../degradation-ledger.js";
 import {
 	applyAuxiliarySuppressions,
 	dropExcludedServers,
+	enabledDefaultAuxiliaryServerIds,
 } from "../dispatch/auxiliary-lsp.js";
 import {
 	MAX_TIMER_DELAY_MS,
@@ -493,6 +494,14 @@ export interface WorkspaceSweepOptions {
 	 * top of `WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS`.
 	 */
 	excludeServerIds?: ReadonlySet<string>;
+	/**
+	 * #6418: per-target-file exclusions, so a nested project's project-scoped
+	 * switch decides that file rather than the sweep's cwd. Takes precedence
+	 * over {@link excludeServerIds} when present.
+	 */
+	excludeServerIdsForFile?: (
+		filePath: string,
+	) => ReadonlySet<string> | undefined;
 }
 
 /**
@@ -955,10 +964,21 @@ export class WorkspaceSweep {
 	): Promise<LSPWorkspaceDiagnosticResult[]> {
 		const startedAt = Date.now();
 		const root = path.resolve(cwd);
-		const sweepExcludedServerIds: ReadonlySet<string> = new Set([
-			...WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS,
-			...(options.excludeServerIds ?? []),
-		]);
+		// #6418: resolve the config exclusions (and the cache scope key) for
+		// each target file, so a nested project's switch decides that file.
+		const sweepExcludedServerIdsForFile = (
+			filePath: string,
+		): ReadonlySet<string> => {
+			const configExcluded = options.excludeServerIdsForFile
+				? options.excludeServerIdsForFile(filePath)
+				: options.excludeServerIds;
+			return new Set([
+				...WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS,
+				...(configExcluded ?? []),
+			]);
+		};
+		const sweepScopeKeyForFile = (filePath: string): string =>
+			buildScopeKey("all", [...sweepExcludedServerIdsForFile(filePath)]);
 		const { signal } = options;
 		// #1783: second heartbeat for the drift backstop. The per-file touch
 		// below already carries one, but a round that answers every file from
@@ -1005,9 +1025,10 @@ export class WorkspaceSweep {
 		// (this sweep's `excludeServerIds` differs from that tool's).
 		const workspaceDiagnosticsCacheCtx =
 			createWorkspaceDiagnosticsCacheContext(root);
-		const workspaceSweepScopeKey = buildScopeKey("all", [
-			...sweepExcludedServerIds,
-		]);
+		// #6418: pair each recorded entry with the scope key its touch actually
+		// used, so a project switch that flips mid-sweep cannot key rows under a
+		// scope that did not produce them.
+		const scopeKeyAtTouch = new Map<string, string>();
 		const touchScopedOpenDependencies = async (
 			filePath: string,
 		): Promise<boolean> => {
@@ -1061,7 +1082,7 @@ export class WorkspaceSweep {
 					(filePath) =>
 						!workspaceDiagnosticsCacheCtx.servesClean(
 							filePath,
-							workspaceSweepScopeKey,
+							sweepScopeKeyForFile(filePath),
 						),
 				),
 				(filePath, scope) =>
@@ -1078,9 +1099,10 @@ export class WorkspaceSweep {
 				normalizeMapKey(filePath),
 				options.nextWriteIndex?.(),
 			);
+			const lookupScopeKey = sweepScopeKeyForFile(filePath);
 			const cached = workspaceDiagnosticsCacheCtx.lookup(
 				filePath,
-				workspaceSweepScopeKey,
+				lookupScopeKey,
 			);
 			// #1095 (P2-1 bug-class sweep): both sweeps share cache entries under the
 			// same scopeKey, so this service sweep must apply the SAME content-binding
@@ -1092,7 +1114,11 @@ export class WorkspaceSweep {
 			if (cached && cached.binding.boundToCurrentDisk !== false) {
 				const dependenciesConfirmed =
 					await touchScopedOpenDependencies(filePath);
-				if (dependenciesConfirmed)
+				if (dependenciesConfirmed) {
+					// #6418: a pull that re-answers this cached file clean records it
+					// under the scope this lookup served, never a key recomputed after a
+					// mid-sweep config flip.
+					scopeKeyAtTouch.set(normalizeMapKey(filePath), lookupScopeKey);
 					cachedResults.push({
 						filePath,
 						diagnostics: cached.diagnostics,
@@ -1105,7 +1131,7 @@ export class WorkspaceSweep {
 						boundToCurrentDisk: cached.binding.boundToCurrentDisk,
 						writeIndex: writeIndexByPath.get(normalizeMapKey(filePath)),
 					});
-				else filesToTouch.push(filePath);
+				} else filesToTouch.push(filePath);
 			} else {
 				filesToTouch.push(filePath);
 			}
@@ -1286,7 +1312,7 @@ export class WorkspaceSweep {
 					(async () => {
 						const { clients } = await this.host.getClientsForFile(
 							filePath,
-							sweepExcludedServerIds,
+							sweepExcludedServerIdsForFile(filePath),
 						);
 						for (const entry of clients) {
 							// #1714: this pass is the sweep's SECOND source of `didOpen`
@@ -1395,6 +1421,10 @@ export class WorkspaceSweep {
 					noteScanStat(filePath);
 					content = await nodeFs.promises.readFile(filePath, "utf-8");
 				}
+				// #4944: the incumbent answers every auxiliary; drop the rows and the
+				// coverage-gap names of the ones this sweep's exclusion set (the
+				// scope key below claims) leaves out, and read the answer from here.
+				const excludedServerIds = sweepExcludedServerIdsForFile(filePath);
 				// onTimeout:"undefined" so a hung file yields no diagnostics and the
 				// worker moves on; a real touchFile rejection still propagates to the
 				// catch below and is recorded as an error.
@@ -1404,6 +1434,7 @@ export class WorkspaceSweep {
 							content,
 							perFileMs,
 							"sweep",
+							enabledDefaultAuxiliaryServerIds(excludedServerIds),
 						)
 					: undefined;
 				if (attached && !attached.available) {
@@ -1418,11 +1449,12 @@ export class WorkspaceSweep {
 				// inconclusive answer, so `available` implies confirmed) — wrap it as
 				// `{ diags }`;
 				// the incumbent branch already returns the wrapper.
-				// #4944: the incumbent answers every auxiliary; drop the rows and the
-				// coverage-gap names of the ones this sweep's exclusion set (the
-				// scope key below claims) leaves out, and read the answer from here.
+				scopeKeyAtTouch.set(
+					normalizeMapKey(filePath),
+					buildScopeKey("all", [...excludedServerIds]),
+				);
 				const answer = attached?.available
-					? dropExcludedServers(attached.response, sweepExcludedServerIds)
+					? dropExcludedServers(attached.response, excludedServerIds)
 					: undefined;
 				const touchResult = answer
 					? {
@@ -1474,7 +1506,7 @@ export class WorkspaceSweep {
 								// `opengrep-client.ts` CLI extractor (one project-wide scan,
 								// cached, read via extractors.ts) instead — see the
 								// `excludeServerIds` doc on `LSPTouchFileOptions`.
-								excludeServerIds: sweepExcludedServerIds,
+								excludeServerIds: excludedServerIds,
 								// #645: lets a workspaceIndexing server (marksman) pay its
 								// full wait budget only once across this whole sweep.
 								sweepIndexGate,
@@ -1990,7 +2022,8 @@ export class WorkspaceSweep {
 			// exactly as before.
 			workspaceDiagnosticsCacheCtx.record(
 				result.filePath,
-				workspaceSweepScopeKey,
+				scopeKeyAtTouch.get(normalizeMapKey(result.filePath)) ??
+					sweepScopeKeyForFile(result.filePath),
 				result.diagnostics,
 				scannedAt,
 				result.contentHash,

@@ -226,6 +226,42 @@ describe("ast-grep-napi runner — late-auxiliary dedupe (#2324 F3/R2)", () => {
 		}
 	});
 
+	it("clears a same-session tagged leftover pair once it evaluates rules (#6427 HKOGK)", async () => {
+		const env = setupTestEnvironment("pi-lens-ast-grep-dedupe-tagged-");
+		try {
+			const filePath = path.join(env.tmpDir, "file.ts");
+			fs.writeFileSync(filePath, "const x = 1;\n");
+			const pendingAux =
+				await import("../../../../clients/lsp/pending-aux-coverage.js");
+			pendingAux.resetPendingAuxiliaryCoverage();
+			pendingAux.markPendingAuxiliaryCoverage(
+				filePath,
+				["ast-grep"],
+				Date.now(),
+				undefined,
+				undefined,
+				undefined,
+				"auxiliary",
+				"session-x",
+			);
+
+			mockWorkingSgLoad();
+			const mod =
+				await import("../../../../clients/dispatch/runners/ast-grep-napi.js");
+			const result = await mod.default.run(
+				createCtx(filePath, {
+					hasTool: async () => false,
+					sessionId: "session-x",
+				}) as any,
+			);
+			expect(result.status).toBe("succeeded");
+			expect(pendingAux.pendingAuxiliaryCoverageSize()).toBe(0);
+			pendingAux.resetPendingAuxiliaryCoverage();
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	// #2324 R2-B: the clear/record must sit AFTER every early-return skip —
 	// loadSg failure, missing file, unresolved language, stat/size/read/parse
 	// failure — not at Gate B's decision point. A run that never reaches rule
@@ -568,6 +604,54 @@ describe("ast-grep-napi runner — aux-runner-findings-lost degradation (#2324 R
 			expect(result.coveredBy).toBeUndefined();
 			expect(reachedNoVerdict(result)).toBe(true);
 			pendingAux.resetPendingAuxiliaryCoverage();
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("treats a same-session tagged pending pair as pending in Gate B (#6427 HKOGK)", async () => {
+		const env = setupTestEnvironment("pi-lens-ast-grep-gate-b-tagged-");
+		try {
+			const filePath = path.join(env.tmpDir, "file.ts");
+			fs.writeFileSync(filePath, "const x = 1;\n");
+			const ledger = await import("../../../../clients/degradation-ledger.js");
+			ledger.resetDegradationLedger();
+			const pendingAux =
+				await import("../../../../clients/lsp/pending-aux-coverage.js");
+			pendingAux.resetPendingAuxiliaryCoverage();
+			pendingAux.markPendingAuxiliaryCoverage(
+				filePath,
+				["ast-grep"],
+				Date.now(),
+				undefined,
+				undefined,
+				undefined,
+				"auxiliary",
+				"session-x",
+			);
+			mockAuxiliaryLspPublished.mockResolvedValue(true);
+			mockWorkingSgLoad();
+			const mod =
+				await import("../../../../clients/dispatch/runners/ast-grep-napi.js");
+			const { reachedNoVerdict } =
+				await import("../../../../clients/dispatch/types.js");
+			const result = await mod.default.run(
+				createCtx(filePath, {
+					hasTool: async () => false,
+					sessionId: "session-x",
+				}) as any,
+			);
+			expect(result.status).toBe("skipped");
+			expect(result.skipReason).toBeUndefined();
+			expect(result.coveredBy).toBeUndefined();
+			expect(reachedNoVerdict(result)).toBe(true);
+			expect(
+				ledger
+					.getDegradationSummary()
+					.find((g) => g.kind === "aux-runner-findings-lost")?.count,
+			).toBe(1);
+			pendingAux.resetPendingAuxiliaryCoverage();
+			ledger.resetDegradationLedger();
 		} finally {
 			env.cleanup();
 		}

@@ -1776,7 +1776,7 @@ export async function resyncLspFile(
 			// turns a synchronous throw out of the call into a rejection so
 			// `.catch` covers both failure directions. Order and containment are
 			// the invariant; do not hoist this back above the touch.
-			const auxServerIds = enabledAuxiliaryLspServerIds(getFlag);
+			const auxServerIds = enabledAuxiliaryLspServerIds(getFlag, filePath);
 			if (auxServerIds.length > 0) {
 				void (async () =>
 					lspService.getAuxiliaryClientsForFile(
