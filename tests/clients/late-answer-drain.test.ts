@@ -1845,6 +1845,42 @@ describe("settlement late-answer drain", () => {
 		expect(pendingAuxiliaryCoverageClaimCountForTests()).toBe(0);
 	});
 
+	it("keeps an auxiliary pair's newer producer mark when another pair's probe await re-marks it", async () => {
+		const args = fixture();
+		const t0 = Date.now() - 4000;
+		const t1 = t0 + 1000;
+		const newMarkedAt = Date.now() - 500;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (
+				_file: string,
+				serverIds: ReadonlySet<string>,
+			) => {
+				if (serverIds.has("ast-grep")) {
+					markPendingAuxiliaryCoverage(args.file, ["opengrep"], newMarkedAt);
+					return new Map([
+						[
+							"ast-grep",
+							{ diags: [], publishedAt: t1, answerRecoveryOwed: false },
+						],
+					]);
+				}
+				return new Map([
+					[
+						"opengrep",
+						{ diags: [], publishedAt: t1, answerRecoveryOwed: false },
+					],
+				]);
+			},
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], t0);
+		markPendingAuxiliaryCoverage(args.file, ["ast-grep"], t0);
+		expect(await collectSettledLateAnswers(args)).toBeUndefined();
+		const remaining = drainPendingAuxiliaryCoverage();
+		expect(remaining.map((pair) => pair.serverId)).toEqual(["opengrep"]);
+		expect(remaining[0]?.markedAtMs).toBe(newMarkedAt);
+		expect(remaining[0]?.rearmCount).toBeUndefined();
+	});
+
 	it("releases its claim when the LSP service factory throws so a later drain sees the pair", async () => {
 		const args = fixture();
 		const markedAt = Date.now() - 2000;
