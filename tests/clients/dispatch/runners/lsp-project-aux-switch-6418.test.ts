@@ -822,9 +822,11 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 			expect(
 				messages.filter((m) => m.includes("warm timely opengrep finding")),
 			).toHaveLength(1);
-			expect(result.unconfirmedServerIds ?? []).toContain("opengrep");
+			// #6427 C-A1: a current warm-answered scanner is credited as answered
+			// and leaves the unconfirmed gap; only the deferred ast-grep remains.
+			expect(result.unconfirmedServerIds ?? []).not.toContain("opengrep");
 			expect(result.unconfirmedServerIds ?? []).toContain("ast-grep");
-			expect(result.answeredServerIds ?? []).not.toContain("opengrep");
+			expect(result.answeredServerIds ?? []).toContain("opengrep");
 		},
 	);
 
@@ -984,6 +986,96 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 			expect(result.unconfirmedServerIds ?? []).toContain("typescript");
 			expect(result.unconfirmedServerIds ?? []).not.toContain("ast-grep");
 			expect(result.answeredServerIds ?? []).toContain("ast-grep");
+		},
+	);
+
+	it.skipIf(ambientSocketNameIsShared(process.ppid))(
+		"keeps a current local auxiliary row when the warm binding is stale on primary-unavailable (#6427 HMtJO)",
+		async () => {
+			const staleWarmPrimary = {
+				serverId: "typescript",
+				source: "typescript",
+				severity: 1,
+				message: "stale warm primary finding",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+			};
+			const localAux = {
+				serverId: "ast-grep",
+				source: "ast-grep",
+				severity: 1,
+				message: "current local aux finding",
+				range: {
+					start: { line: 0, character: 2 },
+					end: { line: 0, character: 3 },
+				},
+			};
+			const result = await runDeferredWarm(async (_file, content, options) => {
+				const hash = hashDiagnosticContent(content);
+				if (options.source === "warm-attach-incumbent") {
+					return {
+						diags: [staleWarmPrimary],
+						confirmation: "partial",
+						primaryAnswered: true,
+						unconfirmedServerIds: ["ast-grep"],
+						deferredServerIds: ["ast-grep"],
+						answeredServerIds: ["opengrep"],
+						binding: { contentHash: hash, boundToCurrentDisk: false },
+					};
+				}
+				return {
+					diags: [localAux],
+					inconclusive: true,
+					inconclusiveReason: "primary-unavailable" as const,
+					inconclusiveServerIds: ["typescript"],
+					answeredServerIds: ["ast-grep"],
+					binding: { contentHash: hash, boundToCurrentDisk: true },
+				};
+			});
+			const messages = result.diagnostics.map((d) => d.message);
+			expect(result.status).not.toBe("skipped");
+			expect(
+				messages.some((m) => m.includes("current local aux finding")),
+			).toBe(true);
+			expect(
+				messages.some((m) => m.includes("stale warm primary finding")),
+			).toBe(false);
+		},
+	);
+
+	it.skipIf(ambientSocketNameIsShared(process.ppid))(
+		"credits a warm-answered scanner on a clean warm answer with a deferred auxiliary (#6427 C-A1)",
+		async () => {
+			const result = await runDeferredWarm(async (_file, content, options) => {
+				const binding = {
+					contentHash: hashDiagnosticContent(content),
+					boundToCurrentDisk: true,
+				};
+				if (options.source === "warm-attach-incumbent") {
+					return {
+						diags: [],
+						confirmation: "partial",
+						primaryAnswered: true,
+						unconfirmedServerIds: ["ast-grep"],
+						deferredServerIds: ["ast-grep"],
+						answeredServerIds: ["opengrep"],
+						binding,
+					};
+				}
+				return {
+					diags: [],
+					confirmation: "partial",
+					primaryAnswered: true,
+					unconfirmedServerIds: ["opengrep"],
+					binding,
+				};
+			});
+			expect(result.status).not.toBe("skipped");
+			expect(result.answeredServerIds ?? []).toContain("opengrep");
+			expect(result.unconfirmedServerIds ?? []).not.toContain("opengrep");
+			expect(result.unconfirmedServerIds ?? []).toContain("ast-grep");
 		},
 	);
 });

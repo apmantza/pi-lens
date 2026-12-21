@@ -463,6 +463,56 @@ describe("settlement late-answer drain", () => {
 		expect(probe).not.toHaveBeenCalled();
 		expect(peekLatePrimaryPairsToSettle()).toEqual(before);
 	});
+	it("leaves a foreign session's auxiliary pair verbatim and unprobed at settle (#6427 C3.1-SETTLE)", async () => {
+		const args = fixture();
+		const markedAt = Date.now() - 2000;
+		const probe = vi.fn(
+			async () =>
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: [
+								{
+									range: {
+										start: { line: 0, character: 0 },
+										end: { line: 0, character: 4 },
+									},
+									message: "peer late auxiliary finding",
+									severity: 2,
+									code: "peer-rule",
+									source: "opengrep",
+								},
+							],
+							publishedAt: markedAt + 1000,
+							answerRecoveryOwed: false,
+						},
+					],
+				]),
+		);
+		await installLspServiceDouble({ readCachedDiagnosticsForServers: probe });
+		markPendingAuxiliaryCoverage(
+			args.file,
+			["opengrep"],
+			markedAt,
+			undefined,
+			undefined,
+			undefined,
+			"auxiliary",
+			"peer-session",
+		);
+		expect(await collectSettledLateAnswers(args)).toBeUndefined();
+		expect(probe).not.toHaveBeenCalled();
+		expect(
+			hasPendingAuxiliaryCoverage(args.file, "opengrep", "peer-session"),
+		).toBe(true);
+		expect(
+			hasPendingAuxiliaryCoverage(args.file, "opengrep", args.sessionId),
+		).toBe(false);
+		const [pair] = drainPendingAuxiliaryCoverage();
+		expect(pair?.sessionId).toBe("peer-session");
+		expect(pair?.markedAtMs).toBe(markedAt);
+	});
 	it("records a settle-delivered primary blocker and keeps the pair watermarked for release", async () => {
 		const args = fixture();
 		vi.useFakeTimers();

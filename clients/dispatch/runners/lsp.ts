@@ -401,8 +401,11 @@ const lspRunner: RunnerDefinition = {
 					(d) =>
 						d.serverId !== undefined && localAuxAnsweredSet.has(d.serverId),
 				);
+				// #6427 HMtJO: stale warm evidence is not an observation of these
+				// bytes; never retain it over a current local answer.
 				const retainWarm =
 					warmAnswer !== undefined &&
+					warmAnswerBinding(warmAnswer).boundToCurrentDisk !== false &&
 					(localTouched === undefined ||
 						localTouched.skipReason === "outside-project-root" ||
 						(localTouched.inconclusive === true &&
@@ -455,21 +458,35 @@ const lspRunner: RunnerDefinition = {
 											retainedWarmServers.has(d.serverId),
 									)
 								: [];
+						// #6427 C-A1: a current warm answer credits the scanners it
+						// answered (clean or not) unless the local retry superseded them.
+						const carriedAnswered = [
+							...new Set([...localAnswered, ...retainedWarmServers]),
+						];
+						const carriedAnsweredSet = new Set(carriedAnswered);
 						const warmGapIds = [
 							...(warmAnswer.unconfirmedServerIds ?? []),
 							...(warmAnswer.deferredServerIds ?? []),
-						].filter((id) => !localAnsweredSet.has(id));
-						if (warmRowsRetained.length > 0 || warmGapIds.length > 0) {
+						].filter(
+							(id) => !localAnsweredSet.has(id) && !retainedWarmServers.has(id),
+						);
+						if (
+							warmRowsRetained.length > 0 ||
+							warmGapIds.length > 0 ||
+							retainedWarmServers.size > 0
+						) {
 							touched = {
 								...localTouched,
 								diags: [...localTouched.diags, ...warmRowsRetained],
+								...(carriedAnswered.length > 0 && {
+									answeredServerIds: carriedAnswered,
+								}),
 								unconfirmedServerIds: [
 									...new Set([
 										...(localTouched.unconfirmedServerIds ?? []),
 										...warmGapIds,
-										...retainedWarmServers,
 									]),
-								],
+								].filter((id) => !carriedAnsweredSet.has(id)),
 							};
 						}
 					}

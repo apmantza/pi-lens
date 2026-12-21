@@ -760,13 +760,12 @@ export function drainPendingAuxiliaryCoverage(): PendingAuxCoverageEntry[] {
 }
 
 /**
- * #6094/#6430: settlement reads the settling session's auxiliary pairs plus
- * its own primary pairs (a session-less primary mark reads as the settling
- * session's) in place and marks them in flight; a foreign session's primary
- * pair stays for its owner. Nothing leaves the store here: the hand-off
- * consumes an auxiliary pair only after its part reaches the host or it
- * settles clean, while a primary pair stays in place, watermarked when its
- * answer delivered a finding.
+ * #6094/#6430: settlement reads the settling session's pairs (a session-less
+ * mark reads as the settling session's) in place and marks them in flight;
+ * a foreign session's pair stays for its owner. Nothing leaves the store here:
+ * the hand-off consumes an auxiliary pair only after its part reaches the host
+ * or it settles clean, while a primary pair stays in place, watermarked when
+ * its answer delivered a finding.
  */
 function claimPendingAuxiliaryCoverageAtSettle(
 	sessionId?: string,
@@ -774,9 +773,7 @@ function claimPendingAuxiliaryCoverageAtSettle(
 	const claimed = [...pending.values()].filter(
 		(pair) =>
 			!claimedPairs.has(pair) &&
-			(pair.role !== "primary" ||
-				pair.sessionId === undefined ||
-				pair.sessionId === sessionId),
+			(pair.sessionId === undefined || pair.sessionId === sessionId),
 	);
 	for (const pair of claimed) claimedPairs.add(pair);
 	return claimed;
