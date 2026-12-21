@@ -1125,7 +1125,17 @@ export class WorkspaceSweep {
 		const cacheServedKeys = new Set(
 			cachedResults.map((result) => normalizeMapKey(result.filePath)),
 		);
+		const cachedDiagnosticsByKey = new Map(
+			cachedResults.map((result) => [
+				normalizeMapKey(result.filePath),
+				result.diagnostics,
+			]),
+		);
 		const supersededCacheKeys = new Set<string>();
+		// #6434: a clean pull answer for a file outside its group covers only the
+		// server that pull ran, so its cache entry is recorded under the pull's
+		// primary scope, not the sweep-wide key.
+		const extraCleanScopeKeyByFile = new Map<string, string>();
 		// #3505 (b): files a workspace pull answered this sweep. Their answer is
 		// persisted only when it is bound to bytes pi-lens sent (see the record
 		// loop below).
@@ -1687,16 +1697,35 @@ export class WorkspaceSweep {
 							cacheServedKeys,
 						);
 						if (pulled) {
+							// #6434: the pull covers only its own server. A cached file whose
+							// findings include any server outside that set is not answered by
+							// this pull: keep its replay and entry, so an auxiliary finding
+							// survives a primary-only pull.
+							const extraClean = pulled.extraClean.filter((clean) => {
+								// Every extraClean key came from cacheServedKeys, so its
+								// cached diagnostics are present in this map.
+								const cachedDiagnostics = cachedDiagnosticsByKey.get(
+									normalizeMapKey(clean.filePath),
+								)!;
+								return !cachedDiagnostics.some(
+									(diagnostic) => diagnostic.serverId !== pulled.pullServerId,
+								);
+							});
+							const extraCleanScopeKey = buildScopeKey("primary", [
+								...sweepExcludedServerIds,
+							]);
 							// #1782: an explicit zero-diagnostic answer for a file this
 							// sweep served from cache SUPERSEDES that cached replay. Route
 							// it through the same result list every other answer uses, so
 							// the cache write below overwrites the stale entry and the
 							// footer reconcile in `tools/lens-diagnostics.ts` clears the
 							// widget rows — no second eviction path to keep in step.
-							for (const clean of pulled.extraClean) {
-								supersededCacheKeys.add(normalizeMapKey(clean.filePath));
+							for (const clean of extraClean) {
+								const key = normalizeMapKey(clean.filePath);
+								supersededCacheKeys.add(key);
+								extraCleanScopeKeyByFile.set(key, extraCleanScopeKey);
 							}
-							for (const result of [...pulled.results, ...pulled.extraClean]) {
+							for (const result of [...pulled.results, ...extraClean]) {
 								results.push({
 									...result,
 									writeIndex: writeIndexByPath.get(
@@ -1952,7 +1981,8 @@ export class WorkspaceSweep {
 			// exactly as before.
 			workspaceDiagnosticsCacheCtx.record(
 				result.filePath,
-				workspaceSweepScopeKey,
+				extraCleanScopeKeyByFile.get(normalizeMapKey(result.filePath)) ??
+					workspaceSweepScopeKey,
 				result.diagnostics,
 				scannedAt,
 				result.contentHash,
@@ -2012,6 +2042,7 @@ export class WorkspaceSweep {
 		| {
 				results: LSPWorkspaceDiagnosticResult[];
 				extraClean: LSPWorkspaceDiagnosticResult[];
+				pullServerId: string;
 		  }
 		| undefined
 	> {
@@ -2020,6 +2051,7 @@ export class WorkspaceSweep {
 			if (!first) return undefined;
 			const spawned = await this.host.getClientForFile(first, perFileMs);
 			if (!spawned) return undefined;
+			const pullServerId = spawned.client.serverId;
 			if (
 				!spawned.client.getWorkspaceDiagnosticsSupport().workspaceDiagnostics
 			) {
@@ -2098,7 +2130,7 @@ export class WorkspaceSweep {
 					});
 				}
 			}
-			return { results, extraClean };
+			return { results, extraClean, pullServerId };
 		} catch {
 			return undefined;
 		}
