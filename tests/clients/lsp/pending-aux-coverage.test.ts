@@ -28,6 +28,7 @@ import {
 	readLateAuxRearmTtlMs,
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
+	isForeignDrainedPair,
 	settleDrainedPendingPair,
 } from "../../../clients/lsp/pending-aux-coverage.js";
 
@@ -415,5 +416,26 @@ describe("settleDrainedPendingPair owns the post-drain order (#6206)", () => {
 			(entry as { markedAtMs: number }).markedAtMs = 9999;
 		}).toThrow(TypeError);
 		expect(peekLatePrimaryPairsToSettle()[0]?.markedAtMs).toBe(1000);
+	});
+	it("restores another session's auxiliary pair verbatim without delivering it (C3.1)", () => {
+		markPendingAuxiliaryCoverage(
+			FILE,
+			["opengrep"],
+			1000,
+			undefined,
+			undefined,
+			undefined,
+			"auxiliary",
+			"session-a",
+		);
+		const pair = drainOne();
+		expect(isForeignDrainedPair(pair, "session-b")).toBe(true);
+		expect(
+			settleDrainedPendingPair(pair, { drainSessionId: "session-b" }),
+		).toBe("restored");
+		const [back] = drainPendingAuxiliaryCoverage();
+		expect(back).toBe(pair);
+		expect(back?.sessionId).toBe("session-a");
+		expect(back?.markedAtMs).toBe(1000);
 	});
 });

@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import lspRunner from "../../../../clients/dispatch/runners/lsp.js";
 import { hashDiagnosticContent } from "../../../../clients/lsp/diagnostic-binding.js";
+import { INFERRED_PROJECT_MARKER } from "../../../../clients/lsp/inferred-project.js";
 import { loadPiLensProjectConfig } from "../../../../clients/project-lens-config.js";
 import { resolvePiLensFlag } from "../../../../clients/lens-config.js";
 import {
@@ -40,6 +41,7 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 	let workspace: string;
 	let cleanup: () => void;
 	let touchFile: ReturnType<typeof vi.fn>;
+	let membershipProbe: ReturnType<typeof vi.fn>;
 
 	beforeEach(() => {
 		const env = setupTestEnvironment("pi-lens-lsp-runner-nested-6418-");
@@ -70,11 +72,19 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 				boundToCurrentDisk: true,
 			},
 		}));
+		membershipProbe = vi.fn(async () => ({
+			executed: true,
+			result: {
+				success: true,
+				body: { configFileName: "/dev/null/inferredProject1*" },
+			},
+		}));
 		installLspService(
 			makeLspServiceDouble({
 				supportsLSP: vi.fn(() => true),
 				touchFile,
 				getDiagnosticsHealth: vi.fn(() => undefined),
+				executeReadOnlyCommandOnLiveClient: membershipProbe,
 			}) as never,
 		);
 	});
@@ -154,7 +164,9 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 				}),
 			);
 			_setWarmAttachForTests(workspace, process.ppid);
-			let seen: { auxiliaryServerIds?: string[] } | undefined;
+			let seen:
+				| { auxiliaryServerIds?: string[]; sessionId?: string }
+				| undefined;
 			const server = net.createServer((socket) => {
 				socket.setEncoding("utf8");
 				let buffer = "";
@@ -165,6 +177,7 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 					const request = JSON.parse(buffer.slice(0, nl)) as {
 						contentHash: string;
 						auxiliaryServerIds?: string[];
+						sessionId?: string;
 					};
 					seen = request;
 					socket.end(
@@ -195,9 +208,11 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 					filePath: nested,
 					cwd: workspace,
 					fileRole: "source",
+					sessionId: "requester-session",
 					pi: { getFlag },
 				} as never);
 				expect(seen?.auxiliaryServerIds).toContain("ast-grep");
+				expect(seen?.sessionId).toBe("requester-session");
 			} finally {
 				(
 					server as net.Server & { closeAllConnections?: () => void }
@@ -336,6 +351,237 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 							result.diagnostics.some((d) => d.message === "warm finding"),
 						).toBe(true);
 				}
+			} finally {
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+				_resetWarmAttachForTests();
+				resetPendingAuxiliaryCoverage();
+				vi.unstubAllEnvs();
+				homeEnv.cleanup();
+			}
+		},
+	);
+	it
+		.skipIf(ambientSocketNameIsShared(process.ppid))
+		.each([
+			"undefined",
+			"undefined-no-identity",
+			"outside-project-root",
+			"inconclusive-warm-finding",
+		])(
+		"keeps the warm primary finding when deferred local collection fails (%s) (#6427 C1.1)",
+		async (failure) => {
+			const homeEnv = setupTestEnvironment("pi-lens-warm-fallback-6427-");
+			vi.stubEnv("PI_LENS_HOME", homeEnv.tmpDir);
+			vi.stubEnv("PI_LENS_WARM_ATTACH", "1");
+			resetPendingAuxiliaryCoverage();
+			if (failure === "undefined-no-identity") {
+				membershipProbe.mockResolvedValue({ executed: false });
+			}
+			const warmRow = {
+				serverId: "typescript",
+				source: "typescript",
+				severity: 1,
+				message: "warm primary finding",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+			};
+			const incumbentOptions: Array<{
+				source?: string;
+				sessionId?: string;
+			}> = [];
+			touchFile.mockImplementation(
+				async (
+					_file: string,
+					content: string,
+					options: { source?: string; sessionId?: string },
+				) => {
+					const incumbent = options.source === "warm-attach-incumbent";
+					if (incumbent) {
+						incumbentOptions.push({
+							source: options.source,
+							sessionId: options.sessionId,
+						});
+						return {
+							diags: [warmRow],
+							primaryAnswered: true,
+							confirmation: "partial",
+							unconfirmedServerIds: ["ast-grep"],
+							deferredServerIds: ["ast-grep"],
+							answeredServerIds: ["opengrep"],
+							projectIdentity: {
+								projectKind: "inferred" as const,
+								association: "associated" as const,
+							},
+							binding: {
+								contentHash: hashDiagnosticContent(content),
+								boundToCurrentDisk: true,
+							},
+						};
+					}
+					if (failure === "undefined" || failure === "undefined-no-identity") {
+						return undefined;
+					}
+					if (failure === "outside-project-root") {
+						return { diags: [], skipReason: "outside-project-root" as const };
+					}
+					return {
+						diags: [],
+						inconclusive: true,
+						inconclusiveReason: "diagnostics-timeout" as const,
+					};
+				},
+			);
+			await configureWarmAttach(workspace);
+			const server = _warmAttachServerForTests()!;
+			try {
+				expect(server).toBeDefined();
+				if (!server.listening) await once(server, "listening");
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+				await new Promise<void>((resolve) =>
+					server.listen(
+						boundUnixSocketPath(
+							diagnosticsIpcPathForCwd(workspace, process.ppid),
+						),
+						resolve,
+					),
+				);
+				const now = new Date().toISOString();
+				fs.writeFileSync(
+					path.join(homeEnv.tmpDir, "instances.json"),
+					JSON.stringify({
+						instances: [
+							{
+								pid: process.ppid,
+								startedAt: now,
+								heartbeatAt: now,
+								projectRoot: normalizeFilePath(workspace),
+								lspChildren: [],
+								lspChildCount: 0,
+								rssBytes: 1,
+							},
+						],
+					}),
+				);
+				_setWarmAttachForTests(workspace, process.ppid);
+				const result = await lspRunner.run({
+					filePath: path.join(workspace, "pkg", "nested.ts"),
+					cwd: workspace,
+					fileRole: "source",
+					sessionId: "requester-session",
+					pi: { getFlag },
+				} as never);
+				const local = touchFile.mock.calls.filter(
+					(call) => call[2]?.source === "dispatch-lsp-runner",
+				);
+				expect(local).toHaveLength(1);
+				expect(local[0]?.[2]).toMatchObject({
+					clientScope: "with-auxiliary",
+					saved: true,
+				});
+				const primary = result.diagnostics.find((d) =>
+					d.message.includes("warm primary finding"),
+				);
+				expect(primary).toBeDefined();
+				expect(primary?.message.includes(INFERRED_PROJECT_MARKER)).toBe(
+					failure !== "undefined-no-identity",
+				);
+				expect(result.status).not.toBe("skipped");
+				expect(result.unconfirmedServerIds).toContain("ast-grep");
+				expect(result.deferredServerIds ?? []).not.toContain("ast-grep");
+				expect(result.answeredServerIds).toContain("opengrep");
+				expect(membershipProbe).toHaveBeenCalledTimes(1);
+				expect(incumbentOptions).toEqual([
+					{
+						source: "warm-attach-incumbent",
+						sessionId: "requester-session",
+					},
+				]);
+			} finally {
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+				_resetWarmAttachForTests();
+				resetPendingAuxiliaryCoverage();
+				vi.unstubAllEnvs();
+				homeEnv.cleanup();
+			}
+		},
+	);
+
+	it.skipIf(ambientSocketNameIsShared(process.ppid))(
+		"skips with the local reason and names the deferred gap when warm and local have no primary findings (#6427 C1.1)",
+		async () => {
+			const homeEnv = setupTestEnvironment("pi-lens-warm-skip-6427-");
+			vi.stubEnv("PI_LENS_HOME", homeEnv.tmpDir);
+			vi.stubEnv("PI_LENS_WARM_ATTACH", "1");
+			resetPendingAuxiliaryCoverage();
+			touchFile.mockImplementation(
+				async (
+					_file: string,
+					content: string,
+					options: { source?: string },
+				) => {
+					if (options.source === "warm-attach-incumbent") {
+						return {
+							diags: [],
+							primaryAnswered: true,
+							confirmation: "partial",
+							unconfirmedServerIds: ["ast-grep"],
+							deferredServerIds: ["ast-grep"],
+							binding: {
+								contentHash: hashDiagnosticContent(content),
+								boundToCurrentDisk: true,
+							},
+						};
+					}
+					return {
+						diags: [],
+						inconclusive: true,
+						inconclusiveReason: "diagnostics-timeout" as const,
+					};
+				},
+			);
+			await configureWarmAttach(workspace);
+			const server = _warmAttachServerForTests()!;
+			try {
+				expect(server).toBeDefined();
+				if (!server.listening) await once(server, "listening");
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+				await new Promise<void>((resolve) =>
+					server.listen(
+						boundUnixSocketPath(
+							diagnosticsIpcPathForCwd(workspace, process.ppid),
+						),
+						resolve,
+					),
+				);
+				const now = new Date().toISOString();
+				fs.writeFileSync(
+					path.join(homeEnv.tmpDir, "instances.json"),
+					JSON.stringify({
+						instances: [
+							{
+								pid: process.ppid,
+								startedAt: now,
+								heartbeatAt: now,
+								projectRoot: normalizeFilePath(workspace),
+								lspChildren: [],
+								lspChildCount: 0,
+								rssBytes: 1,
+							},
+						],
+					}),
+				);
+				_setWarmAttachForTests(workspace, process.ppid);
+				const result = await lspRunner.run({
+					filePath: path.join(workspace, "pkg", "nested.ts"),
+					cwd: workspace,
+					fileRole: "source",
+					pi: { getFlag },
+				} as never);
+				expect(result.status).toBe("skipped");
+				expect(result.inconclusiveReason).toBe("diagnostics-timeout");
+				expect(result.unconfirmedServerIds ?? []).toContain("ast-grep");
 			} finally {
 				await new Promise<void>((resolve) => server.close(() => resolve()));
 				_resetWarmAttachForTests();

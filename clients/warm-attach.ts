@@ -92,6 +92,14 @@ export function selectWarmAttachIncumbent(
 const WARM_REPLY_SEND_RESERVE_MS = 100;
 
 /**
+ * #6427 C3.1: identity carried on a warm-attach touch when the requester sent
+ * no session id (a sweep or query call from an older host shape). The
+ * incumbent always serves another process's request, so an anonymous peer is
+ * still foreign to every turn end it can run, never the incumbent's own scan.
+ */
+const WARM_ATTACH_PEER_SESSION = "warm-attach-peer";
+
+/**
  * The incumbent's membership probe, bounded by `probeDeadlineAt`. Asked only
  * when the answer could change a row (`hasInferredProjectCandidates`, the
  * owner's own precondition). A probe that cannot settle in time is abandoned:
@@ -200,6 +208,7 @@ async function serveRequest(
 		// #6015 r3: the tsserver sync requests end when the reply must go out,
 		// as the membership ask below does.
 		replyDeadlineAt: req.deadlineAt - WARM_REPLY_SEND_RESERVE_MS,
+		sessionId: req.sessionId ?? WARM_ATTACH_PEER_SESSION,
 		source: "warm-attach-incumbent",
 	});
 	// #4645: the membership verdict needs this process's live tsserver, so it
@@ -388,6 +397,7 @@ export async function tryWarmAttachedDiagnostics(
 	timeoutMs: number,
 	source: "per-edit" | "sweep" = "per-edit",
 	auxiliaryServerIds?: readonly string[],
+	sessionId?: string,
 ): Promise<WarmDiagnosticsResult | undefined> {
 	if (state.local || !state.cwd || !state.incumbentPid) return undefined;
 	const entries = await readInstanceRegistry();
@@ -403,6 +413,7 @@ export async function tryWarmAttachedDiagnostics(
 		content,
 		timeoutMs,
 		auxiliaryServerIds,
+		sessionId,
 	);
 	if (!result.available) {
 		// #3255 H1: a confirmed-alive incumbent whose endpoint has no listener is

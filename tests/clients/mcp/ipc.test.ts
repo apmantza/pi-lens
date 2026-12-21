@@ -364,7 +364,7 @@ describe("requestWarmDiagnostics", () => {
 	// version makes the existing result-version check refuse that answer, so a
 	// new requester never accepts or caches it as covering the auxiliaries.
 	// v2 has the same response shape for clean answers but drops deferred ids.
-	it.skipIf(PID_NAME_SHARED).each([1, 2])(
+	it.skipIf(PID_NAME_SHARED).each([1, 2, 3])(
 		"refuses an old-incumbent v%i response fixture through the version check (#6418)",
 		async (version) => {
 			const fixture = JSON.parse(

@@ -227,7 +227,13 @@ describe("warm-attach forwards auxiliary server ids to the incumbent request (#6
 				}),
 			);
 			_setWarmAttachForTests(root, process.ppid);
-			let seen: { auxiliaryServerIds?: string[]; version?: number } | undefined;
+			let seen:
+				| {
+						auxiliaryServerIds?: string[];
+						version?: number;
+						sessionId?: string;
+				  }
+				| undefined;
 			const server = net.createServer((socket) => {
 				socket.setEncoding("utf8");
 				let buffer = "";
@@ -239,6 +245,7 @@ describe("warm-attach forwards auxiliary server ids to the incumbent request (#6
 						contentHash: string;
 						auxiliaryServerIds?: string[];
 						version?: number;
+						sessionId?: string;
 					};
 					seen = request;
 					socket.end(
@@ -270,10 +277,12 @@ describe("warm-attach forwards auxiliary server ids to the incumbent request (#6
 					1000,
 					"per-edit",
 					["ast-grep", "typos"],
+					"requester-session",
 				);
 				expect(result?.available).toBe(true);
 				expect(seen?.version).toBe(WARM_DIAGNOSTICS_SCHEMA_VERSION);
 				expect(seen?.auxiliaryServerIds).toEqual(["ast-grep", "typos"]);
+				expect(seen?.sessionId).toBe("requester-session");
 			} finally {
 				(
 					server as net.Server & { closeAllConnections?: () => void }

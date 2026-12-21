@@ -5343,6 +5343,8 @@ export class LSPService {
 													?.client,
 												filePath,
 											),
+											undefined,
+											options.sessionId,
 										);
 									}
 								}

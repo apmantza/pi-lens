@@ -6531,7 +6531,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// since the pair itself still resolves through rearmed/
 					// ceilingExhausted/expired below.
 					lateAuxProbeFailed += pairs.length;
-					// CR ETUrf / EHS3S: the settle restores a foreign primary pair
+					// CR ETUrf / EHS3S: the settle restores a foreign pair
 					// verbatim even when the probe rejects.
 					for (const pair of pairs) countLateAuxSettlement(settleLateAux(pair));
 					continue;
@@ -6570,8 +6570,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// #6094: a primary pair rides this same drain; the role routes
 					// wording, the blocker recording, and the aux-only branches.
 					const isPrimaryPair = pair.role === "primary";
-					// CR J9: another session's primary pair is not this turn's to
-					// consume — restore it verbatim for its producing session's turn end.
+					// CR J9 / #6427 C3.1: another session's pair (primary or
+					// auxiliary) is not this turn's to consume — restore it verbatim
+					// for its producing session's turn end.
 					if (isForeignDrainedPair(pair, drainSessionId)) {
 						// EHS3S: restore verbatim, at any count/TTL — retirement is
 						// the producing session's turn end (or the session reset),

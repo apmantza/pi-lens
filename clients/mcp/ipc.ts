@@ -29,11 +29,13 @@ import type { DiagnosticBinding } from "../lsp/diagnostic-binding.js";
 import type { TsserverProjectIdentity } from "../lsp/tsserver-sync.js";
 import type { McpAnalyzeResult } from "./analyze.js";
 
-// v3 (#6427) carries deferred auxiliary ids. A v2 incumbent drops them,
-// leaving the requester without local late-delivery ownership. Older peers
-// use the existing version refusal and local fallback (v1 also lacks the
-// requested auxiliary population added in v2, #6418).
-export const WARM_DIAGNOSTICS_SCHEMA_VERSION = 3;
+// v4 (#6427 C3.1) carries the requester session id so a pending auxiliary
+// pair the incumbent marks for that peer is foreign to its own turn end. A v3
+// incumbent ignores the field and would still attribute the peer's late
+// finding to its own turn. Older peers use the existing version refusal and
+// local fallback (v3 lacked the requester session; v2 lacked deferred ids; v1
+// lacked the requested auxiliary population added in v2, #6418).
+export const WARM_DIAGNOSTICS_SCHEMA_VERSION = 4;
 export const WARM_CODE_ACTION_LOOKUP_LIMIT = 6;
 
 /**
@@ -389,6 +391,13 @@ export interface WarmDiagnosticsRequest {
 	 * Requires schema version 2: an incumbent built before it ignores the field.
 	 */
 	auxiliaryServerIds?: string[];
+	/**
+	 * #6427 C3.1: the requester's producing session, carried so a pending
+	 * auxiliary pair the incumbent marks for this peer is skipped by the
+	 * incumbent's own turn end. Requires schema version 4: a v3 incumbent
+	 * ignores it and leaves the pair unattributed.
+	 */
+	sessionId?: string;
 }
 
 export interface WarmDiagnosticsResponse {
@@ -628,6 +637,7 @@ export function requestWarmDiagnostics(
 	content: string,
 	timeoutMs: number,
 	auxiliaryServerIds?: readonly string[],
+	sessionId?: string,
 ): Promise<WarmDiagnosticsResult> {
 	const expectedHash = contentHash(content);
 	return requestOverWarmIpc<WarmDiagnosticsResponse>(
@@ -647,6 +657,7 @@ export function requestWarmDiagnostics(
 			...(auxiliaryServerIds !== undefined && {
 				auxiliaryServerIds: [...auxiliaryServerIds],
 			}),
+			...(sessionId !== undefined && { sessionId }),
 		}),
 		(result, deadlineAt) => {
 			if (

@@ -565,11 +565,34 @@ describe("#1253 — warm-attach serves the touch confirmation", () => {
 		);
 	});
 
+	it("forwards the requester session onto the incumbent touch and names an anonymous peer (#6427 C3.1)", async () => {
+		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+		const { _serveWarmRequestForTests } =
+			await import("../../clients/warm-attach.js");
+		await _serveWarmRequestForTests({
+			...request(),
+			sessionId: "requester-session",
+		} as never);
+		expect(touchFile).toHaveBeenLastCalledWith(
+			FILE,
+			CONTENT,
+			expect.objectContaining({ sessionId: "requester-session" }),
+		);
+
+		touchFile.mockClear();
+		await serve();
+		expect(touchFile).toHaveBeenCalledWith(
+			FILE,
+			CONTENT,
+			expect.objectContaining({ sessionId: expect.any(String) }),
+		);
+	});
+
 	// #6418: an older requester sends the v1 request shape without
 	// `auxiliaryServerIds`. The bumped version makes the incumbent refuse it
 	// through the existing request-version check instead of answering a
 	// partial-coverage primary-only clean as if every auxiliary were covered.
-	it.each([1, 2])(
+	it.each([1, 2, 3])(
 		"refuses an old requester's v%i request fixture through the version check (#6418)",
 		async (version) => {
 			touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
