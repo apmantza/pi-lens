@@ -81,7 +81,8 @@ const spawnRouter = vi.hoisted(() => {
 	): {
 		stdout: string;
 		stderr: string;
-		status: number;
+		status: number | null;
+		error?: Error;
 		failure?: "spawn";
 		spawnFailure?: { kind: "tool-not-found" };
 	} {
@@ -104,8 +105,11 @@ const spawnRouter = vi.hoisted(() => {
 		if (!isHelm(command))
 			return {
 				stdout: "",
-				stderr: "command not found",
-				status: 127,
+				stderr: "",
+				status: null,
+				error: Object.assign(new Error(`spawn ${command} ENOENT`), {
+					code: "ENOENT",
+				}),
 				failure: "spawn",
 				spawnFailure: { kind: "tool-not-found" },
 			};
