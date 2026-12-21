@@ -3,6 +3,10 @@
 
 export const INSTALL_SMOKE_DRIFT_TITLE: string;
 
+export const GH_PATH_CANDIDATES: readonly string[];
+
+export function resolveGhPath(exists?: (candidate: string) => boolean): string;
+
 export type StepOutcome = "success" | "failure" | "cancelled" | "skipped";
 
 export interface InstallSmokeDriftReport {

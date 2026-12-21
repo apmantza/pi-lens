@@ -74,6 +74,7 @@ import {
 	decideRunAction,
 	INSTALL_SMOKE_DRIFT_TITLE,
 	isUnacquiredMacosLeg,
+	resolveGhPath,
 	redSetMarker,
 	SCHEDULED_RED_CREATE_LABELS,
 	SCHEDULED_RED_LOOKUP_LABEL,
@@ -100,7 +101,8 @@ function gh(args, { timeoutMs } = {}) {
 		options.timeout = timeoutMs;
 		options.killSignal = "SIGTERM";
 	}
-	return execFileSync("gh", args, options);
+	// S4036: fixed absolute candidates, never a bare PATH lookup (#6440).
+	return execFileSync(resolveGhPath(), args, options);
 }
 
 /**

@@ -1,6 +1,7 @@
 // Pure helpers behind scripts/notify-install-smoke-drift.mjs (#2613 review
-// S2/T3, then round-2 review F1) — kept side-effect-free (no fs/child_process/
-// gh) so the body/lookup logic is unit-testable without a live `gh` CLI,
+// S2/T3, then round-2 review F1) — kept free of child_process/gh (only
+// resolveGhPath reads fs.existsSync) so the body/lookup logic is unit-testable
+// without a live `gh` CLI,
 // mirroring scripts/lib/drift-issue.mjs's own testing pattern for the SAME
 // reason (that file: nightly `tool-smoke` silentOnClean drift; this file:
 // nightly `strict-install.yml` host-latest install drift). `findDriftTrackingIssue`
@@ -22,6 +23,35 @@
 // failed) takes NO action at all.
 
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+
+/**
+ * Fixed absolute candidates for the GitHub CLI (SonarCloud S4036, #6440):
+ * resolving `gh` through PATH lets a writable PATH entry shadow the binary.
+ * The first existing candidate wins; an unreadable or empty probe falls
+ * closed to the first absolute candidate, never a bare name. Same shape as
+ * posixPsPath in scripts/lib/process-scan.mjs.
+ */
+export const GH_PATH_CANDIDATES = Object.freeze([
+	"/usr/bin/gh",
+	"/usr/local/bin/gh",
+	"/opt/homebrew/bin/gh",
+]);
+
+/**
+ * @param {(candidate: string) => boolean} [exists]
+ * @returns {string}
+ */
+export function resolveGhPath(exists = fs.existsSync) {
+	try {
+		for (const candidate of GH_PATH_CANDIDATES) {
+			if (exists(candidate)) return candidate;
+		}
+	} catch {
+		/* unreadable filesystem — fall through to the absolute default */
+	}
+	return GH_PATH_CANDIDATES[0];
+}
 
 export const INSTALL_SMOKE_DRIFT_TITLE =
 	"install-smoke: pi-coding-agent@latest install drift detected";

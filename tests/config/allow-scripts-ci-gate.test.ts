@@ -12,12 +12,18 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { hostPackageDir } from "../support/pi-session.js";
 import yaml from "../../clients/deps/js-yaml.js";
-import { INSTALL_PATHS } from "../../scripts/ci-changed-files.mjs";
+import {
+	classifyChangedFiles,
+	INSTALL_PATHS,
+	POSIX_PROCESS_PATHS,
+	PR_FILES_API_CAP,
+} from "../../scripts/ci-changed-files.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 
 type Step = {
 	name?: string;
+	if?: string;
 	run?: string;
 	uses?: string;
 	with?: Record<string, string>;
@@ -155,6 +161,60 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 			expect(code(install.run)).toMatch(/^npm install .*--ignore-scripts\b/m);
 		},
 	);
+
+	// Recurrence (#6440): the macOS-only POSIX proof step once carried its own
+	// fallback install copied from the repo's `npm install` step, flagged by
+	// SonarCloud githubactions:S6505 / S8543. It was unreachable: every path in
+	// POSIX_PROCESS_PATHS is also in HOT_PATH_PATHS, so `posix=true` implies
+	// `hotpath=true`, and the Install dependencies clause installs for a macOS
+	// hotpath leg whenever the install verdict alone would skip it. The proof
+	// needs no install or grammar fetch of its own; this pins both the
+	// implication and the absence of the dead fallback.
+	it("ci.yml's macOS POSIX process proof has no fallback install because the install condition covers posix legs", () => {
+		const workflow = load("ci.yml");
+		for (const file of POSIX_PROCESS_PATHS) {
+			const verdict = classifyChangedFiles([file]);
+			expect(verdict.posix, file).toBe(true);
+			expect(verdict.hotpath, file).toBe(true);
+		}
+		for (const paths of [
+			[],
+			Array.from({ length: PR_FILES_API_CAP }, (_, i) => `docs/f${i}.md`),
+		]) {
+			const verdict = classifyChangedFiles(paths);
+			expect(verdict.posix).toBe(true);
+			expect(verdict.hotpath).toBe(true);
+		}
+		const install = step(workflow, "install-test", "Install dependencies");
+		expect(install.if).toBe(
+			"steps.scope.outputs.install != 'false' || (matrix.os == 'macos-latest' && steps.scope.outputs.hotpath == 'true')",
+		);
+		const proof = step(
+			workflow,
+			"install-test",
+			"POSIX process snapshot proof",
+		);
+		expect(proof.if).toBe(
+			"matrix.os == 'macos-latest' && steps.scope.outputs.posix == 'true'",
+		);
+		const names = steps(workflow, "install-test").map((s) => s.name);
+		const installIndex = names.findIndex((n) =>
+			n?.includes("Install dependencies"),
+		);
+		const proofIndex = names.findIndex((n) =>
+			n?.includes("POSIX process snapshot proof"),
+		);
+		expect(installIndex).toBeGreaterThanOrEqual(0);
+		expect(proofIndex).toBeGreaterThan(installIndex);
+		const body = code(proof.run);
+		expect(body).not.toMatch(/\bnpm (?:ci|install)\b/);
+		expect(body).not.toContain("download-grammars.js");
+		expect(body).toContain("npm run build");
+		expect(body).toContain("queryProcessTable(");
+		expect(body).toContain("tests/scripts/process-scan.test.ts");
+		expect(body).toContain("tests/clients/instance-reaper-posix-ps.test.ts");
+		expect(body).toContain("tests/clients/process-snapshot-owner-tags.test.ts");
+	});
 
 	// Recurrence: #1176. The tree installed with the runner's bundled npm, which
 	// does not enforce allowScripts, so an undecided script was never refused.

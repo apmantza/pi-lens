@@ -10,12 +10,21 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+	GH_PATH_CANDIDATES,
+	resolveGhPath,
+} from "../../scripts/lib/install-smoke-drift.mjs";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
 	"../..",
 );
 const CLI = path.join(REPO_ROOT, "scripts/notify-install-smoke-drift.mjs");
+const FIXED_GH_CANDIDATES = [
+	"/usr/bin/gh",
+	"/usr/local/bin/gh",
+	"/opt/homebrew/bin/gh",
+];
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -30,6 +39,38 @@ function runDryRun(env: Record<string, string>) {
 		encoding: "utf-8",
 	});
 }
+
+describe("resolveGhPath (#6440: S4036 fixed absolute candidates)", () => {
+	it("probes only the fixed absolute candidates, in order, and picks the first that exists", () => {
+		const probed: string[] = [];
+		const resolved = resolveGhPath((candidate) => {
+			probed.push(candidate);
+			return candidate === "/opt/homebrew/bin/gh";
+		});
+		expect(probed).toEqual(FIXED_GH_CANDIDATES);
+		expect(resolved).toBe("/opt/homebrew/bin/gh");
+		expect(resolveGhPath(() => true)).toBe("/usr/bin/gh");
+		expect(
+			resolveGhPath((candidate) => candidate === "/usr/local/bin/gh"),
+		).toBe("/usr/local/bin/gh");
+	});
+
+	it("fails closed to an absolute candidate when none exists or the probe throws", () => {
+		expect(resolveGhPath(() => false)).toBe("/usr/bin/gh");
+		expect(
+			resolveGhPath(() => {
+				throw new Error("EACCES");
+			}),
+		).toBe("/usr/bin/gh");
+		expect(GH_PATH_CANDIDATES).toEqual(FIXED_GH_CANDIDATES);
+	});
+
+	it("resolves this host's gh to one of the fixed absolute candidates", () => {
+		const resolved = resolveGhPath();
+		expect(resolved.startsWith("/")).toBe(true);
+		expect(FIXED_GH_CANDIDATES).toContain(resolved);
+	});
+});
 
 describe("notify-install-smoke-drift.mjs --dry-run (#2613)", () => {
 	it("plans a filing when a step failed", () => {
@@ -163,6 +204,35 @@ function makeStubBinDir(root: string) {
 		path.join(binDir, "package.json"),
 		JSON.stringify({ type: "commonjs" }),
 	);
+	// The CLI resolves gh from fixed absolute candidates, never PATH. Map those
+	// candidates to the stub through a preload, and put a poison gh first on
+	// PATH so a regression to a bare lookup fails loudly instead of reaching a
+	// host binary.
+	const poisonDir = path.join(root, "poison-bin");
+	fs.mkdirSync(poisonDir);
+	fs.writeFileSync(
+		path.join(poisonDir, "gh"),
+		["#!/usr/bin/env node", "process.exit(1)", ""].join("\n"),
+		{ mode: 0o755 },
+	);
+	fs.writeFileSync(
+		path.join(root, "gh-redirect-preload.mjs"),
+		[
+			`import { syncBuiltinESMExports } from "node:module";`,
+			`import childProcess from "node:child_process";`,
+			`const candidates = new Set(${JSON.stringify(FIXED_GH_CANDIDATES)});`,
+			`const stub = process.env.NOTIFY_GH_STUB;`,
+			`const original = childProcess.execFileSync;`,
+			`if (stub) {`,
+			`  childProcess.execFileSync = function (file, args, options) {`,
+			`    if (candidates.has(file)) file = stub;`,
+			`    return original.call(this, file, args, options);`,
+			`  };`,
+			`  syncBuiltinESMExports();`,
+			`}`,
+			"",
+		].join("\n"),
+	);
 	return binDir;
 }
 
@@ -198,8 +268,26 @@ function runReal(
 	env: Record<string, string>,
 	args: string[] = [],
 ) {
+	const root = path.dirname(binDir);
+	const preload = path.join(root, "gh-redirect-preload.mjs");
+	const poisonDir = path.join(root, "poison-bin");
+	const existingOptions = [process.env.NODE_OPTIONS, env.NODE_OPTIONS]
+		.filter(Boolean)
+		.join(" ");
+	const nodeOptions = [
+		`--import ${pathToFileURL(preload).href}`,
+		existingOptions,
+	]
+		.filter(Boolean)
+		.join(" ");
 	return execFileSync(process.execPath, [CLI, ...args], {
-		env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, ...env },
+		env: {
+			...process.env,
+			...env,
+			PATH: `${poisonDir}${path.delimiter}${path.dirname(process.execPath)}`,
+			NOTIFY_GH_STUB: path.join(binDir, "gh"),
+			NODE_OPTIONS: nodeOptions,
+		},
 		encoding: "utf-8",
 	});
 }
@@ -1316,9 +1404,10 @@ describe("notify-install-smoke-drift.mjs capacity cancels (#6238 remainder)", ()
 				`import { syncBuiltinESMExports } from "node:module";`,
 				`import childProcess from "node:child_process";`,
 				`const original = childProcess.execFileSync;`,
+				`const ghCandidates = new Set(${JSON.stringify(FIXED_GH_CANDIDATES)});`,
 				`childProcess.execFileSync = function (file, args, options) {`,
 				`  const annotations = Array.isArray(args) && args.some((a) => String(a).includes("/annotations"));`,
-				`  if (file === "gh" && annotations && options && typeof options.timeout === "number") {`,
+				`  if (ghCandidates.has(file) && annotations && options && typeof options.timeout === "number") {`,
 				`    appendFileSync(process.env.NOTIFY_GH_OPTIONS_LOG, JSON.stringify({ timeout: options.timeout, killSignal: options.killSignal }) + "\\n");`,
 				`    options = { ...options, timeout: 250 };`,
 				`  }`,
