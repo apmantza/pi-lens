@@ -364,9 +364,9 @@ jobs:
         continue-on-error: true
         with:
           ruby-version: '3.3'
-      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         continue-on-error: true
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         continue-on-error: true
         with:
           php-version: '8.3'
@@ -1471,7 +1471,7 @@ jobs:
         id: refresh_pr
         if: needs.tool-smoke.outputs.docs_changed == 'true' && needs.tool-smoke.outputs.census == 'success'
         continue-on-error: true
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           token: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
           branch: bot/lsp-docs-refresh
@@ -1528,7 +1528,7 @@ jobs:
         id: runner_drift_pr
         if: needs.tool-smoke.outputs.runner_drift == 'true'
         continue-on-error: true
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           branch: bot/runner-fixture-drift
@@ -1551,7 +1551,7 @@ jobs:
         id: promote_pr
         if: needs.tool-smoke.outputs.promoted == 'true'
         continue-on-error: true
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           branch: bot/lsp-idle-evict-promote

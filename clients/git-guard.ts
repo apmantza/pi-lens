@@ -1230,13 +1230,33 @@ export function resolveCommitScope(
 		contains: (target) => {
 			const owner = resolveGitCheckout(target);
 			if (!owner) return false;
-			return trees.some(
-				(tree) =>
-					pathsEqual(tree.root, owner.root) ||
-					(isUnderDir(owner.root, tree.root) &&
-						!sameCheckoutOtherRoot(tree, owner)),
-			);
+			return trees.some((tree) => containsGitCheckout(tree, owner));
 		},
+	};
+}
+
+/** The one containment rule for a resolved checkout and a committed tree. */
+function containsGitCheckout(tree: GitCheckout, owner: GitCheckout): boolean {
+	return (
+		pathsEqual(tree.root, owner.root) ||
+		(isUnderDir(owner.root, tree.root) && !sameCheckoutOtherRoot(tree, owner))
+	);
+}
+
+/**
+ * #6430: the checkout scope of `cwd` for a persisted-record resync that has no
+ * commit command to name its tree. Same containment rule as
+ * {@link resolveCommitScope}; `undefined` outside a checkout, so the caller
+ * counts every blocker (gates fail closed).
+ */
+export function checkoutInScopeAt(
+	cwd: string,
+): ((filePath: string) => boolean) | undefined {
+	const tree = resolveGitCheckout(cwd);
+	if (!tree) return undefined;
+	return (filePath) => {
+		const owner = resolveGitCheckout(resolveGuardPath(filePath, cwd));
+		return owner !== null && containsGitCheckout(tree, owner);
 	};
 }
 
@@ -2754,7 +2774,11 @@ export function retireInlineBlockerAndResyncGuard(args: {
 		args.coveredSources,
 	);
 	if (!retired) return false;
-	resyncGitGuardAfterRetire({ ...args, owner });
+	resyncGitGuardAfterRetire({
+		...args,
+		owner,
+		inCheckout: checkoutInScopeAt(args.cwd),
+	});
 	return true;
 }
 

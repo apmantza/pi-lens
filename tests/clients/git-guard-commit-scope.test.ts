@@ -20,6 +20,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { getRecentLoggedPhases } from "../../clients/latency-logger.js";
 import {
+	checkoutInScopeAt,
 	evaluateGitGuard,
 	resolveCommitScope,
 } from "../../clients/git-guard.js";
@@ -528,6 +529,27 @@ describe("#4941: resolveCommitScope reads only forms it can place in a tree", ()
 			const cwd = fs.realpathSync.native(env.tmpDir);
 			expect(scopeOf("git -C ~/r commit -m wip", cwd)).toBeUndefined();
 			expect(scopeOf("git -C ./~/r commit -m wip", cwd)).toBeDefined();
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("leaves the checkout scope undefined outside any checkout, so callers count every blocker", () => {
+		// RECURRENCE GUARDED: #6430 V5. `checkoutInScopeAt`'s no-tree branch is
+		// the fail-closed default for a resync with no commit command to name
+		// its tree: returning a permissive predicate dropped every blocker from
+		// the persisted record outside a checkout.
+		const env = setupTestEnvironment("pi-lens-4941-scope-checkout-in-scope-");
+		try {
+			const repoA = repo(env.tmpDir, "a");
+			const repoB = repo(env.tmpDir, "b");
+			const plain = path.join(fs.realpathSync.native(env.tmpDir), "plain");
+			fs.mkdirSync(plain, { recursive: true });
+			const fromA = checkoutInScopeAt(repoA);
+			expect(fromA).toBeDefined();
+			expect(fromA?.(path.join(repoA, "src", "a.ts"))).toBe(true);
+			expect(fromA?.(path.join(repoB, "src", "a.ts"))).toBe(false);
+			expect(checkoutInScopeAt(plain)).toBeUndefined();
 		} finally {
 			env.cleanup();
 		}
