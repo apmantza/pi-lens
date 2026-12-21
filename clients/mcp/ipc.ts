@@ -29,7 +29,12 @@ import type { DiagnosticBinding } from "../lsp/diagnostic-binding.js";
 import type { TsserverProjectIdentity } from "../lsp/tsserver-sync.js";
 import type { McpAnalyzeResult } from "./analyze.js";
 
-export const WARM_DIAGNOSTICS_SCHEMA_VERSION = 1;
+// v2 (#6418) adds `auxiliaryServerIds` to the diagnostics request. A v1
+// incumbent ignores the field and answers a primary-only clean as if the
+// auxiliaries were covered, so the bumped version routes either skew through
+// the existing version checks: a v1 incumbent refuses the v2 request, and a v2
+// requester refuses a v1 response.
+export const WARM_DIAGNOSTICS_SCHEMA_VERSION = 2;
 export const WARM_CODE_ACTION_LOOKUP_LIMIT = 6;
 
 /**
@@ -382,6 +387,7 @@ export interface WarmDiagnosticsRequest {
 	/**
 	 * #6418: the target file's enabled auxiliary server ids, so the incumbent's
 	 * with-auxiliary touch starts the same scanners the requester would have.
+	 * Requires schema version 2: an incumbent built before it ignores the field.
 	 */
 	auxiliaryServerIds?: string[];
 }
@@ -414,7 +420,7 @@ export interface WarmDiagnosticsResponse {
 	 * (`TouchFileResult.primaryAnswered`, read on the far side through
 	 * `touchPrimaryAnswered`). Absent from an incumbent built before the
 	 * field, whose reader falls back to `confirmation` above. An older
-	 * reader ignores it, so the schema version stays 1.
+	 * reader ignores it, so that field did not bump the schema version.
 	 */
 	primaryAnswered?: boolean;
 	/**
@@ -461,7 +467,7 @@ export interface WarmDiagnosticsResponse {
 	 * `warmAnswerBinding` (`clients/lsp/diagnostic-binding.ts`), which reads an
 	 * absent or unreadable one as `boundToCurrentDisk: false`: not current, never
 	 * current. An older reader ignores the field (nothing here validates keys), so
-	 * the schema version stays 1.
+	 * that field did not bump the schema version.
 	 */
 	binding?: DiagnosticBinding;
 }

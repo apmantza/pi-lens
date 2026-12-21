@@ -12,6 +12,7 @@ import {
 	boundUnixSocketKeepsIdentity,
 	boundUnixSocketPath,
 	diagnosticsIpcPathForCwd,
+	WARM_DIAGNOSTICS_SCHEMA_VERSION,
 } from "../../clients/mcp/ipc.js";
 import { STALE_HEARTBEAT_MS } from "../../clients/instance-reaper.js";
 import { normalizeFilePath } from "../../clients/path-utils.js";
@@ -199,6 +200,91 @@ describe("warm-attach records a missing incumbent endpoint (#3255)", () => {
 					silent as net.Server & { closeAllConnections?: () => void }
 				).closeAllConnections?.();
 				silent.close();
+			}
+		},
+	);
+});
+
+// #6418: `tryWarmAttachedDiagnostics` must pass the target's enabled auxiliary
+// ids through to the request so the incumbent starts the same scanners. The
+// request listener is the witness: dropping the sixth argument leaves the wire
+// field absent and this case fails.
+describe("warm-attach forwards auxiliary server ids to the incumbent request (#6418)", () => {
+	it.skipIf(ambientSocketNameIsShared(process.ppid))(
+		"sends the target's auxiliary server ids in the warm diagnostics request",
+		async () => {
+			const env = setupTestEnvironment("pi-lens-warm-aux-6418-");
+			const savedHome = process.env.PI_LENS_HOME;
+			const root = path.join(env.tmpDir, "ws");
+			fs.mkdirSync(root, { recursive: true });
+			const home = path.join(env.tmpDir, "home");
+			fs.mkdirSync(home, { recursive: true });
+			process.env.PI_LENS_HOME = home;
+			fs.writeFileSync(
+				path.join(home, "instances.json"),
+				JSON.stringify({
+					instances: [entry(process.ppid, root, new Date().toISOString())],
+				}),
+			);
+			_setWarmAttachForTests(root, process.ppid);
+			let seen: { auxiliaryServerIds?: string[]; version?: number } | undefined;
+			const server = net.createServer((socket) => {
+				socket.setEncoding("utf8");
+				let buffer = "";
+				socket.on("data", (chunk: string) => {
+					buffer += chunk;
+					const nl = buffer.indexOf("\n");
+					if (nl === -1) return;
+					const request = JSON.parse(buffer.slice(0, nl)) as {
+						contentHash: string;
+						auxiliaryServerIds?: string[];
+						version?: number;
+					};
+					seen = request;
+					socket.end(
+						`${JSON.stringify({
+							result: {
+								route: "diagnostics",
+								version: WARM_DIAGNOSTICS_SCHEMA_VERSION,
+								diagnostics: [],
+								contentHash: request.contentHash,
+								servedAt: Date.now(),
+								fresh: true,
+								inconclusive: false,
+								confirmation: "confirmed",
+								primaryAnswered: true,
+								binding: { boundToCurrentDisk: true },
+							},
+						})}\n`,
+					);
+				});
+			});
+			const bound = boundUnixSocketPath(
+				diagnosticsIpcPathForCwd(root, process.ppid),
+			);
+			await new Promise<void>((resolve) => server.listen(bound, resolve));
+			try {
+				const result = await tryWarmAttachedDiagnostics(
+					"app.ts",
+					"const x = 1;\n",
+					1000,
+					"per-edit",
+					["ast-grep", "typos"],
+				);
+				expect(result?.available).toBe(true);
+				expect(seen?.version).toBe(WARM_DIAGNOSTICS_SCHEMA_VERSION);
+				expect(seen?.auxiliaryServerIds).toEqual(["ast-grep", "typos"]);
+			} finally {
+				(
+					server as net.Server & { closeAllConnections?: () => void }
+				).closeAllConnections?.();
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+				if (process.platform !== "win32") fs.rmSync(bound, { force: true });
+				_resetWarmAttachForTests();
+				resetDegradationLedger();
+				if (savedHome === undefined) delete process.env.PI_LENS_HOME;
+				else process.env.PI_LENS_HOME = savedHome;
+				env.cleanup();
 			}
 		},
 	);

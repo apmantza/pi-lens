@@ -1,0 +1,9 @@
+{
+  "route": "diagnostics",
+  "version": 1,
+  "file": "/x/app.ts",
+  "cwd": "/x",
+  "content": "const x = 1;\n",
+  "contentHash": "95befdd6e691d4d89031a2a2901cc74fc6242109980b060e08ddf87829924483",
+  "deadlineAt": 1793402515668
+}

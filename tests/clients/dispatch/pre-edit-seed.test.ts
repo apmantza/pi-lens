@@ -15,6 +15,7 @@ import {
 	classifyPreExisting,
 	seedFromCapture,
 } from "../../../clients/dispatch/pre-edit-seed.js";
+import { loadDispatchIntegration } from "../../../clients/dispatch/lazy.js";
 import { captureWriterSeeds } from "../../../clients/pre-edit-capture.js";
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
 import { setupTestEnvironment } from "../../clients/test-utils.js";
@@ -161,6 +162,10 @@ describe("writer seed flag forwarding (#6418)", () => {
 	it("forwards the target file to getFlag for the capture's first flag read", async () => {
 		const env = setupTestEnvironment("pi-lens-pre-edit-flag-6418-");
 		try {
+			// Pay the cold dispatch-graph import outside the bounded capture: the
+			// first flag read then happens in the capture's opening microtask, with
+			// no wall-clock dependency on an import landing inside the 1500 ms budget.
+			await loadDispatchIntegration();
 			const file = path.join(env.tmpDir, "nested.ts");
 			fs.writeFileSync(file, "export const x = 1;\n");
 			const calls: Array<[string, string | undefined]> = [];

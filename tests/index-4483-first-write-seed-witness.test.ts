@@ -406,6 +406,17 @@ async function openSession(
 			)) ?? {}) as { block?: boolean };
 			return v.block === true;
 		},
+		async toolCall(toolName: string, input: Record<string, unknown>) {
+			return pi.emit(
+				"tool_call",
+				{
+					toolName,
+					toolCallId: `${name}-tool-${++call}`,
+					input,
+				},
+				ctx(),
+			);
+		},
 		async end(): Promise<void> {
 			await pi.emit("turn_end", {}, ctx());
 			// Cells are independent host sessions. Shut this one down so a cell
@@ -959,6 +970,68 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		await s.edit("BAD_SH", "echo a");
 		await s.end();
 	});
+});
+
+/**
+ * #6418 witness: the pi adapter's `tool_call` handler builds `getFlag` as
+ * `(name, filePath) => getLensFlag(name, filePath)`. Dropping the forwarded
+ * path there makes the pre-edit capture's flag reads resolve at the root, so a
+ * nested project's `astGrep.enabled=false` no longer retires the auxiliary for
+ * its own file. The ast-grep napi substitute logs one phase row per substitute
+ * run: the root file (default enabled) has it, the nested disabled file must
+ * not, and the nested read is the only witness that separates the two paths.
+ */
+describe("#6418 witness: the adapter's tool_call getFlag forwards the target file", () => {
+	it("resolves a nested project's auxiliary switch through the adapter getFlag", async () => {
+		const { loadDispatchIntegration } =
+			await import("../clients/dispatch/lazy.js");
+		const { loadSg } =
+			await import("../clients/dispatch/runners/ast-grep-napi.js");
+		await loadDispatchIntegration();
+		await loadSg();
+		await installLspServiceDouble({
+			supportsLSP: () => boundary.lsp.enabled,
+			hasLSP: async () => boundary.lsp.enabled,
+			touchFile: boundary.lsp.touch,
+			hasServerPublishedForFileRoot: async () => false,
+		});
+		const s = await openSession(
+			"flag-6418",
+			"flag-6418/root.html",
+			"<p>root</p>\n",
+		);
+		const dir = path.join(tmpDir, "flag-6418");
+		const pkg = path.join(dir, "pkg");
+		fs.mkdirSync(pkg, { recursive: true });
+		fs.writeFileSync(
+			path.join(pkg, ".pi-lens.json"),
+			JSON.stringify({ astGrep: { enabled: false } }),
+		);
+		const nestedFile = path.join(pkg, "nested.html");
+		fs.writeFileSync(nestedFile, "<p>nested</p>\n");
+		try {
+			const rootFile = s.target;
+			resetObservedRunnerLatency();
+			await s.toolCall("ast_grep_replace", {
+				apply: true,
+				paths: [rootFile],
+			});
+			resetObservedRunnerLatency();
+			await s.toolCall("ast_grep_replace", {
+				apply: true,
+				paths: [nestedFile],
+			});
+			expect(
+				(await rows(rootFile, "astgrep_napi_substitute_floor")).length,
+			).toBeGreaterThan(0);
+			expect(await rows(nestedFile, "astgrep_napi_substitute_floor")).toEqual(
+				[],
+			);
+		} finally {
+			await s.end();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	}, 30_000);
 });
 
 /**

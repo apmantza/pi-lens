@@ -4,13 +4,25 @@
  * the root's own file stays switched off.
  */
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import lspRunner from "../../../../clients/dispatch/runners/lsp.js";
 import { hashDiagnosticContent } from "../../../../clients/lsp/diagnostic-binding.js";
 import { loadPiLensProjectConfig } from "../../../../clients/project-lens-config.js";
 import { resolvePiLensFlag } from "../../../../clients/lens-config.js";
+import {
+	boundUnixSocketPath,
+	diagnosticsIpcPathForCwd,
+	WARM_DIAGNOSTICS_SCHEMA_VERSION,
+} from "../../../../clients/mcp/ipc.js";
+import { normalizeFilePath } from "../../../../clients/path-utils.js";
+import {
+	_resetWarmAttachForTests,
+	_setWarmAttachForTests,
+} from "../../../../clients/warm-attach.js";
 import { setupTestEnvironment } from "../../../clients/test-utils.js";
+import { ambientSocketNameIsShared } from "../../../support/socket-identity.js";
 import { makeLspServiceDouble } from "../../../support/lsp-service-double.js";
 import { installLspService } from "../../../support/lsp-service-seam.js";
 
@@ -101,4 +113,92 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 		};
 		expect(rootOptions.auxiliaryServerIds).not.toContain("ast-grep");
 	});
+
+	// #6418: the write-time runner's warm-attach call must carry the target's
+	// enabled auxiliaries, or an incumbent answers primary-only and the runner
+	// records that as covering scanners the requester asked for. The stub
+	// incumbent records the request that reaches it.
+	it.skipIf(ambientSocketNameIsShared(process.ppid))(
+		"passes the target's auxiliary ids on the warm-attach request (#6418)",
+		async () => {
+			const homeEnv = setupTestEnvironment(
+				"pi-lens-lsp-runner-warm-home-6418-",
+			);
+			const savedHome = process.env.PI_LENS_HOME;
+			process.env.PI_LENS_HOME = homeEnv.tmpDir;
+			const now = new Date().toISOString();
+			fs.writeFileSync(
+				path.join(homeEnv.tmpDir, "instances.json"),
+				JSON.stringify({
+					instances: [
+						{
+							pid: process.ppid,
+							startedAt: now,
+							projectRoot: normalizeFilePath(workspace),
+							lspChildren: [],
+							lspChildCount: 0,
+							rssBytes: 1,
+							heartbeatAt: now,
+						},
+					],
+				}),
+			);
+			_setWarmAttachForTests(workspace, process.ppid);
+			let seen: { auxiliaryServerIds?: string[] } | undefined;
+			const server = net.createServer((socket) => {
+				socket.setEncoding("utf8");
+				let buffer = "";
+				socket.on("data", (chunk: string) => {
+					buffer += chunk;
+					const nl = buffer.indexOf("\n");
+					if (nl === -1) return;
+					const request = JSON.parse(buffer.slice(0, nl)) as {
+						contentHash: string;
+						auxiliaryServerIds?: string[];
+					};
+					seen = request;
+					socket.end(
+						`${JSON.stringify({
+							result: {
+								route: "diagnostics",
+								version: WARM_DIAGNOSTICS_SCHEMA_VERSION,
+								diagnostics: [],
+								contentHash: request.contentHash,
+								servedAt: Date.now(),
+								fresh: true,
+								inconclusive: false,
+								confirmation: "confirmed",
+								primaryAnswered: true,
+								binding: { boundToCurrentDisk: true },
+							},
+						})}\n`,
+					);
+				});
+			});
+			const bound = boundUnixSocketPath(
+				diagnosticsIpcPathForCwd(workspace, process.ppid),
+			);
+			await new Promise<void>((resolve) => server.listen(bound, resolve));
+			try {
+				const nested = path.join(workspace, "pkg", "nested.ts");
+				await lspRunner.run({
+					filePath: nested,
+					cwd: workspace,
+					fileRole: "source",
+					pi: { getFlag },
+				} as never);
+				expect(seen?.auxiliaryServerIds).toContain("ast-grep");
+			} finally {
+				(
+					server as net.Server & { closeAllConnections?: () => void }
+				).closeAllConnections?.();
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+				if (process.platform !== "win32") fs.rmSync(bound, { force: true });
+				_resetWarmAttachForTests();
+				if (savedHome === undefined) delete process.env.PI_LENS_HOME;
+				else process.env.PI_LENS_HOME = savedHome;
+				homeEnv.cleanup();
+			}
+		},
+	);
 });
