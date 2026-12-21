@@ -267,10 +267,6 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 		},
 	'clients/dispatch/runners/lsp.ts#lspRunner:touchFile{clientScope: auxiliaryServerIds.length > 0 ? "with-auxiliary" : "primary", diagnostics: "document"}':
 		{ routes: ["write-time dispatch"] },
-	"clients/dispatch/runners/lsp.ts#lspRunner:touchFile": {
-		exempt:
-			"the type-position `typeof lspService.touchFile` in the local touch result annotation (#6427 C1.1): it names the method as a type, evaluates no member read, and starts no server; the runtime call beside it is registered with its selector key",
-	},
 	'clients/lsp/capabilities.ts#adaptLspService:"touchFile"': {
 		exempt: CAPABILITY_FACADE_BINDING,
 	},
@@ -467,6 +463,13 @@ function deriveSites(
 		};
 		const unclassified = (node: SgNode, member: string) =>
 			record(node, `"${member}"`);
+		// `typeof svc.touchFile` names the method in a type query; it reads no
+		// member at runtime, so only runtime member expressions are sites.
+		const inTypeQuery = (node: SgNode): boolean => {
+			for (let parent = node.parent(); parent; parent = parent.parent())
+				if (parent.kind() === "type_query") return true;
+			return false;
+		};
 		// `<declaration>:<name>` for each local bound to a site's member.
 		const aliases = new Set<string>();
 		const leaves: SgNode[] = [];
@@ -500,6 +503,7 @@ function deriveSites(
 				case "property_identifier": {
 					if (parentKind === "member_expression") {
 						if (parent?.field("object")?.kind() === "this") break;
+						if (inTypeQuery(leaf)) break;
 						const call = parent?.parent();
 						const isCallee =
 							call?.kind() === "call_expression" &&
@@ -712,6 +716,27 @@ describe("diagnostics routes are derived from code (#4403)", () => {
 				],
 				definitionsOnly: [],
 			});
+		},
+		scaledTestTimeout(60_000),
+	);
+
+	it(
+		"ignores a type-query member and keeps a bare runtime read as a site (#6427 HKz8z)",
+		() => {
+			const fixture: SourceFile = {
+				rel: "tools/type-query.ts",
+				source: [
+					"export function r(svc: any) {",
+					"\tconst same: typeof svc.touchFile = svc.touchFile;",
+					"\treturn same;",
+					"}",
+					"",
+				].join("\n"),
+			};
+			const sites = deriveSites([fixture]);
+			expect(sites.map((site) => site.key)).toEqual([
+				"tools/type-query.ts#r:touchFile",
+			]);
 		},
 		scaledTestTimeout(60_000),
 	);

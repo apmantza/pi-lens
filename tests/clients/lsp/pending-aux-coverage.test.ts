@@ -16,6 +16,7 @@ import {
 	captureAuxPublicationBacklog,
 	clearPendingAuxiliaryCoverage,
 	hasNewerLatePublication,
+	hasPendingAuxiliaryCoverage,
 	isAuxBacklogPublished,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
@@ -77,6 +78,40 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 
 		const drained = drainPendingAuxiliaryCoverage();
 		expect(drained.map((e) => e.serverId)).toEqual(["typos"]);
+	});
+
+	it("partitions has and clear by session and keeps legacy untagged marks in the empty partition (#6427 HKOGK)", () => {
+		markPendingAuxiliaryCoverage(
+			"/w/a.ts",
+			["ast-grep"],
+			1000,
+			undefined,
+			undefined,
+			undefined,
+			"auxiliary",
+			"session-x",
+		);
+		expect(
+			hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-x"),
+		).toBe(true);
+		expect(hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep")).toBe(false);
+		expect(
+			hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-y"),
+		).toBe(false);
+		clearPendingAuxiliaryCoverage("/w/a.ts", "ast-grep");
+		expect(
+			hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-x"),
+		).toBe(true);
+		clearPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-x");
+		expect(pendingAuxiliaryCoverageSize()).toBe(0);
+
+		markPendingAuxiliaryCoverage("/w/b.ts", ["ast-grep"], 1000);
+		expect(hasPendingAuxiliaryCoverage("/w/b.ts", "ast-grep")).toBe(true);
+		expect(
+			hasPendingAuxiliaryCoverage("/w/b.ts", "ast-grep", "session-x"),
+		).toBe(false);
+		clearPendingAuxiliaryCoverage("/w/b.ts", "ast-grep");
+		expect(pendingAuxiliaryCoverageSize()).toBe(0);
 	});
 
 	it("mixed-separator spellings of one file share one pair per server", () => {

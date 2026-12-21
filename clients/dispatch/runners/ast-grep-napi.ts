@@ -1426,6 +1426,7 @@ const astGrepNapiRunner: RunnerDefinition = {
 			const coveragePending = hasPendingAuxiliaryCoverage(
 				ctx.filePath,
 				"ast-grep",
+				ctx.sessionId,
 			);
 			if (coveragePending) {
 				incrementDegradationCount({
@@ -1542,7 +1543,7 @@ const astGrepNapiRunner: RunnerDefinition = {
 			// PREVIOUS revision this fresh evaluation supersedes, so dropping
 			// it is safe. Unknown pairs are a no-op.
 			recordNapiFallbackCoverage(ctx.filePath);
-			clearPendingAuxiliaryCoverage(ctx.filePath, "ast-grep");
+			clearPendingAuxiliaryCoverage(ctx.filePath, "ast-grep", ctx.sessionId);
 		}
 
 		// #2336: the substitute runs at the severity floor the server it replaces

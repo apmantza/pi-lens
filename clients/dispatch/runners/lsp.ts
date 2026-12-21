@@ -378,25 +378,101 @@ const lspRunner: RunnerDefinition = {
 					readStamp,
 					sessionId: ctx.sessionId,
 				});
-				// #6427 C1.1: a deferred warm answer already holds the primary
-				// answer for these bytes. When the local retry cannot collect
-				// (cold clients, outside-project-root, or an inconclusive empty
-				// answer over non-empty warm rows), keep that primary evidence
-				// and report the deferred auxiliaries as an unconfirmed gap; only
-				// a local retry with no warm primary rows left falls back to skip.
+				// #6427 C1.1, HKOF3, BODY-A: a deferred warm answer already holds
+				// the primary answer for these bytes. When the local retry cannot
+				// answer for the primary (cold clients, outside-project-root, an
+				// inconclusive empty answer over non-empty warm rows, or
+				// primary-unavailable with or without auxiliary rows), keep that
+				// primary evidence; a locally answered auxiliary row stays when it
+				// is current, and its server stops reading unconfirmed. When the
+				// local retry replaces the warm answer, keep the warm rows for
+				// servers that answered the warm touch but not locally, and name
+				// every server the local retry did not cover.
+				const localBinding = readBoundToCurrentDisk(localTouched);
+				const localRows =
+					localTouched !== undefined && localBinding !== false
+						? localTouched
+						: undefined;
+				const localAnswered = localTouched?.answeredServerIds ?? [];
+				const localAnsweredSet = new Set(localAnswered);
+				const localAuxAnswered = localRows?.answeredServerIds ?? [];
+				const localAuxAnsweredSet = new Set(localAuxAnswered);
+				const localAuxRows = (localRows?.diags ?? []).filter(
+					(d) =>
+						d.serverId !== undefined && localAuxAnsweredSet.has(d.serverId),
+				);
 				const retainWarm =
 					warmAnswer !== undefined &&
 					(localTouched === undefined ||
 						localTouched.skipReason === "outside-project-root" ||
 						(localTouched.inconclusive === true &&
-							localTouched.diags.length === 0 &&
-							warmAnswer.diagnostics.length > 0));
+							(localTouched.inconclusiveReason === "primary-unavailable" ||
+								(localTouched.diags.length === 0 &&
+									warmAnswer.diagnostics.length > 0))));
 				if (retainWarm && warmAnswer !== undefined) {
-					touched = warmTouch(warmAnswer);
+					const warmBase = warmTouch(warmAnswer);
+					const warmAnswered = warmBase.answeredServerIds ?? [];
+					const answered = [...new Set([...warmAnswered, ...localAuxAnswered])];
+					const answeredSet = new Set(answered);
+					const unconfirmed = [
+						...new Set([
+							...(warmBase.unconfirmedServerIds ?? []),
+							...(localRows?.unconfirmedServerIds ?? []),
+						]),
+					].filter((id) => !answeredSet.has(id));
+					touched = {
+						...warmBase,
+						diags: [
+							...warmBase.diags.filter(
+								(d) =>
+									d.serverId === undefined ||
+									!localAuxAnsweredSet.has(d.serverId),
+							),
+							...localAuxRows,
+						],
+						unconfirmedServerIds: unconfirmed,
+						answeredServerIds: answered,
+					};
 					usedWarmFallback = true;
 				} else {
 					deferredWarmServerIds = warmAnswer?.deferredServerIds ?? [];
 					touched = localTouched;
+					if (warmAnswer !== undefined && localTouched !== undefined) {
+						const warmBinding =
+							warmAnswerBinding(warmAnswer).boundToCurrentDisk;
+						const retainedWarmServers = new Set(
+							warmBinding !== false
+								? (warmAnswer.answeredServerIds ?? []).filter(
+										(id) => !localAnsweredSet.has(id),
+									)
+								: [],
+						);
+						const warmRowsRetained =
+							retainedWarmServers.size > 0
+								? warmAnswer.diagnostics.filter(
+										(d) =>
+											d.serverId !== undefined &&
+											retainedWarmServers.has(d.serverId),
+									)
+								: [];
+						const warmGapIds = [
+							...(warmAnswer.unconfirmedServerIds ?? []),
+							...(warmAnswer.deferredServerIds ?? []),
+						].filter((id) => !localAnsweredSet.has(id));
+						if (warmRowsRetained.length > 0 || warmGapIds.length > 0) {
+							touched = {
+								...localTouched,
+								diags: [...localTouched.diags, ...warmRowsRetained],
+								unconfirmedServerIds: [
+									...new Set([
+										...(localTouched.unconfirmedServerIds ?? []),
+										...warmGapIds,
+										...retainedWarmServers,
+									]),
+								],
+							};
+						}
+					}
 				}
 			}
 			usedWarmAttach = answer !== undefined || usedWarmFallback;
@@ -628,12 +704,13 @@ const lspRunner: RunnerDefinition = {
 			// #4484: a skip without a stated reason reaches no verdict
 			// (`reachedNoVerdict`), so this empty result never retires a recorded
 			// blocker.
+			const answeredSet = new Set(answeredServerIds);
 			const skipUnconfirmedServerIds = [
 				...new Set([
 					...(inconclusiveReason !== "primary-unavailable"
 						? inconclusiveServerIds
 						: []),
-					...deferredWarmServerIds,
+					...deferredWarmServerIds.filter((id) => !answeredSet.has(id)),
 				]),
 			];
 			return {

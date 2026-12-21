@@ -471,8 +471,9 @@ export function peekLatePrimaryPairsToSettle(): PendingAuxCoverageEntry[] {
 export function hasPendingAuxiliaryCoverage(
 	filePath: string,
 	serverId: string,
+	sessionId?: string,
 ): boolean {
-	return pending.has(pairKey(filePath, serverId));
+	return pending.has(pairKey(filePath, serverId, sessionId));
 }
 
 /**
@@ -482,8 +483,9 @@ export function hasPendingAuxiliaryCoverage(
 export function clearPendingAuxiliaryCoverage(
 	filePath: string,
 	serverId: string,
+	sessionId?: string,
 ): void {
-	pending.delete(pairKey(filePath, serverId));
+	pending.delete(pairKey(filePath, serverId, sessionId));
 }
 
 /**
