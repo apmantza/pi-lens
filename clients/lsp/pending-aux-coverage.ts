@@ -487,6 +487,20 @@ export function hasPendingAuxiliaryCoverage(
 }
 
 /**
+ * #6430 r7 F1: is this exact pair object still the stored entry? A clean
+ * absorb may clear the key and a producer may re-mark the same key during the
+ * settle probe await, so a saved answer has authority only while its claimed
+ * object is still stored.
+ */
+export function isStoredPendingAuxiliaryPair(
+	pair: PendingAuxCoverageEntry,
+): boolean {
+	return (
+		pending.get(pairKey(pair.filePath, pair.serverId, pair.sessionId)) === pair
+	);
+}
+
+/**
  * Remove one pair after its findings were delivered, or whenever the caller
  * knows it is resolved. Unknown pairs are a no-op.
  */
