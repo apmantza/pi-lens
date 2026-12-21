@@ -8403,9 +8403,11 @@ export class LSPService {
 		excludeServerIds?: ReadonlySet<string>,
 		/**
 		 * #6418: per-file form of {@link excludeServerIds}, for callers whose
-		 * servers' switches resolve for each tracked file. Applied before
-		 * `mergeLspDiagnostics` dedupes, so an excluded server's row can never
-		 * displace an enabled server's identical finding.
+		 * servers' switches resolve for each tracked file. An excluded server
+		 * contributes nothing for that file: no rows, timestamp, closed flag,
+		 * binding or entry. Applied before `mergeLspDiagnostics` dedupes, so an
+		 * excluded server's row can never displace an enabled server's identical
+		 * finding.
 		 */
 		excludeServerIdsForFile?: (
 			filePath: string,
@@ -8464,13 +8466,13 @@ export class LSPService {
 			if (excludeServerIds?.has(client.serverId)) continue;
 			const clientDiags = client.getAllDiagnostics();
 			for (const [filePath, entry] of clientDiags) {
-				// #6418: drop an excluded server's rows for this file before the
-				// merge below dedupes by line:character:message.
-				const attributed = excludeServerIdsForFile?.(filePath)?.has(
-					client.serverId,
-				)
-					? []
-					: attributeDiagnostics(client.serverId, entry.diags);
+				// #6418: an excluded server contributes nothing for this file: skip it
+				// before the merge keeps its rows out of the dedupe and leaves its
+				// timestamp, closed flag, binding and phantom row out of the result.
+				if (excludeServerIdsForFile?.(filePath)?.has(client.serverId)) {
+					continue;
+				}
+				const attributed = attributeDiagnostics(client.serverId, entry.diags);
 				const existing = all.get(filePath);
 				if (existing) {
 					existing.diags = mergeLspDiagnostics([
