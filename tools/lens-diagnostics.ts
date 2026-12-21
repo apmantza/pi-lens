@@ -93,6 +93,7 @@ import {
 } from "../clients/path-utils.js";
 import { getLSPService } from "../clients/lsp/capabilities.js";
 import {
+	checkoutInScopeAt,
 	resyncGitGuardAfterRetire,
 	retireInlineBlockerAndResyncGuard,
 } from "../clients/git-guard.js";
@@ -898,6 +899,7 @@ export function createLensDiagnosticsTool(
 						filePath: retired.filePath,
 						owner: retired.owner,
 						lensGuardEnabled: isLensGuardEnabled(),
+						inCheckout: checkoutInScopeAt(sessionRuntime.projectRoot || cwd),
 					});
 				}
 			}
