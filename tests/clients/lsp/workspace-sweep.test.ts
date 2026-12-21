@@ -402,7 +402,11 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 			resetWorkspaceDiagnosticsCacheSession();
 		});
 
-		function seedCache(b: string, diagnostics: LSPDiagnostic[]): void {
+		function seedCache(
+			b: string,
+			diagnostics: LSPDiagnostic[],
+			extraFiles: string[] = [],
+		): void {
 			fs.mkdirSync(path.join(tmpDir, ".pi-lens"), { recursive: true });
 			saveWorkspaceDiagnosticsCache(tmpDir, {
 				version: WORKSPACE_DIAGNOSTICS_CACHE_VERSION,
@@ -422,22 +426,32 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 				projectRoot: tmpDir,
 				generatedAt: new Date().toISOString(),
 				seq: 1,
-				files: {
-					[cacheKeyFor(b)]: {
-						path: cacheKeyFor(b),
-						mtimeMs: fs.statSync(b).mtimeMs,
-						size: fs.statSync(b).size,
-						imports: [],
-						lastSeq: 1,
-					},
-				},
+				files: Object.fromEntries(
+					[b, ...extraFiles].map((filePath) => [
+						cacheKeyFor(filePath),
+						{
+							path: cacheKeyFor(filePath),
+							mtimeMs: fs.statSync(filePath).mtimeMs,
+							size: fs.statSync(filePath).size,
+							imports: [],
+							lastSeq: 1,
+						},
+					]),
+				),
 				symbols: {},
 				reverseDeps: {},
 				cachedExports: [],
 			});
 		}
 
-		function sweepWithPrimaryPull(a: string, b: string) {
+		function sweepWithPrimaryPull(
+			a: string,
+			b: string,
+			options: {
+				touchFile?: WorkspaceSweepHost["touchFile"];
+				onGetClientForFile?: () => void;
+			} = {},
+		) {
 			const tsServer = makeSweepServer("typescript");
 			const astGrepServer = makeSweepServer("ast-grep", "auxiliary");
 			_setServersForFileForTests((filePath) => {
@@ -446,6 +460,7 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 					return [tsServer, astGrepServer];
 				return [];
 			});
+			const aContent = fs.readFileSync(a, "utf8");
 			const bContent = fs.readFileSync(b, "utf8");
 			const pullClient = Object.assign(
 				{
@@ -453,6 +468,11 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 						workspaceDiagnostics: true,
 					}),
 					requestWorkspaceDiagnostics: vi.fn(async () => [
+						{
+							filePath: a,
+							diagnostics: [],
+							contentHash: hashDiagnosticContent(aContent),
+						},
 						{
 							filePath: b,
 							diagnostics: [],
@@ -467,12 +487,17 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 				client: pullClient,
 			} as unknown as SpawnedServer;
 			const ctx = makeFakeHost({
-				getClientForFile: async () => spawned,
-				touchFile: async () => {
-					throw new Error(
-						"a primary-only pull must not fall back to touchFile",
-					);
+				getClientForFile: async () => {
+					options.onGetClientForFile?.();
+					return spawned;
 				},
+				touchFile:
+					options.touchFile ??
+					(async () => {
+						throw new Error(
+							"a primary-only pull must not fall back to touchFile",
+						);
+					}),
 			});
 			return new WorkspaceSweep(ctx.host).runWorkspaceDiagnostics(tmpDir, {
 				files: [a, b],
@@ -510,56 +535,105 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 			expect(forB[0]?.diagnostics.map((d) => d.serverId)).toEqual(["ast-grep"]);
 		});
 
-		it("clears a cached finding from the server the pull ran", async () => {
+		it("clears a cached finding from the server the pull ran and drops its stale entry", async () => {
 			const a = path.join(tmpDir, "a.ts");
 			const b = path.join(tmpDir, "b.ts");
 			fs.writeFileSync(a, "export const a = 1;\n");
 			fs.writeFileSync(b, "export const b = 2;\n");
-			seedCache(b, [
-				{
-					range: {
-						start: { line: 0, character: 0 },
-						end: { line: 0, character: 1 },
+			seedCache(
+				b,
+				[
+					{
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 1 },
+						},
+						severity: 1,
+						code: 2339,
+						source: "typescript",
+						serverId: "typescript",
+						message: "stale type error",
 					},
-					severity: 1,
-					code: 2339,
-					source: "typescript",
-					serverId: "typescript",
-					message: "stale type error",
+				],
+				[a],
+			);
+			const touched: string[] = [];
+			const options = {
+				touchFile: async (filePath: string, content: string) => {
+					touched.push(filePath);
+					return {
+						diags: [],
+						primaryAnswered: true,
+						binding: {
+							contentHash: hashDiagnosticContent(content),
+							boundToCurrentDisk: true,
+						},
+					};
 				},
-			]);
+			};
 
-			const results = await sweepWithPrimaryPull(a, b);
+			const results = await sweepWithPrimaryPull(a, b, options);
 
-			const entry =
-				loadWorkspaceDiagnosticsCache(tmpDir)?.entries[cacheKeyFor(b)];
-			expect(entry?.diagnostics).toEqual([]);
-			expect(entry?.scopeKey).toBe(buildScopeKey("primary", ["opengrep"]));
+			expect(
+				loadWorkspaceDiagnosticsCache(tmpDir)?.entries[cacheKeyFor(b)],
+			).toBeUndefined();
 			const forB = results.filter(
 				(result) => cacheKeyFor(result.filePath) === cacheKeyFor(b),
 			);
 			expect(forB).toHaveLength(1);
 			expect(forB[0]?.count).toBe(0);
+
+			touched.length = 0;
+			await sweepWithPrimaryPull(a, b, options);
+			expect(touched).toContain(b);
 		});
 
-		it("records a fully covered clean extraClean answer under the pull's primary server scope", async () => {
+		it("keeps a clean cached extraClean entry on the sweep all-scope replay without a second-sweep touch", async () => {
 			const a = path.join(tmpDir, "a.ts");
 			const b = path.join(tmpDir, "b.ts");
 			fs.writeFileSync(a, "export const a = 1;\n");
 			fs.writeFileSync(b, "export const b = 2;\n");
-			seedCache(b, []);
+			seedCache(b, [], [a]);
+			const touched: string[] = [];
+			let clientRequests = 0;
+			const options = {
+				touchFile: async (filePath: string, content: string) => {
+					touched.push(filePath);
+					return {
+						diags: [],
+						primaryAnswered: true,
+						binding: {
+							contentHash: hashDiagnosticContent(content),
+							boundToCurrentDisk: true,
+						},
+					};
+				},
+				onGetClientForFile: () => {
+					clientRequests += 1;
+				},
+			};
 
-			const results = await sweepWithPrimaryPull(a, b);
+			const results = await sweepWithPrimaryPull(a, b, options);
 
 			const entry =
 				loadWorkspaceDiagnosticsCache(tmpDir)?.entries[cacheKeyFor(b)];
-			expect(entry?.scopeKey).toBe(buildScopeKey("primary", ["opengrep"]));
-			expect(entry?.scopeKey).not.toBe(SWEEP_SCOPE);
+			expect(entry?.scopeKey).toBe(SWEEP_SCOPE);
 			const forB = results.filter(
 				(result) => cacheKeyFor(result.filePath) === cacheKeyFor(b),
 			);
 			expect(forB).toHaveLength(1);
 			expect(forB[0]?.count).toBe(0);
+
+			touched.length = 0;
+			clientRequests = 0;
+			const second = await sweepWithPrimaryPull(a, b, options);
+			expect(touched).toEqual([]);
+			expect(clientRequests).toBe(0);
+			const secondForB = second.filter(
+				(result) => cacheKeyFor(result.filePath) === cacheKeyFor(b),
+			);
+			expect(secondForB).toHaveLength(1);
+			expect(secondForB[0]?.count).toBe(0);
 		});
 	});
 });
