@@ -267,6 +267,10 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 		},
 	'clients/dispatch/runners/lsp.ts#lspRunner:touchFile{clientScope: auxiliaryServerIds.length > 0 ? "with-auxiliary" : "primary", diagnostics: "document"}':
 		{ routes: ["write-time dispatch"] },
+	"clients/dispatch/runners/lsp.ts#lspRunner:touchFile": {
+		exempt:
+			"the type-position `typeof lspService.touchFile` in the local touch result annotation (#6427 C1.1): it names the method as a type, evaluates no member read, and starts no server; the runtime call beside it is registered with its selector key",
+	},
 	'clients/lsp/capabilities.ts#adaptLspService:"touchFile"': {
 		exempt: CAPABILITY_FACADE_BINDING,
 	},
