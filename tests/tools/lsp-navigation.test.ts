@@ -1625,13 +1625,29 @@ describe("lsp_navigation tool", () => {
 			.fn()
 			.mockResolvedValue({ mode: "pull" });
 		service.getAllDiagnostics = vi.fn(
-			async (excludeServerIds?: ReadonlySet<string>) =>
-				excludeServerIds?.has("ast-grep")
-					? new Map()
-					: new Map([
-							[nestedFile, { diags: [row("nested ast-grep")], ts: Date.now() }],
-							[rootFile, { diags: [row("root ast-grep")], ts: Date.now() }],
-						]),
+			async (
+				_excludeServerIds?: ReadonlySet<string>,
+				excludeServerIdsForFile?: (
+					filePath: string,
+				) => ReadonlySet<string> | undefined,
+			) => {
+				const rows = new Map<
+					string,
+					{ diags: ReturnType<typeof row>[]; ts: number }
+				>();
+				for (const [file, message] of [
+					[nestedFile, "nested ast-grep"],
+					[rootFile, "root ast-grep"],
+				] as const) {
+					rows.set(file, {
+						diags: excludeServerIdsForFile?.(file)?.has("ast-grep")
+							? []
+							: [row(message)],
+						ts: Date.now(),
+					});
+				}
+				return rows;
+			},
 		);
 		const { loadPiLensProjectConfig } =
 			await import("../../clients/project-lens-config.js");
@@ -1707,13 +1723,26 @@ describe("lsp_navigation tool", () => {
 			.fn()
 			.mockResolvedValue({ mode: "pull" });
 		service.getAllDiagnostics = vi.fn(
-			async (excludeServerIds?: ReadonlySet<string>) =>
-				excludeServerIds?.has("ast-grep")
-					? new Map()
-					: new Map([
-							[nestedFile, { diags: [row()], ts: Date.now() }],
-							[rootFile, { diags: [row()], ts: Date.now() }],
-						]),
+			async (
+				_excludeServerIds?: ReadonlySet<string>,
+				excludeServerIdsForFile?: (
+					filePath: string,
+				) => ReadonlySet<string> | undefined,
+			) => {
+				const rows = new Map<
+					string,
+					{ diags: ReturnType<typeof row>[]; ts: number }
+				>();
+				for (const file of [nestedFile, rootFile]) {
+					rows.set(file, {
+						diags: excludeServerIdsForFile?.(file)?.has("ast-grep")
+							? []
+							: [row()],
+						ts: Date.now(),
+					});
+				}
+				return rows;
+			},
 		);
 		const { loadPiLensProjectConfig } =
 			await import("../../clients/project-lens-config.js");

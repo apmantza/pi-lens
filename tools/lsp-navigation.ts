@@ -38,10 +38,7 @@ import {
 	captureRenameExpectedContent,
 	summarizeWorkspaceEdit,
 } from "../clients/lsp/edits.js";
-import {
-	configDisabledAuxiliaryLspServerIds,
-	dropExcludedServers,
-} from "../clients/dispatch/auxiliary-lsp.js";
+import { configDisabledAuxiliaryLspServerIds } from "../clients/dispatch/auxiliary-lsp.js";
 import { NO_SERVER_REASON } from "../clients/dispatch/types.js";
 import { readFileContent } from "../clients/dispatch/runners/utils.js";
 import {
@@ -1534,9 +1531,17 @@ export function createLspNavigationTool(
 				}
 
 				// #4323/#6418: the snapshot starts no server, but an auxiliary turned
-				// off for a tracked file may still be running; each file filters its
-				// own rows below through the auxiliary owner.
-				const allDiagnostics = await lspService.getAllDiagnostics();
+				// off for a tracked file may still be running; resolve each tracked
+				// file's exclusions through the auxiliary owner before the service
+				// merges, so an excluded row cannot win the merge's dedupe.
+				const allDiagnostics = await lspService.getAllDiagnostics(
+					undefined,
+					(trackedFile) =>
+						configDisabledAuxiliaryLspServerIds(
+							(name, path) => getFlag(name, ctx.cwd, path),
+							trackedFile,
+						),
+				);
 				// #1634: a tracked snapshot replays what each client last published,
 				// so every row passes the same finding policy as the path read and
 				// carries its age: nothing here re-checks the file.
@@ -1569,19 +1574,11 @@ export function createLspNavigationTool(
 				> = [];
 				const result = Array.from(allDiagnostics.entries()).map(
 					([trackedFile, { diags, ts, closed }]) => {
-						const excludedServerIds = configDisabledAuxiliaryLspServerIds(
-							(name, path) => getFlag(name, ctx.cwd, path),
-							trackedFile,
-						);
-						const fileDiags = dropExcludedServers(
-							{ diagnostics: diags },
-							excludedServerIds,
-						).diagnostics;
-						let kept = fileDiags;
-						if (fileDiags.length > 0) {
+						let kept = diags;
+						if (diags.length > 0) {
 							const policy = applyProbeFindingPolicy(
 								trackedFile,
-								fileDiags,
+								diags,
 								policyCwd,
 								readFileContent(trackedFile),
 								"all",

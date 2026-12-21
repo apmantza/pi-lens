@@ -10,7 +10,13 @@
  * so we can exercise the real getAllDiagnostics without spawning a server.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -19,17 +25,28 @@ import {
 	createLSPClient,
 	type LSPDiagnostic,
 } from "../../../clients/lsp/client.js";
-import { LSPService } from "../../../clients/lsp/index.js";
+import { LSPService, resetLSPService } from "../../../clients/lsp/index.js";
+import { loadPiLensProjectConfig } from "../../../clients/project-lens-config.js";
+import { resolvePiLensFlag } from "../../../clients/lens-config.js";
+import { createLspNavigationTool } from "../../../tools/lsp-navigation.js";
+import { installLspService } from "../../support/lsp-service-seam.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { waitFor } from "../interleaving-kit.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 
 type Entry = { diags: LSPDiagnostic[]; ts: number };
 
-function makeFakeClient(initial: Map<string, Entry>) {
+function makeFakeClient(initial: Map<string, Entry>, serverId = "fake") {
 	const store = new Map(initial);
 	return {
 		store,
+		serverId,
+		isAlive: () => true,
+		getWorkspaceDiagnosticsSupport: () => ({
+			advertised: false,
+			mode: "pull-only" as const,
+			diagnosticProviderKind: "none" as const,
+		}),
 		getTrackedDiagnosticPaths: () => [...store.keys()],
 		pruneDiagnostics: (
 			predicate: (
@@ -102,6 +119,86 @@ describe("LSPService.getAllDiagnostics prune (#197 async existence)", () => {
 		await svc.getAllDiagnostics();
 
 		expect(fake.store.has(existingPath)).toBe(false);
+	});
+});
+
+describe("LSPService.getAllDiagnostics per-file exclusion before merge (#6418)", () => {
+	it("keeps an enabled primary finding identical to a disabled auxiliary row", async () => {
+		const workspacePath = join(dir, "c71");
+		mkdirSync(workspacePath, { recursive: true });
+		const workspace = realpathSync(workspacePath);
+		const file = join(workspace, "app.ts");
+		writeFileSync(
+			join(workspace, ".pi-lens.json"),
+			JSON.stringify({ astGrep: { enabled: false } }),
+		);
+		writeFileSync(file, "export const x = 1;\n");
+		const now = Date.now();
+		const diag = (source: string, serverId: string): LSPDiagnostic => ({
+			severity: 1,
+			message: "same finding emitted by both servers",
+			source,
+			serverId,
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 1 },
+			},
+		});
+		const svc = new LSPService();
+		const serviceState = (
+			svc as unknown as { state: { clients: Map<string, unknown> } }
+		).state;
+		// Production ordering: the retained disabled auxiliary client comes first.
+		serviceState.clients.set(
+			`ast-grep:${workspace}`,
+			makeFakeClient(
+				new Map([[file, { diags: [diag("ast-grep", "ast-grep")], ts: now }]]),
+				"ast-grep",
+			),
+		);
+		serviceState.clients.set(
+			`typescript:${workspace}`,
+			makeFakeClient(
+				new Map([
+					[file, { diags: [diag("typescript", "typescript")], ts: now }],
+				]),
+				"typescript",
+			),
+		);
+		installLspService(svc);
+		try {
+			const projectConfig = loadPiLensProjectConfig(workspace);
+			const tool = createLspNavigationTool((name, cwd, filePath) =>
+				resolvePiLensFlag(
+					name,
+					undefined,
+					undefined,
+					projectConfig,
+					filePath ?? cwd,
+					workspace,
+				),
+			);
+			const result = await tool.execute(
+				"probe-c71",
+				{ operation: "workspaceDiagnostics", view: "json" },
+				new AbortController().signal,
+				null,
+				{ cwd: workspace },
+			);
+			const envelope = JSON.parse(String(result.content?.[0]?.text)) as {
+				result?: Array<{
+					filePath: string;
+					diagnostics: Array<{ serverId?: string }>;
+				}>;
+			};
+			const row = (envelope.result ?? []).find(
+				(entry) => entry.filePath === file,
+			);
+			expect(row?.diagnostics).toHaveLength(1);
+			expect(row?.diagnostics[0]?.serverId).toBe("typescript");
+		} finally {
+			resetLSPService();
+		}
 	});
 });
 
