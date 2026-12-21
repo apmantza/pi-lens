@@ -79,6 +79,8 @@ function runDriver(
 		PI_LENS_HOME: dirs.home,
 		PILENS_DATA_DIR: path.join(dirs.home, "data"),
 		TMPDIR: dirs.tmp,
+		TEMP: dirs.tmp,
+		TMP: dirs.tmp,
 		CONFORMANCE_TEST_SENTINEL: options.sentinel ?? "",
 		GITHUB_STEP_SUMMARY: options.summary ?? "",
 	});
@@ -95,12 +97,18 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 	it("omits setup exception text, previous-read errors and summary-write errors", () => {
 		const dirs = workspace();
 		const sentinel = "EXCEPTION_SENTINEL_SETUP_6424";
-		const fakeDotnet = path.join(dirs.bin, "dotnet");
-		fs.writeFileSync(
-			fakeDotnet,
-			`#!/bin/sh\necho "${sentinel}" >&2\nexit 1\n`,
-			{ mode: 0o755 },
-		);
+		if (process.platform === "win32") {
+			fs.writeFileSync(
+				path.join(dirs.bin, "dotnet.cmd"),
+				`@echo off\r\necho ${sentinel} 1>&2\r\nexit /b 1\r\n`,
+			);
+		} else {
+			fs.writeFileSync(
+				path.join(dirs.bin, "dotnet"),
+				`#!/bin/sh\necho "${sentinel}" >&2\nexit 1\n`,
+				{ mode: 0o755 },
+			);
+		}
 		const previousDir = path.join(dirs.root, "previous");
 		fs.mkdirSync(previousDir, { recursive: true });
 		fs.writeFileSync(
@@ -150,12 +158,18 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 	it("drops a server error message from JSONL, matrix, stdout and stderr", () => {
 		const dirs = workspace();
 		const sentinel = "SERVER_TEXT_SENTINEL_6424";
-		const shim = path.join(dirs.bin, "ocamllsp");
-		fs.writeFileSync(
-			shim,
-			`#!/bin/sh\nexec "${process.execPath}" "${SERVER}"\n`,
-			{ mode: 0o755 },
-		);
+		if (process.platform === "win32") {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp.cmd"),
+				`@echo off\r\n"${process.execPath}" "${SERVER}" %*\r\n`,
+			);
+		} else {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp"),
+				`#!/bin/sh\nexec "${process.execPath}" "${SERVER}"\n`,
+				{ mode: 0o755 },
+			);
+		}
 		const summary = path.join(dirs.root, "step-summary.md");
 		const result = runDriver(
 			dirs,
@@ -208,6 +222,81 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 		]) {
 			expect(text, "retained artifact leaks server text").not.toContain(
 				sentinel,
+			);
+		}
+	});
+
+	it("records the probe-rejected fixed literal with no exception text", () => {
+		const dirs = workspace();
+		const dieServer = path.join(dirs.root, "die-after-initialize.mjs");
+		fs.writeFileSync(
+			dieServer,
+			[
+				"const send = (m) => {",
+				"  const j = JSON.stringify(m);",
+				'  process.stdout.write("Content-Length: " + Buffer.byteLength(j, "utf8") + "\\r\\n\\r\\n" + j);',
+				"};",
+				"let buf = Buffer.alloc(0);",
+				'process.stdin.on("data", (chunk) => {',
+				"  buf = Buffer.concat([buf, chunk]);",
+				"  for (;;) {",
+				'    const end = buf.indexOf("\\r\\n\\r\\n");',
+				"    if (end === -1) return;",
+				'    const header = buf.subarray(0, end).toString("utf8");',
+				"    const length = Number(/Content-Length:\\s*(\\d+)/i.exec(header)?.[1] ?? 0);",
+				"    const start = end + 4;",
+				"    if (buf.length < start + length) return;",
+				'    const msg = JSON.parse(buf.subarray(start, start + length).toString("utf8"));',
+				"    buf = buf.subarray(start + length);",
+				'    if (msg.method === "initialize") {',
+				'      send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: { textDocumentSync: 1 }, serverInfo: { name: "die-after-init", version: "1.0.0" } } });',
+				"      setTimeout(() => process.exit(0), 50);",
+				"      return;",
+				"    }",
+				"  }",
+				"});",
+			].join("\n"),
+		);
+		if (process.platform === "win32") {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp.cmd"),
+				`@echo off\r\n"${process.execPath}" "${dieServer}" %*\r\n`,
+			);
+		} else {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp"),
+				`#!/bin/sh\nexec "${process.execPath}" "${dieServer}"\n`,
+				{ mode: 0o755 },
+			);
+		}
+		const result = runDriver(dirs, [
+			"ocaml",
+			"--out-dir",
+			dirs.out,
+			"--budget-seconds",
+			"30",
+			"--per-server-seconds",
+			"25",
+			"--wait-ms",
+			"500",
+			"--drain-ms",
+			"0",
+		]);
+		expect(result.error).toBeUndefined();
+		const matrixText = fs.readFileSync(
+			path.join(dirs.out, "lsp-conformance-matrix.json"),
+			"utf8",
+		);
+		const matrix = JSON.parse(matrixText);
+		expect(matrix.schema).toBe(22);
+		expect(matrix.servers.ocaml.status).toBe("crash");
+		expect(matrix.servers.ocaml.detail).toBe("probe rejected");
+		for (const text of [matrixText, result.stdout, result.stderr]) {
+			expect(text, "retained artifact leaks exception text").not.toContain(
+				"Connection is disposed",
+			);
+			expect(text, "retained artifact leaks exception text").not.toContain(
+				"error:",
 			);
 		}
 	});
