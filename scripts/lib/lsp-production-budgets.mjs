@@ -423,6 +423,26 @@ export const LSP_BUDGET_KNOWN_RED = {
 		verdict: "lost-path",
 		issue: "#6175 cmake turn-end loses the seeded finding at the same deadline",
 	},
+	// #6423: elixir-ls publishes its early empty set for the edited version,
+	// then the finding ~1.9 s later (run 50619295900 `no-save=1@1855ms`; run
+	// 50739527308 `no-save=1@1900ms`), past the 1500 ms budget. Runs
+	// 50619295900 and 50671759412 lost all three paths while warm-clean passed;
+	// #6426's hold made warm-clean unconfirmed too and still lost them, so it
+	// was reverted and the remaining cells are recorded under #6175.
+	"elixir-ls|edit": {
+		verdict: "lost-path",
+		issue: "#6175 elixir-ls edit loses the seeded finding at the same deadline",
+	},
+	"elixir-ls|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6175 elixir-ls sweep loses the seeded finding at the same deadline",
+	},
+	"elixir-ls|turn-end": {
+		verdict: "lost-path",
+		issue:
+			"#6175 elixir-ls turn-end loses the seeded finding at the same deadline",
+	},
 	// Run 49412838944 triage (round 5): plain rust-analyzer loses the seeded
 	// finding exactly as the cargo-check row does — its edit answer is
 	// instant/lost at the same #6094 shape, so it joins rust-borrow here.
