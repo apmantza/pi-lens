@@ -82,9 +82,9 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/runtime-turn.ts",
 		why: "the turn-end drain takes the whole store before its probe awaits",
 	},
-	claimPendingAuxiliaryCoverageAtSettle: {
+	withPendingPairClaimsAtSettle: {
 		file: "clients/late-answer-drain.ts",
-		why: "settlement claims its in-place pairs in flight (auxiliary plus its own primary pairs)",
+		why: "settlement claims its in-place pairs and owns one finally that releases this call's claims on every exit",
 	},
 	consumeSettledPendingPair: {
 		file: "clients/late-answer-drain.ts",
@@ -93,10 +93,6 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 	keepSettledPrimaryPair: {
 		file: "clients/late-answer-drain.ts",
 		why: "settlement hand-off keeps a blocker answer's primary pair watermarked without spending the re-arm budget",
-	},
-	releasePendingPairClaims: {
-		file: "clients/late-answer-drain.ts",
-		why: "settlement's stale-scope exit clears in-flight marks without writing the store",
 	},
 	releaseClaimedSettledPairs: {
 		file: "clients/late-answer-drain.ts",
@@ -145,6 +141,7 @@ const READ: ReadonlySet<string> = new Set([
 	"isPendingAuxiliaryPastRearmTtl",
 	"napiFallbackCoveredSince",
 	"peekLatePrimaryPairsToSettle",
+	"pendingAuxiliaryCoverageClaimCountForTests",
 	"pendingAuxiliaryCoverageSize",
 	"readLateAuxRearmTtlMs",
 ]);

@@ -633,23 +633,33 @@ export function settleDrainedPendingPair(
 }
 
 /**
- * #6430: clear the in-flight mark from pairs a settle drain no longer holds.
- * The pair stays in the store verbatim; a newer producer mark at the same key
- * was never marked in flight and is untouched. This is the stale-scope exit,
- * which writes nothing into the store.
+ * #6430: clear the in-flight mark from this call's claimed pairs. The pair
+ * stays in the store verbatim; a newer producer mark at the same key was
+ * never marked in flight and is untouched. Called once by
+ * {@link withPendingPairClaimsAtSettle}'s finally, so every exit releases the
+ * same set idempotently.
  */
-export function releasePendingPairClaims(
+function releasePendingPairClaims(
 	pairs: readonly PendingAuxCoverageEntry[],
 ): void {
 	for (const pair of pairs) claimedPairs.delete(pair);
+}
+
+/** Run one settle call's claim lifecycle; the finally releases this call's claims on every exit. */
+export function withPendingPairClaimsAtSettle<T>(
+	sessionId: string | undefined,
+	run: (claimed: readonly PendingAuxCoverageEntry[]) => Promise<T>,
+): Promise<T> {
+	const claimed = claimPendingAuxiliaryCoverageAtSettle(sessionId);
+	return run(claimed).finally(() => releasePendingPairClaims(claimed));
 }
 
 /**
  * #6430: apply the settle exit's store order to claimed pairs. Primary pairs
  * stay verbatim (no re-arm budget, no TTL/ceiling check; DESIGN_6094 §3.2)
  * while auxiliary pairs keep #6420's post-drain order through
- * {@link settleDrainedPendingPair}, including retiring a spent pair. Clears
- * every pair's in-flight mark. Returns how many pairs the store still holds.
+ * {@link settleDrainedPendingPair}, including retiring a spent pair. Returns
+ * how many pairs the store still holds.
  */
 export function releaseClaimedSettledPairs(
 	pairs: readonly PendingAuxCoverageEntry[],
@@ -658,7 +668,6 @@ export function releaseClaimedSettledPairs(
 	let restored = 0;
 	let restoredPrimary = 0;
 	for (const pair of pairs) {
-		claimedPairs.delete(pair);
 		if (pair.role === "primary") {
 			if (
 				pending.get(pairKey(pair.filePath, pair.serverId, pair.sessionId)) ===
@@ -692,7 +701,6 @@ export function releaseClaimedSettledPairs(
 export function consumeSettledPendingPair(
 	pair: PendingAuxCoverageEntry,
 ): boolean {
-	claimedPairs.delete(pair);
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	if (pending.get(key) !== pair) return false;
 	return pending.delete(key);
@@ -709,7 +717,6 @@ export function keepSettledPrimaryPair(
 	pair: PendingAuxCoverageEntry,
 	deliveredBlockerAtMs: number,
 ): boolean {
-	claimedPairs.delete(pair);
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	if (pending.get(key) !== pair) return false;
 	storeEntry(key, { ...pair, deliveredAnswerAtMs: deliveredBlockerAtMs });
@@ -740,7 +747,7 @@ export function drainPendingAuxiliaryCoverage(): PendingAuxCoverageEntry[] {
  * pair stays for its owner. Nothing leaves the store here: the hand-off
  * consumes a pair only after its part reaches the host or it settles clean.
  */
-export function claimPendingAuxiliaryCoverageAtSettle(
+function claimPendingAuxiliaryCoverageAtSettle(
 	sessionId?: string,
 ): PendingAuxCoverageEntry[] {
 	const claimed = [...pending.values()].filter(
@@ -757,6 +764,11 @@ export function claimPendingAuxiliaryCoverageAtSettle(
 /** Current pending pair count for bounded reconciliation telemetry. */
 export function pendingAuxiliaryCoverageSize(): number {
 	return pending.size;
+}
+
+/** Test seam: how many pairs one live settle call currently holds in flight. */
+export function pendingAuxiliaryCoverageClaimCountForTests(): number {
+	return claimedPairs.size;
 }
 
 /**

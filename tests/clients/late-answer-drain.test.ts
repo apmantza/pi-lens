@@ -14,13 +14,19 @@ import {
 	peekLatePrimaryPairsToSettle,
 	drainPendingAuxiliaryCoverage,
 	hasPendingAuxiliaryCoverage,
+	pendingAuxiliaryCoverageClaimCountForTests,
 	MAX_LATE_AUX_REARMS,
 } from "../../clients/lsp/pending-aux-coverage.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { CacheManager } from "../../clients/cache-manager.js";
-import { absorbLatePrimaryBlockers } from "../../clients/deferred-runner-blockers.js";
+import {
+	absorbLatePrimaryBlockers,
+	recordLatePrimaryBlockers,
+} from "../../clients/deferred-runner-blockers.js";
+import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
 import {
 	evaluateGitGuard,
+	resolveCommitScope,
 	syncGitGuardRecord,
 } from "../../clients/git-guard.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
@@ -1425,5 +1431,361 @@ describe("settlement late-answer drain", () => {
 		const remaining = peekLatePrimaryPairsToSettle();
 		expect(remaining).toHaveLength(1);
 		expect(remaining[0]?.markedAtMs).toBe(newMarkedAt);
+	});
+
+	it("releases its claim when the LSP service factory throws so a later drain sees the pair", async () => {
+		const args = fixture();
+		const markedAt = Date.now() - 2000;
+		await installLspServiceDouble(null);
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			markedAt,
+			undefined,
+			args.sessionId,
+		);
+		await expect(collectSettledLateAnswers(args)).rejects.toThrow(
+			"no LSP service installed",
+		);
+		expect(
+			drainPendingAuxiliaryCoverage().map((pair) => pair.serverId),
+		).toEqual(["rust-analyzer"]);
+	});
+
+	it("releases its claim when the scope retires after the probe so a later drain sees the pair", async () => {
+		const args = fixture();
+		let current = true;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				current = false;
+				return new Map([
+					["opengrep", { diags: [], answerRecoveryOwed: false }],
+				]);
+			},
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		expect(
+			await collectSettledLateAnswers({ ...args, isCurrent: () => current }),
+		).toBeUndefined();
+		expect(
+			drainPendingAuxiliaryCoverage().map((pair) => pair.serverId),
+		).toEqual(["opengrep"]);
+	});
+
+	it("releases its claim when the scope retires during the poll sleep so a later drain sees the pair", async () => {
+		const args = fixture();
+		vi.useFakeTimers();
+		const controller = new AbortController();
+		let current = true;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["opengrep", { diags: [], answerRecoveryOwed: false }]]),
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		const result = collectSettledLateAnswers({
+			...args,
+			signal: controller.signal,
+			isCurrent: () => current,
+		});
+		await vi.advanceTimersByTimeAsync(1);
+		current = false;
+		controller.abort();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(await result).toBeUndefined();
+		expect(
+			drainPendingAuxiliaryCoverage().map((pair) => pair.serverId),
+		).toEqual(["opengrep"]);
+	});
+
+	it("releases its claim when the scope retires after the loop so a later drain sees the pair", async () => {
+		const args = fixture();
+		vi.useFakeTimers();
+		const started = Date.now();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["opengrep", { diags: [], answerRecoveryOwed: false }]]),
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		const result = collectSettledLateAnswers({
+			...args,
+			isCurrent: () => Date.now() < started + LATE_AUX_SETTLE_BOUND_MS,
+		});
+		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+		expect(await result).toBeUndefined();
+		expect(
+			drainPendingAuxiliaryCoverage().map((pair) => pair.serverId),
+		).toEqual(["opengrep"]);
+	});
+
+	it("unclaims a kept primary pair so turn-end drain still sees it", async () => {
+		const args = fixture();
+		const markedAt = Date.now() - 2000;
+		const t1 = markedAt + 1000;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"rust-analyzer",
+						{
+							diags: [rustDiag("borrow of moved value")],
+							publishedAt: t1,
+							answerRecoveryOwed: false,
+						},
+					],
+				]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			markedAt,
+			undefined,
+			args.sessionId,
+		);
+		expect(await collectSettledLateAnswers(args)).toContain(
+			"borrow of moved value",
+		);
+		const drained = drainPendingAuxiliaryCoverage();
+		expect(drained.map((pair) => pair.serverId)).toEqual(["rust-analyzer"]);
+		expect(drained[0]?.deliveredAnswerAtMs).toBe(t1);
+	});
+
+	it("consumes a clean-settled primary pair so no later settle probes it", async () => {
+		const args = fixture();
+		const markedAt = Date.now() - 2000;
+		const t1 = markedAt + 1000;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"rust-analyzer",
+						{
+							diags: [],
+							publishedAt: t1,
+							answerRecoveryOwed: false,
+						},
+					],
+				]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			markedAt,
+			undefined,
+			args.sessionId,
+		);
+		expect(await collectSettledLateAnswers(args)).toBeUndefined();
+		expect(drainPendingAuxiliaryCoverage()).toEqual([]);
+		const probe = vi.fn(async () => new Map());
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: probe,
+		});
+		expect(await collectSettledLateAnswers(args)).toBeUndefined();
+		expect(probe).not.toHaveBeenCalled();
+	});
+
+	it("clears an in-flight claim at session reset so a new mark and settle see the new pair", async () => {
+		const args = fixture();
+		const markedAt = Date.now() - 2000;
+		let releaseGate: (() => void) | undefined;
+		const gate = new Promise<void>((resolve) => {
+			releaseGate = resolve;
+		});
+		let enteredResolve: (() => void) | undefined;
+		const entered = new Promise<void>((resolve) => {
+			enteredResolve = resolve;
+		});
+		let calls = 0;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				calls += 1;
+				if (calls === 1) {
+					enteredResolve?.();
+					await gate;
+					return new Map([
+						[
+							"rust-analyzer",
+							{
+								diags: [rustDiag("old blocker")],
+								publishedAt: markedAt + 1000,
+								answerRecoveryOwed: false,
+							},
+						],
+					]);
+				}
+				return new Map([
+					[
+						"rust-analyzer",
+						{
+							diags: [rustDiag("new warning", 2)],
+							publishedAt: Date.now(),
+							answerRecoveryOwed: false,
+						},
+					],
+				]);
+			},
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			markedAt,
+			undefined,
+			"sess-old",
+		);
+		let current = true;
+		const oldSettle = collectSettledLateAnswers({
+			...args,
+			sessionId: "sess-old",
+			isCurrent: () => current,
+		});
+		await entered;
+		expect(pendingAuxiliaryCoverageClaimCountForTests()).toBe(1);
+		resetPendingAuxiliaryCoverage();
+		expect(pendingAuxiliaryCoverageClaimCountForTests()).toBe(0);
+		expect(peekLatePrimaryPairsToSettle()).toEqual([]);
+		current = false;
+		const newMarkedAt = Date.now() - 1000;
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			newMarkedAt,
+			undefined,
+			"sess-new",
+		);
+		const newResult = await collectSettledLateAnswers({
+			...args,
+			sessionId: "sess-new",
+		});
+		releaseGate?.();
+		expect(await oldSettle).toBeUndefined();
+		expect(newResult).toContain("new warning");
+		expect(peekLatePrimaryPairsToSettle()).toEqual([]);
+		expect(pendingAuxiliaryCoverageClaimCountForTests()).toBe(0);
+	});
+
+	it("does not persist another checkout's blocker when a settle resync retires a primary blocker", async () => {
+		const base = fixture();
+		const mainDir = path.join(base.cwd, "main");
+		const otherDir = path.join(base.cwd, "other-checkout");
+		for (const dir of [mainDir, otherDir]) {
+			fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+			fs.writeFileSync(
+				path.join(dir, ".git", "HEAD"),
+				"ref: refs/heads/main\n",
+			);
+		}
+		const fileA = path.join(mainDir, "code.ts");
+		const fileC = path.join(otherDir, "foreign.ts");
+		for (const file of [fileA, fileC]) {
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(file, "export const value = 1;\n");
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+		}
+		const args = { ...base, cwd: mainDir, lensGuardEnabled: true };
+		const sessionId = "sess-cross-checkout";
+		const markedAt = Date.now() - 2000;
+		const t1 = markedAt + 1000;
+		const t2 = t1 + 1000;
+		const lspDiag = (message: string) => ({
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 4 },
+			},
+			message,
+			severity: 1 as const,
+			code: "E0382",
+			source: "rustc",
+		});
+		const answer = (
+			diags: Array<ReturnType<typeof lspDiag>>,
+			publishedAt: number,
+		) =>
+			new Map([
+				["rust-analyzer", { diags, publishedAt, answerRecoveryOwed: false }],
+			]);
+		recordLatePrimaryBlockers(
+			args.runtime,
+			fileA,
+			"rust-analyzer",
+			convertLspDiagnostics([lspDiag("blocker A in main")], fileA),
+			markedAt,
+			fs.readFileSync(fileA),
+			sessionId,
+		);
+		recordLatePrimaryBlockers(
+			args.runtime,
+			fileC,
+			"rust-analyzer",
+			convertLspDiagnostics([lspDiag("blocker C in other checkout")], fileC),
+			markedAt,
+			fs.readFileSync(fileC),
+			sessionId,
+		);
+		const scope = resolveCommitScope(
+			"bash",
+			{ command: "git commit -m x" },
+			mainDir,
+		);
+		expect(scope).toBeDefined();
+		const inMain = (target: string) =>
+			scope!.contains(path.resolve(mainDir, target));
+		syncGitGuardRecord(
+			args.runtime,
+			args.cacheManager,
+			mainDir,
+			undefined,
+			"session",
+			false,
+			sessionId,
+			inMain,
+		);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				answer([lspDiag("blocker A in main")], t1),
+		});
+		markPendingLatePrimaryCoverage(
+			fileA,
+			["rust-analyzer"],
+			markedAt,
+			undefined,
+			sessionId,
+		);
+		await collectSettledLateAnswers({ ...args, sessionId });
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => answer([], t2),
+		});
+		await collectSettledLateAnswers({ ...args, sessionId });
+		expect(
+			args.runtime.blockers.getInlineBlockerDiagnostics(fileA)?.length ?? 0,
+		).toBe(0);
+		expect(
+			args.runtime.blockers.getInlineBlockerDiagnostics(fileC)?.length ?? 0,
+		).toBe(1);
+		expect(
+			evaluateGitGuard(
+				args.runtime,
+				args.cacheManager,
+				mainDir,
+				"pi",
+				sessionId,
+				{
+					toolName: "bash",
+					input: { command: "git commit -m x" },
+				},
+			).block,
+		).toBe(false);
+		expect(
+			evaluateGitGuard(
+				args.runtime,
+				args.cacheManager,
+				otherDir,
+				"pi",
+				sessionId,
+				{
+					toolName: "bash",
+					input: { command: "git commit -m x" },
+				},
+			).block,
+		).toBe(true);
 	});
 });
