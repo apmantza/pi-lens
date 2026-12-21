@@ -93,7 +93,8 @@ describe("TypeScript strictness spike ratchets", () => {
 			runCheck("tsconfig.strict-optional.json", ROOT),
 		];
 		for (const result of results) {
-			expect(result.exitCode).toBe(1);
+			// TypeScript 7.1 reports diagnostics with exit code 2 (7.0 used 1).
+			expect(result.exitCode).toBeGreaterThan(0);
 			expect(result.total).toBeGreaterThan(0);
 			expect(compare(result, baseline[result.config])).toEqual([]);
 		}

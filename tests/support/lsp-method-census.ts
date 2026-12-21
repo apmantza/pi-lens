@@ -34,9 +34,9 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Node, SourceFile } from "typescript/unstable/ast";
-import { SyntaxKind } from "typescript/unstable/ast";
-import type { FileSystem } from "typescript/unstable/fs";
+import type { Node, SourceFile } from "typescript/ast";
+import { SyntaxKind } from "typescript/ast";
+import { type FileSystemCallbacks, serverFS } from "typescript/fs";
 import {
 	API,
 	type Checker,
@@ -46,7 +46,7 @@ import {
 	SymbolFlags,
 	TypeFlags,
 	type UnionType,
-} from "typescript/unstable/sync";
+} from "typescript/sync";
 
 export type MethodDirection = "send" | "handle";
 
@@ -358,11 +358,12 @@ function callableNames(fn: N): N[] | undefined {
 }
 
 /** The disk, with `overlay` files (and their directories) laid over it. */
-export function overlayFs(files: ReadonlyMap<string, string>): FileSystem {
+export function overlayFs(
+	files: ReadonlyMap<string, string>,
+): FileSystemCallbacks {
 	const overlay = new Map(
 		[...files].map(([file, text]) => [normal(file), text]),
 	);
-	if (overlay.size === 0) return {};
 	const dirs = new Map<string, Set<string>>();
 	for (const file of overlay.keys()) {
 		let child = file;
@@ -375,15 +376,18 @@ export function overlayFs(files: ReadonlyMap<string, string>): FileSystem {
 		}
 	}
 	return {
-		readFile: (file) => overlay.get(normal(file)),
-		fileExists: (file) => (overlay.has(normal(file)) ? true : undefined),
-		directoryExists: (dir) => (dirs.has(normal(dir)) ? true : undefined),
+		readFile: (file) => {
+			const at = normal(file);
+			return overlay.has(at) ? overlay.get(at) : serverFS.useOS;
+		},
+		fileExists: (file) => (overlay.has(normal(file)) ? true : serverFS.useOS),
+		directoryExists: (dir) => (dirs.has(normal(dir)) ? true : serverFS.useOS),
 		// A directory holding an overlay entry lists the disk's entries plus the
 		// overlay's; every other directory is the disk's alone.
 		getAccessibleEntries: (dir) => {
 			const at = normal(dir);
 			const entries = dirs.get(at);
-			if (!entries) return undefined;
+			if (!entries) return serverFS.useOS;
 			const files = new Set<string>();
 			const directories = new Set<string>();
 			for (const entry of fs.existsSync(dir)
@@ -397,8 +401,16 @@ export function overlayFs(files: ReadonlyMap<string, string>): FileSystem {
 			}
 			for (const entry of entries)
 				(overlay.has(`${at}/${entry}`) ? files : directories).add(entry);
-			return { files: [...files], directories: [...directories] };
+			return {
+				files: [...files],
+				directories: [...directories],
+				symlinks: undefined,
+			};
 		},
+		realpath: serverFS.useOS,
+		stat: serverFS.useOS,
+		writeFile: serverFS.useOS,
+		removeFile: serverFS.useOS,
 	};
 }
 
@@ -408,7 +420,7 @@ export function runMethodCensus(options: CensusOptions): MethodCensus {
 	);
 	const api = new API({ cwd: options.root, fs: overlayFs(overlay) });
 	try {
-		const snapshot = api.updateSnapshot({ openProjects: [options.tsconfig] });
+		const snapshot = api.createSnapshot({ openProjects: [options.tsconfig] });
 		const project = snapshot.getProjects()[0];
 		if (!project) throw new Error(`no project for ${options.tsconfig}`);
 		return new Census(project, options).run();
@@ -532,7 +544,7 @@ class Census {
 	/** Judge every population reference to the symbol `names` declare. */
 	private follow(names: readonly N[], edge: Edge): void {
 		for (const name of names) {
-			for (const entry of this.checker.getReferencedSymbolsForNode(
+			for (const entry of this.project.languageService.getReferencedSymbolsForNode(
 				name,
 				name.getStart(),
 			)) {

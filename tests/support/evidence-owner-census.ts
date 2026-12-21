@@ -73,8 +73,8 @@
  */
 
 import * as path from "node:path";
-import type { Node, SourceFile } from "typescript/unstable/ast";
-import { isExpression, NodeFlags, SyntaxKind } from "typescript/unstable/ast";
+import type { Node, SourceFile } from "typescript/ast";
+import { isExpression, NodeFlags, SyntaxKind } from "typescript/ast";
 import {
 	API,
 	type Checker,
@@ -88,7 +88,7 @@ import {
 	TypeFlags,
 	type TypeParameter,
 	type TypeReference,
-} from "typescript/unstable/sync";
+} from "typescript/sync";
 import {
 	callOf,
 	inType,
@@ -359,7 +359,7 @@ export function runOwnerCensus(options: OwnerCensusOptions): OwnerCensus {
 		fs: overlayFs(new Map(Object.entries(files))),
 	});
 	try {
-		const snapshot = api.updateSnapshot({ openProjects: [config] });
+		const snapshot = api.createSnapshot({ openProjects: [config] });
 		const project = snapshot.getProjects()[0];
 		if (!project) throw new Error(`no project for ${config}`);
 		return new OwnerCensusRun(project, options).run();
@@ -1177,7 +1177,7 @@ class OwnerCensusRun {
 		);
 		const index = params.findIndex((p) => same(p, param));
 		for (const name of names) {
-			for (const entry of this.checker.getReferencedSymbolsForNode(
+			for (const entry of this.project.languageService.getReferencedSymbolsForNode(
 				name,
 				name.getStart(),
 			)) {

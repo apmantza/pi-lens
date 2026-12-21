@@ -410,6 +410,12 @@ export class DependencyChecker {
 		this.spawnableCache.clear();
 	}
 
+	// A direct parameter keeps the private-member use visible to oxlint 1.98's
+	// no-unused-private-class-members, which misses a call on a loop variable.
+	private static resetMadgeMemoOf(checker: DependencyChecker): void {
+		checker.resetMadgeMemo();
+	}
+
 	/**
 	 * Reset hook for #1276: the madge managed-path memo is keyed only by
 	 * `projectRoot`, but the memoized resolution reads PATH/PATHEXT, local/
@@ -428,7 +434,7 @@ export class DependencyChecker {
 				DependencyChecker.instances.delete(ref);
 				continue;
 			}
-			checker.resetMadgeMemo();
+			DependencyChecker.resetMadgeMemoOf(checker);
 		}
 	}
 
