@@ -572,7 +572,7 @@ function deliverHostFloorNotice(ctx: Parameters<typeof notifyUi>[0]): void {
  * (`ctx.sessionManager.getSessionId()`), the same accessor #473's
  * session_start handling and #791's deferred-format ownership tagging both
  * rely on. Never throws — returns `undefined` on any unexpected ctx shape
- * or accessor error (older host, inconclusive probe, etc).
+ * or accessor error.
  */
 function getStableSessionId(ctx: unknown): string | undefined {
 	try {
@@ -3782,7 +3782,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 	// formatting files the agent is still actively working on mid-retry.
 	type DeferredDrainCtx = {
 		cwd?: string;
-		signal?: AbortSignal;
+		signal?: AbortSignal | undefined;
 		ui?: {
 			setStatus?: (id: string, text: string | undefined) => void;
 			theme?: LspStatusTheme;
@@ -4330,12 +4330,6 @@ function activateExtension(hostPi: ExtensionAPI) {
 	// so the next turn sees fresh state; this is a second, more generous
 	// attempt for anything still carried over, plus other deferrable work.
 	//
-	// Registration is safe on older pi hosts with no `agent_settled` event:
-	// the SDK's `pi.on` pushes onto a plain Map keyed by the event string with
-	// no validation, so an unknown event name is simply never looked up on
-	// emit — this handler would just never fire. try/catch below is
-	// defensive belt-and-braces, not load-bearing.
-	//
 	// The SDK awaits each handler in sequence before `_runAgentPrompt`
 	// returns, so this handler must NOT await the task chain itself — that
 	// would hold up the host returning control (e.g. blocking the user from
@@ -4611,19 +4605,15 @@ function activateExtension(hostPi: ExtensionAPI) {
 			throw settledErr;
 		}
 	};
-	try {
-		// #1925: #1924's inline stale-ctx guard moved onto the shared wrapper
-		// (clients/session-event-guard.ts), so `agent_settled` is a consumer of
-		// the central path rather than the one handler with its own copy of the
-		// policy. Behavior is unchanged — the run is skipped and nothing throws
-		// into the host — and the skip is now counted in the degradation ledger.
-		(pi as any).on(
-			"agent_settled",
-			wrapSessionEventHandler("agent_settled", onAgentSettled, { dbg }),
-		);
-	} catch (registerErr) {
-		dbg(`agent_settled registration failed (older pi host?): ${registerErr}`);
-	}
+	// #1925: #1924's inline stale-ctx guard moved onto the shared wrapper
+	// (clients/session-event-guard.ts), so `agent_settled` is a consumer of
+	// the central path rather than the one handler with its own copy of the
+	// policy. Behavior is unchanged — the run is skipped and nothing throws
+	// into the host — and the skip is now counted in the degradation ledger.
+	pi.on(
+		"agent_settled",
+		wrapSessionEventHandler("agent_settled", onAgentSettled, { dbg }),
+	);
 
 	// #3611: retire this activation's scope once, with pi's shutdown reason.
 	const retireOwnScope = (
@@ -4987,66 +4977,55 @@ function activateExtension(hostPi: ExtensionAPI) {
 
 	// --- Prompt-cache response-side usage observability (#1018) ---
 	// On each assistant message_end, append ONE `cache_usage` latency record with
-	// the provider-reported token/cost breakdown. `message_end` is a newer host
-	// event; register defensively (clients/agent-nudge.ts pattern) — guard `pi.on`,
-	// wrap in try/catch, and never throw out of the handler — so an older pi host
-	// that never fires it simply produces no records rather than crashing wireup.
-	try {
-		// biome-ignore lint/suspicious/noExplicitAny: message_end overload absent on older host types
-		(pi as any).on?.("message_end", (event: unknown, ctx: unknown) => {
-			if (!lensEnabled) return;
-			try {
-				const sessionId = getStableSessionId(ctx);
-				// #1956: a CONFIRMED-stale ctx has no stable session id, so the
-				// cache_usage row below writes unattributed. That is right — the
-				// `message` payload is valid provider token/cost data and must
-				// keep writing; skipping it would lose real usage numbers. The
-				// lost attribution is still a degrade, and one a session
-				// replacement can repeat for every queued message_end, so it is
-				// counted through the bounded ledger (`cache-usage-attribution-
-				// stale`, subject `message_end`; durable `degradation_ledger`
-				// rows at the first and power-of-two milestones). Never a skip,
-				// and never recorded for a LIVE ctx that merely lacks a session
-				// id — `probeCtxActive` returning `false` is the proof.
-				const ctxActive = probeCtxActive(ctx);
-				const staleCtx = ctxActive === false;
-				if (ctxActive === true) {
-					noteLiveMessageEndSessionId(sessionId);
-				}
-				logCacheUsage((event as { message?: unknown })?.message, dbg, {
-					sessionId,
-					sessionRole: classifyOwnedSessionEmission(ctx, sessionId),
-					turnIndex: runtime.turnIndex,
-				});
-				if (staleCtx) {
-					const degradation = {
-						kind: "cache-usage-attribution-stale",
-						subject: "message_end",
-						reason:
-							"message_end met a stale extension ctx; cache_usage row wrote without a stable session id",
-						metadata: {
-							sessionId: getLastLiveMessageEndSessionId() ?? "unknown",
-						},
-					};
-					// Keep the stale-only guard narrow: live and inconclusive probes
-					// must not be classified as attribution loss.
-					// The cache_usage row is priority; this is best-effort.
-					incrementDegradationCount(degradation);
-				}
-			} catch (err) {
-				// #2884 class sweep: the ninth member. The issue's grep looked for
-				// `… crashed: ` and this one says `handler error`, so it was not in
-				// the table — same shape, same fix.
-				surfaceHandlerCrash("message_end", err, { dbg });
+	// the provider-reported token/cost breakdown. The handler never throws out
+	// to the host.
+	pi.on("message_end", (event: unknown, ctx: unknown) => {
+		if (!lensEnabled) return;
+		try {
+			const sessionId = getStableSessionId(ctx);
+			// #1956: a CONFIRMED-stale ctx has no stable session id, so the
+			// cache_usage row below writes unattributed. That is right — the
+			// `message` payload is valid provider token/cost data and must
+			// keep writing; skipping it would lose real usage numbers. The
+			// lost attribution is still a degrade, and one a session
+			// replacement can repeat for every queued message_end, so it is
+			// counted through the bounded ledger (`cache-usage-attribution-
+			// stale`, subject `message_end`; durable `degradation_ledger`
+			// rows at the first and power-of-two milestones). Never a skip,
+			// and never recorded for a LIVE ctx that merely lacks a session
+			// id — `probeCtxActive` returning `false` is the proof.
+			const ctxActive = probeCtxActive(ctx);
+			const staleCtx = ctxActive === false;
+			if (ctxActive === true) {
+				noteLiveMessageEndSessionId(sessionId);
 			}
-		});
-	} catch (err) {
-		// NOT the same class: this catch guards the `pi.on` REGISTRATION against
-		// an older host that has no `message_end` event, so it must keep
-		// swallowing under the runner too — a host-capability probe is not a
-		// handler crash. Same for the `agent_settled` registration above.
-		dbg(`message_end subscribe failed (older pi host?): ${err}`);
-	}
+			logCacheUsage((event as { message?: unknown })?.message, dbg, {
+				sessionId,
+				sessionRole: classifyOwnedSessionEmission(ctx, sessionId),
+				turnIndex: runtime.turnIndex,
+			});
+			if (staleCtx) {
+				const degradation = {
+					kind: "cache-usage-attribution-stale",
+					subject: "message_end",
+					reason:
+						"message_end met a stale extension ctx; cache_usage row wrote without a stable session id",
+					metadata: {
+						sessionId: getLastLiveMessageEndSessionId() ?? "unknown",
+					},
+				};
+				// Keep the stale-only guard narrow: live and inconclusive probes
+				// must not be classified as attribution loss.
+				// The cache_usage row is priority; this is best-effort.
+				incrementDegradationCount(degradation);
+			}
+		} catch (err) {
+			// #2884 class sweep: the ninth member. The issue's grep looked for
+			// `… crashed: ` and this one says `handler error`, so it was not in
+			// the table — same shape, same fix.
+			surfaceHandlerCrash("message_end", err, { dbg });
+		}
+	});
 
 	// --- Inject turn-end findings into next agent turn ---
 	// jscpd, madge, and turn-end delta results are cached at turn_end and consumed here
@@ -5292,7 +5271,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// #4631 round 5 (F3): drain the nudge for the scope THIS request
 			// belongs to, not the activation-wide `scope` above. `session_start`
 			// reassigns that variable (both the primary and the declined-secondary
-			// arms), and on 0.87+ this consume runs in `context_with_system` — the
+			// arms), and this consume runs in `context_with_system` — the
 			// LAST phase of the host's `emitContext`, after every other extension's
 			// `context` handler has been awaited. A concurrent in-process session
 			// start (#473) landing in that window used to reassign `scope`, so this

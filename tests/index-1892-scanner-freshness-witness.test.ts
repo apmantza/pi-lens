@@ -161,7 +161,11 @@ describe("#1892 witness: pi turn_end → context, scanner freshness", () => {
 		// One ctx for the whole session, as pi hands each event its session's
 		// own ctx. A turn ctx with no session id named a session nobody started,
 		// so its turn-end write was dropped and counted (#4965).
-		const ctx = makeCtx({ cwd: tmpDir, sessionId: SESSION_ID });
+		const ctx = makeCtx({
+			cwd: tmpDir,
+			sessionId: SESSION_ID,
+			isProjectTrusted: true,
+		});
 		await pi.emit("session_start", makeSessionStartEvent(), ctx);
 		await pi.emit("turn_start", {}, ctx);
 		await pi.emit(

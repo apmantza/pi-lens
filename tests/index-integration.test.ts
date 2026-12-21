@@ -3467,6 +3467,7 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 				makeCtx({
 					cwd: tmpDir,
 					sessionId: "replacement-session",
+					isProjectTrusted: true,
 				}),
 			);
 

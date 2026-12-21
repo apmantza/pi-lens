@@ -39,6 +39,29 @@ describe("supported pi host floor (#6362)", () => {
 		expect(hostVersionRefusal("1.5.0garbage")).toBeUndefined();
 	});
 
+	it.each(["01.5.0", "1.5.0-rc.01"])(
+		"rejects the SemVer-invalid version %s",
+		(version) => {
+			expect(hostVersionRefusal(version)).toBeUndefined();
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-host-bad-"));
+			try {
+				fs.writeFileSync(
+					path.join(dir, "package.json"),
+					JSON.stringify({
+						name: "@earendil-works/pi-coding-agent",
+						version,
+					}),
+				);
+				vi.stubEnv("PI_PACKAGE_DIR", dir);
+				const notice = checkHostVersionFloor();
+				expect(notice.refusal).toBeUndefined();
+				expect(notice.unreadable).toContain("not a version");
+			} finally {
+				fs.rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it("falls back to the package candidates when process.argv[1] is absent", () => {
 		vi.stubEnv("PI_PACKAGE_DIR", "");
 		const saved = process.argv[1];
@@ -59,6 +82,19 @@ describe("supported pi host floor (#6362)", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-host-null-"));
 		try {
 			fs.writeFileSync(path.join(dir, "package.json"), "null");
+			vi.stubEnv("PI_PACKAGE_DIR", dir);
+			const notice = checkHostVersionFloor();
+			expect(notice.refusal).toBeUndefined();
+			expect(notice.unreadable).toContain("not a JSON object");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("records a JSON-array manifest with its own unreadable reason", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-host-array-"));
+		try {
+			fs.writeFileSync(path.join(dir, "package.json"), "[]");
 			vi.stubEnv("PI_PACKAGE_DIR", dir);
 			const notice = checkHostVersionFloor();
 			expect(notice.refusal).toBeUndefined();

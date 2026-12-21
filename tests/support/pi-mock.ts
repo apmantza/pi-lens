@@ -476,7 +476,8 @@ export function makeCtx(
 		sessionFile?: string;
 		/**
 		 * #1334 S5: host project-trust decision. pi 1.5.0's `ExtensionContext`
-		 * always carries `isProjectTrusted()`; the default is `true`.
+		 * always carries `isProjectTrusted()`; the default is `false`, keeping the
+		 * pre-PR fail-closed behaviour for a double that never declared trust.
 		 */
 		isProjectTrusted: boolean;
 		/**
@@ -548,7 +549,7 @@ export function makeCtx(
 		compact: () => {},
 		getSystemPrompt: () => "",
 		waitForIdle: async () => {},
-		isProjectTrusted: () => overrides.isProjectTrusted ?? true,
+		isProjectTrusted: () => overrides.isProjectTrusted ?? false,
 	};
 
 	return ctx as unknown as MockCtx;

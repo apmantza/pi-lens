@@ -200,9 +200,13 @@ describe("#1892 witness: the turn-end govulncheck lane through pi", () => {
 		await pi.emit(
 			"session_start",
 			makeSessionStartEvent(),
-			makeCtx({ cwd: tmpDir, sessionId: SESSION_ID }),
+			makeCtx({ cwd: tmpDir, sessionId: SESSION_ID, isProjectTrusted: true }),
 		);
-		await pi.emit("turn_start", {}, makeCtx({ cwd: tmpDir }));
+		await pi.emit(
+			"turn_start",
+			{},
+			makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
+		);
 		await pi.emit(
 			"tool_result",
 			{
@@ -211,13 +215,17 @@ describe("#1892 witness: the turn-end govulncheck lane through pi", () => {
 				details: { diff: "+  1 alpha();" },
 				content: [{ type: "text", text: "base" }],
 			},
-			makeCtx({ cwd: tmpDir }),
+			makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
 		);
-		await pi.emit("turn_end", {}, makeCtx({ cwd: tmpDir }));
+		await pi.emit(
+			"turn_end",
+			{},
+			makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
+		);
 		const injected = (await pi.emit(
 			"context_with_system",
 			makeContextWithSystemEvent([{ role: "user", content: "keep working" }]),
-			makeCtx({ cwd: tmpDir }),
+			makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
 		)) as { messages?: Array<{ role?: string; content: string }> } | undefined;
 
 		// #4631 round 5 (F2): the transcript leads with the host's system head, so the

@@ -104,7 +104,7 @@ async function edit(pi: ReturnType<typeof createPiMock>, filePath: string) {
 			details: { diff: "+  1 changed();" },
 			content: [{ type: "text", text: "changed" }],
 		},
-		makeCtx({ cwd: tmpDir }),
+		makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
 	);
 }
 
@@ -119,11 +119,15 @@ function tildeProbeHome(): string {
 }
 
 async function endTurn(pi: ReturnType<typeof createPiMock>): Promise<string> {
-	await pi.emit("turn_end", {}, makeCtx({ cwd: tmpDir }));
+	await pi.emit(
+		"turn_end",
+		{},
+		makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
+	);
 	const injected = (await pi.emit(
 		"context_with_system",
 		makeContextWithSystemEvent([{ role: "user", content: "keep working" }]),
-		makeCtx({ cwd: tmpDir }),
+		makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
 	)) as { messages?: Array<{ role?: string; content: string }> } | undefined;
 	// #4631 round 5 (F2): the transcript leads with the host's system head, so the
 	// golden records the messages pi-lens APPENDED. The assertion pins that the
@@ -236,19 +240,31 @@ describe("#3290 witness: actionable warnings through pi", () => {
 		await pi.emit(
 			"session_start",
 			makeSessionStartEvent(),
-			makeCtx({ cwd: tmpDir, sessionId: SESSION_ID }),
+			makeCtx({ cwd: tmpDir, sessionId: SESSION_ID, isProjectTrusted: true }),
 		);
 
-		await pi.emit("turn_start", {}, makeCtx({ cwd: tmpDir }));
+		await pi.emit(
+			"turn_start",
+			{},
+			makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
+		);
 		await edit(pi, partial);
 		mark(partial, 1, "marked partial warning");
 		const partialText = await endTurn(pi);
 
-		await pi.emit("turn_start", {}, makeCtx({ cwd: tmpDir }));
+		await pi.emit(
+			"turn_start",
+			{},
+			makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
+		);
 		await edit(pi, secret);
 		const secretText = await endTurn(pi);
 
-		await pi.emit("turn_start", {}, makeCtx({ cwd: tmpDir }));
+		await pi.emit(
+			"turn_start",
+			{},
+			makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
+		);
 		await edit(pi, empty);
 		mark(empty, 1, "only marked warning");
 		const emptyText = await endTurn(pi);
