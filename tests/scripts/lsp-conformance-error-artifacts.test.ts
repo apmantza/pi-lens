@@ -1,0 +1,303 @@
+// flake-shape: real-process-spawn — the driver's retained artifacts (matrix,
+// JSONL, stdout, stderr, step summary) and its exception sanitization exist
+// only across its CLI process boundary; no in-process call runs the driver.
+/**
+ * #6424: the conformance driver retains no server or exception text in any
+ * artifact. The setup-failure run forces driver exception text (a fake
+ * `dotnet` writes a sentinel to stderr), an unreadable previous matrix and a
+ * failed step-summary write; the shutdown run drives a controlled fake server
+ * whose shutdown error carries a sentinel through real wire capture.
+ */
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
+import { requireBuiltDist } from "../support/require-built-dist.js";
+
+const repoRoot = path.resolve(
+	path.dirname(fileURLToPath(import.meta.url)),
+	"../..",
+);
+const DRIVER = path.join(repoRoot, "scripts", "probe-lsp-conformance.mjs");
+const SERVER = path.join(
+	repoRoot,
+	"tests",
+	"fixtures",
+	"lsp-conformance-error-server.mjs",
+);
+const tmpDirs: string[] = [];
+
+beforeAll(() => {
+	requireBuiltDist(repoRoot, "clients/lsp/index.js", "clients/lsp/client.js");
+});
+
+afterEach(() => {
+	for (const dir of tmpDirs.splice(0))
+		fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function workspace(): {
+	root: string;
+	home: string;
+	bin: string;
+	tmp: string;
+	out: string;
+} {
+	const root = fs.mkdtempSync(
+		path.join(os.tmpdir(), "pi-lens-lsp-conf-error-"),
+	);
+	tmpDirs.push(root);
+	const dirs = {
+		root,
+		home: path.join(root, "home"),
+		bin: path.join(root, "bin"),
+		tmp: path.join(root, "tmp"),
+		out: path.join(root, "out"),
+	};
+	for (const dir of [dirs.home, dirs.bin, dirs.tmp, dirs.out])
+		fs.mkdirSync(dir, { recursive: true });
+	return dirs;
+}
+
+function runDriver(
+	dirs: ReturnType<typeof workspace>,
+	args: string[],
+	options: { sentinel?: string; summary?: string } = {},
+) {
+	const env = mergeWindowsEnvironment(process.env, {
+		PATH: [dirs.bin, process.env.PATH, "/usr/bin", "/bin"]
+			.filter(Boolean)
+			.join(path.delimiter),
+		HOME: dirs.home,
+		USERPROFILE: dirs.home,
+		XDG_CONFIG_HOME: path.join(dirs.home, ".config"),
+		XDG_CACHE_HOME: path.join(dirs.home, ".cache"),
+		XDG_DATA_HOME: path.join(dirs.home, ".local", "share"),
+		PI_LENS_HOME: dirs.home,
+		PILENS_DATA_DIR: path.join(dirs.home, "data"),
+		TMPDIR: dirs.tmp,
+		TEMP: dirs.tmp,
+		TMP: dirs.tmp,
+		CONFORMANCE_TEST_SENTINEL: options.sentinel ?? "",
+		GITHUB_STEP_SUMMARY: options.summary ?? "",
+	});
+	return spawnSync(process.execPath, [DRIVER, ...args], {
+		cwd: repoRoot,
+		env,
+		encoding: "utf8",
+		timeout: 60_000,
+		maxBuffer: 8 * 1024 * 1024,
+	});
+}
+
+describe("lsp conformance driver artifact text (#6424)", () => {
+	it("omits setup exception text, previous-read errors and summary-write errors", () => {
+		const dirs = workspace();
+		const sentinel = "EXCEPTION_SENTINEL_SETUP_6424";
+		if (process.platform === "win32") {
+			fs.writeFileSync(
+				path.join(dirs.bin, "dotnet.cmd"),
+				`@echo off\r\necho ${sentinel} 1>&2\r\nexit /b 1\r\n`,
+			);
+		} else {
+			fs.writeFileSync(
+				path.join(dirs.bin, "dotnet"),
+				`#!/bin/sh\necho "${sentinel}" >&2\nexit 1\n`,
+				{ mode: 0o755 },
+			);
+		}
+		const previousDir = path.join(dirs.root, "previous");
+		fs.mkdirSync(previousDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(previousDir, "lsp-conformance-matrix.json"),
+			`{ "schema": 21, "bad": "${sentinel}" `,
+		);
+		const summaryDir = path.join(dirs.root, `summary-${sentinel}`);
+		fs.mkdirSync(summaryDir, { recursive: true });
+		const result = runDriver(
+			dirs,
+			[
+				"csharp",
+				"--out-dir",
+				dirs.out,
+				"--previous",
+				previousDir,
+				"--budget-seconds",
+				"20",
+				"--per-server-seconds",
+				"15",
+				"--wait-ms",
+				"500",
+				"--drain-ms",
+				"0",
+			],
+			{ summary: summaryDir },
+		);
+		expect(result.error).toBeUndefined();
+		const matrixText = fs.readFileSync(
+			path.join(dirs.out, "lsp-conformance-matrix.json"),
+			"utf8",
+		);
+		const matrix = JSON.parse(matrixText);
+		expect(matrix.schema).toBe(22);
+		expect(matrix.previous.status).toBe("unreadable");
+		expect(matrix.servers.csharp.detail).toBe("setup failed");
+		expect(result.stderr).toContain("setup failed");
+		expect(result.stderr).toContain(
+			"probe-lsp-conformance: step summary not written",
+		);
+		expect(result.stderr).not.toContain("dotnet restore");
+		expect(result.stderr).not.toContain(sentinel);
+		expect(result.stdout).not.toContain(sentinel);
+		expect(matrixText).not.toContain(sentinel);
+	});
+
+	it("drops a server error message from JSONL, matrix, stdout and stderr", () => {
+		const dirs = workspace();
+		const sentinel = "SERVER_TEXT_SENTINEL_6424";
+		if (process.platform === "win32") {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp.cmd"),
+				`@echo off\r\n"${process.execPath}" "${SERVER}" %*\r\n`,
+			);
+		} else {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp"),
+				`#!/bin/sh\nexec "${process.execPath}" "${SERVER}"\n`,
+				{ mode: 0o755 },
+			);
+		}
+		const summary = path.join(dirs.root, "step-summary.md");
+		const result = runDriver(
+			dirs,
+			[
+				"ocaml",
+				"--out-dir",
+				dirs.out,
+				"--budget-seconds",
+				"30",
+				"--per-server-seconds",
+				"25",
+				"--wait-ms",
+				"500",
+				"--drain-ms",
+				"0",
+			],
+			{ sentinel, summary },
+		);
+		expect(result.error).toBeUndefined();
+		const matrixText = fs.readFileSync(
+			path.join(dirs.out, "lsp-conformance-matrix.json"),
+			"utf8",
+		);
+		const matrix = JSON.parse(matrixText);
+		expect(matrix.schema).toBe(22);
+		const jsonlText = fs.readFileSync(
+			path.join(dirs.out, "ocaml.jsonl"),
+			"utf8",
+		);
+		const rows = jsonlText
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line));
+		const errorRow = rows.find(
+			(row) => row.kind === "response" && row.errorCode === -32603,
+		);
+		expect(errorRow).toMatchObject({
+			errorCode: -32603,
+			errorMessageLength: `server refused shutdown ${sentinel}`.length,
+			reason: "unrecognized",
+		});
+		expect("errorMessage" in (errorRow ?? {})).toBe(false);
+		const summaryText = fs.readFileSync(summary, "utf8");
+		for (const text of [
+			jsonlText,
+			matrixText,
+			summaryText,
+			result.stdout,
+			result.stderr,
+		]) {
+			expect(text, "retained artifact leaks server text").not.toContain(
+				sentinel,
+			);
+		}
+	});
+
+	it("records the probe-rejected fixed literal with no exception text", () => {
+		const dirs = workspace();
+		const dieServer = path.join(dirs.root, "die-after-initialize.mjs");
+		fs.writeFileSync(
+			dieServer,
+			[
+				"const send = (m) => {",
+				"  const j = JSON.stringify(m);",
+				'  process.stdout.write("Content-Length: " + Buffer.byteLength(j, "utf8") + "\\r\\n\\r\\n" + j);',
+				"};",
+				"let buf = Buffer.alloc(0);",
+				'process.stdin.on("data", (chunk) => {',
+				"  buf = Buffer.concat([buf, chunk]);",
+				"  for (;;) {",
+				'    const end = buf.indexOf("\\r\\n\\r\\n");',
+				"    if (end === -1) return;",
+				'    const header = buf.subarray(0, end).toString("utf8");',
+				"    const length = Number(/Content-Length:\\s*(\\d+)/i.exec(header)?.[1] ?? 0);",
+				"    const start = end + 4;",
+				"    if (buf.length < start + length) return;",
+				'    const msg = JSON.parse(buf.subarray(start, start + length).toString("utf8"));',
+				"    buf = buf.subarray(start + length);",
+				'    if (msg.method === "initialize") {',
+				'      send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: { textDocumentSync: 1 }, serverInfo: { name: "die-after-init", version: "1.0.0" } } });',
+				"      setTimeout(() => process.exit(0), 50);",
+				"      return;",
+				"    }",
+				"  }",
+				"});",
+			].join("\n"),
+		);
+		if (process.platform === "win32") {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp.cmd"),
+				`@echo off\r\n"${process.execPath}" "${dieServer}" %*\r\n`,
+			);
+		} else {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp"),
+				`#!/bin/sh\nexec "${process.execPath}" "${dieServer}"\n`,
+				{ mode: 0o755 },
+			);
+		}
+		const result = runDriver(dirs, [
+			"ocaml",
+			"--out-dir",
+			dirs.out,
+			"--budget-seconds",
+			"30",
+			"--per-server-seconds",
+			"25",
+			"--wait-ms",
+			"500",
+			"--drain-ms",
+			"0",
+		]);
+		expect(result.error).toBeUndefined();
+		const matrixText = fs.readFileSync(
+			path.join(dirs.out, "lsp-conformance-matrix.json"),
+			"utf8",
+		);
+		const matrix = JSON.parse(matrixText);
+		expect(matrix.schema).toBe(22);
+		expect(matrix.servers.ocaml.status).toBe("crash");
+		expect(matrix.servers.ocaml.detail).toBe("probe rejected");
+		for (const text of [matrixText, result.stdout, result.stderr]) {
+			expect(text, "retained artifact leaks exception text").not.toContain(
+				"Connection is disposed",
+			);
+			expect(text, "retained artifact leaks exception text").not.toContain(
+				"error:",
+			);
+		}
+	});
+});

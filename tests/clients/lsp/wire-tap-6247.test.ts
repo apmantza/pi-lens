@@ -14,11 +14,13 @@
  * versioned diagnostic for each `didOpen`.
  */
 import { EventEmitter } from "node:events";
+import { homedir } from "node:os";
 import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { createLSPClient, setLspWireTap } from "../../../clients/lsp/client.js";
 import {
+	artifactRows,
 	classifyInitializeRaw,
 	classifyDiagnosticRefresh,
 	createPullProbe,
@@ -40,6 +42,7 @@ async function startClient(
 	serverId: string,
 	malformed = false,
 	refresh = false,
+	errorMessage?: string,
 ) {
 	const toServer = new PassThrough();
 	const toClient = new PassThrough();
@@ -103,13 +106,19 @@ async function startClient(
 				}
 				if (refresh && message.method === "probe/noise")
 					send({ id: 91, method: "textDocument/diagnostic", params: {} });
-				send({
-					id: message.id,
-					result:
-						message.method === "textDocument/diagnostic"
-							? { kind: "full", items: [] }
-							: null,
-				});
+				if (message.method === "tap/error" && errorMessage !== undefined)
+					send({
+						id: message.id,
+						error: { code: -32600, message: errorMessage },
+					});
+				else
+					send({
+						id: message.id,
+						result:
+							message.method === "textDocument/diagnostic"
+								? { kind: "full", items: [] }
+								: null,
+					});
 			} else if (message.method === "textDocument/didOpen") {
 				const doc = message.params?.textDocument;
 				send({
@@ -291,6 +300,108 @@ describe("the LSP wire tap (#6247)", () => {
 		});
 		const ctx = { uri: "file:///workspace/tap-probe.txt" };
 		expect(classifyPublishVersion(rows, ctx).cell).toBe("yes");
+	});
+
+	it("R9 captures structural error evidence and anonymous request shapes through the real tap", async () => {
+		const workspace = process.cwd();
+		const workspaceUri = pathToFileURL(workspace).href;
+		const home = homedir();
+		const homeProbe =
+			home && home !== "/" && home !== "\\"
+				? `${home}/.opam/default/bin/dune`
+				: "";
+		const sentinel = "TAP_SENTINEL_SECRET";
+		const rawMessage =
+			"dune binary not found at " +
+			`${workspace}/src/main.ml, ${homeProbe} and /opt/tools/dune/bin/dune ` +
+			`token=ghp_${"A".repeat(36)} Authorization: Bearer tapBearerSecret ` +
+			`https://x/path?token=abc123 /opt/My Tools/secret.json ${sentinel} ` +
+			"x".repeat(500);
+		setLspWireTap(tapInto([]));
+		const client = await startClient("ocaml", false, false, rawMessage);
+		await client.connection
+			.sendRequest("tap/error", {
+				textDocument: { uri: `${workspaceUri}/src/main.ml` },
+				position: { line: 1, character: 2 },
+				query: "secret-query-value",
+				"/home/akis/secret-project/.env": "string",
+				["__proto__"]: { secret: "proto-secret" },
+			})
+			.catch(() => {});
+		type Raw = {
+			type: string;
+			timestamp: number;
+			message: { error?: { message?: string } };
+		};
+		const records = () => raw as Raw[];
+		await waitFor(records, (seen) =>
+			seen.some(
+				(record) => record.type === "receive-response" && record.message?.error,
+			),
+		);
+		// The tap itself received the raw server text; normalization is the
+		// artifact boundary.
+		expect(
+			records().some((record) => record.message?.error?.message === rawMessage),
+		).toBe(true);
+		const rows = records().map((record) =>
+			wireRow(record as never, { t0: 0, workspaceUri, serverId: "ocaml" }),
+		);
+		const reply = rows.find(
+			(row) => row.dir === "recv" && row.errorCode === -32600,
+		);
+		expect(reply).toEqual({
+			t: expect.any(Number),
+			dir: "recv",
+			kind: "response",
+			envelope: "response",
+			id: expect.any(Number),
+			responseIdPresent: true,
+			responseIdValid: true,
+			errorCode: -32600,
+			errorMessageLength: rawMessage.length,
+			reason: "dune-binary-not-found",
+		});
+		expect("errorMessage" in (reply ?? {})).toBe(false);
+		expect("error" in (reply ?? {})).toBe(false);
+		const request = rows.find(
+			(row) =>
+				row.dir === "send" &&
+				row.kind === "request" &&
+				row.method === "tap/error",
+		);
+		expect(request?.paramsShape).toEqual({
+			object: [
+				{ object: ["string"] },
+				{ object: ["number", "number"] },
+				"string",
+				"string",
+				{ object: ["string"] },
+			],
+		});
+		const kept = artifactRows(rows, undefined);
+		expect(kept.omitted).toBe(0);
+		const serialized = kept.rows.map((row) => JSON.stringify(row)).join("\n");
+		for (const forbidden of [
+			"ghp_",
+			"tapBearerSecret",
+			"abc123",
+			"secret-query-value",
+			"/home/akis/secret-project",
+			"__proto__",
+			"proto-secret",
+			workspace,
+			homeProbe,
+			"/opt/",
+			sentinel,
+		]) {
+			if (!forbidden) continue;
+			expect(serialized, forbidden).not.toContain(forbidden);
+		}
+		const parsed = kept.rows.map((row) => JSON.parse(JSON.stringify(row)));
+		expect(
+			parsed.find((row) => row.dir === "recv" && row.errorCode === -32600),
+		).toEqual(reply);
 	});
 
 	it("leaves a client created after the tap is cleared untapped", async () => {

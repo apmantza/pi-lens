@@ -148,6 +148,55 @@ describe("getProjectDataDir", () => {
 		);
 	});
 
+	it("round-trips credential-shaped diagnostic prose as valid worklog JSONL", () => {
+		const cwd = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-worklog-json-safe-"),
+		);
+		tempDirs.push(cwd);
+		process.env.PILENS_DATA_DIR = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-global-data-"),
+		);
+		tempDirs.push(process.env.PILENS_DATA_DIR);
+		const message = 'token="abc123" prose "Basic usage\\ncheck"';
+
+		appendToWorklog(
+			cwd,
+			[
+				{
+					id: "json-safe",
+					tool: "gitleaks",
+					severity: "warning",
+					semantic: "warning",
+					filePath: path.join(cwd, "src", "config.ts"),
+					message,
+					rule: "no-secrets",
+					line: 3,
+					column: 4,
+					fixable: false,
+				},
+			],
+			false,
+		);
+
+		const worklogPath = path.join(getProjectDataDir(cwd), "worklog.jsonl");
+		const raw = fs.readFileSync(worklogPath, "utf8");
+		expect(raw).toContain(JSON.stringify(message));
+		const lines = raw.split("\n").filter(Boolean);
+		expect(lines).toHaveLength(1);
+		expect(JSON.parse(lines[0])).toMatchObject({
+			rule: "no-secrets",
+			tool: "gitleaks",
+			message,
+			line: 3,
+			column: 4,
+			fixable: false,
+			autoFixed: false,
+		});
+		const entries = readWorklog(cwd);
+		expect(entries).toHaveLength(1);
+		expect(entries[0].message).toBe(message);
+	});
+
 	// #1448: model/provider attribution
 	it("carries model and provider when an identity is supplied", () => {
 		const cwd = fs.mkdtempSync(
