@@ -1125,7 +1125,17 @@ export class WorkspaceSweep {
 		const cacheServedKeys = new Set(
 			cachedResults.map((result) => normalizeMapKey(result.filePath)),
 		);
+		const cachedDiagnosticsByKey = new Map(
+			cachedResults.map((result) => [
+				normalizeMapKey(result.filePath),
+				result.diagnostics,
+			]),
+		);
 		const supersededCacheKeys = new Set<string>();
+		// #6434: cached extraClean entries whose pull-server findings this sweep
+		// clears are dropped through the record loop's forget path instead of
+		// rewritten under a partial-scope key no cache lookup reads.
+		const forgottenExtraCleanKeys = new Set<string>();
 		// #3505 (b): files a workspace pull answered this sweep. Their answer is
 		// persisted only when it is bound to bytes pi-lens sent (see the record
 		// loop below).
@@ -1687,16 +1697,40 @@ export class WorkspaceSweep {
 							cacheServedKeys,
 						);
 						if (pulled) {
+							// #6434: the pull covers only its own server. A cached file whose
+							// findings include any server outside that set is not answered by
+							// this pull: keep its replay and entry, so an auxiliary finding
+							// survives a primary-only pull. A cached file already clean on
+							// that set keeps its sweep-scope replay untouched, so the next
+							// sweep still reads it. A cached entry whose only findings came
+							// from the pull's server is cleared below: supersede its replay
+							// for this sweep and drop the stale entry through the record
+							// loop's forget path rather than writing a partial-scope key no
+							// cache lookup reads.
+							const clearedExtraClean: LSPWorkspaceDiagnosticResult[] = [];
+							for (const clean of pulled.extraClean) {
+								// Every extraClean key came from cacheServedKeys, so its
+								// cached diagnostics are present in this map.
+								const key = normalizeMapKey(clean.filePath);
+								const cachedDiagnostics = cachedDiagnosticsByKey.get(key)!;
+								if (
+									cachedDiagnostics.some(
+										(diagnostic) => diagnostic.serverId !== pulled.pullServerId,
+									)
+								) {
+									continue;
+								}
+								if (cachedDiagnostics.length === 0) continue;
+								supersededCacheKeys.add(key);
+								forgottenExtraCleanKeys.add(key);
+								clearedExtraClean.push(clean);
+							}
 							// #1782: an explicit zero-diagnostic answer for a file this
 							// sweep served from cache SUPERSEDES that cached replay. Route
 							// it through the same result list every other answer uses, so
-							// the cache write below overwrites the stale entry and the
-							// footer reconcile in `tools/lens-diagnostics.ts` clears the
-							// widget rows — no second eviction path to keep in step.
-							for (const clean of pulled.extraClean) {
-								supersededCacheKeys.add(normalizeMapKey(clean.filePath));
-							}
-							for (const result of [...pulled.results, ...pulled.extraClean]) {
+							// the footer reconcile in `tools/lens-diagnostics.ts` clears
+							// the widget rows — no second eviction path to keep in step.
+							for (const result of [...pulled.results, ...clearedExtraClean]) {
 								results.push({
 									...result,
 									writeIndex: writeIndexByPath.get(
@@ -1935,9 +1969,13 @@ export class WorkspaceSweep {
 			// is recorded as the entry's own state and the pre-edit verdict is
 			// served from cache. The answer still reaches this sweep's results;
 			// the entry it supersedes (#1782) is dropped rather than replayed.
+			// #6434: a pull-cleared extraClean entry is dropped the same way, so a
+			// partial-scope clean answer never claims the sweep all-scope key and
+			// the next sweep re-establishes the entry with a full touch.
 			if (
-				pullAnsweredFiles.has(result.filePath) &&
-				result.contentHash === undefined
+				forgottenExtraCleanKeys.has(normalizeMapKey(result.filePath)) ||
+				(pullAnsweredFiles.has(result.filePath) &&
+					result.contentHash === undefined)
 			) {
 				workspaceDiagnosticsCacheCtx.forget(result.filePath);
 				continue;
@@ -2012,6 +2050,7 @@ export class WorkspaceSweep {
 		| {
 				results: LSPWorkspaceDiagnosticResult[];
 				extraClean: LSPWorkspaceDiagnosticResult[];
+				pullServerId: string;
 		  }
 		| undefined
 	> {
@@ -2020,6 +2059,7 @@ export class WorkspaceSweep {
 			if (!first) return undefined;
 			const spawned = await this.host.getClientForFile(first, perFileMs);
 			if (!spawned) return undefined;
+			const pullServerId = spawned.client.serverId;
 			if (
 				!spawned.client.getWorkspaceDiagnosticsSupport().workspaceDiagnostics
 			) {
@@ -2098,7 +2138,7 @@ export class WorkspaceSweep {
 					});
 				}
 			}
-			return { results, extraClean };
+			return { results, extraClean, pullServerId };
 		} catch {
 			return undefined;
 		}
