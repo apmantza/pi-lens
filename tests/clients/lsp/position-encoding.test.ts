@@ -108,11 +108,11 @@ describe("characterOffsetFromEncoding (#6233 — the inbound inverse)", () => {
 		expect(characterOffsetFromEncoding("utf-32", "a\u{1F600}b", 99)).toBe(4);
 	});
 
-	it("round-trips every code-point boundary of a generated line", () => {
+	it("round-trips every code-point boundary of a generated line", async () => {
 		// The inverse must return exactly the offset the outbound conversion
 		// produced, for every code-point boundary of every generated line.
-		fc.assert(
-			fc.property(
+		await fc.assert(
+			fc.asyncProperty(
 				fc.string({ minLength: 0, maxLength: 40 }),
 				fc.constantFrom("utf-8", "utf-32"),
 				(line, encoding) => {

@@ -41,7 +41,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, it } from "vitest";
 import { resolvePiLensConfig } from "../../../clients/config-resolve.js";
 import {
@@ -549,16 +549,16 @@ function render(stack: Stack, cwd: Cwd): string {
 	return `cwd=${cwd}\n${lines.join("\n") || "  (no config files)"}`;
 }
 
-const assertProperty = (property: fc.IPropertyWithHooks<unknown[]>) =>
+const assertProperty = (property: Parameters<typeof fc.assert>[0]) =>
 	fc.assert(property, { numRuns: NUM_RUNS, seed: SEED });
 
 describe("rules.<id> tier merge: properties (#5250)", () => {
 	it(
 		"disable is monotone: a tier added anywhere in the stack never removes a rule",
 		{ timeout: PROPERTY_TIMEOUT_MS },
-		() => {
-			assertProperty(
-				fc.property(
+		async () => {
+			await assertProperty(
+				fc.asyncProperty(
 					stackArb({
 						disable: true,
 						select: false,
@@ -588,9 +588,9 @@ describe("rules.<id> tier merge: properties (#5250)", () => {
 	it(
 		"the effective disable set is exactly the union of every tier's valid members",
 		{ timeout: PROPERTY_TIMEOUT_MS },
-		() => {
-			assertProperty(
-				fc.property(
+		async () => {
+			await assertProperty(
+				fc.asyncProperty(
 					stackArb({
 						disable: true,
 						select: false,
@@ -620,9 +620,9 @@ describe("rules.<id> tier merge: properties (#5250)", () => {
 	it(
 		"select replaces per grouping key: a nearer tier's k.select never drops another key's list",
 		{ timeout: PROPERTY_TIMEOUT_MS },
-		() => {
-			assertProperty(
-				fc.property(
+		async () => {
+			await assertProperty(
+				fc.asyncProperty(
 					stackArb({
 						disable: false,
 						select: true,
@@ -648,9 +648,9 @@ describe("rules.<id> tier merge: properties (#5250)", () => {
 	it(
 		"disable wins over select for the same rule, in every tier combination",
 		{ timeout: PROPERTY_TIMEOUT_MS },
-		() => {
-			assertProperty(
-				fc.property(
+		async () => {
+			await assertProperty(
+				fc.asyncProperty(
 					stackArb({
 						disable: true,
 						select: true,
@@ -683,9 +683,9 @@ describe("rules.<id> tier merge: properties (#5250)", () => {
 	it(
 		"a non-string disable or select member never throws and valid siblings keep their verdicts",
 		{ timeout: PROPERTY_TIMEOUT_MS },
-		() => {
-			assertProperty(
-				fc.property(
+		async () => {
+			await assertProperty(
+				fc.asyncProperty(
 					stackArb({
 						disable: true,
 						select: true,

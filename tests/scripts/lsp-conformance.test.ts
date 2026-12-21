@@ -74,7 +74,7 @@ import * as fs from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import type { LspServerTraitDeclaration } from "../../clients/lsp/server-traits.js";
 import {
@@ -7663,7 +7663,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		).toBe("inconclusive");
 	});
 
-	it("R6 ids accepts JSON-RPC string and integer identities and refuses other forms", () => {
+	it("R6 ids accepts JSON-RPC string and integer identities and refuses other forms", async () => {
 		const classifyId = (id: unknown) =>
 			classifyRepublishOnChange(
 				[
@@ -7681,8 +7681,8 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				],
 				{ uri: DOC, capabilities: PULL_CAPS },
 			).cell;
-		fc.assert(
-			fc.property(fc.oneof(fc.string(), fc.integer()), (id) => {
+		await fc.assert(
+			fc.asyncProperty(fc.oneof(fc.string(), fc.integer()), (id) => {
 				expect(classifyId(id)).toBe("yes");
 			}),
 			{ numRuns: 40 },
@@ -8120,7 +8120,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		});
 	});
 
-	it("R9 envelope admission rejects unknown forms in a measured pull window", () => {
+	it("R9 envelope admission rejects unknown forms in a measured pull window", async () => {
 		const base = [
 			wireSend(0, "didOpen", 1),
 			wireSend(10, "didChange", 2),
@@ -8164,8 +8164,8 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		const legacy = { ...notice };
 		delete legacy.envelope;
 		expect(classify(legacy)).toBe("inconclusive");
-		fc.assert(
-			fc.property(fc.jsonValue(), (value) => {
+		await fc.assert(
+			fc.asyncProperty(fc.jsonValue(), (value) => {
 				const row = recordRow(13, "receive-response", {
 					id: value,
 					result: null,
@@ -8625,9 +8625,9 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		).toBe("no");
 	});
 
-	it("compares complete pull sets across arbitrary permutations and object-key order (C2)", () => {
-		fc.assert(
-			fc.property(
+	it("compares complete pull sets across arbitrary permutations and object-key order (C2)", async () => {
+		await fc.assert(
+			fc.asyncProperty(
 				fc.array(fc.nat(10000), { minLength: 21, maxLength: 60 }),
 				(lines) => {
 					const items = lines.map((line) => diagnostic(line));

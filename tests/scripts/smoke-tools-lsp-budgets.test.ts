@@ -6,7 +6,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { realpathOrResolve, pathToUri } from "../../clients/path-utils.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
@@ -1161,9 +1161,9 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 		expect(parsed.dirtyTails[1].evidence).toBe("inconclusive");
 		expect(parsed.dirtyTails[1].p50).toBeNull();
 	});
-	it("round trips complete tail evidence and refuses altered summaries", () => {
-		fc.assert(
-			fc.property(
+	it("round trips complete tail evidence and refuses altered summaries", async () => {
+		await fc.assert(
+			fc.asyncProperty(
 				fc.array(fc.integer({ min: 0, max: 100000 }), {
 					minLength: 1,
 					maxLength: 32,
@@ -1464,9 +1464,9 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 			absent: [],
 		});
 	});
-	it("conserves keyed and unkeyed carry-night populations", () => {
-		fc.assert(
-			fc.property(
+	it("conserves keyed and unkeyed carry-night populations", async () => {
+		await fc.assert(
+			fc.asyncProperty(
 				fc.array(
 					fc.record({
 						fixture: fc.option(fc.string({ minLength: 1 }), { nil: undefined }),

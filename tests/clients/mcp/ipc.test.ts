@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { warmAnswerBinding } from "../../../clients/lsp/diagnostic-binding.js";
@@ -1010,14 +1010,14 @@ describe("workspace id property (#4928)", () => {
 		),
 	);
 
-	it("gives every spelling of a directory one id and two directories two", () => {
+	it("gives every spelling of a directory one id and two directories two", async () => {
 		const idsOf = (cwd: string, platform: NodeJS.Platform): string[] => [
 			workspaceIdIn(ipcPathForCwd(cwd, platform)),
 			workspaceIdIn(diagnosticsIpcPathForCwd(cwd, 4242, platform)),
 			workspaceIdIn(turnEndStatusPathForCwd(cwd, platform)),
 		];
-		fc.assert(
-			fc.property(
+		await fc.assert(
+			fc.asyncProperty(
 				platformArb,
 				pairArb,
 				segmentArb,

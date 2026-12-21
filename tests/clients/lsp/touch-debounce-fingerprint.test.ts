@@ -15,7 +15,7 @@
 import { _evidenceStateForTests } from "../../../clients/lsp/diagnostic-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import path from "node:path";
 import * as clientModule from "../../../clients/lsp/client.js";
 import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";

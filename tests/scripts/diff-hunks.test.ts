@@ -14,7 +14,7 @@
  * runs a bounded `numRuns` under a fixed seed; `examples` carries the patch
  * master misread.
  */
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { readDiffFiles } from "../../scripts/lib/diff-hunks.mjs";
 import { parseChangedLineRanges } from "../../scripts/lib/stryker-diff.mjs";
@@ -110,9 +110,9 @@ const MASTER_MISREAD: [ModelFile[], boolean] = [
 const RUNS = { numRuns: 300, seed: 5894, examples: [MASTER_MISREAD] };
 
 describe("readDiffFiles (#5894)", () => {
-	it("reads every file, hunk and added line the patch was rendered from", () => {
-		fc.assert(
-			fc.property(modelFiles, fc.boolean(), (files, marker) => {
+	it("reads every file, hunk and added line the patch was rendered from", async () => {
+		await fc.assert(
+			fc.asyncProperty(modelFiles, fc.boolean(), (files, marker) => {
 				expect(readDiffFiles(renderPatch(files, marker))).toEqual(
 					files.map((file) => ({
 						path: file.path,
@@ -272,9 +272,9 @@ describe("readDiffFiles (#5894)", () => {
 });
 
 describe("readers that delegate to readDiffFiles (#5894)", () => {
-	it("parseChangedLineRanges files every hunk under the file that holds it", () => {
-		fc.assert(
-			fc.property(modelFiles, fc.boolean(), (files, marker) => {
+	it("parseChangedLineRanges files every hunk under the file that holds it", async () => {
+		await fc.assert(
+			fc.asyncProperty(modelFiles, fc.boolean(), (files, marker) => {
 				expect(parseChangedLineRanges(renderPatch(files, marker))).toEqual(
 					new Map(
 						files.map((file) => [
@@ -294,9 +294,9 @@ describe("readers that delegate to readDiffFiles (#5894)", () => {
 		);
 	});
 
-	it("parseAddedLines numbers every added line under the file that holds it", () => {
-		fc.assert(
-			fc.property(modelFiles, fc.boolean(), (files, marker) => {
+	it("parseAddedLines numbers every added line under the file that holds it", async () => {
+		await fc.assert(
+			fc.asyncProperty(modelFiles, fc.boolean(), (files, marker) => {
 				expect(parseAddedLines(renderPatch(files, marker))).toEqual(
 					new Map(
 						files.map((file) => [

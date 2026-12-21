@@ -113,7 +113,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	findingClassKey,
@@ -538,10 +538,10 @@ const richMessage = fc
 describe("path-key properties (#5858)", () => {
 	it(
 		"P1 normalizeMapKey is idempotent",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(pathSpelling, (p) => {
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(pathSpelling, (p) => {
 						expect(normalizeMapKey(normalizeMapKey(p))).toBe(
 							normalizeMapKey(p),
 						);
@@ -555,10 +555,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P2 normalizePathSpelling is idempotent",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(pathSpelling, (p) => {
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(pathSpelling, (p) => {
 						expect(normalizePathSpelling(normalizePathSpelling(p))).toBe(
 							normalizePathSpelling(p),
 						);
@@ -572,10 +572,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P3 normalizeEphemeralMapKey is idempotent",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(pathSpelling, (p) => {
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(pathSpelling, (p) => {
 						expect(normalizeEphemeralMapKey(normalizeEphemeralMapKey(p))).toBe(
 							normalizeEphemeralMapKey(p),
 						);
@@ -589,10 +589,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P4 separator substitution preserves the map key",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(pathSpelling, (p) => {
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(pathSpelling, (p) => {
 						const back = p.replace(/\//g, "\\");
 						const fwd = p.replace(/\\/g, "/");
 						expect(normalizeMapKey(back)).toBe(normalizeMapKey(p));
@@ -607,10 +607,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P5 trailing-slash equivalence for non-sentinel spellings",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(
 						pathSpelling.filter(
 							(p) =>
 								p.startsWith("/") && !p.startsWith("//") && !p.endsWith("/"),
@@ -628,10 +628,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P6 win32 arm folds the case of a non-existent Windows-shaped path",
-		() => {
-			withPlatform("win32", () => {
-				fc.assert(
-					fc.property(
+		async () => {
+			await withPlatform("win32", async () => {
+				await fc.assert(
+					fc.asyncProperty(
 						fc.tuple(
 							fc.constantFrom("C", "d"),
 							fc.array(SEGMENT, { minLength: 1, maxLength: 4 }),
@@ -652,15 +652,15 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P7 a symlink and its target share one map key (path identity)",
-		({ skip }) => {
+		async ({ skip }) => {
 			if (!fixture.current?.symlinksWork) {
 				skip("host cannot create symlinks");
 				return;
 			}
 			const f = fixture.current;
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(fc.constantFrom("/", "\\"), (sep) => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(fc.constantFrom("/", "\\"), (sep) => {
 						for (const [link, target] of [
 							[f.linkFile, f.linkFileTarget],
 							[f.linkDir, f.linkDirTarget],
@@ -679,10 +679,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P8 a relative spelling never anchors to the process cwd",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(
 						pathSpelling.filter(
 							(p) =>
 								!p.startsWith("/") &&
@@ -704,10 +704,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P9 spelling variants of an existing path key equal to its plain spelling",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(existingSpelling(), (p) => {
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(existingSpelling(), (p) => {
 						const plain = p
 							.split("\\")
 							.join("/")
@@ -723,10 +723,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P10 relativeInside never returns a ..-leading path and ..foo stays inside",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(
 						fc.constantFrom(
 							...existingTargets(),
 							fixture.current?.dotDotNamedDir ?? "/nonexistent",
@@ -747,10 +747,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P11 uriToPath inverts pathToUri for absolute POSIX spellings",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(
 						pathSpelling.filter(
 							(p) => p.startsWith("/") && !p.startsWith("//"),
 						),
@@ -767,9 +767,9 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P12 splitPathSegments is separator-independent",
-		() => {
-			fc.assert(
-				fc.property(pathSpelling, (p) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(pathSpelling, (p) => {
 					expect(splitPathSegments(p)).toEqual(
 						splitPathSegments(p.replace(/\\/g, "/")),
 					);
@@ -785,10 +785,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P25 normalizeLoggedPath keeps a non-fully-qualified spelling and is idempotent",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(pathSpelling, (p) => {
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(pathSpelling, (p) => {
 						const fullyQualified =
 							p.startsWith("/") ||
 							/^[a-zA-Z]:[\\/]/.test(p) ||
@@ -809,10 +809,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P26 uriToDiskPath decodes pathToUri without normalization",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(
 						pathSpelling.filter(
 							(p) =>
 								p.startsWith("/") &&
@@ -836,12 +836,12 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P27 toProjectRelativePath round-trips through the root and is root-normalization invariant",
-		() => {
-			withPlatform("linux", () => {
+		async () => {
+			await withPlatform("linux", async () => {
 				const root = fixture.current!.root;
 				const resolver = createProjectRelativePathResolver(root);
-				fc.assert(
-					fc.property(
+				await fc.assert(
+					fc.asyncProperty(
 						fc.constantFrom(...existingTargets()),
 						fc.constantFrom<"/" | "\\">("/", "\\"),
 						(target, sep) => {
@@ -865,12 +865,12 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P28 containment helpers agree on planted spellings and the vendor predicate names the node_modules targets",
-		() => {
-			withPlatform("linux", () => {
+		async () => {
+			await withPlatform("linux", async () => {
 				const root = fixture.current!.root;
 				const repo = path.join(root, "repo");
-				fc.assert(
-					fc.property(
+				await fc.assert(
+					fc.asyncProperty(
 						fc.record({
 							target: fc.constantFrom(...existingTargets()),
 							sep: fc.constantFrom<"/" | "\\">("/", "\\"),
@@ -904,10 +904,10 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P36 realpathOrResolve answers an absolute identity and is stable",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(
 						fc.oneof(
 							existingSpelling(),
 							pathSpelling.filter((p) => !p.startsWith("//")),
@@ -927,9 +927,9 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P37 pathsEqual accepts spelling variants of one path and refuses a case variant of a missing mixed-case one on linux",
-		() => {
-			fc.assert(
-				fc.property(
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(
 					fc.constantFrom(...existingTargets()),
 					fc.boolean(),
 					(target, uppercase) => {
@@ -968,9 +968,9 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P38 relativeInside answers containment in the win32 dialect for Windows-shaped pairs",
-		() => {
-			fc.assert(
-				fc.property(
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(
 					fc.tuple(
 						fc.constantFrom("C", "d"),
 						fc.array(SEGMENT, { minLength: 2, maxLength: 4 }),
@@ -998,9 +998,9 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P39 isAbsoluteFilePath is host-independent",
-		() => {
-			fc.assert(
-				fc.property(pathSpelling, (p) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(pathSpelling, (p) => {
 					const underLinux = withPlatform("linux", () => isAbsoluteFilePath(p));
 					const underWin32 = withPlatform("win32", () => isAbsoluteFilePath(p));
 					expect(underLinux).toBe(underWin32);
@@ -1013,9 +1013,9 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P40 toPosix is the pure separator fold and basenameForShape reads the spelling's own separators",
-		() => {
-			fc.assert(
-				fc.property(pathSpelling, (p) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(pathSpelling, (p) => {
 					expect(toPosix(p)).toBe(p.replace(/\\/g, "/"));
 					expect(toPosix(toPosix(p))).toBe(toPosix(p));
 					expect(splitPathSegments(toPosix(p))).toEqual(splitPathSegments(p));
@@ -1034,11 +1034,11 @@ describe("path-key properties (#5858)", () => {
 
 	it(
 		"P29 a Windows-shaped child keeps the separator fold for containment on every host",
-		() => {
+		async () => {
 			for (const platform of ["linux", "win32"] as const) {
-				withPlatform(platform, () => {
-					fc.assert(
-						fc.property(
+				await withPlatform(platform, async () => {
+					await fc.assert(
+						fc.asyncProperty(
 							fc.tuple(
 								fc.constantFrom("C", "d"),
 								fc.array(SEGMENT, { minLength: 2, maxLength: 4 }),
@@ -1067,9 +1067,9 @@ describe("path-key properties (#5858)", () => {
 describe("diagnostic-normalisation properties (#5858)", () => {
 	it(
 		"P13 normalizeMessage is idempotent",
-		() => {
-			fc.assert(
-				fc.property(message, (m) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(message, (m) => {
 					expect(normalizeMessage(normalizeMessage(m))).toBe(
 						normalizeMessage(m),
 					);
@@ -1082,9 +1082,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P14 normalizeMessage folds ASCII case",
-		() => {
-			fc.assert(
-				fc.property(message, (m) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(message, (m) => {
 					expect(normalizeMessage(m.toUpperCase())).toBe(
 						normalizeMessage(m.toLowerCase()),
 					);
@@ -1097,9 +1097,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P15 an uncut message normalises equal to its displayed form",
-		() => {
-			fc.assert(
-				fc.property(message, (m) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(message, (m) => {
 					fc.pre(!messageIsCutWhenDisplayed(m));
 					expect(normalizeMessage(displayedMessage(m))).toBe(
 						normalizeMessage(m),
@@ -1113,9 +1113,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P16 displayedMessage never exceeds the display budget",
-		() => {
-			fc.assert(
-				fc.property(richMessage, (m) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(richMessage, (m) => {
 					expect(displayedMessage(m).length).toBeLessThanOrEqual(100);
 					// And it is always the first line, cut at the budget.
 					expect(displayedMessage(m)).toBe(m.split("\n")[0].slice(0, 100));
@@ -1128,9 +1128,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P17 a [rule]-prefixed message and its stripped alias normalise equal",
-		() => {
-			fc.assert(
-				fc.property(RULE, wordRun, (rule, body) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(RULE, wordRun, (rule, body) => {
 					const full = `[${rule}] ${body}`;
 					const stripped = messageWithoutRulePrefix(full, rule);
 					expect(stripped).toBeDefined();
@@ -1146,9 +1146,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P18 findingIdentity is stable under message case",
-		() => {
-			fc.assert(
-				fc.property(RULE, RULE, message, (tool, rule, m) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(RULE, RULE, message, (tool, rule, m) => {
 					const a = findingIdentity({ tool, rule, message: m });
 					const b = findingIdentity({ tool, rule, message: m.toUpperCase() });
 					expect(a).toBe(b);
@@ -1161,9 +1161,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P19 foldedFindingIdentity is idempotent under digit-run folding",
-		() => {
-			fc.assert(
-				fc.property(
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(
 					fc.tuple(
 						RULE,
 						fc.array(
@@ -1193,9 +1193,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P20 stableFindingId folds null, undefined and empty parts equal",
-		() => {
-			fc.assert(
-				fc.property(RULE, wordRun, (tool, body) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(RULE, wordRun, (tool, body) => {
 					const args = { cwd: "/repo", filePath: "/repo/src/a.ts" } as const;
 					const withNull = stableFindingId("dd:", {
 						...args,
@@ -1222,10 +1222,10 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P21 stableFindingId is invariant under normalized cwd/filePath spellings",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(
 						pathSpelling,
 						pathSpelling,
 						wordRun,
@@ -1260,10 +1260,10 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P22 relativeFile round-trips through the cwd for inside files",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(
 						fc.constantFrom(...existingTargets()),
 						fc.constantFrom("/", "\\"),
 						(target, sep) => {
@@ -1283,9 +1283,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P23 withMessageIds ids are unique in one call and fold citation digits",
-		() => {
-			fc.assert(
-				fc.property(
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(
 					CITATION_HEAD,
 					wordRun,
 					fc.nat({ max: 400 }),
@@ -1312,9 +1312,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P24 normalizeRuleId is idempotent",
-		() => {
-			fc.assert(
-				fc.property(
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(
 					fc.oneof(
 						RULE,
 						fc
@@ -1341,26 +1341,30 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P41 messageWithoutRulePrefix answers undefined for a missing rule, a non-opening message and an empty rest",
-		() => {
-			fc.assert(
-				fc.property(fc.option(RULE, { nil: null }), richMessage, (rule, m) => {
-					if (rule === null) {
-						expect(messageWithoutRulePrefix(m, undefined)).toBeUndefined();
-						return;
-					}
-					const stripped = messageWithoutRulePrefix(m, rule);
-					if (!m.startsWith(`[${rule}]`)) {
-						expect(stripped).toBeUndefined();
-					} else if (m.slice(rule.length + 2).trim() === "") {
-						expect(stripped).toBeUndefined();
-					} else {
-						expect(stripped).toBeDefined();
-						// And the alias folds back to the message it came from.
-						expect(normalizeMessage(m)).toBe(
-							normalizeMessage(`[${rule}] ${stripped}`),
-						);
-					}
-				}),
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(
+					fc.option(RULE, { nil: null }),
+					richMessage,
+					(rule, m) => {
+						if (rule === null) {
+							expect(messageWithoutRulePrefix(m, undefined)).toBeUndefined();
+							return;
+						}
+						const stripped = messageWithoutRulePrefix(m, rule);
+						if (!m.startsWith(`[${rule}]`)) {
+							expect(stripped).toBeUndefined();
+						} else if (m.slice(rule.length + 2).trim() === "") {
+							expect(stripped).toBeUndefined();
+						} else {
+							expect(stripped).toBeDefined();
+							// And the alias folds back to the message it came from.
+							expect(normalizeMessage(m)).toBe(
+								normalizeMessage(`[${rule}] ${stripped}`),
+							);
+						}
+					},
+				),
 				{ seed: SEED, numRuns: NUM_RUNS },
 			);
 		},
@@ -1369,11 +1373,11 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P42 relativeFile keys an outside file to its own absolute key",
-		() => {
-			withPlatform("linux", () => {
+		async () => {
+			await withPlatform("linux", async () => {
 				const root = fixture.current!.root;
-				fc.assert(
-					fc.property(
+				await fc.assert(
+					fc.asyncProperty(
 						pathSpelling.filter(
 							(p) => p.startsWith("/") && !p.startsWith(root),
 						),
@@ -1390,10 +1394,10 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P43 normalizeLoggedPath normalizes exactly the fully-qualified spellings",
-		() => {
-			withPlatform("linux", () => {
-				fc.assert(
-					fc.property(pathSpelling, (p) => {
+		async () => {
+			await withPlatform("linux", async () => {
+				await fc.assert(
+					fc.asyncProperty(pathSpelling, (p) => {
 						const fullyQualified =
 							p.startsWith("/") ||
 							/^[a-zA-Z]:[\\/]/.test(p) ||
@@ -1411,9 +1415,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P44 findingClassOf refuses a ruleless finding",
-		() => {
-			fc.assert(
-				fc.property(
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(
 					fc.constantFrom("ruff", "oxlint", "lsp", "eslint", "tool-x"),
 					(tool) => {
 						expect(
@@ -1429,9 +1433,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P30 retainRecordedFindings partitions the prior list without double-taking an observation",
-		() => {
-			fc.assert(
-				fc.property(retainedInputs, ({ prior, observed, options }) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(retainedInputs, ({ prior, observed, options }) => {
 					const { kept, retired } = retainRecordedFindings(
 						prior,
 						observed,
@@ -1464,9 +1468,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P31 a kept observed entry shares its predecessor's folded identity, at its line or by an ANY_POSITION prior matchesAnywhere accepts",
-		() => {
-			fc.assert(
-				fc.property(retainedInputs, ({ prior, observed, options }) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(retainedInputs, ({ prior, observed, options }) => {
 					const { kept } = retainRecordedFindings(prior, observed, options);
 					const observedSet = new Set(observed);
 					for (const k of kept) {
@@ -1504,9 +1508,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P32 a prior entry is retired only when keepUnobserved refuses it",
-		() => {
-			fc.assert(
-				fc.property(retainedInputs, ({ prior, observed, options }) => {
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(retainedInputs, ({ prior, observed, options }) => {
 					const { kept, retired } = retainRecordedFindings(
 						prior,
 						observed,
@@ -1532,9 +1536,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P33 the class table shares one key per class across its tools and refuses every outside pair",
-		() => {
-			fc.assert(
-				fc.property(
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(
 					fc.record({
 						member: fc.constantFrom(
 							{ tool: "oxlint", rule: "no-unused-vars" },
@@ -1588,9 +1592,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P34 withClassSeverity raises only a warning/none-tier member and passes the rest through as the same object",
-		() => {
-			fc.assert(
-				fc.property(
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(
 					fc.record({
 						member: fc.boolean(),
 						semantic: fc.constantFrom(
@@ -1636,9 +1640,9 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 
 	it(
 		"P35 normalizeRuleId strips one leading listed prefix and the suffixes, never a later prefix",
-		() => {
-			fc.assert(
-				fc.property(
+		async () => {
+			await fc.assert(
+				fc.asyncProperty(
 					fc.record({
 						prefix: fc.option(
 							fc.constantFrom(

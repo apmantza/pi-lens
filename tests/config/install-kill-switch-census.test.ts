@@ -100,7 +100,7 @@
 
 import * as path from "node:path";
 import type { SgNode } from "@ast-grep/napi";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { beforeAll, describe, expect, it } from "vitest";
 import { parseNodes } from "../support/ast-census.js";
 import { cookedIdentifier, cookedString } from "../support/cooked-literal.js";

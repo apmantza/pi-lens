@@ -29,7 +29,7 @@
 
 import * as os from "node:os";
 import * as path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
 const fsProbe = vi.hoisted(() => ({
@@ -704,8 +704,8 @@ describe("#3530 — notify queue properties over scheduled interleavings", () =>
 			silent: true,
 		});
 
-		it("F1 (#3543): a touch on a dead client never resolves true unsent", () =>
-			replay([open(), open(), { t: "die" }], false, (run) =>
+		it("F1 (#3543): a touch on a dead client never resolves true unsent", async () =>
+			await replay([open(), open(), { t: "die" }], false, (run) =>
 				run.touches
 					.filter(
 						(t) =>
@@ -715,19 +715,22 @@ describe("#3530 — notify queue properties over scheduled interleavings", () =>
 					.map((t) => `${t.content} resolved true, never sent`),
 			));
 
-		it("F2 (#3544): a stale read never drops an unstamped touch issued after the newest read", () =>
-			replay([open(6), open(), open(0)], false, (run) => {
+		it("F2 (#3544): a stale read never drops an unstamped touch issued after the newest read", async () =>
+			await replay([open(6), open(), open(0)], false, (run) => {
 				const doc = serverDoc(run.wire);
 				return doc.open && doc.content === "c1"
 					? []
 					: [`server holds ${doc.open ? doc.content : "nothing"}, not c1`];
 			}));
 
-		it("F3 (#3545): a stale saved read kept out behind a pending change still sends didSave", () =>
-			replay([open(0), open(3), { t: "change" }, open(2, true)], true, (run) =>
-				run.wire.some((m) => m.method === "didSave")
-					? []
-					: ["no didSave for the save of c3"],
+		it("F3 (#3545): a stale saved read kept out behind a pending change still sends didSave", async () =>
+			await replay(
+				[open(0), open(3), { t: "change" }, open(2, true)],
+				true,
+				(run) =>
+					run.wire.some((m) => m.method === "didSave")
+						? []
+						: ["no didSave for the save of c3"],
 			));
 	});
 });

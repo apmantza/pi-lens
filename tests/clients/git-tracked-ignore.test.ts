@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fileUtils from "../../clients/file-utils.js";
 import {
@@ -29,7 +29,7 @@ import {
 describe("Git directory exclusions", () => {
 	afterEach(() => vi.restoreAllMocks());
 
-	it("keeps joined tracked IDs for ordinary and unusual Git spellings", () => {
+	it("keeps joined tracked IDs for ordinary and unusual Git spellings", async () => {
 		// Reusing a root prefix must not double a separator or skip dot folding.
 		const component = fc.constantFrom(
 			"src",
@@ -41,8 +41,8 @@ describe("Git directory exclusions", () => {
 			"..",
 			"a\\b",
 		);
-		fc.assert(
-			fc.property(
+		await fc.assert(
+			fc.asyncProperty(
 				fc.constantFrom(process.cwd(), path.parse(process.cwd()).root, "."),
 				fc.array(component, { maxLength: 6 }),
 				(cwd, parts) => {
