@@ -3009,8 +3009,8 @@ describe("release-QA git install under Bun and pnpm (#6193, #6194)", () => {
 		binary: {
 			path: "/w/pi-lens/node_modules/.bin/ast-grep",
 			present: true,
-			pinned: "0.51.3",
-			run: ok("ast-grep 0.51.3\n"),
+			pinned: "0.51.4",
+			run: ok("ast-grep 0.51.4\n"),
 		},
 		entries: [{ rel: "./dist/index.js", present: true }],
 		piLoad: ok("PASS: pi-lens loaded"),
