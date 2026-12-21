@@ -1,6 +1,7 @@
 ---
 section: Changed
-audience: internal
+audience: user
+area: install
 ---
 
-- Adapt the TypeScript 7.1 API imports and tool pins for the dev-minor dependency update. (refs #6435)
+- **The jscpd installer pins the tested dependency version.** Install jscpd 5.4.4 alongside the development dependency update. (refs #6435)
