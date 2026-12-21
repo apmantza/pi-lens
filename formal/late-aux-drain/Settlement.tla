@@ -1,31 +1,93 @@
 ----------------------------- MODULE Settlement -----------------------------
+(***************************************************************************)
+(* Final settlement drain (#6369 + #6094 slice 1, #6430 r2/r9/r10).        *)
+(*                                                                         *)
+(* One appended custom_message entry and one continuation may leave the    *)
+(* settle path, at the tail of the message stream; the injected transcript *)
+(* prefix is never rewritten. The auxiliary pair resolves as before         *)
+(* (#6369). The settling session's OWN primary pair is read in place and   *)
+(* marked in flight, then delivered on hand-off, kept watermarked only     *)
+(* when it delivers a finding (#6430 interface A, r9 G1, r10 B1): settle   *)
+(* never consumes a primary pair. A publication newer than its floor      *)
+(* delivers what it holds, spending no re-arm budget so a later            *)
+(* re-arm budget so a later publication is still visible to the commit     *)
+(* absorb and turn end: a clean empty answer delivers no part and sets no  *)
+(* delivered watermark (#6430 r10 B1), leaving the pair visible for a      *)
+(* newer publication; a warning answer delivers a part and keeps it        *)
+(* watermarked at that publication; a blocking answer records a blocker,   *)
+(* delivers a part and keeps it watermarked at that publication. A         *)
+(* standing answer that does not clear the supersede floor never processes *)
+(* the pair.                                                               *)
+(* A FOREIGN session's primary pair stays in the store, unprobed. An        *)
+(* uncollected fresh own primary pair (no superseding answer at the bound, *)
+(* or an abort) stays verbatim and records exactly one primary gap. A kept  *)
+(* primary pair (deliveredAnswerAtMs set) is never polled, never gapped,   *)
+(* and never delivers a second part: a newer same-blocker publication just *)
+(* reconciles and keeps the watermark, and a newer clean publication       *)
+(* retires the blocker and leaves the pair at its delivered watermark.     *)
+(***************************************************************************)
 EXTENDS Naturals, Sequences
 CONSTANT Bound
-VARIABLES phase, time, answer, entries, continues, gaps, prefix, live
-vars == <<phase, time, answer, entries, continues, gaps, prefix, live>>
+VARIABLES phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live
+vars == <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live>>
+
+KeptStates == {"kept-unchanged", "kept-republish", "kept-restored-abort", "kept-clean"}
+
 Init == /\ phase = "turn" /\ time = 0 /\ answer = "pending"
-        /\ entries = <<>> /\ continues = 0 /\ gaps = 0
+        /\ primary \in {"absent", "foreign", "own-none", "own-standing",
+                        "own-unsettled", "own-clean", "own-warning", "own-blocker",
+                        "kept-unchanged", "kept-republish", "kept-clean"}
+        /\ entries = <<>> /\ continues = 0 /\ gaps = 0 /\ primaryGaps = 0
         /\ prefix = <<"earlier-injection">> /\ live = TRUE
 Publish == /\ phase \in {"turn", "settle"} /\ answer = "pending"
            /\ answer' \in {"finding", "clean", "unattributed"}
-           /\ UNCHANGED <<phase, time, entries, continues, gaps, prefix, live>>
+           /\ UNCHANGED <<phase, time, primary, entries, continues, gaps, primaryGaps, prefix, live>>
 TurnEnd == /\ phase = "turn" /\ phase' = "settle"
-           /\ UNCHANGED <<time, answer, entries, continues, gaps, prefix, live>>
+           /\ UNCHANGED <<time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live>>
 Tick == /\ phase = "settle" /\ time < Bound /\ time' = time + 1
-        /\ UNCHANGED <<phase, answer, entries, continues, gaps, prefix, live>>
+        /\ UNCHANGED <<phase, answer, primary, entries, continues, gaps, primaryGaps, prefix, live>>
 Abort == /\ phase = "settle" /\ live /\ live' = FALSE
-         /\ UNCHANGED <<phase, time, answer, entries, continues, gaps, prefix>>
+         /\ UNCHANGED <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix>>
+
+PrimaryOutcome(p, liveNow) ==
+  IF p = "absent" THEN "absent"
+  ELSE IF p = "foreign" THEN "foreign"
+  ELSE IF p \in KeptStates /\ ~liveNow THEN "kept-restored-abort"
+  ELSE IF ~liveNow THEN "own-restored-abort"
+  ELSE IF p = "own-none" THEN "own-restored-none"
+  ELSE IF p = "own-standing" THEN "own-restored-standing"
+  ELSE IF p = "own-unsettled" THEN "own-restored-unsettled"
+  ELSE IF p = "own-clean" THEN "own-clean-unwatermarked"
+  ELSE IF p = "own-warning" THEN "own-kept-warning"
+  ELSE IF p = "kept-clean" THEN "kept-clean"
+  ELSE IF p = "kept-unchanged" THEN "kept-unchanged"
+  ELSE IF p = "kept-republish" THEN "kept-republish"
+  ELSE "own-kept"
+PrimaryPart(o) == o \in {"own-kept-warning", "own-kept"}
+PrimaryGap(o) == o \in {"own-restored-none", "own-restored-standing",
+                        "own-restored-unsettled", "own-restored-abort"}
+PrimaryResolvable == primary \in {"absent", "foreign", "own-clean", "own-warning",
+                                  "own-blocker", "kept-unchanged", "kept-republish",
+                                  "kept-clean"}
+
+Resolve(auxPart, auxGap) ==
+  LET o == PrimaryOutcome(primary, live)
+      part == auxPart \/ PrimaryPart(o)
+  IN /\ primary' = o
+     /\ primaryGaps' = IF PrimaryGap(o) THEN 1 ELSE primaryGaps
+     /\ entries' = IF part THEN <<"late-entry">> ELSE entries
+     /\ continues' = IF part THEN 1 ELSE 0
+     /\ gaps' = IF auxGap THEN 1 ELSE gaps
+     /\ phase' = "done"
+     /\ UNCHANGED <<time, answer, prefix, live>>
 Drain == /\ phase = "settle" /\ live /\ answer \in {"finding", "clean"}
-         /\ entries' = IF answer = "finding" THEN Append(entries, "finding") ELSE entries
-         /\ continues' = IF answer = "finding" THEN 1 ELSE 0
-         /\ phase' = "done"
-         /\ UNCHANGED <<time, answer, gaps, prefix, live>>
+         /\ (PrimaryResolvable \/ time = Bound)
+         /\ Resolve(answer = "finding", FALSE)
 BoundReached == /\ phase = "settle" /\ time = Bound /\ live
                 /\ answer \in {"pending", "unattributed"}
-                /\ gaps' = 1 /\ phase' = "done"
-                /\ UNCHANGED <<time, answer, entries, continues, prefix, live>>
-Stop == /\ phase = "settle" /\ ~live /\ phase' = "done"
-        /\ UNCHANGED <<time, answer, entries, continues, gaps, prefix, live>>
+                /\ Resolve(FALSE, TRUE)
+Stop == /\ phase = "settle" /\ ~live
+        /\ Resolve(FALSE, FALSE)
 Next == Publish \/ TurnEnd \/ Tick \/ Abort \/ Drain \/ BoundReached \/ Stop
 Spec == Init /\ [][Next]_vars
 TailOnly == prefix = <<"earlier-injection">>
@@ -33,4 +95,35 @@ ContinueWithEntry == continues = Len(entries) /\ continues <= 1
 NoUnattributedClean == (phase = "done" /\ live /\ answer = "unattributed") => gaps = 1
 NoCancelledGap == ~live => gaps = 0
 NoSilentBound == (phase = "done" /\ live /\ answer = "pending") => gaps = 1
+PrimaryGapMeansRestored == (phase = "done" /\ primaryGaps = 1) =>
+  primary \in {"own-restored-none", "own-restored-standing",
+               "own-restored-unsettled", "own-restored-abort"}
+PrimaryRestoredGapped == (phase = "done" /\ primary \in
+  {"own-restored-none", "own-restored-standing",
+   "own-restored-unsettled", "own-restored-abort"}) => primaryGaps = 1
+PrimaryStandingNotDelivered == (phase = "done" /\ primary = "own-restored-standing") =>
+  primaryGaps = 1 /\ (IF answer = "finding" THEN continues = 1 ELSE continues = 0)
+PrimarySupersedingDelivered == (phase = "done" /\
+  primary \in {"own-clean-unwatermarked", "own-kept-warning", "own-kept",
+               "kept-clean", "kept-unchanged", "kept-republish"}) => primaryGaps = 0
+PrimaryForeignUntouched == (phase = "done" /\ primary = "foreign") =>
+  primaryGaps = 0 /\ (IF live /\ answer = "finding" THEN continues = 1 ELSE continues = 0)
+PrimaryBlockKept == (phase = "done" /\ primary = "own-kept") =>
+  continues = 1 /\ primaryGaps = 0
+PrimaryPartDelivered == (phase = "done" /\
+  primary \in {"own-kept-warning", "own-kept"}) => continues = 1
+PrimaryJoinedEntry == (phase = "done" /\ answer = "finding" /\
+  primary \in {"own-kept-warning", "own-kept"}) =>
+  Len(entries) = 1 /\ continues = 1
+KeptOutputs == {"kept-unchanged", "kept-republish", "kept-restored-abort",
+                "kept-clean"}
+KeptNeverGapped == (phase = "done" /\ primary \in KeptOutputs) =>
+  primaryGaps = 0
+KeptNoSecondPart == (phase = "done" /\ primary \in KeptOutputs /\
+  answer /= "finding") => continues = 0
+KeptCleanRetired == (phase = "done" /\ primary = "kept-clean") =>
+  continues = (IF answer = "finding" THEN 1 ELSE 0) /\ primaryGaps = 0
+PrimaryCleanUnwatermarked == (phase = "done" /\
+  primary = "own-clean-unwatermarked") =>
+  continues = (IF answer = "finding" THEN 1 ELSE 0) /\ primaryGaps = 0
 =============================================================================

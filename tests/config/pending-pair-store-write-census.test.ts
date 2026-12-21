@@ -82,9 +82,21 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/runtime-turn.ts",
 		why: "the turn-end drain takes the whole store before its probe awaits",
 	},
-	drainPendingAuxiliaryCoverageAtSettle: {
+	withPendingPairClaimsAtSettle: {
 		file: "clients/late-answer-drain.ts",
-		why: "settlement consumes only the auxiliary population",
+		why: "settlement claims its in-place pairs and owns one finally that releases this call's claims on every exit",
+	},
+	consumeSettledPendingPair: {
+		file: "clients/late-answer-drain.ts",
+		why: "settlement hand-off consumes the settled pair object it delivered or settled clean",
+	},
+	keepSettledPrimaryPair: {
+		file: "clients/late-answer-drain.ts",
+		why: "settlement hand-off keeps a blocker answer's primary pair watermarked without spending the re-arm budget",
+	},
+	releaseClaimedSettledPairs: {
+		file: "clients/late-answer-drain.ts",
+		why: "settle bound/abort/switch-off exits restore primary pairs verbatim and auxiliary pairs through the shared order",
 	},
 	drainPendingAuxCapEvictedCount: {
 		file: "clients/runtime-turn.ts",
@@ -93,10 +105,6 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 	settleDrainedPendingPair: {
 		file: "clients/runtime-turn.ts",
 		why: "the one post-await write for a drained pair (restore, re-arm, keep)",
-	},
-	restoreSettledPendingPairs: {
-		file: "clients/late-answer-drain.ts",
-		why: "settle bound/abort/switch-off exits restore the drained pairs through the shared settle order",
 	},
 	resetPendingAuxiliaryCoverage: {
 		file: "clients/runtime-session.ts",
@@ -129,10 +137,12 @@ const READ: ReadonlySet<string> = new Set([
 	"hasNewerLatePublication",
 	"hasPendingAuxiliaryCoverage",
 	"isAuxBacklogPublished",
+	"isStoredPendingAuxiliaryPair",
 	"isForeignDrainedPair",
 	"isPendingAuxiliaryPastRearmTtl",
 	"napiFallbackCoveredSince",
 	"peekLatePrimaryPairsToSettle",
+	"pendingAuxiliaryCoverageClaimCountForTests",
 	"pendingAuxiliaryCoverageSize",
 	"readLateAuxRearmTtlMs",
 ]);

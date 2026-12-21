@@ -29,6 +29,11 @@ const BOUNDED_HELPERS = new Set([
 ]);
 // Content-keyed, so an exemption must be re-confirmed after an edit.
 const FINITE_REASONS: Readonly<Record<string, string>> = {
+	// #6430: weak claims retain no objects and have no independent capacity.
+	// C2.1 and C3.1 exercise replacement/eviction while 50 pairs are held.
+	"clients/lsp/pending-aux-coverage.ts#pending:ebf09bc0":
+		"weak membership over pending objects and each live settle call's at-most-50 object snapshot; no strong references, removed in the owner's finally and replaced at session reset; it cannot retain evicted or replaced entries",
+
 	// #4483: files whose pre-edit linter capture is still running. Each capture
 	// adds its own file before its linters run and deletes it in `finally`.
 	"clients/dispatch/integration.ts#preEditCaptureFacts:3fc075f7":
