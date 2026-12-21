@@ -2774,7 +2774,11 @@ export function retireInlineBlockerAndResyncGuard(args: {
 		args.coveredSources,
 	);
 	if (!retired) return false;
-	resyncGitGuardAfterRetire({ ...args, owner });
+	resyncGitGuardAfterRetire({
+		...args,
+		owner,
+		inCheckout: checkoutInScopeAt(args.cwd),
+	});
 	return true;
 }
 

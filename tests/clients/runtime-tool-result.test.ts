@@ -23,7 +23,11 @@ import {
 	noteCascadeWrite,
 	settleCascadePendingAfterWrite,
 } from "../../clients/cascade-format.js";
-import { evaluateGitGuard } from "../../clients/git-guard.js";
+import {
+	evaluateGitGuard,
+	resolveCommitScope,
+	syncGitGuardRecord,
+} from "../../clients/git-guard.js";
 import {
 	AgentBehaviorClient,
 	type BehaviorWarning,
@@ -4371,6 +4375,152 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 					["pipeline error", true],
 					["whole-file clean verdict", false],
 				]);
+			},
+		);
+	});
+
+	it("does not persist another checkout's blocker when a clean write retires a cited row (#6430)", async () => {
+		// RECURRENCE GUARDED: #6430 shape #56. The resync after
+		// `retireForeignRows` omitted `inCheckout`, so a foreign row's retire
+		// rewrote this cwd's record with every checkout's blockers and blocked
+		// the main checkout's commit with the other checkout's blocker.
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		await acrossReplacement(
+			"6430-cross-checkout-resync",
+			async ({ tmpDir, runtime, cacheManager }) => {
+				const mainDir = path.join(tmpDir, "main");
+				const otherDir = path.join(tmpDir, "other-checkout");
+				for (const dir of [mainDir, otherDir]) {
+					fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+					fs.writeFileSync(
+						path.join(dir, ".git", "HEAD"),
+						"ref: refs/heads/main\n",
+					);
+				}
+				runtime.projectRoot = mainDir;
+				const sessionId = "sess-rt-cross-checkout";
+				runtime.setTelemetryIdentity({ sessionId });
+				const fileA = path.join(mainDir, "a.ts");
+				const fileB = path.join(mainDir, "b.ts");
+				const fileC = path.join(otherDir, "c.ts");
+				for (const file of [fileA, fileB, fileC]) {
+					fs.mkdirSync(path.dirname(file), { recursive: true });
+					fs.writeFileSync(file, "export const value = 1;\n");
+					fs.utimesSync(file, LONG_AGO, LONG_AGO);
+				}
+				const citedRow = {
+					id: "lsp:a",
+					message: "cited blocker A",
+					filePath: fileA,
+					line: 1,
+					severity: "error",
+					semantic: "blocking",
+					tool: "lsp",
+					runnerId: "lsp",
+					rule: "lsp",
+				} as any;
+				runtime.blockers.recordInlineBlockers(
+					fileB,
+					"🔴 STOP L1",
+					undefined,
+					["lsp"],
+					[1],
+					undefined,
+					[citedRow],
+					undefined,
+					Date.now() - 2000,
+					sessionId,
+				);
+				runtime.blockers.recordInlineBlockers(
+					fileC,
+					"🔴 STOP L1",
+					undefined,
+					["lsp"],
+					[1],
+					undefined,
+					[
+						{
+							...citedRow,
+							id: "lsp:c",
+							message: "blocker C in other checkout",
+							filePath: fileC,
+						},
+					],
+					undefined,
+					Date.now() - 2000,
+					sessionId,
+				);
+				const scope = resolveCommitScope(
+					"bash",
+					{ command: "git commit -m x" },
+					mainDir,
+				);
+				expect(scope).toBeDefined();
+				const inMain = (target: string) =>
+					scope!.contains(path.resolve(mainDir, target));
+				syncGitGuardRecord(
+					runtime,
+					cacheManager,
+					mainDir,
+					undefined,
+					"session",
+					false,
+					sessionId,
+					inMain,
+				);
+
+				fs.writeFileSync(fileA, "export const value = 2;\n");
+				vi.mocked(runPipeline).mockReset();
+				vi.mocked(runPipeline).mockResolvedValue({
+					output: "",
+					hasBlockers: false,
+					isError: false,
+					fileModified: false,
+					currentBlockerCount: 0,
+					fileVerdictComplete: true,
+					verdictRunnerIds: ["lsp"],
+				} as never);
+				clearLastAnalyzedStateCache();
+				await handleToolResult({
+					...toolResultDeps({
+						filePath: fileA,
+						runtime,
+						cacheManager,
+						flags: ["lens-guard"],
+					}),
+					sessionId,
+				});
+
+				expect(
+					runtime.blockers.getInlineBlockerDiagnostics(fileB)?.length ?? 0,
+				).toBe(0);
+				expect(
+					runtime.blockers.getInlineBlockerDiagnostics(fileC)?.length ?? 0,
+				).toBe(1);
+				const commit = {
+					toolName: "bash",
+					input: { command: "git commit -m x" },
+				};
+				expect(
+					evaluateGitGuard(
+						runtime,
+						cacheManager,
+						mainDir,
+						"pi",
+						sessionId,
+						commit,
+					).block,
+				).toBe(false);
+				expect(
+					evaluateGitGuard(
+						runtime,
+						cacheManager,
+						otherDir,
+						"pi",
+						sessionId,
+						commit,
+					).block,
+				).toBe(true);
 			},
 		);
 	});

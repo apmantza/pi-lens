@@ -154,7 +154,11 @@ import type {
 } from "./runtime-coordinator.js";
 import { EXPANSION_LIMIT_LINES } from "./read-expansion.js";
 import { type CascadeWrite, noteCascadeWrite } from "./cascade-format.js";
-import { resyncGitGuardAfterRetire, syncGitGuardRecord } from "./git-guard.js";
+import {
+	checkoutInScopeAt,
+	resyncGitGuardAfterRetire,
+	syncGitGuardRecord,
+} from "./git-guard.js";
 import { isCrossFileBlocker } from "./inline-blocker-fields.js";
 import { writeOrderToken } from "./write-ordering-guard.js";
 import { hashFileBytes } from "./content-stamp.js";
@@ -1738,6 +1742,7 @@ function publishInlineVerdict(args: {
 					owner: retired.owner,
 					lensGuardEnabled: !!getFlag("lens-guard"),
 					analysisRootMode,
+					inCheckout: checkoutInScopeAt(turnStateCwd),
 				});
 			}
 		}
@@ -1778,6 +1783,7 @@ function publishInlineVerdict(args: {
 				analysisRootMode,
 				wholeFileClean,
 				sessionId,
+				checkoutInScopeAt(turnStateCwd),
 			);
 		}
 	}
