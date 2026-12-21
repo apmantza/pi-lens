@@ -6268,11 +6268,20 @@ export class LSPService {
 			if (options.collectDiagnostics === true) {
 				for (const entry of spawned) {
 					if (isAuxiliary(entry.info)) continue;
-					if (
-						!getStrategy(entry.info.id, entry.client.getLaunchVariant?.())
-							.workDoneProgress
-					)
-						continue;
+					const strategy = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					);
+					// #6423: an after-change early-empty primary whose hold ran out
+					// its budget answered nothing; keep the pair so turn-end can
+					// collect the finding that lands after the wait. #6423 F2: only
+					// when this version's empty publish was actually held; a silent
+					// or answered primary owes no pair.
+					const heldAfterChange =
+						strategy.emptyFirstPublish === "after-change" &&
+						diagnosticsTimedOut &&
+						entry.client.hasHeldEmptyAfterChange?.(filePath) === true;
+					if (!strategy.workDoneProgress && !heldAfterChange) continue;
 					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
 						continue;
 					markPendingLatePrimaryCoverage(

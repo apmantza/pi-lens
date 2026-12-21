@@ -25,7 +25,7 @@ import {
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 
 import * as fs from "node:fs";
-import { bounded, untilAborted } from "./deadline-utils.js";
+import { bounded, deadlineAfter, sleep } from "./deadline-utils.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { getLSPService } from "./lsp/capabilities.js";
 import { claimPhaseOncePerSession, logLatency } from "./latency-logger.js";
@@ -179,24 +179,6 @@ export async function recoverLateAnswer(args: {
  */
 export const LATE_AUX_SETTLE_BOUND_MS = 3000;
 
-/** Unref'd poll delay raced through the shared abort owner; false on abort. */
-async function settlePollDelay(
-	ms: number,
-	signal: AbortSignal | undefined,
-): Promise<boolean> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const wait = new Promise<void>((resolve) => {
-		timer = setTimeout(resolve, ms);
-		timer.unref?.();
-	});
-	const aborted = Symbol("settle-poll-aborted");
-	try {
-		return (await untilAborted(wait, signal, aborted)) !== aborted;
-	} finally {
-		if (timer) clearTimeout(timer);
-	}
-}
-
 interface SettledLateProbeEntry {
 	diags: LSPDiagnostic[];
 	publishedAt?: number;
@@ -222,7 +204,7 @@ export async function collectSettledLateAnswers(args: {
 	isDeliveryEnabled?: () => boolean;
 }): Promise<string | undefined> {
 	const started = Date.now();
-	const deadline = started + LATE_AUX_SETTLE_BOUND_MS;
+	const deadline = deadlineAfter(LATE_AUX_SETTLE_BOUND_MS);
 	const deliveryEnabled = () => args.isDeliveryEnabled?.() !== false;
 	if (!deliveryEnabled()) return undefined;
 	// #6430 interface A: read in place, consume on hand-off. A pair leaves the
@@ -478,7 +460,7 @@ export async function collectSettledLateAnswers(args: {
 				...waiting,
 			]);
 		if (waiting.length === 0 || Date.now() >= deadline) break;
-		const slept = await settlePollDelay(
+		const slept = await sleep(
 			Math.min(250, deadline - Date.now()),
 			args.signal,
 		);
