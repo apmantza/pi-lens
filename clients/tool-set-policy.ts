@@ -198,8 +198,6 @@ export function supportsDeferredTools(
 
 /**
  * A fresh logical conversation, for the `tool_set_mutation` reason label.
- * `undefined` is included because older hosts fire `session_start` with no
- * `reason` at all.
  *
  * Every OTHER reason (fork/reload/resume) is a session REBUILD: the host
  * constructs a brand-new AgentSession with `includeAllExtensionTools: true`
@@ -208,7 +206,7 @@ export function supportsDeferredTools(
  * posture, not skip.
  */
 export function isFreshSessionStart(reason: unknown): boolean {
-	return reason === undefined || reason === "startup" || reason === "new";
+	return reason === "startup" || reason === "new";
 }
 
 export interface ToolSetPlan {

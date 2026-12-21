@@ -95,7 +95,6 @@ describe("tool-set cache policy", () => {
 	});
 
 	it("classifies only startup and new as fresh logical sessions", () => {
-		expect(isFreshSessionStart(undefined)).toBe(true);
 		expect(isFreshSessionStart("startup")).toBe(true);
 		expect(isFreshSessionStart("new")).toBe(true);
 		for (const reason of ["fork", "reload", "resume"]) {

@@ -1914,14 +1914,15 @@ export type DegradationKind =
 	/**
 	 * `pi-host-unsupported`: #6362: pi-lens loaded on a pi host below the
 	 * 1.5.0 floor; the recorded reason names the supported floor and the host
-	 * release string found. Emitted once per process through the host-SDK
-	 * `VERSION` lookup.
+	 * release string found. Emitted once per session from the cached manifest
+	 * verdict, after each session reset.
 	 */
 	| "pi-host-unsupported"
 	/**
-	 * `pi-host-version-unreadable`: #6362: the host-SDK `VERSION` lookup failed
-	 * while checking the 1.5.0 floor, so the host version could not be read.
-	 * The recorded reason carries the import failure; emitted once per process.
+	 * `pi-host-version-unreadable`: #6362: the host package manifest was
+	 * missing, malformed or not a version while checking the 1.5.0 floor. The
+	 * recorded reason carries that failure and no version; emitted once per
+	 * session from the cached verdict, after each session reset.
 	 */
 	| "pi-host-version-unreadable"
 	/**

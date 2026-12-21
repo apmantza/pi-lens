@@ -1,10 +1,20 @@
-import { describe, expect, it } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	_resetHostVersionFloorForTests,
+	checkHostVersionFloor,
 	hostVersionRefusal,
 	MIN_SUPPORTED_PI_VERSION,
 } from "../../clients/host-version.js";
 
 describe("supported pi host floor (#6362)", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		_resetHostVersionFloorForTests();
+	});
+
 	it("names the floor and the found version for a pre-1.5 host", () => {
 		const refusal = hostVersionRefusal("1.4.9");
 		expect(refusal).toContain(MIN_SUPPORTED_PI_VERSION);
@@ -16,8 +26,45 @@ describe("supported pi host floor (#6362)", () => {
 		expect(hostVersionRefusal("1.10.0")).toBeUndefined();
 	});
 
-	it("does not guess a refusal from an unreadable version", () => {
+	it("admits valid prerelease and build suffixes", () => {
+		expect(hostVersionRefusal("1.5.0-rc.1")).toBeUndefined();
+		expect(hostVersionRefusal("1.5.0+build.7")).toBeUndefined();
+		expect(hostVersionRefusal("v1.5.0")).toBeUndefined();
+	});
+
+	it("does not guess a refusal from an unreadable or malformed version", () => {
 		expect(hostVersionRefusal(undefined)).toBeUndefined();
 		expect(hostVersionRefusal("not-a-version")).toBeUndefined();
+		expect(hostVersionRefusal("1.4.9garbage")).toBeUndefined();
+		expect(hostVersionRefusal("1.5.0garbage")).toBeUndefined();
+	});
+
+	it("falls back to the package candidates when process.argv[1] is absent", () => {
+		vi.stubEnv("PI_PACKAGE_DIR", "");
+		const saved = process.argv[1];
+		(process.argv as unknown[])[1] = undefined;
+		try {
+			_resetHostVersionFloorForTests();
+			expect(() => checkHostVersionFloor()).not.toThrow();
+			const notice = checkHostVersionFloor();
+			expect(notice.unreadable).toBeUndefined();
+			expect(notice.refusal).toBeUndefined();
+		} finally {
+			if (saved === undefined) delete process.argv[1];
+			else process.argv[1] = saved;
+		}
+	});
+
+	it("records a JSON-null manifest with its own unreadable reason", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-host-null-"));
+		try {
+			fs.writeFileSync(path.join(dir, "package.json"), "null");
+			vi.stubEnv("PI_PACKAGE_DIR", dir);
+			const notice = checkHostVersionFloor();
+			expect(notice.refusal).toBeUndefined();
+			expect(notice.unreadable).toContain("not a JSON object");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

@@ -45,7 +45,7 @@ import { performance } from "node:perf_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	checkHostVersionFloor,
-	claimHostVersionFloorDelivery,
+	claimHostVersionFloorWarning,
 } from "./clients/host-version.js";
 import {
 	createDefaultHostPorts,
@@ -515,8 +515,8 @@ function rememberEventCtx(ctx: any): void {
  * goes through here so terminal ownership is derived from the HOST's
  * `ctx.mode`, not from pi-lens guessing. In "print"/"json" the message is
  * logged instead of rendered — those modes are one-shot pipelines whose stdout
- * belongs to the run's actual output, not to extension chatter. "tui", "rpc"
- * and an older host with no `mode` field all notify exactly as before.
+ * belongs to the run's actual output, not to extension chatter. "tui" and
+ * "rpc" notify exactly as before.
  */
 function notifyUi(
 	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous pi event ctx shapes
@@ -538,23 +538,23 @@ function notifyUi(
 }
 
 /**
- * Deliver the process's one pre-1.5 host-floor notice on the first
- * session_start after activation. A UI mode gets the version-naming warning
- * through the mode-aware notify seam; a suppressed mode records the same text
- * in the degradation ledger, because there is no UI surface to show it.
+ * Record the cached host-floor verdict once in this session's degradation
+ * ledger, and deliver the process's one pre-1.5 UI warning on the first
+ * session with a UI. A session reset clears the ledger, so the record is
+ * re-recorded from the cached read after every session reset; the warning is
+ * process-scoped and rides the mode-aware notify seam.
  */
 function deliverHostFloorNotice(ctx: Parameters<typeof notifyUi>[0]): void {
-	const notice = claimHostVersionFloorDelivery();
-	if (!notice) return;
+	const notice = checkHostVersionFloor();
 	if (notice.refusal !== undefined) {
-		if (readExtensionMode(ctx) !== "tui") {
-			recordDegradationOnce({
-				kind: "pi-host-unsupported",
-				subject: "pi host floor",
-				reason: notice.refusal,
-			});
-		} else {
-			notifyUi(ctx, notice.refusal, "warning");
+		recordDegradationOnce({
+			kind: "pi-host-unsupported",
+			subject: "pi host floor",
+			reason: notice.refusal,
+		});
+		if (!suppressesUserNotify(readExtensionMode(ctx))) {
+			const refusalText = claimHostVersionFloorWarning();
+			if (refusalText !== undefined) notifyUi(ctx, refusalText, "warning");
 		}
 		return;
 	}
@@ -885,8 +885,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 	setHostFileMutationQueueLoader(loadHostSdk);
 	// #6362: read the host package manifest once per process at activation.
 	// The read is a small file read, not a host-SDK import, so it stays off
-	// session_start's critical path; the first session_start delivers the
-	// process's one notice through `deliverHostFloorNotice`.
+	// session_start's critical path; each session_start records the cached
+	// verdict and the first UI session delivers the process's one notice
+	// through `deliverHostFloorNotice`.
 	checkHostVersionFloor();
 	const testRunnerDeliveryOwnerId = `activation-${++_nextTestRunnerDeliveryOwnerId}`;
 	// Event contexts belong to the activation that owns this factory closure.
@@ -1595,8 +1596,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 	 * types say so — *"Use `"tui"` to guard terminal-only UI such as custom
 	 * components"* — so mounting is gated on the mode pi reports, not attempted
 	 * blindly. `rpc` is excluded despite `hasUI: true`: dialogs travel over the
-	 * protocol there, a belowEditor component does not. An older host with no
-	 * `mode` field reads "unknown" and mounts exactly as before.
+	 * protocol there, a belowEditor component does not.
 	 */
 	function mountLensWidget(
 		ui: LensWidgetUi | undefined,
@@ -3182,7 +3182,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 						label: "handleSessionStart",
 					});
 					// After handleSessionStart's session reset (which clears the
-					// degradation ledger), deliver the process's one host-floor notice.
+					// degradation ledger), re-record the cached host-floor verdict and
+					// deliver the process's one UI notice.
 					deliverHostFloorNotice(ctx);
 					if (ctx.ui) updateLspStatus(ctx.ui.setStatus, ctx.ui.theme);
 					// #3612: the coordinator's fresh guard is this scope's read-guard

@@ -5,8 +5,9 @@
  * read from disk without importing the host SDK. Importing the SDK costs about
  * 300 ms of module work, which is too much for extension load and must never
  * sit on `session_start`. This module owns the supported floor, the one
- * version parser, the one package-manifest reader, and the process-scoped
- * delivery latch; no other module re-parses a host release string for the floor.
+ * version parser, the one package-manifest reader, and the process-scoped UI
+ * notice latch; the per-session degradation record is re-recorded by the
+ * caller from the cached verdict after each session reset.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -23,7 +24,10 @@ const HOST_FLOOR_VERSION = 1;
 
 function parse(reported: unknown): [number, number, number] | null {
 	if (typeof reported !== "string") return null;
-	const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(reported.trim());
+	const match =
+		/^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(
+			reported.trim(),
+		);
 	if (!match) return null;
 	return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
@@ -119,9 +123,9 @@ function readManifestVersion(
 			: undefined;
 	}
 	const parsed = read.value;
-	if (typeof parsed !== "object" || parsed === null) {
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
 		return required
-			? { error: "host package manifest names another package" }
+			? { error: "host package manifest is not a JSON object" }
 			: undefined;
 	}
 	const manifest = parsed as { name?: unknown; version?: unknown };
@@ -182,22 +186,19 @@ export function checkHostVersionFloor(): HostVersionFloorNotice {
 }
 
 /**
- * Claim the process's one host-floor delivery. Returns undefined when the
- * process already delivered (or when the host is at or above the floor).
+ * Claim the process's one UI warning for a below-floor host. Returns the
+ * refusal text on the first claim and undefined after; the per-session ledger
+ * record uses `checkHostVersionFloor`'s cached verdict instead.
  */
-export function claimHostVersionFloorDelivery():
-	| HostVersionFloorNotice
-	| undefined {
-	const state = hostVersionFloorState();
-	if (state.delivered) return undefined;
-	state.delivered = true;
+export function claimHostVersionFloorWarning(): string | undefined {
 	const notice = checkHostVersionFloor();
-	if (notice.refusal === undefined && notice.unreadable === undefined)
-		return undefined;
-	return notice;
+	const state = hostVersionFloorState();
+	if (notice.refusal === undefined || state.delivered) return undefined;
+	state.delivered = true;
+	return notice.refusal;
 }
 
-/** Test-only: reset the process-scoped host-floor latch and cached read. */
+/** Test-only: reset the process-scoped UI notice latch and cached read. */
 export function _resetHostVersionFloorForTests(): void {
 	const state = hostVersionFloorState();
 	state.checked = false;

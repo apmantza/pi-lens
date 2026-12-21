@@ -213,7 +213,7 @@ async function runTurns(
 		const config = await import("../../clients/lsp/config.js");
 		await config.initLSPConfig(workspace);
 		const { default: extension } = await import("../../index.js");
-		const pi = createPiMock({});
+		const pi = createPiMock();
 		extension(pi.asExtensionAPI());
 		// The command overrides are project config (#4248).
 		const ctx = makeCtx({

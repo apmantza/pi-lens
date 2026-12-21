@@ -897,7 +897,7 @@ describe("navigation operations on a file no primary answers for (#4403 N4, V5)"
 		process.env.PI_LENS_DISABLE_LSP_INSTALL = "1";
 		const config = await import("../../clients/lsp/config.js");
 		const { default: extension } = await import("../../index.js");
-		const pi = createPiMock({});
+		const pi = createPiMock();
 		const ctx = makeCtx({
 			cwd: fx.workspace,
 			sessionId: `matrix-4403-nav-ops-${columnId}`,

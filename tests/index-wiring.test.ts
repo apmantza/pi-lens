@@ -357,9 +357,15 @@ describe("index.ts extension wiring", () => {
 			const parent = createPiMock();
 			const parentApi = parent.asExtensionAPI();
 			(
-				parentApi as unknown as { events: { emit: ReturnType<typeof vi.fn> } }
+				parentApi as unknown as {
+					events: {
+						emit: ReturnType<typeof vi.fn>;
+						on: () => () => void;
+					};
+				}
 			).events = {
 				emit: vi.fn(),
+				on: () => () => {},
 			};
 			extension(parentApi);
 			await parent.emit(
@@ -408,9 +414,12 @@ describe("index.ts extension wiring", () => {
 			const subagent = createPiMock();
 			const subagentApi = subagent.asExtensionAPI();
 			(
-				subagentApi as unknown as { events: { emit: typeof recoveredEmit } }
+				subagentApi as unknown as {
+					events: { emit: typeof recoveredEmit; on: () => () => void };
+				}
 			).events = {
 				emit: recoveredEmit,
+				on: () => () => {},
 			};
 			extension(subagentApi);
 			// Model another activation winning the module singleton after factory
@@ -464,8 +473,13 @@ describe("index.ts extension wiring", () => {
 			const ownerEmit = vi.fn();
 			const owner = createPiMock();
 			const ownerApi = owner.asExtensionAPI();
-			(ownerApi as unknown as { events: { emit: typeof ownerEmit } }).events = {
+			(
+				ownerApi as unknown as {
+					events: { emit: typeof ownerEmit; on: () => () => void };
+				}
+			).events = {
 				emit: ownerEmit,
+				on: () => () => {},
 			};
 			extension(ownerApi);
 			await owner.emit("session_start", { reason: "startup" }, liveCtx);
@@ -513,8 +527,13 @@ describe("index.ts extension wiring", () => {
 			const ownerEmit = vi.fn();
 			const owner = createPiMock();
 			const ownerApi = owner.asExtensionAPI();
-			(ownerApi as unknown as { events: { emit: typeof ownerEmit } }).events = {
+			(
+				ownerApi as unknown as {
+					events: { emit: typeof ownerEmit; on: () => () => void };
+				}
+			).events = {
 				emit: ownerEmit,
+				on: () => () => {},
 			};
 			extension(ownerApi);
 			await owner.emit("session_start", { reason: "startup" }, staleOwnerCtx);
@@ -576,8 +595,13 @@ describe("index.ts extension wiring", () => {
 			const bootEmit = vi.fn();
 			const boot = createPiMock();
 			const bootApi = boot.asExtensionAPI();
-			(bootApi as unknown as { events: { emit: typeof bootEmit } }).events = {
+			(
+				bootApi as unknown as {
+					events: { emit: typeof bootEmit; on: () => () => void };
+				}
+			).events = {
 				emit: bootEmit,
+				on: () => () => {},
 			};
 			extension(bootApi);
 			// Boot activation never receives an event of its own -- its

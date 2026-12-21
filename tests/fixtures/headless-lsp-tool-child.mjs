@@ -40,6 +40,12 @@ const pi = {
 	registerEntryRenderer() {},
 	sendMessage() {},
 	appendEntry() {},
+	events: {
+		on() {
+			return () => {};
+		},
+		emit() {},
+	},
 	getActiveTools() {
 		return [...tools.keys()];
 	},
