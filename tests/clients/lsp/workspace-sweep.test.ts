@@ -411,4 +411,113 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 		expect(results[0]?.diagnostics[0]?.message).toBe("Pull finding");
 		expect(results[0]?.timedOut).toBe(false);
 	});
+
+	it("keeps a pull-answered cached clean row under its superseded scope key (#6418)", async () => {
+		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PULL", "1");
+		const env = setupTestEnvironment("pi-lens-sweep-pull-scope-6418-");
+		const dir = fs.realpathSync(env.tmpDir);
+		const { _setServersForFileForTests, resetLSPConfigStateForTests } =
+			await import("../../../clients/lsp/config.js");
+		try {
+			const pullFile = path.join(dir, "pull.toml");
+			const cachedFile = path.join(dir, "cached.ts");
+			const pullContent = 'name = "demo"\n';
+			const cachedContent = "export const x = 1;\n";
+			fs.writeFileSync(pullFile, pullContent, "utf8");
+			fs.writeFileSync(cachedFile, cachedContent, "utf8");
+			clearWorkspaceDiagnosticsCache(dir);
+			const oldKey = buildScopeKey("all", ["opengrep", "ast-grep"]);
+			const newKey = buildScopeKey("all", ["opengrep"]);
+			const st = fs.statSync(cachedFile);
+			resetLSPConfigStateForTests();
+			const selectServers = (filePath: string) =>
+				filePath === pullFile
+					? [
+							{
+								id: "taplo",
+								name: "taplo",
+								role: "language",
+								idleEviction: "resident",
+								extensions: [".toml"],
+								root: async () => dir,
+								spawn: async () => ({ process: {}, source: "test" }),
+							},
+						]
+					: [];
+			_setServersForFileForTests(selectServers as never);
+			const { saveProjectSnapshot, PROJECT_SNAPSHOT_VERSION } =
+				await import("../../../clients/project-snapshot.js");
+			saveProjectSnapshot(dir, {
+				version: PROJECT_SNAPSHOT_VERSION,
+				projectRoot: dir,
+				generatedAt: new Date().toISOString(),
+				seq: 0,
+				files: {
+					[cachedFile]: {
+						path: cachedFile,
+						mtimeMs: st.mtimeMs,
+						size: st.size,
+						imports: [],
+						lastSeq: 0,
+					},
+				},
+				symbols: {},
+				reverseDeps: {},
+				cachedExports: [],
+			});
+			const { createWorkspaceDiagnosticsCacheContext } =
+				await import("../../../clients/lsp/workspace-diagnostics-cache.js");
+			const seed = createWorkspaceDiagnosticsCacheContext(dir);
+			seed.record(
+				cachedFile,
+				oldKey,
+				[],
+				st.mtimeMs,
+				hashDiagnosticContent(cachedContent),
+				st.size,
+				Date.now(),
+			);
+			seed.persist();
+			let switchedOff = true;
+			const pullClient = {
+				getWorkspaceDiagnosticsSupport: () => ({
+					workspaceDiagnostics: true,
+				}),
+				requestWorkspaceDiagnostics: async () => {
+					switchedOff = false;
+					return [
+						{
+							filePath: cachedFile,
+							diagnostics: [],
+							contentHash: hashDiagnosticContent(cachedContent),
+						},
+					];
+				},
+			};
+			const fakeSpawned = {
+				info: { id: "taplo" } as LSPServerInfo,
+				client: pullClient as unknown as LSPClientInfo,
+			} as unknown as SpawnedServer;
+			const ctx = makeFakeHost({
+				getClientForFile: async (filePath) =>
+					filePath === pullFile ? fakeSpawned : undefined,
+			});
+			const sweep = new WorkspaceSweep(ctx.host);
+			const results = await sweep.runWorkspaceDiagnostics(dir, {
+				files: [pullFile, cachedFile],
+				excludeServerIdsForFile: () => new Set(switchedOff ? ["ast-grep"] : []),
+			});
+			const entry =
+				loadWorkspaceDiagnosticsCache(dir)?.entries[cacheKeyFor(cachedFile)];
+			expect(entry?.scopeKey).toBe(oldKey);
+			expect(entry?.scopeKey).not.toBe(newKey);
+			expect(
+				results.map((result) => path.basename(result.filePath)).sort(),
+			).toEqual(["cached.ts", "pull.toml"]);
+		} finally {
+			resetLSPConfigStateForTests();
+			clearWorkspaceDiagnosticsCache(dir);
+			removeTempDirSync(dir);
+		}
+	});
 });

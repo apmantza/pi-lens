@@ -51,7 +51,7 @@ For a single toggle, highest priority first:
    and the auxiliary kill switches (`opengrep.enabled`, `astGrep.enabled`,
    `zizmor.enabled`, `typos.enabled`). In a
    monorepo the closest config to the edited file wins for the three mutation
-   controls. The per-tool switches are read once per session from the
+   controls and the auxiliary kill switches. The per-tool switches are read once per session from the
    repository's `.pi-lens.json` files at your working directory, up to the git
    root, so a package's own file does not switch a tool off or on. A repository
    with no `.pi-lens.json` of its own still inherits the nearest one above it,

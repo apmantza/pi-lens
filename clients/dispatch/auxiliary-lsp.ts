@@ -347,6 +347,20 @@ export function configDisabledAuxiliaryLspServerIds(
 }
 
 /**
+ * #6418: the default-on auxiliary ids still runnable when `notRunServerIds`
+ * names the ones excluded for the target file. A warm-attach request carries
+ * this list so the incumbent's `with-auxiliary` touch starts the same scanners
+ * the requesting process would have started.
+ */
+export function enabledDefaultAuxiliaryServerIds(
+	notRunServerIds?: ReadonlySet<string>,
+): string[] {
+	return AUXILIARY_LSP_PROFILES.flatMap((p) =>
+		p.enabledByDefault && !notRunServerIds?.has(p.serverId) ? [p.serverId] : [],
+	);
+}
+
+/**
  * #4956 F2: the opt-in auxiliary ids the operator turned on. The aggregate
  * `clientScope: "all"` door never starts them (`aggregateServersForFile`), so
  * an explicit all-server check must name them as not run instead of letting its

@@ -16,6 +16,7 @@ import { recordDegradationOnce } from "../degradation-ledger.js";
 import {
 	applyAuxiliarySuppressions,
 	dropExcludedServers,
+	enabledDefaultAuxiliaryServerIds,
 } from "../dispatch/auxiliary-lsp.js";
 import {
 	MAX_TIMER_DELAY_MS,
@@ -1098,9 +1099,10 @@ export class WorkspaceSweep {
 				normalizeMapKey(filePath),
 				options.nextWriteIndex?.(),
 			);
+			const lookupScopeKey = sweepScopeKeyForFile(filePath);
 			const cached = workspaceDiagnosticsCacheCtx.lookup(
 				filePath,
-				sweepScopeKeyForFile(filePath),
+				lookupScopeKey,
 			);
 			// #1095 (P2-1 bug-class sweep): both sweeps share cache entries under the
 			// same scopeKey, so this service sweep must apply the SAME content-binding
@@ -1112,7 +1114,11 @@ export class WorkspaceSweep {
 			if (cached && cached.binding.boundToCurrentDisk !== false) {
 				const dependenciesConfirmed =
 					await touchScopedOpenDependencies(filePath);
-				if (dependenciesConfirmed)
+				if (dependenciesConfirmed) {
+					// #6418: a pull that re-answers this cached file clean records it
+					// under the scope this lookup served, never a key recomputed after a
+					// mid-sweep config flip.
+					scopeKeyAtTouch.set(normalizeMapKey(filePath), lookupScopeKey);
 					cachedResults.push({
 						filePath,
 						diagnostics: cached.diagnostics,
@@ -1125,7 +1131,7 @@ export class WorkspaceSweep {
 						boundToCurrentDisk: cached.binding.boundToCurrentDisk,
 						writeIndex: writeIndexByPath.get(normalizeMapKey(filePath)),
 					});
-				else filesToTouch.push(filePath);
+				} else filesToTouch.push(filePath);
 			} else {
 				filesToTouch.push(filePath);
 			}
@@ -1405,6 +1411,10 @@ export class WorkspaceSweep {
 					noteScanStat(filePath);
 					content = await nodeFs.promises.readFile(filePath, "utf-8");
 				}
+				// #4944: the incumbent answers every auxiliary; drop the rows and the
+				// coverage-gap names of the ones this sweep's exclusion set (the
+				// scope key below claims) leaves out, and read the answer from here.
+				const excludedServerIds = sweepExcludedServerIdsForFile(filePath);
 				// onTimeout:"undefined" so a hung file yields no diagnostics and the
 				// worker moves on; a real touchFile rejection still propagates to the
 				// catch below and is recorded as an error.
@@ -1414,6 +1424,7 @@ export class WorkspaceSweep {
 							content,
 							perFileMs,
 							"sweep",
+							enabledDefaultAuxiliaryServerIds(excludedServerIds),
 						)
 					: undefined;
 				if (attached && !attached.available) {
@@ -1428,10 +1439,6 @@ export class WorkspaceSweep {
 				// inconclusive answer, so `available` implies confirmed) — wrap it as
 				// `{ diags }`;
 				// the incumbent branch already returns the wrapper.
-				// #4944: the incumbent answers every auxiliary; drop the rows and the
-				// coverage-gap names of the ones this sweep's exclusion set (the
-				// scope key below claims) leaves out, and read the answer from here.
-				const excludedServerIds = sweepExcludedServerIdsForFile(filePath);
 				scopeKeyAtTouch.set(
 					normalizeMapKey(filePath),
 					buildScopeKey("all", [...excludedServerIds]),

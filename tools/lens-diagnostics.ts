@@ -2823,23 +2823,19 @@ async function formatFullMode(
 				failed: [],
 				timings: {},
 			});
-	// #6418: the sweep's exclusions are per target file; accumulate their
-	// intersection so the summary names only a scanner switched off for every
-	// file the sweep checked.
-	let sweptExcludedServerIds: ReadonlySet<string> | undefined;
+	// #6418: the sweep's exclusions are per target file; union the in-scope
+	// sets so the summary names a scanner switched off for any file the sweep
+	// checked, once.
+	let sweptExcludedServerIds: Set<string> | undefined;
 	const resolveExcludedForFile = options.excludeServerIdsForFile;
 	const excludeServerIdsForFile = resolveExcludedForFile
 		? (filePath: string): ReadonlySet<string> | undefined => {
 				const ids = resolveExcludedForFile(filePath) ?? new Set<string>();
 				// #6418: the sweep may visit files outside a requested directory
-				// scope; only files inside the report scope narrow its notice.
+				// scope; only files inside the report scope extend its notice.
 				if (includeFile(filePath)) {
-					sweptExcludedServerIds =
-						sweptExcludedServerIds === undefined
-							? new Set(ids)
-							: new Set(
-									[...sweptExcludedServerIds].filter((id) => ids.has(id)),
-								);
+					sweptExcludedServerIds ??= new Set<string>();
+					for (const id of ids) sweptExcludedServerIds.add(id);
 				}
 				return ids;
 			}

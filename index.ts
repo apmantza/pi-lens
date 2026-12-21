@@ -3343,7 +3343,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			event: event as unknown as Parameters<typeof handleToolCall>[0]["event"],
 			ctx: ctx as unknown as Parameters<typeof handleToolCall>[0]["ctx"],
 			lensEnabled,
-			getFlag: (name: string) => getLensFlag(name),
+			getFlag: (name: string, filePath?: string) => getLensFlag(name, filePath),
 			dbg,
 			runtime,
 			cacheManager,

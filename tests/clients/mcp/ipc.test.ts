@@ -166,10 +166,17 @@ describe("requestWarmDiagnostics", () => {
 		async () => {
 			const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-ipc-diag-"));
 			const pid = 99001;
+			let seen:
+				| { contentHash: string; auxiliaryServerIds?: string[] }
+				| undefined;
 			activeServer = net.createServer((socket) => {
 				socket.setEncoding("utf8");
 				socket.once("data", (chunk: string) => {
-					const request = JSON.parse(chunk.trim()) as { contentHash: string };
+					const request = JSON.parse(chunk.trim()) as {
+						contentHash: string;
+						auxiliaryServerIds?: string[];
+					};
+					seen = request;
 					socket.end(
 						`${JSON.stringify({
 							result: {
@@ -197,11 +204,13 @@ describe("requestWarmDiagnostics", () => {
 				"/x/app.ts",
 				"const x = 1;",
 				1000,
+				["ast-grep"],
 			);
 			expect(result.available).toBe(true);
 			expect(result.available && result.response.contentHash).toBe(
 				contentHash("const x = 1;"),
 			);
+			expect(seen?.auxiliaryServerIds).toEqual(["ast-grep"]);
 			removeTempDirSync(cwd);
 		},
 	);

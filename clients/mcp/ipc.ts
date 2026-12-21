@@ -379,6 +379,11 @@ export interface WarmDiagnosticsRequest {
 	content: string;
 	contentHash: string;
 	deadlineAt: number;
+	/**
+	 * #6418: the target file's enabled auxiliary server ids, so the incumbent's
+	 * with-auxiliary touch starts the same scanners the requester would have.
+	 */
+	auxiliaryServerIds?: string[];
 }
 
 export interface WarmDiagnosticsResponse {
@@ -615,6 +620,7 @@ export function requestWarmDiagnostics(
 	file: string,
 	content: string,
 	timeoutMs: number,
+	auxiliaryServerIds?: readonly string[],
 ): Promise<WarmDiagnosticsResult> {
 	const expectedHash = contentHash(content);
 	return requestOverWarmIpc<WarmDiagnosticsResponse>(
@@ -631,6 +637,9 @@ export function requestWarmDiagnostics(
 			content,
 			contentHash: expectedHash,
 			deadlineAt,
+			...(auxiliaryServerIds !== undefined && {
+				auxiliaryServerIds: [...auxiliaryServerIds],
+			}),
 		}),
 		(result, deadlineAt) => {
 			if (

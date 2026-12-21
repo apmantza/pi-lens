@@ -287,6 +287,8 @@ const lspRunner: RunnerDefinition = {
 				ctx.filePath,
 				content,
 				Math.max(LSP_SPAWN_BUDGET_MS, LSP_DIAGNOSTICS_WAIT_MS),
+				"per-edit",
+				auxiliaryServerIds,
 			);
 			usedWarmAttach = attached?.available === true;
 			if (attached?.available) {

@@ -194,6 +194,7 @@ async function serveRequest(
 		diagnostics: "document",
 		collectDiagnostics: true,
 		clientScope: "with-auxiliary",
+		auxiliaryServerIds: req.auxiliaryServerIds ?? [],
 		maxClientWaitMs: Math.max(1, req.deadlineAt - Date.now()),
 		maxDiagnosticsWaitMs: Math.max(1, req.deadlineAt - Date.now()),
 		// #6015 r3: the tsserver sync requests end when the reply must go out,
@@ -385,6 +386,7 @@ export async function tryWarmAttachedDiagnostics(
 	content: string,
 	timeoutMs: number,
 	source: "per-edit" | "sweep" = "per-edit",
+	auxiliaryServerIds?: readonly string[],
 ): Promise<WarmDiagnosticsResult | undefined> {
 	if (state.local || !state.cwd || !state.incumbentPid) return undefined;
 	const entries = await readInstanceRegistry();
@@ -399,6 +401,7 @@ export async function tryWarmAttachedDiagnostics(
 		file,
 		content,
 		timeoutMs,
+		auxiliaryServerIds,
 	);
 	if (!result.available) {
 		// #3255 H1: a confirmed-alive incumbent whose endpoint has no listener is

@@ -8,6 +8,8 @@
  * "8h invisible edit hang" class.
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gatedPromise, starveBudget } from "../support/fault-injection.js";
 import { useGlobalConfig } from "../support/global-config.js";
@@ -30,6 +32,9 @@ import {
 } from "../../clients/degradation-ledger.js";
 import { resyncLspFile } from "../../clients/pipeline.js";
 import { setAmbientAbortSignal } from "../../clients/safe-spawn.js";
+import { loadPiLensProjectConfig } from "../../clients/project-lens-config.js";
+import { resolvePiLensFlag } from "../../clients/lens-config.js";
+import { setupTestEnvironment } from "./test-utils.js";
 
 const getFlag = () => undefined;
 const dbg = () => {};
@@ -524,5 +529,78 @@ describe("resyncLspFile — its outcome names what it did (#3528 r1 F1)", () => 
 			throw new Error("server gone");
 		});
 		await expect(resync()).resolves.toBe("failed");
+	});
+});
+
+describe("resyncLspFile — per-file auxiliary warmup switch (#6418)", () => {
+	it("warms an auxiliary the nested project re-enabled and skips it for the root file", async () => {
+		const env = setupTestEnvironment("pi-lens-pipeline-aux-6418-");
+		try {
+			const workspace = fs.realpathSync(env.tmpDir);
+			const pkg = path.join(workspace, "pkg");
+			fs.mkdirSync(pkg, { recursive: true });
+			fs.writeFileSync(
+				path.join(workspace, ".pi-lens.json"),
+				JSON.stringify({ astGrep: { enabled: false } }),
+			);
+			fs.writeFileSync(
+				path.join(pkg, ".pi-lens.json"),
+				JSON.stringify({ astGrep: { enabled: true } }),
+			);
+			const nested = path.join(pkg, "nested.ts");
+			const rootFile = path.join(workspace, "root.ts");
+			fs.writeFileSync(nested, "export const x = 1;\n");
+			fs.writeFileSync(rootFile, "export const y = 1;\n");
+			const getAux = vi.fn(async (..._args: unknown[]) => []);
+			const touch = vi.fn(async () => ({
+				diags: [],
+				confirmation: "confirmed",
+			}));
+			installLspService(
+				makeLspServiceDouble({
+					supportsLSP: () => true,
+					touchFile: touch,
+					getAuxiliaryClientsForFile: getAux,
+				}) as never,
+			);
+			const projectConfig = loadPiLensProjectConfig(workspace);
+			const flag = (name: string, filePath?: string) =>
+				resolvePiLensFlag(
+					name,
+					undefined,
+					undefined,
+					projectConfig,
+					filePath,
+					workspace,
+				);
+			await resyncLspFile(
+				nested,
+				"export const x = 1;\n",
+				true,
+				false,
+				flag,
+				dbg,
+			);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(getAux).toHaveBeenCalledTimes(1);
+			const nestedIds = getAux.mock.calls[0]?.[1];
+			expect([...(nestedIds as Set<string>)]).toContain("ast-grep");
+
+			getAux.mockClear();
+			await resyncLspFile(
+				rootFile,
+				"export const y = 1;\n",
+				true,
+				false,
+				flag,
+				dbg,
+			);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(getAux).toHaveBeenCalledTimes(1);
+			const rootIds = getAux.mock.calls[0]?.[1];
+			expect([...(rootIds as Set<string>)]).not.toContain("ast-grep");
+		} finally {
+			env.cleanup();
+		}
 	});
 });

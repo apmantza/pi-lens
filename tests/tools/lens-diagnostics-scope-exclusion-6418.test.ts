@@ -82,4 +82,50 @@ describe("lens_diagnostics mode=full exclusion notice within requested scope (#6
 		const text = result.content.map((c) => c.text).join("\n");
 		expect(text).toContain("Switched off, not run (auxiliary LSP): ast-grep.");
 	});
+
+	it("names an auxiliary switched off for one in-scope file in a mixed directory", async () => {
+		const runWorkspaceDiagnostics = vi.fn(
+			async (
+				_cwd: string,
+				options?: {
+					excludeServerIdsForFile?: (
+						filePath: string,
+					) => ReadonlySet<string> | undefined;
+				},
+			) => {
+				options?.excludeServerIdsForFile?.(inside);
+				options?.excludeServerIdsForFile?.(outside);
+				return [
+					{ filePath: inside, diagnostics: [], count: 0 },
+					{ filePath: outside, diagnostics: [], count: 0 },
+				];
+			},
+		);
+		const service = makeLspServiceDouble({ runWorkspaceDiagnostics });
+		const tool = createLensDiagnosticsTool(
+			{ readCache: vi.fn(() => undefined) } as never,
+			() => tmp,
+			() => service as never,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			(name, filePath) =>
+				name === "no-ast-grep" &&
+				filePath !== undefined &&
+				filePath.startsWith(pkg + path.sep)
+					? true
+					: undefined,
+		);
+		const result = (await tool.execute(
+			"1",
+			{ mode: "full", paths: [tmp] },
+			new AbortController().signal,
+			null as never,
+			{ cwd: tmp } as never,
+		)) as { content: Array<{ text: string }> };
+		const text = result.content.map((c) => c.text).join("\n");
+		expect(text).toContain("Switched off, not run (auxiliary LSP): ast-grep.");
+	});
 });

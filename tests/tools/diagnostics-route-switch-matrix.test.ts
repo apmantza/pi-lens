@@ -1144,6 +1144,8 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 				);
 				const nestedProbe = path.join(pkg, "nested.json");
 				fs.writeFileSync(nestedProbe, '{"nested":1}\n');
+				const rootProbe = path.join(workspace, "root.json");
+				fs.writeFileSync(rootProbe, '{"root":1}\n');
 				setConfigPath(
 					path.join(workspace, "global-config.json"),
 					JSON.stringify({
@@ -1203,6 +1205,26 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 					expect(starts()).toBeGreaterThan(0);
 
 					reset();
+					const rootLspText = String(
+						(
+							await lens.execute(
+								"nested-6418-lsp-root",
+								{
+									source: "lsp",
+									path: rootProbe,
+									serverScope: "all",
+									waitMs: 3000,
+								},
+								undefined,
+								null,
+								{ cwd: workspace },
+							)
+						).content[0]?.text,
+					);
+					expect(rootLspText).toMatch(/Switched off, not run: .*\bast-grep\b/);
+					expect(starts()).toBe(0);
+
+					reset();
 					const fullText = String(
 						(
 							await lens.execute(
@@ -1220,6 +1242,23 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 					expect(starts()).toBeGreaterThan(0);
 
 					reset();
+					const rootFullText = String(
+						(
+							await lens.execute(
+								"nested-6418-full-root",
+								{ mode: "full", paths: [rootProbe] },
+								undefined,
+								null,
+								{ cwd: workspace },
+							)
+						).content[0]?.text,
+					);
+					expect(rootFullText).toContain(
+						"Switched off, not run (auxiliary LSP): ast-grep",
+					);
+					expect(starts()).toBe(0);
+
+					reset();
 					await nav.execute(
 						"nested-6418-nav",
 						{
@@ -1232,6 +1271,20 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 						ctx,
 					);
 					expect(starts()).toBeGreaterThan(0);
+
+					reset();
+					await nav.execute(
+						"nested-6418-nav-root",
+						{
+							operation: "workspaceDiagnostics",
+							path: rootProbe,
+							view: "json",
+						},
+						new AbortController().signal,
+						null,
+						ctx,
+					);
+					expect(starts()).toBe(0);
 
 					// #6418: the turn-end actionable-warnings cold read resolves the
 					// same per-file switch through the pi adapter's flag callback.
@@ -1302,6 +1355,32 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 						);
 						expect(mcpText).not.toContain("Switched off, not run: ast-grep.");
 						expect(starts()).toBeGreaterThan(0);
+						reset();
+						const rootResponse = await mcp.request(
+							3,
+							"tools/call",
+							{
+								name: "pilens_diagnostics",
+								arguments: {
+									source: "lsp",
+									path: rootProbe,
+									serverScope: "all",
+									waitMs: 3000,
+								},
+							},
+							scaledTestTimeout(60_000),
+						);
+						const rootMcpText = String(
+							(
+								rootResponse.result as {
+									content?: Array<{ text?: string }>;
+								}
+							).content?.[0]?.text ?? "",
+						);
+						expect(rootMcpText).toMatch(
+							/Switched off, not run: .*\bast-grep\b/,
+						);
+						expect(starts()).toBe(0);
 					} finally {
 						mcp.dispose();
 					}

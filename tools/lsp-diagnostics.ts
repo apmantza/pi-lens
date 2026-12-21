@@ -51,6 +51,7 @@ import {
 	applyAuxiliarySuppressions,
 	auxiliaryNotRunSentences,
 	auxiliaryServersNotRun,
+	enabledDefaultAuxiliaryServerIds,
 	isOptInAuxiliaryServerId,
 	dropExcludedServers,
 	retagAuxiliaryDiagnostics,
@@ -1108,6 +1109,9 @@ async function collectDiagnosticsForFile(
 				content,
 				attachedBudgetMs,
 				"sweep",
+				serverScope === "all"
+					? enabledDefaultAuxiliaryServerIds(excludeServerIds)
+					: [],
 			);
 			if (attached?.available) {
 				// #4944: the incumbent answers every auxiliary; a switched-off one's

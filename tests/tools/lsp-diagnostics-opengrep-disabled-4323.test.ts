@@ -596,7 +596,7 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 			const { resolvePiLensFlag } =
 				await import("../../clients/lens-config.js");
 			const projectConfig = loadPiLensProjectConfig(workspace);
-			await buildReport([reEnabledFile], (name, filePath) =>
+			const getFlag = (name: string, filePath?: string) =>
 				resolvePiLensFlag(
 					name,
 					undefined,
@@ -604,8 +604,13 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 					projectConfig,
 					filePath,
 					workspace,
-				),
-			);
+				);
+			// The root file stays switched off, so the test fails on a build that
+			// ignores project config instead of passing on the nested direction.
+			await buildReport([probe], getFlag);
+			expect(opengrepStarts()).toBe(0);
+
+			await buildReport([reEnabledFile], getFlag);
 			expect(opengrepStarts()).toBeGreaterThan(0);
 		});
 

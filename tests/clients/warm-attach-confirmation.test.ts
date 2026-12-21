@@ -539,6 +539,32 @@ describe("#1253 — warm-attach serves the touch confirmation", () => {
 		);
 	});
 
+	it("forwards the client's requested auxiliary server ids to the incumbent touch (#6418)", async () => {
+		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+		const { _serveWarmRequestForTests } =
+			await import("../../clients/warm-attach.js");
+		await _serveWarmRequestForTests({
+			...request(),
+			auxiliaryServerIds: ["ast-grep"],
+		} as never);
+		expect(touchFile).toHaveBeenCalledWith(
+			FILE,
+			CONTENT,
+			expect.objectContaining({
+				clientScope: "with-auxiliary",
+				auxiliaryServerIds: ["ast-grep"],
+			}),
+		);
+
+		touchFile.mockClear();
+		await serve();
+		expect(touchFile).toHaveBeenCalledWith(
+			FILE,
+			CONTENT,
+			expect.objectContaining({ auxiliaryServerIds: [] }),
+		);
+	});
+
 	it("survives the JSON round trip the socket actually performs", async () => {
 		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
 

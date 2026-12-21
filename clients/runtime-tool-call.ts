@@ -383,7 +383,7 @@ interface ToolCallDeps {
 	event: ToolCallEvent;
 	ctx: ToolCallCtx;
 	lensEnabled: boolean;
-	getFlag: (name: string) => boolean | string | undefined;
+	getFlag: (name: string, filePath?: string) => boolean | string | undefined;
 	dbg: (msg: string) => void;
 	runtime: RuntimeCoordinator;
 	cacheManager: CacheManager;
