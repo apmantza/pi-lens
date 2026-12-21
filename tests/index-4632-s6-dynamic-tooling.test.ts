@@ -24,10 +24,6 @@
  *
  * WHAT STAYS ON THE DOUBLE, with the probe that keeps it there (PR body has the
  * transcripts):
- *  - "falls back to all tools statically active on a host without dynamic-tooling
- *    support". CLASS: `unproducible-payload` — pi 1.3.0 always exposes both
- *    methods, so no host this tier can start lacks the API. The double's
- *    `supportsActiveTools: false` is the only seam that reaches the branch.
  *  - "clears remembered posture for the new conversation's current session file".
  *    CLASS: `unproducible-payload` — `AgentSessionRuntime.newSession()` always
  *    mints a fresh session file (`agent-session-runtime.js:147-165`), so the

@@ -2373,6 +2373,7 @@ export class LSPService {
 				/** #6230: an ambiguous version-less burst has no owed sends left,
 				 *  so one fresh send of the latest content is owed. */
 				answerRecoveryOwed: boolean;
+				unattributed?: boolean;
 				/** The client was removed by notify-stall teardown and may be replaced. */
 				notifyStallDemoted?: boolean;
 				/** When the demoted client generation was removed. */
@@ -2388,6 +2389,7 @@ export class LSPService {
 				progressActive?: boolean;
 				publishPending?: boolean;
 				answerRecoveryOwed: boolean;
+				unattributed?: boolean;
 				notifyStallDemoted?: boolean;
 				demotedAt?: number;
 			}
@@ -2434,6 +2436,7 @@ export class LSPService {
 				// #6230: the verdict is derived once by answerBacklogForPath;
 				// this read only carries it to the drain.
 				answerRecoveryOwed: backlog?.recoveryOwed === true,
+				unattributed,
 			});
 		}
 		return out;

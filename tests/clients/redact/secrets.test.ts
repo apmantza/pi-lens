@@ -269,6 +269,26 @@ describe("redactSecrets", () => {
 		expect(redactSecrets(GITHUB_TOKEN)).toBe("[REDACTED:github-token]");
 	});
 
+	it("leaves ordinary Basic prose and code examples unchanged", () => {
+		for (const text of [
+			"Basic usage error",
+			"Basic startup check complete",
+			"password: string",
+			"auth = check()",
+			"Basic usage error: password: string expected for auth = check()",
+		])
+			expect(redactSecrets(text), text).toBe(text);
+	});
+
+	it("keeps quoted specific token markers and their surrounding quotes", () => {
+		expect(redactSecrets('token="ghp_1234567890123456789012345"')).toBe(
+			'token="[REDACTED:github-token]"',
+		);
+		expect(redactSecrets('token: "[REDACTED:github-token]"')).toBe(
+			'token: "[REDACTED:github-token]"',
+		);
+	});
+
 	it("walks past non-private PEM blocks to reach later private keys", () => {
 		const cert = [
 			"-----BEGIN CERTIFICATE-----",

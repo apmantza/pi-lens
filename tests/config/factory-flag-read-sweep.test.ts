@@ -75,10 +75,15 @@ const ADMITTED: FactoryFlagAdmission = {
 		reason:
 			"`pi.events` is the event bus handed to `wireAgentNudgeSubscriber`; it carries no flag value",
 	},
-	"createHostPorts:activeTools:pi:variable_declarator": {
+	"createHostPorts:<top>:pi:.getActiveTools": {
 		count: 1,
 		reason:
-			"a type-asserted alias whose `getActiveTools`/`setActiveTools` run only inside the ports' `tools.getActive`/`setActive` closures, at event time",
+			"the ports table's `tools.getActive` closure calls it at event time, never while `createHostPorts` builds the table",
+	},
+	"createHostPorts:<top>:pi:.setActiveTools": {
+		count: 1,
+		reason:
+			"the ports table's `tools.setActive` closure calls it at event time, never while `createHostPorts` builds the table",
 	},
 	"createHostPorts:<top>:emit:pair-value": {
 		count: 1,

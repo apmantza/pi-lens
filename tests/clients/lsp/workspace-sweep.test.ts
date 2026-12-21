@@ -23,11 +23,22 @@ import {
 	type WorkspaceSweepTouchOptions,
 } from "../../../clients/lsp/workspace-sweep.js";
 import {
+	_setServersForFileForTests,
+	resetLSPConfigStateForTests,
+} from "../../../clients/lsp/config.js";
+import { resetWorkspaceDiagnosticsCacheSession } from "../../../clients/lsp/workspace-diagnostics-session.js";
+import {
 	buildScopeKey,
 	cacheKeyFor,
 	clearWorkspaceDiagnosticsCache,
 	loadWorkspaceDiagnosticsCache,
+	saveWorkspaceDiagnosticsCache,
+	WORKSPACE_DIAGNOSTICS_CACHE_VERSION,
 } from "../../../clients/lsp/workspace-diagnostics-cache.js";
+import {
+	PROJECT_SNAPSHOT_VERSION,
+	saveProjectSnapshot,
+} from "../../../clients/project-snapshot.js";
 import { removeTempDirSync, setupTestEnvironment } from "../test-utils.js";
 
 function makeFakeHost(overrides: Partial<WorkspaceSweepHost> = {}): {
@@ -519,5 +530,264 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 			clearWorkspaceDiagnosticsCache(dir);
 			removeTempDirSync(dir);
 		}
+	});
+	describe("primary-only workspace pull keeps cached auxiliary findings (#6434)", () => {
+		const SWEEP_SCOPE = buildScopeKey("all", ["opengrep"]);
+
+		function makeSweepServer(id: string, role?: "auxiliary"): LSPServerInfo {
+			return {
+				id,
+				name: id,
+				...(role === undefined ? {} : { role }),
+				extensions: [".ts"],
+				idleEviction: "resident",
+				root: async () => "",
+				spawn: async () => ({ process: {}, source: "test" }),
+			} as unknown as LSPServerInfo;
+		}
+
+		beforeEach(() => {
+			vi.stubEnv("PI_LENS_LSP_WORKSPACE_PULL", "1");
+			resetWorkspaceDiagnosticsCacheSession(Date.now());
+		});
+
+		afterEach(() => {
+			resetLSPConfigStateForTests();
+			resetWorkspaceDiagnosticsCacheSession();
+		});
+
+		function seedCache(
+			b: string,
+			diagnostics: LSPDiagnostic[],
+			extraFiles: string[] = [],
+		): void {
+			fs.mkdirSync(path.join(tmpDir, ".pi-lens"), { recursive: true });
+			saveWorkspaceDiagnosticsCache(tmpDir, {
+				version: WORKSPACE_DIAGNOSTICS_CACHE_VERSION,
+				entries: {
+					[cacheKeyFor(b)]: {
+						diagnostics,
+						count: diagnostics.length,
+						mtimeMs: fs.statSync(b).mtimeMs,
+						sizeBytes: fs.statSync(b).size,
+						scannedAt: Date.now(),
+						scopeKey: SWEEP_SCOPE,
+					},
+				},
+			});
+			saveProjectSnapshot(tmpDir, {
+				version: PROJECT_SNAPSHOT_VERSION,
+				projectRoot: tmpDir,
+				generatedAt: new Date().toISOString(),
+				seq: 1,
+				files: Object.fromEntries(
+					[b, ...extraFiles].map((filePath) => [
+						cacheKeyFor(filePath),
+						{
+							path: cacheKeyFor(filePath),
+							mtimeMs: fs.statSync(filePath).mtimeMs,
+							size: fs.statSync(filePath).size,
+							imports: [],
+							lastSeq: 1,
+						},
+					]),
+				),
+				symbols: {},
+				reverseDeps: {},
+				cachedExports: [],
+			});
+		}
+
+		function sweepWithPrimaryPull(
+			a: string,
+			b: string,
+			options: {
+				touchFile?: WorkspaceSweepHost["touchFile"];
+				onGetClientForFile?: () => void;
+			} = {},
+		) {
+			const tsServer = makeSweepServer("typescript");
+			const astGrepServer = makeSweepServer("ast-grep", "auxiliary");
+			_setServersForFileForTests((filePath) => {
+				if (path.basename(filePath) === "a.ts") return [tsServer];
+				if (path.basename(filePath) === "b.ts")
+					return [tsServer, astGrepServer];
+				return [];
+			});
+			const aContent = fs.readFileSync(a, "utf8");
+			const bContent = fs.readFileSync(b, "utf8");
+			const pullClient = Object.assign(
+				{
+					getWorkspaceDiagnosticsSupport: () => ({
+						workspaceDiagnostics: true,
+					}),
+					requestWorkspaceDiagnostics: vi.fn(async () => [
+						{
+							filePath: a,
+							diagnostics: [],
+							contentHash: hashDiagnosticContent(aContent),
+						},
+						{
+							filePath: b,
+							diagnostics: [],
+							contentHash: hashDiagnosticContent(bContent),
+						},
+					]),
+				},
+				{ serverId: "typescript" },
+			) as unknown as LSPClientInfo;
+			const spawned = {
+				info: tsServer,
+				client: pullClient,
+			} as unknown as SpawnedServer;
+			const ctx = makeFakeHost({
+				getClientForFile: async () => {
+					options.onGetClientForFile?.();
+					return spawned;
+				},
+				touchFile:
+					options.touchFile ??
+					(async () => {
+						throw new Error(
+							"a primary-only pull must not fall back to touchFile",
+						);
+					}),
+			});
+			return new WorkspaceSweep(ctx.host).runWorkspaceDiagnostics(tmpDir, {
+				files: [a, b],
+			});
+		}
+
+		it("keeps a cached auxiliary finding when a primary-only group's pull names the file clean", async () => {
+			const a = path.join(tmpDir, "a.ts");
+			const b = path.join(tmpDir, "b.ts");
+			fs.writeFileSync(a, "export const a = 1;\n");
+			fs.writeFileSync(b, "export const b = 2;\n");
+			seedCache(b, [
+				{
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+					severity: 2,
+					code: "no-unused",
+					source: "ast-grep",
+					serverId: "ast-grep",
+					message: "unused value",
+				},
+			]);
+
+			const results = await sweepWithPrimaryPull(a, b);
+
+			const entry =
+				loadWorkspaceDiagnosticsCache(tmpDir)?.entries[cacheKeyFor(b)];
+			expect(entry?.diagnostics.map((d) => d.serverId)).toEqual(["ast-grep"]);
+			const forB = results.filter(
+				(result) => cacheKeyFor(result.filePath) === cacheKeyFor(b),
+			);
+			expect(forB).toHaveLength(1);
+			expect(forB[0]?.diagnostics.map((d) => d.serverId)).toEqual(["ast-grep"]);
+		});
+
+		it("clears a cached finding from the server the pull ran and drops its stale entry", async () => {
+			const a = path.join(tmpDir, "a.ts");
+			const b = path.join(tmpDir, "b.ts");
+			fs.writeFileSync(a, "export const a = 1;\n");
+			fs.writeFileSync(b, "export const b = 2;\n");
+			seedCache(
+				b,
+				[
+					{
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 1 },
+						},
+						severity: 1,
+						code: 2339,
+						source: "typescript",
+						serverId: "typescript",
+						message: "stale type error",
+					},
+				],
+				[a],
+			);
+			const touched: string[] = [];
+			const options = {
+				touchFile: async (filePath: string, content: string) => {
+					touched.push(filePath);
+					return {
+						diags: [],
+						primaryAnswered: true,
+						binding: {
+							contentHash: hashDiagnosticContent(content),
+							boundToCurrentDisk: true,
+						},
+					};
+				},
+			};
+
+			const results = await sweepWithPrimaryPull(a, b, options);
+
+			expect(
+				loadWorkspaceDiagnosticsCache(tmpDir)?.entries[cacheKeyFor(b)],
+			).toBeUndefined();
+			const forB = results.filter(
+				(result) => cacheKeyFor(result.filePath) === cacheKeyFor(b),
+			);
+			expect(forB).toHaveLength(1);
+			expect(forB[0]?.count).toBe(0);
+
+			touched.length = 0;
+			await sweepWithPrimaryPull(a, b, options);
+			expect(touched).toContain(b);
+		});
+
+		it("keeps a clean cached extraClean entry on the sweep all-scope replay without a second-sweep touch", async () => {
+			const a = path.join(tmpDir, "a.ts");
+			const b = path.join(tmpDir, "b.ts");
+			fs.writeFileSync(a, "export const a = 1;\n");
+			fs.writeFileSync(b, "export const b = 2;\n");
+			seedCache(b, [], [a]);
+			const touched: string[] = [];
+			let clientRequests = 0;
+			const options = {
+				touchFile: async (filePath: string, content: string) => {
+					touched.push(filePath);
+					return {
+						diags: [],
+						primaryAnswered: true,
+						binding: {
+							contentHash: hashDiagnosticContent(content),
+							boundToCurrentDisk: true,
+						},
+					};
+				},
+				onGetClientForFile: () => {
+					clientRequests += 1;
+				},
+			};
+
+			const results = await sweepWithPrimaryPull(a, b, options);
+
+			const entry =
+				loadWorkspaceDiagnosticsCache(tmpDir)?.entries[cacheKeyFor(b)];
+			expect(entry?.scopeKey).toBe(SWEEP_SCOPE);
+			const forB = results.filter(
+				(result) => cacheKeyFor(result.filePath) === cacheKeyFor(b),
+			);
+			expect(forB).toHaveLength(1);
+			expect(forB[0]?.count).toBe(0);
+
+			touched.length = 0;
+			clientRequests = 0;
+			const second = await sweepWithPrimaryPull(a, b, options);
+			expect(touched).toEqual([]);
+			expect(clientRequests).toBe(0);
+			const secondForB = second.filter(
+				(result) => cacheKeyFor(result.filePath) === cacheKeyFor(b),
+			);
+			expect(secondForB).toHaveLength(1);
+			expect(secondForB[0]?.count).toBe(0);
+		});
 	});
 });

@@ -57,9 +57,9 @@ import {
 } from "../clients/test-utils.js";
 
 /**
- * The certified host package. Measured on 0.86.1, 0.87.1, 0.99.2, 1.0.4, 1.1.0
- * and 1.3.0: every one exports `ExtensionRunner`, `discoverAndLoadExtensions`
- * and `VERSION`, and builds a runner from the same five arguments.
+ * The certified host package. Measured on 1.5.0 through 1.10.0: every one
+ * exports `ExtensionRunner`, `discoverAndLoadExtensions` and `VERSION`, and
+ * builds a runner from the same five arguments.
  */
 const HOST_PACKAGE = "@earendil-works/pi-coding-agent";
 

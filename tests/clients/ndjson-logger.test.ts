@@ -424,6 +424,23 @@ describe("createNdjsonLogger", () => {
 		expect(fs.readFileSync(logFile, "utf-8")).not.toContain(jwt);
 	});
 
+	it("keeps structured credential keys and Basic prose as parseable JSON", async () => {
+		const logger = createNdjsonLogger({ filePath: logFile });
+		logger.log({
+			token: "abc123",
+			nested: { token: "def456" },
+			message: "Basic startup check complete",
+		});
+		await logger.flush();
+		const lines = readLines(logFile);
+		expect(lines).toHaveLength(1);
+		expect(JSON.parse(lines[0])).toEqual({
+			token: "abc123",
+			nested: { token: "def456" },
+			message: "Basic startup check complete",
+		});
+	});
+
 	it("flushSync drains buffered lines synchronously (exit-handler path)", () => {
 		const logger = createNdjsonLogger({ filePath: logFile });
 		logger.log({ buffered: 1 });

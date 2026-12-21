@@ -204,6 +204,39 @@ afterEach(() => {
 });
 
 describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
+	it("keeps recovery on the service captured before the probe await", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-service-generation-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "captured-recovery" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "late.ts");
+			registerEdit(env, "captured-recovery", cacheManager, file);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 2000);
+			const successorRecover = vi.fn(async () => true);
+			recoverUnattributedAnswer.mockResolvedValue(false);
+			readCachedDiagnosticsForServers.mockImplementationOnce(async () => {
+				await installLspServiceDouble({
+					readCachedDiagnosticsForServers: async () => new Map(),
+					recoverUnattributedAnswer: successorRecover,
+				});
+				return new Map([
+					[
+						"opengrep",
+						{ diags: [], answerRecoveryOwed: true, unattributed: true },
+					],
+				]);
+			});
+			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
+			expect(successorRecover).not.toHaveBeenCalled();
+			expect(recoverUnattributedAnswer).toHaveBeenCalledTimes(1);
+			expect(lateAuxRecord()?.metadata?.recovered).toBe(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("delivers findings an auxiliary published after its grace window expired", async () => {
 		const env = setupTestEnvironment("pi-lens-late-aux-deliver-") as any;
 		try {
@@ -364,65 +397,73 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 		}
 	});
 
-	it("retires a never-published pair at the re-arm ceiling", async () => {
-		const env = setupTestEnvironment("pi-lens-late-aux-ceiling-") as any;
-		const previousTestMode = process.env.PI_LENS_TEST_MODE;
-		process.env.PI_LENS_TEST_MODE = "0";
-		try {
-			clearLatencyLog();
-			await flushLatencyLog();
-			process.env.PI_LENS_LATE_AUX_REARM_TTL_MS = "600000";
-			const runtime = new RuntimeCoordinator();
-			runtime.setTelemetryIdentity({ sessionId: "late-aux-ceiling" });
-			runtime.beginTurn();
-			const cacheManager = new CacheManager(false);
-			const file = path.join(env.tmpDir, "src", "ceiling.ts");
-			registerEdit(env, "late-aux-ceiling", cacheManager, file);
-			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1000);
-			readCachedDiagnosticsForServers.mockResolvedValue(
-				new Map([["opengrep", { diags: [], publishedAt: undefined }]]),
-			);
-
-			for (let turn = 0; turn <= MAX_LATE_AUX_REARMS; turn += 1) {
+	it.each([false, true])(
+		"retires a never-published pair at the re-arm ceiling (unattributed=%s)",
+		async (unattributed) => {
+			const env = setupTestEnvironment("pi-lens-late-aux-ceiling-") as any;
+			const previousTestMode = process.env.PI_LENS_TEST_MODE;
+			process.env.PI_LENS_TEST_MODE = "0";
+			try {
+				clearLatencyLog();
+				await flushLatencyLog();
+				process.env.PI_LENS_LATE_AUX_REARM_TTL_MS = "600000";
+				const runtime = new RuntimeCoordinator();
+				runtime.setTelemetryIdentity({ sessionId: "late-aux-ceiling" });
+				runtime.beginTurn();
+				const cacheManager = new CacheManager(false);
+				const file = path.join(env.tmpDir, "src", "ceiling.ts");
 				registerEdit(env, "late-aux-ceiling", cacheManager, file);
-				await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
-			}
+				markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1000);
+				readCachedDiagnosticsForServers.mockResolvedValue(
+					new Map([
+						["opengrep", { diags: [], publishedAt: undefined, unattributed }],
+					]),
+				);
 
-			const ceilingRemaining = drainPendingAuxiliaryCoverage();
-			expect(ceilingRemaining).toHaveLength(0);
-			const records = logLatency.mock.calls
-				.map((call) => call[0])
-				.filter((entry: any) => entry?.phase === "late_auxiliary_findings");
-			expect(records.at(-1)?.metadata).toMatchObject({
-				pairCreated: 1,
-				coverageGapAtCeiling: 1,
-				ceilingExhausted: 1,
-				pendingAfter: 0,
-			});
-			await flushLatencyLog();
-			const { rows: sinkRows, skipped } = readNdjsonRows(getLatencyLogPath());
-			expect(skipped).toBe(0);
-			const gapRows = sinkRows.filter(
-				(entry: any) =>
-					entry?.phase === "lsp_scanner_coverage_gap" &&
-					entry?.metadata?.reason ===
-						"late-auxiliary-never-published-at-rearm-ceiling",
-			);
-			expect(gapRows).toHaveLength(1);
-			expect(gapRows[0]?.metadata).toMatchObject({
-				source: "late-auxiliary",
-				serverIds: ["opengrep"],
-			});
-			const gapLedger = getDegradationSummary().find(
-				(group) => group.kind === "lsp-scanner-coverage-gap",
-			);
-			expect(gapLedger?.count).toBe(1);
-		} finally {
-			if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
-			else process.env.PI_LENS_TEST_MODE = previousTestMode;
-			env.cleanup();
-		}
-	});
+				for (let turn = 0; turn <= MAX_LATE_AUX_REARMS; turn += 1) {
+					registerEdit(env, "late-aux-ceiling", cacheManager, file);
+					await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
+				}
+
+				const ceilingRemaining = drainPendingAuxiliaryCoverage();
+				expect(ceilingRemaining).toHaveLength(0);
+				const records = logLatency.mock.calls
+					.map((call) => call[0])
+					.filter((entry: any) => entry?.phase === "late_auxiliary_findings");
+				expect(records.at(-1)?.metadata).toMatchObject({
+					pairCreated: 1,
+					coverageGapAtCeiling: 1,
+					ceilingExhausted: 1,
+					pendingAfter: 0,
+				});
+				await flushLatencyLog();
+				const { rows: sinkRows, skipped } = readNdjsonRows(getLatencyLogPath());
+				expect(skipped).toBe(0);
+				const gapRows = sinkRows.filter(
+					(entry: any) =>
+						entry?.phase === "lsp_scanner_coverage_gap" &&
+						entry?.metadata?.reason ===
+							(unattributed
+								? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
+								: "late-auxiliary-never-published-at-rearm-ceiling"),
+				);
+				expect(gapRows).toHaveLength(1);
+				expect(gapRows[0]?.metadata).toMatchObject({
+					source: "late-auxiliary",
+					serverIds: ["opengrep"],
+				});
+				const gapLedger = getDegradationSummary().find(
+					(group) => group.kind === "lsp-scanner-coverage-gap",
+				);
+				expect(gapLedger?.count).toBe(1);
+			} finally {
+				if (previousTestMode === undefined)
+					delete process.env.PI_LENS_TEST_MODE;
+				else process.env.PI_LENS_TEST_MODE = previousTestMode;
+				env.cleanup();
+			}
+		},
+	);
 
 	it.each([
 		{ role: "primary" as const, delivered: false, published: false },
@@ -1541,6 +1582,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 							progressActive: false,
 							publishPending: false,
 							answerRecoveryOwed: true,
+							unattributed: true,
 						},
 					],
 				]),

@@ -8,7 +8,7 @@ describe("HostPorts contract (#1358 S2)", () => {
 	it("preserves absent-host feature-detection defaults", async () => {
 		const ports = createDefaultHostPorts();
 		expect(ports.trust.isProjectTrusted()).toBe("unknown");
-		expect(ports.mode.current()).toBe("unknown");
+		expect(ports.mode.current()).toBe("tui");
 		expect(ports.mode.supportsTuiWidget()).toBe(true);
 		expect(ports.mode.suppressesUserNotify()).toBe(false);
 		expect(ports.spawn.abortSignal()).toBeUndefined();

@@ -13,23 +13,15 @@ describe("readExtensionMode (#1334 S2)", () => {
 		}
 	});
 
-	it("reports 'unknown' for a host with no mode field", () => {
-		expect(readExtensionMode({})).toBe("unknown");
-		expect(readExtensionMode(undefined)).toBe("unknown");
-		expect(readExtensionMode(null)).toBe("unknown");
-	});
-
-	it("reports 'unknown' for an unrecognized or non-string mode", () => {
-		// A future pi could add a mode; never guess a suppression for it.
-		expect(readExtensionMode({ mode: "holodeck" })).toBe("unknown");
-		expect(readExtensionMode({ mode: 3 })).toBe("unknown");
+	it("keeps a fail-open tui posture for an unrecognized or non-string mode", () => {
+		expect(readExtensionMode({ mode: "holodeck" })).toBe("tui");
+		expect(readExtensionMode({ mode: 3 })).toBe("tui");
 	});
 });
 
 describe("mode-derived behavior predicates", () => {
-	it("mounts the TUI widget only in tui — and on older hosts", () => {
+	it("mounts the TUI widget only in tui", () => {
 		expect(supportsTuiWidget("tui")).toBe(true);
-		expect(supportsTuiWidget("unknown")).toBe(true);
 		// rpc has hasUI:true (dialogs) but no terminal component surface.
 		expect(supportsTuiWidget("rpc")).toBe(false);
 		expect(supportsTuiWidget("json")).toBe(false);
@@ -41,7 +33,6 @@ describe("mode-derived behavior predicates", () => {
 		expect(suppressesUserNotify("json")).toBe(true);
 		expect(suppressesUserNotify("tui")).toBe(false);
 		expect(suppressesUserNotify("rpc")).toBe(false);
-		expect(suppressesUserNotify("unknown")).toBe(false);
 	});
 
 	it("names the mode in its suppression note", () => {

@@ -205,8 +205,8 @@ function readPrevious(target) {
 			status: "read",
 			matrix: JSON.parse(fs.readFileSync(newest.p, "utf8")),
 		};
-	} catch (e) {
-		return { status: `unreadable: ${e?.message ?? e}` };
+	} catch {
+		return { status: "unreadable" };
 	}
 }
 const previous = readPrevious(flagValue("--previous", undefined));
@@ -236,9 +236,23 @@ const { SERVER_DIAGNOSTIC_STRATEGIES } = await imp(
 );
 await adoptFixtureProjectTrust({ repoRoot });
 
+/**
+ * Local-only terminal view of a server error message (#6424): the retained
+ * artifacts carry no text, so a developer running the probe in a terminal may
+ * see it there. Gated on a real TTY and never on CI/captured stdout/stderr.
+ */
+function printLocalServerError(record) {
+	if (!process.stdout.isTTY || process.env.CI || process.env.GITHUB_ACTIONS)
+		return;
+	const message = record?.message?.error?.message;
+	if (typeof message === "string")
+		process.stdout.write(`[lsp-conformance] server error: ${message}\n`);
+}
+
 /** Every tapped record since the last server, with the client it came from. */
 let tapped = [];
 setLspWireTap((client, record) => {
+	printLocalServerError(record);
 	tapped.push({ client, record });
 });
 
@@ -349,7 +363,7 @@ async function visit(fx) {
 	const bound = serverBound();
 	const running = probeFixture(fx, entry, bound).catch((e) => {
 		if (e instanceof ProbeAborted) return;
-		entry.detail = `error: ${e?.message ?? e}`;
+		entry.detail = "probe rejected";
 		// Thrown with the server spawned (a server that died mid-sequence
 		// throws "Connection is disposed."): it started, so not unavailable.
 		if (entry.client !== undefined) entry.crashed = true;
@@ -484,7 +498,7 @@ async function probeFixture(fx, entry, bound) {
 			// Synchronous: the bound cannot cut it, only stop what follows.
 			const setup = runFixtureSetup(fx.setup, workspace, false);
 			if (!setup.ok) {
-				entry.detail = `setup failed: ${setup.detail}`;
+				entry.detail = "setup failed";
 				return;
 			}
 		}
@@ -575,7 +589,7 @@ async function probeFixture(fx, entry, bound) {
 			capabilities: declared,
 			rows: () =>
 				pullMessages().map((record) =>
-					wireRow(record, { t0: 0, workspaceUri }),
+					wireRow(record, { t0: 0, workspaceUri, serverId: entry.serverId }),
 				),
 			messages: pullMessages,
 			sendPull: createBoundedPullSender({
@@ -955,9 +969,9 @@ async function probeFixture(fx, entry, bound) {
 					);
 				},
 			);
-		} catch (e) {
+		} catch {
 			shutdownOutcome = "rejected";
-			entry.shutdown = `rejected: ${e?.message ?? e}`;
+			entry.shutdown = "rejected";
 		}
 		entry.shutDown = true;
 		if (shutdownOutcome !== "done") {
@@ -973,7 +987,9 @@ async function probeFixture(fx, entry, bound) {
 			return;
 		}
 		const t0 = own[0]?.record?.timestamp ?? 0;
-		const rows = own.map(({ record }) => wireRow(record, { t0, workspaceUri }));
+		const rows = own.map(({ record }) =>
+			wireRow(record, { t0, workspaceUri, serverId: entry.serverId }),
+		);
 		const relUri = rows.find((r) => r.method === "textDocument/didOpen")?.uri;
 		// The client spells its own document's URI (`documentUri`), so each
 		// step's document is found by its name.
@@ -1029,7 +1045,7 @@ async function probeFixture(fx, entry, bound) {
 			const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
 			const t0 = own[0]?.record?.timestamp ?? 0;
 			const rows = own.map(({ record }) =>
-				wireRow(record, { t0, workspaceUri }),
+				wireRow(record, { t0, workspaceUri, serverId: entry.serverId }),
 			);
 			const relUri = rows.find((r) => r.method === "textDocument/didOpen")?.uri;
 			const base = path.basename(absFile);
@@ -1071,10 +1087,8 @@ console.log(summary);
 if (process.env.GITHUB_STEP_SUMMARY) {
 	try {
 		fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
-	} catch (e) {
-		console.error(
-			`probe-lsp-conformance: step summary not written (${e?.message ?? e})`,
-		);
+	} catch {
+		console.error("probe-lsp-conformance: step summary not written");
 	}
 }
 

@@ -71,6 +71,7 @@
  * here is the probe's own.
  */
 import * as fs from "node:fs";
+import { homedir } from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
@@ -1489,10 +1490,10 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 20 so earlier unexercised-diagnostics evidence is not carried forward", () => {
-		expect(MATRIX_SCHEMA).toBe(20);
+	it("bumps the schema to 22 so earlier capture rows are not compared cell by cell", () => {
+		expect(MATRIX_SCHEMA).toBe(22);
 		const today = night("yes");
-		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21])
 			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
@@ -1500,6 +1501,24 @@ describe("the two-night count (#6247)", () => {
 			reproduced: null,
 			nights: 1,
 		});
+	});
+
+	it("parses schema-20 and schema-21 matrix fixtures as mismatches, never relabelled", () => {
+		for (const schema of [20, 21]) {
+			const legacy = JSON.parse(
+				fs.readFileSync(
+					path.join(
+						__dirname,
+						`../fixtures/lsp-conformance/legacy-schema-${schema}-matrix.json`,
+					),
+					"utf8",
+				),
+			);
+			expect(legacy.schema, `schema ${schema}`).toBe(schema);
+			expect(carryNights(night("yes"), legacy), `schema ${schema}`).toBe(
+				"schema-mismatch",
+			);
+		}
 	});
 
 	it("parses a legacy schema-15 matrix as a mismatch", () => {
@@ -1548,6 +1567,33 @@ describe("the two-night count (#6247)", () => {
 			reproduced: null,
 			nights: 1,
 		});
+	});
+
+	it("parses every committed capture and legacy matrix fixture", () => {
+		const dir = path.join(__dirname, "../fixtures/lsp-conformance");
+		const files = fs.readdirSync(dir);
+		const captures = files.filter((file) => file.endsWith(".jsonl"));
+		expect(captures.length).toBeGreaterThan(40);
+		for (const file of captures) {
+			const { rows, skipped } = readNdjsonRows<
+				WireRow & Record<string, unknown>
+			>(path.join(dir, file));
+			expect(skipped, file).toBe(0);
+			expect(rows.length, file).toBeGreaterThan(0);
+			for (const row of rows) {
+				expect(typeof row.t, file).toBe("number");
+				expect(["send", "recv"], file).toContain(row.dir);
+				expect(typeof row.kind, file).toBe("string");
+			}
+		}
+		const matrices = files.filter((file) => file.endsWith(".json"));
+		expect(matrices.length).toBeGreaterThan(0);
+		for (const file of matrices) {
+			const legacy = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
+			expect(typeof legacy.schema, file).toBe("number");
+			if (legacy.schema !== MATRIX_SCHEMA)
+				expect(carryNights(night("yes"), legacy), file).toBe("schema-mismatch");
+		}
 	});
 });
 
@@ -6585,25 +6631,371 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		expect(input({}).workspaceSymbol).toBeNull();
 	});
 
-	it("wireRow records errorCode and never the server's message text", () => {
-		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
-		const row = wireRow(
+	it("wireRow records error code, length and reason with no message text", () => {
+		const opts = {
+			t0: 0,
+			workspaceUri: "file:///tmp/ws",
+			serverId: "ocaml",
+		};
+		const home = homedir();
+		const homePath =
+			home && home !== "/" && home !== "\\"
+				? `${home}/.opam/default/bin/dune`
+				: "~/.opam/default/bin/dune";
+		const tail = " SENTINEL_TAIL token=abc123 /opt/My Tools/secret.json";
+		const cases: Array<[string, string]> = [
+			[
+				"dune binary not found at /opt/My Tools/secret/config.json" + tail,
+				"dune-binary-not-found",
+			],
+			[
+				"Method not found: textDocument/rename token=abc123",
+				"method-not-found",
+			],
+			[`{"error":{"token":"abc123"}}${tail}`, "unrecognized"],
+			[`{"message":"failed token=abc123"}${tail}`, "unrecognized"],
+			[
+				`accessToken=supersecretvalue123 authToken=abc refreshToken=def clientSecret=ghi${tail}`,
+				"unrecognized",
+			],
+			[
+				`https://x/path?token=abc123&clientSecret=secret${tail}`,
+				"unrecognized",
+			],
+			[
+				`token="ghp_1234567890123456789012345" token: "[REDACTED:github-token]"${tail}`,
+				"unrecognized",
+			],
+			[`/opt/My Tools/secret/config.json${tail}`, "unrecognized"],
+			[
+				`file:/opt/tools/secret/config.json path:/opt/tools/secret/config.json key=/opt/tools/secret.json (/opt/tools/secret.json)${tail}`,
+				"unrecognized",
+			],
+			[`outside file:///opt/tools/secret/config.json${tail}`, "unrecognized"],
+			[`C:\\tools\\dune.exe \\\\server\\share\\file${tail}`, "unrecognized"],
+			[
+				`workspace /tmp/ws/src/a.ts file:///tmp/ws/src/b.ts ${homePath}${tail}`,
+				"unrecognized",
+			],
+			["", "unrecognized"],
+			[
+				"dune binary not found: " + "x".repeat(500) + tail,
+				"dune-binary-not-found",
+			],
+			["dune binary not found: é😀 " + tail, "dune-binary-not-found"],
+			[`line one\nline two /opt/tools/secret${tail}`, "unrecognized"],
+			[`{"message":"line\\npath \\"quoted\\""}${tail}`, "unrecognized"],
+			[`arbitrary unknown prose${tail}`, "unrecognized"],
+			["a".repeat(310) + tail, "unrecognized"],
+		];
+		for (const [message, reason] of cases) {
+			const row = wireRow(
+				{
+					type: "receive-response",
+					timestamp: 5,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						error: { code: -32600, message },
+					},
+				},
+				opts,
+			);
+			expect(row, message).toEqual({
+				t: 5,
+				dir: "recv",
+				kind: "response",
+				envelope: "response",
+				id: 1,
+				responseIdPresent: true,
+				responseIdValid: true,
+				errorCode: -32600,
+				errorMessageLength: message.length,
+				reason,
+			});
+			expect("errorMessage" in row, message).toBe(false);
+			expect("error" in row, message).toBe(false);
+			const serialized = JSON.stringify(row);
+			for (const forbidden of [
+				"SENTINEL_TAIL",
+				"abc123",
+				"supersecretvalue123",
+				"authToken",
+				"refreshToken",
+				"clientSecret",
+				"ghp_",
+				"[REDACTED",
+				"/opt/",
+				"/tmp/ws",
+				"C:",
+				"server",
+				"quoted",
+				"unknown prose",
+			]) {
+				expect(serialized, `${message} leaks ${forbidden}`).not.toContain(
+					forbidden,
+				);
+			}
+		}
+	});
+
+	it("wireRow applies error evidence to send responses and refuses malformed errors", () => {
+		const opts = {
+			t0: 0,
+			workspaceUri: "file:///tmp/ws",
+			serverId: "typescript",
+		};
+		const sent = wireRow(
+			{
+				type: "send-response",
+				timestamp: 7,
+				message: {
+					jsonrpc: "2.0",
+					id: 9,
+					error: { code: -32603, message: "Internal error SENTINEL" },
+				},
+			},
+			opts,
+		);
+		expect(sent).toEqual({
+			t: 7,
+			dir: "send",
+			kind: "response",
+			envelope: "response",
+			id: 9,
+			errorCode: -32603,
+			errorMessageLength: "Internal error SENTINEL".length,
+			reason: "internal-error",
+		});
+		expect("errorMessage" in sent).toBe(false);
+		const malformed = wireRow(
 			{
 				type: "receive-response",
-				timestamp: 5,
+				timestamp: 8,
 				message: {
+					jsonrpc: "2.0",
 					id: 1,
 					error: {
-						code: -32098,
-						message: "no feature at /home/runner/secret.tf token=ghp_SECRET123",
+						code: -32603,
+						message: 7,
+						data: { token: "dataSecret SENTINEL" },
 					},
 				},
 			},
 			opts,
 		);
-		expect(row.errorCode).toBe(-32098);
-		expect("errorMessage" in row).toBe(false);
-		expect(JSON.stringify(row)).not.toContain("ghp_SECRET123");
+		expect(malformed.envelope).toBe("malformed");
+		expect("errorMessage" in malformed).toBe(false);
+		expect("errorMessageLength" in malformed).toBe(false);
+		expect("reason" in malformed).toBe(false);
+		expect(JSON.stringify(malformed)).not.toContain("SENTINEL");
+		expect(JSON.stringify(malformed)).not.toContain("dataSecret");
+		const malformedString = wireRow(
+			{
+				type: "receive-response",
+				timestamp: 8,
+				message: {
+					id: 4,
+					error: { code: -32603, message: "malformed string SENTINEL" },
+				},
+			},
+			opts,
+		);
+		expect(malformedString.envelope).toBe("malformed");
+		expect("errorMessageLength" in malformedString).toBe(false);
+		expect("reason" in malformedString).toBe(false);
+		expect(JSON.stringify(malformedString)).not.toContain("SENTINEL");
+		const successful = wireRow(
+			{
+				type: "receive-response",
+				timestamp: 9,
+				message: { jsonrpc: "2.0", id: 2, result: null },
+			},
+			opts,
+		);
+		expect(successful.envelope).toBe("response");
+		expect("errorCode" in successful).toBe(false);
+		expect("errorMessageLength" in successful).toBe(false);
+		expect("reason" in successful).toBe(false);
+	});
+
+	it("wireRow matches reasons by server and literal prefix only", () => {
+		const rowFor = (
+			serverId: string | undefined,
+			message: string,
+			code = -32600,
+		) =>
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 1,
+					message: { jsonrpc: "2.0", id: 1, error: { code, message } },
+				},
+				{
+					t0: 0,
+					workspaceUri: "file:///tmp/ws",
+					...(serverId === undefined ? {} : { serverId }),
+				},
+			);
+		expect(
+			rowFor("ocaml", "dune binary not found at /workspace/main.ml").reason,
+		).toBe("dune-binary-not-found");
+		expect(rowFor("ocaml", "dune binary not found ok").reason).toBe(
+			"dune-binary-not-found",
+		);
+		expect(
+			rowFor("typescript", "Method not found: textDocument/documentSymbol")
+				.reason,
+		).toBe("method-not-found");
+		expect(rowFor("rust", "Content modified").reason).toBe("content-modified");
+		expect(rowFor("rust", "content modified").reason).toBe("content-modified");
+		expect(rowFor("rust", "prefix Content modified").reason).toBe(
+			"unrecognized",
+		);
+		expect(rowFor("rust", "unknown failure").reason).toBe("unrecognized");
+		expect(rowFor("not-a-server", "Method not found").reason).toBe(
+			"unrecognized",
+		);
+		expect(rowFor(undefined, "Method not found").reason).toBe("unrecognized");
+		expect(rowFor("rust", "", -32802).errorMessageLength).toBe(0);
+		expect(rowFor("rust", "", -32802).reason).toBe("unrecognized");
+	});
+
+	it("wireRow never copies server-supplied request keys into paramsShape", () => {
+		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
+		const params = JSON.parse(
+			'{"__proto__":{"secret":"proto-secret"},"/home/akis/secret-project/.env":"string","token":"credential-value","safe":{"inner":"x"}}',
+		);
+		const request = wireRow(
+			{
+				type: "send-request",
+				timestamp: 5,
+				message: {
+					jsonrpc: "2.0",
+					id: 1,
+					method: "textDocument/rename",
+					params,
+				},
+			},
+			opts,
+		);
+		expect(request.paramsShape).toEqual({
+			object: [
+				{ object: ["string"] },
+				"string",
+				"string",
+				{ object: ["string"] },
+			],
+		});
+		const serialized = JSON.stringify(request);
+		for (const forbidden of [
+			"__proto__",
+			"/home/akis/secret-project",
+			"token",
+			"credential-value",
+			"proto-secret",
+			"safe",
+			"inner",
+		]) {
+			expect(serialized, forbidden).not.toContain(forbidden);
+		}
+		expect(
+			wireRow(
+				{
+					type: "send-request",
+					timestamp: 6,
+					message: { id: 2, method: "m", params: {} },
+				},
+				opts,
+			).paramsShape,
+		).toEqual({ object: [] });
+		const reviewShape = wireRow(
+			{
+				type: "send-request",
+				timestamp: 7,
+				message: {
+					id: 3,
+					method: "m",
+					params: {
+						textDocument: { uri: "file:///tmp/ws/a.ts" },
+						position: { line: 2, character: 3 },
+						newName: "secretName",
+					},
+				},
+			},
+			opts,
+		);
+		expect(reviewShape.paramsShape).toEqual({
+			object: [
+				{ object: ["string"] },
+				{ object: ["number", "number"] },
+				"string",
+			],
+		});
+		expect(JSON.stringify(reviewShape)).not.toContain("secretName");
+	});
+
+	it("paramsShape keeps the depth, property and node bounds independent", () => {
+		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
+		const shape = (params: unknown) =>
+			wireRow(
+				{
+					type: "send-request",
+					timestamp: 5,
+					message: { id: 1, method: "m", params },
+				},
+				opts,
+			).paramsShape;
+		expect(shape({ a: { b: "x" } })).toEqual({
+			object: [{ object: ["string"] }],
+		});
+		expect(shape({ a: { b: { c: "x" } } })).toEqual({
+			object: [{ object: ["object"] }],
+		});
+		const twelve = Object.fromEntries(
+			Array.from({ length: 12 }, (_, i) => [`k${i}`, "x"]),
+		);
+		const thirteen = { ...twelve, k12: "x" };
+		expect(shape(twelve)).toEqual({
+			object: Array.from({ length: 12 }, () => "string"),
+		});
+		expect(shape(thirteen)).toEqual({
+			object: Array.from({ length: 12 }, () => "string"),
+		});
+		const many = (extra: number) => {
+			const out: Record<string, unknown> = {};
+			for (let obj = 0; obj < 3; obj++) {
+				out[`o${obj}`] = Object.fromEntries(
+					Array.from({ length: 12 }, (_, i) => [`p${i}`, "x"]),
+				);
+			}
+			out.d = Object.fromEntries(
+				Array.from({ length: extra }, (_, i) => [`d${i}`, "x"]),
+			);
+			out.z = "z";
+			return out;
+		};
+		const fullObject = {
+			object: Array.from({ length: 12 }, () => "string"),
+		};
+		for (const [extra, zPresent] of [
+			[5, true],
+			[6, true],
+			[7, false],
+		] as const) {
+			const kept = shape(many(extra));
+			expect(kept, `extra ${extra}`).toEqual({
+				object: [
+					fullObject,
+					fullObject,
+					fullObject,
+					{
+						object: Array.from({ length: extra }, () => "string"),
+					},
+					...(zPresent ? ["string"] : []),
+				],
+			});
+		}
 	});
 
 	it("probePosition uses the text the server holds after skipped incremental steps", () => {

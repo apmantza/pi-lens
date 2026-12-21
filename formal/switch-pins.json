@@ -1154,7 +1154,8 @@
 						"ExternalEdits",
 						"MaxDrains",
 						"Closes",
-						"AllowSave"
+						"AllowSave",
+						"Bound"
 					]
 				},
 				{

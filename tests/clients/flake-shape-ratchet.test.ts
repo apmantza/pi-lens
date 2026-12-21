@@ -2037,6 +2037,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	// 2026-10-21 (#4717): two CI jobs import the PR-body script with no
 	// install; only a fresh node over a scripts copy with no node_modules
 	// proves the lexer's lazy marked load keeps them resolvable.
+	// #6424: the conformance driver's retained artifacts and exception
+	// sanitization exist only across its CLI process boundary.
+	"real-process-spawn:scripts/lsp-conformance-error-artifacts.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the conformance driver's artifacts (matrix, JSONL, stdout, stderr, summary) and exception sanitization exist only across its CLI process boundary",
+	},
+
 	"real-process-spawn:scripts/markdown-lexer-entry-points.test.ts": {
 		detector: "real-process-spawn",
 		reason:

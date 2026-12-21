@@ -321,6 +321,23 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 		).toEqual([]);
 	});
 
+	it("stores elixir's early empty publish after an edit (no #6426 hold)", () => {
+		// Refs #6423: #6426's after-change hold made every clean elixir edit
+		// unconfirmed and still lost the finding at the 1500 ms budget, so it was
+		// reverted. elixir is back on DEFAULT_STRATEGY and its edited version's
+		// early empty stores again; the lost-path cells are recorded under #6175
+		// until the measured wait budget lands in L5.
+		const { state, publish, emitted } = armHandler("elixir");
+		state.documentVersions.set(KEY, 1);
+
+		publish({ uri, diagnostics: [], version: 1 });
+		vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 4);
+
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(emitted).toEqual([KEY]);
+		expect(SERVER_DIAGNOSTIC_STRATEGIES.elixir).toBeUndefined();
+	});
+
 	it.each(EMPTY_FIRST_PUBLISH_CONSUMER_SERVERS)(
 		"%s leaves an empty-only first publish unanswered at the caller ceiling",
 		(serverId) => {

@@ -34,7 +34,9 @@
 		"local-6230 (formal/lsp-diagnostics-freshness: the Backlog* and Mut*Backlog/ReadThrough configs, TLC 1.7.4 one worker, 0.65 s locally where FenceBaseline took 0.74 s, scaled to the table's 1.3 s; DiagnosticsFreshness states re-recorded after the #6230 backlog variables)",
 		"local-6405-r6 (formal/process-snapshot/AsBuilt.cfg: TLC 2.19 one worker, 1.6 s locally, 68049 distinct states after the #6405 r6 fits/teardown variables)",
 		"local-6405-r7 (formal/process-snapshot/AsBuilt.cfg: TLC 2.19 one worker, 1.6 s locally, 68049 distinct states after the #6405 r7 fit-input record and teardownPending variables; the count is unchanged because teardownPending is exactly tearing in the unmutated model)",
-		"local-6405-r10 (formal/session-registry/child-publication-measurements.txt; Temurin 21.0.5+11, TLC 1.7.4, one worker)"
+		"local-6405-r10 (formal/session-registry/child-publication-measurements.txt; Temurin 21.0.5+11, TLC 1.7.4, one worker)",
+		"local-6369 (tests/fixtures/lsp-ux/settlement-tlc-6369.txt; TLC 1.7.4, one worker)",
+		"local-6094 (formal/late-aux-drain/Settlement.cfg: primary settle-take states added by #6094 slice 1 and kept-pair in-place hand-off states by #6430 r2; TLC 2.19, one worker, 552 distinct states)"
 	],
 	"note": "Per-config TLC seconds (median over the source runs), read from `ok|FAIL formal/<family>/<Model>.cfg: ... (Ns)` lines the checker prints. scripts/tla-model-costs.json packs the TLA+ shards with these; a config with no row costs the table's MAX so an unmeasured config can never quietly become the tail.",
 	"files": {
@@ -1039,7 +1041,8 @@
 		"formal/turn-state-worklist/Shipped.cfg": 0.633,
 		"formal/process-snapshot/AsBuilt.cfg": 1.6,
 		"formal/session-registry/ChildPublication.cfg": 1.0,
-		"formal/session-registry/ChildPublicationMissingOnly.cfg": 1.0
+		"formal/session-registry/ChildPublicationMissingOnly.cfg": 1.0,
+		"formal/late-aux-drain/Settlement.cfg": 0.707
 	},
 	"states": {
 		"formal/adopted-root-trust/ManagerAsBuilt.cfg": 264,
@@ -2028,6 +2031,7 @@
 		"formal/turn-state-worklist/Shipped.cfg": 1400,
 		"formal/process-snapshot/AsBuilt.cfg": 68049,
 		"formal/session-registry/ChildPublication.cfg": 99,
-		"formal/session-registry/ChildPublicationMissingOnly.cfg": 23
+		"formal/session-registry/ChildPublicationMissingOnly.cfg": 23,
+		"formal/late-aux-drain/Settlement.cfg": 552
 	}
 }

@@ -10,10 +10,16 @@
 //
 // A wire row:
 //   { t, dir: "send" | "recv", kind: "request" | "notification" | "response",
-//     method?, id?, uri?, version?, count?, ranges?, errorCode?, result? }
+//     method?, id?, uri?, version?, count?, ranges?, errorCode?,
+//     errorMessageLength?, reason?, paramsShape?, result? }
 // `t` is milliseconds since the first row. `ranges` holds the first
 // MAX_RANGES diagnostic starts as [line, character]. `result` is kept only on
-// the `initialize` reply, as { capabilities, serverInfo }.
+// the `initialize` reply, as { capabilities, serverInfo }. A response error
+// keeps only its numeric `errorCode`, the UTF-16 `errorMessageLength`, and a
+// closed `reason` label looked up from the server's literal message prefixes;
+// no server text, hash, or `error.data` is retained. `paramsShape` is a
+// request's method-level params shape with ordered child-type lists and no
+// keys or values.
 //
 // Every cell is one of CELLS. `inconclusive` means the log cannot tell (no
 // publish at all, so a silent server and a dead one look alike); it is never
@@ -74,8 +80,13 @@ export const CELLS = [
  * it publishes no diagnostics, and whose capture agrees (initialize
  * capabilities present, no publish), as n/a on the diagnostic rules, so a
  * schema-19 inconclusive cell is never compared with an unexercisable one.
+ * 21 (#6247 S8) kept a bounded, redacted `errorMessage` on error responses and
+ * a value-free `paramsShape` on requests; 22 (#6424) replaces the message text
+ * with the error code, message length and a per-server reason label, and drops
+ * copied property names from `paramsShape`, so schema-20 and schema-21
+ * captures are never compared cell by cell with one or relabelled.
  */
-export const MATRIX_SCHEMA = 20;
+export const MATRIX_SCHEMA = 22;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -273,6 +284,9 @@ export function writeWatchedControlIfNeeded(watchedControl, writeFile) {
 
 /** Diagnostic starts kept per publish. */
 const MAX_RANGES = 20;
+const MAX_PARAMS_SHAPE_KEYS = 12;
+const MAX_PARAMS_SHAPE_DEPTH = 2;
+const MAX_PARAMS_SHAPE_NODES = 48;
 
 /** Longest pull resultId or previousResultId kept in a wire row. */
 const MAX_RESULT_ID_LENGTH = 256;
@@ -416,6 +430,132 @@ function relativizeWatcherBase(uri, workspaceUri) {
 		: "file:///outside-workspace";
 }
 
+/**
+ * Per-server literal error-message prefixes, mapped to the closed `reason`
+ * label a wire row keeps instead of any server text (#6424). Matching is
+ * `String.prototype.startsWith` against our own literals; no regex runs over
+ * server text. The common protocol prefixes seed the standard JSON-RPC/LSP
+ * error messages the current nightly captures report; ocaml's dune refusal is
+ * the observed server-specific prefix. Any other message is `unrecognized`.
+ */
+const COMMON_ERROR_PREFIXES = Object.freeze([
+	{ prefix: "Parse error", reason: "parse-error" },
+	{ prefix: "parse error", reason: "parse-error" },
+	{ prefix: "Invalid Request", reason: "invalid-request" },
+	{ prefix: "Invalid request", reason: "invalid-request" },
+	{ prefix: "invalid request", reason: "invalid-request" },
+	{ prefix: "Method not found", reason: "method-not-found" },
+	{ prefix: "Method Not Found", reason: "method-not-found" },
+	{ prefix: "method not found", reason: "method-not-found" },
+	{ prefix: "Invalid params", reason: "invalid-params" },
+	{ prefix: "Invalid Params", reason: "invalid-params" },
+	{ prefix: "invalid params", reason: "invalid-params" },
+	{ prefix: "Internal error", reason: "internal-error" },
+	{ prefix: "internal error", reason: "internal-error" },
+	{ prefix: "Request cancelled", reason: "request-cancelled" },
+	{ prefix: "request cancelled", reason: "request-cancelled" },
+	{ prefix: "Content modified", reason: "content-modified" },
+	{ prefix: "content modified", reason: "content-modified" },
+	{ prefix: "Server cancelled", reason: "server-cancelled" },
+	{ prefix: "server cancelled", reason: "server-cancelled" },
+	{ prefix: "Request failed", reason: "request-failed" },
+	{ prefix: "request failed", reason: "request-failed" },
+	{ prefix: "Server not initialized", reason: "server-not-initialized" },
+	{ prefix: "server not initialized", reason: "server-not-initialized" },
+]);
+const OCAML_ERROR_PREFIXES = Object.freeze([
+	...COMMON_ERROR_PREFIXES,
+	{ prefix: "dune binary not found", reason: "dune-binary-not-found" },
+]);
+const ERROR_REASON_PREFIXES = Object.freeze({
+	"ast-grep": COMMON_ERROR_PREFIXES,
+	bash: COMMON_ERROR_PREFIXES,
+	clojure: COMMON_ERROR_PREFIXES,
+	cmake: COMMON_ERROR_PREFIXES,
+	cpp: COMMON_ERROR_PREFIXES,
+	csharp: COMMON_ERROR_PREFIXES,
+	css: COMMON_ERROR_PREFIXES,
+	cue: COMMON_ERROR_PREFIXES,
+	dart: COMMON_ERROR_PREFIXES,
+	deno: COMMON_ERROR_PREFIXES,
+	docker: COMMON_ERROR_PREFIXES,
+	"docker-official": COMMON_ERROR_PREFIXES,
+	elixir: COMMON_ERROR_PREFIXES,
+	expert: COMMON_ERROR_PREFIXES,
+	fallow: COMMON_ERROR_PREFIXES,
+	fish: COMMON_ERROR_PREFIXES,
+	fsharp: COMMON_ERROR_PREFIXES,
+	gleam: COMMON_ERROR_PREFIXES,
+	go: COMMON_ERROR_PREFIXES,
+	groovy: COMMON_ERROR_PREFIXES,
+	haskell: COMMON_ERROR_PREFIXES,
+	html: COMMON_ERROR_PREFIXES,
+	java: COMMON_ERROR_PREFIXES,
+	json: COMMON_ERROR_PREFIXES,
+	kotlin: COMMON_ERROR_PREFIXES,
+	lean: COMMON_ERROR_PREFIXES,
+	lua: COMMON_ERROR_PREFIXES,
+	marksman: COMMON_ERROR_PREFIXES,
+	nix: COMMON_ERROR_PREFIXES,
+	ocaml: OCAML_ERROR_PREFIXES,
+	omnisharp: COMMON_ERROR_PREFIXES,
+	opengrep: COMMON_ERROR_PREFIXES,
+	php: COMMON_ERROR_PREFIXES,
+	powershell: COMMON_ERROR_PREFIXES,
+	prisma: COMMON_ERROR_PREFIXES,
+	python: COMMON_ERROR_PREFIXES,
+	"python-jedi": COMMON_ERROR_PREFIXES,
+	ruby: COMMON_ERROR_PREFIXES,
+	rust: COMMON_ERROR_PREFIXES,
+	shuck: COMMON_ERROR_PREFIXES,
+	svelte: COMMON_ERROR_PREFIXES,
+	swift: COMMON_ERROR_PREFIXES,
+	terraform: COMMON_ERROR_PREFIXES,
+	tinymist: COMMON_ERROR_PREFIXES,
+	toml: COMMON_ERROR_PREFIXES,
+	typescript: COMMON_ERROR_PREFIXES,
+	typos: COMMON_ERROR_PREFIXES,
+	vue: COMMON_ERROR_PREFIXES,
+	yaml: COMMON_ERROR_PREFIXES,
+	zig: COMMON_ERROR_PREFIXES,
+	zizmor: COMMON_ERROR_PREFIXES,
+});
+
+/** A closed reason label for one server error message, or `unrecognized`. */
+function errorReason(serverId, message) {
+	const entries =
+		serverId && Object.hasOwn(ERROR_REASON_PREFIXES, serverId)
+			? ERROR_REASON_PREFIXES[serverId]
+			: undefined;
+	if (!entries) return "unrecognized";
+	for (const entry of entries) {
+		if (message.startsWith(entry.prefix)) return entry.reason;
+	}
+	return "unrecognized";
+}
+
+/** A request params shape of ordered child types only, never values or keys (#6247 S8). */
+function paramsShape(params) {
+	if (params === undefined) return "absent";
+	return shapeValue(params, 0, { nodes: MAX_PARAMS_SHAPE_NODES });
+}
+
+function shapeValue(value, depth, budget) {
+	budget.nodes -= 1;
+	if (value === null) return "null";
+	if (Array.isArray(value)) return `array(${value.length})`;
+	if (isRecord(value)) {
+		if (depth >= MAX_PARAMS_SHAPE_DEPTH) return "object";
+		const children = [];
+		for (const key of Object.keys(value).slice(0, MAX_PARAMS_SHAPE_KEYS)) {
+			if (budget.nodes <= 0) break;
+			children.push(shapeValue(value[key], depth + 1, budget));
+		}
+		return { object: children };
+	}
+	return typeof value;
+}
+
 /** Admit only the four JSON-RPC envelope forms before lossy summarization. */
 function admitEnvelope(message) {
 	if (!isRecord(message) || message.jsonrpc !== "2.0") return "malformed";
@@ -451,7 +591,7 @@ function admitEnvelope(message) {
  * @param {{ type: string, message: Record<string, any>, timestamp: number }} record
  * @param {{ t0: number, workspaceUri: string }} opts
  */
-export function wireRow(record, { t0, workspaceUri }) {
+export function wireRow(record, { t0, workspaceUri, serverId }) {
 	const [direction, kind] = String(record.type).split("-");
 	const message = record.message ?? {};
 	const row = {
@@ -463,6 +603,8 @@ export function wireRow(record, { t0, workspaceUri }) {
 	if (record.refreshOccurrence !== undefined)
 		row.refreshOccurrence = record.refreshOccurrence;
 	if (typeof message.method === "string") row.method = message.method;
+	if (direction === "send" && kind === "request")
+		row.paramsShape = paramsShape(message.params);
 	const idValid = validJsonRpcId(message.id);
 	if (message.id !== undefined && message.id !== null) row.id = message.id;
 	if (row.dir === "recv" && row.kind === "response") {
@@ -522,6 +664,14 @@ export function wireRow(record, { t0, workspaceUri }) {
 		});
 	if (message.error && typeof message.error.code === "number")
 		row.errorCode = message.error.code;
+	if (
+		row.envelope === "response" &&
+		message.error &&
+		typeof message.error.message === "string"
+	) {
+		row.errorMessageLength = message.error.message.length;
+		row.reason = errorReason(serverId, message.error.message);
+	}
 	// #6279 slice 2: a ranged change (SAVE_AFTER_CHANGE_ORDER sends one), and
 	// the kind of each work-done progress report (WORKDONE_PROGRESS_READY).
 	if (

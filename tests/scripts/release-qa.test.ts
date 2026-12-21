@@ -1233,7 +1233,7 @@ describe("release-QA run modes (#6239)", () => {
 	it("holds only the git-install rows: another SKIPPED row stays a caveat", () => {
 		const verdict = shipVerdict(
 			[
-				row("codemode-nested-guard", "SKIPPED", "pi < 0.99"),
+				row("codemode-nested-guard", "SKIPPED", "pi-ai absent"),
 				...gitRows("PASS"),
 			],
 			{ mode: "release" },
@@ -1312,7 +1312,7 @@ describe("release-QA report rendering (#2606)", () => {
 			results,
 			coverage: coverageArithmetic(results, 1),
 			verdict: shipVerdict(results),
-			context: { pi: "pi 0.80.10" },
+			context: { pi: "pi 1.10.0" },
 		});
 		expect(report).toContain("## Verdict: SHIP");
 		expect(report).toContain("release-qa-evidence/skills-registered.json");
@@ -2766,12 +2766,9 @@ describe("release-QA codemode nested guard row (#3805)", () => {
 
 	describe("reachability is decided before the run", () => {
 		it.each([
-			["pi 0.99.0", true],
-			["0.99.2", true],
-			["pi 1.0.0", true],
-			["0.98.9", false],
-			["0.85.1", false],
-			["0.80.10", false],
+			["pi 1.5.0", true],
+			["1.5.2", true],
+			["pi 1.10.0", true],
 			["not a version", false],
 		])("%s reachable=%s", (text, reachable) => {
 			expect(
@@ -2784,7 +2781,7 @@ describe("release-QA codemode nested guard row (#3805)", () => {
 
 		it("is unreachable without the host's own pi-ai, naming why", () => {
 			const plan = planCodemodeRow({
-				piVersionText: "0.99.2",
+				piVersionText: "1.5.0",
 				piAiIndex: null,
 			});
 			expect(plan.reachable).toBe(false);
@@ -2792,37 +2789,9 @@ describe("release-QA codemode nested guard row (#3805)", () => {
 		});
 
 		it("reads the first x.y.z out of a --version line", () => {
-			expect(parsePiVersion("pi 0.99.2")).toEqual([0, 99, 2]);
+			expect(parsePiVersion("pi 1.5.0")).toEqual([1, 5, 0]);
 			expect(parsePiVersion("v1.2.3-beta.4")).toEqual([1, 2, 3]);
 			expect(parsePiVersion("")).toBeNull();
-		});
-
-		it("drives no pi and skips, without leaving the run INCONCLUSIVE, on an old pi", async () => {
-			const dir = fs.mkdtempSync(
-				path.join(os.tmpdir(), "pi-lens-codemode-old-pi-"),
-			);
-			try {
-				const fakePi = path.join(dir, "fake-pi.mjs");
-				fs.writeFileSync(
-					fakePi,
-					"#!/usr/bin/env node\nconsole.log('0.98.9');\n",
-				);
-				fs.chmodSync(fakePi, 0o755);
-				const probe = await runCodemodeNestedProbe({
-					piBin: fakePi,
-					env: { PATH: process.env.PATH },
-					scratchRoot: dir,
-				});
-				expect(probe).toMatchObject({
-					status: "unreachable",
-					unmeasured: false,
-				});
-				expect(probe.detail).toContain("no built-in codemode tool");
-				expect(classifyRowOutcome(probe).outcome).toBe("SKIPPED");
-				expect(isUnmeasured(probe)).toBe(false);
-			} finally {
-				fs.rmSync(dir, { recursive: true, force: true });
-			}
 		});
 
 		describe("reads the version from the binary's output, never its path", () => {
@@ -2846,31 +2815,6 @@ describe("release-QA codemode nested guard row (#3805)", () => {
 					fs.rmSync(dir, { recursive: true, force: true });
 				}
 			};
-
-			it("skips an old pi installed under a path that embeds a new version", async () => {
-				const probe = await probeFakePi(
-					"tools-9.9.9",
-					"console.log('0.98.9');",
-				);
-				expect(probe.status).toBe("unreachable");
-				expect(probe.detail).toContain("pi 0.98.9 has no built-in codemode");
-			});
-
-			it("does not skip a new pi for age under a path that embeds an old version", async () => {
-				const probe = await probeFakePi(
-					"tools-0.1.0",
-					"console.log('0.99.2');",
-				);
-				expect(probe.status).toBe("unreachable");
-				expect(probe.detail).not.toContain("no built-in codemode");
-				expect(probe.detail).toContain("pi-ai");
-			});
-
-			it("does not skip a new pi for age under a path with no version", async () => {
-				const probe = await probeFakePi("tools", "console.log('0.99.2');");
-				expect(probe.detail).not.toContain("no built-in codemode");
-				expect(probe.detail).toContain("pi-ai");
-			});
 
 			it("reports an unreadable version, not the path's, when --version fails", async () => {
 				const probe = await probeFakePi(
@@ -3065,8 +3009,8 @@ describe("release-QA git install under Bun and pnpm (#6193, #6194)", () => {
 		binary: {
 			path: "/w/pi-lens/node_modules/.bin/ast-grep",
 			present: true,
-			pinned: "0.51.3",
-			run: ok("ast-grep 0.51.3\n"),
+			pinned: "0.51.4",
+			run: ok("ast-grep 0.51.4\n"),
 		},
 		entries: [{ rel: "./dist/index.js", present: true }],
 		piLoad: ok("PASS: pi-lens loaded"),

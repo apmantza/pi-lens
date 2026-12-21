@@ -152,6 +152,8 @@ Hide the diagnostics widget by default, run formatting immediately after write/e
 
 `widget.hideWhenClean` (default `false`) hides the widget while the project is clean. The widget hides 5 seconds after it first shows `✓ clean`.
 
+`widget.autoClearTurns` (default `0`) ages footer rows out. With a whole number N of 1 or more, a row retires after N full untouched turns without new evidence for that file, and only once the file's last check completed while the row holds nothing to say: no stored finding (not even an advisory), no unchecked notice, no formatter failure. A row whose check never completed - a pending runner, or a record the stale sweep left unfinished - is kept: deleting it would turn pending evidence into a clean-looking footer. `0` keeps every row until a newer check replaces it, which is the behavior before this key. A cleared file is not forgotten: its row returns with any finding the next time a check answers for it. The store the footer reads is also what the issues status and the cache-only `lens_diagnostics` reports read, so a retired quiet row leaves those too until the file is checked again.
+
 Clean means no error, warning, or unchecked file, at least one completed check, no analysis running, no suppressed findings, and no language server still starting.
 
 The widget also stays hidden from session start until a first edit gives it something to show. A language server that is up, or a file no check can cover, does not draw a bare header.
@@ -160,7 +162,7 @@ The widget returns on any finding, unchecked file, or starting server. It also r
 
 `/lens-widget-toggle` does not override the hide. A widget toggled visible can draw nothing while the project is clean. A resumed session whose restored state is clean shows `✓ clean` for 5 seconds, then hides.
 
-Both keys are global-only. Neither has a CLI flag, and a project `.pi-lens.json` cannot set them. The delay is not configurable.
+All three keys are global-only. None has a CLI flag, and a project `.pi-lens.json` cannot set them. The hide delay is not configurable.
 
 A left click on the widget's header row collapses it: the header stays, one dim hint line replaces every row below it, and the next click on the header or that hint expands the rows again. The collapsed state lasts for the session, survives `/lens-widget-toggle`, and is not a config key. A modified click, a non-left button, and a click on any other row keep their usual meaning, and `ui.compactWidget` remains the always-one-line mode.
 

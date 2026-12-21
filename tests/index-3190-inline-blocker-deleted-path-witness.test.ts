@@ -81,7 +81,8 @@ const spawnRouter = vi.hoisted(() => {
 	): {
 		stdout: string;
 		stderr: string;
-		status: number;
+		status: number | null;
+		error?: Error;
 		failure?: "spawn";
 		spawnFailure?: { kind: "tool-not-found" };
 	} {
@@ -104,8 +105,11 @@ const spawnRouter = vi.hoisted(() => {
 		if (!isHelm(command))
 			return {
 				stdout: "",
-				stderr: "command not found",
-				status: 127,
+				stderr: "",
+				status: null,
+				error: Object.assign(new Error(`spawn ${command} ENOENT`), {
+					code: "ENOENT",
+				}),
 				failure: "spawn",
 				spawnFailure: { kind: "tool-not-found" },
 			};
@@ -299,9 +303,17 @@ async function witnessTurn(
 	await pi.emit(
 		"session_start",
 		makeSessionStartEvent(),
-		makeCtx({ cwd: tmpDir, sessionId: "pi-lens-3190-witness" }),
+		makeCtx({
+			cwd: tmpDir,
+			sessionId: "pi-lens-3190-witness",
+			isProjectTrusted: true,
+		}),
 	);
-	await pi.emit("turn_start", {}, makeCtx({ cwd: tmpDir }));
+	await pi.emit(
+		"turn_start",
+		{},
+		makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
+	);
 	const returned = (await pi.emit(
 		"tool_result",
 		{
@@ -310,13 +322,17 @@ async function witnessTurn(
 			details: { diff: "+  4   replicas: {{ .Values.replicas }}" },
 			content: [{ type: "text", text: "base" }],
 		},
-		makeCtx({ cwd: tmpDir }),
+		makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
 	)) as { content?: Array<{ text?: string }> } | undefined;
-	await pi.emit("turn_end", {}, makeCtx({ cwd: tmpDir }));
+	await pi.emit(
+		"turn_end",
+		{},
+		makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
+	);
 	const injected = (await pi.emit(
 		"context_with_system",
 		makeContextWithSystemEvent([{ role: "user", content: "keep working" }]),
-		makeCtx({ cwd: tmpDir }),
+		makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
 	)) as { messages?: Array<{ role?: string; content: string }> } | undefined;
 
 	// #4631 round 5 (F2): the transcript leads with the host's system head, so the
@@ -330,7 +346,11 @@ async function witnessTurn(
 	await pi.emit(
 		"session_shutdown",
 		{ type: "session_shutdown", reason: "quit" },
-		makeCtx({ cwd: tmpDir, sessionId: "pi-lens-3190-witness" }),
+		makeCtx({
+			cwd: tmpDir,
+			sessionId: "pi-lens-3190-witness",
+			isProjectTrusted: true,
+		}),
 	);
 	return {
 		chartRoot,

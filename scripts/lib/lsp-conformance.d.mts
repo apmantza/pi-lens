@@ -97,6 +97,8 @@ export function saveKind(
 	capabilities: Record<string, unknown> | undefined,
 ): "none" | "save" | "save+text";
 
+export type ParamShape = string | { object: ParamShape[] };
+
 export interface WireRow {
 	t: number;
 	dir: "send" | "recv";
@@ -134,6 +136,12 @@ export interface WireRow {
 	resultShape?: Record<string, unknown>;
 	resultEdit?: Record<string, unknown>;
 	errorCode?: number;
+	/** #6424: UTF-16 length of an admitted response error's message, never its text. */
+	errorMessageLength?: number;
+	/** #6424: closed per-server reason label for an admitted response error. */
+	reason?: string;
+	/** #6424: a request's ordered child-type shape, with no keys or values. */
+	paramsShape?: ParamShape;
 	result?: { capabilities: Record<string, unknown>; serverInfo?: unknown };
 	/** #6247: on the client's `initialize` request. */
 	declares?: {
@@ -235,7 +243,7 @@ export function wireRow(
 		message: Record<string, unknown>;
 		timestamp: number;
 	},
-	opts: { t0: number; workspaceUri: string },
+	opts: { t0: number; workspaceUri: string; serverId?: string },
 ): WireRow;
 
 export interface SendWindow {

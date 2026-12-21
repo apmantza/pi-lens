@@ -1133,6 +1133,9 @@ export const wallClockBudgetInclude = [
 	"tests/scripts/lockfile-completeness.test.ts",
 	// #6279 R3-1: the watcher glob matcher's cost (previously catastrophic regex
 	// backtracking) is wall-clock only; a fake clock measures nothing.
+	// #6424: the conformance driver's retained artifacts and exception
+	// sanitization run through a real CLI child process (flake-shape admission).
+	"tests/scripts/lsp-conformance-error-artifacts.test.ts",
 	"tests/scripts/lsp-conformance-glob-budget.test.ts",
 	"tests/scripts/lsp-idle-eviction-promote.test.ts",
 	// #4717: the lexer-seam entry points run in a fresh node over a scripts

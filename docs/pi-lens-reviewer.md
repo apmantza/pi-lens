@@ -46,6 +46,7 @@ a brief supplies only `lane=<name>`, scope, and the grant.
   for it. A branch that re-derives an owner's rule is a shape-83
   finding, severity by the drift it allows (#6149 r3, maintainer
   decision 2026-12-14).
+- **Wait-deadline screen.** A hand-rolled wait deadline or sleep in a new change is a finding when the deadline seam (`clients/deadline-utils.ts`) covers it.
 - **Blind pass.** On the first review of a PR, read no bot output until you write
   your findings (step 6). Bot output is a bot review or review thread, the bot
   record, a bot-written block of the PR body, a bot-authored PR comment, and a

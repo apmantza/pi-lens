@@ -15,7 +15,7 @@
  * event name. A copy-pasted wrapper naming a different event would mislabel
  * the ledger subject, so it fails too.
  *
- * The declared floor is the count the scan actually sees. index.ts registers 15
+ * The declared floor is the count the scan actually sees. index.ts registers 14
  * handlers today, and the floor is that number: it sat at 12 while the tree
  * carried 13 and then 14, which let a regex that stopped matching one or two of
  * them pass on the remaining twelve. A regex that loses a registration now reds
@@ -23,14 +23,10 @@
  * the first draft missed the `on?.()` form.
  *
  * #1929 moved `session_start` and `context` out of the exemption table and into
- * the wrapper. The roster is 14 registrations: nine wrapped and five carrying a
- * reason. #4631 added `context_with_system` to the wrapper, so both request
- * hooks are wrapped alike; that is the registration the count gained. (An
- * earlier revision of this paragraph said "12" and "seven" and called the count
- * unchanged while correcting a floor that was already stale — the whole roster
- * is stated here instead, so the next delta is checkable.) #4687 added
- * `model_select`, which carries a reason: 15 registrations, nine wrapped and
- * six with a reason.
+ * the wrapper. #4631 added `context_with_system` to the wrapper, and #6362
+ * deleted the pre-0.87 `context` registration. #4687 added `model_select`,
+ * which carries a reason: 14 registrations, eight wrapped and six with a
+ * reason.
  */
 
 import * as fs from "node:fs";
@@ -136,7 +132,7 @@ describe("session-event stale-ctx guard sweep (#1925)", () => {
 		assertNonEmptyScan(
 			"session-event registration scan",
 			registrations.length,
-			15,
+			14,
 		);
 		expect(registrations.map((entry) => entry.event)).toContain("turn_end");
 	});
@@ -152,16 +148,17 @@ describe("session-event stale-ctx guard sweep (#1925)", () => {
 				.map((entry) => entry.event),
 			exemptions: UNWRAPPED_HANDLER_REASONS,
 			scannedCount: registrations.length,
-			minScanned: 15,
+			minScanned: 14,
 			remediation:
 				"Wrap it with wrapSessionEventHandler(<event>, handler, { dbg }) from clients/session-event-guard.ts — or wrapSessionEventHandlerWithResult(<event>, handler, { dbg, onStaleResult }) when the host consumes the handler's return value — or add the event to UNWRAPPED_HANDLER_REASONS with the mechanism that makes a stale ctx unreachable for it.",
 		});
 		expect(audit.problems).toEqual([]);
 	});
 
-	it("keeps the seven known-reachable handlers wrapped", () => {
-		// The population #1925 fixed plus the two #1929 added, pinned by name: an
-		// unwrap shows up here even if someone also adds a reason for it.
+	it("keeps the known-reachable handlers wrapped", () => {
+		// The population #1925 fixed, plus #1929's session_start and #4631's
+		// context_with_system, pinned by name: an unwrap shows up here even if
+		// someone also adds a reason for it.
 		const wrapped = new Set(
 			registrations
 				.filter((entry) => entry.wrapped)
@@ -174,7 +171,7 @@ describe("session-event stale-ctx guard sweep (#1925)", () => {
 			"turn_end",
 			"agent_settled",
 			"session_start",
-			"context",
+			"context_with_system",
 		]) {
 			expect(wrapped, `${event} lost its stale-ctx wrapper`).toContain(event);
 		}

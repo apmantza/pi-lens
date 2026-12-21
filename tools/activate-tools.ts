@@ -11,11 +11,7 @@
  * extensions.md, "Dynamic Tool Loading"). Newly activated tools appear
  * starting the NEXT turn — no reload needed.
  *
- * This tool stays always-active (it has to, to bootstrap activation). It is
- * a no-op catalog lookup on hosts where the caller never wired
- * `setActiveTools`/`getActiveTools` (see the feature-detected gating in
- * index.ts) — the situational tools are registered statically active there
- * instead, so calling this tool is harmless, just unnecessary.
+ * This tool stays always-active (it has to, to bootstrap activation).
  */
 
 import { Type } from "../clients/deps/typebox.js";
@@ -26,11 +22,10 @@ export interface ActivatableToolInfo {
 	summary: string;
 }
 
-/** The subset of the host `pi` API this tool needs, kept minimal + optional
- * so it degrades cleanly on hosts that don't implement dynamic tooling. */
+/** The subset of the host `pi` API this tool needs. */
 export type ActiveToolsHost = {
-	getActiveTools?: () => string[];
-	setActiveTools?: (names: string[]) => void;
+	getActiveTools: () => string[];
+	setActiveTools: (names: string[]) => void;
 };
 
 export interface ActivateToolsOptions {
@@ -130,12 +125,11 @@ export function createActivateToolsTool(
 			// fork/reload/resume restore.
 			options.onActivated?.(requested, ctx);
 
-			const active =
-				typeof pi.getActiveTools === "function" ? pi.getActiveTools() : [];
+			const active = pi.getActiveTools();
 			const activeSet = new Set(active);
 			const added = requested.filter((name) => !activeSet.has(name));
 			const merged = [...new Set([...active, ...added])];
-			if (added.length > 0 && typeof pi.setActiveTools === "function") {
+			if (added.length > 0) {
 				pi.setActiveTools(merged);
 				options.onMutation?.({
 					addedCount: added.length,

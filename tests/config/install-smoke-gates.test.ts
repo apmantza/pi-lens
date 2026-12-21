@@ -284,7 +284,7 @@ describe("host-range-smoke's classify step names the master conclusion exactly (
 });
 
 // Recurrence prevented (#5749): the newest-in-range lane was capped by a
-// hand-kept `PI_HOST_SUPPORTED_RANGE` ceiling (">=0.86.1 <1.6.0") and resolved
+// hand-kept `PI_HOST_SUPPORTED_RANGE` ceiling (">=1.5.0 <1.6.0") and resolved
 // pi 1.5.2 while pi 1.6.0 was latest (maintainer decision 2026-11-22: the upper
 // end is always the latest pi). A ceiling re-added anywhere the lane can read
 // it, under that name or another, would restore the cap with every resolver

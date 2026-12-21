@@ -1151,7 +1151,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "lsp:pending-aux-coverage",
 		module: "lsp/pending-aux-coverage.ts",
 		state:
-			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A)",
+			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430)",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -2046,6 +2046,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"one process singleton cell holding the provider of the held-children answers; the held LSP children it answers for belong to the process and its exit, not to a session, and the providers are functions, not session data",
 	},
+	"host-version.ts": {
+		ownerKey:
+			"process-wide: the host package manifest version and one process delivery latch; the host cannot change within a process",
+		reason:
+			"a read-once host derivation and process-scoped delivery latch; a session reset must not re-arm it because the host version cannot change and the warning is once per process (#6362)",
+	},
 	"instance-registry-lock.ts": {
 		ownerKey:
 			"process-wide: the locks this process holds on the instance registry",
@@ -2686,6 +2692,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// calls until they settle. Each entry deletes itself when its call settles,
 	// and `resetProbeCacheStateForTesting` clears the rest, so no entry outlives
 	// a session.
+	// #6362: the host manifest read and its delivery latch ride
+	// getProcessSingleton, so the scan sees no module-scope container; the
+	// getProcessSingleton SIGNAL flags the file.
+	"host-version.ts": 0,
 	"installer/index.ts": 13,
 	"instance-registry-lock.ts": 0,
 	"instance-registry-tail.ts": 0,
@@ -2744,8 +2754,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
-	// `resetPendingAuxiliaryCoverage`.
-	"lsp/pending-aux-coverage.ts": 2,
+	// `resetPendingAuxiliaryCoverage`. #6430 added `claimedPairs`, the weak
+	// settle-claim set (2 → 3), cleared by the same reset.
+	"lsp/pending-aux-coverage.ts": 3,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
 	// 2 to server-launch.ts and 2 to server-roots.ts. #5410: 3 -> 2, the
