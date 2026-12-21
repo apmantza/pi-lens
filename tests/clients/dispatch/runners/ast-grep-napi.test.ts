@@ -600,12 +600,16 @@ describe("ast-grep-napi runner — aux-runner-findings-lost degradation (#2324 R
 				await import("../../../../clients/dispatch/runners/ast-grep-napi.js");
 			const { reachedNoVerdict } =
 				await import("../../../../clients/dispatch/types.js");
+			const { CacheManager } =
+				await import("../../../../clients/cache-manager.js");
 			const settle = collectSettledLateAnswers({
 				cwd: env.tmpDir,
 				sessionId: "gate-b-settle-session",
 				signal: undefined,
 				isCurrent: () => true,
 				runtime: new RuntimeCoordinator(),
+				cacheManager: new CacheManager(false),
+				lensGuardEnabled: false,
 			});
 			await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
 			expect(await settle).toBeUndefined();

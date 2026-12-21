@@ -1,29 +1,37 @@
 ----------------------------- MODULE Settlement -----------------------------
 (***************************************************************************)
-(* Final settlement drain (#6369 + #6094 slice 1).                         *)
+(* Final settlement drain (#6369 + #6094 slice 1, #6430 r2).               *)
 (*                                                                         *)
 (* One appended custom_message entry and one continuation may leave the    *)
 (* settle path, at the tail of the message stream; the injected transcript *)
 (* prefix is never rewritten. The auxiliary pair resolves as before         *)
-(* (#6369). The settling session's OWN primary pair is taken too           *)
-(* (#6094 slice 1): a publication newer than its floor delivers (a clean   *)
-(* empty answer consumes the pair, a non-blocking answer delivers a part   *)
-(* and consumes it, a blocking answer records a blocker, delivers a part   *)
-(* and KEEPS the pair watermarked with that publication so a later clean   *)
-(* publication can release the commit gate). A standing answer that does   *)
-(* not clear the supersede floor never consumes the pair. A FOREIGN        *)
-(* session's primary pair stays in the store, unprobed. An uncollected own *)
-(* primary pair (no superseding answer at the bound, or an abort) is       *)
-(* restored and records exactly one primary gap.                           *)
+(* (#6369). The settling session's OWN primary pair is read in place and   *)
+(* marked in flight, then consumed on hand-off (#6430 interface A): a      *)
+(* publication newer than its floor delivers (a clean empty answer         *)
+(* consumes the pair, a non-blocking answer delivers a part and consumes  *)
+(* it, a blocking answer records a blocker, delivers a part and KEEPS the  *)
+(* pair watermarked with that publication, spending no re-arm budget so a  *)
+(* later clean publication can release the commit gate). A standing answer *)
+(* that does not clear the supersede floor never consumes the pair. A      *)
+(* FOREIGN session's primary pair stays in the store, unprobed. An         *)
+(* uncollected fresh own primary pair (no superseding answer at the bound, *)
+(* or an abort) stays verbatim and records exactly one primary gap. A kept *)
+(* primary pair (deliveredAnswerAtMs set) is never polled, never gapped,   *)
+(* and never delivers a second part: a newer same-blocker publication just *)
+(* reconciles and keeps the watermark, a newer clean publication consumes *)
+(* it after retiring the blocker.                                          *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 CONSTANT Bound
 VARIABLES phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live
 vars == <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live>>
 
+KeptStates == {"kept-unchanged", "kept-republish", "kept-restored-abort", "kept-clean"}
+
 Init == /\ phase = "turn" /\ time = 0 /\ answer = "pending"
         /\ primary \in {"absent", "foreign", "own-none", "own-standing",
-                        "own-unsettled", "own-clean", "own-warning", "own-blocker"}
+                        "own-unsettled", "own-clean", "own-warning", "own-blocker",
+                        "kept-unchanged", "kept-republish", "kept-clean"}
         /\ entries = <<>> /\ continues = 0 /\ gaps = 0 /\ primaryGaps = 0
         /\ prefix = <<"earlier-injection">> /\ live = TRUE
 Publish == /\ phase \in {"turn", "settle"} /\ answer = "pending"
@@ -39,17 +47,23 @@ Abort == /\ phase = "settle" /\ live /\ live' = FALSE
 PrimaryOutcome(p, liveNow) ==
   IF p = "absent" THEN "absent"
   ELSE IF p = "foreign" THEN "foreign"
+  ELSE IF p \in KeptStates /\ ~liveNow THEN "kept-restored-abort"
   ELSE IF ~liveNow THEN "own-restored-abort"
   ELSE IF p = "own-none" THEN "own-restored-none"
   ELSE IF p = "own-standing" THEN "own-restored-standing"
   ELSE IF p = "own-unsettled" THEN "own-restored-unsettled"
   ELSE IF p = "own-clean" THEN "own-consumed-clean"
   ELSE IF p = "own-warning" THEN "own-consumed-part"
+  ELSE IF p = "kept-clean" THEN "kept-clean"
+  ELSE IF p = "kept-unchanged" THEN "kept-unchanged"
+  ELSE IF p = "kept-republish" THEN "kept-republish"
   ELSE "own-kept"
 PrimaryPart(o) == o \in {"own-consumed-part", "own-kept"}
 PrimaryGap(o) == o \in {"own-restored-none", "own-restored-standing",
                         "own-restored-unsettled", "own-restored-abort"}
-PrimaryResolvable == primary \in {"absent", "foreign", "own-clean", "own-warning", "own-blocker"}
+PrimaryResolvable == primary \in {"absent", "foreign", "own-clean", "own-warning",
+                                  "own-blocker", "kept-unchanged", "kept-republish",
+                                  "kept-clean"}
 
 Resolve(auxPart, auxGap) ==
   LET o == PrimaryOutcome(primary, live)
@@ -85,7 +99,8 @@ PrimaryRestoredGapped == (phase = "done" /\ primary \in
 PrimaryStandingNotDelivered == (phase = "done" /\ primary = "own-restored-standing") =>
   primaryGaps = 1 /\ (IF answer = "finding" THEN continues = 1 ELSE continues = 0)
 PrimarySupersedingDelivered == (phase = "done" /\
-  primary \in {"own-consumed-clean", "own-consumed-part", "own-kept"}) => primaryGaps = 0
+  primary \in {"own-consumed-clean", "own-consumed-part", "own-kept",
+               "kept-clean", "kept-unchanged", "kept-republish"}) => primaryGaps = 0
 PrimaryForeignUntouched == (phase = "done" /\ primary = "foreign") =>
   primaryGaps = 0 /\ (IF live /\ answer = "finding" THEN continues = 1 ELSE continues = 0)
 PrimaryBlockKept == (phase = "done" /\ primary = "own-kept") =>
@@ -95,4 +110,11 @@ PrimaryPartDelivered == (phase = "done" /\
 PrimaryJoinedEntry == (phase = "done" /\ answer = "finding" /\
   primary \in {"own-consumed-part", "own-kept"}) =>
   Len(entries) = 1 /\ continues = 1
+KeptOutputs == {"kept-unchanged", "kept-republish", "kept-restored-abort", "kept-clean"}
+KeptNeverGapped == (phase = "done" /\ primary \in KeptOutputs) =>
+  primaryGaps = 0
+KeptNoSecondPart == (phase = "done" /\ primary \in KeptOutputs /\
+  answer /= "finding") => continues = 0
+KeptCleanRetired == (phase = "done" /\ primary = "kept-clean") =>
+  continues = (IF answer = "finding" THEN 1 ELSE 0) /\ primaryGaps = 0
 =============================================================================

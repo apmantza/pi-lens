@@ -82,13 +82,25 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/runtime-turn.ts",
 		why: "the turn-end drain takes the whole store before its probe awaits",
 	},
-	drainPendingAuxiliaryCoverageAtSettle: {
+	claimPendingAuxiliaryCoverageAtSettle: {
 		file: "clients/late-answer-drain.ts",
-		why: "settlement takes auxiliary pairs plus the settling session's own primary pairs",
+		why: "settlement claims its in-place pairs in flight (auxiliary plus its own primary pairs)",
+	},
+	consumeSettledPendingPair: {
+		file: "clients/late-answer-drain.ts",
+		why: "settlement hand-off consumes the settled pair object it delivered or settled clean",
 	},
 	keepSettledPrimaryPair: {
 		file: "clients/late-answer-drain.ts",
-		why: "settlement keeps a blocker answer's primary pair watermarked through the shared settle order",
+		why: "settlement hand-off keeps a blocker answer's primary pair watermarked without spending the re-arm budget",
+	},
+	releasePendingPairClaims: {
+		file: "clients/late-answer-drain.ts",
+		why: "settlement's stale-scope exit clears in-flight marks without writing the store",
+	},
+	releaseClaimedSettledPairs: {
+		file: "clients/late-answer-drain.ts",
+		why: "settle bound/abort/switch-off exits restore primary pairs verbatim and auxiliary pairs through the shared order",
 	},
 	drainPendingAuxCapEvictedCount: {
 		file: "clients/runtime-turn.ts",
@@ -97,10 +109,6 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 	settleDrainedPendingPair: {
 		file: "clients/runtime-turn.ts",
 		why: "the one post-await write for a drained pair (restore, re-arm, keep)",
-	},
-	restoreSettledPendingPairs: {
-		file: "clients/late-answer-drain.ts",
-		why: "settle bound/abort/switch-off exits restore the drained pairs through the shared settle order",
 	},
 	resetPendingAuxiliaryCoverage: {
 		file: "clients/runtime-session.ts",

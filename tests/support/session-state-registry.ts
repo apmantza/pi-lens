@@ -1151,7 +1151,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "lsp:pending-aux-coverage",
 		module: "lsp/pending-aux-coverage.ts",
 		state:
-			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A)",
+			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs BoundedSet of settle claims (#6430)",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -2744,8 +2744,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
-	// `resetPendingAuxiliaryCoverage`.
-	"lsp/pending-aux-coverage.ts": 2,
+	// `resetPendingAuxiliaryCoverage`. #6430 added `claimedPairs`, the bounded
+	// settle-claim set (2 → 3), cleared by the same reset.
+	"lsp/pending-aux-coverage.ts": 3,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
 	// 2 to server-launch.ts and 2 to server-roots.ts. #5410: 3 -> 2, the

@@ -4280,6 +4280,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 							signal,
 							isCurrent: () => fence.isCurrent(),
 							runtime,
+							cacheManager,
+							lensGuardEnabled: Boolean(getLensFlag("lens-guard")),
 							isDeliveryEnabled: () => lensEnabled && contextInjectionEnabled,
 						}),
 					{
