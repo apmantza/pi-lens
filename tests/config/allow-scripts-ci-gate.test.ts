@@ -156,6 +156,30 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 		},
 	);
 
+	// Recurrence (#6440): the macOS-only POSIX proof fallback copied `npm install`
+	// (SonarCloud githubactions:S6505 / S8543) instead of the repo's locked,
+	// script-free pattern with its explicit grammars step; the proof runs after.
+	it("ci.yml's macOS POSIX process proof fallback is lockfile-locked and script-free", () => {
+		const proof = step(
+			load("ci.yml"),
+			"install-test",
+			"POSIX process snapshot proof",
+		);
+		const body = code(proof.run);
+		expect(body).not.toMatch(/npm install\b/);
+		expect(body).toContain("if [ ! -d node_modules ]");
+		expect(body).toContain("npm ci --no-audit --no-fund --ignore-scripts");
+		expect(body).toContain("if [ ! -d grammars ]");
+		expect(body).toContain(
+			"node scripts/download-grammars.js --core --dest grammars",
+		);
+		expect(body).toContain("npm run build");
+		expect(body).toContain("queryProcessTable(");
+		expect(body).toContain("tests/scripts/process-scan.test.ts");
+		expect(body).toContain("tests/clients/instance-reaper-posix-ps.test.ts");
+		expect(body).toContain("tests/clients/process-snapshot-owner-tags.test.ts");
+	});
+
 	// Recurrence: #1176. The tree installed with the runner's bundled npm, which
 	// does not enforce allowScripts, so an undecided script was never refused.
 	it("ci.yml installs the lint job's dependency tree through the pinned npm, strictly", () => {

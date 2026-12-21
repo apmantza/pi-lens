@@ -1678,7 +1678,7 @@ const SEEDED_OFFENDERS: Readonly<Record<string, PathKeyReason>> = {
 		"spread-override",
 	"tests/scripts/notify-install-smoke-drift.test.ts#EXISTING_TRACKER:7b47e8d1#PATH":
 		"spread-override",
-	"tests/scripts/notify-install-smoke-drift.test.ts#runReal:8e11d0c7#PATH":
+	"tests/scripts/notify-install-smoke-drift.test.ts#runReal:19b5ed36#PATH":
 		"spread-override",
 	"tests/scripts/notify-tool-smoke-red.test.ts#GREEN_ENV:7b47e8d1#PATH":
 		"spread-override",

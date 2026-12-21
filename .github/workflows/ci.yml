@@ -1560,13 +1560,20 @@ jobs:
       # run the parser/owner-tag suites plus a native probe through the
       # production snapshot and sampler paths. This step is gating when it
       # runs: a macOS failure is a real red.
+      # #6440: the fallback install below mirrors the repo's lockfile-locked,
+      # script-free pattern (SonarCloud githubactions:S8543 / S6505 flagged the
+      # copied `npm install`), running the one `prepare` piece the proof needs
+      # explicitly after `--ignore-scripts`.
       - name: POSIX process snapshot proof (macOS)
         if: matrix.os == 'macos-latest' && steps.scope.outputs.posix == 'true'
         shell: bash
         run: |
           set -euo pipefail
           if [ ! -d node_modules ]; then
-            npm install --no-audit --no-fund
+            npm ci --no-audit --no-fund --ignore-scripts
+          fi
+          if [ ! -d grammars ]; then
+            node scripts/download-grammars.js --core --dest grammars
           fi
           npm run build
           OUT="$RUNNER_TEMP/posix-process"
