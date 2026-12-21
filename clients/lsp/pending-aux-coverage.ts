@@ -142,12 +142,12 @@ export interface PendingAuxCoverageEntry {
 	 */
 	readonly backlog?: AuxPublicationBacklog;
 	/**
-	 * #6206 (Ea6Y_): a primary pair whose answer recorded a blocker is kept
-	 * after the drain delivers it, so a later clean publication can release
-	 * the gate. This is the publication time of the answer it delivered:
-	 * only a publication newer than it is a new answer
-	 * ({@link hasNewerLatePublication}). `markedAtMs` stays the freshness
-	 * baseline.
+	 * #6206 (Ea6Y_): a pair whose answer delivered a finding is kept after the
+	 * settle or drain delivers it, so a later clean publication can release the
+	 * gate. This is the publication time of the answer it delivered: only a
+	 * publication newer than it is a new answer
+	 * ({@link hasNewerLatePublication}). A clean or empty judgement never sets
+	 * it (#6430 r10 B1). `markedAtMs` stays the freshness baseline.
 	 */
 	readonly deliveredAnswerAtMs?: number;
 }
@@ -250,6 +250,15 @@ export function canRearmPendingAuxiliary(
 const pending = new BoundedFifoMap<string, PendingAuxCoverageEntry>(
 	MAX_PENDING_AUX_ENTRIES,
 );
+
+/**
+ * #6430: primary and auxiliary pairs a settle drain claimed and is still
+ * probing. The pair stays in `pending` (every reader, including the git-guard
+ * absorb, still sees it); only a second claim or a turn-end drain skips it.
+ * Weak membership has no independent cap and retains no evicted or replaced
+ * objects. The call owns its bounded snapshot; every exit clears its claims.
+ */
+let claimedPairs = new WeakSet<PendingAuxCoverageEntry>();
 
 /**
  * #2168: pairs evicted at the cap have no other retirement record — the
@@ -472,8 +481,23 @@ export function peekLatePrimaryPairsToSettle(): PendingAuxCoverageEntry[] {
 export function hasPendingAuxiliaryCoverage(
 	filePath: string,
 	serverId: string,
+	sessionId?: string,
 ): boolean {
-	return pending.has(pairKey(filePath, serverId));
+	return pending.has(pairKey(filePath, serverId, sessionId));
+}
+
+/**
+ * #6430 r7 F1: is this exact pair object still the stored entry? A clean
+ * absorb may clear the key and a producer may re-mark the same key during the
+ * settle probe await, so a saved answer has authority only while its claimed
+ * object is still stored.
+ */
+export function isStoredPendingAuxiliaryPair(
+	pair: PendingAuxCoverageEntry,
+): boolean {
+	return (
+		pending.get(pairKey(pair.filePath, pair.serverId, pair.sessionId)) === pair
+	);
 }
 
 /**
@@ -623,54 +647,148 @@ export function settleDrainedPendingPair(
 }
 
 /**
- * #6420: put back the pairs a final settlement held when its exit delivered
- * nothing (the 3000 ms bound, an abort, or a delivery switch off). Each pair
- * goes through {@link settleDrainedPendingPair}'s one post-drain order, so a
- * newer producer mark at the same key wins by object identity and a spent
- * pair retires by the shared TTL/ceiling rule. Returns how many drained pairs
- * the store holds again.
+ * #6430: clear the in-flight mark from this call's claimed pairs. The pair
+ * stays in the store verbatim; a newer producer mark at the same key was
+ * never marked in flight and is untouched. Called once by
+ * {@link withPendingPairClaimsAtSettle}'s finally, so every exit releases the
+ * same set idempotently.
  */
-export function restoreSettledPendingPairs(
+function releasePendingPairClaims(
+	pairs: readonly PendingAuxCoverageEntry[],
+): void {
+	for (const pair of pairs) claimedPairs.delete(pair);
+}
+
+/** Run one settle call's claim lifecycle; the finally releases this call's claims on every exit. */
+export function withPendingPairClaimsAtSettle<T>(
+	sessionId: string | undefined,
+	run: (claimed: readonly PendingAuxCoverageEntry[]) => Promise<T>,
+): Promise<T> {
+	const claimed = claimPendingAuxiliaryCoverageAtSettle(sessionId);
+	return run(claimed).finally(() => releasePendingPairClaims(claimed));
+}
+
+/**
+ * #6430: apply the settle exit's store order to claimed pairs. Primary pairs
+ * stay verbatim (no re-arm budget, no TTL/ceiling check; DESIGN_6094 §3.2)
+ * while auxiliary pairs keep #6420's post-drain order through
+ * {@link settleDrainedPendingPair}, including retiring a spent pair. Returns
+ * how many pairs the store still holds.
+ */
+export function releaseClaimedSettledPairs(
 	pairs: readonly PendingAuxCoverageEntry[],
 	nowMs: number = Date.now(),
-): number {
+): { restored: number; restoredPrimary: number } {
 	let restored = 0;
+	let restoredPrimary = 0;
 	for (const pair of pairs) {
+		if (
+			pending.get(pairKey(pair.filePath, pair.serverId, pair.sessionId)) !==
+			pair
+		)
+			continue;
+		if (pair.role === "primary") {
+			restored += 1;
+			restoredPrimary += 1;
+			continue;
+		}
 		const settled = settleDrainedPendingPair(pair, {
 			drainSessionId: undefined,
 			nowMs,
 		});
-		if (settled === "rearmed" || settled === "kept" || settled === "restored")
+		if (settled === "rearmed" || settled === "kept" || settled === "restored") {
 			restored += 1;
+			continue;
+		}
+		if (settled === "expired" || settled === "ceiling") {
+			pending.delete(pairKey(pair.filePath, pair.serverId, pair.sessionId));
+		}
 	}
-	return restored;
+	return { restored, restoredPrimary };
+}
+
+/**
+ * #6430: auxiliary hand-off consumes the exact settled pair object. A producer
+ * re-mark during the probe await allocated a new object at this key and
+ * stays. Primary pairs are never consumed at settle (#6430 r9 G1); they are
+ * kept watermarked through {@link keepSettledPrimaryPair} when their answer
+ * delivered a finding.
+ */
+export function consumeSettledPendingPair(
+	pair: PendingAuxCoverageEntry,
+): boolean {
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	if (pending.get(key) !== pair) return false;
+	return pending.delete(key);
+}
+
+/**
+ * #6094/#6430: keep a settle-delivered primary pair watermarked with the
+ * publication that delivered its finding, without spending the re-arm budget
+ * (rearmCount and lastRearmedAtMs stay exactly). Only an answer that kept a
+ * finding takes this write (#6430 r10 B1); a clean or empty judgement sets no
+ * delivered watermark, so the pair stays visible and a newer warning is still
+ * delivered. Only the exact stored object is updated; a newer producer mark
+ * wins by identity.
+ */
+export function keepSettledPrimaryPair(
+	pair: PendingAuxCoverageEntry,
+	deliveredBlockerAtMs: number,
+): boolean {
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	if (pending.get(key) !== pair) return false;
+	storeEntry(key, { ...pair, deliveredAnswerAtMs: deliveredBlockerAtMs });
+	return true;
 }
 
 /**
  * Drain ALL pending pairs (removing them from the store) and return them in
- * insertion order. After its probe await, the consumer writes each pair it
- * does not consume back through {@link settleDrainedPendingPair}, which
- * preserves the entry's original `markedAtMs` and stamps `lastRearmedAtMs`.
+ * insertion order. A pair a settle drain claimed is in flight and stays for
+ * that drain's hand-off or release. After its probe await, the consumer writes
+ * each pair it does not consume back through {@link settleDrainedPendingPair},
+ * which preserves the entry's original `markedAtMs` and stamps
+ * `lastRearmedAtMs`.
  */
 export function drainPendingAuxiliaryCoverage(): PendingAuxCoverageEntry[] {
-	const drained = [...pending.values()];
-	pending.clear();
-	return drained;
-}
-
-/** Settlement takes only auxiliary pairs; primary pair ownership stays with turn end. */
-export function drainPendingAuxiliaryCoverageAtSettle(): PendingAuxCoverageEntry[] {
 	const drained = [...pending.values()].filter(
-		(pair) => pair.role !== "primary",
+		(pair) => !claimedPairs.has(pair),
 	);
 	for (const pair of drained)
 		pending.delete(pairKey(pair.filePath, pair.serverId, pair.sessionId));
 	return drained;
 }
 
+/**
+ * #6094/#6430: settlement reads the settling session's auxiliary pairs plus
+ * its own primary pairs (a session-less primary mark reads as the settling
+ * session's) in place and marks them in flight; a foreign session's primary
+ * pair stays for its owner. Nothing leaves the store here: the hand-off
+ * consumes an auxiliary pair only after its part reaches the host or it
+ * settles clean, while a primary pair stays in place, watermarked when its
+ * answer delivered a finding.
+ */
+function claimPendingAuxiliaryCoverageAtSettle(
+	sessionId?: string,
+): PendingAuxCoverageEntry[] {
+	const claimed = [...pending.values()].filter(
+		(pair) =>
+			!claimedPairs.has(pair) &&
+			(pair.role !== "primary" ||
+				pair.sessionId === undefined ||
+				pair.sessionId === sessionId),
+	);
+	for (const pair of claimed) claimedPairs.add(pair);
+	return claimed;
+}
+
 /** Current pending pair count for bounded reconciliation telemetry. */
 export function pendingAuxiliaryCoverageSize(): number {
 	return pending.size;
+}
+
+/** Test seam: how many pairs one live settle call currently holds in flight. */
+export function pendingAuxiliaryCoverageClaimCountForTests(): number {
+	return [...pending.values()].filter((pair) => claimedPairs.has(pair)).length;
 }
 
 /**
@@ -745,6 +863,7 @@ export function resetNapiFallbackCoverageForTests(): void {
  */
 export function resetPendingAuxiliaryCoverage(): void {
 	pending.clear();
+	claimedPairs = new WeakSet();
 	capEvictedCount = 0;
 	napiFallbackCoverage.clear();
 }
