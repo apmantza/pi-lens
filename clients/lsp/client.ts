@@ -5694,7 +5694,7 @@ async function pullDiagnosticsWhenReady(
  * `lsp-server-loading-gated`, so a server that keeps reloading is visible
  * without a record per touch.
  */
-function noteReadinessGate(state: LSPClientState): void {
+export function noteReadinessGate(state: LSPClientState): void {
 	const announced = state.serverStatus;
 	const loadFailed =
 		announced?.failed === true && announced.quiescent !== false;
