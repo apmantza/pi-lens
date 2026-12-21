@@ -38,6 +38,7 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
+import { auxiliaryServerAppliesToFile } from "./lsp/config.js";
 import { normalizeFilePath } from "./path-utils.js";
 
 interface AttachState {
@@ -237,9 +238,15 @@ async function serveRequest(
 	// #6433: a requested auxiliary the incumbent never ran — its own policy
 	// denied it, its root declined, or its spawn failed — has no answer and no
 	// touch-side gap. Report it as a coverage gap so the requester never caches
-	// the answer as covering that scanner.
+	// the answer as covering that scanner. #6433 F1: a scanner that does not
+	// apply to this file (extension/pathFilter) was not run locally either, so
+	// the selection owner keeps it out of the gap population; an applicable
+	// scanner denied by config stays in it.
 	const requestedGapServerIds = (req.auxiliaryServerIds ?? []).filter(
-		(serverId) => !answeredServerIds.has(serverId) && !touchGap.has(serverId),
+		(serverId) =>
+			auxiliaryServerAppliesToFile(serverId, req.file) &&
+			!answeredServerIds.has(serverId) &&
+			!touchGap.has(serverId),
 	);
 	for (const serverId of requestedGapServerIds) {
 		incrementDegradationCount({
