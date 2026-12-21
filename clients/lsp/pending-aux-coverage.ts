@@ -708,8 +708,10 @@ export function releaseClaimedSettledPairs(
 }
 
 /**
- * #6430: hand-off consumes the exact settled pair object. A producer re-mark
- * during the probe await allocated a new object at this key and stays.
+ * #6430: auxiliary hand-off consumes the exact settled pair object. A producer
+ * re-mark during the probe await allocated a new object at this key and
+ * stays. Primary pairs are never consumed at settle (#6430 r9 G1); they are
+ * kept watermarked through {@link keepSettledPrimaryPair}.
  */
 export function consumeSettledPendingPair(
 	pair: PendingAuxCoverageEntry,
@@ -720,11 +722,13 @@ export function consumeSettledPendingPair(
 }
 
 /**
- * #6094/#6430: keep a settle-delivered primary pair watermarked with the
- * publication that recorded its blocker, without spending the re-arm budget
- * (rearmCount and lastRearmedAtMs stay exactly). A later clean publication
- * releases the commit gate through the absorb. Only the exact stored object
- * is updated; a newer producer mark wins by identity.
+ * #6094/#6430: keep a settle-processed primary pair watermarked with the
+ * publication it judged, without spending the re-arm budget (rearmCount and
+ * lastRearmedAtMs stay exactly). Every processed primary pair takes this
+ * write (#6430 r9 G1), not only a blocker-delivering one: a later publication
+ * is then still visible to the commit absorb and turn end, which own primary
+ * consumption. Only the exact stored object is updated; a newer producer mark
+ * wins by identity.
  */
 export function keepSettledPrimaryPair(
 	pair: PendingAuxCoverageEntry,
@@ -758,7 +762,8 @@ export function drainPendingAuxiliaryCoverage(): PendingAuxCoverageEntry[] {
  * its own primary pairs (a session-less primary mark reads as the settling
  * session's) in place and marks them in flight; a foreign session's primary
  * pair stays for its owner. Nothing leaves the store here: the hand-off
- * consumes a pair only after its part reaches the host or it settles clean.
+ * consumes an auxiliary pair only after its part reaches the host or it
+ * settles clean, while a primary pair stays watermarked.
  */
 function claimPendingAuxiliaryCoverageAtSettle(
 	sessionId?: string,

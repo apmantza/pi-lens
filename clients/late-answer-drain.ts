@@ -207,11 +207,14 @@ export async function collectSettledLateAnswers(args: {
 	const deadline = deadlineAfter(LATE_AUX_SETTLE_BOUND_MS);
 	const deliveryEnabled = () => args.isDeliveryEnabled?.() !== false;
 	if (!deliveryEnabled()) return undefined;
-	// #6430 interface A: read in place, consume on hand-off. A pair leaves the
-	// store only when its part reaches the host or it settles clean; the
-	// owner releases this call's claim on every exit, so nothing is lost to
-	// another pair's abort, the git-guard absorb still sees every pair during
-	// the probe await, and settle never spends the re-arm budget.
+	// #6430 interface A: read in place, consume on hand-off. An auxiliary pair
+	// leaves the store only when its part reaches the host or it settles clean;
+	// a primary pair is never consumed here (#6430 r9 G1), only delivered and
+	// watermarked, so the commit absorb and turn end still see every newer
+	// publication. The owner releases this call's claim on every exit, so
+	// nothing is lost to another pair's abort, the git-guard absorb still sees
+	// every pair during the probe await, and settle never spends the re-arm
+	// budget.
 	return withPendingPairClaimsAtSettle(args.sessionId, async (claimed) => {
 		let waiting = claimed;
 		if (waiting.length === 0) return undefined;
@@ -224,7 +227,7 @@ export async function collectSettledLateAnswers(args: {
 		const processed: Array<{
 			pair: PendingAuxCoverageEntry;
 			answer: ReturnType<typeof drainLateAnswer>;
-			publishedAt: number | undefined;
+			publishedAt: number;
 			isPrimary: boolean;
 		}> = [];
 		const emitCoverageGaps = (
@@ -418,7 +421,9 @@ export async function collectSettledLateAnswers(args: {
 				// Reconcile before another await can absorb a newer clean answer.
 				if (isPrimaryPair) {
 					const kept = answer.kind === "answered" ? answer.kept : [];
-					const owner = args.runtime.blockers.inlineBlockerOwner(pair.filePath);
+					const ownerBefore = args.runtime.blockers.inlineBlockerOwner(
+						pair.filePath,
+					);
 					const outcome = reconcileLatePrimaryAnswer(
 						args.runtime,
 						pair.filePath,
@@ -429,7 +434,18 @@ export async function collectSettledLateAnswers(args: {
 						pair.sessionId ?? args.sessionId,
 					);
 
-					if (args.lensGuardEnabled && outcome.retired > 0) {
+					// #6430 r9 G2: a settle-recorded blocker must reach the persisted
+					// git-guard record too, or a fresh process after restart lets the
+					// commit through; the same checkout-scoped resync as a retirement.
+					if (
+						args.lensGuardEnabled &&
+						(outcome.recorded > 0 || outcome.retired > 0)
+					) {
+						// A blocker recorded into an empty ledger has no owner before
+						// the reconcile; a fully retired one has none after it.
+						const owner =
+							args.runtime.blockers.inlineBlockerOwner(pair.filePath) ??
+							ownerBefore;
 						const inCheckout = checkoutInScopeAt(args.cwd);
 						resyncGitGuardAfterRetire({
 							runtime: args.runtime,
@@ -505,20 +521,17 @@ export async function collectSettledLateAnswers(args: {
 		emitCoverageGaps(waiting);
 		const restored = releaseClaimedSettledPairs(waiting);
 		for (const item of processed) {
-			const { pair, answer, publishedAt, isPrimary } = item;
+			const { pair, publishedAt, isPrimary } = item;
 			if (!isPrimary) {
 				consumeSettledPendingPair(pair);
 				continue;
 			}
-			const kept = answer.kind === "answered" ? answer.kept : [];
-			const blocking =
-				answer.kind === "answered" &&
-				kept.some((finding) => finding.semantic === "blocking");
-			if (blocking && publishedAt !== undefined) {
-				keepSettledPrimaryPair(pair, publishedAt);
-			} else {
-				consumeSettledPendingPair(pair);
-			}
+			// #6430 r9 G1: settle delivers and watermarks every processed primary
+			// pair at the publication it judged, never consumes it. Primary
+			// consumption belongs to the commit absorb (a newer clean answer
+			// clears the pair) and turn end; consuming here made a blocker
+			// published during another pair's probe await invisible to them.
+			keepSettledPrimaryPair(pair, publishedAt);
 		}
 		logLatency({
 			type: "phase",

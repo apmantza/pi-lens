@@ -393,6 +393,7 @@ describe("settlement late-answer drain", () => {
 	});
 	it("collects the settling session's pending primary pair and delivers its superseding answer", async () => {
 		const args = fixture();
+		const publishedAt = Date.now() - 1000;
 		const probe = vi.fn(
 			async (_filePath: string, _serverIds: ReadonlySet<string>) =>
 				new Map([
@@ -411,7 +412,7 @@ describe("settlement late-answer drain", () => {
 									source: "rustc",
 								},
 							],
-							publishedAt: Date.now() - 1000,
+							publishedAt,
 							answerRecoveryOwed: false,
 						},
 					],
@@ -433,7 +434,10 @@ describe("settlement late-answer drain", () => {
 		expect(probe).toHaveBeenCalledTimes(1);
 		expect(probe.mock.calls[0]?.[1]).toEqual(new Set(["rust-analyzer"]));
 		expect(peekPendingLatePrimaryCoverage()).toEqual([]);
-		expect(peekLatePrimaryPairsToSettle()).toEqual([]);
+		// #6430 r9 G1: settle never consumes a primary pair; it stays watermarked
+		// at the publication it judged.
+		const [kept] = peekLatePrimaryPairsToSettle();
+		expect(kept?.deliveredAnswerAtMs).toBe(publishedAt);
 		const rows = (await settleRows()).slice(beforeRows);
 		expect(rows).toHaveLength(1);
 		const metadata = rows[0]!.metadata as Record<string, unknown>;
@@ -519,14 +523,16 @@ describe("settlement late-answer drain", () => {
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
 		).toBe(1);
-		// A settled newer clean publication retires the blocker and the pair.
+		// A settled newer clean publication retires the blocker and watermarks the
+		// kept pair at the clean publication (#6430 r9 G1: never consumed here).
 		answer = {
 			diags: [],
 			publishedAt: cleanPublishedAt,
 			answerRecoveryOwed: false,
 		};
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
-		expect(peekLatePrimaryPairsToSettle()).toEqual([]);
+		const [released] = peekLatePrimaryPairsToSettle();
+		expect(released?.deliveredAnswerAtMs).toBe(cleanPublishedAt);
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
 		).toBe(0);
@@ -1419,7 +1425,13 @@ describe("settlement late-answer drain", () => {
 		});
 		const second = await collectSettledLateAnswers(args);
 		expect(second).toContain("LOST_ON_ABORT");
-		expect(peekLatePrimaryPairsToSettle()).toEqual([]);
+		// Both processed primary pairs stay kept at their processed publication.
+		const kept = peekLatePrimaryPairsToSettle();
+		expect(kept.map((pair) => pair.serverId).sort()).toEqual([
+			"pyright",
+			"rust-analyzer",
+		]);
+		expect(kept.every((pair) => pair.deliveredAnswerAtMs === tWarn)).toBe(true);
 	});
 
 	it("keeps a claimed primary pair visible and unclaimed while settle waits on a probe", async () => {
@@ -1544,7 +1556,8 @@ describe("settlement late-answer drain", () => {
 				new Map([["rust-analyzer", answer]]),
 		});
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
-		expect(peekLatePrimaryPairsToSettle()).toEqual([]);
+		const [released] = peekLatePrimaryPairsToSettle();
+		expect(released?.deliveredAnswerAtMs).toBe(t2);
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
 		).toBe(0);
@@ -1583,7 +1596,8 @@ describe("settlement late-answer drain", () => {
 		});
 		expect(content).toContain("Late primary diagnostics (rust-analyzer");
 		expect(content).toContain("late primary warning");
-		expect(peekLatePrimaryPairsToSettle()).toEqual([]);
+		const [kept] = peekLatePrimaryPairsToSettle();
+		expect(kept?.deliveredAnswerAtMs).toBe(t1);
 	});
 
 	it("retires an auxiliary pair at the re-arm ceiling at the settle bound", async () => {
@@ -1655,7 +1669,7 @@ describe("settlement late-answer drain", () => {
 		).toEqual([]);
 	});
 
-	it("keeps a newer primary producer mark when a clean settle consumes the old pair", async () => {
+	it("keeps a newer primary producer mark when a clean settle processes the old pair", async () => {
 		const args = fixture();
 		const markedAt = Date.now() - 2000;
 		const t1 = markedAt + 1000;
@@ -1947,7 +1961,7 @@ describe("settlement late-answer drain", () => {
 		expect(drained[0]?.deliveredAnswerAtMs).toBe(t1);
 	});
 
-	it("consumes a clean-settled primary pair so no later settle probes it", async () => {
+	it("keeps a clean-settled primary pair watermarked so a later settle probes only for newer publications", async () => {
 		const args = fixture();
 		const markedAt = Date.now() - 2000;
 		const t1 = markedAt + 1000;
@@ -1972,13 +1986,17 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
-		expect(drainPendingAuxiliaryCoverage()).toEqual([]);
+		const [kept] = peekLatePrimaryPairsToSettle();
+		expect(kept?.deliveredAnswerAtMs).toBe(t1);
 		const probe = vi.fn(async () => new Map());
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: probe,
 		});
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
-		expect(probe).not.toHaveBeenCalled();
+		// Kept for newer publications: probed read-only, never consumed or gapped.
+		expect(probe).toHaveBeenCalledTimes(1);
+		const [stillKept] = peekLatePrimaryPairsToSettle();
+		expect(stillKept?.deliveredAnswerAtMs).toBe(t1);
 	});
 
 	it("clears an in-flight claim at session reset so a new mark and settle see the new pair", async () => {
@@ -1993,6 +2011,7 @@ describe("settlement late-answer drain", () => {
 			enteredResolve = resolve;
 		});
 		let calls = 0;
+		const newPublishedAt = Date.now();
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: async () => {
 				calls += 1;
@@ -2015,7 +2034,7 @@ describe("settlement late-answer drain", () => {
 						"rust-analyzer",
 						{
 							diags: [rustDiag("new warning", 2)],
-							publishedAt: Date.now(),
+							publishedAt: newPublishedAt,
 							answerRecoveryOwed: false,
 						},
 					],
@@ -2056,7 +2075,9 @@ describe("settlement late-answer drain", () => {
 		releaseGate?.();
 		expect(await oldSettle).toBeUndefined();
 		expect(newResult).toContain("new warning");
-		expect(peekLatePrimaryPairsToSettle()).toEqual([]);
+		const [keptNew] = peekLatePrimaryPairsToSettle();
+		expect(keptNew?.sessionId).toBe("sess-new");
+		expect(keptNew?.deliveredAnswerAtMs).toBe(newPublishedAt);
 		expect(pendingAuxiliaryCoverageClaimCountForTests()).toBe(0);
 	});
 
@@ -2183,6 +2204,121 @@ describe("settlement late-answer drain", () => {
 					toolName: "bash",
 					input: { command: "git commit -m x" },
 				},
+			).block,
+		).toBe(true);
+	});
+
+	it("G1 keeps a primary pair watermarked so a blocker published during another probe await blocks the commit", async () => {
+		const args = fixture();
+		const other = path.join(args.cwd, "other.py");
+		fs.copyFileSync(args.file, other);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(other, past, past);
+		const markedAt = Date.now() - 4000;
+		const t1 = markedAt + 1000;
+		const t2 = markedAt + 2000;
+		let primaryAnswer: {
+			diags: Array<Record<string, unknown>>;
+			publishedAt: number;
+			answerRecoveryOwed: boolean;
+		} = { diags: [], publishedAt: t1, answerRecoveryOwed: false };
+		let probedOther = false;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (file: string) => {
+				if (file === args.file)
+					return new Map([["rust-analyzer", primaryAnswer]]);
+				if (file === other) {
+					if (!probedOther) {
+						probedOther = true;
+						primaryAnswer = {
+							diags: [rustDiag("LATE_NEW_BLOCKER_G1")],
+							publishedAt: t2,
+							answerRecoveryOwed: false,
+						};
+					}
+					return new Map([
+						[
+							"opengrep",
+							{ diags: [], publishedAt: t1, answerRecoveryOwed: false },
+						],
+					]);
+				}
+				return new Map();
+			},
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			markedAt,
+			undefined,
+			args.sessionId,
+		);
+		markPendingAuxiliaryCoverage(other, ["opengrep"], markedAt);
+		expect(await collectSettledLateAnswers(args)).toBeUndefined();
+		expect(probedOther).toBe(true);
+		const kept = peekLatePrimaryPairsToSettle();
+		expect(kept).toHaveLength(1);
+		expect(kept[0]?.deliveredAnswerAtMs).toBe(t1);
+		const absorbed = await absorbLatePrimaryBlockers(
+			args.runtime,
+			args.cwd,
+			args.sessionId,
+		);
+		expect(absorbed.recorded).toBe(1);
+		expect(
+			evaluateGitGuard(
+				args.runtime,
+				args.cacheManager,
+				args.cwd,
+				"pi",
+				args.sessionId,
+			).block,
+		).toBe(true);
+	});
+
+	it("G2 persists a settle-recorded primary blocker so a fresh coordinator still blocks after restart", async () => {
+		const args = fixture();
+		args.lensGuardEnabled = true;
+		const markedAt = Date.now() - 2000;
+		const t1 = markedAt + 1000;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"rust-analyzer",
+						{
+							diags: [rustDiag("LATE_BLOCKER_G2")],
+							publishedAt: t1,
+							answerRecoveryOwed: false,
+						},
+					],
+				]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			markedAt,
+			undefined,
+			args.sessionId,
+		);
+		const delivered = await collectSettledLateAnswers(args);
+		expect(delivered).toContain("LATE_BLOCKER_G2");
+		expect(
+			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
+		).toBe(1);
+		// Commit-hook order: absorb the late primary blockers, then a fresh
+		// process reads only the persisted git-guard record.
+		await absorbLatePrimaryBlockers(args.runtime, args.cwd, args.sessionId);
+		const freshRuntime = new RuntimeCoordinator();
+		freshRuntime.projectRoot = args.cwd;
+		const freshCacheManager = new CacheManager(false);
+		expect(
+			evaluateGitGuard(
+				freshRuntime,
+				freshCacheManager,
+				args.cwd,
+				"pi",
+				args.sessionId,
 			).block,
 		).toBe(true);
 	});
