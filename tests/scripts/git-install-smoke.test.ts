@@ -56,8 +56,8 @@ function facts(over: Record<string, unknown> = {}) {
 		binary: {
 			path: "/w/pi-lens/node_modules/.bin/ast-grep",
 			present: true,
-			pinned: "0.51.3",
-			run: ok("ast-grep 0.51.3\n"),
+			pinned: "0.51.4",
+			run: ok("ast-grep 0.51.4\n"),
 		},
 		entries: [{ rel: "./dist/index.js", present: true }],
 		piLoad: ok("PASS: pi-lens loaded"),
@@ -98,8 +98,8 @@ describe("git-install smoke verdicts (#6189)", () => {
 			binary: {
 				path: "/b",
 				present: true,
-				pinned: "0.51.3",
-				run: ok("ast-grep 0.51.3\n", PLACEHOLDER_WARNING),
+				pinned: "0.51.4",
+				run: ok("ast-grep 0.51.4\n", PLACEHOLDER_WARNING),
 			},
 		});
 		expect(verdict("bun", blocked)).toEqual({
@@ -120,8 +120,8 @@ describe("git-install smoke verdicts (#6189)", () => {
 					binary: {
 						path: "/b",
 						present: true,
-						pinned: "0.51.3",
-						run: ok("ast-grep 0.51.3\n", PLACEHOLDER_WARNING),
+						pinned: "0.51.4",
+						run: ok("ast-grep 0.51.4\n", PLACEHOLDER_WARNING),
 					},
 				}),
 			)["ast-grep-binary"],
@@ -188,8 +188,8 @@ describe("git-install smoke verdicts (#6189)", () => {
 				binary: {
 					path: "/b",
 					present: true,
-					pinned: "0.51.3",
-					run: ok("ast-grep 0.51.3\n"),
+					pinned: "0.51.4",
+					run: ok("ast-grep 0.51.4\n"),
 					...over,
 				},
 			});
@@ -197,10 +197,10 @@ describe("git-install smoke verdicts (#6189)", () => {
 			["absent", { present: false, run: undefined }],
 			["version mismatch", { run: ok("ast-grep 0.50.0\n") }],
 			["empty output", { run: ok("") }],
-			["unknown stderr", { run: ok("ast-grep 0.51.3\n", "something new\n") }],
+			["unknown stderr", { run: ok("ast-grep 0.51.4\n", "something new\n") }],
 			[
 				"exit 1",
-				{ run: { status: 1, stdout: "ast-grep 0.51.3\n", stderr: "" } },
+				{ run: { status: 1, stdout: "ast-grep 0.51.4\n", stderr: "" } },
 			],
 			["spawn error", { run: { status: null, error: new Error("EACCES") } }],
 			["no pinned version", { pinned: undefined }],
@@ -254,8 +254,8 @@ describe("git-install smoke verdicts (#6189)", () => {
 					binary: {
 						path: "/b",
 						present: true,
-						pinned: "0.51.3",
-						run: ok("ast-grep 0.51.3\n", PLACEHOLDER_WARNING),
+						pinned: "0.51.4",
+						run: ok("ast-grep 0.51.4\n", PLACEHOLDER_WARNING),
 					},
 				}),
 			)["ast-grep-binary"],
@@ -351,7 +351,7 @@ describe("git-install smoke collection (#6189)", () => {
 				fs.writeFileSync(
 					path.join(dir, "package.json"),
 					JSON.stringify({
-						dependencies: { "@ast-grep/cli": "0.51.3" },
+						dependencies: { "@ast-grep/cli": "0.51.4" },
 						pi: { extensions: ["./dist/index.js"] },
 					}),
 				);
@@ -371,7 +371,7 @@ describe("git-install smoke collection (#6189)", () => {
 				fs.mkdirSync(path.join(dir, "dist"), { recursive: true });
 				fs.writeFileSync(path.join(dir, "dist", "index.js"), "");
 			}
-			if (key === "ast-grep") return ok("ast-grep 0.51.3\n");
+			if (key === "ast-grep") return ok("ast-grep 0.51.4\n");
 			if (key === `${pm} ${BLOCKED_REPORT_ARGS[pm]?.[0]}`)
 				return ok(pm === "bun" ? BUN_CLEAN : PNPM_CLEAN);
 			return ok();
@@ -549,7 +549,7 @@ describe("git-install smoke collection (#6189)", () => {
 
 	it("reads a blocked binary through the real file probe", () => {
 		const { results } = drive("bun", {
-			"ast-grep": ok("ast-grep 0.51.3\n", PLACEHOLDER_WARNING),
+			"ast-grep": ok("ast-grep 0.51.4\n", PLACEHOLDER_WARNING),
 		});
 		expect(
 			results.find((r: { name: string }) => r.name === "ast-grep-binary")?.ok,
