@@ -237,6 +237,8 @@ const lspRunner: RunnerDefinition = {
 		let deferredServerIds: readonly string[] = [];
 		// Deferred warm auxiliaries whose local retry failed and owns no pair.
 		let deferredWarmServerIds: readonly string[] = [];
+		// Warm coverage-gap ids carried when no local client was ready.
+		let warmGapServerIds: readonly string[] = [];
 		// #5727: auxiliaries that answered these bytes on an inconclusive touch.
 		let answeredServerIds: readonly string[] = [];
 		// #5008: did the PRIMARY answer these bytes? A collecting touch says so by
@@ -407,6 +409,7 @@ const lspRunner: RunnerDefinition = {
 					warmAnswer !== undefined &&
 					warmAnswerBinding(warmAnswer).boundToCurrentDisk !== false &&
 					(localTouched === undefined ||
+						localBinding === false ||
 						localTouched.skipReason === "outside-project-root" ||
 						(localTouched.inconclusive === true &&
 							(localTouched.inconclusiveReason === "primary-unavailable" ||
@@ -439,6 +442,12 @@ const lspRunner: RunnerDefinition = {
 					usedWarmFallback = true;
 				} else {
 					deferredWarmServerIds = warmAnswer?.deferredServerIds ?? [];
+					warmGapServerIds = [
+						...new Set([
+							...(warmAnswer?.unconfirmedServerIds ?? []),
+							...deferredWarmServerIds,
+						]),
+					];
 					touched = localTouched;
 					if (warmAnswer !== undefined && localTouched !== undefined) {
 						const warmBinding =
@@ -487,6 +496,9 @@ const lspRunner: RunnerDefinition = {
 										...warmGapIds,
 									]),
 								].filter((id) => !carriedAnsweredSet.has(id)),
+								deferredServerIds: (
+									localTouched.deferredServerIds ?? []
+								).filter((id) => !carriedAnsweredSet.has(id)),
 							};
 						}
 					}
@@ -709,6 +721,9 @@ const lspRunner: RunnerDefinition = {
 				diagnostics: [],
 				semantic: "none",
 				primaryUnavailableCause: "unstarted",
+				...(warmGapServerIds.length > 0 && {
+					unconfirmedServerIds: warmGapServerIds,
+				}),
 			};
 		}
 
