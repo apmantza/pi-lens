@@ -91,3 +91,16 @@ describe("combinePathValuesForPlatform path-key folding (#1193)", () => {
 		expect(merged).toBe("%USERPROFILE%\\bin;C:\\Tools");
 	});
 });
+
+// #6431: a registry PATH repeats process PATH folders quoted or with a
+// trailing backslash, which would otherwise reach the child twice.
+describe("combinePathValuesForPlatform Windows spellings", () => {
+	it("folds quotes and a trailing backslash, keeping a drive root apart", () => {
+		const merged = combinePathValuesForPlatform(
+			['"C:\\Tools";C:\\', "C:\\Tools\\;C:"],
+			"win32",
+		);
+
+		expect(merged).toBe('"C:\\Tools";C:\\;C:');
+	});
+});

@@ -743,7 +743,6 @@
 		"tests/clients/lsp/late-auxiliary-findings.test.ts": 1.63,
 		"tests/clients/lsp/late-primary-findings.test.ts": 10.96,
 		"tests/clients/lsp/launch-path.test.ts": 0.01,
-		"tests/clients/lsp/launch-stderr-guard.test.ts": 0.15,
 		"tests/clients/lsp/launch.test.ts": 1.96,
 		"tests/clients/lsp/lean-real-smoke.test.ts": 0,
 		"tests/clients/lsp/lean-server.test.ts": 0.01,
