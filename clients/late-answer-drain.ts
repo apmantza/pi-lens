@@ -162,13 +162,7 @@ export async function recoverLateAnswer(args: {
 				label: "recoverUnattributedAnswer",
 			},
 		);
-		return {
-			recovered: recovered === true,
-			failed: false,
-			// #6369: a new send of the content issues a new allowance.
-			answerDeadlineAtMs:
-				recovered === true ? auxiliaryAnswerDeadline(Date.now()) : undefined,
-		};
+		return { recovered: recovered === true, failed: false };
 	} catch (error) {
 		incrementDegradationCount({
 			kind: "late-auxiliary-recovery-failed",
@@ -195,6 +189,7 @@ interface SettledLateProbeEntry {
 	publishPending?: boolean;
 	answerRecoveryOwed: boolean;
 	unattributed?: boolean;
+	sentAtMs?: number | undefined;
 }
 
 /** Final caller of the same publication, freshness, and disposition drain. */
@@ -234,14 +229,15 @@ export async function collectSettledLateAnswers(args: {
 		let auxGaps = 0;
 		let primaryGaps = 0;
 		const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
-		const resent = new Map<PendingAuxCoverageEntry, number>();
-		// Primaries carry no send deadline (the store refuses one), so they
-		// always resolve to the settle wall.
-		const deadlineFor = (pair: PendingAuxCoverageEntry): number =>
-			Math.min(
-				deadline,
-				resent.get(pair) ?? pair.answerDeadlineAtMs ?? deadline,
-			);
+		// #6369: the send time each pair's last read found on the client's
+		// sent-content record. None, and every primary, gets the settle wall.
+		const sentAt = new Map<PendingAuxCoverageEntry, number>();
+		const deadlineFor = (pair: PendingAuxCoverageEntry): number => {
+			const sent = pair.role === "primary" ? undefined : sentAt.get(pair);
+			return sent === undefined
+				? deadline
+				: Math.min(deadline, auxiliaryAnswerDeadline(sent));
+		};
 		const processed: Array<{
 			pair: PendingAuxCoverageEntry;
 			answer: ReturnType<typeof drainLateAnswer>;
@@ -290,7 +286,7 @@ export async function collectSettledLateAnswers(args: {
 		const stoppedForDelivery = (
 			inHand: readonly PendingAuxCoverageEntry[],
 		): undefined => {
-			const restored = releaseClaimedSettledPairs(inHand, Date.now(), resent);
+			const restored = releaseClaimedSettledPairs(inHand);
 			if (
 				claimPhaseOncePerSession(
 					"late_auxiliary_settle:delivery-disabled",
@@ -316,11 +312,10 @@ export async function collectSettledLateAnswers(args: {
 			unanswered: readonly PendingAuxCoverageEntry[],
 		): undefined => {
 			emitCoverageGaps(unanswered);
-			releaseClaimedSettledPairs(
-				[...processed.map((item) => item.pair), ...unanswered],
-				Date.now(),
-				resent,
-			);
+			releaseClaimedSettledPairs([
+				...processed.map((item) => item.pair),
+				...unanswered,
+			]);
 			return undefined;
 		};
 		const service = getLSPService();
@@ -368,6 +363,8 @@ export async function collectSettledLateAnswers(args: {
 				if (!isStoredPendingAuxiliaryPair(pair)) continue;
 				const entry = probe?.get(pair.serverId);
 				lastUnattributed.set(pair, entry?.unattributed === true);
+				if (entry?.sentAtMs === undefined) sentAt.delete(pair);
+				else sentAt.set(pair, entry.sentAtMs);
 				if (args.signal?.aborted)
 					return stoppedForAbort([...next, ...waiting.slice(index)]);
 				const readContent = (): string | undefined => {
@@ -402,8 +399,8 @@ export async function collectSettledLateAnswers(args: {
 							signal: args.signal,
 							hook: "agent_before_settle",
 						});
-						if (recovery.answerDeadlineAtMs !== undefined)
-							resent.set(pair, recovery.answerDeadlineAtMs);
+						// The send time read above is the one this re-send replaced.
+						if (recovery.recovered) sentAt.delete(pair);
 					}
 					if (!deliveryEnabled())
 						return stoppedForDelivery(
@@ -539,7 +536,11 @@ export async function collectSettledLateAnswers(args: {
 				return stoppedForAbort(waiting);
 			}
 		}
-		const unanswered = waiting;
+		// A pair replaced after its last read owes no gap: the newer send does.
+		// Primary gaps do not depend on the stored object.
+		const unanswered = waiting.filter(
+			(pair) => pair.role === "primary" || isStoredPendingAuxiliaryPair(pair),
+		);
 		if (!deliveryEnabled())
 			return stoppedForDelivery([
 				...processed.map((item) => item.pair),
@@ -548,7 +549,7 @@ export async function collectSettledLateAnswers(args: {
 		if (!args.isCurrent()) return undefined;
 		if (args.signal?.aborted) return stoppedForAbort(unanswered);
 		emitCoverageGaps(unanswered);
-		const restored = releaseClaimedSettledPairs(unanswered, Date.now(), resent);
+		const restored = releaseClaimedSettledPairs(unanswered);
 		for (const item of processed) {
 			const { pair, answer, publishedAt, isPrimary } = item;
 			if (!isPrimary) {

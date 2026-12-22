@@ -14,8 +14,6 @@ import {
 	peekLatePrimaryPairsToSettle,
 	drainPendingAuxiliaryCoverage,
 	hasPendingAuxiliaryCoverage,
-	rearmPendingAuxiliaryCoverage,
-	settleDrainedPendingPair,
 	pendingAuxiliaryCoverageClaimCountForTests,
 	MAX_LATE_AUX_REARMS,
 } from "../../clients/lsp/pending-aux-coverage.js";
@@ -2452,53 +2450,40 @@ describe("settlement late-answer drain", () => {
 // Recurrence (#6369, 2026-12-21): the edit gave up on ast-grep, then settle
 // started a fresh 3000 ms clock for the same send and waited it out.
 describe("an auxiliary's one allowance per send (#6369)", () => {
-	const reasons = async (file: string) =>
-		(await gaps())
-			.filter((row) => row.filePath === file)
-			.map((row) => (row.metadata as any).reason);
-
-	it("keeps the deadline across a re-arm", () => {
-		const { file, sessionId } = fixture();
+	/** A live client's answer for a send that nothing has answered yet. */
+	const unpublished = (serverId: string, sentAtMs: number) =>
+		new Map([[serverId, { diags: [], answerRecoveryOwed: false, sentAtMs }]]);
+	const markAux = (file: string, sessionId: string) =>
 		markPendingAuxiliaryCoverage(
 			file,
 			["opengrep"],
-			Date.now(),
+			Date.now() - 2000,
 			undefined,
 			undefined,
 			undefined,
 			undefined,
 			sessionId,
-			4242,
 		);
-		const [pair] = drainPendingAuxiliaryCoverage();
-		rearmPendingAuxiliaryCoverage(pair!);
-		expect(drainPendingAuxiliaryCoverage()[0]?.answerDeadlineAtMs).toBe(4242);
-	});
+	const reasons = async (file: string) =>
+		(await gaps())
+			.filter((row) => row.filePath === file)
+			.map((row) => (row.metadata as any).reason);
 
 	it("reads an expired auxiliary on each poll a primary pays for", async () => {
 		vi.useFakeTimers();
 		const args = fixture();
 		const probed: string[] = [];
+		const sentAtMs = Date.now() - 4000;
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: async (
 				_file: string,
 				ids: Iterable<string>,
 			) => {
 				probed.push(...ids);
-				return new Map();
+				return unpublished("opengrep", sentAtMs);
 			},
 		});
-		markPendingAuxiliaryCoverage(
-			args.file,
-			["opengrep"],
-			Date.now() - 5000,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			args.sessionId,
-			Date.now() - 1000,
-		);
+		markAux(args.file, args.sessionId);
 		markPendingLatePrimaryCoverage(
 			args.file,
 			["typescript"],
@@ -2528,9 +2513,11 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		const startedAt = Date.now();
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: async (file: string) =>
-				new Map(
-					file === args.file && Date.now() - startedAt >= 300
-						? [
+				file !== args.file
+					? unpublished("opengrep", startedAt - 2400)
+					: Date.now() - startedAt < 300
+						? unpublished("opengrep", startedAt - 4000)
+						: new Map([
 								[
 									"opengrep",
 									{
@@ -2548,27 +2535,13 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 										],
 										publishedAt: Date.now(),
 										answerRecoveryOwed: false,
+										sentAtMs: startedAt - 4000,
 									},
 								],
-							]
-						: [],
-				),
+							]),
 		});
-		for (const [file, deadlineAtMs] of [
-			[args.file, startedAt - 1000],
-			[other, startedAt + 600],
-		] as const)
-			markPendingAuxiliaryCoverage(
-				file,
-				["opengrep"],
-				startedAt - 2000,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				args.sessionId,
-				deadlineAtMs,
-			);
+		markAux(args.file, args.sessionId);
+		markAux(other, args.sessionId);
 		let text: string | undefined;
 		let done = false;
 		const settle = collectSettledLateAnswers(args).then((value) => {
@@ -2593,20 +2566,12 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		vi.useFakeTimers();
 		const args = fixture();
 		const controller = new AbortController();
+		const sentAtMs = Date.now() - 4000;
 		await installLspServiceDouble({
-			readCachedDiagnosticsForServers: async () => new Map(),
+			readCachedDiagnosticsForServers: async () =>
+				unpublished("opengrep", sentAtMs),
 		});
-		markPendingAuxiliaryCoverage(
-			args.file,
-			["opengrep"],
-			Date.now() - 2000,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			args.sessionId,
-			Date.now() - 1000,
-		);
+		markAux(args.file, args.sessionId);
 		markPendingLatePrimaryCoverage(
 			args.file,
 			["typescript"],
@@ -2635,23 +2600,14 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		vi.useFakeTimers();
 		const args = fixture();
 		let probes = 0;
+		const sentAtMs = Date.now() - 2400;
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: async () => {
 				probes += 1;
-				return new Map();
+				return unpublished("opengrep", sentAtMs);
 			},
 		});
-		markPendingAuxiliaryCoverage(
-			args.file,
-			["opengrep"],
-			Date.now() - 2000,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			args.sessionId,
-			Date.now() + 600,
-		);
+		markAux(args.file, args.sessionId);
 		let done = false;
 		const settle = collectSettledLateAnswers(args).then(() => {
 			done = true;
@@ -2664,40 +2620,10 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		await settle;
 	});
 
-	it("keeps a known deadline when the same pair is marked without one", () => {
-		const { file, sessionId } = fixture();
-		const mark = (deadlineAtMs?: number) =>
-			markPendingAuxiliaryCoverage(
-				file,
-				["opengrep"],
-				Date.now(),
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				sessionId,
-				deadlineAtMs,
-			);
-		mark(4242);
-		mark();
-		expect(drainPendingAuxiliaryCoverage()[0]?.answerDeadlineAtMs).toBe(4242);
-	});
-
 	it("records no gap for an expired pair a newer send replaced mid-wait", async () => {
 		vi.useFakeTimers();
 		const args = fixture();
-		const mark = (deadlineAtMs: number) =>
-			markPendingAuxiliaryCoverage(
-				args.file,
-				["opengrep"],
-				Date.now(),
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				args.sessionId,
-				deadlineAtMs,
-			);
+		const sentAtMs = Date.now() - 4000;
 		let primaryProbes = 0;
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: async (
@@ -2706,11 +2632,11 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 			) => {
 				// The second primary poll comes after the auxiliary expired.
 				if ([...ids].includes("typescript") && ++primaryProbes === 2)
-					mark(Date.now() + 9000);
-				return new Map();
+					markAux(args.file, args.sessionId);
+				return unpublished("opengrep", sentAtMs);
 			},
 		});
-		mark(Date.now() - 1000);
+		markAux(args.file, args.sessionId);
 		markPendingLatePrimaryCoverage(
 			args.file,
 			["typescript"],
@@ -2726,55 +2652,84 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		]);
 	});
 
-	// #6369: a turn-end recovery re-sends for primaries too; a primary that
-	// took that deadline would be dropped from the next settle's polling.
-	it("gives a re-armed primary pair no allowance", () => {
-		const { file, sessionId } = fixture();
+	// #6460 V2: a pair replaced after its last read was gapped as unanswered,
+	// naming a scanner incomplete for a send that had moved on.
+	it("records no gap for a pair replaced after its last read", async () => {
+		const args = fixture();
+		const other = path.join(args.cwd, "other.py");
+		fs.writeFileSync(other, "value = 2\n");
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (file: string) => {
+				if (file === other) markAux(args.file, args.sessionId);
+				return unpublished("opengrep", Date.now() - 4000);
+			},
+		});
+		markAux(args.file, args.sessionId);
+		markAux(other, args.sessionId);
+		await collectSettledLateAnswers(args);
+		expect(await reasons(args.file)).toEqual([]);
+		expect(await reasons(other)).toEqual([
+			"late-auxiliary-send-allowance-spent-at-settle",
+		]);
+	});
+
+	// #6369: a primary has no allowance; one that took the send time would be
+	// dropped from polling before the settle wall.
+	it("polls a primary to the wall whatever its send time", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		const sentAtMs = Date.now() - 9000;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				unpublished("typescript", sentAtMs),
+		});
 		markPendingLatePrimaryCoverage(
-			file,
+			args.file,
 			["typescript"],
 			Date.now(),
 			undefined,
-			sessionId,
+			args.sessionId,
 		);
-		const [drained] = drainPendingAuxiliaryCoverage();
-		settleDrainedPendingPair(drained!, {
-			drainSessionId: sessionId,
-			resentDeadlineAtMs: 4242,
+		let done = false;
+		const settle = collectSettledLateAnswers(args).then(() => {
+			done = true;
 		});
-		const [pair] = drainPendingAuxiliaryCoverage();
-		expect(pair?.role).toBe("primary");
-		expect(pair?.answerDeadlineAtMs).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS - 1);
+		expect(done).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		await settle;
 	});
 
-	it("gives a recovery send at settle its own allowance", async () => {
+	it("waits for the answer to a recovery send it issued", async () => {
 		vi.useFakeTimers();
 		const args = fixture();
-		let owed = true;
+		let resentAtMs: number | undefined;
+		let probes = 0;
+		const sentAtMs = Date.now() - 4000;
 		await installLspServiceDouble({
 			recoverUnattributedAnswer: async () => {
-				owed = false;
+				resentAtMs = Date.now();
 				return true;
 			},
-			readCachedDiagnosticsForServers: async () =>
-				new Map([["opengrep", { diags: [], answerRecoveryOwed: owed }]]),
+			readCachedDiagnosticsForServers: async () => {
+				probes += 1;
+				return new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							answerRecoveryOwed: resentAtMs === undefined,
+							sentAtMs: resentAtMs ?? sentAtMs,
+						},
+					],
+				]);
+			},
 		});
-		markPendingAuxiliaryCoverage(
-			args.file,
-			["opengrep"],
-			Date.now() - 5000,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			args.sessionId,
-			Date.now() - 1000,
-		);
+		markAux(args.file, args.sessionId);
 		const settle = collectSettledLateAnswers(args);
 		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
 		await settle;
-		const [pair] = drainPendingAuxiliaryCoverage();
-		expect(pair?.answerDeadlineAtMs).toBeGreaterThan(Date.now() - 1000);
+		expect(probes).toBeGreaterThan(2);
 		expect(await reasons(args.file)).toEqual([
 			"late-auxiliary-no-current-answer-at-settle-bound",
 		]);

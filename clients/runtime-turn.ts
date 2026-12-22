@@ -6396,8 +6396,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * the stale-write row's, never a `rearmed` count (#4168 F2). One subject
 	 * for the store (#4168 F3): the row's count carries how many.
 	 */
-	// #6369: allowances issued by this drain's recovery sends.
-	const resentAuxDeadlines = new Map<(typeof drainedPairs)[number], number>();
 	const settleLateAux = (
 		pair: (typeof drainedPairs)[number],
 		deliveredBlockerAtMs?: number,
@@ -6405,7 +6403,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		settleDrainedPendingPair(pair, {
 			drainSessionId,
 			deliveredBlockerAtMs,
-			resentDeadlineAtMs: resentAuxDeadlines.get(pair),
 			guard: isSecondarySession
 				? undefined
 				: (write) => holdScope.guardedWrite("turn-end:late-aux-rearm", write),
@@ -6651,8 +6648,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								signal: deps.signal,
 								hook: "turn_end",
 							});
-							if (recovery.answerDeadlineAtMs !== undefined)
-								resentAuxDeadlines.set(pair, recovery.answerDeadlineAtMs);
 							if (recovery.recovered) lateAuxRecovered += 1;
 							if (recovery.failed) {
 								lateAuxRecoveryFailed += 1;

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	collectSettledLateAnswers,
 	LATE_AUX_SETTLE_BOUND_MS,
+	recoverLateAnswer,
 } from "../../clients/late-answer-drain.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
@@ -18,9 +19,7 @@ import {
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
 import { LSPService } from "../../clients/lsp/index.js";
 import {
-	drainPendingAuxiliaryCoverage,
 	hasPendingAuxiliaryCoverage,
-	markPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
 import { resetWorkspaceDiagnosticsCacheSession } from "../../clients/lsp/workspace-diagnostics-session.js";
@@ -224,76 +223,84 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 		]);
 	}, 20_000);
 
-	it("starts a new allowance for a new send of changed content", async () => {
-		const { args, touch } = await realAux("code.py", "value = 1\n", 120_000);
-		const [first] = drainPendingAuxiliaryCoverage();
-		markPendingAuxiliaryCoverage(
-			args.file,
-			["opengrep"],
-			first!.markedAtMs,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			args.sessionId,
-			Date.now() - 1,
+	/** Let the send's allowance run out on the real clock. */
+	const spendAllowance = () =>
+		new Promise((resolve) => setTimeout(resolve, LATE_AUX_SETTLE_BOUND_MS));
+
+	/** Settle and count its polls: a spent allowance is read once. */
+	async function settlePolls(
+		real: LSPService,
+		args: Parameters<typeof collectSettledLateAnswers>[0],
+	) {
+		const probe = vi.spyOn(real, "readCachedDiagnosticsForServers");
+		await collectSettledLateAnswers(args);
+		return probe.mock.calls.length;
+	}
+
+	it("waits for a new send of changed content", async () => {
+		const { args, touch, service } = await realAux(
+			"code.py",
+			"value = 1\n",
+			120_000,
 		);
+		await spendAllowance();
 		fs.writeFileSync(args.file, "value = 2\n");
 		await touch("value = 2\n");
-		const [second] = drainPendingAuxiliaryCoverage();
-		expect(second!.answerDeadlineAtMs).toBeGreaterThan(
-			first!.answerDeadlineAtMs!,
-		);
-	});
+		expect(await settlePolls(service, args)).toBeGreaterThan(1);
+	}, 20_000);
 
 	// #6460 F4: a timed-out write recorded no send time, so the new content's
 	// pair inherited the previous send's spent deadline.
-	it("starts a new allowance for a send whose write timed out", async () => {
+	it("waits for a send whose write is still in flight", async () => {
 		vi.stubEnv("PI_LENS_LSP_NOTIFY_BUDGET_MS", "200");
-		const { args, touch } = await realAux("code.py", "value = 1\n", 120_000, {
-			FAKE_LSP_WEDGE_STDIN_AFTER_INIT: "1",
-		});
-		const [first] = drainPendingAuxiliaryCoverage();
-		const spentAtMs = Date.now() - 1;
-		markPendingAuxiliaryCoverage(
-			args.file,
-			["opengrep"],
-			first!.markedAtMs,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			args.sessionId,
-			spentAtMs,
+		const { args, touch, service } = await realAux(
+			"code.py",
+			"value = 1\n",
+			120_000,
+			{ FAKE_LSP_WEDGE_STDIN_AFTER_INIT: "1" },
 		);
+		await spendAllowance();
 		// Larger than any pipe buffer, so the write cannot complete.
 		const big = "value = 2\n".concat("# pad\n".repeat(1_500_000));
 		fs.writeFileSync(args.file, big);
 		await touch(big);
-		const [second] = drainPendingAuxiliaryCoverage();
-		expect(second!.answerDeadlineAtMs).toBeGreaterThan(spentAtMs + 1);
+		expect(await settlePolls(service, args)).toBeGreaterThan(1);
 	}, 20_000);
 
-	it("keeps the send's deadline over a touch that sent nothing", async () => {
+	// #6460 V1: a recovery send, then a touch that sent nothing, put the
+	// original send's spent deadline back and settle did not wait.
+	it("keeps a recovery send's allowance over a touch that sends nothing", async () => {
 		const trace = path.join(fixture().cwd, "aux-wire.log");
-		const { touch } = await realAux("code.py", "value = 1\n", 120_000, {
-			FAKE_LSP_TRACE_FILE: trace,
-		});
-		const [first] = drainPendingAuxiliaryCoverage();
-		// The open's watched-files batch reaches the child as Created or Changed
-		// (birth time against client start). A Created voids the debounce
-		// (#4320), so wait for the batch on the wire, then forget it.
+		const { args, touch, service } = await realAux(
+			"code.py",
+			"value = 1\n",
+			120_000,
+			{ FAKE_LSP_TRACE_FILE: trace },
+		);
+		// As below: the open's watched-files batch voids the debounce.
 		await vi.waitFor(() =>
 			expect(fs.readFileSync(trace, "utf-8")).toMatch(/^watched .*code\.py/m),
 		);
 		resetWorkspaceDiagnosticsCacheSession();
-		// Frozen Date holds the touch inside the debounce window, however slow.
-		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+		await spendAllowance();
+		const recovery = await recoverLateAnswer({
+			service,
+			filePath: args.file,
+			serverId: "opengrep",
+			content: "value = 1\n",
+			readStamp: performance.now(),
+			deadline: Date.now() + 5000,
+			signal: undefined,
+			hook: "turn_end",
+		});
+		expect(recovery.recovered).toBe(true);
+		const sends = () =>
+			fs
+				.readFileSync(trace, "utf-8")
+				.match(/^recv textDocument\/did(Open|Change) /gm)?.length;
 		await touch();
-		const [second] = drainPendingAuxiliaryCoverage();
-		expect(second!.answerDeadlineAtMs).toBeDefined();
-		expect(second!.answerDeadlineAtMs).toBeLessThanOrEqual(
-			first!.answerDeadlineAtMs!,
-		);
-	});
+		const sentBefore = sends();
+		expect(await settlePolls(service, args)).toBeGreaterThan(1);
+		expect(sends()).toBe(sentBefore);
+	}, 20_000);
 });

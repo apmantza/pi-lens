@@ -2069,6 +2069,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 			changedAtMs: expect.any(Number),
 			openedAtMs: expect.any(Number),
 			openedHash: hashDiagnosticContent(content),
+			sentAtMs: expect.any(Number),
 		});
 
 		emitPublishDiagnostics({

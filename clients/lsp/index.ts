@@ -188,7 +188,6 @@ import {
 	measuredQuietWindowMs,
 	type LSPCapabilitySnapshot,
 	type SilentServer,
-	auxiliaryAnswerDeadline,
 } from "./wait-policy/index.js";
 import {
 	classifyCascadeWaitTier as classifyCascadeLaneTier,
@@ -2375,6 +2374,9 @@ export class LSPService {
 				 *  so one fresh send of the latest content is owed. */
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
+				/** #6369: when the content the server holds was sent; absent while
+				 *  a send is queued or running, or with no record. */
+				sentAtMs?: number | undefined;
 				/** The client was removed by notify-stall teardown and may be replaced. */
 				notifyStallDemoted?: boolean;
 				/** When the demoted client generation was removed. */
@@ -2391,6 +2393,7 @@ export class LSPService {
 				publishPending?: boolean;
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
+				sentAtMs?: number | undefined;
 				notifyStallDemoted?: boolean;
 				demotedAt?: number;
 			}
@@ -2438,6 +2441,9 @@ export class LSPService {
 				// this read only carries it to the drain.
 				answerRecoveryOwed: backlog?.recoveryOwed === true,
 				unattributed,
+				sentAtMs: client.hasNotifyInFlight?.(filePath)
+					? undefined
+					: client.getSentContent?.(filePath)?.sentAtMs,
 			});
 		}
 		return out;
@@ -3908,9 +3914,6 @@ export class LSPService {
 			// (#3543). The touch must not stamp the drift record, and its
 			// lsp_touch_file row names them.
 			const supersededServerIds: string[] = [];
-			// #6369: per server, the send time an auxiliary's answer allowance is
-			// counted from: the write landed, or it timed out and may still land.
-			const notifySentAtMs = new Map<string, number>();
 			if (!notifySkipped) {
 				const budget = notifyWriteBudgetMs();
 				// #1459: how long a queued auxiliary may wait for its resync slot. Bounded
@@ -3996,7 +3999,6 @@ export class LSPService {
 							// touch that looks fully delivered (which the silent-clean gates
 							// would then read as a confirmed clean).
 							this.markTouched(filePath, entry.info.id, entry.client);
-							notifySentAtMs.set(entry.info.id, Date.now());
 							// A save rode the push only where the server declared one.
 							if (
 								options.saved === true &&
@@ -4010,7 +4012,6 @@ export class LSPService {
 							supersededServerIds.push(entry.info.id);
 						} else {
 							notifyWriteTimedOutServerIds.push(entry.info.id);
-							notifySentAtMs.set(entry.info.id, Date.now());
 						}
 					}),
 				);
@@ -5341,15 +5342,6 @@ export class LSPService {
 									// pair is also bound to the backlog its scanner still
 									// had to publish.
 									for (const serverId of collectLaterServerIds) {
-										// A debounced touch sent nothing; the earlier send's
-										// recorded time still counts.
-										const sentAtMs =
-											notifySentAtMs.get(serverId) ??
-											(notifySkippedServerIds.has(serverId)
-												? this.recentTouches.get(
-														this.recentTouchKey(filePath, serverId),
-													)?.touchedAt
-												: undefined);
 										markPendingAuxiliaryCoverage(
 											filePath,
 											[serverId],
@@ -5363,9 +5355,6 @@ export class LSPService {
 											),
 											undefined,
 											options.sessionId,
-											sentAtMs === undefined
-												? undefined
-												: auxiliaryAnswerDeadline(sentAtMs),
 										);
 									}
 								}
