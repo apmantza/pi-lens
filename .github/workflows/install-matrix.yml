@@ -60,7 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: |
             scripts
@@ -96,24 +96,40 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
+      # The scripts that record and judge the package, from the workflow's
+      # commit: a republished tag may not hold them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: verifier
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
           node-version: "22"
-      # `npm ci` runs `prepare` (dist build and grammars), which the pack needs;
-      # `build` compiles the checkout's MCP server, whose tool list the cells
-      # compare the installed one with.
+      # The one pack of a release: `publish-npm` publishes this file, so it is
+      # packed with the pinned npm that job runs (#2940). `npm ci` runs
+      # `prepare` (dist build and grammars), which the pack needs; `build`
+      # compiles the checkout's MCP server, whose tool list the cells compare
+      # the installed one with.
       - name: Build, pack and list the tools
         shell: bash
         run: |
           set -euxo pipefail
+          # Out of the workspace before anything is built or packed.
+          mv verifier "$RUNNER_TEMP/verifier"
+          cd "$RUNNER_TEMP/verifier"
           npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
+          cd "$GITHUB_WORKSPACE"
           npx -y "npm@${npm_pin}" ci --no-audit --no-fund
-          npm run build
+          npx -y "npm@${npm_pin}" run build
           mkdir -p "$RUNNER_TEMP/package"
           TARBALL="$(npx -y "npm@${npm_pin}" pack --silent | tail -1)"
           mv "$TARBALL" "$RUNNER_TEMP/package/pi-lens.tgz"
-          node scripts/installed-commands.mjs --list-tools "$RUNNER_TEMP/package/tools.json"
+          node "$RUNNER_TEMP/verifier/scripts/release-tarball.mjs" record "$RUNNER_TEMP/package"
+          node "$RUNNER_TEMP/verifier/scripts/installed-commands.mjs" --list-tools "$RUNNER_TEMP/package/tools.json" "$GITHUB_WORKSPACE/mcp/server.js"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: install-matrix-package
@@ -136,7 +152,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: |
             scripts

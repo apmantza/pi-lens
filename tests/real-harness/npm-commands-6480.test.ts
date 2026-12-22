@@ -62,6 +62,16 @@ describe.runIf(fs.existsSync(distEntry))(
 				const dir = path.join(scratch, packed ? "tarball" : "layout");
 				const packageDir = createNpmLayout(dir, packed ? tarball : undefined);
 				const env = commandEnv(dir);
+				// The run below follows `bin`, so a dropped command would pass it
+				// (#6486 C7).
+				const { bin } = JSON.parse(
+					fs.readFileSync(path.join(packageDir, "package.json"), "utf8"),
+				);
+				expect(Object.keys(bin).sort((a, b) => a.localeCompare(b))).toEqual([
+					"pi-lens",
+					"pi-lens-analyze",
+					"pi-lens-mcp",
+				]);
 				expect(
 					await runInstalledCommands(packageDir, dir, {
 						env,

@@ -7,4 +7,5 @@ export function runInstalledCommands(
 export function checkoutTools(
 	env: NodeJS.ProcessEnv,
 	cwd: string,
+	server?: string,
 ): Promise<unknown[]>;

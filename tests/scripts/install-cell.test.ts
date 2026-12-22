@@ -9,8 +9,14 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { runCell, START_BUDGETS } from "../../scripts/install-cell.mjs";
+import {
+	main,
+	resolvePi,
+	runCell,
+	START_BUDGETS,
+} from "../../scripts/install-cell.mjs";
 
 // Recurrence: #6486 F2 and F3. Every verdict could be removed from the cell with
 // the tests green, and a 9 s cost paid only on the first start after an install
@@ -85,4 +91,63 @@ describe("runCell, against a stand-in pi (#6481)", () => {
 		},
 		90_000,
 	);
+});
+
+// Recurrence: #6486 C5. `post-publish-check.mjs --pi pi` hands the bare name on,
+// and the cell read it as a file in the working directory.
+describe("a bare --pi name (#6481)", () => {
+	const ambient = process.env.PATH;
+	let root: string;
+	afterEach(() => {
+		process.env.PATH = ambient;
+		delete process.env.FAKE_CELL_FAULT;
+		delete process.env.FAKE_CELL_PACKAGE;
+		fs.rmSync(root, { recursive: true, force: true });
+	});
+	const onPath = () => {
+		root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-install-cell-"));
+		const bin = path.join(root, "bin");
+		fs.mkdirSync(bin);
+		const cli = path.resolve("tests/fixtures/install-cell/cli.mjs");
+		fs.writeFileSync(
+			path.join(bin, "pi-on-path"),
+			`import(${JSON.stringify(pathToFileURL(cli).href)});`,
+		);
+		process.env.PATH = `${bin}${path.delimiter}${ambient}`;
+		return path.join(bin, "pi-on-path");
+	};
+
+	it("resolves through PATH, and refuses a name that is not on it", () => {
+		const file = onPath();
+		expect(resolvePi("pi-on-path")).toBe(fs.realpathSync(file));
+		expect(() => resolvePi("no-such-pi")).toThrow("no-such-pi is not on PATH");
+		expect(resolvePi(file)).toBe(fs.realpathSync(file));
+	});
+
+	it("runs the cell with the pi found on PATH", async () => {
+		onPath();
+		process.env.FAKE_CELL_FAULT = "install";
+		process.env.FAKE_CELL_PACKAGE = path.join(root, "bin");
+		const work = path.join(root, "work");
+		expect(
+			await main([
+				...["--pm", "npm", "--pi", "pi-on-path"],
+				...["--source", "1.0.0", "--work", work],
+			]),
+		).toBe(1);
+		// The stand-in ran: it copied the package before it failed.
+		expect(
+			fs.existsSync(
+				path.join(
+					work,
+					"home",
+					".pi",
+					"agent",
+					"npm",
+					"node_modules",
+					"pi-lens",
+				),
+			),
+		).toBe(true);
+	}, 60_000);
 });

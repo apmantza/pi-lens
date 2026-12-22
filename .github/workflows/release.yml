@@ -204,9 +204,11 @@ jobs:
       checks: read
       contents: read
     steps:
+      # The workflow's commit, not the release ref: a republished tag may not
+      # hold the gate.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.prepare.outputs.publish_ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -311,10 +313,12 @@ jobs:
       # on npmjs.com (repo apmantza/pi-lens, workflow release.yml).
       id-token: write
     steps:
+      # The workflow's commit, for the digest check and the npm pin. The package
+      # is the file the cells installed: nothing here builds or packs.
       # yamllint disable-line rule:line-length
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.prepare.outputs.publish_ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       # yamllint disable-line rule:line-length
@@ -330,19 +334,20 @@ jobs:
       # deliberately not npm 12.x, whose engines requirement
       # (node ^22.22.2 || ^24.15.0 || >=26.0.0) is stricter than what the
       # `node-version: 22` pin above guarantees.
-      # npm 11.11 restored libc descriptors in lockfile v3 (#9025), so a
-      # release-time install keeps glibc/musl optional-binary metadata intact.
       # Keep this version in sync with the pin in ci.yml
-      # (production-install-build job).
+      # (production-install-build job). `pack` packs with the same pin.
       #
-      # Required: the `prepare` script builds dist/ (tsc), which needs
-      # node_modules. `npm install` runs prepare here, and `npm publish` runs it
-      # again before packing. Without the install the build — and the publish —
-      # fails. This is also the step that warms the npx cache for the pin.
-      - name: Install dependencies
-        run: |
-          npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
-          npx -y "npm@${npm_pin}" install --no-audit --no-fund
+      # The tarball and record the `pack` job of `install-matrix.yml` uploaded.
+      # yamllint disable-line rule:line-length
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: install-matrix-package
+          path: ${{ runner.temp }}/package
+
+      - name: Check the tarball against the record of the pack
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/release-tarball.mjs verify "$RUNNER_TEMP/package" "$VERSION"
 
       # The runtime half of the #2940 gate, immediately before the publish it
       # guards (the static half is tests/config/release-npm-pin-gate.test.ts).
@@ -365,10 +370,11 @@ jobs:
       # npm, which has no OIDC trusted-publishing support — the PUT went out
       # unauthenticated and the registry answered E404 (v4.1.6, 2026-09-10:
       # tag and GitHub release created, npm publish failed).
+      # A file publishes as it is: npm runs no lifecycle script for it.
       - name: Publish to npm
         run: |
           npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
-          npx -y "npm@${npm_pin}" publish
+          npx -y "npm@${npm_pin}" publish "$RUNNER_TEMP/package/pi-lens.tgz"
 
   # #6239: the published artifact, witnessed. `install-cells` judge the release
   # COMMIT before it is tagged; the package the registry serves was first

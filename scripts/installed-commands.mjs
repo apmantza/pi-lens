@@ -8,7 +8,7 @@
  * `post-publish-check.mjs` calls too (#6481).
  *
  * Usage (the tool list of this checkout's MCP server, after `npm run build`):
- *   node scripts/installed-commands.mjs --list-tools <out.json>
+ *   node scripts/installed-commands.mjs --list-tools <out.json> <mcp/server.js>
  */
 import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -155,7 +155,7 @@ export async function runInstalledCommands(
 	);
 	const failures = [];
 	for (const [name, file] of Object.entries(bin ?? {})) {
-		if (!uses[name]) {
+		if (!Object.hasOwn(uses, name)) {
 			failures.push(`${name}: no use listed in scripts/installed-commands.mjs`);
 			continue;
 		}
@@ -172,19 +172,28 @@ export async function runInstalledCommands(
 }
 
 /** The tool list of this checkout's own MCP server. */
-export async function checkoutTools(env, cwd) {
-	const server = fileURLToPath(new URL("../mcp/server.js", import.meta.url));
+export async function checkoutTools(
+	env,
+	cwd,
+	server = fileURLToPath(new URL("../mcp/server.js", import.meta.url)),
+) {
 	const [, listed] = await askServer(server, env, cwd);
 	return listed.tools;
 }
 
 if (isMainModule(import.meta.url)) {
-	const [flag, out] = process.argv.slice(2);
-	if (flag !== "--list-tools" || !out) {
-		console.error("usage: installed-commands.mjs --list-tools <out.json>");
+	const [flag, out, server] = process.argv.slice(2);
+	if (flag !== "--list-tools" || !out || !server) {
+		console.error(
+			"usage: installed-commands.mjs --list-tools <out.json> <mcp/server.js>",
+		);
 		process.exit(2);
 	}
-	const tools = await checkoutTools(process.env, process.cwd());
+	const tools = await checkoutTools(
+		process.env,
+		process.cwd(),
+		path.resolve(server),
+	);
 	fs.writeFileSync(out, JSON.stringify(tools));
 	console.log(`${tools.length} tools listed`);
 }

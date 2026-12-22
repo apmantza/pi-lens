@@ -4,4 +4,4 @@ audience: user
 area: install
 ---
 
-- **A release now installs the package before it publishes it.** It waits for an install of the packed package under npm, pnpm and Bun on Linux, macOS and Windows that starts within budget and runs every command, so a package that only works in the repository no longer publishes. (refs #6481)
+- **A release now installs the package before it publishes it.** The packed file it publishes must install under npm, pnpm and Bun on Linux and Windows, start within budget and run every command. macOS is judged the same way, but an install still waiting for a runner does not hold the release. (refs #6481)

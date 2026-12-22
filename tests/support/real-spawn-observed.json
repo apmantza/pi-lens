@@ -1966,6 +1966,13 @@
       "spawn:ps via tests/scripts/process-scan.test.ts:669"
     ]
   },
+  "scripts/release-tarball.test.ts": {
+    "reason": "the digest check reads the tarball's manifest with the system tar, which a mock would replace with the answer under test (#6481)",
+    "routes": [
+      "execFileSync:tar via tests/scripts/release-tarball.test.ts",
+      "spawnSync:node via tests/scripts/release-tarball.test.ts"
+    ]
+  },
   "scripts/server-provenance.test.ts": {
     "reason": "starts real `node`, `binary-4512`, `which`, `getconf` child process(es) (spawnSync, spawn, exec, execFile), called from the file itself (tests/scripts/server-provenance.test.ts:147), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

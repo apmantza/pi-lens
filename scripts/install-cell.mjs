@@ -192,6 +192,21 @@ export async function runCell({ pm, pi, source, work, expectedTools }) {
 	return failures;
 }
 
+/**
+ * The pi script the cell runs under node. A bare name is looked up on PATH, as
+ * a shell would; anything else is a path. An npm `.bin` link resolves to the
+ * script behind it.
+ */
+export function resolvePi(pi, env = process.env) {
+	if (/[\\/]/.test(pi)) return fs.realpathSync(pi);
+	for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+		const file = path.join(dir, pi);
+		if (dir && fs.existsSync(file) && fs.statSync(file).isFile())
+			return fs.realpathSync(file);
+	}
+	throw new Error(`${pi} is not on PATH`);
+}
+
 export async function main(argv) {
 	const args = {};
 	for (let i = 0; i < argv.length; i += 2)
@@ -207,8 +222,7 @@ export async function main(argv) {
 		);
 		return 2;
 	}
-	// `pi` may be an npm `.bin` link: the script behind it runs under this node.
-	const pi = fs.realpathSync(args.pi);
+	const pi = resolvePi(args.pi);
 	const work = path.resolve(args.work);
 	const expectedTools = args["expected-tools"]
 		? JSON.parse(fs.readFileSync(args["expected-tools"], "utf8"))

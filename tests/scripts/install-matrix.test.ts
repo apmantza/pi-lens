@@ -22,6 +22,7 @@ import {
 	cellJobName,
 	cellsFor,
 } from "../../scripts/install-matrix-cells.mjs";
+import { runInstalledCommands } from "../../scripts/installed-commands.mjs";
 import {
 	GATE_DEADLINE_MS,
 	judgeInstallJobs,
@@ -466,6 +467,26 @@ describe("install cell verdicts (#6481)", () => {
 			expect.stringContaining("typebox at "),
 		]);
 	});
+
+	// Recurrence: #6486 C6. `uses["toString"]` is inherited, ran as the
+	// command's use and passed without starting anything.
+	it.each(["toString", "constructor", "__proto__"])(
+		"refuses a bin command named %s",
+		async (command) => {
+			root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-install-cell-"));
+			fs.writeFileSync(
+				path.join(root, "package.json"),
+				`{"bin":{"${command}":"x.js"}}`,
+			);
+			expect(
+				await runInstalledCommands(root, path.join(root, "scratch"), {
+					env: {},
+				}),
+			).toEqual([
+				`${command}: no use listed in scripts/installed-commands.mjs`,
+			]);
+		},
+	);
 
 	const round = (over: Partial<Record<string, number>> = {}) => ({
 		first: 800,

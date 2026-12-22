@@ -23,4 +23,5 @@ export function runCell(options: {
 	work: string;
 	expectedTools?: string[];
 }): Promise<string[]>;
+export function resolvePi(pi: string, env?: NodeJS.ProcessEnv): string;
 export function main(argv: string[]): Promise<number>;

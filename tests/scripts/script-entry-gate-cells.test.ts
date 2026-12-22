@@ -109,6 +109,8 @@ const CELLS: Record<string, Cell> = {
 	// The #6481 install matrix. Unknown flag: a usage line, no install.
 	"install-cell.mjs": {},
 	"installed-commands.mjs": {},
+	// Unknown mode: a usage line and exit 2, no file read.
+	"release-tarball.mjs": {},
 	// Prints the cells of an empty event; an empty GITHUB_OUTPUT writes nothing.
 	"install-matrix-cells.mjs": { env: { GITHUB_OUTPUT: "" } },
 	// Without a repository: a usage line and exit 2, no `gh` call.
