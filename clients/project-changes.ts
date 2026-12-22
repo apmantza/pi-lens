@@ -140,37 +140,43 @@ function splitLogLines(content: string): string[] {
 }
 
 /**
+ * A log's rows by LINE: slot i is line i+1, `undefined` for a blank or bad one.
+ * The last slot is what follows the last newline, so the complete line count
+ * is `length - 1`. Positions (`logEntries`, `unlockedThrough`) count these.
+ */
+type LogRows = Array<ProjectChangeEntry | undefined>;
+
+/**
  * Parse a whole read of the log. The read also seeds the #3511 allocation
  * cursor, so a process's first logged mutation after session_start reads
  * only the lines appended since, not the whole log again.
  */
-function parseChangeLog(
-	logPath: string,
-	content: string,
-): ProjectChangeEntry[] {
-	const entries = splitLogLines(content)
-		.map((line) => line.trim())
-		.filter(Boolean)
-		.map(parseChangeLine)
-		.filter((entry): entry is ProjectChangeEntry => Boolean(entry));
+function parseChangeLog(logPath: string, content: string): LogRows {
+	const rows = splitLogLines(content).map(parseChangeLine);
 	const bytes = completeLogBytes(content);
 	let maxSeq = 0;
-	for (const entry of entries) maxSeq = Math.max(maxSeq, entry.seq);
+	for (const entry of rows) maxSeq = Math.max(maxSeq, entry?.seq ?? 0);
 	changeLogCursors.set(logPath, {
 		bytes,
 		maxSeq,
 		...changeLogFileIdentity(logPath),
 	});
-	return entries;
+	return rows;
 }
 
-export function readProjectChanges(cwd: string): ProjectChangeEntry[] {
+function readLogRows(cwd: string): LogRows {
 	const logPath = getProjectChangeLogPath(cwd);
 	try {
 		return parseChangeLog(logPath, fs.readFileSync(logPath, "utf-8"));
 	} catch {
-		return [];
+		return [undefined];
 	}
+}
+
+export function readProjectChanges(cwd: string): ProjectChangeEntry[] {
+	return readLogRows(cwd).filter((entry): entry is ProjectChangeEntry =>
+		Boolean(entry),
+	);
 }
 
 // #5984: the async session_start read yields between chunks so the existing
@@ -190,44 +196,43 @@ function sliceExpired(sliceStartedAt: number): boolean {
 	return Date.now() - sliceStartedAt >= WORK_SLICE_MS;
 }
 
-async function parseChangeLinesChunked(
-	content: string,
-): Promise<ProjectChangeEntry[]> {
+async function parseChangeLinesChunked(content: string): Promise<LogRows> {
 	const lines = splitLogLines(content);
-	const entries: ProjectChangeEntry[] = [];
+	const rows: LogRows = [];
 	let sliceStartedAt = Date.now();
 	for (let index = 0; index < lines.length; index++) {
-		const line = lines[index]!.trim();
-		if (line) {
-			const entry = parseChangeLine(line);
-			if (entry) entries.push(entry);
-		}
+		rows.push(parseChangeLine(lines[index]!));
 		if ((index & 127) === 127 && sliceExpired(sliceStartedAt)) {
 			await yieldToEventLoop();
 			sliceStartedAt = Date.now();
 		}
 	}
-	return entries;
+	return rows;
 }
 
-async function readLogContentAsync(
+async function readLogBytesAsync(
 	logPath: string,
-): Promise<{ content: string; stat: fs.Stats; bytes: number } | undefined> {
-	let stat: fs.Stats;
+): Promise<{ bytes: Buffer; stat: fs.Stats } | undefined> {
 	try {
-		stat = fs.statSync(logPath);
+		const stat = fs.statSync(logPath);
+		return { bytes: await fs.promises.readFile(logPath), stat };
 	} catch {
-		// none: a missing or unreadable log is the normal cold-start case.
+		// none: a missing or unreadable log is the normal cold-start case; the
+		// caller gets an empty sequence, never a rejection.
 		return undefined;
 	}
-	try {
-		const content = await fs.promises.readFile(logPath, "utf-8");
-		return { content, stat, bytes: Buffer.byteLength(content) };
-	} catch {
-		// none: a log removed or unreadable after stat is also the cold-start
-		// case; the caller gets an empty sequence, never a rejection.
-		return undefined;
+}
+
+/** Byte offset of line `line` (1-based), or `undefined` when the log ends first. */
+function completeLineStart(bytes: Buffer, line: number): number | undefined {
+	let start = 0;
+	let next = 0;
+	for (let seen = 0; seen < line; seen++) {
+		start = next;
+		next = bytes.indexOf(0x0a, start) + 1;
+		if (next === 0) return undefined;
 	}
+	return start;
 }
 
 export function projectChangeLogReplayExceedsSyncBudget(
@@ -264,12 +269,12 @@ export function readChangesSince(
 export interface ProjectSequenceIndex {
 	projectSeq: number;
 	fileSeqByPath: Map<string, number>;
-	/** #3511 review round 2: the log entries this read folded. */
+	/** #3511 review round 2: the log lines this read covers, bad ones included. */
 	logEntries?: number;
 	/**
-	 * #3511 review round 2 (R2-F1): the 1-based position of the log's last
-	 * `unlocked` entry, 0 when there is none. A snapshot whose runtime folded
-	 * fewer entries (`ProjectSnapshot.logEntries`) may have missed it, even at
+	 * #3511 review round 2 (R2-F1): the line of the log's last `unlocked`
+	 * entry, 0 when there is none; after a tail read, the lines it stepped
+	 * over, an upper bound. A snapshot whose runtime folded fewer lines (`ProjectSnapshot.logEntries`) may have missed it, even at
 	 * the log's max seq, so it is not fresh.
 	 */
 	unlockedThrough?: number;
@@ -293,7 +298,7 @@ export interface ProjectSequenceBase {
 	fileSeqByPath: Iterable<readonly [string, number]>;
 	/** The snapshot's `seq`: entries at or below this are covered by the base. */
 	sinceSeq: number;
-	/** The log entries the snapshot's runtime folded (#3511 review round 2). */
+	/** The log lines the snapshot's runtime folded (#3511 review round 2). */
 	logEntries?: number;
 }
 
@@ -310,205 +315,165 @@ export function resetSequenceFoldCountForTests(): void {
 	_sequenceFoldCountForTests = 0;
 }
 
+/** Folds one row, and returns the path key it was folded under. */
 function foldEntry(
 	entry: ProjectChangeEntry,
 	fileSeqByPath: Map<string, number>,
-): void {
-	if (entry.floorRow) return;
+): string | undefined {
+	if (entry.floorRow) return undefined;
 	_sequenceFoldCountForTests++;
 	const key = normalizeMapKey(path.resolve(entry.filePath));
 	fileSeqByPath.set(key, Math.max(fileSeqByPath.get(key) ?? 0, entry.fileSeq));
-}
-
-async function foldEntryChunked(
-	entry: ProjectChangeEntry,
-	fileSeqByPath: Map<string, number>,
-	slice: { startedAt: number },
-): Promise<void> {
-	_sequenceFoldCountForTests++;
-	const key = normalizeMapKey(path.resolve(entry.filePath));
-	fileSeqByPath.set(key, Math.max(fileSeqByPath.get(key) ?? 0, entry.fileSeq));
-	if (sliceExpired(slice.startedAt)) {
-		await yieldToEventLoop();
-		slice.startedAt = Date.now();
-	}
-}
-
-function fullReplay(entries: ProjectChangeEntry[]): ProjectSequenceIndex {
-	let projectSeq = 0;
-	const fileSeqByPath = new NormalizedSequenceMap();
-	for (const entry of entries) {
-		projectSeq = Math.max(projectSeq, entry.seq);
-		foldEntry(entry, fileSeqByPath);
-	}
-	return { projectSeq, fileSeqByPath };
+	return key;
 }
 
 /**
- * Attempt the bounded partial replay: hydrate `base` (pre-normalized keys, no
- * `realpath` cost) and fold ONLY entries with `seq > base.sinceSeq`. Returns
- * `null` — signalling the caller to fall back to a full replay — whenever the
- * base cannot be trusted to be byte-identical to a full replay:
+ * The one decision of what a read folds, and onto what. `rows` is the whole log
+ * (`from` 0), or the lines from line `from` on, `from` being the base's
+ * `logEntries`: line `from` is there only for its seq.
  *
- *  - `base.sinceSeq` is AHEAD of the log's max seq (the log was truncated /
- *    rotated below the snapshot, or the snapshot seq is simply ahead). Serving
- *    the base would over-report the seq; the full replay reflects the real log.
- *
- * The result is provably equal to a full replay under the append-only,
- * single-writer invariant (`base` == fold of the log up to `sinceSeq`): every
- * historical file's seq is already in `base`, and folding the strictly-newer
- * entries with the SAME `Math.max` the full replay uses reproduces the max over
- * the whole log for both `projectSeq` and each file. `Math.max` makes the fold
- * order-independent, so gaps / out-of-order entries are handled exactly as the
- * full replay handles them.
+ * The base is trusted unless:
+ *  - an `unlocked` row sits after the base's fold point: it may share a seq at
+ *    or below `sinceSeq` that the base never folded (#3511 review round 2);
+ *  - `sinceSeq` is AHEAD of the highest seq read (the log was truncated or
+ *    replaced, or the snapshot seq is simply ahead).
+ * A trusted base folds only rows with `seq > sinceSeq`, with the same
+ * `Math.max` a full replay uses, so the result is the same (#1019). An
+ * untrusted one replays every row, which a tail read cannot: `null`.
  */
-function partialReplay(
-	entries: ProjectChangeEntry[],
-	base: ProjectSequenceBase,
-): ProjectSequenceIndex | null {
+function planReplay(
+	rows: LogRows,
+	base: ProjectSequenceBase | undefined,
+	from: number,
+) {
+	const before = Math.max(0, from - 1);
+	let unlockedThrough = 0;
 	let logMaxSeq = 0;
-	for (const entry of entries) {
-		if (entry.seq > logMaxSeq) logMaxSeq = entry.seq;
-	}
-	// Snapshot ahead of / newer than the log (truncation, rotation, or a stale
-	// log): the base describes a state the log no longer backs — never serve it.
-	if (base.sinceSeq > logMaxSeq) return null;
-
-	const fileSeqByPath = new NormalizedSequenceMap(base.fileSeqByPath);
-	let projectSeq = Math.max(0, base.projectSeq);
-	for (const entry of entries) {
-		if (entry.seq <= base.sinceSeq) continue; // covered by the base
-		projectSeq = Math.max(projectSeq, entry.seq);
-		foldEntry(entry, fileSeqByPath);
-	}
-	return { projectSeq, fileSeqByPath };
+	rows.forEach((entry, index) => {
+		if (!entry) return;
+		logMaxSeq = Math.max(logMaxSeq, entry.seq);
+		if (entry.unlocked) unlockedThrough = before + index + 1;
+	});
+	const trusted =
+		base !== undefined &&
+		unlockedThrough <= (base.logEntries ?? 0) &&
+		base.sinceSeq <= logMaxSeq
+			? base
+			: undefined;
+	if (from > 0 && !trusted) return null;
+	const fold = rows.filter(
+		(entry): entry is ProjectChangeEntry =>
+			entry !== undefined && (!trusted || entry.seq > trusted.sinceSeq),
+	);
+	let projectSeq = Math.max(0, trusted?.projectSeq ?? 0);
+	for (const entry of fold) projectSeq = Math.max(projectSeq, entry.seq);
+	return {
+		seed: trusted?.fileSeqByPath ?? [],
+		fold,
+		projectSeq,
+		logMaxSeq,
+		logEntries: before + rows.length - 1,
+		// A tail read did not look at lines 1..from: `from` is the upper bound,
+		// so a snapshot that folded fewer lines counts as stale.
+		unlockedThrough: from > 0 ? from : unlockedThrough,
+	};
 }
 
 /**
  * Compute the current `{ projectSeq, fileSeqByPath }` from the append-only
- * change log. With no `base`, this is a full replay of the entire log. With a
- * snapshot-embedded `base` (#1019), it folds only entries newer than
- * `base.sinceSeq` on top of the base — O(changes since snapshot) instead of
- * O(entire log) — and transparently falls back to a full replay when the base
- * cannot be trusted (see `partialReplay`). A legacy/stale/missing snapshot
- * simply passes no `base` (or one the guard rejects), so correctness never
- * depends on the optimization being applicable.
+ * change log, reading all of it. With a snapshot-embedded `base` (#1019), it
+ * folds only rows newer than `base.sinceSeq` on top of the base, and falls
+ * back to a full replay when the base cannot be trusted (see `planReplay`). A
+ * legacy/stale/missing snapshot simply passes no `base` (or one that is
+ * rejected), so correctness never depends on the optimization applying.
  */
 export function readLatestProjectSequence(
 	cwd: string,
 	base?: ProjectSequenceBase,
 ): ProjectSequenceIndex {
-	return replay(readProjectChanges(cwd), base);
+	const plan = planReplay(readLogRows(cwd), base, 0)!;
+	const fileSeqByPath = new NormalizedSequenceMap(plan.seed);
+	for (const entry of plan.fold) foldEntry(entry, fileSeqByPath);
+	const { projectSeq, logEntries, unlockedThrough } = plan;
+	return { projectSeq, fileSeqByPath, logEntries, unlockedThrough };
 }
 
-/**
- * The bounded replay when `base` can be trusted, else the full one, plus the
- * fold point and the last unlocked entry (#3511 review round 2). An unlocked
- * entry after the base's fold point may share a seq at or below `sinceSeq`
- * that the base never folded, so that base is not trusted.
- */
-function replay(
-	entries: ProjectChangeEntry[],
-	base: ProjectSequenceBase | undefined,
-): ProjectSequenceIndex {
-	let unlockedThrough = 0;
-	entries.forEach((entry, index) => {
-		if (entry.unlocked) unlockedThrough = index + 1;
-	});
-	const index =
-		(base &&
-			unlockedThrough <= (base.logEntries ?? 0) &&
-			partialReplay(entries, base)) ||
-		fullReplay(entries);
-	return { ...index, logEntries: entries.length, unlockedThrough };
-}
-
-async function liveFileSeqMapChunked(
-	entries: Iterable<[string, number]>,
-): Promise<NormalizedSequenceMap> {
-	const live = new NormalizedSequenceMap();
+/** Deletes each of `keys` whose path is gone from `fileSeqByPath`. */
+async function retireMissingPathsChunked(
+	fileSeqByPath: Map<string, number>,
+	keys: Iterable<string>,
+): Promise<void> {
 	let checked = 0;
 	let sliceStartedAt = Date.now();
-	for (const [key, seq] of entries) {
+	for (const key of keys) {
 		try {
 			fs.statSync(key);
-			live.set(key, seq);
 		} catch (err) {
 			const code = (err as NodeJS.ErrnoException).code;
 			// none: ENOENT/ENOTDIR is the normal retirement case; any other stat
 			// error keeps the path conservatively for a later read to retry.
-			if (code !== "ENOENT" && code !== "ENOTDIR") live.set(key, seq);
+			if (code === "ENOENT" || code === "ENOTDIR") fileSeqByPath.delete(key);
 		}
 		if ((++checked & 31) === 0 && sliceExpired(sliceStartedAt)) {
 			await yieldToEventLoop();
 			sliceStartedAt = Date.now();
 		}
 	}
-	return live;
 }
 
 /**
- * Async twin of `readLatestProjectSequence` (#1162) — same fold logic, but
- * reads the log via `fs.promises.readFile` and yields through parse, fold and
- * path retirement so a caller can bound the wait with a `Promise.race`
- * timeout (#5984: the pre-fix async twin did all of that synchronously after
- * the read's await). The returned map is a `NormalizedSequenceMap` whose keys
- * the runtime reuses without re-normalizing, and only live paths survive:
- * a path is retired only when `statSync` says it is gone (`ENOENT` or
- * `ENOTDIR`); any other stat error keeps it.
+ * Async twin of `readLatestProjectSequence` (#1162): same `planReplay` rules,
+ * but it reads via `fs.promises.readFile` and yields through parse, fold and
+ * path retirement so a caller can bound the wait with a `Promise.race` timeout
+ * (#5984). With a usable base it steps over the `logEntries` lines the base
+ * folded and parses only what follows, and falls back to the whole log when
+ * that tail cannot vouch for the base. The returned map is a
+ * `NormalizedSequenceMap` whose keys the runtime reuses without
+ * re-normalizing. Only the paths this read folded are checked after a tail
+ * read, and every path after a whole one: a path is retired only when
+ * `statSync` says it is gone (`ENOENT` or `ENOTDIR`).
  */
 export async function readLatestProjectSequenceAsync(
 	cwd: string,
 	base?: ProjectSequenceBase,
 ): Promise<ProjectSequenceIndex> {
 	const logPath = getProjectChangeLogPath(cwd);
-	const read = await readLogContentAsync(logPath);
+	const read = await readLogBytesAsync(logPath);
 	if (!read)
 		return { projectSeq: 0, fileSeqByPath: new NormalizedSequenceMap() };
-	const entries = await parseChangeLinesChunked(read.content);
-	let unlockedThrough = 0;
-	let logMaxSeq = 0;
+	const from = base && base.sinceSeq > 0 ? (base.logEntries ?? 0) : 0;
+	const start = from > 0 ? completeLineStart(read.bytes, from) : undefined;
+	const readFrom = async (offset: number, line: number) =>
+		planReplay(
+			await parseChangeLinesChunked(read.bytes.toString("utf-8", offset)),
+			base,
+			line,
+		);
+	const tail = start === undefined ? null : await readFrom(start, from);
+	const plan = tail ?? (await readFrom(0, 0))!;
+	changeLogCursors.set(logPath, {
+		bytes: read.bytes.lastIndexOf(0x0a) + 1,
+		maxSeq: plan.logMaxSeq,
+		ino: read.stat.ino,
+		dev: read.stat.dev,
+	});
+	const fileSeqByPath = new NormalizedSequenceMap(plan.seed);
+	const folded = new Set<string>();
 	let sliceStartedAt = Date.now();
-	for (let index = 0; index < entries.length; index++) {
-		const entry = entries[index]!;
-		if (entry.unlocked) unlockedThrough = index + 1;
-		if (entry.seq > logMaxSeq) logMaxSeq = entry.seq;
-		if ((index & 1023) === 1023 && sliceExpired(sliceStartedAt)) {
+	for (const entry of plan.fold) {
+		const key = foldEntry(entry, fileSeqByPath);
+		if (key !== undefined) folded.add(key);
+		if (sliceExpired(sliceStartedAt)) {
 			await yieldToEventLoop();
 			sliceStartedAt = Date.now();
 		}
 	}
-	changeLogCursors.set(logPath, {
-		bytes: completeLogBytes(read.content),
-		maxSeq: logMaxSeq,
-		ino: read.stat.ino,
-		dev: read.stat.dev,
-	});
-	const useBase =
-		base !== undefined &&
-		unlockedThrough <= (base.logEntries ?? 0) &&
-		base.sinceSeq <= logMaxSeq;
-	const fileSeqByPath = useBase
-		? new NormalizedSequenceMap(base!.fileSeqByPath)
-		: new NormalizedSequenceMap();
-	let projectSeq = useBase ? Math.max(0, base!.projectSeq) : 0;
-	const slice = { startedAt: Date.now() };
-	for (const entry of entries) {
-		if (entry.floorRow) {
-			projectSeq = Math.max(projectSeq, entry.seq);
-			continue;
-		}
-		if (useBase && entry.seq <= base!.sinceSeq) continue;
-		projectSeq = Math.max(projectSeq, entry.seq);
-		await foldEntryChunked(entry, fileSeqByPath, slice);
-	}
-	const live = await liveFileSeqMapChunked(fileSeqByPath);
-	return {
-		projectSeq,
-		fileSeqByPath: live,
-		logEntries: entries.length,
-		unlockedThrough,
-	};
+	await retireMissingPathsChunked(
+		fileSeqByPath,
+		tail ? folded : fileSeqByPath.keys(),
+	);
+	const { projectSeq, logEntries, unlockedThrough } = plan;
+	return { projectSeq, fileSeqByPath, logEntries, unlockedThrough };
 }
 
 export function appendProjectChange(

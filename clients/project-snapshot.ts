@@ -106,7 +106,7 @@ export interface ProjectSnapshot {
 	 */
 	incomplete?: true;
 	/**
-	 * #3511 review round 2 (R2-F1): the change-log entries the writing runtime
+	 * #3511 review round 2 (R2-F1): the change-log lines the writing runtime
 	 * folded at its seed or late merge. An `unlocked` log entry after them
 	 * may share a seq the runtime holds, so the snapshot is not fresh then
 	 * (`ProjectSequenceIndex.unlockedThrough`). Absent means 0.

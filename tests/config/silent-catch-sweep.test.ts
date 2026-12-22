@@ -964,9 +964,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :598, :636
 	"clients/project-changes.ts": {
 		silent: 3,
-		sites: "cf562d642150b216",
+		sites: "817800a4896ceeb8",
 		reason: PRE_RULE,
-	}, // :101, :171, :527 (9 -> 3, #5984: the replay helpers' new catches each carry a stated reason)
+	}, // :101, :171, :492 (9 -> 3, #5984; one moved from readProjectChanges into readLogRows)
 	"clients/project-conventions.ts": {
 		silent: 4,
 		sites: "1193fe101af3d248",

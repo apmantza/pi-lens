@@ -15,6 +15,7 @@ import fs from "node:fs";
 import nodeFs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
+import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withResidentBootstrap } from "../support/bootstrap-access.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
@@ -22,6 +23,7 @@ import {
 	appendProjectChange,
 	appendProjectChangeAllocated,
 	getProjectChangeLogPath,
+	type ProjectSequenceBase,
 	getSequenceFoldCountForTests,
 	isNormalizedProjectSequenceMap,
 	readChangesSince,
@@ -37,10 +39,13 @@ import {
 import {
 	buildProjectSnapshotFromRuntime,
 	getProjectSnapshotMetaPath,
+	isProjectSnapshotFresh,
+	loadProjectSnapshot,
 	isProjectSnapshotMetaStale,
 	persistProjectSequenceSnapshotMeta,
 	readProjectSnapshotMeta,
 	saveProjectSnapshot,
+	saveRuntimeProjectSnapshot,
 	waitForProjectSnapshotPersistsForTests,
 } from "../../clients/project-snapshot.js";
 import {
@@ -197,6 +202,34 @@ function writeLargeLog(args: {
 	}
 }
 
+/** Counts the change rows parsed and the paths stat'ed while `run` runs. */
+async function counted<T>(run: () => Promise<T>) {
+	const realParse = JSON.parse;
+	const realStat = nodeFs.statSync;
+	let parsed = 0;
+	const statted: string[] = [];
+	JSON.parse = ((
+		text: string,
+		reviver?: (k: string, v: unknown) => unknown,
+	) => {
+		if (text.startsWith("{") && text.includes('"fileSeq":')) parsed++;
+		return realParse(text, reviver);
+	}) as typeof JSON.parse;
+	nodeFs.statSync = ((file: fs.PathLike, options?: unknown) => {
+		statted.push(String(file));
+		return (realStat as (...args: unknown[]) => fs.Stats)(file, options);
+	}) as typeof nodeFs.statSync;
+	syncBuiltinESMExports();
+	try {
+		const result = await run();
+		return { result, parsed, statted };
+	} finally {
+		JSON.parse = realParse;
+		nodeFs.statSync = realStat;
+		syncBuiltinESMExports();
+	}
+}
+
 async function latencyRowsFrom(offset: number) {
 	await flushLatencyLog();
 	const read = readNdjsonRows<Record<string, unknown>>(
@@ -277,7 +310,7 @@ describe("#5984 change-log replay, reader side and snapshot seq meta", () => {
 	});
 
 	it(
-		"a 100k-row log keeps session_start under 250 ms on both sessions without rewriting the log",
+		"a 100k-row log replays behind the first session_start and only its tail on the second, without rewriting the log",
 		async () => {
 			const env = setupTestEnvironment("pi-lens-changes-5984-100k-");
 			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
@@ -298,13 +331,18 @@ describe("#5984 change-log replay, reader side and snapshot seq meta", () => {
 				await flushLatencyLog();
 				const firstOffset = latencyOffset();
 				const runtime = new RuntimeCoordinator();
-				await handleSessionStart(makeDeps(cwd, runtime));
+				const said: string[] = [];
+				await handleSessionStart({
+					...makeDeps(cwd, runtime),
+					dbg: (message: string) => said.push(message),
+				});
 				const firstRows = await latencyRowsFrom(firstOffset);
 				const sequenceRead = phaseRow(firstRows, "session_start_sequence_read");
-				const total = phaseRow(firstRows, "session_start_total");
 				expect(sequenceRead.metadata).toMatchObject({ timedOut: true });
-				expect(Number(sequenceRead.durationMs)).toBeLessThan(250);
-				expect(Number(total.durationMs)).toBeLessThan(250);
+				// It did not wait for the replay at all.
+				expect(said).toContainEqual(
+					expect.stringContaining("replaying in the background"),
+				);
 
 				// The background replay folds, retires missing paths, seeds runtime
 				// and persists the folded meta seq. It does not rewrite the log.
@@ -322,9 +360,9 @@ describe("#5984 change-log replay, reader side and snapshot seq meta", () => {
 				expect(persisted.get(liveB)).toBe(2);
 				expect(fs.statSync(logPath).ino).toBe(firstInode);
 				expect(fs.statSync(logPath).size).toBe(firstSize);
-				const compacted = readProjectChanges(cwd);
-				expect(compacted).toHaveLength(100_000);
-				expect(compacted.some((entry) => entry.floorRow)).toBe(false);
+				const logged = readProjectChanges(cwd);
+				expect(logged).toHaveLength(100_000);
+				expect(logged.some((entry) => entry.floorRow)).toBe(false);
 				expect(runtime.projectSeq).toBe(100_000);
 				expect(runtime.getFileSeq(liveA)).toBe(3);
 				expect(runtime.getFileSeq(gone)).toBe(0);
@@ -345,24 +383,26 @@ describe("#5984 change-log replay, reader side and snapshot seq meta", () => {
 				const secondOffset = latencyOffset();
 				resetSequenceFoldCountForTests();
 				const next = new RuntimeCoordinator();
-				await handleSessionStart(makeDeps(cwd, next));
+				const second = await counted(() =>
+					handleSessionStart(makeDeps(cwd, next)),
+				);
+				// The bound: line 100_000 and the one row after it are parsed, and
+				// only that row's path is checked. liveB is in the base alone.
+				expect(second.parsed).toBe(2);
+				const keyOf = (file: string) => normalizeMapKey(path.resolve(file));
+				expect(second.statted).toContain(keyOf(liveA));
+				expect(second.statted).not.toContain(keyOf(liveB));
 				const secondRows = await latencyRowsFrom(secondOffset);
 				const secondRead = phaseRow(secondRows, "session_start_sequence_read");
-				const secondTotal = phaseRow(secondRows, "session_start_total");
 				expect(secondRead.metadata).toMatchObject({
 					timedOut: false,
 					entries: 2,
 				});
-				expect(Number(secondRead.durationMs)).toBeLessThan(250);
-				expect(Number(secondTotal.durationMs)).toBeLessThan(250);
 				expect(getSequenceFoldCountForTests()).toBe(1);
 				expect(next.projectSeq).toBe(100_001);
 				expect(next.getFileSeq(liveA)).toBe(4);
 				expect(next.getFileSeq(liveB)).toBe(2);
 				expect(next.getFileSeq(gone)).toBe(0);
-				expect([...firstRows, ...secondRows]).not.toContainEqual(
-					expect.objectContaining({ phase: "project_change_log_compaction" }),
-				);
 				expect(fs.statSync(logPath).ino).toBe(firstInode);
 				expect(readProjectChanges(cwd)).toHaveLength(100_001);
 			} finally {
@@ -900,5 +940,376 @@ describe("#5984 change-log replay, reader side and snapshot seq meta", () => {
 		} finally {
 			env.cleanup();
 		}
+	});
+});
+
+/**
+ * #5984 V1: a session start with a saved index parsed the whole log and
+ * stat'ed every saved path inside its 250 ms budget. It now steps over the
+ * `logEntries` lines the index folded. `readLatestProjectSequence` still reads
+ * the whole log, so it is the oracle for every case here.
+ */
+describe("#5984 bounded session-start read", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+	let cwd: string;
+	let files: { a: string; b: string; c: string };
+	let prevDataDir: string | undefined;
+
+	beforeEach(() => {
+		env = setupTestEnvironment("pi-lens-changes-5984-tail-");
+		prevDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		cwd = makeProject(env);
+		const make = (name: string) => {
+			createTempFile(env.tmpDir, `project/${name}`, "x\n");
+			return path.join(cwd, name);
+		};
+		// A multi-byte name before the fold point: the step is over bytes.
+		files = { a: make("é-ü.ts"), b: make("b.ts"), c: make("c.ts") };
+		resetSequenceFoldCountForTests();
+	});
+
+	afterEach(() => {
+		env.cleanup();
+		if (prevDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+		else process.env.PILENS_DATA_DIR = prevDataDir;
+	});
+
+	const key = (file: string) => normalizeMapKey(path.resolve(file));
+	const line = (value: Record<string, unknown>) => `${JSON.stringify(value)}\n`;
+	const writeLog = (content: string) => {
+		const logPath = getProjectChangeLogPath(cwd);
+		fs.mkdirSync(path.dirname(logPath), { recursive: true });
+		fs.writeFileSync(logPath, content);
+	};
+	/** Three rows, folded by the base: S = 3, N = 3. */
+	const head = () =>
+		line(row(1, files.a, 1)) +
+		line(row(2, files.b, 1)) +
+		line(row(3, files.a, 2));
+	const base = (
+		logEntries: number | undefined = 3,
+		sinceSeq = 3,
+	): ProjectSequenceBase => ({
+		projectSeq: sinceSeq,
+		fileSeqByPath: [
+			[key(files.a), 2],
+			[key(files.b), 1],
+		] as Array<[string, number]>,
+		sinceSeq,
+		logEntries,
+	});
+
+	/** Reads, and holds the result against the whole-log reader's. */
+	async function read(from: ProjectSequenceBase | undefined) {
+		resetSequenceFoldCountForTests();
+		const run = await counted(() => readLatestProjectSequenceAsync(cwd, from));
+		const folds = getSequenceFoldCountForTests();
+		const whole = readLatestProjectSequence(cwd, from);
+		expect(run.result.projectSeq).toBe(whole.projectSeq);
+		expect(new Map(run.result.fileSeqByPath)).toEqual(
+			new Map(whole.fileSeqByPath),
+		);
+		expect(run.result.logEntries ?? 0).toBe(whole.logEntries);
+		const checked = [files.a, files.b, files.c]
+			.map(key)
+			.filter((file) => run.statted.includes(file));
+		return { ...run, folds, checked, whole };
+	}
+
+	it("missing log: the empty sequence", async () => {
+		const run = await counted(() =>
+			readLatestProjectSequenceAsync(cwd, base()),
+		);
+		expect(run.result.projectSeq).toBe(0);
+		expect(run.result.fileSeqByPath.size).toBe(0);
+	});
+
+	it.each<[string, () => ProjectSequenceBase | undefined]>([
+		["no base", () => undefined],
+		["S = 0", () => base(3, 0)],
+		["N = 0", () => base(0)],
+		["N absent", () => ({ ...base(), logEntries: undefined })],
+	])("%s: reads the whole log", async (_name, from) => {
+		writeLog(head());
+		expect((await read(from())).parsed).toBe(3);
+	});
+
+	it("exactly N lines: parses line N alone, folds nothing, checks no path", async () => {
+		writeLog(head());
+		const run = await read(base());
+		expect([run.parsed, run.folds, run.checked]).toEqual([1, 0, []]);
+		expect(run.result.unlockedThrough).toBe(3);
+	});
+
+	it("line N itself unlocked was folded by the base, which stands", async () => {
+		writeLog(
+			line(row(1, files.a, 1)) +
+				line(row(2, files.b, 1)) +
+				line(row(3, files.a, 2, { unlocked: true })),
+		);
+		const run = await read(base());
+		expect([run.parsed, run.folds]).toEqual([1, 0]);
+	});
+
+	it("a whole read on a legacy base checks the base paths too", async () => {
+		writeLog(head());
+		fs.rmSync(files.b);
+		const result = await readLatestProjectSequenceAsync(cwd, base(0));
+		expect([...result.fileSeqByPath.keys()]).toEqual([key(files.a)]);
+	});
+
+	it("locked rows after N: base plus tail, own rows at or below S add nothing", async () => {
+		writeLog(head() + line(row(4, files.c, 1)));
+		const run = await read(base());
+		expect([run.parsed, run.folds, run.checked]).toEqual([
+			2,
+			1,
+			[key(files.c)],
+		]);
+		expect(run.result.logEntries).toBe(4);
+		// The same lines with a base that already holds row 4 (an own bump).
+		const own = await read(base(3, 4));
+		expect([own.parsed, own.folds, own.checked]).toEqual([2, 0, []]);
+	});
+
+	// `folds` is every row of the log: the base is not used.
+	it.each<[string, () => string, number]>([
+		[
+			"an unlocked row in the tail",
+			() => head() + line(row(3, files.c, 1, { unlocked: true })),
+			4,
+		],
+		["fewer than N lines", () => line(row(1, files.a, 1)), 1],
+		[
+			"a replaced log whose seqs stop below S",
+			() => line(row(1, files.c, 1)).repeat(4),
+			4,
+		],
+		[
+			"line N does not parse and the tail does not reach S",
+			() => `${line(row(1, files.c, 1)).repeat(2)}not json\n`,
+			2,
+		],
+	])("%s: replays the whole log", async (_name, content, rows) => {
+		writeLog(content());
+		const run = await read(base());
+		expect(run.folds).toBe(rows);
+		expect(run.result.unlockedThrough).toBe(run.whole.unlockedThrough);
+		expect(run.checked.length).toBeGreaterThan(0);
+	});
+
+	it("line N does not parse and the tail reaches S: the base stands", async () => {
+		writeLog(
+			`${line(row(1, files.a, 1))}${line(row(2, files.b, 1))}not json\n${line(row(4, files.c, 1))}`,
+		);
+		const run = await read(base());
+		expect([run.parsed, run.folds, run.checked]).toEqual([
+			1,
+			1,
+			[key(files.c)],
+		]);
+	});
+
+	it("a last line with no newline is folded and not counted", async () => {
+		writeLog(head() + JSON.stringify(row(4, files.c, 1)));
+		const run = await read(base());
+		expect(run.folds).toBe(1);
+		expect(run.result.logEntries).toBe(3);
+		let max = -1;
+		appendProjectChangeAllocated(cwd, (logMaxSeq) => {
+			max = logMaxSeq;
+			return row(logMaxSeq + 1, files.c, 2);
+		});
+		// The cursor stopped before the unterminated line and read it again.
+		expect(max).toBe(4);
+	});
+
+	it("a half-written row is left for the cursor to read whole", async () => {
+		const written = JSON.stringify(row(9, files.c, 1));
+		writeLog(head() + written.slice(0, 20));
+		await readLatestProjectSequenceAsync(cwd, base());
+		fs.appendFileSync(
+			getProjectChangeLogPath(cwd),
+			written.slice(20).concat("\n"),
+		);
+		let max = -1;
+		appendProjectChangeAllocated(cwd, (logMaxSeq) => {
+			max = logMaxSeq;
+			return row(logMaxSeq + 1, files.c, 2);
+		});
+		expect(max).toBe(9);
+	});
+
+	it("a bad line in the tail is skipped and counted", async () => {
+		writeLog(`${head()}not json\n\n${line(row(4, files.c, 1))}`);
+		const run = await read(base());
+		expect(run.folds).toBe(1);
+		expect(run.result.logEntries).toBe(6);
+	});
+
+	it("a floor row in the tail raises the project seq and folds no path", async () => {
+		writeLog(head() + line(row(50, files.c, 9, { floorRow: true })));
+		const run = await read(base());
+		expect([run.result.projectSeq, run.folds]).toEqual([50, 0]);
+		expect(run.result.fileSeqByPath.has(key(files.c))).toBe(false);
+	});
+
+	it("retires a gone path the tail folded", async () => {
+		writeLog(head() + line(row(4, path.join(cwd, "gone.ts"), 1)));
+		const result = await readLatestProjectSequenceAsync(cwd, base());
+		expect([...result.fileSeqByPath.keys()]).toEqual([
+			key(files.a),
+			key(files.b),
+		]);
+	});
+
+	it("a body and meta saved together stay fresh on the next tail read", async () => {
+		const runtime = new RuntimeCoordinator();
+		writeLog(head());
+		const first = await readLatestProjectSequenceAsync(cwd);
+		runtime.seedProjectSequence(
+			first.projectSeq,
+			first.fileSeqByPath,
+			first.logEntries,
+		);
+		runtime.recordProjectMutation({
+			filePath: files.c,
+			source: "agent-edit",
+			cwd,
+		});
+		saveRuntimeProjectSnapshot({ cwd, runtime });
+		await waitForProjectSnapshotPersistsForTests();
+		const meta = readProjectSnapshotMeta(cwd)!;
+		const next = await counted(() =>
+			readLatestProjectSequenceAsync(cwd, {
+				projectSeq: meta.sequenceIndex!.projectSeq,
+				fileSeqByPath: meta.sequenceIndex!.fileSeqByPath,
+				sinceSeq: meta.seq,
+				logEntries: meta.logEntries,
+			}),
+		);
+		expect(next.parsed).toBe(2);
+		expect(
+			isProjectSnapshotFresh(
+				loadProjectSnapshot(cwd),
+				next.result.projectSeq,
+				next.result.unlockedThrough,
+			),
+		).toBe(true);
+	});
+
+	// The two orders that refuted a stop row found by seq: B's lock wait runs
+	// out, so it appends `unlocked` between A's max read and A's append.
+	it.each([
+		["one own edit", 1],
+		["two own edits", 2],
+	])(
+		"another writer's unlocked row under A's lock, %s",
+		async (_name, edits) => {
+			const runtime = new RuntimeCoordinator();
+			for (let i = 0; i < 6; i++) {
+				runtime.recordProjectMutation({
+					filePath: files.a,
+					source: "agent-edit",
+					cwd,
+				});
+			}
+			const start = await readLatestProjectSequenceAsync(cwd);
+			runtime.seedProjectSequence(
+				start.projectSeq,
+				start.fileSeqByPath,
+				start.logEntries,
+			);
+			const bump = runtime.bumpFileSeq.bind(runtime);
+			runtime.bumpFileSeq = (...args) => {
+				const own = bump(...args);
+				runtime.bumpFileSeq = bump;
+				appendProjectChangeAllocated(cwd, (max) => row(max + 1, files.c, 1));
+				return own;
+			};
+			for (let i = 0; i < edits; i++) {
+				runtime.recordProjectMutation({
+					filePath: files.a,
+					source: "agent-edit",
+					cwd,
+				});
+			}
+			expect(readProjectChanges(cwd)[6]).toMatchObject({
+				seq: 7,
+				unlocked: true,
+			});
+			saveRuntimeProjectSnapshot({ cwd, runtime });
+			await waitForProjectSnapshotPersistsForTests();
+			const meta = readProjectSnapshotMeta(cwd)!;
+			expect([meta.seq, meta.logEntries]).toEqual([6 + edits, 6]);
+			const run = await read({
+				projectSeq: meta.sequenceIndex!.projectSeq,
+				fileSeqByPath: meta.sequenceIndex!.fileSeqByPath,
+				sinceSeq: meta.seq,
+				logEntries: meta.logEntries,
+			});
+			expect(run.result.fileSeqByPath.get(key(files.c))).toBe(1);
+			expect(run.result.unlockedThrough).toBe(7);
+		},
+	);
+
+	it("equals the whole-log read over generated logs, old and new logEntries", async () => {
+		const kinds = fc.constantFrom(
+			"locked",
+			"locked",
+			"locked",
+			"unlocked",
+			"bad",
+			"blank",
+			"floor",
+		);
+		await fc.assert(
+			fc.asyncProperty(
+				fc.array(fc.tuple(kinds, fc.nat(2)), { maxLength: 14 }),
+				fc.nat(14),
+				fc.boolean(),
+				fc.boolean(),
+				async (specs, cut, countedRows, unterminated) => {
+					const names = [files.a, files.b, files.c];
+					const fold = new Map<string, number>();
+					const at = Math.min(cut, specs.length);
+					let content = "";
+					let seq = 0;
+					let sinceSeq = 0;
+					let parsedBefore = 0;
+					specs.forEach(([kind, file], index) => {
+						if (kind === "bad") content += "not json\n";
+						else if (kind === "blank") content += "\n";
+						else {
+							// An unlocked writer may take a seq again.
+							if (kind !== "unlocked" || seq === 0) seq++;
+							content += line(
+								row(seq, names[file]!, seq, {
+									...(kind === "unlocked" ? { unlocked: true } : {}),
+									...(kind === "floor" ? { floorRow: true } : {}),
+								}),
+							);
+							if (index >= at) return;
+							parsedBefore++;
+							sinceSeq = Math.max(sinceSeq, seq);
+							if (kind !== "floor") fold.set(key(names[file]!), seq);
+						}
+					});
+					writeLog(unterminated ? content.slice(0, -1) : content);
+					const run = await read({
+						projectSeq: sinceSeq,
+						fileSeqByPath: [...fold],
+						sinceSeq,
+						// A meta written before #5984 counted parsed rows.
+						logEntries: countedRows ? parsedBefore : at,
+					});
+					expect(run.result.unlockedThrough ?? 0).toBeGreaterThanOrEqual(
+						run.whole.unlockedThrough!,
+					);
+				},
+			),
+			{ seed: 5984, numRuns: 300 },
+		);
 	});
 });
