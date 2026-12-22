@@ -47,7 +47,6 @@ import {
 	bounded,
 	combineAbortSignals,
 	untilAborted,
-	withBudget,
 	withDeadline,
 } from "../deadline-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
@@ -494,21 +493,6 @@ function readEnvDiagnosticsWaitMs(): number | undefined {
 	);
 }
 
-/**
- * #707: grace delay before the racing tsserver sync clean-confirm fires on a
- * tier-3 silent primary. Short enough to beat the full push-wait budget by a
- * wide margin (~300ms grace + sync RTT vs ~1000ms budget), long enough to give
- * a genuinely dirty file's push a head start — a push that arrives within the
- * grace costs zero extra requests. Read at call time (not memoized) so tests
- * and users can tune without a rebuild.
- */
-function readTsserverSyncGraceMs(): number {
-	return nonNegativeIntEnv(
-		"PI_LENS_TSSERVER_SYNC_GRACE_MS",
-		300,
-		MAX_TIMER_DELAY_MS,
-	);
-}
 /** Servers named in one no-client `lsp_touch_file` row (#3873 O9). */
 const MAX_TOUCH_CANDIDATES = 8;
 export const DIAGNOSTICS_SEMANTIC_SETTLE_THRESHOLD_MS = nonNegativeIntEnv(
@@ -5026,14 +5010,11 @@ export class LSPService {
 							// answer, a dirty edit read clean and a clean edit read the old
 							// error. So the push no longer wins a race.
 							//
-							// The grace (default 300 ms, PI_LENS_TSSERVER_SYNC_GRACE_MS) only
-							// spaces the request from the didChange now: it ends early once
-							// the primary's wait settles, which clears its timer, so the
-							// timer never holds this closure past the wait (#4907). A
-							// rejected phase rejects the touch, as awaiting it would.
+							// #6175: so the request goes out at once, right behind the
+							// didChange. The push wait runs beside it and decides only if
+							// the sync fails.
 							const primaryClient = primaryEntries[0].client;
 							try {
-								await withBudget(primaryPhase, readTsserverSyncGraceMs());
 								// Bounded by the raced primary's own budget (the touch takes no
 								// longer than it would have waited) and the hook's or the
 								// caller's reply deadline. #6172: when THIS touch spawned the
