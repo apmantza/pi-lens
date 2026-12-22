@@ -331,6 +331,7 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 			}),
 		],
 		["lacks the judged row", () => ({ total_count: 0, check_runs: [] })],
+		["has no count", (runs: CheckRun[]) => ({ check_runs: runs })],
 	])("is pending when the head's check-run list %s", async (_l, listed) => {
 		const result = await verdict({ leg: queued(), listed });
 		expect(result.code).toBe(EXIT_PENDING);

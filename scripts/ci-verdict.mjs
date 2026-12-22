@@ -1208,7 +1208,7 @@ function noUnansweredRed(repository, job, ghExec, timeoutMs) {
 		),
 	);
 	if (
-		listed.total_count > listed.check_runs.length ||
+		listed.total_count !== listed.check_runs.length ||
 		!listed.check_runs.some((run) => run.id === job.id)
 	)
 		return false;
