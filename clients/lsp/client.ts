@@ -520,7 +520,7 @@ export interface LSPClientInfo {
 	sessionCwd?: string;
 	connection: MessageConnection;
 	/** The `initializationOptions` this server started with (#6495). */
-	initialization?: Record<string, unknown>;
+	initialization?: Record<string, unknown> | undefined;
 	/** Check if the connection is still alive */
 	isAlive: () => boolean;
 	/** True if the server process has exited or been killed */
