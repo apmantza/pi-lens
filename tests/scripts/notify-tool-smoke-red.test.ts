@@ -394,10 +394,11 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 				"fmt.log",
 				"10 passed · 0 failed · 0 setup-failed · 0 skipped (tool/config unavailable)\n",
 			),
+			// These two steps print no summary line.
 			EVALUATED_FLOOR_OUTCOME: "success",
-			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", CLEAN),
+			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
 			SAVE_VERDICT_OUTCOME: "success",
-			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", CLEAN),
+			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
 			LSP_BUDGETS_OUTCOME: "success",
 			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", CLEAN),
 			RESOLUTION_LAYER_OUTCOME: "success",
