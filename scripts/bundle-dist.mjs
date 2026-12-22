@@ -26,7 +26,12 @@
  * inlines those deps so the extension imports nothing by bare specifier at load
  * time. Runs after `tsc` (build:dist) has produced `dist/`.
  *
- * KEPT EXTERNAL (not inlined)
+ * THE COMMANDS HAVE NO HOST (#6480)
+ *   The split entries (bins, workers, installer probe) run as Node processes or
+ *   worker threads of their own, so their bundle inlines the host packages it
+ *   reaches. The extension core does not: it takes them from pi (#335).
+ *
+ * KEPT EXTERNAL (not inlined, from the core)
  *   The list lives in ./lib/host-provided-deps.mjs, which is also what
  *   package.json's dependency shape and tests/packaging.test.ts are pinned to
  *   (#1926). Two reasons a package is external:
@@ -85,7 +90,10 @@ import {
 	createIsolatedExecPrefix,
 	readLockedToolVersion,
 } from "./lib/exec-isolation.mjs";
-import { BUNDLE_EXTERNALS } from "./lib/host-provided-deps.mjs";
+import {
+	BUNDLE_EXTERNALS,
+	HOST_PROVIDED_RUNTIME_PACKAGES,
+} from "./lib/host-provided-deps.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -243,17 +251,34 @@ export function buildEsbuildExecInvocation({
 }
 
 /**
+ * #6480: the split entries run with no pi behind them, so nothing supplies the
+ * host packages they import; the split bundle carries the ones this tree has
+ * installed. A `git:` install has neither (`npm install --omit=dev`), and its
+ * build keeps them external instead of failing on a missing package.
+ *
+ * @param {string} [dir]
+ * @returns {string[]}
+ */
+export function installedHostPackages(dir = root) {
+	return HOST_PROVIDED_RUNTIME_PACKAGES.filter((name) =>
+		existsSync(path.join(dir, "node_modules", name, "package.json")),
+	);
+}
+
+/**
  * #3219: the esbuild invocation for {@link SPLIT_ENTRIES}. Same isolation,
- * externals and require banner as the index bundle; `--splitting` writes the
+ * require banner as the index bundle; the externals are the same less
+ * {@link installedHostPackages}. `--splitting` writes the
  * shared code once as `chunk-<hash>.js`. Output goes to a staging directory
  * because esbuild refuses to overwrite its own inputs (the bins are bundled
  * over their tsc emit).
  *
- * @param {{ runnerCli: string | undefined, execPrefix: string }} args
+ * @param {{ runnerCli: string | undefined, execPrefix: string, inline?: string[] }} args
  */
 export function buildSplitEsbuildExecInvocation({
 	runnerCli: runnerCliPath,
 	execPrefix,
+	inline = installedHostPackages(),
 }) {
 	return buildIsolatedExecInvocation({
 		runnerCli: runnerCliPath,
@@ -270,7 +295,9 @@ export function buildSplitEsbuildExecInvocation({
 			"--format=esm",
 			"--splitting",
 			"--chunk-names=chunk-[hash]",
-			...EXTERNAL.map((name) => `--external:${name}`),
+			...EXTERNAL.filter((name) => !inline.includes(name)).map(
+				(name) => `--external:${name}`,
+			),
 			`--banner:js=${REQUIRE_BANNER}`,
 			`--outdir=${splitOutDir}`,
 		],

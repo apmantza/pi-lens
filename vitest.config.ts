@@ -564,6 +564,8 @@ export const realHarnessInclude = [
 	"tests/real-harness/startup-idle-manager-probes-6358.test.ts",
 	// #6473: the built package in pi's npm layout, under a real pi.
 	"tests/real-harness/npm-layout-6473.test.ts",
+	// #6480: the shipped commands from a packed install, with no pi.
+	"tests/real-harness/npm-commands-6480.test.ts",
 ];
 
 // #1920: files that assert REAL wall-clock elapsed-time budgets (Date.now()

@@ -489,30 +489,6 @@ export function shipVerdict(results, options = {}) {
 }
 
 /**
- * Split `supply-host-provided-deps.mjs --install-args` output into argv
- * entries.
- *
- * NEWLINE-delimited, never whitespace-delimited. A peer range can legitimately
- * contain a space — an OR-form range such as `^0.84.1 || ^0.85.0`, which
- * pi-tui's peer was until #3805 — and the upstream script emits one entry per
- * line for exactly that reason.
- * A `/\s+/` split explodes such a range into three argv entries and hands
- * `npm install` the tokens `||` and `^0.85.0` as package names. This runner
- * shipped that split for one commit; the OR-form range arrived from master in
- * the same merge, which is the "textually clean merge that recombines into a
- * bug" shape.
- *
- * @param {string} stdout
- * @returns {string[]}
- */
-export function parseSupplyArgs(stdout) {
-	return String(stdout ?? "")
-		.split(/\r?\n/)
-		.map((line) => line.trim())
-		.filter(Boolean);
-}
-
-/**
  * Which of the two non-row failures a run hit, if either (#2619 review N3).
  *
  * The distinction is the one round 2 introduced and round 3 mechanises: BLOCKED
@@ -3275,34 +3251,11 @@ async function main() {
 			throw new Error(`unsupported --from: ${opts.from}`);
 		}
 
-		// pi supplies typebox and pi-tui from its own runtime, so nothing vendors
-		// them and the standalone MCP server cannot load without them. This reuses
-		// the repo's own answer to that (#1926) rather than re-listing the
-		// packages here — the list and the ranges stay in one place.
-		const supplyStdout = execFileSync(
-			process.execPath,
-			[
-				path.join(REPO_ROOT, "scripts", "supply-host-provided-deps.mjs"),
-				"--install-args",
-			],
-			{ encoding: "utf8", env },
-		);
-		const supplyArgs = parseSupplyArgs(supplyStdout);
-
-		// ONE install, deliberately: npm reconciles the tree against the fixture's
-		// package.json on every run, so installing the candidate and the
-		// host-provided peers in two `--no-save` passes prunes the first one back
-		// out (observed: "Path does not exist" from `pi install` on a directory
-		// that existed moments earlier).
-		log(
-			`installing ${installSource} into the scratch project ` +
-				`(with host-provided peers ${supplyArgs.join(" ")})`,
-		);
-		npm(
-			["install", "--no-audit", "--no-fund", installSource, ...supplyArgs],
-			projectDir,
-			env,
-		);
+		// The candidate and nothing else: no typebox or pi-tui beside it. No user
+		// has that layout, and supplying them hid an MCP server that did not start
+		// from any npm install (#6480).
+		log("installing " + installSource + " into the scratch project");
+		npm(["install", "--no-audit", "--no-fund", installSource], projectDir, env);
 		installedPkgDir = path.join(projectDir, "node_modules", "pi-lens");
 		if (!fs.existsSync(installedPkgDir)) {
 			throw new Error(`pi-lens is not installed at ${installedPkgDir}`);

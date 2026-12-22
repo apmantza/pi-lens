@@ -64,7 +64,6 @@ import {
 	npm,
 	parseNpmPackJson,
 	parseBaselineRows,
-	parseSupplyArgs,
 	PINNED_ENV_KEYS,
 	pollToTerminal,
 	awaitWarmLog,
@@ -2116,26 +2115,6 @@ describe("release-QA skills-registration verdict (#2619 review N3)", () => {
 	});
 });
 
-describe("release-QA host-provided peer args (#2586 recombination)", () => {
-	// scripts/supply-host-provided-deps.mjs emits ONE ENTRY PER LINE because a
-	// peer range can contain a space — its own header says so, added by #2586's
-	// review. A whitespace split turns the OR-form range into three argv
-	// entries and hands `npm install` the tokens `||` and `^0.85.0` as package
-	// names.
-	it("keeps an OR-form range in one argv entry", () => {
-		expect(
-			parseSupplyArgs(
-				"typebox@^1.0.0\n@earendil-works/pi-tui@^0.84.1 || ^0.85.0\n",
-			),
-		).toEqual(["typebox@^1.0.0", "@earendil-works/pi-tui@^0.84.1 || ^0.85.0"]);
-	});
-
-	it("drops blank lines and trailing whitespace", () => {
-		expect(parseSupplyArgs("  a@1 \n\n b@2\n\n")).toEqual(["a@1", "b@2"]);
-		expect(parseSupplyArgs("")).toEqual([]);
-	});
-});
-
 /**
  * The real CLI out of a throwaway tree, with a fake `npm` first on PATH. One
  * spawn site for the call-site cells below (the ratchets count sites, not cells).
@@ -2186,8 +2165,6 @@ describe("release-QA pack call site (#3887 F1)", () => {
 				"scripts/lib/scratch-home-env.mjs",
 				"scripts/lib/md-matrix.mjs",
 				"scripts/lib/mcp-stdio-client.mjs",
-				"scripts/supply-host-provided-deps.mjs",
-				"scripts/lib/host-provided-deps.mjs",
 				"package.json",
 			]) {
 				fs.copyFileSync(path.join(REPO_ROOT, rel), path.join(root, rel));
@@ -2291,8 +2268,6 @@ describe("release-QA --mode call site (#6239 review F1)", () => {
 				"scripts/lib/scratch-home-env.mjs",
 				"scripts/lib/md-matrix.mjs",
 				"scripts/lib/mcp-stdio-client.mjs",
-				"scripts/supply-host-provided-deps.mjs",
-				"scripts/lib/host-provided-deps.mjs",
 				"package.json",
 			]) {
 				fs.copyFileSync(path.join(REPO_ROOT, rel), path.join(root, rel));
