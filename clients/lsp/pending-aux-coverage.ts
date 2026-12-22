@@ -123,6 +123,12 @@ export interface PendingAuxCoverageEntry {
 	 */
 	readonly markedAtMs: number;
 	/**
+	 * #6369: absolute end of the auxiliary's answer allowance, issued for the
+	 * send that carried this content (`auxiliaryAnswerDeadline`). Absent when no
+	 * send time is known; the settle drain then bounds the wait by its own wall.
+	 */
+	readonly answerDeadlineAtMs?: number;
+	/**
 	 * When the most recent turn-end probe re-armed this pair, if it did.
 	 * The re-arm TTL measures from THIS clock, not from `markedAtMs`: every
 	 * successful empty probe proves the scanner is alive (just slow), so it
@@ -317,10 +323,15 @@ export function markPendingAuxiliaryCoverage(
 	backlog?: AuxPublicationBacklog,
 	role?: PendingLateRole,
 	sessionId?: string,
+	answerDeadlineAtMs?: number,
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId, sessionId);
 		const existing = pending.get(key);
+		// A mark with no new send keeps the deadline of the earlier one.
+		const deadlineAtMs = answerDeadlineAtMs ?? existing?.answerDeadlineAtMs;
+		const allowance =
+			deadlineAtMs === undefined ? {} : { answerDeadlineAtMs: deadlineAtMs };
 		if (existing) {
 			// #2027 review: bump the freshness baseline on producer re-mark. A
 			// newer touch means the auxiliary is scanning a NEWER revision;
@@ -335,6 +346,7 @@ export function markPendingAuxiliaryCoverage(
 							filePath,
 							serverId,
 							markedAtMs,
+							...allowance,
 							...((role ?? existing.role)
 								? { role: role ?? existing.role }
 								: {}),
@@ -349,6 +361,7 @@ export function markPendingAuxiliaryCoverage(
 							...(existing.role ? { role: existing.role } : {}),
 							...(existing.sessionId ? { sessionId: existing.sessionId } : {}),
 							markedAtMs: existing.markedAtMs,
+							...allowance,
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
 							...(existing.backlog && { backlog: existing.backlog }),
@@ -363,6 +376,7 @@ export function markPendingAuxiliaryCoverage(
 						filePath,
 						serverId,
 						markedAtMs,
+						...allowance,
 						...(role ? { role } : {}),
 						...(sessionId ? { sessionId } : {}),
 						...(backlog && { backlog }),
@@ -391,7 +405,7 @@ export function rearmPendingAuxiliaryCoverage(
 	pair: PendingAuxCoverageEntry,
 	rearmedAtMs: number = Date.now(),
 ): boolean {
-	return rearmEntry(pair, rearmedAtMs, pair.deliveredAnswerAtMs);
+	return rearmEntry(pair, rearmedAtMs, pair.deliveredAnswerAtMs, undefined);
 }
 
 /**
@@ -407,6 +421,7 @@ function rearmEntry(
 	pair: PendingAuxCoverageEntry,
 	rearmedAtMs: number,
 	deliveredAnswerAtMs: number | undefined,
+	resentDeadlineAtMs: number | undefined,
 ): boolean {
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	const existing = pending.get(key);
@@ -414,6 +429,11 @@ function rearmEntry(
 	storeEntry(key, {
 		...pair,
 		lastRearmedAtMs: rearmedAtMs,
+		// A primary pair never carries an allowance, whatever was re-sent.
+		...(resentDeadlineAtMs !== undefined &&
+			pair.role !== "primary" && {
+				answerDeadlineAtMs: resentDeadlineAtMs,
+			}),
 		rearmCount: (pair.rearmCount ?? 0) + 1,
 		...(deliveredAnswerAtMs !== undefined && { deliveredAnswerAtMs }),
 	});
@@ -618,6 +638,8 @@ export function settleDrainedPendingPair(
 		guard?: ((write: () => boolean) => boolean | undefined) | undefined;
 		/** The publication time of the blocker answer this drain delivered. */
 		deliveredBlockerAtMs?: number | undefined;
+		/** #6369: a recovery send issued this allowance; it replaces the pair's. */
+		resentDeadlineAtMs?: number | undefined;
 		nowMs?: number | undefined;
 	},
 ): DrainedPairSettlement {
@@ -636,6 +658,7 @@ export function settleDrainedPendingPair(
 			pair,
 			nowMs,
 			scope.deliveredBlockerAtMs ?? pair.deliveredAnswerAtMs,
+			scope.resentDeadlineAtMs,
 		),
 	);
 	if (landed === undefined) return "stale-scope";
@@ -679,6 +702,7 @@ export function withPendingPairClaimsAtSettle<T>(
 export function releaseClaimedSettledPairs(
 	pairs: readonly PendingAuxCoverageEntry[],
 	nowMs: number = Date.now(),
+	resentDeadlines?: ReadonlyMap<PendingAuxCoverageEntry, number>,
 ): { restored: number; restoredPrimary: number } {
 	let restored = 0;
 	let restoredPrimary = 0;
@@ -695,6 +719,7 @@ export function releaseClaimedSettledPairs(
 		}
 		const settled = settleDrainedPendingPair(pair, {
 			drainSessionId: undefined,
+			resentDeadlineAtMs: resentDeadlines?.get(pair),
 			nowMs,
 		});
 		if (settled === "rearmed" || settled === "kept" || settled === "restored") {

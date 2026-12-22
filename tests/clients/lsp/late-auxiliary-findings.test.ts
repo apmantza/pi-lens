@@ -237,6 +237,47 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 		}
 	});
 
+	// #6369: a turn-end recovery is a new send; without its own allowance the
+	// settle drain would treat the re-sent content as already given up on.
+	it("re-arms a recovered pair with the recovery send's allowance", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-resent-allowance-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "resent-allowance" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "late.ts");
+			registerEdit(env, "resent-allowance", cacheManager, file);
+			const startedAt = Date.now();
+			markPendingAuxiliaryCoverage(
+				file,
+				["opengrep"],
+				startedAt - 2000,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				startedAt - 1000,
+			);
+			recoverUnattributedAnswer.mockResolvedValue(true);
+			readCachedDiagnosticsForServers.mockResolvedValueOnce(
+				new Map([
+					[
+						"opengrep",
+						{ diags: [], answerRecoveryOwed: true, unattributed: true },
+					],
+				]),
+			);
+			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
+			expect(
+				drainPendingAuxiliaryCoverage()[0]?.answerDeadlineAtMs,
+			).toBeGreaterThanOrEqual(startedAt + 3000);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("delivers findings an auxiliary published after its grace window expired", async () => {
 		const env = setupTestEnvironment("pi-lens-late-aux-deliver-") as any;
 		try {

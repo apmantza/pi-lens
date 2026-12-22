@@ -333,6 +333,10 @@
       "execFile:getconf via tests/clients/language-profile-warmup.test.ts:41"
     ]
   },
+  "clients/late-answer-drain-real-child.test.ts": {
+    "reason": "#6369: the allowance cases drive a real send through `LSPService.touchFile` to the fake LSP server over stdio, so the send time, the publication and the pending mark are production ones; a client double would set the values the case asserts.",
+    "routes": ["spawn:node via tests/support/fake-lsp-server.ts:69"]
+  },
   "clients/latency-age-not-duration-5379.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/latency-age-not-duration-5379.test.ts:209), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

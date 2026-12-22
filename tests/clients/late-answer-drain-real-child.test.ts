@@ -1,0 +1,252 @@
+// flake-shape: real-process-spawn — a real LSPService.touchFile drives a fake LSP child over stdio, so the send time and pending mark are production ones
+// flake-shape: ungoverned-wait-for — the publication comes from that child process; no fake clock delivers it
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	collectSettledLateAnswers,
+	LATE_AUX_SETTLE_BOUND_MS,
+} from "../../clients/late-answer-drain.js";
+import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
+import {
+	flushLatencyLog,
+	getLatencyLogPath,
+	resetOncePerSessionPhases,
+} from "../../clients/latency-logger.js";
+import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import { LSPService } from "../../clients/lsp/index.js";
+import {
+	drainPendingAuxiliaryCoverage,
+	hasPendingAuxiliaryCoverage,
+	markPendingAuxiliaryCoverage,
+	resetPendingAuxiliaryCoverage,
+} from "../../clients/lsp/pending-aux-coverage.js";
+import {
+	resetWorkspaceDiagnosticsCacheSession,
+	workspaceFileCreatedAtFor,
+} from "../../clients/lsp/workspace-diagnostics-session.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { spawnFakeLspServer } from "../support/fake-lsp-server.js";
+import { installLspService } from "../support/lsp-service-seam.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
+import { setupTestEnvironment } from "./test-utils.js";
+
+beforeEach(() => {
+	vi.stubEnv("PI_LENS_TEST_MODE", "0");
+	resetPendingAuxiliaryCoverage();
+	resetBoundedTelemetry();
+	resetDegradationLedger();
+	resetOncePerSessionPhases();
+});
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllEnvs();
+	resetPendingAuxiliaryCoverage();
+});
+
+function fixture() {
+	const env = setupTestEnvironment("pi-lens-settle-drain");
+	const file = path.join(env.tmpDir, "code.py");
+	fs.writeFileSync(file, "value = 1\n");
+	const past = new Date(Date.now() - 10_000);
+	fs.utimesSync(file, past, past);
+	return {
+		file,
+		cwd: env.tmpDir,
+		sessionId: "settle-test-session",
+		signal: undefined,
+		isCurrent: () => true,
+		runtime: new RuntimeCoordinator(),
+		cacheManager: new CacheManager(false),
+		lensGuardEnabled: false,
+	};
+}
+
+async function gaps() {
+	await flushLatencyLog();
+	const read = readNdjsonRows(getLatencyLogPath());
+	expect(read.skipped).toBe(0);
+	return read.rows.filter(
+		(r) =>
+			r.phase === "lsp_scanner_coverage_gap" &&
+			String((r.metadata as any)?.identity).startsWith("settle:"),
+	);
+}
+
+describe("a real send's auxiliary allowance (#6369)", () => {
+	let service: LSPService | undefined;
+	afterEach(async () => {
+		vi.useRealTimers();
+		await service?.shutdown();
+		_setServersForFileForTests(undefined);
+	});
+
+	/** A real LSPService whose one auxiliary is a wire-controlled child. */
+	async function realAux(
+		name: string,
+		content: string,
+		publishDelayMs: number,
+	) {
+		const base = fixture();
+		const file = path.join(base.cwd, name);
+		fs.writeFileSync(file, content);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(file, past, past);
+		vi.stubEnv("PI_LENS_AUX_GRACE_MS", "100");
+		const server = (id: string, delayMs: number) => ({
+			id,
+			name: id,
+			extensions: [path.extname(name)],
+			idleEviction: "resident" as const,
+			root: async () => base.cwd,
+			spawn: async () => ({
+				process: await spawnFakeLspServer({
+					cwd: base.cwd,
+					env: {
+						...process.env,
+						FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+						FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:0",
+						FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS: String(delayMs),
+					},
+				}),
+				source: "direct" as const,
+			}),
+		});
+		// A with-auxiliary touch needs a primary; it answers at once.
+		_setServersForFileForTests(() => [
+			{ ...server("fake-primary", 0), role: "language" as const },
+			{ ...server("opengrep", publishDelayMs), role: "auxiliary" as const },
+		]);
+		const real = installLspService(new LSPService());
+		service = real;
+		const touch = (body = content) =>
+			real.touchFile(file, body, {
+				clientScope: "with-auxiliary",
+				auxiliaryServerIds: ["opengrep"],
+				collectDiagnostics: true,
+				sessionId: base.sessionId,
+			});
+		await touch();
+		expect(hasPendingAuxiliaryCoverage(file, "opengrep", base.sessionId)).toBe(
+			true,
+		);
+		const published = () =>
+			vi.waitFor(async () => {
+				const cached = await real.readCachedDiagnosticsForServers(
+					file,
+					new Set(["opengrep"]),
+				);
+				expect(cached.get("opengrep")?.publishedAt).toBeDefined();
+			});
+		return { args: { ...base, file }, touch, published, service: real };
+	}
+
+	/** Fake the clock and timers, then move the clock only. */
+	function passTime(ms: number): void {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+		vi.setSystemTime(Date.now() + ms);
+	}
+
+	/** Drain real IO and any poll timer until the settle resolves. */
+	async function runToEnd<T>(run: Promise<T>): Promise<T> {
+		let done = false;
+		void run.then(() => {
+			done = true;
+		});
+		while (!done) {
+			await new Promise((resolve) => setImmediate(resolve));
+			await vi.advanceTimersToNextTimerAsync();
+		}
+		return run;
+	}
+
+	const reasons = async (file: string) =>
+		(await gaps())
+			.filter((row) => row.filePath === file)
+			.map((row) => (row.metadata as any).reason);
+
+	it.each([
+		["code.py", "value = 1\n"],
+		["code.ts", "export const value = 1;\n"],
+	])("does not wait again for a spent allowance (%s)", async (name, body) => {
+		const { args, service } = await realAux(name, body, 120_000);
+		passTime(LATE_AUX_SETTLE_BOUND_MS);
+		const probe = vi.spyOn(service, "readCachedDiagnosticsForServers");
+		expect(await runToEnd(collectSettledLateAnswers(args))).toBeUndefined();
+		// Read once; a renewed clock would poll again.
+		expect(probe).toHaveBeenCalledTimes(1);
+		expect(await reasons(args.file)).toEqual([
+			"late-auxiliary-send-allowance-spent-at-settle",
+		]);
+		expect(
+			hasPendingAuxiliaryCoverage(args.file, "opengrep", args.sessionId),
+		).toBe(true);
+	});
+
+	it("waits only the remaining time and delivers a finding that lands in it", async () => {
+		const { args, published } = await realAux("code.py", "value = 1\n", 600);
+		await published();
+		expect(await collectSettledLateAnswers(args)).toContain(
+			"finding after a multibyte glyph",
+		);
+		expect(await reasons(args.file)).toEqual([]);
+	});
+
+	it("delivers a cached answer after the allowance is spent", async () => {
+		const { args, published } = await realAux("code.py", "value = 1\n", 300);
+		await published();
+		passTime(LATE_AUX_SETTLE_BOUND_MS * 2);
+		expect(await runToEnd(collectSettledLateAnswers(args))).toContain(
+			"finding after a multibyte glyph",
+		);
+		expect(await reasons(args.file)).toEqual([]);
+	});
+
+	it("starts a new allowance for a new send of changed content", async () => {
+		const { args, touch } = await realAux("code.py", "value = 1\n", 120_000);
+		const [first] = drainPendingAuxiliaryCoverage();
+		markPendingAuxiliaryCoverage(
+			args.file,
+			["opengrep"],
+			first!.markedAtMs,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			args.sessionId,
+			Date.now() - 1,
+		);
+		fs.writeFileSync(args.file, "value = 2\n");
+		await touch("value = 2\n");
+		const [second] = drainPendingAuxiliaryCoverage();
+		expect(second!.answerDeadlineAtMs).toBeGreaterThan(
+			first!.answerDeadlineAtMs!,
+		);
+	});
+
+	it("keeps the send's deadline over a touch that sent nothing", async () => {
+		const { touch } = await realAux("code.py", "value = 1\n", 120_000);
+		const [first] = drainPendingAuxiliaryCoverage();
+		// The server's own watcher reports the fixture file as Created, which
+		// voids the debounce (#4320); forget it so this touch sends nothing.
+		await vi.waitFor(() =>
+			expect(
+				workspaceFileCreatedAtFor(
+					() => true,
+					() => true,
+				),
+			).toBeGreaterThan(0),
+		);
+		resetWorkspaceDiagnosticsCacheSession();
+		// Frozen Date holds the touch inside the debounce window, however slow.
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+		await touch();
+		const [second] = drainPendingAuxiliaryCoverage();
+		expect(second!.answerDeadlineAtMs).toBeDefined();
+		expect(second!.answerDeadlineAtMs).toBeLessThanOrEqual(
+			first!.answerDeadlineAtMs!,
+		);
+	});
+});

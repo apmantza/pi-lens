@@ -28,6 +28,10 @@ import * as fs from "node:fs";
 import { bounded, deadlineAfter, sleep } from "./deadline-utils.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { getLSPService } from "./lsp/capabilities.js";
+import {
+	AUX_ANSWER_ALLOWANCE_MS,
+	auxiliaryAnswerDeadline,
+} from "./lsp/wait-policy/index.js";
 import { claimPhaseOncePerSession, logLatency } from "./latency-logger.js";
 import { toDisplayPath } from "./path-utils.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
@@ -158,7 +162,13 @@ export async function recoverLateAnswer(args: {
 				label: "recoverUnattributedAnswer",
 			},
 		);
-		return { recovered: recovered === true, failed: false };
+		return {
+			recovered: recovered === true,
+			failed: false,
+			// #6369: a new send of the content issues a new allowance.
+			answerDeadlineAtMs:
+				recovered === true ? auxiliaryAnswerDeadline(Date.now()) : undefined,
+		};
 	} catch (error) {
 		incrementDegradationCount({
 			kind: "late-auxiliary-recovery-failed",
@@ -173,11 +183,10 @@ export async function recoverLateAnswer(args: {
 }
 
 /**
- * Measured from opengrep lsp_aux_wait_outcome rows (2026-12-20).
- * Raw extraction: tests/fixtures/lsp-ux/late-aux-latency-6369.jsonl.
- * Answered p95 2482 ms, max 2502 ms; 3000 leaves one 250 ms poll plus jitter.
+ * The settle wall: primaries, and auxiliary pairs with no send time. A clocked
+ * auxiliary stops earlier, at its own send's deadline (#6369).
  */
-export const LATE_AUX_SETTLE_BOUND_MS = 3000;
+export const LATE_AUX_SETTLE_BOUND_MS = AUX_ANSWER_ALLOWANCE_MS;
 
 interface SettledLateProbeEntry {
 	diags: LSPDiagnostic[];
@@ -225,6 +234,16 @@ export async function collectSettledLateAnswers(args: {
 		let auxGaps = 0;
 		let primaryGaps = 0;
 		const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
+		// #6369: unanswered pairs whose time ran out leave the polling population.
+		const expired: PendingAuxCoverageEntry[] = [];
+		const resent = new Map<PendingAuxCoverageEntry, number>();
+		// Primaries carry no send deadline (the store refuses one), so they
+		// always resolve to the settle wall.
+		const deadlineFor = (pair: PendingAuxCoverageEntry): number =>
+			Math.min(
+				deadline,
+				resent.get(pair) ?? pair.answerDeadlineAtMs ?? deadline,
+			);
 		const processed: Array<{
 			pair: PendingAuxCoverageEntry;
 			answer: ReturnType<typeof drainLateAnswer>;
@@ -239,11 +258,15 @@ export async function collectSettledLateAnswers(args: {
 				// #6430 F3: a kept pair already delivered its blocker and owes no
 				// coverage; it is never reported as a missing-answer gap.
 				if (isPrimaryPair && pair.deliveredAnswerAtMs !== undefined) continue;
+				const allowanceSpent =
+					deadlineFor(pair) < deadline && Date.now() >= deadlineFor(pair);
 				const reason = isPrimaryPair
 					? "late-primary-answer-never-published-at-settle-bound"
 					: lastUnattributed.get(pair)
 						? "late-auxiliary-unattributed-publication-at-settle-bound"
-						: "late-auxiliary-no-current-answer-at-settle-bound";
+						: allowanceSpent
+							? "late-auxiliary-send-allowance-spent-at-settle"
+							: "late-auxiliary-no-current-answer-at-settle-bound";
 				if (isPrimaryPair) primaryGaps += 1;
 				else auxGaps += 1;
 				emitBounded(
@@ -269,7 +292,7 @@ export async function collectSettledLateAnswers(args: {
 		const stoppedForDelivery = (
 			inHand: readonly PendingAuxCoverageEntry[],
 		): undefined => {
-			const restored = releaseClaimedSettledPairs(inHand);
+			const restored = releaseClaimedSettledPairs(inHand, Date.now(), resent);
 			if (
 				claimPhaseOncePerSession(
 					"late_auxiliary_settle:delivery-disabled",
@@ -295,10 +318,11 @@ export async function collectSettledLateAnswers(args: {
 			unanswered: readonly PendingAuxCoverageEntry[],
 		): undefined => {
 			emitCoverageGaps(unanswered);
-			releaseClaimedSettledPairs([
-				...processed.map((item) => item.pair),
-				...unanswered,
-			]);
+			releaseClaimedSettledPairs(
+				[...processed.map((item) => item.pair), ...unanswered],
+				Date.now(),
+				resent,
+			);
 			return undefined;
 		};
 		const service = getLSPService();
@@ -306,6 +330,7 @@ export async function collectSettledLateAnswers(args: {
 			if (!deliveryEnabled())
 				return stoppedForDelivery([
 					...processed.map((item) => item.pair),
+					...expired,
 					...waiting,
 				]);
 			const next: PendingAuxCoverageEntry[] = [];
@@ -313,6 +338,7 @@ export async function collectSettledLateAnswers(args: {
 			for (const [index, pair] of waiting.entries()) {
 				const inHand = (rest: readonly PendingAuxCoverageEntry[]) => [
 					...processed.map((item) => item.pair),
+					...expired,
 					...rest,
 				];
 				if (!deliveryEnabled())
@@ -347,7 +373,11 @@ export async function collectSettledLateAnswers(args: {
 				const entry = probe?.get(pair.serverId);
 				lastUnattributed.set(pair, entry?.unattributed === true);
 				if (args.signal?.aborted)
-					return stoppedForAbort([...next, ...waiting.slice(index)]);
+					return stoppedForAbort([
+						...expired,
+						...next,
+						...waiting.slice(index),
+					]);
 				const readContent = (): string | undefined => {
 					try {
 						return fs.readFileSync(pair.filePath, "utf-8");
@@ -370,7 +400,7 @@ export async function collectSettledLateAnswers(args: {
 					const readStamp = performance.now();
 					const latest = readContent();
 					if (latest !== undefined) {
-						await recoverLateAnswer({
+						const recovery = await recoverLateAnswer({
 							service,
 							filePath: pair.filePath,
 							serverId: pair.serverId,
@@ -380,6 +410,8 @@ export async function collectSettledLateAnswers(args: {
 							signal: args.signal,
 							hook: "agent_before_settle",
 						});
+						if (recovery.answerDeadlineAtMs !== undefined)
+							resent.set(pair, recovery.answerDeadlineAtMs);
 					}
 					if (!deliveryEnabled())
 						return stoppedForDelivery(
@@ -387,7 +419,11 @@ export async function collectSettledLateAnswers(args: {
 						);
 					if (!args.isCurrent()) return undefined;
 					if (args.signal?.aborted)
-						return stoppedForAbort([...next, ...waiting.slice(index)]);
+						return stoppedForAbort([
+							...expired,
+							...next,
+							...waiting.slice(index),
+						]);
 					next.push(pair);
 					continue;
 				}
@@ -495,32 +531,44 @@ export async function collectSettledLateAnswers(args: {
 					}
 				}
 			}
-			waiting = next;
+			const now = Date.now();
+			const unexpired: PendingAuxCoverageEntry[] = [];
+			for (const pair of next)
+				(now >= deadlineFor(pair) ? expired : unexpired).push(pair);
+			waiting = unexpired;
 			if (!deliveryEnabled())
 				return stoppedForDelivery([
 					...processed.map((item) => item.pair),
+					...expired,
 					...waiting,
 				]);
-			if (waiting.length === 0 || Date.now() >= deadline) break;
+			if (waiting.length === 0 || now >= deadline) break;
 			const slept = await sleep(
-				Math.min(250, deadline - Date.now()),
+				Math.min(250, ...waiting.map((pair) => deadlineFor(pair) - now)),
 				args.signal,
 			);
 			// none: cancellation of the poll is the normal aborted-run transition.
 			if (!slept) {
 				if (!args.isCurrent()) return undefined;
-				return stoppedForAbort(waiting);
+				return stoppedForAbort([...expired, ...waiting]);
 			}
 		}
+		// A newer mark over an expired auxiliary owns the coverage from here.
+		const unanswered = [
+			...expired.filter(
+				(pair) => pair.role === "primary" || isStoredPendingAuxiliaryPair(pair),
+			),
+			...waiting,
+		];
 		if (!deliveryEnabled())
 			return stoppedForDelivery([
 				...processed.map((item) => item.pair),
-				...waiting,
+				...unanswered,
 			]);
 		if (!args.isCurrent()) return undefined;
-		if (args.signal?.aborted) return stoppedForAbort(waiting);
-		emitCoverageGaps(waiting);
-		const restored = releaseClaimedSettledPairs(waiting);
+		if (args.signal?.aborted) return stoppedForAbort(unanswered);
+		emitCoverageGaps(unanswered);
+		const restored = releaseClaimedSettledPairs(unanswered, Date.now(), resent);
 		for (const item of processed) {
 			const { pair, answer, publishedAt, isPrimary } = item;
 			if (!isPrimary) {
@@ -553,10 +601,10 @@ export async function collectSettledLateAnswers(args: {
 		});
 		if (parts.length === 0) return undefined;
 		let text = parts.join("\n\n");
-		if (waiting.length > 0) {
-			const servers = [...new Set(waiting.map((pair) => pair.serverId))].join(
-				", ",
-			);
+		if (unanswered.length > 0) {
+			const servers = [
+				...new Set(unanswered.map((pair) => pair.serverId)),
+			].join(", ");
 			text += `\n\nAuxiliary coverage remains incomplete: ${servers}. No current answer arrived before the final wait ended.`;
 		}
 		return text;
