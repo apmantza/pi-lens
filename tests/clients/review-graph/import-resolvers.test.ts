@@ -9,7 +9,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { resolveImportToFiles } from "../../../clients/review-graph/import-resolvers.js";
+import {
+	resolveImportToFiles,
+	resolvePackageImports,
+} from "../../../clients/review-graph/import-resolvers.js";
+import { clearTsconfigPathsCache } from "../../../clients/review-graph/tsconfig-paths.js";
 import { clearModuleGraphCache } from "../../../clients/review-graph/workspace-modules.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
@@ -17,11 +21,15 @@ let root: string;
 let cleanup: () => void;
 
 beforeEach(() => {
+	clearTsconfigPathsCache();
 	const env = setupTestEnvironment("pi-lens-import-resolve-");
 	root = env.tmpDir;
 	cleanup = env.cleanup;
 });
-afterEach(() => cleanup());
+afterEach(() => {
+	clearTsconfigPathsCache();
+	cleanup();
+});
 
 function write(rel: string, content = "x\n"): string {
 	const full = path.join(root, rel);
@@ -349,6 +357,31 @@ describe("jsts resolver — package.json subpath imports (#6444)", () => {
 		expect(resolveRel("jsts", "b.ts", "#a.ts")).toEqual(["a.ts"]);
 	});
 
+	it("resolves a bare package target through the workspace package resolver", () => {
+		clearModuleGraphCache();
+		try {
+			write(
+				"package.json",
+				JSON.stringify({
+					workspaces: ["packages/*"],
+					imports: { "#dep": "@scope/b" },
+				}),
+			);
+			write(
+				"packages/b/package.json",
+				JSON.stringify({ name: "@scope/b", main: "src/index.ts" }),
+			);
+			write("packages/b/src/index.ts");
+			write("src/b.ts");
+
+			expect(resolveRel("jsts", "src/b.ts", "#dep")).toEqual([
+				"packages/b/src/index.ts",
+			]);
+		} finally {
+			clearModuleGraphCache();
+		}
+	});
+
 	it("roots a package import at the package scope, not the importing file's directory", () => {
 		write("src/package.json", JSON.stringify({ imports: { "#*": "./lib/*" } }));
 		write("src/lib/a.ts");
@@ -387,6 +420,10 @@ describe("jsts resolver — package.json subpath imports (#6444)", () => {
 					"#cjs": {
 						require: "./cjs.cts",
 					},
+					"#types": {
+						types: "./types.ts",
+						default: "./default.ts",
+					},
 				},
 			}),
 		);
@@ -395,10 +432,12 @@ describe("jsts resolver — package.json subpath imports (#6444)", () => {
 		write("fallback.ts");
 		write("default.ts");
 		write("cjs.cts");
+		write("types.ts");
 
 		expect(resolveRel("jsts", "b.ts", "#cond")).toEqual(["esm.ts"]);
 		expect(resolveRel("jsts", "b.ts", "#fallback")).toEqual(["default.ts"]);
 		expect(resolveRel("jsts", "b.ts", "#cjs")).toEqual(["cjs.cts"]);
+		expect(resolveRel("jsts", "b.ts", "#types")).toEqual(["types.ts"]);
 	});
 
 	it("takes an exact mapping before a pattern, the longest pattern, and array fallback", () => {
@@ -441,6 +480,7 @@ describe("jsts resolver — package.json subpath imports (#6444)", () => {
 					"#escape2": "./../outside.ts",
 					"#parent": "./sub/../a.ts",
 					"#dot": "././a.ts",
+					"#": "./a.ts",
 					"#*": "./*",
 				},
 			}),
@@ -455,6 +495,26 @@ describe("jsts resolver — package.json subpath imports (#6444)", () => {
 		expect(resolveRel("jsts", "b.ts", "#../outside.ts")).toEqual([]);
 		expect(resolveRel("jsts", "b.ts", "#")).toEqual([]);
 		expect(resolveRel("jsts", "b.ts", "#/a.ts")).toEqual([]);
+	});
+
+	it("refuses a bare workspace target whose subpath escapes its package", () => {
+		clearModuleGraphCache();
+		try {
+			write(
+				"package.json",
+				JSON.stringify({
+					workspaces: ["packages/*"],
+					imports: { "#bad-bare": "ws/../secret.ts" },
+				}),
+			);
+			write("packages/ws/package.json", JSON.stringify({ name: "ws" }));
+			write("packages/secret.ts");
+			write("b.ts");
+
+			expect(resolveRel("jsts", "b.ts", "#bad-bare")).toEqual([]);
+		} finally {
+			clearModuleGraphCache();
+		}
 	});
 
 	it("refuses a target that leaves the nearest package even within cwd", () => {
@@ -474,5 +534,390 @@ describe("jsts resolver — package.json subpath imports (#6444)", () => {
 		write("a.ts");
 
 		expect(resolveRel("jsts", "nested/b.ts", "#a.ts")).toEqual([]);
+	});
+
+	it("stops the package scope walk at cwd even when an outer manifest maps into cwd", () => {
+		write(
+			"package.json",
+			JSON.stringify({ imports: { "#a": "./proj/src/a.ts" } }),
+		);
+		write("proj/src/a.ts");
+		write("proj/src/b.ts");
+
+		expect(
+			resolveImportToFiles(
+				path.join(root, "proj"),
+				path.join(root, "proj/src/b.ts"),
+				"jsts",
+				"#a",
+			),
+		).toEqual([]);
+	});
+
+	it("stops at a nearer unreadable or non-object imports manifest", () => {
+		write("package.json", JSON.stringify({ imports: { "#a": "./a.ts" } }));
+		write("a.ts");
+		write("malformed/package.json", "{ definitely not json");
+		write("malformed/b.ts");
+		write("nullimports/package.json", JSON.stringify({ imports: null }));
+		write("nullimports/b.ts");
+		write("stringimports/package.json", JSON.stringify({ imports: "bad" }));
+		write("stringimports/b.ts");
+
+		expect(resolveRel("jsts", "malformed/b.ts", "#a")).toEqual([]);
+		expect(resolveRel("jsts", "nullimports/b.ts", "#a")).toEqual([]);
+		expect(resolveRel("jsts", "stringimports/b.ts", "#a")).toEqual([]);
+	});
+
+	it("refuses empty segments and node_modules targets but keeps a valid target", () => {
+		write(
+			"package.json",
+			JSON.stringify({
+				imports: {
+					"#empty-segment": "./src//a.ts",
+					"#node-modules": "./node_modules/dep/a.ts",
+					"#ok": "./src/a.ts",
+				},
+			}),
+		);
+		write("src/a.ts");
+		write("node_modules/dep/a.ts");
+
+		expect(resolveRel("jsts", "b.ts", "#empty-segment")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#node-modules")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#ok")).toEqual(["src/a.ts"]);
+	});
+
+	it("matches pattern suffix and length, exact keys with a star, and the longest key tie-break", () => {
+		write(
+			"package.json",
+			JSON.stringify({
+				imports: {
+					"#lib/*.js": "./src/*.ts",
+					"#a*b": "./src/xy.ts",
+					"#a*xb": "./src/tie-long.ts",
+					"#exact*x": "./src/exact.ts",
+					"#exact-*": "./src/pattern.ts",
+				},
+			}),
+		);
+		write("src/a.ts");
+		write("src/a.css.ts");
+		write("src/xy.ts");
+		write("src/tie-long.ts");
+		write("src/exact.ts");
+		write("src/pattern.ts");
+
+		expect(resolveRel("jsts", "b.ts", "#lib/a.js")).toEqual(["src/a.ts"]);
+		expect(resolveRel("jsts", "b.ts", "#lib/a.css")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#ab")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#exact*x")).toEqual(["src/exact.ts"]);
+		expect(resolveRel("jsts", "b.ts", "#aXxb")).toEqual(["src/tie-long.ts"]);
+	});
+
+	it("bounds cyclic, self-feeding and over-deep aliases without throwing", () => {
+		const imports: Record<string, string> = {
+			"#a": "#b",
+			"#b": "#a",
+			"#self": "#self",
+		};
+		for (let index = 0; index < 40; index += 1) {
+			imports[`#chain${index}`] = `#chain${index + 1}`;
+		}
+		imports["#chain40"] = "./src/a.ts";
+		write("package.json", JSON.stringify({ imports }));
+		write("src/a.ts");
+
+		expect(resolveRel("jsts", "b.ts", "#a")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#self")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#chain0")).toEqual([]);
+	});
+
+	it("bounds a long specifier and survives a deeply nested target map", () => {
+		const deepTarget = `${"[".repeat(20_000)}"./src/a.ts"${"]".repeat(20_000)}`;
+		write(
+			"package.json",
+			`{"imports":{"#*":"./src/a.ts","#deep":${deepTarget}}}`,
+		);
+		write("src/a.ts");
+
+		expect(resolveRel("jsts", "b.ts", `#${"x".repeat(4100)}`)).toEqual([]);
+		expect(() => resolveRel("jsts", "b.ts", "#deep")).not.toThrow();
+		expect(resolveRel("jsts", "b.ts", "#deep")).toEqual([]);
+	});
+
+	it("ignores a non-# specifier even when the imports map declares it", () => {
+		write("package.json", JSON.stringify({ imports: { react: "./src/a.ts" } }));
+		write("src/a.ts");
+		write("b.ts");
+
+		expect(resolveRel("jsts", "b.ts", "react")).toEqual([]);
+		expect(resolvePackageImports(root, "react", root)).toEqual([]);
+	});
+
+	it("decodes percent-encoded targets before segment checks and refuses invalid encodings or traversal", () => {
+		write(
+			"package.json",
+			JSON.stringify({
+				imports: {
+					"#space": "./src/my%20file.ts",
+					"#traversal": "./src/%2e%2e/outside.ts",
+					"#bad": "./src/a%ZZ.ts",
+					"#bad-utf8": "./src/a%FF.ts",
+					"#bad-array": ["./src/a%ZZ.ts", "./src/a.ts"],
+				},
+			}),
+		);
+		write("src/my file.ts");
+		write("src/%2e%2e/outside.ts");
+		write("outside.ts");
+		write("src/a.ts");
+		write("src/a%ZZ.ts");
+		write("src/a\uFFFD.ts");
+		write("b.ts");
+
+		expect(resolveRel("jsts", "b.ts", "#space")).toEqual(["src/my file.ts"]);
+		expect(resolveRel("jsts", "b.ts", "#traversal")).toEqual([]);
+		expect(() => resolveRel("jsts", "b.ts", "#bad")).not.toThrow();
+		expect(resolveRel("jsts", "b.ts", "#bad")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#bad-utf8")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#bad-array")).toEqual(["src/a.ts"]);
+	});
+
+	it("skips null array entries, continues past invalid array entries, and stops on empty arrays", () => {
+		write(
+			"package.json",
+			JSON.stringify({
+				imports: {
+					"#null": [null, "./src/a.ts"],
+					"#invalid-array": ["../outside.ts", "./src/a.ts"],
+					"#empty": { import: [], default: "./src/a.ts" },
+					"#empty-array-inside": [[], "./src/a.ts"],
+					"#number": { import: 123, default: "./src/a.ts" },
+				},
+			}),
+		);
+		write("src/a.ts");
+		write("b.ts");
+
+		expect(resolveRel("jsts", "b.ts", "#null")).toEqual(["src/a.ts"]);
+		expect(resolveRel("jsts", "b.ts", "#invalid-array")).toEqual(["src/a.ts"]);
+		expect(resolveRel("jsts", "b.ts", "#empty")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#empty-array-inside")).toEqual([
+			"src/a.ts",
+		]);
+		expect(resolveRel("jsts", "b.ts", "#number")).toEqual([]);
+	});
+
+	it("keeps a target outside outDir unmapped", () => {
+		write(
+			"tsconfig.json",
+			JSON.stringify({ compilerOptions: { rootDir: ".", outDir: "dist" } }),
+		);
+		write(
+			"package.json",
+			JSON.stringify({ imports: { "#plain": "./src/a.ts" } }),
+		);
+		write("src/a.ts");
+		write("b.ts");
+
+		expect(resolveRel("jsts", "b.ts", "#plain")).toEqual(["src/a.ts"]);
+	});
+
+	it("ignores a malformed customConditions value", () => {
+		write(
+			"tsconfig.json",
+			JSON.stringify({
+				compilerOptions: { customConditions: { "my-condition": true } },
+			}),
+		);
+		write(
+			"package.json",
+			JSON.stringify({
+				imports: {
+					"#c": {
+						"my-condition": "./src/custom.ts",
+						default: "./src/def.ts",
+					},
+				},
+			}),
+		);
+		write("src/custom.ts");
+		write("src/def.ts");
+		write("b.ts");
+
+		expect(resolveRel("jsts", "b.ts", "#c")).toEqual(["src/def.ts"]);
+	});
+
+	it("inherits customConditions, rootDir and outDir from an extended tsconfig", () => {
+		write(
+			"tsconfig.base.json",
+			JSON.stringify({
+				compilerOptions: {
+					customConditions: ["my-condition"],
+					rootDir: "src",
+					outDir: "dist",
+				},
+			}),
+		);
+		write("tsconfig.json", JSON.stringify({ extends: "./tsconfig.base" }));
+		write(
+			"package.json",
+			JSON.stringify({
+				imports: {
+					"#c": {
+						"my-condition": "./dist/a.js",
+						default: "./src/fallback.ts",
+					},
+				},
+			}),
+		);
+		write("src/a.ts");
+		write("src/fallback.ts");
+		write("b.ts");
+
+		expect(resolveRel("jsts", "b.ts", "#c")).toEqual(["src/a.ts"]);
+	});
+});
+
+describe("jsts resolver — package.json imports oracle (#6444)", () => {
+	const rows = [
+		{
+			name: "bare-package target",
+			packageJson: {
+				type: "module",
+				imports: { "#dep": { node: "some-lib", default: "./src/local.ts" } },
+			},
+			files: ["src/local.ts"],
+			spec: "#dep",
+			expected: [] as string[],
+		},
+		{
+			name: "workspace alias",
+			packageJson: {
+				workspaces: ["packages/*"],
+				imports: { "#dep": "@scope/b" },
+			},
+			files: ["packages/b/package.json", "packages/b/src/index.ts"],
+			fileContents: {
+				"packages/b/package.json": JSON.stringify({
+					name: "@scope/b",
+					main: "src/index.ts",
+				}),
+			},
+			spec: "#dep",
+			expected: ["packages/b/src/index.ts"],
+		},
+		{
+			name: "#/ map",
+			packageJson: { imports: { "#/*": "./src/*" } },
+			files: ["src/a.ts"],
+			spec: "#/a.ts",
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "types condition",
+			packageJson: {
+				imports: {
+					"#t": {
+						types: "./src/types.ts",
+						import: "./src/esm.ts",
+						default: "./src/def.ts",
+					},
+				},
+			},
+			files: ["src/types.ts", "src/esm.ts", "src/def.ts"],
+			spec: "#t",
+			expected: ["src/types.ts"],
+		},
+		{
+			name: "customConditions",
+			packageJson: {
+				imports: {
+					"#c": {
+						"my-condition": "./src/custom.ts",
+						default: "./src/def.ts",
+					},
+				},
+			},
+			tsconfig: { compilerOptions: { customConditions: ["my-condition"] } },
+			files: ["src/custom.ts", "src/def.ts"],
+			spec: "#c",
+			expected: ["src/custom.ts"],
+		},
+		{
+			name: "outDir->rootDir",
+			packageJson: { imports: { "#out": "./dist/a.js" } },
+			tsconfig: {
+				compilerOptions: { rootDir: "src", outDir: "dist" },
+			},
+			files: ["src/a.ts"],
+			spec: "#out",
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "self-feeding alias",
+			packageJson: { imports: { "#*": "#src/*" } },
+			files: ["src/a.ts"],
+			spec: "#a",
+			expected: [] as string[],
+		},
+		{
+			name: "null entry",
+			packageJson: { imports: { "#n": [null, "./src/a.ts"] } },
+			files: ["src/a.ts"],
+			spec: "#n",
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "empty array",
+			packageJson: {
+				imports: { "#e": { import: [], default: "./src/default.ts" } },
+			},
+			files: ["src/default.ts"],
+			spec: "#e",
+			expected: [] as string[],
+		},
+		{
+			name: "invalid ../ target",
+			packageJson: {
+				imports: {
+					"#bad": {
+						import: "./../outside.ts",
+						default: "./src/default.ts",
+					},
+				},
+			},
+			files: ["src/default.ts", "outside.ts"],
+			spec: "#bad",
+			expected: [] as string[],
+		},
+		{
+			name: "percent-encoded target",
+			packageJson: { imports: { "#p": "./src/my%20file.ts" } },
+			files: ["src/my file.ts"],
+			spec: "#p",
+			expected: ["src/my file.ts"],
+		},
+	];
+
+	beforeEach(() => clearModuleGraphCache());
+	afterEach(() => clearModuleGraphCache());
+
+	it.each(rows)("resolves $name as measured by tsc/Node", (row) => {
+		write("package.json", JSON.stringify(row.packageJson));
+		if ("tsconfig" in row && row.tsconfig) {
+			write("tsconfig.json", JSON.stringify(row.tsconfig));
+		}
+		const fileContents =
+			"fileContents" in row
+				? (row.fileContents as Record<string, string>)
+				: undefined;
+		for (const rel of row.files) {
+			write(rel, fileContents?.[rel] ?? "export const value = 1;\n");
+		}
+		write("src/b.ts");
+
+		expect(resolveRel("jsts", "src/b.ts", row.spec)).toEqual(row.expected);
 	});
 });
