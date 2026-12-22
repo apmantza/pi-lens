@@ -62,6 +62,7 @@ import {
 	jsTsCandidatePaths,
 	resolveAliasedImport,
 	resolveImportToFiles,
+	resolvePackageImports,
 	resolveProjectReferenceImport,
 	resolveWorkspacePackageImport,
 } from "./import-resolvers.js";
@@ -161,7 +162,10 @@ import {
 // const/type/mod nodes and writes `exported:false` for every non-JS symbol, so
 // serving it under the new extractor would keep those answers for every
 // unchanged file; it is rebuilt instead.
-export const REVIEW_GRAPH_VERSION = "v9";
+// v10 (#6444): package.json `#` subpath imports now resolve to in-project
+// files. A v9 snapshot has no edges for those importers, so serving it after
+// upgrade would keep the reported missing dependent until a full rebuild.
+export const REVIEW_GRAPH_VERSION = "v10";
 const MAIN_KINDS = new Set([
 	"jsts",
 	"python",
@@ -3825,16 +3829,17 @@ function localImportToFile(
 	source: string,
 	ignoredIds?: ReadonlySet<string>,
 ): string | undefined {
+	const importerDir = path.dirname(filePath);
 	if (!source.startsWith(".")) {
-		const aliased = resolveAliasedImport(cwd, source, path.dirname(filePath));
-		const referenced = aliased.length
-			? []
-			: resolveProjectReferenceImport(cwd, source, path.dirname(filePath));
-		const resolved = aliased.length
-			? aliased
-			: referenced.length
-				? referenced
+		let resolved = resolveAliasedImport(cwd, source, importerDir);
+		if (!resolved.length) {
+			resolved = resolveProjectReferenceImport(cwd, source, importerDir);
+		}
+		if (!resolved.length) {
+			resolved = source.startsWith("#")
+				? resolvePackageImports(cwd, source, importerDir)
 				: resolveWorkspacePackageImport(cwd, source);
+		}
 		for (const normalized of resolved) {
 			if (ignoredIds?.has(normalized)) continue;
 			return normalized;

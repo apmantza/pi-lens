@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
+import { getProjectDataDir } from "../../clients/file-utils.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	PROJECT_SNAPSHOT_VERSION,
@@ -19,6 +20,11 @@ import {
 	patchReverseDependencyIndex,
 	writeReverseDependencyIndexToSnapshot,
 } from "../../clients/reverse-deps.js";
+import {
+	clearReviewGraphWorkspaceCache,
+	isReviewGraphMigrationNeeded,
+	REVIEW_GRAPH_VERSION,
+} from "../../clients/review-graph/builder.js";
 import { buildOrUpdateGraph } from "../../clients/review-graph/service.js";
 import type {
 	ReviewGraph,
@@ -512,5 +518,186 @@ describe("reverse dependency index", () => {
 			});
 			expect(index?.imports[bPath]).toEqual([aPath]);
 		});
+	});
+});
+
+describe("reverse dependency index — package.json subpath imports (#6444)", () => {
+	afterEach(() => cleanupTestEnvironmentsDrained("pi-lens-reverse-deps-"));
+
+	it("lists a dependent that imports the changed file through a package.json subpath import", async () => {
+		const env = setupTestEnvironment("pi-lens-reverse-deps-package-imports-");
+		try {
+			createTempFile(
+				env.tmpDir,
+				"package.json",
+				JSON.stringify({ type: "module", imports: { "#*": "./*" } }),
+			);
+			const aPath = createTempFile(env.tmpDir, "a.ts", "export const n = 1;\n");
+			const bPath = createTempFile(
+				env.tmpDir,
+				"b.ts",
+				'import { n } from "#a.ts";\nvoid n;\n',
+			);
+
+			const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			const index = buildReverseDependencyIndexFromGraph({
+				cwd: env.tmpDir,
+				graph,
+			});
+
+			expect(getReverseDepsFromIndex(index, aPath)).toEqual([
+				normalizeMapKey(bPath),
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("rebuilds a persisted v9 graph built before package imports resolution (#6444)", async () => {
+		const env = setupTestEnvironment("pi-lens-reverse-deps-b1-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			createTempFile(
+				env.tmpDir,
+				"package.json",
+				JSON.stringify({ type: "module", imports: { "#*": "./*" } }),
+			);
+			const aPath = createTempFile(env.tmpDir, "a.ts", "export const n = 1;\n");
+			const bPath = createTempFile(
+				env.tmpDir,
+				"b.ts",
+				'import { n } from "#a.ts";\nvoid n;\n',
+			);
+			const normalizedA = normalizeMapKey(aPath);
+			const normalizedB = normalizeMapKey(bPath);
+			const fileSignatures = [normalizedA, normalizedB]
+				.sort((left, right) => left.localeCompare(right))
+				.map((file) => {
+					const stat = fs.statSync(file);
+					return [file, `${stat.size}:${stat.mtimeMs}`] as [string, string];
+				});
+			const signature = fileSignatures
+				.map(([file, entry]) => `${file}:${entry}`)
+				.join("|");
+			const cacheDir = path.join(getProjectDataDir(env.tmpDir), "cache");
+			fs.mkdirSync(cacheDir, { recursive: true });
+			fs.writeFileSync(
+				path.join(cacheDir, "review-graph.json"),
+				JSON.stringify({
+					version: "v9",
+					builtAt: "x",
+					signature,
+					fileSignatures,
+					nodes: [normalizedA, normalizedB].map((file) => [
+						`file:${file}`,
+						{
+							id: `file:${file}`,
+							kind: "file",
+							language: "typescript",
+							filePath: file,
+						},
+					]),
+					edges: [],
+				}),
+			);
+			clearReviewGraphWorkspaceCache();
+			expect(isReviewGraphMigrationNeeded(env.tmpDir)).toBe(true);
+
+			const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+
+			expect(graph.version).toBe(REVIEW_GRAPH_VERSION);
+			expect(
+				graph.edges.some((edge) => {
+					if (edge.kind !== "imports") return false;
+					const from = graph.nodes.get(edge.from)?.filePath;
+					const to = graph.nodes.get(edge.to)?.filePath;
+					return from === normalizedB && to === normalizedA;
+				}),
+			).toBe(true);
+		} finally {
+			clearReviewGraphWorkspaceCache();
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+
+	it("resolves a # specifier through tsconfig paths before the imports map in the warm builder", async () => {
+		const env = setupTestEnvironment("pi-lens-reverse-deps-paths-order-");
+		try {
+			createTempFile(
+				env.tmpDir,
+				"tsconfig.json",
+				JSON.stringify({
+					compilerOptions: { paths: { "#a": ["./lib/a"] } },
+				}),
+			);
+			createTempFile(
+				env.tmpDir,
+				"package.json",
+				JSON.stringify({ type: "module", imports: { "#a": "./src/a.js" } }),
+			);
+			const libPath = createTempFile(
+				env.tmpDir,
+				"lib/a.ts",
+				"export const n = 1;\n",
+			);
+			const srcPath = createTempFile(
+				env.tmpDir,
+				"src/a.ts",
+				"export const n = 2;\n",
+			);
+			const importer = createTempFile(
+				env.tmpDir,
+				"src/b.ts",
+				'import { n } from "#a";\nvoid n;\n',
+			);
+
+			const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			const index = buildReverseDependencyIndexFromGraph({
+				cwd: env.tmpDir,
+				graph,
+			});
+
+			expect(getReverseDepsFromIndex(index, libPath)).toEqual([
+				normalizeMapKey(importer),
+			]);
+			expect(getReverseDepsFromIndex(index, srcPath)).toEqual([]);
+		} finally {
+			clearReviewGraphWorkspaceCache();
+			env.cleanup();
+		}
+	});
+
+	it("keeps relative edges when a package imports map self-feeds an alias (#6444)", async () => {
+		const env = setupTestEnvironment("pi-lens-reverse-deps-hostile-");
+		try {
+			createTempFile(
+				env.tmpDir,
+				"package.json",
+				JSON.stringify({ type: "module", imports: { "#*": "#src/*" } }),
+			);
+			const aPath = createTempFile(env.tmpDir, "a.ts", "export const n = 1;\n");
+			const relative = createTempFile(
+				env.tmpDir,
+				"c.ts",
+				'import { n } from "./a";\nvoid n;\n',
+			);
+			createTempFile(env.tmpDir, "b.ts", 'import { n } from "#a";\nvoid n;\n');
+
+			const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			const index = buildReverseDependencyIndexFromGraph({
+				cwd: env.tmpDir,
+				graph,
+			});
+
+			expect(getReverseDepsFromIndex(index, aPath)).toEqual([
+				normalizeMapKey(relative),
+			]);
+		} finally {
+			clearReviewGraphWorkspaceCache();
+			env.cleanup();
+		}
 	});
 });
