@@ -28,12 +28,27 @@ nothing else, classified by `scripts/ci-changed-files.mjs`; every doubt runs the
 full suite) skips no test job: the Unit shards and every
 other test job always run, because a docs edit can red tests outside tests/config
 (`docs/public-api-stability.md`, `docs/*_rules_catalog.md`). The one exception
-is the three `Install test` legs: outside `INSTALL_PATHS` in that script
+is the `Install test` legs: outside `INSTALL_PATHS` in that script
 they report success without installing — except the macOS leg of a pull
 request that changed a `HOT_PATH_PATHS` path, which installs for the APFS
-anchors pair (a recorded anchor failure fails the required leg through the
-pair's evaluated floor, #6413). The pair otherwise runs on non-pull_request
-events. `Strict install (cold npm cache) (fast-fail)` is
+anchors pair (a recorded anchor failure reds that leg through the
+pair's evaluated floor, #6413; ci-verdict gates it, `CI gate` does not). The pair otherwise runs on non-pull_request
+events. 
+The macOS leg and runner capacity (#6483). `CI gate` needs the Linux and
+Windows `Install test` legs, not `Install test (macos-latest)`. That leg is the
+job `install-test-macos` in `ci.yml`, with the same check name and the same
+steps (a YAML anchor), on the same pull requests and on master, where its
+failure still reds the run. `scripts/ci-verdict.mjs` judges it
+(`CAPACITY_LEGS`). A leg that failed or timed out on a runner is gating red,
+and a running one is pending. A queued leg, or one GitHub cancelled because no
+runner took it, does not hold: the verdict is whatever the other checks give,
+with the line `Untested on macOS: Install test (macos-latest)
+(queued|no-runner)`. Do not rerun it or admin-merge for it. A queued rerun of a
+leg that failed on a runner, and evidence that cannot be read, stay pending.
+The REST fallback reads no job evidence, so it stays pending too. Branch
+protection and auto-merge do not wait for this leg: only ci-verdict does.
+
+`Strict install (cold npm cache) (fast-fail)` is
 a job in `strict-install.yml` (#5002), its own workflow with no `pull_request`
 trigger, so a pull request shows no skipped row for it. The job runs on a
 push to `master` and on manual dispatch, not on the workflow's nightly

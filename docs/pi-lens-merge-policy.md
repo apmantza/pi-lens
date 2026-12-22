@@ -147,9 +147,11 @@ fence at 20 lines (#5003).
 ## Required check (#5505)
 
 Land one PR at a time on the checked head. Follow `docs/ci.md` for the
-`CI gate` rollout. A cancelled macOS install leg fails the gate. If GitHub
-had no hosted runner, rerun once. If capacity blocks the same head again,
-only the maintainer can authorize an admin merge pinned to that head.
+`CI gate` rollout. macOS runner capacity does not hold a PR (#6483): `CI gate`
+does not wait for `Install test (macos-latest)`, and ci-verdict reports a
+queued or no-runner leg as `Untested on macOS`, which needs no rerun and no
+admin merge. A macOS failure on a runner still blocks the merge; `docs/ci.md`
+has the full rule.
 
 ## Queue ordering
 
