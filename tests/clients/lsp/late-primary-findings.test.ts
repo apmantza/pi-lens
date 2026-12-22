@@ -2736,16 +2736,20 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				t.answer({ diags: [], publishedAt: 0 });
 				for (let turn = 0; turn < MAX_LATE_AUX_REARMS; turn += 1)
 					await t.turnEnd();
+				// The turn end's absorb reads first; the drain's own read is the second.
+				let reads = 0;
 				readCachedDiagnosticsForServers.mockImplementation(async () => {
-					recordLatePrimaryBlockers(
-						t.runtime,
-						t.file,
-						"rust",
-						convertLspDiagnostics(lateError() as any, t.file),
-						Date.now(),
-						Buffer.from(DIRTY),
-						SESSION,
-					);
+					reads += 1;
+					if (reads === 2)
+						recordLatePrimaryBlockers(
+							t.runtime,
+							t.file,
+							"rust",
+							convertLspDiagnostics(lateError() as any, t.file),
+							Date.now(),
+							Buffer.from(DIRTY),
+							SESSION,
+						);
 					return new Map([["rust", { diags: [], publishedAt: 0 }]]);
 				});
 				await t.turnEnd();
