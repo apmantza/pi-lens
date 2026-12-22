@@ -292,6 +292,18 @@ function cells(rows: WireRow[], cleanVersion?: number) {
 	return serverRuleRows(rules, { rows, uri: opened(rows), cleanVersion });
 }
 
+/** `carryNights` for a previous matrix captured the day before tonight's. */
+function carryNextDay(
+	servers: Parameters<typeof carryNights>[0],
+	previous: Parameters<typeof carryNights>[1],
+) {
+	return carryNights(
+		servers,
+		previous && { date: "2026-12-20T07:00:00.000Z", ...previous },
+		"2026-12-21T07:00:00.000Z",
+	);
+}
+
 describe("PUBLISH_VERSION over real wire logs (#6247)", () => {
 	it("reads FSAC's v1 answer to v2 bytes as a departure, not a pass (#6222 A)", () => {
 		const row = cells(wire("fsautocomplete-0.87.0-A")).PUBLISH_VERSION;
@@ -1853,7 +1865,7 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			},
 		});
 		const secondCrash = night("inconclusive", 1, "crash");
-		carryNights(secondCrash, {
+		carryNextDay(secondCrash, {
 			schema: MATRIX_SCHEMA,
 			servers: night("inconclusive", 1, "crash"),
 		});
@@ -1862,7 +1874,7 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			nights: 1,
 		});
 		const afterVerdict = night("inconclusive", 1, "crash");
-		carryNights(afterVerdict, {
+		carryNextDay(afterVerdict, {
 			schema: MATRIX_SCHEMA,
 			servers: night("no", 2),
 		});
@@ -1897,7 +1909,7 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			["inconclusive", "crash"],
 		] as const) {
 			const today = night(cell, status);
-			carryNights(
+			carryNextDay(
 				today,
 				previous ? { schema: MATRIX_SCHEMA, servers: previous } : undefined,
 			);
@@ -1910,13 +1922,13 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			previous = today;
 		}
 		const resumed = night("yes", "measured");
-		carryNights(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
+		carryNextDay(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
 		expect(resumed.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
 			reproduced: true,
 			nights: 3,
 		});
 		const flipped = night("no", "measured");
-		carryNights(flipped, { schema: MATRIX_SCHEMA, servers: previous! });
+		carryNextDay(flipped, { schema: MATRIX_SCHEMA, servers: previous! });
 		expect(flipped.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
 			reproduced: false,
 			nights: 1,
@@ -2128,7 +2140,7 @@ describe("the two-night count (#6247)", () => {
 	it("counts a cell that reads the same as last night as reproduced, one night more", () => {
 		const today = night("yes");
 		expect(
-			carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) }),
+			carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) }),
 		).toBe("compared");
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: true,
@@ -2138,7 +2150,7 @@ describe("the two-night count (#6247)", () => {
 
 	it("restarts the count when the cell flips", () => {
 		const today = night("no");
-		carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
+		carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: false,
 			nights: 1,
@@ -2147,7 +2159,7 @@ describe("the two-night count (#6247)", () => {
 
 	it("compares nothing across a server upgrade: the same cell from another version is not a reproduction (R2-N4)", () => {
 		const today = night("yes", undefined, "2.0");
-		carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
+		carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: null,
 			nights: 1,
@@ -2158,7 +2170,7 @@ describe("the two-night count (#6247)", () => {
 	it("never counts a non-measurement as reproduced, however many nights it repeats (R2-N4)", () => {
 		for (const cell of ["unavailable", "inconclusive", "pending"] as const) {
 			const today = night(cell);
-			carryNights(today, { schema: MATRIX_SCHEMA, servers: night(cell, 2) });
+			carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night(cell, 2) });
 			expect(today.x.rows.PUBLISH_VERSION, cell).toMatchObject({
 				reproduced: null,
 				nights: 1,
@@ -2168,21 +2180,23 @@ describe("the two-night count (#6247)", () => {
 
 	it("compares nothing across a schema change, whose cells meant other things", () => {
 		const today = night("yes");
-		expect(carryNights(today, { schema: 1, servers: night("yes", 5) })).toBe(
+		expect(carryNextDay(today, { schema: 1, servers: night("yes", 5) })).toBe(
 			"schema-mismatch",
 		);
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: null,
 			nights: 1,
 		});
-		expect(carryNights(night("yes"), undefined)).toBe("absent");
+		expect(carryNextDay(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 23 so earlier capture rows are not compared cell by cell", () => {
-		expect(MATRIX_SCHEMA).toBe(23);
+	it("bumps the schema to 24 so earlier capture rows are not compared cell by cell", () => {
+		expect(MATRIX_SCHEMA).toBe(24);
 		const today = night("yes");
-		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22])
-			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
+		for (const schema of [
+			10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+		])
+			expect(carryNextDay(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
@@ -2191,8 +2205,8 @@ describe("the two-night count (#6247)", () => {
 		});
 	});
 
-	it("parses schema-20, schema-21 and schema-22 matrix fixtures as mismatches, never relabelled", () => {
-		for (const schema of [20, 21, 22]) {
+	it("parses schema-20 to schema-23 matrix fixtures as mismatches, never relabelled", () => {
+		for (const schema of [20, 21, 22, 23]) {
 			const legacy = JSON.parse(
 				fs.readFileSync(
 					path.join(
@@ -2203,7 +2217,7 @@ describe("the two-night count (#6247)", () => {
 				),
 			);
 			expect(legacy.schema, `schema ${schema}`).toBe(schema);
-			expect(carryNights(night("yes"), legacy), `schema ${schema}`).toBe(
+			expect(carryNextDay(night("yes"), legacy), `schema ${schema}`).toBe(
 				"schema-mismatch",
 			);
 		}
@@ -2220,7 +2234,7 @@ describe("the two-night count (#6247)", () => {
 			),
 		);
 		expect(legacy.schema).toBe(15);
-		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
+		expect(carryNextDay(night("yes"), legacy)).toBe("schema-mismatch");
 	});
 
 	it("still parses a legacy schema-12 matrix fixture", () => {
@@ -2234,7 +2248,7 @@ describe("the two-night count (#6247)", () => {
 			),
 		);
 		expect(legacy.schema).toBe(12);
-		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
+		expect(carryNextDay(night("yes"), legacy)).toBe("schema-mismatch");
 	});
 
 	it("parses a legacy schema-14 matrix fixture as a mismatch, not a crash", () => {
@@ -2248,9 +2262,9 @@ describe("the two-night count (#6247)", () => {
 			),
 		);
 		expect(legacy.schema).toBe(14);
-		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
+		expect(carryNextDay(night("yes"), legacy)).toBe("schema-mismatch");
 		const today = night("yes");
-		carryNights(today, legacy);
+		carryNextDay(today, legacy);
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: null,
 			nights: 1,
@@ -2280,7 +2294,9 @@ describe("the two-night count (#6247)", () => {
 			const legacy = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
 			expect(typeof legacy.schema, file).toBe("number");
 			if (legacy.schema !== MATRIX_SCHEMA)
-				expect(carryNights(night("yes"), legacy), file).toBe("schema-mismatch");
+				expect(carryNextDay(night("yes"), legacy), file).toBe(
+					"schema-mismatch",
+				);
 		}
 	});
 });
@@ -12534,7 +12550,7 @@ describe("an installed version in the night count (#6247)", () => {
 		today: Record<string, MatrixServer>,
 		last: Record<string, MatrixServer>,
 	) => {
-		carryNights(today, { schema: MATRIX_SCHEMA, servers: last });
+		carryNextDay(today, { schema: MATRIX_SCHEMA, servers: last });
 		return today.x.rows.PUBLISH_VERSION;
 	};
 
@@ -12581,9 +12597,13 @@ describe("an installed version in the night count (#6247)", () => {
 		today["ast-grep"].serverVersion = installed("0.45.0");
 		// The fixture is schema 22; this case is about the version stamp, so read
 		// it at the current schema (a schema mismatch compares nothing).
-		expect(carryNights(today, { ...old, schema: MATRIX_SCHEMA })).toBe(
-			"compared",
-		);
+		expect(
+			carryNextDay(today, {
+				...old,
+				schema: MATRIX_SCHEMA,
+				date: "2026-12-20T07:00:00.000Z",
+			}),
+		).toBe("compared");
 		for (const id of ["typescript", "ast-grep", "yaml"]) {
 			expect(today[id].rows.PUBLISH_VERSION, id).toMatchObject({
 				reproduced: true,
@@ -12634,7 +12654,7 @@ describe("an installed version in the night count (#6247)", () => {
 			["inconclusive", "crash"],
 		] as const) {
 			const today = crashNight(cell, status);
-			carryNights(
+			carryNextDay(
 				today,
 				previous ? { schema: MATRIX_SCHEMA, servers: previous } : undefined,
 			);
@@ -12647,10 +12667,88 @@ describe("an installed version in the night count (#6247)", () => {
 			previous = today;
 		}
 		const resumed = crashNight("yes", "measured");
-		carryNights(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
+		carryNextDay(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
 		expect(resumed.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: true,
 			nights: 3,
 		});
+	});
+});
+
+describe("a night is a UTC capture day, not a run (#6247)", () => {
+	// Recurrence: three runs on 2026-12-21 read as three nights, so one day's
+	// evidence could admit a server to a zero-wait policy.
+	const TONIGHT = "2026-12-21T15:39:15.570Z";
+	type Night = Record<string, MatrixServer>;
+	const night = (cell: Cell, nights?: number, status = "measured"): Night => ({
+		x: {
+			status,
+			rows: {
+				PUBLISH_VERSION: {
+					probe: "publish-version",
+					cell,
+					...(nights === undefined ? {} : { nights }),
+				},
+			},
+		},
+	});
+	const rowOf = (today: Night, previous: Night, date: unknown) => {
+		carryNights(
+			today,
+			{ schema: MATRIX_SCHEMA, date: date as string, servers: previous },
+			TONIGHT,
+		);
+		return today.x.rows.PUBLISH_VERSION;
+	};
+
+	// [date relation, previous date, count for the same cell, crash carry]
+	it.each([
+		["the day before, late", "2026-12-20T23:59:59.999Z", 3, 2],
+		["the same day", "2026-12-21T00:00:00.000Z", 2, 2],
+		["the same day, later clock", "2026-12-21T23:00:00.000Z", 2, 2],
+		["a missing day", "2026-12-19T23:59:59.999Z", 1, 0],
+		["a future day", "2026-12-22T00:00:00.000Z", 1, 0],
+		["absent", undefined, 1, 0],
+		["unparsable", "yesterday", 1, 0],
+		["not the written form", "2026-12-20", 1, 0],
+		["a number", 1766215199999, 1, 0],
+	])("previous matrix dated %s", (_label, date, same, carried) => {
+		expect(rowOf(night("yes"), night("yes", 2), date)).toMatchObject({
+			reproduced: true,
+			nights: same,
+		});
+		expect(rowOf(night("no"), night("yes", 2), date)).toMatchObject({
+			reproduced: false,
+			nights: 1,
+		});
+		expect(
+			rowOf(night("inconclusive", undefined, "crash"), night("yes", 2), date),
+		).toMatchObject({
+			reproduced: null,
+			nights: Math.max(1, carried),
+			lastMeasured: { cell: "yes", nights: carried },
+		});
+	});
+
+	it("counts no unmeasured day after a crash night that followed a gap", () => {
+		const crash = night("inconclusive", undefined, "crash");
+		rowOf(crash, night("yes", 2), "2026-12-18T07:00:00.000Z");
+		const sameDay = night("yes");
+		expect(rowOf(sameDay, crash, TONIGHT)).toMatchObject({ nights: 1 });
+		const nextDay = night("yes");
+		expect(rowOf(nextDay, crash, "2026-12-20T07:00:00.000Z")).toMatchObject({
+			reproduced: true,
+			nights: 1,
+		});
+	});
+
+	it("counts nothing when tonight's date is missing", () => {
+		const today = night("yes");
+		carryNights(
+			today,
+			{ schema: MATRIX_SCHEMA, date: TONIGHT, servers: night("yes", 2) },
+			undefined,
+		);
+		expect(today.x.rows.PUBLISH_VERSION.nights).toBe(1);
 	});
 });
