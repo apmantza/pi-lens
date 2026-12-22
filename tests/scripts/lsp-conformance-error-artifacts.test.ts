@@ -291,6 +291,12 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 		expect(matrix.schema).toBe(22);
 		expect(matrix.servers.ocaml.status).toBe("crash");
 		expect(matrix.servers.ocaml.detail).toBe("probe rejected");
+		// The initialize reply arrived before the exit, so its cell stays; the
+		// rules whose evidence would come after the exit stay inconclusive.
+		expect(matrix.servers.ocaml.rows.INITIALIZE_RAW.cell).toBe("yes");
+		expect(matrix.servers.ocaml.rows.REPUBLISH_ON_CHANGE.cell).toBe(
+			"inconclusive",
+		);
 		for (const text of [matrixText, result.stdout, result.stderr]) {
 			expect(text, "retained artifact leaks exception text").not.toContain(
 				"Connection is disposed",

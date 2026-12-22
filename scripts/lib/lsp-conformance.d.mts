@@ -230,6 +230,8 @@ export interface ProbeContext {
 	clientUri?: string;
 	/** #6247 S5: the server's declared deviation for the rule being probed. */
 	declared?: { rule?: string } | undefined;
+	/** #6247 S1b: the probe stopped before this capture completed. */
+	interrupted?: "timeout" | "crash";
 }
 
 export function relativizeUri(

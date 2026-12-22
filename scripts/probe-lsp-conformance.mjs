@@ -407,7 +407,7 @@ async function visit(fx) {
 		...(entry.detail ? { detail: entry.detail } : {}),
 		...(entry.shutdown ? { shutdown: entry.shutdown } : {}),
 		rows:
-			(!interrupted && entry.rows) ||
+			(entry.timedOut ? undefined : entry.rows) ||
 			serverRuleRows(rules, {
 				interrupted: entry.client !== undefined ? interrupted : undefined,
 				exitedAt: entry.exitedAt,
@@ -483,6 +483,7 @@ async function probeFixture(fx, entry, bound) {
 		tmpPrefix: "lsp-conformance-",
 	});
 	let client;
+	let sequence;
 	let lastDriverSend = "initialize";
 	try {
 		bound.checkpoint();
@@ -599,7 +600,7 @@ async function probeFixture(fx, entry, bound) {
 			}),
 		});
 		const incremental = syncKind(declared) === "incremental";
-		const sequence = probeSequenceForFixture(fx, {
+		sequence = probeSequenceForFixture(fx, {
 			seed: seedText,
 			edit: editText,
 			controlFile,
@@ -1055,12 +1056,35 @@ async function probeFixture(fx, entry, bound) {
 						r.method === "textDocument/didOpen" &&
 						r.uri?.endsWith(`/${encodeURIComponent(name)}`),
 				)?.uri;
+			const watchedUri = openedUri(`watched-probe-${base}`);
+			const watchedControlUri = openedUri(`watched-control-${base}`);
+			const clientUri = openedUri(`client-probe-${base}`);
+			entry.rows = serverRuleRows(rules, {
+				rows,
+				uri: relUri,
+				cleanVersion: sequence?.cleanVersion,
+				cleanAgainVersion: sequence?.cleanAgainVersion,
+				resendVersion: sequence?.resendVersion,
+				burst: sequence?.burst,
+				saveOrderVersion: sequence?.saveOrderVersion,
+				editProbe: entry.editProbe,
+				watchedUri,
+				watchedControlUri,
+				clientUri,
+				noDiagnostics: noDiagnosticsDeclarationFor(entry.info),
+				deviationFor: (id) => deviationFor(entry.info, id),
+				interrupted: "crash",
+				exitedAt: entry.exitedAt,
+			});
+			const init = entry.rows.INITIALIZE_RAW;
+			entry.serverInfo = init?.raw?.serverInfo ?? undefined;
+			entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
 			entry.wireCounts = wireSummaryFor(client.connection).methods;
 			entry.wire = `${entry.serverId}.jsonl`;
 			const kept = artifactRows(rows, relUri, [
-				openedUri(`watched-probe-${base}`),
-				openedUri(`watched-control-${base}`),
-				openedUri(`client-probe-${base}`),
+				watchedUri,
+				watchedControlUri,
+				clientUri,
 			]);
 			if (kept.omitted > 0) entry.wireOmitted = kept.omitted;
 			fs.writeFileSync(

@@ -1196,13 +1196,12 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		}
 	});
 
-	it("reads a server cut by its per-server bound, or one that died mid-probe, as inconclusive, never unavailable", () => {
+	it("reads a server cut by its per-server bound, or one that died before any capture, as inconclusive, never unavailable", () => {
 		// Recurrence: a typescript server SIGKILLed 9 s into a real probe
 		// read `unavailable` (the driver's "error: Connection is disposed."),
 		// the cell for a server that never started (#6255 r3 state table).
-		const partial = wire("typescript-language-server-5.3.0-clean-to-clean");
 		for (const interrupted of ["timeout", "crash"] as const) {
-			const row = serverRuleRows(rules, { rows: partial, interrupted });
+			const row = serverRuleRows(rules, { interrupted });
 			for (const rule of SPEC_RULES) {
 				expect(row[rule.id].cell, `${interrupted} ${rule.id}`).toBe(
 					(rule.probe as string) === "pending" ? "pending" : "inconclusive",
@@ -1215,24 +1214,160 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		}
 	});
 
-	it("reads a crashed server's cells as inconclusive and names the request it died at", () => {
-		const rows = wire("typescript-language-server-5.3.0-clean-to-clean");
+	it("keeps a crashed server's answered cells and voids only the unfinished tail", () => {
+		// clangd's resend log cut at the resend send: the server died during the
+		// resend window, so the resend silence is not a measured `no`; the cells
+		// whose raw wire rows arrived before the exit keep their verdicts.
+		const rows = wire("clangd-22.1.0-resend").slice(0, 12);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			resendVersion: 5,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		for (const id of [
+			"INITIALIZE_RAW",
+			"PUBLISH_VERSION",
+			"REPUBLISH_ON_CHANGE",
+			"FIRST_PUBLISH",
+		])
+			expect(row[id].cell, id).toBe("yes");
+		expect(row.PULL_RELATED_DOCUMENTS.cell).toBe("n/a");
+		expect(row.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			cell: "inconclusive",
+			raw: { reason: "server exited at textDocument/didClose" },
+			verdict: { agreement: "not-exercised" },
+		});
+		const lists = flagEvidence(
+			{
+				clangd: {
+					status: "measured",
+					flags: ["resendRecheck"],
+					flagValues: {},
+					rows: row,
+				},
+			},
+			matrixRulesOf(),
+		).find((e) => e.flag === "resendRecheck")?.rules.RESEND_IDENTICAL_ANSWERED;
+		expect(lists).toMatchObject({
+			conforms: [],
+			contradicts: [],
+			policyUnmet: [],
+			notExercised: ["clangd"],
+		});
+	});
+
+	it("voids a lagging publish verdict when the crash cut its confirmation", () => {
+		const rows = wire("fsautocomplete-0.87.0-A");
 		const row = serverRuleRows(rules, {
 			rows,
 			uri: opened(rows),
 			interrupted: "crash",
 			exitedAt: "textDocument/didClose",
+		}).PUBLISH_VERSION;
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw?.reason).toBe("server exited at textDocument/didClose");
+	});
+
+	it("voids a watched-files verdict cut before the watched document closed, and keeps one after it", () => {
+		const full = wire("fallow-6279s3");
+		const uri = opened(full);
+		const watchedUri = full.find(
+			(r) =>
+				r.method === "textDocument/didOpen" && r.uri?.includes("watched-probe"),
+		)?.uri;
+		const clientUri = full.find(
+			(r) =>
+				r.method === "textDocument/didOpen" && r.uri?.includes("client-probe"),
+		)?.uri;
+		const cut = full.slice(0, 26);
+		const voided = serverRuleRows(rules, {
+			rows: cut,
+			uri,
+			watchedUri,
+			clientUri,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		}).WATCHED_FILES_NOTICE;
+		expect(voided.cell).toBe("inconclusive");
+		expect(voided.raw?.reason).toBe("server exited at textDocument/didClose");
+		const closed = full.slice(0, 27);
+		const kept = serverRuleRows(rules, {
+			rows: closed,
+			uri,
+			watchedUri,
+			clientUri,
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		}).WATCHED_FILES_NOTICE;
+		expect(kept.cell).toBe("yes");
+	});
+
+	it("voids edit-family cells whose edit command did not run before the crash", () => {
+		const full = wire("typescript-language-server-5.3.0-6279s3");
+		const rows = full.slice(0, 29);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			interrupted: "crash",
+			exitedAt: "workspace/executeCommand",
 		});
-		for (const rule of SPEC_RULES) {
-			const probed = (rule.probe as string) !== "pending";
-			expect(row[rule.id].cell, rule.id).toBe(
-				probed ? "inconclusive" : "pending",
-			);
-			if (probed)
-				expect(row[rule.id].raw?.reason, rule.id).toBe(
-					"server exited at textDocument/didClose",
-				);
-		}
+		for (const id of [
+			"WORKSPACE_EDIT_SHAPE",
+			"APPLY_EDIT_ANSWER",
+			"RESOURCE_OPERATION_ORDER",
+			"EXECUTE_COMMAND_EDITS",
+			"VERSIONED_EDIT_STALE",
+		])
+			expect(row[id].cell, id).toBe("inconclusive");
+	});
+
+	it("voids pull-family cells whose pull step the crash cut off", () => {
+		const full = wire("pyright-1.1.414-6279s3");
+		const rows = full.slice(0, 62);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			interrupted: "crash",
+			exitedAt: "textDocument/documentSymbol",
+		});
+		for (const id of [
+			"PULL_UNCHANGED",
+			"PULL_RELATED_DOCUMENTS",
+			"SERVER_CANCELLED_RETRIGGER",
+		])
+			expect(row[id].cell, id).toBe("inconclusive");
+	});
+
+	it("voids the rules whose driver phase the crash cut off", () => {
+		// After initialize only: the server advertised workDoneProgress,
+		// documentSymbolProvider and codeActionProvider, but the crash came
+		// before the driver reached progress, the shape batch or the cancel.
+		const rustFull = wire("rust-analyzer-1.100.0-6279s3");
+		const cut = serverRuleRows(rules, {
+			rows: rustFull.slice(0, 3),
+			uri: opened(rustFull),
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		});
+		for (const id of [
+			"WORKDONE_PROGRESS_READY",
+			"CODE_ACTION_RESOLVE",
+			"CANCEL_REQUEST",
+			"RULES_REFRESHED",
+		])
+			expect(cut[id].cell, id).toBe("inconclusive");
+		// A register request whose client response the crash cut off is not
+		// a measured `no`.
+		const pyrightFull = wire("pyright-1.1.414-6279s3");
+		const registration = serverRuleRows(rules, {
+			rows: pyrightFull.slice(0, 6),
+			uri: opened(pyrightFull),
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		}).DYNAMIC_REGISTRATION;
+		expect(registration.cell).toBe("inconclusive");
 	});
 
 	it("keeps a timeout identical to master: every probed cell inconclusive with the bound reason", () => {
@@ -9574,6 +9709,15 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			deviationFor: (id) => deviationFor(server, id as never),
 		}).DIAGNOSTIC_REFRESH;
 		expect(row).toMatchObject({ cell: "no", declared: deviation });
+		const crashed = serverRuleRows(rules, {
+			rows,
+			uri: DOC,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+			deviationFor: (id) => deviationFor(server, id as never),
+		}).DIAGNOSTIC_REFRESH;
+		expect(crashed.cell).toBe("inconclusive");
+		expect(crashed.raw?.reason).toBe("server exited at textDocument/didClose");
 	});
 
 	it("keeps a zero-refresh pull server inconclusive for a declaration on another rule", () => {

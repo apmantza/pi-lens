@@ -6769,7 +6769,122 @@ function probeContext(input) {
 		watchedControlUri,
 		clientUri,
 		noDiagnostics,
+		interrupted: input.interrupted,
 	};
+}
+
+/** The probes whose evidence is a driver phase that a crash may not have reached. */
+const EDIT_EVIDENCE_PROBES = new Set([
+	"workspace-edit-shape",
+	"apply-edit-answer",
+	"resource-operation-order",
+	"execute-command-edits",
+	"versioned-edit-stale",
+]);
+const PULL_EVIDENCE_PROBES = new Set([
+	"pull-unchanged",
+	"pull-related-documents",
+	"server-cancelled-retrigger",
+]);
+const SERVER_EVENT_ABSENCE_PROBES = new Set([
+	"rules-refreshed",
+	"document-analyzed",
+	"server-status-ready",
+	"content-modified-retry",
+	"dynamic-unregistration",
+]);
+
+/** The edit command the server advertised, if the crash cut the edit step off. */
+function crashEditCommandExpected(ctx) {
+	const commands = ctx.capabilities?.executeCommandProvider?.commands;
+	return Array.isArray(commands) && editCommandProbe(commands) !== undefined;
+}
+
+/** The last request before the crash got no client response, so silence is not a verdict. */
+function onlyTailMissingResponse(rows) {
+	let missingAtTail = false;
+	for (const [i, row] of rows.entries()) {
+		if (row.dir !== "recv" || row.kind !== "request") continue;
+		if (
+			row.method !== "client/registerCapability" &&
+			row.method !== "client/unregisterCapability"
+		)
+			continue;
+		if (clientResponseTo(rows, row.id, i)) continue;
+		if (i !== rows.length - 1) return false;
+		missingAtTail = true;
+	}
+	return missingAtTail;
+}
+
+/**
+ * Whether a crash cut the observation window a probe's verdict rests on. A
+ * cell whose own raw wire rows arrived before the exit stays; a verdict read
+ * from the capture's end (silence, a lagging publish, a phase the driver had
+ * not reached) is voided rather than becoming a yes, no or n/a.
+ */
+function crashVoidsProbe(probeKey, rows, ctx, { cell, raw }) {
+	if (cell === "no") {
+		if (probeKey === "publish-version" || probeKey === "diagnostic-refresh")
+			return true;
+		if (probeKey === "resend-identical") {
+			const resend = rows.findIndex(
+				(r) =>
+					clientSend(r) &&
+					r.method === "textDocument/didChange" &&
+					r.version === ctx.resendVersion,
+			);
+			return resend >= 0 && resend === rows.length - 1;
+		}
+		if (
+			probeKey === "dynamic-registration" ||
+			probeKey === "dynamic-unregistration"
+		) {
+			const positive = (raw?.malformed ?? 0) > 0 || (raw?.unknown ?? 0) > 0;
+			return !positive && onlyTailMissingResponse(rows);
+		}
+	}
+	if (probeKey === "watched-files-notice") {
+		if (ctx.watchedUri !== undefined)
+			return !rows.some(
+				(r) =>
+					clientSend(r) &&
+					r.uri === ctx.watchedUri &&
+					r.method === "textDocument/didClose",
+			);
+		return registeredWatcher(rows).registered;
+	}
+	if (cell === "n/a") {
+		if (EDIT_EVIDENCE_PROBES.has(probeKey))
+			return !ctx.editProbe && crashEditCommandExpected(ctx);
+		if (PULL_EVIDENCE_PROBES.has(probeKey))
+			return (
+				pullsOn(rows, ctx.uri).length === 0 &&
+				isPullServer(ctx.capabilities, rows)
+			);
+		if (probeKey === "workdone-progress")
+			return (
+				initializeRequest(rows)?.declares?.workDoneProgress === true &&
+				!rows.some((r) => r.dir === "recv" && r.progress)
+			);
+		if (probeKey === "code-action-resolve")
+			return (
+				providerDeclared(ctx.capabilities, "codeActionProvider") &&
+				!rows.some(
+					(r) =>
+						clientSend(r) &&
+						r.kind === "request" &&
+						r.method === "textDocument/codeAction",
+				)
+			);
+		if (probeKey === "cancel-request")
+			return (
+				providerDeclared(ctx.capabilities, "documentSymbolProvider") &&
+				!rows.some((r) => clientSend(r) && r.method === "$/cancelRequest")
+			);
+		if (SERVER_EVENT_ABSENCE_PROBES.has(probeKey)) return true;
+	}
+	return false;
 }
 
 /**
@@ -6778,16 +6893,13 @@ function probeContext(input) {
  * server was not measured (`rows` undefined). `declared` is the server's
  * deviation for the rule, so a reader sees claim and measurement side by side.
  *
- * A server that started and whose probe did not finish (`interrupted`: it
- * ran past its per-server bound, or the probe failed with the server
- * spawned, such as a server that died mid-sequence) reads `inconclusive` on
- * every probed rule: it started, so `unavailable` would hide it, and a cut
- * capture proves nothing either way.
+ * A timeout reads `inconclusive` on every probed rule with the bound reason.
+ * A crash keeps the cells whose own raw wire rows arrived before the exit
+ * (`crashVoidsProbe`), and voids the rest with the request the driver was
+ * sending when it died (`exitedAt`). A server that died before any row was
+ * captured reads `inconclusive`, never `unavailable`.
  *
  * @param {ReadonlyArray<{ id: string, probe: string, kind?: string }>} rules
- * A crash's cells carry the request the driver was sending when it died
- * (`exitedAt`); a timeout keeps the master reason.
- *
  * @param {{ rows?: object[], uri?: string, cleanVersion?: number,
  *   cleanAgainVersion?: number, interrupted?: "timeout" | "crash",
  *   exitedAt?: string, deviationFor?: (ruleId: string) => unknown }} input
@@ -6795,6 +6907,9 @@ function probeContext(input) {
 export function serverRuleRows(rules, input) {
 	const { rows, interrupted, exitedAt, deviationFor } = input;
 	const ctx = probeContext(input);
+	const crashReason = exitedAt
+		? `server exited at ${exitedAt}`
+		: "the probe failed after the server started";
 	const out = {};
 	for (const rule of rules) {
 		const declared = deviationFor?.(rule.id);
@@ -6806,25 +6921,29 @@ export function serverRuleRows(rules, input) {
 				cell: "inconclusive",
 				raw: { reason: "the artifact wire capture was truncated" },
 			};
-		} else if (interrupted) {
+		} else if (
+			interrupted === "timeout" ||
+			(interrupted === "crash" && !rows)
+		) {
 			entry = {
 				probe: rule.probe,
 				cell: "inconclusive",
 				raw: {
 					reason:
-						interrupted === "timeout"
-							? "per-server timeout"
-							: exitedAt
-								? `server exited at ${exitedAt}`
-								: "the probe failed after the server started",
+						interrupted === "timeout" ? "per-server timeout" : crashReason,
 				},
 			};
 		} else if (!rows) entry = { probe: rule.probe, cell: "unavailable" };
 		else {
 			const probe = PROBES[rule.probe];
-			const { cell, raw } = probe
+			let { cell, raw } = probe
 				? probe(rows, { ...ctx, declared })
 				: { cell: "inconclusive", raw: { reason: "unknown probe" } };
+			if (interrupted === "crash") {
+				if (crashVoidsProbe(rule.probe, rows, ctx, { cell, raw }))
+					cell = "inconclusive";
+				if (cell === "inconclusive") raw = { reason: crashReason };
+			}
 			entry = { probe: rule.probe, cell, raw };
 		}
 		if (rule.probe !== "pending")
