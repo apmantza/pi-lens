@@ -1647,9 +1647,9 @@ export type DegradationKind =
 	| "lsp-warm-client-missing"
 	/**
 	 * `lsp-watch-pattern-unreadable`: #5961: a server registered a
-	 * `workspace/didChangeWatchedFiles` watcher whose pattern, base or kind the
-	 * client cannot read, so it sends that server every event. Subject is the
-	 * server id, once per server per session (`recordDegradationOnce`).
+	 * `workspace/didChangeWatchedFiles` watcher whose pattern the client cannot
+	 * read, so the watcher counts as covering every file. Subject is the server
+	 * id, once per server per session (`recordDegradationOnce`).
 	 */
 	| "lsp-watch-pattern-unreadable"
 	/**
