@@ -274,7 +274,7 @@ export function recordLateAnswerGap(args: {
 	const filePath = normalizeMapKey(pair.filePath);
 	return emitBounded(
 		"lsp_scanner_coverage_gap",
-		`${pair.serverId}:${args.sessionId}:${filePath}`,
+		`${pair.serverId}:${filePath}:${args.sessionId}`,
 		{
 			filePath,
 			durationMs: 0,

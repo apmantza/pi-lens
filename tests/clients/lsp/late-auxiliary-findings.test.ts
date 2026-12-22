@@ -1134,7 +1134,7 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 			expect(gapRows).toHaveLength(EXPECTED_GAP_DETAIL_CAP_PER_TURN);
 			expect(
 				gapRows.every((row: any) =>
-					row.metadata.identity.endsWith(row.filePath),
+					row.metadata.identity.startsWith(`opengrep:${row.filePath}:`),
 				),
 			).toBe(true);
 			expect(gapRows[0]).toMatchObject({
