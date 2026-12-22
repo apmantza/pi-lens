@@ -132,3 +132,73 @@ export async function resolveFixtureProvenance(
 		},
 	});
 }
+
+/**
+ * The npm package that owns `file` once symlinks are followed: the directory
+ * right under the last `node_modules` segment. Only that manifest counts, so a
+ * file outside an installed package never borrows a surrounding project's
+ * version, and `.bin` is not a package.
+ */
+function installedPackageOf(file) {
+	try {
+		const parts = fs.realpathSync(file).split(path.sep);
+		const at = parts.lastIndexOf("node_modules");
+		if (at < 0) return undefined;
+		const depth = parts[at + 1]?.startsWith("@") ? 3 : 2;
+		const dir = parts.slice(0, at + depth).join(path.sep);
+		const manifest = JSON.parse(
+			fs.readFileSync(path.join(dir, "package.json"), "utf8"),
+		);
+		return typeof manifest.name === "string" &&
+			typeof manifest.version === "string"
+			? { package: manifest.name, version: manifest.version }
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * #6247: the version of the program a probe actually launched, for a server
+ * whose `initialize` reply names none. It reads what was spawned and never a
+ * registry pin, which may not be what ran. An npm install answers from its own
+ * `package.json`. Any other program is run with its version command only when
+ * it is one the installer registry names, so an interpreter (`node`, `java`)
+ * never stamps its own version on the server it hosts.
+ *
+ * @param {{ command: string, args: readonly string[] } | undefined} launch
+ * @param {{ TOOLS: ReadonlyArray<{ checkCommand: string, binaryName?: string, checkArgs?: string[], verification?: string }>, getToolVerificationTimeout: (tool: object) => number }} installer
+ * @param {typeof readVersionFromBinary} [readVersion]
+ * @returns {{ source: "package", package: string, version: string } | { source: "version-command", version: string } | { unknown: string }}
+ */
+export function readLaunchedVersion(
+	launch,
+	installer,
+	readVersion = readVersionFromBinary,
+) {
+	if (!launch) return { unknown: "no launch command" };
+	const { command, args } = launch;
+	const name = path.basename(command).replace(/\.(exe|cmd)$/i, "");
+	// A JS server runs as `node <script>`: the script is what was installed.
+	const file = name === "node" ? args[0] : command;
+	const installed =
+		file && path.isAbsolute(file) ? installedPackageOf(file) : undefined;
+	if (installed) return { source: "package", ...installed };
+	const tool = installer.TOOLS.find(
+		(t) => (t.binaryName ?? t.checkCommand) === name,
+	);
+	if (!tool || tool.verification === "tree-manifest")
+		return { unknown: "no installed package or version command" };
+	const output = readVersion(
+		command,
+		tool.checkArgs ?? ["--version"],
+		installer.getToolVerificationTimeout(tool),
+	);
+	// marksman names its releases by date.
+	const version =
+		versionToken(output) ??
+		String(output ?? "").match(/\d{4}-\d{2}-\d{2}/)?.[0];
+	return version
+		? { source: "version-command", version }
+		: { unknown: "version command gave no version" };
+}

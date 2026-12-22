@@ -7234,10 +7234,32 @@ function subjectAgreement(subject, row, flagValue) {
 /** The cells that are a measurement, so the only ones that can reproduce. */
 const MEASURED_CELLS = new Set(["yes", "no", "n/a"]);
 
-/** A server's identity across nights: its reported name and version. */
+/**
+ * A server's identity across nights: its reported name and version, else the
+ * version of what the probe launched (#6247, `serverVersion`).
+ */
 function serverIdentity(server) {
 	const info = server?.serverInfo;
-	return `${info?.name ?? "unnamed"} ${info?.version ?? "unversioned"}`;
+	const launched = server?.serverVersion;
+	const installed = launched?.version
+		? `${launched.package ? `${launched.package}@` : ""}${launched.version}`
+		: "unversioned";
+	return `${info?.name ?? "unnamed"} ${info?.version ?? installed}`;
+}
+
+/**
+ * A matrix written before #6247 says nothing about an unversioned server's
+ * installed version, so it is compared by name alone: no upgrade is claimed
+ * that the older night never recorded.
+ */
+function sameServer(last, server) {
+	if (
+		!last.serverInfo?.version &&
+		!last.serverVersion &&
+		!server.serverInfo?.version
+	)
+		return last.serverInfo?.name === server.serverInfo?.name;
+	return serverIdentity(last) === serverIdentity(server);
 }
 
 /**
@@ -7245,8 +7267,8 @@ function serverIdentity(server) {
  * design's two-night rule (a cell is trusted once it reproduces) is a count.
  * `previous` is the last night's matrix, or undefined. A cell is compared
  * only against last night's cell with the same schema, the same server id
- * and the same reported server name and version (an upgrade is a new
- * server), and only when it is a measurement (yes, no, n/a). It then reads
+ * and the same server name and version (reported, else installed; an upgrade
+ * is a new server), and only when it is a measurement (yes, no, n/a). It then reads
  * `reproduced: true` with `nights` one more than last night's when the cells
  * match, and `reproduced: false` with `nights: 1` when they differ or last
  * night's matrix lacks the server. Every other cell reads `reproduced: null`
@@ -7266,18 +7288,19 @@ export function carryNights(servers, previous) {
 			: "compared";
 	for (const [id, server] of Object.entries(servers)) {
 		const last = status === "compared" ? previous.servers?.[id] : undefined;
-		const from = last ? serverIdentity(last) : undefined;
-		const to = serverIdentity(server);
 		for (const [rule, row] of Object.entries(server.rows)) {
 			if (status !== "compared" || !MEASURED_CELLS.has(row.cell)) {
 				row.reproduced = null;
 				row.nights = 1;
 				continue;
 			}
-			if (last && from !== to) {
+			if (last && !sameServer(last, server)) {
 				row.reproduced = null;
 				row.nights = 1;
-				row.serverChanged = { from, to };
+				row.serverChanged = {
+					from: serverIdentity(last),
+					to: serverIdentity(server),
+				};
 				continue;
 			}
 			const before = last?.rows?.[rule];

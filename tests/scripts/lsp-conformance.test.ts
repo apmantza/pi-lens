@@ -11264,3 +11264,96 @@ describe("S4 watched-control and burst fixtures (#6247)", () => {
 		expect(row?.kit?.conformanceCleanText).not.toBe(row?.kit?.cleanText);
 	});
 });
+
+describe("an installed version in the night count (#6247)", () => {
+	// Recurrence: 15 measured servers report no version, so identity read
+	// "unversioned" on both sides and an upgrade never reset the count.
+	type Launched = MatrixServer["serverVersion"];
+	const night = (serverVersion?: Launched): Record<string, MatrixServer> => ({
+		x: {
+			status: "measured",
+			...(serverVersion ? { serverVersion } : {}),
+			rows: { PUBLISH_VERSION: { probe: "x", cell: "yes", nights: 3 } },
+		},
+	});
+	const installed = (version: string): Launched => ({
+		source: "package",
+		package: "x-ls",
+		version,
+	});
+	const carried = (
+		today: Record<string, MatrixServer>,
+		last: Record<string, MatrixServer>,
+	) => {
+		carryNights(today, { schema: MATRIX_SCHEMA, servers: last });
+		return today.x.rows.PUBLISH_VERSION;
+	};
+
+	it("restarts the count when the installed version changes", () => {
+		expect(
+			carried(night(installed("2.0.0")), night(installed("1.0.0"))),
+		).toMatchObject({
+			reproduced: null,
+			nights: 1,
+			serverChanged: {
+				from: "unnamed x-ls@1.0.0",
+				to: "unnamed x-ls@2.0.0",
+			},
+		});
+	});
+
+	it("keeps counting when the installed version is unchanged", () => {
+		expect(
+			carried(night(installed("1.0.0")), night(installed("1.0.0"))),
+		).toMatchObject({ reproduced: true, nights: 4 });
+	});
+
+	it("restarts when a known version can no longer be read", () => {
+		expect(
+			carried(
+				night({ unknown: "version command gave no version" }),
+				night(installed("1.0.0")),
+			),
+		).toMatchObject({ reproduced: null, nights: 1 });
+	});
+
+	it("claims no upgrade against a matrix written before #6247", () => {
+		const old = JSON.parse(
+			fs.readFileSync(
+				path.join(
+					import.meta.dirname,
+					"../fixtures/lsp-conformance/matrix-pre-6247-50816810048.json",
+				),
+				"utf8",
+			),
+		) as Parameters<typeof carryNights>[1];
+		const today = structuredClone(old!.servers!);
+		today.typescript.serverVersion = installed("5.3.0");
+		today["ast-grep"].serverVersion = installed("0.45.0");
+		expect(carryNights(today, old)).toBe("compared");
+		for (const id of ["typescript", "ast-grep", "yaml"]) {
+			expect(today[id].rows.PUBLISH_VERSION, id).toMatchObject({
+				reproduced: true,
+				nights: 2,
+			});
+			expect(today[id].rows.PUBLISH_VERSION.serverChanged).toBeUndefined();
+		}
+	});
+
+	it("still restarts against an old matrix when the server now reports a version", () => {
+		const today = night();
+		today.x.serverInfo = { version: "1.0" };
+		expect(carried(today, night())).toMatchObject({ nights: 1 });
+	});
+
+	it("prefers the reported version to the installed one", () => {
+		const withBoth = (version: string) => {
+			const servers = night(installed(version));
+			servers.x.serverInfo = { name: "x-ls", version: "9" };
+			return servers;
+		};
+		expect(carried(withBoth("2.0.0"), withBoth("1.0.0"))).toMatchObject({
+			nights: 4,
+		});
+	});
+});

@@ -1,0 +1,52 @@
+{
+	"schema": 22,
+	"date": "2026-12-21T15:39:15.570Z",
+	"servers": {
+		"typescript": {
+			"status": "measured",
+			"rows": {
+				"INITIALIZE_RAW": {
+					"cell": "yes",
+					"nights": 1
+				},
+				"PUBLISH_VERSION": {
+					"cell": "yes",
+					"nights": 1
+				}
+			}
+		},
+		"ast-grep": {
+			"status": "measured",
+			"rows": {
+				"INITIALIZE_RAW": {
+					"cell": "yes",
+					"nights": 1
+				},
+				"PUBLISH_VERSION": {
+					"cell": "yes",
+					"nights": 1
+				}
+			},
+			"serverInfo": {
+				"name": "ast-grep language server"
+			}
+		},
+		"yaml": {
+			"status": "measured",
+			"rows": {
+				"INITIALIZE_RAW": {
+					"cell": "yes",
+					"nights": 1
+				},
+				"PUBLISH_VERSION": {
+					"cell": "yes",
+					"nights": 1
+				}
+			},
+			"serverInfo": {
+				"name": "yaml-language-server",
+				"version": "2.0.0"
+			}
+		}
+	}
+}
