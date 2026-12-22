@@ -62,6 +62,8 @@ export interface VerdictRow {
 	gating: boolean;
 	/** #4090: set when every run of this name came from a non-PR/push event. */
 	triggerEvent?: string;
+	/** #6483: set on a capacity leg no runner tested. */
+	untested?: "queued" | "no-runner";
 	/** #4090: set when a cancelled run's row is superseded by an open newer run. */
 	supersededByRun?: number | string;
 }
@@ -123,7 +125,24 @@ export declare function computeVerdict(
 	absentContext?: AbsentContext | (() => AbsentContext | null) | null,
 	noiseRowIds?: Set<number | null> | null,
 	gateViewContext?: GateView | (() => GateView | null) | null,
+	noRunnerContext?: ((rows: VerdictRow[]) => Set<number | null>) | null,
+	untestedContext?:
+		| ((rows: VerdictRow[]) => Map<number | null, string | null>)
+		| null,
 ): Verdict;
+
+export declare function readUntestedLeg(
+	repository: string,
+	row: {
+		id?: number | string | null;
+		status?: string | null;
+		detailsUrl?: string | null;
+	},
+	ghExec?: GhExec,
+	timeoutMs?: number,
+): { untested: "queued" | "no-runner" | null; note: string | null };
+
+export declare function formatUntestedLines(rows: VerdictRow[]): string[];
 
 export declare function formatVerdictTable(rows: VerdictRow[]): string;
 

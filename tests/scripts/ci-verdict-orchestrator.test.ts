@@ -2632,19 +2632,22 @@ describe("run — a job no runner took is not a superseded run (#6282)", () => {
 		job: { id: number } & Record<string, unknown>;
 		annotations: { annotation_level: string; message: string }[];
 	}
+	// #6483: the recorded jobs are the macOS leg, which no longer holds the
+	// verdict. The reading under test is for every other job, so the recording
+	// is relabelled as the Windows leg.
 	const recorded = (name: string): Recorded =>
 		JSON.parse(
 			readFileSync(
 				join(FIXTURES, "ci-verdict/no-runner", `${name}.json`),
 				"utf8",
-			),
+			).replaceAll("Install test (macos-latest)", MACOS),
 		);
 	const NO_RUNNER_RUNS = [
 		"pr-6281-run-49882537164",
 		"pr-6276-run-49889058453",
 		"pr-6280-run-49887378197",
 	];
-	const MACOS = "Install test (macos-latest)";
+	const MACOS = "Install test (windows-latest)";
 	const worldOf = (
 		fixtures: { f: Recorded; checkRuns?: unknown[] }[],
 		extra: Partial<World> = {},
@@ -2684,7 +2687,7 @@ describe("run — a job no runner took is not a superseded run (#6282)", () => {
 		`superseded run cancelled and not replaced: rerun ${f.source.run} (gh run rerun ${f.source.run})`;
 
 	it.each(NO_RUNNER_RUNS)(
-		"reads the recorded %s macOS cancel as no-runner and reruns that job alone",
+		"reads the recorded %s cancel as no-runner and reruns that job alone",
 		async (name) => {
 			const f = recorded(name);
 			const w = worldOf([{ f }]);
@@ -2722,13 +2725,13 @@ describe("run — a job no runner took is not a superseded run (#6282)", () => {
 			{ f },
 			{
 				f: other,
-				checkRuns: [{ ...otherRow, name: "Install test (windows-latest)" }],
+				checkRuns: [{ ...otherRow, name: "Install test (ubuntu-latest)" }],
 			},
 		]);
 		const { verdictKind, reason } = await read(w, [String(f.source.pull)]);
 		expect(verdictKind).toBe("no-runner");
 		expect(reason).toBe(
-			`no runner took the job and GitHub cancelled it: ${MACOS}: rerun ${f.job.id} (gh run rerun --job ${f.job.id}), Install test (windows-latest): rerun ${other.job.id} (gh run rerun --job ${other.job.id})`,
+			`no runner took the job and GitHub cancelled it: Install test (ubuntu-latest): rerun ${other.job.id} (gh run rerun --job ${other.job.id}), ${MACOS}: rerun ${f.job.id} (gh run rerun --job ${f.job.id})`,
 		);
 	});
 
@@ -2835,7 +2838,7 @@ describe("run — a job no runner took is not a superseded run (#6282)", () => {
 		const { verdictKind, reason } = await read(w, [String(f.source.pull)]);
 		expect(verdictKind).toBe("cancelled");
 		expect(reason).toBe(
-			`superseded run cancelled and not replaced: rerun ${f.job.id} (gh run rerun --job ${f.job.id}), rerun ${other.source.run} (gh run rerun ${other.source.run})`,
+			`superseded run cancelled and not replaced: rerun ${other.source.run} (gh run rerun ${other.source.run}), rerun ${f.job.id} (gh run rerun --job ${f.job.id})`,
 		);
 	});
 
