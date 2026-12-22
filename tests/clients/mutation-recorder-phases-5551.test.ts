@@ -23,6 +23,7 @@ import {
 	recordMutationOutcome,
 	recordMutationThroughSeam,
 } from "../../clients/mutation-bridge.js";
+import { captureReadContentBinding } from "../../clients/read-guard.js";
 import { _observedMutationStateForTests } from "../../clients/observed-mutation.js";
 import { runPipeline } from "../../clients/pipeline.js";
 import { readChangesSince } from "../../clients/project-changes.js";
@@ -204,5 +205,37 @@ describe("#5551: the recorder's steps are in-process only", () => {
 		} as unknown as MutationBridgeDeps);
 		expect(taken).toBe(false);
 		expect(handled().some((key) => key.endsWith("forged.ts"))).toBe(false);
+	});
+});
+
+describe("#5551: the stamp step after the dispatch claim", () => {
+	it("drops the pre-image the first stamp already spent", () => {
+		const { filePath, runtime } = fixture();
+		const stamps = vi.spyOn(runtime.readGuard, "recordWritten");
+		const step = {
+			phase: "stamp" as const,
+			readGuard: runtime.readGuard,
+			filePath,
+			kind: "write" as const,
+			authoredRanges: undefined,
+			stamp: {
+				stampFileTime: true,
+				preWriteBinding: captureReadContentBinding(filePath, 1, 1),
+			},
+			contentHash: "hash",
+			bytesAuthored: true,
+		};
+		recordMutationOutcome(step);
+		recordMutationOutcome({
+			...step,
+			afterClaim: {
+				noReadGuard: false,
+				sessionLive: true,
+				session: runtime.captureSessionGeneration(),
+			},
+		});
+		expect(
+			stamps.mock.calls.map(([, opts]) => !!opts?.preWriteBinding),
+		).toEqual([true, false]);
 	});
 });
