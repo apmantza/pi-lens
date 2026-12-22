@@ -35,6 +35,9 @@
  *               the version this run published and not a cached older one
  *   pi-loads    `scripts/rpc-load-check.mjs <pi>` exits 0: pi registers
  *               pi-lens's commands and survives start, warm-up and a first turn
+ *   start-and-commands  `scripts/install-cell.mjs` judges the same install's
+ *               start against the matrix budget and runs every `bin` command
+ *               (#6481)
  *
  * The package manager and pi come from the caller (`pnpm` and `bun` on PATH,
  * `--pi`), so the workflow, not this script, decides "the latest pi".
@@ -47,9 +50,14 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { RPC_LOAD_CHECK } from "./git-install-smoke.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
-import { RPC_LOAD_CHECK } from "./git-install-smoke.mjs";
+
+const INSTALL_CELL = fileURLToPath(
+	new URL("./install-cell.mjs", import.meta.url),
+);
 
 /** The package managers pi 1.10.0's installer supports (`getPackageManagerName`). */
 export const POST_PUBLISH_PMS = Object.freeze(["npm", "pnpm", "bun"]);
@@ -257,6 +265,23 @@ export function judge(version, facts) {
 	} else {
 		out.push(outcome("pi-loads", true, "pi loaded the published package"));
 	}
+
+	const installed = facts?.installed;
+	if (!reached("installed")) {
+		out.push(notReached("start-and-commands", "the start and command check"));
+	} else if (installed.error || installed.status !== 0) {
+		out.push(
+			outcome(
+				"start-and-commands",
+				false,
+				`install-cell ${failed(installed)}: ${tail(installed)}`,
+			),
+		);
+	} else {
+		out.push(
+			outcome("start-and-commands", true, "within budget, every command ran"),
+		);
+	}
 	return out;
 }
 
@@ -350,6 +375,21 @@ export function collectFacts({ pm, version, pi, work, run = defaultRun }) {
 		cwd: project,
 		env,
 	});
+	facts.installed = run(
+		process.execPath,
+		[
+			INSTALL_CELL,
+			"--installed",
+			agentDir,
+			"--pi",
+			pi,
+			"--pm",
+			pm,
+			"--work",
+			path.join(root, "installed"),
+		],
+		{ cwd: project, env },
+	);
 	return facts;
 }
 
@@ -391,6 +431,12 @@ export function main(argv = process.argv.slice(2), run = defaultRun) {
 	if (facts.piLoad?.stdout !== undefined) {
 		console.log("--- rpc-load-check ---");
 		console.log(`${facts.piLoad.stdout ?? ""}${facts.piLoad.stderr ?? ""}`);
+	}
+	if (facts.installed?.stdout !== undefined) {
+		console.log("--- install-cell ---");
+		console.log(
+			`${facts.installed.stdout ?? ""}${facts.installed.stderr ?? ""}`,
+		);
 	}
 	const results = judge(args.version, facts);
 	for (const r of results) {

@@ -195,6 +195,17 @@ describe("tsServerOutcome", () => {
 // Recurrence: #6479 review F2. A loader cache the check cannot find read as
 // 0 bytes and passed, so moving pi's cache would have switched the check off.
 describe("startBudgetFailures (#6473)", () => {
+	// Recurrence: #6486 F11. Only the first start was asserted, so judging it
+	// alone stayed green.
+	it("fails a slow second start", () => {
+		expect(
+			startBudgetFailures(
+				[{ first: 100, second: 3001, cachedBytes: 2000 }],
+				3000,
+			),
+		).toEqual(["second start took 3001 ms, budget 3000 ms"]);
+	});
+
 	it("fails when no loader cache was found", () => {
 		expect(
 			startBudgetFailures([{ first: 100, second: 100, cachedBytes: 0 }], 3000),

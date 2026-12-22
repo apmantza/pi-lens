@@ -3,16 +3,17 @@
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterAll, beforeAll, describe, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+	checkoutTools,
+	runInstalledCommands,
+} from "../../scripts/installed-commands.mjs";
 import {
 	claimScratchDir,
 	SCRATCH_DIR_ROOT,
 } from "../../scripts/lib/scratch-dir.mjs";
 import { removeTempDirSync } from "../clients/test-utils.js";
-import {
-	commandEnv,
-	runInstalledCommands,
-} from "../support/installed-commands.js";
+import { commandEnv } from "../support/installed-commands.js";
 import { createNpmLayout, distEntry } from "../support/npm-layout.js";
 import { npx, pinnedPackArgs } from "../support/pinned-npm.js";
 
@@ -60,7 +61,23 @@ describe.runIf(fs.existsSync(distEntry))(
 			async (_label, packed) => {
 				const dir = path.join(scratch, packed ? "tarball" : "layout");
 				const packageDir = createNpmLayout(dir, packed ? tarball : undefined);
-				await runInstalledCommands(packageDir, dir);
+				const env = commandEnv(dir);
+				// The run below follows `bin`, so a dropped command would pass it
+				// (#6486 C7).
+				const { bin } = JSON.parse(
+					fs.readFileSync(path.join(packageDir, "package.json"), "utf8"),
+				);
+				expect(Object.keys(bin).sort((a, b) => a.localeCompare(b))).toEqual([
+					"pi-lens",
+					"pi-lens-analyze",
+					"pi-lens-mcp",
+				]);
+				expect(
+					await runInstalledCommands(packageDir, dir, {
+						env,
+						expectedTools: await checkoutTools(env, dir),
+					}),
+				).toEqual([]);
 			},
 			120_000,
 		);
