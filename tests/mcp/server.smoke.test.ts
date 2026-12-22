@@ -766,9 +766,9 @@ describe("pi-lens MCP result bounds", { retry: 2 }, () => {
 		}
 	}, 45_000);
 
-	// #5417: the pi host passes the flag resolver to the replace tool; the MCP
-	// route did not, so `autofix.enabled=false` never reached an MCP apply.
-	it("refuses an AST replacement apply under autofix.enabled=false and leaves the file alone", async () => {
+	// #6445: autofix.enabled=false turns off pi-lens's automatic fixing, not an
+	// agent-chosen ast_grep_replace apply.
+	it("applies an AST replacement under autofix.enabled=false", async () => {
 		const workspace = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-mcp-noautofix-"),
 		);
@@ -794,9 +794,8 @@ describe("pi-lens MCP result bounds", { retry: 2 }, () => {
 				isError?: boolean;
 				content: { text: string }[];
 			};
-			expect(result.isError).toBe(true);
-			expect(result.content[0].text).toContain("no-autofix");
-			expect(fs.readFileSync(sourcePath, "utf8")).toBe("const a = 1;\n");
+			expect(result.isError).toBeFalsy();
+			expect(fs.readFileSync(sourcePath, "utf8")).toBe("let a = 1;\n");
 		} finally {
 			harness.dispose();
 			fs.rmSync(workspace, { recursive: true, force: true });
