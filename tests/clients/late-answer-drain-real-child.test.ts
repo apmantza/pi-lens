@@ -18,6 +18,7 @@ import {
 } from "../../clients/latency-logger.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
 import { LSPService } from "../../clients/lsp/index.js";
+import type { LSPProcess } from "../../clients/lsp/launch.js";
 import {
 	hasPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
@@ -92,14 +93,15 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 		const past = new Date(Date.now() - 10_000);
 		fs.utimesSync(file, past, past);
 		vi.stubEnv("PI_LENS_AUX_GRACE_MS", "100");
+		const children = new Map<string, LSPProcess>();
 		const server = (id: string, delayMs: number) => ({
 			id,
 			name: id,
 			extensions: [path.extname(name)],
 			idleEviction: "resident" as const,
 			root: async () => base.cwd,
-			spawn: async () => ({
-				process: await spawnFakeLspServer({
+			spawn: async () => {
+				const child = await spawnFakeLspServer({
 					cwd: base.cwd,
 					env: {
 						...process.env,
@@ -108,9 +110,10 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 						FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS: String(delayMs),
 						...(id === "opengrep" ? auxEnv : {}),
 					},
-				}),
-				source: "direct" as const,
-			}),
+				});
+				children.set(id, child);
+				return { process: child, source: "direct" as const };
+			},
 		});
 		// A with-auxiliary touch needs a primary; it answers at once.
 		_setServersForFileForTests(() => [
@@ -138,7 +141,13 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 				);
 				expect(cached.get("opengrep")?.publishedAt).toBeDefined();
 			});
-		return { args: { ...base, file }, touch, published, service: real };
+		return {
+			args: { ...base, file },
+			touch,
+			published,
+			service: real,
+			children,
+		};
 	}
 
 	/** Fake the clock and timers, then move the clock only. */
@@ -182,6 +191,28 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 			hasPendingAuxiliaryCoverage(args.file, "opengrep", args.sessionId),
 		).toBe(true);
 	});
+
+	// #6471: settle polled a dead auxiliary to its wall, about 3 s, while
+	// turn end drops the same pair at once.
+	it("does not wait for an auxiliary whose process is dead (#6471)", async () => {
+		const { args, service, children } = await realAux(
+			"code.py",
+			"value = 1\n",
+			120_000,
+		);
+		children.get("opengrep")?.process.kill("SIGKILL");
+		await vi.waitFor(async () => {
+			const cached = await service.readCachedDiagnosticsForServers(
+				args.file,
+				new Set(["opengrep"]),
+			);
+			expect(cached.has("opengrep")).toBe(false);
+		});
+		expect(await settlePolls(service, args)).toBe(1);
+		expect(await reasons(args.file)).toEqual([
+			"late-auxiliary-client-gone-at-settle",
+		]);
+	}, 20_000);
 
 	it("waits only the remaining time and delivers a finding that lands in it", async () => {
 		const { args, published } = await realAux("code.py", "value = 1\n", 600);
