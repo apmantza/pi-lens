@@ -8,7 +8,7 @@ import {
 	SCRATCH_DIR_ROOT,
 } from "../../scripts/lib/scratch-dir.mjs";
 import { removeTempDirSync } from "../clients/test-utils.js";
-import { createNpmLayout, distCore } from "../support/npm-layout.js";
+import { createNpmLayout, distEntry } from "../support/npm-layout.js";
 import {
 	realHarnessFixtureRoot,
 	withRealPi,
@@ -18,7 +18,7 @@ import {
 // because pi's loader ran Babel over the whole bundle. Each path below also
 // needs something the split can lose: the host's own SDK (the write queue), a
 // language server spawn, and a core that /reload really evaluates again.
-it.runIf(fs.existsSync(distCore))(
+it.runIf(fs.existsSync(distEntry))(
 	"loads the installed package without transforming its core, edits, and reloads it",
 	async () => {
 		const home = claimScratchDir(SCRATCH_DIR_ROOT, "npm-layout-home");

@@ -7,8 +7,11 @@ const repoRoot = path.resolve(
 	"../..",
 );
 
-/** The built extension: the tests over this layout need `npm run build:dist`. */
-export const distCore = path.join(repoRoot, "dist", "core.cjs");
+/**
+ * The built entry: the tests over this layout need `npm run build:dist`. The
+ * entry and not the core, so a bundle without a core fails them (#6473).
+ */
+export const distEntry = path.join(repoRoot, "dist", "index.js");
 
 /**
  * Lay out the built package under `dir` as pi's npm install leaves it: the
