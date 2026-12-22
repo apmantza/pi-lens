@@ -634,16 +634,15 @@ export async function measureStarts(piBin, { extension, budgetMs }) {
 	const args = ["--mode", "rpc", "--no-session"];
 	if (extension) args.push("-e", path.resolve(extension));
 
-	const inherited = { ...process.env };
-	// Set to 0 it turns pi's loader cache off, and the cache check would see nothing.
-	delete inherited.JITI_FS_CACHE;
-
 	const startOnce = async (tmp) => {
 		const began = performance.now();
 		const pi = startRpcSession(piBin, {
 			args,
 			env: {
-				...inherited,
+				...process.env,
+				// With the loader's cache off (JITI_FS_CACHE or JITI_CACHE set to 0),
+				// the cache check would see nothing.
+				JITI_FS_CACHE: "1",
 				PI_CODING_AGENT_DIR: agentDir,
 				...scratchHomeEnv(path.join(scratch, "home"), lensHome),
 				PI_OFFLINE: "1",
@@ -654,10 +653,14 @@ export async function measureStarts(piBin, { extension, budgetMs }) {
 			},
 		});
 		const ended = new Promise((resolve) => pi.onExit(resolve));
+		// The failures of this start only: pi's later background messages belong to
+		// the full load check.
+		let startFailures = [];
 		const answered = new Promise((resolve) =>
 			pi.onMessage((m) => {
-				if (m.type === "response" && m.command === "get_commands")
-					resolve(performance.now() - began);
+				if (m.type !== "response" || m.command !== "get_commands") return;
+				startFailures = [...pi.failures];
+				resolve(performance.now() - began);
 			}),
 		);
 		let timer;
@@ -676,10 +679,11 @@ export async function measureStarts(piBin, { extension, budgetMs }) {
 		const commands = pi.commandsResponse?.data?.commands ?? [];
 		if (
 			ms === undefined ||
+			startFailures.length > 0 ||
 			!commands.some((c) => String(c.name).startsWith("lens-"))
 		)
 			throw new Error(
-				`pi did not start with pi-lens loaded: ${pi.failures.join("; ") || pi.stderrTail.join("").slice(-2000) || "no lens-* command"}`,
+				`pi did not start cleanly with pi-lens loaded: ${pi.failures.join("; ") || pi.stderrTail.join("").slice(-2000) || "no lens-* command"}`,
 			);
 		return Math.round(ms);
 	};

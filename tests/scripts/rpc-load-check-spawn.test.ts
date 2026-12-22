@@ -95,6 +95,10 @@ const RUNS = {
 		mode: "no-commands",
 		args: ["--start-budget", "60000"],
 	},
+	startExtensionError: {
+		mode: "early-extension-error",
+		args: ["--start-budget", "60000"],
+	},
 	startRefused: {
 		mode: "refuse-exit-1",
 		args: ["--start-budget", "60000"],
@@ -354,10 +358,18 @@ describe.skipIf(process.platform === "win32")(
 				"fails a pi that starts without pi-lens (%s)",
 				(name) => {
 					const { code, out } = outcome(name);
-					expect(out).toContain("pi did not start with pi-lens loaded");
+					expect(out).toContain("pi did not start cleanly with pi-lens loaded");
 					expect(code).toBe(1);
 				},
 			);
+
+			// A handler that throws at start leaves the commands registered, so the
+			// command check alone passes a broken install.
+			it("fails a start that reported an extension error", () => {
+				const { code, out } = outcome("startExtensionError");
+				expect(out).toContain("extension_error: boom at start");
+				expect(code).toBe(1);
+			});
 
 			it("refuses a budget that is not a number", () => {
 				expect(outcome("startBadBudget").out).toContain(
