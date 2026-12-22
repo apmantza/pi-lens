@@ -1789,6 +1789,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary",
 	},
+	"real-process-spawn:real-harness/npm-commands-6480.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6480: whether a shipped command starts with no pi is decided by Node resolving a packed install's imports in its own process; an in-process import resolves the checkout's own host packages",
+	},
 	"real-process-spawn:real-harness/npm-layout-6473.test.ts": {
 		detector: "real-process-spawn",
 		reason:

@@ -150,7 +150,8 @@ details in [agent-tools.md](agent-tools.md)). The check is the one seam in
   constraint); `build:dist` already compiles all `.ts` → `dist/mcp/*.js` falls
   out for free.
 - Claude Code registration (documented, user runs it):
-  `claude mcp add pi-lens -- node <repo>/dist/mcp/server.js` (or `.mcp.json`).
+  `claude mcp add pi-lens -- pi-lens-mcp` from an npm install, or
+  `claude mcp add pi-lens -- node <repo>/dist/mcp/server.js` from a checkout (or `.mcp.json`).
 - The server takes the workspace cwd from the MCP client / `--cwd`.
 
 ## Phasing
@@ -509,7 +510,17 @@ shutdown signal).
 
 ## How to use it in Claude Code (Phase 2 surface)
 
-Build the dist (or use the in-place `npm run build` output), then register:
+Install the package, then register its command (pi is not needed):
+
+```
+npm install -g pi-lens
+claude mcp add pi-lens -- pi-lens-mcp --cwd=<workspace>
+```
+
+Releases through 4.7.0 do not start this way (#6480).
+
+From a checkout instead, run `npm install`, build the dist (or use the in-place
+`npm run build` output), then register:
 
 ```
 claude mcp add pi-lens -- node <repo>/dist/mcp/server.js --cwd=<workspace>

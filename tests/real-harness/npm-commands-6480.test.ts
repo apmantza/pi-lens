@@ -1,0 +1,65 @@
+// flake-shape: real-process-spawn — whether a shipped command starts without pi is decided by Node resolving its imports from an install outside the checkout; an in-process import resolves the checkout's own typebox and pi-tui and cannot show it
+// lane: windows-vitest
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterAll, beforeAll, describe, it } from "vitest";
+import {
+	claimScratchDir,
+	SCRATCH_DIR_ROOT,
+} from "../../scripts/lib/scratch-dir.mjs";
+import { removeTempDirSync } from "../clients/test-utils.js";
+import {
+	commandEnv,
+	runInstalledCommands,
+} from "../support/installed-commands.js";
+import { createNpmLayout, distEntry } from "../support/npm-layout.js";
+
+// Recurrence prevented (#6480): `pi-lens` and `pi-lens-mcp` crashed at launch
+// from every npm install through 4.7.0, because they import packages that only
+// pi supplies, and every checkout of ours has them as dev dependencies.
+
+const repoRoot = path.resolve(import.meta.dirname, "../..");
+
+describe.runIf(fs.existsSync(distEntry))(
+	"the shipped commands with no pi (#6480)",
+	() => {
+		let scratch: string;
+		let tarball: string;
+
+		beforeAll(() => {
+			scratch = claimScratchDir(SCRATCH_DIR_ROOT, "npm-commands");
+			// No lifecycle scripts: the pack takes the dist/ that is already built.
+			const name = execFileSync(
+				process.platform === "win32" ? "npm.cmd" : "npm",
+				["pack", "--ignore-scripts", "--silent"],
+				{
+					cwd: repoRoot,
+					env: {
+						...commandEnv(scratch),
+						npm_config_pack_destination: scratch,
+					},
+					encoding: "utf8",
+					shell: process.platform === "win32",
+					timeout: 120_000,
+				},
+			).trim();
+			tarball = path.join(scratch, name.split(/\r?\n/).at(-1) ?? "");
+		}, 180_000);
+
+		afterAll(() => removeTempDirSync(scratch));
+
+		it.each([
+			["the packed tarball", true],
+			["pi's npm layout", false],
+		])(
+			"starts all three commands from %s",
+			async (_label, packed) => {
+				const dir = path.join(scratch, packed ? "tarball" : "layout");
+				const packageDir = createNpmLayout(dir, packed ? tarball : undefined);
+				await runInstalledCommands(packageDir, dir);
+			},
+			120_000,
+		);
+	},
+);
