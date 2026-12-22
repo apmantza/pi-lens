@@ -781,10 +781,15 @@ describe("LSP gate asked-for rows (#6475)", () => {
 	it("takes the Windows row list without failing a fixture it does not run", async () => {
 		const workflow = yaml.load(
 			fs.readFileSync(".github/workflows/tool-smoke-windows.yml", "utf8"),
-		) as { jobs: Record<string, { steps: Array<Record<string, any>> }> };
+		) as {
+			jobs: Record<
+				string,
+				{ steps: Array<{ id?: string; run?: string; env?: { ROWS?: string } }> }
+			>;
+		};
 		const steps = workflow.jobs["windows-smoke"]!.steps;
 		const step = (id: string) => steps.find((s) => s.id === id)!;
-		expect(step("lsp_gate").env.ROWS).toBe("${{ steps.rows.outputs.lsp }}");
+		expect(step("lsp_gate").env?.ROWS).toBe("${{ steps.rows.outputs.lsp }}");
 		expect(step("rows").run).toContain("scripts/tool-smoke-windows-rows.mjs");
 		const list = windowsRows(JSON.parse(fs.readFileSync(ROWS_FILE, "utf8")))
 			.selected.lsp!;
