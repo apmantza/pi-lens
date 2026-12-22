@@ -373,6 +373,8 @@ export function applyCodemodeExposure(
 			failed: "codemode-unavailable",
 			condition: "the codemode tool is not available in this session",
 		};
+	// Read before re-registering: pi drops a `hidden` tool from the active set.
+	const before = host.getActiveTools();
 	const names = new Set<string>();
 	for (const tool of tools) {
 		const name = tool.name as string;
@@ -383,8 +385,9 @@ export function applyCodemodeExposure(
 			namespace: LENS_NAMESPACE,
 		});
 	}
-	const before = host.getActiveTools();
-	const kept = before.filter((name) => !names.has(name));
-	host.setActiveTools(kept);
-	return { applied: true, removedCount: before.length - kept.length };
+	host.setActiveTools(host.getActiveTools().filter((name) => !names.has(name)));
+	return {
+		applied: true,
+		removedCount: before.filter((name) => names.has(name)).length,
+	};
 }

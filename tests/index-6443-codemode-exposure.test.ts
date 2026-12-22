@@ -173,6 +173,13 @@ describe("#6443: codemode exposure", () => {
 						.filter((row) => row.phase === "tool_set_mutation")
 						.map((row) => (row.metadata as { reason?: string }).reason),
 				).toContain("codemode_exposure");
+				// Every registered lens tool left the active set, the loader too.
+				expect(
+					rows
+						.map((row) => row.metadata as Record<string, unknown>)
+						.filter((meta) => meta?.reason === "codemode_exposure")
+						.map((meta) => meta.removedCount),
+				).toEqual([LENS_TOOLS.length]);
 				// The session-start guidance names the codemode route.
 				const sent = JSON.stringify(handle.requests[0]);
 				expect(sent).toContain("call them from codemode scripts");
@@ -204,6 +211,68 @@ describe("#6443: codemode exposure", () => {
 				expect(out).toContain("read_symbol=true");
 			},
 		);
+	});
+
+	// Recurrence: #6458 F1, project config read at process.cwd() before the
+	// session root was bound, so a disabled tool stayed script-callable.
+	it("honours a project disable when the session cwd is not process.cwd()", async () => {
+		for (const exposure of ["codemode", "direct"]) {
+			const slug = `project-disable-`;
+			const cwd = path.join(fixture.root, slug, "proj");
+			fs.mkdirSync(cwd, { recursive: true });
+			fs.writeFileSync(
+				path.join(cwd, ".pi-lens.json"),
+				JSON.stringify({ tools: { symbol_search: { enabled: false } } }),
+			);
+			expect(cwd).not.toBe(process.cwd());
+			await run(
+				{
+					slug,
+					config: { tools: { exposure } },
+					responses:
+						exposure === "codemode"
+							? [
+									script('text(await tools.symbol_search({ query: "x" }));'),
+									endTurn("done"),
+								]
+							: undefined,
+				},
+				async (handle) => {
+					if (exposure === "codemode") {
+						const results = toolResults(
+							handle.requests.at(-1) ?? [],
+							"codemode",
+						);
+						expect(results.map((r) => r.text).join("\n")).toContain(
+							"tools.symbol_search does not exist",
+						);
+					} else {
+						expect(lensDeclared(handle)).toContain("module_report");
+						expect(lensDeclared(handle)).not.toContain("symbol_search");
+					}
+				},
+			);
+		}
+	});
+
+	// Recurrence: #6458, the same order error for the project config handed to
+	// handleSessionStart: the session cwd's `.pi-lens.json` was not read.
+	it("hands session start the project config of the session cwd", async () => {
+		const cwd = path.join(fixture.root, "project-scans", "proj");
+		fs.mkdirSync(cwd, { recursive: true });
+		fs.writeFileSync(
+			path.join(cwd, ".pi-lens.json"),
+			JSON.stringify({ startup: { scans: { enabled: false } } }),
+		);
+		await run({ slug: "project-scans", config: {} }, async (handle) => {
+			const rows = (await handle.latencyRows()).rows;
+			expect(
+				rows
+					.filter((row) => row.phase === "degradation_ledger")
+					.map((row) => row.metadata as { kind?: string; subject?: string })
+					.map((meta) => [meta.kind, meta.subject].join(":")),
+			).toContain("startup-analyzer-disabled:startup-scans");
+		});
 	});
 
 	it("does not re-declare under tools.lazy=false", async () => {

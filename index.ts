@@ -1361,11 +1361,15 @@ function activateExtension(hostPi: ExtensionAPI) {
 		if (typeof value === "string") cliValues.unshift(value);
 		return cliValues.length > 0 ? cliValues.join(",") : undefined;
 	};
+	// The `ctx.cwd` of this activation's session_start. Project tool config is
+	// read there, because `runtime.projectRoot` is bound later (and a
+	// concurrent secondary never binds it).
+	let sessionCwd: string | undefined;
 	const isToolEnabled = (name: string): boolean =>
 		resolveLensToolEnabled(
 			name,
 			globalConfig,
-			loadPiLensProjectConfig(runtime.projectRoot).raw,
+			loadPiLensProjectConfig(sessionCwd ?? runtime.projectRoot).raw,
 			noToolFlag(),
 		);
 	// Read at use, never at load: `--no-tool <name>` reaches `pi.getFlag` only
@@ -2770,6 +2774,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 				const sessionStartFiredAt = Date.now();
 				try {
 					dbg("session_start fired");
+					sessionCwd = (ctx as { cwd?: string }).cwd;
 					// The wrapped tool definitions register here for the same reason
 					// (see `loadedLensTools`).
 					if (getLensFlag("lens-compact-tool-line") === true) {
@@ -3158,7 +3163,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 						sessionReason,
 						handlerEnteredAt,
 						globalConfig,
-						projectConfig: loadPiLensProjectConfig(runtime.projectRoot),
+						// Read at the session's cwd: the handler binds the root itself.
+						projectConfig: loadPiLensProjectConfig(sessionCwd ?? process.cwd()),
 						projectTrustNotice,
 						// #2967: the session-start orientation renders from the set the
 						// registration predicate actually loaded, never a constant.

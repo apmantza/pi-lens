@@ -123,6 +123,12 @@ made from a script. The setting is user-level only: a project `.pi-lens.json`
 that sets it is reported and ignored. Any value other than the two above is
 reported once and ignored.
 
+After you remove the option, a reload or resume declares the pi-lens tools again,
+but a session that already switched codemode on keeps it active. A new session
+starts without it. codemode's own settings still apply: with
+`"codemode": { "mode": "only" }` in pi's settings, pi declares only the codemode
+tool, so the built-in tools are reachable from scripts only.
+
 Keys are positive (`"enabled": true` means the feature runs), so a `--no-*` flag corresponds to setting its key `false`. A `no-*` flag on the command line is a one-way switch: it can disable, never re-enable, so `--no-lsp` wins over `lsp.enabled: true` but nothing on the CLI overrides `lsp.enabled: false`. Set the key back to `true` to re-enable.
 
 Resolution order for a single toggle, highest first:
