@@ -1769,7 +1769,7 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 	"scripts/build-dist-tsc.mjs":
 		"execFileSync throws on a nonzero exit, and at execFileSync@234 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:1]",
 	"scripts/bundle-dist.mjs":
-		"execFileSync throws on a nonzero exit, and at execFileSync@225 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:1]",
+		"execFileSync throws on a nonzero exit: at execFileSync@290 the catch returns false and main exits 1, and at execFileSync@332 nothing catches it, so the build aborts; #1737 [swallowed] [open-sites:2]",
 	"scripts/capture-runner-fixtures.mjs":
 		"execFileSync throws on a nonzero exit, and at execFileSync@664, execFileSync@702 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:2]",
 	"scripts/capture-runner-output.mjs":
