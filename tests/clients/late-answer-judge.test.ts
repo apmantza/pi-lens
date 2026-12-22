@@ -337,6 +337,11 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 			{ reader: "settle", diags: [W1, W2], running: true, told: ["W2"] },
 			{ reader: "turn end", diags: [W2, W1], told: [] },
 		],
+		"a part a check drops and publishes again is told once": [
+			partial,
+			{ reader: "settle", diags: [W2], running: true, told: ["W2"] },
+			{ reader: "turn end", diags: [W1, W2], told: [] },
+		],
 		"settle waits for the rest of a running check": [
 			partial,
 			{
