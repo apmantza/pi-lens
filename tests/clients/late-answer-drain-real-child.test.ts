@@ -68,7 +68,7 @@ async function gaps() {
 	return read.rows.filter(
 		(r) =>
 			r.phase === "lsp_scanner_coverage_gap" &&
-			String((r.metadata as any)?.identity).startsWith("settle:"),
+			String((r.metadata as any)?.source).startsWith("late-"),
 	);
 }
 

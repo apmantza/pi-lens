@@ -50,6 +50,7 @@ on:
   workflow_run:
     workflows:
       - install-smoke
+      - install-matrix
       - "Grammar health (nightly)"
       - CodeQL
       - "Lifecycle smoke (nightly)"

@@ -78,7 +78,7 @@ export const TOOL_SMOKE_DRIFT_TITLE =
 // of the six layers this file tracks:
 //   `${pass} passed · ${fail} failed · ${setupFailed} setup-failed · ${skip} skipped (tool/config unavailable)`
 const SUMMARY_LINE_RE =
-	/(SKIPPED:\s*)?(\d+) passed · (\d+) failed · (\d+) setup-failed · (\d+) skipped/;
+	/^(SKIPPED:\s*)?(\d+) passed · (\d+) failed · (\d+) setup-failed · (\d+) skipped/m;
 
 /**
  * Parse the "N passed · M failed · K setup-failed · S skipped" line

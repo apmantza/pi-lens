@@ -81,7 +81,6 @@ function hasOwnedScannerRoot(raw: string): boolean {
 const EXPECTED_SPAWN_HARNESSES = [
 	"tests/mcp/harness.ts",
 	"tests/support/fault-injection.ts",
-	"tests/support/installed-commands.ts",
 	"tests/support/real-pi-harness.ts",
 ].sort();
 
@@ -194,7 +193,6 @@ describe("#4133 scanner temp-root harness census", () => {
 			// The live coverage: every pi-lens-spawning harness owns its root.
 			expect(ownedRoot.sort()).toEqual([
 				"tests/mcp/harness.ts",
-				"tests/support/installed-commands.ts",
 				"tests/support/real-pi-harness.ts",
 			]);
 		},

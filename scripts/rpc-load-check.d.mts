@@ -42,18 +42,19 @@ export function tsServerOutcome(
 	sessionstartText: string,
 ): { started: true } | { started: false; line: string } | undefined;
 
-export const START_BUDGET_MS: number;
 export const MAX_LOADER_CACHE_FILE_BYTES: number;
 export interface StartRound {
 	first: number;
 	second: number;
 	cachedBytes: number;
+	peakKb?: number;
 }
+export function sampleStarts(
+	piBin: string,
+	options: { extension?: string; bare?: boolean },
+): Promise<StartRound[]>;
 export function startBudgetFailures(
 	rounds: readonly StartRound[],
 	budgetMs: number,
 ): string[];
-export function measureStarts(
-	piBin: string,
-	options: { extension?: string; budgetMs?: number },
-): Promise<number>;
+export function median(values: readonly number[]): number;

@@ -1810,6 +1810,10 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"defaultRun returns the spawn result to collectFacts, and judge reads error and status off it, so a dead or failed child fails every outcome it feeds instead of reading as a clean empty run; #6189 [blind] [open-sites:1]",
 	"scripts/guard-bash-probe.mjs":
 		"spawn reads close,error on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
+	"scripts/install-cell.mjs":
+		"spawnSync reads status on its own spawn result, so a failed install or selftest is a cell failure; #6481 [open-sites:2]",
+	"scripts/installed-commands.mjs":
+		"spawn reads error on its own spawn result and execFileSync throws on a nonzero exit or signal, so a command that fails is a failure line for that command; #6481 [open-sites:2]",
 	"scripts/install-selftest.mjs":
 		"execFileSync throws on a nonzero exit, and at execFileSync@199 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:1]",
 	"scripts/lane-check.mjs":
@@ -1858,6 +1862,10 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"safeSpawnAsync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:2]",
 	"scripts/post-publish-check.mjs":
 		"defaultRun returns the spawn result to collectFacts, and judge reads error and status off it, so a dead or failed child fails every outcome it feeds instead of reading as a clean empty run; #6239 [blind] [open-sites:1]",
+	"scripts/release-tarball.mjs":
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so an unreadable tarball refuses the publish instead of reading as a clean manifest; #6481 [open-sites:1]",
+	"scripts/release-install-gate.mjs":
+		"execFileSync throws on a failed `gh` read, and runGate turns the throw into an unreadable verdict that blocks at the deadline; #6481 [open-sites:1]",
 	"scripts/pr-preflight.mjs":
 		"spawnSync reads status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:2]",
 	"scripts/pr-worktree.mjs":

@@ -37,7 +37,7 @@ interface Job {
 	status: string;
 	conclusion: string | null;
 	runner_id: number | null;
-	runner_name: string;
+	runner_name: string | null;
 	steps: unknown[];
 }
 interface Leg {
@@ -49,6 +49,7 @@ interface Leg {
 const load = (name: string): Leg =>
 	JSON.parse(readFileSync(join(DIR, `${name}.json`), "utf8"));
 const queued = () => load("queued-run-51056068194");
+const queuedNull = () => load("queued-null-run-51161783635");
 const noRunner = () => load("no-runner-run-51053068315");
 const running = () => load("rerun-running-run-51053068315");
 // The recorded second attempt, edited back to the state before a runner took
@@ -192,6 +193,46 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 		expect(result.reason).toBe(
 			`every gating check concluded success; untested on macOS: ${MACOS} (${why})`,
 		);
+	});
+
+	// Recurrence: #6486 waited an hour on `cell · macos-latest · npm` (run
+	// 51144156866, cancelled with no runner) with every other check green.
+	it.each(["npm", "pnpm", "bun"])(
+		"judges the %s cell of the install matrix by the same rule",
+		async (pm) => {
+			const name = `cell · macos-latest · ${pm}`;
+			const as = (leg: Leg) => {
+				leg.check_run.name = name;
+				leg.job.name = name;
+				return leg;
+			};
+			for (const make of [queued, noRunner]) {
+				const result = await verdict({ leg: as(make()) });
+				expect(result.code).toBe(EXIT_SUCCESS);
+				expect(untested(result.lines)).toHaveLength(1);
+			}
+			const red = await verdict({ leg: as(onRunner("failure")) });
+			expect(red.code).toBe(EXIT_FAILURE);
+		},
+	);
+
+	it("holds a no-runner cell of an operating system that is not listed", async () => {
+		const leg = noRunner();
+		leg.check_run.name = "cell · windows-latest · npm";
+		leg.job.name = "cell · windows-latest · npm";
+		const result = await verdict({ leg });
+		expect(result.code).toBe(EXIT_PENDING);
+	});
+
+	it("does not miss a macOS cell the diff did not need", async () => {
+		const result = await verdict({
+			leg: queued(),
+			others: [
+				row("Install test (ubuntu-latest)", "success", 2),
+				row("cell · ubuntu-latest · npm", "success", 3),
+			],
+		});
+		expect(result.lines).not.toContain("Untested on macOS (no check ran)");
 	});
 
 	const onRunner = (conclusion: string) => {
@@ -389,6 +430,27 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 		expect(result.code).toBe(EXIT_PENDING);
 		expect(untested(result.lines)).toEqual([]);
 		expect(result.errors.join("\n")).toContain("HTTP 502");
+	});
+
+	// Recurrence: PR #6486 stayed pending on a queued macOS cell, because GitHub
+	// answered null for the runner and the rule knew only 0 and "".
+	it("does not hold for a queued job whose runner reads null", async () => {
+		const result = await verdict({ leg: queuedNull() });
+		expect(result.code).toBe(EXIT_SUCCESS);
+		expect(untested(result.lines)).toEqual([
+			`Untested on macOS: ${MACOS} (queued)`,
+		]);
+	});
+
+	it.each([
+		["id", (l: Leg) => (l.job.runner_id = 7)],
+		["name", (l: Leg) => (l.job.runner_name = "r")],
+	])("is pending when only the runner %s is null no more", async (_l, edit) => {
+		const leg = queuedNull();
+		edit(leg);
+		const result = await verdict({ leg });
+		expect(result.code).toBe(EXIT_PENDING);
+		expect(untested(result.lines)).toEqual([]);
 	});
 
 	it.each([

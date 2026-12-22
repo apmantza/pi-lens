@@ -122,8 +122,9 @@ describe("release.yml witnesses the published package (#6239)", () => {
 		);
 		expect(checkouts).toHaveLength(1);
 		expect(checkouts[0].with).toEqual(CHECKOUT);
-		// #6364: 30 min wait cap + 8 min each for install, list and load (24).
-		expect(check["timeout-minutes"]).toBe(60);
+		// #6364, #6481: 30 min wait cap + 8 min each for install, list, load and
+		// the start and command check (32).
+		expect(check["timeout-minutes"]).toBe(70);
 	});
 
 	// Recurrence (#4053 and the `with:` shell-variable census): an expression

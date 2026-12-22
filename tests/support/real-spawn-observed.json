@@ -1929,6 +1929,14 @@
       "execFileSync:gh via tests/scripts/ci-verdict-trigger-scope.test.ts:654"
     ]
   },
+  "scripts/install-cell.test.ts": {
+    "reason": "the subject is the install cell's verdict over its own children (pi install, selftest, pi starts, bin commands); a mocked seam would let the cell drop a verdict with the test green (#6486)",
+    "routes": [
+      "spawnSync:node via tests/scripts/install-cell.test.ts:56",
+      "spawn:node via tests/scripts/install-cell.test.ts:56",
+      "spawn:node via async tests/scripts/install-cell.test.ts:65"
+    ]
+  },
   "scripts/lsp-cascade-smoke.test.ts": {
     "reason": "starts real `npm` child process(es) (execFileSync), called from the file itself (tests/scripts/lsp-cascade-smoke.test.ts:645), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -1956,6 +1964,13 @@
       "spawn:ps via tests/scripts/process-scan.test.ts:643",
       "spawn:ps via tests/scripts/process-scan.test.ts:658",
       "spawn:ps via tests/scripts/process-scan.test.ts:669"
+    ]
+  },
+  "scripts/release-tarball.test.ts": {
+    "reason": "the digest check reads the tarball's manifest with the system tar, which a mock would replace with the answer under test (#6481)",
+    "routes": [
+      "execFileSync:tar via tests/scripts/release-tarball.test.ts",
+      "spawnSync:node via tests/scripts/release-tarball.test.ts"
     ]
   },
   "scripts/server-provenance.test.ts": {
@@ -1994,6 +2009,13 @@
       "execFileSync:python3 via tests/scripts/smoke-tools-genuine-install-failure.test.ts:326",
       "execFileSync:python3 via tests/scripts/smoke-tools-genuine-install-failure.test.ts:341",
       "execFileSync:pip3 via tests/scripts/smoke-tools-genuine-install-failure.test.ts:347"
+    ]
+  },
+  "scripts/smoke-tools-lsp-budgets.test.ts": {
+    "reason": "#6475: the fixture-setup cases run a real `node` child and a missing command through execFileSync, because the verdict is the child's exit code against the proof file it left; a mock would supply both.",
+    "routes": [
+      "execFileSync:node via tests/scripts/smoke-tools-lsp-budgets.test.ts:725",
+      "execFileSync:pi-lens-no-such-build-6475 via tests/scripts/smoke-tools-lsp-budgets.test.ts:725"
     ]
   },
   "scripts/smoke-tools-resolution.test.ts": {

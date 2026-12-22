@@ -132,6 +132,7 @@ const READ: ReadonlySet<string> = new Set([
 	"MAX_LATE_AUX_REARMS",
 	"MAX_NAPI_COVERAGE_ENTRIES",
 	"MAX_PENDING_AUX_ENTRIES",
+	"canKeepDrainedPair",
 	"canRearmPendingAuxiliary",
 	"captureAuxPublicationBacklog",
 	"hasNewerLatePublication",
@@ -149,6 +150,7 @@ const READ: ReadonlySet<string> = new Set([
 
 const TYPE: ReadonlySet<string> = new Set([
 	"AuxPublicationBacklog",
+	"DeliveredLateAnswer",
 	"DrainedPairSettlement",
 	"PendingAuxCoverageEntry",
 	"PendingLateRole",

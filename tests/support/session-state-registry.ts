@@ -349,6 +349,12 @@ export const SESSION_STORE_REGISTRY: Readonly<
 		state: "the scope's queued, undelivered agent advisories (_advisories)",
 		ownerKey: "session",
 	},
+	"late-answer-missing-told": {
+		module: "agent-nudge.ts",
+		state:
+			"a per-scope Set of the servers whose missing answer the session was told about",
+		ownerKey: "session",
+	},
 	"lazy-tool-memory": {
 		module: "tool-set-policy.ts",
 		state: "a per-scope Set of the lazy tools the conversation activated",
@@ -394,6 +400,7 @@ export const SESSION_STORE_REGISTRY: Readonly<
  *   `knip-carried-files`: the declared stores and turn-end cells of #3609
  */
 export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
+	"clients/agent-nudge.ts": ["late-answer-missing-told"],
 	"clients/cache-observability.ts": ["cache-observability"],
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
 	"clients/read-guard-branch.ts": ["read-guard"],

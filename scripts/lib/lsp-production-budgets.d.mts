@@ -100,3 +100,15 @@ export function classifyAuxiliaryPublish(obs: {
 	budgetMs: number;
 	available?: boolean;
 }): BudgetRowVerdict;
+
+export const VERDICTS_NAMING_LEFTOVER: Set<string>;
+export const LEFTOVER_DIAGNOSTIC_CAP: number;
+export const LEFTOVER_PULL_FAILURE_CAP: number;
+export const LEFTOVER_TEXT_CAP: number;
+export function describeLeftover(obs: {
+	touched: Record<string, unknown> | undefined;
+	diags: unknown[] | undefined;
+	judged?: Array<[string, number]>;
+	versionOf?: (diagnostic: unknown) => number | undefined;
+	pullFailures?: Array<Record<string, unknown>>;
+}): string;

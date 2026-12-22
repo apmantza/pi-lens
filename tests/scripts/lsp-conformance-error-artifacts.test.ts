@@ -44,6 +44,33 @@ afterEach(() => {
 		fs.rmSync(dir, { recursive: true, force: true });
 });
 
+/**
+ * #6475: the ocaml fixture's setup runs `dune build` and requires the merlin
+ * config it leaves. These rows drive a scripted server, not OCaml.
+ */
+function writeFakeDune(bin: string): void {
+	const script = path.join(bin, "fake-dune.cjs");
+	fs.writeFileSync(
+		script,
+		`const fs = require("node:fs");
+fs.mkdirSync("_build/default/.merlin-conf", { recursive: true });
+fs.writeFileSync("_build/default/.merlin-conf/exe-main", "");
+`,
+	);
+	if (process.platform === "win32") {
+		fs.writeFileSync(
+			path.join(bin, "dune.cmd"),
+			`@echo off\r\n"${process.execPath}" "${script}" %*\r\n`,
+		);
+	} else {
+		fs.writeFileSync(
+			path.join(bin, "dune"),
+			`#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,
+			{ mode: 0o755 },
+		);
+	}
+}
+
 function workspace(): {
 	root: string;
 	home: string;
@@ -64,6 +91,7 @@ function workspace(): {
 	};
 	for (const dir of [dirs.home, dirs.bin, dirs.tmp, dirs.out])
 		fs.mkdirSync(dir, { recursive: true });
+	writeFakeDune(dirs.bin);
 	return dirs;
 }
 

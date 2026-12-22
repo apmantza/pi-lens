@@ -610,7 +610,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 	snapshot: {
 		// #6358 slices 3+4: the shared process-table observation owner.
 		"clients/process-snapshot.ts": 37,
-		"clients/agent-nudge.ts": 1,
+		// 1 -> 2 (#6471): the told-servers store's `snapshot` field.
+		"clients/agent-nudge.ts": 2,
 		"clients/dispatch/runners/tree-sitter.ts": 5,
 		"clients/file-utils.ts": 3,
 		"clients/lens-engine.ts": 11,
