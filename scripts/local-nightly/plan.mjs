@@ -22,6 +22,7 @@ const { CASCADE_FIXTURES } = await load("scripts/lib/lsp-cascade-smoke.mjs");
 const { getServersForFileWithConfig } = await load(
 	"dist/clients/lsp/config.js",
 );
+const { isAuxiliary } = await load("dist/clients/lsp/server-traits.js");
 
 /** The registry servers a fixture runs; none for a server of its own. */
 function serversOf(fx) {
@@ -30,7 +31,7 @@ function serversOf(fx) {
 	const named = fx.expectServerId ?? fx.serverId;
 	if (named) return [named];
 	const primary = getServersForFileWithConfig(path.join("/proj", fx.file)).find(
-		(server) => server.role !== "auxiliary",
+		(server) => !isAuxiliary(server),
 	);
 	return primary ? [primary.id] : [];
 }
