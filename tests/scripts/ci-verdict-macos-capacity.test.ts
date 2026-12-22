@@ -194,6 +194,46 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 		);
 	});
 
+	// Recurrence: #6486 waited an hour on `cell · macos-latest · npm` (run
+	// 51144156866, cancelled with no runner) with every other check green.
+	it.each(["npm", "pnpm", "bun"])(
+		"judges the %s cell of the install matrix by the same rule",
+		async (pm) => {
+			const name = `cell · macos-latest · ${pm}`;
+			const as = (leg: Leg) => {
+				leg.check_run.name = name;
+				leg.job.name = name;
+				return leg;
+			};
+			for (const make of [queued, noRunner]) {
+				const result = await verdict({ leg: as(make()) });
+				expect(result.code).toBe(EXIT_SUCCESS);
+				expect(untested(result.lines)).toHaveLength(1);
+			}
+			const red = await verdict({ leg: as(onRunner("failure")) });
+			expect(red.code).toBe(EXIT_FAILURE);
+		},
+	);
+
+	it("holds a no-runner cell of an operating system that is not listed", async () => {
+		const leg = noRunner();
+		leg.check_run.name = "cell · windows-latest · npm";
+		leg.job.name = "cell · windows-latest · npm";
+		const result = await verdict({ leg });
+		expect(result.code).toBe(EXIT_PENDING);
+	});
+
+	it("does not miss a macOS cell the diff did not need", async () => {
+		const result = await verdict({
+			leg: queued(),
+			others: [
+				row("Install test (ubuntu-latest)", "success", 2),
+				row("cell · ubuntu-latest · npm", "success", 3),
+			],
+		});
+		expect(result.lines).not.toContain("Untested on macOS (no check ran)");
+	});
+
 	const onRunner = (conclusion: string) => {
 		const leg = noRunner();
 		leg.check_run.conclusion = conclusion;
