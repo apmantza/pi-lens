@@ -299,19 +299,29 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 		},
 	);
 
-	it.for(["textDocument/didOpen", "textDocument/didChange", "closed"])(
+	it.for([
+		"textDocument/didOpen",
+		"textDocument/didChange",
+		"closed",
+		"reopen",
+	])(
 		"sends a waiting notice when the server lacks the text: %s (#5961)",
 		async (lost, ctx) => {
 			requireBirthtime(ctx);
 			await writeOld(dir, "a.gleam");
-			await startClient();
+			// opengrep re-syncs by close and reopen
+			await startClient(dir, {}, lost === "reopen" ? "opengrep" : undefined);
 			await registerWatchers([{ globPattern: "**/gleam.toml" }]);
 			const real = client!.connection.sendNotification.bind(client!.connection);
+			let opens = 0;
 			vi.spyOn(client!.connection, "sendNotification").mockImplementation(((
 				method: string,
 				params: unknown,
 			) =>
-				method === lost
+				method === lost ||
+				(lost === "reopen" &&
+					method === "textDocument/didOpen" &&
+					++opens === 2)
 					? Promise.reject(
 							Object.assign(new Error("closed"), {
 								code: "ERR_STREAM_DESTROYED",
@@ -322,6 +332,7 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 			if (lost === "textDocument/didChange") {
 				await client!.notify.change(path.join(dir, "a.gleam"), "y\n");
 			}
+			if (lost === "reopen") await openFile(dir, "a.gleam");
 			if (lost === "closed") {
 				await client!.closeDocument(path.join(dir, "a.gleam"));
 			}
