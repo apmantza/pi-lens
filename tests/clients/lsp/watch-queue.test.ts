@@ -1,8 +1,12 @@
+import { pathToFileURL } from "node:url";
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	WATCH_BIRTH_MARGIN_MS,
 	WATCH_DEBOUNCE_MS,
+	readWatchMatchers,
 	WatchedFilesQueue,
+	watchedChangesFor,
 	watchedTypeForOpen,
 	type WatchedFileChange,
 } from "../../../clients/lsp/watch-queue.js";
@@ -229,5 +233,150 @@ describe("watchedTypeForOpen (#4320)", () => {
 
 	it("stays Changed when the client has no start time", () => {
 		expect(watchedTypeForOpen(started + 5_000, undefined)).toBe(2);
+	});
+});
+
+/**
+ * #5961: which changes a server is sent. Recurrence: the client never read the
+ * registered watchers, so gleam got an event per source file; a first filter
+ * that matched full paths then dropped events under roots it could not spell,
+ * and a deleted module read clean (#6476 review).
+ */
+describe("watched-files own-notice filtering (#5961)", () => {
+	const uri = (name: string): string =>
+		pathToFileURL(path.resolve("/work/proj", name)).href;
+
+	/** Whether this client's own sent notice for `name` goes to the server. */
+	const sent = (
+		watchers: unknown,
+		name: string,
+		unreadable: string[] = [],
+	): boolean =>
+		watchedChangesFor(
+			[{ uri: uri(name), type: 2, held: true }],
+			[
+				{
+					watchers: readWatchMatchers({ watchers }, (d) => unreadable.push(d)),
+				},
+			],
+		).length === 1;
+
+	it.each([
+		["a plain name", "**/gleam.toml", "gleam.toml", true],
+		["another name", "**/gleam.toml", "src/a.gleam", false],
+		["a brace group", "**/*.{yml,yaml}", ".cfg/a.yaml", true],
+		["a brace group miss", "**/*.{yml,yaml}", "a.json", false],
+		["a root spelled with brackets", "/w/p[1]/**/*.rs", "a.rs", true],
+		["another root", "/elsewhere/**/*.rs", "a.rs", true],
+		["letter case", "**/*.gleam", "B.GLEAM", true],
+		["a dot file", "**/*", ".env", true],
+		["a trailing **", "src/**", "a.rs", true],
+		["a literal directory path", "/h/.config/rust-analyzer", "a.rs", false],
+	])("judges %s by file name", (_case, globPattern, name, expected) => {
+		const unreadable: string[] = [];
+		expect(sent([{ globPattern }], name, unreadable)).toBe(expected);
+		expect(unreadable).toEqual([]);
+	});
+
+	it("reads only the pattern of a RelativePattern, and ignores kind", () => {
+		const globPattern = { baseUri: "file://%zz", pattern: "*.gleam" };
+		expect(sent([{ globPattern, kind: 1 }], "a.gleam")).toBe(true);
+		expect(sent([{ globPattern, kind: 1.5 }], "a.erl")).toBe(false);
+	});
+
+	it.each([
+		["a globPattern that is no string", [{ globPattern: 7 }]],
+		["an empty pattern", [{ globPattern: "" }]],
+		["a trailing slash", [{ globPattern: "src/" }]],
+		["a single-alternative group", [{ globPattern: "**/*.{rs}" }]],
+		["an unbalanced group", [{ globPattern: "**/*.{rs,toml" }]],
+		["a group left open above the name", [{ globPattern: "{a/x.toml" }]],
+		["a class left open above the name", [{ globPattern: "[a/x.toml" }]],
+		["a slash inside a group", [{ globPattern: "**/{a/b,c.toml}" }]],
+		["a reversed range", [{ globPattern: "**/*.[z-a]" }]],
+		["a character class", [{ globPattern: "**/[Cc]argo.toml" }]],
+		["two groups", [{ globPattern: "{a,b}.{c,d}" }]],
+		["a nested group", [{ globPattern: "{a,{b,c}}" }]],
+		["backslash separators", [{ globPattern: "src\\keep.toml" }]],
+		["a pattern too long to compile", [{ globPattern: "a".repeat(70_000) }]],
+		["no watchers array", undefined],
+		["a null watcher", [null]],
+	])("counts %s as covering and reports it", (_case, watchers) => {
+		const unreadable: string[] = [];
+		expect(sent(watchers, "src/a.rs", unreadable)).toBe(true);
+		expect(unreadable).toHaveLength(1);
+	});
+
+	it("sends an own notice whose URI names no file path", () => {
+		const changes = [{ uri: "untitled:a.rs", type: 2, held: true }];
+		expect(watchedChangesFor(changes, [{ watchers: [] }])).toEqual([
+			{ uri: "untitled:a.rs", type: 2 },
+		]);
+	});
+
+	it("holds only an own Changed, and only from a server that registered", () => {
+		const changes = [
+			{ uri: uri("new.rs"), type: 1, held: true },
+			{ uri: uri("own.rs"), type: 2, held: true },
+			{ uri: uri("disk.rs"), type: 2 },
+			{ uri: uri("gone.rs"), type: 3, held: true },
+		];
+		const names = (list: ReadonlyArray<{ uri: string }>) =>
+			list.map((c) => c.uri.slice(c.uri.lastIndexOf("/") + 1));
+		expect(names(watchedChangesFor(changes, [{ watchers: [] }]))).toEqual([
+			"new.rs",
+			"disk.rs",
+			"gone.rs",
+		]);
+		expect(watchedChangesFor(changes, [{}])).toHaveLength(4);
+	});
+
+	/** The `held` marks of one flush after `steps` ran on a queue. */
+	const held = (steps: (q: WatchedFilesQueue) => void): boolean[] => {
+		let marks: boolean[] = [];
+		const q = new WatchedFilesQueue((changes) => {
+			marks = changes.map((c) => c.held === true);
+		});
+		steps(q);
+		q.flush();
+		return marks;
+	};
+
+	it.each<[string, (q: WatchedFilesQueue) => void, boolean]>([
+		["an own notice whose send left", (q) => q.enqueue("u", 2, true), true],
+		["an own notice whose send did not", (q) => q.enqueue("u", 2, true), false],
+		[
+			"another event merged after",
+			(q) => {
+				q.enqueue("u", 2, true);
+				q.enqueue("u", 2);
+			},
+			false,
+		],
+		[
+			"another event merged before",
+			(q) => {
+				q.enqueue("u", 3);
+				q.enqueue("u", 2, true);
+			},
+			false,
+		],
+	])("marks %s", (name, steps, expected) => {
+		expect(
+			held((q) => {
+				steps(q);
+				if (name !== "an own notice whose send did not") q.markSent("u");
+			}),
+		).toEqual([expected]);
+	});
+
+	it("releases a held notice", () => {
+		expect(
+			held((q) => {
+				q.enqueue("u", 2, true);
+				q.markSent("u");
+				q.release("u");
+			}),
+		).toEqual([false]);
 	});
 });
