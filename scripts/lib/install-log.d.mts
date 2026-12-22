@@ -3,3 +3,5 @@ export function appendInstallLog(
 	entry: Record<string, unknown>,
 	env?: Record<string, string | undefined>,
 ): void;
+
+export declare const INSTALL_LOG_MAX_LINES: number;

@@ -209,6 +209,7 @@
 		"tests/fixtures/cargo-workspace-modules/synthetic-workspace/crates/toolsmoke": null,
 		"tests/fixtures/lsp-cascade/rust": null,
 		"tests/fixtures/real-harness/lsp-host-exit/project": null,
+		"tests/fixtures/real-harness/npm-layout/project": null,
 		"tests/fixtures/runner-output-clean/rust-clippy": null,
 		"tests/fixtures/tool-smoke/rust": null,
 		"tests/fixtures/tool-smoke/rust-borrow": null

@@ -1646,6 +1646,13 @@ export type DegradationKind =
 	 */
 	| "lsp-warm-client-missing"
 	/**
+	 * `lsp-watch-pattern-unreadable`: #5961: a server registered a
+	 * `workspace/didChangeWatchedFiles` watcher whose pattern the client cannot
+	 * read, so the watcher counts as covering every file. Subject is the server
+	 * id, once per server per session (`recordDegradationOnce`).
+	 */
+	| "lsp-watch-pattern-unreadable"
+	/**
 	 * `lsp-watched-echo-held`: #5131: an empty version-less `publishDiagnostics` followed the client's own
 	 * first-open `workspace/didChangeWatchedFiles` for a document the server had
 	 * already reported on, and was held: the server recompiled from disk on the

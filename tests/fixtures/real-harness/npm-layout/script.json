@@ -1,0 +1,43 @@
+[
+	[
+		{
+			"type": "toolCall",
+			"name": "read",
+			"arguments": {
+				"path": "src/main.rs"
+			}
+		}
+	],
+	[
+		{
+			"type": "toolCall",
+			"name": "edit",
+			"arguments": {
+				"path": "src/main.rs",
+				"oldText": "fn main() {}",
+				"newText": "fn main() { missing(); }"
+			}
+		}
+	],
+	[
+		{
+			"type": "toolCall",
+			"name": "lens_diagnostics",
+			"arguments": {
+				"source": "lsp",
+				"scope": "paths",
+				"paths": [
+					"src/main.rs"
+				],
+				"severity": "all",
+				"serverScope": "primary"
+			}
+		}
+	],
+	[
+		{
+			"type": "text",
+			"text": "edited"
+		}
+	]
+]

@@ -297,8 +297,6 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 		"changelog behavior cases, not a production population sweep",
 	"tests/scripts/smoke-tools-cue-fixture.test.ts":
 		"smoke fixture cases, not a production population sweep",
-	"tests/scripts/warm-loader-cache.test.ts":
-		"loader behavior cases, not a production population sweep",
 	"tests/skills/skill-doc-drift.test.ts":
 		"skill documentation cases, not a production population sweep",
 	"tests/typescript-runtime-free.test.ts":
