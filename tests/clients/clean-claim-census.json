@@ -789,7 +789,10 @@
    "\"late-auxiliary-findings\"",
    "\"pi-host-unsupported\"",
    "\"pi-host-version-unreadable\"",
-   "\"pi host floor\""
+   "\"pi host floor\"",
+   "\"codemode-exposure-unavailable\"",
+   "`tools stay declared: ${codemodeExposure.condition}`",
+   "\"codemode_exposure\""
   ]
  },
  "clients/widget-state.ts": {

@@ -28,6 +28,10 @@ import * as fs from "node:fs";
 import { bounded, deadlineAfter, sleep } from "./deadline-utils.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { getLSPService } from "./lsp/capabilities.js";
+import {
+	AUX_ANSWER_ALLOWANCE_MS,
+	auxiliaryAnswerDeadline,
+} from "./lsp/wait-policy/index.js";
 import { claimPhaseOncePerSession, logLatency } from "./latency-logger.js";
 import { toDisplayPath } from "./path-utils.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
@@ -173,11 +177,10 @@ export async function recoverLateAnswer(args: {
 }
 
 /**
- * Measured from opengrep lsp_aux_wait_outcome rows (2026-12-20).
- * Raw extraction: tests/fixtures/lsp-ux/late-aux-latency-6369.jsonl.
- * Answered p95 2482 ms, max 2502 ms; 3000 leaves one 250 ms poll plus jitter.
+ * The settle wall: primaries, and auxiliary pairs with no send time. A clocked
+ * auxiliary stops earlier, at its own send's deadline (#6369).
  */
-export const LATE_AUX_SETTLE_BOUND_MS = 3000;
+export const LATE_AUX_SETTLE_BOUND_MS = AUX_ANSWER_ALLOWANCE_MS;
 
 interface SettledLateProbeEntry {
 	diags: LSPDiagnostic[];
@@ -186,6 +189,7 @@ interface SettledLateProbeEntry {
 	publishPending?: boolean;
 	answerRecoveryOwed: boolean;
 	unattributed?: boolean;
+	sentAtMs?: number | undefined;
 }
 
 /** Final caller of the same publication, freshness, and disposition drain. */
@@ -225,6 +229,15 @@ export async function collectSettledLateAnswers(args: {
 		let auxGaps = 0;
 		let primaryGaps = 0;
 		const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
+		// #6369: the send time each pair's last read found on the client's
+		// sent-content record. None, and every primary, gets the settle wall.
+		const sentAt = new Map<PendingAuxCoverageEntry, number | undefined>();
+		const deadlineFor = (pair: PendingAuxCoverageEntry): number => {
+			const sent = pair.role === "primary" ? undefined : sentAt.get(pair);
+			return sent === undefined
+				? deadline
+				: Math.min(deadline, auxiliaryAnswerDeadline(sent));
+		};
 		const processed: Array<{
 			pair: PendingAuxCoverageEntry;
 			answer: ReturnType<typeof drainLateAnswer>;
@@ -239,11 +252,15 @@ export async function collectSettledLateAnswers(args: {
 				// #6430 F3: a kept pair already delivered its blocker and owes no
 				// coverage; it is never reported as a missing-answer gap.
 				if (isPrimaryPair && pair.deliveredAnswerAtMs !== undefined) continue;
+				const allowanceSpent =
+					deadlineFor(pair) < deadline && Date.now() >= deadlineFor(pair);
 				const reason = isPrimaryPair
 					? "late-primary-answer-never-published-at-settle-bound"
 					: lastUnattributed.get(pair)
 						? "late-auxiliary-unattributed-publication-at-settle-bound"
-						: "late-auxiliary-no-current-answer-at-settle-bound";
+						: allowanceSpent
+							? "late-auxiliary-send-allowance-spent-at-settle"
+							: "late-auxiliary-no-current-answer-at-settle-bound";
 				if (isPrimaryPair) primaryGaps += 1;
 				else auxGaps += 1;
 				emitBounded(
@@ -346,6 +363,7 @@ export async function collectSettledLateAnswers(args: {
 				if (!isStoredPendingAuxiliaryPair(pair)) continue;
 				const entry = probe?.get(pair.serverId);
 				lastUnattributed.set(pair, entry?.unattributed === true);
+				sentAt.set(pair, entry?.sentAtMs);
 				if (args.signal?.aborted)
 					return stoppedForAbort([...next, ...waiting.slice(index)]);
 				const readContent = (): string | undefined => {
@@ -370,7 +388,7 @@ export async function collectSettledLateAnswers(args: {
 					const readStamp = performance.now();
 					const latest = readContent();
 					if (latest !== undefined) {
-						await recoverLateAnswer({
+						const recovery = await recoverLateAnswer({
 							service,
 							filePath: pair.filePath,
 							serverId: pair.serverId,
@@ -380,6 +398,8 @@ export async function collectSettledLateAnswers(args: {
 							signal: args.signal,
 							hook: "agent_before_settle",
 						});
+						// The send time read above is the one this re-send replaced.
+						if (recovery.recovered) sentAt.set(pair, undefined);
 					}
 					if (!deliveryEnabled())
 						return stoppedForDelivery(
@@ -501,26 +521,34 @@ export async function collectSettledLateAnswers(args: {
 					...processed.map((item) => item.pair),
 					...waiting,
 				]);
-			if (waiting.length === 0 || Date.now() >= deadline) break;
-			const slept = await sleep(
-				Math.min(250, deadline - Date.now()),
-				args.signal,
-			);
+			// #6369: a spent pair adds no sleep and no wall. It is still read on
+			// each poll another pair's remaining time pays for.
+			const now = Date.now();
+			const remainingMs = waiting
+				.map((pair) => deadlineFor(pair) - now)
+				.filter((ms) => ms > 0);
+			if (remainingMs.length === 0) break;
+			const slept = await sleep(Math.min(250, ...remainingMs), args.signal);
 			// none: cancellation of the poll is the normal aborted-run transition.
 			if (!slept) {
 				if (!args.isCurrent()) return undefined;
 				return stoppedForAbort(waiting);
 			}
 		}
+		// A pair replaced after its last read owes no gap: the newer send does.
+		// Primary gaps do not depend on the stored object.
+		const unanswered = waiting.filter(
+			(pair) => pair.role === "primary" || isStoredPendingAuxiliaryPair(pair),
+		);
 		if (!deliveryEnabled())
 			return stoppedForDelivery([
 				...processed.map((item) => item.pair),
-				...waiting,
+				...unanswered,
 			]);
 		if (!args.isCurrent()) return undefined;
-		if (args.signal?.aborted) return stoppedForAbort(waiting);
-		emitCoverageGaps(waiting);
-		const restored = releaseClaimedSettledPairs(waiting);
+		if (args.signal?.aborted) return stoppedForAbort(unanswered);
+		emitCoverageGaps(unanswered);
+		const restored = releaseClaimedSettledPairs(unanswered);
 		for (const item of processed) {
 			const { pair, answer, publishedAt, isPrimary } = item;
 			if (!isPrimary) {
@@ -553,10 +581,10 @@ export async function collectSettledLateAnswers(args: {
 		});
 		if (parts.length === 0) return undefined;
 		let text = parts.join("\n\n");
-		if (waiting.length > 0) {
-			const servers = [...new Set(waiting.map((pair) => pair.serverId))].join(
-				", ",
-			);
+		if (unanswered.length > 0) {
+			const servers = [
+				...new Set(unanswered.map((pair) => pair.serverId)),
+			].join(", ");
 			text += `\n\nAuxiliary coverage remains incomplete: ${servers}. No current answer arrived before the final wait ended.`;
 		}
 		return text;

@@ -306,7 +306,7 @@ export function readToolConfig(
 		return undefined;
 	const result: Record<string, { enabled?: boolean }> = {};
 	for (const [name, value] of Object.entries(section)) {
-		if (name === "lazy") continue;
+		if (name === "lazy" || name === "exposure") continue;
 		const entry = TOOL_REGISTRY.find((tool) => tool.name === name);
 		if (!entry) {
 			warnInvalid(

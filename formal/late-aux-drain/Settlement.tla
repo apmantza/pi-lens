@@ -18,6 +18,12 @@
 (* delivers a part and keeps it watermarked at that publication. A         *)
 (* standing answer that does not clear the supersede floor never processes *)
 (* the pair.                                                               *)
+(* The auxiliary has ONE allowance counted from its send: `allowance` is   *)
+(* what is left of it when settle starts, 0 when already spent. A spent    *)
+(* pair is still read once; unanswered it is expired and adds no wait. It  *)
+(* is read again on each poll another pair pays for (an unresolved primary  *)
+(* stands for that payer) and delivers then; with no payer it is gapped and *)
+(* left pending (a later publication is not delivered here).                *)
 (* A FOREIGN session's primary pair stays in the store, unprobed. An        *)
 (* uncollected fresh own primary pair (no superseding answer at the bound, *)
 (* or an abort) stays verbatim and records exactly one primary gap. A kept  *)
@@ -28,8 +34,10 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 CONSTANT Bound
-VARIABLES phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live
-vars == <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live>>
+VARIABLES phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live,
+          allowance, auxState
+vars == <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live,
+          allowance, auxState>>
 
 KeptStates == {"kept-unchanged", "kept-republish", "kept-restored-abort", "kept-clean"}
 
@@ -39,15 +47,16 @@ Init == /\ phase = "turn" /\ time = 0 /\ answer = "pending"
                         "kept-unchanged", "kept-republish", "kept-clean"}
         /\ entries = <<>> /\ continues = 0 /\ gaps = 0 /\ primaryGaps = 0
         /\ prefix = <<"earlier-injection">> /\ live = TRUE
+        /\ allowance \in 0..Bound /\ auxState = "polling"
 Publish == /\ phase \in {"turn", "settle"} /\ answer = "pending"
            /\ answer' \in {"finding", "clean", "unattributed"}
-           /\ UNCHANGED <<phase, time, primary, entries, continues, gaps, primaryGaps, prefix, live>>
+           /\ UNCHANGED <<phase, time, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance, auxState>>
 TurnEnd == /\ phase = "turn" /\ phase' = "settle"
-           /\ UNCHANGED <<time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live>>
+           /\ UNCHANGED <<time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance, auxState>>
 Tick == /\ phase = "settle" /\ time < Bound /\ time' = time + 1
-        /\ UNCHANGED <<phase, answer, primary, entries, continues, gaps, primaryGaps, prefix, live>>
+        /\ UNCHANGED <<phase, answer, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance, auxState>>
 Abort == /\ phase = "settle" /\ live /\ live' = FALSE
-         /\ UNCHANGED <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix>>
+         /\ UNCHANGED <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, allowance, auxState>>
 
 PrimaryOutcome(p, liveNow) ==
   IF p = "absent" THEN "absent"
@@ -79,16 +88,29 @@ Resolve(auxPart, auxGap) ==
      /\ continues' = IF part THEN 1 ELSE 0
      /\ gaps' = IF auxGap THEN 1 ELSE gaps
      /\ phase' = "done"
-     /\ UNCHANGED <<time, answer, prefix, live>>
-Drain == /\ phase = "settle" /\ live /\ answer \in {"finding", "clean"}
+     /\ UNCHANGED <<time, answer, prefix, live, allowance, auxState>>
+Expire == /\ phase = "settle" /\ live /\ time >= allowance /\ auxState = "polling"
+          /\ answer \in {"pending", "unattributed"}
+          /\ auxState' = "expired"
+          /\ UNCHANGED <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance>>
+\* The primary classes that keep settle polling; the same value before and
+\* after a live Resolve.
+Paid == primary \in {"own-none", "own-standing", "own-unsettled",
+                     "own-restored-none", "own-restored-standing",
+                     "own-restored-unsettled"}
+AuxRead == auxState = "polling" \/ Paid
+AuxDelivers == AuxRead /\ answer = "finding"
+Drain == /\ phase = "settle" /\ live
+         /\ (auxState = "expired" \/ answer \in {"finding", "clean"})
          /\ (PrimaryResolvable \/ time = Bound)
-         /\ Resolve(answer = "finding", FALSE)
-BoundReached == /\ phase = "settle" /\ time = Bound /\ live
+         /\ Resolve(AuxDelivers,
+                 auxState = "expired" /\ ~(Paid /\ answer \in {"finding", "clean"}))
+BoundReached == /\ phase = "settle" /\ time = Bound /\ live /\ auxState = "polling"
                 /\ answer \in {"pending", "unattributed"}
                 /\ Resolve(FALSE, TRUE)
 Stop == /\ phase = "settle" /\ ~live
         /\ Resolve(FALSE, FALSE)
-Next == Publish \/ TurnEnd \/ Tick \/ Abort \/ Drain \/ BoundReached \/ Stop
+Next == Publish \/ TurnEnd \/ Tick \/ Expire \/ Abort \/ Drain \/ BoundReached \/ Stop
 Spec == Init /\ [][Next]_vars
 TailOnly == prefix = <<"earlier-injection">>
 ContinueWithEntry == continues = Len(entries) /\ continues <= 1
@@ -102,17 +124,17 @@ PrimaryRestoredGapped == (phase = "done" /\ primary \in
   {"own-restored-none", "own-restored-standing",
    "own-restored-unsettled", "own-restored-abort"}) => primaryGaps = 1
 PrimaryStandingNotDelivered == (phase = "done" /\ primary = "own-restored-standing") =>
-  primaryGaps = 1 /\ (IF answer = "finding" THEN continues = 1 ELSE continues = 0)
+  primaryGaps = 1 /\ (IF AuxDelivers THEN continues = 1 ELSE continues = 0)
 PrimarySupersedingDelivered == (phase = "done" /\
   primary \in {"own-clean-unwatermarked", "own-kept-warning", "own-kept",
                "kept-clean", "kept-unchanged", "kept-republish"}) => primaryGaps = 0
 PrimaryForeignUntouched == (phase = "done" /\ primary = "foreign") =>
-  primaryGaps = 0 /\ (IF live /\ answer = "finding" THEN continues = 1 ELSE continues = 0)
+  primaryGaps = 0 /\ (IF live /\ AuxDelivers THEN continues = 1 ELSE continues = 0)
 PrimaryBlockKept == (phase = "done" /\ primary = "own-kept") =>
   continues = 1 /\ primaryGaps = 0
 PrimaryPartDelivered == (phase = "done" /\
   primary \in {"own-kept-warning", "own-kept"}) => continues = 1
-PrimaryJoinedEntry == (phase = "done" /\ answer = "finding" /\
+PrimaryJoinedEntry == (phase = "done" /\ AuxDelivers /\
   primary \in {"own-kept-warning", "own-kept"}) =>
   Len(entries) = 1 /\ continues = 1
 KeptOutputs == {"kept-unchanged", "kept-republish", "kept-restored-abort",
@@ -120,10 +142,15 @@ KeptOutputs == {"kept-unchanged", "kept-republish", "kept-restored-abort",
 KeptNeverGapped == (phase = "done" /\ primary \in KeptOutputs) =>
   primaryGaps = 0
 KeptNoSecondPart == (phase = "done" /\ primary \in KeptOutputs /\
-  answer /= "finding") => continues = 0
+  ~AuxDelivers) => continues = 0
 KeptCleanRetired == (phase = "done" /\ primary = "kept-clean") =>
-  continues = (IF answer = "finding" THEN 1 ELSE 0) /\ primaryGaps = 0
+  continues = (IF AuxDelivers THEN 1 ELSE 0) /\ primaryGaps = 0
 PrimaryCleanUnwatermarked == (phase = "done" /\
   primary = "own-clean-unwatermarked") =>
-  continues = (IF answer = "finding" THEN 1 ELSE 0) /\ primaryGaps = 0
+  continues = (IF AuxDelivers THEN 1 ELSE 0) /\ primaryGaps = 0
+ExpiredIsGapped == (phase = "done" /\ live /\ auxState = "expired" /\
+  answer \in {"pending", "unattributed"}) => gaps = 1
+PaidPollDelivers == (phase = "done" /\ live /\ Paid /\ answer = "finding") =>
+  continues = 1 /\ gaps = 0
+ExpiredOnlyWhenSpent == auxState = "expired" => time >= allowance
 =============================================================================

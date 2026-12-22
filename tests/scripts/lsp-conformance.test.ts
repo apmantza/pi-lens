@@ -292,6 +292,18 @@ function cells(rows: WireRow[], cleanVersion?: number) {
 	return serverRuleRows(rules, { rows, uri: opened(rows), cleanVersion });
 }
 
+/** `carryNights` for a previous matrix captured the day before tonight's. */
+function carryNextDay(
+	servers: Parameters<typeof carryNights>[0],
+	previous: Parameters<typeof carryNights>[1],
+) {
+	return carryNights(
+		servers,
+		previous && { date: "2026-12-20T07:00:00.000Z", ...previous },
+		"2026-12-21T07:00:00.000Z",
+	);
+}
+
 describe("PUBLISH_VERSION over real wire logs (#6247)", () => {
 	it("reads FSAC's v1 answer to v2 bytes as a departure, not a pass (#6222 A)", () => {
 		const row = cells(wire("fsautocomplete-0.87.0-A")).PUBLISH_VERSION;
@@ -1853,7 +1865,7 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			},
 		});
 		const secondCrash = night("inconclusive", 1, "crash");
-		carryNights(secondCrash, {
+		carryNextDay(secondCrash, {
 			schema: MATRIX_SCHEMA,
 			servers: night("inconclusive", 1, "crash"),
 		});
@@ -1862,7 +1874,7 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			nights: 1,
 		});
 		const afterVerdict = night("inconclusive", 1, "crash");
-		carryNights(afterVerdict, {
+		carryNextDay(afterVerdict, {
 			schema: MATRIX_SCHEMA,
 			servers: night("no", 2),
 		});
@@ -1897,7 +1909,7 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			["inconclusive", "crash"],
 		] as const) {
 			const today = night(cell, status);
-			carryNights(
+			carryNextDay(
 				today,
 				previous ? { schema: MATRIX_SCHEMA, servers: previous } : undefined,
 			);
@@ -1910,13 +1922,13 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			previous = today;
 		}
 		const resumed = night("yes", "measured");
-		carryNights(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
+		carryNextDay(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
 		expect(resumed.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
 			reproduced: true,
 			nights: 3,
 		});
 		const flipped = night("no", "measured");
-		carryNights(flipped, { schema: MATRIX_SCHEMA, servers: previous! });
+		carryNextDay(flipped, { schema: MATRIX_SCHEMA, servers: previous! });
 		expect(flipped.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
 			reproduced: false,
 			nights: 1,
@@ -2128,7 +2140,7 @@ describe("the two-night count (#6247)", () => {
 	it("counts a cell that reads the same as last night as reproduced, one night more", () => {
 		const today = night("yes");
 		expect(
-			carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) }),
+			carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) }),
 		).toBe("compared");
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: true,
@@ -2138,7 +2150,7 @@ describe("the two-night count (#6247)", () => {
 
 	it("restarts the count when the cell flips", () => {
 		const today = night("no");
-		carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
+		carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: false,
 			nights: 1,
@@ -2147,7 +2159,7 @@ describe("the two-night count (#6247)", () => {
 
 	it("compares nothing across a server upgrade: the same cell from another version is not a reproduction (R2-N4)", () => {
 		const today = night("yes", undefined, "2.0");
-		carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
+		carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: null,
 			nights: 1,
@@ -2158,7 +2170,7 @@ describe("the two-night count (#6247)", () => {
 	it("never counts a non-measurement as reproduced, however many nights it repeats (R2-N4)", () => {
 		for (const cell of ["unavailable", "inconclusive", "pending"] as const) {
 			const today = night(cell);
-			carryNights(today, { schema: MATRIX_SCHEMA, servers: night(cell, 2) });
+			carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night(cell, 2) });
 			expect(today.x.rows.PUBLISH_VERSION, cell).toMatchObject({
 				reproduced: null,
 				nights: 1,
@@ -2168,21 +2180,23 @@ describe("the two-night count (#6247)", () => {
 
 	it("compares nothing across a schema change, whose cells meant other things", () => {
 		const today = night("yes");
-		expect(carryNights(today, { schema: 1, servers: night("yes", 5) })).toBe(
+		expect(carryNextDay(today, { schema: 1, servers: night("yes", 5) })).toBe(
 			"schema-mismatch",
 		);
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: null,
 			nights: 1,
 		});
-		expect(carryNights(night("yes"), undefined)).toBe("absent");
+		expect(carryNextDay(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 22 so earlier capture rows are not compared cell by cell", () => {
-		expect(MATRIX_SCHEMA).toBe(22);
+	it("bumps the schema to 24 so earlier capture rows are not compared cell by cell", () => {
+		expect(MATRIX_SCHEMA).toBe(24);
 		const today = night("yes");
-		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21])
-			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
+		for (const schema of [
+			10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+		])
+			expect(carryNextDay(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
@@ -2191,8 +2205,8 @@ describe("the two-night count (#6247)", () => {
 		});
 	});
 
-	it("parses schema-20 and schema-21 matrix fixtures as mismatches, never relabelled", () => {
-		for (const schema of [20, 21]) {
+	it("parses schema-20 to schema-23 matrix fixtures as mismatches, never relabelled", () => {
+		for (const schema of [20, 21, 22, 23]) {
 			const legacy = JSON.parse(
 				fs.readFileSync(
 					path.join(
@@ -2203,7 +2217,7 @@ describe("the two-night count (#6247)", () => {
 				),
 			);
 			expect(legacy.schema, `schema ${schema}`).toBe(schema);
-			expect(carryNights(night("yes"), legacy), `schema ${schema}`).toBe(
+			expect(carryNextDay(night("yes"), legacy), `schema ${schema}`).toBe(
 				"schema-mismatch",
 			);
 		}
@@ -2220,7 +2234,7 @@ describe("the two-night count (#6247)", () => {
 			),
 		);
 		expect(legacy.schema).toBe(15);
-		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
+		expect(carryNextDay(night("yes"), legacy)).toBe("schema-mismatch");
 	});
 
 	it("still parses a legacy schema-12 matrix fixture", () => {
@@ -2234,7 +2248,7 @@ describe("the two-night count (#6247)", () => {
 			),
 		);
 		expect(legacy.schema).toBe(12);
-		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
+		expect(carryNextDay(night("yes"), legacy)).toBe("schema-mismatch");
 	});
 
 	it("parses a legacy schema-14 matrix fixture as a mismatch, not a crash", () => {
@@ -2248,9 +2262,9 @@ describe("the two-night count (#6247)", () => {
 			),
 		);
 		expect(legacy.schema).toBe(14);
-		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
+		expect(carryNextDay(night("yes"), legacy)).toBe("schema-mismatch");
 		const today = night("yes");
-		carryNights(today, legacy);
+		carryNextDay(today, legacy);
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: null,
 			nights: 1,
@@ -2280,7 +2294,9 @@ describe("the two-night count (#6247)", () => {
 			const legacy = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
 			expect(typeof legacy.schema, file).toBe("number");
 			if (legacy.schema !== MATRIX_SCHEMA)
-				expect(carryNights(night("yes"), legacy), file).toBe("schema-mismatch");
+				expect(carryNextDay(night("yes"), legacy), file).toBe(
+					"schema-mismatch",
+				);
 		}
 	});
 });
@@ -7246,20 +7262,269 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 					error(5, 2, -32601, "method not found"),
 				],
 			],
-			[
-				"prepare null then no rename sent",
-				[
-					...initRows(caps),
-					request(2, 1, "textDocument/prepareRename"),
-					response(3, 1, null),
-				],
-			],
 		];
 		for (const [name, rows] of cases)
 			expect(
 				classifyRenameResult(rows, { capabilities: caps }),
 				name,
 			).toMatchObject({ cell: "inconclusive" });
+	});
+
+	it("judges a spec-allowed rename refusal from the closed reason and fails closed on unknown text", () => {
+		const caps = { renameProvider: true };
+		const renameError = (
+			serverId: string,
+			errorCode: number,
+			message: string,
+		) => [
+			...initRows(caps),
+			request(2, 1, "textDocument/rename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 3,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						error: { code: errorCode, message },
+					},
+				},
+				{ ...opts, serverId },
+			),
+		];
+		for (const [serverId, code, message, reason] of [
+			[
+				"shuck",
+				-32600,
+				"rename is not available here: AmbiguousResolution",
+				"rename-not-available",
+			],
+			["rust", -32803, "Request failed: cannot rename", "request-failed"],
+			[
+				"gleam",
+				-32602,
+				"conformance_probe_rename is not a valid name",
+				"invalid-name",
+			],
+		] as const) {
+			expect(
+				classifyRenameResult(renameError(serverId, code, message), {
+					capabilities: caps,
+					positionResolved: true,
+				}),
+				`${serverId} ${reason}`,
+			).toMatchObject({
+				cell: "n/a",
+				raw: { errored: 0, refused: 1, checked: 0 },
+			});
+		}
+		expect(
+			classifyRenameResult(
+				renameError("rust", -32603, "internal parser crashed"),
+				{ capabilities: caps },
+			),
+		).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+		const mixed = [
+			...initRows(caps),
+			request(2, 1, "textDocument/rename"),
+			response(3, 1, { changes: { "file:///workspace/a.ts": [] } }),
+			request(4, 2, "textDocument/rename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 5,
+					message: {
+						jsonrpc: "2.0",
+						id: 2,
+						error: {
+							code: -32803,
+							message: "Request failed: cannot rename",
+						},
+					},
+				},
+				{ ...opts, serverId: "rust" },
+			),
+		];
+		expect(
+			classifyRenameResult(mixed, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({
+			cell: "yes",
+			raw: { errored: 0, refused: 1, checked: 1 },
+		});
+	});
+
+	it("reads prepareRename null or a spec-allowed refusal as inconclusive on a fallback probe position", () => {
+		const caps = { renameProvider: true };
+		const prepareNull: WireRow[] = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			response(3, 1, null),
+		];
+		expect(
+			classifyRenameResult(prepareNull, {
+				capabilities: caps,
+				positionResolved: false,
+			}),
+		).toMatchObject({ cell: "inconclusive" });
+		expect(
+			classifyRenameResult(prepareNull, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({
+			cell: "n/a",
+			raw: { reason: "prepareRename returned null" },
+		});
+		const prepareRefusal: WireRow[] = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 3,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						error: {
+							code: -32600,
+							message: "rename is not available here: AmbiguousResolution",
+						},
+					},
+				},
+				{ ...opts, serverId: "shuck" },
+			),
+		];
+		expect(
+			classifyRenameResult(prepareRefusal, {
+				capabilities: caps,
+				positionResolved: false,
+			}),
+		).toMatchObject({ cell: "inconclusive" });
+		expect(
+			classifyRenameResult(prepareRefusal, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({
+			cell: "n/a",
+			raw: { reason: "prepareRename refused with a spec-allowed refusal" },
+		});
+	});
+
+	it("admits a refusal label only with its sourced refusal code", () => {
+		const caps = { renameProvider: true };
+		const renameError = (
+			serverId: string,
+			errorCode: number,
+			message: string,
+		) => [
+			...initRows(caps),
+			request(2, 1, "textDocument/rename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 3,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						error: { code: errorCode, message },
+					},
+				},
+				{ ...opts, serverId },
+			),
+		];
+		for (const [serverId, code, message] of [
+			["rust", -32603, "Request failed: thread panicked"],
+			["rust", -32601, "Request failed"],
+			["shuck", -32603, "rename is not available here: AmbiguousResolution"],
+			["gleam", -32603, "conformance_probe_rename is not a valid name"],
+		] as const) {
+			expect(
+				classifyRenameResult(renameError(serverId, code, message), {
+					capabilities: caps,
+					positionResolved: true,
+				}),
+				`${serverId} ${code} ${message}`,
+			).toMatchObject({ cell: "inconclusive" });
+		}
+		const refusal = renameError(
+			"shuck",
+			-32600,
+			"rename is not available here: AmbiguousResolution",
+		);
+		expect(
+			classifyRenameResult(refusal, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({ cell: "n/a", raw: { refused: 1 } });
+		expect(
+			classifyRenameResult(refusal, {
+				capabilities: caps,
+				positionResolved: false,
+			}),
+		).toMatchObject({ cell: "inconclusive" });
+	});
+
+	it("reads prepareRename null or a spec-allowed refusal with no rename send as n/a, never yes", () => {
+		const caps = { renameProvider: true };
+		expect(
+			classifyRenameResult(
+				[
+					...initRows(caps),
+					request(2, 1, "textDocument/prepareRename"),
+					response(3, 1, null),
+				],
+				{ capabilities: caps, positionResolved: true },
+			),
+		).toMatchObject({
+			cell: "n/a",
+			raw: { reason: "prepareRename returned null" },
+		});
+		const prepareRefusal = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 3,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						error: {
+							code: -32600,
+							message: "rename is not available here: AmbiguousResolution",
+						},
+					},
+				},
+				{ ...opts, serverId: "shuck" },
+			),
+		];
+		expect(
+			classifyRenameResult(prepareRefusal, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({
+			cell: "n/a",
+			raw: {
+				reason: "prepareRename refused with a spec-allowed refusal",
+			},
+		});
+		const prepareUnknown = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			error(3, 1, -32603, "internal parser crashed"),
+		];
+		expect(
+			classifyRenameResult(prepareUnknown, { capabilities: caps }),
+		).toMatchObject({
+			cell: "inconclusive",
+			raw: { reason: "prepareRename errored" },
+		});
 	});
 
 	it("plans prepareRename gating and range position, a null-result rename skip and snake_case newName", () => {
@@ -7301,6 +7566,7 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 			params: { position },
 		});
 		expect(withPrepare.rename(null)).toBeNull();
+		expect(withPrepare.rename(undefined)).toBeNull();
 		expect(input({ renameProvider: true }).rename(undefined)).toEqual({
 			method: "textDocument/rename",
 			params: {
@@ -7547,6 +7813,19 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		expect(rowFor(undefined, "Method not found").reason).toBe("unrecognized");
 		expect(rowFor("rust", "", -32802).errorMessageLength).toBe(0);
 		expect(rowFor("rust", "", -32802).reason).toBe("unrecognized");
+		expect(
+			rowFor("shuck", "rename is not available here: AmbiguousResolution")
+				.reason,
+		).toBe("rename-not-available");
+		expect(rowFor("shuck", "rename is not available here").reason).toBe(
+			"rename-not-available",
+		);
+		expect(
+			rowFor("gleam", "conformance_probe_rename is not a valid name").reason,
+		).toBe("invalid-name");
+		expect(
+			rowFor("gleam", "x conformance_probe_rename is not a valid name").reason,
+		).toBe("unrecognized");
 	});
 
 	it("wireRow never copies server-supplied request keys into paramsShape", () => {
@@ -7729,6 +8008,295 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		const pos = probePosition("// comment\nfn main() {\n}\n");
 		expect(pos.line).toBe(1);
 		expect(pos.character).toBeGreaterThan(0);
+	});
+
+	it("probePosition skips quoted strings, headers and declaration keywords", () => {
+		const terraform =
+			'output "greeting" {\n  value = var.does_not_exist_gate_seed\n}\n';
+		expect(probePosition(terraform)).toEqual({
+			line: 1,
+			character: 14,
+			resolved: false,
+		});
+		const go =
+			'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Printf("%d", "x")\n}\n';
+		expect(probePosition(go)).toEqual({
+			line: 4,
+			character: 5,
+			resolved: false,
+		});
+		const clojure = "(ns main)\n(defn broken [x\n";
+		expect(probePosition(clojure)).toEqual({
+			line: 1,
+			character: 6,
+			resolved: false,
+		});
+		const escaped = 'const s = "a \\" inside secret"; let target = 1;\n';
+		expect(probePosition(escaped)).toEqual({
+			line: 0,
+			character: escaped.indexOf("target"),
+			resolved: false,
+		});
+		const insideString = {
+			name: "inside",
+			kind: 12,
+			range: {
+				start: { line: 0, character: escaped.indexOf("inside") },
+				end: { line: 0, character: escaped.indexOf("inside") + 6 },
+			},
+			selectionRange: {
+				start: { line: 0, character: escaped.indexOf("inside") },
+				end: { line: 0, character: escaped.indexOf("inside") + 6 },
+			},
+		};
+		expect(probePosition(escaped, [insideString])).toEqual({
+			line: 0,
+			character: escaped.indexOf("target"),
+			resolved: false,
+		});
+	});
+
+	it("probePosition prefers a resolvable DocumentSymbol or SymbolInformation position", () => {
+		const text = 'output "greeting" {\n  value = var.target actual\n}\n';
+		const range = (line: number, character: number) => ({
+			start: { line, character },
+			end: { line, character: character + 6 },
+		});
+		const quoted = {
+			name: "greeting",
+			kind: 12,
+			range: range(0, 8),
+			selectionRange: range(0, 8),
+		};
+		const real = {
+			name: "actual",
+			kind: 12,
+			range: range(1, 21),
+			selectionRange: range(1, 21),
+		};
+		expect(probePosition(text, [quoted, real])).toEqual({
+			line: 1,
+			character: 21,
+			resolved: true,
+		});
+		const info = {
+			name: "actual",
+			kind: 12,
+			location: { uri: "file:///workspace/a.tf", range: range(1, 21) },
+		};
+		expect(probePosition(text, [info])).toEqual({
+			line: 1,
+			character: 21,
+			resolved: true,
+		});
+		expect(probePosition(text, [{ name: "broken" }, null])).toEqual({
+			line: 1,
+			character: 14,
+			resolved: false,
+		});
+	});
+
+	// Recurrence: a probe sent at the declaration keyword (range.start) reads
+	// the server's rename refusal for the keyword as the symbol's (#6247).
+	it("probePosition takes a DocumentSymbol selectionRange, not its range", () => {
+		const text = "function greet() {}\n";
+		const symbol = {
+			name: "greet",
+			kind: 12,
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 19 },
+			},
+			selectionRange: {
+				start: { line: 0, character: 9 },
+				end: { line: 0, character: 14 },
+			},
+		};
+		expect(probePosition(text, [symbol])).toEqual({
+			line: 0,
+			character: 9,
+			resolved: true,
+		});
+	});
+
+	// Recurrence: a SymbolInformation name search that lands inside another
+	// identifier or a string probes a position that is not the symbol (#6247).
+	it.each([
+		["a suffix of another identifier", "let myfoo = 1, foo = 2;\n"],
+		["inside a string", 'log("foo"); let foo = 2;\n'],
+	])("probePosition skips a SymbolInformation name that is %s", (_, text) => {
+		const info = {
+			name: "foo",
+			kind: 13,
+			location: {
+				uri: "file:///workspace/a.js",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: text.length - 1 },
+				},
+			},
+		};
+		expect(probePosition(text, [info])).toEqual({
+			line: 0,
+			character: text.lastIndexOf("foo"),
+			resolved: true,
+		});
+	});
+
+	// Recurrence: a server-supplied end.line far past the document drove one
+	// loop turn per claimed line (3.6 s at 2^31-1).
+	it("probePosition does not walk past the document for a huge end.line", () => {
+		const info = {
+			name: "absent",
+			kind: 13,
+			location: {
+				uri: "file:///workspace/a.js",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 10_000, character: 3 },
+				},
+			},
+		};
+		// A read of lines[5000] on a two-line document reaches this getter.
+		let pastDocumentReads = 0;
+		Object.defineProperty(Array.prototype, "5000", {
+			configurable: true,
+			get() {
+				pastDocumentReads += 1;
+				return undefined;
+			},
+		});
+		try {
+			expect(probePosition("let a = 1;\n", [info])).toMatchObject({
+				resolved: false,
+			});
+		} finally {
+			delete (Array.prototype as unknown as Record<string, unknown>)["5000"];
+		}
+		expect(pastDocumentReads).toBe(0);
+	});
+
+	it("probePosition records resolved from the real bash-ls and yaml-ls documentSymbol answers", () => {
+		const bashText = '#!/bin/bash\necho "hello"\n';
+		expect(probePosition(bashText, [])).toMatchObject({
+			line: 0,
+			character: 0,
+			resolved: false,
+		});
+		const yamlText = "---\nservice:\n  name: demo\n";
+		const yamlSymbols = [
+			{
+				name: "service",
+				kind: 2,
+				range: {
+					start: { line: 1, character: 0 },
+					end: { line: 3, character: 0 },
+				},
+				selectionRange: {
+					start: { line: 1, character: 0 },
+					end: { line: 1, character: 7 },
+				},
+				children: [
+					{
+						name: "name",
+						kind: 15,
+						range: {
+							start: { line: 2, character: 2 },
+							end: { line: 2, character: 12 },
+						},
+						selectionRange: {
+							start: { line: 2, character: 2 },
+							end: { line: 2, character: 6 },
+						},
+						children: [],
+					},
+				],
+			},
+		];
+		expect(probePosition(yamlText, yamlSymbols)).toMatchObject({
+			line: 1,
+			character: 0,
+			resolved: true,
+		});
+		const bashFunctionText =
+			"#!/bin/bash\nfunction greet {\n  echo hi\n}\ngreet\n";
+		const bashFunctionSymbols = [
+			{
+				name: "greet",
+				kind: 12,
+				location: {
+					uri: "file:///workspace/bad.sh",
+					range: {
+						start: { line: 1, character: 0 },
+						end: { line: 3, character: 1 },
+					},
+				},
+			},
+		];
+		expect(probePosition(bashFunctionText, bashFunctionSymbols)).toMatchObject({
+			line: 1,
+			character: 9,
+			resolved: true,
+		});
+	});
+
+	it("probePosition visits DocumentSymbol children and accepts a quoted key", () => {
+		const jsonText = '{\n  "name": "tool-smoke",\n  "count": 1\n}\n';
+		const jsonSymbols = [
+			{
+				name: "name",
+				kind: 15,
+				range: {
+					start: { line: 1, character: 2 },
+					end: { line: 1, character: 22 },
+				},
+				selectionRange: {
+					start: { line: 1, character: 2 },
+					end: { line: 1, character: 8 },
+				},
+				children: [],
+			},
+		];
+		expect(probePosition(jsonText, jsonSymbols)).toMatchObject({
+			line: 1,
+			character: 2,
+			resolved: true,
+		});
+		const nestedText = "mod outer {\n}\n";
+		const nestedSymbols = [
+			{
+				name: "outer",
+				kind: 2,
+				range: {
+					start: { line: 9, character: 9 },
+					end: { line: 9, character: 9 },
+				},
+				selectionRange: {
+					start: { line: 9, character: 9 },
+					end: { line: 9, character: 9 },
+				},
+				children: [
+					{
+						name: "outer",
+						kind: 2,
+						range: {
+							start: { line: 0, character: 4 },
+							end: { line: 0, character: 9 },
+						},
+						selectionRange: {
+							start: { line: 0, character: 4 },
+							end: { line: 0, character: 9 },
+						},
+						children: [],
+					},
+				],
+			},
+		];
+		expect(probePosition(nestedText, nestedSymbols)).toMatchObject({
+			line: 0,
+			character: 4,
+			resolved: true,
+		});
 	});
 });
 
@@ -11982,7 +12550,7 @@ describe("an installed version in the night count (#6247)", () => {
 		today: Record<string, MatrixServer>,
 		last: Record<string, MatrixServer>,
 	) => {
-		carryNights(today, { schema: MATRIX_SCHEMA, servers: last });
+		carryNextDay(today, { schema: MATRIX_SCHEMA, servers: last });
 		return today.x.rows.PUBLISH_VERSION;
 	};
 
@@ -12027,7 +12595,15 @@ describe("an installed version in the night count (#6247)", () => {
 		const today = structuredClone(old!.servers!);
 		today.typescript.serverVersion = installed("5.3.0");
 		today["ast-grep"].serverVersion = installed("0.45.0");
-		expect(carryNights(today, old)).toBe("compared");
+		// The fixture is schema 22; this case is about the version stamp, so read
+		// it at the current schema (a schema mismatch compares nothing).
+		expect(
+			carryNextDay(today, {
+				...old,
+				schema: MATRIX_SCHEMA,
+				date: "2026-12-20T07:00:00.000Z",
+			}),
+		).toBe("compared");
 		for (const id of ["typescript", "ast-grep", "yaml"]) {
 			expect(today[id].rows.PUBLISH_VERSION, id).toMatchObject({
 				reproduced: true,
@@ -12078,7 +12654,7 @@ describe("an installed version in the night count (#6247)", () => {
 			["inconclusive", "crash"],
 		] as const) {
 			const today = crashNight(cell, status);
-			carryNights(
+			carryNextDay(
 				today,
 				previous ? { schema: MATRIX_SCHEMA, servers: previous } : undefined,
 			);
@@ -12091,10 +12667,88 @@ describe("an installed version in the night count (#6247)", () => {
 			previous = today;
 		}
 		const resumed = crashNight("yes", "measured");
-		carryNights(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
+		carryNextDay(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
 		expect(resumed.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: true,
 			nights: 3,
 		});
+	});
+});
+
+describe("a night is a UTC capture day, not a run (#6247)", () => {
+	// Recurrence: three runs on 2026-12-21 read as three nights, so one day's
+	// evidence could admit a server to a zero-wait policy.
+	const TONIGHT = "2026-12-21T15:39:15.570Z";
+	type Night = Record<string, MatrixServer>;
+	const night = (cell: Cell, nights?: number, status = "measured"): Night => ({
+		x: {
+			status,
+			rows: {
+				PUBLISH_VERSION: {
+					probe: "publish-version",
+					cell,
+					...(nights === undefined ? {} : { nights }),
+				},
+			},
+		},
+	});
+	const rowOf = (today: Night, previous: Night, date: unknown) => {
+		carryNights(
+			today,
+			{ schema: MATRIX_SCHEMA, date: date as string, servers: previous },
+			TONIGHT,
+		);
+		return today.x.rows.PUBLISH_VERSION;
+	};
+
+	// [date relation, previous date, count for the same cell, crash carry]
+	it.each([
+		["the day before, late", "2026-12-20T23:59:59.999Z", 3, 2],
+		["the same day", "2026-12-21T00:00:00.000Z", 2, 2],
+		["the same day, later clock", "2026-12-21T23:00:00.000Z", 2, 2],
+		["a missing day", "2026-12-19T23:59:59.999Z", 1, 0],
+		["a future day", "2026-12-22T00:00:00.000Z", 1, 0],
+		["absent", undefined, 1, 0],
+		["unparsable", "yesterday", 1, 0],
+		["not the written form", "2026-12-20", 1, 0],
+		["a number", 1766215199999, 1, 0],
+	])("previous matrix dated %s", (_label, date, same, carried) => {
+		expect(rowOf(night("yes"), night("yes", 2), date)).toMatchObject({
+			reproduced: true,
+			nights: same,
+		});
+		expect(rowOf(night("no"), night("yes", 2), date)).toMatchObject({
+			reproduced: false,
+			nights: 1,
+		});
+		expect(
+			rowOf(night("inconclusive", undefined, "crash"), night("yes", 2), date),
+		).toMatchObject({
+			reproduced: null,
+			nights: Math.max(1, carried),
+			lastMeasured: { cell: "yes", nights: carried },
+		});
+	});
+
+	it("counts no unmeasured day after a crash night that followed a gap", () => {
+		const crash = night("inconclusive", undefined, "crash");
+		rowOf(crash, night("yes", 2), "2026-12-18T07:00:00.000Z");
+		const sameDay = night("yes");
+		expect(rowOf(sameDay, crash, TONIGHT)).toMatchObject({ nights: 1 });
+		const nextDay = night("yes");
+		expect(rowOf(nextDay, crash, "2026-12-20T07:00:00.000Z")).toMatchObject({
+			reproduced: true,
+			nights: 1,
+		});
+	});
+
+	it("counts nothing when tonight's date is missing", () => {
+		const today = night("yes");
+		carryNights(
+			today,
+			{ schema: MATRIX_SCHEMA, date: TONIGHT, servers: night("yes", 2) },
+			undefined,
+		);
+		expect(today.x.rows.PUBLISH_VERSION.nights).toBe(1);
 	});
 });

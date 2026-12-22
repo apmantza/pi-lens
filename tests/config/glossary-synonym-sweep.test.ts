@@ -669,7 +669,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/grammar-source.ts": 5,
 		// #6362: reads the host package manifest's literal version field and its
 		// host-floor release string; not a pi-lens generation identity.
-		"clients/host-version.ts": 8,
+		// 8 -> 9 (#6443): the manifest's version is also kept for `isHostAtLeast`.
+		"clients/host-version.ts": 9,
 		"clients/install-diagnostics.ts": 3,
 		// 60 -> 54 (#5624): vale's asset names drop their pinned `version` constant.
 		"clients/installer/index.ts": 54,
@@ -734,7 +735,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/project-diagnostics/runner-adapters/trivy.ts": 2,
 		"clients/project-diagnostics/scanner.ts": 2,
 		"clients/project-diagnostics/types.ts": 2,
-		"clients/project-snapshot.ts": 17,
+		// #5984: 17 -> 19. The sequence-index meta writer checks the existing
+		// meta's schema version and writes the current version field.
+		"clients/project-snapshot.ts": 19,
 		"clients/read-bridge.ts": 2,
 		// #3873: the persisted read-set's own schema `version` on the
 		// `read_guard_branch_retained` row (`payloadVersion`), not a generation.

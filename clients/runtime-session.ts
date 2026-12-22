@@ -74,7 +74,7 @@ import { isPrintMode } from "./print-mode.js";
 import {
 	type ProjectSequenceBase,
 	type ProjectSequenceIndex,
-	readLatestProjectSequence,
+	projectChangeLogReplayExceedsSyncBudget,
 	readLatestProjectSequenceAsync,
 } from "./project-changes.js";
 import {
@@ -86,6 +86,7 @@ import {
 	isProjectSnapshotMetaStale,
 	loadProjectSnapshot,
 	loadProjectSnapshotExportsAndRules,
+	persistProjectSequenceSnapshotMeta,
 	PROJECT_SNAPSHOT_VERSION,
 	type ProjectSnapshot,
 	type ProjectSnapshotExportsAndRules,
@@ -183,6 +184,8 @@ interface SessionStartDeps {
 	 * full all-enabled default, unchanged from before.
 	 */
 	disabledToolNames?: readonly string[];
+	/** #6443: see {@link SessionStartGuidanceOptions.codemodeExposure}. */
+	codemodeExposure?: boolean;
 	/**
 	 * Host-provided startup-mode override. When set, the first-call-quick
 	 * heuristic (TUI cold-start latency mitigation) is skipped and this value
@@ -420,6 +423,65 @@ function snapshotSequenceBase(root: string): ProjectSequenceBase | undefined {
 		sinceSeq: meta.seq,
 		logEntries: meta.logEntries ?? 0,
 	};
+}
+/**
+ * #5984: after a seed/merge lands a folded sequence, mirror it into the tiny
+ * snapshot meta so the next session's #1019 replay starts at the folded seq
+ * (the #1019 base used to persist seq 0 whenever the only save predated the
+ * sequence read). The folded map is already normalized and live-pruned; a
+ * large map's copy/write is scheduled off the interactive path, and an
+ * incomplete view or a newer session never overwrites the meta.
+ */
+function persistFoldedSequenceMeta(args: {
+	snapshotRoot: string;
+	runtime: RuntimeCoordinator;
+	sessionGeneration: number;
+	dbg: (msg: string) => void;
+	defer: boolean;
+}): void {
+	const { snapshotRoot, runtime, sessionGeneration, dbg, defer } = args;
+	if (typeof runtime.getFileSeqEntries !== "function") return;
+	const persist = () => {
+		if (!runtime.isCurrentSession(sessionGeneration)) return;
+		if (runtime.viewMissesLoggedEntries) return;
+		try {
+			const result = persistProjectSequenceSnapshotMeta({
+				cwd: snapshotRoot,
+				projectSeq: runtime.projectSeq,
+				fileSeqByPath: {
+					[Symbol.iterator]: function* () {
+						yield* runtime.getFileSeqEntries();
+					},
+				},
+				fileSeqCount: runtime.fileSeqCount,
+				logEntries: runtime.viewLogEntries,
+			});
+			if (result.persisted) {
+				dbg(
+					`project_snapshot: sequence meta persisted seq=${runtime.projectSeq} entries=${runtime.fileSeqCount}`,
+				);
+			} else if (
+				result.reason !== undefined &&
+				result.reason !== "unchanged" &&
+				result.reason !== "no-sequence"
+			) {
+				dbg(`project_snapshot: sequence meta not persisted (${result.reason})`);
+			}
+		} catch (err) {
+			dbg(`project_snapshot: sequence meta persist failed: ${err}`);
+			recordDegradationOnce({
+				kind: "snapshot-sequence-meta-write-failed",
+				subject: snapshotRoot,
+				reason: `sequence meta persist failed: ${err instanceof Error ? err.message : String(err)}`,
+			});
+		}
+	};
+	if (!defer) {
+		persist();
+		return;
+	}
+	const immediate = setImmediate(persist);
+	immediate.unref?.();
 }
 
 /**
@@ -684,6 +746,15 @@ async function readSequenceAndHydrateFreshSnapshot(args: {
 		latestSeq.fileSeqByPath,
 		latestSeq.logEntries,
 	);
+	if (runtime.isCurrentSession(sessionGeneration)) {
+		persistFoldedSequenceMeta({
+			snapshotRoot,
+			runtime,
+			sessionGeneration,
+			dbg,
+			defer: !timedOut && runtime.fileSeqCount > 1000,
+		});
+	}
 	const effectiveSeq = runtime.projectSeq ?? latestSeq.projectSeq;
 	dbg(
 		`session_start sequence: projectSeq=${effectiveSeq} fileSeqEntries=${latestSeq.fileSeqByPath.size}`,
@@ -868,19 +939,30 @@ async function readSequenceWithBudget(args: {
 		dbg,
 		onDeferredSequenceResolved,
 	} = args;
+	const skipWait = projectChangeLogReplayExceedsSyncBudget(snapshotRoot, base);
+	if (skipWait && isPrintMode()) {
+		dbg(
+			"session_start: change log exceeds the synchronous replay budget — one-shot print keeps the cold sequence",
+		);
+		return coldSequenceRead();
+	}
 	const readPromise = readLatestProjectSequenceAsync(snapshotRoot, base);
 
-	const raced = await withBudget(
-		readPromise.then((latestSeq) => ({ latestSeq })),
-		sequenceReadBudgetMs(),
-	);
+	const raced = skipWait
+		? undefined
+		: await withBudget(
+				readPromise.then((latestSeq) => ({ latestSeq })),
+				sequenceReadBudgetMs(),
+			);
 
 	if (raced !== undefined) {
 		return { latestSeq: raced.latestSeq, timedOut: false };
 	}
 
 	dbg(
-		`session_start: sequence read exceeded ${sequenceReadBudgetMs()}ms budget — falling back to cold-start sequence`,
+		skipWait
+			? `session_start: change log exceeds the synchronous replay budget — replaying in the background and falling back to cold-start sequence`
+			: `session_start: sequence read exceeded ${sequenceReadBudgetMs()}ms budget — falling back to cold-start sequence`,
 	);
 
 	if (!isPrintMode()) {
@@ -930,6 +1012,13 @@ async function readSequenceWithBudget(args: {
 					dbg(
 						`session_start: deferred sequence read completed after an in-window edit — merged projectSeq=${latestSeq.projectSeq} into the advanced session (now ${runtime.projectSeq})`,
 					);
+					persistFoldedSequenceMeta({
+						snapshotRoot,
+						runtime,
+						sessionGeneration,
+						dbg,
+						defer: runtime.fileSeqCount > 1000,
+					});
 					return;
 				}
 				const reseedStartedAt = Date.now();
@@ -949,6 +1038,13 @@ async function readSequenceWithBudget(args: {
 				dbg(
 					`session_start: deferred sequence read completed — reseeded projectSeq=${latestSeq.projectSeq} fileSeqEntries=${latestSeq.fileSeqByPath.size}`,
 				);
+				persistFoldedSequenceMeta({
+					snapshotRoot,
+					runtime,
+					sessionGeneration,
+					dbg,
+					defer: runtime.fileSeqCount > 1000,
+				});
 				onDeferredSequenceResolved?.(latestSeq);
 			})
 			.catch((err) => {
@@ -1346,10 +1442,18 @@ async function buildOrRefreshWordIndex(args: {
 		| import("./word-index.js").WordIndexPreflightFiles
 		| undefined;
 
-	const latestSeq = readLatestProjectSequence(
-		snapshotRoot,
-		snapshotSequenceBase(snapshotRoot),
-	);
+	const latestSeq = (await bounded(
+		readLatestProjectSequenceAsync(
+			snapshotRoot,
+			snapshotSequenceBase(snapshotRoot),
+		),
+		{
+			ms: HOOK_WALL_BUDGET_MS.session_start,
+			signal: undefined,
+			hook: "session_start",
+			label: "buildOrRefreshWordIndex",
+		},
+	)) ?? { projectSeq: 0, fileSeqByPath: new Map<string, number>() };
 	const effectiveSeq = runtime.projectSeq ?? latestSeq.projectSeq;
 	const snapshotLoadStartMs = Date.now();
 	const snapshot = loadProjectSnapshot(snapshotRoot);
@@ -2429,6 +2533,8 @@ export function resetSessionScopedState(
  * names; there is no parallel roster to drift from `TOOL_REGISTRY`.
  */
 export interface SessionStartGuidanceOptions {
+	/** #6443: the tools are reached from codemode scripts, not declared. */
+	codemodeExposure?: boolean | undefined;
 	/** Registry tool names absent from the loaded, enabled pi tool set. */
 	disabledToolNames?: readonly string[] | undefined;
 	/**
@@ -2481,6 +2587,7 @@ function readSubstituteGuidance(
 /** Compose the situational-tool bullet from whichever members are enabled. */
 function situationalGuidance(
 	isEnabled: (name: string) => boolean,
+	codemode: boolean,
 ): string | undefined {
 	// #4682: the same registry rows that feed the lazy catalog (index.ts
 	// LAZY_TOOL_CATALOG), so a situational tool added to TOOL_REGISTRY is named
@@ -2495,7 +2602,9 @@ function situationalGuidance(
 	// (and auto on an eager model) the tools are already declared, so nothing
 	// is activated; only an unlisted tool needs the loader. Rendered once at
 	// session_start, never changed mid-session (prompt-cache prefix).
-	let text = `• Situational (activate via pi_lens_activate_tools if unlisted): ${active.join(", ")}.`;
+	let text = codemode
+		? `• Situational: ${active.join(", ")}.`
+		: `• Situational (activate via pi_lens_activate_tools if unlisted): ${active.join(", ")}.`;
 	if (isEnabled("ast_grep_search")) {
 		text += " Use ast_grep_search dump=true to inspect AST.";
 	}
@@ -2524,12 +2633,19 @@ export function renderSessionStartGuidance(
 	}
 	const readSubstitute = readSubstituteGuidance(isEnabled);
 	if (readSubstitute) bullets.push(readSubstitute);
-	const situational = situationalGuidance(isEnabled);
+	const situational = situationalGuidance(
+		isEnabled,
+		options.codemodeExposure === true,
+	);
 	if (situational) bullets.push(situational);
 
 	const lines = [header];
 	if (bullets.length > 0) {
-		lines.push("Key tools (see each tool's own description for args):");
+		lines.push(
+			options.codemodeExposure
+				? 'Key tools (call them from codemode scripts as tools.<name>; api("lens") shows their args):'
+				: "Key tools (see each tool's own description for args):",
+		);
 		lines.push(...bullets);
 	}
 	if (options.projectTrustNotice) lines.push(options.projectTrustNotice);
@@ -3415,6 +3531,7 @@ export async function handleSessionStart(
 
 	const agentStartupGuidance = renderSessionStartGuidance({
 		disabledToolNames: deps.disabledToolNames,
+		codemodeExposure: deps.codemodeExposure,
 		requirePreExistingFixes:
 			deps.globalConfig?.contextInjection?.requirePreExistingFixes,
 		projectTrustNotice: deps.projectTrustNotice,

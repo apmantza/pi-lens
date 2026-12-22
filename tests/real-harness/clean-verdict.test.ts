@@ -40,6 +40,8 @@ const writeResult = async (
 			await pi.prompt("write the file");
 			const result = await pi.awaitToolResult("write");
 			await pi.events("agent_end");
+			// #6465: the quit writes out the child's queued log rows (shape 67).
+			await pi.quit();
 			return {
 				text: JSON.stringify(result),
 				causes: pi.lens

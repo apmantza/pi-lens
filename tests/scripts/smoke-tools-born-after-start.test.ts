@@ -20,7 +20,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -29,6 +29,7 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../clients/latency-logger.js";
+import { resetWorkspaceDiagnosticsCacheSession } from "../../clients/lsp/workspace-diagnostics-session.js";
 import { lookForOutOfBandChanges } from "../../clients/out-of-band-changes.js";
 import {
 	pollUntil,
@@ -235,6 +236,14 @@ describe("the born-after-start phase over a real language-server wire (#4521)", 
 		await config.initLSPConfig(workspace);
 		const lsp = await import("../../clients/lsp/index.js");
 		service = lsp.getLSPService() as unknown as typeof service;
+	});
+
+	// #6301: a config change the earlier cases made (the config witnesses) moves
+	// the session's dependencies-changed stamp, which every server's skipped
+	// re-send waits out (#6294). It held one poll of the never-picks-up server
+	// for about 7 s, so a 1.5 s deadline saw 2 calls. A new session clears it.
+	beforeEach(() => {
+		resetWorkspaceDiagnosticsCacheSession();
 	});
 
 	afterAll(async () => {

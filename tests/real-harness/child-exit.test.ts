@@ -220,6 +220,46 @@ export default function () {
 		60_000,
 	);
 
+	// Recurrence (#6466): quit() marked the child stopped even when its bounded
+	// wait ran out, so close() skipped the kill and removed the home under a
+	// live pi. A stopped process ignores the closed stdin, so quit() times out.
+	it.skipIf(process.platform === "win32")(
+		"close() kills a pi that outlived quit()",
+		async () => {
+			const { tmpDir, cleanup } = setupTestEnvironment("pi-lens-hung-quit-");
+			const info = path.join(tmpDir, "pid");
+			const extension = path.join(tmpDir, "pid.mjs");
+			writeFileSync(
+				extension,
+				`import { writeFileSync } from "node:fs";
+export default function () { writeFileSync(process.env.PI_PID_FILE, String(process.pid)); }
+`,
+			);
+			let pid = 0;
+			try {
+				await withRealPi(
+					{
+						fixture: "scenario-1",
+						script: "script.json",
+						args: ["-e", extension],
+						env: { PI_PID_FILE: info },
+					},
+					async (pi) => {
+						pid = Number(readFileSync(info, "utf8"));
+						process.kill(pid, "SIGSTOP");
+						await pi.quit();
+						expect(isProcessAlive(pid)).toBe(true);
+					},
+				);
+				expect(isProcessAlive(pid)).toBe(false);
+			} finally {
+				if (pid && isProcessAlive(pid)) process.kill(pid, "SIGKILL");
+				cleanup();
+			}
+		},
+		60_000,
+	);
+
 	// PATH is emptied so the child can start only through the harness's own
 	// PATH head (#3742); a bare `pi` lookup would exit before the kill.
 	it("rejects a governed wait immediately when pi is killed", async () => {

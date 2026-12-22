@@ -30,6 +30,7 @@
 // argument, so a test passes the real `SPEC_RULES` and the driver the built one.
 
 import { createHash } from "node:crypto";
+import { elapsedDays } from "./md-matrix.mjs";
 
 /** The cell vocabulary. */
 export const CELLS = [
@@ -84,9 +85,14 @@ export const CELLS = [
  * a value-free `paramsShape` on requests; 22 (#6424) replaces the message text
  * with the error code, message length and a per-server reason label, and drops
  * copied property names from `paramsShape`, so schema-20 and schema-21
- * captures are never compared cell by cell with one or relabelled.
+ * captures are never compared cell by cell with one or relabelled. 23
+ * (#6247 S8 remainder) judges spec-allowed rename refusals from those closed
+ * reason labels and resolves the shape probes from a server documentSymbol,
+ * so a schema-22 inconclusive cell is never compared with a judged one. 24
+ * (#6247 L5 slice 3a) makes `nights` count UTC capture days instead of runs,
+ * so a schema-23 run count is never added to.
  */
-export const MATRIX_SCHEMA = 22;
+export const MATRIX_SCHEMA = 24;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -438,7 +444,14 @@ function relativizeWatcherBase(uri, workspaceUri) {
  * error messages the current nightly captures report; ocaml's dune refusal is
  * the observed server-specific prefix. Any other message is `unrecognized`.
  */
+const PROBE_RENAME_NAME = "conformance_probe_rename";
 const COMMON_ERROR_PREFIXES = Object.freeze([
+	{
+		// gleam-lang/gleam language-server/src/rename.rs at v1.19.2 sends
+		// `{name} is not a valid name` with INVALID_PARAMS (-32602).
+		prefix: `${PROBE_RENAME_NAME} is not a valid name`,
+		reason: "invalid-name",
+	},
 	{ prefix: "Parse error", reason: "parse-error" },
 	{ prefix: "parse error", reason: "parse-error" },
 	{ prefix: "Invalid Request", reason: "invalid-request" },
@@ -466,6 +479,16 @@ const COMMON_ERROR_PREFIXES = Object.freeze([
 const OCAML_ERROR_PREFIXES = Object.freeze([
 	...COMMON_ERROR_PREFIXES,
 	{ prefix: "dune binary not found", reason: "dune-binary-not-found" },
+]);
+const SHUCK_ERROR_PREFIXES = Object.freeze([
+	...COMMON_ERROR_PREFIXES,
+	{
+		// ewhauser/shuck crates/shuck-server/src/editor_features.rs at v0.2.13
+		// sends `rename is not available here: {reason:?}` with InvalidRequest
+		// (-32600).
+		prefix: "rename is not available here",
+		reason: "rename-not-available",
+	},
 ]);
 const ERROR_REASON_PREFIXES = Object.freeze({
 	"ast-grep": COMMON_ERROR_PREFIXES,
@@ -507,7 +530,7 @@ const ERROR_REASON_PREFIXES = Object.freeze({
 	"python-jedi": COMMON_ERROR_PREFIXES,
 	ruby: COMMON_ERROR_PREFIXES,
 	rust: COMMON_ERROR_PREFIXES,
-	shuck: COMMON_ERROR_PREFIXES,
+	shuck: SHUCK_ERROR_PREFIXES,
 	svelte: COMMON_ERROR_PREFIXES,
 	swift: COMMON_ERROR_PREFIXES,
 	terraform: COMMON_ERROR_PREFIXES,
@@ -5335,14 +5358,39 @@ export function classifyExecuteCommandEdits(rows, ctx = {}) {
 }
 
 /**
+ * #6247 slice S8: a rename refusal the LSP 3.18 response permits, keyed by the
+ * closed reason label and the exact refusal code its upstream server sends.
+ * RequestFailed is -32803; gleam's invalid-name is INVALID_PARAMS (-32602) and
+ * shuck's rename-not-available is InvalidRequest (-32600). A label under any
+ * other code, an unrecognized reason or a protocol fault stays inconclusive.
+ */
+const RENAME_REFUSAL_CODES = new Map([
+	["request-failed", -32803],
+	["rename-not-available", -32600],
+	["invalid-name", -32602],
+]);
+
+function specAllowedRenameRefusal(res) {
+	return (
+		res?.errorCode !== undefined &&
+		RENAME_REFUSAL_CODES.get(res.reason) === res.errorCode
+	);
+}
+
+/**
  * RENAME_RESULT (#6279 slice 5, #6247 slice S8): LSP 3.18 #textDocument_rename
  * permits WorkspaceEdit | null, or an error when the element cannot be
- * renamed. An error has no result shape to judge, and no refusal code is
- * spec-named: every error response, absent reply and uncaptured shape stays
- * inconclusive rather than certifying a result. The probe sends no rename at a
- * position where prepareRename returned null.
+ * renamed. A closed spec-allowed refusal reads `n/a` only when the probe
+ * position resolved to a named symbol; a refusal at a lexical fallback
+ * position stays inconclusive, as a prepareRename null or refusal does. A
+ * checked valid reply still reads `yes`, and an unmatched error, absent reply
+ * or uncaptured shape stays inconclusive. The probe sends no rename at a
+ * position where prepareRename returned null or a refusal.
  */
-export function classifyRenameResult(rows, { capabilities } = {}) {
+export function classifyRenameResult(
+	rows,
+	{ capabilities, positionResolved } = {},
+) {
 	const declared = providerDeclared(capabilities, "renameProvider");
 	const cancelled = cancelledRequestIds(rows);
 	const requests = [...rows.entries()].filter(
@@ -5358,6 +5406,54 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 				cell: "n/a",
 				raw: { reason: "server declared no renameProvider" },
 			};
+		const prepare = [...rows.entries()].filter(
+			([, r]) =>
+				clientSend(r) &&
+				r.kind === "request" &&
+				!cancelled.has(r.id) &&
+				r.method === "textDocument/prepareRename",
+		);
+		let prepareState = "none";
+		for (const [i, req] of prepare) {
+			const res = responseTo(rows, req.id, i);
+			if (!res) prepareState = "unanswered";
+			else if (res.errorCode !== undefined)
+				prepareState = specAllowedRenameRefusal(res) ? "refused" : "errored";
+			else if (res.resultNull === true) prepareState = "null";
+			else prepareState = "ready";
+		}
+		if (prepareState === "null")
+			return positionResolved === true
+				? {
+						cell: "n/a",
+						raw: { reason: "prepareRename returned null" },
+					}
+				: {
+						cell: "inconclusive",
+						raw: {
+							reason:
+								"prepareRename returned null at a fallback probe position",
+						},
+					};
+		if (prepareState === "refused")
+			return positionResolved === true
+				? {
+						cell: "n/a",
+						raw: {
+							reason: "prepareRename refused with a spec-allowed refusal",
+						},
+					}
+				: {
+						cell: "inconclusive",
+						raw: {
+							reason: "prepareRename refused at a fallback probe position",
+						},
+					};
+		if (prepareState === "errored")
+			return {
+				cell: "inconclusive",
+				raw: { reason: "prepareRename errored" },
+			};
 		return {
 			cell: "inconclusive",
 			raw: { reason: "no rename request in the log" },
@@ -5367,6 +5463,7 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 	let invalid = 0;
 	let unanswered = 0;
 	let errored = 0;
+	let refused = 0;
 	let unchecked = 0;
 	for (const [i, req] of requests) {
 		const res = responseTo(rows, req.id, i);
@@ -5375,7 +5472,8 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 			continue;
 		}
 		if (res.errorCode !== undefined) {
-			errored += 1;
+			if (specAllowedRenameRefusal(res)) refused += 1;
+			else errored += 1;
 			continue;
 		}
 		if (!responseShapeChecked(res)) {
@@ -5400,6 +5498,7 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 		invalid,
 		unanswered,
 		errored,
+		refused,
 		unchecked,
 	};
 	if (invalid > 0) return { cell: "no", raw };
@@ -5410,6 +5509,16 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 				...raw,
 				reason: "a rename request was unanswered, errored or unchecked",
 			},
+		};
+	if (refused > 0 && positionResolved !== true)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "rename refused at a fallback probe position" },
+		};
+	if (checked === 0 && refused > 0)
+		return {
+			cell: "n/a",
+			raw: { ...raw, reason: "rename refused with a spec-allowed refusal" },
 		};
 	if (checked === 0)
 		return {
@@ -5721,6 +5830,7 @@ export function probeRequestWindowMs(measuredSpanMs) {
 
 const PROBE_KEYWORDS = new Set([
 	"fn",
+	"func",
 	"function",
 	"fun",
 	"def",
@@ -5767,33 +5877,140 @@ const PROBE_KEYWORDS = new Set([
 	"do",
 ]);
 
+const PROBE_COMMENT_PREFIXES = ["//", "#", "--", "/*", "(*", "*", ";", "<!--"];
+
+function probeHeaderLine(trimmed) {
+	return /^(?:package|import)\b/.test(trimmed) || /^\(ns\b/.test(trimmed);
+}
+
+/** Identifiers on one line, skipping quoted strings. */
+function lineIdentifiers(line) {
+	const tokens = [];
+	let i = 0;
+	while (i < line.length) {
+		const ch = line[i];
+		if (ch === '"' || ch === "'" || ch === "`") {
+			i += 1;
+			while (i < line.length) {
+				if (line[i] === "\\") i += 2;
+				else if (line[i] === ch) {
+					i += 1;
+					break;
+				} else i += 1;
+			}
+			continue;
+		}
+		const m = /[A-Za-z_][A-Za-z0-9_]*/y;
+		m.lastIndex = i;
+		const match = m.exec(line);
+		if (!match) {
+			i += 1;
+			continue;
+		}
+		tokens.push({ word: match[0], index: i });
+		i += match[0].length;
+	}
+	return tokens;
+}
+
+function isIdentifierAt(text, pos) {
+	if (!isPosition(pos)) return false;
+	const lines = String(text ?? "").split("\n");
+	const line = lines[pos.line];
+	if (typeof line !== "string") return false;
+	const trimmed = line.trimStart();
+	if (probeHeaderLine(trimmed)) return false;
+	const ch = line[pos.character];
+	if (typeof ch !== "string") return false;
+	let quote;
+	for (let i = 0; i < pos.character; i += 1) {
+		const c = line[i];
+		if (quote) {
+			if (c === "\\") i += 1;
+			else if (c === quote) quote = undefined;
+		} else if (c === '"' || c === "'" || c === "`") quote = c;
+	}
+	if (quote !== undefined) return false;
+	return /[A-Za-z_$"'`]/.test(ch);
+}
+
+function namePositionInRange(text, range, name) {
+	if (typeof name !== "string" || name.length === 0 || !isRange(range))
+		return undefined;
+	const lines = String(text ?? "").split("\n");
+	const lastLine = Math.min(range.end.line, lines.length - 1);
+	for (let line = range.start.line; line <= lastLine; line += 1) {
+		const lineText = lines[line];
+		if (typeof lineText !== "string") continue;
+		const from = line === range.start.line ? range.start.character : 0;
+		const to = line === range.end.line ? range.end.character : lineText.length;
+		let index = lineText.indexOf(name, Math.max(0, from));
+		while (index !== -1 && index + name.length <= to) {
+			const before = index > 0 ? lineText[index - 1] : "";
+			const after = lineText[index + name.length] ?? "";
+			if (
+				!/[A-Za-z0-9_$]/.test(before) &&
+				!/[A-Za-z0-9_$]/.test(after) &&
+				isIdentifierAt(text, { line, character: index })
+			)
+				return { line, character: index };
+			index = lineText.indexOf(name, index + 1);
+		}
+	}
+	return undefined;
+}
+
+function symbolProbePosition(symbols, text) {
+	const stack = Array.isArray(symbols)
+		? [...symbols].reverse()
+		: symbols
+			? [symbols]
+			: [];
+	while (stack.length > 0) {
+		const item = stack.pop();
+		if (!isRecord(item)) continue;
+		const named = typeof item.name === "string" && item.name.length > 0;
+		if (named && isRange(item.selectionRange)) {
+			if (isIdentifierAt(text, item.selectionRange.start))
+				return item.selectionRange.start;
+		} else if (named && isRange(item.location?.range)) {
+			const pos = namePositionInRange(text, item.location.range, item.name);
+			if (pos) return pos;
+		}
+		if (Array.isArray(item.children))
+			for (let i = item.children.length - 1; i >= 0; i -= 1)
+				stack.push(item.children[i]);
+	}
+	return undefined;
+}
+
 /**
- * The probe position a seeded document carries: the first identifier on the
- * first non-comment line that is not a language keyword, so a server is asked
- * about a symbol instead of the comment or whitespace at 0:0. Falls back to
- * 0:0 when no identifier exists.
+ * The probe position a seeded document carries: a resolvable symbol from the
+ * server's documentSymbol reply when one points at a name position (a
+ * DocumentSymbol selectionRange, its children included, or the exact name text
+ * inside a SymbolInformation location.range), else the first identifier on the
+ * first non-comment, non-header line that is not a language keyword and not
+ * inside a quoted string. Returns `resolved: true` only for the symbol source;
+ * the lexical guess is `resolved: false` and falls back to 0:0.
  */
-export function probePosition(text) {
+export function probePosition(text, symbols) {
+	const fromSymbols = symbolProbePosition(symbols, text);
+	if (fromSymbols) return { ...fromSymbols, resolved: true };
 	const lines = String(text ?? "").split("\n");
 	for (let line = 0; line < lines.length; line += 1) {
 		const trimmed = lines[line].trimStart();
 		if (
 			trimmed === "" ||
-			trimmed.startsWith("//") ||
-			trimmed.startsWith("#") ||
-			trimmed.startsWith("--") ||
-			trimmed.startsWith("/*") ||
-			trimmed.startsWith("*") ||
-			trimmed.startsWith(";") ||
-			trimmed.startsWith("<!--")
+			probeHeaderLine(trimmed) ||
+			PROBE_COMMENT_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
 		)
 			continue;
-		for (const m of lines[line].matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
-			if (m[0].length < 2 || PROBE_KEYWORDS.has(m[0])) continue;
-			return { line, character: m.index ?? 0 };
+		for (const token of lineIdentifiers(lines[line])) {
+			if (token.word.length < 2 || PROBE_KEYWORDS.has(token.word)) continue;
+			return { line, character: token.index, resolved: false };
 		}
 	}
-	return { line: 0, character: 0 };
+	return { line: 0, character: 0, resolved: false };
 }
 
 /**
@@ -5837,7 +6054,11 @@ export function resultShapeProbePlan({
 		prepare,
 		rename: (prepareResult) => {
 			if (!provider(cap.renameProvider)) return null;
-			if (prepare !== null && prepareResult === null) return null;
+			if (
+				prepare !== null &&
+				(prepareResult === null || prepareResult === undefined)
+			)
+				return null;
 			return {
 				method: "textDocument/rename",
 				params: {
@@ -5846,7 +6067,7 @@ export function resultShapeProbePlan({
 						prepare === null
 							? position
 							: renameProbePosition(prepareResult, position),
-					newName: "conformance_probe_rename",
+					newName: PROBE_RENAME_NAME,
 				},
 			};
 		},
@@ -6746,7 +6967,14 @@ export function serverFlags(info, strategy) {
  * own sequence (`clientUri`).
  */
 function probeContext(input) {
-	const { rows, uri, cleanVersion, cleanAgainVersion, resendVersion } = input;
+	const {
+		rows,
+		uri,
+		cleanVersion,
+		cleanAgainVersion,
+		resendVersion,
+		positionResolved,
+	} = input;
 	const {
 		burst,
 		saveOrderVersion,
@@ -6769,6 +6997,7 @@ function probeContext(input) {
 		watchedControlUri,
 		clientUri,
 		noDiagnostics,
+		positionResolved,
 		interrupted: input.interrupted,
 	};
 }
@@ -7526,31 +7755,52 @@ function sameServer(last, server) {
 }
 
 /**
- * Stamp each cell with how many nights in a row it has read the same, so the
- * design's two-night rule (a cell is trusted once it reproduces) is a count.
- * `previous` is the last night's matrix, or undefined. A cell is compared
- * only against last night's cell with the same schema, the same server id
- * and the same server name and version (reported, else installed; an upgrade
- * is a new server), and only when it is a measurement (yes, no, n/a). It then reads
- * `reproduced: true` with `nights` one more than last night's when the cells
- * match, and `reproduced: false` with `nights: 1` when they differ or last
- * night's matrix lacks the server. Every other cell reads `reproduced: null`
- * with `nights: 1`: no comparable previous matrix (absent, or another
- * schema), another server version (`serverChanged`), or a non-measurement
- * (inconclusive, unavailable, pending). A crash-voided cell keeps the last
- * measured verdict and count in `lastMeasured`, so any number of crash nights
- * neither add to nor reset the earlier count. Returns the matrix-level status.
+ * The UTC `YYYY-MM-DD` of a matrix's capture `date`, only from the one form
+ * the driver writes (`toISOString`): anything else is adjacent to nothing.
+ */
+function captureDay(date) {
+	const at = new Date(date);
+	return !Number.isNaN(at.getTime()) && at.toISOString() === date
+		? date.slice(0, 10)
+		: undefined;
+}
+
+/**
+ * Stamp each cell with how many UTC days in a row it has read the same, so
+ * the design's multi-night rule is a count of days, not of runs. `previous`
+ * is the last run's matrix, or undefined; `date` is tonight's capture date. A
+ * cell is compared only against the previous cell with the same schema, the
+ * same server id and the same server name and version (reported, else
+ * installed; an upgrade is a new server), and only when it is a measurement
+ * (yes, no, n/a). `reproduced` says whether the two cells match. `nights`
+ * then reads the previous count unchanged when both matrices have the same
+ * date, one more when the previous one is dated the day before, and 1
+ * otherwise: the cells differ, a day is missing, the previous date is later
+ * than tonight's, or either date is missing or unreadable. Every other cell
+ * reads `reproduced: null` with `nights: 1`: no comparable previous matrix
+ * (absent, or another schema), another server version (`serverChanged`), or a
+ * non-measurement (inconclusive, unavailable, pending).
+ *
+ * A crash-voided cell keeps the last measured verdict and count in
+ * `lastMeasured`. A crash night is not a measured day: it adds nothing, and,
+ * dated the same day as or the day after the previous matrix, it keeps the
+ * run of days unbroken. After a missing day or an unreadable date it keeps
+ * the verdict with a count of 0, so the next measurement starts at 1.
+ * Returns the matrix-level status.
  *
  * @param {Record<string, { rows: Record<string, { cell: string }> }>} servers
- * @param {{ schema?: number, servers?: Record<string, any> } | undefined} previous
+ * @param {{ schema?: number, date?: string, servers?: Record<string, any> } | undefined} previous
+ * @param {string | undefined} date
  * @returns {"absent" | "schema-mismatch" | "compared"}
  */
-export function carryNights(servers, previous) {
+export function carryNights(servers, previous, date) {
 	const status = !previous
 		? "absent"
 		: previous.schema !== MATRIX_SCHEMA
 			? "schema-mismatch"
 			: "compared";
+	const days = elapsedDays(captureDay(previous?.date), captureDay(date));
+	const unbroken = days === 0 || days === 1;
 	for (const [id, server] of Object.entries(servers)) {
 		const last = status === "compared" ? previous.servers?.[id] : undefined;
 		for (const [rule, row] of Object.entries(server.rows)) {
@@ -7562,17 +7812,17 @@ export function carryNights(servers, previous) {
 				const carried = MEASURED_CELLS.has(previousRow?.cell)
 					? previousRow
 					: previousRow?.lastMeasured;
-				// A crash voided this cell: the night neither adds to nor
-				// resets the earlier count (no verdict was kept tonight).
+				// A crash voided this cell: no verdict was kept tonight.
 				if (
 					status === "compared" &&
 					server.status === "crash" &&
 					row.cell === "inconclusive" &&
 					Number.isInteger(carried?.nights)
 				) {
+					const nights = unbroken ? carried.nights : 0;
 					row.reproduced = null;
-					row.nights = carried.nights;
-					row.lastMeasured = { cell: carried.cell, nights: carried.nights };
+					row.nights = Math.max(1, nights);
+					row.lastMeasured = { cell: carried.cell, nights };
 					continue;
 				}
 				row.reproduced = null;
@@ -7595,8 +7845,8 @@ export function carryNights(servers, previous) {
 			const same = beforeMeasured?.cell === row.cell;
 			row.reproduced = same;
 			row.nights =
-				same && Number.isInteger(beforeMeasured?.nights)
-					? beforeMeasured.nights + 1
+				same && unbroken && Number.isInteger(beforeMeasured?.nights)
+					? Math.max(1, beforeMeasured.nights + days)
 					: 1;
 		}
 	}

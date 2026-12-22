@@ -1,5 +1,6 @@
 import { logLatency } from "./latency-logger.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { isHostAtLeast } from "./host-version.js";
 import type { LazyToolsSetting } from "./lens-flag-registry.js";
 import {
 	defineSessionStore,
@@ -15,7 +16,9 @@ type ToolSetMutationReason =
 	// A registered tool the policy disabled (config or command line, such as
 	// `--no-tool`, #4913) dropped from the active set: its own reason, so a
 	// monitor does not read it as lazy posture.
-	| "policy_disabled_tool";
+	| "policy_disabled_tool"
+	// `tools.exposure: "codemode"` (#6443) took the tools off the declared set.
+	| "codemode_exposure";
 
 export interface ToolSetMutation {
 	addedCount: number;
@@ -304,4 +307,87 @@ export function recordToolSetMutation(mutation: ToolSetMutation): void {
 		durationMs: 0,
 		metadata: { ...mutation },
 	});
+}
+
+/** The first pi whose codemode lists a namespace in one line (`api()`). */
+export const CODEMODE_EXPOSURE_MIN_PI_VERSION = "1.9.0";
+
+const CODEMODE_TOOL_NAME = "codemode";
+
+/** The namespace scripts find the tools under. pi shows instructions of up to 400 characters. */
+export const LENS_NAMESPACE = {
+	name: "lens",
+	description:
+		"pi-lens code intelligence: diagnostics, file outlines, symbol search and reads, structural search.",
+	instructions:
+		"Use lens_diagnostics to check findings, module_report for a file outline, symbol_search to locate code, read_symbol or read_enclosing to read one declaration instead of a whole file, and ast_grep_search for structural search.",
+};
+
+/** The subset of the host `pi` API codemode exposure needs. */
+export interface CodemodeHost {
+	getAllTools?: () => ReadonlyArray<{ name: string; reachesTools?: unknown }>;
+	getActiveTools: () => string[];
+	setActiveTools: (names: string[]) => void;
+	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous tool definitions
+	registerTool: (tool: any) => void;
+}
+
+export type CodemodeExposureResult =
+	| { applied: true; removedCount: number }
+	| {
+			applied: false;
+			/** Which check failed: the record's subject. */
+			failed: "host-version" | "codemode-unavailable";
+			condition: string;
+	  };
+
+/**
+ * Move `tools` behind the `lens` codemode namespace (#6443): callable from
+ * scripts, never declared. Every check runs before the first re-registration,
+ * so a refusal leaves the tools as they were. `isHidden` names the tools a
+ * script must not call (disabled ones and the activation loader): leaving the
+ * active set does not stop a script from calling a `codemode` tool.
+ */
+export function applyCodemodeExposure(
+	host: CodemodeHost,
+	tools: ReadonlyArray<{ name?: unknown }>,
+	isHidden: (name: string) => boolean,
+): CodemodeExposureResult {
+	if (!isHostAtLeast(CODEMODE_EXPOSURE_MIN_PI_VERSION))
+		return {
+			applied: false,
+			failed: "host-version",
+			condition: `pi ${CODEMODE_EXPOSURE_MIN_PI_VERSION} or newer is required`,
+		};
+	// Only a tool of this name that declares `reachesTools` can call other
+	// tools, the test pi's MCP extension applies before it activates codemode.
+	const codemode = host
+		.getAllTools?.()
+		.find((tool) => tool.name === CODEMODE_TOOL_NAME && tool.reachesTools);
+	const active = host.getActiveTools();
+	if (codemode && !active.includes(CODEMODE_TOOL_NAME))
+		host.setActiveTools([...active, CODEMODE_TOOL_NAME]);
+	if (!codemode || !host.getActiveTools().includes(CODEMODE_TOOL_NAME))
+		return {
+			applied: false,
+			failed: "codemode-unavailable",
+			condition: "the codemode tool is not available in this session",
+		};
+	// Read before re-registering: pi drops a `hidden` tool from the active set.
+	const before = host.getActiveTools();
+	const names = new Set<string>();
+	for (const tool of tools) {
+		const name = tool.name as string;
+		names.add(name);
+		host.registerTool({
+			...tool,
+			exposure: isHidden(name) ? "hidden" : "codemode",
+			namespace: LENS_NAMESPACE,
+		});
+	}
+	host.setActiveTools(host.getActiveTools().filter((name) => !names.has(name)));
+	return {
+		applied: true,
+		removedCount: before.filter((name) => names.has(name)).length,
+	};
 }

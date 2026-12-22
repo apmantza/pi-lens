@@ -26,8 +26,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { formatOwnerTag } from "../../clients/process-snapshot.js";
 import {
+	formatOwnerTag,
+	queryProcessTable,
+} from "../../clients/process-snapshot.js";
+import {
+	CENSUS_SCAN_TIMEOUT_MS,
 	loadActualCensusSeams,
 	recordCensusWorker,
 	runDeadOwnerCensus,
@@ -90,6 +94,12 @@ describe.skipIf(process.platform === "win32")(
 		it("names the file behind a real managed process whose owner pid was reaped", async () => {
 			const ownerPid = reapedPid();
 			recordCensusWorker("clients/leaky.test.ts", ownerPid, log);
+			// #6301: a table read just before the process is born, as an earlier
+			// case leaves one behind. The census must not answer from it.
+			await queryProcessTable(
+				{ fields: ["pid", "ppid", "ageMs", "command"] },
+				{ timeoutMs: CENSUS_SCAN_TIMEOUT_MS },
+			);
 			const pid = plant(formatOwnerTag({ pid: ownerPid, start: TAG_START }));
 			const printed = await runDeadOwnerCensus("tests/next.test.ts", {
 				log,

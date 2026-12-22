@@ -428,7 +428,7 @@ export function classifyExecuteCommandEdits(
 ): CellResult;
 export function classifyRenameResult(
 	rows: WireRow[],
-	ctx?: { capabilities?: Record<string, unknown> },
+	ctx?: { capabilities?: Record<string, unknown>; positionResolved?: boolean },
 ): CellResult;
 export function classifyCodeActionResolve(
 	rows: WireRow[],
@@ -478,9 +478,13 @@ export function classifyCallHierarchyTwoStep(
 	ctx?: { capabilities?: Record<string, unknown> },
 ): CellResult;
 export function probeRequestWindowMs(measuredSpanMs: number): number;
-export function probePosition(text: string): {
+export function probePosition(
+	text: string,
+	symbols?: unknown,
+): {
 	line: number;
 	character: number;
+	resolved: boolean;
 };
 export function renameProbePosition(
 	prepareResult: unknown,
@@ -679,7 +683,7 @@ export interface RuleRow {
 	verdict?: Verdict;
 	/** Same cell as last night's matrix; null when none was comparable. */
 	reproduced?: boolean | null;
-	/** Consecutive nights this cell has read the same. */
+	/** Consecutive UTC capture days this cell has read the same. */
 	nights?: number;
 	/** The measured verdict a crash-voided cell carries across nights. */
 	lastMeasured?: { cell: Cell; nights: number };
@@ -743,8 +747,13 @@ export interface Matrix {
 export function carryNights(
 	servers: Record<string, MatrixServer>,
 	previous:
-		| { schema?: number; servers?: Record<string, MatrixServer> }
+		| {
+				schema?: number;
+				date?: string;
+				servers?: Record<string, MatrixServer>;
+		  }
 		| undefined,
+	date: string | undefined,
 ): "absent" | "schema-mismatch" | "compared";
 export function tallyCells(
 	servers: Record<string, MatrixServer>,

@@ -338,6 +338,13 @@ export type DegradationKind =
 	 */
 	| "change-log-lock-unavailable"
 	/**
+	 * `codemode-exposure-unavailable`: #6443: `tools.exposure` is `"codemode"`
+	 * but the tools stayed declared. The reason names the condition that failed
+	 * (host older than 1.9.0, or codemode could not be activated). Once per
+	 * session.
+	 */
+	| "codemode-exposure-unavailable"
+	/**
 	 * `complexity-delta-failed`: #5087: an edit's complexity delta threw (a
 	 * parser or store failure), so its tool result carries no delta; the
 	 * edit's own output is unaffected. Subject is the edited file; once per
@@ -2483,6 +2490,13 @@ export type DegradationKind =
 	 * is the exact number of detections this session.
 	 */
 	| "snapshot-integrity"
+	/**
+	 * `snapshot-sequence-meta-write-failed`: #5984: persisting the folded sequence
+	 * index into the snapshot meta sidecar failed, so the read result stands for
+	 * this session but the next session has no saved index to bound its replay.
+	 * Recorded at most once per session and project root.
+	 */
+	| "snapshot-sequence-meta-write-failed"
 	/**
 	 * `snapshot-sequence-read-timeout`: `session_start`'s bounded change-log sequence read (#1162) blew its
 	 * budget and a project snapshot existed on disk, but the freshness gate

@@ -11,7 +11,7 @@
  * against `timeoutMs=20000`, followed by a 113 ms touch of the same file).
  *
  * The fix makes the warm-up touch sync-ELIGIBLE without making it COLLECT, so
- * the verdict arrives at ~grace+RTT while the warm-up keeps publishing nothing
+ * the verdict arrives at ~RTT while the warm-up keeps publishing nothing
  * into `lastKnownDiagnostics` (the primary-only coverage a collecting warm-up
  * would have written there — the reporter's "one behaviour change worth a
  * maintainer's eye", declined here).
@@ -207,13 +207,9 @@ describe("ensureWarmForSweep on a tier3-silent server (#3187)", () => {
 		createLSPClient.mockReset();
 		logLatency.mockReset();
 		tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-warmup-silent-"));
-		// Production's own grace timer decides the race; pin it low so the
-		// sync racer is not the slow part of the test.
-		process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "1";
 		process.env.PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS = "0";
 	});
 	afterEach(() => {
-		delete process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS;
 		delete process.env.PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS;
 		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
 		removeTempDirSync(tmp);
@@ -364,7 +360,6 @@ describe("runWorkspaceDiagnostics warm-up on a tier3-silent group (#3187)", () =
 		createLSPClient.mockReset();
 		logLatency.mockReset();
 		tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-sweep-silent-"));
-		process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "1";
 		process.env.PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS = "0";
 		// Keep the pre-fix red (warm-up + one #744 retry against a server that
 		// never publishes) bounded at ~2 s instead of the 20 s production
@@ -372,7 +367,6 @@ describe("runWorkspaceDiagnostics warm-up on a tier3-silent group (#3187)", () =
 		process.env.PI_LENS_LSP_WARMUP_TIMEOUT_MS = "1000";
 	});
 	afterEach(() => {
-		delete process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS;
 		delete process.env.PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS;
 		delete process.env.PI_LENS_LSP_WARMUP_TIMEOUT_MS;
 		removeTempDirSync(tmp);

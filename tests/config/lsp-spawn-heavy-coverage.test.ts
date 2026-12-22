@@ -138,6 +138,8 @@ function isLspSpawnHeavy(source: string): boolean {
 const SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
 	"tests/clients/lsp/launch-registry-path.test.ts":
 		"#6431: no spawn; node:child_process is mocked, so launchLSP and the registry PATH read get fake children.",
+	"tests/clients/late-answer-drain-real-child.test.ts":
+		"#6369: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	"tests/clients/lsp/progress-loading-feed-6077.test.ts":
 		"#6077: no spawn; the registry lookup only reads the declared server deviations while setupIncomingHandlers and clientWaitForDiagnostics run over createMockState.",
 	"tests/clients/lsp/vue-primary-5957.test.ts":

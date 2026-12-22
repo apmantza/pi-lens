@@ -56,8 +56,8 @@
  *
  * The matrix is rewritten after every server (`complete: false` until the
  * last), so a run killed by its step bound still leaves every row it
- * measured. `--previous` is last night's matrix: each cell then says whether
- * it reproduced and for how many nights (`carryNights`).
+ * measured. `--previous` is the last run's matrix: each cell then says whether
+ * it reproduced and on how many days in a row (`carryNights`).
  *
  * Requires `npm run build:dist`. Report-only: it installs nothing and
  * measures the servers earlier steps installed. It exits 1 when it measured
@@ -211,6 +211,9 @@ function readPrevious(target) {
 	}
 }
 const previous = readPrevious(flagValue("--previous", undefined));
+// One run is one capture day: every checkpoint takes the run's start time, so
+// a run that crosses UTC midnight does not count a retained row twice.
+const date = new Date().toISOString();
 
 // Pin PI_LENS_HOME/PILENS_DATA_DIR before the first dist/ import (#2670).
 withScratchHome();
@@ -318,7 +321,7 @@ function writeMatrix(finished, progress) {
 	const matrix = {
 		schema: MATRIX_SCHEMA,
 		complete: finished && complete,
-		date: new Date().toISOString(),
+		date,
 		os: process.platform,
 		piLensSha: process.env.GITHUB_SHA ?? "unknown",
 		runner: process.env.CI ? "ci" : "dev",
@@ -344,7 +347,7 @@ function writeMatrix(finished, progress) {
 		previous: {
 			status: previous.status,
 			...(previous.matrix?.date ? { date: previous.matrix.date } : {}),
-			compared: carryNights(servers, previous.matrix),
+			compared: carryNights(servers, previous.matrix, date),
 		},
 		servers,
 		// #6279 slice 3: judged on every measured server's trace.
@@ -717,7 +720,24 @@ async function probeFixture(fx, entry, bound) {
 					ms,
 				),
 			);
-		const pos = probePosition(lastSentText(plan, incremental));
+		let documentSymbols;
+		if (provider(cap.documentSymbolProvider)) {
+			await settleWithin(
+				connection
+					.sendRequest("textDocument/documentSymbol", { textDocument: { uri } })
+					.then((result) => {
+						documentSymbols = result;
+					})
+					.catch(() => {}),
+				probeWindowMs,
+			);
+		}
+		const probe = probePosition(
+			lastSentText(plan, incremental),
+			documentSymbols,
+		);
+		const pos = { line: probe.line, character: probe.character };
+		const positionResolved = probe.resolved === true;
 		const shapePlan = resultShapeProbePlan({
 			capabilities: cap,
 			uri,
@@ -764,8 +784,6 @@ async function probeFixture(fx, entry, bound) {
 				textDocument: { uri },
 				position: pos,
 			});
-		if (provider(cap.documentSymbolProvider))
-			req("textDocument/documentSymbol", { textDocument: { uri } });
 		if (shapePlan.workspaceSymbol)
 			settle(
 				connection
@@ -1018,6 +1036,7 @@ async function probeFixture(fx, entry, bound) {
 			watchedUri,
 			watchedControlUri,
 			clientUri,
+			positionResolved,
 			noDiagnostics: noDiagnosticsDeclarationFor(entry.info),
 			deviationFor: (id) => deviationFor(entry.info, id),
 		};

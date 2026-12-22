@@ -948,6 +948,7 @@ export interface LSPClientInfo {
 				changedAtMs?: number | undefined;
 				openedAtMs?: number | undefined;
 				openedHash?: string | undefined;
+				sentAtMs?: number | undefined;
 				clientStartedAtMs?: number | undefined;
 		  }
 		| undefined;
@@ -1600,6 +1601,9 @@ export interface LSPClientState {
 			 *  `openedAtMs`. A record whose `hash` differs from it changed after
 			 *  its first send, which the first send's own stamp cannot show. */
 			openedHash?: string | undefined;
+			/** #6369: `Date.now()` of this record's didOpen or didChange; an
+			 *  auxiliary's answer allowance is counted from it. */
+			sentAtMs?: number | undefined;
 			text?: string;
 			lastLine?: LastLinePosition;
 			/** #6218: set only for a `didSaveOvertakesChange` server: this
@@ -2819,6 +2823,7 @@ function recordSentContent(
 		changedAtMs: previous?.hash === hash ? previous.changedAtMs : Date.now(),
 		openedAtMs: previous?.openedAtMs ?? Date.now(),
 		openedHash: previous === undefined ? hash : previous.openedHash,
+		sentAtMs: Date.now(),
 		// #1669: retain the full text only for Incremental — the sole reader
 		// (`buildContentChanges`) needs it to compute the NEXT change against
 		// what the server last saw; Full/None never read this field.
@@ -2871,6 +2876,7 @@ function recordSentContent(
 				changedAtMs: binding.changedAtMs,
 				openedAtMs: binding.openedAtMs,
 				openedHash: binding.openedHash,
+				sentAtMs: binding.sentAtMs,
 				changeUnanswered: binding.changeUnanswered,
 				heldSave: binding.heldSave,
 			});
@@ -8502,6 +8508,7 @@ export function sentContentFor(
 			changedAtMs?: number | undefined;
 			openedAtMs?: number | undefined;
 			openedHash?: string | undefined;
+			sentAtMs?: number | undefined;
 			clientStartedAtMs?: number | undefined;
 	  }
 	| undefined {
@@ -8513,6 +8520,7 @@ export function sentContentFor(
 			changedAtMs: sent.changedAtMs,
 			openedAtMs: sent.openedAtMs,
 			openedHash: sent.openedHash,
+			sentAtMs: sent.sentAtMs,
 			clientStartedAtMs: state.startedAtMs,
 		}
 	);

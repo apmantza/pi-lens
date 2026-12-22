@@ -444,10 +444,8 @@ describe("applyBudgetBaseline", () => {
 		// in every run stays strict. css, csharp and deno passed run 1
 		// and run 4 (run 4 as stale-known-red under the then-strict
 		// rows); php passed runs 1 and 3; dart and lua passed run 5 after
-		// failing every earlier run. tinymist burned in every run through
-		// 49431583032 and in every run after #6298, so it stays strict;
-		// terraform joined the intermittent set on the runs after #6298
-		// (below).
+		// failing every earlier run. terraform joined the intermittent set on
+		// the runs after #6298, and tinymist after #6468 (below).
 		for (const hint of [
 			"vscode-css-language-server",
 			"csharp-ls",
@@ -496,11 +494,17 @@ describe("applyBudgetBaseline", () => {
 		).toBe(true);
 		// Review r1 F6: an absent row reads `undefined` too, so the flag check
 		// needs the row to exist first.
-		for (const hint of ["tinymist"]) {
+		for (const hint of ["rust-analyzer"]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
 			expect(entry, hint).toBeDefined();
 			expect(entry?.intermittent, hint).toBeUndefined();
 		}
+		// #6468: tinymist passed runs 50739527308 and 50976778508 and burned
+		// in the three other runs of 12-20..12-22.
+		expect(
+			LSP_BUDGET_KNOWN_RED["tinymist|warm-clean"]?.intermittent,
+			"tinymist|warm-clean",
+		).toBe(true);
 	});
 
 	it("reads a pass under an intermittent entry as ok and under a strict entry as stale", () => {
@@ -520,7 +524,7 @@ describe("applyBudgetBaseline", () => {
 		const tfOk = applyBudgetBaseline(pass, terraform);
 		expect(tfOk.state).toBe("pass");
 		expect(tfOk.detail).toContain("intermittent known-red passed");
-		const strict = LSP_BUDGET_KNOWN_RED["tinymist|warm-clean"];
+		const strict = LSP_BUDGET_KNOWN_RED["rust-analyzer|warm-clean"];
 		const stale = applyBudgetBaseline(pass, strict);
 		expect(stale.state).toBe("fail");
 		expect(stale.verdict).toBe("stale-known-red");
@@ -549,12 +553,14 @@ describe("applyBudgetBaseline", () => {
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the fourteen run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the fifteen run-disagreeing rows", () => {
 		// Review r1 F1 added six rows to the set: five sweep rows and CUE
 		// warm-clean were red in the earlier runs and passed once in 49611490718.
 		// #6136 added gleam warm-clean: it passed once in 49991417219.
 		// #6175 added terraform-ls warm-clean: it burned in 50050290664 and
 		// 50088515795 and passed once in 50082336614.
+		// #6468 added tinymist warm-clean: it passed 50739527308 and
+		// 50976778508.
 		const intermittentKeys = Object.entries(LSP_BUDGET_KNOWN_RED)
 			.filter(([, entry]) => entry.intermittent)
 			.map(([key]) => key)
@@ -573,6 +579,7 @@ describe("applyBudgetBaseline", () => {
 			"marksman|sweep",
 			"terraform-ls|warm-clean",
 			"tinymist|sweep",
+			"tinymist|warm-clean",
 			"vscode-css-language-server|warm-clean",
 		]);
 	});
@@ -2293,7 +2300,7 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(14);
+		expect(Object.keys(intermittentOnly).length).toBe(15);
 
 		// All open -> 0 problems
 		const openStates = new Map([
@@ -2329,9 +2336,9 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				baseline: intermittentOnly,
 				fetchState: async (n: number) => (n === 6175 ? "CLOSED" : "OPEN"),
 			});
-			// Eight intermittent rows cite #6175: css, csharp, deno, dart,
-			// php, cue, gleam and terraform.
-			expect(closedCount).toBe(8);
+			// Nine intermittent rows cite #6175: css, csharp, deno, dart,
+			// php, cue, gleam, terraform and tinymist.
+			expect(closedCount).toBe(9);
 			expect(errs.some((l) => l.includes("#6175 is CLOSED"))).toBe(true);
 
 			errs.length = 0;
