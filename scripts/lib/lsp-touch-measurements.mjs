@@ -27,13 +27,13 @@ export const TOUCH_TRACE_LANGS = new Set([
 	"powershell",
 	"vue",
 ]);
-export const TOUCH_TRACE_SAMPLE_CONFIG = "existing-budget-touches-v1";
+export const TOUCH_TRACE_SAMPLE_CONFIG = "existing-budget-touches-v2";
 export const TRACE_PREFIX = "LSP_PRODUCTION_TRACE ";
 export const DIRTY_TAIL_PREFIX = "LSP_DIRTY_TAIL ";
 const CONFIRMATIONS = new Set(["confirmed", "inconclusive", "partial"]);
 
 export function dirtyTailSampleConfig(n) {
-	return `dirty-edit-tail-${DIRTY_TAIL_LOAD_MODE}-n${n}-v1`;
+	return `dirty-edit-tail-${DIRTY_TAIL_LOAD_MODE}-n${n}-v2`;
 }
 
 function nonEmptyString(value) {
@@ -48,6 +48,7 @@ function identityFields(row) {
 		serverVersion: row?.serverVersion ?? null,
 		loadMode: row?.loadMode ?? null,
 		sampleConfig: row?.sampleConfig ?? null,
+		editShape: row?.editShape ?? null,
 	};
 }
 
@@ -74,6 +75,7 @@ export function classifyDirtyTailRow({
 	expectedN,
 	samples = [],
 	incompleteReason = null,
+	editShape = null,
 }) {
 	const base = identityFields({
 		fixture,
@@ -82,6 +84,7 @@ export function classifyDirtyTailRow({
 		serverVersion,
 		loadMode,
 		sampleConfig,
+		editShape,
 	});
 	const finiteSamples = samples
 		.map((sample) => sample?.ms)
@@ -358,6 +361,9 @@ export function carryNightKey(row) {
 		row.launch,
 		row.loadMode,
 		row.sampleConfig,
+		// #6474: a server that publishes on change answers each edit shape
+		// at its own speed. A trace row carries none.
+		row.editShape ?? null,
 	]);
 }
 

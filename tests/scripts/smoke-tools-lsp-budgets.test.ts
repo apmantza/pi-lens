@@ -589,6 +589,39 @@ describe("applyBudgetBaseline", () => {
 		expect(row.detail).toContain("landing ceiling 20000ms");
 	});
 
+	// Recurrence (#6475): the v1 nights measured a touch without the disk write
+	// and save, and #6474's edit shape was not part of a night's identity, so a
+	// carry step could average two different measurements.
+	it("keys a night by its sample config and edit shape, and an old record carries nowhere", () => {
+		const night = (
+			editShape?: string,
+			sampleConfig = dirtyTailSampleConfig(1),
+		) =>
+			classifyDirtyTailRow({
+				fixture: "dart",
+				launch: "dart",
+				loadMode: "idle",
+				sampleConfig,
+				editShape,
+				expectedN: 1,
+				samples: [{ ms: 10, confirmed: true, found: true }],
+			});
+		const [old] = parseTouchMeasurementRows(
+			'LSP_DIRTY_TAIL {"kind":"dirty-tail","fixture":"dart","launch":"dart","loadMode":"idle","sampleConfig":"dirty-edit-tail-idle-n1-v1","state":"measured","reason":null,"expectedN":1,"n":1,"confirmedN":1,"foundN":1,"p50Ms":10,"p95Ms":10,"maxMs":10,"editShape":"moved-finding"}',
+		).dirtyTails;
+		expect(old.sampleConfig).toBe("dirty-edit-tail-idle-n1-v1");
+		expect(compareCarryNights([night("moved-finding")], [old]).matched).toEqual(
+			[],
+		);
+		expect(
+			compareCarryNights([night("moved-finding")], [night("whitespace")])
+				.matched,
+		).toEqual([]);
+		expect(
+			compareCarryNights([night("whitespace")], [night("whitespace")]).matched,
+		).toHaveLength(1);
+	});
+
 	it("admits the typos auxiliary burn (#6013) and the lua warm-clean burn (#6125) only", () => {
 		expect(
 			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"]?.issue,
@@ -1398,6 +1431,7 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 					complete.launch,
 					complete.loadMode,
 					complete.sampleConfig,
+					null,
 				]),
 			);
 			expect(compareCarryNights([present], [present])).toMatchObject({

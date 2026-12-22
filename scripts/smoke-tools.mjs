@@ -5738,10 +5738,9 @@ export async function runLspBudgets({
 				expectedN: tailSamples,
 				samples,
 				incompleteReason,
+				editShape: tailEditShape,
 			});
-			console.log(
-				`LSP_DIRTY_TAIL ${JSON.stringify({ ...row, editShape: tailEditShape })}`,
-			);
+			console.log(`LSP_DIRTY_TAIL ${JSON.stringify(row)}`);
 		};
 		try {
 			({ workspace, absFile, cleanup } = await (
