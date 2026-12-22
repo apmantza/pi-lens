@@ -2815,6 +2815,11 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 					pull(`p${touch}`, uri);
 					fail(`p${touch}`, `failure of touch ${touch}`);
 					pull("late", uri);
+					pull("answered", uri);
+					wireTap(client, {
+						type: "receive-response",
+						message: { id: "answered", result: {} },
+					});
 					pull("sibling", "file:///sibling");
 					fail("sibling", "sibling failure");
 					if (touch === 3) return;
