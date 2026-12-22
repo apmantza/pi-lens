@@ -374,8 +374,7 @@ describe("packedImportResolutionViolations (#5365)", () => {
 					"require.resolve(`${tool.packageName}/package.json`);",
 					"require.resolve(specifier);",
 				].join("\n"),
-				"scripts/warm-loader-cache.mjs":
-					"import.meta.resolve(specifier);\nrequire.resolve(specifier);\nawait import(url);",
+				"dist/index.js": "require(file);",
 				"package.json": "{}",
 			}),
 		).toEqual([]);

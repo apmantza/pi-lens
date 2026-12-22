@@ -364,6 +364,7 @@ export const TEST_TREE_GOVERNANCE_TESTS = [
 	"tests/real-harness/lifecycle.test.ts",
 	"tests/real-harness/lsp-host-exit-5699.test.ts",
 	"tests/real-harness/negative.test.ts",
+	"tests/real-harness/npm-layout-6473.test.ts",
 	"tests/real-harness/provider-compatibility.test.ts",
 	"tests/real-harness/read-guard-moves.test.ts",
 	"tests/real-harness/runner-host-exit-5703.test.ts",

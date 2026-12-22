@@ -105,25 +105,6 @@ export const COMPUTED_ADMISSIONS = [
 		argument: "file",
 		reason: 'the path of require.resolve("./core.cjs")',
 	},
-	// warm-loader-cache.mjs resolves jiti and the extension entry.
-	{
-		file: "scripts/warm-loader-cache.mjs",
-		kind: "import.meta.resolve",
-		argument: "specifier",
-		reason: "bare package specifier",
-	},
-	{
-		file: "scripts/warm-loader-cache.mjs",
-		kind: "require.resolve",
-		argument: "specifier",
-		reason: "bare package specifier",
-	},
-	{
-		file: "scripts/warm-loader-cache.mjs",
-		kind: "import",
-		argument: "url",
-		reason: "file:// URL it just resolved",
-	},
 ];
 
 // A literal specifier outside the package: a Node builtin or an npm package

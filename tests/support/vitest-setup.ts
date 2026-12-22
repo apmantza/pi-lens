@@ -836,7 +836,7 @@ process.env.USERPROFILE = workerPinnedHome;
 process.env.XDG_CONFIG_HOME = path.join(workerPinnedHome, ".config");
 process.env.XDG_CACHE_HOME = path.join(workerPinnedHome, ".cache");
 process.env.XDG_DATA_HOME = path.join(workerPinnedHome, ".local", "share");
-// #2651: scripts/warm-loader-cache.mjs appends to PI_LENS_INSTALL_LOG before
+// #2651: scripts/lib/install-log.mjs appends to PI_LENS_INSTALL_LOG before
 // it falls back to PI_LENS_HOME/install.log, so an ambient value (a
 // developer's shell pointing it at the real ~/.pi-lens/install.log) would
 // reach every child a test spawns with `...process.env` -- the #2634 class.

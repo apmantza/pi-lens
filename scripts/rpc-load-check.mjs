@@ -45,11 +45,18 @@
  * `startRpcSession` is the one RPC driver: scripts/release-qa.mjs and
  * scripts/compat-smoke-behavioral.mjs start pi through it too.
  *
+ * `--start-budget <ms>` measures the start instead (#6473: up to 4.7.0 the
+ * first start after an npm install took 7-9 s, because pi ran Babel over the
+ * whole bundle, and no job timed it). See `measureStarts`. In place of the
+ * number, `default` is `START_BUDGET_MS` and `report` prints without judging.
+ *
  * Used by .github/workflows/install-smoke.yml (pi-load: the installed package;
- * host-range-smoke: the packed tarball, plus the failing-worker variant).
+ * host-range-smoke: the packed tarball, plus the failing-worker variant) and
+ * install-cells.yml (npm-strict: the start budget of the packed tarball, which
+ * the release's tag job needs).
  *
  * Usage: node scripts/rpc-load-check.mjs [path-to-pi-bin]
- *          [--extension <path-to-pi-lens>] [--fail-worker]
+ *          [--extension <path-to-pi-lens>] [--fail-worker | --start-budget <ms>|default|report]
  *   no --extension: pi-lens comes from the ambient agent dir's `packages`
  *   (`pi install`), which this script links into its private agent dir.
  */
@@ -575,15 +582,161 @@ export async function run(piBin, { extension, failWorker }) {
 	return { code: 0, installFailed: false };
 }
 
+/**
+ * What `--start-budget default` allows a start. Measured 2026-12-22 on a loaded
+ * Linux box: 4.7.0 took 8.5 to 9.3 s on the first start after an npm install,
+ * the native core 0.7 s, pi alone 0.5 s; the rest is room for a slow runner.
+ */
+export const START_BUDGET_MS = 3000;
+/** A file this large in pi's loader cache is our core, not the small entry. */
+export const MAX_LOADER_CACHE_FILE_BYTES = 1024 * 1024;
+/** Fresh-cache starts measured; the fastest is judged, so one busy moment of a runner is not a red. */
+const START_ROUNDS = 3;
+
+/** Size of the largest file in pi's loader cache under `tmp`; 0 when there is none. */
+function largestLoaderCacheFile(tmp) {
+	const dir = path.join(tmp, "jiti");
+	if (!fs.existsSync(dir)) return 0;
+	return Math.max(
+		0,
+		...fs.readdirSync(dir).map((f) => fs.statSync(path.join(dir, f)).size),
+	);
+}
+
+/** The reasons these measured starts break the budget; empty when they hold. */
+export function startBudgetFailures(rounds, budgetMs) {
+	const failures = [];
+	for (const kind of ["first", "second"]) {
+		const best = Math.min(...rounds.map((r) => r[kind]));
+		if (!(best <= budgetMs))
+			failures.push(`${kind} start took ${best} ms, budget ${budgetMs} ms`);
+	}
+	const cached = Math.max(...rounds.map((r) => r.cachedBytes));
+	if (!(cached <= MAX_LOADER_CACHE_FILE_BYTES))
+		failures.push(
+			`pi transformed a ${cached}-byte file: the core goes through its loader again (#6473)`,
+		);
+	return failures;
+}
+
+/**
+ * Time from spawning pi to its `get_commands` answer with pi-lens registered.
+ * Each round takes a fresh temp dir, where pi's loader and Node keep their
+ * caches: the first start is the one a user gets after an install, the second
+ * reuses that dir.
+ */
+export async function measureStarts(piBin, { extension, budgetMs }) {
+	const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-start-"));
+	const agentDir = path.join(scratch, "agent");
+	const lensHome = path.join(scratch, "lens-home");
+	fs.mkdirSync(lensHome, { recursive: true });
+	writeAgentDir(agentDir, 9, !extension);
+	const args = ["--mode", "rpc", "--no-session"];
+	if (extension) args.push("-e", path.resolve(extension));
+
+	const inherited = { ...process.env };
+	// Set to 0 it turns pi's loader cache off, and the cache check would see nothing.
+	delete inherited.JITI_FS_CACHE;
+
+	const startOnce = async (tmp) => {
+		const began = performance.now();
+		const pi = startRpcSession(piBin, {
+			args,
+			env: {
+				...inherited,
+				PI_CODING_AGENT_DIR: agentDir,
+				...scratchHomeEnv(path.join(scratch, "home"), lensHome),
+				PI_OFFLINE: "1",
+				PI_SKIP_VERSION_CHECK: "1",
+				TMPDIR: tmp,
+				TEMP: tmp,
+				TMP: tmp,
+			},
+		});
+		const ended = new Promise((resolve) => pi.onExit(resolve));
+		const answered = new Promise((resolve) =>
+			pi.onMessage((m) => {
+				if (m.type === "response" && m.command === "get_commands")
+					resolve(performance.now() - began);
+			}),
+		);
+		let timer;
+		const timeout = new Promise((resolve) => {
+			timer = setTimeout(resolve, STAGE_TIMEOUT_MS);
+		});
+		pi.send({ id: "cmds", type: "get_commands" });
+		const ms = await Promise.race([
+			answered,
+			ended.then(() => undefined),
+			timeout,
+		]);
+		clearTimeout(timer);
+		pi.kill();
+		if (!pi.exited) await ended;
+		const commands = pi.commandsResponse?.data?.commands ?? [];
+		if (
+			ms === undefined ||
+			!commands.some((c) => String(c.name).startsWith("lens-"))
+		)
+			throw new Error(
+				`pi did not start with pi-lens loaded: ${pi.failures.join("; ") || pi.stderrTail.join("").slice(-2000) || "no lens-* command"}`,
+			);
+		return Math.round(ms);
+	};
+
+	try {
+		const rounds = [];
+		for (let i = 0; i < START_ROUNDS; i++) {
+			const tmp = path.join(scratch, `tmp-${i}`);
+			fs.mkdirSync(tmp);
+			const first = await startOnce(tmp);
+			const second = await startOnce(tmp);
+			const cachedBytes = largestLoaderCacheFile(tmp);
+			rounds.push({ first, second, cachedBytes });
+			console.log(
+				`start round ${i + 1}: first ${first} ms, second ${second} ms, largest loader-cache file ${cachedBytes} bytes`,
+			);
+		}
+		if (budgetMs === undefined) {
+			console.log("REPORT: start times printed, not judged");
+			return 0;
+		}
+		const failures = startBudgetFailures(rounds, budgetMs);
+		for (const f of failures) console.log(`FAIL: ${f}`);
+		if (!failures.length)
+			console.log(`PASS: pi starts with pi-lens within ${budgetMs} ms`);
+		return failures.length ? 1 : 0;
+	} finally {
+		fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+	}
+}
+
+/** `report` is undefined (print only), `default` the budget above, else a whole number of ms. */
+function parseStartBudget(value) {
+	if (value === "report") return undefined;
+	if (value === "default") return START_BUDGET_MS;
+	const budgetMs = Number(value);
+	if (!Number.isInteger(budgetMs) || budgetMs <= 0)
+		throw new Error(
+			`--start-budget needs <ms>, "default" or "report", got ${value}`,
+		);
+	return budgetMs;
+}
+
 async function main(argv) {
 	const opts = { extension: undefined, failWorker: false };
+	let start;
 	const positional = [];
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === "--extension") opts.extension = argv[++i];
 		else if (argv[i] === "--fail-worker") opts.failWorker = true;
+		else if (argv[i] === "--start-budget")
+			start = { budgetMs: parseStartBudget(argv[++i]) };
 		else positional.push(argv[i]);
 	}
 	const piBin = positional[0] || "pi";
+	if (start)
+		return measureStarts(piBin, { extension: opts.extension, ...start });
 	let result = await run(piBin, opts);
 	if (result.code === 1 && result.installFailed) {
 		console.log("auto-install failed in the run above: retrying once");

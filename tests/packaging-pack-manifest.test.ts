@@ -14,11 +14,9 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-// `npm pack` below runs pi-lens's OWN `prepare` -> `scripts/warm-loader-cache.mjs`,
-// whose install-log sink is `PI_LENS_INSTALL_LOG` or, failing that,
-// `os.homedir()/.pi-lens/install.log` — the exact hazard `scratchEnv` exists to
-// pin closed (#2619 review F1; reused here rather than re-typing the same env
-// map, #2634).
+// `npm pack` below runs pi-lens's OWN `prepare`, whose steps may write through
+// `os.homedir()` — the exact hazard `scratchEnv` exists to pin closed (#2619
+// review F1; reused here rather than re-typing the same env map, #2634).
 import { scratchEnv } from "../scripts/release-qa.mjs";
 import {
 	packedImportResolutionViolations,
@@ -319,7 +317,6 @@ describe("published manifest carries no devDependencies", () => {
 		manifestBefore: string;
 		lockBefore: string;
 		liveBefore: ReturnType<typeof liveCheckoutState>;
-		realInstallLogBefore: Buffer | null;
 	};
 
 	/** The pack itself, injectable so the retry case can force a failure. */
@@ -374,19 +371,6 @@ describe("published manifest carries no devDependencies", () => {
 				path.join(packRoot, "package-lock.json"),
 				"utf8",
 			);
-			// #2634: this `npm pack` runs OUR `prepare`, whose last step
-			// (`scripts/warm-loader-cache.mjs`) appends to `PI_LENS_INSTALL_LOG` or,
-			// failing that, `os.homedir()/.pi-lens/install.log` — with no `env:`
-			// pin the child inherited the ambient environment and every run of this
-			// suite wrote one record into the DEVELOPER'S REAL install log. Read the
-			// real sink (not a stand-in) BEFORE the pack so the assertion below is
-			// checking the exact file the bug wrote into, the same way
-			// `tests/scripts/release-qa.test.ts`'s hermeticity canary does for
-			// `scratchEnv`'s own child probe.
-			const realInstallLog = path.join(os.homedir(), ".pi-lens", "install.log");
-			const realInstallLogBefore = fs.existsSync(realInstallLog)
-				? fs.readFileSync(realInstallLog)
-				: null;
 			pack(packRoot, destination);
 			const filename = fs
 				.readdirSync(destination)
@@ -398,7 +382,6 @@ describe("published manifest carries no devDependencies", () => {
 				manifestBefore,
 				lockBefore,
 				liveBefore,
-				realInstallLogBefore,
 			};
 			return packed;
 		};
@@ -464,32 +447,8 @@ describe("published manifest carries no devDependencies", () => {
 		"the real `npm pack` tarball's package.json has no devDependencies, and the working manifest is restored",
 		{ timeout: 180_000 },
 		() => {
-			const {
-				filename,
-				packRoot,
-				manifestBefore,
-				lockBefore,
-				liveBefore,
-				realInstallLogBefore,
-			} = packTarballOnce();
-			const realInstallLog = path.join(os.homedir(), ".pi-lens", "install.log");
-			expect(
-				fs.existsSync(realInstallLog) ? fs.readFileSync(realInstallLog) : null,
-				"npm pack must not write into the real ~/.pi-lens/install.log (#2634), " +
-					"or an unrelated concurrent writer touched it during this run",
-			).toEqual(realInstallLogBefore);
-			// The real-home assertion above is liveness-free on its own: drop
-			// `warm-loader-cache` from `prepare` entirely and it stays green just as
-			// happily as a correctly-redirected write does. Assert the SUCCESS path
-			// too — the record must land in the SCRATCH sink `scratchEnv(tmp)`
-			// pins, proving the seam actually ran and was actually redirected, not
-			// merely that nothing reached the real home (review round 1, F1).
-			expect(
-				fs.readFileSync(
-					path.join(tmp, "home", ".pi-lens", "install.log"),
-					"utf8",
-				),
-			).toContain("warm_loader_cache");
+			const { filename, packRoot, manifestBefore, lockBefore, liveBefore } =
+				packTarballOnce();
 			// tar with cwd + a relative path: GNU/bsd tar misread `C:...` as a remote host spec.
 			const manifest = execFileSync(
 				"tar",

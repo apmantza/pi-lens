@@ -3,7 +3,11 @@
 ## Build, packaging, and release
 
 `main` and `pi.extensions[0]` point to `dist/index.js`; `dist/` is generated and
-not committed. `prepare` builds it for git and package installs. pi drops a
+not committed. `prepare` builds it for git and package installs. The entry
+(`scripts/dist-entry/index.mjs`) is small on purpose: pi's loader transforms it,
+and it `require`s the bundle, `dist/core.cjs`, which Node loads natively. A core
+that goes through pi's loader costs 7-9 s on the first start (#6473); the
+`npm-strict` cell, which the tag job needs, fails a start over its budget. pi drops a
 manifest entry whose file is missing without an error, so `pi.extensions[1]` is
 the committed `extension-build-guard.mjs`: with no `dist/index.js` it fails the
 load with one clear message (#6210). That error stops pi itself, not only

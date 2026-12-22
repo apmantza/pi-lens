@@ -184,7 +184,7 @@ const NO_CELL: Record<string, string> = {
 /**
  * Scripts that already used the seam before the fold. Each has a witness of
  * its own (`tests/scripts/with-test-lock.test.ts`,
- * `warm-loader-cache.test.ts`, `rpc-load-check-spawn.test.ts` and
+ * `rpc-load-check-spawn.test.ts` and
  * `pre-push-targeted-tests.test.ts`); the scripts below them are imported by
  * those or run only under a pi host.
  */
@@ -193,7 +193,6 @@ const SEAM_BEFORE_FOLD = new Set([
 	"probe-pi-host-tiers.mjs",
 	"rpc-load-check.mjs",
 	"trace-validate-session-lifecycle.mjs",
-	"warm-loader-cache.mjs",
 	"with-test-lock.mjs",
 	"worktree-remove.mjs",
 ]);

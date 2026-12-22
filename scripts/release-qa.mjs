@@ -28,7 +28,7 @@
  *      pins `HOME`, `USERPROFILE`, `PI_LENS_HOME`, `PILENS_DATA_DIR`,
  *      `PI_LENS_INSTALL_LOG` and `npm_config_cache` inside the scratch root
  *      (AGENTS.md probe hygiene, #2506). `PI_LENS_INSTALL_LOG` is listed
- *      separately for a reason: it explicitly selects the warm-loader log
+ *      separately for a reason: it explicitly selects the install log
  *      file, while `PI_LENS_HOME` selects its fallback directory.
  *   4. Drives each row's entry point — the command or RPC a USER path takes,
  *      never a raw internal function — and writes `release-qa-report.md` plus
@@ -2057,11 +2057,10 @@ export function parseNpmPackJson(text) {
  *
  * `env` is required, not optional (#2619 review F1). It used to be absent, so
  * every `npm` child inherited the maintainer's real environment — and npm
- * runs OUR lifecycle scripts: `prepare` invokes
- * `scripts/warm-loader-cache.mjs`, whose install-log sink is
- * `PI_LENS_INSTALL_LOG` or, failing that, `PI_LENS_HOME/install.log`.
- * Pinning the explicit file keeps the sink and the assertion independent of
- * fallback resolution.
+ * runs OUR lifecycle scripts, which may write through `os.homedir()` or the
+ * install log (`scripts/lib/install-log.mjs`): `PI_LENS_INSTALL_LOG` or,
+ * failing that, `PI_LENS_HOME/install.log`. Pinning the explicit file keeps the
+ * sink and the assertion independent of fallback resolution.
  */
 export function npm(args, cwd, env) {
 	// #2619 review N1: `env` was an OPTIONAL positional, so dropping it at a
@@ -2119,7 +2118,7 @@ export function pinnedNpm(pin, args, cwd, env) {
  *   unset.
  * - `PI_LENS_HOME` — pi-lens's logs, ledgers and caches.
  * - `PILENS_DATA_DIR` — project-scoped pi-lens data.
- * - `PI_LENS_INSTALL_LOG` — `scripts/warm-loader-cache.mjs`'s install log.
+ * - `PI_LENS_INSTALL_LOG` — the install log (`scripts/lib/install-log.mjs`).
  *   It overrides the `install.log` file under `PI_LENS_HOME`; pinning it makes
  *   the sink explicit and keeps the test's assertion independent of fallback
  *   resolution.
@@ -2588,8 +2587,9 @@ const ROW_PROBES = {
 		}
 		const files = (listing.files ?? []).map((f) => f.path ?? "");
 		const skillDocs = files.filter((p) => /^skills\/.*\/SKILL\.md$/.test(p));
-		const hasEntry = files.includes("dist/index.js");
-		const shows = `dist/index.js present=${hasEntry}; SKILL.md in pack=${skillDocs.length}`;
+		const hasEntry =
+			files.includes("dist/index.js") && files.includes("dist/core.cjs");
+		const shows = `dist/index.js and dist/core.cjs present=${hasEntry}; SKILL.md in pack=${skillDocs.length}`;
 		return {
 			status: hasEntry && skillDocs.length >= 4 ? "pass" : "fail",
 			detail: shows,

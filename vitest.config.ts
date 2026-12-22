@@ -1243,7 +1243,6 @@ export const wallClockBudgetInclude = [
 	// under a fully pinned env; the child's own os.homedir() fallback decides
 	// where the record lands and is unobservable in-process (flake-shape
 	// admission).
-	"tests/scripts/warm-loader-cache.test.ts",
 	// #2042 2026-09-15: the sample-tail wiring is proven by spawning the real
 	// wrapper (its own real setInterval sampling loop cannot be faked from the
 	// test process) and, in one case, killing the wrapper's real process mid-run

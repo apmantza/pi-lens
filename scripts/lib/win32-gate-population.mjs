@@ -65,6 +65,11 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 			"#3294: workspace-edit changed-file attribution asserts the host filesystem's own case-folding answer through handleToolResult; all pipeline and LSP boundaries are in-process, so no external toolchain is required.",
 	}),
 	Object.freeze({
+		file: "tests/real-harness/npm-layout-6473.test.ts",
+		reason:
+			"#6473: the entry hands the core a file URL and a native require path, and pi's loader cache sits under %TEMP%; only a real Windows host spells those as pi does there. pi is a devDependency and the language server is the repo's fake one, so no other toolchain is required.",
+	}),
+	Object.freeze({
 		file: "tests/mcp/harness-socket-teardown.test.ts",
 		reason:
 			"#5986 (#5995 review F6): the held-endpoint read-back binds a named pipe on win32 and a Unix socket elsewhere, and only a real Windows host runs the named-pipe branch (EADDRINUSE on a held pipe, then the dial); it spawns only the built MCP server, so no other toolchain is required.",

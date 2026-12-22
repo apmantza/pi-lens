@@ -403,7 +403,7 @@ export function collectFacts({
 	// machine the cell runs on.
 	const home = path.join(root, "home");
 	fs.mkdirSync(home, { recursive: true });
-	// The install's warm-loader record and pi's project data follow their own
+	// The install log and pi's project data follow their own
 	// variables before PI_LENS_HOME, so an exported value would leak the
 	// clone's writes out of the scratch home (#6209 review F13).
 	const homeEnv = {

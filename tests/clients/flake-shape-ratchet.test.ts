@@ -2280,11 +2280,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the committed script's process exit code (0 advisory, 1 on --fail-on-new, 2 unusable report) is the CI contract; only a child status observes it",
 	},
-	"real-process-spawn:scripts/warm-loader-cache.test.ts": {
-		detector: "real-process-spawn",
-		reason:
-			"the record's landing spot is decided by a child's own env-pinned os.homedir() fallback; unobservable in-process",
-	},
 	// #5111: the worktree-removal helper's decision over a real git fixture --
 	// the worktree registry, the on-disk node_modules symlink-or-directory
 	// state, and the unlink-before-remove ordering decide the run.

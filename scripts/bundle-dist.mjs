@@ -145,14 +145,16 @@ const EXTERNAL = BUNDLE_EXTERNALS;
 const REQUIRE_BANNER =
 	'import { createRequire as __pilensCreateRequire } from "node:module"; const require = __pilensCreateRequire(import.meta.url);';
 
-// CommonJS has no `import.meta.url`, and the core's many users of it (worker,
-// grammar, rule and package-root paths) must see the entry's URL, as they did
-// while the bundle was dist/index.js itself. The directive comes first because a
-// banner statement ahead of esbuild's own would leave the core sloppy. The host
-// modules are read here, not in the shims: a shim runs when its first importer
-// does, which can be long after the entry has cleared the slot.
+// The core exports one function: called with the host modules, it runs the bundle
+// and returns its exports. The parentheses make V8 compile the body once instead
+// of scanning it first. CommonJS has no `import.meta.url`, and the core's many
+// users of it (worker, grammar, rule and package-root paths) must see the
+// entry's URL, as they did while the bundle was dist/index.js itself. The
+// directive comes first because esbuild's own ends up inside the function, where
+// a statement precedes it and it means nothing.
 const CORE_BANNER =
-	'"use strict"; const __piLensEntryUrl = require("node:url").pathToFileURL(require("node:path").join(__dirname, "index.js")).href; const __piLensHostModules = globalThis[Symbol.for("pi-lens.host-modules")];';
+	'"use strict"; const __piLensEntryUrl = require("node:url").pathToFileURL(require("node:path").join(__dirname, "index.js")).href; module.exports = (function (__piLensHostModules) { const module = { exports: {} };';
+const CORE_FOOTER = "return module.exports; });";
 
 /**
  * The host-provided packages the core value-imports, each replaced by a module
@@ -234,6 +236,7 @@ export function buildEsbuildExecInvocation({
 			),
 			"--define:import.meta.url=__piLensEntryUrl",
 			`--banner:js=${CORE_BANNER}`,
+			`--footer:js=${CORE_FOOTER}`,
 			`--outfile=${tmpOut}`,
 		],
 	});

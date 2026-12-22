@@ -12,25 +12,13 @@ import { createRequire } from "node:module";
 import * as piTui from "@earendil-works/pi-tui";
 import * as typebox from "typebox";
 
-// core.cjs reads the host modules from this slot in its first statement (the
-// banner in scripts/bundle-dist.mjs), and never after.
-const HOST_MODULES = Symbol.for("pi-lens.host-modules");
-
 function loadCore() {
 	const require = createRequire(import.meta.url);
 	const file = require.resolve("./core.cjs");
 	// pi evaluates this file again on /reload. Without this, Node would answer
 	// with the core it already has, and an update would need a restart.
 	delete require.cache[file];
-	globalThis[HOST_MODULES] = {
-		typebox,
-		"@earendil-works/pi-tui": piTui,
-	};
-	try {
-		return require(file);
-	} finally {
-		delete globalThis[HOST_MODULES];
-	}
+	return require(file)({ typebox, "@earendil-works/pi-tui": piTui });
 }
 
 const core = loadCore();

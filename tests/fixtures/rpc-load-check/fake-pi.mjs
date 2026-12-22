@@ -25,6 +25,12 @@ if (mode.startsWith("refuse-")) {
 	process.stdin.resume();
 	await new Promise(() => {});
 }
+// #6473: what pi's loader leaves behind when it transforms the whole bundle.
+if (mode === "core-transformed") {
+	const cache = path.join(process.env.TMPDIR, "jiti");
+	fs.mkdirSync(cache, { recursive: true });
+	fs.writeFileSync(path.join(cache, "dist-index.abc.mjs"), "x".repeat(6e6));
+}
 const lensHome = process.env.PI_LENS_HOME;
 const append = (file, record) =>
 	fs.appendFileSync(path.join(lensHome, file), `${JSON.stringify(record)}\n`);

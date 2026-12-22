@@ -1,7 +1,8 @@
 // flake-shape: real-process-spawn — which loader evaluates the installed package is decided by a real pi over a real npm layout; an in-process import resolves the checkout's own typebox and pi-tui and cannot show it
+// lane: windows-vitest
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import {
 	claimScratchDir,
 	SCRATCH_DIR_ROOT,
@@ -84,10 +85,7 @@ it.runIf(fs.existsSync(distCore))(
 					].join("\n"),
 				);
 				await pi.prompt("/real-harness-reload");
-				await vi.waitFor(
-					() => expect(fs.existsSync(marker)).toBe(true),
-					10_000,
-				);
+				expect(fs.existsSync(marker)).toBe(true);
 				expect(pi.lens.extensionLog()).toContainEqual(
 					expect.objectContaining({
 						message: "resolved the host's withFileMutationQueue",
