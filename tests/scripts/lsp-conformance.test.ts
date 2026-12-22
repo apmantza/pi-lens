@@ -8130,29 +8130,34 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 	// Recurrence: a server-supplied end.line far past the document drove one
 	// loop turn per claimed line (3.6 s at 2^31-1).
 	it("probePosition does not walk past the document for a huge end.line", () => {
-		let endLineReads = 0;
-		const info = (line: number) => ({
+		const info = {
 			name: "absent",
 			kind: 13,
 			location: {
 				uri: "file:///workspace/a.js",
 				range: {
 					start: { line: 0, character: 0 },
-					end: {
-						get line() {
-							endLineReads += 1;
-							return line;
-						},
-						character: 3,
-					},
+					end: { line: 10_000, character: 3 },
 				},
 			},
+		};
+		// A read of lines[5000] on a two-line document reaches this getter.
+		let pastDocumentReads = 0;
+		Object.defineProperty(Array.prototype, "5000", {
+			configurable: true,
+			get() {
+				pastDocumentReads += 1;
+				return undefined;
+			},
 		});
-		const text = "let a = 1;\n";
-		const inBounds = probePosition(text, [info(1)]);
-		endLineReads = 0;
-		expect(probePosition(text, [info(10_000)])).toEqual(inBounds);
-		expect(endLineReads).toBeLessThan(20);
+		try {
+			expect(probePosition("let a = 1;\n", [info])).toMatchObject({
+				resolved: false,
+			});
+		} finally {
+			delete (Array.prototype as unknown as Record<string, unknown>)["5000"];
+		}
+		expect(pastDocumentReads).toBe(0);
 	});
 
 	it("probePosition records resolved from the real bash-ls and yaml-ls documentSymbol answers", () => {
