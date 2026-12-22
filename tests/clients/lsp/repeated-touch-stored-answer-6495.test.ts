@@ -448,23 +448,23 @@ describe("#6495 a repeated touch of the same text", () => {
 		await scanner.touch(V1);
 		await scanner.publish([]);
 		scanner.wait.mockClear();
-		const sentContent = scanner.client.getSentContent?.bind(scanner.client);
-		let reads = 0;
+		// The client's backlog is read after the send decision and before the
+		// wait is judged: the other file's save lands there.
+		const backlog = scanner.client.getAnswerBacklogForPath?.bind(
+			scanner.client,
+		);
 		vi.spyOn(
 			scanner.client as Required<typeof scanner.client>,
-			"getSentContent",
-		).mockImplementation((target) => {
-			reads += 1;
-			// The skip decision reads first; the save lands after it.
-			if (reads === 2)
-				noteWorkspaceFileCreated(
-					"opengrep",
-					scanner.client.root,
-					[path.join(env.tmpDir, "src", "other.ts")],
-					Date.now(),
-					"holders",
-				);
-			return sentContent!(target);
+			"getAnswerBacklogForPath",
+		).mockImplementationOnce((target) => {
+			noteWorkspaceFileCreated(
+				"opengrep",
+				scanner.client.root,
+				[path.join(env.tmpDir, "src", "other.ts")],
+				Date.now(),
+				"holders",
+			);
+			return backlog!(target);
 		});
 
 		await scanner.touch(V1);
