@@ -38,7 +38,6 @@ import {
 	FILE_CHANGED,
 	FILE_CREATED,
 	FILE_DELETED,
-	WATCH_BIRTH_MARGIN_MS,
 } from "../../../clients/lsp/watch-queue.js";
 import {
 	resetWorkspaceDiagnosticsCacheSession,
@@ -233,12 +232,21 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 			c.uri.slice(c.uri.lastIndexOf("/") + 1),
 		);
 
-	/** Files that predate the client, so their first open queues Changed. */
-	const writeOld = async (at: string, ...names: string[]): Promise<void> => {
+	/**
+	 * A client whose start reads an hour ahead, so every file the case writes
+	 * predates it and its first open queues Changed.
+	 */
+	const startLateClient = async (root = dir, serverId?: string) => {
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 3_600_000 });
+		try {
+			await startClient(root, {}, serverId);
+		} finally {
+			vi.useRealTimers();
+		}
+	};
+
+	const writeOld = (at: string, ...names: string[]): void => {
 		for (const name of names) fs.writeFileSync(path.join(at, name), "x\n");
-		await new Promise((resolve) =>
-			setTimeout(resolve, 2 * WATCH_BIRTH_MARGIN_MS),
-		);
 	};
 
 	const openFile = (at: string, name: string) =>
@@ -247,8 +255,8 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 	// #5961 recurrence: the registration was stored and its watchers never read.
 	it("holds back only its own notice for a file no watcher could cover (#5961)", async (ctx) => {
 		requireBirthtime(ctx);
-		await writeOld(dir, "smoke.gleam", "gleam.toml");
-		await startClient();
+		writeOld(dir, "smoke.gleam", "gleam.toml");
+		await startLateClient();
 		await openFile(dir, "smoke.gleam");
 		// queued before the registration lands: decided at the flush
 		await registerWatchers([{ globPattern: "**/gleam.toml", kind: 2 }]);
@@ -267,8 +275,8 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 
 	it("sends an own notice that another event merged into (#5961)", async (ctx) => {
 		requireBirthtime(ctx);
-		await writeOld(dir, "a.gleam");
-		await startClient();
+		writeOld(dir, "a.gleam");
+		await startLateClient();
 		await registerWatchers([{ globPattern: "**/gleam.toml" }]);
 		await openFile(dir, "a.gleam");
 		changeAndFlush("a.gleam");
@@ -290,8 +298,8 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 					ctx.skip("cannot create a directory link here");
 				}
 			} else fs.mkdirSync(root);
-			await writeOld(root, "a.rs");
-			await startClient(root);
+			writeOld(root, "a.rs");
+			await startLateClient(root);
 			await registerWatchers([{ globPattern: `${root}/**/*.rs` }]);
 			await openFile(root, "a.rs");
 			client!.notify.flushWatched!();
@@ -308,9 +316,9 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 		"sends a waiting notice when the server lacks the text: %s (#5961)",
 		async (lost, ctx) => {
 			requireBirthtime(ctx);
-			await writeOld(dir, "a.gleam");
+			writeOld(dir, "a.gleam");
 			// opengrep re-syncs by close and reopen
-			await startClient(dir, {}, lost === "reopen" ? "opengrep" : undefined);
+			await startLateClient(dir, lost === "reopen" ? "opengrep" : undefined);
 			await registerWatchers([{ globPattern: "**/gleam.toml" }]);
 			const real = client!.connection.sendNotification.bind(client!.connection);
 			let opens = 0;
@@ -343,8 +351,8 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 
 	it("applies a withdrawal, and sends everything once none is left (#5961)", async (ctx) => {
 		requireBirthtime(ctx);
-		await writeOld(dir, "a.gleam", "b.gleam", "c.gleam");
-		await startClient();
+		writeOld(dir, "a.gleam", "b.gleam", "c.gleam");
+		await startLateClient();
 		await registerWatchers([{ globPattern: "**/gleam.toml" }]);
 		await registerWatchers([{ globPattern: "**/*.gleam" }], "source");
 		await openFile(dir, "a.gleam");
@@ -362,8 +370,8 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 	it("records once for a watcher it cannot read (#5961)", async (ctx) => {
 		requireBirthtime(ctx);
 		resetDegradationLedger();
-		await writeOld(dir, "a.gleam");
-		await startClient();
+		writeOld(dir, "a.gleam");
+		await startLateClient();
 		await registerWatchers([{ globPattern: 7 }]);
 		await registerWatchers([{ globPattern: 7 }], "again");
 		await openFile(dir, "a.gleam");
