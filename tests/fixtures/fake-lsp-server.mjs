@@ -1578,6 +1578,10 @@ function handle(raw) {
 			} catch {}
 	}
 	if (data.id === WORKSPACE_FOLDERS_ID && data.method === undefined) return;
+	if (data.id === "test-request" && data.method === undefined) {
+		send({ jsonrpc: "2.0", method: "$/test/answered", params: {} });
+		return;
+	}
 	if (data.id === CONFIG_PULL_ID && data.method === undefined) {
 		traceConfig(`config-pull-answer ${JSON.stringify(data.result ?? null)}`);
 		return;
@@ -1901,6 +1905,13 @@ function handle(raw) {
 			method: "$/test/notifyReceived",
 			params: { method: data.method },
 		});
+	}
+
+	// #5961: the test chooses the server-to-client request (a watcher
+	// registration or its withdrawal) and when it goes out.
+	if (data.method === "$/test/sendRequest") {
+		send({ jsonrpc: "2.0", id: data.params.id, ...data.params.request });
+		return;
 	}
 
 	if (data.method === "$/test/registerPull") {

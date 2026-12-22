@@ -612,7 +612,13 @@ export function startBudgetFailures(rounds, budgetMs) {
 			failures.push(`${kind} start took ${best} ms, budget ${budgetMs} ms`);
 	}
 	const cached = Math.max(...rounds.map((r) => r.cachedBytes));
-	if (!(cached <= MAX_LOADER_CACHE_FILE_BYTES))
+	// A healthy start always caches the small entry: nothing there means this
+	// check is looking in the wrong place and has seen nothing.
+	if (cached === 0)
+		failures.push(
+			"pi's loader cache was not found, so what it transformed is unknown",
+		);
+	else if (!(cached <= MAX_LOADER_CACHE_FILE_BYTES))
 		failures.push(
 			`pi transformed a ${cached}-byte file: the core goes through its loader again (#6473)`,
 		);

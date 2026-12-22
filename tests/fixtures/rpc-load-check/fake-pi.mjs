@@ -25,16 +25,17 @@ if (mode.startsWith("refuse-")) {
 	process.stdin.resume();
 	await new Promise(() => {});
 }
-// #6473: what pi's loader leaves behind when it transforms the whole bundle,
-// unless its cache is off: JITI_FS_CACHE decides, then JITI_CACHE (jiti 2.7.0).
-// This suite sets both to 0 for its own process.
-if (
-	mode === "core-transformed" &&
-	(process.env.JITI_FS_CACHE ?? process.env.JITI_CACHE) !== "0"
-) {
+// #6473: what pi's loader leaves behind: the small entry, or in
+// `core-transformed` mode the whole bundle. Nothing when its cache is off:
+// JITI_FS_CACHE decides, then JITI_CACHE (jiti 2.7.0). This suite sets both to 0
+// for its own process.
+if ((process.env.JITI_FS_CACHE ?? process.env.JITI_CACHE) !== "0") {
 	const cache = path.join(process.env.TMPDIR, "jiti");
 	fs.mkdirSync(cache, { recursive: true });
-	fs.writeFileSync(path.join(cache, "dist-index.abc.mjs"), "x".repeat(6e6));
+	fs.writeFileSync(
+		path.join(cache, "dist-index.abc.mjs"),
+		"x".repeat(mode === "core-transformed" ? 6e6 : 2000),
+	);
 }
 const lensHome = process.env.PI_LENS_HOME;
 const append = (file, record) =>
