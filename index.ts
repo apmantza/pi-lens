@@ -2315,10 +2315,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 	// pi-lens's behavior before this feature existed.
 	const lazyTools = [
 		createAstGrepSearchTool(astGrepClient),
-		createAstGrepReplaceTool(
-			astGrepClient,
-			() => runtime.captureSessionGeneration(),
-			(name, cwd) => getLensFlag(name, cwd),
+		createAstGrepReplaceTool(astGrepClient, () =>
+			runtime.captureSessionGeneration(),
 		),
 		createAstGrepOutlineTool(astGrepClient),
 		createLspNavigationTool(

@@ -204,11 +204,10 @@ alone.
   results include a `suggestedDump` hint pointing at `ast_grep_search` with `dump=true`.
 - **`ast_grep_replace`** — AST-aware structural replace. Re-validates the pattern
   against the current file before writing and reports a clear error if the
-  file changed since the preview. Under `--no-autofix` (`autofix.enabled:
-  false`) a preview with `apply: false` still runs and `apply: true` is
-  refused before any scan (`tools/ast-grep-replace.ts`). An apply also refuses
-  a file outside the session's writable roots, as `lens_diagnostic_mark` and a
-  language-server workspace edit do (#5417).
+  file changed since the preview. `--no-autofix` (`autofix.enabled: false`)
+  does not disable it; `tools.ast_grep_replace.enabled: false` turns the tool
+  off. An apply refuses a file outside the session's writable roots, as
+  `lens_diagnostic_mark` and a language-server workspace edit do (#5417).
 - **`ast_grep_search` with `dump=true`** — Dumps the raw tree-sitter AST for a source snippet. Use
   this when an `ast_grep_search` or `ast_grep_replace` pattern returns zero
   matches and the correct node kind or field name is unknown. `includeAnonymous`

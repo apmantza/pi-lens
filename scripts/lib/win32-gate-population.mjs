@@ -45,6 +45,11 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 			"#6104: the client listed its stored files with a backslash and keyed them with a slash, so each read emptied the store; only a real Windows host spells the two apart without a stub, and the server is the repo's fake one.",
 	}),
 	Object.freeze({
+		file: "tests/clients/lsp/launch-registry-path.test.ts",
+		reason:
+			"#6431: the registry PATH read and merge run only on win32, and a stubbed platform keeps the POSIX filesystem and path module; every process start is mocked, so no PowerShell runs.",
+	}),
+	Object.freeze({
 		file: "tests/clients/lsp/server-policy.test.ts",
 		reason:
 			"#4638 F5: the jedi spawn fixtures build the venv shape of the host (`.venv/Scripts/python.exe` vs `.venv/bin/python`), and only a real Windows host can exercise the Scripts branch; every boundary is mocked, so no Python toolchain is required.",

@@ -1646,6 +1646,13 @@ export type DegradationKind =
 	 */
 	| "lsp-warm-client-missing"
 	/**
+	 * `lsp-watch-pattern-unreadable`: #5961: a server registered a
+	 * `workspace/didChangeWatchedFiles` watcher whose pattern the client cannot
+	 * read, so the watcher counts as covering every file. Subject is the server
+	 * id, once per server per session (`recordDegradationOnce`).
+	 */
+	| "lsp-watch-pattern-unreadable"
+	/**
 	 * `lsp-watched-echo-held`: #5131: an empty version-less `publishDiagnostics` followed the client's own
 	 * first-open `workspace/didChangeWatchedFiles` for a document the server had
 	 * already reported on, and was held: the server recompiled from disk on the
@@ -2334,6 +2341,8 @@ export type DegradationKind =
 	| "runner-spawn-timeout-cooldown"
 	/** `safe-spawn-owned-child-registry-failed`: A safeSpawnAsync child was created, but its best-effort registry update failed. */
 	| "safe-spawn-owned-child-registry-failed"
+	/** `safe-spawn-owner-tag-unavailable`: #5703: a POSIX safe-spawn child started with no `PI_LENS_OWNER` because this process's start was not read (failed, or past the spawn's bounded wait). */
+	| "safe-spawn-owner-tag-unavailable"
 	/**
 	 * `safe-spawn-signal-reraise-unsupported`: The self-signal re-raise at the end of `installLifetimeCleanup`'s signal
 	 * handler did not happen, so the host exits without the signal's default

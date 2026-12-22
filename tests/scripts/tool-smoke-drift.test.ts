@@ -206,6 +206,7 @@ describe("buildLayer (#2723)", () => {
 						"ensureTool(intelephense) failed (npm toolchain present): install failed",
 				},
 			],
+			expectsReport: true,
 		});
 	});
 
@@ -708,9 +709,30 @@ describe("layersGenuinelyClean (#2723 review F4)", () => {
 		expect(layersGenuinelyClean(layers)).toBe(false);
 	});
 
-	it("treats a layer with NO captured summary as not itself disqualifying (outcome already covers that case)", () => {
-		const layers = [buildLayer("Format layer", "success", null)];
-		expect(layersGenuinelyClean(layers)).toBe(true);
+	// Recurrence (#6475): the gate exited 0 with no report and read as clean.
+	it("is false for a success layer with no report, unless the step prints none", () => {
+		const silent = buildLayer("Format layer", "success", null);
+		expect(layersGenuinelyClean([silent])).toBe(false);
+		const report = { layers: [silent], consecutiveRed: 1 };
+		expect(decideToolSmokeAction(report, "success").action).toBe(
+			"file-or-refresh",
+		);
+		const body = buildToolSmokeDriftBody(report, { runUrl: "u" });
+		expect(body).toContain("Failing layer: **Format layer**");
+		expect(body).toContain("printed no report");
+		expect(body).not.toContain("(no report");
+		const reportless = buildLayer("LSP save verdict", "success", "", {
+			reportless: true,
+		});
+		expect(layersGenuinelyClean([reportless])).toBe(true);
+	});
+
+	// Recurrence (#6475): rows are streamed, then repeated in the table.
+	it("lists a row printed twice once", () => {
+		const line =
+			"✗  zig          zls                          0     no diagnostics";
+		const layer = buildLayer("LSP gate", "failure", `${line}\n${line}\n`);
+		expect(layer.failingRows).toHaveLength(1);
 	});
 
 	it("treats an unparseable summary on a failed outcome as not clean (#5965)", () => {

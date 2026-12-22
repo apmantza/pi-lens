@@ -471,7 +471,6 @@ describe("touchFile reports the cached answer it reused (#5040)", () => {
 	});
 
 	it("reports no reused answer for the #707 sync confirm, which is not a cached observation", async () => {
-		process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
 		const { env, importer, server, service } = await setupServer({
 			prefix: "cascade-reused-answer-sync-",
 			serverId: "typescript",
@@ -500,7 +499,6 @@ describe("touchFile reports the cached answer it reused (#5040)", () => {
 			expect(result?.reusedAnswer).toBeUndefined();
 		} finally {
 			server.releaseWait();
-			delete process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS;
 			env.cleanup();
 		}
 	});

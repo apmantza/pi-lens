@@ -671,6 +671,8 @@ export const wallClockBudgetInclude = [
 	// #6081: physical exit and referenced timer liveness need real child processes.
 	"tests/clients/instance-registry-quit.test.ts",
 	"tests/clients/instance-registry-race.test.ts",
+	// #6369: a real touchFile send to the fake LSP child (flake-shape admission).
+	"tests/clients/late-answer-drain-real-child.test.ts",
 	"tests/clients/lsp/client-crash-logging.test.ts",
 	"tests/clients/lsp/client-exit-cause-ledger.test.ts",
 	"tests/clients/lsp/client-retention-process-scope.test.ts",
@@ -1216,6 +1218,7 @@ export const wallClockBudgetInclude = [
 	// #2369: the fixture-ordering defect lives in the CLI's own module-load
 	// order; only a real child process is the script under test.
 	"tests/scripts/smoke-tools-lsp-fixture-registration.test.ts",
+	"tests/scripts/smoke-tools-settle.test.ts",
 	// #3322: the Sonar gate CLI's exit codes and rendered stdout/stderr are the
 	// process-boundary contract; keep its real child out of the fork storm.
 	"tests/scripts/sonar-master-gate.test.ts",

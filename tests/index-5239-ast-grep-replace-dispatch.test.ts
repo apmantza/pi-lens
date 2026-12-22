@@ -46,19 +46,9 @@ import {
 } from "./support/pi-session.js";
 
 /**
- * #5417: `ast_grep_replace` refuses `apply: true` under `no-autofix`, which
- * the session helper turns on by default. The cases below apply a rewrite, so
- * their sessions run the guarded set with that flag off: a `false` entry
- * deletes the default key (`flagMap` in support/pi-session.ts); an absent one
- * leaves it on.
+ * #6445: the session helper turns `no-autofix` on by default, and the cases
+ * below apply a rewrite under it.
  */
-const APPLY_FLAGS: ReadonlyArray<[string, boolean]> = GUARDED_FLAGS.map(
-	([name, value]): [string, boolean] => [
-		name,
-		name === "no-autofix" ? false : value,
-	],
-);
-
 function openApplySession(
 	root: string,
 	proj: string,
@@ -67,7 +57,7 @@ function openApplySession(
 	return startPiSession({
 		root,
 		cwd: proj,
-		flags: new Map(APPLY_FLAGS),
+		flags: new Map(GUARDED_FLAGS),
 		responses,
 	});
 }

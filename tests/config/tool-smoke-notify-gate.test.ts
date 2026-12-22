@@ -514,6 +514,32 @@ describe("each gating layer step's pipe keeps set -o pipefail (#2723 review F4)"
 		expect(step["timeout-minutes"]).toBe(5);
 	});
 
+	// Recurrence: PR #6478 F2, a held-open hang in an uncapped step runs to the
+	// job timeout, and the notifier says nothing about a cancelled job.
+	it("caps every step whose outcome the notifier reads", () => {
+		const steps = workflow.jobs?.[JOB_NAME]?.steps as Array<
+			Step & { id?: string; "timeout-minutes"?: unknown }
+		>;
+		const outputs = (
+			workflow.jobs![JOB_NAME] as { outputs?: Record<string, string> }
+		).outputs!;
+		// The job-verdict notifier is the step that reads the tool layer.
+		const red = Object.values(workflow.jobs!)
+			.flatMap((job) => (job.steps ?? []) as Step[])
+			.find((s) => s.env?.TOOL_LAYER_OUTCOME)!;
+		const read = Object.entries(red.env ?? {})
+			.filter(([key]) => key.endsWith("_OUTCOME"))
+			.map(([, value]) => {
+				const name = /needs\.tool-smoke\.outputs\.(\w+)/.exec(String(value));
+				return /steps\.(\w+)\.outcome/.exec(outputs[name![1]!]!)![1]!;
+			});
+		expect(read.length).toBeGreaterThanOrEqual(10);
+		for (const id of read) {
+			const found = steps.find((s) => s.id === id);
+			expect(typeof found?.["timeout-minutes"], id).toBe("number");
+		}
+	});
+
 	it("pins the lens_full run to the full-mode command", () => {
 		const step = findStep(workflow, "lens_diagnostics mode=full row");
 		expect(step.run).toContain("smoke-tools.mjs --lens-full --install");

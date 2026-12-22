@@ -117,8 +117,8 @@
   `tests/clients/format-service-symlink-identity.test.ts`.
 - Every other writer of source files takes the same two seams from
   `clients/write-source-file.ts` (#5417). `refuseOutOfRootWrites` is the root
-  guard: `ast_grep_replace` (the files its dry run matched, plus the
-  `no-autofix` flag), `applyWorkspaceEdit` and `lens_diagnostic_mark` refuse an
+  guard: `ast_grep_replace` (the files its dry run matched),
+  `applyWorkspaceEdit` and `lens_diagnostic_mark` refuse an
   `adopted` or `none` identity, write nothing and record one
   `adopted-root-writer-skipped` row per (file, writer). `writeSourceFile` runs
   the writer inside pi's per-file mutation queue and calls its authorship

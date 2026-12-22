@@ -1159,6 +1159,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"six real Node writers must rendezvous on an OS barrier and contend through the production cross-process lock; an in-process double cannot reproduce the race",
 	},
+	"real-process-spawn:clients/late-answer-drain-real-child.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6369: a real touchFile send to a fake LSP child issues the send time and pending mark the drain reads; a client double would set the values the cases assert",
+	},
 	"real-process-spawn:clients/lsp/client-crash-logging.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2219,6 +2224,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the fixture-ordering defect lives in the CLI's own module-load order; no in-process call is the script under test",
 	},
+	// #6475: `--lsp-gate` exited 0 with no report when Node found nothing
+	// holding it; only a child process has that exit.
+	"real-process-spawn:scripts/smoke-tools-settle.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the exit status of a process Node ends while main() is pending is the subject; no in-process call has it",
+	},
 	"real-process-spawn:scripts/sonar-master-gate.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2495,6 +2507,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "ungoverned-wait-for",
 		reason:
 			"the restart's spawn-gate window is between real server processes: one server's shutdown, the cache clock, and a restart that ends after the bounded tool_call hook returns expose no awaitable, so vi.waitFor joins them",
+	},
+	"ungoverned-wait-for:clients/late-answer-drain-real-child.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6369: a real touchFile send to a fake LSP child issues the send time and pending mark the drain reads; a client double would set the values the cases assert",
 	},
 	// 2026-12-01 (#5835): the classic-TypeScript project reload.
 	"ungoverned-wait-for:clients/lsp/created-module-classic-ts-live.test.ts": {
