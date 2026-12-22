@@ -801,7 +801,9 @@ export function answerBacklogForPath(
 			reading.rule === "PUBLISH_VERSION" &&
 			reading.reason === "unattributed") ||
 		(reading.kind === "finding" && reading.pushBinding === "unattributed");
+	// A publication still in the debounce replaces the stored one (#6495).
 	const currentAnswer =
+		!dataOf(state).pendingDiagnostics.has(normalizedPath) &&
 		(reading.kind === "clean" ||
 			(reading.kind === "finding" && reading.pushBinding === "current")) &&
 		dataOf(state).sendLedgers?.get(normalizedPath)?.presumedLost !== true;

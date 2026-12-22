@@ -5,6 +5,7 @@
  * double, an in-process JSON-RPC peer over two pipes.
  */
 
+import { resolveOpengrepConfig } from "../../../clients/opengrep-config.js";
 import { noteWorkspaceFileCreated } from "../../../clients/lsp/workspace-diagnostics-session.js";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
@@ -116,6 +117,16 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 		root,
 		role: "auxiliary",
 		deviations: OpengrepServer.deviations,
+		// What the registry passes: the rules resolved at this start.
+		initialization: {
+			scan: {
+				configuration: [
+					resolveOpengrepConfig(root, { enabled: true }).configArg,
+				],
+				onlyGitDirty: false,
+				jobs: 16,
+			},
+		},
 		process: {
 			process: child,
 			stdin: toServer,
@@ -143,6 +154,14 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 			await peer.sendNotification("semgrep/rulesRefreshed");
 			await peer.sendRequest("workspace/configuration", { items: [] });
 		},
+		/** A publication the client has read and still holds in its debounce. */
+		async publishUnsettled(diagnostics: unknown[]) {
+			await peer.sendNotification("textDocument/publishDiagnostics", {
+				uri: pathToFileURL(file).href,
+				diagnostics,
+			});
+			await peer.sendRequest("workspace/configuration", { items: [] });
+		},
 		/** A version-less publication, stored: the client has read it once it
 		 *  answers the request that follows it on the same stream, and its
 		 *  debounce timer is then run. */
@@ -160,10 +179,13 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 				vi.useRealTimers();
 			}
 		},
-		async touch(content: string, options: { resend?: boolean } = {}) {
+		async touch(
+			content: string,
+			options: { resend?: boolean; scope?: "all" } = {},
+		) {
 			fs.writeFileSync(file, content);
 			const result = await service.touchFile(file, content, {
-				clientScope: "with-auxiliary",
+				clientScope: options.scope ?? "with-auxiliary",
 				auxiliaryServerIds: ["opengrep"],
 				collectDiagnostics: true,
 				diagnostics: "document",
@@ -378,6 +400,96 @@ describe("#6495 a repeated touch of the same text", () => {
 
 		await scanner.touch(V1);
 		expect(scanner.wait).toHaveBeenCalledTimes(1);
+	});
+
+	// Recurrence #6495 F3: the aggregate row, used when no grace wait ran,
+	// losing the stored answer.
+	it("reports the stored answer on the aggregate outcome row", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const scanner = await arm();
+		await scanner.touch(V1, { scope: "all" });
+		await scanner.publish([]);
+		clearLatencyLog();
+
+		await scanner.touch(V1, { scope: "all" });
+		await flushLatencyLog();
+		const rows = readNdjsonRows(getLatencyLogPath()).rows.filter(
+			(row: any) => row.phase === "lsp_aux_wait_outcome",
+		) as any[];
+		expect(
+			rows.map((row) => [
+				row.metadata.waitShape,
+				row.metadata.outcomes.map((o: any) => o.outcome),
+			]),
+		).toEqual([["aggregate", ["answered"]]]);
+	});
+
+	// Recurrence #6495 F1: the stored answer confirmed while a newer
+	// publication sat in the client's debounce. The real wait, not the stub.
+	it("waits for a publication still in the debounce", async () => {
+		const scanner = await arm();
+		await scanner.touch(V1);
+		await scanner.publish([]);
+		await scanner.rulesRefreshed();
+		scanner.wait.mockRestore();
+		await scanner.publishUnsettled([FINDING]);
+
+		expect(await scanner.touch(V1)).toEqual({
+			confirmation: "confirmed",
+			unconfirmed: [],
+			messages: [FINDING.message],
+		});
+	});
+
+	// Recurrence #6294 on the helper path: a save that landed while this
+	// touch ran was read from a snapshot taken before it.
+	it("waits when another file's save lands during the touch", async () => {
+		const scanner = await arm();
+		await scanner.touch(V1);
+		await scanner.publish([]);
+		scanner.wait.mockClear();
+		const sentContent = scanner.client.getSentContent?.bind(scanner.client);
+		let reads = 0;
+		vi.spyOn(
+			scanner.client as Required<typeof scanner.client>,
+			"getSentContent",
+		).mockImplementation((target) => {
+			reads += 1;
+			// The skip decision reads first; the save lands after it.
+			if (reads === 2)
+				noteWorkspaceFileCreated(
+					"opengrep",
+					scanner.client.root,
+					[path.join(env.tmpDir, "src", "other.ts")],
+					Date.now(),
+					"holders",
+				);
+			return sentContent!(target);
+		});
+
+		await scanner.touch(V1);
+		expect(scanner.wait).toHaveBeenCalledTimes(1);
+	});
+
+	// Recurrence #6495 F2: a rule file removed after the start, and a server
+	// started with another configuration, still confirmed.
+	it.each([
+		["a deleted rule file", "delete"],
+		["another configuration now", "other"],
+		["an unknown started configuration", "unknown"],
+	])("keeps %s partial", async (_name, change) => {
+		const ruleFile = path.join(env.tmpDir, ".opengrep.yml");
+		fs.writeFileSync(ruleFile, "rules: []\n");
+		fs.utimesSync(ruleFile, new Date(1_000), new Date(1_000));
+		const scanner = await arm();
+		await scanner.touch(V1);
+		await scanner.publish([]);
+		if (change === "delete") fs.rmSync(ruleFile);
+		if (change === "other")
+			fs.renameSync(ruleFile, path.join(env.tmpDir, ".semgrep.yml"));
+		if (change === "unknown") delete scanner.client.initialization;
+
+		expect((await scanner.touch(V1)).confirmation).toBe("partial");
 	});
 
 	// Recurrence: the stored-answer rule leaking into a sent touch's row.

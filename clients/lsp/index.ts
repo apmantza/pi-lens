@@ -3704,20 +3704,18 @@ export class LSPService {
 			// it (a `holders` record: `noteSavedChange` or the drift heal), runs
 			// out. Exclude `normalizedPath` itself so an unchanged re-query of one
 			// file does not wait out its own earlier save (#6299).
-			const lastSaveAt = new Map(
-				spawned.map((entry) => [
-					entry.info.id,
-					notifySkippedServerIds.has(entry.info.id)
-						? workspaceFileCreatedAtFor(
-								(id) => id === entry.info.id,
-								(root) => root === entry.client.root,
-								(creation) =>
-									creation.sentTo === "holders" &&
-									creation.path !== normalizedPath,
-							)
-						: 0,
-				]),
-			);
+			// Read when an answer is judged due, not before the send: a save that
+			// lands during this touch counts (#6495).
+			const lastSaveAt = (entry: (typeof spawned)[number]): number =>
+				notifySkippedServerIds.has(entry.info.id)
+					? workspaceFileCreatedAtFor(
+							(id) => id === entry.info.id,
+							(root) => root === entry.client.root,
+							(creation) =>
+								creation.sentTo === "holders" &&
+								creation.path !== normalizedPath,
+						)
+					: 0;
 			// #3405: a debounced server keeps the bytes it holds; a save it is owed
 			// goes alone (`saveDebouncedPush`).
 			const savedServerIds = spawned.flatMap((entry) =>
@@ -3868,7 +3866,10 @@ export class LSPService {
 					contentHash,
 					currentAnswer: backlog?.currentAnswer === true,
 					owedSends: backlog?.owedSends,
-					rulesModifiedAt: entry.info.rulesModifiedAt?.(entry.client.root),
+					rulesModifiedAt: entry.info.rulesModifiedAt?.(
+						entry.client.root,
+						entry.client.initialization,
+					),
 					serverStartedAt: sent?.clientStartedAtMs,
 				};
 			};
@@ -4752,9 +4753,7 @@ export class LSPService {
 								? 0
 								: Math.min(
 										timeoutMs,
-										(lastSaveAt.get(entry.info.id) ?? 0) +
-											timeoutMs -
-											Date.now(),
+										lastSaveAt(entry) + timeoutMs - Date.now(),
 									);
 						// #6495: a helper whose stored answer covers these bytes, and
 						// which was sent nothing, has nothing to wait for, unless a

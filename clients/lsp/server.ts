@@ -228,7 +228,10 @@ export interface LSPServerInfo {
 	extensions: readonly string[];
 	/** #6495: the mtime of the local rule file the server loads only at start, so
 	 *  a stored answer older than an edit of it does not cover. */
-	rulesModifiedAt?(root: string): number | undefined;
+	rulesModifiedAt?(
+		root: string,
+		initialization: Record<string, unknown> | undefined,
+	): number;
 	/** #5957: admission of a document depends on the concrete initialized launch. */
 	servesDocument?(
 		filePath: string,

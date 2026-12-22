@@ -1296,7 +1296,7 @@ export const OVERRIDE_COPY_TRAITS: {
 	},
 	rulesModifiedAt: {
 		keep: true,
-		why: "Protective: an override keeps the initialization that names the rule file, so an edit of it still voids a stored answer.",
+		why: "Protective: it compares the initialization the server started with, so an override that names other rules voids a stored answer.",
 	},
 	orphanProcess: {
 		keep: false,
