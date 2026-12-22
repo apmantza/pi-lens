@@ -189,15 +189,14 @@ export function createEditDriver({
 	// An auxiliary's own answer, from the write. Production starts its wait after
 	// the primary decided, so the row alone reads an early answer as the primary's.
 	const ownArrivals = async (file, arrivals, wroteAt) => {
-		const clients = await lsp.getAuxiliaryClientsForFile?.(
+		// A cached read: acquiring the clients would restart one that died.
+		const answers = await lsp.readCachedDiagnosticsForServers?.(
 			file,
 			new Set(Object.keys(arrivals)),
 		);
-		for (const { client, info } of clients ?? []) {
-			const at = client.getDiagnosticsPublishedAt?.(file);
-			if (at >= wroteAt)
-				arrivals[info.id] = Math.min(arrivals[info.id], at - wroteAt);
-		}
+		for (const [id, { publishedAt }] of answers ?? [])
+			if (publishedAt >= wroteAt)
+				arrivals[id] = Math.min(arrivals[id], publishedAt - wroteAt);
 	};
 	async function driveEdit(
 		file,

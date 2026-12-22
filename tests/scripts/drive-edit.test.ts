@@ -20,7 +20,7 @@ const { createEditDriver, latencyRows } = (await import(specifier)) as {
 	) => Promise<{
 		touched: unknown;
 		options: Record<string, unknown> | undefined;
-		timing: { auxArrivalMs?: Record<string, number> };
+		timing: { primaryMs: number | null; auxArrivalMs?: Record<string, number> };
 	}>) & {
 		warmAuxiliaries: (...args: unknown[]) => Promise<{ value: unknown }>;
 	};
@@ -184,7 +184,13 @@ describe("a latency log that cannot be read (#6475)", () => {
 // Recurrence: #6475, verify of #6493. Production's auxiliary wait starts after
 // the primary decided, so an early answer read as the primary's time.
 describe("an auxiliary's own answer time (#6475)", () => {
-	it("is measured from the write, not from the primary's answer", async () => {
+	// The acquiring call restarts a server that died, which hides the death from
+	// the cells after this one.
+	it.each([
+		["is measured from the write, not from the primary's answer", 1_040, true],
+		["is not a publication from before the write", 990, false],
+	])("%s, and starts no server", async (_name, publishedAt, early) => {
+		const acquire = vi.fn(async () => []);
 		const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
 		const touchRow = {
 			phase: "lsp_touch_file",
@@ -206,16 +212,17 @@ describe("an auxiliary's own answer time (#6475)", () => {
 		const { driveEdit, file, dir } = setup({
 			rows: { mark: async () => 0, since: async () => [touchRow, waitRow] },
 			lsp: {
-				getAuxiliaryClientsForFile: async () => [
-					{
-						info: { id: "asked" },
-						client: { getDiagnosticsPublishedAt: () => 1_040 },
-					},
-				],
+				getAuxiliaryClientsForFile: acquire,
+				readCachedDiagnosticsForServers: async () =>
+					new Map([["asked", { diags: [], publishedAt }]]),
 			},
 		});
 		const driven = await driveEdit(file, "x", { cwd: dir });
-		expect(driven.timing.auxArrivalMs).toEqual({ asked: 40 });
+		expect(driven.timing.primaryMs).toBeGreaterThanOrEqual(800);
+		expect(driven.timing.auxArrivalMs).toEqual({
+			asked: early ? 40 : driven.timing.primaryMs,
+		});
+		expect(acquire).not.toHaveBeenCalled();
 		clock.mockRestore();
 	});
 });
