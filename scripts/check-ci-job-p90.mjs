@@ -172,7 +172,7 @@ async function main() {
 		);
 	}
 	console.log(
-		`ci-job-p90: ${measured.size} of ${requiredChecks.length} required contexts measured over the last ${runCount} master runs of ${WORKFLOWS.join(", ")} ` +
+		`ci-job-p90: ${requiredChecks.filter((n) => measured.has(n)).length} of ${requiredChecks.length} required contexts measured over the last ${runCount} master runs of ${WORKFLOWS.join(", ")} ` +
 			`at ratio ${RUNTIME_CAP_WARN_RATIO}; ${warningCount} warning(s)`,
 	);
 }

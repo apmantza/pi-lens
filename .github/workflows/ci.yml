@@ -271,6 +271,8 @@ jobs:
             --json "$RUNNER_TEMP/hot-path-latency.json"
 
   # The shard aggregates own teardown-race decisions. A failed dependency must not skip this job.
+  # #6483: `install-test-macos` is deliberately absent from `needs`: macOS runner
+  # capacity must not hold a PR. scripts/ci-verdict.mjs judges that leg.
   ci-gate:
     name: CI gate
     if: always()
@@ -1502,15 +1504,16 @@ jobs:
     # run every step: the script
     # reads any non-pull_request event as install=true, and so does an
     # unreadable or empty file list (shape 48, doubt installs).
-    permissions:
+    permissions: &install-test-permissions
       contents: read
       pull-requests: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
 
-    steps:
+    # #6483: the macOS leg below runs these same steps; edit them here only.
+    steps: &install-test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.ref }}
@@ -1941,3 +1944,20 @@ jobs:
             exit 1
           }
           echo "Startup loads from dist ✓"
+
+  # #6483: the macOS leg is its own job so `CI gate` neither waits for it nor
+  # fails on it: macOS runner capacity must not hold a PR. It keeps the check
+  # name `Install test (macos-latest)` and runs install-test's steps (the alias
+  # below). scripts/ci-verdict.mjs judges it: red on a runner gates, queued or
+  # no-runner is reported as untested on macOS. A master failure still reds the
+  # run.
+  install-test-macos:
+    name: Install test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions: *install-test-permissions
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    steps: *install-test-steps

@@ -19,6 +19,7 @@ import {
 	resolveTriggerAdvisoryNames,
 	shardAggregateName,
 	TLA_SHARD_PATTERN,
+	CAPACITY_LEGS,
 } from "./ci-checks.mjs";
 
 // #3920 item 3: a required job's recent runtime against its `timeout-minutes`.
@@ -89,6 +90,22 @@ export function checkNamePattern(jobName, escapeRegExp) {
 	return new RegExp(`^${parts.join("")}$`);
 }
 
+// #6483: two jobs can share one name template (the two install jobs), so a
+// matcher admits only the names its own literal matrix declares. A matrix this
+// reader cannot expand in full keeps the wide pattern, and so does a sharded
+// name, whose totals differ across the runs of a p90 window.
+function jobPattern(name, matrix, escapeRegExp) {
+	const values = Object.values(matrix ?? {})[0];
+	const declared = expectedProducerNames(name, matrix);
+	if (
+		!name.includes("strategy.job-total") &&
+		Array.isArray(values) &&
+		declared.length === values.length
+	)
+		return new RegExp(`^(?:${declared.map(escapeRegExp).join("|")})$`);
+	return checkNamePattern(name, escapeRegExp);
+}
+
 // Resolve the static one-axis matrices used by the gate. For other
 // matrices, the report uses the concrete check names it actually sees.
 function expectedProducerNames(name, matrix) {
@@ -143,7 +160,7 @@ export function jobCapEntries(doc, file, escapeRegExp) {
 			pattern:
 				name === CI_JOB_NAMES.TLA_CHECKS
 					? TLA_SHARD_PATTERN
-					: checkNamePattern(name, escapeRegExp),
+					: jobPattern(name, job.strategy?.matrix, escapeRegExp),
 			gate,
 			producerNames:
 				gate && jobId !== "ci-gate"
@@ -276,6 +293,8 @@ function requiredContextOf(name, required, gate) {
 	if (required.has(name)) return name;
 	const aggregate = shardAggregateName(name);
 	if (aggregate !== null && required.has(aggregate)) return aggregate;
+	// #6483: a capacity leg left CI gate and is still measured, as itself.
+	if (CAPACITY_LEGS.has(name)) return name;
 	return required.has(gate) ? gate : null;
 }
 
