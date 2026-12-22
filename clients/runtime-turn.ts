@@ -173,6 +173,7 @@ import {
 	pendingAuxiliaryCoverageSize,
 	canRearmPendingAuxiliary,
 	settleDrainedPendingPair,
+	type PendingAuxCoverageEntry,
 } from "./lsp/pending-aux-coverage.js";
 import {
 	absorbLatePrimaryBlockers,
@@ -180,6 +181,9 @@ import {
 	type LateAnswerEntry,
 	recoverLateAnswer,
 	reconcileLatePrimaryAnswer,
+	formatLateAnswerPart,
+	queueMissingAnswerLine,
+	recordLateAnswerGap,
 } from "./late-answer-drain.js";
 import {
 	findingsResult,
@@ -270,7 +274,6 @@ import type {
 } from "./project-diagnostics/runner-adapters/runner-findings.js";
 
 /** Maximum detailed notify-stall coverage-gap rows emitted in one turn. */
-const LATE_AUX_COVERAGE_GAP_DETAIL_CAP_PER_TURN = 20;
 
 /**
  * #2504 — bounds on the per-turn test-runner fan-out.
@@ -6487,6 +6490,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const lateAuxCoverageGapPairs: Array<{
 		filePath: string;
 		serverId: string;
+		role: PendingAuxCoverageEntry["role"];
 		kind: "notify-stall" | "ceiling";
 		unattributed?: boolean;
 	}> = [];
@@ -6598,6 +6602,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
+								role: pair.role,
 								kind: "notify-stall",
 							});
 						}
@@ -6663,15 +6668,17 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								filePath: pair.filePath,
 								serverId: pair.serverId,
 							});
+						// #6471: a primary's cache can hold an older publication, or
+						// one still held back, so any drop without a delivery counts.
 						if (
 							settled === "ceiling" &&
-							!isPrimaryPair &&
 							pair.deliveredAnswerAtMs === undefined &&
-							cachedEntry.publishedAt === undefined
+							(isPrimaryPair || cachedEntry.publishedAt === undefined)
 						)
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
+								role: pair.role,
 								kind: "ceiling",
 								unattributed: cachedEntry.unattributed,
 							});
@@ -6772,21 +6779,17 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							countLateAuxSettlement(settleLateAux(pair, deliveredBlockerAtMs));
 						continue;
 					}
-					const lines = advisoryKept.map(
-						(f) =>
-							`  ${displayLateAuxPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`,
-					);
 					lateAuxDelivered += lateAuxKept.length;
 					lateAuxAnswered += 1;
 					// #1616 suppressed-bucket rule: a delivery that still has
 					// something to say states what it dropped, once per delivery.
-					const lateAuxSuppressedNote =
-						lateAuxSuppressedHere > 0
-							? `; suppressed by disposition: ${lateAuxSuppressedHere} finding(s)`
-							: "";
-					const lateAuxPart = isPrimaryPair
-						? `🕐 Late primary diagnostics (${pair.serverId} answered after its clean verdict${lateAuxSuppressedNote}):\n${lines.join("\n")}`
-						: `🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\n${lines.join("\n")}`;
+					const lateAuxPart = formatLateAnswerPart({
+						serverId: pair.serverId,
+						role: pair.role,
+						displayPath: displayLateAuxPath,
+						findings: advisoryKept,
+						suppressed: lateAuxSuppressedHere,
+					});
 					if (isPrimaryPair) {
 						// @delivery-surface: runtime-turn:late-primary-findings
 						advisoryParts.push(lateAuxPart);
@@ -6852,40 +6855,27 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// gap. Re-raise it once when the existing bounded late-pair window closes,
 		// preserving the server/file identity in both the ledger and latency row.
 		for (const pair of lateAuxCoverageGapPairs) {
-			const normalizedPairPath = normalizeMapKey(pair.filePath);
 			const isNotifyStall = pair.kind === "notify-stall";
-			const reason = isNotifyStall
-				? "notify-stall-replacement-unavailable"
-				: pair.unattributed
-					? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
-					: "late-auxiliary-never-published-at-rearm-ceiling";
-			const emitted = emitBounded(
-				"lsp_scanner_coverage_gap",
-				`${pair.serverId}:${normalizedPairPath}`,
-				{
-					filePath: normalizedPairPath,
-					durationMs: 0,
-					metadata: {
-						source: "late-auxiliary",
-						serverIds: [pair.serverId],
-						reason,
-						...(isNotifyStall && { reRaised: true }),
-					},
-				},
-				{
-					ledgerKind: "lsp-scanner-coverage-gap",
-					reason: isNotifyStall
-						? "notify-stall replacement was not available before late-coverage ceiling"
-						: reason,
-					capPerTurn: {
-						limit: LATE_AUX_COVERAGE_GAP_DETAIL_CAP_PER_TURN,
-						turnIndex: runtime.turnIndex,
-					},
-				},
-			);
+			const emitted = recordLateAnswerGap({
+				pair,
+				reason: isNotifyStall
+					? "notify-stall-replacement-unavailable"
+					: pair.role === "primary"
+						? "late-primary-no-settled-answer-at-rearm-ceiling"
+						: pair.unattributed
+							? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
+							: "late-auxiliary-never-published-at-rearm-ceiling",
+				turnIndex: runtime.turnIndex,
+				sessionId: drainSessionId ?? "",
+				reRaised: isNotifyStall,
+			});
 			if (emitted) lateAuxCoverageGapDetailCount += 1;
 			else lateAuxCoverageGapDropCount += 1;
 		}
+		queueMissingAnswerLine(
+			turnScope,
+			lateAuxCoverageGapPairs.map((pair) => pair.serverId),
+		);
 		logLatency({
 			type: "phase",
 			toolName: "turn_end",

@@ -482,6 +482,51 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 		}
 	});
 
+	// Recurrence: #6471, a settle with nothing but a missing answer must not
+	// start a model turn, and the agent must still hear of it, once.
+	it("settlement: a missing answer starts no turn and is named once in the next message", async () => {
+		const { markPendingAuxiliaryCoverage, resetPendingAuxiliaryCoverage } =
+			await import("../../clients/lsp/pending-aux-coverage.js");
+		const { installLspServiceDouble } =
+			await import("../support/lsp-service-seam.js");
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd: projectDir("writer-settlement-missing"),
+			startupMode: "quick",
+			inlineFactory: async () => (await import("../../index.js")).default,
+			responses: [
+				fauxAssistantMessage("first answer"),
+				fauxAssistantMessage("second answer"),
+				fauxAssistantMessage("third answer"),
+				fauxAssistantMessage("unexpected continuation"),
+			],
+		});
+		const file = `${handle.cwd}/slow.py`;
+		fs.writeFileSync(file, "value = 1\n");
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(file, past, past);
+		markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 2000);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["opengrep", { diags: [], answerRecoveryOwed: false }]]),
+		});
+		const lines = (request: readonly unknown[] | undefined) =>
+			(JSON.stringify(request).match(/No current answer from opengrep/g) ?? [])
+				.length;
+		try {
+			await handle.prompt("first question");
+			expect(handle.requests).toHaveLength(1);
+			await handle.prompt("second question");
+			expect(handle.requests).toHaveLength(2);
+			expect(lines(handle.requests[1])).toBe(1);
+			await handle.prompt("third question");
+			expect(handle.requests).toHaveLength(3);
+			expect(lines(handle.requests[2])).toBe(0);
+		} finally {
+			resetPendingAuxiliaryCoverage();
+		}
+	}, 30_000);
+
 	it.each([["no-lens-context"], ["no-lens"]])(
 		"settlement: %s delivers no late-auxiliary entry and sends one request",
 		async (flag) => {

@@ -98,7 +98,7 @@ async function settleGapReasons(file: string): Promise<string[]> {
 			(row) =>
 				row.phase === "lsp_scanner_coverage_gap" &&
 				row.filePath === file &&
-				String((row.metadata as any)?.identity).startsWith("settle:"),
+				String((row.metadata as any)?.source).startsWith("late-"),
 		)
 		.map((row) => (row.metadata as any).reason);
 }
@@ -153,8 +153,6 @@ interface Row {
 	backlog?: boolean;
 	/** The blockers the file holds after the reader, starting from ["OLD"]. */
 	want: string[];
-	/** What settle, which only consumes, holds instead. */
-	settleWants?: string[];
 }
 
 const ROWS: Record<string, Row> = {
@@ -198,8 +196,8 @@ const ROWS: Record<string, Row> = {
 		backlog: true,
 		want: ["OLD"],
 	},
-	// Only the gate consumes nothing, so only it (turn end runs it first) acts
-	// on a finding while the check that may add to it still runs.
+	// Turn end consumes the pair and may still get more from the running check,
+	// so it waits; the gate consumes nothing and settle reads for the last time.
 	"an error under active progress": {
 		entry: (mark) => ({
 			diags: [diag("NEW")],
@@ -208,7 +206,6 @@ const ROWS: Record<string, Row> = {
 		}),
 		backlog: true,
 		want: ["NEW"],
-		settleWants: ["OLD"],
 	},
 	"a dead client": { entry: () => undefined, want: ["OLD"] },
 	"a demoted client": {
@@ -259,7 +256,7 @@ describe("the three readers judge one cache entry alike (#6471)", () => {
 				(
 					args.runtime.blockers.getInlineBlockerDiagnostics(args.file) ?? []
 				).map((d) => d.rule?.split(":")[1]),
-			).toEqual((reader === "settle" && spec.settleWants) || spec.want);
+			).toEqual(spec.want);
 		},
 		20_000,
 	);

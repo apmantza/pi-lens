@@ -26,7 +26,9 @@
 (* left pending (a later publication is not delivered here).                *)
 (* A FOREIGN session's primary pair stays in the store, unprobed. An        *)
 (* uncollected fresh own primary pair (no superseding answer at the bound, *)
-(* or an abort) stays verbatim and records exactly one primary gap. A kept  *)
+(* or an abort) stays verbatim and records exactly one primary gap. A       *)
+(* published finding held only by a running check is taken at the bound,    *)
+(* the last read (#6471): "own-held". A kept                                *)
 (* primary pair (deliveredAnswerAtMs set) is never polled, never gapped,   *)
 (* and never delivers a second part: a newer same-blocker publication just *)
 (* reconciles and keeps the watermark, and a newer clean publication       *)
@@ -43,7 +45,7 @@ KeptStates == {"kept-unchanged", "kept-republish", "kept-restored-abort", "kept-
 
 Init == /\ phase = "turn" /\ time = 0 /\ answer = "pending"
         /\ primary \in {"absent", "foreign", "own-none", "own-standing",
-                        "own-unsettled", "own-clean", "own-warning", "own-blocker",
+                        "own-unsettled", "own-held", "own-clean", "own-warning", "own-blocker",
                         "kept-unchanged", "kept-republish", "kept-clean"}
         /\ entries = <<>> /\ continues = 0 /\ gaps = 0 /\ primaryGaps = 0
         /\ prefix = <<"earlier-injection">> /\ live = TRUE
@@ -66,13 +68,14 @@ PrimaryOutcome(p, liveNow) ==
   ELSE IF p = "own-none" THEN "own-restored-none"
   ELSE IF p = "own-standing" THEN "own-restored-standing"
   ELSE IF p = "own-unsettled" THEN "own-restored-unsettled"
+  ELSE IF p = "own-held" THEN "own-kept-held"
   ELSE IF p = "own-clean" THEN "own-clean-unwatermarked"
   ELSE IF p = "own-warning" THEN "own-kept-warning"
   ELSE IF p = "kept-clean" THEN "kept-clean"
   ELSE IF p = "kept-unchanged" THEN "kept-unchanged"
   ELSE IF p = "kept-republish" THEN "kept-republish"
   ELSE "own-kept"
-PrimaryPart(o) == o \in {"own-kept-warning", "own-kept"}
+PrimaryPart(o) == o \in {"own-kept-warning", "own-kept", "own-kept-held"}
 PrimaryGap(o) == o \in {"own-restored-none", "own-restored-standing",
                         "own-restored-unsettled", "own-restored-abort"}
 PrimaryResolvable == primary \in {"absent", "foreign", "own-clean", "own-warning",
@@ -96,6 +99,7 @@ Expire == /\ phase = "settle" /\ live /\ time >= allowance /\ auxState = "pollin
 \* The primary classes that keep settle polling; the same value before and
 \* after a live Resolve.
 Paid == primary \in {"own-none", "own-standing", "own-unsettled",
+                     "own-held", "own-kept-held",
                      "own-restored-none", "own-restored-standing",
                      "own-restored-unsettled"}
 AuxRead == auxState = "polling" \/ Paid
@@ -127,13 +131,13 @@ PrimaryStandingNotDelivered == (phase = "done" /\ primary = "own-restored-standi
   primaryGaps = 1 /\ (IF AuxDelivers THEN continues = 1 ELSE continues = 0)
 PrimarySupersedingDelivered == (phase = "done" /\
   primary \in {"own-clean-unwatermarked", "own-kept-warning", "own-kept",
-               "kept-clean", "kept-unchanged", "kept-republish"}) => primaryGaps = 0
+               "own-kept-held", "kept-clean", "kept-unchanged", "kept-republish"}) => primaryGaps = 0
 PrimaryForeignUntouched == (phase = "done" /\ primary = "foreign") =>
   primaryGaps = 0 /\ (IF live /\ AuxDelivers THEN continues = 1 ELSE continues = 0)
 PrimaryBlockKept == (phase = "done" /\ primary = "own-kept") =>
   continues = 1 /\ primaryGaps = 0
 PrimaryPartDelivered == (phase = "done" /\
-  primary \in {"own-kept-warning", "own-kept"}) => continues = 1
+  primary \in {"own-kept-warning", "own-kept", "own-kept-held"}) => continues = 1
 PrimaryJoinedEntry == (phase = "done" /\ AuxDelivers /\
   primary \in {"own-kept-warning", "own-kept"}) =>
   Len(entries) = 1 /\ continues = 1

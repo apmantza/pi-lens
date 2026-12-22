@@ -349,6 +349,12 @@ export const SESSION_STORE_REGISTRY: Readonly<
 		state: "the scope's queued, undelivered agent advisories (_advisories)",
 		ownerKey: "session",
 	},
+	"late-answer-missing-told": {
+		module: "late-answer-drain.ts",
+		state:
+			"a per-scope Set of the servers whose missing answer the session was told about",
+		ownerKey: "session",
+	},
 	"lazy-tool-memory": {
 		module: "tool-set-policy.ts",
 		state: "a per-scope Set of the lazy tools the conversation activated",
@@ -395,6 +401,7 @@ export const SESSION_STORE_REGISTRY: Readonly<
  */
 export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	"clients/cache-observability.ts": ["cache-observability"],
+	"clients/late-answer-drain.ts": ["late-answer-missing-told"],
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
 	"clients/read-guard-branch.ts": ["read-guard"],
 	"clients/runtime-context.ts": [

@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	collectSettledLateAnswers,
 	LATE_AUX_SETTLE_BOUND_MS,
+	lateAnswerToldStore,
 } from "../../clients/late-answer-drain.js";
+import {
+	_resetAgentNudgeForTests,
+	consumeAgentNudge,
+} from "../../clients/agent-nudge.js";
+import { beginScope } from "../../clients/session-scope.js";
 import {
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
@@ -46,6 +52,7 @@ beforeEach(() => {
 	resetBoundedTelemetry();
 	resetDegradationLedger();
 	resetOncePerSessionPhases();
+	_resetAgentNudgeForTests();
 });
 afterEach(() => {
 	vi.useRealTimers();
@@ -78,7 +85,7 @@ async function gaps() {
 	return read.rows.filter(
 		(r) =>
 			r.phase === "lsp_scanner_coverage_gap" &&
-			String((r.metadata as any)?.identity).startsWith("settle:"),
+			String((r.metadata as any)?.source).startsWith("late-"),
 	);
 }
 
@@ -588,6 +595,54 @@ describe("settlement late-answer drain", () => {
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
 		).toBe(0);
 	});
+	// Recurrence: #6471, a missing answer was its own turn's news, once per
+	// settle, and a primary was called "auxiliary".
+	it("queues one missing-answer line per server for the next message, across settles and a reload", async () => {
+		vi.useFakeTimers();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["rust-analyzer", { diags: [], answerRecoveryOwed: false }]]),
+		});
+		const args = fixture();
+		const before = beginScope({ role: "primary" });
+		const settle = async (scope: ReturnType<typeof beginScope>) => {
+			markPendingLatePrimaryCoverage(
+				args.file,
+				["rust-analyzer"],
+				Date.now() - 2000,
+				undefined,
+				args.sessionId,
+			);
+			const result = collectSettledLateAnswers({ ...args, scope });
+			await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+			expect(await result).toBeUndefined();
+			return (consumeAgentNudge(undefined, scope)?.messages ?? []).map(
+				(message) => message.content,
+			);
+		};
+
+		const [line, ...more] = await settle(before);
+		expect(more).toEqual([]);
+		expect(line).toContain("No current answer from rust-analyzer:");
+		expect(line).not.toMatch(/auxiliary/i);
+		expect(await settle(before)).toEqual([]);
+
+		const reloaded = beginScope({ role: "primary" });
+		void lateAnswerToldStore.restore(
+			reloaded,
+			lateAnswerToldStore.snapshot(before),
+			{
+				reason: "reload",
+				source: "slot",
+				savedAt: undefined,
+				sessionManager: undefined,
+				cwd: args.cwd,
+			},
+		);
+		expect(await settle(reloaded)).toEqual([]);
+		expect(await settle(beginScope({ role: "secondary" }))).toHaveLength(1);
+	});
+
 	it("restores an unanswerable primary pair and records one role-true gap at the bound or an abort", async () => {
 		vi.useFakeTimers();
 		for (const abort of [false, true]) {
@@ -645,7 +700,7 @@ describe("settlement late-answer drain", () => {
 			expect(restored?.lastRearmedAtMs).toBeUndefined();
 		}
 	});
-	it("records one gap per server per session at the bound, with an unattributed reason", async () => {
+	it("records one gap per session, server and file at the bound, with an unattributed reason", async () => {
 		const args = fixture();
 		vi.useFakeTimers();
 		await installLspServiceDouble({
@@ -680,7 +735,7 @@ describe("settlement late-answer drain", () => {
 			expect(await result).toBeUndefined();
 		}
 		const rows = (await gaps()).slice(before);
-		expect(rows).toHaveLength(2);
+		expect(rows).toHaveLength(3);
 		expect(
 			(
 				rows.find((r) => (r.metadata as any)?.serverIds?.includes("opengrep"))!
@@ -695,8 +750,8 @@ describe("settlement late-answer drain", () => {
 		await vi.advanceTimersByTimeAsync(3000);
 		expect(await other).toBeUndefined();
 		// The restored ast-grep pair now reaches the second session too: one gap
-		// per server per session.
-		expect((await gaps()).slice(before)).toHaveLength(4);
+		// per session, server and file.
+		expect((await gaps()).slice(before)).toHaveLength(6);
 
 		expect(hasPendingAuxiliaryCoverage(args.file, "opengrep")).toBe(true);
 		expect(hasPendingAuxiliaryCoverage(args.file, "ast-grep")).toBe(true);
@@ -1105,9 +1160,7 @@ describe("settlement late-answer drain", () => {
 		await vi.advanceTimersByTimeAsync(3000);
 		const content = await result;
 		expect(content).toContain("partial finding");
-		expect(content).toContain(
-			"Auxiliary coverage remains incomplete: ast-grep",
-		);
+		expect(content).toContain("No current answer from ast-grep:");
 	});
 
 	it("a scope retired during recovery emits no bound gap", async () => {

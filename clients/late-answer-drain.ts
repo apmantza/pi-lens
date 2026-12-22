@@ -29,12 +29,13 @@ import { hashContentBytes } from "./content-stamp.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { stampLineHashes } from "./line-alignment.js";
-import { pathsEqual, toDisplayPath } from "./path-utils.js";
+import { normalizeMapKey, pathsEqual, toDisplayPath } from "./path-utils.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 
 import * as fs from "node:fs";
 import { bounded, deadlineAfter, sleep } from "./deadline-utils.js";
 import { emitBounded } from "./bounded-telemetry.js";
+import { queueAgentAdvisory } from "./agent-nudge.js";
 import { getLSPService } from "./lsp/capabilities.js";
 import {
 	AUX_ANSWER_ALLOWANCE_MS,
@@ -42,6 +43,11 @@ import {
 	getStrategy,
 } from "./lsp/wait-policy/index.js";
 import { claimPhaseOncePerSession, logLatency } from "./latency-logger.js";
+import {
+	defineSessionStore,
+	scopeCell,
+	type SessionScope,
+} from "./session-scope.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
 	incrementDegradationCount,
@@ -98,6 +104,8 @@ export function judgeLateAnswer(args: {
 	readContent: () => string | undefined;
 	/** A reader that only peeks: it writes no freshness record and consumes no pair. */
 	quiet?: boolean;
+	/** #6471: the last read a reader makes, so a primary's findings are judged as the commit gate judges them. */
+	final?: boolean;
 }): LateAnswerVerdict {
 	const { pair, entry } = args;
 	if (!entry) return { kind: "gone" };
@@ -118,7 +126,11 @@ export function judgeLateAnswer(args: {
 		// #3482: and past the scans a scanner still owed at the mark. A primary
 		// publishes less often than it is sent to (#6471): see below.
 		(isPrimaryPair
-			? latePrimaryAnswerUnsettled(pair, entry, args.quiet === true)
+			? latePrimaryAnswerUnsettled(
+					pair,
+					entry,
+					args.quiet === true || args.final === true,
+				)
 			: !isAuxBacklogPublished(pair))
 	)
 		return { kind: "waiting" };
@@ -131,7 +143,8 @@ export function judgeLateAnswer(args: {
  * newer publish waits in the client's quiet window (Db3), its server's check is
  * running (CR Jh) or that check may still begin (r3). Turn end and settle
  * consume the pair, so they wait with findings in hand too (#6471): the check
- * may add to them. The commit gate only peeks and blocks on what is published.
+ * may add to them. The commit gate only peeks, and settle's read at the wall is
+ * its last, so both take what is published.
  * The publication backlog holds an empty answer only (EHS3F): a finding never
  * waits for it, because rust-analyzer's backlog does not close.
  */
@@ -218,6 +231,122 @@ function judgeLateFindings(args: {
 		stale: gate.stale.length,
 		content,
 	};
+}
+
+/** The one wording of a late answer's findings (#6471). */
+export function formatLateAnswerPart(args: {
+	serverId: string;
+	role: PendingAuxCoverageEntry["role"];
+	displayPath: string;
+	findings: readonly Diagnostic[];
+	suppressed: number;
+}): string {
+	const [population, window] =
+		args.role === "primary"
+			? ["primary", "touch verdict"]
+			: ["auxiliary", "grace window"];
+	const note =
+		args.suppressed > 0
+			? `; suppressed by disposition: ${args.suppressed} finding(s)`
+			: "";
+	const lines = args.findings.map(
+		(f) =>
+			`  ${args.displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`,
+	);
+	return `🕐 Late ${population} diagnostics (${args.serverId} answered after its ${window}${note}):\n${lines.join("\n")}`;
+}
+
+const LATE_GAP_DETAIL_CAP_PER_TURN = 20;
+
+/**
+ * The one record of a missing answer (#6471), written by turn end and settle:
+ * one detail row per session, server and file.
+ */
+export function recordLateAnswerGap(args: {
+	pair: Pick<PendingAuxCoverageEntry, "filePath" | "serverId" | "role">;
+	reason: string;
+	turnIndex: number;
+	sessionId: string;
+	/** #2356: the re-raise of a gap recorded at a notify-stall teardown. */
+	reRaised?: boolean;
+}): boolean {
+	const { pair, reason } = args;
+	const filePath = normalizeMapKey(pair.filePath);
+	return emitBounded(
+		"lsp_scanner_coverage_gap",
+		`${pair.serverId}:${args.sessionId}:${filePath}`,
+		{
+			filePath,
+			durationMs: 0,
+			metadata: {
+				source: pair.role === "primary" ? "late-primary" : "late-auxiliary",
+				serverIds: [pair.serverId],
+				reason,
+				...(args.reRaised && { reRaised: true }),
+			},
+		},
+		{
+			ledgerKind: "lsp-scanner-coverage-gap",
+			reason,
+			risingEdgePer: "identity",
+			capPerTurn: {
+				limit: LATE_GAP_DETAIL_CAP_PER_TURN,
+				turnIndex: args.turnIndex,
+			},
+		},
+	);
+}
+
+const TOLD_CELL = "late-answer-missing-told";
+
+const toldServers = (scope: SessionScope): Set<string> =>
+	scopeCell(scope, TOLD_CELL, () => new Set<string>()) as Set<string>;
+
+/** A reload or resume keeps the conversation, so the agent is not told twice. */
+export const lateAnswerToldStore = defineSessionStore<string[]>({
+	name: TOLD_CELL,
+	policy: {
+		startup: "none",
+		new: "none",
+		resume: "adopt",
+		fork: "none",
+		reload: "adopt",
+	},
+	snapshot: (scope) => [...toldServers(scope)],
+	restore: (scope, payload) => {
+		if (!Array.isArray(payload)) return { itemsIn: 0, itemsKept: 0 };
+		const told = toldServers(scope);
+		const before = told.size;
+		for (const serverId of payload)
+			if (typeof serverId === "string") told.add(serverId);
+		return { itemsIn: payload.length, itemsKept: told.size - before };
+	},
+	reason:
+		"the servers whose missing answer the session was already told about, so each is named once",
+});
+
+/**
+ * The line naming the servers this session has not yet been told about, or
+ * undefined. Claiming is telling: the caller delivers or queues what it gets.
+ */
+function claimMissingAnswerLine(
+	scope: SessionScope,
+	serverIds: readonly string[],
+): string | undefined {
+	const told = toldServers(scope);
+	const fresh = [...new Set(serverIds)].filter((id) => !told.has(id));
+	if (fresh.length === 0) return undefined;
+	for (const id of fresh) told.add(id);
+	return `No current answer from ${fresh.join(", ")}: diagnostics coverage of the latest edits is incomplete, not clean.`;
+}
+
+/** Carry the line on the next message the session gets; never a turn of its own. */
+export function queueMissingAnswerLine(
+	scope: SessionScope,
+	serverIds: readonly string[],
+): void {
+	const line = claimMissingAnswerLine(scope, serverIds);
+	if (line) queueAgentAdvisory(line, scope.capture());
 }
 
 /** Recovery shares the notify owner, deadline and failure record across both callers. */
@@ -507,6 +636,8 @@ export async function collectSettledLateAnswers(args: {
 	cacheManager: CacheManager;
 	/** The live lens-guard switch: a settle retirement resyncs only when on. */
 	lensGuardEnabled: boolean;
+	/** The settling session's scope; the coordinator's own when absent. */
+	scope?: SessionScope | undefined;
 	/** The live delivery switches; a toggle off during the wait stops probing and delivery, and records the interrupt once per session. */
 	isDeliveryEnabled?: () => boolean;
 }): Promise<string | undefined> {
@@ -531,6 +662,7 @@ export async function collectSettledLateAnswers(args: {
 		let deliveredPrimaryParts = 0;
 		let auxGaps = 0;
 		let primaryGaps = 0;
+		const gapServers: string[] = [];
 		const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
 		// #6369: the send time each pair's last read found on the client's
 		// sent-content record. None, and every primary, gets the settle wall.
@@ -575,24 +707,13 @@ export async function collectSettledLateAnswers(args: {
 									: "late-auxiliary-no-current-answer-at-settle-bound";
 				if (isPrimaryPair) primaryGaps += 1;
 				else auxGaps += 1;
-				emitBounded(
-					"lsp_scanner_coverage_gap",
-					`settle:${pair.serverId}:${args.sessionId}`,
-					{
-						filePath: pair.filePath,
-						durationMs: 0,
-						metadata: {
-							source: isPrimaryPair ? "late-primary" : "late-auxiliary",
-							serverIds: [pair.serverId],
-							reason,
-						},
-					},
-					{
-						ledgerKind: "lsp-scanner-coverage-gap",
-						reason,
-						risingEdgePer: "identity",
-					},
-				);
+				gapServers.push(pair.serverId);
+				recordLateAnswerGap({
+					pair,
+					reason,
+					turnIndex: args.runtime.turnIndex,
+					sessionId: args.sessionId,
+				});
 			}
 		};
 		const stoppedForDelivery = (
@@ -707,6 +828,7 @@ export async function collectSettledLateAnswers(args: {
 					entry,
 					cwd: args.cwd,
 					readContent,
+					final: readsAtWall,
 				});
 				if (verdict.kind === "gone" || verdict.kind === "demoted") {
 					unreachable.set(pair, verdict.kind);
@@ -815,21 +937,17 @@ export async function collectSettledLateAnswers(args: {
 					const displayPath = toDisplayPath(
 						toRunnerDisplayPath(args.cwd, pair.filePath),
 					);
-					const note =
-						answer.suppressed > 0
-							? `; suppressed by disposition: ${answer.suppressed} finding(s)`
-							: "";
-					if (isPrimaryPair) {
-						parts.push(
-							`🕐 Late primary diagnostics (${pair.serverId} answered after its touch verdict${note}):\n${answer.kept.map((f) => `  ${displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`).join("\n")}`,
-						);
-						deliveredPrimaryParts += 1;
-					} else {
-						parts.push(
-							`🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${note}):\n${answer.kept.map((f) => `  ${displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`).join("\n")}`,
-						);
-						auxParts += 1;
-					}
+					parts.push(
+						formatLateAnswerPart({
+							serverId: pair.serverId,
+							role: pair.role,
+							displayPath,
+							findings: answer.kept,
+							suppressed: answer.suppressed,
+						}),
+					);
+					if (isPrimaryPair) deliveredPrimaryParts += 1;
+					else auxParts += 1;
 				}
 			}
 			waiting = next;
@@ -896,14 +1014,14 @@ export async function collectSettledLateAnswers(args: {
 				primaryGaps,
 			},
 		});
-		if (parts.length === 0) return undefined;
-		let text = parts.join("\n\n");
-		if (unanswered.length > 0) {
-			const servers = [
-				...new Set(unanswered.map((pair) => pair.serverId)),
-			].join(", ");
-			text += `\n\nAuxiliary coverage remains incomplete: ${servers}. No current answer arrived before the final wait ended.`;
+		// #6471: nothing to say but "no answer" starts no model turn; that line
+		// rides the next message the session gets anyway.
+		const scope = args.scope ?? args.runtime.sessionScope;
+		if (parts.length === 0) {
+			queueMissingAnswerLine(scope, gapServers);
+			return undefined;
 		}
-		return text;
+		const missing = claimMissingAnswerLine(scope, gapServers);
+		return [...parts, ...(missing ? [missing] : [])].join("\n\n");
 	});
 }

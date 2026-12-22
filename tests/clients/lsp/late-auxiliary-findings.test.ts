@@ -529,11 +529,12 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 								"late-auxiliary-never-published-at-rearm-ceiling",
 					),
 				).toHaveLength(0);
+				// #6471: a primary dropped with nothing delivered leaves its gap.
 				expect(
 					getDegradationSummary().find(
 						(group) => group.kind === "lsp-scanner-coverage-gap",
-					),
-				).toBeUndefined();
+					)?.count,
+				).toBe(role === "primary" && !delivered ? 1 : undefined);
 			} finally {
 				if (previousTestMode === undefined)
 					delete process.env.PI_LENS_TEST_MODE;
