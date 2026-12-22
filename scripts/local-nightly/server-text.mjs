@@ -7,9 +7,8 @@
  * listener would start the stream before the client reads it, and change the
  * timing this run is meant to show.
  */
-import childProcess from "node:child_process";
+import { ChildProcess } from "node:child_process";
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -109,21 +108,20 @@ if (out) {
 			return emit.call(this, event, ...args);
 		};
 	};
-	const spawn = childProcess.spawn;
-	childProcess.spawn = (...args) => {
-		const child = spawn(...args);
-		const command = path.basename(child.spawnfile ?? String(args[0]));
-		watch(child.stderr, (chunk) =>
-			record(command, child.pid, { kind: "stderr", text: String(chunk) }),
+	const start = ChildProcess.prototype.spawn;
+	ChildProcess.prototype.spawn = function (options) {
+		const result = start.call(this, options);
+		const command = path.basename(this.spawnfile ?? options.file);
+		watch(this.stderr, (chunk) =>
+			record(command, this.pid, { kind: "stderr", text: String(chunk) }),
 		);
 		watch(
-			child.stdout,
+			this.stdout,
 			frameReader((message) => {
 				const said = textOfMessage(message);
-				if (said) record(command, child.pid, said);
+				if (said) record(command, this.pid, said);
 			}),
 		);
-		return child;
+		return result;
 	};
-	syncBuiltinESMExports();
 }
