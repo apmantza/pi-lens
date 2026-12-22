@@ -838,7 +838,10 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 						? settled
 						: client.waitForDiagnostics.mock.calls.length > 0,
 				Boolean,
-				{ yieldControl: () => new Promise((done) => setImmediate(done)) },
+				{
+					timeoutMs: 2_000,
+					yieldControl: () => new Promise((done) => setImmediate(done)),
+				},
 			);
 			const atZero = { settled, result };
 			push.resolve(undefined);
