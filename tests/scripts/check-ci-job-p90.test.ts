@@ -111,7 +111,8 @@ describe.skipIf(process.platform === "win32")(
 				"ci-job-p90: branch protection unreadable; measuring the fallback required list (CI gate)",
 			);
 			expect(result.stdout).toContain('job `latency` "Hot-path latency"');
-			expect(result.stdout).toContain(
+			// #6483: the macOS leg is no longer a gate producer.
+			expect(result.stdout).not.toContain(
 				'unmeasured gate producer "Install test (macos-latest)"',
 			);
 			expect(result.stdout).not.toContain(

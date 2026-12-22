@@ -188,9 +188,17 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 	});
 
 	it("names missing gate producers even when sibling jobs have samples (#5505)", () => {
-		const missing = report(fixture.runs, ["CI gate"]);
+		// #6483: the macOS leg left CI gate, so the unsampled producer these
+		// cases drive is the Windows leg, with its recorded rows removed.
+		const name = "Install test (windows-latest)";
+		const without = fixture.runs.map((entry) => ({
+			...entry,
+			jobs: entry.jobs.filter((job) => job.name !== name),
+		}));
+		const missing = report(without, ["CI gate"]);
 		expect(missing.measuredContexts).toEqual(["CI gate"]);
-		expect(missing.unmeasuredProducers).toContain(
+		expect(missing.unmeasuredProducers).toContain(name);
+		expect(missing.unmeasuredProducers).not.toContain(
 			"Install test (macos-latest)",
 		);
 		expect(missing.unmeasuredProducers).toContain("Unit tests (shard 5/5)");
@@ -202,10 +210,9 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 		);
 		expect(report().unmeasuredProducers).toEqual([]);
 
-		const [run] = fixture.runs;
+		const [run] = without;
 		const started_at = run.created_at;
-		const name = "Install test (macos-latest)";
-		const withMac = (completed_at: string, conclusion?: string) =>
+		const withLeg = (completed_at: string, conclusion?: string) =>
 			report(
 				[
 					{
@@ -215,10 +222,10 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 				],
 				["CI gate"],
 			).unmeasuredProducers;
-		expect(withMac(started_at)).toContain(name);
+		expect(withLeg(started_at)).toContain(name);
 		const finished = new Date(Date.parse(started_at) + 60_000).toISOString();
-		expect(withMac(finished, "skipped")).toContain(name);
-		expect(withMac(finished, "success")).not.toContain(name);
+		expect(withLeg(finished, "skipped")).toContain(name);
+		expect(withLeg(finished, "success")).not.toContain(name);
 
 		const gateOnly = report(
 			[
