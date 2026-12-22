@@ -5664,9 +5664,16 @@ export async function runLspBudgets({
 			// Fixture-local counters: one document and the clients acquired by its
 			// bounded touch sequence. These are wire ordinals, not evidence ids.
 			const wireOrdinals = new Map();
+			// #6469: an agent's edit reaches the disk before pi-lens sends it. A
+			// buffer the file does not hold gets a drift resync with didSave, and
+			// gleam then reads the older file and publishes nothing.
+			const editTouch = (file, content, options) => {
+				fs.writeFileSync(file, content);
+				return lsp.touchFile(file, content, options);
+			};
 			const touch = async (file, content, options) => {
 				if (!TOUCH_TRACE_LANGS.has(fx.lang))
-					return lsp.touchFile(file, content, options);
+					return editTouch(file, content, options);
 				const collectionStarted = Date.now();
 				const source = `smoke-lsp-budgets:${fx.lang}:${++touchNumber}`;
 				const subject = {
@@ -5722,7 +5729,7 @@ export async function runLspBudgets({
 				};
 				let result;
 				try {
-					result = await lsp.touchFile(file, content, { ...options, source });
+					result = await editTouch(file, content, { ...options, source });
 				} finally {
 					onWire = undefined;
 					const collectionStarted = Date.now();
@@ -6263,7 +6270,7 @@ export async function runLspBudgets({
 					let touched;
 					let error = null;
 					try {
-						touched = await lsp.touchFile(absFile, content, prodOptions);
+						touched = await editTouch(absFile, content, prodOptions);
 					} catch (err) {
 						error = err;
 					}
