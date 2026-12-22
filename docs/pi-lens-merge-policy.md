@@ -129,7 +129,9 @@ fence at 20 lines (#5003).
    Alternative, once the verdict is in: arm GitHub auto-merge
    (`gh pr merge <N> --auto --merge`) and let it land the PR when the required
    checks are green on the current head. Steps 1 through 4 are unchanged: arm
-   it only after the review verdict and with the pushed SHA verified.
+   it only after the review verdict and with the pushed SHA verified. GitHub
+   auto-merge does not veto a macOS install failure, because that leg is not a
+   required check (#6483).
 6. **After each merge.** Master moved: check other open PRs for BEHIND/DIRTY,
    check in-flight agents for file overlap with the merged diff and nudge
    affected ones to merge origin/master before their next push.

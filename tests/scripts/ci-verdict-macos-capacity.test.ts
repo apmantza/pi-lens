@@ -44,7 +44,7 @@ interface Leg {
 	check_run: CheckRun;
 	job: Job;
 	annotations: unknown[];
-	attempt_1_jobs?: { jobs: Job[] };
+	attempt_1_jobs?: unknown;
 }
 const load = (name: string): Leg =>
 	JSON.parse(readFileSync(join(DIR, `${name}.json`), "utf8"));
@@ -85,7 +85,11 @@ interface World {
 	others?: unknown[];
 	required?: string[];
 	workflowRuns?: unknown[];
-	throws?: "job" | "annotations" | "attempt";
+	throws?: "job" | "annotations" | "history";
+	/** Other runs and attempts of the leg on the same head. */
+	history?: { check_run: CheckRun; job: Job }[];
+	/** The head's check-run list, as GitHub cuts or garbles it. */
+	listed?: (runs: CheckRun[]) => unknown;
 	/** Replaces the macOS check-run/job after the first poll. */
 	later?: Leg;
 	calls?: string[];
@@ -102,6 +106,7 @@ async function verdict(world: World, argv = ["7"]) {
 		...(world.others ?? []),
 		current().check_run,
 	];
+	const history = () => world.history ?? [];
 	const ghExec = (args: string[]) => {
 		calls.push(args.join(" "));
 		if (args[0] === "repo") return "apmantza/pi-lens";
@@ -121,6 +126,18 @@ async function verdict(world: World, argv = ["7"]) {
 			return JSON.stringify({
 				required_status_checks: { contexts: world.required ?? ["CI gate"] },
 			});
+		if (endpoint.includes("check_name=")) {
+			if (world.throws === "history") throw new Error("HTTP 502");
+			expect(endpoint).toContain(`/commits/${head}/check-runs?`);
+			expect(endpoint).toContain("filter=all");
+			const runs = [
+				current().check_run,
+				...history().map((leg) => leg.check_run),
+			];
+			return JSON.stringify(
+				world.listed?.(runs) ?? { total_count: runs.length, check_runs: runs },
+			);
+		}
 		if (
 			endpoint.includes("/check-runs?") ||
 			/\/commits\/\w+\/check-runs/.test(endpoint)
@@ -136,11 +153,9 @@ async function verdict(world: World, argv = ["7"]) {
 		}
 		if (/\/actions\/jobs\/\d+$/.test(endpoint)) {
 			if (world.throws === "job") throw new Error("HTTP 502");
-			return JSON.stringify(current().job);
-		}
-		if (/\/actions\/runs\/\d+\/attempts\/1\/jobs/.test(endpoint)) {
-			if (world.throws === "attempt") throw new Error("HTTP 502");
-			return JSON.stringify(current().attempt_1_jobs);
+			const id = Number(endpoint.split("/").at(-1));
+			const prior = history().find((leg) => leg.check_run.id === id);
+			return JSON.stringify(prior?.job ?? current().job);
 		}
 		throw new Error(`unmocked gh call: ${args.join(" ")}`);
 	};
@@ -179,22 +194,171 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 		);
 	});
 
-	it.each(["failure", "timed_out"])(
-		"reds a %s on a real runner",
-		async (conclusion) => {
-			const leg = noRunner();
-			leg.check_run.conclusion = conclusion;
-			Object.assign(leg.job, {
-				conclusion,
-				runner_id: 1000448936,
-				runner_name: "GitHub Actions 1000448936",
-				steps: [{ name: "Set up job" }],
+	const onRunner = (conclusion: string) => {
+		const leg = noRunner();
+		leg.check_run.conclusion = conclusion;
+		Object.assign(leg.job, {
+			conclusion,
+			runner_id: 1000448936,
+			runner_name: "GitHub Actions 1000448936",
+			steps: [{ name: "Set up job" }],
+		});
+		return leg;
+	};
+
+	it("reds a failure on a real runner", async () => {
+		const result = await verdict({ leg: onRunner("failure") });
+		expect(result.code).toBe(EXIT_FAILURE);
+		expect(untested(result.lines)).toEqual([]);
+	});
+
+	// A job that hits timeout-minutes concludes `cancelled`, not `timed_out`.
+	it("holds a job timeout on a runner as pending", async () => {
+		const leg = onRunner("cancelled");
+		leg.annotations = [
+			{
+				annotation_level: "failure",
+				message: "The job has exceeded the maximum execution time of 15m0s",
+			},
+		];
+		const result = await verdict({ leg });
+		expect(result.code).toBe(EXIT_PENDING);
+		expect(untested(result.lines)).toEqual([]);
+	});
+
+	// Another run or attempt on the same head (close/reopen, dispatch, rerun),
+	// started at `at`; the head row is the newest one.
+	const other = (state: string, at: string, id = 5) => {
+		const leg = onRunner("failure");
+		const unstarted = state === "no runner";
+		const running = ["queued", "in_progress", "waiting"].includes(state);
+		const status = running ? state : "completed";
+		const conclusion = running
+			? null
+			: unstarted || state === "cancelled while running"
+				? "cancelled"
+				: state === "runner lost"
+					? "failure"
+					: state;
+		Object.assign(leg.check_run, {
+			id,
+			status,
+			conclusion,
+			started_at: at,
+			check_suite: { id: 1000 + id },
+		});
+		Object.assign(leg.job, { id, status, conclusion });
+		if (unstarted)
+			Object.assign(leg.job, { runner_id: 0, runner_name: "", steps: [] });
+		return leg;
+	};
+	const BEFORE = "2000-01-01T00:00:00Z";
+	const BEFORE_THAT = "1999-01-01T00:00:00Z";
+	const UNTESTED = [
+		["queued", queued],
+		["not acquired", noRunner],
+	] as const;
+
+	it.each([
+		"failure",
+		"timed_out",
+		"cancelled while running",
+		"runner lost",
+		"in_progress",
+		"action_required",
+		"waiting",
+	])("holds an untested leg beside an earlier run: %s", async (state) => {
+		for (const [, make] of UNTESTED) {
+			const result = await verdict({
+				leg: make(),
+				history: [other(state, BEFORE)],
 			});
-			const result = await verdict({ leg });
-			expect(result.code).toBe(EXIT_FAILURE);
+			expect(result.code).toBe(EXIT_PENDING);
 			expect(untested(result.lines)).toEqual([]);
+		}
+	});
+
+	it.each(["success", "queued", "no runner"])(
+		"passes an untested leg beside an earlier run: %s",
+		async (state) => {
+			for (const [, make] of UNTESTED) {
+				const result = await verdict({
+					leg: make(),
+					history: [other(state, BEFORE)],
+				});
+				expect(result.code).toBe(EXIT_SUCCESS);
+				expect(untested(result.lines)).toHaveLength(1);
+			}
 		},
 	);
+
+	it.each([
+		["a newer pass answers an older red", "success", EXIT_SUCCESS],
+		["a newer queued run does not answer an older red", "queued", EXIT_PENDING],
+		["a newer no-runner run does not either", "no runner", EXIT_PENDING],
+	])("%s", async (_l, state, code) => {
+		const result = await verdict({
+			leg: queued(),
+			history: [other("failure", BEFORE_THAT, 5), other(state, BEFORE, 6)],
+		});
+		expect(result.code).toBe(code);
+	});
+
+	it("holds a red that shares its start time with a pass", async () => {
+		const result = await verdict({
+			leg: queued(),
+			history: [other("success", BEFORE, 5), other("failure", BEFORE, 6)],
+		});
+		expect(result.code).toBe(EXIT_PENDING);
+	});
+
+	it.each([
+		[
+			"is cut off",
+			(runs: CheckRun[]) => ({
+				total_count: runs.length + 1,
+				check_runs: runs,
+			}),
+		],
+		["lacks the judged row", () => ({ total_count: 0, check_runs: [] })],
+	])("is pending when the head's check-run list %s", async (_l, listed) => {
+		const result = await verdict({ leg: queued(), listed });
+		expect(result.code).toBe(EXIT_PENDING);
+		expect(untested(result.lines)).toEqual([]);
+	});
+
+	const NO_CHECK = "Untested on macOS (no check ran)";
+
+	it.each([
+		["ran", "success", 1],
+		["was skipped", "skipped", 0],
+	])(
+		"with no macOS check-run, says so only when another install leg %s",
+		async (_l, conclusion, count) => {
+			const leg = noRunner();
+			leg.check_run.name = "Install test (windows-latest)";
+			leg.check_run.conclusion = conclusion;
+			const result = await verdict({ leg });
+			expect(result.code).toBe(EXIT_SUCCESS);
+			expect(result.lines.filter((l) => l === NO_CHECK)).toHaveLength(count);
+		},
+	);
+
+	it("does not say no check ran when the macOS leg has a check-run", async () => {
+		const result = await verdict({
+			leg: queued(),
+			others: [row("Install test (ubuntu-latest)", "success", 2)],
+		});
+		expect(result.lines).not.toContain(NO_CHECK);
+	});
+
+	it("says nothing about macOS when no install leg is on the head", async () => {
+		const leg = noRunner();
+		leg.check_run.name = "Lint";
+		leg.check_run.conclusion = "success";
+		const result = await verdict({ leg });
+		expect(result.lines.filter((l) => l.startsWith("Untested"))).toEqual([]);
+	});
 
 	it("is pending while the leg runs, without reading its job", async () => {
 		const result = await verdict({ leg: running() });
@@ -208,7 +372,7 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 		["the queued job", queued, "job"],
 		["the no-runner job", noRunner, "job"],
 		["the no-runner annotations", noRunner, "annotations"],
-		["the earlier attempt", rerunQueued, "attempt"],
+		["the head's check-runs", queued, "history"],
 	] as const)("is pending when %s cannot be read", async (_l, make, throws) => {
 		const result = await verdict({ leg: make(), throws });
 		expect(result.code).toBe(EXIT_PENDING);
@@ -226,43 +390,12 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 			"is another job",
 			(l: Leg) => (l.job.name = "Install test (ubuntu-latest)"),
 		],
-		["has no attempt number", (l: Leg) => (l.job.run_attempt = 0)],
 	])("is pending for a queued row whose job %s", async (_l, edit) => {
 		const leg = queued();
 		edit(leg);
 		const result = await verdict({ leg });
 		expect(result.code).toBe(EXIT_PENDING);
 		expect(untested(result.lines)).toEqual([]);
-	});
-
-	// A real macOS red, re-run and waiting for a runner, is still a red that
-	// was not answered.
-	it.each(["failure", "timed_out"])(
-		"is pending for a queued rerun of a %s",
-		async (conclusion) => {
-			const leg = rerunQueued();
-			const prior = leg.attempt_1_jobs?.jobs.find((j) => j.name === MACOS);
-			Object.assign(prior as Job, {
-				conclusion,
-				runner_id: 5,
-				steps: [{ name: "Set up job" }],
-			});
-			// Other legs' greens listed first must not answer for this one.
-			leg.attempt_1_jobs?.jobs.sort(
-				(a, b) => Number(a.name === MACOS) - Number(b.name === MACOS),
-			);
-			expect(leg.attempt_1_jobs?.jobs[0]?.conclusion).toBe("success");
-			const result = await verdict({ leg });
-			expect(result.code).toBe(EXIT_PENDING);
-			expect(untested(result.lines)).toEqual([]);
-		},
-	);
-
-	it("passes a queued rerun of a leg that had passed", async () => {
-		const leg = rerunQueued();
-		const prior = leg.attempt_1_jobs?.jobs.find((j) => j.name === MACOS);
-		Object.assign(prior as Job, { conclusion: "success", runner_id: 5 });
-		expect((await verdict({ leg })).code).toBe(EXIT_SUCCESS);
 	});
 
 	it("says unreadable evidence once across the polls of a --wait", async () => {
@@ -277,12 +410,6 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 		expect(
 			result.errors.filter((line) => line.startsWith("untested-leg")),
 		).toHaveLength(1);
-	});
-
-	it("is pending when the earlier attempt does not list the leg", async () => {
-		const leg = rerunQueued();
-		(leg.attempt_1_jobs as { jobs: Job[] }).jobs = [];
-		expect((await verdict({ leg })).code).toBe(EXIT_PENDING);
 	});
 
 	it("is pending for a no-runner annotation on a job holding a runner id", async () => {

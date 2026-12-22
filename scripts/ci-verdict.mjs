@@ -232,6 +232,7 @@ import { parseVitestSummary } from "./lib/vitest-summary.mjs";
 import {
 	BRANCH_PROTECTION_CONTEXTS as REQUIRED_CHECKS,
 	CAPACITY_LEGS,
+	INSTALL_MATRIX_SIBLINGS,
 	isAdvisoryCheck,
 	isBlockingConclusion,
 	isGatingCheckName,
@@ -1189,35 +1190,54 @@ function waitingForRunner(job) {
 }
 
 /**
- * Whether no earlier attempt of this job ended in a red a runner produced.
- * A re-run waiting for a runner does not answer the failure it re-runs, so
- * such a row keeps holding. Walks back to the last attempt a runner finished:
- * a success clears it, a no-runner cancel looks one further, anything else
- * (and a job the attempt does not list) is not cleared.
+ * Whether no run or attempt on this head left a red a runner produced that no
+ * newer one has passed. `filter=all` lists every check-run of the name, from
+ * every ci.yml run and attempt. Newest first: a success clears the head, a
+ * queued or never-started one answers nothing, and anything else (a failure, a
+ * timeout, a runner's cancel, a running job, an unknown form) holds. So does a
+ * list that is cut off or does not hold the row being judged.
  */
-function noEarlierRed(repository, job, ghExec, timeoutMs) {
-	if (!(Number.isInteger(job.run_attempt) && job.run_attempt >= 1))
+function noUnansweredRed(repository, job, ghExec, timeoutMs) {
+	const listed = JSON.parse(
+		ghExec(
+			[
+				"api",
+				`repos/${repository}/commits/${job.head_sha}/check-runs?check_name=${encodeURIComponent(job.name)}&filter=all&per_page=100`,
+			],
+			{ timeoutMs },
+		),
+	);
+	if (
+		listed.total_count > listed.check_runs.length ||
+		!listed.check_runs.some((run) => run.id === job.id)
+	)
 		return false;
-	for (let attempt = job.run_attempt - 1; attempt >= 1; attempt -= 1) {
-		const listed = JSON.parse(
-			ghExec(
-				[
-					"api",
-					`repos/${repository}/actions/runs/${job.run_id}/attempts/${attempt}/jobs?per_page=100`,
-				],
-				{ timeoutMs },
-			),
+	// Equal start times read the non-success first, so a tie never clears.
+	const newestFirst = [...listed.check_runs].sort(
+		(a, b) =>
+			Date.parse(b.started_at) - Date.parse(a.started_at) ||
+			Number(a.conclusion === "success") - Number(b.conclusion === "success"),
+	);
+	for (const run of newestFirst) {
+		if (run.status === "queued") continue;
+		if (run.status !== "completed") return false;
+		if (run.conclusion === "success") return true;
+		if (run.conclusion !== "cancelled") return false;
+		const prior = JSON.parse(
+			ghExec(["api", `repos/${repository}/actions/jobs/${run.id}`], {
+				timeoutMs,
+			}),
 		);
-		const prior = listed.jobs.find((candidate) => candidate.name === job.name);
-		if (prior?.conclusion === "success") return true;
-		if (!prior || !neverStarted(prior)) return false;
+		if (!neverStarted(prior)) return false;
 	}
 	return true;
 }
 
 /**
  * Reads one capacity-leg row (queued, or completed cancelled). `untested` is
- * "queued" or "no-runner" when no runner has tested it, else null. A read that
+ * "queued" or "no-runner" when no runner has tested it and no red on this head
+ * is unanswered (`noUnansweredRed`, so every caller inherits the rule), else
+ * null. A read that
  * throws is null with a `note`: unreadable evidence never passes.
  */
 export function readUntestedLeg(
@@ -1241,7 +1261,7 @@ export function readUntestedLeg(
 		const admitted =
 			job.name === row.name &&
 			(why === "no-runner" ? job.runner_id === 0 : waitingForRunner(job)) &&
-			noEarlierRed(repository, job, ghExec, timeoutMs);
+			noUnansweredRed(repository, job, ghExec, timeoutMs);
 		return { untested: admitted ? why : null, note: null };
 	} catch (error) {
 		return { untested: null, note: firstLine(error) };
@@ -1250,9 +1270,21 @@ export function readUntestedLeg(
 
 /** The one line per untested leg, read by the land tooling. */
 export function formatUntestedLines(rows) {
-	return rows
-		.filter((row) => row.untested)
-		.map((row) => `Untested on macOS: ${row.name} (${row.untested})`);
+	const present = rows.filter((row) => row.present);
+	// The install matrix ran on this head but no macOS check-run exists: nothing
+	// else would say so, now that CI gate does not wait for the leg.
+	const missing =
+		present.some(
+			(row) =>
+				INSTALL_MATRIX_SIBLINGS.has(row.name) && row.conclusion !== "skipped",
+		) &&
+		[...CAPACITY_LEGS].some((name) => !present.some((r) => r.name === name));
+	return [
+		...rows
+			.filter((row) => row.untested)
+			.map((row) => `Untested on macOS: ${row.name} (${row.untested})`),
+		...(missing ? ["Untested on macOS (no check ran)"] : []),
+	];
 }
 
 // ---------------------------------------------------------------------------

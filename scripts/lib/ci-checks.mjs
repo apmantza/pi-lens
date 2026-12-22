@@ -139,6 +139,13 @@ export function isBlockingConclusion(conclusion) {
 // check names, never a pattern: a new name holds until it is listed here.
 export const CAPACITY_LEGS = new Set(["Install test (macos-latest)"]);
 
+// The legs that run beside a capacity leg: when one of them ran and the
+// capacity leg has no check-run at all, the head went untested on it.
+export const INSTALL_MATRIX_SIBLINGS = new Set([
+	"Install test (ubuntu-latest)",
+	"Install test (windows-latest)",
+]);
+
 // #2618 fix-round-2, F2: `CANCELLED` sits in `BLOCKING_CONCLUSIONS` above
 // because a check a HUMAN cancelled genuinely is not passing -- but
 // Event-scoped `cancel-in-progress` cancels the PREVIOUS in-flight run of a

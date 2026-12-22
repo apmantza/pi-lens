@@ -39,14 +39,19 @@ Windows `Install test` legs, not `Install test (macos-latest)`. That leg is the
 job `install-test-macos` in `ci.yml`, with the same check name and the same
 steps (a YAML anchor), on the same pull requests and on master, where its
 failure still reds the run. `scripts/ci-verdict.mjs` judges it
-(`CAPACITY_LEGS`). A leg that failed or timed out on a runner is gating red,
-and a running one is pending. A queued leg, or one GitHub cancelled because no
-runner took it, does not hold: the verdict is whatever the other checks give,
-with the line `Untested on macOS: Install test (macos-latest)
-(queued|no-runner)`. Do not rerun it or admin-merge for it. A queued rerun of a
-leg that failed on a runner, and evidence that cannot be read, stay pending.
-The REST fallback reads no job evidence, so it stays pending too. Branch
-protection and auto-merge do not wait for this leg: only ci-verdict does.
+(`CAPACITY_LEGS`). A leg that failed on a runner is gating red, and a running
+one is pending. A job that hits `timeout-minutes`, or is cancelled, on a runner
+concludes `cancelled` and holds as pending. A queued leg, or one GitHub
+cancelled because no runner took it, does not hold: the verdict is whatever the
+other checks give, with the line `Untested on macOS: Install test
+(macos-latest) (queued|no-runner)`. A red on a runner in any run or attempt on
+the head holds it, unless a newer run or attempt on the same head passed; a
+queued or no-runner one never answers a red. When another install leg ran and
+the head has no macOS check-run, ci-verdict prints `Untested on macOS (no check
+ran)`. Do not rerun or admin-merge for an untested leg. Evidence that cannot be
+read stays pending. The REST fallback reads no job evidence, so it stays pending
+too. Branch protection and auto-merge do not wait for this leg: only ci-verdict
+does.
 
 `Strict install (cold npm cache) (fast-fail)` is
 a job in `strict-install.yml` (#5002), its own workflow with no `pull_request`

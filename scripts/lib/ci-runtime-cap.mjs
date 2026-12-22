@@ -100,8 +100,7 @@ function jobPattern(name, matrix, escapeRegExp) {
 	if (
 		!name.includes("strategy.job-total") &&
 		Array.isArray(values) &&
-		declared.length === values.length &&
-		declared.length > 0
+		declared.length === values.length
 	)
 		return new RegExp(`^(?:${declared.map(escapeRegExp).join("|")})$`);
 	return checkNamePattern(name, escapeRegExp);
