@@ -76,11 +76,10 @@ export function judgeInstallJobs(jobs, readUntested) {
  * stands in for `detailsUrl`. A tree without it answers null, which blocks.
  */
 // `Reflect.get`: a named import of a missing export does not load.
-const readFromCiVerdict = (repository) => (job) =>
-	Reflect.get(ciVerdict, "readUntestedLeg")?.(repository, {
-		...job,
-		detailsUrl: job.html_url,
-	})?.untested ?? null;
+export const readFromCiVerdict =
+	(repository, read = Reflect.get(ciVerdict, "readUntestedLeg")) =>
+	(job) =>
+		read?.(repository, { ...job, detailsUrl: job.html_url })?.untested ?? null;
 
 export async function runGate({
 	repository,

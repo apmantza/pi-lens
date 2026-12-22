@@ -25,6 +25,7 @@ import {
 import {
 	GATE_DEADLINE_MS,
 	judgeInstallJobs,
+	readFromCiVerdict,
 	runGate,
 } from "../../scripts/release-install-gate.mjs";
 
@@ -257,6 +258,22 @@ describe("runGate (#6481)", () => {
 		const result = await gate(gh);
 		expect(result.code).toBe(1);
 		expect(result.out).toContain("BLOCK unreadable");
+	});
+});
+
+describe("readFromCiVerdict (#6481)", () => {
+	// Recurrence: an Actions job carries `html_url`, and the shared rule reads a
+	// check-run's `detailsUrl`, so every cancelled macOS cell would block.
+	it("hands the shared rule the job's URL as detailsUrl", () => {
+		const read = readFromCiVerdict("o/r", (_repository, row) => ({
+			untested: row.detailsUrl === "u/job/7" ? "no-runner" : null,
+		}));
+		expect(read({ id: 7, html_url: "u/job/7" })).toBe("no-runner");
+		expect(read({ id: 7 })).toBeNull();
+	});
+
+	it("answers null on a tree without the shared rule", () => {
+		expect(readFromCiVerdict("o/r", undefined)({ id: 7 })).toBeNull();
 	});
 });
 

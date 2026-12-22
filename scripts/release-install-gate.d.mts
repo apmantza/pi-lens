@@ -22,3 +22,10 @@ export function runGate(options: {
 	now?: () => number;
 	log?: (line: string) => void;
 }): Promise<number>;
+export function readFromCiVerdict(
+	repository: string,
+	read?: (
+		repository: string,
+		row: Record<string, unknown>,
+	) => { untested: string | null },
+): (job: Record<string, unknown>) => string | null;
