@@ -360,7 +360,11 @@ describe("settle releases an unreachable pair on every exit (#6471)", () => {
 // Turn end and the absorb write on an answer they can act on. The absorb only
 // peeks, so it also records nothing that turn end will record again.
 describe("an answer a reader cannot act on writes nothing (#6471)", () => {
-	async function absorb(args: Fixture, entry: object, reader = "commit gate") {
+	async function absorb(
+		args: Fixture,
+		entry: Record<string, unknown>,
+		reader = "commit gate",
+	) {
 		const probed = vi.fn(async () => new Map([[SERVER, entry]]));
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: probed,
