@@ -7392,6 +7392,81 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		});
 	});
 
+	// Recurrence: a probe sent at the declaration keyword (range.start) reads
+	// the server's rename refusal for the keyword as the symbol's (#6247).
+	it("probePosition takes a DocumentSymbol selectionRange, not its range", () => {
+		const text = "function greet() {}\n";
+		const symbol = {
+			name: "greet",
+			kind: 12,
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 19 },
+			},
+			selectionRange: {
+				start: { line: 0, character: 9 },
+				end: { line: 0, character: 14 },
+			},
+		};
+		expect(probePosition(text, [symbol])).toEqual({
+			line: 0,
+			character: 9,
+			resolved: true,
+		});
+	});
+
+	// Recurrence: a SymbolInformation name search that lands inside another
+	// identifier or a string probes a position that is not the symbol (#6247).
+	it.each([
+		["a suffix of another identifier", "let myfoo = 1, foo = 2;\n"],
+		["inside a string", 'log("foo"); let foo = 2;\n'],
+	])("probePosition skips a SymbolInformation name that is %s", (_, text) => {
+		const info = {
+			name: "foo",
+			kind: 13,
+			location: {
+				uri: "file:///workspace/a.js",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: text.length - 1 },
+				},
+			},
+		};
+		expect(probePosition(text, [info])).toEqual({
+			line: 0,
+			character: text.lastIndexOf("foo"),
+			resolved: true,
+		});
+	});
+
+	// Recurrence: a server-supplied end.line far past the document drove one
+	// loop turn per claimed line (3.6 s at 2^31-1).
+	it("probePosition does not walk past the document for a huge end.line", () => {
+		let endLineReads = 0;
+		const info = (line: number) => ({
+			name: "absent",
+			kind: 13,
+			location: {
+				uri: "file:///workspace/a.js",
+				range: {
+					start: { line: 0, character: 0 },
+					end: {
+						get line() {
+							endLineReads += 1;
+							return line;
+						},
+						character: 3,
+					},
+				},
+			},
+		});
+		const text = "let a = 1;\n";
+		const inBounds = probePosition(text, [info(1)]);
+		endLineReads = 0;
+		expect(probePosition(text, [info(10_000)])).toEqual(inBounds);
+		expect(endLineReads).toBeLessThan(20);
+	});
+
 	it("probePosition records resolved from the real bash-ls and yaml-ls documentSymbol answers", () => {
 		const bashText = '#!/bin/bash\necho "hello"\n';
 		expect(probePosition(bashText, [])).toMatchObject({
@@ -11802,7 +11877,11 @@ describe("an installed version in the night count (#6247)", () => {
 		const today = structuredClone(old!.servers!);
 		today.typescript.serverVersion = installed("5.3.0");
 		today["ast-grep"].serverVersion = installed("0.45.0");
-		expect(carryNights(today, old)).toBe("compared");
+		// The fixture is schema 22; this case is about the version stamp, so read
+		// it at the current schema (a schema mismatch compares nothing).
+		expect(carryNights(today, { ...old, schema: MATRIX_SCHEMA })).toBe(
+			"compared",
+		);
 		for (const id of ["typescript", "ast-grep", "yaml"]) {
 			expect(today[id].rows.PUBLISH_VERSION, id).toMatchObject({
 				reproduced: true,

@@ -5935,7 +5935,8 @@ function namePositionInRange(text, range, name) {
 	if (typeof name !== "string" || name.length === 0 || !isRange(range))
 		return undefined;
 	const lines = String(text ?? "").split("\n");
-	for (let line = range.start.line; line <= range.end.line; line += 1) {
+	const lastLine = Math.min(range.end.line, lines.length - 1);
+	for (let line = range.start.line; line <= lastLine; line += 1) {
 		const lineText = lines[line];
 		if (typeof lineText !== "string") continue;
 		const from = line === range.start.line ? range.start.character : 0;
