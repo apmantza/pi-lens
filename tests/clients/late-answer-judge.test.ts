@@ -29,6 +29,7 @@ import {
 	hasPendingAuxiliaryCoverage,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
+	MAX_LATE_AUX_REARMS,
 	peekPendingLatePrimaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
@@ -300,6 +301,185 @@ describe("turn end keeps the pair while the check may add findings (#6471)", () 
 	);
 });
 
+// Recurrence (#6489 F1): settle told a running check's first warnings, marked the
+// pair delivered, and the warnings the same check published next were dropped.
+describe("each reader tells what the pair has not told yet (#6471)", () => {
+	const warn = (code: string) => ({ ...diag(code), severity: 2 as const });
+	const [W1, W2, E1] = [warn("W1"), warn("W2"), diag("E1")];
+	interface Step {
+		reader: "settle" | "turn end" | "commit gate";
+		diags: unknown[];
+		/** The check still runs, so more may follow. */
+		running?: boolean;
+		/** No publication since the last step. */
+		silent?: boolean;
+		/** What a running check publishes, finished, inside this read's wait. */
+		lands?: unknown[];
+		told: string[];
+	}
+	const partial: Step = {
+		reader: "settle",
+		diags: [W1],
+		running: true,
+		told: ["W1"],
+	};
+	const SEQUENCES: Record<string, Step[]> = {
+		"settle tells a part, turn end the rest": [
+			partial,
+			{ reader: "turn end", diags: [W1, W2], told: ["W2"] },
+		],
+		"settle tells a part, the next settle the rest": [
+			partial,
+			{ reader: "settle", diags: [W1, W2], told: ["W2"] },
+		],
+		"settle tells each part of a check that never ends": [
+			partial,
+			{ reader: "settle", diags: [W1, W2], running: true, told: ["W2"] },
+			{ reader: "turn end", diags: [W2, W1], told: [] },
+		],
+		"settle waits for the rest of a running check": [
+			partial,
+			{
+				reader: "settle",
+				diags: [W1],
+				running: true,
+				silent: true,
+				lands: [W1, W2],
+				told: ["W2"],
+			},
+		],
+		"a republish of the same part is told once": [
+			partial,
+			{ reader: "turn end", diags: [W1], told: [] },
+		],
+		"a clean end of the check tells nothing": [
+			partial,
+			{ reader: "turn end", diags: [], told: [] },
+		],
+		"turn end waits out a running check settle told a part of": [
+			partial,
+			{ reader: "turn end", diags: [W1, W2], running: true, told: [] },
+			{ reader: "turn end", diags: [W1, W2], silent: true, told: ["W2"] },
+		],
+		"settle tells what a finished answer lacked": [
+			{ reader: "settle", diags: [W1], told: ["W1"] },
+			{ reader: "settle", diags: [W1, W2], told: ["W2"] },
+		],
+		"turn end tells a warning that joins a told blocker": [
+			{ reader: "turn end", diags: [E1, W1], told: ["W1"] },
+			{ reader: "turn end", diags: [E1, W1, W2], told: ["W2"] },
+			{ reader: "turn end", diags: [E1, W1, W2], told: [] },
+		],
+		"the commit gate's peek tells nothing and marks nothing": [
+			{ reader: "commit gate", diags: [W1], running: true, told: [] },
+			{ reader: "turn end", diags: [W1, W2], told: ["W1", "W2"] },
+		],
+	};
+
+	it.each(Object.entries(SEQUENCES))(
+		"%s",
+		async (_name, steps) => {
+			const args = fixture();
+			let entry: Record<string, unknown> = {};
+			let landing: (() => void) | undefined;
+			await installLspServiceDouble({
+				readCachedDiagnosticsForServers: async () => {
+					const read = entry;
+					landing?.();
+					landing = undefined;
+					return new Map([[SERVER, read]]);
+				},
+			});
+			getLSPService();
+			const mark = Date.now() - 2000;
+			markPendingLatePrimaryCoverage(
+				args.file,
+				[SERVER],
+				mark,
+				undefined,
+				args.sessionId,
+			);
+			let publishedAt = mark;
+			const told: string[][] = [];
+			for (const step of steps) {
+				if (!step.silent) publishedAt += 10;
+				entry = {
+					diags: step.diags,
+					publishedAt,
+					progressActive: step.running === true,
+				};
+				const lands = step.lands;
+				if (lands)
+					landing = () => {
+						publishedAt += 10;
+						entry = { diags: lands, publishedAt };
+					};
+				args.runtime.beginTurn();
+				args.cacheManager.writeCache(
+					"turn-end-findings",
+					{ content: "" },
+					args.cwd,
+				);
+				const result = await READERS[step.reader]!(args);
+				const message =
+					step.reader === "settle"
+						? String(result ?? "")
+						: (args.cacheManager.readCache<{ content?: string }>(
+								"turn-end-findings",
+								args.cwd,
+							)?.data?.content ?? "");
+				told.push(
+					["W1", "W2"].filter((code) =>
+						message.includes(["rustc:", code, "]"].join("")),
+					),
+				);
+			}
+			expect(told).toEqual(steps.map((step) => step.told));
+			expect(await settleGapReasons(args.file)).toEqual([]);
+		},
+		20_000,
+	);
+
+	// Recurrence: a check that outlives the re-arm ceiling dropped the findings
+	// it had published, with a gap record in their place.
+	it("turn end tells a running check's findings when it can keep the pair no longer", async () => {
+		const args = fixture();
+		const mark = Date.now() - 2000;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						SERVER,
+						{ diags: [W1], publishedAt: mark + 1, progressActive: true },
+					],
+				]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			[SERVER],
+			mark,
+			undefined,
+			args.sessionId,
+		);
+		const contents: string[] = [];
+		for (let turn = 0; turn <= MAX_LATE_AUX_REARMS; turn += 1) {
+			args.runtime.beginTurn();
+			await turnEnd(args);
+			contents.push(
+				args.cacheManager.readCache<{ content?: string }>(
+					"turn-end-findings",
+					args.cwd,
+				)?.data?.content ?? "",
+			);
+		}
+		expect(contents.map((text) => text.includes("rustc:W1]"))).toEqual([
+			...Array(MAX_LATE_AUX_REARMS).fill(false),
+			true,
+		]);
+		expect(await settleGapReasons(args.file)).toEqual([]);
+	}, 20_000);
+});
+
 describe("settle judges an unreachable server as turn end does (#6471)", () => {
 	it.each([
 		["a dead client", undefined, "late-auxiliary-client-gone-at-settle"],
@@ -440,9 +620,14 @@ describe("an answer a reader cannot act on writes nothing (#6471)", () => {
 		expect(probed).toHaveBeenCalled();
 	}
 
-	it.each(["turn end", "commit gate"])(
-		"keeps the recorded blocker when no finding carries a line, read by %s",
-		async (reader) => {
+	it.each([
+		["turn end", false],
+		["commit gate", false],
+		["settle", false],
+		["settle", true],
+	])(
+		"keeps the recorded blocker when no finding carries a line, read by %s (check running: %s)",
+		async (reader, progressActive) => {
 			const args = fixture();
 			recordLatePrimaryBlockers(
 				args.runtime,
@@ -458,6 +643,7 @@ describe("an answer a reader cannot act on writes nothing (#6471)", () => {
 				{
 					diags: [{ message: "whole file", severity: 1 as const }],
 					publishedAt: Date.now(),
+					progressActive,
 				},
 				reader,
 			);
@@ -533,6 +719,48 @@ describe("settle reads once more at its wall (#6460 carry)", () => {
 			args.file,
 			[SERVER],
 			Date.now() - 2000,
+			undefined,
+			args.sessionId,
+		);
+		let done = false;
+		const run = collectSettledLateAnswers(args).finally(() => {
+			done = true;
+		});
+		while (!done) {
+			await new Promise((resolve) => setImmediate(resolve));
+			await vi.advanceTimersToNextTimerAsync();
+		}
+		expect(await run).toContain("LAST_POLL");
+		expect(await settleGapReasons(args.file)).toEqual([]);
+	});
+
+	// Recurrence (#6489): a poll that starts just before the wall and ends on it
+	// (an early timer, a slow read) was the last read but not judged as one, so
+	// a running check's findings left no more than a gap record.
+	it("still makes its last read when a poll ends on the wall", async () => {
+		const args = fixture();
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+		const mark = Date.now() - 2000;
+		const wall = Date.now() + LATE_AUX_SETTLE_BOUND_MS;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				if (Date.now() >= wall - 250) vi.setSystemTime(wall);
+				return new Map([
+					[
+						SERVER,
+						{
+							diags: [diag("LAST_POLL")],
+							publishedAt: mark + 1,
+							progressActive: true,
+						},
+					],
+				]);
+			},
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			[SERVER],
+			mark,
 			undefined,
 			args.sessionId,
 		);

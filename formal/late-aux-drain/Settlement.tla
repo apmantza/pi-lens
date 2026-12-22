@@ -30,9 +30,11 @@
 (* published finding held only by a running check is taken at the bound,    *)
 (* the last read (#6471): "own-held". A kept                                *)
 (* primary pair (deliveredAnswerAtMs set) is never polled, never gapped,   *)
-(* and never delivers a second part: a newer same-blocker publication just *)
+(* and delivers no finding twice: a newer same-blocker publication just    *)
 (* reconciles and keeps the watermark, and a newer clean publication       *)
-(* retires the blocker and leaves the pair at its delivered watermark.     *)
+(* retires the blocker and leaves the pair at its delivered watermark. A   *)
+(* newer publication that ADDS findings (PublishMore, then a second settle *)
+(* round, "kept-more") delivers what it adds: a check publishes in parts.  *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 CONSTANT Bound
@@ -41,7 +43,8 @@ VARIABLES phase, time, answer, primary, entries, continues, gaps, primaryGaps, p
 vars == <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live,
           allowance, auxState>>
 
-KeptStates == {"kept-unchanged", "kept-republish", "kept-restored-abort", "kept-clean"}
+KeptStates == {"kept-unchanged", "kept-republish", "kept-restored-abort", "kept-clean",
+               "kept-more"}
 
 Init == /\ phase = "turn" /\ time = 0 /\ answer = "pending"
         /\ primary \in {"absent", "foreign", "own-none", "own-standing",
@@ -74,13 +77,14 @@ PrimaryOutcome(p, liveNow) ==
   ELSE IF p = "kept-clean" THEN "kept-clean"
   ELSE IF p = "kept-unchanged" THEN "kept-unchanged"
   ELSE IF p = "kept-republish" THEN "kept-republish"
+  ELSE IF p = "kept-more" THEN "kept-more"
   ELSE "own-kept"
-PrimaryPart(o) == o \in {"own-kept-warning", "own-kept", "own-kept-held"}
+PrimaryPart(o) == o \in {"own-kept-warning", "own-kept", "own-kept-held", "kept-more"}
 PrimaryGap(o) == o \in {"own-restored-none", "own-restored-standing",
                         "own-restored-unsettled", "own-restored-abort"}
 PrimaryResolvable == primary \in {"absent", "foreign", "own-clean", "own-warning",
                                   "own-blocker", "kept-unchanged", "kept-republish",
-                                  "kept-clean"}
+                                  "kept-clean", "kept-more"}
 
 Resolve(auxPart, auxGap) ==
   LET o == PrimaryOutcome(primary, live)
@@ -114,7 +118,14 @@ BoundReached == /\ phase = "settle" /\ time = Bound /\ live /\ auxState = "polli
                 /\ Resolve(FALSE, TRUE)
 Stop == /\ phase = "settle" /\ ~live
         /\ Resolve(FALSE, FALSE)
-Next == Publish \/ TurnEnd \/ Tick \/ Expire \/ Abort \/ Drain \/ BoundReached \/ Stop
+\* A second settle round, with the auxiliary already consumed.
+PublishMore == /\ phase = "done" /\ live
+               /\ primary \in {"own-kept-held", "own-kept-warning", "own-kept"}
+               /\ primary' = "kept-more" /\ phase' = "settle" /\ time' = 0
+               /\ answer' = "clean" /\ auxState' = "polling"
+               /\ entries' = <<>> /\ continues' = 0 /\ gaps' = 0
+               /\ UNCHANGED <<primaryGaps, prefix, live, allowance>>
+Next == PublishMore \/ Publish \/ TurnEnd \/ Tick \/ Expire \/ Abort \/ Drain \/ BoundReached \/ Stop
 Spec == Init /\ [][Next]_vars
 TailOnly == prefix = <<"earlier-injection">>
 ContinueWithEntry == continues = Len(entries) /\ continues <= 1
@@ -147,6 +158,8 @@ KeptNeverGapped == (phase = "done" /\ primary \in KeptOutputs) =>
   primaryGaps = 0
 KeptNoSecondPart == (phase = "done" /\ primary \in KeptOutputs /\
   ~AuxDelivers) => continues = 0
+KeptMoreDelivered == (phase = "done" /\ primary = "kept-more") =>
+  continues = 1 /\ primaryGaps = 0
 KeptCleanRetired == (phase = "done" /\ primary = "kept-clean") =>
   continues = (IF AuxDelivers THEN 1 ELSE 0) /\ primaryGaps = 0
 PrimaryCleanUnwatermarked == (phase = "done" /\

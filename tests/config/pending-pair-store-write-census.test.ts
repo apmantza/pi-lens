@@ -149,6 +149,7 @@ const READ: ReadonlySet<string> = new Set([
 
 const TYPE: ReadonlySet<string> = new Set([
 	"AuxPublicationBacklog",
+	"DeliveredLateAnswer",
 	"DrainedPairSettlement",
 	"PendingAuxCoverageEntry",
 	"PendingLateRole",

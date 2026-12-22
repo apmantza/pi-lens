@@ -415,13 +415,14 @@ describe("settleDrainedPendingPair owns the post-drain order (#6206)", () => {
 		expect(
 			settleDrainedPendingPair(pair, {
 				drainSessionId: "session-a",
-				deliveredBlockerAtMs: 3000,
+				deliveredBlocker: { publishedAtMs: 3000, keys: ["k"] },
 				nowMs: 4000,
 			}),
 		).toBe("kept");
 		const [kept] = peekLatePrimaryPairsToSettle();
 		expect(kept?.markedAtMs).toBe(1000);
 		expect(kept?.deliveredAnswerAtMs).toBe(3000);
+		expect([...(kept?.toldKeys ?? [])]).toEqual(["k"]);
 		expect(kept?.rearmCount).toBe(1);
 	});
 

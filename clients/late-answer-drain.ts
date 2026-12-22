@@ -13,6 +13,7 @@ import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
 import { detectFileRole } from "./file-role.js";
 import type { LSPDiagnostic } from "./lsp/client.js";
 import {
+	type DeliveredLateAnswer,
 	type PendingAuxCoverageEntry,
 	consumeSettledPendingPair,
 	clearPendingAuxiliaryPairIfSame,
@@ -25,6 +26,7 @@ import {
 	withPendingPairClaimsAtSettle,
 } from "./lsp/pending-aux-coverage.js";
 import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
+import { cascadeErrorKey } from "./cascade-format.js";
 import { hashContentBytes } from "./content-stamp.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
@@ -103,7 +105,7 @@ export function judgeLateAnswer(args: {
 	readContent: () => string | undefined;
 	/** A reader that only peeks: it writes no freshness record and consumes no pair. */
 	quiet?: boolean;
-	/** #6471: the last read a reader makes, so a primary's findings are judged as the commit gate judges them. */
+	/** #6471: the last read a reader makes of this pair, so a primary's findings are judged as the commit gate judges them. */
 	final?: boolean;
 }): LateAnswerVerdict {
 	const { pair, entry } = args;
@@ -140,10 +142,11 @@ export function judgeLateAnswer(args: {
 /**
  * #6094 r13: a primary's published answer does not settle the pair while a
  * newer publish waits in the client's quiet window (Db3), its server's check is
- * running (CR Jh) or that check may still begin (r3). Turn end and settle
- * consume the pair, so they wait with findings in hand too (#6471): the check
- * may add to them. The commit gate only peeks, and settle's read at the wall is
- * its last, so both take what is published.
+ * running (CR Jh) or that check may still begin (r3). Turn end and settle wait
+ * with findings in hand too (#6471): the check may add to them, and one message
+ * is better than two. The commit gate only peeks, and a last read (settle at
+ * its wall, turn end when the pair is past its re-arm bound) has no later one,
+ * so these take what is published.
  * The publication backlog holds an empty answer only (EHS3F): a finding never
  * waits for it, because rust-analyzer's backlog does not close.
  */
@@ -230,6 +233,26 @@ function judgeLateFindings(args: {
 		stale: gate.stale.length,
 		content,
 	};
+}
+
+/**
+ * What an answer adds to the findings its pair already told (#6471). Turn end
+ * and settle both deliver through this, so a check's later part is told and a
+ * republished finding is not told twice, whichever reader told the first part.
+ */
+export function untoldLateFindings(
+	pair: PendingAuxCoverageEntry,
+	kept: readonly Diagnostic[],
+): Diagnostic[] {
+	return kept.filter((d) => !pair.toldKeys?.has(cascadeErrorKey(d)));
+}
+
+/** The record of a delivered answer that {@link untoldLateFindings} reads. */
+export function deliveredLateAnswer(
+	publishedAtMs: number,
+	kept: readonly Diagnostic[],
+): DeliveredLateAnswer {
+	return { publishedAtMs, keys: kept.map(cascadeErrorKey) };
 }
 
 /** The one wording of a late answer's findings (#6471). */
@@ -713,6 +736,7 @@ export async function collectSettledLateAnswers(args: {
 					...waiting,
 				]);
 			const next: PendingAuxCoverageEntry[] = [];
+			let cutByWall = false;
 			// The pass after the last sleep starts at the wall and still reads each
 			// pair once: an answer that landed inside that sleep is delivered
 			// (#6460). A pass the wall cuts into reads no further.
@@ -727,6 +751,7 @@ export async function collectSettledLateAnswers(args: {
 					return stoppedForDelivery(inHand([...next, ...waiting.slice(index)]));
 				if (!readsAtWall && Date.now() >= deadline) {
 					next.push(...waiting.slice(index));
+					cutByWall = true;
 					break;
 				}
 				let probe: ReadonlyMap<string, LateAnswerEntry> | undefined;
@@ -763,10 +788,13 @@ export async function collectSettledLateAnswers(args: {
 				if (
 					isPrimaryPair &&
 					pair.deliveredAnswerAtMs !== undefined &&
-					(!entry || !hasNewerLatePublication(pair, entry.publishedAt))
+					(!entry ||
+						(entry.progressActive !== true &&
+							!hasNewerLatePublication(pair, entry.publishedAt)))
 				) {
 					// #6430 C5.1/F3: a kept pair owes no answer, so it is not polled,
-					// raises no gap, and stays kept as it is.
+					// raises no gap, and stays kept as it is. A running check may add
+					// to what was told (#6471), so it is polled, still with no gap.
 					continue;
 				}
 				// A failed probe says nothing about the pair; keep polling it.
@@ -829,9 +857,11 @@ export async function collectSettledLateAnswers(args: {
 								const latest = readContent();
 								return latest !== undefined ? Buffer.from(latest) : undefined;
 							})();
-				// Reconcile before another await can absorb a newer clean answer.
-				if (isPrimaryPair) {
-					const kept = answer.kind === "answered" ? answer.kept : [];
+				const kept = answer.kind === "answered" ? answer.kept : [];
+				// Reconcile before another await can absorb a newer clean answer. An
+				// answer with no live finding on a line retires nothing, as at turn
+				// end and the commit gate.
+				if (isPrimaryPair && (answer.kind === "clean" || answer.live > 0)) {
 					const ownerBefore = args.runtime.blockers.inlineBlockerOwner(
 						pair.filePath,
 					);
@@ -877,14 +907,8 @@ export async function collectSettledLateAnswers(args: {
 					publishedAt,
 					isPrimary: isPrimaryPair,
 				});
-				// #6430 F1/C6.1: a kept pair already delivered its answer; a newer
-				// publication reconciles and updates the watermark without a second part.
-				const alreadyDelivered = pair.deliveredAnswerAtMs !== undefined;
-				if (
-					!alreadyDelivered &&
-					answer.kind === "answered" &&
-					answer.kept.length > 0
-				) {
+				const untold = untoldLateFindings(pair, kept);
+				if (untold.length > 0) {
 					const displayPath = toDisplayPath(
 						toRunnerDisplayPath(args.cwd, pair.filePath),
 					);
@@ -893,8 +917,8 @@ export async function collectSettledLateAnswers(args: {
 							serverId: pair.serverId,
 							role: pair.role,
 							displayPath,
-							findings: answer.kept,
-							suppressed: answer.suppressed,
+							findings: untold,
+							suppressed: answer.kind === "answered" ? answer.suppressed : 0,
 						}),
 					);
 					if (isPrimaryPair) deliveredPrimaryParts += 1;
@@ -913,7 +937,12 @@ export async function collectSettledLateAnswers(args: {
 			const remainingMs = waiting
 				.map((pair) => deadlineFor(pair) - now)
 				.filter((ms) => ms > 0);
-			if (remainingMs.length === 0) break;
+			if (remainingMs.length === 0) {
+				// A pass that began before the wall and read every pair up to it was
+				// not judged as the last read, so make that read now (#6471).
+				if (readsAtWall || cutByWall || now < deadline) break;
+				continue;
+			}
 			const slept = await sleep(Math.min(250, ...remainingMs), args.signal);
 			// none: cancellation of the poll is the normal aborted-run transition.
 			if (!slept) {
@@ -948,7 +977,10 @@ export async function collectSettledLateAnswers(args: {
 			// judgement leaves the pair visible and unwatermarked so a newer
 			// warning is delivered.
 			if (answer.kind === "answered" && answer.kept.length > 0) {
-				keepSettledPrimaryPair(pair, publishedAt);
+				keepSettledPrimaryPair(
+					pair,
+					deliveredLateAnswer(publishedAt, answer.kept),
+				);
 			}
 		}
 		logLatency({

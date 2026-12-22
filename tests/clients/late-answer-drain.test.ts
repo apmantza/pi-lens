@@ -2861,6 +2861,7 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		const args = fixture();
 		const other = path.join(args.cwd, "other.py");
 		fs.writeFileSync(other, "value = 2\n");
+		const wall = Date.now() + LATE_AUX_SETTLE_BOUND_MS;
 		const markPrimary = () =>
 			markPendingLatePrimaryCoverage(
 				args.file,
@@ -2871,11 +2872,11 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 			);
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: async (file: string) => {
-				// The wall passes on this last read, so no later poll drops the
-				// replaced pair first.
+				// The pair is replaced after its own read in the pass at the wall, so
+				// no later poll drops it first.
 				if (file === other) {
-					markPrimary();
-					vi.setSystemTime(Date.now() + LATE_AUX_SETTLE_BOUND_MS);
+					if (Date.now() >= wall) markPrimary();
+					else vi.setSystemTime(wall);
 				}
 				return unpublished("typescript", Date.now());
 			},

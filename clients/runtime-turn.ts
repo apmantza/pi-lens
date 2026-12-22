@@ -164,6 +164,7 @@ import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
 import { getLSPService } from "./lsp/capabilities.js";
 import {
+	type DeliveredLateAnswer,
 	type DrainedPairSettlement,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
@@ -177,7 +178,9 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import {
 	absorbLatePrimaryBlockers,
+	deliveredLateAnswer,
 	judgeLateAnswer,
+	untoldLateFindings,
 	type LateAnswerEntry,
 	recoverLateAnswer,
 	reconcileLatePrimaryAnswer,
@@ -6399,11 +6402,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 */
 	const settleLateAux = (
 		pair: (typeof drainedPairs)[number],
-		deliveredBlockerAtMs?: number,
+		deliveredBlocker?: DeliveredLateAnswer,
 	): DrainedPairSettlement =>
 		settleDrainedPendingPair(pair, {
 			drainSessionId,
-			deliveredBlockerAtMs,
+			deliveredBlocker,
 			guard: isSecondarySession
 				? undefined
 				: (write) => holdScope.guardedWrite("turn-end:late-aux-rearm", write),
@@ -6579,6 +6582,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						entry: cachedEntry,
 						cwd,
 						readContent: readLateAuxContent,
+						// #6471: past its re-arm bound the pair leaves with this read.
+						final: !canRearmPendingAuxiliary(pair),
 					});
 					if (cachedEntry === undefined || lateVerdict.kind === "gone") {
 						// No live client for this server any more, or none that this
@@ -6726,7 +6731,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					 * keeps the pair, watermarked with this publication; a later
 					 * clean publish then has a pair to release the gate with.
 					 */
-					let deliveredBlockerAtMs: number | undefined;
+					let deliveredBlocker: DeliveredLateAnswer | undefined;
 					if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
 						// #6094 r13 (Ez, E8): the same reconcile the commit gate's
 						// absorb calls — record the blocking survivors and retire the
@@ -6747,18 +6752,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						);
 						if (outcome.recorded > 0 || outcome.retired > 0)
 							refreshLatePrimaryReplay(lateAuxPath);
-						if (lateAuxKept.some((f) => f.semantic === "blocking"))
-							deliveredBlockerAtMs = cachedEntry.publishedAt;
-					}
-					if (pair.deliveredAnswerAtMs !== undefined) {
-						// #6206 (6249 F1): this pair's answer was delivered already;
-						// a newer publication only settles it (the reconcile above
-						// retires or keeps the rows). Re-sending the advisory on
-						// every republish of the same answer is what base never did.
-						lateAuxAnswered += 1;
-						if (deliveredBlockerAtMs !== undefined)
-							countLateAuxSettlement(settleLateAux(pair, deliveredBlockerAtMs));
-						continue;
+						if (
+							cachedEntry.publishedAt !== undefined &&
+							lateAuxKept.some((f) => f.semantic === "blocking")
+						)
+							deliveredBlocker = deliveredLateAnswer(
+								cachedEntry.publishedAt,
+								lateAuxKept,
+							);
 					}
 					if (lateAuxKept.length === 0) {
 						// Every late finding was suppressed. This is a PUSH surface:
@@ -6769,17 +6770,19 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 					// CR J3: the replay above delivers blocking survivors; a
-					// primary pair's advisory carries only the rest.
+					// primary pair's advisory carries only the rest. #6206 (6249 F1),
+					// #6471: of a kept pair's newer publication, only what is new.
+					const untold = untoldLateFindings(pair, lateAuxKept);
 					const advisoryKept = isPrimaryPair
-						? lateAuxKept.filter((f) => f.semantic !== "blocking")
-						: lateAuxKept;
+						? untold.filter((f) => f.semantic !== "blocking")
+						: untold;
 					if (isPrimaryPair && advisoryKept.length === 0) {
 						lateAuxAnswered += 1;
-						if (deliveredBlockerAtMs !== undefined)
-							countLateAuxSettlement(settleLateAux(pair, deliveredBlockerAtMs));
+						if (deliveredBlocker !== undefined)
+							countLateAuxSettlement(settleLateAux(pair, deliveredBlocker));
 						continue;
 					}
-					lateAuxDelivered += lateAuxKept.length;
+					lateAuxDelivered += untold.length;
 					lateAuxAnswered += 1;
 					// #1616 suppressed-bucket rule: a delivery that still has
 					// something to say states what it dropped, once per delivery.
@@ -6807,7 +6810,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// hold settles fenced by the session, so it passes no guard.
 					// #6206: a delivered part that carried a blocker's warnings keeps
 					// the pair, as the blocker-only branch above does.
-					const heldBlockerAtMs = deliveredBlockerAtMs;
+					const heldBlocker = deliveredBlocker;
 					// canHold judges the budget at the cap; onHeld settles at that
 					// same instant, so the two cannot disagree (6249 F3).
 					let holdJudgedAtMs: number | undefined;
@@ -6817,11 +6820,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							holdJudgedAtMs = Date.now();
 							return canRearmPendingAuxiliary(pair, holdJudgedAtMs);
 						},
-						...(heldBlockerAtMs !== undefined && {
+						...(heldBlocker !== undefined && {
 							onDelivered: () => {
 								const settled = settleDrainedPendingPair(pair, {
 									drainSessionId,
-									deliveredBlockerAtMs: heldBlockerAtMs,
+									deliveredBlocker: heldBlocker,
 								});
 								if (settled === "kept") lateAuxHoldKept += 1;
 							},
