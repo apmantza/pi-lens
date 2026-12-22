@@ -2334,6 +2334,8 @@ export type DegradationKind =
 	| "runner-spawn-timeout-cooldown"
 	/** `safe-spawn-owned-child-registry-failed`: A safeSpawnAsync child was created, but its best-effort registry update failed. */
 	| "safe-spawn-owned-child-registry-failed"
+	/** `safe-spawn-owner-tag-unavailable`: #5703: a POSIX safe-spawn child started with no `PI_LENS_OWNER` because this process's start was not read (failed, or past the spawn's bounded wait). */
+	| "safe-spawn-owner-tag-unavailable"
 	/**
 	 * `safe-spawn-signal-reraise-unsupported`: The self-signal re-raise at the end of `installLifetimeCleanup`'s signal
 	 * handler did not happen, so the host exits without the signal's default
