@@ -3096,10 +3096,10 @@ export async function handleSessionStart(
 	});
 
 	// #1019: log cleanup is deferred OFF the interactive critical path. It does
-	// fs sweeps (~7ms) whose only consumer is an async notification —
-	// nothing on the hot path reads its result — so running it inline just taxed
-	// every session start. It still runs every session (correctness unchanged),
-	// now on the next tick, and notifies when done. Errors are swallowed to a
+	// fs sweeps (~7ms) and nothing on the hot path reads its result, so running
+	// it inline just taxed every session start. It still runs every session, on
+	// the next tick. A successful sweep goes to the debug log (#6488); only an
+	// unusable limit variable reaches the user. Errors are swallowed to a
 	// dbg line: a best-effort log sweep must never surface as a session failure.
 	// #5702: the sweep is async (the socket row dials stale endpoints) and the
 	// callback is not awaited by this hook, so its failure path stays inside.
@@ -3130,7 +3130,7 @@ export async function handleSessionStart(
 				if (logCleanup.invalid.length > 0) {
 					notify(`🧹 ${logCleanup.report}`, "warning");
 				} else if (logCleanup.cleaned > 0 || logCleanup.rotated > 0) {
-					notify(`🧹 ${logCleanup.report}`, "info");
+					dbg(`session_start: ${logCleanup.report}`);
 				}
 			} catch (err) {
 				dbg(`session_start: deferred log cleanup failed: ${err}`);

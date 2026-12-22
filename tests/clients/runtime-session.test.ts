@@ -432,7 +432,7 @@ it(
 		// into runLogCleanup; this pin drives the real handleSessionStart and
 		// asserts the sweep reaped another session's aged state file but kept
 		// the current session's, however old it is.
-		const { env, notify } = await runSessionStart("quick", (tmpDir) => {
+		const { env, notify, dbg } = await runSessionStart("quick", (tmpDir) => {
 			const sessions = path.join(getProjectDataDir(tmpDir), "sessions");
 			fs.mkdirSync(sessions, { recursive: true });
 			const aged = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
@@ -464,14 +464,20 @@ it(
 				timeout: HEAVY_IO_TIMEOUT_MS,
 			});
 			expect(fs.existsSync(current)).toBe(true);
-			await vi.waitFor(
-				() =>
-					expect(notify).toHaveBeenCalledWith(
-						expect.stringContaining("session state file"),
-						"info",
-					),
-				{ timeout: HEAVY_IO_TIMEOUT_MS },
-			);
+			// #6488: a successful sweep is routine. It must reach the debug log
+			// once and never the user (quietStartup cannot hide a notify).
+			const records = () =>
+				dbg.mock.calls.filter(([message]) =>
+					String(message).includes("removed 1 session state files"),
+				);
+			await vi.waitFor(() => expect(records()).toHaveLength(1), {
+				timeout: HEAVY_IO_TIMEOUT_MS,
+			});
+			expect(
+				notify.mock.calls.filter(([message]) =>
+					String(message).includes("log_cleanup"),
+				),
+			).toEqual([]);
 		} finally {
 			await env.cleanup();
 		}
