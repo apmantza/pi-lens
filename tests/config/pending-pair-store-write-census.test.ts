@@ -75,7 +75,7 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		why: "napi records that it evaluated rules (the second, napi-coverage map)",
 	},
 	clearPendingAuxiliaryPairIfSame: {
-		file: "clients/deferred-runner-blockers.ts",
+		file: "clients/late-answer-drain.ts",
 		why: "the commit-gate absorb consumes a clean-settled pair, by object identity",
 	},
 	drainPendingAuxiliaryCoverage: {
@@ -332,7 +332,7 @@ describe("the pending pair store has one write owner (#6206)", () => {
 		],
 		[
 			"indirect call in the admitted file",
-			"clients/deferred-runner-blockers.ts",
+			"clients/late-answer-drain.ts",
 			'import { clearPendingAuxiliaryPairIfSame } from "./lsp/pending-aux-coverage.js";\nconst f = clearPendingAuxiliaryPairIfSame;\nf(p);',
 			"as a value",
 		],

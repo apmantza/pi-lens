@@ -22,7 +22,7 @@ import { CacheManager } from "../../clients/cache-manager.js";
 import {
 	absorbLatePrimaryBlockers,
 	recordLatePrimaryBlockers,
-} from "../../clients/deferred-runner-blockers.js";
+} from "../../clients/late-answer-drain.js";
 import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
 import {
 	evaluateGitGuard,
@@ -2480,7 +2480,7 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 				ids: Iterable<string>,
 			) => {
 				probed.push(...ids);
-				return unpublished("opengrep", sentAtMs);
+				return unpublished([...ids][0]!, sentAtMs);
 			},
 		});
 		markAux(args.file, args.sessionId);
@@ -2568,8 +2568,10 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		const controller = new AbortController();
 		const sentAtMs = Date.now() - 4000;
 		await installLspServiceDouble({
-			readCachedDiagnosticsForServers: async () =>
-				unpublished("opengrep", sentAtMs),
+			readCachedDiagnosticsForServers: async (
+				_file: string,
+				ids: Iterable<string>,
+			) => unpublished([...ids][0]!, sentAtMs),
 		});
 		markAux(args.file, args.sessionId);
 		markPendingLatePrimaryCoverage(
@@ -2633,7 +2635,7 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 				// The second primary poll comes after the auxiliary expired.
 				if ([...ids].includes("typescript") && ++primaryProbes === 2)
 					markAux(args.file, args.sessionId);
-				return unpublished("opengrep", sentAtMs);
+				return unpublished([...ids][0]!, sentAtMs);
 			},
 		});
 		markAux(args.file, args.sessionId);
@@ -2696,7 +2698,7 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 					markPrimary();
 					vi.setSystemTime(Date.now() + LATE_AUX_SETTLE_BOUND_MS);
 				}
-				return new Map();
+				return unpublished("typescript", Date.now());
 			},
 		});
 		markPrimary();

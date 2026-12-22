@@ -517,7 +517,8 @@
     "clients/slow-fs.ts": "unmodelled",
     "clients/startup-scan.ts": "unmodelled",
     "clients/late-answer-drain.ts": [
-      "late-aux-drain"
+      "late-aux-drain",
+      "blocker-pending"
     ]
   },
   "notes": {

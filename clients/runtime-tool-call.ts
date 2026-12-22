@@ -13,7 +13,7 @@ import {
 	resolveCommitScope,
 	syncGitGuardRecord,
 } from "./git-guard.js";
-import { absorbLatePrimaryBlockers } from "./deferred-runner-blockers.js";
+import { absorbLatePrimaryBlockers } from "./late-answer-drain.js";
 import { gateStagedDelta } from "./staged-delta.js";
 import { dropHashlineAnchorMemo } from "./hashline-anchor.js";
 import { evaluateSharedCheckoutGuard } from "./shared-checkout-guard.js";
