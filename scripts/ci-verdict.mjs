@@ -78,9 +78,9 @@
  * #6483: `Install test (macos-latest)` (`CAPACITY_LEGS`) does not hold the
  * verdict while queued or after GitHub cancelled it unacquired. Exit is then
  * whatever the other rows give, with one `Untested on macOS: <name>
- * (queued|no-runner)` line. Running, failed on a runner, a queued re-run of a
- * failure, and unreadable evidence hold or red as for any row
- * (`readUntestedLeg`).
+ * (queued|no-runner)` line. Running, failed on a runner, a red in any run or
+ * attempt on the head with no newer pass, and unreadable evidence hold or red
+ * as for any row (`readUntestedLeg`).
  *
  * Exit codes:
  *   0  -- every gating check-run concluded "success", or (discovered rows
