@@ -170,6 +170,7 @@
     "scripts/analyze-pi-lens-logs.test.ts": 2,
     "scripts/astgrep-self-scan.test.ts": 5,
     "scripts/brief-catalog.test.ts": 3,
+    "scripts/bundle-dist.test.ts": 2,
     "scripts/changelog-cli.test.ts": 3,
     "scripts/changelog-entries.test.ts": 14,
     "scripts/changelog.test.ts": 3,

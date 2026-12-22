@@ -1880,6 +1880,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the selector's CLI runs real `git diff` against a fixture repo and the brief generator acts on its stdout and exit code; an in-process call proves neither boundary",
 	},
+	"real-process-spawn:scripts/bundle-dist.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"a deleted core.cjs is restored by the script's own tsc and esbuild children; only a real run of it, with npm stood in, shows the file come back",
+	},
 	// 2026-11-07 (#5351): the `--duplicates` and `--summary` CLIs run as real
 	// children; argv wiring and the exit code the release roll acts on are the
 	// subject, and an in-process call of the pure functions cannot prove either.

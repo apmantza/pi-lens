@@ -1,4 +1,10 @@
+// flake-shape: real-process-spawn — a real run of bundle:dist
+// #6479 review F6: whether bundle:dist writes a deleted core.cjs again is what
+// the real script does across its tsc and esbuild children; only npm, at the
+// process boundary, is a stand-in.
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -189,5 +195,81 @@ describe("escapeNonAscii (#6473)", () => {
 		expect(() => escapeNonAscii("const r = /\\→/;")).toThrow(
 			/non-ASCII character follows a backslash/,
 		);
+	});
+});
+
+// Recurrence: #6479 review F6. "Already bundled" was judged from the entry
+// alone, so a core.cjs deleted beside it was never written again. The real
+// scripts run in a scratch tree; only npm (tsc and esbuild) is a stand-in.
+describe("bundle-dist beside a bundled entry (#6473)", () => {
+	const FAKE_NPM = `
+const fs = require("node:fs");
+const path = require("node:path");
+const argv = process.argv.slice(2);
+const write = (file, text) => {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, text);
+};
+const flag = (name) => argv.find((a) => a.startsWith(name))?.slice(name.length);
+if (argv.includes("tsc")) {
+	write("dist/index.js", "// tsc emit\\n");
+	write("dist/mcp/server.js", "// tsc emit\\n");
+} else if (flag("--outdir=")) {
+	write(path.join(flag("--outdir="), "workers", "w.js"), "");
+	write(path.join(flag("--outdir="), "mcp", "server.js"), "// bundled\\n");
+} else write(flag("--outfile="), fs.readFileSync(argv[argv.indexOf("esbuild") + 1]));
+`;
+
+	it("writes a deleted core again, from a fresh tsc emit", () => {
+		const tree = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-bundle-"));
+		try {
+			for (const file of [
+				"scripts/bundle-dist.mjs",
+				"scripts/build-dist-tsc.mjs",
+				"scripts/dist-entry/index.mjs",
+				"scripts/lib/exec-isolation.mjs",
+				"scripts/lib/host-provided-deps.mjs",
+				"scripts/lib/is-main-module.mjs",
+			])
+				fs.cpSync(path.resolve(file), path.join(tree, file), {
+					recursive: true,
+				});
+			const locked = { version: "1.0.0" };
+			fs.writeFileSync(
+				path.join(tree, "package-lock.json"),
+				JSON.stringify({
+					packages: {
+						"node_modules/esbuild": locked,
+						"node_modules/typescript": locked,
+					},
+				}),
+			);
+			const npm = path.join(tree, "npm-cli.js");
+			fs.writeFileSync(npm, FAKE_NPM);
+			fs.mkdirSync(path.join(tree, "dist"));
+			fs.writeFileSync(path.join(tree, "dist", "index.js"), "// tsc emit\n");
+			const bundle = () =>
+				execFileSync(
+					process.execPath,
+					[path.join(tree, "scripts", "bundle-dist.mjs")],
+					{
+						cwd: tree,
+						env: { ...process.env, npm_execpath: npm },
+						stdio: "pipe",
+					},
+				);
+			const core = path.join(tree, "dist", "core.cjs");
+			bundle();
+			fs.rmSync(core);
+			bundle();
+			// The extension, not the entry that stood in its place.
+			expect(fs.readFileSync(core, "utf8")).toBe("// tsc emit\n");
+			// The emit overwrote the bundled bins, so they are bundled again.
+			expect(
+				fs.readFileSync(path.join(tree, "dist", "mcp", "server.js"), "utf8"),
+			).toBe("// bundled\n");
+		} finally {
+			fs.rmSync(tree, { recursive: true, force: true });
+		}
 	});
 });
