@@ -45,6 +45,7 @@ import {
 	resolveWindowsCommandForEnvironment,
 	SpawnFailureError,
 	safeSpawn,
+	safeSpawnAsync,
 	statIsFile,
 	trustScopedEnvironment,
 } from "../safe-spawn.js";
@@ -349,22 +350,32 @@ export function runStderrGuardedProbe(command: string, args: string[]): string {
 	return result.stdout.trim();
 }
 
-/** Read live system+user PATH from Windows registry (bypasses stale process.env.PATH). */
-function readWindowsRegistryPath(): string {
-	return runStderrGuardedProbe("powershell.exe", [
-		"-NoProfile",
-		"-NonInteractive",
-		"-Command",
-		"[System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')",
-	]);
+/** Read live system+user PATH from Windows registry off the event loop (bypasses stale process.env.PATH). */
+async function readWindowsRegistryPathAsync(): Promise<string> {
+	try {
+		const result = await safeSpawnAsync(
+			"powershell.exe",
+			[
+				"-NoProfile",
+				"-NonInteractive",
+				"-Command",
+				"[System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')",
+			],
+			{ timeout: 3000 },
+		);
+		if (result.error || result.status !== 0) return "";
+		return result.stdout.trim();
+	} catch {
+		return "";
+	}
 }
 
-let _liveWindowsPath: string | null = null;
-function getLiveWindowsPath(): string {
-	if (_liveWindowsPath === null) {
-		_liveWindowsPath = readWindowsRegistryPath();
+let _liveWindowsPathPromise: Promise<string> | null = null;
+function getLiveWindowsPathAsync(): Promise<string> {
+	if (_liveWindowsPathPromise === null) {
+		_liveWindowsPathPromise = readWindowsRegistryPathAsync();
 	}
-	return _liveWindowsPath;
+	return _liveWindowsPathPromise;
 }
 
 async function buildAugmentedPath(basePath?: string): Promise<string> {
@@ -396,7 +407,7 @@ async function buildAugmentedPath(basePath?: string): Promise<string> {
 	// On Windows, merge the live registry PATH so newly installed tools are visible
 	// even if the pi agent process started before they were installed.
 	const effectiveBase = isWindows
-		? combinePathValuesForPlatform([basePath, getLiveWindowsPath()])
+		? combinePathValuesForPlatform([basePath, await getLiveWindowsPathAsync()])
 		: basePath;
 
 	const existing = new Set<string>();
