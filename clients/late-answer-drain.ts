@@ -303,7 +303,7 @@ const toldServers = (scope: SessionScope): Set<string> =>
 	scopeCell(scope, TOLD_CELL, () => new Set<string>()) as Set<string>;
 
 /** A reload or resume keeps the conversation, so the agent is not told twice. */
-export const lateAnswerToldStore = defineSessionStore<string[]>({
+defineSessionStore<string[]>({
 	name: TOLD_CELL,
 	policy: {
 		startup: "none",
