@@ -8911,8 +8911,9 @@ export async function createLSPClient(options: {
 				changes,
 				state.dynamicRegistrations.values(),
 			);
-			if (wanted.length === 0) return;
+			// Before the empty check: an all-held batch must drop its echo entries.
 			noteOwnNoticeFlushed(state, wanted);
+			if (wanted.length === 0) return;
 			void safeSendNotification(
 				state.connection,
 				"workspace/didChangeWatchedFiles",
