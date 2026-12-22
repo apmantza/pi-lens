@@ -250,9 +250,18 @@ export function classifyLspGateResult(result, fx, unavailable = false) {
 			diags,
 		};
 	}
+	// #6475: the counts alone cannot tell "not computed yet" from "clean".
+	const confirmation =
+		{ true: "unconfirmed", false: "clean" }[details.unconfirmed] ?? "unknown";
+	const why = [
+		`confirmation=${confirmation}`,
+		...["timedOut", "skipReason", "primaryUnavailable"].flatMap((key) =>
+			details[key] ? [`${key}=${details[key]}`] : [],
+		),
+	];
 	return {
 		state: "fail",
-		detail: `lsp_diagnostics returned ${diags} diagnostic(s) but 0 primary findings (auxiliary=${details.auxiliaryDiagnosticsCount ?? 0})`,
+		detail: `lsp_diagnostics returned ${diags} diagnostic(s) but 0 primary findings (auxiliary=${details.auxiliaryDiagnosticsCount ?? 0}) | answer: ${why.join(", ")}`,
 		diags,
 	};
 }
@@ -1412,6 +1421,8 @@ const LSP_FIXTURES = [
 				'fn main() {\n    let s = String::from("a");\n    println!("{}", s);\n}\n',
 		},
 		lspGateMarker: 'println!("{}{}", s, t);',
+		// #6094: cargo check can publish after the first answer gave up.
+		lspGateReadiness: { deadlineMs: 30_000, intervalMs: 1000 },
 		dir: "tests/fixtures/tool-smoke/rust-borrow",
 		file: "src/main.rs",
 		serverHint: "rust-analyzer (cargo check)",
@@ -1871,7 +1882,12 @@ const LSP_FIXTURES = [
 		// separate BEAM node: the cold call answers 0 and a later call answers
 		// the seeded error (#3405). The deadline is a measurement; see the PR
 		// body.
-		lspGateReadiness: { deadlineMs: 150_000, intervalMs: 1000 },
+		lspGateReadiness: {
+			deadlineMs: 150_000,
+			intervalMs: 1000,
+			retriesConfirmedClean:
+				"Expert answers the cold call empty before its project node is up",
+		},
 		lspGateMarker: "undefined_function()",
 		lang: "expert",
 		phases: {
@@ -4524,8 +4540,16 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 							fx.expectDiagnosticCode,
 						)
 					: classifyLspGateResult(answer, fx);
-			let verdict = classify(await diagnose());
-			if (fx.lspGateReadiness && verdict.state === "fail") {
+			const first = await diagnose();
+			let verdict = classify(first);
+			// #6475: only an answer that says it is incomplete is worth asking
+			// again. A retry after a confirmed clean, or after an answer that
+			// does not say, would hide a false clean.
+			const retryable = (answer) =>
+				answer?.details?.unconfirmed === true ||
+				Boolean(fx.lspGateReadiness.retriesConfirmedClean);
+			if (fx.lspGateReadiness && verdict.state === "fail" && retryable(first)) {
+				let answered = "still unanswered";
 				// #3405: a server that compiles the project (Expert) publishes for the
 				// file only once its project is active, which boots a separate BEAM
 				// node, so the cold call answers 0 and a later call answers the finding.
@@ -4533,18 +4557,22 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 				// witness's seam), never a fixed sleep: a server that never publishes
 				// still reds, and the detail names the calls it took.
 				const ready = await pollUntil(async () => {
-					const next = classify(await diagnose());
+					const answer = await diagnose();
+					const next = classify(answer);
 					if (verbose)
 						console.error(`[${fx.lang}] readiness poll: ${next.detail}`);
 					// An unavailable poll never replaces the cold failure: a red the
 					// gate recorded must not become a skip (exit 0) because the server
 					// died while its project booted.
 					if (next.state !== "skip") verdict = next;
-					return next.state === "pass";
+					if (next.state === "pass") answered = "answered";
+					else if (next.state === "fail" && !retryable(answer))
+						answered = "answered without a finding";
+					return answered !== "still unanswered";
 				}, fx.lspGateReadiness);
 				verdict = {
 					...verdict,
-					detail: `${verdict.detail} (${ready.ok ? "answered" : "still unanswered"} on call ${ready.polls + 1}, ${ready.elapsedMs} ms after the cold call)`,
+					detail: `${verdict.detail} (${answered} on call ${ready.polls + 1}, ${ready.elapsedMs} ms after the cold call)`,
 				};
 			}
 			// An unavailable server stays a skip; a knownRed appears cell (#5949)
