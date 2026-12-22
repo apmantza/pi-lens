@@ -18,6 +18,12 @@ import {
 	_resetFormatEventsPublishForTests,
 	wireFormatEventsBusEmitter,
 } from "../../clients/format-events-publish.js";
+import {
+	type MutationBridgeDeps,
+	recordMutationOutcome,
+	recordMutationThroughSeam,
+} from "../../clients/mutation-bridge.js";
+import { _observedMutationStateForTests } from "../../clients/observed-mutation.js";
 import { runPipeline } from "../../clients/pipeline.js";
 import { readChangesSince } from "../../clients/project-changes.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -175,5 +181,28 @@ describe("#5551: the second own-write stamp", () => {
 		const stamps = vi.spyOn(runtime.readGuard, "recordWritten");
 		await run("write", ["no-read-guard"]);
 		expect(stamps).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("#5551: the recorder's steps are in-process only", () => {
+	const handled = () => _observedMutationStateForTests().handled;
+
+	it("runs a step called alone", () => {
+		const { filePath } = fixture();
+		recordMutationOutcome({ phase: "handled", filePath });
+		expect(handled().some((key) => key.endsWith("a.ts"))).toBe(true);
+	});
+
+	it("drops a producer's entry that names a step", () => {
+		const env = setupTestEnvironment("pi-lens-5551-forged-");
+		cleanups.push(env.cleanup);
+		const filePath = createTempFile(env.tmpDir, "forged.ts", "let f = 1;\n");
+		// Recurrence: dispatching on the entry's own `phase` would let a
+		// co-process producer mark a file handled and hide its write from the sweep.
+		const taken = recordMutationThroughSeam({ phase: "handled", filePath }, {
+			dbg: () => {},
+		} as unknown as MutationBridgeDeps);
+		expect(taken).toBe(false);
+		expect(handled().some((key) => key.endsWith("forged.ts"))).toBe(false);
 	});
 });

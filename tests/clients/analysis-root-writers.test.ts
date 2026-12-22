@@ -12,10 +12,8 @@ import { CacheManager } from "../../clients/cache-manager.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { syncGitGuardRecord } from "../../clients/git-guard.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
-import {
-	recordProjectChange,
-	recordTurnSummary,
-} from "../../clients/runtime-tool-result.js";
+import { recordToolResultWrite } from "../../clients/mutation-bridge.js";
+import { recordTurnSummary } from "../../clients/runtime-tool-result.js";
 import { readChangesSince } from "../../clients/project-changes.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import { gitExecFileSync } from "../support/git-fixture-env.js";
@@ -328,16 +326,30 @@ describe("analysis-root seam", () => {
 			agentBehaviorRecord: () => [],
 			formatBehaviorWarnings: () => "",
 		} as never);
-		recordProjectChange({
-			runtime,
-			cwd: env.tmpDir,
-			filePath,
-			source: "agent-write",
-			analysisRootMode: "adopted",
-			dbg: () => {},
-		});
+		const receipt = (analysisRootMode: "adopted" | "session") =>
+			recordToolResultWrite({
+				runtime,
+				cacheManager: new CacheManager(false),
+				session: runtime.captureSessionGeneration(),
+				filePath,
+				kind: "write",
+				hunks: [],
+				importsChanged: false,
+				turnStateCwd: env.tmpDir,
+				source: "autofix",
+				sessionId: undefined,
+				analysisRootMode,
+				getFlag: () => false,
+				dbg: () => {},
+			});
+		receipt("adopted");
 
 		expect(readChangesSince(env.tmpDir, 0)).toEqual([]);
+		// The control: the same record of a writable class lands its row.
+		receipt("session");
+		expect(readChangesSince(env.tmpDir, 0).map((row) => row.source)).toEqual([
+			"autofix",
+		]);
 	});
 
 	it("does not record a turn summary for an adopted root through tool_result", async () => {

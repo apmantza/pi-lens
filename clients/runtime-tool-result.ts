@@ -57,7 +57,6 @@ import {
 	type SearchReadLocation,
 } from "./search-read-registration.js";
 import type { CacheManager } from "./cache-manager.js";
-import { publishFormatQueued } from "./format-events-publish.js";
 import {
 	invalidateProjectIgnoreMatcherForPath,
 	isPiLensInternalPath,
@@ -74,11 +73,7 @@ import {
 	scanFileLines,
 	splitLines,
 } from "./read-guard.js";
-import {
-	expectationFromToolInput,
-	noteAgentCallEnd,
-	noteAgentMutation,
-} from "./fix-run-restore.js";
+import { noteAgentCallEnd } from "./fix-run-restore.js";
 import { getFormatService } from "./format-service.js";
 import {
 	isExternalOrVendorFile,
@@ -101,11 +96,15 @@ import {
 } from "./mutating-tool.js";
 import {
 	hasPendingObservation,
-	noteMutationHandled,
 	pendingObservationPaths,
 	settleObservedMutation,
 } from "./observed-mutation.js";
-import { recordPiLensWrite, recordToolResultWrite } from "./mutation-bridge.js";
+import {
+	type OwnWriteStamp,
+	recordMutationOutcome,
+	recordPiLensWrite,
+	recordToolResultWrite,
+} from "./mutation-bridge.js";
 import {
 	replayThroughMutationBridge,
 	storedLineHashesFor,
@@ -142,10 +141,7 @@ import {
 	type AuthoritativeAttachmentDecision,
 	renderPostAutofixNotice,
 } from "./post-autofix-notice.js";
-import {
-	type ProjectChangeRange,
-	type ProjectChangeSource,
-} from "./project-changes.js";
+import { type ProjectChangeSource } from "./project-changes.js";
 import type { RuffClient } from "./ruff-client.js";
 import type {
 	CascadeCapture,
@@ -167,7 +163,6 @@ import { RUNTIME_CONFIG } from "./runtime-config.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
 import {
 	type LineageHandle,
-	recordDroppedRead,
 	sessionFencedFixedThisTurn,
 } from "./session-scope.js";
 import { requestBootstrapClients } from "./bootstrap.js";
@@ -920,21 +915,6 @@ interface ToolResultDeps {
 	_dispatchCapped?: boolean;
 }
 
-/** How the agent's own write/edit moves the read guard (#3524, #3525). */
-type OwnWriteStamp = {
-	preWriteBinding?: import("./read-guard.js").ReadContentBinding | undefined;
-	stampFileTime: boolean;
-	writtenContent?: string;
-	authoredRanges?: Array<[number, number]>;
-	authorship?: "partial" | "whole-file" | "unknown";
-	/** The write's transcript entry: its authorship survives a move to a branch that shows it (#3603). */
-	toolCallId?: string;
-	/** sha256 of the bytes this handler already read after the write (#2499). */
-	contentHash?: string;
-	/** `false` for a write no pre-write check guarded (a provider replay, #5160). */
-	advanceAuthorship?: false;
-};
-
 function ensureToolResultClients(
 	deps: ToolResultDeps,
 ): boolean | Promise<boolean> {
@@ -1120,7 +1100,7 @@ export type PipelineDispatchClaim =
  * ## Why this is NOT folded into `dispatchPipelineAnalysis`
  *
  * On the classified chain the latch check sits ABOVE `addModifiedRange` and
- * `recordProjectChange`. Moving it down into the helper would write
+ * `recordToolResultWrite`. Moving it down into the helper would write
  * `turn-state.json` ranges and an attributed change-log receipt for a state
  * already analysed this turn — the duplicate-recording inversion #2464 exists
  * to remove.
@@ -1386,32 +1366,6 @@ function sourceForMutation(
 		return classification.kind === "write" ? "agent-write" : "agent-edit";
 	}
 	return `agent-tool:${classification.toolName}`;
-}
-
-export function recordProjectChange(args: {
-	runtime: RuntimeCoordinator;
-	cwd: string;
-	filePath: string;
-	source: ProjectChangeSource;
-	changedRange?: ProjectChangeRange;
-	dbg: (msg: string) => void;
-	analysisRootMode: AnalysisRootMode;
-	/** #4943: the writing session, which the change-log row names. */
-	sessionId?: string | undefined;
-}): void {
-	if (!canWriteAnalysisRoot(args.analysisRootMode)) return;
-	// One mutation seam (#2000 phase 1): bump + receipt + change-log live in
-	// RuntimeCoordinator.recordProjectMutation; this wrapper only carries the
-	// legacy dbg shape.
-	(args.runtime as Partial<RuntimeCoordinator>).recordProjectMutation?.({
-		filePath: args.filePath,
-		source: args.source,
-		cwd: args.cwd,
-		changedRange: args.changedRange,
-		sessionId: args.sessionId,
-		onAppendError: (err) =>
-			args.dbg(`project change log append failed for ${args.filePath}: ${err}`),
-	});
 }
 
 /**
@@ -4162,15 +4116,14 @@ export async function handleToolResult(
 		sessionId: deps.sessionId,
 		recognizeOnly: true,
 	});
-	// #3598: a whole-package fixer (clippy --fix, dart fix) may be running over
-	// this file. Read its bytes NOW, before any await, so the fixer's later
-	// write cannot pass for the agent's content.
-	if (mutation && filePath && event.isError !== true) {
-		noteAgentMutation(
-			filePath,
-			expectationFromToolInput(event.input, mutation.kind),
-		);
-	}
+	// #3598: before any await (see the recorder's `capture` step).
+	recordMutationOutcome({
+		phase: "capture",
+		filePath,
+		mutation,
+		input: event.input,
+		hostFailed: event.isError === true,
+	});
 	// #2430: settle the observational baseline BEFORE the classification gate
 	// returns. On the FIRST call of an unknown tool nothing below this line will
 	// run — that is the bug — so the disk diff is the only thing that can put
@@ -4638,7 +4591,7 @@ export async function handleToolResult(
 	// #2430: a classified mutation is accounted for by the chain below, so the
 	// `agent_settled` sweep must re-baseline this file rather than report the
 	// same bytes as unexplained drift.
-	noteMutationHandled(filePath);
+	recordMutationOutcome({ phase: "handled", filePath });
 	const readGuardCorrelationId = getReadGuardCorrelationId(event);
 	const requestedEditIndexes = getRequestedEditIndexes(event, mutation.kind);
 	const requestedEditTotal = getRequestedEditCount(event, mutation.kind);
@@ -4820,20 +4773,17 @@ export async function handleToolResult(
 	// read guard and pi-lens's writers follow `_readGuardAuthorship` when the
 	// parent set it.
 	const bytesAuthored = deps._readGuardAuthorship ?? bashAuthorshipConfirmed;
-	if (bytesAuthored)
-		deps.readGuard?.recordWritten(filePath, {
-			authorship:
-				mutation.kind === "write"
-					? "whole-file"
-					: nativeAuthoredRanges !== undefined
-						? "partial"
-						: "unknown",
-			...(nativeAuthoredRanges !== undefined && {
-				authoredRanges: nativeAuthoredRanges,
-			}),
-			...ownWriteStamp,
-			contentHash: postWriteStateHash,
-		});
+	const stampStep = {
+		phase: "stamp" as const,
+		readGuard: deps.readGuard,
+		filePath,
+		kind: mutation.kind,
+		authoredRanges: nativeAuthoredRanges,
+		stamp: ownWriteStamp,
+		contentHash: postWriteStateHash,
+		bytesAuthored,
+	};
+	recordMutationOutcome(stampStep);
 
 	// Keep cachedExports in sync after each write/edit so the pre-write STOP
 	// check doesn't fire on names that were removed from this file this session.
@@ -4884,29 +4834,16 @@ export async function handleToolResult(
 	// turn-state worklist, and dispatches nothing; the change-log receipt below
 	// stays, because the edit did land on disk.
 	const entryLive = writeSession.guardedWrite(filePath, () => true) === true;
-	if (!getFlag("no-read-guard") && bytesAuthored) {
-		// #4942: the session's own guard (`deps.readGuard`), the one the write's
-		// other stamps above use; the coordinator's is another session's.
-		const readGuard = deps.readGuard;
-		if (entryLive)
-			readGuard?.recordWritten?.(filePath, {
-				authorship:
-					mutation.kind === "write"
-						? "whole-file"
-						: nativeAuthoredRanges !== undefined
-							? "partial"
-							: "unknown",
-				...(nativeAuthoredRanges !== undefined && {
-					authoredRanges: nativeAuthoredRanges,
-				}),
-				...ownWriteStamp,
-				// No second write occurred during bootstrap; its pre-image is spent.
-				preWriteBinding: undefined,
-				contentHash: postWriteStateHash,
-			});
-		else
-			recordDroppedRead(writeSession, "tool-result", writeSession.branchEpoch);
-	}
+	// #4942: the session's own guard (`deps.readGuard`), the one the write's
+	// other stamp above uses; the coordinator's is another session's.
+	recordMutationOutcome({
+		...stampStep,
+		afterClaim: {
+			noReadGuard: !!getFlag("no-read-guard"),
+			sessionLive: entryLive,
+			session: writeSession,
+		},
+	});
 
 	// `toolResultStart` is hoisted above both provenance exits (#2464 review
 	// round 2, S5) so the two paths' durations are comparable — see its
@@ -5011,22 +4948,22 @@ export async function handleToolResult(
 	// #5551: the call's own write records through the one writer body, one
 	// turn range per hunk while the session lives (#3596: turn-state.json is
 	// the live session's worklist, #2504) and its change-log row whatever the
-	// session, because the bytes landed. An adopted root records neither.
-	if (canWriteAnalysisRoot(analysisRootMode))
-		recordToolResultWrite({
-			runtime,
-			cacheManager,
-			session: writeSession,
-			filePath,
-			kind: mutation.kind,
-			hunks: modifiedRanges ?? [],
-			importsChanged,
-			turnStateCwd,
-			source: deps._mutationSourceOverride ?? sourceForMutation(mutation),
-			sessionId: deps.sessionId,
-			getFlag,
-			dbg,
-		});
+	// session, because the bytes landed.
+	recordToolResultWrite({
+		analysisRootMode,
+		runtime,
+		cacheManager,
+		session: writeSession,
+		filePath,
+		kind: mutation.kind,
+		hunks: modifiedRanges ?? [],
+		importsChanged,
+		turnStateCwd,
+		source: deps._mutationSourceOverride ?? sourceForMutation(mutation),
+		sessionId: deps.sessionId,
+		getFlag,
+		dbg,
+	});
 	// #5812 F2: the write outdates the file's last verdict before the early
 	// return below, which dispatches nothing when the clients are not ready.
 	noteCascadeWrite(filePath, []);
@@ -5106,112 +5043,24 @@ export async function handleToolResult(
 	const isLive = () => writeSession.guardedWrite(filePath, () => true) === true;
 	const resultLive = isLive();
 
-	// #4689 item 9: `deferMutation` refuses a root the session may not write
-	// (an adopted project) and queues nothing, so no queue claim (the phase
-	// row, the debug lines, `formatQueued`) is made for a root it refuses. One
-	// predicate serves both blocks.
-	const mayDefer = canWriteAnalysisRoot(analysisRootMode);
-	let autofixNewlyQueued = false;
-	if (
-		resultLive &&
-		!result.isError &&
-		bytesAuthored &&
-		mayDefer &&
-		autofixMode === "deferred" &&
-		nodeFs.existsSync(filePath)
-	) {
-		autofixNewlyQueued =
-			(runtime as Partial<RuntimeCoordinator>).deferMutation?.call(
-				runtime,
-				filePath,
-				dispatchCwd,
-				event.toolName,
-				turnStateCwd,
-				"autofix",
-				deps.sessionId,
-				resolutionBasis,
-				undefined,
-				analysisRootMode,
-			) ?? false;
-		dbg(`tool_result: queued deferred autofix for ${filePath}`);
-	}
-	let formatQueued = false;
-
-	if (
-		resultLive &&
-		!result.isError &&
-		bytesAuthored &&
-		mayDefer &&
-		!getFlag("no-autoformat", filePath) &&
-		(autofixMode === "deferred" || !getFlag("immediate-format")) &&
-		nodeFs.existsSync(filePath)
-	) {
-		const isNewlyQueued = runtime.deferFormat(
-			filePath,
-			dispatchCwd,
-			event.toolName,
-			turnStateCwd,
-			deps.sessionId,
-			resolutionBasis,
-			analysisRootMode,
-		);
-		formatQueued = true;
-		dbg(`tool_result: queued deferred format for ${filePath}`);
-		logLatency({
-			type: "phase",
-			toolName: event.toolName,
-			filePath,
-			phase: "deferred_format_queued",
-			durationMs: 0,
-			metadata: { cwd: dispatchCwd },
-		});
-		// Publish a file's first queue entry and each newly added kind. A same-kind
-		// re-touch before agent_end carries no new information and stays silent.
-		if (isNewlyQueued || autofixNewlyQueued) {
-			const identity = runtime.deferredFormatIdentity?.(filePath);
-			publishFormatQueued({
-				filePath,
-				cwd: dispatchCwd,
-				// The v1 `pilens:format:queued` payload declares
-				// `tool: "write" | "edit"`, so a third-party tool publishes under
-				// its KIND rather than its name. Widening the published field is a
-				// public-API decision tracked in #2421; until then the kind is the
-				// honest projection.
-				tool: mutation.kind,
-				dbg,
-				kinds: autofixMode === "deferred" ? ["autofix", "format"] : ["format"],
-				...(identity === undefined
-					? {}
-					: {
-							...(identity.ownerSessionId === undefined
-								? {}
-								: { ownerSessionId: identity.ownerSessionId }),
-							turnIndex: identity.turnIndex,
-							batchId: identity.batchId,
-						}),
-			});
-		}
-	}
-	if (autofixNewlyQueued && !formatQueued) {
-		const identity = runtime.deferredFormatIdentity?.(filePath);
-		publishFormatQueued({
-			filePath,
-			cwd: dispatchCwd,
-			// Same #2421 projection as the queued-with-format publish above.
-			tool: mutation.kind,
-			kinds: ["autofix"],
-			...(identity === undefined
-				? {}
-				: {
-						...(identity.ownerSessionId === undefined
-							? {}
-							: { ownerSessionId: identity.ownerSessionId }),
-						turnIndex: identity.turnIndex,
-						batchId: identity.batchId,
-					}),
-			dbg,
-		});
-	}
+	recordMutationOutcome({
+		phase: "after-analysis",
+		runtime,
+		result,
+		sessionLive: resultLive,
+		bytesAuthored,
+		analysisRootMode,
+		autofixMode,
+		filePath,
+		dispatchCwd,
+		turnStateCwd,
+		toolName: event.toolName,
+		kind: mutation.kind,
+		sessionId: deps.sessionId,
+		resolutionBasis,
+		getFlag,
+		dbg,
+	});
 
 	for (const changedFile of result.changedFiles ?? []) {
 		const resolvedChanged = path.resolve(changedFile);
@@ -5230,14 +5079,20 @@ export async function handleToolResult(
 				path.resolve(filePath),
 			)
 		) {
-			recordProjectChange({
-				runtime,
-				cwd: turnStateCwd,
+			recordToolResultWrite({
 				analysisRootMode,
+				runtime,
+				cacheManager,
+				session: writeSession,
 				filePath: resolvedChanged,
+				kind: "write",
+				hunks: [],
+				importsChanged: false,
+				turnStateCwd,
 				source: "autofix",
-				dbg,
 				sessionId: deps.sessionId,
+				getFlag,
+				dbg,
 			});
 			continue;
 		}
