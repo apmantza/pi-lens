@@ -353,13 +353,6 @@ export function rowProbeRequest(run: {
 }): { attempted: boolean; probe?: { status: string; detail?: string } };
 
 /**
- * Split `supply-host-provided-deps.mjs --install-args` output into argv
- * entries — newline-delimited, because a peer range may contain a space
- * (`^0.84.1 || ^0.85.0`, #2586).
- */
-export function parseSupplyArgs(stdout: string): string[];
-
-/**
  * The runner's exit-code contract.
  *
  * | code | verdict | meaning |

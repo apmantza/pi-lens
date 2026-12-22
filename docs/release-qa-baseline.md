@@ -64,6 +64,11 @@ arithmetic.
 | `mcp-stdio` | an MCP client speaking JSON-RPC to `dist/mcp/server.js` |
 | `git-install` | `pi install git:...` against a pushed ref |
 
+The scratch project holds the candidate and its own dependencies, never
+`typebox` or `@earendil-works/pi-tui`: pi supplies them to the extension, and
+nothing supplies them to a command. The MCP rows therefore fail on a package
+whose server needs them, as 4.7.0's does (#6480).
+
 Static packaging shape under `npm-pack` is NOT a matrix row: CI's
 `ci.yml` `prod-install-build` job already runs `publint` (gating) on every
 PR's packed tarball (#2700, the check #2587 was missing). `attw`

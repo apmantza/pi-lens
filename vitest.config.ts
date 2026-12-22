@@ -564,6 +564,8 @@ export const realHarnessInclude = [
 	"tests/real-harness/startup-idle-manager-probes-6358.test.ts",
 	// #6473: the built package in pi's npm layout, under a real pi.
 	"tests/real-harness/npm-layout-6473.test.ts",
+	// #6480: the shipped commands from a packed install, with no pi.
+	"tests/real-harness/npm-commands-6480.test.ts",
 ];
 
 // #1920: files that assert REAL wall-clock elapsed-time budgets (Date.now()
@@ -1220,6 +1222,9 @@ export const wallClockBudgetInclude = [
 	// #2369: the fixture-ordering defect lives in the CLI's own module-load
 	// order; only a real child process is the script under test.
 	"tests/scripts/smoke-tools-lsp-fixture-registration.test.ts",
+	// #6475: the harness's own CLI against a fake server; its exit code and
+	// report are the subject (flake-shape admission).
+	"tests/scripts/smoke-tools-self-test.test.ts",
 	"tests/scripts/smoke-tools-settle.test.ts",
 	// #3322: the Sonar gate CLI's exit codes and rendered stdout/stderr are the
 	// process-boundary contract; keep its real child out of the fork storm.

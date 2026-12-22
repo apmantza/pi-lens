@@ -1266,6 +1266,9 @@ const LSP_FIXTURES = [
 		// The fixture's bad.md carries a broken intra-repo link so a provisioned run
 		// also exercises marksman's cross-file check, not just the handshake.
 		lang: "markdown",
+		// marksman publishes only when its diagnostics change, so a tail edit
+		// has to move the seeded finding's line to draw an answer (#6175).
+		dirtyTailShiftsFinding: true,
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -5722,14 +5725,23 @@ export async function runLspBudgets({
 		const tailSampleConfig = dirtyTailSampleConfig(tailSamples);
 		let dirtyTailEmitted = false;
 		let dirtyTailSkipReason = "not-measured";
+		// The primary server, which owns every tail fixture's seeded finding.
+		let tailOwnerId = null;
+		// The edit the tail sent: an owner that publishes only on change
+		// (marksman) has a different latency per shape. Null if none was sent.
+		let tailEditShape = null;
 		const emitDirtyTail = (samples = [], incompleteReason = null) => {
 			if (!isDirtyTailFixture || dirtyTailEmitted) return;
 			dirtyTailEmitted = true;
-			const info = firstServerInfo();
+			// Never another server's serverInfo: an owner that sends none is named
+			// by its pi-lens server id.
+			let info = null;
+			for (const [key, value] of serverInfos)
+				if (JSON.parse(key)[0] === tailOwnerId) info = value;
 			const row = classifyDirtyTailRow({
 				fixture: fx.lang,
 				launch: fx.serverHint,
-				serverName: info?.name ?? null,
+				serverName: info?.name ?? tailOwnerId,
 				serverVersion: info?.version ?? null,
 				loadMode: DIRTY_TAIL_LOAD_MODE,
 				sampleConfig: tailSampleConfig,
@@ -5737,7 +5749,9 @@ export async function runLspBudgets({
 				samples,
 				incompleteReason,
 			});
-			console.log(`LSP_DIRTY_TAIL ${JSON.stringify(row)}`);
+			console.log(
+				`LSP_DIRTY_TAIL ${JSON.stringify({ ...row, editShape: tailEditShape })}`,
+			);
 		};
 		try {
 			({ workspace, absFile, cleanup } = await (
@@ -5751,6 +5765,8 @@ export async function runLspBudgets({
 			// Measurement only: sources distinguish sequential touches even when
 			// another writer appends a late row inside this touch's sink window.
 			let touchNumber = 0;
+			// Set for the judged touches whose times a cell sums.
+			let tracedCell = null;
 			// Fixture-local counters: one document and the clients acquired by its
 			// bounded touch sequence. These are wire ordinals, not evidence ids.
 			const wireOrdinals = new Map();
@@ -5820,9 +5836,11 @@ export async function runLspBudgets({
 					});
 				};
 				let result;
+				const touchStarted = Date.now();
 				try {
 					result = await editTouch(file, content, { ...options, source });
 				} finally {
+					const touchMs = Date.now() - touchStarted;
 					onWire = undefined;
 					const collectionStarted = Date.now();
 					let own = [];
@@ -5863,7 +5881,9 @@ export async function runLspBudgets({
 						row.inconclusiveReason = "trace-collection-failed";
 						row.stage = null;
 					}
-					console.log(`LSP_PRODUCTION_TRACE ${JSON.stringify(row)}`);
+					console.log(
+						`LSP_PRODUCTION_TRACE ${JSON.stringify({ ...row, cell: tracedCell, touchMs })}`,
+					);
 					traceCollectionMs += Date.now() - collectionStarted;
 				}
 				return result;
@@ -6093,6 +6113,7 @@ export async function runLspBudgets({
 					// budget plus one settle: an instant answer no longer buys
 					// a free settle per iteration. The verdict elapsed stays
 					// cumulative touch time.
+					tracedCell = "warm-clean";
 					let judged = await measure(() =>
 						touch(absFile, `${fx.kit.cleanText}\n`, prodOptions),
 					);
@@ -6128,6 +6149,7 @@ export async function runLspBudgets({
 						touched = judged.value;
 						diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
 					}
+					tracedCell = null;
 					pushCell(
 						fx,
 						"warm-clean",
@@ -6352,17 +6374,31 @@ export async function runLspBudgets({
 			if (isDirtyTailFixture) {
 				const samples = [];
 				let stopReason = null;
+				tailOwnerId =
+					(await lsp.getWarmClientForFile?.(absFile))?.info?.id ?? null;
+				// The owner alone: a slower auxiliary would set the touch's time,
+				// and its finding would pass for the seeded one.
+				const tailOptions = {
+					...prodOptions,
+					clientScope: "primary",
+					auxiliaryServerIds: undefined,
+				};
 				for (let i = 0; i < tailSamples; i++) {
 					if (serverExhausted()) {
 						stopReason = "server-ceiling";
 						break;
 					}
-					const content = dirtyText + "\n".repeat(2 + (i % 2));
+					const content = fx.dirtyTailShiftsFinding
+						? "\n".repeat(1 + (i % 2)) + dirtyText
+						: dirtyText + "\n".repeat(2 + (i % 2));
+					tailEditShape = content.startsWith(dirtyText)
+						? "appends-after-seeded-text"
+						: "shifts-seeded-text";
 					const startedAt = Date.now();
 					let touched;
 					let error = null;
 					try {
-						touched = await editTouch(absFile, content, prodOptions);
+						touched = await editTouch(absFile, content, tailOptions);
 					} catch (err) {
 						error = err;
 					}
@@ -6373,7 +6409,7 @@ export async function runLspBudgets({
 							: Date.now() - startedAt;
 					const diags = error
 						? undefined
-						: touchAnsweredDiagnostics(touched, prodOptions, lsp);
+						: touchAnsweredDiagnostics(touched, tailOptions, lsp);
 					samples.push({
 						ms,
 						confirmed: touched?.confirmation === "confirmed",

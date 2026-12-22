@@ -22,6 +22,10 @@ export const TOUCH_TRACE_LANGS = new Set([
 	"cmake",
 	"expert",
 	"php",
+	// #6136: their warm-clean cells sum several touches.
+	"fish",
+	"powershell",
+	"vue",
 ]);
 export const TOUCH_TRACE_SAMPLE_CONFIG = "existing-budget-touches-v1";
 export const TRACE_PREFIX = "LSP_PRODUCTION_TRACE ";

@@ -22,6 +22,7 @@ import {
 	packedImportResolutionViolations,
 	packedLayoutViolations,
 } from "../scripts/lib/packed-layout.mjs";
+import { npx, pinnedPackArgs } from "./support/pinned-npm.js";
 import { assertNonEmptyScan } from "./support/sweep-kit.js";
 import {
 	restore as restorePackBackup,
@@ -29,7 +30,6 @@ import {
 } from "../scripts/strip-dev-deps-for-pack.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const npx = process.platform === "win32" ? "npx.cmd" : "npx";
 
 /**
  * #4003: the real `npm pack` runs pi-lens's own `prepare`, whose first step is
@@ -143,20 +143,6 @@ const pkg = JSON.parse(
 	packageManager?: string;
 	files?: string[];
 };
-// #3885: run the real pack through the repo's pinned npm -- the same
-// `npx -y "npm@<packageManager>"` argv `release.yml` and `ci.yml` publish and
-// install with. A host on npm 9 (pacote@13) does not forward `script-shell` to
-// the `prepare` lifecycle `npm pack` runs for a directory (`pacote/lib/dir.js`
-// `_prepareDir` builds its runScript options without `scriptShell`), so the
-// #2652 forced-failure wrapper below is inert and the pack wrongly exits 0.
-// npm 10+ forwards it. Pinning the npm keeps the test's observation on the
-// toolchain the project ships with instead of the host's npm.
-const npmPin = String(pkg.packageManager ?? "").replace(/^npm@/, "");
-
-function pinnedPackArgs(extra: string[]): string[] {
-	return ["-y", `npm@${npmPin}`, "pack", ...extra];
-}
-
 describe("published manifest carries no devDependencies", () => {
 	beforeAll(attachPackSignal);
 	afterAll(detachPackSignal);

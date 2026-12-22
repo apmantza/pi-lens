@@ -1,0 +1,91 @@
+{
+  "source": {
+    "pull": 6479,
+    "run": 51053068315,
+    "head": "f03e5e7c89af7103d235c8cb24f818b08488edc5",
+    "recorded": "2026-12-22",
+    "commands": [
+      "gh api repos/apmantza/pi-lens/check-runs/157631121773",
+      "gh api repos/apmantza/pi-lens/actions/jobs/157631121773",
+      "gh api repos/apmantza/pi-lens/check-runs/157631121773/annotations"
+    ],
+    "trimmed": "check_run `app` and `pull_requests` removed"
+  },
+  "check_run": {
+    "id": 157631121773,
+    "name": "Install test (macos-latest)",
+    "node_id": "CR_kwDORt8rec8AAAAks4wJbQ",
+    "head_sha": "f03e5e7c89af7103d235c8cb24f818b08488edc5",
+    "external_id": "eddf4530-2f29-5d86-b757-719750c4c14f",
+    "url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/157631121773",
+    "html_url": "https://github.com/apmantza/pi-lens/actions/runs/51053068315/job/157631121773",
+    "details_url": "https://github.com/apmantza/pi-lens/actions/runs/51053068315/job/157631121773",
+    "status": "completed",
+    "conclusion": "cancelled",
+    "started_at": "2026-12-22T12:07:54Z",
+    "completed_at": "2026-12-22T12:23:54Z",
+    "output": {
+      "title": null,
+      "summary": null,
+      "text": null,
+      "annotations_count": 2,
+      "annotations_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/157631121773/annotations"
+    },
+    "check_suite": {
+      "id": 137929910383
+    }
+  },
+  "job": {
+    "id": 157631121773,
+    "run_id": 51053068315,
+    "workflow_name": "CI",
+    "head_branch": "fix/6473-npm-native-core",
+    "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/51053068315",
+    "run_attempt": 1,
+    "node_id": "CR_kwDORt8rec8AAAAks4wJbQ",
+    "head_sha": "f03e5e7c89af7103d235c8cb24f818b08488edc5",
+    "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/157631121773",
+    "html_url": "https://github.com/apmantza/pi-lens/actions/runs/51053068315/job/157631121773",
+    "status": "completed",
+    "conclusion": "cancelled",
+    "created_at": "2026-12-22T12:07:54Z",
+    "started_at": "2026-12-22T12:07:54Z",
+    "completed_at": "2026-12-22T12:23:54Z",
+    "name": "Install test (macos-latest)",
+    "steps": [],
+    "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/157631121773",
+    "labels": [
+      "macos-latest"
+    ],
+    "runner_id": 0,
+    "runner_name": "",
+    "runner_group_id": 0,
+    "runner_group_name": ""
+  },
+  "annotations": [
+    {
+      "path": ".github",
+      "blob_href": "https://github.com/apmantza/pi-lens/blob/f03e5e7c89af7103d235c8cb24f818b08488edc5/.github",
+      "start_line": 1,
+      "start_column": null,
+      "end_line": 1,
+      "end_column": null,
+      "annotation_level": "failure",
+      "title": "",
+      "message": "The job was not acquired by Runner of type hosted even after multiple attempts",
+      "raw_details": ""
+    },
+    {
+      "path": ".github",
+      "blob_href": "https://github.com/apmantza/pi-lens/blob/f03e5e7c89af7103d235c8cb24f818b08488edc5/.github",
+      "start_line": 1,
+      "start_column": null,
+      "end_line": 1,
+      "end_column": null,
+      "annotation_level": "notice",
+      "title": "",
+      "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+      "raw_details": ""
+    }
+  ]
+}

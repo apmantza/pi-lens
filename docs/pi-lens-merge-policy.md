@@ -129,7 +129,9 @@ fence at 20 lines (#5003).
    Alternative, once the verdict is in: arm GitHub auto-merge
    (`gh pr merge <N> --auto --merge`) and let it land the PR when the required
    checks are green on the current head. Steps 1 through 4 are unchanged: arm
-   it only after the review verdict and with the pushed SHA verified.
+   it only after the review verdict and with the pushed SHA verified. GitHub
+   auto-merge does not veto a macOS install failure, because that leg is not a
+   required check (#6483).
 6. **After each merge.** Master moved: check other open PRs for BEHIND/DIRTY,
    check in-flight agents for file overlap with the merged diff and nudge
    affected ones to merge origin/master before their next push.
@@ -147,9 +149,11 @@ fence at 20 lines (#5003).
 ## Required check (#5505)
 
 Land one PR at a time on the checked head. Follow `docs/ci.md` for the
-`CI gate` rollout. A cancelled macOS install leg fails the gate. If GitHub
-had no hosted runner, rerun once. If capacity blocks the same head again,
-only the maintainer can authorize an admin merge pinned to that head.
+`CI gate` rollout. macOS runner capacity does not hold a PR (#6483): `CI gate`
+does not wait for `Install test (macos-latest)`, and ci-verdict reports a
+queued or no-runner leg as `Untested on macOS`, which needs no rerun and no
+admin merge. A macOS failure on a runner still blocks the merge; `docs/ci.md`
+has the full rule.
 
 ## Queue ordering
 
