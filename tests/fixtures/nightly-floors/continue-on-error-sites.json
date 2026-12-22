@@ -15,6 +15,20 @@
 			"status": "no-floor",
 			"reason": "The reporter runs scripts/validate-rule-catalog.mjs over rules/rule-catalog.json and the rule trees, both checked in, and exits non-zero on drift. tests/scripts/rule-language-case.test.ts spawns the same script on fixture repos and asserts its findings in the gating Unit lane, so a validator that stopped reporting cannot pass unnoticed."
 		},
+		".github/workflows/ci.yml#install-test-macos#POSIX case-insensitive anchors (APFS)": {
+			"status": "governed-by",
+			"governedBy": "#6412",
+			"tests": [
+				"tests/config/docs-only-ci-skip.test.ts",
+				"tests/config/nightly-evaluated-floors.test.ts",
+				"tests/scripts/floor-steps-executed.test.ts"
+			],
+			"reason": "The anchors stay advisory about test RESULTS, and the floor step below them shares their selection (a non-pull_request event or a hot-path pull request), so a recorded anchor failure reds the required macOS leg (#6413 F1). That selection reads steps.scope.outputs.hotpath, which this census's condition allowlist cannot prove, so #6412's tests own the proof: docs-only-ci-skip simulates the pair firing together on both legs, nightly-evaluated-floors pins the floor's continue-on-error absence, its position after the site, and the reporter wiring, and floor-steps-executed runs the floor text itself."
+		},
+		".github/workflows/ci.yml#install-test-macos#Rule catalog report (non-blocking)": {
+			"status": "no-floor",
+			"reason": "The reporter runs scripts/validate-rule-catalog.mjs over rules/rule-catalog.json and the rule trees, both checked in, and exits non-zero on drift. tests/scripts/rule-language-case.test.ts spawns the same script on fixture repos and asserts its findings in the gating Unit lane, so a validator that stopped reporting cannot pass unnoticed."
+		},
 		".github/workflows/ci.yml#changed-tests-shuffled": {
 			"status": "no-floor",
 			"reason": "A pull request that adds or changes no test file legitimately shuffles zero files, so a count floor would red a docs-only PR. scripts/ci-shuffle-changed-tests.mjs prints 'no test file added or changed' for that case, exits 3 (unproven) when a vitest start answers 'No test files found' or never finishes, the job is advisory by its name suffix, and a job-level continue-on-error still lets its check row read failure."
