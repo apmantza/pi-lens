@@ -41,7 +41,7 @@ import { CacheManager } from "../../../clients/cache-manager.js";
 import {
 	absorbLatePrimaryBlockers,
 	recordLatePrimaryBlockers,
-} from "../../../clients/deferred-runner-blockers.js";
+} from "../../../clients/late-answer-drain.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -1061,7 +1061,8 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			(markPendingLatePrimaryCoverage as any)(
 				file,
 				["rust"],
-				Date.now() - 500,
+				// Past the begin window: turn end consumes no answer inside it (#6471).
+				Date.now() - 5000,
 				undefined,
 				"session-a",
 			);
@@ -1269,7 +1270,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			"pi-lens-late-primary-backlog-",
 		);
 		try {
-			let published = 0;
+			let published = 1;
 			(markPendingLatePrimaryCoverage as any)(
 				file,
 				["rust"],
@@ -1289,6 +1290,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(
 				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
 			).toBe(1);
+			published = 0;
 			// A newer EMPTY answer, outside the begin window — but the send
 			// this pair was marked with has not published yet (EHS3F), so it
 			// cannot be the deferred check's completion.

@@ -463,6 +463,7 @@ owner to call and extend even where its concern also appears under
 | Finding policy | `clients/dispatch/finding-policy.ts` (`applyPushedFindingPolicy`, `applyFindingPolicy`, `applyLspFindingPolicy`) | An inline-ignore, disposition, or policy filter re-derived at a consumer. |
 | Finding identity | `clients/finding-identity.ts` (`findingIdentity`, `stableFindingId`, `crossLaneKey`) | A second hash or key for "the same finding". |
 | Settled collect-later verdict and verdict retirement | `clients/deferred-runner-blockers.ts` (`judgeDeferredRunnerFindings`, `retireSettledRunnerBlockers`) | A freshness-then-policy verdict or retire/keep rule re-implemented at the commit gate or turn end, or one that "mirrors" the gate instead of calling the owner. |
+| Late language-server answer | `clients/late-answer-drain.ts` (`judgeLateAnswer`) | A turn-end, settle or commit-gate reader deciding for itself whether a late answer is in, gone or stale. |
 | Runner outcomes | `clients/dispatch/runners/utils/spawn-outcome.ts` (`RunOutcome`, `classifyRunOutcome`) | A verdict derived from a raw exit code at a consumer. |
 | Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`); on the runner side `clients/dispatch/runners/utils/tool-failure.ts` (`finishParsedRun` for CLI runs, `finishLaneRun` for the in-process lanes: the language server, tree-sitter, fact rules, each saying clean only from `checkCompleted`) | A local "was the scope checked" decision beside the producer; a runner returning a clean result for exit 0 itself, or a parser answering `[]` for output that is no report. |
 | Staged-delta commit reading | `clients/staged-delta.ts` (`gateStagedDelta`, `stagedDeltaDecision`) | A commit verdict derived from shell text where the staged read answers. |
@@ -591,7 +592,10 @@ The four primary host hooks are:
   blocker-delivering primary pair watermarked without polling or gapping it
   again, resyncs the persisted git-guard record when a clean answer retires a
   blocker, and records one bounded coverage gap for every remaining fresh
-  uncollected pair (`clients/late-answer-drain.ts`).
+  uncollected pair (`clients/late-answer-drain.ts`). Turn end, settlement and
+  the commit gate read one verdict (`judgeLateAnswer`); each keeps its own
+  store writes. Settlement does not poll a pair whose client is gone or
+  demoted, and reads once more when its last sleep reaches the wall.
 - Only the write/edit `tool_result` path may block the host; `session_start`, `turn_end`, `agent_before_settle`, `agent_end`, `agent_settled`, and read-only `tool_result` are bounded by the outer wall; new hook awaits register in `tests/config/hook-await-bounds.test.ts`.
 
 `RuntimeCoordinator.recordProjectMutation` is the one mutation bookkeeping seam.

@@ -174,11 +174,12 @@ import {
 	canRearmPendingAuxiliary,
 	settleDrainedPendingPair,
 } from "./lsp/pending-aux-coverage.js";
-import type { LSPDiagnostic } from "./lsp/client.js";
 import {
-	drainLateAnswer,
-	lateAuxAnswerPending,
+	absorbLatePrimaryBlockers,
+	judgeLateAnswer,
+	type LateAnswerEntry,
 	recoverLateAnswer,
+	reconcileLatePrimaryAnswer,
 } from "./late-answer-drain.js";
 import {
 	findingsResult,
@@ -214,10 +215,7 @@ import {
 	filterFindingsByDisposition,
 } from "./dispatch/finding-policy.js";
 import {
-	absorbLatePrimaryBlockers,
 	judgeDeferredRunnerFindings,
-	latePrimaryAnswerUnsettled,
-	reconcileLatePrimaryAnswer,
 	recordDeferredRunnerBlockers,
 	retireSettledRunnerBlockers,
 	settledRunnerObservation,
@@ -6506,18 +6504,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		try {
 			const service = getLSPService();
 			for (const [lateAuxPath, pairs] of byFile) {
-				let cached: Map<
-					string,
-					{
-						diags: LSPDiagnostic[];
-						publishedAt?: number;
-						progressActive?: boolean;
-						answerRecoveryOwed?: boolean;
-						unattributed?: boolean;
-						notifyStallDemoted?: boolean;
-						demotedAt?: number;
-					}
-				>;
+				let cached: Map<string, LateAnswerEntry>;
 				try {
 					cached = await service.readCachedDiagnosticsForServers(
 						lateAuxPath,
@@ -6583,29 +6570,19 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 					const cachedEntry = cached.get(pair.serverId);
-					if (cachedEntry === undefined) {
-						// No live client for this server any more — best-effort probe,
-						// drop the pair silently.
+					const lateVerdict = judgeLateAnswer({
+						pair,
+						entry: cachedEntry,
+						cwd,
+						readContent: readLateAuxContent,
+					});
+					if (cachedEntry === undefined || lateVerdict.kind === "gone") {
+						// No live client for this server any more, or none that this
+						// pair was sent to: drop the pair silently.
 						lateAuxClientGone += 1;
 						continue;
 					}
-					if (cachedEntry.notifyStallDemoted && isPrimaryPair) {
-						// Notify-stall teardown/re-promotion is auxiliary lifecycle;
-						// a primary whose client was demoted has no live answer to
-						// probe, so the pair drops as clientGone (counted below).
-						lateAuxClientGone += 1;
-						continue;
-					}
-					if (cachedEntry.notifyStallDemoted) {
-						if (
-							cachedEntry.demotedAt === undefined ||
-							pair.markedAtMs > cachedEntry.demotedAt
-						) {
-							// A pair marked after teardown belongs to the missing
-							// generation, so it follows ordinary clientGone handling.
-							lateAuxClientGone += 1;
-							continue;
-						}
+					if (lateVerdict.kind === "demoted") {
 						// #2356: notify-stall teardown is a transient absence while the
 						// breaker cools down, but only for a pair marked before teardown.
 						lateAuxNotifyStallDemoted += 1;
@@ -6631,7 +6608,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// send of the latest content through the service's notify seam;
 					// the content-read failure skips the send and the pair stays on
 					// its existing re-arm/expiry path.
-					if (cachedEntry.answerRecoveryOwed === true) {
+					if (lateVerdict.kind === "recover") {
 						const recoveryContent = readLateAuxContent();
 						const recoveryReadStamp = lateAuxContentReadStamp;
 						if (
@@ -6665,23 +6642,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							}
 						}
 					}
-					const rawDiags = cachedEntry.diags;
-					// #3482: a version-less publish after the mark can still be an
-					// OLDER scan's answer when a re-touch re-marked while it was in
-					// flight. Wait until the scanner has published past the backlog
-					// it had at the mark.
-					const backlogPending = !isAuxBacklogPublished(pair);
-					if (backlogPending) lateAuxBacklogPending += 1;
 					if (
-						// #6206: newer than the mark, and than the answer a kept
-						// primary pair already delivered (Ea6Y_).
-						lateAuxAnswerPending(pair, cachedEntry.publishedAt) ||
-						// CR Jh / r3 / r13 Db3: the one predicate the commit-gate
-						// absorb reads too — active progress, the begin window, or
-						// a publish still in the client's quiet window keeps a
-						// primary pair waiting, never clean.
-						(isPrimaryPair && latePrimaryAnswerUnsettled(pair, cachedEntry))
+						lateVerdict.kind === "waiting" ||
+						lateVerdict.kind === "recover"
 					) {
+						// #3482: a publish inside the backlog is counted beside the
+						// verdict that keeps the pair waiting.
+						if (!isAuxBacklogPublished(pair)) lateAuxBacklogPending += 1;
 						// Still scanning (or published nothing yet) — keep waiting
 						// so a scan finishing before the NEXT turn end still
 						// delivers. Two clocks, deliberately decoupled: the
@@ -6711,7 +6678,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 
-					if (rawDiags.length === 0) {
+					if (lateVerdict.kind === "clean") {
 						if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
 							// CR R7-T3: the absorb ran before the drain, so a clean settle
 							// that landed in between retires the recorded rows through the
@@ -6733,24 +6700,19 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						lateAuxCleanConfirmed += 1;
 						continue;
 					}
-					const answer = drainLateAnswer({
-						pair,
-						diags: rawDiags,
-						cwd,
-						readContent: readLateAuxContent,
-					});
-					lateAuxAuxSuppressed += answer.auxSuppressed;
-					lateAuxStale += answer.stale;
-					lateAuxMissing += answer.missing;
-					if (answer.kind !== "answered") {
-						if (answer.kind === "stale")
+					lateAuxAuxSuppressed += lateVerdict.auxSuppressed;
+					lateAuxStale += lateVerdict.stale;
+					lateAuxMissing += lateVerdict.missing;
+					if (lateVerdict.kind === "stale" || lateVerdict.live === 0) {
+						if (lateVerdict.kind === "stale")
 							countLateAuxSettlement(settleLateAux(pair));
 						else lateAuxAnswered += 1;
 						continue;
 					}
-					const lateAuxContent = answer.content;
-					const lateAuxKept = answer.kept;
-					const lateAuxSuppressedHere = answer.suppressed;
+					const lateAnswer = lateVerdict;
+					const lateAuxContent = lateAnswer.content;
+					const lateAuxKept = lateAnswer.kept;
+					const lateAuxSuppressedHere = lateAnswer.suppressed;
 					lateAuxDispositionSuppressed += lateAuxSuppressedHere;
 					/**
 					 * #6206 (Ea6Y_): this answer recorded a blocker, so delivering it
