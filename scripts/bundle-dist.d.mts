@@ -20,3 +20,8 @@ export declare function buildSplitEsbuildExecInvocation(args: {
 	argv: string[];
 	options: { cwd: string; stdio: "inherit" };
 };
+
+/** #6473: host package name to the shim that reads the entry's copy of it. */
+export declare const HOST_MODULE_SHIMS: Readonly<Record<string, string>>;
+
+export declare function escapeNonAscii(code: string): string;

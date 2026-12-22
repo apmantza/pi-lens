@@ -42,6 +42,7 @@ import { randomUUID } from "node:crypto";
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
+import type * as HostSdk from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	checkHostVersionFloor,
@@ -870,7 +871,10 @@ function cleanStaleTsBuildInfo(cwd: string): string[] {
  * The extension activation. Always reached through the default export below,
  * which runs it inside a console capture window (#1434).
  */
-function activateExtension(hostPi: ExtensionAPI) {
+function activateExtension(
+	hostPi: ExtensionAPI,
+	loadHostSdk: () => Promise<typeof HostSdk>,
+) {
 	// #1434: every pi-lens entry point registered through this API runs inside a
 	// capture window, so a dependency writing to console during our work reaches
 	// the log instead of pi's frame. Host-initiated output stays on the real
@@ -878,12 +882,12 @@ function activateExtension(hostPi: ExtensionAPI) {
 	const pi = withConsoleCaptureWindows(hostPi);
 	// #3506: pi-lens' format and autofix writers join pi's per-file mutation
 	// queue. The lookup runs on the first write. It reaches the running host's
-	// copy of the package when jiti transpiles pi-lens (its native import fails
-	// on the host-provided static imports) and can reach a second copy where
-	// those resolve natively; clients/file-mutation-queue.ts checks which, and
-	// a host without the export records a degradation. #5469: adopted-root
-	// trust reads pi's trust store through the same single lazy lookup.
-	const loadHostSdk = () => import("@earendil-works/pi-coding-agent");
+	// copy of the package when jiti transpiles the file that holds the import
+	// (its native import fails on the host-provided static imports) and can
+	// reach a second copy where those resolve natively;
+	// clients/file-mutation-queue.ts checks which, and a host without the export
+	// records a degradation. #5469: adopted-root trust reads pi's trust store
+	// through the same single lazy lookup.
 	setHostProjectTrustLoader(loadHostSdk);
 	setHostFileMutationQueueLoader(loadHostSdk);
 	// #6362: read the host package manifest once per process at activation.
@@ -5509,8 +5513,17 @@ function activateExtension(hostPi: ExtensionAPI) {
 	);
 }
 
-export default function (pi: ExtensionAPI) {
-	return runInConsoleCaptureWindow(() => activateExtension(pi));
+/**
+ * pi calls this with one argument. The built package's entry
+ * (scripts/dist-entry/index.mjs) passes its own SDK import as the second,
+ * because pi's loader serves the SDK only to that file, not to the core that
+ * Node loads (#6473).
+ */
+export default function (
+	pi: ExtensionAPI,
+	loadHostSdk = () => import("@earendil-works/pi-coding-agent"),
+) {
+	return runInConsoleCaptureWindow(() => activateExtension(pi, loadHostSdk));
 }
 
 // #1434: the import graph has finished evaluating, so the module window closes

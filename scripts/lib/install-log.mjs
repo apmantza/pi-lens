@@ -3,13 +3,14 @@
 // The one writer of pi-lens's install log: a bounded JSONL file named by
 // PI_LENS_INSTALL_LOG, or install.log under PI_LENS_HOME (falling back to
 // ~/.pi-lens). pi's install output scrolls away, so without it nothing
-// answers after the fact whether the cache warm ran, was skipped or failed, or
-// whether the extension entry found no build (#6210). The log is diagnostic:
-// losing a record never changes an install or a load.
+// answers after the fact whether the extension entry found no build (#6210). The
+// log is diagnostic: losing a record never changes an install or a load.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { appendBounded } from "./warm-loader-cache.mjs";
+
+/** Cap for the install log, in lines. */
+export const INSTALL_LOG_MAX_LINES = 100;
 
 /**
  * Append one JSONL record `{ ts, event, ...entry }`. Never throws.
@@ -35,7 +36,11 @@ export function appendInstallLog(event, entry, env = process.env) {
 			event,
 			...entry,
 		});
-		fs.writeFileSync(file, appendBounded(existing, line).join("\n") + "\n");
+		const lines = [...existing.filter((l) => l.trim().length > 0), line];
+		fs.writeFileSync(
+			file,
+			`${lines.slice(-INSTALL_LOG_MAX_LINES).join("\n")}\n`,
+		);
 	} catch {
 		// The log is diagnostic. Losing it must not change the outcome.
 	}

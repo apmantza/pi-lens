@@ -138,6 +138,7 @@ on:
       - "tsconfig.build.json"
       - "tsconfig.dist.json"
       - "scripts/build-dist-tsc.mjs"
+      - "scripts/dist-entry/**"
       - "scripts/lib/exec-isolation.mjs"
       - "scripts/lib/process-scan.mjs"
       - "scripts/lib/bounded-cache.mjs"
@@ -145,8 +146,6 @@ on:
       - "scripts/grammars.lock.json"
       - "scripts/setup-git-hooks.mjs"
       - "scripts/stamp-package-lock.mjs"
-      - "scripts/warm-loader-cache.mjs"
-      - "scripts/lib/warm-loader-cache.mjs"
       - "scripts/lib/install-log.mjs"
       - "extension-build-guard.mjs"
       - "scripts/strip-dev-deps-for-pack.mjs"
@@ -555,6 +554,23 @@ jobs:
           node "$GITHUB_WORKSPACE/scripts/npm-retry.mjs" install --no-audit --no-fund --ignore-scripts --save-dev typescript@5.9.3
           git add -A && git commit -qm init
           node "$GITHUB_WORKSPACE/scripts/rpc-load-check.mjs" "$(command -v pi)"
+
+      # #6473: up to 4.7.0 the first start after this install took 7-9 s, and
+      # this job did the install and never timed it. 4.7.0 is the last version
+      # without the fix, so it alone is printed and not judged; every other
+      # published version must hold the budget. Delete the 4.7.0 arm once a
+      # later version is `latest`. npm-strict (install-cells.yml) holds the
+      # packed tarball to the same budget before a release.
+      - name: First and second start of the installed package (budget)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/proj"
+          INSTALLED="$(node -p "require(process.env.HOME + '/.pi/agent/npm/node_modules/pi-lens/package.json').version")"
+          BUDGET=default
+          if [ "$INSTALLED" = "4.7.0" ]; then BUDGET=report; fi
+          echo "pi-lens $INSTALLED, start budget: $BUDGET"
+          node "$GITHUB_WORKSPACE/scripts/rpc-load-check.mjs" "$(command -v pi)" --start-budget "$BUDGET"
 
   # #4291: the tool-smoke LSP handshake layer (install + spawn + initialize each
   # server) on a pull request that touches PR_SMOKE_PATHS, so a break in LSP

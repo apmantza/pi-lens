@@ -5,9 +5,12 @@ import { describe, expect, it } from "vitest";
 import {
 	buildEsbuildExecInvocation,
 	buildSplitEsbuildExecInvocation,
+	escapeNonAscii,
+	HOST_MODULE_SHIMS,
 	SPLIT_ENTRIES,
 } from "../../scripts/bundle-dist.mjs";
 import { createIsolatedExecPrefix } from "../../scripts/lib/exec-isolation.mjs";
+import { BUNDLE_EXTERNALS } from "../../scripts/lib/host-provided-deps.mjs";
 import { relativeInside } from "../../clients/path-utils.js";
 
 // #2590: `npm exec --package esbuild@<ESBUILD_VERSION>` resolves against the
@@ -141,8 +144,22 @@ describe("buildSplitEsbuildExecInvocation (#3219)", () => {
 			// Chunks at the dist/ ROOT, beside index.js: shared code's
 			// import.meta.url then resolves where the single-file bundle's does.
 			expect(split.argv).toContain("--chunk-names=chunk-[hash]");
-			expect(split.argv.filter((a) => a.startsWith("--external:"))).toEqual(
-				index.argv.filter((a) => a.startsWith("--external:")),
+			// The index bundle takes the host's copies from its entry (#6473); the
+			// split entries run outside pi and keep every external.
+			const externals = (argv: string[]) =>
+				argv.filter((a) => a.startsWith("--external:"));
+			expect(externals(split.argv)).toEqual(
+				BUNDLE_EXTERNALS.map((name) => `--external:${name}`),
+			);
+			expect(externals(index.argv)).toEqual(
+				BUNDLE_EXTERNALS.filter((name) => !(name in HOST_MODULE_SHIMS)).map(
+					(name) => `--external:${name}`,
+				),
+			);
+			expect(index.argv.filter((a) => a.startsWith("--alias:"))).toEqual(
+				Object.entries(HOST_MODULE_SHIMS).map(
+					([name, shim]) => `--alias:${name}=${shim}`,
+				),
 			);
 			expect(split.argv.find((a) => a.startsWith("--banner:js="))).toContain(
 				"__pilensCreateRequire",
@@ -150,5 +167,27 @@ describe("buildSplitEsbuildExecInvocation (#3219)", () => {
 		} finally {
 			fs.rmSync(execPrefix, { recursive: true, force: true });
 		}
+	});
+});
+
+// #6473: one non-ASCII character makes V8 hold the 7 MB core at two bytes per
+// character. Recurrence prevented: an escape that changes what the code means.
+describe("escapeNonAscii (#6473)", () => {
+	it("keeps the meaning of regular expressions and astral characters", () => {
+		const code = "const r = /^[\u2190-\u21ff\u{1F534}🔴→]$/u; // é";
+		const escaped = escapeNonAscii(code);
+		expect(escaped).not.toMatch(/[^\x00-\x7f]/);
+		const run = (source: string) =>
+			new Function(
+				`${source}\nreturn ["🔴", "→", "x"].map((c) => r.test(c));`,
+			)();
+		expect(run(escaped)).toEqual([true, true, false]);
+		expect(run(escaped)).toEqual(run(code));
+	});
+
+	it("refuses a character behind a backslash", () => {
+		expect(() => escapeNonAscii("const r = /\\→/;")).toThrow(
+			/non-ASCII character follows a backslash/,
+		);
 	});
 });

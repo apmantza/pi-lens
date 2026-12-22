@@ -5,8 +5,10 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { MISSING_BUILD_MESSAGE } from "../../extension-build-guard.mjs";
-import { appendInstallLog } from "../../scripts/lib/install-log.mjs";
-import { INSTALL_LOG_MAX_LINES } from "../../scripts/lib/warm-loader-cache.mjs";
+import {
+	appendInstallLog,
+	INSTALL_LOG_MAX_LINES,
+} from "../../scripts/lib/install-log.mjs";
 
 const ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -38,11 +40,10 @@ describe("extension-build-guard (#6210)", () => {
 			path.join(ROOT, "extension-build-guard.mjs"),
 			path.join(dir, "extension-build-guard.mjs"),
 		);
-		for (const f of ["install-log.mjs", "warm-loader-cache.mjs"])
-			fs.copyFileSync(
-				path.join(ROOT, "scripts", "lib", f),
-				path.join(dir, "scripts", "lib", f),
-			);
+		fs.copyFileSync(
+			path.join(ROOT, "scripts", "lib", "install-log.mjs"),
+			path.join(dir, "scripts", "lib", "install-log.mjs"),
+		);
 		if (built) {
 			fs.mkdirSync(path.join(dir, "dist"));
 			fs.writeFileSync(path.join(dir, "dist", "index.js"), "");
@@ -119,16 +120,13 @@ describe("the guard is a listed, shipped extension entry (#6210)", () => {
 		for (const f of [
 			"extension-build-guard.mjs",
 			"scripts/lib/install-log.mjs",
-			"scripts/lib/warm-loader-cache.mjs",
 		])
 			expect(pkg.files, f).toContain(f);
 	});
 });
 
-// Recurrence (#6210): the install log gained a second writer, the guard, on
-// top of the cache warm. The bound lived only in `appendBounded`'s own test,
-// so a writer that stopped using it passed every test and grew the file on
-// each pi start of an unbuilt install.
+// Recurrence (#6210): the guard writes one line on each pi start of an unbuilt
+// install, so a log that loses its bound grows for as long as the user retries.
 describe("appendInstallLog (#6210)", () => {
 	it("keeps the newest INSTALL_LOG_MAX_LINES lines and never throws on an unwritable path", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-install-log-"));

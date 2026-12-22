@@ -132,7 +132,7 @@ function probeResolve(spec) {
 // --- 1. The documented failure-point modules (eager bare imports) ----------
 // #3219: the package ships only bundled entries. file-utils (→ minimatch),
 // complexity-client (→ tree-sitter) and bootstrap (→ all analyzers) are inlined
-// in dist/index.js, so its import probes them; the installer registry is the
+// in dist/core.cjs, which dist/index.js loads after its host-provided imports; the installer registry is the
 // bundled dist/probes/installer.js the bins share chunks with.
 await probeImport("dist/index.js (entry)", "dist/index.js");
 await probeImport(
