@@ -33,7 +33,7 @@ they report success without installing — except the macOS leg of a pull
 request that changed a `HOT_PATH_PATHS` path, which installs for the APFS
 anchors pair (a recorded anchor failure reds that leg through the
 pair's evaluated floor, #6413; ci-verdict gates it, `CI gate` does not). The pair otherwise runs on non-pull_request
-events. 
+events.
 The macOS leg and runner capacity (#6483). `CI gate` needs the Linux and
 Windows `Install test` legs, not `Install test (macos-latest)`. That leg is the
 job `install-test-macos` in `ci.yml`, with the same check name and the same
