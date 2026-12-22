@@ -23,7 +23,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	killProcessTree,
 	createLSPClient,
@@ -38,6 +38,7 @@ import {
 	FILE_CHANGED,
 	FILE_CREATED,
 	FILE_DELETED,
+	WATCH_BIRTH_MARGIN_MS,
 } from "../../../clients/lsp/watch-queue.js";
 import {
 	resetWorkspaceDiagnosticsCacheSession,
@@ -232,42 +233,130 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 			c.uri.slice(c.uri.lastIndexOf("/") + 1),
 		);
 
-	// #5961 recurrence: the registration was stored and its watchers never read.
-	it("sends only what a registered watcher matches, queued events included (#5961)", async () => {
-		await startClient();
-		client!.notify.watchedFileChange(
-			path.join(dir, "early.gleam"),
-			FILE_CHANGED,
+	/** Files that predate the client, so their first open queues Changed. */
+	const writeOld = async (at: string, ...names: string[]): Promise<void> => {
+		for (const name of names) fs.writeFileSync(path.join(at, name), "x\n");
+		await new Promise((resolve) =>
+			setTimeout(resolve, 2 * WATCH_BIRTH_MARGIN_MS),
 		);
-		await registerWatchers([{ globPattern: "**/gleam.toml" }]);
-		changeAndFlush("smoke.gleam", "gleam.toml");
+	};
+
+	const openFile = (at: string, name: string) =>
+		client!.notify.open(path.join(at, name), "x\n", "typescript");
+
+	// #5961 recurrence: the registration was stored and its watchers never read.
+	it("holds back only its own notice for a file no watcher could cover (#5961)", async (ctx) => {
+		requireBirthtime(ctx);
+		await writeOld(dir, "smoke.gleam", "gleam.toml");
+		await startClient();
+		await openFile(dir, "smoke.gleam");
+		// queued before the registration lands: decided at the flush
+		await registerWatchers([{ globPattern: "**/gleam.toml", kind: 2 }]);
+		client!.notify.flushWatched!();
+		await openFile(dir, "gleam.toml");
+		client!.notify.flushWatched!();
 		expect(await frameNames(1)).toEqual(["gleam.toml"]);
-		// A window with no match puts no frame on the wire: the next one is 2nd.
-		changeAndFlush("smoke.gleam");
-		changeAndFlush("gleam.toml");
-		expect(await frameNames(2)).toEqual(["gleam.toml"]);
+		// deleted and out-of-band changes go out whatever the glob says
+		client!.notify.watchedFileChange(
+			path.join(dir, "gone.gleam"),
+			FILE_DELETED,
+		);
+		changeAndFlush("edited.gleam");
+		expect(await frameNames(2)).toEqual(["gone.gleam", "edited.gleam"]);
 	});
 
-	it("applies a withdrawal, and sends everything once none is left (#5961)", async () => {
+	it("sends an own notice that another event merged into (#5961)", async (ctx) => {
+		requireBirthtime(ctx);
+		await writeOld(dir, "a.gleam");
+		await startClient();
+		await registerWatchers([{ globPattern: "**/gleam.toml" }]);
+		await openFile(dir, "a.gleam");
+		changeAndFlush("a.gleam");
+		expect(await frameNames(1)).toEqual(["a.gleam"]);
+	});
+
+	// #6476 review: a full-path match dropped every event under these roots.
+	it.for(["p[1]", "linked"])(
+		"sends a notice its watcher covers under a root named %s (#5961)",
+		async (name, ctx) => {
+			requireBirthtime(ctx);
+			let root = path.join(dir, name);
+			if (name === "linked") {
+				const real = path.join(dir, "real");
+				fs.mkdirSync(real);
+				try {
+					fs.symlinkSync(real, root, "junction");
+				} catch {
+					ctx.skip("cannot create a directory link here");
+				}
+			} else fs.mkdirSync(root);
+			await writeOld(root, "a.rs");
+			await startClient(root);
+			await registerWatchers([{ globPattern: `${root}/**/*.rs` }]);
+			await openFile(root, "a.rs");
+			client!.notify.flushWatched!();
+			expect(await frameNames(1)).toEqual(["a.rs"]);
+		},
+	);
+
+	it.for(["textDocument/didOpen", "textDocument/didChange", "closed"])(
+		"sends a waiting notice when the server lacks the text: %s (#5961)",
+		async (lost, ctx) => {
+			requireBirthtime(ctx);
+			await writeOld(dir, "a.gleam");
+			await startClient();
+			await registerWatchers([{ globPattern: "**/gleam.toml" }]);
+			const real = client!.connection.sendNotification.bind(client!.connection);
+			vi.spyOn(client!.connection, "sendNotification").mockImplementation(((
+				method: string,
+				params: unknown,
+			) =>
+				method === lost
+					? Promise.reject(
+							Object.assign(new Error("closed"), {
+								code: "ERR_STREAM_DESTROYED",
+							}),
+						)
+					: real(method, params)) as never);
+			await openFile(dir, "a.gleam");
+			if (lost === "textDocument/didChange") {
+				await client!.notify.change(path.join(dir, "a.gleam"), "y\n");
+			}
+			if (lost === "closed") {
+				await client!.closeDocument(path.join(dir, "a.gleam"));
+			}
+			client!.notify.flushWatched!();
+			expect(await frameNames(1)).toEqual(["a.gleam"]);
+		},
+	);
+
+	it("applies a withdrawal, and sends everything once none is left (#5961)", async (ctx) => {
+		requireBirthtime(ctx);
+		await writeOld(dir, "a.gleam", "b.gleam", "c.gleam");
 		await startClient();
 		await registerWatchers([{ globPattern: "**/gleam.toml" }]);
 		await registerWatchers([{ globPattern: "**/*.gleam" }], "source");
-		changeAndFlush("a.gleam");
+		await openFile(dir, "a.gleam");
+		client!.notify.flushWatched!();
 		expect(await frameNames(1)).toEqual(["a.gleam"]);
 		await unregisterWatchers("source");
-		changeAndFlush("a.gleam", "gleam.toml");
-		expect(await frameNames(2)).toEqual(["gleam.toml"]);
+		await openFile(dir, "b.gleam");
+		client!.notify.flushWatched!();
 		await unregisterWatchers();
-		changeAndFlush("a.gleam");
-		expect(await frameNames(3)).toEqual(["a.gleam"]);
+		await openFile(dir, "c.gleam");
+		client!.notify.flushWatched!();
+		expect(await frameNames(2)).toEqual(["c.gleam"]);
 	});
 
-	it("sends everything and records once for a watcher it cannot read (#5961)", async () => {
+	it("records once for a watcher it cannot read (#5961)", async (ctx) => {
+		requireBirthtime(ctx);
 		resetDegradationLedger();
+		await writeOld(dir, "a.gleam");
 		await startClient();
 		await registerWatchers([{ globPattern: 7 }]);
 		await registerWatchers([{ globPattern: 7 }], "again");
-		changeAndFlush("a.gleam");
+		await openFile(dir, "a.gleam");
+		client!.notify.flushWatched!();
 		expect(await frameNames(1)).toEqual(["a.gleam"]);
 		expect(
 			getDegradationSummary()

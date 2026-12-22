@@ -13,15 +13,18 @@
  * learns of a change is the debounce window — negligible against the multi-second
  * re-analysis it gates.
  *
- * #5961: a server that registered watchers through `client/registerCapability`
- * is sent only the changes one of them matches. gleam 1.19.2 registers
- * `**\/gleam.toml`, treats any watched-files event as a config change, and
- * drops the project engine with its record of which files have errors.
+ * #5961: gleam 1.19.2 registers `**\/gleam.toml`, treats any watched-files
+ * event as a config change, and drops the project engine with its record of
+ * which files have errors. So ONE kind of event can be held back from a server
+ * that registered watchers: the `Changed` notice this client queues for a
+ * document it has just sent to that server, which already has the text. It is
+ * held only when no watcher could cover the file by name. Every other event is
+ * sent. No folder, root or base takes part, so a path spelling cannot drop one.
  */
 
 import * as path from "node:path";
-import { Minimatch, type MinimatchOptions } from "../deps/minimatch.js";
-import { uriToPath } from "../path-utils.js";
+import { Minimatch } from "../deps/minimatch.js";
+import { decodeFileUri } from "../path-utils.js";
 
 /** LSP `FileChangeType`: 1 Created, 2 Changed, 3 Deleted. */
 export interface WatchedFileChange {
@@ -73,72 +76,47 @@ export function watchedTypeForOpen(
 		: FILE_CHANGED;
 }
 
-/** Whether one registered `FileSystemWatcher` covers a change. */
-export type WatchMatcher = (change: WatchedFileChange, root: string) => boolean;
-
-/** LSP `WatchKind` default: Create | Change | Delete. */
-const WATCH_KIND_ALL = 7;
+/** Whether one registered `FileSystemWatcher` could cover a file of this name. */
+export type WatchMatcher = (fileName: string) => boolean;
 
 /**
- * The LSP glob grammar (`*`, `?`, `**`, `{}`, `[]`, `[!]`) as minimatch reads
- * it. Every option widens a match, never narrows it: `dot` so a dot directory
- * is no wall, `nocase` for case-insensitive filesystems, and no syntax the
- * grammar does not have (extglob, leading `!` or `#`).
+ * The last pattern segments read as written: literals, `*`, `?` and at most one
+ * `{a,b}` group. Anything else (a class, a lone or nested group, a slash inside
+ * a group) is unclear and counts as covering every file.
  */
-const WATCH_GLOB_OPTIONS: MinimatchOptions = {
-	dot: true,
-	nocase: true,
-	noext: true,
-	nonegate: true,
-	nocomment: true,
-	windowsPathsNoEscape: true,
-};
+const NAME_SEGMENT =
+	/^(?:[\w .~-]|\*|\?)*(?:\{[\w .~*?-]+(?:,[\w .~*?-]+)+\}(?:[\w .~-]|\*|\?)*)?$/;
 
 /** A watcher this client cannot read covers everything: send, never drop. */
 const matchAll: WatchMatcher = () => true;
 
+const count = (text: string, char: string): number =>
+	text.split(char).length - 1;
+
 function readWatcher(watcher: unknown): WatchMatcher | undefined {
-	const { globPattern, kind = WATCH_KIND_ALL } = (watcher ?? {}) as {
-		globPattern?: unknown;
-		kind?: unknown;
-	};
-	if (typeof kind !== "number" || !(kind >= 1 && kind <= WATCH_KIND_ALL)) {
+	const globPattern = (watcher as { globPattern?: unknown } | null | undefined)
+		?.globPattern;
+	const pattern =
+		typeof globPattern === "object" && globPattern !== null
+			? (globPattern as { pattern?: unknown }).pattern
+			: globPattern;
+	if (
+		typeof pattern !== "string" ||
+		count(pattern, "{") !== count(pattern, "}") ||
+		count(pattern, "[") !== count(pattern, "]")
+	) {
 		return undefined;
 	}
-	let pattern = globPattern;
-	let base: string | undefined;
-	if (typeof globPattern === "object" && globPattern !== null) {
-		const relative = globPattern as { baseUri?: unknown; pattern?: unknown };
-		const baseUri =
-			typeof relative.baseUri === "string"
-				? relative.baseUri
-				: (relative.baseUri as { uri?: unknown } | undefined)?.uri;
-		if (typeof baseUri !== "string" || !baseUri.startsWith("file:")) {
-			return undefined;
-		}
-		base = uriToPath(baseUri);
-		pattern = relative.pattern;
-	}
-	if (typeof pattern !== "string" || pattern === "") return undefined;
-	let glob: Minimatch;
+	const segment = pattern.slice(pattern.lastIndexOf("/") + 1);
+	if (segment === "" || !NAME_SEGMENT.test(segment)) return undefined;
 	try {
-		glob = new Minimatch(pattern, WATCH_GLOB_OPTIONS);
+		// `dot` and `nocase` only widen the match.
+		const glob = new Minimatch(segment, { dot: true, nocase: true });
+		return (fileName) => glob.match(fileName);
 	} catch {
 		// none: the caller records the unreadable watcher and sends everything.
 		return undefined;
 	}
-	const within = (from: string, file: string): boolean => {
-		const relative = path.relative(from, file).replaceAll("\\", "/");
-		return glob.match(relative);
-	};
-	return (change, root) => {
-		// FileChangeType 1, 2, 3 are WatchKind bits 1, 2, 4.
-		if ((kind & (1 << (change.type - 1))) === 0) return false;
-		const file = uriToPath(change.uri);
-		if (base !== undefined) return within(base, file);
-		// A string pattern may be absolute or written against the workspace.
-		return glob.match(file.replaceAll("\\", "/")) || within(root, file);
-	};
 }
 
 /**
@@ -163,34 +141,55 @@ export function readWatchMatchers(
 	});
 }
 
+/** A queued change and whether it is this client's own, already-sent document. */
+export interface QueuedChange extends WatchedFileChange {
+	/** Set only for an own notice whose document content left for the server. */
+	held?: boolean;
+}
+
 /**
- * The changes to send, given the live registrations. With no watched-files
- * registration (never made, or all withdrawn) every change goes, as before.
+ * The changes to send, given the live registrations. Only an own `Changed`
+ * notice can be held back, and only from a server with watched-files
+ * registrations none of which could cover the file's name.
  */
 export function watchedChangesFor(
-	changes: WatchedFileChange[],
+	changes: readonly QueuedChange[],
 	registrations: Iterable<{ readonly watchers?: readonly WatchMatcher[] }>,
-	root: string,
 ): WatchedFileChange[] {
 	const watching = [...registrations].flatMap((r) =>
 		r.watchers ? [r.watchers] : [],
 	);
-	if (watching.length === 0) return changes;
 	const matchers = watching.flat();
-	return changes.filter((change) =>
-		matchers.some((matches) => matches(change, root)),
-	);
+	return changes.flatMap(({ uri, type, held }) => {
+		if (held && type === FILE_CHANGED && watching.length > 0) {
+			const file = decodeFileUri(uri);
+			if (file !== undefined) {
+				const name = path.basename(file);
+				if (!matchers.some((covers) => covers(name))) return [];
+			}
+		}
+		return [{ uri, type }];
+	});
 }
+
+/**
+ * Where a queued entry came from: `unsent` is the notice queued beside a
+ * document send that has not left yet, `sent` one whose send did.
+ */
+type Origin = "other" | "unsent" | "sent";
 
 export class WatchedFilesQueue {
 	// uri → latest FileChangeType. A Map collapses repeated events for the same
 	// URI (last-type-wins, except Created is never downgraded to Changed inside
 	// one window — #4320) while preserving first-seen insertion order.
-	private readonly pending = new Map<string, number>();
+	private readonly pending = new Map<
+		string,
+		{ type: number; origin: Origin }
+	>();
 	private timer: ReturnType<typeof setTimeout> | null = null;
 
 	constructor(
-		private readonly flushFn: (changes: WatchedFileChange[]) => void,
+		private readonly flushFn: (changes: QueuedChange[]) => void,
 		private readonly debounceMs: number = WATCH_DEBOUNCE_MS,
 		/**
 		 * #4320: called right after a batch carrying a Created is sent: from then
@@ -203,19 +202,35 @@ export class WatchedFilesQueue {
 	) {}
 
 	/** Queue a change; arms the debounce timer if not already pending. */
-	enqueue(uri: string, type: number): void {
+	enqueue(uri: string, type: number, own = false): void {
 		// #4320: Created then Changed for one URI inside the window is still a
 		// creation for a server that never saw the file. Last-wins would send the
 		// Changed alone and the server would keep its stale missing-module cache.
-		const held = this.pending.get(uri);
-		this.pending.set(
-			uri,
-			held === FILE_CREATED && type === FILE_CHANGED ? FILE_CREATED : type,
-		);
+		const queued = this.pending.get(uri);
+		this.pending.set(uri, {
+			type:
+				queued?.type === FILE_CREATED && type === FILE_CHANGED
+					? FILE_CREATED
+					: type,
+			// #5961: once any other event is in the entry, the entry is sent.
+			origin: own && queued?.origin !== "other" ? "unsent" : "other",
+		});
 		if (this.timer) return;
 		this.timer = setTimeout(() => this.flush(), this.debounceMs);
 		// Never hold the event loop open for a pending watched-files flush.
 		this.timer.unref?.();
+	}
+
+	/** #5961: the document this client's own notice is about reached the server. */
+	markSent(uri: string): void {
+		const queued = this.pending.get(uri);
+		if (queued?.origin === "unsent") queued.origin = "sent";
+	}
+
+	/** #5961: the server no longer holds the sent text, so the notice must go. */
+	release(uri: string): void {
+		const queued = this.pending.get(uri);
+		if (queued) queued.origin = "other";
 	}
 
 	/** Emit all queued changes as one notification (no-op when empty). */
@@ -225,8 +240,12 @@ export class WatchedFilesQueue {
 			this.timer = null;
 		}
 		if (this.pending.size === 0) return;
-		const changes: WatchedFileChange[] = [...this.pending.entries()].map(
-			([uri, type]) => ({ uri, type }),
+		const changes: QueuedChange[] = [...this.pending.entries()].map(
+			([uri, { type, origin }]) => ({
+				uri,
+				type,
+				...(origin === "sent" && { held: true }),
+			}),
 		);
 		this.pending.clear();
 		this.flushFn(changes);
@@ -242,7 +261,7 @@ export class WatchedFilesQueue {
 	 * edits alone to coalesce as usual.
 	 */
 	flushIfCreated(): void {
-		for (const type of this.pending.values()) {
+		for (const { type } of this.pending.values()) {
 			if (type === FILE_CREATED) {
 				this.flush();
 				return;

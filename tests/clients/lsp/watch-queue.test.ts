@@ -237,140 +237,146 @@ describe("watchedTypeForOpen (#4320)", () => {
 });
 
 /**
- * #5961: which changes a server's registered watchers cover. Recurrence: the
- * client never read the watchers, so gleam, which registers a gleam.toml glob,
- * got an event per source file and lost the clear after a fix.
+ * #5961: which changes a server is sent. Recurrence: the client never read the
+ * registered watchers, so gleam got an event per source file; a first filter
+ * that matched full paths then dropped events under roots it could not spell,
+ * and a deleted module read clean (#6476 review).
  */
-describe("watched-files glob filtering (#5961)", () => {
-	const root = path.resolve("/work/.hidden-home/proj");
+describe("watched-files own-notice filtering (#5961)", () => {
 	const uri = (name: string): string =>
-		pathToFileURL(path.join(root, name)).href;
+		pathToFileURL(path.resolve("/work/proj", name)).href;
 
-	/** Names kept of `events`, for one registration holding `watchers`. */
-	const kept = (
+	/** Whether this client's own sent notice for `name` goes to the server. */
+	const sent = (
 		watchers: unknown,
-		events: Array<[string, number]>,
+		name: string,
 		unreadable: string[] = [],
-	): string[] =>
+	): boolean =>
 		watchedChangesFor(
-			events.map(([name, type]) => ({ uri: uri(name), type })),
+			[{ uri: uri(name), type: 2, held: true }],
 			[
 				{
 					watchers: readWatchMatchers({ watchers }, (d) => unreadable.push(d)),
 				},
 			],
-			root,
-		).map((change) => decodeURIComponent(path.basename(change.uri)));
-
-	it("reads a pattern against the absolute path or the workspace root", () => {
-		const absolute = `${root.replaceAll("\\", "/")}/test/**/*.{gleam,erl}`;
-		expect(
-			kept(
-				[{ globPattern: "src/*.gleam" }, { globPattern: absolute }],
-				[
-					["src/a.gleam", 2],
-					["src/deep/b.gleam", 2],
-					["test/x/c.erl", 2],
-					["test/d.js", 2],
-				],
-			),
-		).toEqual(["a.gleam", "c.erl"]);
-	});
-
-	it("reads a RelativePattern against its baseUri, string or WorkspaceFolder", () => {
-		expect(
-			kept(
-				[
-					{ globPattern: { baseUri: uri("src"), pattern: "*.gleam" } },
-					{
-						globPattern: {
-							baseUri: { uri: uri("test"), name: "t" },
-							pattern: "**/*.erl",
-						},
-					},
-				],
-				[
-					["src/a.gleam", 2],
-					["other/b.gleam", 2],
-					["test/deep/c.erl", 2],
-					["src/d.erl", 2],
-				],
-			),
-		).toEqual(["a.gleam", "c.erl"]);
-	});
-
-	it("honours the kind bitmask, default 7", () => {
-		const events: Array<[string, number]> = [];
-		for (const ext of ["one", "two", "four", "all"]) {
-			for (const type of [1, 2, 3]) events.push([`${ext}${type}.${ext}`, type]);
-		}
-		expect(
-			kept(
-				[
-					{ globPattern: "**/*.one", kind: 1 },
-					{ globPattern: "**/*.two", kind: 2 },
-					{ globPattern: "**/*.four", kind: 4 },
-					{ globPattern: "**/*.all" },
-				],
-				events,
-			),
-		).toEqual([
-			"one1.one",
-			"two2.two",
-			"four3.four",
-			"all1.all",
-			"all2.all",
-			"all3.all",
-		]);
-	});
-
-	it("matches inside dot directories and ignores letter case", () => {
-		expect(
-			kept(
-				[{ globPattern: "**/*.gleam" }],
-				[
-					[".cfg/a.gleam", 2],
-					["B.GLEAM", 2],
-				],
-			),
-		).toEqual(["a.gleam", "B.GLEAM"]);
-	});
+		).length === 1;
 
 	it.each([
-		["a leading !", "!keep.a", "!keep.a"],
-		["a leading #", "#keep.a", "#keep.a"],
-		["an extglob look-alike", "@(keep).a", "@(keep).a"],
-		["backslash separators", "src\\keep.a", "src/keep.a"],
-	])("reads %s as the LSP grammar does", (_name, globPattern, file) => {
-		expect(kept([{ globPattern }], [[file, 2]])).toEqual([path.basename(file)]);
+		["a plain name", "**/gleam.toml", "gleam.toml", true],
+		["another name", "**/gleam.toml", "src/a.gleam", false],
+		["a brace group", "**/*.{yml,yaml}", ".cfg/a.yaml", true],
+		["a brace group miss", "**/*.{yml,yaml}", "a.json", false],
+		["a root spelled with brackets", "/w/p[1]/**/*.rs", "a.rs", true],
+		["another root", "/elsewhere/**/*.rs", "a.rs", true],
+		["letter case", "**/*.gleam", "B.GLEAM", true],
+		["a dot file", "**/*", ".env", true],
+		["a trailing **", "src/**", "a.rs", true],
+		["a literal directory path", "/h/.config/rust-analyzer", "a.rs", false],
+	])("judges %s by file name", (_case, globPattern, name, expected) => {
+		const unreadable: string[] = [];
+		expect(sent([{ globPattern }], name, unreadable)).toBe(expected);
+		expect(unreadable).toEqual([]);
+	});
+
+	it("reads only the pattern of a RelativePattern, and ignores kind", () => {
+		const globPattern = { baseUri: "file://%zz", pattern: "*.gleam" };
+		expect(sent([{ globPattern, kind: 1 }], "a.gleam")).toBe(true);
+		expect(sent([{ globPattern, kind: 1.5 }], "a.erl")).toBe(false);
 	});
 
 	it.each([
 		["a globPattern that is no string", [{ globPattern: 7 }]],
 		["an empty pattern", [{ globPattern: "" }]],
-		["a kind outside the bitmask", [{ globPattern: "**/x", kind: 8 }]],
-		["a kind that is no number", [{ globPattern: "**/x", kind: "1" }]],
-		[
-			"a baseUri that is no file URI",
-			[{ globPattern: { baseUri: "untitled:x", pattern: "*" } }],
-		],
+		["a trailing slash", [{ globPattern: "src/" }]],
+		["a single-alternative group", [{ globPattern: "**/*.{rs}" }]],
+		["an unbalanced group", [{ globPattern: "**/*.{rs,toml" }]],
+		["a group left open above the name", [{ globPattern: "{a/x.toml" }]],
+		["a class left open above the name", [{ globPattern: "[a/x.toml" }]],
+		["a slash inside a group", [{ globPattern: "**/{a/b,c.toml}" }]],
+		["a reversed range", [{ globPattern: "**/*.[z-a]" }]],
+		["a character class", [{ globPattern: "**/[Cc]argo.toml" }]],
+		["two groups", [{ globPattern: "{a,b}.{c,d}" }]],
+		["a nested group", [{ globPattern: "{a,{b,c}}" }]],
+		["backslash separators", [{ globPattern: "src\\keep.toml" }]],
 		["a pattern too long to compile", [{ globPattern: "a".repeat(70_000) }]],
 		["no watchers array", undefined],
 		["a null watcher", [null]],
-	])("covers everything and reports %s", (_name, watchers) => {
+	])("counts %s as covering and reports it", (_case, watchers) => {
 		const unreadable: string[] = [];
-		expect(kept(watchers, [["src/a.gleam", 2]], unreadable)).toEqual([
-			"a.gleam",
-		]);
+		expect(sent(watchers, "src/a.rs", unreadable)).toBe(true);
 		expect(unreadable).toHaveLength(1);
 	});
 
-	it("keeps every change when no registration has watchers", () => {
-		const changes = [{ uri: uri("a.gleam"), type: 2 }];
-		expect(watchedChangesFor(changes, [{}], root)).toEqual(changes);
+	it("sends an own notice whose URI names no file path", () => {
+		const changes = [{ uri: "untitled:a.rs", type: 2, held: true }];
+		expect(watchedChangesFor(changes, [{ watchers: [] }])).toEqual([
+			{ uri: "untitled:a.rs", type: 2 },
+		]);
 	});
 
-	it("keeps nothing for a registration with an empty watcher list", () => {
-		expect(kept([], [["a.gleam", 2]])).toEqual([]);
+	it("holds only an own Changed, and only from a server that registered", () => {
+		const changes = [
+			{ uri: uri("new.rs"), type: 1, held: true },
+			{ uri: uri("own.rs"), type: 2, held: true },
+			{ uri: uri("disk.rs"), type: 2 },
+			{ uri: uri("gone.rs"), type: 3, held: true },
+		];
+		const names = (list: ReadonlyArray<{ uri: string }>) =>
+			list.map((c) => c.uri.slice(c.uri.lastIndexOf("/") + 1));
+		expect(names(watchedChangesFor(changes, [{ watchers: [] }]))).toEqual([
+			"new.rs",
+			"disk.rs",
+			"gone.rs",
+		]);
+		expect(watchedChangesFor(changes, [{}])).toHaveLength(4);
+	});
+
+	/** The `held` marks of one flush after `steps` ran on a queue. */
+	const held = (steps: (q: WatchedFilesQueue) => void): boolean[] => {
+		let marks: boolean[] = [];
+		const q = new WatchedFilesQueue((changes) => {
+			marks = changes.map((c) => c.held === true);
+		});
+		steps(q);
+		q.flush();
+		return marks;
+	};
+
+	it.each<[string, (q: WatchedFilesQueue) => void, boolean]>([
+		["an own notice whose send left", (q) => q.enqueue("u", 2, true), true],
+		["an own notice whose send did not", (q) => q.enqueue("u", 2, true), false],
+		[
+			"another event merged after",
+			(q) => {
+				q.enqueue("u", 2, true);
+				q.enqueue("u", 2);
+			},
+			false,
+		],
+		[
+			"another event merged before",
+			(q) => {
+				q.enqueue("u", 3);
+				q.enqueue("u", 2, true);
+			},
+			false,
+		],
+	])("marks %s", (name, steps, expected) => {
+		expect(
+			held((q) => {
+				steps(q);
+				if (name !== "an own notice whose send did not") q.markSent("u");
+			}),
+		).toEqual([expected]);
+	});
+
+	it("releases a held notice", () => {
+		expect(
+			held((q) => {
+				q.enqueue("u", 2, true);
+				q.markSent("u");
+				q.release("u");
+			}),
+		).toEqual([false]);
 	});
 });

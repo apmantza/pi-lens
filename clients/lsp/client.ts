@@ -3839,7 +3839,7 @@ export function setupIncomingHandlers(
 										recordDegradationOnce({
 											kind: "lsp-watch-pattern-unreadable",
 											subject: state.serverId,
-											reason: `a registered file watcher could not be read, so every watched-files event is sent: ${detail}`,
+											reason: `a registered file watcher could not be read, so it counts as covering every file: ${detail}`,
 										}),
 									),
 								}
@@ -6246,6 +6246,8 @@ function enqueueWatchedChange(
 	type: number,
 	onDisk = true,
 	birthMs?: number,
+	/** #5961: queued beside this client's own didOpen of the document. */
+	own = false,
 ): void {
 	if (type === FILE_CREATED && onDisk) {
 		const id = (state.nextCreationId ?? 0) + 1;
@@ -6273,7 +6275,7 @@ function enqueueWatchedChange(
 		refreshProjectForCreations(state);
 		return;
 	}
-	state.watchQueue.enqueue(uri, type);
+	state.watchQueue.enqueue(uri, type, own);
 }
 
 /**
@@ -6766,6 +6768,8 @@ async function sendDocumentChange(
 			contentChanges: buildContentChanges(state, normalizedPath, content),
 		},
 	);
+	// #5961: the server keeps older text, so a waiting notice is not held.
+	if (!changeSent) state.watchQueue.release(uri);
 	if (changeSent) {
 		recordSentContent(
 			state,
@@ -6866,6 +6870,8 @@ async function handleNotifyOpenOnce(
 			);
 			// #1669 review F7: only mirror the send locally once it actually left
 			// the process — see safeSendNotification's doc comment.
+			// #5961: as in `sendDocumentChange`.
+			if (!reopenSent) state.watchQueue.release(uri);
 			if (reopenSent)
 				recordSentContent(
 					state,
@@ -6954,6 +6960,7 @@ async function handleNotifyOpenOnce(
 			watchedType,
 			onDisk,
 			info ? pathBirthtimeMs(info, normalizedPath) : undefined,
+			true,
 		);
 		// #5131 round 2: only a config-declared or `echoesOwnNotice` server's
 		// notice can be its echo.
@@ -6975,6 +6982,7 @@ async function handleNotifyOpenOnce(
 		"textDocument/didOpen",
 		{ textDocument: { uri, languageId, version: 0, text: content } },
 	);
+	if (openSent) state.watchQueue.markSent(uri);
 	if (openSent)
 		recordSentContent(
 			state,
@@ -7518,6 +7526,8 @@ async function closeDocumentOnce(
 		state.closedDocuments?.add(normalizedPath);
 		return;
 	}
+	// #5961: a closed document is read from disk, so a waiting notice goes.
+	state.watchQueue.release(documentUri(state, filePath, normalizedPath));
 	await safeSendNotification(state.connection, "textDocument/didClose", {
 		textDocument: {
 			uri: documentUri(state, filePath, normalizedPath),
@@ -8895,12 +8905,11 @@ export async function createLSPClient(options: {
 	state.watchQueue = new WatchedFilesQueue(
 		(changes) => {
 			if (!isClientAlive(state)) return;
-			// #5961: filtered here, not at enqueue: a registration or withdrawal
+			// #5961: decided here, not at enqueue: a registration or withdrawal
 			// that lands inside the debounce window applies to what is queued.
 			const wanted = watchedChangesFor(
 				changes,
 				state.dynamicRegistrations.values(),
-				state.root,
 			);
 			if (wanted.length === 0) return;
 			noteOwnNoticeFlushed(state, wanted);
