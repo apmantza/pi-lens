@@ -259,6 +259,8 @@ describe("real pi harness: diagnostic provenance", () => {
 							// The retirement is observable, not silent: one bounded
 							// latency row per mode=full call that actually dropped
 							// rows, in the shared home both sessions write to.
+							// #6465: the quit writes out the queued rows (shape 67).
+							await sessionB.quit();
 							const retired = sessionB.lens
 								.latencyRows()
 								.filter((row) => row.phase === "project_snapshot_rows_retired");

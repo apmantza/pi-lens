@@ -371,6 +371,8 @@ function startRealPi(
 		child.stdin.end();
 		if (kill) killTree();
 		await waitForChildExit(child, [...killed]);
+		// The wait is bounded: a child still alive after it is close()'s to kill.
+		childStopped = child.exitCode !== null || child.signalCode !== null;
 	};
 	return {
 		child,
