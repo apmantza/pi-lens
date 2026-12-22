@@ -5,7 +5,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const specifier = "../../scripts/lib/drive-edit.mjs";
 const { createEditDriver, latencyRows } = (await import(specifier)) as {
@@ -13,14 +13,17 @@ const { createEditDriver, latencyRows } = (await import(specifier)) as {
 		mark(): Promise<number>;
 		since(mark: number, file: string): Promise<unknown[]>;
 	};
-	createEditDriver: (seams: unknown) => (
+	createEditDriver: (seams: unknown) => ((
 		file: string,
 		content: string,
 		opts: Record<string, unknown>,
 	) => Promise<{
 		touched: unknown;
 		options: Record<string, unknown> | undefined;
-	}>;
+		timing: { auxArrivalMs?: Record<string, number> };
+	}>) & {
+		warmAuxiliaries: (...args: unknown[]) => Promise<{ value: unknown }>;
+	};
 };
 
 const PROFILES = [
@@ -36,7 +39,14 @@ afterEach(() => {
 		fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function setup(opts: { runnerThrows?: boolean; ownMethod?: boolean } = {}) {
+function setup(
+	opts: {
+		runnerThrows?: boolean;
+		ownMethod?: boolean;
+		rows?: unknown;
+		lsp?: Record<string, unknown>;
+	} = {},
+) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-drive-edit-"));
 	dirs.push(dir);
 	const file = path.join(dir, "a.ts");
@@ -54,6 +64,7 @@ function setup(opts: { runnerThrows?: boolean; ownMethod?: boolean } = {}) {
 	const lsp: { touchFile: typeof touch } = opts.ownMethod
 		? { touchFile: touch }
 		: Object.create({ touchFile: touch });
+	Object.assign(lsp, opts.lsp);
 	const driveEdit = createEditDriver({
 		lsp,
 		resyncLspFile: async (f: string, content: string) => {
@@ -79,7 +90,7 @@ function setup(opts: { runnerThrows?: boolean; ownMethod?: boolean } = {}) {
 		},
 		FactStore: class {},
 		profiles: PROFILES,
-		rows: { mark: async () => 0, since: async () => [] },
+		rows: opts.rows ?? { mark: async () => 0, since: async () => [] },
 	});
 	return { driveEdit, file, dir, calls, flags, lsp, touch };
 }
@@ -132,6 +143,81 @@ describe("the nightly edit driver (#6475)", () => {
 			expect(Object.hasOwn(lsp, "touchFile")).toBe(ownMethod);
 		},
 	);
+});
+
+// Recurrence: #6475, verify of #6493. A log that could not be read rejected the
+// edit, so the phase grid and cascade lost their own checks to a timing number.
+describe("a latency log that cannot be read (#6475)", () => {
+	it.each(["mark", "since"])(
+		"keeps the edit when %s throws, and says so once",
+		async (failing) => {
+			const said = vi.spyOn(console, "error").mockImplementation(() => {});
+			const rows = {
+				mark: async () => 0,
+				since: async () => [],
+				[failing]: async () => {
+					throw new Error("EIO");
+				},
+			};
+			const { driveEdit, file, dir } = setup({ rows });
+			for (const text of ["a", "b"]) {
+				const driven = await driveEdit(file, text, { cwd: dir });
+				expect(driven.touched).toEqual({ answered: "dispatch-lsp-runner" });
+				expect(driven.timing).toMatchObject({
+					primaryMs: null,
+					unreadable: "latency log read failed: EIO",
+				});
+			}
+			const warm = await driveEdit.warmAuxiliaries(
+				file,
+				"warm",
+				[],
+				async () => "sent",
+			);
+			expect(warm.value).toBe("sent");
+			expect(said).toHaveBeenCalledTimes(1);
+			said.mockRestore();
+		},
+	);
+});
+
+// Recurrence: #6475, verify of #6493. Production's auxiliary wait starts after
+// the primary decided, so an early answer read as the primary's time.
+describe("an auxiliary's own answer time (#6475)", () => {
+	it("is measured from the write, not from the primary's answer", async () => {
+		const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+		const touchRow = {
+			phase: "lsp_touch_file",
+			durationMs: 900,
+			metadata: {
+				source: "dispatch-lsp-runner",
+				clientScope: "with-auxiliary",
+				serverIds: ["asked"],
+			},
+		};
+		const waitRow = {
+			phase: "lsp_aux_wait_outcome",
+			durationMs: 100,
+			metadata: {
+				waitShape: "aux_grace",
+				outcomes: [{ serverId: "asked", elapsedMs: 0 }],
+			},
+		};
+		const { driveEdit, file, dir } = setup({
+			rows: { mark: async () => 0, since: async () => [touchRow, waitRow] },
+			lsp: {
+				getAuxiliaryClientsForFile: async () => [
+					{
+						info: { id: "asked" },
+						client: { getDiagnosticsPublishedAt: () => 1_040 },
+					},
+				],
+			},
+		});
+		const driven = await driveEdit(file, "x", { cwd: dir });
+		expect(driven.timing.auxArrivalMs).toEqual({ asked: 40 });
+		clock.mockRestore();
+	});
 });
 
 // Recurrence: #6475. The latency log is shared and rotates: a row another

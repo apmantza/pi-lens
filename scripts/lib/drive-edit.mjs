@@ -174,13 +174,39 @@ export function createEditDriver({
 			flagsFor(profiles, auxiliaryServerIds, primaryOnly),
 			file,
 		);
+	// A read that fails costs the number it was for, never the edit; said once.
+	let reported = false;
+	const attempt = async (what, read) => {
+		try {
+			return { value: await read() };
+		} catch (error) {
+			const failure = `${what} read failed: ${error?.message ?? error}`;
+			if (!reported) console.error(`[drive-edit] ${failure}`);
+			reported = true;
+			return { failure };
+		}
+	};
+	// An auxiliary's own answer, from the write. Production starts its wait after
+	// the primary decided, so the row alone reads an early answer as the primary's.
+	const ownArrivals = async (file, arrivals, wroteAt) => {
+		const clients = await lsp.getAuxiliaryClientsForFile?.(
+			file,
+			new Set(Object.keys(arrivals)),
+		);
+		for (const { client, info } of clients ?? []) {
+			const at = client.getDiagnosticsPublishedAt?.(file);
+			if (at >= wroteAt)
+				arrivals[info.id] = Math.min(arrivals[info.id], at - wroteAt);
+		}
+	};
 	async function driveEdit(
 		file,
 		content,
 		{ cwd, auxiliaryServerIds = [], primaryOnly = false, traceSource },
 	) {
 		const getFlag = flagsFor(profiles, auxiliaryServerIds, primaryOnly);
-		const mark = await rows.mark();
+		const mark = await attempt("latency log", () => rows.mark());
+		const wroteAt = Date.now();
 		const startedAt = performance.now();
 		let touchedAt = startedAt;
 		fs.writeFileSync(file, content);
@@ -212,12 +238,21 @@ export function createEditDriver({
 				createDispatchContext(file, cwd, { getFlag }, new FactStore(), false),
 			);
 			const wholeMs = Math.round(performance.now() - startedAt);
-			const logged = await rows.since(mark, file);
-			const primary = primaryFromRows(logged, {
-				source: touch.options?.source,
-				offsetMs: touchedAt - startedAt,
-				profiles,
-			});
+			const read = mark.failure
+				? mark
+				: await attempt("latency log", () => rows.since(mark.value, file));
+			const logged = read.value ?? [];
+			const primary = read.failure
+				? { primaryMs: null, auxMs: null, unreadable: read.failure }
+				: primaryFromRows(logged, {
+						source: touch.options?.source,
+						offsetMs: touchedAt - startedAt,
+						profiles,
+					});
+			if (primary.auxArrivalMs)
+				await attempt("auxiliary publication time", () =>
+					ownArrivals(file, primary.auxArrivalMs, wroteAt),
+				);
 			const readiness = readinessFromRows(logged, {
 				source: touch.options?.source,
 				wanted: auxiliariesFor(file, { auxiliaryServerIds, primaryOnly }),
@@ -236,12 +271,14 @@ export function createEditDriver({
 	driveEdit.auxiliariesFor = auxiliariesFor;
 	// An unjudged touch that starts those servers, and how long it waited.
 	driveEdit.warmAuxiliaries = async (file, source, wanted, send) => {
-		const mark = await rows.mark();
+		const mark = await attempt("latency log", () => rows.mark());
 		const value = await send();
-		const logged = await rows.since(mark, file);
+		const read = mark.failure
+			? mark
+			: await attempt("latency log", () => rows.since(mark.value, file));
 		return {
 			value,
-			readiness: readinessFromRows(logged, { source, wanted }),
+			readiness: readinessFromRows(read.value ?? [], { source, wanted }),
 		};
 	};
 	return driveEdit;

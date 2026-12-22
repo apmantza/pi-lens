@@ -215,6 +215,10 @@ export function lspGatePopulation(fixtures = LSP_FIXTURES) {
 	};
 }
 
+/** What a `lsp_diagnostics` answer claims about its own completeness. */
+const answerConfirmation = (details) =>
+	({ true: "unconfirmed", false: "clean" })[details.unconfirmed] ?? "unknown";
+
 /**
  * Classify the lsp_diagnostics clean-gate result (#2780/#2776). The gate
  * deliberately counts the handler's primary bucket, not the raw diagnostic
@@ -251,10 +255,8 @@ export function classifyLspGateResult(result, fx, unavailable = false) {
 		};
 	}
 	// #6475: the counts alone cannot tell "not computed yet" from "clean".
-	const confirmation =
-		{ true: "unconfirmed", false: "clean" }[details.unconfirmed] ?? "unknown";
 	const why = [
-		`confirmation=${confirmation}`,
+		`confirmation=${answerConfirmation(details)}`,
 		...["timedOut", "skipReason", "primaryUnavailable"].flatMap((key) =>
 			details[key] ? [`${key}=${details[key]}`] : [],
 		),
@@ -4570,9 +4572,19 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 						answered = "answered without a finding";
 					return answered !== "still unanswered";
 				}, fx.lspGateReadiness);
+				// A pass on a retry still shows what the first answer claimed, so a
+				// false "confirmed clean" from the product stays visible.
+				const stated =
+					first.details?.unconfirmed === true
+						? ""
+						: `, retried because: ${fx.lspGateReadiness.retriesConfirmedClean}`;
+				const claimed =
+					verdict.state === "pass"
+						? `; first answer: confirmation=${answerConfirmation(first.details ?? {})}${stated}`
+						: "";
 				verdict = {
 					...verdict,
-					detail: `${verdict.detail} (${answered} on call ${ready.polls + 1}, ${ready.elapsedMs} ms after the cold call)`,
+					detail: `${verdict.detail} (${answered} on call ${ready.polls + 1}, ${ready.elapsedMs} ms after the cold call${claimed})`,
 				};
 			}
 			// An unavailable server stays a skip; a knownRed appears cell (#5949)
@@ -6314,11 +6326,14 @@ export async function runLspBudgets({
 					classifySeededPath({
 						pathCell: "edit",
 						found: editFound,
-						elapsedMs: arrived
-							? timing.sum.primaryMs -
-								lastTiming.primaryMs +
-								lastTiming.auxArrivalMs[arrived]
-							: timing.sum.primaryMs,
+						// Earlier attempts in full, then this one up to the answer.
+						elapsedMs:
+							timing.sum.primaryMs +
+							timing.sum.auxMs -
+							(lastTiming.auxMs ?? 0) +
+							(arrived
+								? lastTiming.auxArrivalMs[arrived] - lastTiming.primaryMs
+								: 0),
 						budgetMs: spec.primaryMs,
 						from: arrived,
 					}),

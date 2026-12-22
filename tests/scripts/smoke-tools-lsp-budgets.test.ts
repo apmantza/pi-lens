@@ -710,10 +710,26 @@ function withDriver<T extends { lsp: unknown }>(deps: T) {
 }
 
 function withTiming<T extends { lsp: unknown }>(
-	timing: StubOpts["editTiming"],
+	{ editTiming: timing, warmsAuxiliaries }: StubOpts,
 	deps: T,
 ) {
 	const { driveEdit } = withDriver(deps);
+	if (warmsAuxiliaries)
+		Object.assign(driveEdit, {
+			auxiliariesFor: (
+				_file: string,
+				{ auxiliaryServerIds }: { auxiliaryServerIds?: string[] },
+			) => auxiliaryServerIds ?? [],
+			warmAuxiliaries: async (
+				_file: string,
+				_source: string,
+				ready: string[],
+				send: () => Promise<unknown>,
+			) => ({
+				value: await send(),
+				readiness: { ms: 5, ready, cold: [], notReady: [] },
+			}),
+		});
 	const timed = async (...args: unknown[]) => {
 		const driven = (await driveEdit(...args)) as object;
 		return timing
@@ -725,12 +741,17 @@ function withTiming<T extends { lsp: unknown }>(
 
 interface StubOpts {
 	fx: Record<string, unknown>;
+	/** More than one fixture in one run; `fx` alone without it. */
+	fixtures?: Array<Record<string, unknown>>;
+	/** The driver warms each fixture's own auxiliaries, and says it waited. */
+	warmsAuxiliaries?: boolean;
 	/** What every judged edit's rows said of its two times. */
 	editTiming?: {
 		primaryMs: number;
 		wholeMs: number;
 		unreadable?: string;
 		auxArrivalMs?: Record<string, number>;
+		auxMs?: number;
 	};
 	touches: Array<{ diags: unknown[]; confirmation: string }>;
 	elapsed?: number[];
@@ -778,9 +799,10 @@ async function runStubbedBudgets(opts: StubOpts) {
 	let failures = -1;
 	try {
 		failures = await runLspBudgets({
-			langs: opts.langs ?? [String(opts.fx.lang)],
+			langs:
+				opts.langs ?? (opts.fixtures ?? [opts.fx]).map((fx) => String(fx.lang)),
 			verbose: false,
-			deps: withTiming(opts.editTiming, {
+			deps: withTiming(opts, {
 				setLspWireTap: (tap: typeof wireTap) => {
 					wireTap = tap;
 				},
@@ -799,7 +821,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 					realpathOrResolve,
 					pathToUri,
 				},
-				population: [opts.fx],
+				population: opts.fixtures ?? [opts.fx],
 				ensureTool: opts.ensureTool ?? vi.fn(async () => "/bin/tool"),
 				getInstallAttempt: opts.getInstallAttempt ?? vi.fn(() => undefined),
 				classifyDeps: opts.classifyDeps,
@@ -2917,6 +2939,42 @@ describe("the edit cell's arrival time (#6475)", () => {
 	});
 });
 
+// Recurrence: verify of #6493. A retried edit dropped the earlier attempts'
+// auxiliary waits, and a finding the primary also reported is the primary's.
+describe("the edit cell's elapsed time (#6475)", () => {
+	const auxiliary = { message: "x", serverId: "opengrep" };
+	const primary = { message: "x", serverId: "marksman" };
+	const run = async (answers: Array<ReturnType<typeof confirmed>>) => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [confirmed(DIRTY), confirmed([]), confirmed([]), ...answers],
+			editTiming: {
+				primaryMs: 60,
+				wholeMs: 800,
+				auxMs: 500,
+				auxArrivalMs: { opengrep: 460 },
+			},
+			budgetKnownRed: {},
+		});
+		return /edit: .*/.exec(text)?.[0];
+	};
+
+	it.each([
+		["an auxiliary's", auxiliary, / in 1020ms from opengrep /],
+		["the primary's", primary, / in 620ms \(/],
+	])(
+		"a retry adds the first attempt in full to %s",
+		async (_, found, detail) => {
+			const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+			expect(await run([unconfirmed, confirmed([found])])).toMatch(detail);
+		},
+	);
+
+	it("reads the primary's time when both reported the finding", async () => {
+		expect(await run([confirmed([auxiliary, primary])])).toMatch(/ in 60ms \(/);
+	});
+});
+
 // The mirror pair of #6475 slice 3: the same whole edit, a fast primary and a
 // slow one. Only the primary's time meets the budget.
 describe("the warm clean budget reads the primary's time (#6475)", () => {
@@ -2959,6 +3017,31 @@ it("keeps the auxiliary cell's verdict when the primary's time cannot be read", 
 	const row = /auxiliary:typos: .*/.exec(text)?.[0];
 	expect(row).toContain("primary=?");
 	expect(row).not.toContain("primary-unreadable");
+});
+
+// Recurrence: verify of #6493. One fixture's auxiliary warm-up wait stayed on
+// the next fixture's warm row.
+it("does not carry a warm-up wait to the next fixture's warm row", async () => {
+	const first = {
+		...MARKS_FX,
+		lang: "php",
+		serverHint: "probe",
+		auxiliaryServerIds: ["typos"],
+	};
+	const second = { ...MARKS_FX, lang: "ruby", serverHint: "other" };
+	const { text } = await runStubbedBudgets({
+		fx: first,
+		fixtures: [first, second],
+		warmsAuxiliaries: true,
+		touches: Array.from({ length: 12 }, () => confirmed([])),
+		budgetKnownRed: {},
+		landingCeilingMs: 1,
+	});
+	const rows = text.split("\n").filter((l) => /^\S+\s.*\[warm-clean\]/.test(l));
+	const warm = [...new Set(rows)];
+	expect(warm).toHaveLength(2);
+	expect(warm[0]).toContain("warm-up-readiness=");
+	expect(warm[1]).not.toContain("warm-up-readiness=");
 });
 
 it("reds a row whose primary time cannot be read, with the reason (#6475)", async () => {

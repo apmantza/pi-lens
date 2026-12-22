@@ -315,6 +315,9 @@ describe("smoke-tools --lsp-gate readiness rung (#3405)", () => {
 		});
 
 		expect(output).toContain("✓  typescript");
+		expect(output).toContain(
+			"first answer: confirmation=clean, retried because: the cold answer is empty by design",
+		);
 		expect(execute).toHaveBeenCalledTimes(2);
 	});
 
@@ -327,6 +330,7 @@ describe("smoke-tools --lsp-gate readiness rung (#3405)", () => {
 
 		expect(output).toContain("✓  typescript");
 		expect(output).toContain("answered on call 3");
+		expect(output).toContain("; first answer: confirmation=unconfirmed)");
 		expect(execute).toHaveBeenCalledTimes(3);
 	});
 
