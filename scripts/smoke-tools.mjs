@@ -5666,10 +5666,12 @@ export async function runLspBudgets({
 			const wireOrdinals = new Map();
 			// #6469: an agent's edit reaches the disk before pi-lens sends it. A
 			// buffer the file does not hold gets a drift resync with didSave, and
-			// gleam then reads the older file and publishes nothing.
+			// gleam then reads the older file and publishes nothing. `saved` is what
+			// pi-lens's post-write touches pass (#3405): a save-only server
+			// answers a change on didSave.
 			const editTouch = (file, content, options) => {
 				fs.writeFileSync(file, content);
-				return lsp.touchFile(file, content, options);
+				return lsp.touchFile(file, content, { ...options, saved: true });
 			};
 			const touch = async (file, content, options) => {
 				if (!TOUCH_TRACE_LANGS.has(fx.lang))
