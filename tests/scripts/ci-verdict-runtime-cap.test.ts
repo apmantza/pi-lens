@@ -544,6 +544,25 @@ describe("#3920 item 3: the caps come from the workflow YAML itself", () => {
 		).toEqual([]);
 	});
 
+	// #6483: a matrix this reader expands only in part keeps the wide pattern,
+	// so the leg it could not name is still matched.
+	it("keeps the wide pattern for a matrix it cannot expand in full", () => {
+		const [entry] = jobCapEntries(
+			{
+				jobs: {
+					a: {
+						name: "Leg (${{ matrix.os }})",
+						"timeout-minutes": 5,
+						strategy: { matrix: { os: ["linux", { label: "mac" }] } },
+					},
+				},
+			},
+			"ci.yml",
+			escapeRegExp,
+		);
+		expect(entry?.pattern.test("Leg (mac)")).toBe(true);
+	});
+
 	it("parses what js-yaml sees in the real ci.yml, not a copy of it", async () => {
 		const doc = yaml.load(
 			readFileSync(join(ROOT, ".github", "workflows", "ci.yml"), "utf8"),
