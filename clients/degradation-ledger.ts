@@ -1646,6 +1646,13 @@ export type DegradationKind =
 	 */
 	| "lsp-warm-client-missing"
 	/**
+	 * `lsp-watch-pattern-unreadable`: #5961: a server registered a
+	 * `workspace/didChangeWatchedFiles` watcher whose pattern, base or kind the
+	 * client cannot read, so it sends that server every event. Subject is the
+	 * server id, once per server per session (`recordDegradationOnce`).
+	 */
+	| "lsp-watch-pattern-unreadable"
+	/**
 	 * `lsp-watched-echo-held`: #5131: an empty version-less `publishDiagnostics` followed the client's own
 	 * first-open `workspace/didChangeWatchedFiles` for a document the server had
 	 * already reported on, and was held: the server recompiled from disk on the
@@ -1653,13 +1660,6 @@ export type DegradationKind =
 	 * held publish, one latest-reason entry per server.
 	 */
 	| "lsp-watched-echo-held"
-	/**
-	 * `lsp-watch-pattern-unreadable`: #5961: a server registered a
-	 * `workspace/didChangeWatchedFiles` watcher whose pattern, base or kind the
-	 * client cannot read, so it sends that server every event. Subject is the
-	 * server id, once per server per session (`recordDegradationOnce`).
-	 */
-	| "lsp-watch-pattern-unreadable"
 	/** `lsp-workspace-cache-migration`: A workspace diagnostics cache was rejected during the v3 provenance migration (#2776). */
 	| "lsp-workspace-cache-migration"
 	/** `lsp_dependency_touch_capped`: Scoped TypeScript cache repair hit its bounded dependency fan-out. */
