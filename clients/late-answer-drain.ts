@@ -231,7 +231,7 @@ export async function collectSettledLateAnswers(args: {
 		const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
 		// #6369: the send time each pair's last read found on the client's
 		// sent-content record. None, and every primary, gets the settle wall.
-		const sentAt = new Map<PendingAuxCoverageEntry, number>();
+		const sentAt = new Map<PendingAuxCoverageEntry, number | undefined>();
 		const deadlineFor = (pair: PendingAuxCoverageEntry): number => {
 			const sent = pair.role === "primary" ? undefined : sentAt.get(pair);
 			return sent === undefined
@@ -363,8 +363,7 @@ export async function collectSettledLateAnswers(args: {
 				if (!isStoredPendingAuxiliaryPair(pair)) continue;
 				const entry = probe?.get(pair.serverId);
 				lastUnattributed.set(pair, entry?.unattributed === true);
-				if (entry?.sentAtMs === undefined) sentAt.delete(pair);
-				else sentAt.set(pair, entry.sentAtMs);
+				sentAt.set(pair, entry?.sentAtMs);
 				if (args.signal?.aborted)
 					return stoppedForAbort([...next, ...waiting.slice(index)]);
 				const readContent = (): string | undefined => {
@@ -400,7 +399,7 @@ export async function collectSettledLateAnswers(args: {
 							hook: "agent_before_settle",
 						});
 						// The send time read above is the one this re-send replaced.
-						if (recovery.recovered) sentAt.delete(pair);
+						if (recovery.recovered) sentAt.set(pair, undefined);
 					}
 					if (!deliveryEnabled())
 						return stoppedForDelivery(
