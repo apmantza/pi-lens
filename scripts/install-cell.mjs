@@ -66,8 +66,9 @@ export function cellBudgetFailures(rounds, platform) {
 	if (!budget) return [`no start budget for platform ${platform}`];
 	const failures = startBudgetFailures(rounds, budget.ms);
 	const peaks = rounds.map((r) => r.peakKb).filter(Boolean);
-	if (peaks.length !== rounds.length)
-		failures.push("peak memory was not measured");
+	// The lowest sample is judged, so a round without one cannot hide a breach;
+	// none at all blocks (one of three was lost on Windows, run 51080043171).
+	if (peaks.length === 0) failures.push("peak memory was not measured");
 	else if (Math.min(...peaks) > budget.peakMb * 1024)
 		failures.push(
 			`peak memory ${Math.round(Math.min(...peaks) / 1024)} MB, budget ${budget.peakMb} MB`,
@@ -75,7 +76,8 @@ export function cellBudgetFailures(rounds, platform) {
 	return failures;
 }
 
-const best = (rounds, key) => Math.min(...rounds.map((r) => r[key]));
+const best = (rounds, key) =>
+	Math.min(...rounds.map((r) => r[key]).filter(Boolean));
 const summary = (rounds) => ({
 	firstMs: best(rounds, "first"),
 	secondMs: best(rounds, "second"),

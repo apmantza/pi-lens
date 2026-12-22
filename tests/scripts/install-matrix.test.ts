@@ -310,6 +310,14 @@ describe("install cell verdicts (#6481)", () => {
 		expect(failures).toContain("peak memory 1212 MB");
 	});
 
+	it("judges the measured rounds when one round lost its peak sample", () => {
+		const lost = round({ peakKb: undefined });
+		expect(cellBudgetFailures([round(), lost], "win32")).toEqual([]);
+		expect(
+			cellBudgetFailures([round({ peakKb: 1212 * 1024 }), lost], "win32"),
+		).toContain("peak memory 1212 MB, budget 600 MB");
+	});
+
 	it("refuses an unmeasured peak and an unknown platform", () => {
 		expect(cellBudgetFailures([round({ peakKb: 0 })], "linux")).toContain(
 			"peak memory was not measured",
