@@ -1746,10 +1746,13 @@ jobs:
           }
           # The published entry is compiled JS (prepare builds dist/); pi loads
           # it directly instead of jiti-transpiling source on startup (#182).
-          tar -tzf "$TARBALL" | grep "package/dist/index.js" || {
-            echo "ERROR: dist/index.js missing from tarball"
-            exit 1
-          }
+          # It is a small file that loads the bundle, core.cjs (#6473).
+          for DIST_FILE in index.js core.cjs; do
+            tar -tzf "$TARBALL" | grep "package/dist/$DIST_FILE" || {
+              echo "ERROR: dist/$DIST_FILE missing from tarball"
+              exit 1
+            }
+          done
           # Skills ship at package root (skills/), and pi.skills is "./skills":
           # pi resolves a non-glob manifest entry against the PACKAGE ROOT
           # (collectFilesFromManifestEntries), so anything with ../ escapes the

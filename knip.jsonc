@@ -137,6 +137,9 @@
 	// path built from `path.join(...)` + `pathToFileURL(...)`, not a
 	// literal `import`/`require` specifier.
 	"ignore": [
+		// Copied to dist/index.js by scripts/bundle-dist.mjs, never imported; the
+		// ./core.cjs it requires exists only beside that copy (#6473).
+		"scripts/dist-entry/index.mjs",
 		"clients/module-report-lsp.ts",
 		"scripts/lib/ts-sibling-loader.mjs"
 	],

@@ -21,7 +21,8 @@
  *   copy. That resolution is jiti's: pi's loader hands `dist/index.js` to
  *   jiti, whose native import fails on those unresolvable static imports, and
  *   the transpiled fallback serves them from pi's running instance
- *   (`virtualModules` in the bundled CLI). `@earendil-works/pi-coding-agent` is
+ *   (`virtualModules` in the bundled CLI). Only that small entry imports them;
+ *   it passes them to `dist/core.cjs`, which Node loads natively (#6473). `@earendil-works/pi-coding-agent` is
  *   served the same way, but a static import of it would fail the extension
  *   LOAD on any host that does not serve it, and where pi-lens' static imports
  *   resolve natively a runtime import of it goes through Node and can load a
@@ -77,7 +78,7 @@ export const LAZY_NATIVE_PACKAGES = Object.freeze([
 	"web-tree-sitter",
 ]);
 
-/** Everything esbuild must NOT inline into dist/index.js. */
+/** Everything esbuild must NOT inline into the dist bundles. */
 export const BUNDLE_EXTERNALS = Object.freeze([
 	...HOST_PROVIDED_PACKAGES,
 	...LAZY_NATIVE_PACKAGES,

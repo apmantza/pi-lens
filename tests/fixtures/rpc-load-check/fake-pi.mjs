@@ -25,6 +25,18 @@ if (mode.startsWith("refuse-")) {
 	process.stdin.resume();
 	await new Promise(() => {});
 }
+// #6473: what pi's loader leaves behind: the small entry, or in
+// `core-transformed` mode the whole bundle. Nothing when its cache is off:
+// JITI_FS_CACHE decides, then JITI_CACHE (jiti 2.7.0). This suite sets both to 0
+// for its own process.
+if ((process.env.JITI_FS_CACHE ?? process.env.JITI_CACHE) !== "0") {
+	const cache = path.join(process.env.TMPDIR, "jiti");
+	fs.mkdirSync(cache, { recursive: true });
+	fs.writeFileSync(
+		path.join(cache, "dist-index.abc.mjs"),
+		"x".repeat(mode === "core-transformed" ? 6e6 : 2000),
+	);
+}
 const lensHome = process.env.PI_LENS_HOME;
 const append = (file, record) =>
 	fs.appendFileSync(path.join(lensHome, file), `${JSON.stringify(record)}\n`);
@@ -52,6 +64,17 @@ const tsRefused = () => {
 	sessionLog("lsp spawn typescript: unavailable (2288ms)");
 };
 const emit = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+
+// An extension handler that throws before pi answers get_commands: the commands
+// are still registered (#6473).
+if (mode === "early-extension-error") {
+	emit({
+		type: "extension_error",
+		extensionPath: "/x/pi-lens/dist/index.js",
+		event: "session_start",
+		error: "boom at start",
+	});
+}
 
 // Pi trusts the project only when its own setting says so (an RPC child has no
 // UI to ask); the smoke must pin that setting.
