@@ -5670,6 +5670,8 @@ export async function runLspBudgets({
 			// Measurement only: sources distinguish sequential touches even when
 			// another writer appends a late row inside this touch's sink window.
 			let touchNumber = 0;
+			// Set for the judged touches whose times a cell sums.
+			let tracedCell = null;
 			// Fixture-local counters: one document and the clients acquired by its
 			// bounded touch sequence. These are wire ordinals, not evidence ids.
 			const wireOrdinals = new Map();
@@ -5730,9 +5732,11 @@ export async function runLspBudgets({
 					});
 				};
 				let result;
+				const touchStarted = Date.now();
 				try {
 					result = await lsp.touchFile(file, content, { ...options, source });
 				} finally {
+					const touchMs = Date.now() - touchStarted;
 					onWire = undefined;
 					const collectionStarted = Date.now();
 					let own = [];
@@ -5773,7 +5777,9 @@ export async function runLspBudgets({
 						row.inconclusiveReason = "trace-collection-failed";
 						row.stage = null;
 					}
-					console.log(`LSP_PRODUCTION_TRACE ${JSON.stringify(row)}`);
+					console.log(
+						`LSP_PRODUCTION_TRACE ${JSON.stringify({ ...row, cell: tracedCell, touchMs })}`,
+					);
 					traceCollectionMs += Date.now() - collectionStarted;
 				}
 				return result;
@@ -6003,6 +6009,7 @@ export async function runLspBudgets({
 					// budget plus one settle: an instant answer no longer buys
 					// a free settle per iteration. The verdict elapsed stays
 					// cumulative touch time.
+					tracedCell = "warm-clean";
 					let judged = await measure(() =>
 						touch(absFile, `${fx.kit.cleanText}\n`, prodOptions),
 					);
@@ -6038,6 +6045,7 @@ export async function runLspBudgets({
 						touched = judged.value;
 						diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
 					}
+					tracedCell = null;
 					pushCell(
 						fx,
 						"warm-clean",

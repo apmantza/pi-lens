@@ -1919,6 +1919,40 @@ describe("dirty-edit tail rows name and time the finding's owner (#6175)", () =>
 	});
 });
 
+// #6136: the fish, powershell and vue warm-clean cells sum several touches
+// and no row showed how many ran or what the first one answered.
+describe("warm-clean touch traces (#6175)", () => {
+	it.each(["fish", "powershell", "vue"])(
+		"emits one timed, confirmed row per judged %s warm-clean touch",
+		async (lang) => {
+			const clock = { now: 0, flushMs: 100, touchMs: 725 };
+			const spy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+			try {
+				const { text } = await runStubbedBudgets({
+					fx: { ...MARKS_FX, lang, serverHint: "probe" },
+					touches: [
+						confirmed(DIRTY),
+						confirmed([]),
+						{ diags: [], confirmation: "unconfirmed" },
+						confirmed([]),
+						confirmed(DIRTY),
+					],
+					clock,
+				});
+				const judged = parseTouchMeasurementRows(text).traces.filter(
+					(row) => row.cell === "warm-clean",
+				);
+				expect(judged).toHaveLength(2);
+				expect(judged.map((row) => row.touchMs)).toEqual([725, 725]);
+				expect(judged[0].confirmation).toBe("confirmed");
+				expect(judged[0].evidence).toBe("observed");
+			} finally {
+				spy.mockRestore();
+			}
+		},
+	);
+});
+
 describe("budget baseline gating through runLspBudgets", () => {
 	it("removing the baseline entry turns the marksman burn red", async () => {
 		const { failures, text } = await runStubbedBudgets({
