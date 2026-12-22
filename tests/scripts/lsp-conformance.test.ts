@@ -6606,6 +6606,7 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 			expect(
 				classifyRenameResult(renameError(serverId, code, message), {
 					capabilities: caps,
+					positionResolved: true,
 				}),
 				`${serverId} ${reason}`,
 			).toMatchObject({
@@ -6640,10 +6641,128 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 				{ ...opts, serverId: "rust" },
 			),
 		];
-		expect(classifyRenameResult(mixed, { capabilities: caps })).toMatchObject({
+		expect(
+			classifyRenameResult(mixed, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({
 			cell: "yes",
 			raw: { errored: 0, refused: 1, checked: 1 },
 		});
+	});
+
+	it("reads prepareRename null or a spec-allowed refusal as inconclusive on a fallback probe position", () => {
+		const caps = { renameProvider: true };
+		const prepareNull: WireRow[] = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			response(3, 1, null),
+		];
+		expect(
+			classifyRenameResult(prepareNull, {
+				capabilities: caps,
+				positionResolved: false,
+			}),
+		).toMatchObject({ cell: "inconclusive" });
+		expect(
+			classifyRenameResult(prepareNull, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({
+			cell: "n/a",
+			raw: { reason: "prepareRename returned null" },
+		});
+		const prepareRefusal: WireRow[] = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 3,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						error: {
+							code: -32600,
+							message: "rename is not available here: AmbiguousResolution",
+						},
+					},
+				},
+				{ ...opts, serverId: "shuck" },
+			),
+		];
+		expect(
+			classifyRenameResult(prepareRefusal, {
+				capabilities: caps,
+				positionResolved: false,
+			}),
+		).toMatchObject({ cell: "inconclusive" });
+		expect(
+			classifyRenameResult(prepareRefusal, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({
+			cell: "n/a",
+			raw: { reason: "prepareRename refused with a spec-allowed refusal" },
+		});
+	});
+
+	it("admits a refusal label only with its sourced refusal code", () => {
+		const caps = { renameProvider: true };
+		const renameError = (
+			serverId: string,
+			errorCode: number,
+			message: string,
+		) => [
+			...initRows(caps),
+			request(2, 1, "textDocument/rename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 3,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						error: { code: errorCode, message },
+					},
+				},
+				{ ...opts, serverId },
+			),
+		];
+		for (const [serverId, code, message] of [
+			["rust", -32603, "Request failed: thread panicked"],
+			["rust", -32601, "Request failed"],
+			["shuck", -32603, "rename is not available here: AmbiguousResolution"],
+			["gleam", -32603, "conformance_probe_rename is not a valid name"],
+		] as const) {
+			expect(
+				classifyRenameResult(renameError(serverId, code, message), {
+					capabilities: caps,
+					positionResolved: true,
+				}),
+				`${serverId} ${code} ${message}`,
+			).toMatchObject({ cell: "inconclusive" });
+		}
+		const refusal = renameError(
+			"shuck",
+			-32600,
+			"rename is not available here: AmbiguousResolution",
+		);
+		expect(
+			classifyRenameResult(refusal, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({ cell: "n/a", raw: { refused: 1 } });
+		expect(
+			classifyRenameResult(refusal, {
+				capabilities: caps,
+				positionResolved: false,
+			}),
+		).toMatchObject({ cell: "inconclusive" });
 	});
 
 	it("reads prepareRename null or a spec-allowed refusal with no rename send as n/a, never yes", () => {
@@ -6655,7 +6774,7 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 					request(2, 1, "textDocument/prepareRename"),
 					response(3, 1, null),
 				],
-				{ capabilities: caps },
+				{ capabilities: caps, positionResolved: true },
 			),
 		).toMatchObject({
 			cell: "n/a",
@@ -6681,7 +6800,10 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 			),
 		];
 		expect(
-			classifyRenameResult(prepareRefusal, { capabilities: caps }),
+			classifyRenameResult(prepareRefusal, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
 		).toMatchObject({
 			cell: "n/a",
 			raw: {
@@ -7187,16 +7309,29 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 	it("probePosition skips quoted strings, headers and declaration keywords", () => {
 		const terraform =
 			'output "greeting" {\n  value = var.does_not_exist_gate_seed\n}\n';
-		expect(probePosition(terraform)).toEqual({ line: 1, character: 14 });
+		expect(probePosition(terraform)).toEqual({
+			line: 1,
+			character: 14,
+			resolved: false,
+		});
 		const go =
 			'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Printf("%d", "x")\n}\n';
-		expect(probePosition(go)).toEqual({ line: 4, character: 5 });
+		expect(probePosition(go)).toEqual({
+			line: 4,
+			character: 5,
+			resolved: false,
+		});
 		const clojure = "(ns main)\n(defn broken [x\n";
-		expect(probePosition(clojure)).toEqual({ line: 1, character: 6 });
+		expect(probePosition(clojure)).toEqual({
+			line: 1,
+			character: 6,
+			resolved: false,
+		});
 		const escaped = 'const s = "a \\" inside secret"; let target = 1;\n';
 		expect(probePosition(escaped)).toEqual({
 			line: 0,
 			character: escaped.indexOf("target"),
+			resolved: false,
 		});
 		const insideString = {
 			name: "inside",
@@ -7213,6 +7348,7 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		expect(probePosition(escaped, [insideString])).toEqual({
 			line: 0,
 			character: escaped.indexOf("target"),
+			resolved: false,
 		});
 	});
 
@@ -7237,16 +7373,145 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		expect(probePosition(text, [quoted, real])).toEqual({
 			line: 1,
 			character: 21,
+			resolved: true,
 		});
 		const info = {
 			name: "actual",
 			kind: 12,
 			location: { uri: "file:///workspace/a.tf", range: range(1, 21) },
 		};
-		expect(probePosition(text, [info])).toEqual({ line: 1, character: 21 });
+		expect(probePosition(text, [info])).toEqual({
+			line: 1,
+			character: 21,
+			resolved: true,
+		});
 		expect(probePosition(text, [{ name: "broken" }, null])).toEqual({
 			line: 1,
 			character: 14,
+			resolved: false,
+		});
+	});
+
+	it("probePosition records resolved from the real bash-ls and yaml-ls documentSymbol answers", () => {
+		const bashText = '#!/bin/bash\necho "hello"\n';
+		expect(probePosition(bashText, [])).toMatchObject({
+			line: 0,
+			character: 0,
+			resolved: false,
+		});
+		const yamlText = "---\nservice:\n  name: demo\n";
+		const yamlSymbols = [
+			{
+				name: "service",
+				kind: 2,
+				range: {
+					start: { line: 1, character: 0 },
+					end: { line: 3, character: 0 },
+				},
+				selectionRange: {
+					start: { line: 1, character: 0 },
+					end: { line: 1, character: 7 },
+				},
+				children: [
+					{
+						name: "name",
+						kind: 15,
+						range: {
+							start: { line: 2, character: 2 },
+							end: { line: 2, character: 12 },
+						},
+						selectionRange: {
+							start: { line: 2, character: 2 },
+							end: { line: 2, character: 6 },
+						},
+						children: [],
+					},
+				],
+			},
+		];
+		expect(probePosition(yamlText, yamlSymbols)).toMatchObject({
+			line: 1,
+			character: 0,
+			resolved: true,
+		});
+		const bashFunctionText =
+			"#!/bin/bash\nfunction greet {\n  echo hi\n}\ngreet\n";
+		const bashFunctionSymbols = [
+			{
+				name: "greet",
+				kind: 12,
+				location: {
+					uri: "file:///workspace/bad.sh",
+					range: {
+						start: { line: 1, character: 0 },
+						end: { line: 3, character: 1 },
+					},
+				},
+			},
+		];
+		expect(probePosition(bashFunctionText, bashFunctionSymbols)).toMatchObject({
+			line: 1,
+			character: 9,
+			resolved: true,
+		});
+	});
+
+	it("probePosition visits DocumentSymbol children and accepts a quoted key", () => {
+		const jsonText = '{\n  "name": "tool-smoke",\n  "count": 1\n}\n';
+		const jsonSymbols = [
+			{
+				name: "name",
+				kind: 15,
+				range: {
+					start: { line: 1, character: 2 },
+					end: { line: 1, character: 22 },
+				},
+				selectionRange: {
+					start: { line: 1, character: 2 },
+					end: { line: 1, character: 8 },
+				},
+				children: [],
+			},
+		];
+		expect(probePosition(jsonText, jsonSymbols)).toMatchObject({
+			line: 1,
+			character: 2,
+			resolved: true,
+		});
+		const nestedText = "mod outer {\n}\n";
+		const nestedSymbols = [
+			{
+				name: "outer",
+				kind: 2,
+				range: {
+					start: { line: 9, character: 9 },
+					end: { line: 9, character: 9 },
+				},
+				selectionRange: {
+					start: { line: 9, character: 9 },
+					end: { line: 9, character: 9 },
+				},
+				children: [
+					{
+						name: "outer",
+						kind: 2,
+						range: {
+							start: { line: 0, character: 4 },
+							end: { line: 0, character: 9 },
+						},
+						selectionRange: {
+							start: { line: 0, character: 4 },
+							end: { line: 0, character: 9 },
+						},
+						children: [],
+					},
+				],
+			},
+		];
+		expect(probePosition(nestedText, nestedSymbols)).toMatchObject({
+			line: 0,
+			character: 4,
+			resolved: true,
 		});
 	});
 });

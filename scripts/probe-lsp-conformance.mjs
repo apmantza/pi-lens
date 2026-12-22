@@ -725,7 +725,12 @@ async function probeFixture(fx, entry, bound) {
 				probeWindowMs,
 			);
 		}
-		const pos = probePosition(lastSentText(plan, incremental), documentSymbols);
+		const probe = probePosition(
+			lastSentText(plan, incremental),
+			documentSymbols,
+		);
+		const pos = { line: probe.line, character: probe.character };
+		const positionResolved = probe.resolved === true;
 		const shapePlan = resultShapeProbePlan({
 			capabilities: cap,
 			uri,
@@ -1024,6 +1029,7 @@ async function probeFixture(fx, entry, bound) {
 			watchedUri,
 			watchedControlUri,
 			clientUri,
+			positionResolved,
 			noDiagnostics: noDiagnosticsDeclarationFor(entry.info),
 			deviationFor: (id) => deviationFor(entry.info, id),
 		};

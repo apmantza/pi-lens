@@ -66,7 +66,7 @@ function workspace(): {
 function runDriver(
 	dirs: ReturnType<typeof workspace>,
 	args: string[],
-	options: { sentinel?: string; summary?: string } = {},
+	options: { sentinel?: string; summary?: string; emptySymbols?: boolean } = {},
 ) {
 	const env = mergeWindowsEnvironment(process.env, {
 		PATH: [dirs.bin, process.env.PATH, "/usr/bin", "/bin"]
@@ -83,6 +83,7 @@ function runDriver(
 		TEMP: dirs.tmp,
 		TMP: dirs.tmp,
 		CONFORMANCE_TEST_SENTINEL: options.sentinel ?? "",
+		CONFORMANCE_TEST_EMPTY_SYMBOLS: options.emptySymbols ? "1" : "",
 		CONFORMANCE_TEST_TRACE: path.join(dirs.root, "probe-trace.jsonl"),
 		GITHUB_STEP_SUMMARY: options.summary ?? "",
 	});
@@ -200,6 +201,10 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 			);
 			const matrix = JSON.parse(matrixText);
 			expect(matrix.schema).toBe(23);
+			expect(matrix.servers.ocaml.rows.RENAME_RESULT).toMatchObject({
+				cell: "n/a",
+				raw: { reason: "prepareRename returned null" },
+			});
 			const jsonlText = fs.readFileSync(
 				path.join(dirs.out, "ocaml.jsonl"),
 				"utf8",
@@ -241,6 +246,56 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 					sentinel,
 				);
 			}
+		},
+	);
+
+	it(
+		"records an empty documentSymbol reply as a fallback probe position",
+		{ timeout: scaledTestTimeout(15_000) },
+		() => {
+			const dirs = workspace();
+			if (process.platform === "win32") {
+				fs.writeFileSync(
+					path.join(dirs.bin, "ocamllsp.cmd"),
+					`@echo off\r\n"${process.execPath}" "${SERVER}" %*\r\n`,
+				);
+			} else {
+				fs.writeFileSync(
+					path.join(dirs.bin, "ocamllsp"),
+					`#!/bin/sh\nexec "${process.execPath}" "${SERVER}"\n`,
+					{ mode: 0o755 },
+				);
+			}
+			const result = runDriver(
+				dirs,
+				[
+					"ocaml",
+					"--out-dir",
+					dirs.out,
+					"--budget-seconds",
+					"30",
+					"--per-server-seconds",
+					"25",
+					"--wait-ms",
+					"500",
+					"--drain-ms",
+					"0",
+				],
+				{ emptySymbols: true },
+			);
+			expect(result.error).toBeUndefined();
+			const matrix = JSON.parse(
+				fs.readFileSync(
+					path.join(dirs.out, "lsp-conformance-matrix.json"),
+					"utf8",
+				),
+			);
+			expect(matrix.servers.ocaml.rows.RENAME_RESULT).toMatchObject({
+				cell: "inconclusive",
+				raw: {
+					reason: "prepareRename returned null at a fallback probe position",
+				},
+			});
 		},
 	);
 

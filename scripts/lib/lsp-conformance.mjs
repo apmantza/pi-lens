@@ -444,6 +444,8 @@ function relativizeWatcherBase(uri, workspaceUri) {
 const PROBE_RENAME_NAME = "conformance_probe_rename";
 const COMMON_ERROR_PREFIXES = Object.freeze([
 	{
+		// gleam-lang/gleam language-server/src/rename.rs at v1.19.2 sends
+		// `{name} is not a valid name` with INVALID_PARAMS (-32602).
 		prefix: `${PROBE_RENAME_NAME} is not a valid name`,
 		reason: "invalid-name",
 	},
@@ -477,7 +479,13 @@ const OCAML_ERROR_PREFIXES = Object.freeze([
 ]);
 const SHUCK_ERROR_PREFIXES = Object.freeze([
 	...COMMON_ERROR_PREFIXES,
-	{ prefix: "rename is not available here", reason: "rename-not-available" },
+	{
+		// ewhauser/shuck crates/shuck-server/src/editor_features.rs at v0.2.13
+		// sends `rename is not available here: {reason:?}` with InvalidRequest
+		// (-32600).
+		prefix: "rename is not available here",
+		reason: "rename-not-available",
+	},
 ]);
 const ERROR_REASON_PREFIXES = Object.freeze({
 	"ast-grep": COMMON_ERROR_PREFIXES,
@@ -5347,30 +5355,39 @@ export function classifyExecuteCommandEdits(rows, ctx = {}) {
 }
 
 /**
- * #6247 slice S8: a rename refusal the LSP 3.18 response permits. The closed
- * reason labels come from the committed literal-prefix table, so no server
- * text decides a verdict; an unrecognized or protocol-fault reason stays
- * inconclusive.
+ * #6247 slice S8: a rename refusal the LSP 3.18 response permits, keyed by the
+ * closed reason label and the exact refusal code its upstream server sends.
+ * RequestFailed is -32803; gleam's invalid-name is INVALID_PARAMS (-32602) and
+ * shuck's rename-not-available is InvalidRequest (-32600). A label under any
+ * other code, an unrecognized reason or a protocol fault stays inconclusive.
  */
-const RENAME_REFUSAL_REASONS = new Set([
-	"request-failed",
-	"rename-not-available",
-	"invalid-name",
+const RENAME_REFUSAL_CODES = new Map([
+	["request-failed", -32803],
+	["rename-not-available", -32600],
+	["invalid-name", -32602],
 ]);
 
 function specAllowedRenameRefusal(res) {
-	return res?.errorCode !== undefined && RENAME_REFUSAL_REASONS.has(res.reason);
+	return (
+		res?.errorCode !== undefined &&
+		RENAME_REFUSAL_CODES.get(res.reason) === res.errorCode
+	);
 }
 
 /**
  * RENAME_RESULT (#6279 slice 5, #6247 slice S8): LSP 3.18 #textDocument_rename
  * permits WorkspaceEdit | null, or an error when the element cannot be
- * renamed. A closed spec-allowed refusal reason reads `n/a` when no shape was
- * checked and still lets a checked valid reply read `yes`; an unmatched error,
- * absent reply or uncaptured shape stays inconclusive. The probe sends no
- * rename at a position where prepareRename returned null or a refusal.
+ * renamed. A closed spec-allowed refusal reads `n/a` only when the probe
+ * position resolved to a named symbol; a refusal at a lexical fallback
+ * position stays inconclusive, as a prepareRename null or refusal does. A
+ * checked valid reply still reads `yes`, and an unmatched error, absent reply
+ * or uncaptured shape stays inconclusive. The probe sends no rename at a
+ * position where prepareRename returned null or a refusal.
  */
-export function classifyRenameResult(rows, { capabilities } = {}) {
+export function classifyRenameResult(
+	rows,
+	{ capabilities, positionResolved } = {},
+) {
 	const declared = providerDeclared(capabilities, "renameProvider");
 	const cancelled = cancelledRequestIds(rows);
 	const requests = [...rows.entries()].filter(
@@ -5403,17 +5420,32 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 			else prepareState = "ready";
 		}
 		if (prepareState === "null")
-			return {
-				cell: "n/a",
-				raw: { reason: "prepareRename returned null" },
-			};
+			return positionResolved === true
+				? {
+						cell: "n/a",
+						raw: { reason: "prepareRename returned null" },
+					}
+				: {
+						cell: "inconclusive",
+						raw: {
+							reason:
+								"prepareRename returned null at a fallback probe position",
+						},
+					};
 		if (prepareState === "refused")
-			return {
-				cell: "n/a",
-				raw: {
-					reason: "prepareRename refused with a spec-allowed refusal",
-				},
-			};
+			return positionResolved === true
+				? {
+						cell: "n/a",
+						raw: {
+							reason: "prepareRename refused with a spec-allowed refusal",
+						},
+					}
+				: {
+						cell: "inconclusive",
+						raw: {
+							reason: "prepareRename refused at a fallback probe position",
+						},
+					};
 		if (prepareState === "errored")
 			return {
 				cell: "inconclusive",
@@ -5474,6 +5506,11 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 				...raw,
 				reason: "a rename request was unanswered, errored or unchecked",
 			},
+		};
+	if (refused > 0 && positionResolved !== true)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "rename refused at a fallback probe position" },
 		};
 	if (checked === 0 && refused > 0)
 		return {
@@ -5881,7 +5918,7 @@ function isIdentifierAt(text, pos) {
 	const trimmed = line.trimStart();
 	if (probeHeaderLine(trimmed)) return false;
 	const ch = line[pos.character];
-	if (typeof ch !== "string" || !/[A-Za-z_$]/.test(ch)) return false;
+	if (typeof ch !== "string") return false;
 	let quote;
 	for (let i = 0; i < pos.character; i += 1) {
 		const c = line[i];
@@ -5890,7 +5927,33 @@ function isIdentifierAt(text, pos) {
 			else if (c === quote) quote = undefined;
 		} else if (c === '"' || c === "'" || c === "`") quote = c;
 	}
-	return quote === undefined;
+	if (quote !== undefined) return false;
+	return /[A-Za-z_$"'`]/.test(ch);
+}
+
+function namePositionInRange(text, range, name) {
+	if (typeof name !== "string" || name.length === 0 || !isRange(range))
+		return undefined;
+	const lines = String(text ?? "").split("\n");
+	for (let line = range.start.line; line <= range.end.line; line += 1) {
+		const lineText = lines[line];
+		if (typeof lineText !== "string") continue;
+		const from = line === range.start.line ? range.start.character : 0;
+		const to = line === range.end.line ? range.end.character : lineText.length;
+		let index = lineText.indexOf(name, Math.max(0, from));
+		while (index !== -1 && index + name.length <= to) {
+			const before = index > 0 ? lineText[index - 1] : "";
+			const after = lineText[index + name.length] ?? "";
+			if (
+				!/[A-Za-z0-9_$]/.test(before) &&
+				!/[A-Za-z0-9_$]/.test(after) &&
+				isIdentifierAt(text, { line, character: index })
+			)
+				return { line, character: index };
+			index = lineText.indexOf(name, index + 1);
+		}
+	}
+	return undefined;
 }
 
 function symbolProbePosition(symbols, text) {
@@ -5902,25 +5965,33 @@ function symbolProbePosition(symbols, text) {
 	while (stack.length > 0) {
 		const item = stack.pop();
 		if (!isRecord(item)) continue;
-		const range = isRange(item.selectionRange)
-			? item.selectionRange
-			: isRange(item.location?.range)
-				? item.location.range
-				: undefined;
-		if (range && isIdentifierAt(text, range.start)) return range.start;
+		const named = typeof item.name === "string" && item.name.length > 0;
+		if (named && isRange(item.selectionRange)) {
+			if (isIdentifierAt(text, item.selectionRange.start))
+				return item.selectionRange.start;
+		} else if (named && isRange(item.location?.range)) {
+			const pos = namePositionInRange(text, item.location.range, item.name);
+			if (pos) return pos;
+		}
+		if (Array.isArray(item.children))
+			for (let i = item.children.length - 1; i >= 0; i -= 1)
+				stack.push(item.children[i]);
 	}
 	return undefined;
 }
 
 /**
  * The probe position a seeded document carries: a resolvable symbol from the
- * server's documentSymbol reply when one points at an identifier, else the first
- * identifier on the first non-comment, non-header line that is not a language
- * keyword and not inside a quoted string. Falls back to 0:0.
+ * server's documentSymbol reply when one points at a name position (a
+ * DocumentSymbol selectionRange, its children included, or the exact name text
+ * inside a SymbolInformation location.range), else the first identifier on the
+ * first non-comment, non-header line that is not a language keyword and not
+ * inside a quoted string. Returns `resolved: true` only for the symbol source;
+ * the lexical guess is `resolved: false` and falls back to 0:0.
  */
 export function probePosition(text, symbols) {
 	const fromSymbols = symbolProbePosition(symbols, text);
-	if (fromSymbols) return fromSymbols;
+	if (fromSymbols) return { ...fromSymbols, resolved: true };
 	const lines = String(text ?? "").split("\n");
 	for (let line = 0; line < lines.length; line += 1) {
 		const trimmed = lines[line].trimStart();
@@ -5932,10 +6003,10 @@ export function probePosition(text, symbols) {
 			continue;
 		for (const token of lineIdentifiers(lines[line])) {
 			if (token.word.length < 2 || PROBE_KEYWORDS.has(token.word)) continue;
-			return { line, character: token.index };
+			return { line, character: token.index, resolved: false };
 		}
 	}
-	return { line: 0, character: 0 };
+	return { line: 0, character: 0, resolved: false };
 }
 
 /**
@@ -6892,7 +6963,14 @@ export function serverFlags(info, strategy) {
  * own sequence (`clientUri`).
  */
 function probeContext(input) {
-	const { rows, uri, cleanVersion, cleanAgainVersion, resendVersion } = input;
+	const {
+		rows,
+		uri,
+		cleanVersion,
+		cleanAgainVersion,
+		resendVersion,
+		positionResolved,
+	} = input;
 	const {
 		burst,
 		saveOrderVersion,
@@ -6915,6 +6993,7 @@ function probeContext(input) {
 		watchedControlUri,
 		clientUri,
 		noDiagnostics,
+		positionResolved,
 	};
 }
 

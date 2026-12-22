@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 
 const sentinel = process.env.CONFORMANCE_TEST_SENTINEL ?? "SENTINEL";
 const trace = process.env.CONFORMANCE_TEST_TRACE;
+const emptySymbols = process.env.CONFORMANCE_TEST_EMPTY_SYMBOLS === "1";
 function send(message) {
 	const json = JSON.stringify(message);
 	process.stdout.write(
@@ -22,6 +23,7 @@ function handle(message) {
 					textDocumentSync: 1,
 					documentSymbolProvider: true,
 					definitionProvider: true,
+					renameProvider: { prepareProvider: true },
 				},
 				serverInfo: { name: "conformance-error-test", version: "1.0.0" },
 			},
@@ -46,20 +48,22 @@ function handle(message) {
 		send({
 			jsonrpc: "2.0",
 			id: message.id,
-			result: [
-				{
-					name: "probeSymbol",
-					kind: 12,
-					range: {
-						start: { line: 0, character: 1 },
-						end: { line: 0, character: 3 },
-					},
-					selectionRange: {
-						start: { line: 0, character: 1 },
-						end: { line: 0, character: 3 },
-					},
-				},
-			],
+			result: emptySymbols
+				? []
+				: [
+						{
+							name: "probeSymbol",
+							kind: 12,
+							range: {
+								start: { line: 0, character: 1 },
+								end: { line: 0, character: 3 },
+							},
+							selectionRange: {
+								start: { line: 0, character: 1 },
+								end: { line: 0, character: 3 },
+							},
+						},
+					],
 		});
 		return;
 	}
