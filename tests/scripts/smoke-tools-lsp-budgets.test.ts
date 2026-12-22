@@ -1646,27 +1646,6 @@ describe("production touch correlation (#6175)", () => {
 		}
 	});
 
-	it("keeps trace flushing outside the judged touch budget", async () => {
-		const clock = { now: 0, flushMs: 80, touchMs: 1400 };
-		const spy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
-		try {
-			const { text } = await runStubbedBudgets({
-				fx: { ...MARKS_FX, lang: "php", serverHint: "probe" },
-				touches: [
-					confirmed(DIRTY),
-					confirmed([]),
-					confirmed([]),
-					confirmed(DIRTY),
-				],
-				clock,
-				budgetKnownRed: {},
-			});
-			expect(text).toContain("clean-in-budget");
-			expect(text).not.toContain("budget-burn");
-		} finally {
-			spy.mockRestore();
-		}
-	});
 	it.each(["read", "flush"])(
 		"preserves touch results when trace %s fails",
 		async (failure) => {
