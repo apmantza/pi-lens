@@ -2388,6 +2388,20 @@ describe("release-QA --mode call site (#6239 review F1)", () => {
 			const release = drive(["--mode", "release"], "rel");
 			expect(release.stdout, release.stderr).toContain("verdict: INCONCLUSIVE");
 			expect(release.status).toBe(3);
+
+			// #6473: the entry alone cannot start pi-lens; a package that lost
+			// core.cjs must not read as shippable.
+			fs.writeFileSync(
+				fakeNpm,
+				fs
+					.readFileSync(fakeNpm, "utf8")
+					.split("\n")
+					.filter((line) => !line.includes("core.cjs"))
+					.join("\n"),
+			);
+			const noCore = drive([], "no-core");
+			expect(noCore.stdout, noCore.stderr).toContain("verdict: DO-NOT-SHIP");
+			expect(noCore.status).toBe(1);
 		} finally {
 			fs.rmSync(parent, { recursive: true, force: true, maxRetries: 5 });
 		}
