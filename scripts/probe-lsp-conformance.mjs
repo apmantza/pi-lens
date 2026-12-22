@@ -211,6 +211,9 @@ function readPrevious(target) {
 	}
 }
 const previous = readPrevious(flagValue("--previous", undefined));
+// One run is one capture day: every checkpoint takes the run's start time, so
+// a run that crosses UTC midnight does not count a retained row twice.
+const date = new Date().toISOString();
 
 // Pin PI_LENS_HOME/PILENS_DATA_DIR before the first dist/ import (#2670).
 withScratchHome();
@@ -315,7 +318,6 @@ const servers = {};
 function writeMatrix(finished, progress) {
 	// #6279 F4: a night the budget cut is never complete.
 	const { complete, evaluated } = evaluation({ servers, ...progress });
-	const date = new Date().toISOString();
 	const matrix = {
 		schema: MATRIX_SCHEMA,
 		complete: finished && complete,

@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
 import {
@@ -70,7 +70,12 @@ function workspace(): {
 function runDriver(
 	dirs: ReturnType<typeof workspace>,
 	args: string[],
-	options: { sentinel?: string; summary?: string; emptySymbols?: boolean } = {},
+	options: {
+		sentinel?: string;
+		summary?: string;
+		emptySymbols?: boolean;
+		preload?: string;
+	} = {},
 ) {
 	const env = mergeWindowsEnvironment(process.env, {
 		PATH: [dirs.bin, process.env.PATH, "/usr/bin", "/bin"]
@@ -91,7 +96,10 @@ function runDriver(
 		CONFORMANCE_TEST_TRACE: path.join(dirs.root, "probe-trace.jsonl"),
 		GITHUB_STEP_SUMMARY: options.summary ?? "",
 	});
-	return spawnSync(process.execPath, [DRIVER, ...args], {
+	const preload = options.preload
+		? ["--import", pathToFileURL(options.preload).href]
+		: [];
+	return spawnSync(process.execPath, [...preload, DRIVER, ...args], {
 		cwd: repoRoot,
 		env,
 		encoding: "utf8",
@@ -654,6 +662,100 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 		},
 		scaledTestTimeout(120_000),
 	);
+
+	// Recurrence (#6463 review): each checkpoint was dated at its write, so a
+	// run crossing UTC midnight counted an earlier row for a second day.
+	it("dates every checkpoint with the day the run started", () => {
+		const dirs = workspace();
+		const server = path.join(
+			repoRoot,
+			"tests",
+			"fixtures",
+			"lsp-conformance-pull-resend-crash-server.mjs",
+		);
+		// The child's calendar turns over when the server is launched.
+		const launched = path.join(dirs.root, "launched");
+		if (process.platform === "win32") {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp.cmd"),
+				`@echo off\r\ntype nul > "${launched}"\r\n"${process.execPath}" "${server}" %*\r\n`,
+			);
+		} else {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp"),
+				`#!/bin/sh\n: > "${launched}"\nexec "${process.execPath}" "${server}"\n`,
+				{ mode: 0o755 },
+			);
+		}
+		const clock = path.join(dirs.root, "clock.mjs");
+		fs.writeFileSync(
+			clock,
+			[
+				'import { existsSync } from "node:fs";',
+				"const Real = Date;",
+				"globalThis.Date = class extends Real {",
+				"  constructor(...args) {",
+				"    if (args.length > 0) super(...args);",
+				`    else super(existsSync(${JSON.stringify(launched)}) ?"2026-03-02T00:00:01.000Z" : "2026-03-01T23:59:59.000Z");`,
+				"  }",
+				"};",
+			].join("\n"),
+		);
+		const previousDir = path.join(dirs.root, "previous");
+		fs.mkdirSync(previousDir);
+		fs.writeFileSync(
+			path.join(previousDir, "lsp-conformance-matrix.json"),
+			JSON.stringify({
+				schema: MATRIX_SCHEMA,
+				date: "2026-03-01T06:00:00.000Z",
+				servers: {
+					ocaml: {
+						status: "measured",
+						serverInfo: { name: "pull-resend-crash" },
+						rows: {
+							INITIALIZE_RAW: {
+								probe: "initialize-raw",
+								cell: "yes",
+								nights: 2,
+							},
+						},
+					},
+				},
+			}),
+		);
+		const result = runDriver(
+			dirs,
+			[
+				"ocaml",
+				"--out-dir",
+				dirs.out,
+				"--previous",
+				previousDir,
+				"--budget-seconds",
+				"60",
+				"--per-server-seconds",
+				"45",
+				"--wait-ms",
+				"500",
+				"--drain-ms",
+				"500",
+			],
+			{ preload: clock },
+		);
+		expect(result.error).toBeUndefined();
+		expect(fs.existsSync(launched)).toBe(true);
+		const matrix = JSON.parse(
+			fs.readFileSync(
+				path.join(dirs.out, "lsp-conformance-matrix.json"),
+				"utf8",
+			),
+		);
+		expect.soft(matrix.date).toBe("2026-03-01T23:59:59.000Z");
+		expect(matrix.servers.ocaml.rows.INITIALIZE_RAW).toMatchObject({
+			reproduced: true,
+			nights: 2,
+		});
+	});
 
 	it("records the probe-rejected fixed literal with no exception text", () => {
 		const dirs = workspace();
