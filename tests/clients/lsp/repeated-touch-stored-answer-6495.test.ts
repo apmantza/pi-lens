@@ -65,6 +65,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	vi.unstubAllEnvs();
 	delete process.env.PI_LENS_LATE_AUX_REARM_TTL_MS;
 	await service.shutdown().catch(() => {});
 	for (const close of peers.splice(0)) close();
@@ -180,8 +181,7 @@ describe("#6495 a repeated touch of the same text", () => {
 	// Recurrence #6495: the second touch waited its budget and reported the
 	// stored clean answer as partial.
 	it("confirms the stored empty answer without waiting", async () => {
-		const previousTestMode = process.env.PI_LENS_TEST_MODE;
-		process.env.PI_LENS_TEST_MODE = "0";
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		const scanner = await arm();
 		await scanner.touch(V1);
 		await scanner.publish([]);
@@ -200,8 +200,6 @@ describe("#6495 a repeated touch of the same text", () => {
 				row.phase === "lsp_aux_wait_outcome" ? row.metadata.outcomes : [],
 		);
 		expect(outcomes.map((o: any) => o.outcome)).toEqual(["answered"]);
-		if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
-		else process.env.PI_LENS_TEST_MODE = previousTestMode;
 	});
 
 	// Recurrence #6495: the stored finding was listed as unconfirmed.
@@ -364,8 +362,7 @@ describe("#6495 a repeated touch of the same text", () => {
 
 	// Recurrence: the stored-answer rule leaking into a sent touch's row.
 	it("leaves a sent touch's outcome row as it was", async () => {
-		const previousTestMode = process.env.PI_LENS_TEST_MODE;
-		process.env.PI_LENS_TEST_MODE = "0";
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		const scanner = await arm();
 		clearLatencyLog();
 		scanner.wait.mockImplementationOnce(async () => scanner.publish([]));
@@ -379,7 +376,5 @@ describe("#6495 a repeated touch of the same text", () => {
 		expect(
 			outcomes.map((o: any) => [o.outcome, o.publishedThisContent]),
 		).toEqual([["answered", false]]);
-		if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
-		else process.env.PI_LENS_TEST_MODE = previousTestMode;
 	});
 });
