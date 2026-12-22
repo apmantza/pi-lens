@@ -633,9 +633,9 @@ export type DrainedPairSettlement =
  *  2. past the TTL or at the ceiling, nothing is written;
  *  3. otherwise the pair is re-armed (no settling answer yet: the probe
  *     failed, nothing newer, unsettled, stale) or, given
- *     `deliveredBlocker` or an earlier watermark, kept with it (#6206,
- *     Ea6Y_: a primary answer recorded a blocker and was delivered, so a
- *     later clean publication can release the gate).
+ *     `delivered` or an earlier told set, kept with it (#6206, Ea6Y_,
+ *     #6471: a primary answer was delivered, so a later publication can tell
+ *     the rest or release the gate).
  * Every write decides against the live entry at the key, so a distinct
  * replacement is never overwritten or charged. `guard` wraps only the
  * write, so a refused write reads apart from an expired pair.
@@ -645,8 +645,8 @@ export function settleDrainedPendingPair(
 	scope: {
 		drainSessionId: string | undefined;
 		guard?: ((write: () => boolean) => boolean | undefined) | undefined;
-		/** The answer this drain delivered, when it held a blocker. */
-		deliveredBlocker?: DeliveredLateAnswer | undefined;
+		/** The primary answer this drain delivered. */
+		delivered?: DeliveredLateAnswer | undefined;
 		nowMs?: number | undefined;
 	},
 ): DrainedPairSettlement {
@@ -660,12 +660,12 @@ export function settleDrainedPendingPair(
 	if (!canRearmPendingAuxiliary(pair, nowMs)) {
 		return isPendingAuxiliaryPastRearmTtl(pair, nowMs) ? "expired" : "ceiling";
 	}
-	const landed = guard(() => rearmEntry(pair, nowMs, scope.deliveredBlocker));
+	const landed = guard(() => rearmEntry(pair, nowMs, scope.delivered));
 	if (landed === undefined) return "stale-scope";
 	if (!landed) return "superseded";
 	// A delivered pair stays kept on every later turn end: it owes no
 	// answer, so it is never counted as a scanner still scanning.
-	return scope.deliveredBlocker === undefined && pair.toldKeys === undefined
+	return scope.delivered === undefined && pair.toldKeys === undefined
 		? "rearmed"
 		: "kept";
 }

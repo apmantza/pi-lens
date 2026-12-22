@@ -879,7 +879,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			"pi-lens-late-primary-reconcile-",
 		);
 		try {
-			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 500);
+			// Past the window in which rust's own check may still begin: before it,
+			// the answer is a part and retires nothing (#6471).
+			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 2000);
 			readCachedDiagnosticsForServers.mockImplementation(
 				async () =>
 					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
@@ -2138,12 +2140,12 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		}
 	});
 
-	// Recurrence (#6206): the delivered pair is kept only while it guards a
-	// blocker, and only within the waiting pair's budget. A warning-only
-	// answer has nothing for a later publish to release; a kept pair that
-	// outlives its re-arm ceiling drops and leaves the row latched until the
-	// next edit (fail closed, never a false clean).
-	it("a delivered late primary pair is kept only for a blocker, within its re-arm budget (#6206 Y_ bound)", async () => {
+	// Recurrence (#6206): the delivered pair is kept only within the waiting
+	// pair's budget. A warning-only answer keeps it too: the check may publish
+	// the rest later (#6471). A kept pair that outlives its re-arm ceiling drops
+	// and leaves the row latched until the next edit (fail closed, never a false
+	// clean).
+	it("a delivered late primary pair is kept within its re-arm budget (#6206 Y_ bound)", async () => {
 		const { env, runtime, cacheManager, file } = setupGateEnv(
 			"pi-lens-late-primary-delivered-bound-",
 		);
@@ -2162,7 +2164,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				getFlag: (name: string) => name === "lens-guard",
 			});
 			await handleTurnEnd(deps);
-			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
 
 			// A blocker with a warning beside it: the advisory part carries the
 			// warning, and the pair is kept once that part is delivered.

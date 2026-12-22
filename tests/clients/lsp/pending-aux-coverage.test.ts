@@ -415,7 +415,7 @@ describe("settleDrainedPendingPair owns the post-drain order (#6206)", () => {
 		expect(
 			settleDrainedPendingPair(pair, {
 				drainSessionId: "session-a",
-				deliveredBlocker: { publishedAtMs: 3000, keys: ["k"] },
+				delivered: { publishedAtMs: 3000, keys: ["k"] },
 				nowMs: 4000,
 			}),
 		).toBe("kept");

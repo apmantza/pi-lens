@@ -199,6 +199,7 @@ const ROWS: Record<string, Row> = {
 	},
 	// Turn end consumes the pair and may still get more from the running check,
 	// so it waits; the gate consumes nothing and settle reads for the last time.
+	// Recurrence (#6489): a part of an answer retired the blockers it lacked.
 	"an error under active progress": {
 		entry: (mark) => ({
 			diags: [diag("NEW")],
@@ -206,7 +207,15 @@ const ROWS: Record<string, Row> = {
 			progressActive: true,
 		}),
 		backlog: true,
-		want: ["NEW"],
+		want: ["OLD", "NEW"],
+	},
+	"a warning under active progress": {
+		entry: (mark) => ({
+			diags: [{ ...diag("WARN"), severity: 2 }],
+			publishedAt: mark + 1,
+			progressActive: true,
+		}),
+		want: ["OLD"],
 	},
 	"a dead client": { entry: () => undefined, want: ["OLD"] },
 	"a demoted client": {
@@ -305,7 +314,7 @@ describe("turn end keeps the pair while the check may add findings (#6471)", () 
 // pair delivered, and the warnings the same check published next were dropped.
 describe("each reader tells what the pair has not told yet (#6471)", () => {
 	const warn = (code: string) => ({ ...diag(code), severity: 2 as const });
-	const [W1, W2, E1] = [warn("W1"), warn("W2"), diag("E1")];
+	const [W1, W2, W3, E1] = [warn("W1"), warn("W2"), warn("W3"), diag("E1")];
 	interface Step {
 		reader: "settle" | "turn end" | "commit gate";
 		diags: unknown[];
@@ -422,6 +431,15 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 			{ reader: "turn end", diags: [E1, W1, W2], told: ["W2"] },
 			{ reader: "turn end", diags: [E1, W1, W2], told: [] },
 		],
+		// Recurrence (#6489): turn end dropped a pair that told warnings only, so
+		// what the check published next had no reader.
+		"turn end keeps a pair that told warnings only": [
+			partial,
+			{ reader: "turn end", diags: [W1, W2], told: ["W2"] },
+			{ reader: "turn end", diags: [W1, W2], told: [] },
+			{ reader: "turn end", diags: [W1, W2, W3], told: ["W3"] },
+			{ reader: "settle", diags: [W1, W2, W3], silent: true, told: [] },
+		],
 		"the commit gate's peek tells nothing and marks nothing": [
 			{ reader: "commit gate", diags: [W1], running: true, told: [] },
 			{ reader: "turn end", diags: [W1, W2], told: ["W1", "W2"] },
@@ -488,7 +506,7 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 								args.cwd,
 							)?.data?.content ?? "");
 				told.push(
-					["W1", "W2"].filter((code) =>
+					["W1", "W2", "W3"].filter((code) =>
 						message.includes(["rustc:", code, "]"].join("")),
 					),
 				);
@@ -834,6 +852,52 @@ describe("settle reads once more at its wall (#6460 carry)", () => {
 		}
 		expect(await run).toContain("LAST_POLL");
 		expect(await settleGapReasons(args.file)).toEqual([]);
+	});
+
+	// Recurrence (#6489): a slow read of another pair cut the pass at the wall,
+	// and a pair whose server had published was recorded as "never published".
+	it("records no missing answer for a published pair the wall cut", async () => {
+		const args = fixture();
+		const slow = path.join(args.cwd, "slow.rs");
+		fs.writeFileSync(slow, "fn slow() {}\n");
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+		const mark = Date.now() - 2000;
+		const wall = Date.now() + LATE_AUX_SETTLE_BOUND_MS;
+		let polls = 0;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (file: string) => {
+				if (file === slow && ++polls === 2) vi.setSystemTime(wall);
+				return new Map([
+					[
+						SERVER,
+						{
+							diags: file === slow ? [] : [diag("CUT")],
+							publishedAt: file === slow ? undefined : mark + 1,
+							progressActive: true,
+						},
+					],
+				]);
+			},
+		});
+		for (const file of [slow, args.file])
+			markPendingLatePrimaryCoverage(
+				file,
+				[SERVER],
+				mark,
+				undefined,
+				args.sessionId,
+			);
+		let done = false;
+		const run = collectSettledLateAnswers(args).finally(() => {
+			done = true;
+		});
+		while (!done) {
+			await new Promise((resolve) => setImmediate(resolve));
+			await vi.advanceTimersToNextTimerAsync();
+		}
+		await run;
+		expect(await settleGapReasons(args.file)).toEqual([]);
+		expect(await settleGapReasons(slow)).toHaveLength(1);
 	});
 
 	it("gives the read at the wall time to answer", async () => {
