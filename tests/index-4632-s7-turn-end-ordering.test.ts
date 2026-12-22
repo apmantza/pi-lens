@@ -49,7 +49,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { computeCascadeForFile } from "../clients/dispatch/integration.js";
 import { getLSPService, resetLSPService } from "../clients/lsp/index.js";
+import { normalizeMapKey } from "../clients/path-utils.js";
+import { RuntimeCoordinator } from "../clients/runtime-coordinator.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
 import { endTurn, step } from "./support/pi-session-commit-gate.js";
 import {
@@ -504,14 +507,22 @@ process.stdin.on("data", (chunk) => {
 
 const G_BROKEN = "export const g = 1;\n";
 const G_FIXED = "export const g = 1;\n// OK_H\n";
+// No concatenation: Biome's useTemplate, found only with node_modules/.bin on
+// PATH, would block b.ts.
 const B_SIG2 =
-	'import { h } from "./h";\nexport const b: string = "sig2" + h;\n';
+	'import { h } from "./h";\nexport const b: string = String(h); // sig2\n';
 
 /** Runs each turn's writes; returns what each turn delivered and the log. */
 async function runCrossFileTurns(
 	slug: string,
 	turns: ReadonlyArray<ReadonlyArray<readonly [string, string]>>,
-): Promise<{ turns: string[]; log: Array<Record<string, unknown>> }> {
+	extraImporters = 0,
+): Promise<{
+	turns: string[];
+	/** Every request the model got, tool results included. */
+	seen: string;
+	log: Array<Record<string, unknown>>;
+}> {
 	const workspace = path.join(fixture.root, slug);
 	fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
 	const server = path.join(workspace, "cross-file-server.mjs");
@@ -522,6 +533,12 @@ async function runCrossFileTurns(
 		"b.ts": 'import { h } from "./h";\nexport const b: number = h;\n',
 		"h.ts": 'import { g } from "./g";\nexport const h = g;\n',
 		"g.ts": G_FIXED,
+		...Object.fromEntries(
+			Array.from({ length: extraImporters }, (_, i) => [
+				`c${i}.ts`,
+				`import { b } from "./b";\nexport const c${i}: number = b;\n`,
+			]),
+		),
 	};
 	for (const [name, content] of Object.entries(files))
 		fs.writeFileSync(path.join(workspace, name), content);
@@ -565,6 +582,7 @@ async function runCrossFileTurns(
 	expect(read.skipped).toBe(0);
 	return {
 		turns: texts,
+		seen: session.requests.map(requestText).join("\n"),
 		log: read.rows.filter((row) => String(row.filePath).includes(`/${slug}/`)),
 	};
 }
@@ -608,4 +626,65 @@ describe("a blocked primary's importers, once another edit clears it (#6162)", (
 		expect(run.turns.slice(0, 2).map(importerChecked)).toEqual([false, true]);
 		expect(widened(run.log)).toBe(0);
 	}, 180_000);
+});
+
+describe("the once-blocked importer lookup's cap (#6162)", () => {
+	// Recurrence: importers past the cap were dropped and nothing said so.
+	it.each([
+		{ importers: 10, truncated: false },
+		{ importers: 11, truncated: true },
+	])(
+		"reports $importers importers as truncated: $truncated",
+		async ({ importers, truncated }) => {
+			const run = await runCrossFileTurns(
+				`blocked-cap-${importers}`,
+				[
+					[
+						["g.ts", G_BROKEN],
+						["b.ts", B_SIG2],
+					],
+					[["g.ts", G_FIXED]],
+				],
+				// a.ts is one of them.
+				importers - 1,
+			);
+			const widening = run.log.find(
+				(row) => row.neighborFile === "[blocked-exporter]",
+			);
+			expect(widening?.diagnosticCount).toBe(10);
+			const result = run.log
+				.filter(
+					(row) =>
+						row.phase === "cascade_result" &&
+						String(row.filePath).endsWith("/g.ts"),
+				)
+				.at(-1);
+			expect(result?.metadata).toMatchObject({
+				transitiveTruncated: truncated,
+			});
+			expect(
+				run.seen.includes("transitive expansion was capped"),
+				"the agent is told",
+			).toBe(truncated);
+		},
+		180_000,
+	);
+});
+
+describe("which blocked files are remembered (#6162)", () => {
+	// Recurrence: a non-code file's cascade returns before the delete, so its
+	// mark stayed for the session and 64 of them evicted a source file's.
+	it("remembers only files the graph can widen from", async () => {
+		const cwd = path.join(fixture.root, "blocked-kinds");
+		const runtime = new RuntimeCoordinator();
+		const sessionOwner = runtime.captureCascadeCell(runtime.sessionScope);
+		for (const name of ["b.ts", "c.yaml", "d.md"])
+			await computeCascadeForFile(path.join(cwd, name), cwd, {
+				hasBlockers: true,
+				sessionOwner,
+			});
+		const marks = sessionOwner?.cell.blockedExporters;
+		expect(marks?.has(normalizeMapKey(path.join(cwd, "b.ts")))).toBe(true);
+		expect(marks?.size).toBe(1);
+	});
 });
