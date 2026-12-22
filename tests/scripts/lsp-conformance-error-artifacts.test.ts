@@ -640,9 +640,9 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 			const second = run("second", "first");
 			expect(second.row.reproduced).toBe(true);
 			// 1 on one day; 2 only if UTC midnight fell between the two runs.
-			expect(second.row.nights).toBe(
-				1 + day(second.matrix.date) - day(first.matrix.date),
-			);
+			expect
+				.soft(second.row.nights)
+				.toBe(1 + day(second.matrix.date) - day(first.matrix.date));
 
 			second.matrix.date = new Date(Date.now() - 3 * 86_400_000).toISOString();
 			second.row.nights = 3;

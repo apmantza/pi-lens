@@ -7758,7 +7758,7 @@ function sameServer(last, server) {
  * writes (`toISOString`), else NaN: an unreadable date is adjacent to nothing.
  */
 function captureDay(date) {
-	const at = new Date(typeof date === "string" ? date : Number.NaN);
+	const at = new Date(date);
 	return !Number.isNaN(at.getTime()) && at.toISOString() === date
 		? Math.floor(at.getTime() / 86_400_000)
 		: Number.NaN;
