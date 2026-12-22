@@ -2229,6 +2229,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the fixture-ordering defect lives in the CLI's own module-load order; no in-process call is the script under test",
 	},
+	// #6475: a harness that lies must red in CI; only the real CLI, run as a
+	// child, has the exit code and report under test.
+	"real-process-spawn:scripts/smoke-tools-self-test.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the harness's own exit code and report against a fake server are the subject; in-process doubles are what let its dead gate pass",
+	},
 	// #6475: `--lsp-gate` exited 0 with no report when Node found nothing
 	// holding it; only a child process has that exit.
 	"real-process-spawn:scripts/smoke-tools-settle.test.ts": {
