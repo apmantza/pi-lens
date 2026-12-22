@@ -3222,15 +3222,16 @@ async function main() {
 			exportRoot = exported.dir;
 			exportedCommit = exported.commit;
 			// The export carries no node_modules, and `prepare`'s bundle step
-			// (scripts/bundle-dist.mjs) inlines the pure-JS runtime deps with
-			// esbuild — so without them it fails on `Could not resolve
-			// "minimatch"`. Production deps only: the toolchain `prepare` needs
-			// (tsc, esbuild) is fetched through npx/npm-exec into the cache, not
-			// the project tree. `--ignore-scripts` so this install does not run
-			// `prepare` itself; the pack below runs it once, properly.
-			log(`installing production deps into the export (npm ci --omit=dev)`);
+			// (scripts/bundle-dist.mjs) inlines runtime deps with esbuild, so
+			// without them it fails on `Could not resolve "minimatch"`. With dev
+			// dependencies, as release.yml installs before it publishes: the
+			// commands carry the host packages found there, so a production-only
+			// install packs a tarball nobody is ever sent (#6480).
+			// `--ignore-scripts` so this install does not run `prepare` itself;
+			// the pack below runs it once, properly.
+			log("installing the export's dependencies (npm ci)");
 			npm(
-				["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+				["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
 				exported.dir,
 				env,
 			);
