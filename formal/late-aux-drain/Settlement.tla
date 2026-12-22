@@ -20,8 +20,10 @@
 (* the pair.                                                               *)
 (* The auxiliary has ONE allowance counted from its send: `allowance` is   *)
 (* what is left of it when settle starts, 0 when already spent. A spent    *)
-(* pair is still read once; unanswered it is expired: not polled again,    *)
-(* gapped, and left pending (a later publication is not delivered here).   *)
+(* pair is still read once; unanswered it is expired and adds no wait. It  *)
+(* is read again on each poll another pair pays for (an unresolved primary  *)
+(* stands for that payer) and delivers then; with no payer it is gapped and *)
+(* left pending (a later publication is not delivered here).                *)
 (* A FOREIGN session's primary pair stays in the store, unprobed. An        *)
 (* uncollected fresh own primary pair (no superseding answer at the bound, *)
 (* or an abort) stays verbatim and records exactly one primary gap. A kept  *)
@@ -91,11 +93,18 @@ Expire == /\ phase = "settle" /\ live /\ time >= allowance /\ auxState = "pollin
           /\ answer \in {"pending", "unattributed"}
           /\ auxState' = "expired"
           /\ UNCHANGED <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance>>
-AuxDelivers == auxState = "polling" /\ answer = "finding"
+\* The primary classes that keep settle polling; the same value before and
+\* after a live Resolve.
+Paid == primary \in {"own-none", "own-standing", "own-unsettled",
+                     "own-restored-none", "own-restored-standing",
+                     "own-restored-unsettled"}
+AuxRead == auxState = "polling" \/ Paid
+AuxDelivers == AuxRead /\ answer = "finding"
 Drain == /\ phase = "settle" /\ live
          /\ (auxState = "expired" \/ answer \in {"finding", "clean"})
          /\ (PrimaryResolvable \/ time = Bound)
-         /\ Resolve(AuxDelivers, auxState = "expired")
+         /\ Resolve(AuxDelivers,
+                 auxState = "expired" /\ ~(Paid /\ answer \in {"finding", "clean"}))
 BoundReached == /\ phase = "settle" /\ time = Bound /\ live /\ auxState = "polling"
                 /\ answer \in {"pending", "unattributed"}
                 /\ Resolve(FALSE, TRUE)
@@ -139,6 +148,9 @@ KeptCleanRetired == (phase = "done" /\ primary = "kept-clean") =>
 PrimaryCleanUnwatermarked == (phase = "done" /\
   primary = "own-clean-unwatermarked") =>
   continues = (IF AuxDelivers THEN 1 ELSE 0) /\ primaryGaps = 0
-ExpiredIsGapped == (phase = "done" /\ live /\ auxState = "expired") => gaps = 1
+ExpiredIsGapped == (phase = "done" /\ live /\ auxState = "expired" /\
+  answer \in {"pending", "unattributed"}) => gaps = 1
+PaidPollDelivers == (phase = "done" /\ live /\ Paid /\ answer = "finding") =>
+  continues = 1 /\ gaps = 0
 ExpiredOnlyWhenSpent == auxState = "expired" => time >= allowance
 =============================================================================

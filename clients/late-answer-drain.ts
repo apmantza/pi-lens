@@ -234,8 +234,6 @@ export async function collectSettledLateAnswers(args: {
 		let auxGaps = 0;
 		let primaryGaps = 0;
 		const lastUnattributed = new Map<PendingAuxCoverageEntry, boolean>();
-		// #6369: unanswered pairs whose time ran out leave the polling population.
-		const expired: PendingAuxCoverageEntry[] = [];
 		const resent = new Map<PendingAuxCoverageEntry, number>();
 		// Primaries carry no send deadline (the store refuses one), so they
 		// always resolve to the settle wall.
@@ -330,7 +328,6 @@ export async function collectSettledLateAnswers(args: {
 			if (!deliveryEnabled())
 				return stoppedForDelivery([
 					...processed.map((item) => item.pair),
-					...expired,
 					...waiting,
 				]);
 			const next: PendingAuxCoverageEntry[] = [];
@@ -338,7 +335,6 @@ export async function collectSettledLateAnswers(args: {
 			for (const [index, pair] of waiting.entries()) {
 				const inHand = (rest: readonly PendingAuxCoverageEntry[]) => [
 					...processed.map((item) => item.pair),
-					...expired,
 					...rest,
 				];
 				if (!deliveryEnabled())
@@ -373,11 +369,7 @@ export async function collectSettledLateAnswers(args: {
 				const entry = probe?.get(pair.serverId);
 				lastUnattributed.set(pair, entry?.unattributed === true);
 				if (args.signal?.aborted)
-					return stoppedForAbort([
-						...expired,
-						...next,
-						...waiting.slice(index),
-					]);
+					return stoppedForAbort([...next, ...waiting.slice(index)]);
 				const readContent = (): string | undefined => {
 					try {
 						return fs.readFileSync(pair.filePath, "utf-8");
@@ -419,11 +411,7 @@ export async function collectSettledLateAnswers(args: {
 						);
 					if (!args.isCurrent()) return undefined;
 					if (args.signal?.aborted)
-						return stoppedForAbort([
-							...expired,
-							...next,
-							...waiting.slice(index),
-						]);
+						return stoppedForAbort([...next, ...waiting.slice(index)]);
 					next.push(pair);
 					continue;
 				}
@@ -531,35 +519,27 @@ export async function collectSettledLateAnswers(args: {
 					}
 				}
 			}
-			const now = Date.now();
-			const unexpired: PendingAuxCoverageEntry[] = [];
-			for (const pair of next)
-				(now >= deadlineFor(pair) ? expired : unexpired).push(pair);
-			waiting = unexpired;
+			waiting = next;
 			if (!deliveryEnabled())
 				return stoppedForDelivery([
 					...processed.map((item) => item.pair),
-					...expired,
 					...waiting,
 				]);
-			if (waiting.length === 0 || now >= deadline) break;
-			const slept = await sleep(
-				Math.min(250, ...waiting.map((pair) => deadlineFor(pair) - now)),
-				args.signal,
-			);
+			// #6369: a spent pair adds no sleep and no wall. It is still read on
+			// each poll another pair's remaining time pays for.
+			const now = Date.now();
+			const remainingMs = waiting
+				.map((pair) => deadlineFor(pair) - now)
+				.filter((ms) => ms > 0);
+			if (remainingMs.length === 0) break;
+			const slept = await sleep(Math.min(250, ...remainingMs), args.signal);
 			// none: cancellation of the poll is the normal aborted-run transition.
 			if (!slept) {
 				if (!args.isCurrent()) return undefined;
-				return stoppedForAbort([...expired, ...waiting]);
+				return stoppedForAbort(waiting);
 			}
 		}
-		// A newer mark over an expired auxiliary owns the coverage from here.
-		const unanswered = [
-			...expired.filter(
-				(pair) => pair.role === "primary" || isStoredPendingAuxiliaryPair(pair),
-			),
-			...waiting,
-		];
+		const unanswered = waiting;
 		if (!deliveryEnabled())
 			return stoppedForDelivery([
 				...processed.map((item) => item.pair),

@@ -2475,7 +2475,7 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		expect(drainPendingAuxiliaryCoverage()[0]?.answerDeadlineAtMs).toBe(4242);
 	});
 
-	it("polls a mixed batch for the primary after the auxiliary expired", async () => {
+	it("reads an expired auxiliary on each poll a primary pays for", async () => {
 		vi.useFakeTimers();
 		const args = fixture();
 		const probed: string[] = [];
@@ -2509,14 +2509,126 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		const settle = collectSettledLateAnswers(args);
 		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
 		await settle;
-		expect(probed.filter((id) => id === "opengrep")).toHaveLength(1);
-		expect(probed.filter((id) => id === "typescript").length).toBeGreaterThan(
-			1,
-		);
+		const primaryReads = probed.filter((id) => id === "typescript").length;
+		expect(primaryReads).toBeGreaterThan(1);
+		expect(probed.filter((id) => id === "opengrep")).toHaveLength(primaryReads);
 		expect((await reasons(args.file)).sort()).toEqual([
 			"late-auxiliary-send-allowance-spent-at-settle",
 			"late-primary-answer-never-published-at-settle-bound",
 		]);
+	});
+
+	// #6460 F1: A's allowance was spent, B's was not; A published while settle
+	// waited on B and was never read again.
+	it("delivers an expired pair's answer inside another pair's wait, adding none", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		const other = path.join(args.cwd, "other.py");
+		fs.writeFileSync(other, "value = 2\n");
+		const startedAt = Date.now();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (file: string) =>
+				new Map(
+					file === args.file && Date.now() - startedAt >= 300
+						? [
+								[
+									"opengrep",
+									{
+										diags: [
+											{
+												range: {
+													start: { line: 0, character: 0 },
+													end: { line: 0, character: 4 },
+												},
+												message: "EXPIRED_PAIR_FINDING",
+												severity: 2,
+												code: "rule-x",
+												source: "opengrep",
+											},
+										],
+										publishedAt: Date.now(),
+										answerRecoveryOwed: false,
+									},
+								],
+							]
+						: [],
+				),
+		});
+		for (const [file, deadlineAtMs] of [
+			[args.file, startedAt - 1000],
+			[other, startedAt + 600],
+		] as const)
+			markPendingAuxiliaryCoverage(
+				file,
+				["opengrep"],
+				startedAt - 2000,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				args.sessionId,
+				deadlineAtMs,
+			);
+		let text: string | undefined;
+		let done = false;
+		const settle = collectSettledLateAnswers(args).then((value) => {
+			text = value;
+			done = true;
+		});
+		await vi.advanceTimersByTimeAsync(599);
+		expect(done).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(done).toBe(true);
+		await settle;
+		expect(text).toContain("EXPIRED_PAIR_FINDING");
+		expect(await reasons(args.file)).toEqual([]);
+		expect(await reasons(other)).toEqual([
+			"late-auxiliary-send-allowance-spent-at-settle",
+		]);
+	});
+
+	// #6460 F3: the abort-during-sleep exit dropped the expired pairs' gap and
+	// re-arm with no test failing.
+	it("gaps and re-arms an expired pair on an abort during the poll sleep", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		const controller = new AbortController();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => new Map(),
+		});
+		markPendingAuxiliaryCoverage(
+			args.file,
+			["opengrep"],
+			Date.now() - 2000,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			args.sessionId,
+			Date.now() - 1000,
+		);
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["typescript"],
+			Date.now(),
+			undefined,
+			args.sessionId,
+		);
+		const settle = collectSettledLateAnswers({
+			...args,
+			signal: controller.signal,
+		});
+		await vi.advanceTimersByTimeAsync(1);
+		controller.abort();
+		expect(await settle).toBeUndefined();
+		expect((await reasons(args.file)).sort()).toEqual([
+			"late-auxiliary-send-allowance-spent-at-settle",
+			"late-primary-answer-never-published-at-settle-bound",
+		]);
+		const restored = drainPendingAuxiliaryCoverage().find(
+			(pair) => pair.serverId === "opengrep",
+		);
+		expect(restored?.rearmCount).toBe(1);
 	});
 
 	it("stops polling an auxiliary at its remaining time", async () => {

@@ -23,10 +23,7 @@ import {
 	markPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
-import {
-	resetWorkspaceDiagnosticsCacheSession,
-	workspaceFileCreatedAtFor,
-} from "../../clients/lsp/workspace-diagnostics-session.js";
+import { resetWorkspaceDiagnosticsCacheSession } from "../../clients/lsp/workspace-diagnostics-session.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { spawnFakeLspServer } from "../support/fake-lsp-server.js";
 import { installLspService } from "../support/lsp-service-seam.js";
@@ -88,6 +85,7 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 		name: string,
 		content: string,
 		publishDelayMs: number,
+		auxTraceFile?: string,
 	) {
 		const base = fixture();
 		const file = path.join(base.cwd, name);
@@ -109,6 +107,9 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 						FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
 						FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:0",
 						FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS: String(delayMs),
+						...(id === "opengrep" && auxTraceFile
+							? { FAKE_LSP_TRACE_FILE: auxTraceFile }
+							: {}),
 					},
 				}),
 				source: "direct" as const,
@@ -204,6 +205,27 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 		expect(await reasons(args.file)).toEqual([]);
 	});
 
+	it("delivers a spent pair's answer while settle waits on another pair (#6460 F1)", async () => {
+		// Both publish 4100 ms after their send: A inside B's wait, B after it.
+		const { args, service } = await realAux("code.py", "value = 1\n", 4_100);
+		await new Promise((resolve) => setTimeout(resolve, 2_600));
+		const other = path.join(args.cwd, "other.py");
+		fs.writeFileSync(other, "value = 2\n");
+		await service.touchFile(other, "value = 2\n", {
+			clientScope: "with-auxiliary",
+			auxiliaryServerIds: ["opengrep"],
+			collectDiagnostics: true,
+			sessionId: args.sessionId,
+		});
+		// A's allowance is now spent; B has most of its own left.
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		expect(await collectSettledLateAnswers(args)).toContain("code.py");
+		expect(await reasons(args.file)).toEqual([]);
+		expect(await reasons(other)).toEqual([
+			"late-auxiliary-send-allowance-spent-at-settle",
+		]);
+	}, 20_000);
+
 	it("starts a new allowance for a new send of changed content", async () => {
 		const { args, touch } = await realAux("code.py", "value = 1\n", 120_000);
 		const [first] = drainPendingAuxiliaryCoverage();
@@ -227,17 +249,14 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 	});
 
 	it("keeps the send's deadline over a touch that sent nothing", async () => {
-		const { touch } = await realAux("code.py", "value = 1\n", 120_000);
+		const trace = path.join(fixture().cwd, "aux-wire.log");
+		const { touch } = await realAux("code.py", "value = 1\n", 120_000, trace);
 		const [first] = drainPendingAuxiliaryCoverage();
-		// The server's own watcher reports the fixture file as Created, which
-		// voids the debounce (#4320); forget it so this touch sends nothing.
+		// The open's watched-files batch reaches the child as Created or Changed
+		// (birth time against client start). A Created voids the debounce
+		// (#4320), so wait for the batch on the wire, then forget it.
 		await vi.waitFor(() =>
-			expect(
-				workspaceFileCreatedAtFor(
-					() => true,
-					() => true,
-				),
-			).toBeGreaterThan(0),
+			expect(fs.readFileSync(trace, "utf-8")).toMatch(/^watched .*code\.py/m),
 		);
 		resetWorkspaceDiagnosticsCacheSession();
 		// Frozen Date holds the touch inside the debounce window, however slow.
