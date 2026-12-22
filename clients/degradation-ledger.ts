@@ -338,6 +338,13 @@ export type DegradationKind =
 	 */
 	| "change-log-lock-unavailable"
 	/**
+	 * `codemode-exposure-unavailable`: #6443: `tools.exposure` is `"codemode"`
+	 * but the tools stayed declared. The reason names the condition that failed
+	 * (host older than 1.9.0, or codemode could not be activated). Once per
+	 * session.
+	 */
+	| "codemode-exposure-unavailable"
+	/**
 	 * `complexity-delta-failed`: #5087: an edit's complexity delta threw (a
 	 * parser or store failure), so its tool result carries no delta; the
 	 * edit's own output is unaffected. Subject is the edited file; once per

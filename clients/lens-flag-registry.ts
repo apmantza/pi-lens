@@ -469,6 +469,8 @@ export const GLOBAL_ONLY_NON_FLAG_KEYS: readonly string[] = [
 	// recognized at project scope (the LSP loader's namespace), so a project file
 	// carrying this is told it does nothing there.
 	"lsp.queryMaxFileLines",
+	// #6443: how tools reach the model is the user's choice, never a project's.
+	"tools.exposure",
 ];
 
 /**
@@ -606,6 +608,22 @@ export function readLazyToolsSetting(
 ): LazyToolsSetting | undefined {
 	const lazy = asConfigObject(asConfigObject(config)?.tools)?.lazy;
 	return lazy === true || lazy === false || lazy === "auto" ? lazy : undefined;
+}
+
+/** `tools.exposure` (#6443): how pi-lens's tools reach the model. */
+export type ToolExposureSetting = "direct" | "codemode";
+
+/**
+ * The `tools.exposure` value a config document sets, or undefined when it sets
+ * none or an invalid one. The global loader reports the invalid case.
+ */
+export function readToolExposureSetting(
+	config: unknown,
+): ToolExposureSetting | undefined {
+	const exposure = asConfigObject(asConfigObject(config)?.tools)?.exposure;
+	return exposure === "direct" || exposure === "codemode"
+		? exposure
+		: undefined;
 }
 
 interface FlagConfigPath {

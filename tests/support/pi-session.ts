@@ -884,6 +884,13 @@ export interface PiSession {
 		replacement: PiReplacement,
 		responses: readonly PiFauxReply[],
 	): Promise<PiSession>;
+	/**
+	 * Start a second session in `cwd` on THIS session's services, so both share
+	 * one resource loader and one loaded extension, the SDK host shape
+	 * (#6443). It shares the scripted provider and `requests`; the handle
+	 * returned is bound, and disposed like any other.
+	 */
+	sibling(cwd: string): Promise<PiSession>;
 	/** Settle the loaded copy, dispose the session, drain. Idempotent. */
 	dispose(): Promise<void>;
 }
@@ -1342,6 +1349,22 @@ function handleFor(
 					responses,
 				),
 			);
+		},
+		async sibling(cwd) {
+			const result = await hostModule().createAgentSessionFromServices({
+				services: { ...created.services, cwd },
+				sessionManager: hostModule().SessionManager.create(
+					cwd,
+					path.join(args.root, "sessions"),
+				),
+				model: session.model as never,
+			});
+			return bindSession(args, {
+				...created,
+				session: result.session,
+				services: { ...created.services, cwd },
+				result,
+			});
 		},
 		async dispose() {
 			if (disposed) return;
