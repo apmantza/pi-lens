@@ -2967,7 +2967,7 @@ function runFixtureSetup(setup, cwd, verbose) {
 	const windows = process.platform === "win32";
 	if (server) {
 		// Loaded here so that an importer (the probes) gets the same gate.
-		commandPathModule ??= createRequire(import.meta.url)(
+		commandPathModule ??= createRequire(path.join(repoRoot, "package.json"))(
 			path.join(repoRoot, "dist", "clients", "command-path.js"),
 		);
 		if (commandPathModule.findCommandOnPath(server, windows) === null)
