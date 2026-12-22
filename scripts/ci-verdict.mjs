@@ -1220,9 +1220,7 @@ function noUnansweredRed(repository, job, ghExec, timeoutMs) {
 	);
 	for (const run of newestFirst) {
 		if (run.status === "queued") continue;
-		if (run.status !== "completed") return false;
 		if (run.conclusion === "success") return true;
-		if (run.conclusion !== "cancelled") return false;
 		const prior = JSON.parse(
 			ghExec(["api", `repos/${repository}/actions/jobs/${run.id}`], {
 				timeoutMs,

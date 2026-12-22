@@ -212,16 +212,26 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 		expect(untested(result.lines)).toEqual([]);
 	});
 
-	// A job that hits timeout-minutes concludes `cancelled`, not `timed_out`.
-	it("holds a job timeout on a runner as pending", async () => {
-		const leg = onRunner("cancelled");
-		leg.annotations = [
-			{
-				annotation_level: "failure",
-				message: "The job has exceeded the maximum execution time of 15m0s",
-			},
-		];
-		const result = await verdict({ leg });
+	// A job that hits timeout-minutes concludes `cancelled`, not `timed_out`,
+	// and its annotations can carry GitHub's macOS capacity notice too (job
+	// 157687912939 of the install-smoke matrix, renamed here to the leg).
+	const timedOut = () => {
+		const leg = load("timeout-run-51067718812");
+		leg.check_run.name = MACOS;
+		leg.job.name = MACOS;
+		return leg;
+	};
+
+	it("holds a recorded job timeout on a runner as pending", async () => {
+		const result = await verdict({ leg: timedOut() });
+		expect(result.code).toBe(EXIT_PENDING);
+		expect(untested(result.lines)).toEqual([]);
+	});
+
+	it("holds an untested leg beside an earlier run that timed out on a runner", async () => {
+		const prior = timedOut();
+		prior.check_run.started_at = "2000-01-01T00:00:00Z";
+		const result = await verdict({ leg: queued(), history: [prior] });
 		expect(result.code).toBe(EXIT_PENDING);
 		expect(untested(result.lines)).toEqual([]);
 	});
