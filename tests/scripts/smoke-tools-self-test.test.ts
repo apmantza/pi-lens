@@ -52,6 +52,7 @@ interface Script {
 	whenText?: string;
 	silent?: boolean;
 	diesOnPull?: number;
+	saveOnly?: boolean;
 	delayMs?: number;
 	items?: { severity: number; message: string; line?: number }[];
 }
@@ -317,6 +318,22 @@ describe.skipIf(process.platform === "win32")(
 					cue: honest("cue"),
 				});
 				for (const c of ["warm-clean", "edit", "sweep", "turn-end"])
+					expect(run.cell("cue", ` [${c}]`)).toMatch(/^✓ /);
+				expect(run.status).toBe(0);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		// Recurrence: #6472 and #6475 slice 3. A cell that sends its own copy of
+		// the edit can drop the save production sends, and a server that reports
+		// on save then reads clean in the harness only.
+		it(
+			"budgets: passes a server that reports only on save",
+			async () => {
+				const run = await harness("--lsp-budgets", ["cue"], {
+					cue: { ...honest("cue"), saveOnly: true },
+				});
+				for (const c of ["edit", "sweep", "turn-end"])
 					expect(run.cell("cue", ` [${c}]`)).toMatch(/^✓ /);
 				expect(run.status).toBe(0);
 			},

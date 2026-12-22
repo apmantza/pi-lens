@@ -11,6 +11,7 @@ import { realpathOrResolve, pathToUri } from "../../clients/path-utils.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { editDriverDouble } from "../support/edit-driver-double.js";
 import yaml from "../../clients/deps/js-yaml.js";
 import { createNdjsonLogger } from "../../clients/ndjson-logger.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
@@ -254,7 +255,7 @@ describe("runLspBudgets with stubbed touches", () => {
 			failures = await runLspBudgets({
 				langs: ["markdown"],
 				verbose: false,
-				deps: {
+				deps: withDriver({
 					population: [fx],
 					ensureTool: vi.fn(async () => "/bin/marksman"),
 					getInstallAttempt: vi.fn(),
@@ -283,7 +284,7 @@ describe("runLspBudgets with stubbed touches", () => {
 					createLensDiagnosticsTool: () => classifySweepStub(),
 					drainPendingAuxiliaryCoverage: () => [],
 					sleep: vi.fn(async () => undefined),
-				},
+				}),
 			});
 		} finally {
 			console.log = origLog;
@@ -669,6 +670,10 @@ describe("budget identity (loadProductionBudgets)", () => {
 	);
 });
 
+function withDriver<T extends { lsp: unknown }>(deps: T) {
+	return { ...deps, driveEdit: editDriverDouble(() => deps.lsp) };
+}
+
 interface StubOpts {
 	fx: Record<string, unknown>;
 	touches: Array<{ diags: unknown[]; confirmation: string }>;
@@ -719,7 +724,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 		failures = await runLspBudgets({
 			langs: opts.langs ?? [String(opts.fx.lang)],
 			verbose: false,
-			deps: {
+			deps: withDriver({
 				setLspWireTap: (tap: typeof wireTap) => {
 					wireTap = tap;
 				},
@@ -917,7 +922,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 						filePath: capturedAbsFile,
 					})),
 				sleep: vi.fn(async () => undefined),
-			},
+			}),
 		});
 	} finally {
 		await sink.flush();

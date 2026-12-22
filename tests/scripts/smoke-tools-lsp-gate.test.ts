@@ -19,6 +19,7 @@ import {
 } from "../../scripts/tool-smoke-windows-rows.mjs";
 import * as widgetState from "../../clients/widget-state.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { editDriverDouble } from "../support/edit-driver-double.js";
 
 const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
@@ -68,6 +69,7 @@ function gateDeps(
 			cleanup: vi.fn(),
 		})),
 		createLspDiagnosticsTool: () => ({ execute }),
+		driveEdit: editDriverDouble(() => makeLspServiceDouble()),
 		adoptProjectTrustFromContext: vi.fn(),
 		hasDockerBuildx: vi.fn(() => hasDockerBuildx),
 	};
@@ -398,7 +400,12 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 		const rows = await runCreatedModuleWitness(python, {
 			workspace,
 			execute,
-			getLSPService: () => makeLspServiceDouble({ touchFile }),
+			edit: (file: string, content: string) =>
+				editDriverDouble(() => makeLspServiceDouble({ touchFile }))(
+					file,
+					content,
+					{ cwd: workspace },
+				),
 			...poll,
 		});
 		return { rows, touchFile, workspace };
@@ -481,6 +488,7 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 				})),
 				createLspDiagnosticsTool: () => ({ execute }),
 				adoptProjectTrustFromContext: vi.fn(),
+				driveEdit: editDriverDouble(() => makeLspServiceDouble()),
 				getLSPService: () => makeLspServiceDouble(),
 				createdModulePoll: { deadlineMs: 30, intervalMs: 2 },
 				lookForOutOfBandChanges: vi.fn(async () => undefined),

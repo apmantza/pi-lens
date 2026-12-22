@@ -10,10 +10,13 @@
 // that string (the honest server: a fixed file reads clean), `silent` never
 // answers a pull, and `diesOnPull: N` exits on the Nth pull and stays dead: a
 // relaunch finds the `<control file>.dead` marker and exits at once.
+// `saveOnly` is an honest server that reports only a saved document: `items`
+// once a `didSave` follows the last open or change, nothing before it.
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
 const documents = new Map();
+const saved = new Set();
 let pulls = 0;
 // Keyed to the control file: a relaunch runs in another project's directory.
 const deadMarker = `${process.env.SCRIPTED_LSP_CONTROL}.dead`;
@@ -43,7 +46,9 @@ function handle(message) {
 			id: message.id,
 			result: {
 				capabilities: {
-					textDocumentSync: 1,
+					textDocumentSync: control().saveOnly
+						? { openClose: true, change: 1, save: true }
+						: 1,
 					diagnosticProvider: {
 						identifier: "scripted",
 						interFileDependencies: false,
@@ -55,7 +60,10 @@ function handle(message) {
 	} else if (message.method === "textDocument/didOpen") {
 		const { uri, text } = message.params.textDocument;
 		documents.set(uri, text);
+	} else if (message.method === "textDocument/didSave") {
+		saved.add(message.params.textDocument.uri);
 	} else if (message.method === "textDocument/didChange") {
+		saved.delete(message.params.textDocument.uri);
 		documents.set(
 			message.params.textDocument.uri,
 			message.params.contentChanges.at(-1)?.text ?? "",
@@ -69,8 +77,12 @@ function handle(message) {
 		}
 		if (silent) return;
 		const text = documents.get(message.params.textDocument.uri) ?? "";
+		const published =
+			!script.saveOnly || saved.has(message.params.textDocument.uri);
 		const items =
-			whenText === undefined || text.includes(whenText) ? script.items : [];
+			published && (whenText === undefined || text.includes(whenText))
+				? script.items
+				: [];
 		setTimeout(
 			() =>
 				send({

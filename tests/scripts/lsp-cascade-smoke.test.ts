@@ -32,6 +32,7 @@ import {
 	runLspCascade,
 } from "../../scripts/smoke-tools.mjs";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { editDriverDouble } from "../support/edit-driver-double.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const WS = "/work/space";
@@ -626,6 +627,7 @@ describe("runLspCascade (#1712)", () => {
 			};
 		});
 		const deps = {
+			driveEdit: editDriverDouble(() => makeLspServiceDouble({ touchFile })),
 			fixtures: [fixture],
 			touchFile,
 			renameFile,

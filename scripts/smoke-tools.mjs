@@ -94,6 +94,7 @@ import {
 	describeLastTouch,
 } from "./lib/lsp-cascade-smoke.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
+import { loadEditDriver } from "./lib/drive-edit.mjs";
 import { parseNdjsonEntries } from "./lib/latency-log-phases.mjs";
 import {
 	classifyDirtyTailRow,
@@ -3615,7 +3616,7 @@ export async function runCreatedModuleWitness(
 	{
 		workspace,
 		execute,
-		getLSPService,
+		edit,
 		// Where the importer and module are written: the row's own source
 		// directory, so the case runs in the row's client (review 5966 B3: at the
 		// workspace root the nested-markers row hosted a second client at `.`).
@@ -3630,13 +3631,7 @@ export async function runCreatedModuleWitness(
 	const cases = [
 		{
 			label: "pi write",
-			create: async (modulePath) => {
-				fs.writeFileSync(modulePath, witness.moduleText);
-				await getLSPService().touchFile(modulePath, witness.moduleText, {
-					diagnostics: "none",
-					source: "smoke-created-module-witness",
-				});
-			},
+			create: (modulePath) => edit(modulePath, witness.moduleText),
 		},
 		{
 			label: "outside pi-lens",
@@ -4137,7 +4132,7 @@ const GRID_PHASE_RUNNERS = {
 					"precondition: the finding left no record, so its retirement proves nothing",
 			};
 		// `ctx.retired` is empty here: this is the row's first grid call.
-		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
+		await ctx.edit(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
 		const hooked = ctx.retired.has(pathIdentity(ctx.absFile));
@@ -4153,7 +4148,7 @@ const GRID_PHASE_RUNNERS = {
 	// line comes from the post-write pipeline over the session's inline-blocker
 	// record, which this harness does not host (review 5966 B4).
 	async repeatWriteSilent(fx, ctx) {
-		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
+		await ctx.edit(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
 		return {
@@ -4167,7 +4162,7 @@ const GRID_PHASE_RUNNERS = {
 		const rows = await runCreatedModuleWitness(fx, {
 			workspace: ctx.workspace,
 			execute: ctx.execute,
-			getLSPService: ctx.getLSPService,
+			edit: ctx.edit,
 			dir: path.dirname(ctx.absFile),
 			...ctx.poll,
 		});
@@ -4218,7 +4213,7 @@ const GRID_PHASE_RUNNERS = {
 				ok: false,
 				detail: `the second project's finding was answered with no client rooted in it (live roots: ${named(roots).join(", ") || "none"})`,
 			};
-		fs.writeFileSync(file, fx.kit.cleanText);
+		await ctx.edit(file, fx.kit.cleanText);
 		const clean = await ctx.untilClean(file);
 		return {
 			ok: clean.ok,
@@ -4735,11 +4730,15 @@ async function gridPhaseContext(
 					.href
 			)
 		).getLSPService;
+	const driveEdit =
+		deps?.driveEdit ?? (await loadEditDriver(repoRoot, service()));
 	return {
 		workspace,
 		absFile,
 		execute,
 		check,
+		/** A write as the agent's tool makes it (#6475). */
+		edit: (file, content) => driveEdit(file, content, { cwd: workspace }),
 		retired,
 		poll,
 		getLSPService: service,
@@ -4984,6 +4983,7 @@ export async function runLspCascade({
 		}
 	}
 	const lsp = getLSPService();
+	const driveEdit = deps?.driveEdit ?? (await loadEditDriver(repoRoot, lsp));
 	const touchOptions = {
 		diagnostics: "document",
 		collectDiagnostics: true,
@@ -5125,8 +5125,7 @@ export async function runLspCascade({
 			const deadlineMs =
 				fx.conclusiveDeadlineMs ?? CASCADE_CONCLUSIVE_DEADLINE_MS;
 			const editStart = Date.now();
-			fs.writeFileSync(absPrimary, after);
-			await lsp.touchFile(absPrimary, after, touchOptions);
+			await driveEdit(absPrimary, after, { cwd: workspace });
 			for (;;) {
 				measured.attempts += 1;
 				seq += 1;
@@ -5424,18 +5423,9 @@ export async function loadProductionBudgets() {
 		"runners",
 		"lsp.js",
 	);
-	const runtimeConfigEntry = path.join(
-		repoRoot,
-		"dist",
-		"clients",
-		"runtime-config.js",
-	);
 	const { getStrategy } = await import(pathToFileURL(strategiesEntry).href);
 	const { LSP_DIAGNOSTICS_WAIT_MS } = await import(
 		pathToFileURL(runnerEntry).href
-	);
-	const { RUNTIME_CONFIG } = await import(
-		pathToFileURL(runtimeConfigEntry).href
 	);
 	const { strategyKeyForLang } = await import(
 		pathToFileURL(path.join(repoRoot, "scripts", "lib", "clean-signal.mjs"))
@@ -5454,7 +5444,6 @@ export async function loadProductionBudgets() {
 	return {
 		ceilingMs,
 		budgetForIdentity: budgetFor,
-		spawnBudgetMs: RUNTIME_CONFIG.pipeline.lspSpawnBudgetMs,
 		budgetsFor: (fx) => {
 			const primaryId =
 				fx.serverId ?? fx.expectServerId ?? strategyKeyForLang(fx.lang);
@@ -5648,6 +5637,7 @@ export async function runLspBudgets({
 		onWire?.(client, record);
 	});
 	const budgetSpec = deps?.budgetsFor ? null : budgets;
+	const driveEdit = deps?.driveEdit ?? (await loadEditDriver(repoRoot, lsp));
 	const elapsedQueue = deps?.elapsedSequence ? [...deps.elapsedSequence] : null;
 	const tailElapsedQueue = deps?.dirtyTailElapsedSequence
 		? [...deps.dirtyTailElapsedSequence]
@@ -5770,18 +5760,34 @@ export async function runLspBudgets({
 			// Fixture-local counters: one document and the clients acquired by its
 			// bounded touch sequence. These are wire ordinals, not evidence ids.
 			const wireOrdinals = new Map();
-			// #6469: an agent's edit reaches the disk before pi-lens sends it. A
-			// buffer the file does not hold gets a drift resync with didSave, and
-			// gleam then reads the older file and publishes nothing. `saved` is what
-			// pi-lens's post-write touches pass (#3405): a save-only server
-			// answers a change on didSave.
-			const editTouch = (file, content, options) => {
+			// Unjudged: the warm-up and the landing give a cold server generous
+			// waits, which no edit does. The file is written first (#6469: a
+			// buffer the disk does not hold gets a drift resync).
+			const warmUp = (file, content) => (source) => {
 				fs.writeFileSync(file, content);
-				return lsp.touchFile(file, content, { ...options, saved: true });
+				return lsp.touchFile(file, content, {
+					...warmOptions,
+					saved: true,
+					...(source && { source }),
+				});
 			};
-			const touch = async (file, content, options) => {
-				if (!TOUCH_TRACE_LANGS.has(fx.lang))
-					return editTouch(file, content, options);
+			// Judged: the production edit (#6475). `judgedOptions` is what the
+			// runner's touch was sent, for reading its answer.
+			let judgedOptions;
+			const editing =
+				(file, content, { primaryOnly = false } = {}) =>
+				async (source) => {
+					const driven = await driveEdit(file, content, {
+						cwd: workspace,
+						auxiliaryServerIds: fx.auxiliaryServerIds,
+						primaryOnly,
+						traceSource: source,
+					});
+					judgedOptions = driven.options;
+					return driven.touched;
+				};
+			const touch = async (file, send) => {
+				if (!TOUCH_TRACE_LANGS.has(fx.lang)) return send();
 				const collectionStarted = Date.now();
 				const source = `smoke-lsp-budgets:${fx.lang}:${++touchNumber}`;
 				const subject = {
@@ -5838,7 +5844,7 @@ export async function runLspBudgets({
 				let result;
 				const touchStarted = Date.now();
 				try {
-					result = await editTouch(file, content, { ...options, source });
+					result = await send(source);
 				} finally {
 					const touchMs = Date.now() - touchStarted;
 					onWire = undefined;
@@ -5922,22 +5928,15 @@ export async function runLspBudgets({
 							budgetMs: spec.auxiliaryMs,
 						}))
 					: []);
-			const ceilingMs = budgetSpec?.ceilingMs ?? 2500;
-			const spawnBudgetMs = budgetSpec?.spawnBudgetMs ?? 5000;
 			const useAux = (fx.auxiliaryServerIds?.length ?? 0) > 0;
-			const prodOptions = {
+			const warmOptions = {
 				diagnostics: "document",
 				collectDiagnostics: true,
 				clientScope: useAux ? "with-auxiliary" : "primary",
 				...(useAux ? { auxiliaryServerIds: fx.auxiliaryServerIds } : {}),
-				maxClientWaitMs: spawnBudgetMs,
-				maxDiagnosticsWaitMs: ceilingMs,
-				source: "smoke-lsp-budgets",
-			};
-			const warmOptions = {
-				...prodOptions,
 				maxClientWaitMs: LSP_CLIENT_WAIT_MS,
 				maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
+				source: "smoke-lsp-budgets",
 			};
 			const dirtyText = fs.readFileSync(absFile, "utf8");
 			const auxRe =
@@ -5979,7 +5978,7 @@ export async function runLspBudgets({
 			// appears, so a cold spawn/rule-load cannot pose as a production red.
 			let warmDiags;
 			for (let attempt = 1; attempt <= AUX_TOUCH_ATTEMPTS; attempt++) {
-				const touched = await touch(absFile, dirtyText, warmOptions);
+				const touched = await touch(absFile, warmUp(absFile, dirtyText));
 				warmDiags = touchAnsweredDiagnostics(touched, warmOptions, lsp);
 				if (warmDiags && foundIn(warmDiags, useAux)) break;
 				if (attempt < AUX_TOUCH_ATTEMPTS)
@@ -6071,7 +6070,10 @@ export async function runLspBudgets({
 				for (;;) {
 					landingAttempts += 1;
 					const touchStartedAt = budgetNow();
-					const landed = await touch(absFile, fx.kit.cleanText, warmOptions);
+					const landed = await touch(
+						absFile,
+						warmUp(absFile, fx.kit.cleanText),
+					);
 					landingWallMs += budgetNow() - touchStartedAt;
 					const landedDiags = touchAnsweredDiagnostics(
 						landed,
@@ -6115,13 +6117,13 @@ export async function runLspBudgets({
 					// cumulative touch time.
 					tracedCell = "warm-clean";
 					let judged = await measure(() =>
-						touch(absFile, `${fx.kit.cleanText}\n`, prodOptions),
+						touch(absFile, editing(absFile, `${fx.kit.cleanText}\n`)),
 					);
 					let elapsedMs = judged.elapsedMs;
 					let wallMs = judged.elapsedMs;
 					const cellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
 					let touched = judged.value;
-					let diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
+					let diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
 					// A confirmed answer carrying diagnostics is not settled
 					// either (run 49412838944): pyright-explicit,
 					// docker-langserver, fsharp-script, dart and clojure-lsp
@@ -6142,12 +6144,12 @@ export async function runLspBudgets({
 						wallMs += AUX_RETRY_SETTLE_MS;
 						if (wallMs >= cellCeilingMs) break;
 						judged = await measure(() =>
-							touch(absFile, `${fx.kit.cleanText}\n`, prodOptions),
+							touch(absFile, editing(absFile, `${fx.kit.cleanText}\n`)),
 						);
 						elapsedMs += judged.elapsedMs;
 						wallMs += judged.elapsedMs;
 						touched = judged.value;
-						diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
+						diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
 					}
 					tracedCell = null;
 					pushCell(
@@ -6174,8 +6176,10 @@ export async function runLspBudgets({
 				pushCeiling("edit");
 			} else {
 				await countedSleep(AUX_RETRY_SETTLE_MS);
-				let edit = await measure(() => touch(absFile, dirtyText, prodOptions));
-				editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
+				let edit = await measure(() =>
+					touch(absFile, editing(absFile, dirtyText)),
+				);
+				editDiags = touchAnsweredDiagnostics(edit.value, judgedOptions, lsp);
 				editFound = seededDiagnosticFound(editDiags, fx);
 				let editWallMs = edit.elapsedMs;
 				const editCellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
@@ -6188,14 +6192,14 @@ export async function runLspBudgets({
 					editWallMs += AUX_RETRY_SETTLE_MS;
 					if (editWallMs >= editCellCeilingMs) break;
 					const next = await measure(() =>
-						touch(absFile, dirtyText, prodOptions),
+						touch(absFile, editing(absFile, dirtyText)),
 					);
 					edit = {
 						value: next.value,
 						elapsedMs: edit.elapsedMs + next.elapsedMs,
 					};
 					editWallMs += next.elapsedMs;
-					editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
+					editDiags = touchAnsweredDiagnostics(edit.value, judgedOptions, lsp);
 					editFound = seededDiagnosticFound(editDiags, fx);
 				}
 				pushCell(
@@ -6353,11 +6357,11 @@ export async function runLspBudgets({
 				}
 				await countedSleep(AUX_RETRY_SETTLE_MS);
 				const auxTouch = await measure(() =>
-					touch(absFile, `${dirtyText}\n`, prodOptions),
+					touch(absFile, editing(absFile, `${dirtyText}\n`)),
 				);
 				const auxDiags = touchAnsweredDiagnostics(
 					auxTouch.value,
-					prodOptions,
+					judgedOptions,
 					lsp,
 				);
 				pushCell(
@@ -6376,13 +6380,6 @@ export async function runLspBudgets({
 				let stopReason = null;
 				tailOwnerId =
 					(await lsp.getWarmClientForFile?.(absFile))?.info?.id ?? null;
-				// The owner alone: a slower auxiliary would set the touch's time,
-				// and its finding would pass for the seeded one.
-				const tailOptions = {
-					...prodOptions,
-					clientScope: "primary",
-					auxiliaryServerIds: undefined,
-				};
 				for (let i = 0; i < tailSamples; i++) {
 					if (serverExhausted()) {
 						stopReason = "server-ceiling";
@@ -6398,7 +6395,12 @@ export async function runLspBudgets({
 					let touched;
 					let error = null;
 					try {
-						touched = await editTouch(absFile, content, tailOptions);
+						// The owner alone (`primaryOnly`): a slower auxiliary would set
+						// the touch's time, and its finding would pass for the
+						// seeded one.
+						touched = await editing(absFile, content, {
+							primaryOnly: true,
+						})();
 					} catch (err) {
 						error = err;
 					}
@@ -6409,7 +6411,7 @@ export async function runLspBudgets({
 							: Date.now() - startedAt;
 					const diags = error
 						? undefined
-						: touchAnsweredDiagnostics(touched, tailOptions, lsp);
+						: touchAnsweredDiagnostics(touched, judgedOptions, lsp);
 					samples.push({
 						ms,
 						confirmed: touched?.confirmation === "confirmed",

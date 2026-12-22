@@ -309,8 +309,8 @@ export function runCreatedModuleWitness(
 	options: {
 		workspace: string;
 		execute: (...args: never[]) => Promise<unknown>;
-		/** The LSP service whose `touchFile` syncs the pi-written module. */
-		getLSPService: () => unknown;
+		/** Writes the module as the agent's write tool does (#6475). */
+		edit: (file: string, content: string) => Promise<unknown>;
 		/** Where the importer and module are written; the default is `workspace`. */
 		dir?: string;
 		/** Poll deadline and interval; the defaults are the BORN_AFTER_START_* constants. */
@@ -387,7 +387,6 @@ export function productionBudgetPopulation(
 /** Production budgets read from the built wait policy + dispatch ceiling. */
 export function loadProductionBudgets(): Promise<{
 	ceilingMs: number;
-	spawnBudgetMs: number;
 	budgetForIdentity: (serverId: string, launchVariant?: string) => number;
 	budgetsFor: (fx: LspFixture) => {
 		primaryMs: number;
