@@ -517,7 +517,12 @@ npm install -g pi-lens
 claude mcp add pi-lens -- pi-lens-mcp --cwd=<workspace>
 ```
 
-Releases through 4.7.0 do not start this way (#6480).
+Releases 4.2.0 through 4.7.0 do not start this way (#6480).
+
+A `git:` install, or any `--omit=dev` install, leaves out the host packages
+(`typebox`, `@earendil-works/pi-tui`), so its standalone commands stop with
+`ERR_MODULE_NOT_FOUND`. To use them, register the command from an npm install
+(`npm install -g pi-lens`, as above).
 
 From a checkout instead, run `npm install`, build the dist (or use the in-place
 `npm run build` output), then register:
