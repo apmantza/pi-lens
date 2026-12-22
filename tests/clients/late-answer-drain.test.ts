@@ -5,13 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	collectSettledLateAnswers,
 	LATE_AUX_SETTLE_BOUND_MS,
-	lateAnswerToldStore,
 } from "../../clients/late-answer-drain.js";
 import {
 	_resetAgentNudgeForTests,
 	consumeAgentNudge,
 } from "../../clients/agent-nudge.js";
-import { beginScope } from "../../clients/session-scope.js";
+import {
+	adoptHandoff,
+	beginScope,
+	snapshotSessionStores,
+} from "../../clients/session-scope.js";
 import {
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
@@ -628,17 +631,16 @@ describe("settlement late-answer drain", () => {
 		expect(await settle(before)).toEqual([]);
 
 		const reloaded = beginScope({ role: "primary" });
-		void lateAnswerToldStore.restore(
-			reloaded,
-			lateAnswerToldStore.snapshot(before),
-			{
-				reason: "reload",
-				source: "slot",
-				savedAt: undefined,
-				sessionManager: undefined,
-				cwd: args.cwd,
-			},
-		);
+		// The real hand-off, so the store's own policy decides what crosses.
+		const stores = snapshotSessionStores(before);
+		await adoptHandoff(reloaded, {
+			reason: "reload",
+			sessionFile: undefined,
+			sessionManager: undefined,
+			cwd: args.cwd,
+			loadOwnSidecar: async () => ({ version: 1, savedAt: 1, stores }),
+			loadParentSidecar: async () => undefined,
+		});
 		expect(await settle(reloaded)).toEqual([]);
 		expect(await settle(beginScope({ role: "secondary" }))).toHaveLength(1);
 	});
@@ -1161,6 +1163,13 @@ describe("settlement late-answer drain", () => {
 		const content = await result;
 		expect(content).toContain("partial finding");
 		expect(content).toContain("No current answer from ast-grep:");
+		// Riding with a finding is the session's one notice for that server.
+		const again = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(await again).toBeUndefined();
+		expect(
+			consumeAgentNudge(undefined, args.runtime.sessionScope),
+		).toBeUndefined();
 	});
 
 	it("a scope retired during recovery emits no bound gap", async () => {
