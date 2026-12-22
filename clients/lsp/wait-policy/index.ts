@@ -6,6 +6,7 @@
  * runtime-session, runtime-turn, or warm-attach here.
  */
 
+export * from "./auxiliary-allowance.js";
 export * from "./capability-snapshot.js";
 export * from "./classification.js";
 export * from "./strategies.js";

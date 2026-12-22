@@ -412,6 +412,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			openedAtMs: 1000,
 			openedHash: firstHash,
 			changedAtMs: 2000,
+			// #6369: a re-send of the same bytes is a new send.
+			sentAtMs: 3000,
 		});
 
 		for (
@@ -429,6 +431,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			openedAtMs: 1000,
 			openedHash: firstHash,
 			changedAtMs: 2000,
+			sentAtMs: 3000,
 		});
 		now.mockRestore();
 		await closeDocument(state, TEST_FILE);
@@ -2162,6 +2165,7 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 			// two sends above), so a caller can tell a first open from a change.
 			expect(client.getSentContent?.(filePath)).toEqual({
 				hash: hashDiagnosticContent("const x = 1;\nconst y = 2;\n"),
+				sentAtMs: expect.any(Number),
 				changedAtMs: expect.any(Number),
 				openedAtMs: expect.any(Number),
 				// #3827 verify r2: the open's bytes, which the change moved past.

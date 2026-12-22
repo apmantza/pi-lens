@@ -671,6 +671,8 @@ export const wallClockBudgetInclude = [
 	// #6081: physical exit and referenced timer liveness need real child processes.
 	"tests/clients/instance-registry-quit.test.ts",
 	"tests/clients/instance-registry-race.test.ts",
+	// #6369: a real touchFile send to the fake LSP child (flake-shape admission).
+	"tests/clients/late-answer-drain-real-child.test.ts",
 	"tests/clients/lsp/client-crash-logging.test.ts",
 	"tests/clients/lsp/client-exit-cause-ledger.test.ts",
 	"tests/clients/lsp/client-retention-process-scope.test.ts",
