@@ -220,6 +220,37 @@ describe("cascadeRow (#1712)", () => {
 		"non_code",
 	);
 
+	// Recurrence: #6500, run 51155252115. gopls publishes the importers before
+	// the cascade starts when the edit's auxiliaries take long; a fast run
+	// passes. A strict declaration would red the fast run.
+	const goRow = (concludedRun: unknown) => {
+		const go = CASCADE_FIXTURES.find((f) => f.lang === "go") as CascadeFixture;
+		return cascadeRow(go, m({ concluded: concludedRun as never }));
+	};
+
+	it("keeps the Go cascade's #6500 shape a named known-defect, and passes a fast run", () => {
+		const known = goRow(
+			concluded(
+				"inconclusive",
+				"cascade skipped: indeterminate",
+				"indeterminate",
+			),
+		);
+		expect(known.state).toBe("known-defect");
+		expect(known.detail).toContain("#6500");
+		const fast = goRow(concluded("conclusive", "all neighbours concluded"));
+		expect(fast.state).toBe("pass");
+		expect(fast.detail).toContain("#6500");
+	});
+
+	it.each([
+		concluded("inconclusive", "app/app.go unconfirmed"),
+		concluded("inconclusive", "cascade skipped: error", "error"),
+		concluded("wrong-verdict", "app/app.go read clean"),
+	])("reds the Go cascade when the failure changes shape (%#)", (run) => {
+		expect(goRow(run).state).toBe("fail");
+	});
+
 	it("reads a declared defect's own outcome as a known-defect row that names the cause", () => {
 		// Recurrence: #1712 review M2. The declared shape was a `skip` row, the
 		// word for "unavailable", so the nightly log and the durable table read

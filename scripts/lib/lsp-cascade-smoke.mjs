@@ -55,9 +55,9 @@ export const CASCADE_RENAME_EXTRA_DEADLINES = 2;
  * inconclusive run). Every other outcome is red, so the declaration covers the
  * one known shape and nothing else: an unconfirmed importer, another skip
  * reason, a wrong verdict, and a run that concluded (the defect is gone:
- * remove the declaration). Declared today: none; java's was removed once
- * a push-only server's pre-edit cached answer read unconfirmed and java joined
- * the cascade (#5040).
+ * remove the declaration). A defect that depends on timing declares
+ * `intermittent: true`: a concluded run then passes, says so, and keeps the
+ * declaration. Declared today: go (#6500).
  */
 export const CASCADE_FIXTURES = [
 	{
@@ -98,6 +98,14 @@ export const CASCADE_FIXTURES = [
 		neighbours: ["app/app.go", "tool/tool.go"],
 		edit: { from: "(x int) int", to: "(x string) string" },
 		expectFindings: "cannot use",
+		// gopls publishes the importers as soon as the edit is sent, and the
+		// cascade counts only what arrives after it starts, later when the
+		// edit's auxiliaries take long.
+		expectDefect: {
+			skipReason: "indeterminate",
+			reason: "#6500: importer errors published before the cascade starts",
+			intermittent: true,
+		},
 	},
 	{
 		lang: "python",
@@ -319,7 +327,7 @@ export function cascadeRow(fx, m) {
 				};
 	}
 	const defect = fx.expectDefect;
-	if (defect && m.concluded?.state === "conclusive")
+	if (defect && !defect.intermittent && m.concluded?.state === "conclusive")
 		// A declaration cannot outlive the defect it records: the cascade that
 		// concludes is the cue to remove it.
 		return {
@@ -328,7 +336,10 @@ export function cascadeRow(fx, m) {
 			detail: `declared known defect (${defect.reason}) but concluded in ${m.timeToConclusiveMs} ms: remove the declaration`,
 		};
 	if (m.concluded?.state === "conclusive") {
-		const cascade = `neighbours concluded in ${m.timeToConclusiveMs} ms (attempt ${m.attempts}; first cascade ${m.firstCascadeMs} ms)`;
+		const kept = defect
+			? `; intermittent known defect passed this run, declaration kept (${defect.reason})`
+			: "";
+		const cascade = `neighbours concluded in ${m.timeToConclusiveMs} ms (attempt ${m.attempts}; first cascade ${m.firstCascadeMs} ms)${kept}`;
 		if (!fx.rename) return { ...base, state: "pass", detail: cascade };
 		// A rename that did not run, or whose importers never reached the right
 		// verdict, is the stale-importer defect after a file move: red, with the

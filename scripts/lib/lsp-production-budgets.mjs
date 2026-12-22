@@ -127,6 +127,32 @@ function row(state, verdict, detail) {
 	return { state, verdict, detail };
 }
 
+/**
+ * #6475: the auxiliaries a touch result says did not answer. They are named on
+ * the row; they do not make the primary's answer unconfirmed.
+ */
+export function unconfirmedHelpers(touched, auxiliaryIds) {
+	const ids = touched?.unconfirmedServerIds;
+	return Array.isArray(ids) ? ids.filter((id) => auxiliaryIds?.has(id)) : [];
+}
+
+/**
+ * #6475: did the primary answer this touch, by the result's own fields.
+ * `partial` counts only when every server it names is an auxiliary; a missing
+ * field reads as not confirmed.
+ */
+export function primaryConfirmed(touched, auxiliaryIds) {
+	if (touched?.confirmation === "confirmed") return true;
+	const ids = touched?.unconfirmedServerIds;
+	return (
+		touched?.confirmation === "partial" &&
+		touched.primaryAnswered === true &&
+		Array.isArray(ids) &&
+		ids.length > 0 &&
+		ids.every((id) => auxiliaryIds?.has(id))
+	);
+}
+
 /** (a) Warm clean edit at production budget. */
 export function classifyWarmClean({
 	elapsedMs,

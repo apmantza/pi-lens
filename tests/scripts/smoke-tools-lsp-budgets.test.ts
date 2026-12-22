@@ -3416,3 +3416,146 @@ describe("a setup that must leave a proof file (#6475)", () => {
 		expect(text).toContain("setup left no built");
 	});
 });
+
+// Recurrence: run 51155252115 (#6475). A retried judged edit sent identical
+// bytes, which reach no server, so the row added the harness's own wait.
+describe("a judged edit is retried only for the primary, with new bytes (#6475)", () => {
+	const fx = { ...MARKS_FX, serverHint: "other-server" };
+	const clean = fx.kit.cleanText;
+	const seeded = "[x](missing.md)\n";
+	const run = async (
+		judged: Array<Record<string, unknown>>,
+		extra: Partial<StubOpts> = {},
+	) => {
+		const { text, touchTexts } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(DIRTY), confirmed([]), ...judged] as never,
+			budgetKnownRed: {},
+			...extra,
+		});
+		const row = (cell: string) =>
+			text.split("\n").find((l) => l.includes(`${cell}: `));
+		// Warm-up and landing are unjudged.
+		return { row, judged: touchTexts.slice(2) };
+	};
+	const partial = (diags: unknown[], ids: string[]) => ({
+		diags,
+		confirmation: "partial",
+		primaryAnswered: true,
+		unconfirmedServerIds: ids,
+	});
+
+	it("judges the first edit when only a helper is unconfirmed, and names it", async () => {
+		const { row, judged } = await run([
+			partial([], ["opengrep"]),
+			partial(DIRTY, ["ast-grep", "typos"]),
+		]);
+		expect(row("warm-clean")).toMatch(
+			/^✓.*clean-in-budget.* helper-unconfirmed=opengrep$/,
+		);
+		expect(row("edit")).toContain("helper-unconfirmed=ast-grep+typos");
+		expect(judged).toEqual([`${clean}\n`, seeded]);
+	});
+
+	it("names no helper on a fully confirmed row", async () => {
+		const { row } = await run([confirmed([]), confirmed(DIRTY)]);
+		expect(row("warm-clean")).not.toContain("helper-unconfirmed");
+		expect(row("edit")).not.toContain("helper-unconfirmed");
+	});
+
+	it.each([
+		["no confirmation", { diags: [] }],
+		[
+			"partial without primaryAnswered",
+			{
+				diags: [],
+				confirmation: "partial",
+				unconfirmedServerIds: ["opengrep"],
+			},
+		],
+		["partial naming the primary", partial([], ["opengrep", "marksman"])],
+		[
+			"partial naming no server",
+			{
+				diags: [],
+				confirmation: "partial",
+				primaryAnswered: true,
+			},
+		],
+		["partial with an empty list", partial([], [])],
+		[
+			"no confirmation beside an unconfirmed helper",
+			{ diags: [], primaryAnswered: true, unconfirmedServerIds: ["opengrep"] },
+		],
+	])("retries with changed clean text: %s", async (_, first) => {
+		const { row, judged } = await run([first, confirmed([]), confirmed(DIRTY)]);
+		expect(judged).toEqual([`${clean}\n`, `${clean}\n\n`, seeded]);
+		expect(row("warm-clean")).toMatch(/^✓/);
+	});
+
+	it("does not call the primary a helper on a row it never confirmed", async () => {
+		const { row } = await run(
+			Array.from({ length: 12 }, () => partial([], ["opengrep", "marksman"])),
+			{ elapsed: [25, 25, 25] },
+		);
+		expect(row("warm-clean")).toMatch(
+			/^✗.*unconfirmed.* helper-unconfirmed=opengrep \|/,
+		);
+	});
+
+	it("does not repeat a seeded edit that found its finding", async () => {
+		const { judged } = await run([confirmed([]), { diags: DIRTY }]);
+		expect(judged).toEqual([`${clean}\n`, seeded]);
+	});
+
+	it("names an unconfirmed helper on the auxiliary row", async () => {
+		const { row } = await run(
+			[confirmed([]), confirmed(DIRTY), partial(DIRTY, ["opengrep"])],
+			{ fx: { ...fx, auxiliaryServerIds: ["typos"] } },
+		);
+		expect(row("auxiliary:typos")).toContain("helper-unconfirmed=opengrep");
+	});
+
+	it("stays red with new bytes each time while a finding remains on clean text", async () => {
+		const { row, judged } = await run(
+			Array.from({ length: 12 }, () => confirmed(DIRTY)),
+			{ elapsed: [25, 25, 25] },
+		);
+		expect(row("warm-clean")).toMatch(/^✗.*unexpected-findings/);
+		const cleanSends = judged.filter((t) => t.startsWith(clean));
+		expect(cleanSends.length).toBeGreaterThan(1);
+		expect(new Set(judged).size).toBe(judged.length);
+	});
+
+	it.each([
+		["appended", {}, `${seeded}\n`],
+		["shifted", { dirtyTailShiftsFinding: true }, `\n${seeded}`],
+	])(
+		"retries the seeded edit with the finding kept, %s",
+		async (_, flags, retried) => {
+			const { judged } = await run(
+				[confirmed([]), { diags: [] }, confirmed(DIRTY)],
+				{ fx: { ...fx, ...flags } },
+			);
+			expect(judged).toEqual([`${clean}\n`, seeded, retried]);
+		},
+	);
+
+	it("sends a first seeded edit the servers do not already hold", async () => {
+		const { touchTexts } = await runStubbedBudgets({
+			fx: { ...fx, kit: undefined } as never,
+			touches: [confirmed(DIRTY), confirmed(DIRTY)],
+			budgetKnownRed: {},
+		});
+		expect(touchTexts).toEqual([seeded, `${seeded}\n`]);
+	});
+
+	it("never sends the auxiliary cell bytes an earlier attempt sent", async () => {
+		const { judged } = await run(
+			[confirmed([]), { diags: [] }, confirmed(DIRTY), confirmed(DIRTY)],
+			{ fx: { ...fx, auxiliaryServerIds: ["typos"] } },
+		);
+		expect(judged.at(-1)).toBe(`${seeded}\n\n`);
+		expect(new Set(judged).size).toBe(judged.length);
+	});
+});

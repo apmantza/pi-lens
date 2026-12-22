@@ -427,7 +427,7 @@ describe.skipIf(process.platform === "win32")(
 		);
 
 		it(
-			"budgets: reds the warm row and names an auxiliary that cannot start",
+			"budgets: judges the primary and names an auxiliary that cannot start",
 			async () => {
 				const run = await harness(
 					"--lsp-budgets",
@@ -436,9 +436,8 @@ describe.skipIf(process.platform === "win32")(
 					{ "typos-lsp": { exitOnInit: true } },
 				);
 				const row = run.cell("typescript", " [warm-clean]");
-				expect(row).toMatch(/^✗ .*unconfirmed/);
+				expect(row).toMatch(/^✓ .*helper-unconfirmed=typos/);
 				expect(row).toMatch(/warm-up-readiness=\d+ms\([^)]*not-ready=typos/);
-				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
 		);

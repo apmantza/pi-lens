@@ -114,6 +114,8 @@ import {
 	budgetBaselineIssueProblems,
 	classifyAuxiliaryPublish,
 	classifyLandingUnconfirmed,
+	primaryConfirmed,
+	unconfirmedHelpers,
 	classifySeededPath,
 	classifyServerCeiling,
 	classifyTurnEndCell,
@@ -1484,8 +1486,7 @@ const LSP_FIXTURES = [
 			confirmedClean: RUN,
 		},
 		kit: {
-			cleanText:
-				'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("hello")\n}\n',
+			cleanText: "package main\n\nfunc main() {}\n",
 		},
 		lspGateMarker: 'var gateSeed int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/go",
@@ -5950,7 +5951,26 @@ export async function runLspBudgets({
 			// Unjudged: the warm-up and the landing give a cold server generous
 			// waits, which no edit does. The file is written first (#6469: a
 			// buffer the disk does not hold gets a drift resync).
+			// #6475: an identical rewrite reaches no server, so a judged edit
+			// sends bytes the servers do not hold, not the landed clean text and
+			// not an earlier judged edit's. Added newlines keep a clean text clean;
+			// a fixture whose server republishes only for a moved finding gets
+			// them above its seeded text.
+			let heldText;
+			const judgedTexts = new Set([fx.kit?.cleanText]);
+			const newBytes = (base) => {
+				let text = base;
+				for (let n = 1; text === heldText || judgedTexts.has(text); n++)
+					text =
+						fx.dirtyTailShiftsFinding && base === dirtyText
+							? "\n".repeat(n) + base
+							: base + "\n".repeat(n);
+				judgedTexts.add(text);
+				heldText = text;
+				return text;
+			};
 			const warmUp = (file, content) => (source) => {
+				heldText = content;
 				fs.writeFileSync(file, content);
 				return lsp.touchFile(file, content, {
 					...warmOptions,
@@ -6244,6 +6264,34 @@ export async function runLspBudgets({
 					}
 				}
 			}
+			const helperNote = (touched) => {
+				const ids = unconfirmedHelpers(touched, driveEdit.auxiliaryIds);
+				return ids.length ? ` helper-unconfirmed=${ids.join("+")}` : "";
+			};
+			// The judged edit of one cell: repeat it, with new bytes, until
+			// `settled` or until its wall time (touches plus counted settles,
+			// run 49394921505) reaches the budget plus one settle. `timing` sums
+			// every attempt.
+			const judgedEdit = async (base, settled) => {
+				const timing = cellTiming();
+				const cellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
+				let wallMs = 0;
+				for (;;) {
+					const text = newBytes(base);
+					const judged = await measure(() =>
+						touch(absFile, editing(absFile, text)),
+					);
+					timing.add(judged, lastTiming);
+					wallMs += judged.elapsedMs;
+					const touched = judged.value;
+					const diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
+					const last = { timing, touched, diags };
+					if (settled(touched, diags) || wallMs >= cellCeilingMs) return last;
+					await countedSleep(AUX_RETRY_SETTLE_MS);
+					wallMs += AUX_RETRY_SETTLE_MS;
+					if (wallMs >= cellCeilingMs) return last;
+				}
+			};
 			// (a) Warm clean edit at production budget. The judged touch is
 			// clean→clean (#6161): a dirty→clean transition may publish the
 			// empty set and end the wait early, which would hide the burn a
@@ -6319,57 +6367,23 @@ export async function runLspBudgets({
 				} else {
 					await countedSleep(AUX_RETRY_SETTLE_MS);
 					// HARNESS (#6164 triage): a pull server can answer a judged touch
-					// instantly and unconfirmed (rust: 23-33 ms) because the answer
-					// is not computed yet. Re-touch inside the same production
-					// budget until the answer is conclusive; a touch that already
-					// waited out its budget is classified as-is, and a confidently
-					// confirmed answer is never re-touched. The loop's wall time
-					// (touches + counted settles, run 49394921505) stops at the
-					// budget plus one settle: an instant answer no longer buys
-					// a free settle per iteration. The verdict elapsed stays
-					// cumulative touch time.
+					// instantly and unconfirmed (rust: 23-33 ms), and a stale dirty
+					// publish can survive the landing (run 49412838944). Both get
+					// another edit inside the same wall bound; a clean text that is
+					// genuinely dirty exhausts it and reports unexpected-findings.
+					// An unconfirmed helper alone does not (#6475).
 					tracedCell = "warm-clean";
 					openJudgedWindow();
-					let judged = await measure(() =>
-						touch(absFile, editing(absFile, `${fx.kit.cleanText}\n`)),
+					const { timing, touched, diags } = await judgedEdit(
+						fx.kit.cleanText,
+						(answer, found) =>
+							primaryConfirmed(answer, driveEdit.auxiliaryIds) &&
+							(found?.length ?? 0) === 0,
 					);
-					const timing = cellTiming();
-					timing.add(judged, lastTiming);
-					let wallMs = judged.elapsedMs;
-					const cellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
-					let touched = judged.value;
-					let diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
-					// A confirmed answer carrying diagnostics is not settled
-					// either (run 49412838944): pyright-explicit,
-					// docker-langserver, fsharp-script, dart and clojure-lsp
-					// each returned exactly their seeded dirty count on the
-					// judged touch while the clean gate confirms the same
-					// clean text clean — a stale dirty publish survived the
-					// landing. Re-touch inside the same wall bound; a clean
-					// text that is genuinely dirty still exhausts the bound
-					// and reports unexpected-findings from its last answer.
-					while (
-						!(
-							touched?.confirmation === "confirmed" &&
-							(diags?.length ?? 0) === 0
-						) &&
-						wallMs < cellCeilingMs
-					) {
-						await countedSleep(AUX_RETRY_SETTLE_MS);
-						wallMs += AUX_RETRY_SETTLE_MS;
-						if (wallMs >= cellCeilingMs) break;
-						judged = await measure(() =>
-							touch(absFile, editing(absFile, `${fx.kit.cleanText}\n`)),
-						);
-						timing.add(judged, lastTiming);
-						wallMs += judged.elapsedMs;
-						touched = judged.value;
-						diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
-					}
 					const verdict = classifyWarmClean({
 						elapsedMs: timing.sum.primaryMs,
 						budgetMs: spec.primaryMs,
-						confirmed: touched?.confirmation === "confirmed",
+						confirmed: primaryConfirmed(touched, driveEdit.auxiliaryIds),
 						diagCount: diags?.length ?? 0,
 					});
 					tracedCell = null;
@@ -6379,47 +6393,27 @@ export async function runLspBudgets({
 						verdict,
 						diags?.length ?? 0,
 						timing.sum,
-						leftoverEvidence(verdict, touched, diags),
+						helperNote(touched) + leftoverEvidence(verdict, touched, diags),
 					);
 				}
 			}
-			// (b) Seeded finding: edit path at production budget. Same
-			// instant-unconfirmed rule as warm-clean (#6164 triage): re-touch
-			// only while the answer is inconclusive and budget remains; a
-			// confirmed empty answer for dirty text is a real lost-path. The
-			// re-touch loop is wall-bounded the same way (run 49394921505).
+			// (b) Seeded finding: edit path at production budget. Same retry
+			// rule as warm-clean: only while the primary has not confirmed. A
+			// confirmed empty answer for dirty text is a real lost-path.
 			let editDiags;
 			let editFound = false;
 			if (serverExhausted()) {
 				pushCeiling("edit");
 			} else {
 				await countedSleep(AUX_RETRY_SETTLE_MS);
-				let edit = await measure(() =>
-					touch(absFile, editing(absFile, dirtyText)),
+				const { timing, touched, diags } = await judgedEdit(
+					dirtyText,
+					(answer, found) =>
+						seededDiagnosticFound(found, fx) ||
+						primaryConfirmed(answer, driveEdit.auxiliaryIds),
 				);
-				editDiags = touchAnsweredDiagnostics(edit.value, judgedOptions, lsp);
-				editFound = seededDiagnosticFound(editDiags, fx);
-				const timing = cellTiming();
-				timing.add(edit, lastTiming);
-				let editWallMs = edit.elapsedMs;
-				const editCellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
-				while (
-					!editFound &&
-					edit.value?.confirmation !== "confirmed" &&
-					editWallMs < editCellCeilingMs
-				) {
-					await countedSleep(AUX_RETRY_SETTLE_MS);
-					editWallMs += AUX_RETRY_SETTLE_MS;
-					if (editWallMs >= editCellCeilingMs) break;
-					const next = await measure(() =>
-						touch(absFile, editing(absFile, dirtyText)),
-					);
-					edit = next;
-					timing.add(next, lastTiming);
-					editWallMs += next.elapsedMs;
-					editDiags = touchAnsweredDiagnostics(edit.value, judgedOptions, lsp);
-					editFound = seededDiagnosticFound(editDiags, fx);
-				}
+				editDiags = diags;
+				editFound = seededDiagnosticFound(diags, fx);
 				// #6475: a finding only an auxiliary reported arrived when that
 				// server answered, after the primary's time.
 				const seeded = (editDiags ?? []).filter((d) =>
@@ -6449,6 +6443,7 @@ export async function runLspBudgets({
 					}),
 					editDiags?.length ?? 0,
 					timing.sum,
+					helperNote(touched),
 				);
 			}
 			// (b) Seeded finding: mode=full sweep. The sweep has no internal
@@ -6593,8 +6588,9 @@ export async function runLspBudgets({
 					continue;
 				}
 				await countedSleep(AUX_RETRY_SETTLE_MS);
+				const auxText = newBytes(`${dirtyText}\n`);
 				const auxTouch = await measure(() =>
-					touch(absFile, editing(absFile, `${dirtyText}\n`)),
+					touch(absFile, editing(absFile, auxText)),
 				);
 				const auxDiags = touchAnsweredDiagnostics(
 					auxTouch.value,
@@ -6614,6 +6610,7 @@ export async function runLspBudgets({
 					}),
 					auxDiags?.length ?? 0,
 					timing.sum,
+					helperNote(auxTouch.value),
 				);
 			}
 			if (isDirtyTailFixture) {
