@@ -161,6 +161,10 @@ const UNMEASURED_PULL_ADMISSIONS = new Map<string, string>([
 		"ruby",
 		"ruby-lsp: the nightly handshake log reads ensureTool(ruby-lsp) UNAVAILABLE, so no cold pull was ever measured",
 	],
+	[
+		"shuck",
+		"shuck 0.2.13: nightly 50816810048 measured mode=pull with pull=answered and the gate's warm-clean touch in 363 ms of 1500 ms; no cold-pull budget measured",
+	],
 ]);
 
 /** Pull rows whose strategy key has no row and no named admission. */
