@@ -148,6 +148,8 @@ function makeFakeChild(opts: {
 	code?: number;
 	emitError?: boolean;
 	holdOpen?: boolean;
+	/** Settle only after this resolves: a slow process-table query. */
+	gate?: Promise<void>;
 }): FakeChild {
 	const handlers = new Map<string, (...a: unknown[]) => void>();
 	const dataCbs: Array<(chunk: Buffer) => void> = [];
@@ -166,7 +168,7 @@ function makeFakeChild(opts: {
 		unref: vi.fn(),
 		pid: 4242,
 	};
-	queueMicrotask(() => {
+	const settle = () => {
 		if (opts.holdOpen) return;
 		if (opts.emitError) {
 			handlers.get("error")?.(new Error("spawn failed (async)"));
@@ -176,8 +178,18 @@ function makeFakeChild(opts: {
 			for (const cb of dataCbs) cb(Buffer.from(opts.stdout));
 		}
 		handlers.get("close")?.(opts.code ?? 0, null);
-	});
+	};
+	if (opts.gate) void opts.gate.then(settle);
+	else queueMicrotask(settle);
 	return child;
+}
+
+function gate(): { promise: Promise<void>; release: () => void } {
+	let release!: () => void;
+	const promise = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	return { promise, release };
 }
 
 function posixRows(
@@ -774,6 +786,225 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 		expect(__cpuHistoryHasForTests(4_097, "4097")).toBe(true);
 	});
 
+	// #6156: a read that was issued earlier can be recorded later.
+	describe("late CPU observations (#6156)", () => {
+		let reads: number[];
+		let holds: Map<number, Promise<void>>;
+		let startTimes: Map<number, number>;
+		let ticks: () => number;
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+			vi.setSystemTime(0);
+			reads = [];
+			holds = new Map();
+			startTimes = new Map();
+			// One core: CLK_TCK is 100 here, so 1 tick per 10 ms of wall time.
+			ticks = () => Math.floor(Date.now() / 10);
+			fakeReadProcFile = async (target) => {
+				const match = /^\/proc\/(\d+)\/stat$/.exec(target);
+				if (!match) {
+					const err = new Error("ENOENT") as NodeJS.ErrnoException;
+					err.code = "ENOENT";
+					throw err;
+				}
+				const pid = Number(match[1]);
+				reads.push(pid);
+				// Content is captured now; a hold only delays the resolution.
+				const line = formatLinuxStat({
+					pid,
+					utime: ticks(),
+					startTime: startTimes.get(pid) ?? 100,
+				});
+				const hold = holds.get(pid);
+				holds.delete(pid);
+				if (hold) await hold;
+				return line;
+			};
+		});
+
+		afterEach(() => vi.useRealTimers());
+
+		it("keeps the liveness baseline when a heartbeat batch held by a slow sibling records late", async () => {
+			const sibling = gate();
+			holds.set(222, sibling.promise);
+			const batch = sampleProcesses([111, 222]);
+			await vi.advanceTimersByTimeAsync(50);
+			const verdict = sampleProcessTreeCpuPercent(111, 1_000, 10);
+			await vi.advanceTimersByTimeAsync(150);
+			sibling.release();
+			const late = requireMap(await batch);
+			await vi.advanceTimersByTimeAsync(1_000);
+
+			await expect(verdict).resolves.toEqual({
+				busy: true,
+				measured: true,
+				cpuPercent: 100,
+			});
+			// The late caller gets the newer observation, still marked as no rate.
+			expect(late.get(111)).toEqual({
+				rssBytes: 8192,
+				cpuPercent: 0,
+				cpuBaseline: true,
+			});
+			expect(late.has(222)).toBe(true);
+			// One read per requested pid per call: no extra /proc reads.
+			expect(reads).toEqual([111, 222, 111, 111]);
+		});
+
+		it("keeps the liveness baseline when the spawn sampler's own read resolves late", async () => {
+			const slow = gate();
+			holds.set(111, slow.promise);
+			const sampler = startSpawnUsageSampler(111, 100, 60_000);
+			await vi.advanceTimersByTimeAsync(150);
+			const verdict = sampleProcessTreeCpuPercent(111, 1_000, 10);
+			await vi.advanceTimersByTimeAsync(40);
+			slow.release();
+			await vi.advanceTimersByTimeAsync(0);
+			const usage = sampler.stop();
+			expect(usage).toMatchObject({ sampleCount: 1, peakRssBytes: 8192 });
+			expect(usage).not.toHaveProperty("avgCpuPercent");
+			await vi.advanceTimersByTimeAsync(1_000);
+
+			await expect(verdict).resolves.toEqual({
+				busy: true,
+				measured: true,
+				cpuPercent: 100,
+			});
+			expect(reads).toEqual([111, 111, 111]);
+		});
+
+		it("stamps each row with its own read time, not the slow sibling's", async () => {
+			const sibling = gate();
+			holds.set(222, sibling.promise);
+			const batch = sampleProcesses([111, 222]);
+			await vi.advanceTimersByTimeAsync(1_000);
+			sibling.release();
+			await batch;
+			await vi.advanceTimersByTimeAsync(100);
+
+			const next = requireMap(await sampleProcesses([111]));
+			expect(next.get(111)?.cpuPercent).toBeCloseTo(100);
+		});
+
+		it("ignores a late row of the previous process after pid reuse", async () => {
+			const sibling = gate();
+			holds.set(222, sibling.promise);
+			const batch = sampleProcesses([111, 222]);
+			await vi.advanceTimersByTimeAsync(50);
+			startTimes.set(111, 999);
+			await sampleProcesses([111]);
+			sibling.release();
+			const late = requireMap(await batch);
+
+			expect(late.has(111)).toBe(false);
+			expect(__cpuHistoryHasForTests(111, "100")).toBe(false);
+			expect(__cpuHistoryHasForTests(111, "999")).toBe(true);
+			await vi.advanceTimersByTimeAsync(1_000);
+			const next = requireMap(await sampleProcesses([111]));
+			expect(next.get(111)?.cpuPercent).toBeCloseTo(100);
+		});
+
+		it.each([
+			["the same millisecond", 10_000],
+			["a wall clock stepped back", 5_000],
+		])("orders reads by issue, not by %s", async (_label, newerClock) => {
+			let counter = 100;
+			ticks = () => counter;
+			vi.setSystemTime(10_000);
+			const sibling = gate();
+			holds.set(222, sibling.promise);
+			const batch = sampleProcesses([111, 222]);
+			await vi.advanceTimersByTimeAsync(0);
+			vi.setSystemTime(newerClock);
+			counter = 101;
+			await sampleProcesses([111]);
+			sibling.release();
+
+			expect(requireMap(await batch).get(111)).toMatchObject({
+				cpuBaseline: true,
+			});
+			vi.setSystemTime(newerClock + 1_000);
+			counter = 201;
+			const next = requireMap(await sampleProcesses([111]));
+			expect(next.get(111)?.cpuPercent).toBeCloseTo(100);
+		});
+
+		it.each([
+			["the same millisecond", 10_000],
+			["a wall clock stepped back", 5_000],
+		])(
+			"reports no rate, not 0%%, for an in-order read at %s",
+			async (_label, at) => {
+				let counter = 100;
+				ticks = () => counter;
+				vi.setSystemTime(10_000);
+				await sampleProcesses([111]);
+				vi.setSystemTime(at);
+				counter = 101;
+
+				const second = requireMap(await sampleProcesses([111]));
+				expect(second.get(111)).toMatchObject({ cpuBaseline: true });
+			},
+		);
+
+		it("keeps the stored rate for a same-millisecond read", async () => {
+			let counter = 100;
+			ticks = () => counter;
+			vi.setSystemTime(9_000);
+			await sampleProcesses([111]);
+			vi.setSystemTime(10_000);
+			counter = 200;
+			await sampleProcesses([111]);
+			counter = 201;
+
+			const tie = requireMap(await sampleProcesses([111]));
+			expect(tie.get(111)).toEqual({ rssBytes: 8192, cpuPercent: 100 });
+
+			// A counter decrease in the same millisecond is still a reset.
+			counter = 150;
+			expect(requireMap(await sampleProcesses([111])).has(111)).toBe(false);
+		});
+
+		it.each([
+			["first", 0],
+			["window", 999],
+		])(
+			"stays measured when the %s liveness read is overtaken",
+			async (_label, at) => {
+				const slow = gate();
+				if (at === 0) holds.set(111, slow.promise);
+				const verdict = sampleProcessTreeCpuPercent(111, 1_000, 10);
+				await vi.advanceTimersByTimeAsync(at);
+				if (at > 0) holds.set(111, slow.promise);
+				// 21 ms puts the overtaking read on a whole CPU tick.
+				await vi.advanceTimersByTimeAsync(21);
+				await sampleProcesses([111]);
+				slow.release();
+				await vi.advanceTimersByTimeAsync(1_000);
+
+				await expect(verdict).resolves.toEqual({
+					busy: true,
+					measured: true,
+					cpuPercent: 100,
+				});
+			},
+		);
+
+		it("is unmeasured when the window read only seeds a baseline", async () => {
+			const verdict = sampleProcessTreeCpuPercent(111, 1_000, 10);
+			await vi.advanceTimersByTimeAsync(0);
+			startTimes.set(111, 999);
+			await vi.advanceTimersByTimeAsync(1_000);
+
+			await expect(verdict).resolves.toEqual({
+				busy: false,
+				measured: false,
+				cpuPercent: null,
+			});
+		});
+	});
+
 	it("samples Linux CPU bursts via sampleProcessTreeCpuPercent and startSpawnUsageSampler without pidusage", async () => {
 		vi.useFakeTimers();
 		try {
@@ -1156,6 +1387,90 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 		const result = requireMap(await sampleProcesses([]));
 		expect(result.size).toBe(0);
 		expect(spy).not.toHaveBeenCalled();
+	});
+});
+
+/**
+ * #6156 on Windows and macOS: the shared process-table owner runs one
+ * acquisition at a time and stamps each with its own start and generation, so a
+ * held query cannot be recorded after a newer one. These pin that.
+ */
+describe("#6156 a held process-table query keeps the busy pid's baseline", () => {
+	beforeEach(() => {
+		__resetCpuHistoryForTests();
+		resetDegradationLedger();
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+	});
+	afterEach(() => vi.useRealTimers());
+
+	for (const platform of ["win32", "darwin"] as const) {
+		for (const caller of ["heartbeat batch", "spawn sampler"] as const) {
+			it(`${platform}: ${caller} beside the liveness read`, async () => {
+				setPlatform(platform);
+				const slow = gate();
+				let queries = 0;
+				fakeSpawn = () => {
+					// One core: CPU time equals wall time when the query starts.
+					const cpuMs = Date.now();
+					const stdout =
+						platform === "win32"
+							? `111\t1\t4096\t0\t${cpuMs * 10_000}\t2026-08-30T00:00:00Z\r\n222\t1\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n`
+							: posixRows([
+									{
+										pid: 111,
+										cpuTime: `0:${(cpuMs / 1000).toFixed(2).padStart(5, "0")}`,
+									},
+									{ pid: 222 },
+								]);
+					return makeFakeChild({
+						stdout,
+						...(queries++ === 0 ? { gate: slow.promise } : {}),
+					});
+				};
+				const sampler =
+					caller === "spawn sampler"
+						? startSpawnUsageSampler(111, 100, 60_000)
+						: undefined;
+				const batch = sampler ? undefined : sampleProcesses([111, 222]);
+				await vi.advanceTimersByTimeAsync(150);
+				const verdict = sampleProcessTreeCpuPercent(111, 1_000, 10);
+				await vi.advanceTimersByTimeAsync(100);
+				slow.release();
+				await batch;
+				await vi.advanceTimersByTimeAsync(0);
+				sampler?.stop();
+				await vi.advanceTimersByTimeAsync(1_000);
+
+				const result = await verdict;
+				expect(result).toMatchObject({ busy: true, measured: true });
+				expect(result.cpuPercent).toBeCloseTo(100, 0);
+			});
+		}
+	}
+
+	it("keeps a measured busy child when a new child only seeds a baseline", async () => {
+		setPlatform("win32");
+		const startedAt = "2026-08-30T00:00:00Z";
+		let queries = 0;
+		fakeSpawn = () => {
+			const later = queries++ > 0;
+			return makeFakeChild({
+				stdout: [
+					`111\t1\t4096\t0\t0\t${startedAt}`,
+					`200\t111\t4096\t0\t${later ? 10_000_000 : 0}\t${startedAt}`,
+					...(later ? [`300\t111\t4096\t0\t10000000\t${startedAt}`] : []),
+				].join("\r\n"),
+			});
+		};
+		const verdict = sampleProcessTreeCpuPercent(111, 1_000, 10);
+		await vi.runAllTimersAsync();
+
+		await expect(verdict).resolves.toEqual({
+			busy: true,
+			measured: true,
+			cpuPercent: 100,
+		});
 	});
 });
 
