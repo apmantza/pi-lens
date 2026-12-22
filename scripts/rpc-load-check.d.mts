@@ -48,7 +48,12 @@ export interface StartRound {
 	first: number;
 	second: number;
 	cachedBytes: number;
+	peakKb?: number;
 }
+export function sampleStarts(
+	piBin: string,
+	options: { extension?: string; bare?: boolean },
+): Promise<StartRound[]>;
 export function startBudgetFailures(
 	rounds: readonly StartRound[],
 	budgetMs: number,

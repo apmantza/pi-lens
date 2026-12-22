@@ -322,6 +322,8 @@ const NON_OPENERS: Record<string, string> = {
 		"calls install-cells.yml, whose jobs clone, install and probe with contents: read; opens none",
 	"release.yml:install-cells":
 		"calls install-cells.yml, whose jobs clone, install and probe with contents: read; opens none",
+	"release.yml:install-matrix":
+		"calls install-matrix.yml, whose jobs pack, install and probe with read scopes; opens none",
 	"greetings.yml:greeting":
 		"posts a first-contribution comment on a PR or issue someone else opened",
 	"stale.yml:stale":

@@ -11,10 +11,11 @@
  * so a missing fact, a lookalike version and a pi that loaded nothing all read
  * FAIL. `collectFacts` is held to the commands a user's `pi install` runs.
  */
+
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 
@@ -23,6 +24,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
 	spawnSync: vi.fn(),
 }));
 
+import { RPC_LOAD_CHECK } from "../../scripts/git-install-smoke.mjs";
 import {
 	collectFacts,
 	defaultRun,
@@ -35,7 +37,6 @@ import {
 	REGISTRY_WAIT_TIMEOUT_MS,
 	waitForRegistryVersion,
 } from "../../scripts/post-publish-check.mjs";
-import { RPC_LOAD_CHECK } from "../../scripts/git-install-smoke.mjs";
 
 const VERSION = "4.6.3";
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
@@ -46,6 +47,7 @@ const cleanFacts = () => ({
 	),
 	installedVersion: VERSION,
 	piLoad: ok("pi-exit: running\nPASS: pi-lens loaded\n"),
+	installed: ok("install cell PASSED\n"),
 });
 const verdict = (facts: unknown) =>
 	Object.fromEntries(judge(VERSION, facts).map((o) => [o.name, o.ok]));
@@ -57,6 +59,7 @@ describe("post-publish-check judge (#6239)", () => {
 			registered: true,
 			version: true,
 			"pi-loads": true,
+			"start-and-commands": true,
 		});
 	});
 
@@ -87,6 +90,7 @@ describe("post-publish-check judge (#6239)", () => {
 			registered: false,
 			version: false,
 			"pi-loads": false,
+			"start-and-commands": false,
 		});
 	});
 
@@ -123,11 +127,33 @@ describe("post-publish-check judge (#6239)", () => {
 			registered: true,
 			version: true,
 			"pi-loads": false,
+			"start-and-commands": true,
 		});
 		const detail = judge(VERSION, facts).find(
 			(o) => o.name === "pi-loads",
 		)?.detail;
 		expect(detail).toContain("Cannot find module 'x'");
+	});
+
+	// Recurrence #6481: the published 4.7.0 loaded, started in 8 s and crashed
+	// on two of its commands.
+	it("fails start-and-commands, and only it, when the install cell fails", () => {
+		const facts = {
+			...cleanFacts(),
+			installed: {
+				status: 1,
+				stdout: "FAIL: pi-lens-mcp: server exited",
+				stderr: "",
+			},
+		};
+		expect(verdict(facts)).toEqual({
+			install: true,
+			registered: true,
+			version: true,
+			"pi-loads": true,
+			"start-and-commands": false,
+		});
+		expect(judge(VERSION, facts).at(-1)?.detail).toContain("pi-lens-mcp");
 	});
 
 	it("fails every outcome that was not reached, never passes one", () => {
@@ -136,6 +162,7 @@ describe("post-publish-check judge (#6239)", () => {
 			registered: false,
 			version: false,
 			"pi-loads": false,
+			"start-and-commands": false,
 		});
 		for (const [missing, outcome] of [
 			["list", "registered"],
@@ -537,6 +564,7 @@ describe("post-publish-check collectFacts (#6239)", () => {
 				registered: true,
 				version: true,
 				"pi-loads": true,
+				"start-and-commands": true,
 			});
 		},
 	);
@@ -559,7 +587,13 @@ describe("post-publish-check collectFacts (#6239)", () => {
 		const { facts, calls } = drive("npm", "install");
 		expect(calls.some((c) => c.args[0] === "list")).toBe(false);
 		expect(calls.some((c) => c.args[0] === RPC_LOAD_CHECK)).toBe(false);
-		expect(Object.values(verdict(facts))).toEqual([false, false, false, false]);
+		expect(Object.values(verdict(facts))).toEqual([
+			false,
+			false,
+			false,
+			false,
+			false,
+		]);
 	});
 
 	it("reports a planted load failure as the pi-loads outcome", () => {
@@ -569,6 +603,7 @@ describe("post-publish-check collectFacts (#6239)", () => {
 			registered: true,
 			version: true,
 			"pi-loads": false,
+			"start-and-commands": true,
 		});
 	});
 
@@ -631,6 +666,7 @@ describe("post-publish-check collectFacts (#6239)", () => {
 			registered: true,
 			version: true,
 			"pi-loads": true,
+			"start-and-commands": true,
 		});
 	});
 

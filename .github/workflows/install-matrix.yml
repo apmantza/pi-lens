@@ -1,0 +1,178 @@
+name: install-matrix
+
+# The install a user gets, in each environment (#6481): pack the commit once,
+# install that tarball through `pi install` under npm, pnpm and Bun on Linux,
+# macOS and Windows, and judge each install with scripts/install-cell.mjs (no
+# host package, start budget, every `bin` command). 4.7.0 shipped with a 7-9 s
+# first start and two commands that crash at launch while CI was green, because
+# no job installed the package the way a user does.
+#
+# A pull request runs the cells its diff needs (scripts/install-matrix-cells.mjs),
+# the daily run and release.yml run all nine. release.yml's `install-gate` reads
+# these jobs by name before it publishes.
+#
+# This file is a gate file: no `continue-on-error`, no step `if` on a verdict
+# step.
+
+on:
+  pull_request:
+    branches: [master]
+  schedule:
+    - cron: "30 5 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: A published pi-lens version to judge instead of this commit's tarball.
+        type: string
+        default: ""
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit (or tag) whose install the cells judge.
+        type: string
+        required: true
+
+concurrency:
+  group: install-matrix-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+env:
+  # #5420: one transient registry 5xx must not red npm ci or npx.
+  npm_config_fetch_retries: 5
+  npm_config_fetch_retry_maxtimeout: 120000
+  pnpm_config_fetch_retries: 5
+  pnpm_config_fetch_retry_maxtimeout: 120000
+
+jobs:
+  scope:
+    name: scope
+    runs-on: ubuntu-latest
+    # A sparse checkout, one API read and two scripts: the repo's 10 min floor.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.cells.outputs.matrix }}
+      any: ${{ steps.cells.outputs.any }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: "22"
+      - name: Classify the changed files
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/ci-changed-files.mjs --event "$EVENT_NAME" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
+      - name: List the cells
+        id: cells
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CODE: ${{ steps.classify.outputs.code }}
+          INSTALL: ${{ steps.classify.outputs.install }}
+        run: node scripts/install-matrix-cells.mjs
+
+  pack:
+    name: pack
+    needs: scope
+    if: needs.scope.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: "22"
+      # `npm ci` runs `prepare` (dist build and grammars), which the pack needs;
+      # `build` compiles the checkout's MCP server, whose tool list the cells
+      # compare the installed one with.
+      - name: Build, pack and list the tools
+        shell: bash
+        run: |
+          set -euxo pipefail
+          npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
+          npx -y "npm@${npm_pin}" ci --no-audit --no-fund
+          npm run build
+          mkdir -p "$RUNNER_TEMP/package"
+          TARBALL="$(npx -y "npm@${npm_pin}" pack --silent | tail -1)"
+          mv "$TARBALL" "$RUNNER_TEMP/package/pi-lens.tgz"
+          node scripts/installed-commands.mjs --list-tools "$RUNNER_TEMP/package/tools.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-matrix-package
+          path: ${{ runner.temp }}/package
+          if-no-files-found: error
+          overwrite: true
+
+  cell:
+    name: cell · ${{ matrix.os }} · ${{ matrix.pm }}
+    needs: [scope, pack]
+    runs-on: ${{ matrix.os }}
+    # refs #3123: bounds a hang against GitHub's 360-min default. The script
+    # caps the install at 8 min and each start at 30 s.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.scope.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: "22"
+      - name: Setup pnpm
+        if: matrix.pm == 'pnpm'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+      - name: Setup bun
+        if: matrix.pm == 'bun'
+        shell: bash
+        run: npm install --global bun@latest # NOSONAR the bun package needs its postinstall and the latest version is the point
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: install-matrix-package
+          path: ${{ runner.temp }}/package
+      # The lockfile's pi, outside the workspace and the install under test.
+      - name: Install pi
+        shell: bash
+        run: | # zizmor: ignore[adhoc-packages]
+          set -euo pipefail
+          pi_pin="$(node -p "require('./package-lock.json').packages['node_modules/@earendil-works/pi-coding-agent'].version")"
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund "@earendil-works/pi-coding-agent@${pi_pin}"
+      - name: Install pi-lens under ${{ matrix.pm }}, start it and run its commands
+        shell: bash
+        env:
+          PM: ${{ matrix.pm }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          source="${VERSION:-$RUNNER_TEMP/package/pi-lens.tgz}"
+          node scripts/install-cell.mjs --pm "$PM" \
+            --pi "$RUNNER_TEMP/tools/node_modules/@earendil-works/pi-coding-agent/dist/cli.js" \
+            --source "$source" --work "$RUNNER_TEMP/cell" \
+            --expected-tools "$RUNNER_TEMP/package/tools.json"

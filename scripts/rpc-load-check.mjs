@@ -51,9 +51,8 @@
  * number, `default` is `START_BUDGET_MS` and `report` prints without judging.
  *
  * Used by .github/workflows/install-smoke.yml (pi-load: the installed package;
- * host-range-smoke: the packed tarball, plus the failing-worker variant) and
- * install-cells.yml (npm-strict: the start budget of the packed tarball, which
- * the release's tag job needs).
+ * host-range-smoke: the packed tarball, plus the failing-worker variant).
+ * scripts/install-cell.mjs (the #6481 install matrix) calls `sampleStarts`.
  *
  * Usage: node scripts/rpc-load-check.mjs [path-to-pi-bin]
  *          [--extension <path-to-pi-lens>] [--fail-worker | --start-budget <ms>|default|report]

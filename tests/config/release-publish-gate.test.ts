@@ -35,6 +35,8 @@ type Scenario = {
 	republish: string;
 	/** #6193: the install-cells result; a scenario that omits it passed. */
 	cellsResult?: string;
+	/** #6481: the install-gate result, likewise. */
+	gateResult?: string;
 };
 
 /**
@@ -59,6 +61,10 @@ function evaluate(condition: string, scenario: Scenario): boolean {
 		.replaceAll(
 			"needs.install-cells.result",
 			JSON.stringify(scenario.cellsResult ?? "success"),
+		)
+		.replaceAll(
+			"needs.install-gate.result",
+			JSON.stringify(scenario.gateResult ?? "success"),
 		)
 		.replaceAll("github.event_name", JSON.stringify(scenario.eventName))
 		.replaceAll("github.ref", JSON.stringify("refs/heads/master"));
@@ -116,6 +122,22 @@ describe("release.yml publish-npm gate (#6184)", () => {
 			}),
 		).toBe(false);
 	});
+
+	// Recurrence #6481: 4.7.0 published a package no job had installed.
+	it.each(["failure", "cancelled", "skipped"])(
+		"does not publish when the install gate result is %s",
+		(gateResult) => {
+			expect(
+				evaluate(condition, {
+					prepareResult: "success",
+					releaseResult: "success",
+					eventName: "push",
+					republish: "false",
+					gateResult,
+				}),
+			).toBe(false);
+		},
+	);
 
 	it("publishes after a successful release on a push", () => {
 		expect(

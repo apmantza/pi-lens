@@ -7,7 +7,8 @@ not committed. `prepare` builds it for git and package installs. The entry
 (`scripts/dist-entry/index.mjs`) is small on purpose: pi's loader transforms it,
 and it `require`s the bundle, `dist/core.cjs`, which Node loads natively. A core
 that goes through pi's loader costs 7-9 s on the first start (#6473); the
-`npm-strict` cell, which the tag job needs, fails a start over its budget. pi drops a
+install matrix (`install-matrix.yml`, #6481), which the tag and publish jobs
+wait for through `install-gate`, fails a start over its budget. pi drops a
 manifest entry whose file is missing without an error, so `pi.extensions[1]` is
 the committed `extension-build-guard.mjs`: with no `dist/index.js` it fails the
 load with one clear message (#6210). That error stops pi itself, not only
@@ -60,6 +61,12 @@ release PR:
    exit 2 (`docs/release-qa-baseline.md` "Outcomes", #6239).
 3. `post-publish` ("Post-publish check" below, #6239) installs what
    `publish-npm` published.
+
+`install-gate` (`scripts/release-install-gate.mjs`, #6481) runs before the tag
+and the publish. It reads the job fields of `install-matrix.yml`'s cells: a
+Linux or Windows cell must succeed; a macOS cell that ran and failed blocks;
+a macOS cell no runner tested is printed `not measured on macOS`; an unreadable
+or incomplete job list blocks after 45 min.
 
 ### Post-publish check
 

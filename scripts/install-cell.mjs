@@ -17,6 +17,8 @@
  *   node scripts/install-cell.mjs --pm npm|pnpm|bun --pi <pi cli.js>
  *     --source <tarball.tgz|x.y.z> --work <empty dir>
  *     [--expected-tools <json>]
+ *   With `--installed <agent dir>` in place of `--source`, judge only the start
+ *   and the commands of what is installed there (post-publish-check.mjs).
  * Exit 0 = every check passed; 1 = a check failed; 2 = usage error.
  */
 import { spawnSync } from "node:child_process";
@@ -190,8 +192,8 @@ export async function main(argv) {
 		args[argv[i].replace(/^--/, "")] = argv[i + 1];
 	if (
 		!["npm", "pnpm", "bun"].includes(args.pm) ||
-		!args.pi?.endsWith(".js") ||
-		!args.source ||
+		!args.pi ||
+		!(args.source || args.installed) ||
 		!args.work
 	) {
 		console.error(
@@ -199,15 +201,28 @@ export async function main(argv) {
 		);
 		return 2;
 	}
-	const failures = await runCell({
-		pm: args.pm,
-		pi: path.resolve(args.pi),
-		source: args.source,
-		work: args.work,
-		expectedTools: args["expected-tools"]
-			? JSON.parse(fs.readFileSync(args["expected-tools"], "utf8"))
-			: undefined,
-	});
+	// `pi` may be an npm `.bin` link: the script behind it runs under this node.
+	const pi = fs.realpathSync(args.pi);
+	const work = path.resolve(args.work);
+	const expectedTools = args["expected-tools"]
+		? JSON.parse(fs.readFileSync(args["expected-tools"], "utf8"))
+		: undefined;
+	const failures = args.installed
+		? await judgeInstalled({
+				label: args.pm,
+				packageDir: path.join(args.installed, "npm", "node_modules", "pi-lens"),
+				agentDir: args.installed,
+				pi,
+				work,
+				expectedTools,
+			})
+		: await runCell({
+				pm: args.pm,
+				pi,
+				source: args.source,
+				work,
+				expectedTools,
+			});
 	for (const f of failures) console.log(`FAIL: ${f}`);
 	console.log(failures.length ? "install cell FAILED" : "install cell PASSED");
 	if (failures.length && process.env.GITHUB_STEP_SUMMARY)
