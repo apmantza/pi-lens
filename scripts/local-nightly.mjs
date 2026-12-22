@@ -368,11 +368,14 @@ async function runNightly(options) {
 
 function clean() {
 	if (!removeContainer()) throw new RunError(`${NAME} could not be removed`);
-	run(engine, ["volume", "rm", NAME]);
-	for (const image of ownImages()) run(engine, ["rmi", image]);
+	const refused = [
+		["volume", "rm", NAME],
+		...ownImages().map((image) => ["rmi", image]),
+	].map((args) => run(engine, args).stderr.trim());
 	const volumes = output(engine, ["volume", "ls", "--format", "{{.Name}}"]);
+	// Never forced: a container somebody else started may use the image.
 	if (volumes.split("\n").includes(NAME) || ownImages().length > 0)
-		throw new RunError("the volume or an image is still there");
+		throw new RunError(refused.filter(Boolean).join("\n"));
 	console.log("removed this tool's container, volume and images");
 	return EXIT.ok;
 }

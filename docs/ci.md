@@ -186,6 +186,11 @@ A workflow that `pull_request_target` or `workflow_run` starts never restores
 or saves a cache, so a pull request cannot poison what a privileged run
 restores (`tests/config/untrusted-trigger-cache.test.ts`).
 
+## Run the LSP nightly locally
+
+`node scripts/local-nightly.mjs <server>` runs the rows of `tool-smoke.yml` for
+one server in a container. `docs/local-nightly.md` has the options and the costs.
+
 ## Workflow jobs no pull request runs
 
 A workflow job no pull request can run needs a registered reason in

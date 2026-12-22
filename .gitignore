@@ -117,6 +117,7 @@ migrate-*.js
 !docs/merge-queue-rollout.md
 !docs/ci-bot-pr-checks.md
 !docs/ci.md
+!docs/local-nightly.md
 !docs/sonarcloud-ignores.md
 !docs/pi-lens-monitor.md
 !docs/real-harness.md
