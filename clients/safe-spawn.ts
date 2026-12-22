@@ -51,8 +51,10 @@ import {
 	judgeLinuxGroup,
 	type OwnerTag,
 	ownProcessStartIfKnown,
+	ownerTagForChildren,
 	windowsExe,
 } from "./process-snapshot.js";
+import { untilAborted, withDeadline } from "./deadline-utils.js";
 import { startSpawnUsageSampler } from "./resource-sampler.js";
 import { isToolInstallDisabled } from "./env-utils.js";
 import { DEFAULT_MAX_OUTPUT_BYTES } from "./spawn-output-cap.js";
@@ -2045,6 +2047,12 @@ const EXIT_PIPE_IDLE_MAX_WAIT_MS = 2000;
  */
 const SPAWN_SAMPLER_TEARDOWN_GRACE_MS = 5_000;
 
+// #5703: where the start is not yet known (macOS asks `ps`), a spawn waits for
+// it at most this long and at most a quarter of its own budget. The query is
+// shared and keeps running for the next spawn when a wait gives up.
+const OWNER_TAG_WAIT_MS = 2_000;
+const OWNER_TAG_READ_MS = 5_000;
+
 // ============================================================================
 // ASYNC VERSION (Recommended - Non-blocking)
 // ============================================================================
@@ -2102,7 +2110,7 @@ export async function safeSpawnAsync(
 		options?.deadlineAt !== undefined && Number.isFinite(options.deadlineAt)
 			? options.deadlineAt - Date.now()
 			: Number.POSITIVE_INFINITY;
-	const timeout = Math.max(0, Math.min(configuredTimeout, deadlineRemaining));
+	let timeout = Math.max(0, Math.min(configuredTimeout, deadlineRemaining));
 	// Fall back to the current turn's ambient signal (set from ctx.signal) so an
 	// Esc/abort mid-turn cancels dispatches that didn't thread a signal of their
 	// own — unless the caller opts out (installs, which must run to completion).
@@ -2127,7 +2135,29 @@ export async function safeSpawnAsync(
 	// once per call, before the child exists, and is not inherited from a
 	// possibly stale PI_LENS_OWNER supplied by a parent host.
 	const owner = process.platform === "win32" ? undefined : ownOwnerTag();
-	const ownerTag = owner === undefined ? undefined : formatOwnerTag(owner);
+	let ownerTag = owner === undefined ? undefined : formatOwnerTag(owner);
+	// Only here is there an await before the spawn: Linux reads its start
+	// synchronously, Windows has no tag, and a known start answers above.
+	if (
+		ownerTag === undefined &&
+		process.platform !== "win32" &&
+		process.platform !== "linux" &&
+		!abortSignal?.aborted &&
+		timeout > 0
+	) {
+		const waitStartedAt = Date.now();
+		ownerTag = await withDeadline(
+			untilAborted(
+				ownerTagForChildren({ timeoutMs: OWNER_TAG_READ_MS }),
+				abortSignal,
+			),
+			{
+				ms: Math.min(OWNER_TAG_WAIT_MS, Math.floor(timeout / 4)),
+				onTimeout: "undefined",
+			},
+		);
+		timeout = Math.max(0, timeout - (Date.now() - waitStartedAt));
+	}
 
 	const result = await new Promise<SpawnResult>((resolve) => {
 		// Check for early abort
@@ -2384,6 +2414,14 @@ export async function safeSpawnAsync(
 		if (!admission.admitted) {
 			resolve(trustRefusalResult(command, admission.executable));
 			return;
+		}
+		if (ownerTag === undefined && !isWindows) {
+			recordDegradationOnce({
+				kind: "safe-spawn-owner-tag-unavailable",
+				subject: "owner-tag",
+				reason:
+					"this process's start time was not read in time; the child carries no owner tag",
+			});
 		}
 		const spawnEnv = {
 			...admission.env,
