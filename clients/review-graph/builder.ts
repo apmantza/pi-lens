@@ -3830,20 +3830,15 @@ function localImportToFile(
 	ignoredIds?: ReadonlySet<string>,
 ): string | undefined {
 	const importerDir = path.dirname(filePath);
-	if (source.startsWith("#")) {
-		for (const normalized of resolvePackageImports(cwd, source, importerDir)) {
-			if (ignoredIds?.has(normalized)) continue;
-			return normalized;
-		}
-		return undefined;
-	}
 	if (!source.startsWith(".")) {
 		let resolved = resolveAliasedImport(cwd, source, importerDir);
 		if (!resolved.length) {
 			resolved = resolveProjectReferenceImport(cwd, source, importerDir);
 		}
 		if (!resolved.length) {
-			resolved = resolveWorkspacePackageImport(cwd, source);
+			resolved = source.startsWith("#")
+				? resolvePackageImports(cwd, source, importerDir)
+				: resolveWorkspacePackageImport(cwd, source);
 		}
 		for (const normalized of resolved) {
 			if (ignoredIds?.has(normalized)) continue;

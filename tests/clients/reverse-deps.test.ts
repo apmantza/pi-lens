@@ -623,6 +623,53 @@ describe("reverse dependency index — package.json subpath imports (#6444)", ()
 		}
 	});
 
+	it("resolves a # specifier through tsconfig paths before the imports map in the warm builder", async () => {
+		const env = setupTestEnvironment("pi-lens-reverse-deps-paths-order-");
+		try {
+			createTempFile(
+				env.tmpDir,
+				"tsconfig.json",
+				JSON.stringify({
+					compilerOptions: { paths: { "#a": ["./lib/a"] } },
+				}),
+			);
+			createTempFile(
+				env.tmpDir,
+				"package.json",
+				JSON.stringify({ type: "module", imports: { "#a": "./src/a.js" } }),
+			);
+			const libPath = createTempFile(
+				env.tmpDir,
+				"lib/a.ts",
+				"export const n = 1;\n",
+			);
+			const srcPath = createTempFile(
+				env.tmpDir,
+				"src/a.ts",
+				"export const n = 2;\n",
+			);
+			const importer = createTempFile(
+				env.tmpDir,
+				"src/b.ts",
+				'import { n } from "#a";\nvoid n;\n',
+			);
+
+			const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			const index = buildReverseDependencyIndexFromGraph({
+				cwd: env.tmpDir,
+				graph,
+			});
+
+			expect(getReverseDepsFromIndex(index, libPath)).toEqual([
+				normalizeMapKey(importer),
+			]);
+			expect(getReverseDepsFromIndex(index, srcPath)).toEqual([]);
+		} finally {
+			clearReviewGraphWorkspaceCache();
+			env.cleanup();
+		}
+	});
+
 	it("keeps relative edges when a package imports map self-feeds an alias (#6444)", async () => {
 		const env = setupTestEnvironment("pi-lens-reverse-deps-hostile-");
 		try {

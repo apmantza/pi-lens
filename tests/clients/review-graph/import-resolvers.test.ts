@@ -655,35 +655,6 @@ describe("jsts resolver — package.json subpath imports (#6444)", () => {
 		expect(resolvePackageImports(root, "react", root)).toEqual([]);
 	});
 
-	it("decodes percent-encoded targets before segment checks and refuses invalid encodings or traversal", () => {
-		write(
-			"package.json",
-			JSON.stringify({
-				imports: {
-					"#space": "./src/my%20file.ts",
-					"#traversal": "./src/%2e%2e/outside.ts",
-					"#bad": "./src/a%ZZ.ts",
-					"#bad-utf8": "./src/a%FF.ts",
-					"#bad-array": ["./src/a%ZZ.ts", "./src/a.ts"],
-				},
-			}),
-		);
-		write("src/my file.ts");
-		write("src/%2e%2e/outside.ts");
-		write("outside.ts");
-		write("src/a.ts");
-		write("src/a%ZZ.ts");
-		write("src/a\uFFFD.ts");
-		write("b.ts");
-
-		expect(resolveRel("jsts", "b.ts", "#space")).toEqual(["src/my file.ts"]);
-		expect(resolveRel("jsts", "b.ts", "#traversal")).toEqual([]);
-		expect(() => resolveRel("jsts", "b.ts", "#bad")).not.toThrow();
-		expect(resolveRel("jsts", "b.ts", "#bad")).toEqual([]);
-		expect(resolveRel("jsts", "b.ts", "#bad-utf8")).toEqual([]);
-		expect(resolveRel("jsts", "b.ts", "#bad-array")).toEqual(["src/a.ts"]);
-	});
-
 	it("skips null array entries, continues past invalid array entries, and stops on empty arrays", () => {
 		write(
 			"package.json",
@@ -780,144 +751,534 @@ describe("jsts resolver — package.json subpath imports (#6444)", () => {
 	});
 });
 
-describe("jsts resolver — package.json imports oracle (#6444)", () => {
-	const rows = [
+describe("jsts resolver — package.json imports measured table (#6444)", () => {
+	interface PackageImportRow {
+		name: string;
+		spec: string;
+		imports?: Record<string, unknown>;
+		workspaces?: boolean;
+		core?: Record<string, unknown>;
+		tsconfig?: Record<string, unknown>;
+		files: string[];
+		expected: string[];
+		oracle?: string;
+	}
+
+	// Expected values are the tsc 7.1.2 measurement except where the row
+	// names Node (the `array-null-first` conflict and the literal output path)
+	// or an accepted residual. Mode-divergent rows name the tsc mode they match.
+	const measuredRows: PackageImportRow[] = [
 		{
-			name: "bare-package target",
-			packageJson: {
-				type: "module",
-				imports: { "#dep": { node: "some-lib", default: "./src/local.ts" } },
-			},
-			files: ["src/local.ts"],
-			spec: "#dep",
-			expected: [] as string[],
-		},
-		{
-			name: "workspace alias",
-			packageJson: {
-				workspaces: ["packages/*"],
-				imports: { "#dep": "@scope/b" },
-			},
-			files: ["packages/b/package.json", "packages/b/src/index.ts"],
-			fileContents: {
-				"packages/b/package.json": JSON.stringify({
-					name: "@scope/b",
-					main: "src/index.ts",
-				}),
-			},
-			spec: "#dep",
-			expected: ["packages/b/src/index.ts"],
-		},
-		{
-			name: "#/ map",
-			packageJson: { imports: { "#/*": "./src/*" } },
-			files: ["src/a.ts"],
-			spec: "#/a.ts",
-			expected: ["src/a.ts"],
-		},
-		{
-			name: "types condition",
-			packageJson: {
-				imports: {
-					"#t": {
-						types: "./src/types.ts",
-						import: "./src/esm.ts",
-						default: "./src/def.ts",
-					},
-				},
-			},
-			files: ["src/types.ts", "src/esm.ts", "src/def.ts"],
-			spec: "#t",
-			expected: ["src/types.ts"],
-		},
-		{
-			name: "customConditions",
-			packageJson: {
-				imports: {
-					"#c": {
-						"my-condition": "./src/custom.ts",
-						default: "./src/def.ts",
-					},
-				},
-			},
-			tsconfig: { compilerOptions: { customConditions: ["my-condition"] } },
-			files: ["src/custom.ts", "src/def.ts"],
-			spec: "#c",
-			expected: ["src/custom.ts"],
-		},
-		{
-			name: "outDir->rootDir",
-			packageJson: { imports: { "#out": "./dist/a.js" } },
-			tsconfig: {
-				compilerOptions: { rootDir: "src", outDir: "dist" },
-			},
-			files: ["src/a.ts"],
-			spec: "#out",
-			expected: ["src/a.ts"],
-		},
-		{
-			name: "self-feeding alias",
-			packageJson: { imports: { "#*": "#src/*" } },
-			files: ["src/a.ts"],
+			name: "exact",
 			spec: "#a",
-			expected: [] as string[],
-		},
-		{
-			name: "null entry",
-			packageJson: { imports: { "#n": [null, "./src/a.ts"] } },
+			imports: { "#a": "./src/a.js" },
 			files: ["src/a.ts"],
-			spec: "#n",
 			expected: ["src/a.ts"],
 		},
 		{
-			name: "empty array",
-			packageJson: {
-				imports: { "#e": { import: [], default: "./src/default.ts" } },
-			},
-			files: ["src/default.ts"],
-			spec: "#e",
-			expected: [] as string[],
+			name: "pattern",
+			spec: "#l/a",
+			imports: { "#l/*": "./src/*.js" },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
 		},
 		{
-			name: "invalid ../ target",
-			packageJson: {
-				imports: {
-					"#bad": {
-						import: "./../outside.ts",
-						default: "./src/default.ts",
-					},
-				},
-			},
-			files: ["src/default.ts", "outside.ts"],
-			spec: "#bad",
-			expected: [] as string[],
+			name: "pattern-ext-in-spec",
+			spec: "#l/a.js",
+			imports: { "#l/*": "./src/*" },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
 		},
 		{
-			name: "percent-encoded target",
-			packageJson: { imports: { "#p": "./src/my%20file.ts" } },
-			files: ["src/my file.ts"],
-			spec: "#p",
-			expected: ["src/my file.ts"],
+			name: "hash-slash",
+			spec: "#/a",
+			imports: { "#/*": "./src/*.js" },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "no-key",
+			spec: "#zz",
+			imports: { "#a": "./src/a.js" },
+			files: ["src/a.ts"],
+			expected: [],
+		},
+		{
+			name: "paths-nomap",
+			spec: "#p/a",
+			tsconfig: { paths: { "#p/*": ["./lib/*"] } },
+			files: ["lib/a.ts"],
+			expected: ["lib/a.ts"],
+			oracle: "tsc 7.1.2 bundler/CJS",
+		},
+		{
+			name: "paths-map-nokey",
+			spec: "#p/a",
+			imports: { "#a": "./src/a.js" },
+			tsconfig: { paths: { "#p/*": ["./lib/*"] } },
+			files: ["lib/a.ts", "src/a.ts"],
+			expected: ["lib/a.ts"],
+			oracle: "tsc 7.1.2 bundler/CJS",
+		},
+		{
+			name: "paths-vs-map-samekey",
+			spec: "#a",
+			imports: { "#a": "./src/a.js" },
+			tsconfig: { paths: { "#a": ["./lib/a"] } },
+			files: ["lib/a.ts", "src/a.ts"],
+			expected: ["lib/a.ts"],
+			oracle: "tsc 7.1.2 bundler/CJS",
+		},
+		{
+			name: "paths-target-missing",
+			spec: "#a",
+			imports: { "#a": "./src/a.js" },
+			tsconfig: { paths: { "#a": ["./lib/none"] } },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "paths-catchall-with-map",
+			spec: "#a",
+			imports: { "#a": "./src/a.js" },
+			tsconfig: { paths: { "*": ["./vendor/*", "./*"] } },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "paths-nomap-js",
+			spec: "#p/a.js",
+			tsconfig: { paths: { "#p/*": ["./lib/*"] } },
+			files: ["lib/a.ts"],
+			expected: ["lib/a.ts"],
+		},
+		{
+			name: "paths-vs-map-samekey-js",
+			spec: "#a",
+			imports: { "#a": "./src/a.js" },
+			tsconfig: { paths: { "#a": ["./lib/a.js"] } },
+			files: ["lib/a.ts", "src/a.ts"],
+			expected: ["lib/a.ts"],
+		},
+		{
+			name: "paths-nuxt-like",
+			spec: "#imports",
+			tsconfig: { paths: { "#imports": ["./.nuxt/imports.d.ts"] } },
+			files: [".nuxt/imports.d.ts"],
+			expected: [".nuxt/imports.d.ts"],
+		},
+		{
+			name: "alias",
+			spec: "#a",
+			imports: { "#a": "#b", "#b": "./src/b.js" },
+			files: ["src/b.ts"],
+			expected: ["src/b.ts"],
+		},
+		{
+			name: "alias-to-paths",
+			spec: "#a",
+			imports: { "#a": "#b" },
+			tsconfig: { paths: { "#b": ["./lib/b"] } },
+			files: ["lib/b.ts"],
+			expected: ["lib/b.ts"],
+			oracle: "tsc 7.1.2 bundler/CJS",
+		},
+		{
+			name: "null",
+			spec: "#a",
+			imports: { "#a": null },
+			files: ["src/a.ts"],
+			expected: [],
+		},
+		{
+			name: "null-exclusion",
+			spec: "#s/int/a",
+			imports: { "#s/*": "./src/*.js", "#s/int/*": null },
+			files: ["src/int/a.ts"],
+			expected: [],
+		},
+		{
+			name: "array-null-first",
+			spec: "#a",
+			imports: { "#a": [null, "./src/a.js"] },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+			oracle: "Node (kept conflict: tsc resolves nothing)",
+		},
+		{
+			name: "array-first-missing",
+			spec: "#a",
+			imports: { "#a": ["./src/none.js", "./src/a.js"] },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "array-invalid-first",
+			spec: "#a",
+			imports: { "#a": ["../x.js", "./src/a.js"] },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "cond-types-first",
+			spec: "#a",
+			imports: { "#a": { types: "./types/a.d.ts", default: "./src/a.js" } },
+			files: ["types/a.d.ts", "src/a.ts"],
+			expected: ["types/a.d.ts"],
+		},
+		{
+			name: "cond-types-missing",
+			spec: "#a",
+			imports: { "#a": { types: "./types/none.d.ts", default: "./src/a.js" } },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "cond-require-first",
+			spec: "#a",
+			imports: { "#a": { require: "./src/c.js", import: "./src/e.js" } },
+			files: ["src/c.ts", "src/e.ts"],
+			expected: ["src/c.ts"],
+			oracle: "tsc 7.1.2 nodenext CJS",
+		},
+		{
+			name: "cond-import-first",
+			spec: "#a",
+			imports: { "#a": { import: "./src/e.js", require: "./src/c.js" } },
+			files: ["src/c.ts", "src/e.ts"],
+			expected: ["src/e.ts"],
+			oracle: "tsc 7.1.2 bundler/ESM",
+		},
+		{
+			name: "cond-custom",
+			spec: "#a",
+			imports: { "#a": { dev: "./src/d.js", default: "./src/a.js" } },
+			tsconfig: { customConditions: ["dev"] },
+			files: ["src/d.ts", "src/a.ts"],
+			expected: ["src/d.ts"],
+		},
+		{
+			name: "cond-nomatch",
+			spec: "#a",
+			imports: { "#a": { browser: "./src/a.js" } },
+			files: ["src/a.ts"],
+			expected: [],
+		},
+		{
+			name: "cond-node",
+			spec: "#a",
+			imports: { "#a": { node: "./src/n.js", default: "./src/a.js" } },
+			files: ["src/n.ts", "src/a.ts"],
+			expected: ["src/n.ts"],
+			oracle: "tsc 7.1.2 nodenext ESM/CJS",
+		},
+		{
+			name: "cond-bare-then-default",
+			spec: "#a",
+			imports: { "#a": { import: "dep", default: "./src/a.js" } },
+			files: ["src/a.ts", "node_modules/dep/index.js"],
+			expected: ["src/a.ts"],
+			oracle: "tsc 7.1.2 nodenext ESM/CJS",
+		},
+		{
+			name: "ts-target",
+			spec: "#a",
+			imports: { "#a": "./src/a.ts" },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "extensionless",
+			spec: "#a",
+			imports: { "#a": "./src/a" },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+			oracle: "accepted residual: extensionless target",
+		},
+		{
+			name: "dir-target",
+			spec: "#a",
+			imports: { "#a": "./src/d" },
+			files: ["src/d/index.ts"],
+			expected: ["src/d/index.ts"],
+			oracle: "accepted residual: directory target",
+		},
+		{
+			name: "js-target-js-only",
+			spec: "#a",
+			imports: { "#a": "./src/a.js" },
+			files: ["src/a.js"],
+			expected: ["src/a.js"],
+		},
+		{
+			name: "js-target-tsx",
+			spec: "#a",
+			imports: { "#a": "./src/a.js" },
+			files: ["src/a.tsx"],
+			expected: ["src/a.tsx"],
+		},
+		{
+			name: "js-target-only-mts",
+			spec: "#a",
+			imports: { "#a": "./src/a.js" },
+			files: ["src/a.mts"],
+			expected: ["src/a.mts"],
+			oracle: "accepted residual: .mts target",
+		},
+		{
+			name: "out-source-only",
+			spec: "#a",
+			imports: { "#a": "./dist/a.js" },
+			tsconfig: { rootDir: "src", outDir: "dist" },
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "out-output-only",
+			spec: "#a",
+			imports: { "#a": "./dist/a.js" },
+			tsconfig: { rootDir: "src", outDir: "dist" },
+			files: ["dist/a.js", "dist/a.d.ts"],
+			expected: ["dist/a.js"],
+			oracle: "Node (literal output path; tsc names dist/a.d.ts)",
+		},
+		{
+			name: "out-output-js-only",
+			spec: "#a",
+			imports: { "#a": "./dist/a.js" },
+			tsconfig: { rootDir: "src", outDir: "dist" },
+			files: ["dist/a.js"],
+			expected: ["dist/a.js"],
+		},
+		{
+			name: "out-both",
+			spec: "#a",
+			imports: { "#a": "./dist/a.js" },
+			tsconfig: { rootDir: "src", outDir: "dist" },
+			files: ["src/a.ts", "dist/a.js", "dist/a.d.ts"],
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "out-no-rootDir",
+			spec: "#a",
+			imports: { "#a": "./dist/a.js" },
+			tsconfig: { outDir: "dist" },
+			files: ["src/a.ts"],
+			expected: [],
+		},
+		{
+			name: "out-declarationDir",
+			spec: "#a",
+			imports: { "#a": { types: "./typ/a.d.ts", default: "./dist/a.js" } },
+			tsconfig: {
+				rootDir: "src",
+				outDir: "dist",
+				declarationDir: "typ",
+				declaration: true,
+			},
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "pct-space",
+			spec: "#a",
+			imports: { "#a": "./src/my%20f.js" },
+			files: ["src/my f.ts"],
+			expected: [],
+		},
+		{
+			name: "pct-space-literal",
+			spec: "#a",
+			imports: { "#a": "./src/my%20f.js" },
+			files: ["src/my%20f.ts"],
+			expected: ["src/my%20f.ts"],
+		},
+		{
+			name: "pct-slash",
+			spec: "#a",
+			imports: { "#a": "./src%2Fa.js" },
+			files: ["src/a.ts"],
+			expected: [],
+		},
+		{
+			name: "pct-backslash",
+			spec: "#a",
+			imports: { "#a": "./src%5Ca.js" },
+			files: ["src/a.ts"],
+			expected: [],
+		},
+		{
+			name: "pct-in-spec",
+			spec: "#l/my%20f",
+			imports: { "#l/*": "./src/*.js" },
+			files: ["src/my f.ts"],
+			expected: [],
+		},
+		{
+			name: "pct-in-spec-slash",
+			spec: "#l/d%2Fa",
+			imports: { "#l/*": "./src/*.js" },
+			files: ["src/d/a.ts"],
+			expected: [],
+		},
+		{
+			name: "escape",
+			spec: "#a",
+			imports: { "#a": "../outside.js" },
+			files: ["src/a.ts"],
+			expected: [],
+		},
+		{
+			name: "node_modules-target",
+			spec: "#a",
+			imports: { "#a": "./node_modules/dep/index.js" },
+			files: ["node_modules/dep/index.js"],
+			expected: [],
+		},
+		{
+			name: "ws-bare",
+			spec: "#c",
+			imports: { "#c": "@s/core" },
+			workspaces: true,
+			core: { main: "index.js" },
+			files: ["packages/core/index.ts"],
+			expected: ["packages/core/index.ts"],
+		},
+		{
+			name: "ws-bare-sub",
+			spec: "#c",
+			imports: { "#c": "@s/core/util" },
+			workspaces: true,
+			core: {},
+			files: ["packages/core/util.ts"],
+			expected: ["packages/core/util.ts"],
+			oracle: "tsc 7.1.2 bundler/CJS",
+		},
+		{
+			name: "ws-pattern-sub",
+			spec: "#c/util",
+			imports: { "#c/*": "@s/core/*" },
+			workspaces: true,
+			core: {},
+			files: ["packages/core/util.ts"],
+			expected: ["packages/core/util.ts"],
+			oracle: "tsc 7.1.2 bundler/CJS",
+		},
+		{
+			name: "ws-exports-sub",
+			spec: "#c",
+			imports: { "#c": "@s/core/util" },
+			workspaces: true,
+			core: { exports: { "./util": "./src/u.js" } },
+			files: ["packages/core/src/u.ts"],
+			expected: [],
+			oracle: "accepted residual: workspace exports subpath",
+		},
+		{
+			name: "ws-exports-sub-decoy",
+			spec: "#c",
+			imports: { "#c": "@s/core/util" },
+			workspaces: true,
+			core: { exports: { "./util": "./src/u.js" } },
+			files: ["packages/core/src/u.ts", "packages/core/util.ts"],
+			expected: ["packages/core/util.ts"],
+			oracle: "accepted residual: workspace exports subpath",
+		},
+		{
+			name: "ws-exports-unexported",
+			spec: "#c",
+			imports: { "#c": "@s/core/util" },
+			workspaces: true,
+			core: { exports: { ".": "./index.js" } },
+			files: ["packages/core/index.ts", "packages/core/util.ts"],
+			expected: ["packages/core/util.ts"],
+			oracle: "accepted residual: workspace exports subpath",
+		},
+		{
+			name: "ws-exports-root",
+			spec: "#c",
+			imports: { "#c": "@s/core" },
+			workspaces: true,
+			core: {
+				exports: { ".": { import: "./src/m.js", default: "./src/m.js" } },
+			},
+			files: ["packages/core/src/m.ts", "packages/core/index.ts"],
+			expected: ["packages/core/src/m.ts"],
+		},
+		{
+			name: "ws-exports-types",
+			spec: "#c",
+			imports: { "#c": "@s/core" },
+			workspaces: true,
+			core: {
+				exports: { ".": { types: "./src/m.ts", default: "./dist/m.js" } },
+			},
+			files: ["packages/core/src/m.ts", "packages/core/index.ts"],
+			expected: ["packages/core/index.ts"],
+			oracle: "accepted residual: workspace exports subpath",
+		},
+		{
+			name: "ws-array-external-first",
+			spec: "#c",
+			imports: { "#c": ["ext-pkg", "./src/a.js"] },
+			workspaces: true,
+			core: {},
+			files: ["src/a.ts"],
+			expected: ["src/a.ts"],
+		},
+		{
+			name: "direct-exports-sub-decoy",
+			spec: "@s/core/util",
+			imports: {},
+			workspaces: true,
+			core: { exports: { "./util": "./src/u.js" } },
+			files: ["packages/core/src/u.ts", "packages/core/util.ts"],
+			expected: ["packages/core/util.ts"],
+			oracle: "accepted residual: workspace exports subpath",
+		},
+		{
+			name: "direct-exports-types",
+			spec: "@s/core",
+			imports: {},
+			workspaces: true,
+			core: {
+				exports: { ".": { types: "./src/m.ts", default: "./dist/m.js" } },
+			},
+			files: ["packages/core/src/m.ts", "packages/core/index.ts"],
+			expected: ["packages/core/index.ts"],
+			oracle: "accepted residual: workspace exports subpath",
 		},
 	];
+	const rows = measuredRows.map((row) => ({
+		...row,
+		oracle: row.oracle ?? "tsc 7.1.2",
+	}));
 
 	beforeEach(() => clearModuleGraphCache());
 	afterEach(() => clearModuleGraphCache());
 
-	it.each(rows)("resolves $name as measured by tsc/Node", (row) => {
-		write("package.json", JSON.stringify(row.packageJson));
-		if ("tsconfig" in row && row.tsconfig) {
-			write("tsconfig.json", JSON.stringify(row.tsconfig));
+	it.each(rows)("resolves $name from $oracle", (row) => {
+		write(
+			"package.json",
+			JSON.stringify({
+				name: "fx",
+				type: "module",
+				...(row.imports === undefined ? {} : { imports: row.imports }),
+				...(row.workspaces ? { workspaces: ["packages/*"] } : {}),
+			}),
+		);
+		if (row.tsconfig) {
+			write("tsconfig.json", JSON.stringify({ compilerOptions: row.tsconfig }));
 		}
-		const fileContents =
-			"fileContents" in row
-				? (row.fileContents as Record<string, string>)
-				: undefined;
-		for (const rel of row.files) {
-			write(rel, fileContents?.[rel] ?? "export const value = 1;\n");
+		if (row.core) {
+			write(
+				"packages/core/package.json",
+				JSON.stringify({ name: "@s/core", type: "module", ...row.core }),
+			);
 		}
-		write("src/b.ts");
+		for (const rel of row.files) write(rel);
+		write("src/main.ts");
 
-		expect(resolveRel("jsts", "src/b.ts", row.spec)).toEqual(row.expected);
+		expect(resolveRel("jsts", "src/main.ts", row.spec)).toEqual(row.expected);
 	});
 });
