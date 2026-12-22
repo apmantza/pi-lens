@@ -6810,31 +6810,61 @@ function initializedSent(rows) {
 }
 
 /**
- * Whether the re-send's observation window closed: a later driver request or
- * notification (sent only after the window's wait) is on the wire. Server log
- * rows after the re-send do not close it, and neither does the re-send being
- * the last row.
+ * Whether the re-send's observation window closed: the server answered the
+ * re-send step's own pull, published for the probed document, or the driver
+ * sent a later document notification for it (after the wait). Any request,
+ * the step's own pull included, stays open: a request never proves the wait
+ * ended. Notifications for another document and server log rows that are not
+ * a publish stay open too.
  */
 function resendWindowClosed(rows, ctx) {
 	const at = rows.findIndex(
 		(r) =>
 			clientSend(r) &&
 			r.method === "textDocument/didChange" &&
-			r.version === ctx.resendVersion,
+			r.version === ctx.resendVersion &&
+			(ctx.uri === undefined || r.uri === ctx.uri),
 	);
 	if (at < 0) return false;
-	return rows.some(
+	const pull = rows.findIndex(
 		(r, i) =>
 			i > at &&
 			clientSend(r) &&
-			(r.kind === "request" || r.kind === "notification"),
+			r.kind === "request" &&
+			r.method === "textDocument/diagnostic" &&
+			r.uri === ctx.uri,
 	);
+	if (pull >= 0 && responseTo(rows, rows[pull].id, pull) !== undefined)
+		return true;
+	return rows.some((r, i) => {
+		if (i <= at) return false;
+		if (
+			r.dir === "recv" &&
+			r.kind === "notification" &&
+			r.method === "textDocument/publishDiagnostics" &&
+			r.uri === ctx.uri
+		)
+			return true;
+		return (
+			clientSend(r) &&
+			r.kind === "notification" &&
+			r.uri === ctx.uri &&
+			(r.method === "textDocument/didSave" ||
+				r.method === "textDocument/didClose" ||
+				r.method === "textDocument/didChange")
+		);
+	});
 }
 
 /** Whether every request of `method` in the log got a server response. */
 function requestsAnswered(rows, method) {
+	const cancelled = cancelledRequestIds(rows);
 	const requests = [...rows.entries()].filter(
-		([, r]) => clientSend(r) && r.kind === "request" && r.method === method,
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			!cancelled.has(r.id) &&
+			r.method === method,
 	);
 	return (
 		requests.length > 0 &&
@@ -6984,15 +7014,17 @@ export const CRASH_WINDOWS = {
 		) &&
 			initializeAnswered(rows)) ||
 		documentClosed(rows, ctx.uri),
-	"location-result-shapes": (rows, ctx) =>
-		initializeAnswered(rows) ||
+	"location-result-shapes": (rows, ctx, result) =>
+		(capabilityNa(result, "server advertised no location method") &&
+			initializeAnswered(rows)) ||
 		documentClosed(rows, ctx.uri) ||
 		requestsAnswered(rows, "textDocument/definition") ||
 		requestsAnswered(rows, "textDocument/declaration") ||
 		requestsAnswered(rows, "textDocument/typeDefinition") ||
 		requestsAnswered(rows, "textDocument/implementation"),
-	"null-is-no-result": (rows, ctx) =>
-		initializeAnswered(rows) ||
+	"null-is-no-result": (rows, ctx, result) =>
+		(capabilityNa(result, "server advertised no null-result method") &&
+			initializeAnswered(rows)) ||
 		documentClosed(rows, ctx.uri) ||
 		requestsAnswered(rows, "textDocument/references") ||
 		requestsAnswered(rows, "textDocument/hover") ||
@@ -7000,7 +7032,8 @@ export const CRASH_WINDOWS = {
 	"document-symbol-shapes": (rows, ctx, result) =>
 		(capabilityNa(result, "server declared no documentSymbolProvider") &&
 			initializeAnswered(rows)) ||
-		documentClosed(rows, ctx.uri),
+		documentClosed(rows, ctx.uri) ||
+		requestsAnswered(rows, "textDocument/documentSymbol"),
 	"workspace-symbol-shapes": (rows, ctx, result) =>
 		(capabilityNa(result, "server declared no workspaceSymbolProvider") &&
 			initializeAnswered(rows)) ||
@@ -7521,7 +7554,9 @@ function sameServer(last, server) {
  * night's matrix lacks the server. Every other cell reads `reproduced: null`
  * with `nights: 1`: no comparable previous matrix (absent, or another
  * schema), another server version (`serverChanged`), or a non-measurement
- * (inconclusive, unavailable, pending). Returns the matrix-level status.
+ * (inconclusive, unavailable, pending). A crash-voided cell keeps the last
+ * measured verdict and count in `lastMeasured`, so any number of crash nights
+ * neither add to nor reset the earlier count. Returns the matrix-level status.
  *
  * @param {Record<string, { rows: Record<string, { cell: string }> }>} servers
  * @param {{ schema?: number, servers?: Record<string, any> } | undefined} previous
@@ -7541,16 +7576,20 @@ export function carryNights(servers, previous) {
 					status === "compared" && last && sameServer(last, server)
 						? last.rows?.[rule]
 						: undefined;
+				const carried = MEASURED_CELLS.has(previousRow?.cell)
+					? previousRow
+					: previousRow?.lastMeasured;
 				// A crash voided this cell: the night neither adds to nor
 				// resets the earlier count (no verdict was kept tonight).
 				if (
 					status === "compared" &&
 					server.status === "crash" &&
 					row.cell === "inconclusive" &&
-					Number.isInteger(previousRow?.nights)
+					Number.isInteger(carried?.nights)
 				) {
 					row.reproduced = null;
-					row.nights = previousRow.nights;
+					row.nights = carried.nights;
+					row.lastMeasured = { cell: carried.cell, nights: carried.nights };
 					continue;
 				}
 				row.reproduced = null;
@@ -7567,10 +7606,15 @@ export function carryNights(servers, previous) {
 				continue;
 			}
 			const before = last?.rows?.[rule];
-			const same = before?.cell === row.cell;
+			const beforeMeasured = MEASURED_CELLS.has(before?.cell)
+				? before
+				: before?.lastMeasured;
+			const same = beforeMeasured?.cell === row.cell;
 			row.reproduced = same;
 			row.nights =
-				same && Number.isInteger(before.nights) ? before.nights + 1 : 1;
+				same && Number.isInteger(beforeMeasured?.nights)
+					? beforeMeasured.nights + 1
+					: 1;
 		}
 	}
 	return status;

@@ -681,6 +681,8 @@ export interface RuleRow {
 	reproduced?: boolean | null;
 	/** Consecutive nights this cell has read the same. */
 	nights?: number;
+	/** The measured verdict a crash-voided cell carries across nights. */
+	lastMeasured?: { cell: Cell; nights: number };
 	/** Last night's server name and version, when they differ from tonight's. */
 	serverChanged?: { from: string; to: string };
 }

@@ -15,7 +15,10 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
-import { carryNights } from "../../scripts/lib/lsp-conformance.mjs";
+import {
+	carryNights,
+	MATRIX_SCHEMA,
+} from "../../scripts/lib/lsp-conformance.mjs";
 import { requireBuiltDist } from "../support/require-built-dist.js";
 
 const repoRoot = path.resolve(
@@ -295,6 +298,162 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 			reproduced: null,
 		});
 	});
+
+	it("keeps a crash on the resend step's own pull inconclusive and adds no night", () => {
+		const dirs = workspace();
+		const server = path.join(
+			repoRoot,
+			"tests",
+			"fixtures",
+			"lsp-conformance-pull-resend-crash-server.mjs",
+		);
+		if (process.platform === "win32") {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp.cmd"),
+				`@echo off\r\n"${process.execPath}" "${server}" %*\r\n`,
+			);
+		} else {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp"),
+				`#!/bin/sh\nexec "${process.execPath}" "${server}"\n`,
+				{ mode: 0o755 },
+			);
+		}
+		const result = runDriver(dirs, [
+			"ocaml",
+			"--out-dir",
+			dirs.out,
+			"--budget-seconds",
+			"60",
+			"--per-server-seconds",
+			"45",
+			"--wait-ms",
+			"500",
+			"--drain-ms",
+			"500",
+		]);
+		expect(result.error).toBeUndefined();
+		const matrix = JSON.parse(
+			fs.readFileSync(
+				path.join(dirs.out, "lsp-conformance-matrix.json"),
+				"utf8",
+			),
+		);
+		const crashed = matrix.servers.ocaml;
+		expect(crashed.status).toBe("crash");
+		expect(crashed.detail).toBe("probe rejected");
+		const row = crashed.rows.RESEND_IDENTICAL_ANSWERED;
+		expect(row).toMatchObject({
+			cell: "inconclusive",
+			nights: 1,
+			reproduced: null,
+		});
+		expect(crashed.rows.INITIALIZE_RAW.cell).toBe("yes");
+		const flag = matrix.flags.find(
+			(entry: { flag: string }) => entry.flag === "resendRecheck",
+		);
+		expect(flag.rules.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			conforms: [],
+			contradicts: [],
+			policyUnmet: [],
+			notExercised: ["ocaml"],
+		});
+		const second = structuredClone(crashed);
+		carryNights({ ocaml: second }, matrix);
+		expect(second.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			cell: "inconclusive",
+			nights: 1,
+			reproduced: null,
+		});
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"stamps the launched package version and keeps the count on a crash night",
+		() => {
+			const dirs = workspace();
+			const pkg = path.join(dirs.root, "node_modules", "fake-pull-ls");
+			fs.mkdirSync(pkg, { recursive: true });
+			fs.writeFileSync(
+				path.join(pkg, "package.json"),
+				JSON.stringify({ name: "fake-pull-ls", version: "9.9.9" }),
+			);
+			const script = path.join(pkg, "server.mjs");
+			fs.writeFileSync(
+				script,
+				`#!/usr/bin/env node\n${fs.readFileSync(
+					path.join(
+						repoRoot,
+						"tests",
+						"fixtures",
+						"lsp-conformance-pull-resend-crash-server.mjs",
+					),
+					"utf8",
+				)}`,
+				{ mode: 0o755 },
+			);
+			fs.symlinkSync(script, path.join(dirs.bin, "ocamllsp"));
+			const previousDir = path.join(dirs.root, "previous");
+			fs.mkdirSync(previousDir, { recursive: true });
+			fs.writeFileSync(
+				path.join(previousDir, "lsp-conformance-matrix.json"),
+				JSON.stringify({
+					schema: MATRIX_SCHEMA,
+					servers: {
+						ocaml: {
+							status: "measured",
+							serverInfo: { name: "pull-resend-crash" },
+							serverVersion: {
+								source: "package",
+								package: "fake-pull-ls",
+								version: "9.9.9",
+							},
+							rows: {
+								RESEND_IDENTICAL_ANSWERED: {
+									probe: "resend-identical",
+									cell: "yes",
+									nights: 2,
+								},
+							},
+						},
+					},
+				}),
+			);
+			const result = runDriver(dirs, [
+				"ocaml",
+				"--out-dir",
+				dirs.out,
+				"--previous",
+				previousDir,
+				"--budget-seconds",
+				"60",
+				"--per-server-seconds",
+				"45",
+				"--wait-ms",
+				"500",
+				"--drain-ms",
+				"500",
+			]);
+			expect(result.error).toBeUndefined();
+			const matrix = JSON.parse(
+				fs.readFileSync(
+					path.join(dirs.out, "lsp-conformance-matrix.json"),
+					"utf8",
+				),
+			);
+			const crashed = matrix.servers.ocaml;
+			expect(crashed.status).toBe("crash");
+			expect(crashed.serverVersion).toEqual({
+				source: "package",
+				package: "fake-pull-ls",
+				version: "9.9.9",
+			});
+			expect(crashed.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+				cell: "inconclusive",
+				reproduced: null,
+				nights: 2,
+			});
+		},
+	);
 
 	// Recurrence (#6247): the driver must stamp what it launched; a lost
 	// client seam or spread leaves every unversioned server "unversioned".

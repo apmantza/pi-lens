@@ -1086,6 +1086,11 @@ async function probeFixture(fx, entry, bound) {
 			});
 			const init = entry.rows.INITIALIZE_RAW;
 			entry.serverInfo = init?.raw?.serverInfo ?? undefined;
+			if (!entry.serverInfo?.version)
+				entry.serverVersion = readLaunchedVersion(
+					client?.getLaunchCommand?.(),
+					installer,
+				);
 			entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
 			entry.wireCounts = wireSummaryFor(client.connection).methods;
 			entry.wire = `${entry.serverId}.jsonl`;
