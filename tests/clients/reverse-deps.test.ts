@@ -514,3 +514,36 @@ describe("reverse dependency index", () => {
 		});
 	});
 });
+
+describe("reverse dependency index — package.json subpath imports (#6444)", () => {
+	afterEach(() => cleanupTestEnvironmentsDrained("pi-lens-reverse-deps-"));
+
+	it("lists a dependent that imports the changed file through a package.json subpath import", async () => {
+		const env = setupTestEnvironment("pi-lens-reverse-deps-package-imports-");
+		try {
+			createTempFile(
+				env.tmpDir,
+				"package.json",
+				JSON.stringify({ type: "module", imports: { "#*": "./*" } }),
+			);
+			const aPath = createTempFile(env.tmpDir, "a.ts", "export const n = 1;\n");
+			const bPath = createTempFile(
+				env.tmpDir,
+				"b.ts",
+				'import { n } from "#a.ts";\nvoid n;\n',
+			);
+
+			const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			const index = buildReverseDependencyIndexFromGraph({
+				cwd: env.tmpDir,
+				graph,
+			});
+
+			expect(getReverseDepsFromIndex(index, aPath)).toEqual([
+				normalizeMapKey(bPath),
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+});

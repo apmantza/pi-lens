@@ -336,3 +336,143 @@ describe("unsupported languages stay unresolved", () => {
 		expect(resolveRel("elixir", "a.rs", "Foo.Bar")).toEqual([]);
 	});
 });
+
+describe("jsts resolver — package.json subpath imports (#6444)", () => {
+	it("resolves the reported #* subpath import through the package imports map", () => {
+		write(
+			"package.json",
+			JSON.stringify({ type: "module", imports: { "#*": "./*" } }),
+		);
+		write("a.ts", "export const n = 1;\n");
+		write("b.ts", 'import { n } from "#a.ts";\n');
+
+		expect(resolveRel("jsts", "b.ts", "#a.ts")).toEqual(["a.ts"]);
+	});
+
+	it("roots a package import at the package scope, not the importing file's directory", () => {
+		write("src/package.json", JSON.stringify({ imports: { "#*": "./lib/*" } }));
+		write("src/lib/a.ts");
+		write("src/nested/b.ts", 'import { a } from "#a";\n');
+
+		expect(resolveRel("jsts", "src/nested/b.ts", "#a")).toEqual([
+			"src/lib/a.ts",
+		]);
+	});
+
+	it("applies subpath patterns with a source-twin extension probe", () => {
+		write(
+			"package.json",
+			JSON.stringify({ imports: { "#lib/*": "./dist/*.js" } }),
+		);
+		write("dist/util.js", "exports.x = 1;\n");
+		write("dist/util.ts", "export const x = 1;\n");
+
+		expect(resolveRel("jsts", "b.ts", "#lib/util")).toEqual(["dist/util.ts"]);
+	});
+
+	it("selects active conditions, skips an inactive one, and falls back to default", () => {
+		write(
+			"package.json",
+			JSON.stringify({
+				imports: {
+					"#cond": {
+						browser: "./browser.ts",
+						import: "./esm.ts",
+						default: "./fallback.ts",
+					},
+					"#fallback": {
+						browser: "./browser.ts",
+						default: "./default.ts",
+					},
+					"#cjs": {
+						require: "./cjs.cts",
+					},
+				},
+			}),
+		);
+		write("browser.ts");
+		write("esm.ts");
+		write("fallback.ts");
+		write("default.ts");
+		write("cjs.cts");
+
+		expect(resolveRel("jsts", "b.ts", "#cond")).toEqual(["esm.ts"]);
+		expect(resolveRel("jsts", "b.ts", "#fallback")).toEqual(["default.ts"]);
+		expect(resolveRel("jsts", "b.ts", "#cjs")).toEqual(["cjs.cts"]);
+	});
+
+	it("takes an exact mapping before a pattern, the longest pattern, and array fallback", () => {
+		write(
+			"package.json",
+			JSON.stringify({
+				imports: {
+					"#util": "./special.ts",
+					"#*": "./*.ts",
+					"#lib/*": "./wrong/*",
+					"#lib/internal/*": "./right/*",
+					"#alias": "#real",
+					"#real": "./real.ts",
+					"#fallback": [{ browser: "./browser.ts" }, "./real.ts"],
+					"#blocked": { import: null, default: "./real.ts" },
+				},
+			}),
+		);
+		write("special.ts");
+		write("util.ts");
+		write("wrong/a.ts");
+		write("right/a.ts");
+		write("real.ts");
+
+		expect(resolveRel("jsts", "b.ts", "#util")).toEqual(["special.ts"]);
+		expect(resolveRel("jsts", "b.ts", "#lib/internal/a")).toEqual([
+			"right/a.ts",
+		]);
+		expect(resolveRel("jsts", "b.ts", "#alias")).toEqual(["real.ts"]);
+		expect(resolveRel("jsts", "b.ts", "#fallback")).toEqual(["real.ts"]);
+		expect(resolveRel("jsts", "b.ts", "#blocked")).toEqual([]);
+	});
+
+	it("refuses a mapping that leaves the package or names an invalid specifier", () => {
+		write(
+			"package.json",
+			JSON.stringify({
+				imports: {
+					"#escape": "../outside.ts",
+					"#escape2": "./../outside.ts",
+					"#parent": "./sub/../a.ts",
+					"#dot": "././a.ts",
+					"#*": "./*",
+				},
+			}),
+		);
+		write("outside.ts");
+		write("a.ts");
+
+		expect(resolveRel("jsts", "b.ts", "#escape")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#escape2")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#parent")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#dot")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#../outside.ts")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#")).toEqual([]);
+		expect(resolveRel("jsts", "b.ts", "#/a.ts")).toEqual([]);
+	});
+
+	it("refuses a target that leaves the nearest package even within cwd", () => {
+		write(
+			"packages/p/package.json",
+			JSON.stringify({ imports: { "#escape": "./../secret.ts" } }),
+		);
+		write("packages/secret.ts");
+		write("packages/p/b.ts", 'import { secret } from "#escape";\n');
+
+		expect(resolveRel("jsts", "packages/p/b.ts", "#escape")).toEqual([]);
+	});
+
+	it("stops at the nearest package scope when it has no matching import", () => {
+		write("package.json", JSON.stringify({ imports: { "#*": "./*" } }));
+		write("nested/package.json", JSON.stringify({ name: "nested" }));
+		write("a.ts");
+
+		expect(resolveRel("jsts", "nested/b.ts", "#a.ts")).toEqual([]);
+	});
+});

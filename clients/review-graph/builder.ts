@@ -62,6 +62,7 @@ import {
 	jsTsCandidatePaths,
 	resolveAliasedImport,
 	resolveImportToFiles,
+	resolvePackageImports,
 	resolveProjectReferenceImport,
 	resolveWorkspacePackageImport,
 } from "./import-resolvers.js";
@@ -3826,15 +3827,20 @@ function localImportToFile(
 	ignoredIds?: ReadonlySet<string>,
 ): string | undefined {
 	if (!source.startsWith(".")) {
-		const aliased = resolveAliasedImport(cwd, source, path.dirname(filePath));
-		const referenced = aliased.length
-			? []
-			: resolveProjectReferenceImport(cwd, source, path.dirname(filePath));
-		const resolved = aliased.length
-			? aliased
-			: referenced.length
-				? referenced
-				: resolveWorkspacePackageImport(cwd, source);
+		let resolved = resolvePackageImports(cwd, source, path.dirname(filePath));
+		if (!resolved.length) {
+			resolved = resolveAliasedImport(cwd, source, path.dirname(filePath));
+		}
+		if (!resolved.length) {
+			resolved = resolveProjectReferenceImport(
+				cwd,
+				source,
+				path.dirname(filePath),
+			);
+		}
+		if (!resolved.length) {
+			resolved = resolveWorkspacePackageImport(cwd, source);
+		}
 		for (const normalized of resolved) {
 			if (ignoredIds?.has(normalized)) continue;
 			return normalized;
