@@ -25,7 +25,6 @@ import {
 import {
 	GATE_DEADLINE_MS,
 	judgeInstallJobs,
-	readFromCiVerdict,
 	runGate,
 } from "../../scripts/release-install-gate.mjs";
 
@@ -192,14 +191,13 @@ describe("judgeInstallJobs (#6481)", () => {
 describe("runGate (#6481)", () => {
 	const listing = (jobs: Job[]) =>
 		JSON.stringify({ total_count: jobs.length, jobs });
-	const gate = async (gh: () => string, readUntested = never) => {
+	const gate = async (gh: (args: string[]) => string) => {
 		let clock = 0;
 		const lines: string[] = [];
 		const code = await runGate({
 			repository: "o/r",
 			runId: "1",
 			gh,
-			readUntested,
 			now: () => clock,
 			sleep: async () => {
 				clock += GATE_DEADLINE_MS / 2;
@@ -209,18 +207,78 @@ describe("runGate (#6481)", () => {
 		return { code, out: lines.join("\n") };
 	};
 
+	/**
+	 * What GitHub answers about a run whose macOS npm cell is `queued`, got no
+	 * runner, or was `taken` between the list and the re-read. The gate reads it
+	 * through ci-verdict.mjs's own `readUntestedLeg`.
+	 */
+	const world = (
+		cell: "queued" | "no-runner" | "taken",
+		{
+			jobs = (rows: Job[]) => rows,
+			failedReads = 0,
+		}: { jobs?: (rows: Job[]) => Job[]; failedReads?: number } = {},
+	) => {
+		const name = cellJobName(MAC);
+		const noRunner = cell === "no-runner";
+		const status = noRunner ? "completed" : "queued";
+		const conclusion = noRunner ? "cancelled" : null;
+		const rows = withCell("macos-latest", status, conclusion).map((job) =>
+			job.name === name
+				? {
+						...job,
+						id: 7,
+						html_url: "https://github.com/o/r/actions/runs/1/job/7",
+					}
+				: job,
+		);
+		const detail = {
+			id: 7,
+			name,
+			head_sha: "abc",
+			status: cell === "taken" ? "in_progress" : status,
+			conclusion,
+			runner_id: cell === "taken" ? 3 : 0,
+			runner_name: cell === "taken" ? "mac-3" : "",
+			steps: [],
+		};
+		const reads = { job: 0 };
+		const gh = (args: string[]) => {
+			const url = args[1] ?? "";
+			if (url.includes("/runs/1/jobs")) return listing(jobs(rows));
+			if (url.endsWith("/annotations"))
+				return JSON.stringify([
+					{
+						annotation_level: "failure",
+						message: "The job was not acquired by Runner of type hosted",
+					},
+				]);
+			if (url.endsWith("/actions/jobs/7")) {
+				if (++reads.job <= failedReads) throw new Error("HTTP 502");
+				return JSON.stringify(detail);
+			}
+			return JSON.stringify({
+				total_count: 1,
+				check_runs: [
+					{
+						id: 7,
+						status,
+						conclusion,
+						started_at: "2026-12-22T00:00:00Z",
+					},
+				],
+			});
+		};
+		return { gh, reads };
+	};
+
 	it("publishes a passed matrix", async () => {
 		expect((await gate(() => listing(passed()))).code).toBe(0);
 	});
 
 	// Recurrence: a busy macOS queue blocked the release after 45 minutes.
-	const queued = (() => "queued") as unknown as typeof never;
-
 	it("publishes a macOS cell still queued at the deadline, and prints it", async () => {
-		const result = await gate(
-			() => listing(withCell("macos-latest", "queued")),
-			queued,
-		);
+		const result = await gate(world("queued").gh);
 		expect(result.code).toBe(0);
 		expect(result.out).toContain(
 			`not measured on macOS: ${cellJobName(MAC)} (queued)`,
@@ -228,80 +286,31 @@ describe("runGate (#6481)", () => {
 		expect(result.out).toContain("waiting on 1 job(s)");
 	});
 
-	it.each(["macos-latest", "ubuntu-latest"])(
-		"blocks a %s cell still running at the deadline",
-		async (os) => {
-			const result = await gate(
-				() => listing(withCell(os, "in_progress")),
-				queued,
-			);
-			expect(result.code).toBe(1);
-			expect(result.out).toContain(
-				`BLOCK ${cellJobName({ os, pm: "npm" })}: in_progress`,
-			);
-		},
-	);
-
-	it("blocks a Linux cell still queued at the deadline", async () => {
-		const result = await gate(
-			() => listing(withCell("ubuntu-latest", "queued")),
-			queued,
-		);
-		expect(result.code).toBe(1);
-		expect(result.out).toContain("BLOCK ");
-	});
-
-	it("blocks a queued macOS cell beside a failed one", async () => {
-		const failed = cellJobName({ os: "macos-latest", pm: "pnpm" });
-		const result = await gate(
-			() =>
-				listing(
-					withCell("macos-latest", "queued").map((job) =>
-						job.name === failed ? { ...job, conclusion: "failure" } : job,
-					),
-				),
-			queued,
-		);
-		expect(result.code).toBe(1);
-		expect(result.out).toContain(`BLOCK ${failed}: completed/failure`);
-	});
-
-	it("judges the deadline on a reading taken at it", async () => {
-		let reads = 0;
-		const result = await gate(() =>
-			listing(
-				++reads < 3 ? withCell("ubuntu-latest", "in_progress") : passed(),
-			),
-		);
+	it("publishes past a macOS cell no runner took, at once", async () => {
+		const result = await gate(world("no-runner").gh);
 		expect(result.code).toBe(0);
-		expect(reads).toBe(3);
+		expect(result.out).toContain(`${cellJobName(MAC)} (no-runner)`);
+		expect(result.out).not.toContain("waiting");
 	});
 
 	// Recurrence: #6486 F4. One failed re-read, or a runner taking the job
 	// between the list and the re-read, blocked the release at once.
-	it.each([
-		["queued", null],
-		["completed", "cancelled"],
-	])(
-		"polls again when a %s macOS cell gets no answer",
-		async (status, conclusion) => {
-			let asked = 0;
-			const result = await gate(
-				() => listing(withCell("macos-latest", status, conclusion)),
-				(() => (++asked < 2 ? null : "no-runner")) as unknown as typeof never,
-			);
+	it.each(["queued", "no-runner"] as const)(
+		"polls again after a failed read of a %s cell",
+		async (cell) => {
+			const run = world(cell, { failedReads: 1 });
+			const result = await gate(run.gh);
 			expect(result.code).toBe(0);
-			expect(asked).toBe(2);
+			expect(run.reads.job).toBeGreaterThan(1);
+			expect(result.out).toContain("waiting on 1 job(s)");
 		},
 	);
 
-	it("blocks a macOS cell that never gets an answer, at the deadline", async () => {
-		const result = await gate(() =>
-			listing(withCell("macos-latest", "queued")),
-		);
+	it("waits on a cell a runner has just taken, and blocks at the deadline", async () => {
+		const result = await gate(world("taken").gh);
 		expect(result.code).toBe(1);
+		expect(result.out).toContain("waiting on 1 job(s)");
 		expect(result.out).toContain(`BLOCK ${cellJobName(MAC)}: queued/null`);
-		expect(result.out).toContain("waiting on 1 job(s): ");
 	});
 
 	it.each(["failure", "skipped", null, "timed_out"])(
@@ -331,13 +340,48 @@ describe("runGate (#6481)", () => {
 		expect(result.out).not.toContain(`BLOCK ${waiting}`);
 	});
 
-	it("prints a macOS cell that got no runner and publishes", async () => {
+	it.each(["macos-latest", "ubuntu-latest"])(
+		"blocks a %s cell still running at the deadline",
+		async (os) => {
+			const result = await gate(() => listing(withCell(os, "in_progress")));
+			expect(result.code).toBe(1);
+			expect(result.out).toContain(
+				`BLOCK ${cellJobName({ os, pm: "npm" })}: in_progress`,
+			);
+		},
+	);
+
+	it("blocks a Linux cell still queued at the deadline", async () => {
+		const result = await gate(() =>
+			listing(withCell("ubuntu-latest", "queued")),
+		);
+		expect(result.code).toBe(1);
+		expect(result.out).toContain("BLOCK ");
+	});
+
+	it("blocks a queued macOS cell beside a failed one", async () => {
+		const failed = cellJobName({ os: "macos-latest", pm: "pnpm" });
 		const result = await gate(
-			() => listing(withCell("macos-latest", "completed", "cancelled")),
-			(() => "no-runner") as unknown as typeof never,
+			world("queued", {
+				jobs: (rows) =>
+					rows.map((job) =>
+						job.name === failed ? { ...job, conclusion: "failure" } : job,
+					),
+			}).gh,
+		);
+		expect(result.code).toBe(1);
+		expect(result.out).toContain(`BLOCK ${failed}: completed/failure`);
+	});
+
+	it("judges the deadline on a reading taken at it", async () => {
+		let reads = 0;
+		const result = await gate(() =>
+			listing(
+				++reads < 3 ? withCell("ubuntu-latest", "in_progress") : passed(),
+			),
 		);
 		expect(result.code).toBe(0);
-		expect(result.out).toContain("not measured on macOS");
+		expect(reads).toBe(3);
 	});
 
 	it.each([
@@ -356,22 +400,6 @@ describe("runGate (#6481)", () => {
 		const result = await gate(gh);
 		expect(result.code).toBe(1);
 		expect(result.out).toContain("BLOCK unreadable");
-	});
-});
-
-describe("readFromCiVerdict (#6481)", () => {
-	// Recurrence: an Actions job carries `html_url`, and the shared rule reads a
-	// check-run's `detailsUrl`, so every cancelled macOS cell would block.
-	it("hands the shared rule the job's URL as detailsUrl", () => {
-		const read = readFromCiVerdict("o/r", (_repository, row) => ({
-			untested: row.detailsUrl === "u/job/7" ? "no-runner" : null,
-		}));
-		expect(read({ id: 7, html_url: "u/job/7" })).toBe("no-runner");
-		expect(read({ id: 7 })).toBeNull();
-	});
-
-	it("answers null on a tree without the shared rule", () => {
-		expect(readFromCiVerdict("o/r", undefined)({ id: 7 })).toBeNull();
 	});
 });
 

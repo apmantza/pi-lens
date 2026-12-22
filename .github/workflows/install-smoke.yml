@@ -149,7 +149,7 @@ on:
       - "scripts/lib/host-provided-deps.mjs"
       - "scripts/assert-evaluated.mjs"
   # PR-gating (#2613): host-range-smoke runs on pull_request, and (#3043,
-  # then the 2026-09-15 retro F2 sweep) ONE cell each of pi-load, smoke and
+  # then the 2026-09-15 retro F2 sweep) ONE cell each of pi-load and
   # mise-repro -- because the lane a change edits must be a lane some
   # pre-merge run can execute. The nightly drift tracker runs separately
   # in strict-install.yml (#5505).

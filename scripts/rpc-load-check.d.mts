@@ -42,7 +42,6 @@ export function tsServerOutcome(
 	sessionstartText: string,
 ): { started: true } | { started: false; line: string } | undefined;
 
-export const START_BUDGET_MS: number;
 export const MAX_LOADER_CACHE_FILE_BYTES: number;
 export interface StartRound {
 	first: number;

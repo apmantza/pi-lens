@@ -17,7 +17,7 @@
  *   reads GITHUB_REPOSITORY, GITHUB_RUN_ID and GH_TOKEN. Exit 0 = publish.
  */
 import { execFileSync } from "node:child_process";
-import * as ciVerdict from "./ci-verdict.mjs";
+import { readUntestedLeg } from "./ci-verdict.mjs";
 import { cellJobName, cellsFor } from "./install-matrix-cells.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 
@@ -72,22 +72,10 @@ export function judgeInstallJobs(jobs, readUntested, atDeadline = false) {
 	return { block, wait, notMeasured };
 }
 
-/**
- * #6483 owns the rule for a macOS job without a runner: its
- * `readUntestedLeg`, which reads a check-run row, so the job's `html_url`
- * stands in for `detailsUrl`. A tree without it answers null, which blocks.
- */
-// `Reflect.get`: a named import of a missing export does not load.
-export const readFromCiVerdict =
-	(repository, read = Reflect.get(ciVerdict, "readUntestedLeg")) =>
-	(job) =>
-		read?.(repository, { ...job, detailsUrl: job.html_url })?.untested ?? null;
-
 export async function runGate({
 	repository,
 	runId,
 	gh = ghApi,
-	readUntested = readFromCiVerdict(repository),
 	sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	now = Date.now,
 	log = console.log,
@@ -110,7 +98,15 @@ export async function runGate({
 				listed.total_count > listed.jobs.length
 			)
 				throw new Error("the job list is incomplete");
-			verdict = judgeInstallJobs(listed.jobs, readUntested, atDeadline);
+			// #6483 owns the rule for a macOS job without a runner. It reads a
+			// check-run row, so the job's `html_url` stands in for `detailsUrl`.
+			verdict = judgeInstallJobs(
+				listed.jobs,
+				(job) =>
+					readUntestedLeg(repository, { ...job, detailsUrl: job.html_url }, gh)
+						.untested,
+				atDeadline,
+			);
 		} catch (error) {
 			verdict = {
 				block: [],

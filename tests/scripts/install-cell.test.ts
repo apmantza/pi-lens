@@ -1,7 +1,7 @@
 // Real children: the subject is the install cell's verdict
 // over its children: pi install, the selftest, the pi starts and the bin
 // commands. pi is a stand-in at the true process boundary
-// (tests/fixtures/install-cell/cli.js); a mocked seam would let the cell drop a
+// (tests/fixtures/install-cell/cli.mjs); a mocked seam would let the cell drop a
 // verdict with the test green.
 /**
  * #6481 — every reason that fails an install cell, through `runCell`.
@@ -16,7 +16,7 @@ import { runCell, START_BUDGETS } from "../../scripts/install-cell.mjs";
 // the tests green, and a 9 s cost paid only on the first start after an install
 // passed the 3000 ms budget, because the rounds shared a home.
 describe("runCell, against a stand-in pi (#6481)", () => {
-	const FAKE_PI = path.resolve("tests/fixtures/install-cell/cli.js");
+	const FAKE_PI = path.resolve("tests/fixtures/install-cell/cli.mjs");
 	let root: string;
 	afterEach(() => {
 		delete process.env.FAKE_CELL_FAULT;
@@ -48,6 +48,9 @@ describe("runCell, against a stand-in pi (#6481)", () => {
 		);
 		if (fault === "host-package")
 			put("node_modules/typebox/package.json", "{}");
+		// The cell runs a `.js` pi under node, so the stand-in is copied to one.
+		put("pi/package.json", '{"type":"module"}');
+		fs.copyFileSync(FAKE_PI, path.join(pkg, "pi", "cli.js"));
 		process.env.FAKE_CELL_FAULT = fault;
 		process.env.FAKE_CELL_PACKAGE = pkg;
 		process.env.FAKE_CELL_DELAY_MS = String(
@@ -55,7 +58,7 @@ describe("runCell, against a stand-in pi (#6481)", () => {
 		);
 		return runCell({
 			pm: "npm",
-			pi: FAKE_PI,
+			pi: path.join(pkg, "pi", "cli.js"),
 			source: "1.0.0",
 			work: path.join(root, "work"),
 		});
