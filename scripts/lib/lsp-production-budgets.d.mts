@@ -112,3 +112,20 @@ export function describeLeftover(obs: {
 	versionOf?: (diagnostic: unknown) => number | undefined;
 	pullFailures?: Array<Record<string, unknown>>;
 }): string;
+
+export function unconfirmedHelpers(
+	touched: { unconfirmedServerIds?: readonly string[] } | null | undefined,
+	auxiliaryIds: ReadonlySet<string> | undefined,
+): string[];
+
+export function primaryConfirmed(
+	touched:
+		| {
+				confirmation?: string;
+				primaryAnswered?: boolean;
+				unconfirmedServerIds?: readonly string[];
+		  }
+		| null
+		| undefined,
+	auxiliaryIds: ReadonlySet<string> | undefined,
+): boolean;
