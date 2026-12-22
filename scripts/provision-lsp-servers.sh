@@ -161,9 +161,10 @@ install_haskell() {
 }
 publish_haskell() {
   local name
-  PATH="$HASKELL/bin:$PATH" "$HASKELL/bin/haskell-language-server-wrapper" --version
+  PATH="$HASKELL/bin:$PATH" haskell-language-server-9.10.3 --version
   for name in ghc ghc-pkg cabal; do ln -sf "$HASKELL/bin/$name" "$bin/$name"; done
-  wrapper haskell-language-server-wrapper \
+  # The wrapper looks on PATH for the server built for the project's compiler.
+  wrapper haskell-language-server-wrapper "export PATH='$HASKELL/bin':\"\$PATH\"" \
     "exec '$HASKELL/bin/haskell-language-server-wrapper' \"\$@\""
 }
 

@@ -53,7 +53,7 @@ const HELP = `Usage: node scripts/local-nightly.mjs <server or fixture>... | --a
   --layers=a,b      of ${LAYERS.join(", ")} (all; lsp always runs)
   --cpus=N          CPUs the container sees and may use (4)
   --memory-gb=N     memory limit (16)
-  --timeout-min=N   stop one side after this time (180)
+  --timeout-min=N   stop the image build, or one side, after this time (180)
   --out=<dir>       results (.local-nightly/<time>)
 
   --stop            remove a container a killed run left behind
@@ -120,8 +120,36 @@ function ownImages() {
 		.filter((image) => image.startsWith(`${IMAGE}:`));
 }
 
+/**
+ * Run the engine until it ends, a signal arrives or the bound passes; `halt`
+ * must then end it. Resolves to its exit code, or to what stopped it.
+ */
+async function supervise(args, stdio, seconds, halt) {
+	// Its own process group: a Ctrl-C reaches this process alone.
+	const child = spawn(engine, args, { cwd: repo, detached: true, stdio });
+	let stopped = null;
+	const stop = (code) => {
+		stopped ??= code;
+		halt(child);
+	};
+	const onSignal = () => stop(EXIT.interrupted);
+	const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+	for (const signal of signals) process.on(signal, onSignal);
+	const timer = setTimeout(() => stop(EXIT.timeout), seconds * 1000);
+	try {
+		const code = await new Promise((resolve, reject) => {
+			child.on("error", reject);
+			child.on("close", resolve);
+		});
+		return stopped ?? code;
+	} finally {
+		clearTimeout(timer);
+		for (const signal of signals) process.off(signal, onSignal);
+	}
+}
+
 /** Build the image when its recipe changed; its tag is the recipe's digest. */
-function ensureImage(log) {
+async function ensureImage(log, seconds) {
 	const digest = crypto.createHash("sha256");
 	for (const file of RECIPE)
 		digest.update(fs.readFileSync(path.join(repo, "scripts", file)));
@@ -129,8 +157,7 @@ function ensureImage(log) {
 	if (!ownImages().includes(image)) {
 		console.log(`building ${image} (log: ${log})`);
 		const fd = fs.openSync(log, "a");
-		const built = run(
-			engine,
+		const code = await supervise(
 			[
 				"build",
 				"--tag",
@@ -139,11 +166,16 @@ function ensureImage(log) {
 				"scripts/local-nightly/Containerfile",
 				"scripts",
 			],
-			{ stdio: ["ignore", fd, fd] },
+			["ignore", fd, fd],
+			seconds,
+			(child) => process.kill(-child.pid, "SIGTERM"),
 		);
 		fs.closeSync(fd);
-		if (built.status !== 0)
-			throw new RunError(`the image did not build: ${log}`);
+		if (code !== 0)
+			throw new RunError(
+				`the image did not build: ${log}`,
+				[EXIT.timeout, EXIT.interrupted].includes(code) ? code : EXIT.notRun,
+			);
 		for (const old of ownImages()) if (old !== image) run(engine, ["rmi", old]);
 	}
 	return image;
@@ -179,38 +211,18 @@ async function runSide(options, { image, source, out }) {
 		...options.names,
 	];
 	const stdin = fs.openSync(source, "r");
-	// Its own process group: a Ctrl-C reaches this process alone, which then
-	// removes the container.
-	const child = spawn(engine, args, {
-		detached: true,
-		stdio: [stdin, "inherit", "inherit"],
-	});
-	fs.closeSync(stdin);
-	let stopped = null;
-	const stop = (code) => {
-		stopped ??= code;
-		removeContainer();
-	};
-	const onSignal = () => stop(EXIT.interrupted);
-	process.on("SIGINT", onSignal);
-	process.on("SIGTERM", onSignal);
-	process.on("SIGHUP", onSignal);
 	// The container has the same bound; this one covers an engine that hangs.
-	const timer = setTimeout(() => stop(EXIT.timeout), (seconds + 60) * 1000);
-	const code = await new Promise((resolve, reject) => {
-		child.on("error", reject);
-		child.on("close", resolve);
-	});
-	clearTimeout(timer);
-	process.off("SIGINT", onSignal);
-	process.off("SIGTERM", onSignal);
-	process.off("SIGHUP", onSignal);
+	const code = await supervise(
+		args,
+		[stdin, "inherit", "inherit"],
+		seconds + 60,
+		removeContainer,
+	);
+	fs.closeSync(stdin);
 	if (!removeContainer())
 		throw new RunError(`the container ${NAME} is still there; run --stop`);
 	// 137: `timeout` had to kill what ignored its first signal.
-	if (stopped === null && (code === EXIT.timeout || code === 137))
-		stopped = EXIT.timeout;
-	return stopped ?? code;
+	return code === 137 ? EXIT.timeout : code;
 }
 
 const jsonLines = (file) =>
@@ -327,7 +339,10 @@ async function runNightly(options) {
 		output("git", ["archive", `--output=${side.source}`, tree]);
 	}
 	fs.rmSync(path.join(root, "index"), { force: true });
-	const image = ensureImage(path.join(root, "image.log"));
+	const image = await ensureImage(
+		path.join(root, "image.log"),
+		options.timeoutMin * 60,
+	);
 	let exit = EXIT.ok;
 	for (const side of sides) {
 		console.log(`\nrunning ${side.label}`);

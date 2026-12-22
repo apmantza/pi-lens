@@ -1879,6 +1879,8 @@ const LSP_FIXTURES = [
 			cleanText: "module Main where\nmain :: IO ()\nmain = return ()\n",
 		},
 		lspGateMarker: 'gateSeed = "not a number"',
+		// HLS refuses a module the enclosing package's cabal file does not list.
+		confirmedCleanProjectBoundary: true,
 		dir: "tests/fixtures/tool-smoke/haskell",
 		file: "Main.hs",
 		serverHint: "haskell-language-server",

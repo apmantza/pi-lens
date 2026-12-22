@@ -19,6 +19,7 @@ import {
 } from "../../scripts/lib/local-nightly.mjs";
 import {
 	frameReader,
+	lineReader,
 	textOfMessage,
 } from "../../scripts/local-nightly/server-text.mjs";
 import { report } from "../../scripts/smoke-tools.mjs";
@@ -182,6 +183,18 @@ describe("the harness's rows as data", () => {
 });
 
 describe("what a server said", () => {
+	it("reads an error line whole when it arrives in pieces", () => {
+		// HLS writes its log in fragments of a few bytes; one row each hid the
+		// line that named the missing server binary.
+		const lines: string[] = [];
+		const read = lineReader((line: string) => lines.push(line));
+		for (const byte of Buffer.from("no é found\nlast"))
+			read.push(Buffer.from([byte]));
+		expect(lines).toEqual(["no é found"]);
+		read.end();
+		expect(lines).toEqual(["no é found", "last"]);
+	});
+
 	it("reads messages split across chunks", () => {
 		const said: unknown[] = [];
 		const read = frameReader((message: unknown) =>

@@ -10,6 +10,7 @@
 import { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { pathToFileURL } from "node:url";
 
 const out = process.env.PI_LENS_SERVER_TEXT;
@@ -41,6 +42,26 @@ export function textOfMessage(message) {
 	return {
 		kind: "diagnostics",
 		text: `${file}${version}: ${lines.length === 0 ? "none" : lines.join(" | ")}`,
+	};
+}
+
+/** Feed stderr chunks in, get each whole line out; `end` gives the last one. */
+export function lineReader(onLine) {
+	const decoder = new StringDecoder("utf8");
+	let pending = "";
+	return {
+		push(chunk) {
+			const lines = (pending + decoder.write(Buffer.from(chunk))).split("\n");
+			pending = lines.pop();
+			for (const line of lines) onLine(line);
+			if (pending.length <= MAX_TEXT) return;
+			onLine(pending);
+			pending = "";
+		},
+		end() {
+			if (pending !== "") onLine(pending);
+			pending = "";
+		},
 	};
 }
 
@@ -86,12 +107,12 @@ if (out) {
 		pathToFileURL(path.resolve("scripts/lib/settle-guard.mjs")).href
 	);
 	let written = 0;
-	const record = (command, pid, { kind, text }) => {
+	const record = (lang, command, pid, { kind, text }) => {
 		const said = text.trim();
 		if (said === "" || written > MAX_BYTES) return;
 		const line = `${JSON.stringify({
 			at: Date.now(),
-			lang: runningItem?.() ?? "unknown",
+			lang,
 			command,
 			pid,
 			kind,
@@ -100,11 +121,12 @@ if (out) {
 		written += line.length;
 		fs.appendFileSync(out, line);
 	};
-	const watch = (stream, onChunk) => {
+	const watch = (stream, onChunk, onEnd) => {
 		if (!stream) return;
 		const emit = stream.emit;
 		stream.emit = function (event, ...args) {
 			if (event === "data") onChunk(args[0]);
+			if (event === "close") onEnd?.();
 			return emit.call(this, event, ...args);
 		};
 	};
@@ -112,14 +134,17 @@ if (out) {
 	ChildProcess.prototype.spawn = function (options) {
 		const result = start.call(this, options);
 		const command = path.basename(this.spawnfile ?? options.file);
-		watch(this.stderr, (chunk) =>
-			record(command, this.pid, { kind: "stderr", text: String(chunk) }),
+		// A server can outlive its fixture; its text belongs to the one it served.
+		const lang = runningItem?.() ?? "unknown";
+		const errors = lineReader((text) =>
+			record(lang, command, this.pid, { kind: "stderr", text }),
 		);
+		watch(this.stderr, errors.push, errors.end);
 		watch(
 			this.stdout,
 			frameReader((message) => {
 				const said = textOfMessage(message);
-				if (said) record(command, this.pid, said);
+				if (said) record(lang, command, this.pid, said);
 			}),
 		);
 		return result;
