@@ -21,7 +21,7 @@ const traceSource = (args: unknown[]) =>
 	(args[2] as { traceSource?: string } | undefined)?.traceSource;
 
 export function editDriverDouble(lsp: () => unknown) {
-	return (...args: unknown[]) => {
+	const driveEdit = (...args: unknown[]) => {
 		const service = lsp() as {
 			touchFile: (...touch: unknown[]) => Promise<unknown>;
 		};
@@ -77,4 +77,7 @@ export function editDriverDouble(lsp: () => unknown) {
 			profiles: AUXILIARY_LSP_PROFILES,
 		})(...args);
 	};
+	return Object.assign(driveEdit, {
+		auxiliaryIds: new Set(AUXILIARY_LSP_PROFILES.map((p) => p.serverId)),
+	});
 }

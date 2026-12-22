@@ -12,6 +12,8 @@
 // relaunch finds the `<control file>.dead` marker and exits at once.
 // `saveOnly` is an honest server that reports only a saved document: `items`
 // once a `didSave` follows the last open or change, nothing before it.
+// `initDelayMs` answers `initialize` late, and `exitOnInit` exits on it: a
+// server slow to start, and one that cannot.
 // `push` publishes instead of answering pulls: `items` (under `whenText`),
 // `delayMs` after each open or change.
 import fs from "node:fs";
@@ -72,7 +74,9 @@ function publish(uri, version) {
 
 function handle(message) {
 	if (message.method === "initialize") {
-		send({
+		const { initDelayMs, exitOnInit } = control();
+		if (exitOnInit) process.exit(1);
+		const reply = {
 			jsonrpc: "2.0",
 			id: message.id,
 			result: {
@@ -89,7 +93,8 @@ function handle(message) {
 					}),
 				},
 			},
-		});
+		};
+		setTimeout(() => send(reply), initDelayMs ?? 0);
 	} else if (message.method === "textDocument/didOpen") {
 		const { uri, text, version } = message.params.textDocument;
 		saved.delete(uri);

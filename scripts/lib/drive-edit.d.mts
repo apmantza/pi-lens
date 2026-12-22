@@ -10,7 +10,23 @@ export interface EditTiming {
 	primaryMs: number | null;
 	auxMs: number | null;
 	unreadable: string | null;
+	auxArrivalMs?: Record<string, number>;
+	readiness?: Readiness;
 }
+
+export interface Readiness {
+	ms: number;
+	ready: string[];
+	cold: string[];
+	notReady: string[];
+}
+
+export function readinessFromRows(
+	rows: readonly any[],
+	touch: { source: string | undefined; wanted?: readonly string[] },
+): Readiness | undefined;
+
+export function describeReadiness(readiness: Readiness): string;
 
 export interface EditRows {
 	mark(): Promise<number>;
@@ -32,16 +48,29 @@ export function latencyRows(latency: {
 	normalizeLoggedPath(file: string): string;
 }): EditRows;
 
-export type DriveEdit = (
-	file: string,
-	content: string,
-	options: DriveEditOptions,
-) => Promise<{
-	touched: any;
-	options: Record<string, unknown> | undefined;
-	result: any;
-	timing: EditTiming;
-}>;
+export interface DriveEdit {
+	(
+		file: string,
+		content: string,
+		options: DriveEditOptions,
+	): Promise<{
+		touched: any;
+		options: Record<string, unknown> | undefined;
+		result: any;
+		timing: EditTiming;
+	}>;
+	auxiliaryIds: ReadonlySet<string>;
+	auxiliariesFor(
+		file: string,
+		options?: { auxiliaryServerIds?: readonly string[]; primaryOnly?: boolean },
+	): string[];
+	warmAuxiliaries<T>(
+		file: string,
+		source: string,
+		wanted: readonly string[],
+		send: () => Promise<T>,
+	): Promise<{ value: T; readiness: Readiness | undefined }>;
+}
 
 export function createEditDriver(deps: {
 	lsp: any;
@@ -55,6 +84,10 @@ export function createEditDriver(deps: {
 		optInFlag?: string;
 	}[];
 	rows: EditRows;
+	enabledAuxiliaries?: (
+		getFlag: (flag: string) => unknown,
+		file: string,
+	) => string[];
 }): DriveEdit;
 
 export function loadEditDriver(repoRoot: string, lsp: any): Promise<DriveEdit>;

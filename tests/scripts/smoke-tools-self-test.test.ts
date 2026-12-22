@@ -61,6 +61,8 @@ interface Script {
 	diesOnPull?: number;
 	saveOnly?: boolean;
 	delayMs?: number;
+	initDelayMs?: number;
+	exitOnInit?: boolean;
 	push?: boolean;
 	items?: { severity: number; message: string; line?: number }[];
 }
@@ -399,6 +401,44 @@ describe.skipIf(process.platform === "win32")(
 				expect(Number(primary)).toBeLessThan(1_000);
 				expect(Number(whole)).toBeGreaterThan(1_100);
 				expect(Number(aux)).toBeGreaterThan(900);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		// Recurrence: #6475, fix round of #6493. The warm-up started only the
+		// primary, so the warm row charged an auxiliary's start to it.
+		it(
+			"budgets: warms a slow-starting auxiliary before the judged edit, and names the wait",
+			async () => {
+				const run = await harness(
+					"--lsp-budgets",
+					["typescript"],
+					{ typescript: honest("typescript") },
+					{ "typos-lsp": { items: [], push: true, initDelayMs: 4_000 } },
+				);
+				const row = run.cell("typescript", " [warm-clean]");
+				expect(row).toMatch(/^✓ /);
+				expect(Number(/primary=(\d+)ms/.exec(row)?.[1])).toBeLessThan(1_000);
+				const warm = /warm-up-readiness=(\d+)ms\(([^)]*)\)/.exec(row);
+				expect(Number(warm?.[1])).toBeGreaterThan(3_500);
+				expect(warm?.[2]).toContain("typos");
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		it(
+			"budgets: reds the warm row and names an auxiliary that cannot start",
+			async () => {
+				const run = await harness(
+					"--lsp-budgets",
+					["typescript"],
+					{ typescript: honest("typescript") },
+					{ "typos-lsp": { exitOnInit: true } },
+				);
+				const row = run.cell("typescript", " [warm-clean]");
+				expect(row).toMatch(/^✗ .*unconfirmed/);
+				expect(row).toMatch(/warm-up-readiness=\d+ms\([^)]*not-ready=typos/);
+				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
 		);

@@ -94,7 +94,7 @@ import {
 	describeLastTouch,
 } from "./lib/lsp-cascade-smoke.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
-import { loadEditDriver } from "./lib/drive-edit.mjs";
+import { describeReadiness, loadEditDriver } from "./lib/drive-edit.mjs";
 import { parseNdjsonEntries } from "./lib/latency-log-phases.mjs";
 import {
 	classifyDirtyTailRow,
@@ -5696,6 +5696,8 @@ export async function runLspBudgets({
 				sum.wholeMs += timing.wholeMs;
 				sum.auxMs += timing.auxMs ?? 0;
 				sum.unreadable ??= timing.unreadable;
+				if ((timing.readiness?.ms ?? -1) > (sum.readiness?.ms ?? -1))
+					sum.readiness = timing.readiness;
 				sum.primaryMs += measured.scripted
 					? measured.elapsedMs
 					: (timing.primaryMs ?? 0);
@@ -5703,6 +5705,8 @@ export async function runLspBudgets({
 		};
 	};
 	const doSleep = deps?.sleep ?? sleep;
+	// #6475: what the current fixture's warm-up waited for, on its warm row.
+	let warmReadiness;
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
 	const pushCell = (fx, cell, verdict, diags = 0, timing) => {
@@ -5718,6 +5722,8 @@ export async function runLspBudgets({
 					detail: `the primary server's answer time could not be read: ${unreadable} (primary-unreadable)`,
 				};
 			timed = ` primary=${unreadable ? "?" : `${primaryMs}ms`} whole=${wholeMs}ms aux=${auxMs}ms`;
+			if (timing.readiness)
+				timed += ` readiness=${describeReadiness(timing.readiness)}`;
 			console.log(
 				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, primaryMs, wholeMs, auxMs, unreadable })}`,
 			);
@@ -5730,7 +5736,11 @@ export async function runLspBudgets({
 			lang: fx.lang,
 			runner: `${fx.serverHint} [${cell}]`,
 			state: applied.state,
-			detail: `${cell}: ${applied.verdict} — ${applied.detail}${timed}`,
+			detail: `${cell}: ${applied.verdict} — ${applied.detail}${timed}${
+				cell === "warm-clean" && warmReadiness
+					? ` warm-up-readiness=${describeReadiness(warmReadiness)}`
+					: ""
+			}`,
 			diags,
 		});
 	};
@@ -6068,6 +6078,28 @@ export async function runLspBudgets({
 				});
 				continue;
 			}
+			// #6475: the judged edit waits for every auxiliary the flags allow, so
+			// the warm-up starts them all, not only the fixture's own.
+			warmReadiness = undefined;
+			const editAux = driveEdit.auxiliariesFor?.(absFile, {
+				auxiliaryServerIds: fx.auxiliaryServerIds,
+			});
+			if (editAux?.length) {
+				const source = "smoke-lsp-budgets-aux-warm";
+				({ readiness: warmReadiness } = await driveEdit.warmAuxiliaries(
+					absFile,
+					source,
+					editAux,
+					() =>
+						lsp.touchFile(absFile, dirtyText, {
+							...warmOptions,
+							clientScope: "with-auxiliary",
+							auxiliaryServerIds: editAux,
+							saved: true,
+							source,
+						}),
+				));
+			}
 			// Derive the primary budget from the client that ANSWERED the
 			// warm-up (its live server id + launch variant, the same inputs
 			// touchFile uses), not the fixture label. A declared
@@ -6266,14 +6298,29 @@ export async function runLspBudgets({
 					editDiags = touchAnsweredDiagnostics(edit.value, judgedOptions, lsp);
 					editFound = seededDiagnosticFound(editDiags, fx);
 				}
+				// #6475: a finding only an auxiliary reported arrived when that
+				// server answered, after the primary's time.
+				const seeded = (editDiags ?? []).filter((d) =>
+					seededDiagnosticFound([d], fx),
+				);
+				const arrived = seeded.every((d) =>
+					driveEdit.auxiliaryIds?.has(d.serverId),
+				)
+					? seeded.find((d) => lastTiming.auxArrivalMs?.[d.serverId])?.serverId
+					: undefined;
 				pushCell(
 					fx,
 					"edit",
 					classifySeededPath({
 						pathCell: "edit",
 						found: editFound,
-						elapsedMs: timing.sum.primaryMs,
+						elapsedMs: arrived
+							? timing.sum.primaryMs -
+								lastTiming.primaryMs +
+								lastTiming.auxArrivalMs[arrived]
+							: timing.sum.primaryMs,
 						budgetMs: spec.primaryMs,
+						from: arrived,
 					}),
 					editDiags?.length ?? 0,
 					timing.sum,

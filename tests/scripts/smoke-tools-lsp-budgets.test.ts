@@ -12,7 +12,11 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import { editDriverDouble } from "../support/edit-driver-double.js";
-import { primaryFromRows } from "../../scripts/lib/drive-edit.mjs";
+import {
+	describeReadiness,
+	primaryFromRows,
+	readinessFromRows,
+} from "../../scripts/lib/drive-edit.mjs";
 import yaml from "../../clients/deps/js-yaml.js";
 import { createNdjsonLogger } from "../../clients/ndjson-logger.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
@@ -710,18 +714,13 @@ function withTiming<T extends { lsp: unknown }>(
 	deps: T,
 ) {
 	const { driveEdit } = withDriver(deps);
-	return {
-		...deps,
-		driveEdit: async (...args: unknown[]) => {
-			const driven = (await driveEdit(...args)) as object;
-			return timing
-				? {
-						...driven,
-						timing: { auxMs: 0, unreadable: null, ...timing },
-					}
-				: driven;
-		},
+	const timed = async (...args: unknown[]) => {
+		const driven = (await driveEdit(...args)) as object;
+		return timing
+			? { ...driven, timing: { auxMs: 0, unreadable: null, ...timing } }
+			: driven;
 	};
+	return { ...deps, driveEdit: Object.assign(timed, { ...driveEdit }) };
 }
 
 interface StubOpts {
@@ -731,6 +730,7 @@ interface StubOpts {
 		primaryMs: number;
 		wholeMs: number;
 		unreadable?: string;
+		auxArrivalMs?: Record<string, number>;
 	};
 	touches: Array<{ diags: unknown[]; confirmation: string }>;
 	elapsed?: number[];
@@ -1622,6 +1622,30 @@ describe("production touch correlation (#6175)", () => {
 			for (const row of traces) expect(row.wireSends).toHaveLength(2);
 		},
 	);
+	// The auxiliary cell is the judged touch still timed by the harness clock:
+	// the other cells read the driver's rows.
+	it("keeps trace flushing out of the auxiliary cell's time", async () => {
+		const clock = { now: 0, flushMs: 80, touchMs: 1400 };
+		const spy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+		try {
+			const { text } = await runStubbedBudgets({
+				fx: {
+					...MARKS_FX,
+					lang: "php",
+					serverHint: "probe",
+					auxiliaryServerIds: ["typos"],
+				},
+				touches: Array.from({ length: 6 }, () => confirmed(DIRTY)),
+				clock,
+				budgetKnownRed: {},
+				landingCeilingMs: 1,
+			});
+			expect(/auxiliary:typos: .*/.exec(text)?.[0]).toContain("1400ms");
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
 	it("keeps trace flushing outside the judged touch budget", async () => {
 		const clock = { now: 0, flushMs: 80, touchMs: 1400 };
 		const spy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
@@ -2835,6 +2859,41 @@ describe("the edit's two timings (#6475)", () => {
 		).toBe("lsp_touch_file names no answering server (no_clients)");
 	});
 
+	// Each guard below reds nothing else: without it a second touch's row, a
+	// half-written timing line or an auxiliary with no client goes unsaid.
+	it("refuses two touch rows, and names each auxiliary with no client", () => {
+		expect(read([wait(), touchRow(), touchRow()]).unreadable).toBe(
+			"2 lsp_touch_file rows for s",
+		);
+		const ready = {
+			phase: "auxiliary_readiness",
+			durationMs: 627,
+			metadata: { source: "s", serverIds: ["typos"], coldServerIds: ["typos"] },
+		};
+		const readiness = readinessFromRows([ready], {
+			source: "s",
+			wanted: ["typos", "opengrep"],
+		});
+		expect(describeReadiness(readiness!)).toBe(
+			"627ms(typos cold=typos not-ready=opengrep)",
+		);
+		expect(readinessFromRows([ready], { source: "other" })).toBeUndefined();
+	});
+
+	it("times each auxiliary's answer from the primary's", () => {
+		const answered = wait();
+		Object.assign(answered.metadata, {
+			outcomes: [{ serverId: "typos", elapsedMs: 700 }],
+		});
+		expect(read([answered, touchRow()]).auxArrivalMs).toEqual({ typos: 810 });
+	});
+
+	it("keeps only a timing line that carries a whole time", () => {
+		expect(
+			parseTouchMeasurementRows('LSP_EDIT_TIMING {"fixture":"dart"}'),
+		).toMatchObject({ editTimings: [], skipped: 1 });
+	});
+
 	it("reads a night from before the timing line, and a night with it", () => {
 		const old = 'LSP_DIRTY_TAIL {"fixture":"dart","launch":"dart"}';
 		expect(parseTouchMeasurementRows(old)).toMatchObject({
@@ -2848,6 +2907,34 @@ describe("the edit's two timings (#6475)", () => {
 				`${old}\nLSP_EDIT_TIMING ${JSON.stringify(timing)}`,
 			).editTimings,
 		).toEqual([timing]);
+	});
+});
+
+// Recurrence: #6475, fix round of #6493. An auxiliary's finding was reported
+// with the primary's time, so a row read "found in 119ms" for an answer that
+// arrived after 778 ms.
+describe("the edit cell's arrival time (#6475)", () => {
+	it.each([
+		["opengrep", / in 760ms from opengrep \(budget/],
+		["marksman", / in 60ms \(budget/],
+	])("a finding from %s", async (serverId, detail) => {
+		const found = [{ message: "x", serverId }];
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(found),
+			],
+			editTiming: {
+				primaryMs: 60,
+				wholeMs: 800,
+				auxArrivalMs: { opengrep: 760 },
+			},
+			budgetKnownRed: {},
+		});
+		expect(/edit: found.*/.exec(text)?.[0]).toMatch(detail);
 	});
 });
 

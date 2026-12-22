@@ -125,12 +125,18 @@ export function classifyServerCeiling({ cell, elapsedMs, ceilingMs }) {
 }
 
 /** (b) One finding path (edit / sweep) carrying a seeded known finding. */
-export function classifySeededPath({ pathCell, found, elapsedMs, budgetMs }) {
+export function classifySeededPath({
+	pathCell,
+	found,
+	elapsedMs,
+	budgetMs,
+	from,
+}) {
 	if (found) {
 		return row(
 			"pass",
 			"found",
-			`${pathCell} path returned the seeded finding in ${elapsedMs}ms (budget ${budgetMs}ms)`,
+			`${pathCell} path returned the seeded finding in ${elapsedMs}ms${from ? ` from ${from}` : ""} (budget ${budgetMs}ms)`,
 		);
 	}
 	return row(

@@ -28,6 +28,38 @@ function flagsFor(profiles, auxiliaryServerIds, primaryOnly) {
 }
 
 /**
+ * The wait for the auxiliaries' clients before the send, from the row
+ * production logged for the touch labelled `source`; undefined with none.
+ * `wanted` are the auxiliaries that apply to the file: one with no client is
+ * `notReady`, so a server that cannot start is named.
+ */
+export function readinessFromRows(rows, { source, wanted = [] }) {
+	const row = rows.findLast(
+		(r) => r.phase === "auxiliary_readiness" && r.metadata?.source === source,
+	);
+	if (!row) return undefined;
+	const { serverIds = [], coldServerIds = [] } = row.metadata;
+	return {
+		ms: row.durationMs,
+		ready: serverIds,
+		cold: coldServerIds,
+		notReady: wanted.filter((id) => !serverIds.includes(id)),
+	};
+}
+
+/** `readiness` as a report row prints it. */
+export function describeReadiness({ ms, ready, cold, notReady }) {
+	const named = [
+		["", ready],
+		["cold=", cold],
+		["not-ready=", notReady],
+	].flatMap(([label, ids]) =>
+		ids.length > 0 ? [`${label}${ids.join("+")}`] : [],
+	);
+	return `${ms}ms(${named.join(" ")})`;
+}
+
+/**
  * One edit's `primaryMs`, from the rows production logged for it: the write to
  * the runner's touch, plus that touch, less its wait for the auxiliaries after
  * the primary answered. A row set that cannot say gives the reason instead.
@@ -62,10 +94,19 @@ export function primaryFromRows(rows, { source, offsetMs, profiles }) {
 			`lsp_aux_wait_outcome waitShape ${waits[0].metadata?.waitShape} records no primary answer time`,
 		);
 	const auxMs = awaitsAux ? waits[0].durationMs : 0;
+	const primaryMs = Math.round(offsetMs + durationMs - auxMs);
+	// An auxiliary's finding arrives when that server answered, not when the
+	// primary did.
+	const arrivals = (awaitsAux ? (waits[0].metadata.outcomes ?? []) : []).map(
+		(o) => [o.serverId, Math.round(primaryMs + o.elapsedMs)],
+	);
 	return {
-		primaryMs: Math.round(offsetMs + durationMs - auxMs),
+		primaryMs,
 		auxMs,
 		unreadable: null,
+		...(arrivals.length > 0 && {
+			auxArrivalMs: Object.fromEntries(arrivals),
+		}),
 	};
 }
 
@@ -122,8 +163,18 @@ export function createEditDriver({
 	FactStore,
 	profiles,
 	rows,
+	enabledAuxiliaries = () => [],
 }) {
-	return async function driveEdit(
+	// Every auxiliary an edit with these options waits for.
+	const auxiliariesFor = (
+		file,
+		{ auxiliaryServerIds = [], primaryOnly = false } = {},
+	) =>
+		enabledAuxiliaries(
+			flagsFor(profiles, auxiliaryServerIds, primaryOnly),
+			file,
+		);
+	async function driveEdit(
 		file,
 		content,
 		{ cwd, auxiliaryServerIds = [], primaryOnly = false, traceSource },
@@ -161,33 +212,64 @@ export function createEditDriver({
 				createDispatchContext(file, cwd, { getFlag }, new FactStore(), false),
 			);
 			const wholeMs = Math.round(performance.now() - startedAt);
-			const primary = primaryFromRows(await rows.since(mark, file), {
+			const logged = await rows.since(mark, file);
+			const primary = primaryFromRows(logged, {
 				source: touch.options?.source,
 				offsetMs: touchedAt - startedAt,
 				profiles,
 			});
-			return { ...touch, result, timing: { wholeMs, ...primary } };
+			const readiness = readinessFromRows(logged, {
+				source: touch.options?.source,
+				wanted: auxiliariesFor(file, { auxiliaryServerIds, primaryOnly }),
+			});
+			return {
+				...touch,
+				result,
+				timing: { wholeMs, ...primary, ...(readiness && { readiness }) },
+			};
 		} finally {
 			if (owned) Object.defineProperty(lsp, "touchFile", owned);
 			else delete lsp.touchFile;
 		}
+	}
+	driveEdit.auxiliaryIds = new Set(profiles.map((p) => p.serverId));
+	driveEdit.auxiliariesFor = auxiliariesFor;
+	// An unjudged touch that starts those servers, and how long it waited.
+	driveEdit.warmAuxiliaries = async (file, source, wanted, send) => {
+		const mark = await rows.mark();
+		const value = await send();
+		const logged = await rows.since(mark, file);
+		return {
+			value,
+			readiness: readinessFromRows(logged, { source, wanted }),
+		};
 	};
+	return driveEdit;
 }
 
 /** The driver over the built production modules (`npm run build:dist`). */
 export async function loadEditDriver(repoRoot, lsp) {
 	const load = (...parts) =>
 		import(pathToFileURL(path.join(repoRoot, "dist", ...parts)).href);
-	const [pipeline, dispatcher, runner, facts, auxiliary, logger, paths] =
-		await Promise.all([
-			load("clients", "pipeline.js"),
-			load("clients", "dispatch", "dispatcher.js"),
-			load("clients", "dispatch", "runners", "lsp.js"),
-			load("clients", "dispatch", "fact-store.js"),
-			load("clients", "dispatch", "auxiliary-lsp.js"),
-			load("clients", "latency-logger.js"),
-			load("clients", "path-utils.js"),
-		]);
+	const [
+		pipeline,
+		dispatcher,
+		runner,
+		facts,
+		auxiliary,
+		logger,
+		paths,
+		config,
+	] = await Promise.all([
+		load("clients", "pipeline.js"),
+		load("clients", "dispatch", "dispatcher.js"),
+		load("clients", "dispatch", "runners", "lsp.js"),
+		load("clients", "dispatch", "fact-store.js"),
+		load("clients", "dispatch", "auxiliary-lsp.js"),
+		load("clients", "latency-logger.js"),
+		load("clients", "path-utils.js"),
+		load("clients", "lsp", "config.js"),
+	]);
 	return createEditDriver({
 		lsp,
 		resyncLspFile: pipeline.resyncLspFile,
@@ -195,6 +277,13 @@ export async function loadEditDriver(repoRoot, lsp) {
 		lspRunner: runner.default,
 		FactStore: facts.FactStore,
 		profiles: auxiliary.AUXILIARY_LSP_PROFILES,
+		enabledAuxiliaries: (getFlag, file) => {
+			// The servers the service would ask: a disabled one is left out.
+			const applies = config.getServersForFileWithConfig(file);
+			return auxiliary
+				.enabledAuxiliaryLspServerIds(getFlag, file)
+				.filter((id) => applies.some((server) => server.id === id));
+		},
 		rows: latencyRows({
 			...logger,
 			normalizeLoggedPath: paths.normalizeLoggedPath,

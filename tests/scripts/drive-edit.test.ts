@@ -8,7 +8,11 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 const specifier = "../../scripts/lib/drive-edit.mjs";
-const { createEditDriver } = (await import(specifier)) as {
+const { createEditDriver, latencyRows } = (await import(specifier)) as {
+	latencyRows: (latency: unknown) => {
+		mark(): Promise<number>;
+		since(mark: number, file: string): Promise<unknown[]>;
+	};
 	createEditDriver: (seams: unknown) => (
 		file: string,
 		content: string,
@@ -128,4 +132,30 @@ describe("the nightly edit driver (#6475)", () => {
 			expect(Object.hasOwn(lsp, "touchFile")).toBe(ownMethod);
 		},
 	);
+});
+
+// Recurrence: #6475. The latency log is shared and rotates: a row another
+// process wrote, or a mark past a rotated file, would time the wrong edit.
+describe("the rows an edit reads (#6475)", () => {
+	it("takes this process's rows for the file, and reads a rotated log whole", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-rows-"));
+		dirs.push(dir);
+		const log = path.join(dir, "latency.log");
+		const row = (pid: number, filePath: string) =>
+			`${JSON.stringify({ pid, filePath })}\n`;
+		const rows = latencyRows({
+			flushLatencyLog: async () => {},
+			getLatencyLogPath: () => log,
+			normalizeLoggedPath: (file: string) => file,
+		});
+		fs.writeFileSync(log, row(process.pid, "old").repeat(5));
+		const mark = await rows.mark();
+		fs.writeFileSync(
+			log,
+			row(process.pid, "a") + row(process.pid + 1, "a") + row(process.pid, "b"),
+		);
+		expect(await rows.since(mark, "a")).toEqual([
+			{ pid: process.pid, filePath: "a" },
+		]);
+	});
 });
