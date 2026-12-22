@@ -150,7 +150,9 @@ export async function loadActualCensusSeams(): Promise<CensusSeams> {
 		listProcesses: () =>
 			snapshot.queryProcessTable(
 				{ fields: ["pid", "ppid", "ageMs", "command"] },
-				{ timeoutMs: CENSUS_SCAN_TIMEOUT_MS },
+				// A fresh observation: the default "discovery" purpose reuses a
+				// table up to 250 ms old, which lacks a process born since (#6301).
+				{ timeoutMs: CENSUS_SCAN_TIMEOUT_MS, purpose: "identity" },
 			),
 		readOwnerTags: (pids) =>
 			snapshot.readOwnerTags(pids, { timeoutMs: CENSUS_SCAN_TIMEOUT_MS }),
