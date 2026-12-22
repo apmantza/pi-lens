@@ -5,9 +5,19 @@
 // those items after that delay. A real server over a real stdio JSON-RPC wire,
 // so two of them on one file answer, or run past the check's wait budget,
 // independently, which the fake server's fixed environment cannot do.
+// Three further control keys script a server that lies to the nightly harness
+// (#6475): `whenText` answers `items` only while the open document contains
+// that string (the honest server: a fixed file reads clean), `silent` never
+// answers a pull, and `diesOnPull: N` exits on the Nth pull and stays dead: a
+// relaunch finds the `<control file>.dead` marker and exits at once.
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
+const documents = new Map();
+let pulls = 0;
+// Keyed to the control file: a relaunch runs in another project's directory.
+const deadMarker = `${process.env.SCRIPTED_LSP_CONTROL}.dead`;
+if (fs.existsSync(deadMarker)) process.exit(1);
 
 function send(message) {
 	const json = JSON.stringify(message);
@@ -42,8 +52,25 @@ function handle(message) {
 				},
 			},
 		});
+	} else if (message.method === "textDocument/didOpen") {
+		const { uri, text } = message.params.textDocument;
+		documents.set(uri, text);
+	} else if (message.method === "textDocument/didChange") {
+		documents.set(
+			message.params.textDocument.uri,
+			message.params.contentChanges.at(-1)?.text ?? "",
+		);
 	} else if (message.method === "textDocument/diagnostic") {
-		const { items, delayMs } = control();
+		const script = control();
+		const { delayMs, whenText, silent, diesOnPull } = script;
+		if (++pulls === diesOnPull) {
+			fs.writeFileSync(deadMarker, "");
+			process.exit(1);
+		}
+		if (silent) return;
+		const text = documents.get(message.params.textDocument.uri) ?? "";
+		const items =
+			whenText === undefined || text.includes(whenText) ? script.items : [];
 		setTimeout(
 			() =>
 				send({
