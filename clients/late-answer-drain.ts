@@ -235,6 +235,10 @@ function judgeLateFindings(args: {
 	};
 }
 
+/** A told finding's identity: a warning that becomes an error is told again. */
+const toldKey = (d: Diagnostic): string =>
+	[d.severity, cascadeErrorKey(d)].join(":");
+
 /**
  * What an answer adds to the findings its pair already told (#6471). Turn end
  * and settle both deliver through this, so a check's later part is told and a
@@ -244,15 +248,15 @@ export function untoldLateFindings(
 	pair: PendingAuxCoverageEntry,
 	kept: readonly Diagnostic[],
 ): Diagnostic[] {
-	return kept.filter((d) => !pair.toldKeys?.has(cascadeErrorKey(d)));
+	return kept.filter((d) => !pair.toldKeys?.has(toldKey(d)));
 }
 
 /** The record of a delivered answer that {@link untoldLateFindings} reads. */
 export function deliveredLateAnswer(
-	publishedAtMs: number,
+	publishedAtMs: number | undefined,
 	kept: readonly Diagnostic[],
 ): DeliveredLateAnswer {
-	return { publishedAtMs, keys: kept.map(cascadeErrorKey) };
+	return { publishedAtMs, keys: kept.map(toldKey) };
 }
 
 /** The one wording of a late answer's findings (#6471). */
@@ -646,7 +650,8 @@ export async function collectSettledLateAnswers(args: {
 		const processed: Array<{
 			pair: PendingAuxCoverageEntry;
 			answer: LateAnswerVerdict;
-			publishedAt: number;
+			/** Undefined when a check still owes the rest of the answer (#6471). */
+			finishedAt: number | undefined;
 			isPrimary: boolean;
 		}> = [];
 		// Pairs no poll can answer (gone or demoted): read once, gapped, released.
@@ -656,9 +661,9 @@ export async function collectSettledLateAnswers(args: {
 		): void => {
 			for (const pair of pairs) {
 				const isPrimaryPair = pair.role === "primary";
-				// #6430 F3: a kept pair already delivered its blocker and owes no
-				// coverage; it is never reported as a missing-answer gap.
-				if (isPrimaryPair && pair.deliveredAnswerAtMs !== undefined) continue;
+				// #6430 F3: a pair that told a finding is never reported as a
+				// missing-answer gap.
+				if (isPrimaryPair && pair.toldKeys !== undefined) continue;
 				const allowanceSpent =
 					deadlineFor(pair) < deadline && Date.now() >= deadlineFor(pair);
 				const lost = unreachable.get(pair);
@@ -788,13 +793,11 @@ export async function collectSettledLateAnswers(args: {
 				if (
 					isPrimaryPair &&
 					pair.deliveredAnswerAtMs !== undefined &&
-					(!entry ||
-						(entry.progressActive !== true &&
-							!hasNewerLatePublication(pair, entry.publishedAt)))
+					(!entry || !hasNewerLatePublication(pair, entry.publishedAt))
 				) {
 					// #6430 C5.1/F3: a kept pair owes no answer, so it is not polled,
-					// raises no gap, and stays kept as it is. A running check may add
-					// to what was told (#6471), so it is polled, still with no gap.
+					// raises no gap, and stays kept as it is. A pair told a part of a
+					// running check has no watermark (#6471), so it is polled.
 					continue;
 				}
 				// A failed probe says nothing about the pair; keep polling it.
@@ -846,8 +849,6 @@ export async function collectSettledLateAnswers(args: {
 					continue;
 				}
 				const answer = verdict;
-				// `waiting` covers every entry without a publication time.
-				const publishedAt = entry?.publishedAt as number;
 				const bytes =
 					answer.kind === "answered"
 						? answer.content !== undefined
@@ -904,7 +905,10 @@ export async function collectSettledLateAnswers(args: {
 				processed.push({
 					pair,
 					answer,
-					publishedAt,
+					finishedAt:
+						entry && !latePrimaryAnswerUnsettled(pair, entry, false)
+							? entry.publishedAt
+							: undefined,
 					isPrimary: isPrimaryPair,
 				});
 				const untold = untoldLateFindings(pair, kept);
@@ -965,7 +969,7 @@ export async function collectSettledLateAnswers(args: {
 		emitCoverageGaps(unanswered);
 		const restored = releaseClaimedSettledPairs(unanswered);
 		for (const item of processed) {
-			const { pair, answer, publishedAt, isPrimary } = item;
+			const { pair, answer, finishedAt, isPrimary } = item;
 			if (!isPrimary) {
 				consumeSettledPendingPair(pair);
 				continue;
@@ -973,13 +977,13 @@ export async function collectSettledLateAnswers(args: {
 			// #6430 r9 G1: settle never consumes a primary pair; primary
 			// consumption belongs to the commit absorb (a newer clean answer
 			// clears the pair) and turn end. #6430 r10 B1: only an answer that
-			// delivered a finding sets the delivered watermark; a clean or empty
+			// delivered a finding is recorded on the pair; a clean or empty
 			// judgement leaves the pair visible and unwatermarked so a newer
 			// warning is delivered.
 			if (answer.kind === "answered" && answer.kept.length > 0) {
 				keepSettledPrimaryPair(
 					pair,
-					deliveredLateAnswer(publishedAt, answer.kept),
+					deliveredLateAnswer(finishedAt, answer.kept),
 				);
 			}
 		}

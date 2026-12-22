@@ -504,6 +504,7 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 						...pair!,
 						rearmCount: MAX_LATE_AUX_REARMS - 1,
 						deliveredAnswerAtMs: markedAtMs + 10,
+						toldKeys: new Set(["told"]),
 					});
 				}
 				readCachedDiagnosticsForServers.mockResolvedValue(

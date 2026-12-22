@@ -147,21 +147,24 @@ export interface PendingAuxCoverageEntry {
 	 * gate. This is the publication time of the answer it delivered: only a
 	 * publication newer than it is a new answer
 	 * ({@link hasNewerLatePublication}). A clean or empty judgement never sets
-	 * it (#6430 r10 B1). `markedAtMs` stays the freshness baseline.
+	 * it (#6430 r10 B1), nor does an answer read while its check still ran: that
+	 * check owes the rest (#6471). `markedAtMs` stays the freshness baseline.
 	 */
 	readonly deliveredAnswerAtMs?: number;
 	/**
 	 * #6471: `cascadeErrorKey` of every finding this pair has told the agent.
-	 * The watermark says which publications were read, this says what they told:
-	 * a check publishes in parts, so a newer publication tells only the rest. A
-	 * producer re-mark (new content) starts empty.
+	 * The watermark says which finished answer was told, this says what was told:
+	 * a check publishes in parts, so a later read tells only the rest. A pair
+	 * that has it is never a missing answer. A producer re-mark (new content)
+	 * starts empty.
 	 */
 	readonly toldKeys?: ReadonlySet<string>;
 }
 
-/** One delivered answer: its publication time and the findings it held. */
+/** One delivered answer: the findings it held, and its publication time. */
 export interface DeliveredLateAnswer {
-	readonly publishedAtMs: number;
+	/** Undefined while the check that published it still runs. */
+	readonly publishedAtMs: number | undefined;
 	readonly keys: readonly string[];
 }
 
@@ -172,7 +175,9 @@ function withDelivered(
 	if (!answer) return pair;
 	return {
 		...pair,
-		deliveredAnswerAtMs: answer.publishedAtMs,
+		...(answer.publishedAtMs !== undefined && {
+			deliveredAnswerAtMs: answer.publishedAtMs,
+		}),
 		toldKeys: new Set([...(pair.toldKeys ?? []), ...answer.keys]),
 	};
 }
@@ -660,8 +665,7 @@ export function settleDrainedPendingPair(
 	if (!landed) return "superseded";
 	// A delivered pair stays kept on every later turn end: it owes no
 	// answer, so it is never counted as a scanner still scanning.
-	return scope.deliveredBlocker === undefined &&
-		pair.deliveredAnswerAtMs === undefined
+	return scope.deliveredBlocker === undefined && pair.toldKeys === undefined
 		? "rearmed"
 		: "kept";
 }

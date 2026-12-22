@@ -316,6 +316,8 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 		/** What a running check publishes, finished, inside this read's wait. */
 		lands?: unknown[];
 		told: string[];
+		/** Whether this settle polls to its wall (3000 ms) or returns at once. */
+		waits?: boolean;
 	}
 	const partial: Step = {
 		reader: "settle",
@@ -366,6 +368,51 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 			{ reader: "turn end", diags: [W1, W2], running: true, told: [] },
 			{ reader: "turn end", diags: [W1, W2], silent: true, told: ["W2"] },
 		],
+		// Recurrence (#6489 F4): any open progress of the server cost every later
+		// settle 3 s on a pair whose finished check had told everything.
+		"unrelated progress costs a finished, told answer no wait": [
+			{ reader: "settle", diags: [W1], told: ["W1"], waits: false },
+			{
+				reader: "settle",
+				diags: [W1],
+				running: true,
+				silent: true,
+				told: [],
+				waits: false,
+			},
+			{ reader: "settle", diags: [W1], silent: true, told: [], waits: false },
+			{
+				reader: "settle",
+				diags: [W1, W2],
+				running: true,
+				told: ["W2"],
+				waits: true,
+			},
+		],
+		"a check that ends with nothing more ends the wait for it": [
+			partial,
+			{
+				reader: "settle",
+				diags: [W1],
+				running: true,
+				silent: true,
+				told: [],
+				waits: true,
+			},
+			{ reader: "settle", diags: [W1], silent: true, told: [], waits: false },
+			{
+				reader: "settle",
+				diags: [W1],
+				running: true,
+				silent: true,
+				told: [],
+				waits: false,
+			},
+		],
+		"a told warning that becomes an error is told again": [
+			{ reader: "settle", diags: [W1], told: ["W1"] },
+			{ reader: "settle", diags: [diag("W1")], told: ["W1"] },
+		],
 		"settle tells what a finished answer lacked": [
 			{ reader: "settle", diags: [W1], told: ["W1"] },
 			{ reader: "settle", diags: [W1, W2], told: ["W2"] },
@@ -406,6 +453,7 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 			);
 			let publishedAt = mark;
 			const told: string[][] = [];
+			const waited: Array<boolean | undefined> = [];
 			for (const step of steps) {
 				if (!step.silent) publishedAt += 10;
 				entry = {
@@ -425,7 +473,13 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 					{ content: "" },
 					args.cwd,
 				);
+				const startedAt = Date.now();
 				const result = await READERS[step.reader]!(args);
+				waited.push(
+					step.waits === undefined
+						? undefined
+						: Date.now() - startedAt >= LATE_AUX_SETTLE_BOUND_MS - 50,
+				);
 				const message =
 					step.reader === "settle"
 						? String(result ?? "")
@@ -440,6 +494,7 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 				);
 			}
 			expect(told).toEqual(steps.map((step) => step.told));
+			expect(waited).toEqual(steps.map((step) => step.waits));
 			expect(await settleGapReasons(args.file)).toEqual([]);
 		},
 		20_000,

@@ -590,8 +590,8 @@ The four primary host hooks are:
   them only on hand-off (or a clean settle), leaves a foreign session's primary
   pairs verbatim, never spends a primary pair's re-arm budget, keeps a
   primary pair that told a finding with what it told (a newer publication
-  tells only the rest; it is polled again only while the check runs, and never
-  gapped), resyncs the persisted git-guard record when a clean answer retires a
+  tells only the rest; it is polled again only while the check that told it
+  runs, and never gapped), resyncs the persisted git-guard record when a clean answer retires a
   blocker, and records one bounded coverage gap for every remaining fresh
   uncollected pair (`clients/late-answer-drain.ts`). Turn end, settlement and
   the commit gate read one verdict (`judgeLateAnswer`); each keeps its own

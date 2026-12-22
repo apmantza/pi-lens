@@ -6677,7 +6677,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// one still held back, so any drop without a delivery counts.
 						if (
 							settled === "ceiling" &&
-							pair.deliveredAnswerAtMs === undefined &&
+							pair.toldKeys === undefined &&
 							(isPrimaryPair || cachedEntry.publishedAt === undefined)
 						)
 							lateAuxCoverageGapPairs.push({
