@@ -1178,13 +1178,14 @@ export function readNoRunnerCancel(
 // recorded forms only; anything else, and any failed read, holds as before.
 // ---------------------------------------------------------------------------
 
-// The recorded form of a job waiting for a runner (run 51056068194).
+// The two recorded forms of a job waiting for a runner: 0 and "" (run
+// 51056068194), null and null (run 51161783635). A mixed pair is neither.
 function waitingForRunner(job) {
 	return (
 		job.status === "queued" &&
 		job.conclusion === null &&
-		job.runner_id === 0 &&
-		job.runner_name === "" &&
+		((job.runner_id === 0 && job.runner_name === "") ||
+			(job.runner_id === null && job.runner_name === null)) &&
 		Array.isArray(job.steps) &&
 		job.steps.length === 0
 	);

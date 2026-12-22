@@ -140,7 +140,7 @@ export function isBlockingConclusion(conclusion) {
 export const INSTALL_TEST_MACOS = "Install test (macos-latest)";
 export const CAPACITY_LEGS = new Set([
 	INSTALL_TEST_MACOS,
-	// install-matrix.yml (#6481), as a pull request names them.
+	// The macOS cells of install-matrix.yml (#6481).
 	"cell · macos-latest · npm",
 	"cell · macos-latest · pnpm",
 	"cell · macos-latest · bun",

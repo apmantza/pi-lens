@@ -37,7 +37,7 @@ interface Job {
 	status: string;
 	conclusion: string | null;
 	runner_id: number | null;
-	runner_name: string;
+	runner_name: string | null;
 	steps: unknown[];
 }
 interface Leg {
@@ -49,6 +49,7 @@ interface Leg {
 const load = (name: string): Leg =>
 	JSON.parse(readFileSync(join(DIR, `${name}.json`), "utf8"));
 const queued = () => load("queued-run-51056068194");
+const queuedNull = () => load("queued-null-run-51161783635");
 const noRunner = () => load("no-runner-run-51053068315");
 const running = () => load("rerun-running-run-51053068315");
 // The recorded second attempt, edited back to the state before a runner took
@@ -429,6 +430,27 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 		expect(result.code).toBe(EXIT_PENDING);
 		expect(untested(result.lines)).toEqual([]);
 		expect(result.errors.join("\n")).toContain("HTTP 502");
+	});
+
+	// Recurrence: PR #6486 stayed pending on a queued macOS cell, because GitHub
+	// answered null for the runner and the rule knew only 0 and "".
+	it("does not hold for a queued job whose runner reads null", async () => {
+		const result = await verdict({ leg: queuedNull() });
+		expect(result.code).toBe(EXIT_SUCCESS);
+		expect(untested(result.lines)).toEqual([
+			`Untested on macOS: ${MACOS} (queued)`,
+		]);
+	});
+
+	it.each([
+		["id", (l: Leg) => (l.job.runner_id = 7)],
+		["name", (l: Leg) => (l.job.runner_name = "r")],
+	])("is pending when only the runner %s is null no more", async (_l, edit) => {
+		const leg = queuedNull();
+		edit(leg);
+		const result = await verdict({ leg });
+		expect(result.code).toBe(EXIT_PENDING);
+		expect(untested(result.lines)).toEqual([]);
 	});
 
 	it.each([
