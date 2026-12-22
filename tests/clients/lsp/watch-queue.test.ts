@@ -260,7 +260,7 @@ describe("watched-files glob filtering (#5961)", () => {
 				},
 			],
 			root,
-		).map((change) => path.basename(change.uri));
+		).map((change) => decodeURIComponent(path.basename(change.uri)));
 
 	it("reads a pattern against the absolute path or the workspace root", () => {
 		const absolute = `${root.replaceAll("\\", "/")}/test/**/*.{gleam,erl}`;
@@ -334,6 +334,15 @@ describe("watched-files glob filtering (#5961)", () => {
 				],
 			),
 		).toEqual(["a.gleam", "B.GLEAM"]);
+	});
+
+	it.each([
+		["a leading !", "!keep.a", "!keep.a"],
+		["a leading #", "#keep.a", "#keep.a"],
+		["an extglob look-alike", "@(keep).a", "@(keep).a"],
+		["backslash separators", "src\\keep.a", "src/keep.a"],
+	])("reads %s as the LSP grammar does", (_name, globPattern, file) => {
+		expect(kept([{ globPattern }], [[file, 2]])).toEqual([path.basename(file)]);
 	});
 
 	it.each([

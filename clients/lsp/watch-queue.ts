@@ -129,7 +129,7 @@ function readWatcher(watcher: unknown): WatchMatcher | undefined {
 	}
 	const within = (from: string, file: string): boolean => {
 		const relative = path.relative(from, file).replaceAll("\\", "/");
-		return !relative.startsWith("../") && glob.match(relative);
+		return glob.match(relative);
 	};
 	return (change, root) => {
 		// FileChangeType 1, 2, 3 are WatchKind bits 1, 2, 4.
