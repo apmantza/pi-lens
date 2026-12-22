@@ -230,6 +230,8 @@ export interface ProbeContext {
 	clientUri?: string;
 	/** #6247 S5: the server's declared deviation for the rule being probed. */
 	declared?: { rule?: string } | undefined;
+	/** #6247 S1b: the probe stopped before this capture completed. */
+	interrupted?: "timeout" | "crash";
 }
 
 export function relativizeUri(
@@ -663,6 +665,11 @@ export const PROBES: Record<
 	(rows: WireRow[], ctx: ProbeContext) => CellResult
 >;
 
+export const CRASH_WINDOWS: Record<
+	string,
+	(rows: WireRow[], ctx: ProbeContext, result: CellResult) => boolean
+>;
+
 export interface RuleRow {
 	probe: string;
 	cell: Cell;
@@ -674,6 +681,8 @@ export interface RuleRow {
 	reproduced?: boolean | null;
 	/** Consecutive nights this cell has read the same. */
 	nights?: number;
+	/** The measured verdict a crash-voided cell carries across nights. */
+	lastMeasured?: { cell: Cell; nights: number };
 	/** Last night's server name and version, when they differ from tonight's. */
 	serverChanged?: { from: string; to: string };
 }

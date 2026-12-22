@@ -6769,8 +6769,264 @@ function probeContext(input) {
 		watchedControlUri,
 		clientUri,
 		noDiagnostics,
+		interrupted: input.interrupted,
 	};
 }
+
+/** Whether the initialize handshake got its reply, closing the setup window. */
+function initializeAnswered(rows) {
+	return initializeReply(rows) !== undefined;
+}
+
+/** Whether the driver closed the probed document: the next step after its windows. */
+function documentClosed(rows, uri) {
+	return (
+		typeof uri === "string" &&
+		rows.some(
+			(r) =>
+				clientSend(r) && r.method === "textDocument/didClose" && r.uri === uri,
+		)
+	);
+}
+
+/** Whether the driver closed the document the client opened itself. */
+function clientDocumentClosed(rows, clientUri) {
+	return documentClosed(rows, clientUri);
+}
+
+/** Whether the driver sent graceful shutdown: the next step after the edit phase. */
+function shutdownSent(rows) {
+	return rows.some((r) => clientSend(r) && r.method === "shutdown");
+}
+
+/** Whether the driver ended the session with `exit`. */
+function exitSent(rows) {
+	return rows.some((r) => clientSend(r) && r.method === "exit");
+}
+
+/** Whether the client sent `initialized`, closing the initialize handshake. */
+function initializedSent(rows) {
+	return rows.some((r) => clientSend(r) && r.method === "initialized");
+}
+
+/**
+ * Whether the driver waited the re-send's window out: it sent a later
+ * document notification for the probed document. Nothing the server sends
+ * closes the window (a late or version-less publish, or a failed pull, is not
+ * the re-send's answer), and neither does a request.
+ */
+function resendWaitEnded(rows, ctx) {
+	const at = rows.findIndex(
+		(r) =>
+			clientSend(r) &&
+			r.method === "textDocument/didChange" &&
+			r.version === ctx.resendVersion &&
+			(ctx.uri === undefined || r.uri === ctx.uri),
+	);
+	return (
+		at >= 0 &&
+		rows.some(
+			(r, i) =>
+				i > at &&
+				clientSend(r) &&
+				r.kind === "notification" &&
+				r.uri === ctx.uri &&
+				(r.method === "textDocument/didSave" ||
+					r.method === "textDocument/didClose" ||
+					r.method === "textDocument/didChange"),
+		)
+	);
+}
+
+/** Whether every request of `method` in the log got a server response. */
+function requestsAnswered(rows, method) {
+	const cancelled = cancelledRequestIds(rows);
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			!cancelled.has(r.id) &&
+			r.method === method,
+	);
+	return (
+		requests.length > 0 &&
+		requests.every(([i, req]) => responseTo(rows, req.id, i) !== undefined)
+	);
+}
+
+/** Whether every server request of one of `methods` got a client response. */
+function serverRequestsClosed(rows, methods) {
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			r.dir === "recv" && r.kind === "request" && methods.includes(r.method),
+	);
+	return (
+		requests.length > 0 &&
+		requests.every(
+			([i, req]) => clientResponseTo(rows, req.id, i) !== undefined,
+		)
+	);
+}
+
+/** Whether every cancelled request got its response. */
+function cancelRequestsClosed(rows) {
+	const cancels = [...rows.entries()].filter(
+		([, r]) => clientSend(r) && r.method === "$/cancelRequest",
+	);
+	if (cancels.length === 0) return false;
+	return cancels.every(([i, cancel]) => {
+		const requestIndex = rows.findIndex(
+			(x, j) =>
+				j < i &&
+				clientSend(x) &&
+				x.kind === "request" &&
+				x.id === cancel.cancels,
+		);
+		return (
+			requestIndex >= 0 &&
+			responseTo(rows, cancel.cancels, requestIndex) !== undefined
+		);
+	});
+}
+
+/** A crash-time n/a whose declaration is the initialize reply, not a phase. */
+const capabilityNa = (result, reason) =>
+	result.cell === "n/a" && result.raw?.reason === reason;
+
+/**
+ * The observation window of each probe, declared once beside the probe table:
+ * a predicate over the partial wire capture that answers whether positive
+ * evidence shows the window closed before the server exited. A probe missing
+ * here, or whose window is open, reads `inconclusive` on a crash; nothing is
+ * kept by default.
+ */
+export const CRASH_WINDOWS = {
+	"initialize-raw": (rows) => initializeAnswered(rows),
+	"publish-version": (rows, ctx) => documentClosed(rows, ctx.uri),
+	"republish-on-change": (rows, ctx) => documentClosed(rows, ctx.uri),
+	"resend-identical": (rows, ctx, result) =>
+		result.cell === "n/a"
+			? documentClosed(rows, ctx.uri)
+			: // `yes` means the classifier matched an answer to the re-send.
+				result.cell === "yes" || resendWaitEnded(rows, ctx),
+	"workspace-edit-shape": (rows) => shutdownSent(rows),
+	"apply-edit-answer": (rows) => shutdownSent(rows),
+	"first-publish": (rows, ctx) => documentClosed(rows, ctx.uri),
+	"stale-after-burst": (rows, ctx) => documentClosed(rows, ctx.uri),
+	"save-changes-answer": (rows, ctx) => documentClosed(rows, ctx.uri),
+	"save-after-change-order": (rows, ctx, result) =>
+		documentClosed(rows, ctx.uri) ||
+		(capabilityNa(result, "server declared textDocumentSync.save none") &&
+			initializeAnswered(rows)) ||
+		(capabilityNa(
+			result,
+			`${syncKind(ctx.capabilities)} sync takes no ranged change`,
+		) &&
+			initializeAnswered(rows)),
+	"rules-refreshed": (rows) => shutdownSent(rows),
+	"document-analyzed": (rows) => shutdownSent(rows),
+	"workdone-progress": (rows, ctx, result) =>
+		(capabilityNa(
+			result,
+			"the client did not advertise window.workDoneProgress",
+		) &&
+			initializeAnswered(rows)) ||
+		shutdownSent(rows),
+	"resource-operation-order": (rows) => shutdownSent(rows),
+	"watched-files-notice": (rows) => shutdownSent(rows),
+	"initialized-once": (rows) => initializedSent(rows),
+	"shutdown-then-exit": (rows) => exitSent(rows),
+	"open-close-balanced": (rows, ctx) =>
+		clientDocumentClosed(rows, ctx.clientUri),
+	"close-after-open": (rows, ctx) => clientDocumentClosed(rows, ctx.clientUri),
+	"change-version-increases": (rows, ctx) =>
+		clientDocumentClosed(rows, ctx.clientUri),
+	"cancel-request": (rows, ctx) =>
+		(initializeAnswered(rows) &&
+			!providerDeclared(ctx.capabilities, "documentSymbolProvider")) ||
+		shutdownSent(rows) ||
+		cancelRequestsClosed(rows),
+	"pull-unchanged": (rows, ctx) => documentClosed(rows, ctx.uri),
+	"pull-related-documents": (rows, ctx) => documentClosed(rows, ctx.uri),
+	"diagnostic-refresh": (rows) =>
+		(initializeAnswered(rows) &&
+			initializeRequest(rows)?.declares?.refreshSupport !== true) ||
+		shutdownSent(rows),
+	"server-cancelled-retrigger": (rows, ctx) => documentClosed(rows, ctx.uri),
+	"position-encoding": (rows) => initializeAnswered(rows),
+	"midwrite-recovery": (rows, ctx) => documentClosed(rows, ctx.uri),
+	"server-status-ready": (rows) => shutdownSent(rows),
+	"content-modified-retry": (rows) => shutdownSent(rows),
+	"configuration-answer": (rows) =>
+		exitSent(rows) || serverRequestsClosed(rows, ["workspace/configuration"]),
+	"configuration-push": (rows) => shutdownSent(rows),
+	"workspace-folders-answer": (rows) =>
+		exitSent(rows) ||
+		serverRequestsClosed(rows, ["workspace/workspaceFolders"]),
+	"capability-gated-request": (rows) => shutdownSent(rows),
+	"dynamic-registration": (rows) =>
+		exitSent(rows) || serverRequestsClosed(rows, ["client/registerCapability"]),
+	"dynamic-unregistration": (rows) =>
+		exitSent(rows) ||
+		serverRequestsClosed(rows, ["client/unregisterCapability"]),
+	"progress-create-answer": (rows) =>
+		exitSent(rows) ||
+		serverRequestsClosed(rows, ["window/workDoneProgress/create"]),
+	"show-message": (rows) => shutdownSent(rows),
+	"telemetry-event": (rows) => shutdownSent(rows),
+	"versioned-edit-stale": (rows) => shutdownSent(rows),
+	"execute-command-edits": (rows) => shutdownSent(rows),
+	"rename-result": (rows, ctx, result) =>
+		(capabilityNa(result, "server declared no renameProvider") &&
+			initializeAnswered(rows)) ||
+		documentClosed(rows, ctx.uri) ||
+		requestsAnswered(rows, "textDocument/rename"),
+	"code-action-resolve": (rows, ctx) =>
+		(initializeAnswered(rows) &&
+			!providerDeclared(ctx.capabilities, "codeActionProvider")) ||
+		documentClosed(rows, ctx.uri),
+	"will-rename-edit": (rows, ctx, result) =>
+		(capabilityNa(result, "server declared no willRename file operation") &&
+			initializeAnswered(rows)) ||
+		documentClosed(rows, ctx.uri) ||
+		requestsAnswered(rows, "workspace/willRenameFiles"),
+	"file-operation-notices": (rows, ctx, result) =>
+		(capabilityNa(
+			result,
+			"server declared no didRename or didCreate file operation",
+		) &&
+			initializeAnswered(rows)) ||
+		documentClosed(rows, ctx.uri),
+	"location-result-shapes": (rows, ctx, result) =>
+		(capabilityNa(result, "server advertised no location method") &&
+			initializeAnswered(rows)) ||
+		documentClosed(rows, ctx.uri) ||
+		requestsAnswered(rows, "textDocument/definition") ||
+		requestsAnswered(rows, "textDocument/declaration") ||
+		requestsAnswered(rows, "textDocument/typeDefinition") ||
+		requestsAnswered(rows, "textDocument/implementation"),
+	"null-is-no-result": (rows, ctx, result) =>
+		(capabilityNa(result, "server advertised no null-result method") &&
+			initializeAnswered(rows)) ||
+		documentClosed(rows, ctx.uri) ||
+		requestsAnswered(rows, "textDocument/references") ||
+		requestsAnswered(rows, "textDocument/hover") ||
+		requestsAnswered(rows, "textDocument/signatureHelp"),
+	"document-symbol-shapes": (rows, ctx, result) =>
+		(capabilityNa(result, "server declared no documentSymbolProvider") &&
+			initializeAnswered(rows)) ||
+		documentClosed(rows, ctx.uri) ||
+		requestsAnswered(rows, "textDocument/documentSymbol"),
+	"workspace-symbol-shapes": (rows, ctx, result) =>
+		(capabilityNa(result, "server declared no workspaceSymbolProvider") &&
+			initializeAnswered(rows)) ||
+		documentClosed(rows, ctx.uri) ||
+		requestsAnswered(rows, "workspace/symbol"),
+	"call-hierarchy-two-step": (rows, ctx, result) =>
+		(capabilityNa(result, "server declared no callHierarchyProvider") &&
+			initializeAnswered(rows)) ||
+		documentClosed(rows, ctx.uri),
+};
 
 /**
  * One server's matrix row per rule, in `rules` order. A `pending` rule reads
@@ -6778,16 +7034,13 @@ function probeContext(input) {
  * server was not measured (`rows` undefined). `declared` is the server's
  * deviation for the rule, so a reader sees claim and measurement side by side.
  *
- * A server that started and whose probe did not finish (`interrupted`: it
- * ran past its per-server bound, or the probe failed with the server
- * spawned, such as a server that died mid-sequence) reads `inconclusive` on
- * every probed rule: it started, so `unavailable` would hide it, and a cut
- * capture proves nothing either way.
+ * A timeout reads `inconclusive` on every probed rule with the bound reason.
+ * A crash keeps a cell only when its declared observation window closed
+ * before the exit (`CRASH_WINDOWS`), and voids the rest with the request the
+ * driver was sending when it died (`exitedAt`). A server that died before any row was
+ * captured reads `inconclusive`, never `unavailable`.
  *
  * @param {ReadonlyArray<{ id: string, probe: string, kind?: string }>} rules
- * A crash's cells carry the request the driver was sending when it died
- * (`exitedAt`); a timeout keeps the master reason.
- *
  * @param {{ rows?: object[], uri?: string, cleanVersion?: number,
  *   cleanAgainVersion?: number, interrupted?: "timeout" | "crash",
  *   exitedAt?: string, deviationFor?: (ruleId: string) => unknown }} input
@@ -6795,6 +7048,9 @@ function probeContext(input) {
 export function serverRuleRows(rules, input) {
 	const { rows, interrupted, exitedAt, deviationFor } = input;
 	const ctx = probeContext(input);
+	const crashReason = exitedAt
+		? `server exited at ${exitedAt}`
+		: "the probe failed after the server started";
 	const out = {};
 	for (const rule of rules) {
 		const declared = deviationFor?.(rule.id);
@@ -6806,25 +7062,32 @@ export function serverRuleRows(rules, input) {
 				cell: "inconclusive",
 				raw: { reason: "the artifact wire capture was truncated" },
 			};
-		} else if (interrupted) {
+		} else if (
+			interrupted === "timeout" ||
+			(interrupted === "crash" && !rows)
+		) {
 			entry = {
 				probe: rule.probe,
 				cell: "inconclusive",
 				raw: {
 					reason:
-						interrupted === "timeout"
-							? "per-server timeout"
-							: exitedAt
-								? `server exited at ${exitedAt}`
-								: "the probe failed after the server started",
+						interrupted === "timeout" ? "per-server timeout" : crashReason,
 				},
 			};
 		} else if (!rows) entry = { probe: rule.probe, cell: "unavailable" };
 		else {
 			const probe = PROBES[rule.probe];
-			const { cell, raw } = probe
+			let { cell, raw } = probe
 				? probe(rows, { ...ctx, declared })
 				: { cell: "inconclusive", raw: { reason: "unknown probe" } };
+			if (interrupted === "crash") {
+				const windowClosed = CRASH_WINDOWS[rule.probe];
+				const kept =
+					typeof windowClosed === "function" &&
+					windowClosed(rows, ctx, { cell, raw });
+				if (!kept) cell = "inconclusive";
+				if (cell === "inconclusive") raw = { reason: crashReason };
+			}
 			entry = { probe: rule.probe, cell, raw };
 		}
 		if (rule.probe !== "pending")
@@ -7274,7 +7537,9 @@ function sameServer(last, server) {
  * night's matrix lacks the server. Every other cell reads `reproduced: null`
  * with `nights: 1`: no comparable previous matrix (absent, or another
  * schema), another server version (`serverChanged`), or a non-measurement
- * (inconclusive, unavailable, pending). Returns the matrix-level status.
+ * (inconclusive, unavailable, pending). A crash-voided cell keeps the last
+ * measured verdict and count in `lastMeasured`, so any number of crash nights
+ * neither add to nor reset the earlier count. Returns the matrix-level status.
  *
  * @param {Record<string, { rows: Record<string, { cell: string }> }>} servers
  * @param {{ schema?: number, servers?: Record<string, any> } | undefined} previous
@@ -7290,6 +7555,26 @@ export function carryNights(servers, previous) {
 		const last = status === "compared" ? previous.servers?.[id] : undefined;
 		for (const [rule, row] of Object.entries(server.rows)) {
 			if (status !== "compared" || !MEASURED_CELLS.has(row.cell)) {
+				const previousRow =
+					status === "compared" && last && sameServer(last, server)
+						? last.rows?.[rule]
+						: undefined;
+				const carried = MEASURED_CELLS.has(previousRow?.cell)
+					? previousRow
+					: previousRow?.lastMeasured;
+				// A crash voided this cell: the night neither adds to nor
+				// resets the earlier count (no verdict was kept tonight).
+				if (
+					status === "compared" &&
+					server.status === "crash" &&
+					row.cell === "inconclusive" &&
+					Number.isInteger(carried?.nights)
+				) {
+					row.reproduced = null;
+					row.nights = carried.nights;
+					row.lastMeasured = { cell: carried.cell, nights: carried.nights };
+					continue;
+				}
 				row.reproduced = null;
 				row.nights = 1;
 				continue;
@@ -7304,10 +7589,15 @@ export function carryNights(servers, previous) {
 				continue;
 			}
 			const before = last?.rows?.[rule];
-			const same = before?.cell === row.cell;
+			const beforeMeasured = MEASURED_CELLS.has(before?.cell)
+				? before
+				: before?.lastMeasured;
+			const same = beforeMeasured?.cell === row.cell;
 			row.reproduced = same;
 			row.nights =
-				same && Number.isInteger(before.nights) ? before.nights + 1 : 1;
+				same && Number.isInteger(beforeMeasured?.nights)
+					? beforeMeasured.nights + 1
+					: 1;
 		}
 	}
 	return status;
