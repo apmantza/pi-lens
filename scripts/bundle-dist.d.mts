@@ -12,9 +12,13 @@ export declare function main(): void;
 /** #3219: `[output path under dist/, tsc input]` for every split entry. */
 export declare const SPLIT_ENTRIES: ReadonlyArray<readonly [string, string]>;
 
+/** #6480: the runtime host packages installed under `dir`. */
+export declare function installedHostPackages(dir?: string): string[];
+
 export declare function buildSplitEsbuildExecInvocation(args: {
 	runnerCli: string | undefined;
 	execPrefix: string;
+	inline?: string[];
 }): {
 	command: string;
 	argv: string[];
