@@ -172,6 +172,7 @@ import {
 	isForeignDrainedPair,
 	isPendingAuxiliaryPastRearmTtl,
 	pendingAuxiliaryCoverageSize,
+	canKeepDrainedPair,
 	canRearmPendingAuxiliary,
 	settleDrainedPendingPair,
 	type PendingAuxCoverageEntry,
@@ -6400,6 +6401,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * the stale-write row's, never a `rearmed` count (#4168 F2). One subject
 	 * for the store (#4168 F3): the row's count carries how many.
 	 */
+	// #6471 (F6): the rows the pair's own release can retire.
+	const holdsRecordedBlocker =
+		(pair: (typeof drainedPairs)[number]) => (): boolean =>
+			runtime.blockers
+				.getInlineBlockersSnapshot({
+					sessionId: pair.sessionId ?? drainSessionId,
+				})
+				.some(
+					(row) =>
+						pathsEqual(row.filePath, pair.filePath) &&
+						row.diagnostics?.some((d) => d.runnerId === pair.serverId),
+				);
 	const settleLateAux = (
 		pair: (typeof drainedPairs)[number],
 		delivered?: DeliveredLateAnswer,
@@ -6407,6 +6420,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		settleDrainedPendingPair(pair, {
 			drainSessionId,
 			delivered,
+			holdsRecordedBlocker: holdsRecordedBlocker(pair),
 			guard: isSecondarySession
 				? undefined
 				: (write) => holdScope.guardedWrite("turn-end:late-aux-rearm", write),
@@ -6675,8 +6689,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							});
 						// #6471: a primary's cache can hold an older publication, or
 						// one still held back, so any drop without a delivery counts.
+						// A primary that leaves by its TTL is as unanswered as one at
+						// the ceiling; an auxiliary's TTL expiry records none.
 						if (
-							settled === "ceiling" &&
+							(settled === "ceiling" ||
+								(isPrimaryPair && settled === "expired")) &&
 							pair.toldKeys === undefined &&
 							(isPrimaryPair || cachedEntry.publishedAt === undefined)
 						)
@@ -6715,9 +6732,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					lateAuxAuxSuppressed += lateVerdict.auxSuppressed;
 					lateAuxStale += lateVerdict.stale;
 					lateAuxMissing += lateVerdict.missing;
-					if (lateVerdict.kind === "stale" || lateVerdict.live === 0) {
-						if (lateVerdict.kind === "stale")
-							countLateAuxSettlement(settleLateAux(pair));
+					if (lateVerdict.kind === "stale") {
+						countLateAuxSettlement(settleLateAux(pair));
+						continue;
+					}
+					if (lateVerdict.live === 0) {
+						// #6471: a partial answer concludes nothing, a held pair stays.
+						if (lateVerdict.partial && settleLateAux(pair) === "kept")
+							lateAuxPairsKept += 1;
 						else lateAuxAnswered += 1;
 						continue;
 					}
@@ -6807,13 +6829,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						part: lateAuxPart,
 						canHold: () => {
 							holdJudgedAtMs = Date.now();
-							return canRearmPendingAuxiliary(pair, holdJudgedAtMs);
+							return canKeepDrainedPair(
+								pair,
+								holdJudgedAtMs,
+								holdsRecordedBlocker(pair),
+							);
 						},
 						...(delivered && {
 							onDelivered: () => {
 								const settled = settleDrainedPendingPair(pair, {
 									drainSessionId,
 									delivered,
+									holdsRecordedBlocker: holdsRecordedBlocker(pair),
 								});
 								if (settled === "kept") lateAuxHoldKept += 1;
 							},
@@ -6822,6 +6849,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							const settled = settleDrainedPendingPair(pair, {
 								drainSessionId,
 								nowMs: holdJudgedAtMs,
+								holdsRecordedBlocker: holdsRecordedBlocker(pair),
 							});
 							if (settled === "rearmed") lateAuxHoldRearmed += 1;
 						},

@@ -34,35 +34,50 @@
 (* and delivers no finding twice: a newer same-blocker publication just    *)
 (* reconciles and keeps the watermark, and a newer clean publication       *)
 (* retires the blocker and leaves the pair at its delivered watermark. A   *)
+(* The "drain" phase is one primary pair at successive turn ends (#6471).   *)
+(* A partial answer retires no blocker, so the pair is the only thing that  *)
+(* can release it: past its bound (charges = Bound) a pair whose server     *)
+(* still has a recorded blocker is kept, uncharged. It leaves when an       *)
+(* answer concludes, a new mark replaces it, its client is gone, the store  *)
+(* evicts it, or the session resets.                                        *)
 (* newer publication that ADDS findings (PublishMore, then a second settle *)
 (* round, "kept-more") delivers what it adds: a check publishes in parts.  *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 CONSTANT Bound
 VARIABLES phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live,
-          allowance, auxState
-vars == <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live,
-          allowance, auxState>>
+          allowance, auxState, pairKept, blocker, charges, left
+settleVars == <<time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live,
+                allowance, auxState>>
+drainVars == <<pairKept, blocker, charges, left>>
+vars == <<phase, settleVars, drainVars>>
 
 KeptStates == {"kept-unchanged", "kept-republish", "kept-restored-abort", "kept-clean",
                "kept-more"}
 
-Init == /\ phase = "turn" /\ time = 0 /\ answer = "pending"
+DrainInit == /\ phase = "drain" /\ time = 0 /\ answer = "pending" /\ primary = "absent"
+             /\ entries = <<>> /\ continues = 0 /\ gaps = 0 /\ primaryGaps = 0
+             /\ prefix = <<"earlier-injection">> /\ live = TRUE
+             /\ allowance = 0 /\ auxState = "polling"
+             /\ pairKept = TRUE /\ blocker \in BOOLEAN /\ charges = 0 /\ left = "no"
+SettleInit == /\ phase = "turn" /\ time = 0 /\ answer = "pending"
         /\ primary \in {"absent", "foreign", "own-none", "own-standing",
                         "own-unsettled", "own-held", "own-clean", "own-warning", "own-blocker",
                         "kept-unchanged", "kept-republish", "kept-clean"}
         /\ entries = <<>> /\ continues = 0 /\ gaps = 0 /\ primaryGaps = 0
         /\ prefix = <<"earlier-injection">> /\ live = TRUE
         /\ allowance \in 0..Bound /\ auxState = "polling"
+        /\ pairKept = FALSE /\ blocker = FALSE /\ charges = 0 /\ left = "no"
+Init == SettleInit \/ DrainInit
 Publish == /\ phase \in {"turn", "settle"} /\ answer = "pending"
            /\ answer' \in {"finding", "clean", "unattributed"}
-           /\ UNCHANGED <<phase, time, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance, auxState>>
+           /\ UNCHANGED <<phase, time, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance, auxState, drainVars>>
 TurnEnd == /\ phase = "turn" /\ phase' = "settle"
-           /\ UNCHANGED <<time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance, auxState>>
+           /\ UNCHANGED <<time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance, auxState, drainVars>>
 Tick == /\ phase = "settle" /\ time < Bound /\ time' = time + 1
-        /\ UNCHANGED <<phase, answer, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance, auxState>>
+        /\ UNCHANGED <<phase, answer, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance, auxState, drainVars>>
 Abort == /\ phase = "settle" /\ live /\ live' = FALSE
-         /\ UNCHANGED <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, allowance, auxState>>
+         /\ UNCHANGED <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, allowance, auxState, drainVars>>
 
 PrimaryOutcome(p, liveNow) ==
   IF p = "absent" THEN "absent"
@@ -96,11 +111,11 @@ Resolve(auxPart, auxGap) ==
      /\ continues' = IF part THEN 1 ELSE 0
      /\ gaps' = IF auxGap THEN 1 ELSE gaps
      /\ phase' = "done"
-     /\ UNCHANGED <<time, answer, prefix, live, allowance, auxState>>
+     /\ UNCHANGED <<time, answer, prefix, live, allowance, auxState, drainVars>>
 Expire == /\ phase = "settle" /\ live /\ time >= allowance /\ auxState = "polling"
           /\ answer \in {"pending", "unattributed"}
           /\ auxState' = "expired"
-          /\ UNCHANGED <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance>>
+          /\ UNCHANGED <<phase, time, answer, primary, entries, continues, gaps, primaryGaps, prefix, live, allowance, drainVars>>
 \* The primary classes that keep settle polling; the same value before and
 \* after a live Resolve.
 Paid == primary \in {"own-none", "own-standing", "own-unsettled",
@@ -125,8 +140,32 @@ PublishMore == /\ phase = "done" /\ live
                /\ primary' = "kept-more" /\ phase' = "settle" /\ time' = 0
                /\ answer' = "clean" /\ auxState' = "polling"
                /\ entries' = <<>> /\ continues' = 0 /\ gaps' = 0
-               /\ UNCHANGED <<primaryGaps, prefix, live, allowance>>
-Next == PublishMore \/ Publish \/ TurnEnd \/ Tick \/ Expire \/ Abort \/ Drain \/ BoundReached \/ Stop
+               /\ UNCHANGED <<primaryGaps, prefix, live, allowance, drainVars>>
+\* One turn-end probe. "partial": a check still runs. "fixed" / "still": a
+\* complete answer without / with the error. "nothing": nothing newer, or the
+\* probe failed. Settling writes the pair unless it is spent and unheld.
+Spent == charges = Bound
+Settle == IF Spent /\ ~blocker
+          THEN pairKept' = FALSE /\ left' = "bound" /\ UNCHANGED charges
+          ELSE /\ charges' = IF Spent THEN charges ELSE charges + 1
+               /\ UNCHANGED <<pairKept, left>>
+DrainRead(read) ==
+  /\ phase = "drain" /\ pairKept
+  /\ IF read = "fixed"
+     THEN /\ blocker' = FALSE /\ pairKept' = FALSE /\ left' = "concluded"
+          /\ UNCHANGED charges
+     ELSE /\ Settle /\ UNCHANGED blocker
+  /\ UNCHANGED <<phase, settleVars>>
+Leave(why) == /\ phase = "drain" /\ pairKept /\ pairKept' = FALSE /\ left' = why
+              /\ UNCHANGED <<phase, settleVars, blocker, charges>>
+Replace == /\ phase = "drain" /\ pairKept /\ charges' = 0
+           /\ UNCHANGED <<phase, settleVars, pairKept, blocker, left>>
+Drains == \/ \E read \in {"partial", "fixed", "still", "nothing"} : DrainRead(read)
+          \/ \E why \in {"gone", "evicted", "reset"} : Leave(why)
+          \/ Replace
+HeldBlockerHasPair == (phase = "drain" /\ blocker /\ ~pairKept) =>
+  left \in {"gone", "evicted", "reset"}
+Next == Drains \/ PublishMore \/ Publish \/ TurnEnd \/ Tick \/ Expire \/ Abort \/ Drain \/ BoundReached \/ Stop
 Spec == Init /\ [][Next]_vars
 TailOnly == prefix = <<"earlier-injection">>
 ContinueWithEntry == continues = Len(entries) /\ continues <= 1

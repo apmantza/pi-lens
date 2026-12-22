@@ -277,6 +277,32 @@ export function canRearmPendingAuxiliary(
 	);
 }
 
+/**
+ * #6471 (F6): a primary pair is the only thing that can release the blocker its
+ * server recorded on the file, because a partial answer retires none. While one
+ * is recorded, neither the re-arm count nor the TTL retires the pair. It leaves
+ * when an answer concludes, a new mark replaces it, its client is gone, the
+ * store evicts it or the session resets.
+ */
+function isHeldByBlocker(
+	pair: PendingAuxCoverageEntry,
+	holdsRecordedBlocker: (() => boolean) | undefined,
+): boolean {
+	return pair.role === "primary" && holdsRecordedBlocker?.() === true;
+}
+
+/** Would {@link settleDrainedPendingPair} still write this pair at `nowMs`? */
+export function canKeepDrainedPair(
+	pair: PendingAuxCoverageEntry,
+	nowMs: number,
+	holdsRecordedBlocker: () => boolean,
+): boolean {
+	return (
+		canRearmPendingAuxiliary(pair, nowMs) ||
+		isHeldByBlocker(pair, holdsRecordedBlocker)
+	);
+}
+
 const pending = new BoundedFifoMap<string, PendingAuxCoverageEntry>(
 	MAX_PENDING_AUX_ENTRIES,
 );
@@ -570,11 +596,14 @@ export function clearPendingAuxiliaryPairIfSame(
  *
  * @returns whether the pair went back.
  */
-function restoreEntry(pair: PendingAuxCoverageEntry): boolean {
+function restoreEntry(
+	pair: PendingAuxCoverageEntry,
+	delivered?: DeliveredLateAnswer,
+): boolean {
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	const existing = pending.get(key);
 	if (existing !== undefined && existing !== pair) return false;
-	storeEntry(key, pair);
+	storeEntry(key, withDelivered(pair, delivered));
 	return true;
 }
 
@@ -630,7 +659,9 @@ export type DrainedPairSettlement =
  * catch branch was a copy that skipped the first step):
  *  1. another session's pair (primary or auxiliary) goes back verbatim,
  *     whatever the probe said: no budget spent, no TTL moved;
- *  2. past the TTL or at the ceiling, nothing is written;
+ *  2. past the TTL or at the ceiling, nothing is written, unless a recorded
+ *     blocker holds a primary pair ({@link isHeldByBlocker}): it is written
+ *     with no budget spent and no TTL moved;
  *  3. otherwise the pair is re-armed (no settling answer yet: the probe
  *     failed, nothing newer, unsettled, stale) or, given
  *     `delivered` or an earlier told set, kept with it (#6206, Ea6Y_,
@@ -648,6 +679,11 @@ export function settleDrainedPendingPair(
 		/** The primary answer this drain delivered. */
 		delivered?: DeliveredLateAnswer | undefined;
 		nowMs?: number | undefined;
+		/**
+		 * #6471: does this pair's server have a recorded blocker on this file,
+		 * in this pair's session? Asked at the write, after the probe's await.
+		 */
+		holdsRecordedBlocker?: (() => boolean) | undefined;
 	},
 ): DrainedPairSettlement {
 	const guard = scope.guard ?? ((write: () => boolean) => write());
@@ -657,10 +693,15 @@ export function settleDrainedPendingPair(
 		return restored ? "restored" : "superseded";
 	}
 	const nowMs = scope.nowMs ?? Date.now();
-	if (!canRearmPendingAuxiliary(pair, nowMs)) {
+	const spent = !canRearmPendingAuxiliary(pair, nowMs);
+	if (spent && !isHeldByBlocker(pair, scope.holdsRecordedBlocker)) {
 		return isPendingAuxiliaryPastRearmTtl(pair, nowMs) ? "expired" : "ceiling";
 	}
-	const landed = guard(() => rearmEntry(pair, nowMs, scope.delivered));
+	const landed = guard(() =>
+		spent
+			? restoreEntry(pair, scope.delivered)
+			: rearmEntry(pair, nowMs, scope.delivered),
+	);
 	if (landed === undefined) return "stale-scope";
 	if (!landed) return "superseded";
 	// A delivered pair stays kept on every later turn end: it owes no
