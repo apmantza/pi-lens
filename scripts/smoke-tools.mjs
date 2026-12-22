@@ -4061,13 +4061,6 @@ function nestedFixtureCopy(fx, workspace, name, initRepo = gitExecFileSync) {
 		fs.mkdirSync(path.join(root, ".pi-lens"), { recursive: true });
 		fs.copyFileSync(liveConfig, path.join(root, ".pi-lens", "lsp.json"));
 	}
-	// A setup that leaves a proof file builds the project the server reads, so
-	// a copy needs its own build (#6475: ocamllsp has no config without one).
-	if (fx.setup?.proof) {
-		const built = runFixtureSetup(fx.setup, root, false);
-		if (!built.ok)
-			throw new Error(`fixture setup failed for ${fx.lang}: ${built.detail}`);
-	}
 	if (fx.confirmedCleanProjectBoundary) {
 		try {
 			initRepo(root);

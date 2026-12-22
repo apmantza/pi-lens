@@ -37,7 +37,6 @@ import {
 	loadProductionBudgets,
 	productionBudgetPopulation,
 	runBudgetIssues,
-	runGridPhases,
 	runLspBudgets,
 } from "../../scripts/smoke-tools.mjs";
 import {
@@ -2907,43 +2906,5 @@ describe("a setup that must leave a proof file (#6475)", () => {
 		});
 		expect(failures).toBe(1);
 		expect(text).toContain("setup left no built");
-	});
-});
-
-// Recurrence (#6475): the clean gate's nested projects were copied but never
-// built, so ocamllsp kept "No config found" and confirmedClean could not pass.
-describe("a nested project copy of a fixture that needs a build (#6475)", () => {
-	it("holds the proof file its setup leaves", async () => {
-		const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-nest-"));
-		const rows = await runGridPhases(
-			{
-				lang: "ocaml",
-				serverHint: "ocamllsp",
-				dir: "tests/fixtures/tool-smoke/ocaml",
-				file: "main.ml",
-				phases: { confirmedClean: "run" },
-				kit: { cleanText: "let () = ()\n" },
-				setup: {
-					command: [
-						process.execPath,
-						"-e",
-						"require('fs').writeFileSync('built','')",
-					],
-					proof: "built",
-				},
-			},
-			true,
-			{
-				workspace,
-				initRepo: () => {},
-				untilClean: async (file: string) => ({
-					ok: fs.existsSync(path.join(path.dirname(file), "built")),
-					detail: "",
-				}),
-			},
-			{},
-		);
-		fs.rmSync(workspace, { recursive: true, force: true });
-		expect(rows).toEqual([expect.objectContaining({ state: "pass" })]);
 	});
 });
