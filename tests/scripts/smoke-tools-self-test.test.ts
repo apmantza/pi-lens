@@ -150,6 +150,7 @@ async function harness(
 // POSIX only: the fake servers are shell scripts on PATH.
 describe.skipIf(process.platform === "win32")(
 	"the nightly LSP harness against a lying server (#6475)",
+	{ concurrent: true },
 	() => {
 		beforeAll(() => requireBuiltDist(ROOT, "clients/lsp/index.js"));
 		afterAll(() => {
@@ -158,7 +159,7 @@ describe.skipIf(process.platform === "win32")(
 		});
 
 		// The three slowest cases go first: vitest runs five at a time.
-		it.concurrent(
+		it(
 			"gate: reds a server that keeps reporting after the fix",
 			async () => {
 				const run = await harness("--lsp-gate", ["lua"], {
@@ -175,7 +176,7 @@ describe.skipIf(process.platform === "win32")(
 
 		// The sweep half is a GAP, slice 6 (judge one edit against its budget):
 		// the sweep finds the answer long after its budget and passes.
-		it.concurrent(
+		it(
 			"budgets: reds a late answer on the edit cell; GAP slice 6: the sweep passes it",
 			async () => {
 				const run = await harness("--lsp-budgets", ["cue"], {
@@ -191,7 +192,7 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		it.concurrent(
+		it(
 			"gate: reds a server that dies mid-run",
 			async () => {
 				const run = await harness("--lsp-gate", ["lua"], {
@@ -206,7 +207,7 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		it.concurrent(
+		it(
 			"gate: passes every cell for an honest server",
 			async () => {
 				const run = await harness("--lsp-gate", ["lua"], {
@@ -225,7 +226,7 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		it.concurrent(
+		it(
 			"gate: reds a server that says nothing",
 			async () => {
 				const run = await harness("--lsp-gate", ["lua"], {
@@ -237,7 +238,7 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		it.concurrent(
+		it(
 			"gate: reds a server that answers after the 8000 ms gate wait",
 			async () => {
 				const run = await harness("--lsp-gate", ["lua"], {
@@ -251,7 +252,7 @@ describe.skipIf(process.platform === "win32")(
 
 		// GAP, slice 4 (every fixture names its finding): the gate counts
 		// primary findings and never reads which one it got.
-		it.concurrent(
+		it(
 			"gate, GAP slice 4: passes a server reporting a different finding",
 			async () => {
 				const run = await harness("--lsp-gate", ["lua"], {
@@ -268,7 +269,7 @@ describe.skipIf(process.platform === "win32")(
 
 		// GAP, slice 7 (expected-available list): a missing server is a skip,
 		// which only reds a run where no other row passes.
-		it.concurrent(
+		it(
 			"gate, GAP slice 7: passes a missing server beside a healthy one",
 			async () => {
 				const run = await harness("--lsp-gate", ["lua", "zig"], {
@@ -280,7 +281,7 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		it.concurrent(
+		it(
 			"budgets: passes every cell for an honest server",
 			async () => {
 				const run = await harness("--lsp-budgets", ["cue"], {
@@ -293,7 +294,7 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		it.concurrent(
+		it(
 			"budgets: reds a server reporting a different finding from the seeded one",
 			async () => {
 				const run = await harness("--lsp-budgets", ["cue"], {
@@ -310,7 +311,7 @@ describe.skipIf(process.platform === "win32")(
 		);
 
 		// GAP, slice 7: the layer exits 0 with the only server absent.
-		it.concurrent(
+		it(
 			"budgets, GAP slice 7: passes a missing server",
 			async () => {
 				const run = await harness("--lsp-budgets", ["cue"], {});
