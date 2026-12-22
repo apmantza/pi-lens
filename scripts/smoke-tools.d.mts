@@ -418,7 +418,11 @@ export interface SmokeRow {
 export function report(
 	rows: SmokeRow[],
 	title: string,
-	options?: { failOnSkipOnly?: boolean },
+	options?: {
+		failOnSkipOnly?: boolean;
+		/** Rows the run was asked for; a missing one is a failure (#6475). */
+		expected?: Array<{ lang: string; runner?: string }>;
+	},
 ): number;
 /**
  * The message for a run that passed fewer than `minPass` rows, or null when the

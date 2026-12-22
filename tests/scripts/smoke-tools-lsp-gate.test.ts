@@ -8,9 +8,15 @@ import {
 	clientRootsDetail,
 	LSP_FIXTURES,
 	runCreatedModuleWitness,
+	lspGatePopulation,
 	runLspGate,
 	runVenvInstallWitness,
 } from "../../scripts/smoke-tools.mjs";
+import yaml from "../../clients/deps/js-yaml.js";
+import {
+	ROWS_FILE,
+	windowsRows,
+} from "../../scripts/tool-smoke-windows-rows.mjs";
 import * as widgetState from "../../clients/widget-state.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 
@@ -743,5 +749,94 @@ describe("clientRootsDetail", () => {
 				{ root: path.join(real, "sub") },
 			]),
 		).toEqual([".", "sub"]);
+	});
+});
+
+describe("LSP gate asked-for rows (#6475)", () => {
+	const answered = async () => ({ details: { unavailable: "not run" } });
+
+	async function gate(langs: string[], deps: Record<string, unknown>) {
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-gate-ask-"));
+		tempHomes.push(home);
+		process.env.PI_LENS_HOME = home;
+		fs.writeFileSync(
+			path.join(home, "lsp-handshake-census.json"),
+			JSON.stringify({ typescript: { state: "pass" } }),
+		);
+		const output: string[] = [];
+		vi.spyOn(console, "log").mockImplementation((...args) =>
+			output.push(args.join(" ")),
+		);
+		const code = await runLspGate({
+			langs,
+			install: false,
+			verbose: false,
+			deps: deps as never,
+		});
+		return { code, output: output.join("\n") };
+	}
+
+	// Recurrence: PR #6478 F1, the weekly Windows list names fixtures the gate
+	// does not run, and each one read as a row that was never produced.
+	it("takes the Windows row list without failing a fixture it does not run", async () => {
+		const workflow = yaml.load(
+			fs.readFileSync(".github/workflows/tool-smoke-windows.yml", "utf8"),
+		) as {
+			jobs: Record<
+				string,
+				{ steps: Array<{ id?: string; run?: string; env?: { ROWS?: string } }> }
+			>;
+		};
+		const steps = workflow.jobs["windows-smoke"]!.steps;
+		const step = (id: string) => steps.find((s) => s.id === id)!;
+		expect(step("lsp_gate").env?.ROWS).toBe("${{ steps.rows.outputs.lsp }}");
+		expect(step("rows").run).toContain("scripts/tool-smoke-windows-rows.mjs");
+		const list = windowsRows(JSON.parse(fs.readFileSync(ROWS_FILE, "utf8")))
+			.selected.lsp!;
+		const gated = new Set(lspGatePopulation().gated.map((f) => f.lang));
+		const notRun = list.filter((lang) => !gated.has(lang));
+		expect(notRun.length).toBeGreaterThan(0);
+		const { population: _, ...deps } = gateDeps(answered);
+		const { output } = await gate(list, deps);
+		expect(output).not.toContain("produced no row");
+		for (const lang of notRun)
+			expect(output).toContain(
+				`- ${lang}: a fixture the LSP gate does not run`,
+			);
+	});
+
+	// Recurrence: a renamed row dropped out of the list unseen (#5944).
+	it("fails a name that is no fixture, and a list that matches none", async () => {
+		const deps = gateDeps(answered);
+		const some = await gate(["typescript", "nosuch"], deps);
+		expect(some.output).toMatch(/✗ +nosuch .*produced no row/);
+		expect(some.code).toBeGreaterThan(0);
+		expect((await gate(["nosuch"], deps)).code).toBe(1);
+	});
+
+	// Recurrence: #6475, a row that passed and owed a phase grid lost its cells
+	// with nothing red.
+	it("fails a declared phase the grid returned no row for", async () => {
+		const deps = {
+			...gateDeps(
+				async () =>
+					({
+						details: {
+							totalDiagnostics: 1,
+							primaryDiagnosticsCount: 1,
+							diagnostics: [{ code: "X" }],
+						},
+					}) as never,
+				{ phases: { fixToClean: "run" } },
+			),
+			runGridPhases: async () => [],
+			widgetState: { getFileDiagnostics: () => [] },
+		};
+		const { code, output } = await gate(["typescript"], deps);
+		expect(output).toMatch(/✓ +typescript /);
+		expect(output).toMatch(
+			/✗ +typescript +probe-primary fixToClean .*produced no row/,
+		);
+		expect(code).toBe(1);
 	});
 });

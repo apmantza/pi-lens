@@ -226,6 +226,7 @@
     "scripts/setup-git-hooks.test.ts": 4,
     "scripts/smoke-tools-handshake-per-row.test.ts": 2,
     "scripts/smoke-tools-lsp-fixture-registration.test.ts": 2,
+    "scripts/smoke-tools-settle.test.ts": 5,
     "scripts/sonar-master-gate.test.ts": 1,
     "scripts/stryker-diff.test.ts": 9,
     "scripts/supply-host-provided-deps.test.ts": 2,

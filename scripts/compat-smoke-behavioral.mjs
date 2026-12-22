@@ -76,6 +76,7 @@ import {
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 import { startRpcSession } from "./rpc-load-check.mjs";
+import { holdUntilSettled } from "./lib/settle-guard.mjs";
 
 const isWindows = process.platform === "win32";
 const HEAVYWEIGHT_SCAN_PHASES = [
@@ -530,7 +531,7 @@ async function main() {
 	process.exit(exitCode);
 }
 
-main().catch((err) => {
+holdUntilSettled(main()).catch((err) => {
 	console.error("compat-smoke-behavioral.mjs crashed:", err);
 	process.exit(2);
 });
