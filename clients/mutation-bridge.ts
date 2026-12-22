@@ -947,7 +947,7 @@ function queueAfterAnalysis(
 				undefined,
 				analysisRootMode,
 			) ?? false;
-		dbg(`tool_result: queued deferred autofix for `);
+		dbg(`tool_result: queued deferred autofix for ${filePath}`);
 	}
 	let formatQueued = false;
 
@@ -970,7 +970,7 @@ function queueAfterAnalysis(
 			analysisRootMode,
 		);
 		formatQueued = true;
-		dbg(`tool_result: queued deferred format for `);
+		dbg(`tool_result: queued deferred format for ${filePath}`);
 		logLatency({
 			type: "phase",
 			toolName,

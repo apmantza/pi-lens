@@ -9443,6 +9443,7 @@ describe("#5551: the chain's recorder steps", () => {
 		const runtime = new RuntimeCoordinator();
 		runtime.projectRoot = env.tmpDir;
 		const cacheManager = new CacheManager(false);
+		const debugLines: string[] = [];
 		const run = async (
 			toolName: "write" | "edit",
 			flags: string[] = [],
@@ -9456,7 +9457,7 @@ describe("#5551: the chain's recorder steps", () => {
 					content: [{ type: "text", text: "ok" }],
 				},
 				getFlag: (name: string) => flags.includes(name),
-				dbg: () => {},
+				dbg: (line: string) => debugLines.push(line),
 				runtime,
 				cacheManager,
 				readGuard: runtime.readGuard,
@@ -9472,13 +9473,28 @@ describe("#5551: the chain's recorder steps", () => {
 				.consumeDeferredFormatFiles()
 				.flatMap((record) => [...record.kinds])
 				.sort();
-		return { env, filePath, runtime, cacheManager, run, queuedKinds };
+		return {
+			env,
+			filePath,
+			runtime,
+			cacheManager,
+			run,
+			queuedKinds,
+			debugLines,
+		};
 	}
 
 	describe("#5551: the after-analysis queue", () => {
 		it("queues autofix and format for an edit and publishes both kinds once", async () => {
-			const { run, queuedKinds } = fixture();
+			const { run, queuedKinds, filePath, debugLines } = fixture();
 			await run("edit");
+			// The move to the recorder once dropped the path from both lines.
+			expect(
+				debugLines.filter((line) => line.includes("queued deferred")),
+			).toEqual([
+				`tool_result: queued deferred autofix for ${filePath}`,
+				`tool_result: queued deferred format for ${filePath}`,
+			]);
 			await run("edit");
 			expect(published.map((p) => p.kinds)).toEqual([["autofix", "format"]]);
 			expect(queuedKinds()).toEqual(["autofix", "format"]);
