@@ -683,6 +683,10 @@ describe("settlement late-answer drain", () => {
 				"late-primary-answer-never-published-at-settle-bound",
 			);
 			expect((rows[0]!.metadata as any).source).toBe("late-primary");
+			// An abort is a transition too: the next message still says so.
+			expect(
+				consumeAgentNudge(undefined, args.runtime.sessionScope)?.messages,
+			).toHaveLength(1);
 			if (!abort) {
 				const settleMetadata = (await settleRows()).slice(beforeRows)[0]!
 					.metadata as Record<string, unknown>;

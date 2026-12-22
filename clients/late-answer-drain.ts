@@ -748,6 +748,10 @@ export async function collectSettledLateAnswers(args: {
 		): undefined => {
 			const owed = [...new Set([...unreachable.keys(), ...unanswered])];
 			emitCoverageGaps(owed);
+			queueMissingAnswerLine(
+				args.scope ?? args.runtime.sessionScope,
+				gapServers,
+			);
 			releaseClaimedSettledPairs([
 				...processed.map((item) => item.pair),
 				...owed,
