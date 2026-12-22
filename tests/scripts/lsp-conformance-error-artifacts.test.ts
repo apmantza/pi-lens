@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
 import { requireBuiltDist } from "../support/require-built-dist.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 
 const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -82,6 +83,7 @@ function runDriver(
 		TEMP: dirs.tmp,
 		TMP: dirs.tmp,
 		CONFORMANCE_TEST_SENTINEL: options.sentinel ?? "",
+		CONFORMANCE_TEST_TRACE: path.join(dirs.root, "probe-trace.jsonl"),
 		GITHUB_STEP_SUMMARY: options.summary ?? "",
 	});
 	return spawnSync(process.execPath, [DRIVER, ...args], {
@@ -142,7 +144,7 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 			"utf8",
 		);
 		const matrix = JSON.parse(matrixText);
-		expect(matrix.schema).toBe(22);
+		expect(matrix.schema).toBe(23);
 		expect(matrix.previous.status).toBe("unreadable");
 		expect(matrix.servers.csharp.detail).toBe("setup failed");
 		expect(result.stderr).toContain("setup failed");
@@ -155,76 +157,92 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 		expect(matrixText).not.toContain(sentinel);
 	});
 
-	it("drops a server error message from JSONL, matrix, stdout and stderr", () => {
-		const dirs = workspace();
-		const sentinel = "SERVER_TEXT_SENTINEL_6424";
-		if (process.platform === "win32") {
-			fs.writeFileSync(
-				path.join(dirs.bin, "ocamllsp.cmd"),
-				`@echo off\r\n"${process.execPath}" "${SERVER}" %*\r\n`,
+	it(
+		"drops a server error message from JSONL, matrix, stdout and stderr",
+		{ timeout: scaledTestTimeout(15_000) },
+		() => {
+			const dirs = workspace();
+			const sentinel = "SERVER_TEXT_SENTINEL_6424";
+			if (process.platform === "win32") {
+				fs.writeFileSync(
+					path.join(dirs.bin, "ocamllsp.cmd"),
+					`@echo off\r\n"${process.execPath}" "${SERVER}" %*\r\n`,
+				);
+			} else {
+				fs.writeFileSync(
+					path.join(dirs.bin, "ocamllsp"),
+					`#!/bin/sh\nexec "${process.execPath}" "${SERVER}"\n`,
+					{ mode: 0o755 },
+				);
+			}
+			const summary = path.join(dirs.root, "step-summary.md");
+			const result = runDriver(
+				dirs,
+				[
+					"ocaml",
+					"--out-dir",
+					dirs.out,
+					"--budget-seconds",
+					"30",
+					"--per-server-seconds",
+					"25",
+					"--wait-ms",
+					"500",
+					"--drain-ms",
+					"0",
+				],
+				{ sentinel, summary },
 			);
-		} else {
-			fs.writeFileSync(
-				path.join(dirs.bin, "ocamllsp"),
-				`#!/bin/sh\nexec "${process.execPath}" "${SERVER}"\n`,
-				{ mode: 0o755 },
+			expect(result.error).toBeUndefined();
+			const matrixText = fs.readFileSync(
+				path.join(dirs.out, "lsp-conformance-matrix.json"),
+				"utf8",
 			);
-		}
-		const summary = path.join(dirs.root, "step-summary.md");
-		const result = runDriver(
-			dirs,
-			[
-				"ocaml",
-				"--out-dir",
-				dirs.out,
-				"--budget-seconds",
-				"30",
-				"--per-server-seconds",
-				"25",
-				"--wait-ms",
-				"500",
-				"--drain-ms",
-				"0",
-			],
-			{ sentinel, summary },
-		);
-		expect(result.error).toBeUndefined();
-		const matrixText = fs.readFileSync(
-			path.join(dirs.out, "lsp-conformance-matrix.json"),
-			"utf8",
-		);
-		const matrix = JSON.parse(matrixText);
-		expect(matrix.schema).toBe(22);
-		const jsonlText = fs.readFileSync(
-			path.join(dirs.out, "ocaml.jsonl"),
-			"utf8",
-		);
-		const rows = jsonlText
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => JSON.parse(line));
-		const errorRow = rows.find(
-			(row) => row.kind === "response" && row.errorCode === -32603,
-		);
-		expect(errorRow).toMatchObject({
-			errorCode: -32603,
-			errorMessageLength: `server refused shutdown ${sentinel}`.length,
-			reason: "unrecognized",
-		});
-		expect("errorMessage" in (errorRow ?? {})).toBe(false);
-		const summaryText = fs.readFileSync(summary, "utf8");
-		for (const text of [
-			jsonlText,
-			matrixText,
-			summaryText,
-			result.stdout,
-			result.stderr,
-		]) {
-			expect(text, "retained artifact leaks server text").not.toContain(
-				sentinel,
+			const matrix = JSON.parse(matrixText);
+			expect(matrix.schema).toBe(23);
+			const jsonlText = fs.readFileSync(
+				path.join(dirs.out, "ocaml.jsonl"),
+				"utf8",
 			);
-		}
-	});
+			const rows = jsonlText
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => JSON.parse(line));
+			const errorRow = rows.find(
+				(row) => row.kind === "response" && row.errorCode === -32603,
+			);
+			expect(errorRow).toMatchObject({
+				errorCode: -32603,
+				errorMessageLength: `server refused shutdown ${sentinel}`.length,
+				reason: "unrecognized",
+			});
+			const traceRows = fs
+				.readFileSync(path.join(dirs.root, "probe-trace.jsonl"), "utf8")
+				.trim()
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => JSON.parse(line));
+			expect(traceRows.length).toBeGreaterThan(0);
+			for (const row of traceRows)
+				expect(row).toEqual({
+					method: "textDocument/definition",
+					position: { line: 0, character: 1 },
+				});
+			expect("errorMessage" in (errorRow ?? {})).toBe(false);
+			const summaryText = fs.readFileSync(summary, "utf8");
+			for (const text of [
+				jsonlText,
+				matrixText,
+				summaryText,
+				result.stdout,
+				result.stderr,
+			]) {
+				expect(text, "retained artifact leaks server text").not.toContain(
+					sentinel,
+				);
+			}
+		},
+	);
 
 	it("records the probe-rejected fixed literal with no exception text", () => {
 		const dirs = workspace();
@@ -288,7 +306,7 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 			"utf8",
 		);
 		const matrix = JSON.parse(matrixText);
-		expect(matrix.schema).toBe(22);
+		expect(matrix.schema).toBe(23);
 		expect(matrix.servers.ocaml.status).toBe("crash");
 		expect(matrix.servers.ocaml.detail).toBe("probe rejected");
 		for (const text of [matrixText, result.stdout, result.stderr]) {

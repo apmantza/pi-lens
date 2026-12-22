@@ -476,7 +476,10 @@ export function classifyCallHierarchyTwoStep(
 	ctx?: { capabilities?: Record<string, unknown> },
 ): CellResult;
 export function probeRequestWindowMs(measuredSpanMs: number): number;
-export function probePosition(text: string): {
+export function probePosition(
+	text: string,
+	symbols?: unknown,
+): {
 	line: number;
 	character: number;
 };
