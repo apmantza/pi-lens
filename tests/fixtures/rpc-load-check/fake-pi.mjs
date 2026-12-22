@@ -25,8 +25,9 @@ if (mode.startsWith("refuse-")) {
 	process.stdin.resume();
 	await new Promise(() => {});
 }
-// #6473: what pi's loader leaves behind when it transforms the whole bundle.
-if (mode === "core-transformed") {
+// #6473: what pi's loader leaves behind when it transforms the whole bundle,
+// unless its cache is turned off, as this suite does for its own process.
+if (mode === "core-transformed" && process.env.JITI_FS_CACHE !== "0") {
 	const cache = path.join(process.env.TMPDIR, "jiti");
 	fs.mkdirSync(cache, { recursive: true });
 	fs.writeFileSync(path.join(cache, "dist-index.abc.mjs"), "x".repeat(6e6));
