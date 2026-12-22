@@ -36,7 +36,13 @@ import {
 } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { OpengrepServer } from "../../../clients/lsp/server.js";
+import {
+	clearLatencyLog,
+	flushLatencyLog,
+	getLatencyLogPath,
+} from "../../../clients/latency-logger.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
 const FINDING = {
@@ -72,7 +78,9 @@ afterAll(() => {
 
 /** A real opengrep client whose server is this function: it answers the
  *  handshake and publishes when the test says. */
-async function arm() {
+async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
+	const server = { ...OpengrepServer, ...traits };
+	_setServersForFileForTests(() => [server]);
 	const file = path.join(env.tmpDir, "src", "a.ts");
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const root = (await (
@@ -126,15 +134,23 @@ async function arm() {
 		.mockResolvedValue(undefined);
 	return {
 		wait,
+		file,
+		client,
+		/** opengrep reloaded its rules: it republishes, so an answer is owed. */
+		async rulesRefreshed() {
+			await peer.sendNotification("semgrep/rulesRefreshed");
+			await peer.sendRequest("workspace/configuration", { items: [] });
+		},
 		/** A version-less publication, stored: the client has read it once it
 		 *  answers the request that follows it on the same stream, and its
 		 *  debounce timer is then run. */
-		async publish(diagnostics: unknown[]) {
+		async publish(diagnostics: unknown[], version?: number) {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 			try {
 				await peer.sendNotification("textDocument/publishDiagnostics", {
 					uri: pathToFileURL(file).href,
 					diagnostics,
+					...(version !== undefined && { version }),
 				});
 				await peer.sendRequest("workspace/configuration", { items: [] });
 				await vi.advanceTimersByTimeAsync(300);
@@ -142,13 +158,14 @@ async function arm() {
 				vi.useRealTimers();
 			}
 		},
-		async touch(content: string) {
+		async touch(content: string, options: { resend?: boolean } = {}) {
 			fs.writeFileSync(file, content);
 			const result = await service.touchFile(file, content, {
 				clientScope: "with-auxiliary",
 				auxiliaryServerIds: ["opengrep"],
 				collectDiagnostics: true,
 				diagnostics: "document",
+				...(options.resend === true && { resendUnchanged: true }),
 			});
 			return {
 				confirmation: result?.confirmation,
@@ -163,10 +180,13 @@ describe("#6495 a repeated touch of the same text", () => {
 	// Recurrence #6495: the second touch waited its budget and reported the
 	// stored clean answer as partial.
 	it("confirms the stored empty answer without waiting", async () => {
+		const previousTestMode = process.env.PI_LENS_TEST_MODE;
+		process.env.PI_LENS_TEST_MODE = "0";
 		const scanner = await arm();
 		await scanner.touch(V1);
 		await scanner.publish([]);
 		scanner.wait.mockClear();
+		clearLatencyLog();
 
 		expect(await scanner.touch(V1)).toEqual({
 			confirmation: "confirmed",
@@ -174,6 +194,14 @@ describe("#6495 a repeated touch of the same text", () => {
 			messages: [],
 		});
 		expect(scanner.wait).not.toHaveBeenCalled();
+		await flushLatencyLog();
+		const outcomes = readNdjsonRows(getLatencyLogPath()).rows.flatMap(
+			(row: any) =>
+				row.phase === "lsp_aux_wait_outcome" ? row.metadata.outcomes : [],
+		);
+		expect(outcomes.map((o: any) => o.outcome)).toEqual(["answered"]);
+		if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
+		else process.env.PI_LENS_TEST_MODE = previousTestMode;
 	});
 
 	// Recurrence #6495: the stored finding was listed as unconfirmed.
@@ -223,8 +251,8 @@ describe("#6495 a repeated touch of the same text", () => {
 		const scanner = await arm();
 		await scanner.touch(V1);
 		await scanner.touch(V2);
-		await scanner.publish([]);
-		await scanner.publish([]);
+		await scanner.publish([FINDING]);
+		await scanner.publish([FINDING]);
 		scanner.wait.mockClear();
 
 		expect((await scanner.touch(V2)).confirmation).toBe("partial");
@@ -265,5 +293,61 @@ describe("#6495 a repeated touch of the same text", () => {
 		scanner.wait.mockClear();
 		expect((await scanner.touch(V1)).confirmation).toBe("partial");
 		expect(scanner.wait).toHaveBeenCalledTimes(1);
+	});
+
+	// Recurrence: ast-grep and typos name a version, so the second touch was
+	// already confirmed but still waited out its budget.
+	it("does not wait for a stored answer bound to the text", async () => {
+		const scanner = await arm();
+		await scanner.touch(V1);
+		await scanner.publish([], 0);
+		scanner.wait.mockClear();
+
+		expect((await scanner.touch(V1)).confirmation).toBe("confirmed");
+		expect(scanner.wait).not.toHaveBeenCalled();
+	});
+
+	// Recurrence: a text that is sent again must be waited for, whatever is
+	// stored: only a skipped send has no answer coming.
+	it("waits for a resend of text that has a stored answer", async () => {
+		const scanner = await arm({ resendRecheck: "rechecks" });
+		await scanner.touch(V1);
+		await scanner.publish([], 0);
+		scanner.wait.mockClear();
+
+		await scanner.touch(V1, { resend: true });
+		expect(scanner.wait).toHaveBeenCalledTimes(1);
+	});
+
+	// Recurrence: opengrep reloads its rules and republishes; until it does, the
+	// stored answer is the old rules'.
+	it("keeps the stored answer partial while a rules republish is owed", async () => {
+		const scanner = await arm();
+		await scanner.touch(V1);
+		await scanner.publish([]);
+		await scanner.rulesRefreshed();
+		scanner.wait.mockClear();
+
+		expect((await scanner.touch(V1)).confirmation).toBe("partial");
+		expect(scanner.wait).toHaveBeenCalledTimes(1);
+	});
+
+	// Recurrence: another touch sends other text after this one chose to skip,
+	// and its answer replaces the stored one before this touch reads it.
+	it("refuses a stored answer for text another touch sent meanwhile", async () => {
+		const scanner = await arm();
+		await scanner.touch(V1);
+		await scanner.publish([]);
+		const sent = scanner.client.getSentContent?.(scanner.file);
+		let reads = 0;
+		// The first read is the skip decision; the next send lands after it.
+		vi.spyOn(
+			scanner.client as Required<typeof scanner.client>,
+			"getSentContent",
+		).mockImplementation(() =>
+			reads++ === 0 || !sent ? sent : { ...sent, hash: "other text" },
+		);
+
+		expect((await scanner.touch(V1)).confirmation).toBe("partial");
 	});
 });
