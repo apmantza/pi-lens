@@ -52,6 +52,8 @@ import {
 	type OwnerTag,
 	ownProcessStartIfKnown,
 	ownerTagForChildren,
+	ownStartWaitSpent,
+	spendOwnStartWait,
 	windowsExe,
 } from "./process-snapshot.js";
 import { untilAborted, withDeadline } from "./deadline-utils.js";
@@ -631,6 +633,36 @@ function evictedGroups(): Set<number> {
 function ownOwnerTag(): OwnerTag | undefined {
 	const start = ownProcessStartIfKnown();
 	return start === undefined ? undefined : { pid: process.pid, start };
+}
+
+/**
+ * #5703: a POSIX child carries this host's tag or none. An inherited
+ * PI_LENS_OWNER may name a dead foreign owner, and the reaper may then kill
+ * the child (#3986). Windows has no tag and keeps its environment.
+ */
+function withOwnerTag(
+	env: NodeJS.ProcessEnv,
+	tag: string | undefined,
+): NodeJS.ProcessEnv {
+	if (process.platform === "win32") return env;
+	const tagged = { ...env };
+	if (tag === undefined) delete tagged[OWNER_TAG_ENV];
+	else tagged[OWNER_TAG_ENV] = tag;
+	return tagged;
+}
+
+/** One record per session, and only for a child that exists. */
+function noteUntaggedChild(
+	pid: number | undefined,
+	tag: string | undefined,
+): void {
+	if (!pid || tag !== undefined || process.platform === "win32") return;
+	recordDegradationOnce({
+		kind: "safe-spawn-owner-tag-unavailable",
+		subject: "owner-tag",
+		reason:
+			"this process's start time was not read in time; the child carries no owner tag",
+	});
 }
 
 /**
@@ -2049,7 +2081,7 @@ const SPAWN_SAMPLER_TEARDOWN_GRACE_MS = 5_000;
 
 // #5703: where the start is not yet known (macOS asks `ps`), a spawn waits for
 // it at most this long and at most a quarter of its own budget. The query is
-// shared and keeps running for the next spawn when a wait gives up.
+// shared and keeps running when a wait gives up; no later spawn waits.
 const OWNER_TAG_WAIT_MS = 2_000;
 const OWNER_TAG_READ_MS = 5_000;
 
@@ -2136,12 +2168,16 @@ export async function safeSpawnAsync(
 	// possibly stale PI_LENS_OWNER supplied by a parent host.
 	const owner = process.platform === "win32" ? undefined : ownOwnerTag();
 	let ownerTag = owner === undefined ? undefined : formatOwnerTag(owner);
+	// #5413: whether the child gets its own budget is judged before the wait
+	// below, which is charged to `timeout`.
+	const ownBudget = timeout === configuredTimeout;
 	// Only here is there an await before the spawn: Linux reads its start
 	// synchronously, Windows has no tag, and a known start answers above.
 	if (
 		ownerTag === undefined &&
 		process.platform !== "win32" &&
 		process.platform !== "linux" &&
+		!ownStartWaitSpent() &&
 		!abortSignal?.aborted &&
 		timeout > 0
 	) {
@@ -2157,6 +2193,8 @@ export async function safeSpawnAsync(
 			},
 		);
 		timeout = Math.max(0, timeout - (Date.now() - waitStartedAt));
+		// An abort is the caller leaving, not the lookup failing.
+		if (ownerTag === undefined && !abortSignal?.aborted) spendOwnStartWait();
 	}
 
 	const result = await new Promise<SpawnResult>((resolve) => {
@@ -2415,18 +2453,7 @@ export async function safeSpawnAsync(
 			resolve(trustRefusalResult(command, admission.executable));
 			return;
 		}
-		if (ownerTag === undefined && !isWindows) {
-			recordDegradationOnce({
-				kind: "safe-spawn-owner-tag-unavailable",
-				subject: "owner-tag",
-				reason:
-					"this process's start time was not read in time; the child carries no owner tag",
-			});
-		}
-		const spawnEnv = {
-			...admission.env,
-			...(ownerTag === undefined ? {} : { [OWNER_TAG_ENV]: ownerTag }),
-		};
+		const spawnEnv = withOwnerTag(admission.env, ownerTag);
 		// The cwd handed to the CHILD process doesn't need OUR validation —
 		// Windows resolves it natively, exactly as it did before #817 ever
 		// touched this file. A drive-relative cwd (`D:work`) without a
@@ -2565,6 +2592,7 @@ export async function safeSpawnAsync(
 		// the group escalation below must still fire after the direct child
 		// dies (#2027: a SIGTERM-hardy grandchild keeps the group alive), so it
 		// cannot re-read `/proc` at kill time.
+		noteUntaggedChild(child.pid, ownerTag);
 		const ownsChildPid = isOwnLiveChild(child.pid, "safe-spawn-register");
 		if (ownsChildPid && (posixProcessGroup || options?.lifetimeCoupled)) {
 			// #2026: POSIX registers unconditionally - detached children no
@@ -3332,11 +3360,7 @@ export async function safeSpawnAsync(
 	// #5413: a child that used up its OWN budget is negative evidence about the
 	// tool, so the next edit does not hand it another one. A budget a deadline
 	// cut short, or one gone before the child started, says nothing about it.
-	if (
-		cooldown &&
-		result.failure === "timeout" &&
-		timeout === configuredTimeout
-	) {
+	if (cooldown && result.failure === "timeout" && ownBudget) {
 		noteSpawnTimeout({
 			tool: cooldown.tool,
 			command,
@@ -3413,7 +3437,10 @@ export function safeSpawn(
 	);
 	if (!admission.admitted)
 		return trustRefusalResult(command, admission.executable);
-	const spawnEnv = admission.env;
+	// #5703: the synchronous path never waits; it tags from what is known.
+	const owner = process.platform === "win32" ? undefined : ownOwnerTag();
+	const ownerTag = owner === undefined ? undefined : formatOwnerTag(owner);
+	const spawnEnv = withOwnerTag(admission.env, ownerTag);
 	if (process.platform === "win32") {
 		// See the matching comment in safeSpawnAsync: the child's cwd doesn't
 		// need OUR validation (Windows resolves it natively), so an unprovable
@@ -3518,6 +3545,7 @@ export function safeSpawn(
 		shell: false,
 		windowsHide: true,
 	});
+	noteUntaggedChild(result.pid, ownerTag);
 
 	const spawnFailure = result.error
 		? classifySpawnFailureSync(result.error, { command, cwd: options?.cwd })

@@ -20,7 +20,9 @@ interface Spawned {
 	child: FakeChild;
 }
 const spawned = vi.hoisted(() => [] as unknown[]);
-const proc = vi.hoisted(() => ({ unreadable: false }));
+const proc = vi.hoisted(() => ({ unreadable: false, noPid: false }));
+// Above the kernel's pid range: a signal to it, or to its group, finds nothing.
+const FAKE_PID = vi.hoisted(() => 2_000_000_000);
 
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
@@ -29,7 +31,13 @@ vi.mock("node:fs", async (importOriginal) => {
 			throw new Error("EACCES");
 		return actual.readFileSync(...args);
 	}) as typeof actual.readFileSync;
-	return { ...actual, readFileSync, default: { ...actual, readFileSync } };
+	// The one Windows executable that exists on this Linux filesystem.
+	const statSync = ((...args: Parameters<typeof actual.statSync>) =>
+		args[0] === "C:\\owner\\tool.exe"
+			? { isFile: () => true }
+			: actual.statSync(...args)) as typeof actual.statSync;
+	const fs = { ...actual, readFileSync, statSync };
+	return { ...fs, default: fs };
 });
 
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -37,18 +45,28 @@ vi.mock("node:child_process", async (importOriginal) => ({
 	spawn: (command: string, _args: string[], options: { env?: unknown }) => {
 		const child = makeFakeChild() as FakeChild & {
 			unref: () => void;
+			pid?: number;
 		};
+		if (!proc.noPid && !command.endsWith("ps")) child.pid = FAKE_PID;
 		child.unref = () => {};
 		Object.assign(child.stdout, { unref: () => {} });
 		spawned.push({ command, env: options.env, child });
 		return child;
 	},
+	spawnSync: (command: string, _args: string[], options: { env?: unknown }) => {
+		spawned.push({ command, env: options.env, child: undefined });
+		return { pid: FAKE_PID, status: 0, stdout: "", stderr: "" };
+	},
 }));
 vi.unmock("../../clients/process-snapshot.js");
 
-const { safeSpawnAsync } = await import("../../clients/safe-spawn.js");
+const { safeSpawn, safeSpawnAsync } =
+	await import("../../clients/safe-spawn.js");
 const { __resetProcessSnapshotForTests, ownProcessStart } =
 	await import("../../clients/process-snapshot.js");
+
+const { isInSpawnTimeoutCooldown, resetSpawnTimeoutCooldowns } =
+	await import("../../clients/spawn-timeout-cooldown.js");
 
 const KIND = "safe-spawn-owner-tag-unavailable";
 const TAG = String(process.pid).concat(":2026-09-26T09:26:02.000Z");
@@ -82,10 +100,13 @@ beforeEach(() => {
 	__resetProcessSnapshotForTests();
 	spawned.length = 0;
 	proc.unreadable = false;
+	proc.noPid = false;
+	resetSpawnTimeoutCooldowns();
 	setPlatform("darwin");
 });
 afterEach(() => {
 	vi.useRealTimers();
+	vi.unstubAllEnvs();
 	__resetProcessSnapshotForTests();
 	setPlatform(realPlatform);
 });
@@ -144,8 +165,10 @@ describe("safeSpawnAsync owner tag where the start is not yet known (#5703)", ()
 	it("runs the child untagged and records once when the start cannot be read", async () => {
 		for (let i = 0; i < 2; i++) {
 			const result = run();
-			await until(() => queries().length === i + 1);
-			exit(queries()[i], 1);
+			if (i === 0) {
+				await until(() => queries().length === 1);
+				exit(queries()[0], 1);
+			}
 			await until(() => runners().length === i + 1);
 			expect(runners()[i].env.PI_LENS_OWNER).toBeUndefined();
 			exit(runners()[i], 0);
@@ -207,15 +230,136 @@ describe("safeSpawnAsync owner tag where the start is not yet known (#5703)", ()
 		await result;
 	});
 
-	it("does not wait, ask or record on Windows, which has no tag", async () => {
+	it("spawns on Windows in the same tick, and asks and records nothing", async () => {
 		setPlatform("win32");
-		const controller = new AbortController();
-		const result = run({ signal: controller.signal });
-		// Too late to stop a spawn that waited for nothing.
-		controller.abort();
-		for (const entry of all()) exit(entry, 0);
-		expect((await result).failure).not.toBe("aborted");
+		const tool = "C:\\owner\\tool.exe";
+		vi.stubEnv("PI_LENS_OWNER", "4242:parent");
+		const result = safeSpawnAsync(tool, []);
+		const child = all().find((s) => s.command === tool);
+		expect(child?.env.PI_LENS_OWNER).toBe("4242:parent");
+		exit(child as Spawned, 0);
+		await result;
+		safeSpawn(tool, []);
+		expect(all().at(-1)?.env.PI_LENS_OWNER).toBe("4242:parent");
 		expect(queries()).toHaveLength(0);
 		expect(records()).toEqual([]);
+	});
+
+	it("arms the spawn-timeout cooldown for a child that waited", async () => {
+		// The timeout kills the child: a pid-less fake is signalled nowhere.
+		proc.noPid = true;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const result = run({
+			timeout: 1_000,
+			cooldown: {
+				tool: "tool-5703",
+				subject: process.execPath,
+				phase: "lint",
+			},
+		});
+		// The query takes 50 ms to fail, so the wait is charged to the budget.
+		await vi.advanceTimersByTimeAsync(50);
+		exit(queries()[0], 1);
+		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(1_000);
+		exit(runners()[0], 1);
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect((await result).failure).toBe("timeout");
+		expect(isInSpawnTimeoutCooldown(process.execPath)).toBe(true);
+	});
+
+	it("waits once in total for 8 sequential spawns under a hung query", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const first = run({ timeout: 60_000 });
+		await vi.advanceTimersByTimeAsync(2_000);
+		exit(runners()[0], 0);
+		await first;
+		for (let i = 1; i < 8; i++) {
+			const result = run({ timeout: 60_000 });
+			expect(runners()).toHaveLength(i + 1);
+			exit(runners()[i], 0);
+			await result;
+		}
+		expect(queries()).toHaveLength(1);
+		// The shared query lands late: the next spawn is tagged, still no wait.
+		answer(queries()[0]);
+		await vi.advanceTimersByTimeAsync(0);
+		const tagged = run();
+		expect(runners()[8].env.PI_LENS_OWNER).toBe(TAG);
+		exit(runners()[8], 0);
+		await tagged;
+	});
+
+	it("bounds a concurrent burst by one wait on one query", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const burst = Array.from({ length: 8 }, () => run({ timeout: 60_000 }));
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(runners()).toHaveLength(8);
+		expect(queries()).toHaveLength(1);
+		for (const child of runners()) exit(child, 0);
+		await Promise.all(burst);
+	});
+
+	it("still waits after a caller aborted an earlier wait", async () => {
+		const controller = new AbortController();
+		const aborted = run({ signal: controller.signal });
+		await until(() => queries().length === 1);
+		controller.abort();
+		await aborted;
+		const result = run();
+		await tick();
+		expect(runners()).toHaveLength(0);
+		answer(queries()[0]);
+		await until(() => runners().length === 1);
+		exit(runners()[0], 0);
+		await result;
+	});
+
+	it("records nothing when no child came to exist", async () => {
+		proc.noPid = true;
+		const result = run();
+		await until(() => queries().length === 1);
+		exit(queries()[0], 1);
+		await until(() => runners().length === 1);
+		exit(runners()[0], 1);
+		await result;
+		expect(records()).toEqual([]);
+	});
+
+	it.each([
+		["options.env", () => ({ env: { PI_LENS_OWNER: "7:stale" } })],
+		["the parent environment", () => ({})],
+	])(
+		"drops an owner inherited from %s when its own is unknown",
+		async (_name, options) => {
+			vi.stubEnv("PI_LENS_OWNER", "4242:parent");
+			const result = run(options());
+			await until(() => queries().length === 1);
+			exit(queries()[0], 1);
+			await until(() => runners().length === 1);
+			expect(runners()[0].env).not.toHaveProperty("PI_LENS_OWNER");
+			exit(runners()[0], 0);
+			await result;
+			safeSpawn(process.execPath, [], options());
+			expect(all().at(-1)?.env).not.toHaveProperty("PI_LENS_OWNER");
+			expect(records()).toHaveLength(1);
+		},
+	);
+
+	it("tags a synchronous child once the start is known, and records none", async () => {
+		const primed = ownProcessStart({ timeoutMs: 5_000 });
+		await until(() => queries().length === 1);
+		answer(queries()[0]);
+		await primed;
+		vi.stubEnv("PI_LENS_OWNER", "4242:parent");
+		safeSpawn(process.execPath, []);
+		expect(all().at(-1)?.env.PI_LENS_OWNER).toBe(TAG);
+		expect(records()).toEqual([]);
+	});
+
+	it("records a synchronous child that carries no tag", () => {
+		safeSpawn(process.execPath, []);
+		expect(records()).toHaveLength(1);
+		expect(queries()).toHaveLength(0);
 	});
 });

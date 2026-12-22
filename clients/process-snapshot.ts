@@ -185,6 +185,8 @@ interface SnapshotSchedulerState {
 	microtaskQueued: boolean;
 	ownStart: Promise<string | undefined> | null;
 	ownStartValue?: string | undefined;
+	/** #5703: a spawn already waited for the start in vain. */
+	ownStartWaitSpent?: boolean;
 }
 
 function schedulerState(): SnapshotSchedulerState {
@@ -213,6 +215,18 @@ export function __resetProcessSnapshotForTests(): void {
 	state.microtaskQueued = false;
 	state.ownStart = null;
 	state.ownStartValue = undefined;
+	state.ownStartWaitSpent = false;
+}
+
+/**
+ * #5703: one wait for this process's start per process. After a wait ends
+ * without it, later spawns do not wait; they tag once a read has landed.
+ */
+export function ownStartWaitSpent(): boolean {
+	return schedulerState().ownStartWaitSpent === true;
+}
+export function spendOwnStartWait(): void {
+	schedulerState().ownStartWaitSpent = true;
 }
 
 function unavailableResult(
