@@ -112,6 +112,7 @@ import {
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
 import { commentFor } from "./lib/probe-fixture.mjs";
+import { readLaunchedVersion } from "./lib/server-provenance.mjs";
 
 const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -227,6 +228,7 @@ const { getServersForFileWithConfig, initLSPConfig } = await imp(
 const { isAuxiliary } = await imp("dist/clients/lsp/server-traits.js");
 const { setLspWireTap } = await imp("dist/clients/lsp/client.js");
 const { wireSummaryFor } = await imp("dist/clients/lsp/wire-observability.js");
+const installer = await imp("dist/clients/installer/index.js");
 const { getLanguageId } = await imp("dist/clients/lsp/language.js");
 const { SPEC_RULES, deviationFor, noDiagnosticsDeclarationFor } = await imp(
 	"dist/clients/lsp/spec-contract.js",
@@ -404,6 +406,7 @@ async function visit(fx) {
 			]),
 		),
 		...(entry.serverInfo ? { serverInfo: entry.serverInfo } : {}),
+		...(entry.serverVersion ? { serverVersion: entry.serverVersion } : {}),
 		...(entry.detail ? { detail: entry.detail } : {}),
 		...(entry.shutdown ? { shutdown: entry.shutdown } : {}),
 		rows:
@@ -1037,6 +1040,11 @@ async function probeFixture(fx, entry, bound) {
 		entry.clientCells = clientRuleCells(clientRules, input);
 		const init = entry.rows.INITIALIZE_RAW;
 		entry.serverInfo = init?.raw?.serverInfo ?? undefined;
+		if (!entry.serverInfo?.version)
+			entry.serverVersion = readLaunchedVersion(
+				client.getLaunchCommand?.(),
+				installer,
+			);
 		entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
 		entry.wireCounts = wireSummaryFor(client.connection).methods;
 		entry.wire = `${entry.serverId}.jsonl`;

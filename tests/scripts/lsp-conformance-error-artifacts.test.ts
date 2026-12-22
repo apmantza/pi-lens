@@ -299,6 +299,55 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 		},
 	);
 
+	// Recurrence (#6247): the driver must stamp what it launched; a lost
+	// client seam or spread leaves every unversioned server "unversioned".
+	it.skipIf(process.platform === "win32")(
+		"records the launched package version for a server that reports none",
+		() => {
+			const dirs = workspace();
+			const pkg = path.join(dirs.root, "node_modules", "fake-ocaml-ls");
+			fs.mkdirSync(pkg, { recursive: true });
+			fs.writeFileSync(
+				path.join(pkg, "package.json"),
+				JSON.stringify({ name: "fake-ocaml-ls", version: "9.9.9" }),
+			);
+			const script = path.join(pkg, "server.mjs");
+			fs.writeFileSync(
+				script,
+				`#!/usr/bin/env node\n${fs
+					.readFileSync(SERVER, "utf8")
+					.replace('version: "1.0.0"', "")}`,
+				{ mode: 0o755 },
+			);
+			fs.symlinkSync(script, path.join(dirs.bin, "ocamllsp"));
+			const result = runDriver(dirs, [
+				"ocaml",
+				"--out-dir",
+				dirs.out,
+				"--budget-seconds",
+				"30",
+				"--per-server-seconds",
+				"25",
+				"--wait-ms",
+				"500",
+				"--drain-ms",
+				"0",
+			]);
+			expect(result.error).toBeUndefined();
+			const matrix = JSON.parse(
+				fs.readFileSync(
+					path.join(dirs.out, "lsp-conformance-matrix.json"),
+					"utf8",
+				),
+			);
+			expect(matrix.servers.ocaml.serverVersion).toEqual({
+				source: "package",
+				package: "fake-ocaml-ls",
+				version: "9.9.9",
+			});
+		},
+	);
+
 	it("records the probe-rejected fixed literal with no exception text", () => {
 		const dirs = workspace();
 		const dieServer = path.join(dirs.root, "die-after-initialize.mjs");

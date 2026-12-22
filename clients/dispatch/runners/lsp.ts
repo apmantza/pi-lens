@@ -294,6 +294,9 @@ const lspRunner: RunnerDefinition = {
 				"per-edit",
 				auxiliaryServerIds,
 				ctx.sessionId,
+				// #6433: this judged per-edit touch is a saved touch on the local
+				// path; carry the same declaration over warm attach.
+				true,
 			);
 			// #1179 (shape-5 structural fix): both branches normalize to the
 			// `touchFile` wrapper shape. The warm-attach IPC branch resolves a plain

@@ -1112,6 +1112,10 @@ async function collectDiagnosticsForFile(
 				serverScope === "all"
 					? enabledDefaultAuxiliaryServerIds(excludeServerIds)
 					: [],
+				undefined,
+				// #6433: the local touch below is a saved touch, so the warm request
+				// carries the same declaration.
+				true,
 			);
 			if (attached?.available) {
 				// #4944: the incumbent answers every auxiliary; a switched-off one's

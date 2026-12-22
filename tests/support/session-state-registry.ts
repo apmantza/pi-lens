@@ -1631,12 +1631,12 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	{
 		id: "tsconfig-paths:topology-derived-caches",
 		module: "review-graph/tsconfig-paths.ts",
-		state: "cache, referencesCache",
+		state: "cache, referencesCache, packageImportOptionsCache",
 		policy: "session_start",
 		ownerKey: "project",
 		resetName: "resetWorkspaceTopology",
 		reason:
-			"Tsconfig path and project-reference resolutions derive from workspace topology, so both memos must re-arm with that index.",
+			"Tsconfig path, project-reference and package-import resolutions derive from workspace topology, so all three memos must re-arm with that index.",
 	},
 	{
 		id: "turn-context:perSessionCounters",
@@ -2325,6 +2325,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"no module state since #3417: the per-cwd git-dir memo was deleted (a cached null hid a mid-session `git init`), the identity is memoized per build inside the builder, and the reset seam is a compatibility no-op",
 	},
+	"review-graph/import-resolvers.ts": {
+		ownerKey:
+			"process-wide: the package-import condition names are a static vocabulary of the resolver",
+		reason:
+			"#6444: the scan flags PACKAGE_IMPORT_CONDITIONS, an import-time Set of Node/tsc condition names; it is never written after module evaluation, so resetting it at session_start would be meaningless",
+	},
 	"review-graph/shared-extraction-ir.ts": {
 		ownerKey: "project",
 		reason:
@@ -2870,10 +2876,14 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// re-hoisted memo (the stale-negative shape) fails this sweep, not just the
 	// lifecycle test.
 	"review-graph/git-identity.ts": 0,
+	// #6444: PACKAGE_IMPORT_CONDITIONS is an import-time Set lookup table, never
+	// written after module evaluation (SWEEP_HEURISTIC_LIMITS item 5).
+	"review-graph/import-resolvers.ts": 1,
 	"review-graph/shared-extraction-ir.ts": 1,
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
-	"review-graph/tsconfig-paths.ts": 2,
+	// #6444: 2 -> 3 for packageImportOptionsCache.
+	"review-graph/tsconfig-paths.ts": 3,
 	"review-graph/workspace-modules.ts": 1,
 	"runtime-config.ts": 0,
 	// #5120 r2: 31 -> 32 for _partialApplies, a WeakMap keyed by one call's own

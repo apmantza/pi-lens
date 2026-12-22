@@ -45,3 +45,24 @@ export function resolveFixtureProvenance(
 		timeoutMs: number,
 	) => string | undefined,
 ): Promise<Map<string, { install: string; version?: string }>>;
+
+export function readLaunchedVersion(
+	launch: { command: string; args: readonly string[] } | undefined,
+	installer: {
+		TOOLS: ReadonlyArray<{
+			checkCommand: string;
+			binaryName?: string;
+			checkArgs?: string[];
+			verification?: string;
+		}>;
+		getToolVerificationTimeout(tool: object): number;
+	},
+	readVersion?: (
+		binPath: string | undefined,
+		args: readonly string[],
+		timeoutMs: number,
+	) => string | undefined,
+):
+	| { source: "package"; package: string; version: string }
+	| { source: "version-command"; version: string }
+	| { unknown: string };

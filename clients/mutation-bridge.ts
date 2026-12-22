@@ -51,16 +51,26 @@
  * at call time, so a replaced runtime or cache manager is picked up without
  * re-registration — the same live-getter discipline the read bridge uses.
  */
+import * as nodeFs from "node:fs";
+import {
+	type AnalysisRootMode,
+	canWriteAnalysisRoot,
+} from "./analysis-root.js";
 import type { CacheManager, ModifiedRange } from "./cache-manager.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
+import { logLatency } from "./latency-logger.js";
 import {
 	classifyBridgeMutation,
 	isValidRange,
 	type BridgeMutationEntry,
 	type MutatingToolClassification,
+	type MutationKind,
 } from "./mutating-tool.js";
-import { noteAgentMutation } from "./fix-run-restore.js";
+import {
+	expectationFromToolInput,
+	noteAgentMutation,
+} from "./fix-run-restore.js";
 import { noteMutationHandled } from "./observed-mutation.js";
 import type { ProjectChangeSource } from "./project-changes.js";
 import {
@@ -72,6 +82,91 @@ import {
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import { type LineageHandle, recordDroppedRead } from "./session-scope.js";
 import { publishFormatQueued } from "./format-events-publish.js";
+
+/** How the agent's own write/edit moves the read guard (#3524, #3525). */
+export type OwnWriteStamp = {
+	preWriteBinding?: import("./read-guard.js").ReadContentBinding | undefined;
+	stampFileTime: boolean;
+	writtenContent?: string;
+	authoredRanges?: Array<[number, number]>;
+	authorship?: "partial" | "whole-file" | "unknown";
+	/** The write's transcript entry: its authorship survives a move to a branch that shows it (#3603). */
+	toolCallId?: string;
+	/** sha256 of the bytes this handler already read after the write (#2499). */
+	contentHash?: string;
+	/** `false` for a write no pre-write check guarded (a provider replay, #5160). */
+	advanceAuthorship?: false;
+};
+
+/**
+ * #5551: the steps of the classified chain's record that happen at their own
+ * time, apart from the receipt ({@link recordToolResultWrite}). The chain calls
+ * each one where it stands; each supplies only the facts it has there, and the
+ * predicates live here. In-process only: no bridge forwards a producer's input
+ * to this form.
+ */
+export type ToolResultPhase =
+	/**
+	 * #3598: a whole-package fixer (clippy --fix, dart fix) may be running over
+	 * this file. Reads its bytes now, so the chain calls it before its first
+	 * await and the fixer's later write cannot pass for the agent's content.
+	 */
+	| {
+			phase: "capture";
+			filePath: string | undefined;
+			mutation: MutatingToolClassification | undefined;
+			input: unknown;
+			hostFailed: boolean;
+	  }
+	/** #2430: the file is accounted for, so the settled sweep re-baselines it. */
+	| { phase: "handled"; filePath: string }
+	/** The read-guard stamp of the call's own write. */
+	| {
+			phase: "stamp";
+			readGuard:
+				| Pick<RuntimeCoordinator["readGuard"], "recordWritten">
+				| undefined;
+			filePath: string;
+			kind: MutationKind;
+			authoredRanges: Array<[number, number]> | undefined;
+			stamp: OwnWriteStamp;
+			contentHash: string;
+			bytesAuthored: boolean;
+			/**
+			 * Set for the second stamp, after the dispatch claim's await: skipped
+			 * under `--no-read-guard`, and dropped with a record once the session
+			 * was replaced. The first stamp's pre-image is spent by then.
+			 */
+			afterClaim?: {
+				noReadGuard: boolean;
+				sessionLive: boolean;
+				session: LineageHandle;
+			};
+	  }
+	/**
+	 * The deferred autofix and format of a finished pipeline, and the
+	 * `pilens:format:queued` publish. Nothing for a replaced session, a failed
+	 * pipeline, bytes the agent did not author, a root the session may not
+	 * write, or a file that is gone.
+	 */
+	| {
+			phase: "after-analysis";
+			runtime: RuntimeCoordinator;
+			result: { isError?: boolean };
+			sessionLive: boolean;
+			bytesAuthored: boolean;
+			analysisRootMode: AnalysisRootMode;
+			autofixMode: "immediate" | "deferred";
+			filePath: string;
+			dispatchCwd: string;
+			turnStateCwd: string;
+			toolName: string;
+			kind: MutationKind;
+			sessionId: string | undefined;
+			resolutionBasis: string;
+			getFlag: (name: string, filePath?: string) => unknown;
+			dbg: (msg: string) => void;
+	  };
 
 /** Stable Symbol key — identical across module reloads in the same process. */
 export const MUTATION_BRIDGE_KEY: unique symbol = Symbol.for(
@@ -404,10 +499,11 @@ function rejectedOutcome(
  * - `tool-result`: the classified chain's record of its own call's write
  *   (`handleToolResult`, the writer table's `tool-result` routes). It states
  *   one range per changed hunk (`hunks`). The receipt lands whatever the
- *   session, as an agent's does; turn state only while it lives. The chain
- *   keeps the stages whose timing or inputs only it has: the fix-run capture
- *   and the handled mark before its first await, its own-write stamp, and the
- *   deferral after its pipeline. The mark must not be taken again here: a
+ *   session, as an agent's does; turn state only while it lives. The fix-run
+ *   capture and the handled mark before its first await, its own-write stamp,
+ *   and the deferral after its pipeline are separate steps the chain takes at
+ *   those times ({@link ToolResultPhase}). Its pipeline's rewrite of the same
+ *   file records here with no hunks. The mark must not be taken again here: a
  *   settle that ran while the chain waited for its clients retired the first
  *   one, and a second mark after the wait would hide the next foreign write
  *   to the file from the sweep (#5551 r2).
@@ -728,12 +824,22 @@ function runMutationBookkeeping(
  * row, and `writer` (see {@link MutationWriter}) is the one discriminator the
  * agent_end drain differs on. The bridges never pass either, so a producer
  * cannot choose its own label or a drain's liveness rule.
+ *
+ * Called with a {@link ToolResultPhase} alone, it runs that one step. Every
+ * bridge passes deps, so a producer's entry never takes that form.
  */
+export function recordMutationOutcome(step: ToolResultPhase): void;
 export function recordMutationOutcome(
 	entry: unknown,
 	deps: MutationBridgeDeps,
 	opts?: MutationRecordOptions,
-): MutationRecordOutcome {
+): MutationRecordOutcome;
+export function recordMutationOutcome(
+	entry: unknown,
+	deps?: MutationBridgeDeps,
+	opts?: MutationRecordOptions,
+): MutationRecordOutcome | void {
+	if (deps === undefined) return runToolResultPhase(entry as ToolResultPhase);
 	const problem = mutationEntryProblem(entry);
 	if (problem !== undefined) {
 		deps.dbg?.(`mutation_bridge: dropped malformed entry: ${problem}`);
@@ -747,6 +853,173 @@ export function recordMutationOutcome(
 	const outcome = runAdmittedMutation(valid, deps, opts);
 	if (outcome.queued.length > 0) publishQueued(valid, deps, outcome.queued);
 	return outcome;
+}
+
+function runToolResultPhase(step: ToolResultPhase): void {
+	switch (step.phase) {
+		case "capture":
+			if (step.mutation && step.filePath && !step.hostFailed)
+				noteAgentMutation(
+					step.filePath,
+					expectationFromToolInput(step.input, step.mutation.kind),
+				);
+			return;
+		case "handled":
+			noteMutationHandled(step.filePath);
+			return;
+		case "stamp":
+			stampToolResultWrite(step);
+			return;
+		case "after-analysis":
+			queueAfterAnalysis(step);
+	}
+}
+
+function stampToolResultWrite(
+	step: Extract<ToolResultPhase, { phase: "stamp" }>,
+): void {
+	const { afterClaim, authoredRanges, filePath } = step;
+	if (!step.bytesAuthored || afterClaim?.noReadGuard) return;
+	if (afterClaim && !afterClaim.sessionLive) {
+		recordDroppedRead(
+			afterClaim.session,
+			"tool-result",
+			afterClaim.session.branchEpoch,
+		);
+		return;
+	}
+	step.readGuard?.recordWritten?.(filePath, {
+		authorship:
+			step.kind === "write"
+				? "whole-file"
+				: authoredRanges !== undefined
+					? "partial"
+					: "unknown",
+		...(authoredRanges !== undefined && { authoredRanges }),
+		...step.stamp,
+		// No second write occurred during bootstrap; its pre-image is spent.
+		...(afterClaim && { preWriteBinding: undefined }),
+		contentHash: step.contentHash,
+	});
+}
+
+function queueAfterAnalysis(
+	step: Extract<ToolResultPhase, { phase: "after-analysis" }>,
+): void {
+	const {
+		runtime,
+		result,
+		autofixMode,
+		filePath,
+		dispatchCwd,
+		turnStateCwd,
+		toolName,
+		sessionId,
+		resolutionBasis,
+		analysisRootMode,
+		getFlag,
+		dbg,
+	} = step;
+	// #4689 item 9: `deferMutation` refuses a root the session may not write
+	// (an adopted project) and queues nothing, so no queue claim (the phase
+	// row, the debug lines, `formatQueued`) is made for a root it refuses. One
+	// predicate serves both blocks.
+	const mayDefer = canWriteAnalysisRoot(analysisRootMode);
+	let autofixNewlyQueued = false;
+	if (
+		step.sessionLive &&
+		!result.isError &&
+		step.bytesAuthored &&
+		mayDefer &&
+		autofixMode === "deferred" &&
+		nodeFs.existsSync(filePath)
+	) {
+		autofixNewlyQueued =
+			(runtime as Partial<RuntimeCoordinator>).deferMutation?.call(
+				runtime,
+				filePath,
+				dispatchCwd,
+				toolName,
+				turnStateCwd,
+				"autofix",
+				sessionId,
+				resolutionBasis,
+				undefined,
+				analysisRootMode,
+			) ?? false;
+		dbg(`tool_result: queued deferred autofix for ${filePath}`);
+	}
+	let formatQueued = false;
+
+	if (
+		step.sessionLive &&
+		!result.isError &&
+		step.bytesAuthored &&
+		mayDefer &&
+		!getFlag("no-autoformat", filePath) &&
+		(autofixMode === "deferred" || !getFlag("immediate-format")) &&
+		nodeFs.existsSync(filePath)
+	) {
+		const isNewlyQueued = runtime.deferFormat(
+			filePath,
+			dispatchCwd,
+			toolName,
+			turnStateCwd,
+			sessionId,
+			resolutionBasis,
+			analysisRootMode,
+		);
+		formatQueued = true;
+		dbg(`tool_result: queued deferred format for ${filePath}`);
+		logLatency({
+			type: "phase",
+			toolName,
+			filePath,
+			phase: "deferred_format_queued",
+			durationMs: 0,
+			metadata: { cwd: dispatchCwd },
+		});
+		// Publish a file's first queue entry and each newly added kind. A same-kind
+		// re-touch before agent_end carries no new information and stays silent.
+		if (isNewlyQueued || autofixNewlyQueued) {
+			publishDeferredQueue(
+				step,
+				autofixMode === "deferred" ? ["autofix", "format"] : ["format"],
+			);
+		}
+	}
+	if (autofixNewlyQueued && !formatQueued) {
+		publishDeferredQueue(step, ["autofix"]);
+	}
+}
+
+/** One `pilens:format:queued` publish with the queued record's identity. */
+function publishDeferredQueue(
+	step: Extract<ToolResultPhase, { phase: "after-analysis" }>,
+	kinds: Array<"autofix" | "format">,
+): void {
+	const identity = step.runtime.deferredFormatIdentity?.(step.filePath);
+	publishFormatQueued({
+		filePath: step.filePath,
+		cwd: step.dispatchCwd,
+		// The v1 `pilens:format:queued` payload declares
+		// `tool: "write" | "edit"`, so a third-party tool publishes under
+		// its KIND rather than its name. Widening the published field is a
+		// public-API decision tracked in #2421; until then the kind is the
+		// honest projection.
+		tool: step.kind,
+		dbg: step.dbg,
+		kinds,
+		...(identity === undefined
+			? {}
+			: {
+					...(identity.ownerSessionId === undefined
+						? {}
+						: { ownerSessionId: identity.ownerSessionId }),
+					turnIndex: identity.turnIndex,
+					batchId: identity.batchId,
+				}),
+	});
 }
 
 /**
@@ -886,15 +1159,19 @@ function coordinatorDeps(
  * the session lives, and the change-log row whatever the session. The chain
  * reads the hunks and the import change from the call (a host diff, an
  * adapter's ranges, or the whole file) before it calls this. It names no
- * call id: the chain claimed the call's written set before this runs.
+ * call id: the chain claimed the call's written set before this runs. A root
+ * the session may not write (an adopted project) records nothing.
  */
 export function recordToolResultWrite(
 	args: CoordinatorWrite & {
 		kind: "write" | "edit";
 		hunks: readonly ModifiedRange[];
 		importsChanged: boolean;
+		analysisRootMode: AnalysisRootMode;
 	},
 ): MutationRecordOutcome {
+	if (!canWriteAnalysisRoot(args.analysisRootMode))
+		return rejectedOutcome("out-of-scope", args.filePath);
 	return recordMutationOutcome(
 		{
 			filePath: args.filePath,
