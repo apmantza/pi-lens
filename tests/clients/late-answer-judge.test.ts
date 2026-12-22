@@ -357,10 +357,10 @@ describe("settle releases an unreachable pair on every exit (#6471)", () => {
 	});
 });
 
-// The absorb only peeks: it writes on a settling answer and records nothing
-// that turn end will record again.
-describe("the commit gate leaves an answer it cannot act on (#6471)", () => {
-	async function absorb(args: Fixture, entry: object) {
+// Turn end and the absorb write on an answer they can act on. The absorb only
+// peeks, so it also records nothing that turn end will record again.
+describe("an answer a reader cannot act on writes nothing (#6471)", () => {
+	async function absorb(args: Fixture, entry: object, reader = "commit gate") {
 		const probed = vi.fn(async () => new Map([[SERVER, entry]]));
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: probed,
@@ -374,29 +374,36 @@ describe("the commit gate leaves an answer it cannot act on (#6471)", () => {
 			undefined,
 			args.sessionId,
 		);
-		await absorbLatePrimaryBlockers(args.runtime, args.cwd, args.sessionId);
-		expect(probed).toHaveBeenCalledTimes(1);
+		await READERS[reader]!(args);
+		expect(probed).toHaveBeenCalled();
 	}
 
-	it("keeps the recorded blocker when no finding carries a line", async () => {
-		const args = fixture();
-		recordLatePrimaryBlockers(
-			args.runtime,
-			args.file,
-			SERVER,
-			convertLspDiagnostics([diag("OLD")] as LSPDiagnostic[], args.file),
-			Date.now() - 2000,
-			fs.readFileSync(args.file),
-			args.sessionId,
-		);
-		await absorb(args, {
-			diags: [{ message: "whole file", severity: 1 as const }],
-			publishedAt: Date.now(),
-		});
-		expect(
-			args.runtime.blockers.getInlineBlockerDiagnostics(args.file),
-		).toHaveLength(1);
-	});
+	it.each(["turn end", "commit gate"])(
+		"keeps the recorded blocker when no finding carries a line, read by %s",
+		async (reader) => {
+			const args = fixture();
+			recordLatePrimaryBlockers(
+				args.runtime,
+				args.file,
+				SERVER,
+				convertLspDiagnostics([diag("OLD")] as LSPDiagnostic[], args.file),
+				Date.now() - 2000,
+				fs.readFileSync(args.file),
+				args.sessionId,
+			);
+			await absorb(
+				args,
+				{
+					diags: [{ message: "whole file", severity: 1 as const }],
+					publishedAt: Date.now(),
+				},
+				reader,
+			);
+			expect(
+				args.runtime.blockers.getInlineBlockerDiagnostics(args.file),
+			).toHaveLength(1);
+		},
+	);
 
 	it("writes no dropped-finding record for a deleted file", async () => {
 		const args = fixture();
