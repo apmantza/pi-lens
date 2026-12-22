@@ -315,25 +315,11 @@ export function main() {
 	// told apart by the entry's own first line.
 	const entry = readFileSync(entrySource, "utf8");
 	const entryMark = entry.slice(0, entry.indexOf("\n"));
-	const entryInPlace = readFileSync(distEntry, "utf8").startsWith(entryMark);
-	if (entryInPlace && existsSync(distCore)) {
+	if (readFileSync(distEntry, "utf8").startsWith(entryMark)) {
 		console.error(
 			"[bundle] dist/index.js is already bundled — skipping (run build:dist for a fresh emit).",
 		);
 		process.exit(0);
-	}
-	if (entryInPlace) {
-		// The core was deleted, and the entry replaced its input: emit again.
-		// That also overwrites the bundled bins, so the split step runs again.
-		rmSync(path.join(root, "dist", "workers"), {
-			recursive: true,
-			force: true,
-		});
-		execFileSync(
-			process.execPath,
-			[path.join(root, "scripts", "build-dist-tsc.mjs"), "tsconfig.dist.json"],
-			{ cwd: root, stdio: "inherit" },
-		);
 	}
 	// #3219: the split entries first. They read the tsc emit of the bins and
 	// workers, so this must run before anything overwrites dist/mcp/*.js; a

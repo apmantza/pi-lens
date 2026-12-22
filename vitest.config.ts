@@ -1049,9 +1049,6 @@ export const wallClockBudgetInclude = [
 	// fixture repo; argv, stdout and exit code are the boundary under test
 	// (flake-shape admission).
 	"tests/scripts/brief-catalog.test.ts",
-	// #6479: bundle:dist restoring a deleted core runs the real script and its
-	// tsc and esbuild children (flake-shape admission).
-	"tests/scripts/bundle-dist.test.ts",
 	// #5351: the `--duplicates` and `--summary` CLIs run as real children; argv
 	// wiring and the exit code the release roll acts on are the boundary under
 	// test (flake-shape admission).
