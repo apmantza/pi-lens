@@ -273,7 +273,7 @@ function startRealPi(
 		"--model",
 		"harness",
 		"-e",
-		path.join(repoRoot, entryFile),
+		path.resolve(repoRoot, entryFile),
 		"-e",
 		path.join(fixtureRoot, "scripted-provider.mjs"),
 		...extensions.flatMap((extension) => ["-e", extension]),
@@ -462,12 +462,13 @@ export async function withRealPi<T>(
 		/** Use a persisted session directory so {@link RealPi.resume} can restart pi. */
 		persistedSession?: boolean;
 		/**
-		 * Extension entrypoint to load, relative to the repo root. The default
+		 * Extension entrypoint to load, absolute or relative to the repo root (an
+		 * installed package directory is absolute, #6473). The default
 		 * `"index.js"` is the built twin real pi loads; `"index.ts"` drives the
 		 * TypeScript-source load, where jiti transpiles the entry fresh on every
 		 * `/reload` (#4169).
 		 */
-		entry?: "index.js" | "index.ts";
+		entry?: string;
 	},
 	callback: (pi: RealPi) => Promise<T>,
 ): Promise<T> {

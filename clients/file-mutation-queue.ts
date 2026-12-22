@@ -6,7 +6,8 @@
  * file-mutating extension to join the same queue (`@earendil-works/
  * pi-coding-agent` `docs/extensions.md` ~1925). The helper is only exposed as
  * a package export, so the pi host adapter (`index.ts`) registers a lazy
- * `import()` of the package here, and every other host (the MCP adapter,
+ * `import()` of the package here, taken from the entry
+ * (`scripts/dist-entry/index.mjs`) that pi's loader evaluates, and every other host (the MCP adapter,
  * direct unit callers) runs the writers unqueued, as before.
  *
  * Which copy of the package that import reaches depends on how pi loaded

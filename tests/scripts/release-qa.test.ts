@@ -1396,9 +1396,9 @@ describe("release-QA report rendering (#2606)", () => {
 describe("release-QA scratch hermeticity (#2619 review F1)", () => {
 	// The receipt this canary exists for: the runner's first six runs pinned
 	// PI_LENS_HOME but passed NO env to `npm`, and `npm pack` runs our own
-	// `prepare` -> `scripts/warm-loader-cache.mjs`, whose install-log sink is
-	// PI_LENS_INSTALL_LOG or `os.homedir()/.pi-lens/install.log`. 41
-	// `warm_loader_cache` records landed in the maintainer's real file.
+	// `prepare`, one step of which (deleted in #6473) wrote the install log:
+	// PI_LENS_INSTALL_LOG or `os.homedir()/.pi-lens/install.log`. 41 records
+	// landed in the maintainer's real file.
 	const scratchRoot = path.join(os.tmpdir(), "release-qa-hermeticity-fixture");
 
 	it("pins every variable a pi-lens or npm child could write through", () => {
@@ -1449,8 +1449,8 @@ describe("release-QA scratch hermeticity (#2619 review F1)", () => {
 	it("keeps a packed package's own lifecycle script inside the scratch root", () => {
 		// The canary the env pin actually needs: an assertion on scratchEnv()'s
 		// OUTPUT cannot see npm ignoring it. This packs a two-line fixture
-		// package whose `prepare` writes through `os.homedir()` — the same shape
-		// as scripts/warm-loader-cache.mjs — through the REAL npm() helper, and
+		// package whose `prepare` writes through `os.homedir()`, through the REAL
+		// npm() helper, and
 		// checks where the record landed.
 		const root = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-release-qa-canary-"),
@@ -2327,6 +2327,7 @@ describe("release-QA --mode call site (#6239 review F1)", () => {
 					'\tfs.writeFileSync(path.join(dir, "package.json"), "{}");',
 					'\tfs.mkdirSync(path.join(dir, "dist"), { recursive: true });',
 					'\tfs.writeFileSync(path.join(dir, "dist", "index.js"), "");',
+					'\tfs.writeFileSync(path.join(dir, "dist", "core.cjs"), "");',
 					'\tfor (const n of ["a", "b", "c", "d"]) {',
 					'\t\tfs.mkdirSync(path.join(dir, "skills", n), { recursive: true });',
 					'\t\tfs.writeFileSync(path.join(dir, "skills", n, "SKILL.md"), "x");',
@@ -2387,6 +2388,20 @@ describe("release-QA --mode call site (#6239 review F1)", () => {
 			const release = drive(["--mode", "release"], "rel");
 			expect(release.stdout, release.stderr).toContain("verdict: INCONCLUSIVE");
 			expect(release.status).toBe(3);
+
+			// #6473: the entry alone cannot start pi-lens; a package that lost
+			// core.cjs must not read as shippable.
+			fs.writeFileSync(
+				fakeNpm,
+				fs
+					.readFileSync(fakeNpm, "utf8")
+					.split("\n")
+					.filter((line) => !line.includes("core.cjs"))
+					.join("\n"),
+			);
+			const noCore = drive([], "no-core");
+			expect(noCore.stdout, noCore.stderr).toContain("verdict: DO-NOT-SHIP");
+			expect(noCore.status).toBe(1);
 		} finally {
 			fs.rmSync(parent, { recursive: true, force: true, maxRetries: 5 });
 		}
