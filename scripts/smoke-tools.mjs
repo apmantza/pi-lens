@@ -124,7 +124,7 @@ import {
 	TEST_RUNNER_ROWS,
 } from "./lib/test-runner-smoke.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
-import { runUntilSettled, tracked } from "./lib/settle-guard.mjs";
+import { runUntilSettled, tracked, usageExit } from "./lib/settle-guard.mjs";
 import {
 	cellKind,
 	gridCitedIssues,
@@ -207,6 +207,7 @@ export function lspGatePopulation(fixtures = LSP_FIXTURES) {
 	const eligible = gridPopulation(fixtures);
 	return {
 		eligible,
+		fixtures,
 		gated: eligible.filter((f) => rowRuns(f)),
 		exempt: eligible.filter((f) => !rowRuns(f)),
 	};
@@ -3298,7 +3299,7 @@ export async function runInstallRegistrySmoke({
 			console.error(
 				"installer root missing: --installer-root=<path> is required for the installed registry smoke",
 			);
-			process.exit(2);
+			usageExit();
 		}
 		// #3219: the bundled registry entry — an installed package no longer
 		// ships the unbundled dist/clients/ tree.
@@ -3312,7 +3313,7 @@ export async function runInstallRegistrySmoke({
 			console.error(
 				`dist build missing: ${installerEntry}\nRun \`npm run build:dist\` first.`,
 			);
-			process.exit(2);
+			usageExit();
 		}
 		({
 			ensureTool,
@@ -4377,7 +4378,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 		console.error(
 			`dist build missing: ${lspToolEntry}\nRun \`npm run build:dist\` first.`,
 		);
-		process.exit(2);
+		usageExit();
 	}
 	let createLspDiagnosticsTool;
 	let initLSPConfig;
@@ -4417,6 +4418,16 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 	const selected = population.gated.filter(
 		(f) => !langs.length || langs.includes(f.lang),
 	);
+	// #6475: one row list serves several layers (the Windows smoke), so a
+	// fixture this layer does not run is named, and only a name that is no
+	// fixture fails below.
+	const fixtures = population.fixtures ?? population.eligible;
+	for (const lang of langs)
+		if (
+			fixtures.some((f) => f.lang === lang) &&
+			!selected.some((f) => f.lang === lang)
+		)
+			console.log(`- ${lang}: a fixture the LSP gate does not run`);
 	if (selected.length === 0) {
 		console.log(`No opted-in LSP gate fixtures matched: ${langs.join(", ")}`);
 		return 1;
@@ -4607,7 +4618,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 				);
 			}
 			gridRows.push(
-				...(await runGridPhases(
+				...(await (deps?.runGridPhases ?? runGridPhases)(
 					fx,
 					verdict.state === "pass",
 					await gridPhaseContext(fx, {
@@ -4637,7 +4648,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 		"LSP clean-gate (lsp_diagnostics primary findings)",
 		{
 			failOnSkipOnly: true,
-			expected: asked(langs, selected, population.eligible),
+			expected: asked(langs, selected, fixtures),
 		},
 	);
 	console.log(formatGateCensus(population, rows, langs));
@@ -4918,7 +4929,7 @@ export async function runLspCascade({
 		console.error(
 			`dist build missing: ${lspEntry}\nRun \`npm run build:dist\` first.`,
 		);
-		process.exit(2);
+		usageExit();
 	}
 	let getLSPService;
 	let computeCascadeForFile;
@@ -5243,7 +5254,7 @@ export async function runLensFull({ langs = [], install, verbose, deps } = {}) {
 		console.error(
 			`dist build missing: ${lensToolEntry}\nRun \`npm run build:dist\` first.`,
 		);
-		process.exit(2);
+		usageExit();
 	}
 	let createLensDiagnosticsTool;
 	let initLSPConfig;
@@ -5555,7 +5566,7 @@ export async function runLspBudgets({
 			console.error(
 				`dist build missing: ${lspEntry}\nRun \`npm run build:dist\` first.`,
 			);
-			process.exit(2);
+			usageExit();
 		}
 		await adoptFixtureProjectTrust({ repoRoot });
 		const { getLSPService } = await import(pathToFileURL(lspEntry).href);
@@ -6404,7 +6415,7 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 		console.error(
 			`dist build missing: ${lspEntry}\nRun \`npm run build:dist\` first.`,
 		);
-		process.exit(2);
+		usageExit();
 	}
 	const { getLSPService } = await import(pathToFileURL(lspEntry).href);
 	// The nightly harness is a standalone host, not pi itself. Its copied
@@ -6459,7 +6470,7 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 		: LSP_FIXTURES;
 	if (selected.length === 0) {
 		console.error(`No LSP fixtures matched: ${langs.join(", ")}`);
-		process.exit(2);
+		usageExit();
 	}
 
 	const lsp = getLSPService();
@@ -6920,7 +6931,7 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 		console.error(
 			`dist build missing: ${fmtEntry}\nRun \`npm run build:dist\` first.`,
 		);
-		process.exit(2);
+		usageExit();
 	}
 	const formatService = deps?.getFormatService
 		? deps.getFormatService()
@@ -6950,7 +6961,7 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 		: FORMAT_FIXTURES;
 	if (selected.length === 0) {
 		console.error(`No format fixtures matched: ${langs.join(", ")}`);
-		process.exit(2);
+		usageExit();
 	}
 
 	const rows = liveRows();
@@ -7246,7 +7257,7 @@ export async function runResolutionSmoke({ verbose, deps } = {}) {
 				console.error(
 					`dist build missing: ${e}\nRun \`npm run build:dist\` first.`,
 				);
-				process.exit(2);
+				usageExit();
 			}
 		}
 		const fmt = await import(pathToFileURL(formattersEntry).href);
@@ -7307,7 +7318,7 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
 		console.error(
 			`dist build missing: ${entry}\nRun \`npm run build:dist\` first.`,
 		);
-		process.exit(2);
+		usageExit();
 	}
 	const { TestRunnerClient } = await import(pathToFileURL(entry).href);
 	const results = liveRows();
@@ -7351,7 +7362,7 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 			console.error(
 				`dist build missing: ${e}\nRun \`npm run build:dist\` first.`,
 			);
-			process.exit(2);
+			usageExit();
 		}
 	}
 	const { runAutofix } = await import(pathToFileURL(pipelineEntry).href);
@@ -7375,7 +7386,7 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 		: AUTOFIX_FIXTURES;
 	if (selected.length === 0) {
 		console.error(`No autofix fixtures matched: ${langs.join(", ")}`);
-		process.exit(2);
+		usageExit();
 	}
 
 	const getFlag = () => undefined;

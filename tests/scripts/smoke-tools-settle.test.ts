@@ -160,4 +160,50 @@ describe("a harness run that ends early is red (#6475)", () => {
 			log.mockRestore();
 		}
 	});
+
+	// Recurrence: PR #6478 F5, a usage refusal also claimed the run ended early.
+	it("says nothing about an early end on a usage exit", () => {
+		const run = spawnSync(
+			process.execPath,
+			["scripts/smoke-tools.mjs", "--format", "nosuchrow"],
+			{
+				cwd: ROOT,
+				encoding: "utf8",
+				timeout: TIMEOUT_MS,
+				env: { ...process.env, PI_LENS_TEST_MODE: "1" },
+			},
+		);
+		expect(run.stderr).toContain("No format fixtures matched: nosuchrow");
+		expect(run.stderr).not.toContain("ended before it finished");
+		expect(run.status).toBe(2);
+	});
+
+	// Recurrence: PR #6478 F4, a row is printed when decided and again in the
+	// table, so the Windows issue listed it twice and `head` cut half the rows.
+	it.skipIf(process.platform === "win32")(
+		"lists each failing row once in the Windows drift issue",
+		() => {
+			const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6475-"));
+			tmpDirs.push(root);
+			const inputs = path.join(root, "windows-notify-inputs");
+			fs.mkdirSync(inputs);
+			fs.writeFileSync(
+				path.join(inputs, "tool-smoke-windows-gate.log"),
+				"✗  go a\n✓  ok\n✗  go a\n✗  nim b\n",
+			);
+			const line = fs
+				.readFileSync(
+					path.join(ROOT, ".github/workflows/tool-smoke-windows.yml"),
+					"utf8",
+				)
+				.split("\n")
+				.find((l) => l.trim().startsWith("grep -h '^✗'"))!;
+			const run = spawnSync("bash", ["-c", `set -euo pipefail\n${line}`], {
+				encoding: "utf8",
+				timeout: TIMEOUT_MS,
+				env: { ...process.env, RUNNER_TEMP: root },
+			});
+			expect(run.stdout).toBe("✗  go a\n✗  nim b\n");
+		},
+	);
 });

@@ -10,6 +10,13 @@
  */
 
 let running = "startup";
+let refused = false;
+
+/** Exit on a refusal the caller already printed: nothing was left unfinished. */
+export function usageExit(code = 2) {
+	refused = true;
+	process.exit(code);
+}
 
 /** Iterate `items`, remembering which one is being worked on. */
 export function* tracked(items, label = (item) => item?.lang ?? item?.id) {
@@ -39,7 +46,7 @@ export function holdUntilSettled(promise) {
 export function runUntilSettled(name, main) {
 	let settled = false;
 	process.on("exit", (code) => {
-		if (settled) return;
+		if (settled || refused) return;
 		process.exitCode = code || 1;
 		process.stderr.write(
 			`✗ ${name} ended before it finished (exit ${process.exitCode}); was running: ${running}\n`,
