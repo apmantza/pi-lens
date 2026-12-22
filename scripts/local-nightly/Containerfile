@@ -10,7 +10,8 @@ FROM docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 
 # The runtimes Ubuntu packages, and the libraries the pinned servers link to
-# (Swift, Haskell, OCaml). openjdk-25 is for jdtls alone.
+# (Swift, Haskell, OCaml). openjdk-25 is for jdtls alone. csharp-ls needs the
+# .NET 11 SDK the runner has; Ubuntu's 8 and 10 give the other runtimes.
 RUN apt-get update && apt-get install --yes --no-install-recommends \
     binutils bzip2 ca-certificates cmake composer curl docker-buildx docker.io \
     dotnet-sdk-8.0 dotnet-sdk-10.0 file fish g++ gcc git jq libcurl4-openssl-dev \
@@ -18,7 +19,7 @@ RUN apt-get update && apt-get install --yes --no-install-recommends \
     libsqlite3-0 libstdc++-13-dev libtinfo6 libxml2-dev libyaml-dev libz3-dev \
     m4 make nix-bin opam openjdk-21-jdk-headless openjdk-25-jdk-headless \
     php-cli php-mbstring php-xml pkg-config procps python3 python3-pip \
-    python3-venv rsync ruby ruby-dev sudo tzdata unzip xz-utils zip zlib1g-dev \
+    python3-venv rsync ruby ruby-bundler ruby-dev shellcheck sudo tzdata unzip xz-utils zip zlib1g-dev \
   && update-alternatives --set java /usr/lib/jvm/java-21-openjdk-amd64/bin/java \
   && update-alternatives --set javac /usr/lib/jvm/java-21-openjdk-amd64/bin/javac \
   && rm -rf /var/lib/apt/lists/* /usr/lib/python3.12/EXTERNALLY-MANAGED
@@ -37,6 +38,8 @@ ADD --checksum=sha256:da3b1eb484a6479744893d38409616831f6e99f6755aee392c15c7481d
   https://builds.hex.pm/builds/otp/ubuntu-24.04/OTP-27.3.4.21.tar.gz /opt/dl/otp.tar.gz
 ADD --checksum=sha256:a116bc251166815787fd9023b28533bae4059bb668cff767830506a211191e08 \
   https://builds.hex.pm/builds/elixir/v1.18.6-otp-27.zip /opt/dl/elixir.zip
+ADD --checksum=sha256:6fdb8822f47ccdba28f507dcd5d92e632d5b99cd27908d6838f0cc575be33baf \
+  https://builds.dotnet.microsoft.com/dotnet/Sdk/11.0.100/dotnet-sdk-11.0.100-linux-x64.tar.gz /opt/dl/dotnet.tar.gz
 ADD --checksum=sha256:dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 \
   https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init /opt/dl/rustup-init
 
@@ -51,6 +54,7 @@ RUN userdel --remove ubuntu 2>/dev/null; useradd --create-home --uid 1000 --user
   && tar -xzf /opt/dl/pwsh.tar.gz -C /opt/pwsh && chmod +x /opt/pwsh/pwsh \
   && tar -xzf /opt/dl/otp.tar.gz -C /opt/otp --strip-components=1 \
   && /opt/otp/Install -minimal /opt/otp >/dev/null \
+  && tar -xzf /opt/dl/dotnet.tar.gz -C /usr/lib/dotnet \
   && unzip -q /opt/dl/elixir.zip -d /opt/elixir \
   && ln -s /cache/nix /nix \
   && chown runner:runner /opt/rust /cache /work /out \
@@ -63,9 +67,10 @@ ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo \
   JDTLS_PATH=/cache/pi-lens/bin/jdtls \
   DOTNET_ROOT=/usr/lib/dotnet DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
   POWERSHELL_TELEMETRY_OPTOUT=1 NIX_IGNORE_SYMLINK_STORE=1 \
+  GEM_HOME=/cache/home/gems \
   HOME=/cache/home PI_LENS_HOME=/cache/pi-lens PILENS_DATA_DIR=/cache/pi-lens \
   npm_config_fetch_retries=5 npm_config_fetch_retry_maxtimeout=120000 \
-  PATH=/cache/pi-lens/bin:/opt/rust/cargo/bin:/opt/node/bin:/opt/go/bin:/opt/zig:/opt/dart-sdk/bin:/opt/pwsh:/opt/otp/bin:/opt/elixir/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  PATH=/cache/pi-lens/bin:/cache/home/gems/bin:/opt/rust/cargo/bin:/opt/node/bin:/opt/go/bin:/opt/zig:/opt/dart-sdk/bin:/opt/pwsh:/opt/otp/bin:/opt/elixir/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 USER runner
 RUN /opt/dl/rustup-init -y --no-modify-path --profile minimal \

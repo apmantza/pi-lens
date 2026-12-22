@@ -263,7 +263,7 @@ function printServerText(out, rows, repeat) {
 			const said = jsonLines(file).filter((entry) => entry.lang === row.lang);
 			if (said.length === 0) continue;
 			console.log(
-				`\n  what the servers of ${id} said in pass ${pass} (last 12 of ${said.length}, ${file})`,
+				`\n  what the servers of ${id} said in pass ${pass} (${said.length} lines, at most the last 12 here; ${file})`,
 			);
 			for (const { command, kind, text } of said.slice(-12))
 				console.log(

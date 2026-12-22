@@ -42,18 +42,6 @@ import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const DOC = "docs/lsp-idle-eviction.md";
 
-// Registry servers no smoke fixture routes to. An admission, not a silent gap:
-// `omnisharp` is the `csharp` fallback, reachable only when csharp declines, and
-// lsp-gate-population.test.ts already admits it until lane C (#3311) adds its
-// fixture. The row reads `unavailable (no-fixture)` until then. Shrink-only: a
-// fixture that starts routing to a server makes its admission stale and red.
-const NO_FIXTURE_ADMISSIONS: Record<string, string> = {
-	groovy:
-		"groovy-language-server publishes no release, so no nightly job can install it; #5123 covers the row through a PATH-shim fake server only",
-	omnisharp:
-		"csharp fallback with no smoke fixture yet; lane C (#3311) adds it and removes this row",
-};
-
 const stubProbe = async ({
 	server,
 }: {
@@ -256,20 +244,6 @@ describe("idle-eviction probe population (#3645)", () => {
 		);
 		expect(blanked).toMatch(/\.\.\.fixtureWorkspaceLifecycle\(fx, target, \{/);
 		expect(blanked.match(/\bprepare\b/g) ?? []).toEqual([]);
-	});
-
-	it("admits exactly the servers no fixture reaches, each with a reason", () => {
-		const unreached = probePopulation(LSP_SERVERS, LSP_FIXTURES)
-			.filter((entry) => entry.fixture === null)
-			.map((entry) => entry.server.id)
-			.sort();
-		expect(unreached).toEqual(Object.keys(NO_FIXTURE_ADMISSIONS).sort());
-		for (const [id, reason] of Object.entries(NO_FIXTURE_ADMISSIONS)) {
-			expect(
-				reason.trim().length,
-				`${id} admission reason`,
-			).toBeGreaterThanOrEqual(20);
-		}
 	});
 });
 

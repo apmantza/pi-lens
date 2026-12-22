@@ -198,13 +198,17 @@ publish_lean() {
 # accepts it only with the signature of cache.nixos.org.
 install_nix() {
   need nix-bin=nix-store
-  nix-store --realise "$NIXD"
+  # Without a daemon Nix would pick a private store under HOME, and the paths
+  # in the binaries would not exist; `local` is /nix/store.
+  NIX_REMOTE=local nix-store --realise "$NIXD"
 }
 publish_nix() {
   "$NIXD/bin/nixd" --version
   ln -sf "$NIXD/bin/nixd" "$bin/nixd"
 }
 
+# ocamllsp runs `dune ocaml-merlin` for a dune project and answers -32600 to
+# every request without dune, so dune is installed and linked beside it.
 # 1.22 and later need OCaml 5.3. The local switch keeps the compiler,
 # ocamllsp and dune in one directory at a fixed path.
 install_ocaml() {
@@ -249,7 +253,8 @@ install_omnisharp() {
   chmod +x "$OMNISHARP/OmniSharp"
 }
 publish_omnisharp() {
-  "$OMNISHARP/OmniSharp" --version
+  # It has no version option, and `--version` starts a server that waits.
+  "$OMNISHARP/OmniSharp" --help >/dev/null
   ln -sf "$OMNISHARP/OmniSharp" "$bin/OmniSharp"
 }
 

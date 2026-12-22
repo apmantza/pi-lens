@@ -17,18 +17,10 @@ import { assertNonEmptyScan } from "../../support/sweep-kit.js";
  * both shipped that way. Until #6498 this guard matched by file extension and
  * exempted every fallback server by a computed rule, so OmniSharp had no
  * fixture for months while the guard was green. A server is now covered only by
- * a fixture that runs that server, and a gap needs a reason written here.
+ * a fixture that runs that server, and a gap, such as a server that cannot run
+ * in a Linux container, needs a reason in `NO_FIXTURE`. None does today.
  */
-const NO_FIXTURE = new Map<string, string>([
-	[
-		"omnisharp",
-		"#6498: has a Linux release; its project fixture is not written yet",
-	],
-	[
-		"groovy",
-		"#5123: no published release; it must be built from source, and the fixture is not written yet",
-	],
-]);
+const NO_FIXTURE = new Map<string, string>();
 
 /** A server whose fixture seeds no finding, with the reason (#6498). */
 const NO_SEEDED_FINDING = new Map<string, string>([

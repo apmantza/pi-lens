@@ -70,6 +70,32 @@ if [ "${#wanted[@]}" -gt 0 ]; then
     say "a server is not provisioned (provision.log); its rows will read not run"
 fi
 
+# docker-language-server gets its findings from `docker buildx build --check`,
+# which needs a daemon. This one runs in a user namespace of this container: it
+# has no network of its own, and the host's socket is never mounted.
+if jq -e '.servers | index("docker-official")' /out/plan.json >/dev/null; then
+  mkdir -p /work/docker
+  unshare --user --map-root-user --mount sh -c 'mount -t tmpfs none /run &&
+    exec dockerd --iptables=false --ip6tables=false --bridge=none --group=root \
+      --storage-driver=vfs --data-root=/work/docker -H unix:///work/docker/sock' \
+    >/out/dockerd.log 2>&1 &
+  export DOCKER_HOST=unix:///work/docker/sock
+  for _ in $(seq 30); do docker version >/dev/null 2>&1 && break || sleep 1; done
+  docker version >/dev/null 2>&1 ||
+    say "no Docker daemon (dockerd.log); dockerfile-official cannot report findings"
+fi
+
+# pi-lens installs the other servers on their first use, and an install can
+# outlast the handshake's own wait. So a fixture's first use is unscored.
+mapfile -t cold < <(jq -r '.layers.lsp[]?' /out/plan.json |
+  grep -vFxf <(ls /cache/installed 2>/dev/null))
+if [ "${#cold[@]}" -gt 0 ]; then
+  say "first install of the servers for ${#cold[@]} fixtures"
+  node scripts/smoke-tools.mjs --lsp --install --verbose "${cold[@]}" \
+    >/out/install.log 2>&1 </dev/null
+  mkdir -p /cache/installed && (cd /cache/installed && touch -- "${cold[@]}")
+fi
+
 for pass in $(seq 1 "$passes"); do
   fresh_state
   for layer in $(jq -r '.layers | keys_unsorted[]' /out/plan.json); do

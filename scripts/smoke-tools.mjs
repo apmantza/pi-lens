@@ -1527,6 +1527,58 @@ const LSP_FIXTURES = [
 		expectServerId: "csharp",
 	},
 	{
+		// #6498: the fallback for csharp-ls. No managed install; the shared recipe
+		// (scripts/provision-lsp-servers.sh) provides it to the local nightly.
+		lang: "omnisharp",
+		phases: {
+			appears: RUN,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"namespace Tally;\n\nclass Counter\n{\n    static void Main()\n    {\n        System.Console.WriteLine(3);\n    }\n}\n",
+		},
+		serverId: "omnisharp",
+		lspGateMarker: 'int total = "three words here";',
+		dir: "tests/fixtures/tool-smoke/omnisharp",
+		file: "Counter.cs",
+		serverHint: "OmniSharp (alternate of csharp-ls)",
+		tools: [],
+		optionalHostBinary: "OmniSharp",
+		disableServers: ["csharp"],
+		expectServerId: "omnisharp",
+		expectMessageMatch: "Cannot implicitly convert type 'string' to 'int'",
+	},
+	{
+		// #6498: provided by the shared recipe, like OmniSharp above. The server
+		// compiles to the phase that resolves names, so an unknown class is its
+		// finding and a type mismatch is not.
+		lang: "groovy",
+		phases: {
+			appears: RUN,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"class Greeter {\n    String greet(String name) {\n        return 'Hello, ' + name\n    }\n}\n",
+		},
+		lspGateMarker: "MissingTemplate template",
+		dir: "tests/fixtures/tool-smoke/groovy",
+		file: "src/main/groovy/Greeter.groovy",
+		serverHint: "groovy-language-server",
+		tools: [],
+		optionalHostBinary: "groovy-language-server",
+		expectMessageMatch: "unable to resolve class MissingTemplate",
+	},
+	{
 		lang: "fsharp",
 		phases: {
 			appears: RUN,
