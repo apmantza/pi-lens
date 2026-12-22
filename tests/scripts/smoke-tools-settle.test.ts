@@ -1,5 +1,5 @@
-// flake-shape: real-process-spawn — #6475: the defect is a CLI process that
-// Node ends while `main()` is pending; only a child process has that exit.
+// flake-shape: real-process-spawn — #6475: a CLI process that Node ends, a
+// usage exit and the Windows notify pipeline: each verdict is a child's own.
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
