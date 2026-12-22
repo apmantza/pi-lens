@@ -339,15 +339,47 @@ describe("#6495 a repeated touch of the same text", () => {
 		await scanner.touch(V1);
 		await scanner.publish([]);
 		const sent = scanner.client.getSentContent?.(scanner.file);
-		let reads = 0;
-		// The first read is the skip decision; the next send lands after it.
+		// The touch reads the backlog only after its skip decision: the other
+		// send lands there.
+		let skipDecided = false;
+		const backlog = scanner.client.getAnswerBacklogForPath?.bind(
+			scanner.client,
+		);
+		vi.spyOn(
+			scanner.client as Required<typeof scanner.client>,
+			"getAnswerBacklogForPath",
+		).mockImplementation((target) => {
+			skipDecided = true;
+			return backlog!(target);
+		});
 		vi.spyOn(
 			scanner.client as Required<typeof scanner.client>,
 			"getSentContent",
 		).mockImplementation(() =>
-			reads++ === 0 || !sent ? sent : { ...sent, hash: "other text" },
+			skipDecided && sent ? { ...sent, hash: "other text" } : sent,
 		);
 
 		expect((await scanner.touch(V1)).confirmation).toBe("partial");
+	});
+
+	// Recurrence: the stored-answer rule leaking into a sent touch's row.
+	it("leaves a sent touch's outcome row as it was", async () => {
+		const previousTestMode = process.env.PI_LENS_TEST_MODE;
+		process.env.PI_LENS_TEST_MODE = "0";
+		const scanner = await arm();
+		clearLatencyLog();
+		scanner.wait.mockImplementationOnce(async () => scanner.publish([]));
+
+		await scanner.touch(V1);
+		await flushLatencyLog();
+		const outcomes = readNdjsonRows(getLatencyLogPath()).rows.flatMap(
+			(row: any) =>
+				row.phase === "lsp_aux_wait_outcome" ? row.metadata.outcomes : [],
+		);
+		expect(
+			outcomes.map((o: any) => [o.outcome, o.publishedThisContent]),
+		).toEqual([["answered", false]]);
+		if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
+		else process.env.PI_LENS_TEST_MODE = previousTestMode;
 	});
 });
