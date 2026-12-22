@@ -2690,7 +2690,12 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 			);
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: async (file: string) => {
-				if (file === other) markPrimary();
+				// The wall passes on this last read, so no later poll drops the
+				// replaced pair first.
+				if (file === other) {
+					markPrimary();
+					vi.setSystemTime(Date.now() + LATE_AUX_SETTLE_BOUND_MS);
+				}
 				return new Map();
 			},
 		});
