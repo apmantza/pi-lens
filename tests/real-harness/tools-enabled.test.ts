@@ -160,6 +160,9 @@ describe.skipIf(!realPiAvailable)("real pi RPC: tools.<name>.enabled", () => {
 							(name) => name !== "ast_grep_replace",
 						).sort(),
 					);
+					// #6465: the child only queues its log lines; an orderly quit writes
+					// them out (shape 67). Every one-shot log read in this file does this.
+					await pi.quit();
 					const disabledLines = pi.lens
 						.sessionStartLog()
 						.filter((line) =>
@@ -291,10 +294,16 @@ describe.skipIf(!realPiAvailable)("real pi RPC: tools.<name>.enabled", () => {
 				async (pi) => {
 					await pi.prompt("check the default startup note");
 					await pi.awaitAssistantTurn();
+					await pi.quit();
+					const lines = pi.lens.sessionStartLog();
+					// An empty log would satisfy the absence below for nothing.
 					expect(
-						pi.lens
-							.sessionStartLog()
-							.some((line) => line.includes("session_start: disabled tools =")),
+						lines.some((line) => line.includes("session_start fired")),
+					).toBe(true);
+					expect(
+						lines.some((line) =>
+							line.includes("session_start: disabled tools ="),
+						),
 					).toBe(false);
 				},
 			);
@@ -314,6 +323,7 @@ describe.skipIf(!realPiAvailable)("real pi RPC: tools.<name>.enabled", () => {
 				async (pi) => {
 					await pi.prompt("report the disabled tools");
 					await pi.awaitAssistantTurn();
+					await pi.quit();
 					expect(
 						pi.lens
 							.sessionStartLog()
@@ -346,6 +356,7 @@ describe.skipIf(!realPiAvailable)("real pi RPC: tools.<name>.enabled", () => {
 							.filter((tool) => EXPECTED_PI_TOOLS.includes(tool.name))
 							.map((tool) => tool.name),
 					).toContain("pi_lens_activate_tools");
+					await pi.quit();
 					const diagnostics = pi.lens
 						.extensionLog()
 						.filter((row) =>
