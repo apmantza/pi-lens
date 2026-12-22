@@ -147,9 +147,39 @@ export interface PendingAuxCoverageEntry {
 	 * gate. This is the publication time of the answer it delivered: only a
 	 * publication newer than it is a new answer
 	 * ({@link hasNewerLatePublication}). A clean or empty judgement never sets
-	 * it (#6430 r10 B1). `markedAtMs` stays the freshness baseline.
+	 * it (#6430 r10 B1), nor does an answer read while its check still ran: that
+	 * check owes the rest (#6471). `markedAtMs` stays the freshness baseline.
 	 */
 	readonly deliveredAnswerAtMs?: number;
+	/**
+	 * #6471: `cascadeErrorKey` of every finding this pair has told the agent.
+	 * The watermark says which finished answer was told, this says what was told:
+	 * a check publishes in parts, so a later read tells only the rest. A pair
+	 * that has it is never a missing answer. A producer re-mark (new content)
+	 * starts empty.
+	 */
+	readonly toldKeys?: ReadonlySet<string>;
+}
+
+/** One delivered answer: the findings it held, and its publication time. */
+export interface DeliveredLateAnswer {
+	/** Undefined while the check that published it still runs. */
+	readonly publishedAtMs: number | undefined;
+	readonly keys: readonly string[];
+}
+
+function withDelivered(
+	pair: PendingAuxCoverageEntry,
+	answer: DeliveredLateAnswer | undefined,
+): PendingAuxCoverageEntry {
+	if (!answer) return pair;
+	return {
+		...pair,
+		...(answer.publishedAtMs !== undefined && {
+			deliveredAnswerAtMs: answer.publishedAtMs,
+		}),
+		toldKeys: new Set([...(pair.toldKeys ?? []), ...answer.keys]),
+	};
 }
 
 /**
@@ -244,6 +274,32 @@ export function canRearmPendingAuxiliary(
 	return (
 		!isPendingAuxiliaryPastRearmTtl(pair, nowMs) &&
 		(pair.rearmCount ?? 0) < MAX_LATE_AUX_REARMS
+	);
+}
+
+/**
+ * #6471 (F6): a primary pair is the only thing that can release the blocker its
+ * server recorded on the file, because a partial answer retires none. While one
+ * is recorded, neither the re-arm count nor the TTL retires the pair. It leaves
+ * when an answer concludes, a new mark replaces it, its client is gone, the
+ * store evicts it or the session resets.
+ */
+function isHeldByBlocker(
+	pair: PendingAuxCoverageEntry,
+	holdsRecordedBlocker: (() => boolean) | undefined,
+): boolean {
+	return pair.role === "primary" && holdsRecordedBlocker?.() === true;
+}
+
+/** Would {@link settleDrainedPendingPair} still write this pair at `nowMs`? */
+export function canKeepDrainedPair(
+	pair: PendingAuxCoverageEntry,
+	nowMs: number,
+	holdsRecordedBlocker: () => boolean,
+): boolean {
+	return (
+		canRearmPendingAuxiliary(pair, nowMs) ||
+		isHeldByBlocker(pair, holdsRecordedBlocker)
 	);
 }
 
@@ -391,7 +447,7 @@ export function rearmPendingAuxiliaryCoverage(
 	pair: PendingAuxCoverageEntry,
 	rearmedAtMs: number = Date.now(),
 ): boolean {
-	return rearmEntry(pair, rearmedAtMs, pair.deliveredAnswerAtMs);
+	return rearmEntry(pair, rearmedAtMs);
 }
 
 /**
@@ -401,21 +457,20 @@ export function rearmPendingAuxiliaryCoverage(
  * intact instead of charging the drained pair's rearmCount onto it. Role,
  * producing session, baseline and backlog travel with the pair (CR: a
  * drained primary pair re-armed without them read as an auxiliary pair of
- * no session); `deliveredAnswerAtMs` is the #6206 watermark.
+ * no session); `delivered` moves the #6206 watermark.
  */
 function rearmEntry(
 	pair: PendingAuxCoverageEntry,
 	rearmedAtMs: number,
-	deliveredAnswerAtMs: number | undefined,
+	delivered?: DeliveredLateAnswer,
 ): boolean {
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	const existing = pending.get(key);
 	if (existing !== undefined && existing !== pair) return false;
 	storeEntry(key, {
-		...pair,
+		...withDelivered(pair, delivered),
 		lastRearmedAtMs: rearmedAtMs,
 		rearmCount: (pair.rearmCount ?? 0) + 1,
-		...(deliveredAnswerAtMs !== undefined && { deliveredAnswerAtMs }),
 	});
 	return true;
 }
@@ -541,11 +596,14 @@ export function clearPendingAuxiliaryPairIfSame(
  *
  * @returns whether the pair went back.
  */
-function restoreEntry(pair: PendingAuxCoverageEntry): boolean {
+function restoreEntry(
+	pair: PendingAuxCoverageEntry,
+	delivered?: DeliveredLateAnswer,
+): boolean {
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	const existing = pending.get(key);
 	if (existing !== undefined && existing !== pair) return false;
-	storeEntry(key, pair);
+	storeEntry(key, withDelivered(pair, delivered));
 	return true;
 }
 
@@ -601,12 +659,14 @@ export type DrainedPairSettlement =
  * catch branch was a copy that skipped the first step):
  *  1. another session's pair (primary or auxiliary) goes back verbatim,
  *     whatever the probe said: no budget spent, no TTL moved;
- *  2. past the TTL or at the ceiling, nothing is written;
+ *  2. past the TTL or at the ceiling, nothing is written, unless a recorded
+ *     blocker holds a primary pair ({@link isHeldByBlocker}): it is written
+ *     with no budget spent and no TTL moved;
  *  3. otherwise the pair is re-armed (no settling answer yet: the probe
  *     failed, nothing newer, unsettled, stale) or, given
- *     `deliveredBlockerAtMs` or an earlier watermark, kept with it (#6206,
- *     Ea6Y_: a primary answer recorded a blocker and was delivered, so a
- *     later clean publication can release the gate).
+ *     `delivered` or an earlier told set, kept with it (#6206, Ea6Y_,
+ *     #6471: a primary answer was delivered, so a later publication can tell
+ *     the rest or release the gate).
  * Every write decides against the live entry at the key, so a distinct
  * replacement is never overwritten or charged. `guard` wraps only the
  * write, so a refused write reads apart from an expired pair.
@@ -616,9 +676,14 @@ export function settleDrainedPendingPair(
 	scope: {
 		drainSessionId: string | undefined;
 		guard?: ((write: () => boolean) => boolean | undefined) | undefined;
-		/** The publication time of the blocker answer this drain delivered. */
-		deliveredBlockerAtMs?: number | undefined;
+		/** The primary answer this drain delivered. */
+		delivered?: DeliveredLateAnswer | undefined;
 		nowMs?: number | undefined;
+		/**
+		 * #6471: does this pair's server have a recorded blocker on this file,
+		 * in this pair's session? Asked at the write, after the probe's await.
+		 */
+		holdsRecordedBlocker?: (() => boolean) | undefined;
 	},
 ): DrainedPairSettlement {
 	const guard = scope.guard ?? ((write: () => boolean) => write());
@@ -628,21 +693,20 @@ export function settleDrainedPendingPair(
 		return restored ? "restored" : "superseded";
 	}
 	const nowMs = scope.nowMs ?? Date.now();
-	if (!canRearmPendingAuxiliary(pair, nowMs)) {
+	const spent = !canRearmPendingAuxiliary(pair, nowMs);
+	if (spent && !isHeldByBlocker(pair, scope.holdsRecordedBlocker)) {
 		return isPendingAuxiliaryPastRearmTtl(pair, nowMs) ? "expired" : "ceiling";
 	}
 	const landed = guard(() =>
-		rearmEntry(
-			pair,
-			nowMs,
-			scope.deliveredBlockerAtMs ?? pair.deliveredAnswerAtMs,
-		),
+		spent
+			? restoreEntry(pair, scope.delivered)
+			: rearmEntry(pair, nowMs, scope.delivered),
 	);
 	if (landed === undefined) return "stale-scope";
 	if (!landed) return "superseded";
 	// A delivered pair stays kept on every later turn end: it owes no
 	// answer, so it is never counted as a scanner still scanning.
-	return (scope.deliveredBlockerAtMs ?? pair.deliveredAnswerAtMs) === undefined
+	return scope.delivered === undefined && pair.toldKeys === undefined
 		? "rearmed"
 		: "kept";
 }
@@ -734,11 +798,11 @@ export function consumeSettledPendingPair(
  */
 export function keepSettledPrimaryPair(
 	pair: PendingAuxCoverageEntry,
-	deliveredBlockerAtMs: number,
+	delivered: DeliveredLateAnswer,
 ): boolean {
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	if (pending.get(key) !== pair) return false;
-	storeEntry(key, { ...pair, deliveredAnswerAtMs: deliveredBlockerAtMs });
+	storeEntry(key, withDelivered(pair, delivered));
 	return true;
 }
 

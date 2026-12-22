@@ -43,7 +43,8 @@
  * line, ranked by severity, scoped to one file's lane list: "does the
  * answering lane already deliver this", not "is this the same finding") and
  * `cascadeErrorKey` (the id, position and EXACT message of one lane's output
- * across turns: the line the agent read, so a reworded line is another line).
+ * across turns: the line the agent read, so a reworded line is another line;
+ * a late answer's told findings are kept by it plus the severity, #6471).
  * `tests/clients/finding-identity-table.test.ts` runs the keys over the same
  * cells; a new key of this shape joins that table.
  */

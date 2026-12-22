@@ -4355,6 +4355,7 @@ function activateExtension(
 							isCurrent: () => fence.isCurrent(),
 							runtime,
 							cacheManager,
+							scope: scopeOfSession(sessionId),
 							lensGuardEnabled: Boolean(getLensFlag("lens-guard")),
 							isDeliveryEnabled: () => lensEnabled && contextInjectionEnabled,
 						}),

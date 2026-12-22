@@ -37,7 +37,9 @@
 		"local-6405-r10 (formal/session-registry/child-publication-measurements.txt; Temurin 21.0.5+11, TLC 1.7.4, one worker)",
 		"local-6369 (tests/fixtures/lsp-ux/settlement-tlc-6369.txt; TLC 1.7.4, one worker)",
 		"local-6094 (formal/late-aux-drain/Settlement.cfg: primary settle-take states added by #6094 slice 1 and kept-pair in-place hand-off states by #6430 r2; TLC 2.19, one worker, 552 distinct states)",
-		"local-6369-allowance (formal/late-aux-drain/Settlement.cfg: the allowance and auxState variables of #6369 slice 1; TLC locally, 3616 distinct states)"
+		"local-6369-allowance (formal/late-aux-drain/Settlement.cfg: the allowance and auxState variables of #6369 slice 1; TLC locally, 3616 distinct states)",
+		"local-6471 (formal/late-aux-drain/Settlement.cfg: the PublishMore second settle round; TLC locally, one worker, 3920 distinct states)",
+		"local-6471-held (formal/late-aux-drain/Settlement.cfg: the turn-end drain phase with the recorded-blocker keep; TLC locally, one worker, 3957 distinct states)"
 	],
 	"note": "Per-config TLC seconds (median over the source runs), read from `ok|FAIL formal/<family>/<Model>.cfg: ... (Ns)` lines the checker prints. scripts/tla-model-costs.json packs the TLA+ shards with these; a config with no row costs the table's MAX so an unmeasured config can never quietly become the tail.",
 	"files": {
@@ -2033,6 +2035,6 @@
 		"formal/process-snapshot/AsBuilt.cfg": 68049,
 		"formal/session-registry/ChildPublication.cfg": 99,
 		"formal/session-registry/ChildPublicationMissingOnly.cfg": 23,
-		"formal/late-aux-drain/Settlement.cfg": 3616
+		"formal/late-aux-drain/Settlement.cfg": 3957
 	}
 }
