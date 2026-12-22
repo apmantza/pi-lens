@@ -112,7 +112,7 @@ export interface LspFixture {
 	 * string command (split on whitespace) or an argv array. Bounded by
 	 * FIXTURE_SETUP_TIMEOUT_MS; failure reports a distinct `setup-failed`
 	 * status, never a false pass. */
-	setup?: string | string[];
+	setup?: string | string[] | { command: string[]; proof: string };
 	/** Optional expected `launchVariant` from the live capability snapshot
 	 * (`getCapabilitySnapshots`), e.g. "native-ts7" (#526/#530). A mismatch —
 	 * including a silent fallback to classic — is a FAILURE even when
@@ -573,7 +573,7 @@ export const AUTOFIX_FIXTURES: AutofixFixture[];
 
 /** Run a fixture's `setup` step in its copied workspace (#530); bounded. */
 export function runFixtureSetup(
-	setup: string | string[],
+	setup: NonNullable<LspFixture["setup"]>,
 	cwd: string,
 	verbose: boolean,
 ): { ok: boolean; detail?: string };

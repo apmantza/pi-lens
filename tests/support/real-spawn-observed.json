@@ -1996,6 +1996,13 @@
       "execFileSync:pip3 via tests/scripts/smoke-tools-genuine-install-failure.test.ts:347"
     ]
   },
+  "scripts/smoke-tools-lsp-budgets.test.ts": {
+    "reason": "#6475: the fixture-setup cases run a real `node` child and a missing command through execFileSync, because the verdict is the child's exit code against the proof file it left; a mock would supply both.",
+    "routes": [
+      "execFileSync:node via tests/scripts/smoke-tools-lsp-budgets.test.ts:725",
+      "execFileSync:pi-lens-no-such-build-6475 via tests/scripts/smoke-tools-lsp-budgets.test.ts:725"
+    ]
+  },
   "scripts/smoke-tools-resolution.test.ts": {
     "reason": "starts real `sqlfluff`, `getconf`, `php-cs-fixer`, `oxfmt` child process(es) (spawn, exec, execFile), called from the file itself (tests/scripts/smoke-tools-resolution.test.ts:63), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

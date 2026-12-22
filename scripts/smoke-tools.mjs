@@ -115,9 +115,11 @@ import {
 	classifyServerCeiling,
 	classifyTurnEndCell,
 	classifyWarmClean,
+	describeLeftover,
 	LSP_BUDGET_KNOWN_RED,
 	productionBudgetMs,
 	seededDiagnosticFound,
+	VERDICTS_NAMING_LEFTOVER,
 } from "./lib/lsp-production-budgets.mjs";
 import {
 	evaluateTestRunnerRow,
@@ -1956,6 +1958,13 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "ocaml",
+		// ocamllsp reports "No config found" until the project is built. The
+		// seeded type error fails `dune build`, so the merlin config it writes
+		// is the proof that the build reached main.ml.
+		setup: {
+			command: ["dune", "build"],
+			proof: "_build/default/.merlin-conf/exe-main",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -2108,7 +2117,7 @@ const LSP_FIXTURES = [
 		lang: "opengrep",
 		kit: {
 			cleanText:
-				'// Fixture for the auxiliary-LSP harness layer: the sibling `.opengrep.yml` rule\n// flags an `eval(userInput)` (code injection) — a hermetic local rule, so the\n// scan needs no network `auto` ruleset. The harness drives this through the\n// with-auxiliary touchFile path and asserts the opengrep (source "Semgrep")\n// diagnostic comes back.\nfunction run(userInput) {\n\treturn userInput;\n}\n\nmodule.exports = { run };\n',
+				'// Fixture for the auxiliary-LSP harness layer: the sibling `.opengrep.yml` rule\n// flags an `eval(userInput)` (code injection) — a hermetic local rule, so the\n// scan needs no network `auto` ruleset. The harness drives this through the\n// with-auxiliary touchFile path and asserts the opengrep (source "Semgrep")\n// diagnostic comes back.\nfunction run(userInput) {\n\treturn userInput;\n}\n\nrun(1);\n',
 		},
 		dir: "tests/fixtures/tool-smoke/opengrep-aux",
 		file: "danger.js",
@@ -2937,9 +2946,24 @@ const FIXTURE_SETUP_TIMEOUT_MS = 120000;
  * can't be a committed static fixture. Returns `{ ok: true }` on success, or
  * `{ ok: false, detail }` on failure/timeout — callers must report a distinct
  * `setup-failed` status and skip the rest of that fixture, never a false pass.
+ *
+ * A `{ command, proof }` setup is judged by the file it must leave (#6475): a
+ * build over a seeded error exits non-zero, and a zero exit that built nothing
+ * is still a failure.
  */
 function runFixtureSetup(setup, cwd, verbose) {
-	const [cmd, ...args] = Array.isArray(setup) ? setup : setup.split(/\s+/);
+	const { command, proof } =
+		typeof setup === "string" || Array.isArray(setup)
+			? { command: setup }
+			: setup;
+	const [cmd, ...args] = Array.isArray(command)
+		? command
+		: command.split(/\s+/);
+	const built = () => fs.existsSync(path.join(cwd, proof));
+	const failed = (detail) => ({
+		ok: false,
+		detail: proof ? `${detail} (setup left no ${proof})` : detail,
+	});
 	try {
 		// Windows resolves npm/npx/etc. via the .cmd shim, which `execFileSync`
 		// cannot spawn directly without a shell (EINVAL) — `shell: true` is the
@@ -2957,14 +2981,17 @@ function runFixtureSetup(setup, cwd, verbose) {
 		if (verbose && output) {
 			console.error(output.toString());
 		}
+		if (proof && !built())
+			return failed(`setup exited 0: ${cmd} ${args.join(" ")}`);
 		return { ok: true };
 	} catch (err) {
 		const stderr = err?.stderr ? err.stderr.toString().slice(0, 500) : "";
 		const timedOut = err?.signal === "SIGTERM" || err?.killed === true;
+		if (proof && !timedOut && built()) return { ok: true };
 		const detail = timedOut
 			? `setup timed out after ${FIXTURE_SETUP_TIMEOUT_MS}ms: ${cmd} ${args.join(" ")}`
 			: `setup failed (${err?.status ?? err?.message ?? err}): ${cmd} ${args.join(" ")}${stderr ? ` — ${stderr}` : ""}`;
-		return { ok: false, detail };
+		return failed(detail);
 	}
 }
 
@@ -5667,7 +5694,7 @@ export async function runLspBudgets({
 	const doSleep = deps?.sleep ?? sleep;
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
-	const pushCell = (fx, cell, verdict, diags = 0) => {
+	const pushCell = (fx, cell, verdict, diags = 0, evidence = "") => {
 		const applied = applyBudgetBaseline(
 			verdict,
 			knownRedBaseline[`${fx.serverHint}|${cell}`],
@@ -5676,7 +5703,7 @@ export async function runLspBudgets({
 			lang: fx.lang,
 			runner: `${fx.serverHint} [${cell}]`,
 			state: applied.state,
-			detail: `${cell}: ${applied.verdict} — ${applied.detail}`,
+			detail: `${cell}: ${applied.verdict} — ${applied.detail}${evidence}`,
 			diags,
 		});
 	};
@@ -5709,7 +5736,48 @@ export async function runLspBudgets({
 			}
 			return firstServerInfo();
 		};
+		// #6475: what a red clean row names beside its verdict.
+		const fixtureServerIds = new Set();
+		const publishedVersions = new Map();
+		const diagnosticKey = (d) =>
+			JSON.stringify([d.range?.start?.line, d.message]);
+		const leftoverEvidence = async (verdict, touched, diags) => {
+			if (!VERDICTS_NAMING_LEFTOVER.has(verdict.verdict)) return "";
+			let pullFailures = [];
+			let unread = "";
+			try {
+				await latency?.flushLatencyLog();
+				const logPath = latency?.getLatencyLogPath();
+				pullFailures = parseNdjsonEntries(
+					logPath && fs.existsSync(logPath)
+						? fs.readFileSync(logPath, "utf8")
+						: "",
+				)
+					.filter(
+						(entry) =>
+							entry.phase === "lsp_pull_failed" &&
+							entry.pid === process.pid &&
+							fixtureServerIds.has(entry.metadata?.server),
+					)
+					.map((entry) => entry.metadata);
+			} catch (err) {
+				unread = ` | latency log unreadable: ${JSON.stringify(String(err?.message ?? err))}`;
+			}
+			const described = describeLeftover({
+				touched,
+				diags,
+				versionOf: (d) => publishedVersions.get(diagnosticKey(d)),
+				pullFailures,
+			});
+			return ` | ${described}${unread}`;
+		};
 		onWireServerInfo = (client, record) => {
+			fixtureServerIds.add(client.serverId);
+			if (record?.message?.method === "textDocument/publishDiagnostics") {
+				const { version, diagnostics } = record.message.params ?? {};
+				for (const d of diagnostics ?? [])
+					publishedVersions.set(diagnosticKey(d), version);
+			}
 			const info = record?.message?.result?.serverInfo;
 			if (record?.type !== "receive-response" || !info) return;
 			serverInfos.set(JSON.stringify([client.serverId, client.root]), {
@@ -6043,6 +6111,7 @@ export async function runLspBudgets({
 				let landedClean = false;
 				let landingWallMs = 0;
 				let landingAttempts = 0;
+				let lastLanding;
 				// The ceiling is the landing poll's only bound (run 49412838944:
 				// rust stopped after 3 touches over 3595 ms against a printed
 				// 20000 ms ceiling — the warm-up attempt cap was binding, so the
@@ -6058,6 +6127,7 @@ export async function runLspBudgets({
 						warmOptions,
 						lsp,
 					);
+					lastLanding = { touched: landed, diags: landedDiags };
 					if (
 						landed?.confirmation === "confirmed" &&
 						landedDiags !== undefined &&
@@ -6072,14 +6142,18 @@ export async function runLspBudgets({
 					if (landingWallMs >= landingCeilingMs) break;
 				}
 				if (!landedClean) {
+					const verdict = classifyLandingUnconfirmed({
+						elapsedMs: landingWallMs,
+						ceilingMs: landingCeilingMs,
+						attempts: landingAttempts,
+					});
+					const { touched, diags } = lastLanding;
 					pushCell(
 						fx,
 						"warm-clean",
-						classifyLandingUnconfirmed({
-							elapsedMs: landingWallMs,
-							ceilingMs: landingCeilingMs,
-							attempts: landingAttempts,
-						}),
+						verdict,
+						diags?.length ?? 0,
+						await leftoverEvidence(verdict, touched, diags),
 					);
 				} else {
 					await countedSleep(AUX_RETRY_SETTLE_MS);
@@ -6128,16 +6202,18 @@ export async function runLspBudgets({
 						touched = judged.value;
 						diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
 					}
+					const verdict = classifyWarmClean({
+						elapsedMs,
+						budgetMs: spec.primaryMs,
+						confirmed: touched?.confirmation === "confirmed",
+						diagCount: diags?.length ?? 0,
+					});
 					pushCell(
 						fx,
 						"warm-clean",
-						classifyWarmClean({
-							elapsedMs,
-							budgetMs: spec.primaryMs,
-							confirmed: touched?.confirmation === "confirmed",
-							diagCount: diags?.length ?? 0,
-						}),
+						verdict,
 						diags?.length ?? 0,
+						await leftoverEvidence(verdict, touched, diags),
 					);
 				}
 			}
@@ -6538,7 +6614,8 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 			}
 			if (fx.setup) {
 				if (verbose) {
-					const desc = Array.isArray(fx.setup) ? fx.setup.join(" ") : fx.setup;
+					const command = fx.setup.command ?? fx.setup;
+					const desc = Array.isArray(command) ? command.join(" ") : command;
 					console.error(`[${fx.lang}] setup: ${desc}`);
 				}
 				const setupResult = runFixtureSetup(fx.setup, workspace, verbose);

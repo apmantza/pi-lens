@@ -23,7 +23,11 @@ import {
 	classifySeededPath,
 	classifyTurnEndCell,
 	classifyWarmClean,
+	describeLeftover,
 	isBudgetBurn,
+	LEFTOVER_DIAGNOSTIC_CAP,
+	LEFTOVER_PULL_FAILURE_CAP,
+	LEFTOVER_TEXT_CAP,
 	LSP_BUDGET_KNOWN_RED,
 	productionBudgetMs,
 	seededDiagnosticFound,
@@ -531,7 +535,7 @@ describe("applyBudgetBaseline", () => {
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the fifteen run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the sixteen run-disagreeing rows", () => {
 		// Review r1 F1 added six rows to the set: five sweep rows and CUE
 		// warm-clean were red in the earlier runs and passed once in 49611490718.
 		// #6136 added gleam warm-clean: it passed once in 49991417219.
@@ -558,6 +562,7 @@ describe("applyBudgetBaseline", () => {
 			"terraform-ls|warm-clean",
 			"tinymist|sweep",
 			"tinymist|warm-clean",
+			"typos (auxiliary)|auxiliary:typos",
 			"vscode-css-language-server|warm-clean",
 		]);
 	});
@@ -587,13 +592,16 @@ describe("applyBudgetBaseline", () => {
 		expect(row.detail).toContain("landing ceiling 20000ms");
 	});
 
-	it("admits the typos auxiliary burn (#6013) and the lua warm-clean burn (#6125) only", () => {
-		expect(
-			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"]?.issue,
-		).toContain("#6013");
-		expect(
-			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"]?.verdict,
-		).toBe("over-budget");
+	// #6475: both typos rows wait on marksman's window (#6175); #6013 is closed.
+	it("admits the typos rows (#6175) and the lua warm-clean burn (#6125) only", () => {
+		for (const [cell, verdict] of [
+			["auxiliary:typos", "over-budget"],
+			["warm-clean", "budget-burn"],
+		]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`typos (auxiliary)|${cell}`];
+			expect(entry?.issue, cell).toContain("#6175");
+			expect(entry?.verdict, cell).toBe(verdict);
+		}
 		expect(
 			LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"]?.issue,
 		).toContain("#6125");
@@ -685,6 +693,11 @@ interface StubOpts {
 	serverCeilingMs?: number;
 	hasHostBinary?: (cmd: string) => boolean;
 	trace?: { mode?: string; events: string[] };
+	/** Extra wire records and latency rows, sent from inside each touch. */
+	onTouch?: (
+		wireTap: (client: unknown, record: unknown) => void,
+		sink: { log(row: unknown): void },
+	) => void;
 	clock?: { now: number; flushMs: number; touchMs: number };
 	logReadFails?: boolean;
 	flushFails?: boolean;
@@ -774,6 +787,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 										message: { id: 0, result: { serverInfo: opts.serverInfo } },
 									},
 								);
+							if (wireTap) opts.onTouch?.(wireTap, sink);
 							if (opts.trace?.mode === "thrown")
 								throw new Error("probe touch rejected");
 							const sent = {
@@ -2271,14 +2285,14 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
 		// #6161 left the set with its marksman warm-clean row (fixed by #6169),
 		// and #6173 left with its stale fallow auxiliary row.
-		expect(cited).toEqual([6013, 6094, 6125, 6162, 6175]);
+		expect(cited).toEqual([6094, 6125, 6162, 6175]);
 	});
 
 	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(15);
+		expect(Object.keys(intermittentOnly).length).toBe(16);
 
 		// All open -> 0 problems
 		const openStates = new Map([
@@ -2314,9 +2328,9 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				baseline: intermittentOnly,
 				fetchState: async (n: number) => (n === 6175 ? "CLOSED" : "OPEN"),
 			});
-			// Nine intermittent rows cite #6175: css, csharp, deno, dart,
-			// php, cue, gleam, terraform and tinymist.
-			expect(closedCount).toBe(9);
+			// Ten intermittent rows cite #6175: css, csharp, deno, dart,
+			// php, cue, gleam, terraform, tinymist and typos.
+			expect(closedCount).toBe(10);
 			expect(errs.some((l) => l.includes("#6175 is CLOSED"))).toBe(true);
 
 			errs.length = 0;
@@ -2529,5 +2543,184 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 		} finally {
 			console.error = origErr;
 		}
+	});
+});
+
+// #6475: opengrep and ocaml warm-clean stayed red for days and ast-grep
+// returned a finding once, and no log named what was left.
+describe("a red warm-clean row names what was left (#6475)", () => {
+	const hint = {
+		message: "File is a CommonJS module;\nit may be converted.",
+		source: "typescript",
+		serverId: "typescript",
+		code: 80001,
+		range: { start: { line: 9, character: 0 } },
+	};
+	const run = async (
+		judged: Array<{ diags: unknown[]; confirmation: string }>,
+		extra: Partial<StubOpts> & { landing?: unknown } = {},
+	) => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [confirmed(DIRTY), confirmed([]), ...judged] as never,
+			// One judged touch spends the whole wall bound, so no re-touch.
+			elapsed: [3000],
+			...extra,
+		});
+		return text.split("\n").find((l) => l.includes("warm-clean:"))!;
+	};
+
+	it("names source, code, message, line and published version of a leftover finding", async () => {
+		const row = await run([{ diags: [hint], confirmation: "confirmed" }], {
+			onTouch: (wireTap) =>
+				wireTap(
+					{ serverId: "typescript", root: "/r" },
+					{
+						type: "receive-notification",
+						message: {
+							method: "textDocument/publishDiagnostics",
+							params: { version: 4, diagnostics: [hint] },
+						},
+					},
+				),
+		});
+		expect(row).toContain("unexpected-findings");
+		expect(row).toContain("answer: confirmation=confirmed");
+		expect(row).toContain(
+			'leftover (1): [1] source=typescript server=typescript code=80001 line=10 version=4 "File is a CommonJS module;\\nit may be converted."',
+		);
+	});
+
+	it("names the product's reason and this fixture's failed pull when unconfirmed", async () => {
+		const pull = (server: string, pid: number) => ({
+			type: "phase",
+			phase: "lsp_pull_failed",
+			pid,
+			metadata: {
+				server,
+				method: "textDocument/diagnostic",
+				code: -32801,
+				message: `${server} content modified`,
+			},
+		});
+		const row = await run(
+			[
+				{
+					diags: [],
+					confirmation: "inconclusive",
+					inconclusiveReason: "diagnostics-wait",
+					inconclusiveServerIds: ["json"],
+				} as never,
+			],
+			{
+				onTouch: (wireTap, sink) => {
+					wireTap({ serverId: "json", root: "/r" }, {});
+					sink.log(pull("json", process.pid));
+					sink.log(pull("css", process.pid));
+					sink.log(pull("json", process.pid + 1));
+				},
+			},
+		);
+		expect(row).toContain("unconfirmed");
+		expect(row).toContain(
+			"inconclusiveReason=diagnostics-wait, inconclusiveServerIds=json",
+		);
+		// The stub logs on each of its 3 touches; only this process's json rows.
+		expect(row).toContain(
+			'pull failed: json textDocument/diagnostic code=-32801 "json content modified"',
+		);
+		expect(row).not.toContain("css content modified");
+		expect(row).toContain("leftover (0): none");
+	});
+
+	it("names the leftover of a clean text that never landed", async () => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [confirmed(DIRTY), confirmed([hint]), confirmed(DIRTY)],
+			landingCeilingMs: 0,
+		});
+		expect(text).toContain("landing-unconfirmed");
+		expect(text).toContain("leftover (1): [1] source=typescript");
+	});
+
+	it("says a budget burn was confirmed with nothing left", async () => {
+		const row = await run([{ diags: [], confirmation: "confirmed" }]);
+		expect(row).toContain("budget-burn");
+		expect(row).toContain(
+			"answer: confirmation=confirmed | leftover (0): none",
+		);
+	});
+
+	it("adds nothing to a passing row", async () => {
+		const row = await run([{ diags: [], confirmation: "confirmed" }], {
+			elapsed: [10],
+		});
+		expect(row).toContain("clean-in-budget");
+		expect(row).not.toContain("leftover");
+		expect(row).not.toContain("answer:");
+	});
+
+	it("bounds the text and counts what it dropped", () => {
+		const extra = 2;
+		const text = describeLeftover({
+			touched: undefined,
+			diags: Array.from(
+				{ length: LEFTOVER_DIAGNOSTIC_CAP + extra },
+				(_, i) => ({ message: `m${i}-${"y".repeat(LEFTOVER_TEXT_CAP * 2)}` }),
+			),
+			pullFailures: Array.from(
+				{ length: LEFTOVER_PULL_FAILURE_CAP + extra },
+				() => ({ server: "json", method: "m", message: "x" }),
+			),
+		});
+		expect(text).toContain("touchFile returned nothing");
+		expect(text).toContain(`; +${extra} more dropped | leftover`);
+		expect(text.endsWith(`; +${extra} more dropped`)).toBe(true);
+		expect(text).not.toContain(`m${LEFTOVER_DIAGNOSTIC_CAP}-`);
+		expect(text).not.toContain("y".repeat(LEFTOVER_TEXT_CAP + 1));
+	});
+
+	it("keeps an unanswered touch apart from an empty one", () => {
+		expect(
+			describeLeftover({ touched: undefined, diags: undefined }),
+		).toContain("no server answered");
+	});
+});
+
+// #6475: `dune build || true` would hide a build that never ran, and the ocaml
+// row would then read the server's "No config found" as a product finding.
+describe("a setup that must leave a proof file (#6475)", () => {
+	const script = (write: boolean, exit: number) => ({
+		command: [
+			process.execPath,
+			"-e",
+			`${write ? "require('fs').writeFileSync('built','');" : ""}process.exit(${exit})`,
+		],
+		proof: "built",
+	});
+	it.each([
+		["a non-zero exit that built", true, 1, false],
+		["a zero exit that built", true, 0, false],
+		["a zero exit that built nothing", false, 0, true],
+		["a non-zero exit that built nothing", false, 1, true],
+	])("reads %s", async (_name, write, exit, failed) => {
+		const { text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, setup: script(write, exit) },
+			touches: Array(6).fill(confirmed(DIRTY)),
+		});
+		expect(text.includes("setup left no built")).toBe(failed);
+		expect(touchTexts.length === 0).toBe(failed);
+	});
+
+	it("reports a missing build command as a setup failure", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: {
+				...MARKS_FX,
+				setup: { command: ["pi-lens-no-such-build-6475"], proof: "built" },
+			},
+			touches: [],
+		});
+		expect(failures).toBe(1);
+		expect(text).toContain("setup left no built");
 	});
 });
