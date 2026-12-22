@@ -123,7 +123,10 @@ import {
 	FILE_CHANGED,
 	FILE_CREATED,
 	FILE_DELETED,
+	readWatchMatchers,
 	WatchedFilesQueue,
+	watchedChangesFor,
+	type WatchMatcher,
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
@@ -1473,6 +1476,9 @@ export interface DynamicRegistration {
 	readonly workspaceDiagnostics?: boolean;
 	/** `registerOptions.commands` for a `workspace/executeCommand` registration. */
 	readonly commands?: readonly string[];
+	/** #5961: `registerOptions.watchers` of a `workspace/didChangeWatchedFiles`
+	 *  registration, compiled. Present on those registrations only. */
+	readonly watchers?: readonly WatchMatcher[];
 }
 
 export interface LSPClientState {
@@ -3827,6 +3833,17 @@ export function setupIncomingHandlers(
 							? { workspaceDiagnostics: options.workspaceDiagnostics }
 							: {}),
 						...(commands ? { commands } : {}),
+						...(reg.method === "workspace/didChangeWatchedFiles"
+							? {
+									watchers: readWatchMatchers(options, (detail) =>
+										recordDegradationOnce({
+											kind: "lsp-watch-pattern-unreadable",
+											subject: state.serverId,
+											reason: `a registered file watcher could not be read, so every watched-files event is sent: ${detail}`,
+										}),
+									),
+								}
+							: {}),
 					});
 				}
 				// executeCommand commands can arrive dynamically too — merge them
@@ -8878,11 +8895,19 @@ export async function createLSPClient(options: {
 	state.watchQueue = new WatchedFilesQueue(
 		(changes) => {
 			if (!isClientAlive(state)) return;
-			noteOwnNoticeFlushed(state, changes);
+			// #5961: filtered here, not at enqueue: a registration or withdrawal
+			// that lands inside the debounce window applies to what is queued.
+			const wanted = watchedChangesFor(
+				changes,
+				state.dynamicRegistrations.values(),
+				state.root,
+			);
+			if (wanted.length === 0) return;
+			noteOwnNoticeFlushed(state, wanted);
 			void safeSendNotification(
 				state.connection,
 				"workspace/didChangeWatchedFiles",
-				{ changes },
+				{ changes: wanted },
 			);
 		},
 		undefined,

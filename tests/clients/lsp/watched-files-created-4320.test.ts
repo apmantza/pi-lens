@@ -28,6 +28,10 @@ import {
 	killProcessTree,
 	createLSPClient,
 } from "../../../clients/lsp/client.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { writeFileAtomicAsync } from "../../../clients/atomic-write.js";
 import { noteAtomicReplace } from "../../../clients/path-birth.js";
 import {
@@ -178,6 +182,98 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 		}
 		client = undefined;
 		proc = undefined;
+	});
+
+	/** Send a server-to-client request and wait for the client's answer. */
+	const fromServer = async (
+		method: string,
+		params: Record<string, unknown>,
+	): Promise<void> => {
+		const answered = new Promise<void>((resolve) => {
+			const seen = client!.connection.onNotification("$/test/answered", () => {
+				seen.dispose();
+				resolve();
+			});
+		});
+		await client!.connection.sendNotification("$/test/sendRequest", {
+			id: "test-request",
+			request: { method, params },
+		});
+		await answered;
+	};
+
+	const registerWatchers = (watchers: unknown, id = "watch") =>
+		fromServer("client/registerCapability", {
+			registrations: [
+				{
+					id,
+					method: "workspace/didChangeWatchedFiles",
+					registerOptions: { watchers },
+				},
+			],
+		});
+
+	const unregisterWatchers = (id = "watch") =>
+		fromServer("client/unregisterCapability", {
+			unregisterations: [{ id, method: "workspace/didChangeWatchedFiles" }],
+		});
+
+	/** Queue an edit per name in `dir`, then flush the window now. */
+	const changeAndFlush = (...names: string[]): void => {
+		for (const name of names) {
+			client!.notify.watchedFileChange(path.join(dir, name), FILE_CHANGED);
+		}
+		client!.notify.flushWatched?.();
+	};
+
+	/** The names in the server's `count`th frame. */
+	const frameNames = async (count: number): Promise<string[]> =>
+		(await framesReceived(count))[count - 1].map((c) =>
+			c.uri.slice(c.uri.lastIndexOf("/") + 1),
+		);
+
+	// #5961 recurrence: the registration was stored and its watchers never read.
+	it("sends only what a registered watcher matches, queued events included (#5961)", async () => {
+		await startClient();
+		client!.notify.watchedFileChange(
+			path.join(dir, "early.gleam"),
+			FILE_CHANGED,
+		);
+		await registerWatchers([{ globPattern: "**/gleam.toml" }]);
+		changeAndFlush("smoke.gleam", "gleam.toml");
+		expect(await frameNames(1)).toEqual(["gleam.toml"]);
+		// A window with no match puts no frame on the wire: the next one is 2nd.
+		changeAndFlush("smoke.gleam");
+		changeAndFlush("gleam.toml");
+		expect(await frameNames(2)).toEqual(["gleam.toml"]);
+	});
+
+	it("applies a withdrawal, and sends everything once none is left (#5961)", async () => {
+		await startClient();
+		await registerWatchers([{ globPattern: "**/gleam.toml" }]);
+		await registerWatchers([{ globPattern: "**/*.gleam" }], "source");
+		changeAndFlush("a.gleam");
+		expect(await frameNames(1)).toEqual(["a.gleam"]);
+		await unregisterWatchers("source");
+		changeAndFlush("a.gleam", "gleam.toml");
+		expect(await frameNames(2)).toEqual(["gleam.toml"]);
+		await unregisterWatchers();
+		changeAndFlush("a.gleam");
+		expect(await frameNames(3)).toEqual(["a.gleam"]);
+	});
+
+	it("sends everything and records once for a watcher it cannot read (#5961)", async () => {
+		resetDegradationLedger();
+		await startClient();
+		await registerWatchers([{ globPattern: 7 }]);
+		await registerWatchers([{ globPattern: 7 }], "again");
+		changeAndFlush("a.gleam");
+		expect(await frameNames(1)).toEqual(["a.gleam"]);
+		expect(
+			getDegradationSummary()
+				.filter((group) => group.kind === "lsp-watch-pattern-unreadable")
+				.map((group) => group.count),
+		).toEqual([1]);
 	});
 
 	/** The Created rows need a filesystem that reports a birth time. */

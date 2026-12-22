@@ -1,8 +1,12 @@
+import { pathToFileURL } from "node:url";
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	WATCH_BIRTH_MARGIN_MS,
 	WATCH_DEBOUNCE_MS,
+	readWatchMatchers,
 	WatchedFilesQueue,
+	watchedChangesFor,
 	watchedTypeForOpen,
 	type WatchedFileChange,
 } from "../../../clients/lsp/watch-queue.js";
@@ -229,5 +233,135 @@ describe("watchedTypeForOpen (#4320)", () => {
 
 	it("stays Changed when the client has no start time", () => {
 		expect(watchedTypeForOpen(started + 5_000, undefined)).toBe(2);
+	});
+});
+
+/**
+ * #5961: which changes a server's registered watchers cover. Recurrence: the
+ * client never read the watchers, so gleam, which registers a gleam.toml glob,
+ * got an event per source file and lost the clear after a fix.
+ */
+describe("watched-files glob filtering (#5961)", () => {
+	const root = path.resolve("/work/.hidden-home/proj");
+	const uri = (name: string): string =>
+		pathToFileURL(path.join(root, name)).href;
+
+	/** Names kept of `events`, for one registration holding `watchers`. */
+	const kept = (
+		watchers: unknown,
+		events: Array<[string, number]>,
+		unreadable: string[] = [],
+	): string[] =>
+		watchedChangesFor(
+			events.map(([name, type]) => ({ uri: uri(name), type })),
+			[
+				{
+					watchers: readWatchMatchers({ watchers }, (d) => unreadable.push(d)),
+				},
+			],
+			root,
+		).map((change) => path.basename(change.uri));
+
+	it("reads a pattern against the absolute path or the workspace root", () => {
+		const absolute = `${root.replaceAll("\\", "/")}/test/**/*.{gleam,erl}`;
+		expect(
+			kept(
+				[{ globPattern: "src/*.gleam" }, { globPattern: absolute }],
+				[
+					["src/a.gleam", 2],
+					["src/deep/b.gleam", 2],
+					["test/x/c.erl", 2],
+					["test/d.js", 2],
+				],
+			),
+		).toEqual(["a.gleam", "c.erl"]);
+	});
+
+	it("reads a RelativePattern against its baseUri, string or WorkspaceFolder", () => {
+		expect(
+			kept(
+				[
+					{ globPattern: { baseUri: uri("src"), pattern: "*.gleam" } },
+					{
+						globPattern: {
+							baseUri: { uri: uri("test"), name: "t" },
+							pattern: "**/*.erl",
+						},
+					},
+				],
+				[
+					["src/a.gleam", 2],
+					["other/b.gleam", 2],
+					["test/deep/c.erl", 2],
+					["src/d.erl", 2],
+				],
+			),
+		).toEqual(["a.gleam", "c.erl"]);
+	});
+
+	it("honours the kind bitmask, default 7", () => {
+		const events: Array<[string, number]> = [];
+		for (const ext of ["one", "two", "four", "all"]) {
+			for (const type of [1, 2, 3]) events.push([`${ext}${type}.${ext}`, type]);
+		}
+		expect(
+			kept(
+				[
+					{ globPattern: "**/*.one", kind: 1 },
+					{ globPattern: "**/*.two", kind: 2 },
+					{ globPattern: "**/*.four", kind: 4 },
+					{ globPattern: "**/*.all" },
+				],
+				events,
+			),
+		).toEqual([
+			"one1.one",
+			"two2.two",
+			"four3.four",
+			"all1.all",
+			"all2.all",
+			"all3.all",
+		]);
+	});
+
+	it("matches inside dot directories and ignores letter case", () => {
+		expect(
+			kept(
+				[{ globPattern: "**/*.gleam" }],
+				[
+					[".cfg/a.gleam", 2],
+					["B.GLEAM", 2],
+				],
+			),
+		).toEqual(["a.gleam", "B.GLEAM"]);
+	});
+
+	it.each([
+		["a globPattern that is no string", [{ globPattern: 7 }]],
+		["an empty pattern", [{ globPattern: "" }]],
+		["a kind outside the bitmask", [{ globPattern: "**/x", kind: 8 }]],
+		["a kind that is no number", [{ globPattern: "**/x", kind: "1" }]],
+		[
+			"a baseUri that is no file URI",
+			[{ globPattern: { baseUri: "untitled:x", pattern: "*" } }],
+		],
+		["a pattern too long to compile", [{ globPattern: "a".repeat(70_000) }]],
+		["no watchers array", undefined],
+		["a null watcher", [null]],
+	])("covers everything and reports %s", (_name, watchers) => {
+		const unreadable: string[] = [];
+		expect(kept(watchers, [["src/a.gleam", 2]], unreadable)).toEqual([
+			"a.gleam",
+		]);
+		expect(unreadable).toHaveLength(1);
+	});
+
+	it("keeps every change when no registration has watchers", () => {
+		const changes = [{ uri: uri("a.gleam"), type: 2 }];
+		expect(watchedChangesFor(changes, [{}], root)).toEqual(changes);
+	});
+
+	it("keeps nothing for a registration with an empty watcher list", () => {
+		expect(kept([], [["a.gleam", 2]])).toEqual([]);
 	});
 });

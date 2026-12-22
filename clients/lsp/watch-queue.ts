@@ -12,7 +12,16 @@
  * scoped to a single server/project. Worst-case added latency before the server
  * learns of a change is the debounce window — negligible against the multi-second
  * re-analysis it gates.
+ *
+ * #5961: a server that registered watchers through `client/registerCapability`
+ * is sent only the changes one of them matches. gleam 1.19.2 registers
+ * `**\/gleam.toml`, treats any watched-files event as a config change, and
+ * drops the project engine with its record of which files have errors.
  */
+
+import * as path from "node:path";
+import { Minimatch, type MinimatchOptions } from "../deps/minimatch.js";
+import { uriToPath } from "../path-utils.js";
 
 /** LSP `FileChangeType`: 1 Created, 2 Changed, 3 Deleted. */
 export interface WatchedFileChange {
@@ -62,6 +71,115 @@ export function watchedTypeForOpen(
 	return birthtimeMs >= clientStartedAtMs - WATCH_BIRTH_MARGIN_MS
 		? FILE_CREATED
 		: FILE_CHANGED;
+}
+
+/** Whether one registered `FileSystemWatcher` covers a change. */
+export type WatchMatcher = (change: WatchedFileChange, root: string) => boolean;
+
+/** LSP `WatchKind` default: Create | Change | Delete. */
+const WATCH_KIND_ALL = 7;
+
+/**
+ * The LSP glob grammar (`*`, `?`, `**`, `{}`, `[]`, `[!]`) as minimatch reads
+ * it. Every option widens a match, never narrows it: `dot` so a dot directory
+ * is no wall, `nocase` for case-insensitive filesystems, and no syntax the
+ * grammar does not have (extglob, leading `!` or `#`).
+ */
+const WATCH_GLOB_OPTIONS: MinimatchOptions = {
+	dot: true,
+	nocase: true,
+	noext: true,
+	nonegate: true,
+	nocomment: true,
+	windowsPathsNoEscape: true,
+};
+
+/** A watcher this client cannot read covers everything: send, never drop. */
+const matchAll: WatchMatcher = () => true;
+
+function readWatcher(watcher: unknown): WatchMatcher | undefined {
+	const { globPattern, kind = WATCH_KIND_ALL } = (watcher ?? {}) as {
+		globPattern?: unknown;
+		kind?: unknown;
+	};
+	if (typeof kind !== "number" || !(kind >= 1 && kind <= WATCH_KIND_ALL)) {
+		return undefined;
+	}
+	let pattern = globPattern;
+	let base: string | undefined;
+	if (typeof globPattern === "object" && globPattern !== null) {
+		const relative = globPattern as { baseUri?: unknown; pattern?: unknown };
+		const baseUri =
+			typeof relative.baseUri === "string"
+				? relative.baseUri
+				: (relative.baseUri as { uri?: unknown } | undefined)?.uri;
+		if (typeof baseUri !== "string" || !baseUri.startsWith("file:")) {
+			return undefined;
+		}
+		base = uriToPath(baseUri);
+		pattern = relative.pattern;
+	}
+	if (typeof pattern !== "string" || pattern === "") return undefined;
+	let glob: Minimatch;
+	try {
+		glob = new Minimatch(pattern, WATCH_GLOB_OPTIONS);
+	} catch {
+		// none: the caller records the unreadable watcher and sends everything.
+		return undefined;
+	}
+	const within = (from: string, file: string): boolean => {
+		const relative = path.relative(from, file).replaceAll("\\", "/");
+		return !relative.startsWith("../") && glob.match(relative);
+	};
+	return (change, root) => {
+		// FileChangeType 1, 2, 3 are WatchKind bits 1, 2, 4.
+		if ((kind & (1 << (change.type - 1))) === 0) return false;
+		const file = uriToPath(change.uri);
+		if (base !== undefined) return within(base, file);
+		// A string pattern may be absolute or written against the workspace.
+		return glob.match(file.replaceAll("\\", "/")) || within(root, file);
+	};
+}
+
+/**
+ * The matchers of one `workspace/didChangeWatchedFiles` registration.
+ * `onUnreadable` hears of each part that could not be read.
+ */
+export function readWatchMatchers(
+	registerOptions: unknown,
+	onUnreadable: (detail: string) => void,
+): WatchMatcher[] {
+	const watchers = (registerOptions as { watchers?: unknown } | undefined)
+		?.watchers;
+	if (!Array.isArray(watchers)) {
+		onUnreadable("no watchers array");
+		return [matchAll];
+	}
+	return watchers.map((watcher) => {
+		const matcher = readWatcher(watcher);
+		if (matcher) return matcher;
+		onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
+		return matchAll;
+	});
+}
+
+/**
+ * The changes to send, given the live registrations. With no watched-files
+ * registration (never made, or all withdrawn) every change goes, as before.
+ */
+export function watchedChangesFor(
+	changes: WatchedFileChange[],
+	registrations: Iterable<{ readonly watchers?: readonly WatchMatcher[] }>,
+	root: string,
+): WatchedFileChange[] {
+	const watching = [...registrations].flatMap((r) =>
+		r.watchers ? [r.watchers] : [],
+	);
+	if (watching.length === 0) return changes;
+	const matchers = watching.flat();
+	return changes.filter((change) =>
+		matchers.some((matches) => matches(change, root)),
+	);
 }
 
 export class WatchedFilesQueue {

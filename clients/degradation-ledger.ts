@@ -1653,6 +1653,13 @@ export type DegradationKind =
 	 * held publish, one latest-reason entry per server.
 	 */
 	| "lsp-watched-echo-held"
+	/**
+	 * `lsp-watch-pattern-unreadable`: #5961: a server registered a
+	 * `workspace/didChangeWatchedFiles` watcher whose pattern, base or kind the
+	 * client cannot read, so it sends that server every event. Subject is the
+	 * server id, once per server per session (`recordDegradationOnce`).
+	 */
+	| "lsp-watch-pattern-unreadable"
 	/** `lsp-workspace-cache-migration`: A workspace diagnostics cache was rejected during the v3 provenance migration (#2776). */
 	| "lsp-workspace-cache-migration"
 	/** `lsp_dependency_touch_capped`: Scoped TypeScript cache repair hit its bounded dependency fan-out. */
