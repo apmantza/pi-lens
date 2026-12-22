@@ -5,6 +5,7 @@
  * double, an in-process JSON-RPC peer over two pipes.
  */
 
+import { noteWorkspaceFileCreated } from "../../../clients/lsp/workspace-diagnostics-session.js";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -358,6 +359,25 @@ describe("#6495 a repeated touch of the same text", () => {
 		);
 
 		expect((await scanner.touch(V1)).confirmation).toBe("partial");
+	});
+
+	// Recurrence: #6294, a skipped touch replaying an answer the server was
+	// about to replace after another file's save.
+	it("waits when another file's save landed on the server", async () => {
+		const scanner = await arm();
+		scanner.wait.mockImplementationOnce(async () => scanner.publish([]));
+		await scanner.touch(V1);
+		scanner.wait.mockClear();
+		noteWorkspaceFileCreated(
+			"opengrep",
+			scanner.client.root,
+			[path.join(env.tmpDir, "src", "other.ts")],
+			Date.now(),
+			"holders",
+		);
+
+		await scanner.touch(V1);
+		expect(scanner.wait).toHaveBeenCalledTimes(1);
 	});
 
 	// Recurrence: the stored-answer rule leaking into a sent touch's row.

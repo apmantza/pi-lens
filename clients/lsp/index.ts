@@ -4757,9 +4757,11 @@ export class LSPService {
 											Date.now(),
 									);
 						// #6495: a helper whose stored answer covers these bytes, and
-						// which was sent nothing, has nothing to wait for.
+						// which was sent nothing, has nothing to wait for, unless a
+						// later save of another file may still change it (#6294).
 						return (
 							notifySkippedServerIds.has(entry.info.id) &&
+							answerDueMs <= 0 &&
 							auxCoversThisContent(entry.info.id)
 								? Promise.resolve(undefined)
 								: (!notifySkippedServerIds.has(entry.info.id) ||
