@@ -230,22 +230,33 @@ describe("ast_grep_replace apply honors the session's writable roots (#5417)", (
 		expect(recorded.map((entry) => entry.filePath)).toEqual([file]);
 	});
 
-	it("refuses an apply under the no-autofix flag and still previews", async () => {
+	it("applies under no-autofix, still previews and still refuses a sibling repo", async () => {
 		const file = path.join(sessionRoot, "a.ts");
 		fs.writeFileSync(file, "var a = 1;\n");
 		const { client, exec } = clientWithExec([match(file)]);
-		const tool = createAstGrepReplaceTool(client, undefined, (name) =>
-			name === "no-autofix" ? true : undefined,
-		);
+		// #6445: the tool takes no flag resolver; the host's no-autofix flag no
+		// longer refuses an apply, while the client's root guard still does.
+		const tool = createAstGrepReplaceTool(client);
 
 		const applied = await applyTool(tool, [file]);
-		expect(applied.isError).toBe(true);
-		expect(applied.content[0]?.text).toContain("no-autofix");
-		expect(exec).not.toHaveBeenCalled();
+		expect(applied.isError).toBeFalsy();
+		expect(wroteUpdateAll(exec)).toBe(true);
 
+		exec.mockClear();
 		const preview = await applyTool(tool, [file], { apply: false });
 		expect(preview.isError).toBeFalsy();
 		expect(wroteUpdateAll(exec)).toBe(false);
+
+		const siblingFile = path.join(sibling, "b.ts");
+		fs.writeFileSync(siblingFile, "var b = 1;\n");
+		const siblingRun = clientWithExec([match(siblingFile)]);
+		const refused = await applyTool(
+			createAstGrepReplaceTool(siblingRun.client),
+			[sibling],
+		);
+		expect(refused.isError).toBe(true);
+		expect(refused.content[0]?.text).toContain("writable roots");
+		expect(wroteUpdateAll(siblingRun.exec)).toBe(false);
 	});
 
 	it("refuses an apply that names no session root", async () => {

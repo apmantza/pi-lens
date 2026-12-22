@@ -51,17 +51,10 @@ function lineCount(value: string): number {
 /**
  * `captureLineage`: the host's session capture (#3763). The tool takes it at
  * `execute` entry, before its first await, and the apply records under it.
- * `getFlag`: the flag resolver the apply's `no-autofix` refusal reads.
  */
 export function createAstGrepReplaceTool(
 	astGrepClient: AstGrepClient,
 	captureLineage?: () => LineageHandle,
-	/**
-	 * Resolves a flag for a call's `cwd`, as `createLspNavigationTool`'s does:
-	 * the MCP host rebuilds it per request, pi's ignores the second argument.
-	 * An apply is refused under `no-autofix` (#5417).
-	 */
-	getFlag?: (name: string, cwd?: string) => boolean | string | undefined,
 ) {
 	const shared = astGrepSharedParams();
 	return {
@@ -269,21 +262,11 @@ export function createAstGrepReplaceTool(
 				};
 			}
 			const searchPaths = pathsRead.entries;
-			// #5417: an apply writes source files, so it takes the autofix writer's
-			// two refusals at its entry, before any scan: `no-autofix` here, and the
-			// session's writable roots in the client (a sibling repo, a vendor path).
-			// The workspace root is the call's cwd, which `paths` resolved against.
+			// #5417: an apply refuses the session's writable roots in the client (a
+			// sibling repo, a vendor path). The workspace root is the call's cwd,
+			// which `paths` resolved against. `autofix.enabled=false` does not
+			// disable this agent-chosen apply (#6445).
 			const sessionRoot = path.resolve(ctx.cwd ?? process.cwd());
-			if (applyFlag && getFlag?.("no-autofix", sessionRoot)) {
-				const reason =
-					"ast_grep_replace refused: apply is disabled by the no-autofix flag (autofix.enabled=false); a preview with apply: false is still allowed";
-				logOutcome("error", { errorRaw: reason });
-				return {
-					content: [{ type: "text" as const, text: `Error: ${reason}` }],
-					isError: true,
-					details: {},
-				};
-			}
 
 			// Phase 3: structural-intent params → synthesize YAML with fix: field
 			if (
