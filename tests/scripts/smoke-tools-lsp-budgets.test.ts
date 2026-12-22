@@ -40,6 +40,7 @@ import {
 	classifyDirtyTailRow,
 	classifyTouchTraceRow,
 	compareCarryNights,
+	DIRTY_TAIL_LANGS,
 	DIRTY_TAIL_SAMPLES,
 	dirtyTailSampleConfig,
 	parseTouchMeasurementRows,
@@ -694,6 +695,11 @@ interface StubOpts {
 	dirtyTailSamples?: number;
 	dirtyTailElapsedSequence?: number[];
 	serverInfo?: { name?: string; version?: string };
+	warmServerId?: string;
+	answer?: (
+		text: string,
+		options: { clientScope?: string },
+	) => unknown | undefined;
 }
 
 async function runStubbedBudgets(opts: StubOpts) {
@@ -703,6 +709,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 	const sink = createNdjsonLogger({ filePath: logPath, maxBytes: 1024 * 1024 });
 	const touchTexts: string[] = [];
 	let touchIndex = 0;
+	const touchScopes: Array<string | undefined> = [];
 	let capturedAbsFile = "";
 	const logs: string[] = [];
 	const origLog = console.log;
@@ -762,8 +769,18 @@ async function runStubbedBudgets(opts: StubOpts) {
 				}),
 				lsp: makeLspServiceDouble({
 					supportsLSP: () => true,
+					getWarmClientForFile: vi.fn(async () =>
+						opts.warmServerId
+							? { info: { id: opts.warmServerId }, client: {} }
+							: undefined,
+					),
 					touchFile: vi.fn(
-						async (_f: string, text: string, options: { source: string }) => {
+						async (
+							_f: string,
+							text: string,
+							options: { source: string; clientScope?: string },
+						) => {
+							touchScopes.push(options.clientScope);
 							opts.trace?.events.push("touch");
 							if (opts.clock) opts.clock.now += opts.clock.touchMs;
 							if (opts.serverInfo && touchIndex === 0)
@@ -820,6 +837,11 @@ async function runStubbedBudgets(opts: StubOpts) {
 								{ serverId: "stub", root: "/root-a" },
 								{ ...sent, message: { ...sent.message, method: "unrelated" } },
 							);
+							const scripted = opts.answer?.(text, options);
+							const answered = (scripted ?? opts.touches[touchIndex]) as
+								| { confirmation?: string }
+								| undefined;
+							const unconfirmed = answered?.confirmation === "unconfirmed";
 							if (opts.trace?.mode !== "missing") {
 								const metadata = {
 									source: options.source,
@@ -835,7 +857,9 @@ async function runStubbedBudgets(opts: StubOpts) {
 											: opts.trace?.mode === "timeout" ||
 												  opts.trace?.mode === "timeout-no-reason"
 												? undefined
-												: "confirmed",
+												: unconfirmed
+													? "inconclusive"
+													: "confirmed",
 									...(opts.trace?.mode !== "incomplete"
 										? {
 												primaryAnswered:
@@ -843,7 +867,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 													opts.trace?.mode !== "timeout-no-reason",
 											}
 										: {}),
-									...(opts.trace?.mode === "timeout"
+									...(opts.trace?.mode === "timeout" || unconfirmed
 										? { inconclusiveReason: "diagnostics-wait" }
 										: {}),
 								};
@@ -865,7 +889,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 								if (opts.trace?.mode === "duplicate") sink.log(row);
 							}
 							touchTexts.push(text);
-							return opts.touches[touchIndex++];
+							return scripted ?? opts.touches[touchIndex++];
 						},
 					),
 					getAliveServerIds: () => ["stub"],
@@ -901,7 +925,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 		fs.rmSync(logDir, { recursive: true, force: true });
 		console.log = origLog;
 	}
-	return { failures, text: logs.join("\n"), touchTexts };
+	return { failures, text: logs.join("\n"), touchTexts, touchScopes };
 }
 
 const MARKS_FX = {
@@ -1735,6 +1759,7 @@ describe("dirty-edit tail rows (#6175)", () => {
 			dirtyTailSamples: 12,
 			dirtyTailElapsedSequence: Array.from({ length: 12 }, (_, i) => i + 1),
 			serverInfo: { name: "terraform-ls", version: "0.39.0" },
+			warmServerId: "stub",
 		});
 		const rows = parseTouchMeasurementRows(text).dirtyTails;
 		expect(rows).toHaveLength(1);
@@ -1798,6 +1823,164 @@ describe("dirty-edit tail rows (#6175)", () => {
 		expect(rows[0].evidence).toBe("inconclusive");
 		expect(rows[0].inconclusiveReason).toBe("server-ceiling");
 	});
+});
+
+// #6175 L5 3b: the nightly's markdown tail row named `typos` and its gleam row
+// named nothing, and marksman's tail edits never drew a publish.
+describe("dirty-edit tail rows name and time the finding's owner (#6175)", () => {
+	const warmUp = () => [
+		confirmed(DIRTY),
+		confirmed([]),
+		confirmed([]),
+		confirmed(DIRTY),
+	];
+	const tailRun = async (opts: Partial<StubOpts>) => {
+		const run = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [...warmUp(), ...Array(3).fill(confirmed(DIRTY))],
+			elapsed: [100, 100, 100],
+			dirtyTails: true,
+			dirtyTailSamples: 3,
+			dirtyTailElapsedSequence: [5, 6, 7],
+			...opts,
+		});
+		return {
+			...run,
+			row: parseTouchMeasurementRows(run.text).dirtyTails[0],
+		};
+	};
+
+	// Recurrence: marksman's 507 ms held only for an edit that moves the
+	// finding, and no field of the row said which edit it timed.
+	it.each([...DIRTY_TAIL_LANGS])(
+		"says which edit the %s tail row sampled",
+		async (lang) => {
+			const fixture = LSP_FIXTURES.find((f) => f.lang === lang)!;
+			const { row, touchTexts } = await tailRun({
+				fx: {
+					...MARKS_FX,
+					lang,
+					dirtyTailShiftsFinding: fixture.dirtyTailShiftsFinding,
+				},
+			});
+			const dirty = touchTexts[0];
+			const tail = touchTexts.slice(-3);
+			const shape = tail.every((text) => text.startsWith(dirty))
+				? "appends-after-seeded-text"
+				: "shifts-seeded-text";
+			expect(shape).toBe(
+				lang === "markdown"
+					? "shifts-seeded-text"
+					: "appends-after-seeded-text",
+			);
+			expect(row.editShape).toBe(shape);
+		},
+	);
+
+	it("names no edit on a row that sent none", async () => {
+		const { row } = await tailRun({ serverCeilingMs: 0 });
+		expect(row.editShape).toBeNull();
+	});
+
+	// The stub's only `serverInfo` comes from server "stub", as typos' did.
+	it("does not take another server's name for an owner that sent none", async () => {
+		const { row } = await tailRun({
+			warmServerId: "marksman",
+			serverInfo: { name: "typos", version: "0.1.59" },
+		});
+		expect(row.serverName).toBe("marksman");
+		expect(row.serverVersion).toBeNull();
+	});
+
+	it("leaves the name empty when no owner was resolved", async () => {
+		const { row } = await tailRun({
+			serverInfo: { name: "typos", version: "0.1.59" },
+		});
+		expect(row.serverName).toBeNull();
+	});
+
+	it("samples the owner alone, so an auxiliary cannot set the time or the finding", async () => {
+		const { touchScopes } = await tailRun({
+			fx: { ...MARKS_FX, auxiliaryServerIds: ["typos"] },
+			warmServerId: "marksman",
+			touches: [...warmUp(), ...Array(4).fill(confirmed(DIRTY))],
+		});
+		expect(touchScopes.slice(-3)).toEqual(["primary", "primary", "primary"]);
+	});
+
+	// marksman publishes only when its diagnostics change: run 50976778508's
+	// trailing-newline edits drew none. This answer does the same.
+	it("moves the finding's line on every marksman tail edit", async () => {
+		const marksman = LSP_FIXTURES.find((f) => f.lang === "markdown");
+		let line: number | undefined;
+		const { row } = await tailRun({
+			fx: { ...MARKS_FX, ...marksman, kit: MARKS_FX.kit },
+			warmServerId: "marksman",
+			answer: (text, options) => {
+				if (options.clientScope !== "primary") return undefined;
+				const next = text.split("\n").indexOf("[x](missing.md)");
+				const changed = next !== line;
+				line = next;
+				return changed
+					? confirmed(DIRTY)
+					: { diags: [], confirmation: "unconfirmed" };
+			},
+		});
+		expect(row.evidence).toBe("observed");
+		expect(row.samplesMs).toEqual([5, 6, 7]);
+	});
+
+	it("keeps an owner that did not answer inconclusive", async () => {
+		const { row } = await tailRun({
+			warmServerId: "marksman",
+			touches: [
+				...warmUp(),
+				...Array(3).fill({ diags: [], confirmation: "unconfirmed" }),
+			],
+		});
+		expect(row.evidence).toBe("inconclusive");
+		expect(row.p50).toBeNull();
+	});
+});
+
+// #6136: the fish, powershell and vue warm-clean cells sum several touches
+// and no row showed how many ran or what the first one answered.
+describe("warm-clean touch traces (#6175)", () => {
+	it.each(["fish", "powershell", "vue"])(
+		"emits one timed, confirmed row per judged %s warm-clean touch",
+		async (lang) => {
+			const clock = { now: 0, flushMs: 100, touchMs: 725 };
+			const spy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+			try {
+				const { text } = await runStubbedBudgets({
+					fx: { ...MARKS_FX, lang, serverHint: "probe" },
+					touches: [
+						confirmed(DIRTY),
+						confirmed([]),
+						{ diags: [], confirmation: "unconfirmed" },
+						confirmed([]),
+						confirmed(DIRTY),
+					],
+					clock,
+				});
+				const judged = parseTouchMeasurementRows(text).traces.filter(
+					(row) => row.cell === "warm-clean",
+				);
+				expect(judged).toHaveLength(2);
+				expect(judged.map((row) => row.touchMs)).toEqual([725, 725]);
+				expect(judged.map((row) => row.confirmation)).toEqual([
+					"inconclusive",
+					"confirmed",
+				]);
+				expect(judged.map((row) => row.evidence)).toEqual([
+					"observed",
+					"observed",
+				]);
+			} finally {
+				spy.mockRestore();
+			}
+		},
+	);
 });
 
 describe("budget baseline gating through runLspBudgets", () => {
