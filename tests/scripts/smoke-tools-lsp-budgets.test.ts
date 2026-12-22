@@ -38,6 +38,7 @@ import {
 	productionBudgetPopulation,
 	runBudgetIssues,
 	runGridPhases,
+	runFixtureSetup,
 	runLspBudgets,
 } from "../../scripts/smoke-tools.mjs";
 import { parseFailingRows } from "../../scripts/lib/tool-smoke-drift.mjs";
@@ -2758,14 +2759,18 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 
 	it("names source, code, message, line and both versions of a leftover finding", async () => {
 		const row = await run([{ diags: [hint], confirmation: "confirmed" }], {
-			onTouch: (wireTap) =>
+			onTouch: (wireTap, _sink, file) =>
 				wireTap(
 					{ serverId: "typescript", root: "/r" },
 					{
 						type: "receive-notification",
 						message: {
 							method: "textDocument/publishDiagnostics",
-							params: { version: 4, diagnostics: [hint] },
+							params: {
+								uri: pathToUri(realpathOrResolve(file)),
+								version: 4,
+								diagnostics: [hint],
+							},
 						},
 					},
 				),
@@ -2865,6 +2870,31 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 		expect(failing).toHaveLength(1);
 		expect(failing[0].detail).toContain('"first second third"');
 		expect(failing[0].detail).not.toMatch(/[\u2028\u2029]/);
+	});
+
+	// Recurrence: a later publish of the same line and message from another file
+	// or server took the leftover's version (PR 6491 thread).
+	it("takes a published version only from the judged file and server", async () => {
+		const row = await run([{ diags: [hint], confirmation: "confirmed" }], {
+			onTouch: (wireTap, _sink, file) => {
+				const publish = (serverId: string, uri: string, version: number) =>
+					wireTap(
+						{ serverId, root: "/r" },
+						{
+							type: "receive-notification",
+							message: {
+								method: "textDocument/publishDiagnostics",
+								params: { uri, version, diagnostics: [hint] },
+							},
+						},
+					);
+				const uri = pathToUri(realpathOrResolve(file));
+				publish("typescript", uri, 3);
+				publish("typescript", "file:///sibling", 7);
+				publish("other", uri, 9);
+			},
+		});
+		expect(row).toContain("published=v3 ");
 	});
 
 	it("names the leftover of a clean text that never landed", async () => {
@@ -3004,6 +3034,32 @@ describe("a setup that must leave a proof file (#6475)", () => {
 		} finally {
 			fs.rmSync(workspace, { recursive: true, force: true });
 		}
+	});
+
+	// Recurrence: a `_build` copied from a developer's tree proved a build that
+	// failed (PR 6491 thread).
+	it("does not count a proof left from before the command ran", () => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-stale-proof-"));
+		try {
+			fs.writeFileSync(path.join(cwd, "built"), "");
+			expect(runFixtureSetup(script(false, 1), cwd, false).ok).toBe(false);
+		} finally {
+			fs.rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+
+	// Recurrence: review 6491 F9, the probes import this without the CLI's load.
+	it("reads an absent server in a fresh import", async () => {
+		vi.resetModules();
+		const fresh = await import("../../scripts/smoke-tools.mjs");
+		const setup = {
+			command: ["pi-lens-no-such-build-6475"],
+			proof: "built",
+			server: "pi-lens-no-such-server-6475",
+		};
+		expect(fresh.runFixtureSetup(setup, os.tmpdir(), false)).toEqual({
+			ok: true,
+		});
 	});
 
 	it("reports a missing build command as a setup failure", async () => {

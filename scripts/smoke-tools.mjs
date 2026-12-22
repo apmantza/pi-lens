@@ -60,6 +60,7 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import https from "node:https";
 import os from "node:os";
 import path from "node:path";
@@ -2964,8 +2965,16 @@ function runFixtureSetup(setup, cwd, verbose) {
 			? { command: setup }
 			: setup;
 	const windows = process.platform === "win32";
-	if (server && commandPathModule?.findCommandOnPath(server, windows) === null)
-		return { ok: true };
+	if (server) {
+		// Loaded here so that an importer (the probes) gets the same gate.
+		commandPathModule ??= createRequire(import.meta.url)(
+			path.join(repoRoot, "dist", "clients", "command-path.js"),
+		);
+		if (commandPathModule.findCommandOnPath(server, windows) === null)
+			return { ok: true };
+	}
+	// A proof left in a copied tree would pass a build that never ran.
+	if (proof) fs.rmSync(path.join(cwd, proof), { force: true });
 	const [cmd, ...args] = Array.isArray(command)
 		? command
 		: command.split(/\s+/);
@@ -5770,15 +5779,16 @@ export async function runLspBudgets({
 					latency?.pathToUri?.(candidate) ?? pathToFileURL(candidate).href,
 			);
 		const publishedVersions = new Map();
-		const diagnosticKey = (d) =>
-			JSON.stringify([d.range?.start?.line, d.message]);
+		const diagnosticKey = (serverId, d) =>
+			JSON.stringify([serverId, d.range?.start?.line, d.message]);
 		const leftoverEvidence = (verdict, touched, diags) =>
 			VERDICTS_NAMING_LEFTOVER.has(verdict.verdict)
 				? ` | ${describeLeftover({
 						touched,
 						diags,
 						judged: [...sentVersions],
-						versionOf: (d) => publishedVersions.get(diagnosticKey(d)),
+						versionOf: (d) =>
+							publishedVersions.get(diagnosticKey(d.serverId, d)),
 						pullFailures,
 					})}`
 				: "";
@@ -5802,9 +5812,10 @@ export async function runLspBudgets({
 				pendingPulls.delete(key);
 			}
 			if (message?.method === "textDocument/publishDiagnostics") {
-				const { version, diagnostics } = message.params ?? {};
-				for (const d of diagnostics ?? [])
-					publishedVersions.set(diagnosticKey(d), version);
+				const { uri, version, diagnostics } = message.params ?? {};
+				if (judgedUris.includes(uri))
+					for (const d of diagnostics ?? [])
+						publishedVersions.set(diagnosticKey(client.serverId, d), version);
 			}
 			const info = record?.message?.result?.serverInfo;
 			if (record?.type !== "receive-response" || !info) return;
@@ -5855,6 +5866,7 @@ export async function runLspBudgets({
 				tmpPrefix: "pi-lens-smoke-budgets-",
 				resolvedTools: undefined,
 			}));
+			judgedUris = documentUris(absFile);
 			// Measurement only: sources distinguish sequential touches even when
 			// another writer appends a late row inside this touch's sink window.
 			let touchNumber = 0;
@@ -6151,7 +6163,6 @@ export async function runLspBudgets({
 				let landingWallMs = 0;
 				let landingAttempts = 0;
 				let lastLanding;
-				judgedUris = documentUris(absFile);
 				openJudgedWindow();
 				// The ceiling is the landing poll's only bound (run 49412838944:
 				// rust stopped after 3 touches over 3595 ms against a printed

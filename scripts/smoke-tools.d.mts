@@ -114,7 +114,15 @@ export interface LspFixture {
 	 * string command (split on whitespace) or an argv array. Bounded by
 	 * FIXTURE_SETUP_TIMEOUT_MS; failure reports a distinct `setup-failed`
 	 * status, never a false pass. */
-	setup?: string | string[] | { command: string[]; proof: string };
+	setup?:
+		| string
+		| string[]
+		| {
+				command: string[];
+				proof: string;
+				nestedProof?: string;
+				server?: string;
+		  };
 	/** Optional expected `launchVariant` from the live capability snapshot
 	 * (`getCapabilitySnapshots`), e.g. "native-ts7" (#526/#530). A mismatch —
 	 * including a silent fallback to classic — is a FAILURE even when
