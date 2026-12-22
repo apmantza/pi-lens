@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { writeFileAtomic } from "./atomic-write.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import { getProjectDataDir } from "./file-utils.js";
 import { withGenerationLockSync } from "./generation-lock.js";
+import { logLatency } from "./latency-logger.js";
 import { normalizeMapKey } from "./path-utils.js";
 
 export type ProjectChangeSource =
@@ -48,6 +50,26 @@ export interface ProjectChangeEntry {
 	 * never folded this entry is not fresh (see `ProjectSequenceIndex`).
 	 */
 	unlocked?: true;
+	/**
+	 * Compaction's sequence floor row: it carries the log's max seq so the
+	 * log's allocation floor survives folding to live paths, and folds no path.
+	 */
+	floorRow?: true;
+}
+
+/**
+ * A `Map` whose keys the sequence fold already produced in
+ * `normalizeMapKey(path.resolve(...))` form. `RuntimeCoordinator` recognizes
+ * this marker so seeding/merging a folded index does not repeat a
+ * `realpathSync.native()` per historical path (#5984). Plain maps keep the
+ * normalizing behavior for tests and callers that pass raw spellings.
+ */
+class NormalizedSequenceMap extends Map<string, number> {}
+
+export function isNormalizedProjectSequenceMap(
+	value: Map<string, number>,
+): boolean {
+	return value instanceof NormalizedSequenceMap;
 }
 
 export function getProjectChangeLogPath(cwd: string): string {
@@ -57,8 +79,9 @@ export function getProjectChangeLogPath(cwd: string): string {
 function parseChangeLine(line: string): ProjectChangeEntry | undefined {
 	try {
 		const parsed = JSON.parse(line) as Partial<ProjectChangeEntry>;
+		if (typeof parsed.seq !== "number") return undefined;
+		const floor = parsed.floorRow === true;
 		if (
-			typeof parsed.seq !== "number" ||
 			typeof parsed.fileSeq !== "number" ||
 			typeof parsed.filePath !== "string" ||
 			typeof parsed.source !== "string"
@@ -75,6 +98,7 @@ function parseChangeLine(line: string): ProjectChangeEntry | undefined {
 			fileSeq: parsed.fileSeq,
 			changedRange: parsed.changedRange,
 			...(parsed.unlocked === true ? { unlocked: true as const } : {}),
+			...(floor ? { floorRow: true as const } : {}),
 		};
 	} catch {
 		return undefined;
@@ -83,11 +107,36 @@ function parseChangeLine(line: string): ProjectChangeEntry | undefined {
 
 // #3511: the log's max seq, read incrementally so each allocation costs only
 // the bytes appended since this process last read the log. `bytes` is the
-// offset of the first line not yet folded; the log is append-only.
-const changeLogCursors = new BoundedFifoMap<
-	string,
-	{ bytes: number; maxSeq: number }
->(16);
+// offset of the first line not yet folded. Compaction replaces the file
+// atomically, so the cursor remembers the inode identity too: a replaced file
+// restarts the cursor at byte 0 instead of reading from a stale offset.
+interface ChangeLogCursor {
+	bytes: number;
+	maxSeq: number;
+	ino?: number;
+	dev?: number;
+}
+const changeLogCursors = new BoundedFifoMap<string, ChangeLogCursor>(16);
+
+function changeLogFileIdentity(pathForStat: string): {
+	ino?: number;
+	dev?: number;
+} {
+	try {
+		const stat = fs.statSync(pathForStat);
+		return { ino: stat.ino, dev: stat.dev };
+	} catch {
+		return {};
+	}
+}
+
+function completeLogBytes(content: string): number {
+	return Buffer.byteLength(content.slice(0, content.lastIndexOf("\n") + 1));
+}
+
+function splitLogLines(content: string): string[] {
+	return content.split(/\r?\n/);
+}
 
 /**
  * Parse a whole read of the log. The read also seeds the #3511 allocation
@@ -98,18 +147,19 @@ function parseChangeLog(
 	logPath: string,
 	content: string,
 ): ProjectChangeEntry[] {
-	const entries = content
-		.split(/\r?\n/)
+	const entries = splitLogLines(content)
 		.map((line) => line.trim())
 		.filter(Boolean)
 		.map(parseChangeLine)
 		.filter((entry): entry is ProjectChangeEntry => Boolean(entry));
-	const bytes = Buffer.byteLength(
-		content.slice(0, content.lastIndexOf("\n") + 1),
-	);
+	const bytes = completeLogBytes(content);
 	let maxSeq = 0;
 	for (const entry of entries) maxSeq = Math.max(maxSeq, entry.seq);
-	changeLogCursors.set(logPath, { bytes, maxSeq });
+	changeLogCursors.set(logPath, {
+		bytes,
+		maxSeq,
+		...changeLogFileIdentity(logPath),
+	});
 	return entries;
 }
 
@@ -122,28 +172,80 @@ export function readProjectChanges(cwd: string): ProjectChangeEntry[] {
 	}
 }
 
-/**
- * Async twin of `readProjectChanges` (#1162). `fs.promises.readFile` — unlike
- * the sync `readFileSync` above — YIELDS to the event loop, which is what lets
- * a caller bound it with a `Promise.race` timeout: a `setTimeout` can never
- * preempt a synchronous blocking read (the thread doesn't return to the event
- * loop until the OS does), so a bounded read on the session_start hot path
- * requires the async form. Same parse/error-swallow semantics as the sync
- * version — a missing/corrupt log is the normal cold-start case, not a
- * caller-visible error.
- */
-async function readProjectChangesAsync(
-	cwd: string,
+// #5984: the async session_start read yields between chunks so the existing
+// 250 ms budget race can fire, and a log over either threshold is compacted
+// (and its missing paths retired) after the fold. The thresholds are measured
+// on our 100k-row fixture: parsing 100k lines is ~70 ms, but folding 100k
+// uncached paths with realpath is seconds, so the slow work is the fold and
+// the path walk, not the replay itself.
+const CHANGE_LOG_COMPACT_MAX_BYTES = 1_000_000;
+const CHANGE_LOG_COMPACT_MAX_ROWS = 10_000;
+const CHANGE_LOG_COMPACTION_TAIL_MAX_BYTES = 1_000_000;
+/** No usable snapshot base above this size replays on the background path. */
+export const CHANGE_LOG_LARGE_REPLAY_BYTES = 256 * 1024;
+const WORK_SLICE_MS = 8;
+
+function yieldToEventLoop(): Promise<void> {
+	return new Promise((resolve) => setImmediate(resolve));
+}
+
+function sliceExpired(sliceStartedAt: number): boolean {
+	return Date.now() - sliceStartedAt >= WORK_SLICE_MS;
+}
+
+async function parseChangeLinesChunked(
+	content: string,
 ): Promise<ProjectChangeEntry[]> {
-	const logPath = getProjectChangeLogPath(cwd);
-	try {
-		return parseChangeLog(
-			logPath,
-			await fs.promises.readFile(logPath, "utf-8"),
-		);
-	} catch {
-		return [];
+	const lines = splitLogLines(content);
+	const entries: ProjectChangeEntry[] = [];
+	let sliceStartedAt = Date.now();
+	for (let index = 0; index < lines.length; index++) {
+		const line = lines[index]!.trim();
+		if (line) {
+			const entry = parseChangeLine(line);
+			if (entry) entries.push(entry);
+		}
+		if ((index & 127) === 127 && sliceExpired(sliceStartedAt)) {
+			await yieldToEventLoop();
+			sliceStartedAt = Date.now();
+		}
 	}
+	return entries;
+}
+
+async function readLogContentAsync(
+	logPath: string,
+): Promise<{ content: string; stat: fs.Stats; bytes: number } | undefined> {
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(logPath);
+	} catch {
+		return undefined;
+	}
+	try {
+		const content = await fs.promises.readFile(logPath, "utf-8");
+		return { content, stat, bytes: Buffer.byteLength(content) };
+	} catch {
+		return undefined;
+	}
+}
+
+export function projectChangeLogReplayExceedsSyncBudget(
+	cwd: string,
+	base?: ProjectSequenceBase,
+): boolean {
+	let bytes = 0;
+	try {
+		bytes = fs.statSync(getProjectChangeLogPath(cwd)).size;
+	} catch {
+		return false;
+	}
+	if (bytes < CHANGE_LOG_LARGE_REPLAY_BYTES) return false;
+	// A usable snapshot base folds only its tail (parsing the file still runs
+	// in chunks, but the realpath fold is bounded). A missing base or one at
+	// seq 0 folds the whole history: the session_start waiter must not hold
+	// the interactive path for that.
+	return !base || base.sinceSeq <= 0;
 }
 
 export function readChangesSince(
@@ -153,7 +255,7 @@ export function readChangesSince(
 ): ProjectChangeEntry[] {
 	const limit = Math.max(1, maxEntries);
 	return readProjectChanges(cwd)
-		.filter((entry) => entry.seq > seq)
+		.filter((entry) => !entry.floorRow && entry.seq > seq)
 		.sort((a, b) => a.seq - b.seq)
 		.slice(-limit);
 }
@@ -211,14 +313,29 @@ function foldEntry(
 	entry: ProjectChangeEntry,
 	fileSeqByPath: Map<string, number>,
 ): void {
+	if (entry.floorRow) return;
 	_sequenceFoldCountForTests++;
 	const key = normalizeMapKey(path.resolve(entry.filePath));
 	fileSeqByPath.set(key, Math.max(fileSeqByPath.get(key) ?? 0, entry.fileSeq));
 }
 
+async function foldEntryChunked(
+	entry: ProjectChangeEntry,
+	fileSeqByPath: Map<string, number>,
+	slice: { startedAt: number },
+): Promise<void> {
+	_sequenceFoldCountForTests++;
+	const key = normalizeMapKey(path.resolve(entry.filePath));
+	fileSeqByPath.set(key, Math.max(fileSeqByPath.get(key) ?? 0, entry.fileSeq));
+	if (sliceExpired(slice.startedAt)) {
+		await yieldToEventLoop();
+		slice.startedAt = Date.now();
+	}
+}
+
 function fullReplay(entries: ProjectChangeEntry[]): ProjectSequenceIndex {
 	let projectSeq = 0;
-	const fileSeqByPath = new Map<string, number>();
+	const fileSeqByPath = new NormalizedSequenceMap();
 	for (const entry of entries) {
 		projectSeq = Math.max(projectSeq, entry.seq);
 		foldEntry(entry, fileSeqByPath);
@@ -256,7 +373,7 @@ function partialReplay(
 	// log): the base describes a state the log no longer backs — never serve it.
 	if (base.sinceSeq > logMaxSeq) return null;
 
-	const fileSeqByPath = new Map<string, number>(base.fileSeqByPath);
+	const fileSeqByPath = new NormalizedSequenceMap(base.fileSeqByPath);
 	let projectSeq = Math.max(0, base.projectSeq);
 	for (const entry of entries) {
 		if (entry.seq <= base.sinceSeq) continue; // covered by the base
@@ -305,17 +422,303 @@ function replay(
 	return { ...index, logEntries: entries.length, unlockedThrough };
 }
 
+async function liveFileSeqMapChunked(
+	entries: Iterable<[string, number]>,
+): Promise<{ live: NormalizedSequenceMap; retired: number }> {
+	const live = new NormalizedSequenceMap();
+	let retired = 0;
+	let checked = 0;
+	let sliceStartedAt = Date.now();
+	for (const [key, seq] of entries) {
+		if (fs.existsSync(key)) live.set(key, seq);
+		else retired++;
+		if ((++checked & 31) === 0 && sliceExpired(sliceStartedAt)) {
+			await yieldToEventLoop();
+			sliceStartedAt = Date.now();
+		}
+	}
+	return { live, retired };
+}
+
+function buildCompactedLogContent(
+	map: Map<string, number>,
+	projectSeq: number,
+): string {
+	const timestamp = new Date().toISOString();
+	const rows: ProjectChangeEntry[] = [
+		{
+			seq: projectSeq,
+			timestamp,
+			sessionId: "compaction",
+			turnIndex: 0,
+			source: "external",
+			filePath: "",
+			fileSeq: 0,
+			floorRow: true,
+		},
+	];
+	for (const [filePath, fileSeq] of map) {
+		rows.push({
+			seq: projectSeq,
+			timestamp,
+			sessionId: "compaction",
+			turnIndex: 0,
+			source: "external",
+			filePath,
+			fileSeq,
+		});
+	}
+	return `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
+}
+
+interface CompactionResult {
+	status: "compacted" | "already-compact" | "skipped";
+	reason?: string;
+	projectSeq: number;
+	fileSeqByPath: NormalizedSequenceMap;
+	rows: number;
+	unlockedThrough: number;
+	bytesBefore: number;
+	bytesAfter: number;
+}
+
+function compactChangeLog(args: {
+	logPath: string;
+	cwd: string;
+	sourceStat: fs.Stats;
+	sourceBytes: number;
+	projectSeq: number;
+	live: NormalizedSequenceMap;
+	rowsBefore: number;
+	unlockedThrough: number;
+}): CompactionResult {
+	const {
+		logPath,
+		cwd,
+		sourceStat,
+		sourceBytes,
+		projectSeq,
+		live,
+		rowsBefore,
+		unlockedThrough,
+	} = args;
+	const startedAt = Date.now();
+	const result: CompactionResult = {
+		status: "skipped",
+		projectSeq,
+		fileSeqByPath: live,
+		rows: rowsBefore,
+		unlockedThrough,
+		bytesBefore: sourceBytes,
+		bytesAfter: sourceBytes,
+	};
+	const finish = (
+		outcome: CompactionResult,
+		reason?: string,
+	): CompactionResult => {
+		if (reason) outcome.reason = reason;
+		logLatency({
+			type: "phase",
+			phase: "project_change_log_compaction",
+			filePath: cwd,
+			startedAt: new Date(startedAt).toISOString(),
+			durationMs: Date.now() - startedAt,
+			metadata: {
+				outcome: outcome.status,
+				rowsBefore,
+				rowsAfter: outcome.rows,
+				livePaths: outcome.fileSeqByPath.size,
+				bytesBefore: sourceBytes,
+				bytesAfter: outcome.bytesAfter,
+				...(reason ? { reason } : {}),
+			},
+		});
+		return outcome;
+	};
+	const locked = withGenerationLockSync(
+		`${logPath}.locks`,
+		CHANGE_LOG_LOCK,
+		(): CompactionResult => {
+			let current: fs.Stats;
+			try {
+				current = fs.statSync(logPath);
+			} catch {
+				return { ...result, reason: "log-missing" };
+			}
+			if (
+				current.ino !== sourceStat.ino ||
+				current.dev !== sourceStat.dev ||
+				current.size < sourceBytes
+			) {
+				return { ...result, reason: "log-replaced-or-shrank" };
+			}
+			let working = new NormalizedSequenceMap(live);
+			let maxSeq = projectSeq;
+			if (current.size > sourceBytes) {
+				const tailBytes = current.size - sourceBytes;
+				if (tailBytes > CHANGE_LOG_COMPACTION_TAIL_MAX_BYTES) {
+					return { ...result, reason: "tail-too-large" };
+				}
+				let fd: number;
+				try {
+					fd = fs.openSync(logPath, "r");
+				} catch {
+					return { ...result, reason: "tail-unreadable" };
+				}
+				let tail: Buffer;
+				try {
+					tail = Buffer.alloc(tailBytes);
+					const read = fs.readSync(fd, tail, 0, tailBytes, sourceBytes);
+					if (read !== tailBytes) {
+						return { ...result, reason: "tail-short-read" };
+					}
+				} finally {
+					fs.closeSync(fd);
+				}
+				// A writer mid-line is not folded into a rewritten file: wait for
+				// its newline and let the next session compact the complete tail.
+				if (tail.length === 0 || tail[tail.length - 1] !== 0x0a) {
+					return { ...result, reason: "tail-incomplete" };
+				}
+				for (const line of tail.toString("utf-8").split("\n")) {
+					const entry = line.trim() ? parseChangeLine(line) : undefined;
+					if (!entry) continue;
+					maxSeq = Math.max(maxSeq, entry.seq);
+					if (entry.floorRow) continue;
+					const key = normalizeMapKey(path.resolve(entry.filePath));
+					if (!fs.existsSync(key)) continue;
+					working.set(key, Math.max(working.get(key) ?? 0, entry.fileSeq));
+				}
+			}
+			const content = buildCompactedLogContent(working, maxSeq);
+			writeFileAtomic(logPath, content, { bestEffort: false });
+			const after = fs.statSync(logPath);
+			changeLogCursors.set(logPath, {
+				bytes: Buffer.byteLength(content),
+				maxSeq,
+				ino: after.ino,
+				dev: after.dev,
+			});
+			return {
+				status: "compacted",
+				projectSeq: maxSeq,
+				fileSeqByPath: working,
+				rows: working.size + 1,
+				unlockedThrough: 0,
+				bytesBefore: sourceBytes,
+				bytesAfter: Buffer.byteLength(content),
+			};
+		},
+	);
+	if (!locked.held) return finish(result, "lock-unavailable");
+	const value = locked.value;
+	if (value.status === "skipped") return finish(value, value.reason);
+	return finish(value);
+}
+
 /**
  * Async twin of `readLatestProjectSequence` (#1162) — same fold logic, but
- * reads the log via `readProjectChangesAsync` so a caller can bound the wait
- * with a `Promise.race` timeout (see that function's doc comment for why the
- * sync form can't be bounded at all).
+ * reads the log via `fs.promises.readFile` and yields through parse, fold and
+ * path retirement so a caller can bound the wait with a `Promise.race`
+ * timeout (#5984: the pre-fix async twin did all of that synchronously after
+ * the read's await). The returned map is a `NormalizedSequenceMap` whose keys
+ * the runtime reuses without re-normalizing, and only live paths survive.
  */
 export async function readLatestProjectSequenceAsync(
 	cwd: string,
 	base?: ProjectSequenceBase,
 ): Promise<ProjectSequenceIndex> {
-	return replay(await readProjectChangesAsync(cwd), base);
+	const logPath = getProjectChangeLogPath(cwd);
+	const read = await readLogContentAsync(logPath);
+	if (!read)
+		return { projectSeq: 0, fileSeqByPath: new NormalizedSequenceMap() };
+	const entries = await parseChangeLinesChunked(read.content);
+	let unlockedThrough = 0;
+	let logMaxSeq = 0;
+	let sliceStartedAt = Date.now();
+	for (let index = 0; index < entries.length; index++) {
+		const entry = entries[index]!;
+		if (entry.unlocked) unlockedThrough = index + 1;
+		if (entry.seq > logMaxSeq) logMaxSeq = entry.seq;
+		if ((index & 1023) === 1023 && sliceExpired(sliceStartedAt)) {
+			await yieldToEventLoop();
+			sliceStartedAt = Date.now();
+		}
+	}
+	changeLogCursors.set(logPath, {
+		bytes: completeLogBytes(read.content),
+		maxSeq: logMaxSeq,
+		ino: read.stat.ino,
+		dev: read.stat.dev,
+	});
+	const useBase =
+		base !== undefined &&
+		unlockedThrough <= (base.logEntries ?? 0) &&
+		base.sinceSeq <= logMaxSeq;
+	const fileSeqByPath = useBase
+		? new NormalizedSequenceMap(base!.fileSeqByPath)
+		: new NormalizedSequenceMap();
+	let projectSeq = useBase ? Math.max(0, base!.projectSeq) : 0;
+	const slice = { startedAt: Date.now() };
+	for (const entry of entries) {
+		if (entry.floorRow) {
+			projectSeq = Math.max(projectSeq, entry.seq);
+			continue;
+		}
+		if (useBase && entry.seq <= base!.sinceSeq) continue;
+		projectSeq = Math.max(projectSeq, entry.seq);
+		await foldEntryChunked(entry, fileSeqByPath, slice);
+	}
+	const liveResult = await liveFileSeqMapChunked(fileSeqByPath);
+	const sizeThreshold =
+		read.bytes >= CHANGE_LOG_COMPACT_MAX_BYTES ||
+		entries.length >= CHANGE_LOG_COMPACT_MAX_ROWS;
+	const floorRows = entries.filter((entry) => entry.floorRow).length;
+	const alreadyCompact =
+		floorRows === 1 && entries.length === liveResult.live.size + 1;
+	if (sizeThreshold && !alreadyCompact) {
+		const compacted = compactChangeLog({
+			logPath,
+			cwd,
+			sourceStat: read.stat,
+			sourceBytes: read.bytes,
+			projectSeq,
+			live: liveResult.live,
+			rowsBefore: entries.length,
+			unlockedThrough,
+		});
+		return {
+			projectSeq: compacted.projectSeq,
+			fileSeqByPath: compacted.fileSeqByPath,
+			logEntries: compacted.rows,
+			unlockedThrough: compacted.unlockedThrough,
+		};
+	}
+	if (sizeThreshold && alreadyCompact) {
+		const startedAt = Date.now();
+		logLatency({
+			type: "phase",
+			phase: "project_change_log_compaction",
+			filePath: cwd,
+			startedAt: new Date(startedAt).toISOString(),
+			durationMs: 0,
+			metadata: {
+				outcome: "already-compact",
+				rowsBefore: entries.length,
+				rowsAfter: entries.length,
+				livePaths: liveResult.live.size,
+				bytesBefore: read.bytes,
+				bytesAfter: read.bytes,
+				retiredPaths: liveResult.retired,
+			},
+		});
+	}
+	return {
+		projectSeq,
+		fileSeqByPath: liveResult.live,
+		logEntries: entries.length,
+		unlockedThrough,
+	};
 }
 
 export function appendProjectChange(
@@ -336,8 +739,23 @@ function readChangeLogMaxSeq(logPath: string): number {
 		throw err;
 	}
 	try {
-		const cursor = changeLogCursors.get(logPath) ?? { bytes: 0, maxSeq: 0 };
-		const size = fs.fstatSync(fd).size;
+		const stat = fs.fstatSync(fd);
+		let cursor = changeLogCursors.get(logPath) ?? {
+			bytes: 0,
+			maxSeq: 0,
+			ino: stat.ino,
+			dev: stat.dev,
+		};
+		if (
+			(cursor.ino !== undefined &&
+				(cursor.ino !== stat.ino || cursor.dev !== stat.dev)) ||
+			stat.size < cursor.bytes
+		) {
+			// Compaction renamed a new file over the path: the old byte offset
+			// names a different line in the new file, so restart from zero.
+			cursor = { bytes: 0, maxSeq: 0, ino: stat.ino, dev: stat.dev };
+		}
+		const size = stat.size;
 		if (size > cursor.bytes) {
 			const tail = Buffer.alloc(size - cursor.bytes);
 			const read = fs.readSync(fd, tail, 0, tail.length, cursor.bytes);

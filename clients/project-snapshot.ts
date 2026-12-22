@@ -272,6 +272,13 @@ export interface ProjectSnapshotMeta {
 	 * optimization. Absent on legacy metas (pre-#1019) → callers full-replay.
 	 */
 	sequenceIndex?: SnapshotSequenceIndex;
+	/**
+	 * #5984: the seq of the body still on disk when this meta's `seq` was
+	 * advanced by a folded sequence read ahead of the body. The #947 meta gate
+	 * treats it as stale (skips the body parse) while `seq` + `sequenceIndex`
+	 * still bound the next session's replay.
+	 */
+	bodySeq?: number;
 }
 
 function parseSnapshotMeta(value: unknown): ProjectSnapshotMeta | null {
@@ -299,6 +306,10 @@ function parseSnapshotMeta(value: unknown): ProjectSnapshotMeta | null {
 		logEntries:
 			typeof meta.logEntries === "number" ? meta.logEntries : undefined,
 		sequenceIndex: parseSequenceIndex(meta.sequenceIndex),
+		bodySeq:
+			typeof meta.bodySeq === "number" && Number.isFinite(meta.bodySeq)
+				? meta.bodySeq
+				: undefined,
 	};
 }
 
@@ -334,6 +345,7 @@ export function isProjectSnapshotMetaStale(
 		meta.version !== PROJECT_SNAPSHOT_VERSION ||
 		meta.incomplete === true ||
 		(meta.logEntries ?? 0) < unlockedThrough ||
+		(meta.bodySeq !== undefined && meta.bodySeq !== currentProjectSeq) ||
 		meta.seq !== currentProjectSeq
 	);
 }
@@ -1310,6 +1322,80 @@ function writeProjectSnapshotMeta(
 		}),
 		{ bestEffort: false },
 	);
+}
+
+/**
+ * #5984: persist the folded, live-pruned sequence index into the tiny meta
+ * sidecar so the next session's #1019 bounded replay starts from the real
+ * folded seq instead of a stale seq 0 (which made every cold session fold the
+ * whole log again). Runs under the snapshot cache lock and never lowers a
+ * newer/incomplete/foreign-version meta. When this advances ahead of the body
+ * seq it drops the stale fingerprint/gzBytes so the persisted body is not
+ * mistaken for a body at the new seq; the next body persist restores both.
+ */
+export function persistProjectSequenceSnapshotMeta(args: {
+	cwd: string;
+	projectSeq: number;
+	fileSeqByPath: Iterable<readonly [string, number]>;
+	fileSeqCount?: number;
+	logEntries?: number;
+}): { persisted: boolean; reason?: string } {
+	const projectSeq = Math.max(0, Math.floor(args.projectSeq));
+	const metaPath = getProjectSnapshotMetaPath(args.cwd);
+	const gzPath = getProjectSnapshotPath(args.cwd);
+	const locked = withSnapshotCacheLock(gzPath, "sequence meta persist", () => {
+		const onDisk = readProjectSnapshotMeta(args.cwd);
+		if (onDisk) {
+			if (onDisk.version !== PROJECT_SNAPSHOT_VERSION) {
+				return { persisted: false, reason: "foreign-version" };
+			}
+			if (onDisk.incomplete === true) {
+				return { persisted: false, reason: "incomplete" };
+			}
+			if (onDisk.seq > projectSeq) {
+				return { persisted: false, reason: "newer-meta" };
+			}
+			if (
+				onDisk.seq === projectSeq &&
+				(onDisk.sequenceIndex?.fileSeqByPath.length ?? 0) ===
+					(args.fileSeqCount ?? Array.from(args.fileSeqByPath).length)
+			) {
+				return { persisted: false, reason: "unchanged" };
+			}
+		} else if (projectSeq <= 0) {
+			return { persisted: false, reason: "no-sequence" };
+		}
+		const fileSeqByPath = Array.from(args.fileSeqByPath);
+		// A same-seq body has not folded any newer log entries: keep its own
+		// fold point so meta can never vouch for an unlocked entry the body
+		// missed (the #3511 reader rule). Only pruning/repairing the derived
+		// index changes at the same seq.
+		const logEntries =
+			onDisk && onDisk.seq === projectSeq
+				? (onDisk.logEntries ?? 0)
+				: (args.logEntries ?? 0);
+		const meta: Record<string, unknown> = {
+			timestamp: onDisk?.timestamp ?? new Date().toISOString(),
+			version: PROJECT_SNAPSHOT_VERSION,
+			seq: projectSeq,
+			logEntries,
+			sequenceIndex: { projectSeq, fileSeqByPath },
+		};
+		if (onDisk) {
+			const bodySeq = onDisk.bodySeq ?? onDisk.seq;
+			if (bodySeq !== projectSeq) meta.bodySeq = bodySeq;
+			if (onDisk.seq === projectSeq) {
+				if (onDisk.fingerprint !== undefined) {
+					meta.fingerprint = onDisk.fingerprint;
+				}
+				if (onDisk.gzBytes !== undefined) meta.gzBytes = onDisk.gzBytes;
+			}
+		}
+		writeFileAtomic(metaPath, JSON.stringify(meta), { bestEffort: false });
+		return { persisted: true };
+	});
+	if (!locked.held) return { persisted: false, reason: "lock-unavailable" };
+	return locked.value;
 }
 
 function recordSnapshotPersistFailure(

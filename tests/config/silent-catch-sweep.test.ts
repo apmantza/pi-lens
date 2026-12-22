@@ -963,10 +963,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :598, :636
 	"clients/project-changes.ts": {
-		silent: 4,
-		sites: "11657b3f1c216426",
+		silent: 9,
+		sites: "936bd20e8a8d8cc6",
 		reason: PRE_RULE,
-	}, // :79, :120, :144, :334
+	}, // :103, :128, :170, :222, :228, :240, :545, :565, :737 (#5984: compaction/replay helpers' missing, lock and stat fallbacks)
 	"clients/project-conventions.ts": {
 		silent: 4,
 		sites: "1193fe101af3d248",
@@ -1096,10 +1096,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :1027, :1085, :1531, :2909
 	"clients/runtime-session.ts": {
-		silent: 24,
-		sites: "b90e530a1501ba3a",
+		silent: 25,
+		sites: "cafeccd031742165",
 		reason: PRE_RULE,
-	}, // :403, :648, :901, :949, :956, :1042, :1069, :1146, :1181, :1183, :1208, :1238, :1371, :1422, :1592, :2189, :2782, :2814, :2922, :2999, :3004, :3414, :3428, :3501
+	}, // :403, :648, :901, :949, :956, :1042, :1069, :1146, :1181, :1183, :1208, :1238, :1371, :1422, :1592, :2189, :2782, :2814, :2922, :2999, :3004, :3414, :3428, :3501, plus #5984's persistFoldedSequenceMeta fallback
 	"clients/runtime-tool-call.ts": {
 		silent: 9,
 		sites: "f82c140e7b68aebe",

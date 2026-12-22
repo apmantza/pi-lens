@@ -806,7 +806,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"from session_start with no wall bound above the spawn.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-session.ts#readSequenceWithBudget:31d18ec3~501c4d30": {
+	"clients/runtime-session.ts#readSequenceWithBudget:6a41f834~db450158": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -2789,6 +2789,14 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 		signal:
 			"The deferred formatter drain receives AgentEndDeps.signal, or the " +
 			"ambient signal in a standalone harness; agent_settled bounds the wait.",
+	},
+	"call:clients/runtime-session.ts#buildOrRefreshWordIndex:8d9498e9~c78f4265": {
+		work: "outlives:warmup word-index replay (the async read continues folding and compacting after the wait bound)",
+		signal:
+			"No signal: the warmup runs after session_start returned, so no live turn " +
+			"signal belongs to this read. The bound spends the session_start wall clock " +
+			"so the warmup never waits on a large fold; the async read continues in the " +
+			"background to seed the runtime and compact the log.",
 	},
 	"call:clients/runtime-session.ts#readSequenceAndHydrateFreshSnapshot:8d9498e9~c78f4265":
 		{

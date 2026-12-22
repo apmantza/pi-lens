@@ -593,9 +593,9 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		why: "creates the redirected log directory and exclusively creates its own .gitignore, not project source (#6128)",
 	},
 	"clients/project-changes.ts": {
-		sites: 4,
+		sites: 5,
 		cls: "state",
-		why: "the project change log",
+		why: "the project change log and its atomic compaction rewrite",
 	},
 	"clients/project-diagnostics/cache.ts": {
 		sites: 4,
@@ -603,9 +603,9 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		why: "the project-diagnostics snapshot and delta report",
 	},
 	"clients/project-snapshot.ts": {
-		sites: 10,
+		sites: 11,
 		cls: "state",
-		why: "the project snapshot and its staging files",
+		why: "the project snapshot, its sequence-index meta and staging files",
 	},
 	"clients/recent-touches.ts": {
 		sites: 2,

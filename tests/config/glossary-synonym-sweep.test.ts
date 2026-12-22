@@ -734,7 +734,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/project-diagnostics/runner-adapters/trivy.ts": 2,
 		"clients/project-diagnostics/scanner.ts": 2,
 		"clients/project-diagnostics/types.ts": 2,
-		"clients/project-snapshot.ts": 17,
+		// #5984: 17 -> 19. The sequence-index meta writer checks the existing
+		// meta's schema version and writes the current version field.
+		"clients/project-snapshot.ts": 19,
 		"clients/read-bridge.ts": 2,
 		// #3873: the persisted read-set's own schema `version` on the
 		// `read_guard_branch_retained` row (`payloadVersion`), not a generation.

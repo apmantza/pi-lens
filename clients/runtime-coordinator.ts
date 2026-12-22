@@ -8,6 +8,7 @@ import { logCascade, logCascadeDelivery } from "./cascade-logger.js";
 import {
 	appendProjectChangeAllocated,
 	appendProjectChangesAllocated,
+	isNormalizedProjectSequenceMap,
 	type ProjectChangeRange,
 	type ProjectChangeSource,
 } from "./project-changes.js";
@@ -1418,11 +1419,18 @@ export class RuntimeCoordinator {
 		// changed-since map empty; the graph fast path simply won't fire until an
 		// in-process bump records a seq-stamped change (safe: falls back to sweep).
 		this._fileLastProjectSeq.clear();
+		const keysNormalized =
+			fileSeqByPath !== undefined &&
+			isNormalizedProjectSequenceMap(fileSeqByPath);
 		for (const [filePath, seq] of fileSeqByPath ?? []) {
-			this._fileSeq.set(
-				normalizeMapKey(path.resolve(filePath)),
-				Math.max(0, seq),
-			);
+			// A folded ProjectSequenceIndex map already carries
+			// normalizeMapKey(path.resolve(...)) keys; re-normalizing every
+			// historical key costs one realpath syscall each (#5984). Plain maps
+			// keep the old normalization for tests and raw callers.
+			const key = keysNormalized
+				? filePath
+				: normalizeMapKey(path.resolve(filePath));
+			this._fileSeq.set(key, Math.max(0, seq));
 		}
 	}
 
@@ -1444,8 +1452,11 @@ export class RuntimeCoordinator {
 	): void {
 		this._projectSeq = Math.max(this._projectSeq, Math.floor(projectSeq));
 		this._viewLogEntries = Math.max(this._viewLogEntries, logEntries);
+		const keysNormalized = isNormalizedProjectSequenceMap(fileSeqByPath);
 		for (const [filePath, seq] of fileSeqByPath) {
-			const key = normalizeMapKey(path.resolve(filePath));
+			const key = keysNormalized
+				? filePath
+				: normalizeMapKey(path.resolve(filePath));
 			this._fileSeq.set(key, Math.max(this._fileSeq.get(key) ?? 0, seq));
 		}
 		if (projectSeq >= this._viewMissingThrough) this._viewMissingThrough = 0;
@@ -1499,6 +1510,10 @@ export class RuntimeCoordinator {
 
 	getFileSeqEntries(): Array<[string, number]> {
 		return [...this._fileSeq.entries()];
+	}
+
+	get fileSeqCount(): number {
+		return this._fileSeq.size;
 	}
 
 	get sessionGeneration(): number {
