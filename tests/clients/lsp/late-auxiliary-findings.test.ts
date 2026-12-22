@@ -19,6 +19,7 @@
 // flake-shape: service-double — the external opengrep process publishes scripted out-of-order receipts; its evidence, service reader, and drain remain real.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { consumeAgentNudge } from "../../../clients/agent-nudge.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
 
@@ -503,6 +504,7 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 						...pair!,
 						rearmCount: MAX_LATE_AUX_REARMS - 1,
 						deliveredAnswerAtMs: markedAtMs + 10,
+						toldKeys: new Set(["told"]),
 					});
 				}
 				readCachedDiagnosticsForServers.mockResolvedValue(
@@ -529,11 +531,16 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 								"late-auxiliary-never-published-at-rearm-ceiling",
 					),
 				).toHaveLength(0);
+				// #6471: a primary dropped with nothing delivered leaves its gap.
 				expect(
 					getDegradationSummary().find(
 						(group) => group.kind === "lsp-scanner-coverage-gap",
-					),
-				).toBeUndefined();
+					)?.count,
+				).toBe(role === "primary" && !delivered ? 1 : undefined);
+				const queued = consumeAgentNudge(undefined, runtime.sessionScope);
+				expect(queued?.messages[0]?.content.includes("from opengrep:")).toBe(
+					role === "primary" && !delivered ? true : undefined,
+				);
 			} finally {
 				if (previousTestMode === undefined)
 					delete process.env.PI_LENS_TEST_MODE;
@@ -1133,7 +1140,7 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 			expect(gapRows).toHaveLength(EXPECTED_GAP_DETAIL_CAP_PER_TURN);
 			expect(
 				gapRows.every((row: any) =>
-					row.metadata.identity.endsWith(row.filePath),
+					row.metadata.identity.startsWith(`opengrep:${row.filePath}:`),
 				),
 			).toBe(true);
 			expect(gapRows[0]).toMatchObject({

@@ -42,6 +42,87 @@ export function productionBudgetMs(strategyWaitMs, dispatchCeilingMs) {
 	return Math.min(strategy, ceiling);
 }
 
+/** #6475: the warm-clean reds whose row must say what was left. */
+export const VERDICTS_NAMING_LEFTOVER = new Set([
+	"unexpected-findings",
+	"landing-unconfirmed",
+	"unconfirmed",
+	"budget-burn",
+]);
+export const LEFTOVER_DIAGNOSTIC_CAP = 10;
+export const LEFTOVER_PULL_FAILURE_CAP = 3;
+export const LEFTOVER_TEXT_CAP = 160;
+
+/**
+ * #6475: what a red clean row was left with, on one line (the drift parser
+ * reads rows line by line, so every server-supplied field goes through
+ * `clean`). `touched` is the judged `touchFile` result, `diags` what it was
+ * read as, `judged` the [server, document version] pairs sent for it,
+ * `versionOf` the published version of a diagnostic when one was seen,
+ * `pullFailures` the failed pulls of the judged window.
+ */
+export function describeLeftover({
+	touched,
+	diags,
+	judged = [],
+	versionOf = () => undefined,
+	pullFailures = [],
+}) {
+	// Control and line or paragraph separator characters would split the row.
+	const clean = (value) => {
+		const text = String(value ?? "").replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ");
+		return text.length > LEFTOVER_TEXT_CAP
+			? `${text.slice(0, LEFTOVER_TEXT_CAP)}...`
+			: text;
+	};
+	const quote = (value) => JSON.stringify(clean(value));
+	const answer = touched
+		? [
+				`confirmation=${clean(touched.confirmation ?? "none")}`,
+				...[
+					"inconclusiveReason",
+					"inconclusiveDetail",
+					"inconclusiveServerIds",
+					"unconfirmedServerIds",
+					"diagnosticsUnsupportedServerIds",
+				]
+					.filter((key) => touched[key] !== undefined)
+					.map((key) => `${key}=${clean([touched[key]].flat().join("+"))}`),
+			].join(", ")
+		: "touchFile returned nothing";
+	const pulls = pullFailures
+		.slice(0, LEFTOVER_PULL_FAILURE_CAP)
+		.map(
+			(p) =>
+				`${clean(p.server)} ${clean(p.method)} code=${clean(p.code ?? "none")} ${quote(p.message)}`,
+		);
+	if (pullFailures.length > pulls.length)
+		pulls.push(`+${pullFailures.length - pulls.length} more dropped`);
+	let leftover = "no server answered";
+	if (diags) {
+		const shown = diags.slice(0, LEFTOVER_DIAGNOSTIC_CAP).map((d, i) => {
+			const version = versionOf(d);
+			return [
+				`[${i + 1}] source=${clean(d.source ?? "none")}`,
+				...(d.serverId ? [`server=${clean(d.serverId)}`] : []),
+				`code=${clean(d.code ?? "none")}`,
+				`line=${d.range ? Number(d.range.start.line) + 1 : "unknown"}`,
+				...(typeof version === "number" ? [`published=v${version}`] : []),
+				quote(d.message),
+			].join(" ");
+		});
+		if (diags.length > shown.length)
+			shown.push(`+${diags.length - shown.length} more dropped`);
+		leftover = `leftover (${diags.length}): ${shown.join("; ") || "none"}`;
+	}
+	return [
+		`answer: ${answer}`,
+		`judged version: ${judged.map(([server, v]) => `${clean(server)}=v${Number(v)}`).join(", ") || "none sent"}`,
+		...(pulls.length ? [`pull failed: ${pulls.join("; ")}`] : []),
+		leftover,
+	].join(" | ");
+}
+
 function row(state, verdict, detail) {
 	return { state, verdict, detail };
 }
@@ -244,9 +325,20 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// harness fix in the same PR, an ENV skip, or a TBD shape named in
 	// TRIAGE.md until the orchestrator files its issue — no row enters this
 	// baseline without its number.
+	// #6013 is closed. The wait in both typos rows is marksman's 1300 ms quiet
+	// window for a server silent on clean files (typos answers in about 1 ms;
+	// a 300 ms window gave 311-316 ms, 1700 ms the red row). The auxiliary row
+	// also passed in runs 50739527308, 51032185268 and 51007270867:
+	// intermittent. No warm-clean run has
+	// passed on the runner, so that row is strict.
 	"typos (auxiliary)|auxiliary:typos": {
 		verdict: "over-budget",
-		issue: "#6013 typos auxiliary holds warm edits to its 1500 ms deadline",
+		issue: "#6175 typos fixture waits on marksman's silent-on-clean window",
+		intermittent: true,
+	},
+	"typos (auxiliary)|warm-clean": {
+		verdict: "budget-burn",
+		issue: "#6175 typos fixture waits on marksman's silent-on-clean window",
 	},
 	"lua-language-server|warm-clean": {
 		verdict: "budget-burn",

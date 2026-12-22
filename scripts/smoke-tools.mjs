@@ -60,6 +60,7 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import https from "node:https";
 import os from "node:os";
 import path from "node:path";
@@ -117,9 +118,11 @@ import {
 	classifyServerCeiling,
 	classifyTurnEndCell,
 	classifyWarmClean,
+	describeLeftover,
 	LSP_BUDGET_KNOWN_RED,
 	productionBudgetMs,
 	seededDiagnosticFound,
+	VERDICTS_NAMING_LEFTOVER,
 } from "./lib/lsp-production-budgets.mjs";
 import {
 	evaluateTestRunnerRow,
@@ -1979,6 +1982,16 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "ocaml",
+		// ocamllsp reports "No config found" until the project is built. The
+		// seeded type error fails `dune build`, so the merlin config it writes
+		// is the proof that the build reached main.ml.
+		setup: {
+			command: ["dune", "build"],
+			proof: "_build/default/.merlin-conf/exe-main",
+			// A nested copy (`nestedFixtureCopy`) is built from the workspace root.
+			nestedProof: "_build/default/{name}/.merlin-conf/exe-main",
+			server: "ocamllsp",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -2131,7 +2144,7 @@ const LSP_FIXTURES = [
 		lang: "opengrep",
 		kit: {
 			cleanText:
-				'// Fixture for the auxiliary-LSP harness layer: the sibling `.opengrep.yml` rule\n// flags an `eval(userInput)` (code injection) — a hermetic local rule, so the\n// scan needs no network `auto` ruleset. The harness drives this through the\n// with-auxiliary touchFile path and asserts the opengrep (source "Semgrep")\n// diagnostic comes back.\nfunction run(userInput) {\n\treturn userInput;\n}\n\nmodule.exports = { run };\n',
+				'// Fixture for the auxiliary-LSP harness layer: the sibling `.opengrep.yml` rule\n// flags an `eval(userInput)` (code injection) — a hermetic local rule, so the\n// scan needs no network `auto` ruleset. The harness drives this through the\n// with-auxiliary touchFile path and asserts the opengrep (source "Semgrep")\n// diagnostic comes back.\nfunction run(userInput) {\n\treturn userInput;\n}\n\nrun(1);\n',
 		},
 		dir: "tests/fixtures/tool-smoke/opengrep-aux",
 		file: "danger.js",
@@ -2960,9 +2973,36 @@ const FIXTURE_SETUP_TIMEOUT_MS = 120000;
  * can't be a committed static fixture. Returns `{ ok: true }` on success, or
  * `{ ok: false, detail }` on failure/timeout — callers must report a distinct
  * `setup-failed` status and skip the rest of that fixture, never a false pass.
+ *
+ * A `{ command, proof }` setup is judged by the file it must leave (#6475): a
+ * build over a seeded error exits non-zero, and a zero exit that built nothing
+ * is still a failure. `server` names the language server the build serves: a
+ * host without it runs no setup, and the row reads unavailable as before.
  */
 function runFixtureSetup(setup, cwd, verbose) {
-	const [cmd, ...args] = Array.isArray(setup) ? setup : setup.split(/\s+/);
+	const { command, proof, server } =
+		typeof setup === "string" || Array.isArray(setup)
+			? { command: setup }
+			: setup;
+	const windows = process.platform === "win32";
+	if (server) {
+		// Loaded here so that an importer (the probes) gets the same gate.
+		commandPathModule ??= createRequire(path.join(repoRoot, "package.json"))(
+			path.join(repoRoot, "dist", "clients", "command-path.js"),
+		);
+		if (commandPathModule.findCommandOnPath(server, windows) === null)
+			return { ok: true };
+	}
+	// A proof left in a copied tree would pass a build that never ran.
+	if (proof) fs.rmSync(path.join(cwd, proof), { force: true });
+	const [cmd, ...args] = Array.isArray(command)
+		? command
+		: command.split(/\s+/);
+	const built = () => fs.existsSync(path.join(cwd, proof));
+	const failed = (detail) => ({
+		ok: false,
+		detail: proof ? `${detail} (setup left no ${proof})` : detail,
+	});
 	try {
 		// Windows resolves npm/npx/etc. via the .cmd shim, which `execFileSync`
 		// cannot spawn directly without a shell (EINVAL) — `shell: true` is the
@@ -2980,14 +3020,17 @@ function runFixtureSetup(setup, cwd, verbose) {
 		if (verbose && output) {
 			console.error(output.toString());
 		}
+		if (proof && !built())
+			return failed(`setup exited 0: ${cmd} ${args.join(" ")}`);
 		return { ok: true };
 	} catch (err) {
 		const stderr = err?.stderr ? err.stderr.toString().slice(0, 500) : "";
 		const timedOut = err?.signal === "SIGTERM" || err?.killed === true;
+		if (proof && !timedOut && built()) return { ok: true };
 		const detail = timedOut
 			? `setup timed out after ${FIXTURE_SETUP_TIMEOUT_MS}ms: ${cmd} ${args.join(" ")}`
 			: `setup failed (${err?.status ?? err?.message ?? err}): ${cmd} ${args.join(" ")}${stderr ? ` — ${stderr}` : ""}`;
-		return { ok: false, detail };
+		return failed(detail);
 	}
 }
 
@@ -4047,6 +4090,11 @@ function nestedFixtureCopy(fx, workspace, name, initRepo = gitExecFileSync) {
 	if (fs.existsSync(liveConfig)) {
 		fs.mkdirSync(path.join(root, ".pi-lens"), { recursive: true });
 		fs.copyFileSync(liveConfig, path.join(root, ".pi-lens", "lsp.json"));
+	}
+	if (fx.setup?.nestedProof) {
+		const proof = fx.setup.nestedProof.replace("{name}", name);
+		const built = runFixtureSetup({ ...fx.setup, proof }, workspace, false);
+		if (!built.ok) throw new Error(built.detail);
 	}
 	if (fx.confirmedCleanProjectBoundary) {
 		try {
@@ -5721,7 +5769,7 @@ export async function runLspBudgets({
 	let warmReadiness;
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
-	const pushCell = (fx, cell, verdict, diags = 0, timing) => {
+	const pushCell = (fx, cell, verdict, diags = 0, timing, evidence = "") => {
 		let judged = verdict;
 		let timed = "";
 		if (timing) {
@@ -5752,7 +5800,7 @@ export async function runLspBudgets({
 				cell === "warm-clean" && warmReadiness
 					? ` warm-up-readiness=${describeReadiness(warmReadiness)}`
 					: ""
-			}`,
+			}${evidence}`,
 			diags,
 		});
 	};
@@ -5785,7 +5833,63 @@ export async function runLspBudgets({
 			}
 			return firstServerInfo();
 		};
+		// #6475: what a red clean row names beside its verdict, all from the
+		// wire: the version last sent for the judged file, and the failed pulls
+		// for it since the judged window opened.
+		let judgedUris = [];
+		const sentVersions = new Map();
+		const pendingPulls = new Map();
+		const pullFailures = [];
+		const openJudgedWindow = () => {
+			pendingPulls.clear();
+			pullFailures.length = 0;
+		};
+		// The client keeps an in-root spelling, or opens through the identity
+		// when the caller's spelling sits outside its root.
+		const documentUris = (file) =>
+			[file, latency?.realpathOrResolve?.(file) ?? file].map(
+				(candidate) =>
+					latency?.pathToUri?.(candidate) ?? pathToFileURL(candidate).href,
+			);
+		const publishedVersions = new Map();
+		const diagnosticKey = (serverId, d) =>
+			JSON.stringify([serverId, d.range?.start?.line, d.message]);
+		const leftoverEvidence = (verdict, touched, diags) =>
+			VERDICTS_NAMING_LEFTOVER.has(verdict.verdict)
+				? ` | ${describeLeftover({
+						touched,
+						diags,
+						judged: [...sentVersions],
+						versionOf: (d) =>
+							publishedVersions.get(diagnosticKey(d.serverId, d)),
+						pullFailures,
+					})}`
+				: "";
 		onWireServerInfo = (client, record) => {
+			const message = record?.message;
+			const doc = message?.params?.textDocument;
+			const key = JSON.stringify([client.serverId, client.root, message?.id]);
+			if (record?.type?.startsWith("send-") && judgedUris.includes(doc?.uri)) {
+				if (typeof doc.version === "number")
+					sentVersions.set(client.serverId, doc.version);
+				if (message.method === "textDocument/diagnostic")
+					pendingPulls.set(key, message.method);
+			}
+			if (record?.type === "receive-response" && pendingPulls.has(key)) {
+				if (message.error)
+					pullFailures.push({
+						server: client.serverId,
+						method: pendingPulls.get(key),
+						...message.error,
+					});
+				pendingPulls.delete(key);
+			}
+			if (message?.method === "textDocument/publishDiagnostics") {
+				const { uri, version, diagnostics } = message.params ?? {};
+				if (judgedUris.includes(uri))
+					for (const d of diagnostics ?? [])
+						publishedVersions.set(diagnosticKey(client.serverId, d), version);
+			}
 			const info = record?.message?.result?.serverInfo;
 			if (record?.type !== "receive-response" || !info) return;
 			serverInfos.set(JSON.stringify([client.serverId, client.root]), {
@@ -5834,6 +5938,7 @@ export async function runLspBudgets({
 				tmpPrefix: "pi-lens-smoke-budgets-",
 				resolvedTools: undefined,
 			}));
+			judgedUris = documentUris(absFile);
 			// Measurement only: sources distinguish sequential touches even when
 			// another writer appends a late row inside this touch's sink window.
 			let touchNumber = 0;
@@ -5881,13 +5986,7 @@ export async function runLspBudgets({
 				};
 				const wireSends = [];
 				let wireTruncated = false;
-				const documentPath = latency?.realpathOrResolve?.(file) ?? file;
-				// The client keeps an in-root spelling, or opens through the identity
-				// when the caller's spelling sits outside its root.
-				const fileUris = [file, documentPath].map(
-					(candidate) =>
-						latency?.pathToUri?.(candidate) ?? pathToFileURL(candidate).href,
-				);
+				const fileUris = documentUris(file);
 				let collectionFailed = false;
 				try {
 					await latency?.flushLatencyLog();
@@ -6168,6 +6267,8 @@ export async function runLspBudgets({
 				let landedClean = false;
 				let landingWallMs = 0;
 				let landingAttempts = 0;
+				let lastLanding;
+				openJudgedWindow();
 				// The ceiling is the landing poll's only bound (run 49412838944:
 				// rust stopped after 3 touches over 3595 ms against a printed
 				// 20000 ms ceiling — the warm-up attempt cap was binding, so the
@@ -6186,6 +6287,7 @@ export async function runLspBudgets({
 						warmOptions,
 						lsp,
 					);
+					lastLanding = { touched: landed, diags: landedDiags };
 					if (
 						landed?.confirmation === "confirmed" &&
 						landedDiags !== undefined &&
@@ -6200,14 +6302,19 @@ export async function runLspBudgets({
 					if (landingWallMs >= landingCeilingMs) break;
 				}
 				if (!landedClean) {
+					const verdict = classifyLandingUnconfirmed({
+						elapsedMs: landingWallMs,
+						ceilingMs: landingCeilingMs,
+						attempts: landingAttempts,
+					});
+					const { touched, diags } = lastLanding;
 					pushCell(
 						fx,
 						"warm-clean",
-						classifyLandingUnconfirmed({
-							elapsedMs: landingWallMs,
-							ceilingMs: landingCeilingMs,
-							attempts: landingAttempts,
-						}),
+						verdict,
+						diags?.length ?? 0,
+						undefined,
+						leftoverEvidence(verdict, touched, diags),
 					);
 				} else {
 					await countedSleep(AUX_RETRY_SETTLE_MS);
@@ -6222,6 +6329,7 @@ export async function runLspBudgets({
 					// a free settle per iteration. The verdict elapsed stays
 					// cumulative touch time.
 					tracedCell = "warm-clean";
+					openJudgedWindow();
 					let judged = await measure(() =>
 						touch(absFile, editing(absFile, `${fx.kit.cleanText}\n`)),
 					);
@@ -6258,18 +6366,20 @@ export async function runLspBudgets({
 						touched = judged.value;
 						diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
 					}
+					const verdict = classifyWarmClean({
+						elapsedMs: timing.sum.primaryMs,
+						budgetMs: spec.primaryMs,
+						confirmed: touched?.confirmation === "confirmed",
+						diagCount: diags?.length ?? 0,
+					});
 					tracedCell = null;
 					pushCell(
 						fx,
 						"warm-clean",
-						classifyWarmClean({
-							elapsedMs: timing.sum.primaryMs,
-							budgetMs: spec.primaryMs,
-							confirmed: touched?.confirmation === "confirmed",
-							diagCount: diags?.length ?? 0,
-						}),
+						verdict,
 						diags?.length ?? 0,
 						timing.sum,
+						leftoverEvidence(verdict, touched, diags),
 					);
 				}
 			}
@@ -6707,7 +6817,8 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 			}
 			if (fx.setup) {
 				if (verbose) {
-					const desc = Array.isArray(fx.setup) ? fx.setup.join(" ") : fx.setup;
+					const command = fx.setup.command ?? fx.setup;
+					const desc = Array.isArray(command) ? command.join(" ") : command;
 					console.error(`[${fx.lang}] setup: ${desc}`);
 				}
 				const setupResult = runFixtureSetup(fx.setup, workspace, verbose);

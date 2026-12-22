@@ -58,6 +58,7 @@ import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
 	canRearmPendingAuxiliary,
 	clearPendingAuxiliaryPairIfSame,
+	drainPendingAuxiliaryCoverage,
 	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
@@ -72,6 +73,7 @@ import {
 // #6206: read through the namespace so this file still loads on a tree
 // without the settle peek, where the Y_ cells then fail on their assertions.
 import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
+import { consumeAgentNudge } from "../../../clients/agent-nudge.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
@@ -879,7 +881,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			"pi-lens-late-primary-reconcile-",
 		);
 		try {
-			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 500);
+			// Past the window in which rust's own check may still begin: before it,
+			// the answer is a part and retires nothing (#6471).
+			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 2000);
 			readCachedDiagnosticsForServers.mockImplementation(
 				async () =>
 					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
@@ -2138,12 +2142,11 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		}
 	});
 
-	// Recurrence (#6206): the delivered pair is kept only while it guards a
-	// blocker, and only within the waiting pair's budget. A warning-only
-	// answer has nothing for a later publish to release; a kept pair that
-	// outlives its re-arm ceiling drops and leaves the row latched until the
-	// next edit (fail closed, never a false clean).
-	it("a delivered late primary pair is kept only for a blocker, within its re-arm budget (#6206 Y_ bound)", async () => {
+	// Recurrence (#6206): the delivered pair is kept only within the waiting
+	// pair's budget. A warning-only answer keeps it too: the check may publish
+	// the rest later (#6471). A kept pair that outlives its re-arm ceiling stays
+	// while its server's blocker is recorded, so that answer can still release it.
+	it("a delivered late primary pair is kept within its re-arm budget (#6206 Y_ bound)", async () => {
 		const { env, runtime, cacheManager, file } = setupGateEnv(
 			"pi-lens-late-primary-delivered-bound-",
 		);
@@ -2162,7 +2165,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				getFlag: (name: string) => name === "lens-guard",
 			});
 			await handleTurnEnd(deps);
-			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
 
 			// A blocker with a warning beside it: the advisory part carries the
 			// warning, and the pair is kept once that part is delivered.
@@ -2190,7 +2193,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				runtime.beginTurn();
 				await handleTurnEnd(deps);
 			}
-			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
 			expect(
 				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
 			).toBe(1);
@@ -2329,5 +2332,506 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		} finally {
 			env.cleanup();
 		}
+	});
+
+	/**
+	 * #6471 (PR #6489 F6): a partial answer retires no blocker, so the pair is
+	 * the only thing that can release it later. Recurrence: the pair left at
+	 * its re-arm bound while its server's error stayed recorded, and a fixed
+	 * error blocked the commit after the check ended.
+	 */
+	describe("a primary pair past its bound keeps a recorded blocker's release (#6471)", () => {
+		const SESSION = "session-a";
+		type Read =
+			| { diags: unknown[]; publishedAt?: number; progressActive?: boolean }
+			| "gone"
+			| "fail";
+
+		async function held(prefix: string) {
+			const gate = setupGateEnv(prefix);
+			const { env, runtime, cacheManager, file } = gate;
+			runtime.setTelemetryIdentity({ sessionId: SESSION });
+			runtime.beginTurn();
+			let read: Read = { diags: lateError(), publishedAt: Date.now() - 1000 };
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				if (read === "fail") throw new Error("pipe closed");
+				return read === "gone" ? new Map() : new Map([["rust", read]]);
+			});
+			const messages: string[] = [];
+			const turnEnd = async () => {
+				runtime.beginTurn();
+				cacheManager.addModifiedRange(
+					file,
+					{ start: 1, end: 1 },
+					false,
+					env.tmpDir,
+					SESSION,
+				);
+				await handleTurnEnd(
+					turnDeps(env, runtime, cacheManager, {
+						sessionId: SESSION,
+						getFlag: (name: string) => name === "lens-guard",
+					}),
+				);
+				messages.push(
+					cacheManager.readCache<{ content: string }>(
+						"turn-end-findings",
+						env.tmpDir,
+					)?.data?.content ?? "",
+				);
+			};
+			const pastBound = async () => {
+				for (let turn = 0; turn <= MAX_LATE_AUX_REARMS; turn += 1)
+					await turnEnd();
+			};
+			const commitBlocked = async () =>
+				(
+					(await runHandlerExpectingNoThrow(() =>
+						handleToolCall({
+							event: {
+								toolName: "bash",
+								input: { command: "git commit -m probe" },
+							},
+							ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
+							lensEnabled: true,
+							getFlag: (name: string) => name === "lens-guard",
+							dbg: () => {},
+							runtime,
+							cacheManager,
+							sessionId: SESSION,
+							ensureLSPConfigInitialized: async () => {},
+							updateLspStatus: () => {},
+						} as any),
+					)) as any
+				)?.block === true;
+			const answer = (next: Read) => {
+				read = next;
+			};
+			const checking = (diags: unknown[] = lateWarning()) =>
+				answer({ diags, publishedAt: Date.now(), progressActive: true });
+			const pairs = () => pairStore.peekLatePrimaryPairsToSettle();
+			const blockers = () =>
+				runtime.blockers.getInlineBlockerDiagnostics(file)?.length ?? 0;
+			/** A marked pair whose error is recorded as this session's blocker. */
+			const recordError = async () => {
+				markOwnPair(env, cacheManager, file);
+				expect(await commitBlocked()).toBe(true);
+				expect(blockers()).toBe(1);
+			};
+			return {
+				...gate,
+				answer,
+				checking,
+				turnEnd,
+				pastBound,
+				commitBlocked,
+				pairs,
+				blockers,
+				recordError,
+				messages,
+			};
+		}
+
+		/** The gap records and the queued missing-answer line. */
+		const missingAnswer = (runtime: any) => [
+			getDegradationSummary().find(
+				(group) => group.kind === "lsp-scanner-coverage-gap",
+			)?.count ?? 0,
+			consumeAgentNudge(undefined, runtime.sessionScope)?.messages[0]?.content,
+		];
+
+		// Recurrence (CodeRabbit, runtime-turn.ts): only the ceiling recorded a
+		// gap, so a primary that left by its TTL with no answer left no record.
+		it.each([
+			["with no answer records the gap and queues the line", false],
+			["after a told finding records none", true],
+		])("a primary pair that leaves by the TTL %s", async (_name, tells) => {
+			const t = await held("pi-lens-f6-ttl-gap-");
+			resetDegradationLedger();
+			try {
+				vi.stubEnv("PI_LENS_LATE_AUX_REARM_TTL_MS", "1000");
+				markOwnPair(t.env, t.cacheManager, t.file);
+				if (tells) t.checking();
+				else t.answer({ diags: [], publishedAt: 0 });
+				await t.turnEnd();
+				expect(t.pairs()).toHaveLength(0);
+				const [gaps, line] = missingAnswer(t.runtime);
+				expect(gaps).toBe(tells ? 0 : 1);
+				if (tells) expect(line).toBeUndefined();
+				else expect(line).toContain("No current answer from rust");
+			} finally {
+				vi.unstubAllEnvs();
+				resetDegradationLedger();
+				t.env.cleanup();
+			}
+		});
+
+		it("an auxiliary pair that leaves by the TTL records no gap", async () => {
+			const t = await held("pi-lens-f6-ttl-aux-");
+			resetDegradationLedger();
+			try {
+				vi.stubEnv("PI_LENS_LATE_AUX_REARM_TTL_MS", "1000");
+				markOwnPair(t.env, t.cacheManager, t.file);
+				clearPendingAuxiliaryPairIfSame(t.pairs()[0]!);
+				markPendingAuxiliaryCoverage(t.file, ["rust"], Date.now() - 5000);
+				t.answer({ diags: [] });
+				await t.turnEnd();
+				expect(pairStore.hasPendingAuxiliaryCoverage(t.file, "rust")).toBe(
+					false,
+				);
+				expect(missingAnswer(t.runtime)).toEqual([0, undefined]);
+			} finally {
+				vi.unstubAllEnvs();
+				resetDegradationLedger();
+				t.env.cleanup();
+			}
+		});
+
+		const told = (messages: string[]) =>
+			messages.filter((m) => m.includes("unused variable")).length;
+
+		it("releases the commit gate once a check that outlasted the bound ends", async () => {
+			const t = await held("pi-lens-f6-release-");
+			try {
+				await t.recordError();
+				t.checking();
+				await t.pastBound();
+				const warning = {
+					diags: lateWarning(),
+					publishedAt: Date.now(),
+				};
+				t.answer(warning);
+				await t.turnEnd();
+				expect(await t.commitBlocked()).toBe(false);
+			} finally {
+				t.env.cleanup();
+			}
+		});
+
+		it.each(["the re-arm count", "the TTL"])(
+			"past %s with a recorded blocker, a partial read tells once, keeps the pair and retires nothing",
+			async (bound) => {
+				const t = await held("pi-lens-f6-partial-");
+				try {
+					await t.recordError();
+					if (bound === "the TTL")
+						vi.stubEnv("PI_LENS_LATE_AUX_REARM_TTL_MS", "0");
+					t.checking();
+					await t.pastBound();
+					expect(t.pairs()).toHaveLength(1);
+					expect(t.blockers()).toBe(1);
+					expect(told(t.messages)).toBe(1);
+					expect(await t.commitBlocked()).toBe(true);
+				} finally {
+					vi.unstubAllEnvs();
+					t.env.cleanup();
+				}
+			},
+		);
+
+		it("past the bound with no recorded blocker, a partial read tells and the pair leaves", async () => {
+			const t = await held("pi-lens-f6-unblocked-");
+			try {
+				markOwnPair(t.env, t.cacheManager, t.file);
+				t.checking();
+				await t.pastBound();
+				expect(t.pairs()).toHaveLength(0);
+				expect(told(t.messages)).toBe(1);
+			} finally {
+				t.env.cleanup();
+			}
+		});
+
+		it("a complete read without the error retires the blocker", async () => {
+			const t = await held("pi-lens-f6-fixed-");
+			try {
+				await t.recordError();
+				t.checking();
+				await t.pastBound();
+				t.answer({ diags: [], publishedAt: Date.now() });
+				await t.turnEnd();
+				expect(t.blockers()).toBe(0);
+				expect(await t.commitBlocked()).toBe(false);
+			} finally {
+				t.env.cleanup();
+			}
+		});
+
+		it("a complete read with the error still there keeps the blocker and the pair", async () => {
+			const t = await held("pi-lens-f6-still-");
+			try {
+				await t.recordError();
+				t.checking();
+				await t.pastBound();
+				t.answer({ diags: lateError(), publishedAt: Date.now() });
+				await t.turnEnd();
+				await t.turnEnd();
+				expect(t.blockers()).toBe(1);
+				expect(t.pairs()).toHaveLength(1);
+			} finally {
+				t.env.cleanup();
+			}
+		});
+
+		it.each([
+			["nothing newer", { diags: [], publishedAt: 0 } as const],
+			["a failed probe", "fail" as const],
+		])(
+			"past the bound, %s keeps the pair, retires nothing and reports no missing answer",
+			async (_name, read) => {
+				const t = await held("pi-lens-f6-nothing-");
+				_setRecentPhasesForTest([]);
+				resetDegradationLedger();
+				try {
+					await t.recordError();
+					t.answer(read as Read);
+					await t.pastBound();
+					expect(t.pairs()).toHaveLength(1);
+					expect(t.blockers()).toBe(1);
+					const row = phaseRow("late_auxiliary_findings");
+					expect(row?.expired).toBe(0);
+					expect(row?.ceilingExhausted).toBe(0);
+					expect(missingAnswer(t.runtime)).toEqual([0, undefined]);
+				} finally {
+					t.env.cleanup();
+				}
+			},
+		);
+
+		it("a gone client drops the held pair", async () => {
+			const t = await held("pi-lens-f6-gone-");
+			try {
+				await t.recordError();
+				t.checking();
+				await t.pastBound();
+				t.answer("gone");
+				await t.turnEnd();
+				expect(t.pairs()).toHaveLength(0);
+			} finally {
+				t.env.cleanup();
+			}
+		});
+
+		it("another server's blocker on the file does not hold the pair", async () => {
+			const t = await held("pi-lens-f6-other-server-");
+			try {
+				recordLatePrimaryBlockers(
+					t.runtime,
+					t.file,
+					"other-server",
+					convertLspDiagnostics(lateError() as any, t.file),
+					Date.now(),
+					Buffer.from(DIRTY),
+					SESSION,
+				);
+				markOwnPair(t.env, t.cacheManager, t.file);
+				t.checking();
+				await t.pastBound();
+				expect(t.blockers()).toBe(1);
+				expect(t.pairs()).toHaveLength(0);
+			} finally {
+				t.env.cleanup();
+			}
+		});
+
+		it("another session's blocker does not hold the pair", async () => {
+			const t = await held("pi-lens-f6-other-session-");
+			try {
+				recordLatePrimaryBlockers(
+					t.runtime,
+					t.file,
+					"rust",
+					convertLspDiagnostics(lateError() as any, t.file),
+					Date.now(),
+					Buffer.from(DIRTY),
+					"session-b",
+				);
+				markOwnPair(t.env, t.cacheManager, t.file);
+				t.checking();
+				await t.pastBound();
+				expect(t.blockers()).toBe(1);
+				expect(t.pairs()).toHaveLength(0);
+			} finally {
+				t.env.cleanup();
+			}
+		});
+
+		// Recurrence: a held pair charged like a waiting one reopens its TTL
+		// window, so the next partial read is no longer the last one and its new
+		// finding is not told.
+		it("a held pair past its TTL tells the next new finding of a partial read", async () => {
+			const t = await held("pi-lens-f6-ttl-window-");
+			try {
+				await t.recordError();
+				vi.stubEnv("PI_LENS_LATE_AUX_REARM_TTL_MS", "1000");
+				t.checking();
+				await t.turnEnd();
+				t.checking(
+					lateWarning().map((d) => ({ ...d, message: "second finding" })),
+				);
+				await t.turnEnd();
+				expect(t.messages.at(-1)).toContain("second finding");
+			} finally {
+				vi.unstubAllEnvs();
+				t.env.cleanup();
+			}
+		});
+
+		it("a blocker on another file does not hold the pair", async () => {
+			const t = await held("pi-lens-f6-other-file-");
+			try {
+				fs.writeFileSync(path.join(t.env.tmpDir, "other.rs"), DIRTY);
+				recordLatePrimaryBlockers(
+					t.runtime,
+					path.join(t.env.tmpDir, "other.rs"),
+					"rust",
+					convertLspDiagnostics(
+						lateError() as any,
+						path.join(t.env.tmpDir, "other.rs"),
+					),
+					Date.now(),
+					Buffer.from(DIRTY),
+					SESSION,
+				);
+				markOwnPair(t.env, t.cacheManager, t.file);
+				t.checking();
+				await t.pastBound();
+				expect(t.pairs()).toHaveLength(0);
+			} finally {
+				t.env.cleanup();
+			}
+		});
+
+		// An answer with nothing on a line names no finding: partial, it
+		// concludes nothing and the pair is kept; complete, the pair leaves.
+		it.each([
+			["partial", true, 1],
+			["complete", false, 0],
+		])(
+			"a %s answer with no finding on a line, past the bound, leaves %s pairs",
+			async (_name, progressActive, left) => {
+				const t = await held("pi-lens-f6-lineless-");
+				try {
+					await t.recordError();
+					t.answer({ diags: [], publishedAt: 0 });
+					await t.pastBound();
+					t.answer({
+						diags: [{ severity: 2, message: "no line" }],
+						publishedAt: Date.now(),
+						progressActive,
+					});
+					await t.turnEnd();
+					expect(t.blockers()).toBe(1);
+					expect(t.pairs()).toHaveLength(left as number);
+				} finally {
+					t.env.cleanup();
+				}
+			},
+		);
+
+		it("a blocker recorded while the drain's probe runs holds the pair", async () => {
+			const t = await held("pi-lens-f6-during-probe-");
+			try {
+				markOwnPair(t.env, t.cacheManager, t.file);
+				t.answer({ diags: [], publishedAt: 0 });
+				for (let turn = 0; turn < MAX_LATE_AUX_REARMS; turn += 1)
+					await t.turnEnd();
+				// The turn end's absorb reads first; the drain's own read is the second.
+				let reads = 0;
+				readCachedDiagnosticsForServers.mockImplementation(async () => {
+					reads += 1;
+					if (reads === 2)
+						recordLatePrimaryBlockers(
+							t.runtime,
+							t.file,
+							"rust",
+							convertLspDiagnostics(lateError() as any, t.file),
+							Date.now(),
+							Buffer.from(DIRTY),
+							SESSION,
+						);
+					return new Map([["rust", { diags: [], publishedAt: 0 }]]);
+				});
+				await t.turnEnd();
+				await t.turnEnd();
+				expect(t.blockers()).toBe(1);
+				expect(t.pairs()).toHaveLength(1);
+			} finally {
+				t.env.cleanup();
+			}
+		});
+
+		it("an auxiliary pair still leaves at its bound beside a recorded blocker", async () => {
+			const t = await held("pi-lens-f6-aux-");
+			try {
+				await t.recordError();
+				clearPendingAuxiliaryPairIfSame(t.pairs()[0]!);
+				markPendingAuxiliaryCoverage(
+					t.file,
+					["rust"],
+					Date.now() - 5000,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					SESSION,
+				);
+				t.answer({ diags: [], publishedAt: 0 });
+				await t.pastBound();
+				expect(t.blockers()).toBe(1);
+				expect(
+					pairStore.hasPendingAuxiliaryCoverage(t.file, "rust", SESSION),
+				).toBe(false);
+			} finally {
+				t.env.cleanup();
+			}
+		});
+
+		it("a held pair's part that the turn-end cap cuts is kept and told later", async () => {
+			const t = await held("pi-lens-f6-cut-");
+			try {
+				await t.recordError();
+				t.answer({ diags: [], publishedAt: 0 });
+				await t.pastBound();
+				const filler = path.join(t.env.tmpDir, "filler.rs");
+				fs.writeFileSync(filler, DIRTY);
+				const past = new Date(Date.now() - 10_000);
+				fs.utimesSync(filler, past, past);
+				const long = lateWarning().map((d) => ({
+					...d,
+					message: "y".repeat(20_000),
+				}));
+				// The drain reads in store order, so the long part comes first.
+				const [kept] = drainPendingAuxiliaryCoverage();
+				markPendingAuxiliaryCoverage(filler, ["scan"], Date.now() - 5000);
+				pairStore.settleDrainedPendingPair(kept!, {
+					drainSessionId: SESSION,
+					holdsRecordedBlocker: () => true,
+				});
+				const warning = {
+					diags: lateWarning(),
+					publishedAt: Date.now(),
+					progressActive: true,
+				};
+				readCachedDiagnosticsForServers.mockImplementation(
+					async (filePath: string) =>
+						new Map<string, unknown>(
+							filePath === filler
+								? [["scan", { diags: long, publishedAt: Date.now() }]]
+								: [["rust", warning]],
+						),
+				);
+				await t.turnEnd();
+				expect(told(t.messages.slice(-1))).toBe(0);
+				expect(t.pairs()).toHaveLength(1);
+				// The filler's own cut part is held too; drop it so ours fits.
+				pairStore.clearPendingAuxiliaryCoverage(filler, "scan");
+				await t.turnEnd();
+				expect(told(t.messages.slice(-1))).toBe(1);
+				expect(t.pairs()).toHaveLength(1);
+			} finally {
+				t.env.cleanup();
+			}
+		});
 	});
 });

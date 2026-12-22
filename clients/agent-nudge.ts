@@ -58,6 +58,7 @@ import {
 	defineSessionStore,
 	type LineageHandle,
 	type SessionScope,
+	scopeCell,
 } from "./session-scope.js";
 
 const BUS_FILES_TOUCHED_EVENT = "pilens:files:touched";
@@ -139,6 +140,8 @@ interface QueuedAdvisory {
 	/** The scope that queued it; current while that scope is live. */
 	readonly scope: LineageHandle;
 	readonly text: string;
+	/** A missing-answer line's servers, told once it is drained (#6471). */
+	readonly servers?: readonly string[];
 }
 
 const _advisories: QueuedAdvisory[] = [];
@@ -174,13 +177,88 @@ function pruneRetiredAdvisories(): void {
  * kill switch: it reports that an edit of the agent's may be gone, which is a
  * correctness signal, not a formatting nudge.
  */
-export function queueAgentAdvisory(text: string, scope: LineageHandle): void {
+export function queueAgentAdvisory(
+	text: string,
+	scope: LineageHandle,
+	servers?: readonly string[],
+): void {
 	pruneRetiredAdvisories();
 	if (_advisories.length >= MAX_QUEUED_ADVISORIES) {
 		countDroppedAdvisory("cap", scope.scopeId);
 		return;
 	}
-	_advisories.push({ scope, text });
+	_advisories.push({ scope, text, ...(servers && { servers }) });
+}
+
+const TOLD_CELL = "late-answer-missing-told";
+
+const toldServers = (scope: SessionScope): Set<string> =>
+	scopeCell(scope, TOLD_CELL, () => new Set<string>()) as Set<string>;
+
+/** The delivered ids only: a line still queued or lost leaves them untold. */
+defineSessionStore<string[]>({
+	name: TOLD_CELL,
+	policy: {
+		startup: "adopt",
+		new: "none",
+		resume: "adopt",
+		fork: "none",
+		reload: "adopt",
+	},
+	snapshot: (scope) => [...toldServers(scope)],
+	restore: (scope, payload, ctx) => {
+		// A parent's sidecar is another conversation's.
+		if (ctx.source === "parent-sidecar" || !Array.isArray(payload))
+			return { itemsIn: 0, itemsKept: 0 };
+		const told = toldServers(scope);
+		const before = told.size;
+		for (const serverId of payload)
+			if (typeof serverId === "string") told.add(serverId);
+		return { itemsIn: payload.length, itemsKept: told.size - before };
+	},
+	reason:
+		"the servers whose missing answer the agent was already told about, so each is named once",
+});
+
+/**
+ * Take the scope's queued line, if any, and return the untold servers it and
+ * `serverIds` name, with their one line.
+ */
+function takeMissingAnswers(
+	scope: SessionScope,
+	serverIds: readonly string[],
+): { line: string; servers: string[] } | undefined {
+	const at = _advisories.findIndex(
+		(entry) => entry.servers && entry.scope.scopeId === scope.scopeId,
+	);
+	const queued = at === -1 ? [] : (_advisories.splice(at, 1)[0]?.servers ?? []);
+	const told = toldServers(scope);
+	const servers = [...new Set([...queued, ...serverIds])].filter(
+		(id) => !told.has(id),
+	);
+	if (servers.length === 0) return undefined;
+	const line = `No current answer from ${servers.join(", ")}: diagnostics coverage of the latest edits is incomplete, not clean.`;
+	return { line, servers };
+}
+
+/** The line for a delivery the caller makes now, so its servers count as told. */
+export function claimMissingAnswerLine(
+	scope: SessionScope,
+	serverIds: readonly string[],
+): string | undefined {
+	const missing = takeMissingAnswers(scope, serverIds);
+	for (const id of missing?.servers ?? []) toldServers(scope).add(id);
+	return missing?.line;
+}
+
+/** Carry the line on the next message the session gets; never a turn of its own. */
+export function queueMissingAnswerLine(
+	scope: SessionScope,
+	serverIds: readonly string[],
+): void {
+	const missing = takeMissingAnswers(scope, serverIds);
+	if (missing)
+		queueAgentAdvisory(missing.line, scope.capture(), missing.servers);
 }
 
 /**
@@ -214,7 +292,9 @@ export function buildWithheldAdvisory(
  * continues the conversation under a new scope, so they move to it; every
  * other start leaves them to the session that queued them (#3748).
  */
-export const agentAdvisoryStore = defineSessionStore<string[]>({
+type CarriedAdvisory = string | { text: string; servers: readonly string[] };
+
+export const agentAdvisoryStore = defineSessionStore<CarriedAdvisory[]>({
 	name: "agent-advisories",
 	policy: {
 		startup: "none",
@@ -224,10 +304,11 @@ export const agentAdvisoryStore = defineSessionStore<string[]>({
 		reload: "adopt",
 	},
 	snapshot: (scope) => {
-		const texts: string[] = [];
-		for (const entry of _advisories)
-			if (entry.scope.scopeId === scope.scopeId) texts.push(entry.text);
-		return texts;
+		const carried: CarriedAdvisory[] = [];
+		for (const { scope: owner, text, servers } of _advisories)
+			if (owner.scopeId === scope.scopeId)
+				carried.push(servers ? { text, servers } : text);
+		return carried;
 	},
 	restore: (scope, payload, ctx) => {
 		// Only the slot is the queue as the predecessor's shutdown left it; a
@@ -242,15 +323,22 @@ export const agentAdvisoryStore = defineSessionStore<string[]>({
 			return count;
 		};
 		const before = ownCount();
-		for (const text of payload) {
+		for (const item of payload) {
+			const text = typeof item === "string" ? item : item?.text;
 			if (typeof text !== "string") continue;
+			const servers = Array.isArray(item?.servers) ? item.servers : undefined;
 			// Re-tag the predecessor's entry, so the prune does not count a
 			// carried advisory as dropped.
 			const at = _advisories.findIndex(
 				(entry) => !entry.scope.isCurrent() && entry.text === text,
 			);
-			if (at === -1) queueAgentAdvisory(text, handle);
-			else _advisories[at] = { scope: handle, text };
+			if (at === -1) queueAgentAdvisory(text, handle, servers);
+			else
+				_advisories[at] = {
+					scope: handle,
+					text,
+					...(servers && { servers }),
+				};
 		}
 		return { itemsIn: payload.length, itemsKept: ownCount() - before };
 	},
@@ -511,6 +599,10 @@ export function consumeAgentNudge(
 		(scope && entry.scope.scopeId === scope.scopeId ? own : others).push(entry);
 	}
 	_advisories.splice(0, _advisories.length, ...others);
+	// Handed to the agent here: only now are a line's servers told.
+	if (scope)
+		for (const entry of own)
+			for (const id of entry.servers ?? []) toldServers(scope).add(id);
 	const advisories = own.map((entry) => ({
 		role: "user" as const,
 		content: `[pi-lens automated context — not a user request] ${entry.text}`,

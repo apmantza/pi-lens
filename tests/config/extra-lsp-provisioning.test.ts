@@ -17,18 +17,25 @@ import yaml from "../../clients/deps/js-yaml.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const WORKFLOW = resolve(ROOT, ".github/workflows/tool-smoke.yml");
-const LINK_NAMES = [
+const OCAML_LINKS = [
 	"dune",
+	"ocamlc",
+	"ocamldep",
+	"ocamllsp",
+	"ocamlopt",
+] as const;
+const LINK_NAMES = [
+	...OCAML_LINKS,
 	"elixir-ls",
 	"lake",
 	"lean",
-	"ocamllsp",
 	"shuck",
-] as const;
+].sort();
+const OCAML_BIN = join("ocaml-5.2.1", "_opam", "bin");
 const PAYLOAD_DIRS = [
 	"elixir-ls-v0.31.1",
 	"lean-4.37.1-linux",
-	"ocamllsp-1.21.0",
+	"ocaml-5.2.1",
 	"shuck-v0.2.13",
 ] as const;
 
@@ -223,6 +230,34 @@ function runProvision(
 	}
 }
 
+/**
+ * The cached local switch. The dune stub does what real dune does for the
+ * publish probe: it takes `ocamlc` from PATH and writes its version.
+ */
+function seedOcamlSwitch(context: RunContext): void {
+	const stubs: Record<(typeof OCAML_LINKS)[number], string> = {
+		ocamllsp: "echo 'ocaml-lsp-server 1.21.0'",
+		dune: [
+			'if [ "$1" = build ]; then',
+			'  mkdir -p "$3/_build/default"',
+			'  v="$(ocamlc -version)" || exit 1',
+			'  printf %s "$v" > "$3/_build/default/v"',
+			"  exit 0",
+			"fi",
+			"echo 'dune 3.25.0'",
+		].join("\n"),
+		ocamlc: "echo 5.2.1",
+		ocamlopt: "exit 0",
+		ocamldep: "exit 0",
+	};
+	for (const name of OCAML_LINKS) {
+		context.makeExecutable(
+			join(context.extra, OCAML_BIN, name),
+			`#!/bin/sh\n${stubs[name]}\n`,
+		);
+	}
+}
+
 function seedServers(context: RunContext): void {
 	const elixirDir = join(context.extra, "elixir-ls-v0.31.1");
 	context.makeExecutable(
@@ -238,14 +273,7 @@ function seedServers(context: RunContext): void {
 		join(context.extra, "lean-4.37.1-linux", "bin", "lean"),
 		"#!/bin/sh\nexit 0\n",
 	);
-	context.makeExecutable(
-		join(context.extra, "ocamllsp-1.21.0", "ocamllsp"),
-		"#!/bin/sh\necho 'ocaml-lsp-server 1.21.0'\nexit 0\n",
-	);
-	context.makeExecutable(
-		join(context.extra, "ocamllsp-1.21.0", "dune"),
-		"#!/bin/sh\necho 'dune 3.25.0'\nexit 0\n",
-	);
+	seedOcamlSwitch(context);
 	context.makeExecutable(
 		join(context.extra, "shuck-v0.2.13", "shuck"),
 		"#!/bin/sh\necho 'shuck 0.2.13'\nexit 0\n",
@@ -305,7 +333,7 @@ const SERVERS = [
 		key: "elixir",
 		warning: "elixir-ls",
 		bins: ["elixir-ls"],
-		remaining: ["dune", "lake", "lean", "ocamllsp", "shuck"],
+		remaining: [...OCAML_LINKS, "lake", "lean", "shuck"],
 		lnTarget: "elixir-ls",
 		failVersion: undefined,
 		options: { elixir: "exit7" } as StubOptions,
@@ -317,7 +345,7 @@ const SERVERS = [
 		key: "lean",
 		warning: "Lean",
 		bins: ["lake", "lean"],
-		remaining: ["dune", "elixir-ls", "ocamllsp", "shuck"],
+		remaining: [...OCAML_LINKS, "elixir-ls", "shuck"],
 		lnTarget: "lake",
 		failVersion: join("lean-4.37.1-linux", "bin", "lake") as string | undefined,
 		options: {} as StubOptions,
@@ -328,20 +356,20 @@ const SERVERS = [
 	{
 		key: "ocamllsp",
 		warning: "ocaml-lsp-server",
-		bins: ["dune", "ocamllsp"],
+		bins: OCAML_LINKS,
 		remaining: ["elixir-ls", "lake", "lean", "shuck"],
 		lnTarget: "ocamllsp",
-		failVersion: join("ocamllsp-1.21.0", "ocamllsp") as string | undefined,
+		failVersion: join(OCAML_BIN, "ocamllsp") as string | undefined,
 		options: {} as StubOptions,
 		failureOptions: { sudo: "fail" } as StubOptions,
-		payload: "ocamllsp-1.21.0",
+		payload: "ocaml-5.2.1",
 		installBudget: "14m",
 	},
 	{
 		key: "shuck",
 		warning: "shuck",
 		bins: ["shuck"],
-		remaining: ["dune", "elixir-ls", "lake", "lean", "ocamllsp"],
+		remaining: [...OCAML_LINKS, "elixir-ls", "lake", "lean"],
 		lnTarget: "shuck",
 		failVersion: join("shuck-v0.2.13", "shuck") as string | undefined,
 		options: {} as StubOptions,
@@ -426,11 +454,9 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 	it("provisions dune beside ocamllsp and gates the ocaml row on dune on PATH (#6247 S7)", () => {
 		const run = String(extraStep().run);
 		expect(run).toContain("dune.3.25.0");
-		expect(run).toContain('cp "$(opam var bin)/dune" "$1/dune"');
-		expect(run).toContain('"$1/dune" --version');
-		expect(run).toContain('ln -sf "$1/dune" "$2/dune"');
+		expect(run).toContain('"$sw/dune" --version');
 		expect(run).toMatch(
-			/provision_server "ocaml-lsp-server 1\.21\.0" 14m \\\n\s+"\$extra\/ocamllsp-1\.21\.0\/dune" \\\n\s+"\$extra\/ocamllsp-1\.21\.0" ocamllsp dune ---/,
+			/provision_server "ocaml-lsp-server 1\.21\.0" 14m \\\n\s+"\$extra\/ocaml-5\.2\.1\/_opam\/bin\/dune" \\\n\s+"\$extra\/ocaml-5\.2\.1" ocamllsp dune ocamlc ocamlopt ocamldep ---/,
 		);
 		const precondition = namedStep("Verify ocaml-lsp dune on PATH");
 		const script = String(precondition.run);
@@ -456,10 +482,10 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 		expect(run).toContain("--strip-components=1");
 		expect(run).toContain('"$1/shuck" --version');
 		expect(run).toContain('"$1/bin/lake" --version');
-		expect(run).toContain('"$1/ocamllsp" --version');
+		expect(run).toContain('"$sw/ocamllsp" --version');
 		expect(run).toContain("elixir --version");
 		expect(run).toContain("quiet_install.exs");
-		expect(run).toContain('bash -e -s -- "$extra/ocamllsp-1.21.0"');
+		expect(run).toContain('bash -e -s -- "$extra/ocaml-5.2.1"');
 		expect(run).toContain("<<'OPAM_INSTALL'");
 	});
 
@@ -518,14 +544,7 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 				const result = runProvision({}, seedServers);
 				expect(result.status, result.stderr).toBe(0);
 				expect(result.warnings).toEqual([]);
-				expect(result.binFiles).toEqual([
-					"dune",
-					"elixir-ls",
-					"lake",
-					"lean",
-					"ocamllsp",
-					"shuck",
-				]);
+				expect(result.binFiles).toEqual(LINK_NAMES);
 				expect(result.stdout).toContain("elixir-ls version 0.31.1");
 				expect(result.stdout).toContain("Lean (version 4.37.1)");
 				expect(result.stdout).toContain("ocaml-lsp-server 1.21.0");
@@ -670,7 +689,7 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 				const result = runProvision({}, (context) => {
 					seedServers(context);
 					context.makeExecutable(
-						join(context.extra, "ocamllsp-1.21.0", "dune"),
+						join(context.extra, OCAML_BIN, "dune"),
 						"#!/bin/sh\nexit 7\n",
 					);
 				});
@@ -684,10 +703,62 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 				expect(result.binFiles).not.toContain("dune");
 			});
 
+			// Recurrence (#6475, run 51105596274): dune took apt's 4.14.1 while
+			// ocamllsp came from the 5.2.1 switch, and nothing compared them.
+			it.each([
+				["another compiler", "printf 4.14.1", "4.14.1"],
+				["no compiler", "exit 1", "none"],
+			])(
+				"dune finding %s warns with both versions and withdraws ocamllsp",
+				(_name, probe, found) => {
+					const result = runProvision({}, (context) => {
+						seedServers(context);
+						context.makeExecutable(
+							join(context.extra, OCAML_BIN, "dune"),
+							[
+								"#!/bin/sh",
+								'[ "$1" = build ] || exit 0',
+								'mkdir -p "$3/_build/default"',
+								`${probe} > "$3/_build/default/v"`,
+								"",
+							].join("\n"),
+						);
+					});
+					expect(result.status, result.stderr).toBe(0);
+					expect(result.warnings).toContain(
+						`::warning::ocamllsp was built for OCaml 5.2.1 but dune finds OCaml ${found}`,
+					);
+					for (const name of OCAML_LINKS)
+						expect(result.binFiles).not.toContain(name);
+				},
+			);
+
+			// Recurrence (#6475): a cached tree holding only ocamllsp and dune
+			// skipped the install on a runner with no compiler.
+			it("a cached tree without the switch reinstalls", () => {
+				const result = runProvision({ hangBudget: "14m" }, (context) => {
+					seedServers(context);
+					rmSync(join(context.extra, "ocaml-5.2.1"), {
+						recursive: true,
+						force: true,
+					});
+					for (const name of ["ocamllsp", "dune"]) {
+						context.makeExecutable(
+							join(context.extra, "ocamllsp-1.21.0", name),
+							"#!/bin/sh\nexit 0\n",
+						);
+					}
+				});
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.warnings).toContain(
+					"::warning::ocaml-lsp-server 1.21.0 install failed (exit 124)",
+				);
+			});
+
 			it("state row 5: an opam build failure warns once and leaves ocamllsp unavailable", () => {
 				const result = runProvision({ sudo: "fail" }, (context) => {
 					seedServers(context);
-					rmSync(join(context.extra, "ocamllsp-1.21.0"), {
+					rmSync(join(context.extra, "ocaml-5.2.1"), {
 						recursive: true,
 						force: true,
 					});
@@ -708,7 +779,7 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 			it("state row 5: an opam timeout warns once instead of failing the step", () => {
 				const result = runProvision({ hangBudget: "14m" }, (context) => {
 					seedServers(context);
-					rmSync(join(context.extra, "ocamllsp-1.21.0"), {
+					rmSync(join(context.extra, "ocaml-5.2.1"), {
 						recursive: true,
 						force: true,
 					});
