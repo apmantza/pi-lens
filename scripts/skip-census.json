@@ -988,6 +988,24 @@
 		},
 		{
 			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > dune finding another compiler warns with both versions and withdraws ocamllsp",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > dune finding no compiler warns with both versions and withdraws ocamllsp",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
+			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > a cached tree without the switch reinstalls",
+			"lane": "win32",
+			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
+		},
+		{
+			"file": "tests/config/extra-lsp-provisioning.test.ts",
 			"title": "tool-smoke extra LSP provisioning (#6247 r2) > degrades each install failure to a warning and never exits non-zero",
 			"lane": "win32",
 			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
