@@ -43,6 +43,9 @@ async function askServer(script, env, cwd, calls = []) {
 	child.stderr.on("data", (chunk) => {
 		stderr += chunk;
 	});
+	child.on("error", (error) => {
+		stderr += error.message;
+	});
 	child.stdin.on("error", () => {
 		// a write to an exited server; the closed stdout reports it
 	});
