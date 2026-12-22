@@ -610,13 +610,10 @@ describe("applyBudgetBaseline", () => {
 			'LSP_DIRTY_TAIL {"kind":"dirty-tail","fixture":"dart","launch":"dart","loadMode":"idle","sampleConfig":"dirty-edit-tail-idle-n1-v1","state":"measured","reason":null,"expectedN":1,"n":1,"confirmedN":1,"foundN":1,"p50Ms":10,"p95Ms":10,"maxMs":10,"editShape":"moved-finding"}',
 		).dirtyTails;
 		expect(old.sampleConfig).toBe("dirty-edit-tail-idle-n1-v1");
-		expect(compareCarryNights([night("moved-finding")], [old]).matched).toEqual(
-			[],
-		);
-		expect(
-			compareCarryNights([night("moved-finding")], [night("whitespace")])
-				.matched,
-		).toEqual([]);
+		for (const previous of [old, night("whitespace")])
+			expect(
+				compareCarryNights([night("moved-finding")], [previous]),
+			).toMatchObject({ matched: [], fresh: [night("moved-finding")] });
 		expect(
 			compareCarryNights([night("whitespace")], [night("whitespace")]).matched,
 		).toHaveLength(1);
