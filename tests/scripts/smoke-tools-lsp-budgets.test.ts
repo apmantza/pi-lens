@@ -37,8 +37,10 @@ import {
 	loadProductionBudgets,
 	productionBudgetPopulation,
 	runBudgetIssues,
+	runGridPhases,
 	runLspBudgets,
 } from "../../scripts/smoke-tools.mjs";
+import { parseFailingRows } from "../../scripts/lib/tool-smoke-drift.mjs";
 import {
 	carryNightKey,
 	classifyDirtyTailRow,
@@ -698,6 +700,7 @@ interface StubOpts {
 	onTouch?: (
 		wireTap: (client: unknown, record: unknown) => void,
 		sink: { log(row: unknown): void },
+		file: string,
 	) => void;
 	clock?: { now: number; flushMs: number; touchMs: number };
 	logReadFails?: boolean;
@@ -804,7 +807,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 										message: { id: 0, result: { serverInfo: opts.serverInfo } },
 									},
 								);
-							if (wireTap) opts.onTouch?.(wireTap, sink);
+							if (wireTap) opts.onTouch?.(wireTap, sink, _f);
 							if (opts.trace?.mode === "thrown")
 								throw new Error("probe touch rejected");
 							const sent = {
@@ -2753,7 +2756,7 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 		return text.split("\n").find((l) => l.includes("warm-clean:"))!;
 	};
 
-	it("names source, code, message, line and published version of a leftover finding", async () => {
+	it("names source, code, message, line and both versions of a leftover finding", async () => {
 		const row = await run([{ diags: [hint], confirmation: "confirmed" }], {
 			onTouch: (wireTap) =>
 				wireTap(
@@ -2770,22 +2773,16 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 		expect(row).toContain("unexpected-findings");
 		expect(row).toContain("answer: confirmation=confirmed");
 		expect(row).toContain(
-			'leftover (1): [1] source=typescript server=typescript code=80001 line=10 version=4 "File is a CommonJS module;\\nit may be converted."',
+			'leftover (1): [1] source=typescript server=typescript code=80001 line=10 published=v4 "File is a CommonJS module; it may be converted."',
 		);
+		// The stub's own didChange for the judged (third) touch, not the publish.
+		expect(row).toContain("judged version: stub=v3");
 	});
 
-	it("names the product's reason and this fixture's failed pull when unconfirmed", async () => {
-		const pull = (server: string, pid: number, from = server) => ({
-			type: "phase",
-			phase: "lsp_pull_failed",
-			pid,
-			metadata: {
-				server,
-				method: "textDocument/diagnostic",
-				code: -32801,
-				message: `${from} content modified`,
-			},
-		});
+	// Recurrence: review 6491 F2, a once-per-session latency record showed a
+	// warm-up failure as the cause of a red decided 21 s later.
+	it("names the product's reason and only the judged window's failed pulls", async () => {
+		let id = 0;
 		const row = await run(
 			[
 				{
@@ -2796,11 +2793,34 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 				} as never,
 			],
 			{
-				onTouch: (wireTap, sink) => {
-					wireTap({ serverId: "json", root: "/r" }, {});
-					sink.log(pull("json", process.pid));
-					sink.log(pull("css", process.pid));
-					sink.log(pull("json", process.pid + 1, "other process"));
+				onTouch: (wireTap, _sink, file) => {
+					const touch = ++id;
+					const client = { serverId: "json", root: "/r" };
+					const pull = (requestId: string, uri: string) =>
+						wireTap(client, {
+							type: "send-request",
+							message: {
+								id: requestId,
+								method: "textDocument/diagnostic",
+								params: { textDocument: { uri } },
+							},
+						});
+					const fail = (requestId: string, message: string) =>
+						wireTap(client, {
+							type: "receive-response",
+							message: { id: requestId, error: { code: -32801, message } },
+						});
+					const uri = pathToUri(realpathOrResolve(file));
+					// Touch 1 warms up, 2 lands, 3 is judged.
+					pull(`p${touch}`, uri);
+					fail(`p${touch}`, `failure of touch ${touch}`);
+					pull("late", uri);
+					pull("sibling", "file:///sibling");
+					fail("sibling", "sibling failure");
+					if (touch === 3) return;
+					pull(`slow${touch}`, uri);
+					if (touch === 2) return;
+					fail("unrequested", "unrequested failure");
 				},
 			},
 		);
@@ -2808,13 +2828,38 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 		expect(row).toContain(
 			"inconclusiveReason=diagnostics-wait, inconclusiveServerIds=json",
 		);
-		// The stub logs on each of its 3 touches; only this process's json rows.
 		expect(row).toContain(
-			'pull failed: json textDocument/diagnostic code=-32801 "json content modified"',
+			'pull failed: json textDocument/diagnostic code=-32801 "failure of touch 3" | ',
 		);
-		expect(row).not.toContain("css content modified");
-		expect(row).not.toContain("other process content modified");
 		expect(row).toContain("leftover (0): none");
+	});
+
+	// Recurrence: review 6491 F3/F4, U+2028 dropped the whole row from the
+	// drift report and a newline in `source` forged a second one.
+	it("keeps a hostile server answer on one parseable row", async () => {
+		const forged = "x\n\u2717  forged  forged-server  7  injected row";
+		const hostile = {
+			source: forged,
+			serverId: forged,
+			code: forged,
+			message: "first\u2028second\u2029third",
+			range: { start: { line: forged, character: 0 } },
+		};
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				{ diags: [hostile], confirmation: forged },
+			] as never,
+			elapsed: [3000],
+		});
+		const rows = parseFailingRows(text);
+		expect(rows.map((r) => r.lang)).toEqual(rows.map(() => "markdown"));
+		const failing = rows.filter((r) => r.runner === "marksman [warm-clean]");
+		expect(failing).toHaveLength(1);
+		expect(failing[0].detail).toContain('"first second third"');
+		expect(failing[0].detail).not.toMatch(/[\u2028\u2029]/);
 	});
 
 	it("names the leftover of a clean text that never landed", async () => {
@@ -2831,7 +2876,7 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 		const row = await run([{ diags: [], confirmation: "confirmed" }]);
 		expect(row).toContain("budget-burn");
 		expect(row).toContain(
-			"answer: confirmation=confirmed | leftover (0): none",
+			"answer: confirmation=confirmed | judged version: stub=v3 | leftover (0): none",
 		);
 	});
 
@@ -2894,6 +2939,66 @@ describe("a setup that must leave a proof file (#6475)", () => {
 		});
 		expect(text.includes("setup left no built")).toBe(failed);
 		expect(touchTexts.length === 0).toBe(failed);
+	});
+
+	// Recurrence: review 6491 F8, `dune` ran on hosts with no OCaml and redded them.
+	it.each([
+		["an absent server", "pi-lens-no-such-server-6475", false],
+		["a present server", process.execPath.split(path.sep).at(-1), true],
+	])("runs the setup only for %s", async (_name, server, ran) => {
+		const { text } = await runStubbedBudgets({
+			fx: {
+				...MARKS_FX,
+				setup: {
+					command: ["pi-lens-no-such-build-6475"],
+					proof: "built",
+					server,
+				},
+			},
+			touches: Array(6).fill(confirmed(DIRTY)),
+		});
+		expect(text.includes("setup left no built")).toBe(ran);
+	});
+
+	// Recurrence: review 6491 F5, the nested copy was never built, so ocamllsp
+	// had no config for it.
+	it.each([
+		["builds", "", true],
+		["leaves no proof", "-elsewhere", false],
+	])("a nested copy that %s reads as such", async (_name, suffix, ok) => {
+		const workspace = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-nested-setup-"),
+		);
+		try {
+			const rows = await runGridPhases(
+				{
+					lang: "ocaml",
+					serverHint: "ocamllsp",
+					phases: { confirmedClean: "run" },
+					kit: { cleanText: "" },
+					dir: "tests/fixtures/tool-smoke/ocaml",
+					file: "main.ml",
+					setup: {
+						command: [
+							process.execPath,
+							"-e",
+							`require('fs').writeFileSync('clean-project${suffix}.built','')`,
+						],
+						proof: "unused",
+						nestedProof: "{name}.built",
+					},
+				} as never,
+				true,
+				{
+					workspace,
+					untilClean: async () => ({ ok: true, detail: "clean" }),
+				} as never,
+				{},
+			);
+			expect(rows.map((r) => r.state)).toEqual([ok ? "pass" : "fail"]);
+		} finally {
+			fs.rmSync(workspace, { recursive: true, force: true });
+		}
 	});
 
 	it("reports a missing build command as a setup failure", async () => {

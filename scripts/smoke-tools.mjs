@@ -1967,6 +1967,9 @@ const LSP_FIXTURES = [
 		setup: {
 			command: ["dune", "build"],
 			proof: "_build/default/.merlin-conf/exe-main",
+			// A nested copy (`nestedFixtureCopy`) is built from the workspace root.
+			nestedProof: "_build/default/{name}/.merlin-conf/exe-main",
+			server: "ocamllsp",
 		},
 		phases: {
 			appears: RUN,
@@ -2952,13 +2955,17 @@ const FIXTURE_SETUP_TIMEOUT_MS = 120000;
  *
  * A `{ command, proof }` setup is judged by the file it must leave (#6475): a
  * build over a seeded error exits non-zero, and a zero exit that built nothing
- * is still a failure.
+ * is still a failure. `server` names the language server the build serves: a
+ * host without it runs no setup, and the row reads unavailable as before.
  */
 function runFixtureSetup(setup, cwd, verbose) {
-	const { command, proof } =
+	const { command, proof, server } =
 		typeof setup === "string" || Array.isArray(setup)
 			? { command: setup }
 			: setup;
+	const windows = process.platform === "win32";
+	if (server && commandPathModule?.findCommandOnPath(server, windows) === null)
+		return { ok: true };
 	const [cmd, ...args] = Array.isArray(command)
 		? command
 		: command.split(/\s+/);
@@ -4060,6 +4067,11 @@ function nestedFixtureCopy(fx, workspace, name, initRepo = gitExecFileSync) {
 	if (fs.existsSync(liveConfig)) {
 		fs.mkdirSync(path.join(root, ".pi-lens"), { recursive: true });
 		fs.copyFileSync(liveConfig, path.join(root, ".pi-lens", "lsp.json"));
+	}
+	if (fx.setup?.nestedProof) {
+		const proof = fx.setup.nestedProof.replace("{name}", name);
+		const built = runFixtureSetup({ ...fx.setup, proof }, workspace, false);
+		if (!built.ok) throw new Error(built.detail);
 	}
 	if (fx.confirmedCleanProjectBoundary) {
 		try {
@@ -5739,45 +5751,58 @@ export async function runLspBudgets({
 			}
 			return firstServerInfo();
 		};
-		// #6475: what a red clean row names beside its verdict.
-		const fixtureServerIds = new Set();
+		// #6475: what a red clean row names beside its verdict, all from the
+		// wire: the version last sent for the judged file, and the failed pulls
+		// for it since the judged window opened.
+		let judgedUris = [];
+		const sentVersions = new Map();
+		const pendingPulls = new Map();
+		const pullFailures = [];
+		const openJudgedWindow = () => {
+			pendingPulls.clear();
+			pullFailures.length = 0;
+		};
+		// The client keeps an in-root spelling, or opens through the identity
+		// when the caller's spelling sits outside its root.
+		const documentUris = (file) =>
+			[file, latency?.realpathOrResolve?.(file) ?? file].map(
+				(candidate) =>
+					latency?.pathToUri?.(candidate) ?? pathToFileURL(candidate).href,
+			);
 		const publishedVersions = new Map();
 		const diagnosticKey = (d) =>
 			JSON.stringify([d.range?.start?.line, d.message]);
-		const leftoverEvidence = async (verdict, touched, diags) => {
-			if (!VERDICTS_NAMING_LEFTOVER.has(verdict.verdict)) return "";
-			let pullFailures = [];
-			let unread = "";
-			try {
-				await latency?.flushLatencyLog();
-				const logPath = latency?.getLatencyLogPath();
-				pullFailures = parseNdjsonEntries(
-					logPath && fs.existsSync(logPath)
-						? fs.readFileSync(logPath, "utf8")
-						: "",
-				)
-					.filter(
-						(entry) =>
-							entry.phase === "lsp_pull_failed" &&
-							entry.pid === process.pid &&
-							fixtureServerIds.has(entry.metadata?.server),
-					)
-					.map((entry) => entry.metadata);
-			} catch (err) {
-				unread = ` | latency log unreadable: ${JSON.stringify(String(err?.message ?? err))}`;
-			}
-			const described = describeLeftover({
-				touched,
-				diags,
-				versionOf: (d) => publishedVersions.get(diagnosticKey(d)),
-				pullFailures,
-			});
-			return ` | ${described}${unread}`;
-		};
+		const leftoverEvidence = (verdict, touched, diags) =>
+			VERDICTS_NAMING_LEFTOVER.has(verdict.verdict)
+				? ` | ${describeLeftover({
+						touched,
+						diags,
+						judged: [...sentVersions],
+						versionOf: (d) => publishedVersions.get(diagnosticKey(d)),
+						pullFailures,
+					})}`
+				: "";
 		onWireServerInfo = (client, record) => {
-			fixtureServerIds.add(client.serverId);
-			if (record?.message?.method === "textDocument/publishDiagnostics") {
-				const { version, diagnostics } = record.message.params ?? {};
+			const message = record?.message;
+			const doc = message?.params?.textDocument;
+			const key = JSON.stringify([client.serverId, client.root, message?.id]);
+			if (record?.type?.startsWith("send-") && judgedUris.includes(doc?.uri)) {
+				if (typeof doc.version === "number")
+					sentVersions.set(client.serverId, doc.version);
+				if (message.method === "textDocument/diagnostic")
+					pendingPulls.set(key, message.method);
+			}
+			if (record?.type === "receive-response" && pendingPulls.has(key)) {
+				if (message.error)
+					pullFailures.push({
+						server: client.serverId,
+						method: pendingPulls.get(key),
+						...message.error,
+					});
+				pendingPulls.delete(key);
+			}
+			if (message?.method === "textDocument/publishDiagnostics") {
+				const { version, diagnostics } = message.params ?? {};
 				for (const d of diagnostics ?? [])
 					publishedVersions.set(diagnosticKey(d), version);
 			}
@@ -5859,13 +5884,7 @@ export async function runLspBudgets({
 				};
 				const wireSends = [];
 				let wireTruncated = false;
-				const documentPath = latency?.realpathOrResolve?.(file) ?? file;
-				// The client keeps an in-root spelling, or opens through the identity
-				// when the caller's spelling sits outside its root.
-				const fileUris = [file, documentPath].map(
-					(candidate) =>
-						latency?.pathToUri?.(candidate) ?? pathToFileURL(candidate).href,
-				);
+				const fileUris = documentUris(file);
 				let collectionFailed = false;
 				try {
 					await latency?.flushLatencyLog();
@@ -6132,6 +6151,8 @@ export async function runLspBudgets({
 				let landingWallMs = 0;
 				let landingAttempts = 0;
 				let lastLanding;
+				judgedUris = documentUris(absFile);
+				openJudgedWindow();
 				// The ceiling is the landing poll's only bound (run 49412838944:
 				// rust stopped after 3 touches over 3595 ms against a printed
 				// 20000 ms ceiling — the warm-up attempt cap was binding, so the
@@ -6173,7 +6194,7 @@ export async function runLspBudgets({
 						"warm-clean",
 						verdict,
 						diags?.length ?? 0,
-						await leftoverEvidence(verdict, touched, diags),
+						leftoverEvidence(verdict, touched, diags),
 					);
 				} else {
 					await countedSleep(AUX_RETRY_SETTLE_MS);
@@ -6188,6 +6209,7 @@ export async function runLspBudgets({
 					// a free settle per iteration. The verdict elapsed stays
 					// cumulative touch time.
 					tracedCell = "warm-clean";
+					openJudgedWindow();
 					let judged = await measure(() =>
 						touch(absFile, `${fx.kit.cleanText}\n`, prodOptions),
 					);
@@ -6235,7 +6257,7 @@ export async function runLspBudgets({
 						"warm-clean",
 						verdict,
 						diags?.length ?? 0,
-						await leftoverEvidence(verdict, touched, diags),
+						leftoverEvidence(verdict, touched, diags),
 					);
 				}
 			}

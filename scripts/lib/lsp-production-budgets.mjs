@@ -55,28 +55,30 @@ export const LEFTOVER_TEXT_CAP = 160;
 
 /**
  * #6475: what a red clean row was left with, on one line (the drift parser
- * reads rows line by line, so every server string is JSON-quoted).
- * `touched` is the judged `touchFile` result, `diags` what it was read as,
- * `versionOf` the published document version of a diagnostic when one was
- * seen, `pullFailures` the `lsp_pull_failed` record metadata.
+ * reads rows line by line, so every server-supplied field goes through
+ * `clean`). `touched` is the judged `touchFile` result, `diags` what it was
+ * read as, `judged` the [server, document version] pairs sent for it,
+ * `versionOf` the published version of a diagnostic when one was seen,
+ * `pullFailures` the failed pulls of the judged window.
  */
 export function describeLeftover({
 	touched,
 	diags,
+	judged = [],
 	versionOf = () => undefined,
 	pullFailures = [],
 }) {
-	const quote = (value) => {
-		const text = String(value ?? "");
-		return JSON.stringify(
-			text.length > LEFTOVER_TEXT_CAP
-				? `${text.slice(0, LEFTOVER_TEXT_CAP)}...`
-				: text,
-		);
+	// Control and line or paragraph separator characters would split the row.
+	const clean = (value) => {
+		const text = String(value ?? "").replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ");
+		return text.length > LEFTOVER_TEXT_CAP
+			? `${text.slice(0, LEFTOVER_TEXT_CAP)}...`
+			: text;
 	};
+	const quote = (value) => JSON.stringify(clean(value));
 	const answer = touched
 		? [
-				`confirmation=${touched.confirmation ?? "none"}`,
+				`confirmation=${clean(touched.confirmation ?? "none")}`,
 				...[
 					"inconclusiveReason",
 					"inconclusiveDetail",
@@ -85,14 +87,14 @@ export function describeLeftover({
 					"diagnosticsUnsupportedServerIds",
 				]
 					.filter((key) => touched[key] !== undefined)
-					.map((key) => `${key}=${[touched[key]].flat().join("+")}`),
+					.map((key) => `${key}=${clean([touched[key]].flat().join("+"))}`),
 			].join(", ")
 		: "touchFile returned nothing";
 	const pulls = pullFailures
 		.slice(0, LEFTOVER_PULL_FAILURE_CAP)
 		.map(
 			(p) =>
-				`${p.server} ${p.method} code=${p.code ?? "none"} ${quote(p.message)}`,
+				`${clean(p.server)} ${clean(p.method)} code=${clean(p.code ?? "none")} ${quote(p.message)}`,
 		);
 	if (pullFailures.length > pulls.length)
 		pulls.push(`+${pullFailures.length - pulls.length} more dropped`);
@@ -101,11 +103,11 @@ export function describeLeftover({
 		const shown = diags.slice(0, LEFTOVER_DIAGNOSTIC_CAP).map((d, i) => {
 			const version = versionOf(d);
 			return [
-				`[${i + 1}] source=${d.source ?? "none"}`,
-				...(d.serverId ? [`server=${d.serverId}`] : []),
-				`code=${d.code ?? "none"}`,
-				`line=${d.range ? d.range.start.line + 1 : "unknown"}`,
-				...(typeof version === "number" ? [`version=${version}`] : []),
+				`[${i + 1}] source=${clean(d.source ?? "none")}`,
+				...(d.serverId ? [`server=${clean(d.serverId)}`] : []),
+				`code=${clean(d.code ?? "none")}`,
+				`line=${d.range ? Number(d.range.start.line) + 1 : "unknown"}`,
+				...(typeof version === "number" ? [`published=v${version}`] : []),
 				quote(d.message),
 			].join(" ");
 		});
@@ -115,6 +117,7 @@ export function describeLeftover({
 	}
 	return [
 		`answer: ${answer}`,
+		`judged version: ${judged.map(([server, v]) => `${clean(server)}=v${Number(v)}`).join(", ") || "none sent"}`,
 		...(pulls.length ? [`pull failed: ${pulls.join("; ")}`] : []),
 		leftover,
 	].join(" | ");
