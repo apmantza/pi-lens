@@ -1,12 +1,15 @@
 /**
- * #5984: change-log replay/seed/compaction and snapshot sequence meta.
+ * #5984: change-log replay, reader-side floor row and cursor reset, and
+ * snapshot sequence meta.
  *
  * Recurrence: a 100k-row append-only log made session_start fold every line
  * and re-realpath every key synchronously (12.5 s + 12.6 s on the reporter's
  * machine), and the snapshot meta persisted seq 0 so the #1019 partial replay
  * never bounded the next session. The fixture below builds 100k rows through
  * the real `handleSessionStart` path and reads the production latency record,
- * not a test-clock delta.
+ * not a test-clock delta. No compaction runs: the log is append-only and the
+ * reader side (cursor reset, floor row, missing-path retirement) is what this
+ * PR keeps.
  */
 import fs from "node:fs";
 import nodeFs from "node:fs";
@@ -17,6 +20,7 @@ import { withResidentBootstrap } from "../support/bootstrap-access.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import {
 	appendProjectChange,
+	appendProjectChangeAllocated,
 	getProjectChangeLogPath,
 	getSequenceFoldCountForTests,
 	isNormalizedProjectSequenceMap,
@@ -39,14 +43,15 @@ import {
 	saveProjectSnapshot,
 	waitForProjectSnapshotPersistsForTests,
 } from "../../clients/project-snapshot.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleSessionStart } from "../../clients/runtime-session.js";
 import { resetLSPConfigStateForTests } from "../../clients/lsp/config.js";
 import { _resetSubagentModeForTests } from "../../clients/subagent-mode.js";
-import {
-	releaseGeneration,
-	tryAcquireGeneration,
-} from "../../clients/generation-lock.js";
 import { waitFor } from "./interleaving-kit.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
@@ -119,6 +124,24 @@ function makeProject(env: { tmpDir: string }): string {
 	createTempFile(env.tmpDir, "project/src/live-a.ts", "export const a = 1;\n");
 	createTempFile(env.tmpDir, "project/src/live-b.ts", "export const b = 1;\n");
 	return cwd;
+}
+
+function row(
+	seq: number,
+	filePath: string,
+	fileSeq: number,
+	extra: Record<string, unknown> = {},
+) {
+	return {
+		seq,
+		timestamp: new Date(seq * 1000).toISOString(),
+		sessionId: "seeded",
+		turnIndex: 0,
+		source: "agent-edit" as const,
+		filePath,
+		fileSeq,
+		...extra,
+	};
 }
 
 function writeLargeLog(args: {
@@ -201,7 +224,7 @@ function phaseRow(
 	return found;
 }
 
-describe("#5984 change-log replay, compaction and snapshot seq meta", () => {
+describe("#5984 change-log replay, reader side and snapshot seq meta", () => {
 	const globals = globalThis as unknown as {
 		__piLensFirstSessionDone?: boolean;
 		__piLensWarmupScheduled?: boolean;
@@ -229,6 +252,7 @@ describe("#5984 change-log replay, compaction and snapshot seq meta", () => {
 		process.env.PI_LENS_SNAPSHOT_PERSIST_SYNC = "1";
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		resetSequenceFoldCountForTests();
+		resetDegradationLedger();
 		_resetSubagentModeForTests();
 	});
 
@@ -253,7 +277,7 @@ describe("#5984 change-log replay, compaction and snapshot seq meta", () => {
 	});
 
 	it(
-		"a 100k-row log keeps session_start under 250 ms, compacts to live paths, and bounds the next session to its tail",
+		"a 100k-row log keeps session_start under 250 ms on both sessions without rewriting the log",
 		async () => {
 			const env = setupTestEnvironment("pi-lens-changes-5984-100k-");
 			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
@@ -267,6 +291,10 @@ describe("#5984 change-log replay, compaction and snapshot seq meta", () => {
 					"file-99999.ts",
 				);
 				writeLargeLog({ cwd, rows: 100_000, liveA, liveB, uniqueGone: true });
+				const logPath = getProjectChangeLogPath(cwd);
+				const firstInode = fs.statSync(logPath).ino;
+				const firstSize = fs.statSync(logPath).size;
+				expect(firstSize).toBeGreaterThan(1_000_000);
 				await flushLatencyLog();
 				const firstOffset = latencyOffset();
 				const runtime = new RuntimeCoordinator();
@@ -278,8 +306,8 @@ describe("#5984 change-log replay, compaction and snapshot seq meta", () => {
 				expect(Number(sequenceRead.durationMs)).toBeLessThan(250);
 				expect(Number(total.durationMs)).toBeLessThan(250);
 
-				// The background replay folds, retires missing paths, compacts
-				// under the lock, seeds runtime and persists the folded meta seq.
+				// The background replay folds, retires missing paths, seeds runtime
+				// and persists the folded meta seq. It does not rewrite the log.
 				await waitFor(
 					() => readProjectSnapshotMeta(cwd)?.seq ?? -1,
 					(metaSeq) => metaSeq === 100_000,
@@ -287,26 +315,25 @@ describe("#5984 change-log replay, compaction and snapshot seq meta", () => {
 				);
 				const meta = readProjectSnapshotMeta(cwd);
 				expect(meta?.seq).toBe(100_000);
-				expect(meta?.logEntries).toBe(3);
+				expect(meta?.logEntries).toBe(100_000);
 				const persisted = new Map(meta?.sequenceIndex?.fileSeqByPath ?? []);
 				expect([...persisted.keys()].sort()).toEqual([liveA, liveB].sort());
 				expect(persisted.get(liveA)).toBe(3);
 				expect(persisted.get(liveB)).toBe(2);
+				expect(fs.statSync(logPath).ino).toBe(firstInode);
+				expect(fs.statSync(logPath).size).toBe(firstSize);
 				const compacted = readProjectChanges(cwd);
-				expect(compacted.filter((row) => row.floorRow)).toHaveLength(1);
-				expect(compacted.map((row) => row.filePath)).not.toContain(gone);
+				expect(compacted).toHaveLength(100_000);
+				expect(compacted.some((entry) => entry.floorRow)).toBe(false);
 				expect(runtime.projectSeq).toBe(100_000);
 				expect(runtime.getFileSeq(liveA)).toBe(3);
 				expect(runtime.getFileSeq(gone)).toBe(0);
 				expect(runtime.getFilesChangedSince(0)).toEqual([]);
 				const fullReplay = readLatestProjectSequence(cwd);
 				expect(fullReplay.projectSeq).toBe(100_000);
-				expect([...fullReplay.fileSeqByPath.keys()].sort()).toEqual(
-					[liveA, liveB].sort(),
-				);
-				expect(readChangesSince(cwd, 0, 10).some((row) => row.floorRow)).toBe(
-					false,
-				);
+				expect(
+					readChangesSince(cwd, 0, 10).some((entry) => entry.floorRow),
+				).toBe(false);
 
 				const tail = runtime.recordProjectMutation({
 					filePath: liveA,
@@ -333,118 +360,16 @@ describe("#5984 change-log replay, compaction and snapshot seq meta", () => {
 				expect(next.getFileSeq(liveA)).toBe(4);
 				expect(next.getFileSeq(liveB)).toBe(2);
 				expect(next.getFileSeq(gone)).toBe(0);
+				expect([...firstRows, ...secondRows]).not.toContainEqual(
+					expect.objectContaining({ phase: "project_change_log_compaction" }),
+				);
+				expect(fs.statSync(logPath).ino).toBe(firstInode);
+				expect(readProjectChanges(cwd)).toHaveLength(100_001);
 			} finally {
 				env.cleanup();
 			}
 		},
 		scaledTestTimeout(45_000),
-	);
-
-	it(
-		"compaction folds an append that landed after the read and before the lock",
-		async () => {
-			const env = setupTestEnvironment("pi-lens-changes-5984-tail-");
-			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-			try {
-				const cwd = makeProject(env);
-				const liveA = path.join(cwd, "src", "live-a.ts");
-				const liveB = path.join(cwd, "src", "live-b.ts");
-				writeLargeLog({
-					cwd,
-					rows: 10_000,
-					liveA,
-					liveB,
-					uniqueGone: false,
-				});
-				const logPath = getProjectChangeLogPath(cwd);
-				const realReadFile = nodeFs.promises.readFile;
-				let appended = false;
-				nodeFs.promises.readFile = (async (file: string, options?: unknown) => {
-					const result = await realReadFile.call(
-						nodeFs.promises,
-						file,
-						options as never,
-					);
-					if (!appended && String(file) === logPath) {
-						appended = true;
-						fs.appendFileSync(
-							logPath,
-							`${JSON.stringify({
-								seq: 10_001,
-								timestamp: new Date(10_001_000).toISOString(),
-								sessionId: "tail",
-								turnIndex: 0,
-								source: "agent-write",
-								filePath: liveB,
-								fileSeq: 1,
-							})}\n`,
-						);
-					}
-					return result;
-				}) as unknown as typeof nodeFs.promises.readFile;
-				try {
-					const index = await readLatestProjectSequenceAsync(cwd);
-					expect(appended).toBe(true);
-					expect(index.projectSeq).toBe(10_001);
-					expect(index.logEntries).toBe(3);
-					expect(index.fileSeqByPath.get(liveA)).toBe(10_000);
-					expect(index.fileSeqByPath.get(liveB)).toBe(1);
-					const compacted = readProjectChanges(cwd);
-					expect(compacted).toHaveLength(3);
-					expect(compacted.some((row) => row.floorRow)).toBe(true);
-					expect(compacted.find((row) => row.filePath === liveB)?.fileSeq).toBe(
-						1,
-					);
-				} finally {
-					nodeFs.promises.readFile = realReadFile;
-				}
-			} finally {
-				env.cleanup();
-			}
-		},
-		scaledTestTimeout(15_000),
-	);
-
-	it(
-		"compaction respects a held change-log lock instead of rewriting outside it",
-		async () => {
-			const env = setupTestEnvironment("pi-lens-changes-5984-lock-");
-			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-			try {
-				const cwd = makeProject(env);
-				const liveA = path.join(cwd, "src", "live-a.ts");
-				const liveB = path.join(cwd, "src", "live-b.ts");
-				writeLargeLog({
-					cwd,
-					rows: 10_000,
-					liveA,
-					liveB,
-					uniqueGone: false,
-				});
-				const logPath = getProjectChangeLogPath(cwd);
-				const hold = tryAcquireGeneration(`${logPath}.locks`, 5_000);
-				if (!hold) throw new Error("change-log lock is not free");
-				await flushLatencyLog();
-				const offset = latencyOffset();
-				try {
-					const index = await readLatestProjectSequenceAsync(cwd);
-					expect(index.projectSeq).toBe(10_000);
-					expect(readProjectChanges(cwd)).toHaveLength(10_000);
-					const rows = await latencyRowsFrom(offset);
-					expect(
-						phaseRow(rows, "project_change_log_compaction").metadata,
-					).toMatchObject({
-						outcome: "skipped",
-						reason: "lock-unavailable",
-					});
-				} finally {
-					releaseGeneration(hold);
-				}
-			} finally {
-				env.cleanup();
-			}
-		},
-		scaledTestTimeout(15_000),
 	);
 
 	it("seeds and merges a folded normalized map without re-running realpath per key", () => {
@@ -453,15 +378,7 @@ describe("#5984 change-log replay, compaction and snapshot seq meta", () => {
 		try {
 			const cwd = makeProject(env);
 			const liveA = path.join(cwd, "src", "live-a.ts");
-			appendProjectChange(cwd, {
-				seq: 1,
-				timestamp: new Date(1000).toISOString(),
-				sessionId: "s",
-				turnIndex: 0,
-				source: "agent-write",
-				filePath: liveA,
-				fileSeq: 1,
-			});
+			appendProjectChange(cwd, row(1, liveA, 1));
 			const latest = readLatestProjectSequence(cwd);
 			expect(isNormalizedProjectSequenceMap(latest.fileSeqByPath)).toBe(true);
 			const runtime = new RuntimeCoordinator();
@@ -507,7 +424,7 @@ describe("#5984 change-log replay, compaction and snapshot seq meta", () => {
 				const cwd = makeProject(env);
 				const liveA = path.join(cwd, "src", "live-a.ts");
 				const liveB = path.join(cwd, "src", "live-b.ts");
-				writeLargeLog({ cwd, rows: 100_000, liveA, liveB, uniqueGone: true });
+				writeLargeLog({ cwd, rows: 100_000, liveA, liveB, uniqueGone: false });
 				const logPath = getProjectChangeLogPath(cwd);
 				const realReadFile = nodeFs.promises.readFile;
 				let resolveTimer!: (value: string) => void;
@@ -595,105 +512,226 @@ describe("#5984 change-log replay, compaction and snapshot seq meta", () => {
 		scaledTestTimeout(15_000),
 	);
 
-	it.each([
-		[
-			"log-replaced-or-shrank",
-			(logPath: string) => fs.writeFileSync(logPath, ""),
-		],
-		[
-			"tail-incomplete",
-			(logPath: string) => fs.appendFileSync(logPath, '{"seq":10001'),
-		],
-		[
-			"tail-too-large",
-			(logPath: string) =>
-				fs.appendFileSync(logPath, `${"x".repeat(1_000_001)}\n`),
-		],
-	] as const)(
-		"compaction skips safely on %s and records the reason",
-		async (reason, mutate) => {
-			const env = setupTestEnvironment(`pi-lens-changes-5984-${reason}-`);
-			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-			try {
-				const cwd = makeProject(env);
-				const liveA = path.join(cwd, "src", "live-a.ts");
-				const liveB = path.join(cwd, "src", "live-b.ts");
-				writeLargeLog({ cwd, rows: 10_000, liveA, liveB, uniqueGone: false });
-				const logPath = getProjectChangeLogPath(cwd);
-				const realReadFile = nodeFs.promises.readFile;
-				let mutated = false;
-				nodeFs.promises.readFile = (async (file: string, options?: unknown) => {
-					const result = await realReadFile.call(
-						nodeFs.promises,
-						file,
-						options as never,
-					);
-					if (!mutated && String(file) === logPath) {
-						mutated = true;
-						mutate(logPath);
-					}
-					return result;
-				}) as unknown as typeof nodeFs.promises.readFile;
-				await flushLatencyLog();
-				const offset = latencyOffset();
-				try {
-					const index = await readLatestProjectSequenceAsync(cwd);
-					expect(index.projectSeq).toBe(10_000);
-					const rows = await latencyRowsFrom(offset);
-					expect(
-						phaseRow(rows, "project_change_log_compaction").metadata,
-					).toMatchObject({ outcome: "skipped", reason });
-				} finally {
-					nodeFs.promises.readFile = realReadFile;
-				}
-			} finally {
-				env.cleanup();
-			}
-		},
-		scaledTestTimeout(15_000),
-	);
+	it("a floor row raises the project seq and folds no path", async () => {
+		const env = setupTestEnvironment("pi-lens-changes-5984-floor-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const cwd = makeProject(env);
+			const liveA = path.join(cwd, "src", "live-a.ts");
+			const liveB = path.join(cwd, "src", "live-b.ts");
+			const logPath = getProjectChangeLogPath(cwd);
+			fs.mkdirSync(path.dirname(logPath), { recursive: true });
+			const floor = row(50, liveA, 9, {
+				sessionId: "future",
+				source: "external",
+				floorRow: true,
+			});
+			fs.writeFileSync(
+				logPath,
+				`${JSON.stringify(floor)}\n${JSON.stringify(row(3, liveB, 2))}\n`,
+			);
+			const keyA = normalizeMapKey(path.resolve(liveA));
+			const keyB = normalizeMapKey(path.resolve(liveB));
+			resetSequenceFoldCountForTests();
+			const syncIndex = readLatestProjectSequence(cwd);
+			expect(syncIndex.projectSeq).toBe(50);
+			expect([...syncIndex.fileSeqByPath.keys()]).toEqual([keyB]);
+			expect(syncIndex.fileSeqByPath.has(keyA)).toBe(false);
+			expect(syncIndex.fileSeqByPath.get(keyB)).toBe(2);
+			expect(getSequenceFoldCountForTests()).toBe(1);
+			expect(readChangesSince(cwd, 0).map((entry) => entry.seq)).toEqual([3]);
+			resetSequenceFoldCountForTests();
+			const asyncIndex = await readLatestProjectSequenceAsync(cwd);
+			expect(asyncIndex.projectSeq).toBe(50);
+			expect([...asyncIndex.fileSeqByPath.keys()]).toEqual([keyB]);
+			expect(asyncIndex.fileSeqByPath.has(keyA)).toBe(false);
+			expect(getSequenceFoldCountForTests()).toBe(1);
+			let seenMax = -1;
+			appendProjectChangeAllocated(cwd, (maxSeq) => {
+				seenMax = maxSeq;
+				return row(maxSeq + 1, liveB, 3);
+			});
+			expect(seenMax).toBe(50);
+		} finally {
+			env.cleanup();
+		}
+	});
 
-	it(
-		"an already-compact log above the threshold is not rewritten again",
-		async () => {
-			const env = setupTestEnvironment("pi-lens-changes-5984-already-");
-			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+	it("retires a missing path but keeps a path whose stat fails with another error", async () => {
+		const env = setupTestEnvironment("pi-lens-changes-5984-stat-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		const realStat = nodeFs.statSync;
+		const realExists = nodeFs.existsSync;
+		try {
+			const cwd = makeProject(env);
+			const liveA = path.join(cwd, "src", "live-a.ts");
+			const gone = path.join(cwd, "src", "gone.ts");
+			const eacces = path.join(cwd, "src", "unreadable.ts");
+			const enotdir = path.join(cwd, "src", "not-a-dir", "child.ts");
+			appendProjectChange(cwd, row(1, liveA, 1));
+			appendProjectChange(cwd, row(2, gone, 2));
+			appendProjectChange(cwd, row(3, eacces, 3));
+			appendProjectChange(cwd, row(4, enotdir, 4));
+			const keyEacces = normalizeMapKey(path.resolve(eacces));
+			const keyEnotdir = normalizeMapKey(path.resolve(enotdir));
+			const codeError = (code: string) =>
+				Object.assign(new Error(code), { code }) as NodeJS.ErrnoException;
+			nodeFs.statSync = ((file: fs.PathLike, options?: unknown) => {
+				const target = String(file);
+				if (target === keyEacces) throw codeError("EACCES");
+				if (target === keyEnotdir) throw codeError("ENOTDIR");
+				return (realStat as (...args: unknown[]) => fs.Stats)(file, options);
+			}) as typeof nodeFs.statSync;
+			// Simulate existsSync's old error-hiding answer so the pre-fix code
+			// retires the EACCES path.
+			nodeFs.existsSync = ((file: fs.PathLike) => {
+				const target = String(file);
+				if (target === keyEacces || target === keyEnotdir) return false;
+				return realExists(file);
+			}) as typeof nodeFs.existsSync;
+			syncBuiltinESMExports();
+			const index = await readLatestProjectSequenceAsync(cwd);
+			const keys = [...index.fileSeqByPath.keys()];
+			expect(keys).toContain(normalizeMapKey(path.resolve(liveA)));
+			expect(keys).toContain(keyEacces);
+			expect(index.fileSeqByPath.get(keyEacces)).toBe(3);
+			expect(keys).not.toContain(keyEnotdir);
+			expect(keys).not.toContain(normalizeMapKey(path.resolve(gone)));
+		} finally {
+			nodeFs.statSync = realStat;
+			nodeFs.existsSync = realExists;
+			syncBuiltinESMExports();
+			env.cleanup();
+		}
+	});
+
+	it("the async read resolves cold rather than rejecting when a write leaves the log unreadable", async () => {
+		const env = setupTestEnvironment("pi-lens-changes-5984-read-fail-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		const realReadFile = nodeFs.promises.readFile;
+		try {
+			const cwd = makeProject(env);
+			const liveA = path.join(cwd, "src", "live-a.ts");
+			appendProjectChange(cwd, row(1, liveA, 1));
+			nodeFs.promises.readFile = (async () => {
+				throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+			}) as unknown as typeof nodeFs.promises.readFile;
 			try {
-				const cwd = makeProject(env);
-				const liveA = path.join(cwd, "src", "live-a.ts");
-				const liveB = path.join(cwd, "src", "live-b.ts");
-				writeLargeLog({ cwd, rows: 10_000, liveA, liveB, uniqueGone: true });
-				const logPath = getProjectChangeLogPath(cwd);
-				const realExists = nodeFs.existsSync;
-				nodeFs.existsSync = ((file: fs.PathLike) => {
-					if (String(file).startsWith("/nonexistent/pi-lens-5984/"))
-						return true;
-					return realExists(file);
-				}) as typeof nodeFs.existsSync;
-				syncBuiltinESMExports();
-				try {
-					const first = await readLatestProjectSequenceAsync(cwd);
-					expect(first.logEntries).toBe(10_001);
-					const inode = fs.statSync(logPath).ino;
-					await flushLatencyLog();
-					const offset = latencyOffset();
-					const second = await readLatestProjectSequenceAsync(cwd);
-					expect(second.logEntries).toBe(10_001);
-					const rows = await latencyRowsFrom(offset);
-					expect(
-						phaseRow(rows, "project_change_log_compaction").metadata,
-					).toMatchObject({ outcome: "already-compact" });
-					expect(fs.statSync(logPath).ino).toBe(inode);
-				} finally {
-					nodeFs.existsSync = realExists;
-					syncBuiltinESMExports();
-				}
+				const index = await readLatestProjectSequenceAsync(cwd);
+				expect(index.projectSeq).toBe(0);
+				expect([...index.fileSeqByPath.keys()]).toEqual([]);
 			} finally {
-				env.cleanup();
+				nodeFs.promises.readFile = realReadFile;
 			}
-		},
-		scaledTestTimeout(15_000),
-	);
+		} finally {
+			nodeFs.promises.readFile = realReadFile;
+			env.cleanup();
+		}
+	});
+
+	it("restarts the allocation cursor when a second process replaces the log with a new inode", () => {
+		const env = setupTestEnvironment("pi-lens-changes-5984-inode-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const cwd = makeProject(env);
+			const liveA = path.join(cwd, "src", "live-a.ts");
+			const logPath = getProjectChangeLogPath(cwd);
+			for (let seq = 1; seq <= 5; seq++) {
+				appendProjectChange(cwd, row(seq, liveA, seq));
+			}
+			expect(readLatestProjectSequence(cwd).projectSeq).toBe(5);
+			const oldSize = fs.statSync(logPath).size;
+			const replacement = `${logPath}.next`;
+			fs.writeFileSync(
+				replacement,
+				`${JSON.stringify(row(100, liveA, 99))}\n${"\n".repeat(oldSize + 10)}`,
+			);
+			fs.renameSync(replacement, logPath);
+			expect(fs.statSync(logPath).size).toBeGreaterThan(oldSize);
+			let seenMax = -1;
+			let allocated = -1;
+			appendProjectChangeAllocated(cwd, (maxSeq) => {
+				seenMax = maxSeq;
+				allocated = maxSeq + 1;
+				return row(allocated, liveA, maxSeq + 1);
+			});
+			expect(seenMax).toBe(100);
+			expect(allocated).toBe(101);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("restarts the allocation cursor when the file's device identity changes", () => {
+		const env = setupTestEnvironment("pi-lens-changes-5984-dev-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		const realFstat = nodeFs.fstatSync;
+		try {
+			const cwd = makeProject(env);
+			const liveA = path.join(cwd, "src", "live-a.ts");
+			const logPath = getProjectChangeLogPath(cwd);
+			for (let seq = 1; seq <= 5; seq++) {
+				appendProjectChange(cwd, row(seq, liveA, seq));
+			}
+			expect(readLatestProjectSequence(cwd).projectSeq).toBe(5);
+			const oldSize = fs.statSync(logPath).size;
+			fs.writeFileSync(
+				logPath,
+				`${JSON.stringify(row(100, liveA, 99))}\n${"\n".repeat(oldSize + 10)}`,
+			);
+			expect(fs.statSync(logPath).size).toBeGreaterThan(oldSize);
+			nodeFs.fstatSync = ((fd: number) => {
+				const stat = realFstat(fd);
+				return Object.assign(Object.create(stat), stat, {
+					dev: stat.dev + 1,
+				}) as fs.Stats;
+			}) as typeof nodeFs.fstatSync;
+			syncBuiltinESMExports();
+			let seenMax = -1;
+			let allocated = -1;
+			appendProjectChangeAllocated(cwd, (maxSeq) => {
+				seenMax = maxSeq;
+				allocated = maxSeq + 1;
+				return row(allocated, liveA, maxSeq + 1);
+			});
+			expect(seenMax).toBe(100);
+			expect(allocated).toBe(101);
+		} finally {
+			nodeFs.fstatSync = realFstat;
+			syncBuiltinESMExports();
+			env.cleanup();
+		}
+	});
+
+	it("restarts the allocation cursor when the log shrinks in place", () => {
+		const env = setupTestEnvironment("pi-lens-changes-5984-shrink-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const cwd = makeProject(env);
+			const liveA = path.join(cwd, "src", "live-a.ts");
+			const logPath = getProjectChangeLogPath(cwd);
+			for (let seq = 1; seq <= 5; seq++) {
+				appendProjectChange(cwd, row(seq, liveA, seq));
+			}
+			expect(readLatestProjectSequence(cwd).projectSeq).toBe(5);
+			const oldSize = fs.statSync(logPath).size;
+			const inode = fs.statSync(logPath).ino;
+			fs.writeFileSync(logPath, `${JSON.stringify(row(10, liveA, 10))}\n`);
+			expect(fs.statSync(logPath).ino).toBe(inode);
+			expect(fs.statSync(logPath).size).toBeLessThan(oldSize);
+			let seenMax = -1;
+			let allocated = -1;
+			appendProjectChangeAllocated(cwd, (maxSeq) => {
+				seenMax = maxSeq;
+				allocated = maxSeq + 1;
+				return row(allocated, liveA, maxSeq + 1);
+			});
+			expect(seenMax).toBe(10);
+			expect(allocated).toBe(11);
+		} finally {
+			env.cleanup();
+		}
+	});
 
 	it("persists a stale meta at the folded seq without regressing newer, incomplete or foreign meta", () => {
 		const env = setupTestEnvironment("pi-lens-changes-5984-meta-");
@@ -806,6 +844,36 @@ describe("#5984 change-log replay, compaction and snapshot seq meta", () => {
 			env.cleanup();
 		}
 	});
+
+	it(
+		"a failed meta persist leaves the read result standing and records one bounded degradation",
+		async () => {
+			const env = setupTestEnvironment("pi-lens-changes-5984-meta-fail-");
+			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+			try {
+				const cwd = makeProject(env);
+				const liveA = path.join(cwd, "src", "live-a.ts");
+				appendProjectChange(cwd, row(5, liveA, 2));
+				const metaPath = getProjectSnapshotMetaPath(cwd);
+				// A directory at the meta path makes the atomic rename fail with
+				// EISDIR/ENOTEMPTY instead of writing the meta sidecar.
+				fs.mkdirSync(metaPath, { recursive: true });
+				const runtime = new RuntimeCoordinator();
+				await handleSessionStart(makeDeps(cwd, runtime));
+				expect(runtime.projectSeq).toBe(5);
+				expect(runtime.getFileSeq(liveA)).toBe(2);
+				expect(runtime.getFileSeqEntries()).toHaveLength(1);
+				const group = getDegradationSummary().find(
+					(entry) => entry.kind === "snapshot-sequence-meta-write-failed",
+				);
+				expect(group?.count).toBe(1);
+				expect(group?.latestReasons[0]?.subject).toBe(cwd);
+			} finally {
+				env.cleanup();
+			}
+		},
+		scaledTestTimeout(15_000),
+	);
 
 	it("still parses an old-format change-log fixture", () => {
 		const env = setupTestEnvironment("pi-lens-changes-5984-legacy-");

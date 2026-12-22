@@ -593,9 +593,9 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		why: "creates the redirected log directory and exclusively creates its own .gitignore, not project source (#6128)",
 	},
 	"clients/project-changes.ts": {
-		sites: 5,
+		sites: 4,
 		cls: "state",
-		why: "the project change log and its atomic compaction rewrite",
+		why: "the project change log",
 	},
 	"clients/project-diagnostics/cache.ts": {
 		sites: 4,

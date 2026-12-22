@@ -467,6 +467,11 @@ function persistFoldedSequenceMeta(args: {
 			}
 		} catch (err) {
 			dbg(`project_snapshot: sequence meta persist failed: ${err}`);
+			recordDegradationOnce({
+				kind: "snapshot-sequence-meta-write-failed",
+				subject: snapshotRoot,
+				reason: `sequence meta persist failed: ${err instanceof Error ? err.message : String(err)}`,
+			});
 		}
 	};
 	if (!defer) {

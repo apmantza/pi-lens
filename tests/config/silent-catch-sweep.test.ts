@@ -963,10 +963,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :598, :636
 	"clients/project-changes.ts": {
-		silent: 9,
-		sites: "936bd20e8a8d8cc6",
+		silent: 3,
+		sites: "cf562d642150b216",
 		reason: PRE_RULE,
-	}, // :103, :128, :170, :222, :228, :240, :545, :565, :737 (#5984: compaction/replay helpers' missing, lock and stat fallbacks)
+	}, // :101, :171, :527 (9 -> 3, #5984: the replay helpers' new catches each carry a stated reason)
 	"clients/project-conventions.ts": {
 		silent: 4,
 		sites: "1193fe101af3d248",
@@ -1096,10 +1096,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :1027, :1085, :1531, :2909
 	"clients/runtime-session.ts": {
-		silent: 25,
-		sites: "cafeccd031742165",
+		silent: 24,
+		sites: "b90e530a1501ba3a",
 		reason: PRE_RULE,
-	}, // :403, :648, :901, :949, :956, :1042, :1069, :1146, :1181, :1183, :1208, :1238, :1371, :1422, :1592, :2189, :2782, :2814, :2922, :2999, :3004, :3414, :3428, :3501, plus #5984's persistFoldedSequenceMeta fallback
+	}, // :500, :773, :1048, :1104, :1111, :1197, :1232, :1313, :1350, :1352, :1377, :1407, :1548, :1599, :1769, :2366, :2974, :3006, :3121, :3199, :3204, :3637, :3651, :3724 (#5984's meta persist catch records a degradation)
 	"clients/runtime-tool-call.ts": {
 		silent: 9,
 		sites: "f82c140e7b68aebe",
