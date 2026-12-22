@@ -247,6 +247,11 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 				runner_id: 5,
 				steps: [{ name: "Set up job" }],
 			});
+			// Other legs' greens listed first must not answer for this one.
+			leg.attempt_1_jobs?.jobs.sort(
+				(a, b) => Number(a.name === MACOS) - Number(b.name === MACOS),
+			);
+			expect(leg.attempt_1_jobs?.jobs[0]?.conclusion).toBe("success");
 			const result = await verdict({ leg });
 			expect(result.code).toBe(EXIT_PENDING);
 			expect(untested(result.lines)).toEqual([]);
