@@ -563,7 +563,13 @@ describe("settle judges an unreachable server as turn end does (#6471)", () => {
 		["a dead client", undefined, "late-auxiliary-client-gone-at-settle"],
 		[
 			"a scanner demoted after the mark",
-			{ diags: [], notifyStallDemoted: true, demotedAt: Date.now() + 60_000 },
+			// After any mark: a time taken when the file loads is already past
+			// when a slow shuffled run reaches this case.
+			{
+				diags: [],
+				notifyStallDemoted: true,
+				demotedAt: Number.MAX_SAFE_INTEGER,
+			},
 			"late-auxiliary-notify-stall-demoted-at-settle",
 		],
 		[
