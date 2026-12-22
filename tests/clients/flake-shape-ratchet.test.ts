@@ -2153,6 +2153,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the real CLI, detached Git worktrees, a real build and vitest run, and process-group cleanup on exit, timeout and signal are the behavior under test; an in-process substitute cannot prove tree removal or child death",
 	},
+	// #6498: the shared install recipe is a bash script; only a real shell shows
+	// that a failed download or install leaves a server without its links.
+	"real-process-spawn:scripts/provision-lsp-servers.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the subject is a bash script with curl and the server binaries stubbed at the host boundary; errexit inside its functions and command substitutions exists only in a real shell",
+	},
 	"real-process-spawn:scripts/prune-agent-worktrees.test.ts": {
 		detector: "real-process-spawn",
 		reason:

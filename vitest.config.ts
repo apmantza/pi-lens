@@ -1189,6 +1189,9 @@ export const wallClockBudgetInclude = [
 	// #5854: prove-diff cuts real detached worktrees and runs a real build and
 	// vitest in them (flake-shape admission).
 	"tests/scripts/prove-diff.test.ts",
+	// #6498: runs the shared install recipe's bash with stubbed binaries
+	// (flake-shape admission); serial spawns, bounded.
+	"tests/scripts/provision-lsp-servers.test.ts",
 	"tests/scripts/prune-agent-worktrees.test.ts",
 	"tests/scripts/red-on-base.test.ts",
 	// #2619 review F1: the release-QA hermeticity canary spawns a REAL child

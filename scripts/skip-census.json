@@ -3,6 +3,48 @@
 	"comment": "Exact skipped-test census for the lanes whose vitest JSON reports check-skip-census.mjs reads (#6122). The linux lane judges only skipped tests under tests/scripts/** (the #6122 population) and refuses a linux row outside that scope; the win32 lane judges every skipped test the Windows unit cell reports. Every row names a test that skipped in a real report of its lane; another in-scope skip, a stale or out-of-scope row, or a missing/empty report refuses.",
 	"rows": [
 		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > links a payload that is already there and installs nothing",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > refuses a download with another digest and drops the old link",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > keeps no payload of an install that failed half way",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > links nothing for a payload whose version check fails",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > still provides the servers after one that failed",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > reuses a verified download",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > knows a recipe for every id it lists",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
 			"file": "tests/scripts/changelog.test.ts",
 			"title": "repo CHANGELOG.md contract > every v3.* git tag has a non-empty CHANGELOG section",
 			"lane": "linux",

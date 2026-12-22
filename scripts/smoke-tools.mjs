@@ -3539,8 +3539,16 @@ export function report(
 			state: "fail",
 			detail: "asked for, produced no row",
 			diags: 0,
+			noRow: true,
 		})),
 	];
+	// #6498: the rows as data, one table per line, so a program that reads the
+	// verdicts (scripts/local-nightly.mjs) never parses the printed table.
+	if (process.env.PI_LENS_SMOKE_ROWS)
+		fs.appendFileSync(
+			process.env.PI_LENS_SMOKE_ROWS,
+			`${JSON.stringify({ title, rows })}\n`,
+		);
 	console.log(`\nLive tool-smoke (#209) — ${title}\n`);
 	console.log(
 		`${pad("", 2)} ${pad("LANG", 12)} ${pad("RUNNER/SERVER", 28)} ${pad("DIAG", 5)} DETAIL`,

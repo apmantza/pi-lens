@@ -258,3 +258,6 @@ tests/native-ts7-live-*/
 
 # Reviewer findings and their blind copy at the worktree root (docs/pi-lens-reviewer.md); never committed (#5319)
 /FINDINGS_*.json
+
+# Results of scripts/local-nightly.mjs (#6498)
+.local-nightly/

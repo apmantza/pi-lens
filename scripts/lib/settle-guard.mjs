@@ -27,6 +27,9 @@ export function* tracked(items, label = (item) => item?.lang ?? item?.id) {
 	}
 }
 
+/** What {@link tracked} is working on now. */
+export const runningItem = () => running;
+
 /**
  * Keep the process alive until `promise` settles; the promise is returned
  * unchanged, so the caller keeps its own `catch` and exit code.
