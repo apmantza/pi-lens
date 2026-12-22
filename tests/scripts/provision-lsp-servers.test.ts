@@ -23,6 +23,7 @@ const SCRIPT = resolve(
 	"../../scripts/provision-lsp-servers.sh",
 );
 const SHUCK = "tools/extra-lsps/shuck-v0.2.13/shuck";
+const OCAML = "tools/extra-lsps/ocaml-5.2.1/_opam/bin";
 const LAKE = "tools/extra-lsps/lean-4.37.1-linux/bin/lake";
 
 // lane: ubuntu-24.04 Unit tests; the recipe installs Linux x64 servers with GNU tools.
@@ -123,6 +124,57 @@ exit 9`,
 			"::warning::nope is not provisioned: no recipe (see --list)",
 		]);
 		expect(linked("lake")).toBe(true);
+	});
+
+	it("ends an install that hangs at its bound", () => {
+		// The stub answers for `timeout`, so the case does not wait two minutes.
+		executable(
+			join(stubs, "timeout"),
+			'shift\n[ "$1" = 2m ] && exit 124\nshift\nexec "$@"',
+		);
+		const result = provision("shuck");
+		expect(result.status).toBe(1);
+		expect(result.warnings).toEqual([
+			"::warning::shuck is not provisioned: install failed (exit 124)",
+		]);
+	});
+
+	it("withdraws the first link when the second one fails", () => {
+		executable(join(home, LAKE), "echo Lake 5");
+		executable(
+			join(stubs, "ln"),
+			'for last; do :; done\n[ "$last" = "$PI_LENS_HOME/bin/lean" ] && exit 9\nexec /usr/bin/ln "$@"',
+		);
+		const result = provision("lean");
+		expect(result.status).toBe(1);
+		expect(result.warnings).toEqual([
+			"::warning::lean is not provisioned: link or version check failed (exit 9)",
+		]);
+		expect(linked("lake")).toBe(false);
+	});
+
+	// Recurrence (#6475, run 51105596274): dune took apt's compiler while
+	// ocamllsp came from the 5.2.1 switch, and nothing compared them.
+	it.each([
+		["another compiler", "printf 4.14.1", "4.14.1"],
+		["no compiler", "exit 1", "none"],
+		["its own compiler", "ocamlc -version", ""],
+	])("ocaml: dune finds %s", (_name, probe, found) => {
+		const names = ["ocamllsp", "dune", "ocamlc", "ocamlopt", "ocamldep"];
+		for (const name of names) executable(join(home, OCAML, name), "echo 5.2.1");
+		executable(
+			join(home, OCAML, "dune"),
+			`[ "$1" = build ] || exit 0
+mkdir -p "$3/_build/default"
+{ ${probe}; } >"$3/_build/default/v"`,
+		);
+		const result = provision("ocaml");
+		expect(result.status, result.output).toBe(found ? 1 : 0);
+		if (found)
+			expect(result.warnings).toContain(
+				`::warning::ocamllsp was built for OCaml 5.2.1 but dune finds OCaml ${found}`,
+			);
+		for (const name of names) expect(linked(name)).toBe(!found);
 	});
 
 	it("reuses a verified download", () => {

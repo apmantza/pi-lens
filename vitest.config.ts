@@ -932,9 +932,6 @@ export const wallClockBudgetInclude = [
 	// process twice: once for the tree, once for all plants (flake-shape
 	// admission).
 	"tests/config/diagnostic-evidence-write-census.test.ts",
-	// #6247 F1: the provisioning step's bash run block is executed under bash -e
-	// with stubbed server binaries (flake-shape admission); serial spawns, bounded.
-	"tests/config/extra-lsp-provisioning.test.ts",
 	"tests/config/gitignore-tracked-shadow.test.ts",
 	// #6128: real Git status decides whether the redirected logs are untracked.
 	"tests/config/global-dir-probe-redirect.test.ts",

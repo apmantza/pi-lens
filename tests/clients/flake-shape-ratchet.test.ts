@@ -1571,14 +1571,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the I4 census asks the real TypeScript checker for every flow of the owner's client state; a hand-built symbol table would re-derive the binder, which is how the spelling census failed three rounds",
 	},
-	// #6247 F1: the provisioning step's degrade-to-unavailable guarantee is
-	// observable only by running its bash run block under GitHub's bash -e
-	// with stubbed server binaries at the host boundary.
-	"real-process-spawn:config/extra-lsp-provisioning.test.ts": {
-		detector: "real-process-spawn",
-		reason:
-			"the subject is the provisioning step's bash run block under GitHub's bash -e, with server binaries stubbed at the host boundary; only the real shell shows whether a failing version probe aborts the step or degrades",
-	},
 	"real-process-spawn:config/gitignore-tracked-shadow.test.ts": {
 		detector: "real-process-spawn",
 		reason:
