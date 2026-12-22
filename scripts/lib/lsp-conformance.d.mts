@@ -665,6 +665,11 @@ export const PROBES: Record<
 	(rows: WireRow[], ctx: ProbeContext) => CellResult
 >;
 
+export const CRASH_WINDOWS: Record<
+	string,
+	(rows: WireRow[], ctx: ProbeContext, result: CellResult) => boolean
+>;
+
 export interface RuleRow {
 	probe: string;
 	cell: Cell;

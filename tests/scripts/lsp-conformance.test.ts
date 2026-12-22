@@ -1214,10 +1214,11 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		}
 	});
 
-	it("keeps a crashed server's answered cells and voids only the unfinished tail", () => {
-		// clangd's resend log cut at the resend send: the server died during the
-		// resend window, so the resend silence is not a measured `no`; the cells
-		// whose raw wire rows arrived before the exit keep their verdicts.
+	it("voids every open window at the crash and keeps only initialized-handshake cells", () => {
+		// clangd's re-send log cut at the re-send send: the server died during
+		// the re-send window, so the re-send silence is not a measured `no`.
+		// The document windows stay open until didClose; only the initialize
+		// handshake closed.
 		const rows = wire("clangd-22.1.0-resend").slice(0, 12);
 		const row = serverRuleRows(rules, {
 			rows,
@@ -1226,14 +1227,15 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			interrupted: "crash",
 			exitedAt: "textDocument/didClose",
 		});
+		expect(row.INITIALIZE_RAW.cell).toBe("yes");
 		for (const id of [
-			"INITIALIZE_RAW",
 			"PUBLISH_VERSION",
 			"REPUBLISH_ON_CHANGE",
 			"FIRST_PUBLISH",
+			"PULL_RELATED_DOCUMENTS",
+			"RESEND_IDENTICAL_ANSWERED",
 		])
-			expect(row[id].cell, id).toBe("yes");
-		expect(row.PULL_RELATED_DOCUMENTS.cell).toBe("n/a");
+			expect(row[id].cell, id).toBe("inconclusive");
 		expect(row.RESEND_IDENTICAL_ANSWERED).toMatchObject({
 			cell: "inconclusive",
 			raw: { reason: "server exited at textDocument/didClose" },
@@ -1256,6 +1258,54 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			policyUnmet: [],
 			notExercised: ["clangd"],
 		});
+		// Once the driver has closed the document, the closed windows keep the
+		// verdicts the full capture reads.
+		const full = wire("clangd-22.1.0-resend");
+		const closed = serverRuleRows(rules, {
+			rows: full,
+			uri: opened(full),
+			resendVersion: 5,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		expect(closed.PUBLISH_VERSION.cell).toBe("yes");
+		expect(closed.REPUBLISH_ON_CHANGE.cell).toBe("yes");
+		expect(closed.FIRST_PUBLISH.cell).toBe("yes");
+		expect(closed.RESEND_IDENTICAL_ANSWERED.cell).toBe("no");
+		expect(closed.PULL_RELATED_DOCUMENTS.cell).toBe("n/a");
+	});
+
+	it("keeps only initialize-decided n/a cells and voids a cell whose phase never opened", () => {
+		const full = wire("fallow-6279s3");
+		const rows = full.slice(0, 2);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(full),
+			resendVersion: 5,
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		});
+		expect(row.INITIALIZE_RAW.cell).toBe("yes");
+		expect(row.POSITION_ENCODING.cell).toBe("yes");
+		expect(row.DOCUMENT_SYMBOL_SHAPES.cell).toBe("n/a");
+		expect(row.WORKDONE_PROGRESS_READY.cell).toBe("n/a");
+		expect(row.PUBLISH_VERSION.cell).toBe("inconclusive");
+		expect(row.PULL_RELATED_DOCUMENTS.cell).toBe("inconclusive");
+		expect(row.CANCEL_REQUEST.cell).toBe("n/a");
+		const clientOpen = full.slice(0, 29);
+		const clientUri = full.find(
+			(r) =>
+				r.method === "textDocument/didOpen" && r.uri?.includes("client-probe"),
+		)?.uri;
+		const clientRow = serverRuleRows(rules, {
+			rows: clientOpen,
+			uri: opened(full),
+			clientUri,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		expect(clientRow.OPEN_CLOSE_BALANCED.cell).toBe("inconclusive");
+		expect(clientRow.CHANGE_VERSION_INCREASES.cell).toBe("inconclusive");
 	});
 
 	it("voids a lagging publish verdict when the crash cut its confirmation", () => {
@@ -1270,7 +1320,7 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		expect(row.raw?.reason).toBe("server exited at textDocument/didClose");
 	});
 
-	it("voids a watched-files verdict cut before the watched document closed, and keeps one after it", () => {
+	it("voids a watched-files verdict cut before its step closed, and keeps one after it", () => {
 		const full = wire("fallow-6279s3");
 		const uri = opened(full);
 		const watchedUri = full.find(
@@ -1292,7 +1342,7 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		}).WATCHED_FILES_NOTICE;
 		expect(voided.cell).toBe("inconclusive");
 		expect(voided.raw?.reason).toBe("server exited at textDocument/didClose");
-		const closed = full.slice(0, 27);
+		const closed = full.slice(0, 31);
 		const kept = serverRuleRows(rules, {
 			rows: closed,
 			uri,
@@ -1368,6 +1418,115 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			exitedAt: "textDocument/didOpen",
 		}).DYNAMIC_REGISTRATION;
 		expect(registration.cell).toBe("inconclusive");
+	});
+
+	it("declares a crash window for every probed rule and reads an unlisted window inconclusive", () => {
+		expect(Object.keys(lspConformance.CRASH_WINDOWS).sort()).toEqual(
+			Object.keys(PROBES).sort(),
+		);
+		for (const rule of SPEC_RULES) {
+			if ((rule.probe as string) === "pending") continue;
+			expect(
+				typeof lspConformance.CRASH_WINDOWS[rule.probe as string],
+				rule.id,
+			).toBe("function");
+			expect(
+				serverRuleRows([rule], { interrupted: "crash" })[rule.id].cell,
+				rule.id,
+			).toBe("inconclusive");
+		}
+		const rows = wire("clangd-22.1.0-resend");
+		const unlisted = serverRuleRows(
+			[{ id: "UNLISTED", probe: "unlisted-probe", kind: "spec" }],
+			{
+				rows,
+				uri: opened(rows),
+				interrupted: "crash",
+				exitedAt: "textDocument/didClose",
+			},
+		);
+		expect(unlisted.UNLISTED.cell).toBe("inconclusive");
+	});
+
+	it("keeps every crashed prefix cell equal to the full capture's verdict on every fixture", () => {
+		const dir = path.join(__dirname, "../fixtures/lsp-conformance");
+		const fixtures = fs
+			.readdirSync(dir)
+			.filter((name) => name.endsWith(".jsonl"))
+			.sort();
+		expect(fixtures.length).toBeGreaterThan(0);
+		const sequence = withCleanSequence();
+		for (const name of fixtures) {
+			const rows = wire(name.slice(0, -".jsonl".length));
+			const uri = rows.find((r) => r.method === "textDocument/didOpen")?.uri;
+			const mk = (rs: WireRow[], extra: Record<string, unknown>) => {
+				const openedUri = (part: string) =>
+					rs.find(
+						(r) => r.method === "textDocument/didOpen" && r.uri?.includes(part),
+					)?.uri;
+				return serverRuleRows(rules, {
+					rows: rs,
+					uri,
+					...sequence,
+					watchedUri: openedUri("watched-probe"),
+					watchedControlUri: openedUri("watched-control"),
+					clientUri: openedUri("client-probe"),
+					...extra,
+				});
+			};
+			const full = mk(rows, {});
+			for (let k = 1; k < rows.length; k += 1) {
+				const cut = mk(rows.slice(0, k), {
+					interrupted: "crash",
+					exitedAt: "x",
+				});
+				for (const rule of SPEC_RULES) {
+					const kept = cut[rule.id].cell;
+					if (kept === "inconclusive" || kept === "pending") continue;
+					expect(kept, `${name} prefix ${k} ${rule.id}`).toBe(
+						full[rule.id].cell,
+					);
+				}
+			}
+		}
+	});
+
+	it("keeps no crash night count on a voided cell and does not reset the earlier count", () => {
+		const night = (cell: Cell, nights: number, status = "measured") => ({
+			x: {
+				status,
+				serverInfo: { name: "x-ls", version: "1.0" },
+				rows: {
+					RESEND_IDENTICAL_ANSWERED: {
+						probe: "resend-identical",
+						cell,
+						...(cell === "inconclusive"
+							? { raw: { reason: "server exited at x" } }
+							: {}),
+						nights,
+						reproduced: cell === "inconclusive" ? null : true,
+					},
+				},
+			},
+		});
+		const secondCrash = night("inconclusive", 1, "crash");
+		carryNights(secondCrash, {
+			schema: MATRIX_SCHEMA,
+			servers: night("inconclusive", 1, "crash"),
+		});
+		expect(secondCrash.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			reproduced: null,
+			nights: 1,
+		});
+		const afterVerdict = night("inconclusive", 1, "crash");
+		carryNights(afterVerdict, {
+			schema: MATRIX_SCHEMA,
+			servers: night("no", 2),
+		});
+		expect(afterVerdict.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			reproduced: null,
+			nights: 2,
+		});
 	});
 
 	it("keeps a timeout identical to master: every probed cell inconclusive with the bound reason", () => {

@@ -15,6 +15,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
+import { carryNights } from "../../scripts/lib/lsp-conformance.mjs";
 import { requireBuiltDist } from "../support/require-built-dist.js";
 
 const repoRoot = path.resolve(
@@ -224,6 +225,75 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 				sentinel,
 			);
 		}
+	});
+
+	it("keeps a crash in the resend window inconclusive and never reproduces it", () => {
+		const dirs = workspace();
+		const server = path.join(
+			repoRoot,
+			"tests",
+			"fixtures",
+			"lsp-conformance-resend-crash-server.mjs",
+		);
+		if (process.platform === "win32") {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp.cmd"),
+				`@echo off\r\n"${process.execPath}" "${server}" %*\r\n`,
+			);
+		} else {
+			fs.writeFileSync(
+				path.join(dirs.bin, "ocamllsp"),
+				`#!/bin/sh\nexec "${process.execPath}" "${server}"\n`,
+				{ mode: 0o755 },
+			);
+		}
+		const result = runDriver(dirs, [
+			"ocaml",
+			"--out-dir",
+			dirs.out,
+			"--budget-seconds",
+			"60",
+			"--per-server-seconds",
+			"45",
+			"--wait-ms",
+			"500",
+			"--drain-ms",
+			"500",
+		]);
+		expect(result.error).toBeUndefined();
+		const matrix = JSON.parse(
+			fs.readFileSync(
+				path.join(dirs.out, "lsp-conformance-matrix.json"),
+				"utf8",
+			),
+		);
+		const crashed = matrix.servers.ocaml;
+		expect(crashed.status).toBe("crash");
+		expect(crashed.detail).toBe("probe rejected");
+		const row = crashed.rows.RESEND_IDENTICAL_ANSWERED;
+		expect(row).toMatchObject({
+			cell: "inconclusive",
+			nights: 1,
+			reproduced: null,
+		});
+		expect(crashed.rows.INITIALIZE_RAW.cell).toBe("yes");
+		const flag = matrix.flags.find(
+			(entry: { flag: string }) => entry.flag === "resendRecheck",
+		);
+		expect(flag.rules.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			conforms: [],
+			contradicts: [],
+			policyUnmet: [],
+			notExercised: ["ocaml"],
+		});
+		// A second crash night neither adds to nor resets the earlier count.
+		const second = structuredClone(crashed);
+		carryNights({ ocaml: second }, matrix);
+		expect(second.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			cell: "inconclusive",
+			nights: 1,
+			reproduced: null,
+		});
 	});
 
 	// Recurrence (#6247): the driver must stamp what it launched; a lost

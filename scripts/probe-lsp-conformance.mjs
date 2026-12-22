@@ -410,7 +410,7 @@ async function visit(fx) {
 		...(entry.detail ? { detail: entry.detail } : {}),
 		...(entry.shutdown ? { shutdown: entry.shutdown } : {}),
 		rows:
-			(entry.timedOut ? undefined : entry.rows) ||
+			entry.rows ||
 			serverRuleRows(rules, {
 				interrupted: entry.client !== undefined ? interrupted : undefined,
 				exitedAt: entry.exitedAt,
