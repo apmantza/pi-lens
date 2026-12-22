@@ -24,11 +24,13 @@ import {
 } from "../../clients/latency-logger.js";
 import { getLSPService } from "../../clients/lsp/capabilities.js";
 import {
+	drainPendingAuxiliaryCoverage,
 	hasPendingAuxiliaryCoverage,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
+import type { LSPDiagnostic } from "../../clients/lsp/client.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
@@ -73,7 +75,7 @@ function fixture() {
 type Fixture = ReturnType<typeof fixture>;
 
 const diag = (code: string, anchored = true) => ({
-	severity: 1,
+	severity: 1 as const,
 	code,
 	message: code,
 	source: "rustc",
@@ -342,13 +344,103 @@ describe("settle releases an unreachable pair on every exit (#6471)", () => {
 		else enabled = false;
 		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
 		expect(await run).toBeUndefined();
+		// Released like any owed pair: still stored, one re-arm spent.
 		expect(
-			hasPendingAuxiliaryCoverage(args.file, "opengrep", args.sessionId),
-		).toBe(true);
+			drainPendingAuxiliaryCoverage().find(
+				(pair) => pair.serverId === "opengrep",
+			)?.rearmCount,
+		).toBe(1);
 		if (exit === "abort")
 			expect(await settleGapReasons(args.file)).toContain(
 				"late-auxiliary-client-gone-at-settle",
 			);
+	});
+});
+
+// The absorb only peeks: it writes on a settling answer and records nothing
+// that turn end will record again.
+describe("the commit gate leaves an answer it cannot act on (#6471)", () => {
+	async function absorb(args: Fixture, entry: object) {
+		const probed = vi.fn(async () => new Map([[SERVER, entry]]));
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: probed,
+		});
+		// The absorb peeks the owned service; it never creates one.
+		getLSPService();
+		markPendingLatePrimaryCoverage(
+			args.file,
+			[SERVER],
+			Date.now() - 2000,
+			undefined,
+			args.sessionId,
+		);
+		await absorbLatePrimaryBlockers(args.runtime, args.cwd, args.sessionId);
+		expect(probed).toHaveBeenCalledTimes(1);
+	}
+
+	it("keeps the recorded blocker when no finding carries a line", async () => {
+		const args = fixture();
+		recordLatePrimaryBlockers(
+			args.runtime,
+			args.file,
+			SERVER,
+			convertLspDiagnostics([diag("OLD")] as LSPDiagnostic[], args.file),
+			Date.now() - 2000,
+			fs.readFileSync(args.file),
+			args.sessionId,
+		);
+		await absorb(args, {
+			diags: [{ message: "whole file", severity: 1 as const }],
+			publishedAt: Date.now(),
+		});
+		expect(
+			args.runtime.blockers.getInlineBlockerDiagnostics(args.file),
+		).toHaveLength(1);
+	});
+
+	it("writes no dropped-finding record for a deleted file", async () => {
+		const args = fixture();
+		fs.rmSync(args.file);
+		await absorb(args, { diags: [diag("GONE")], publishedAt: Date.now() });
+		await flushLatencyLog();
+		expect(
+			readNdjsonRows(getLatencyLogPath()).rows.filter(
+				(row) => row.phase === "finding_dead_path_drop",
+			),
+		).toEqual([]);
+	});
+});
+
+describe("settle sends no recovery at its wall (#6460 carry)", () => {
+	it("leaves a recovery first owed at the wall unsent", async () => {
+		const args = fixture();
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+		const wall = Date.now() + LATE_AUX_SETTLE_BOUND_MS;
+		const recover = vi.fn(async () => true);
+		await installLspServiceDouble({
+			recoverUnattributedAnswer: recover,
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[SERVER, { diags: [], answerRecoveryOwed: Date.now() >= wall }],
+				]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			[SERVER],
+			Date.now() - 2000,
+			undefined,
+			args.sessionId,
+		);
+		let done = false;
+		const run = collectSettledLateAnswers(args).finally(() => {
+			done = true;
+		});
+		while (!done) {
+			await new Promise((resolve) => setImmediate(resolve));
+			await vi.advanceTimersToNextTimerAsync();
+		}
+		await run;
+		expect(recover).not.toHaveBeenCalled();
 	});
 });
 
