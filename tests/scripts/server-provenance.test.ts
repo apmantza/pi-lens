@@ -18,11 +18,13 @@
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import * as installer from "../../clients/installer/index.js";
 import { getAllToolStatuses } from "../../clients/installer/index.js";
 import {
 	collectServerProvenance,
+	readLaunchedVersion,
 	readVersionFromBinary,
 	resolveFixtureProvenance,
 	serverToolId,
@@ -325,5 +327,99 @@ describe("#4512 resolveFixtureProvenance over the real installer registry", () =
 			() => undefined,
 		);
 		expect(requested).toEqual([["kotlin-language-server", "yamllint"]]);
+	});
+});
+
+describe("readLaunchedVersion (#6247)", () => {
+	// Recurrence: a server with no `serverInfo.version` was stamped nothing,
+	// so its upgrade never reset the nightly's night count. Each case is one
+	// way a probe can launch a server; a wrong one stamps another program's
+	// version (the interpreter's, or a surrounding project's).
+	const tree = (files: Record<string, string>) => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-launched-"));
+		for (const [name, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+			fs.writeFileSync(path.join(root, name), body);
+		}
+		return root;
+	};
+	const manifest = (name: string, version: string) =>
+		JSON.stringify({ name, version });
+	const read = (command: string, args: string[] = [], output?: string) => {
+		const ran: string[] = [];
+		const result = readLaunchedVersion(
+			{ command, args },
+			installer,
+			(binary) => {
+				ran.push(binary ?? "");
+				return output;
+			},
+		);
+		return { result, ran };
+	};
+
+	it("reads the installed package behind a node script, scoped or not", () => {
+		const root = tree({
+			"package.json": manifest("surrounding-project", "0.0.1"),
+			"node_modules/@scope/ls/package.json": manifest("@scope/ls", "1.2.3"),
+			"node_modules/@scope/ls/bin/ls.js": "",
+		});
+		const script = path.join(root, "node_modules/@scope/ls/bin/ls.js");
+		expect(read("/usr/bin/node", [script])).toEqual({
+			result: { source: "package", package: "@scope/ls", version: "1.2.3" },
+			ran: [],
+		});
+		fs.rmSync(root, { recursive: true, force: true });
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"follows a .bin symlink to the package that owns it",
+		() => {
+			const root = tree({
+				"node_modules/ls/package.json": manifest("ls", "4.5.6"),
+				"node_modules/ls/cli.js": "",
+				"node_modules/.bin/.keep": "",
+			});
+			const shim = path.join(root, "node_modules/.bin/ls-server");
+			fs.symlinkSync("../ls/cli.js", shim);
+			expect(read(shim).result).toMatchObject({ version: "4.5.6" });
+			fs.rmSync(root, { recursive: true, force: true });
+		},
+	);
+
+	it("runs the version command of a registry binary, date releases included", () => {
+		expect(read("/x/bin/marksman", [], "2026-02-08\n").result).toEqual({
+			source: "version-command",
+			version: "2026-02-08",
+		});
+		expect(read("gleam", ["lsp"], "gleam 1.11.0\n").result).toEqual({
+			source: "version-command",
+			version: "1.11.0",
+		});
+	});
+
+	it("never takes a version from a surrounding project or an interpreter", () => {
+		const root = tree({
+			"package.json": manifest("surrounding-project", "0.0.1"),
+			"fake-server.mjs": "",
+		});
+		const unknown = {
+			result: { unknown: "no installed package or version command" },
+			ran: [],
+		};
+		expect(
+			read("node", [path.join(root, "fake-server.mjs")], "v24.0.0"),
+		).toEqual(unknown);
+		expect(read("java", ["-jar", "server.jar"], "21.0.1")).toEqual(unknown);
+		fs.rmSync(root, { recursive: true, force: true });
+	});
+
+	it("says why a version stays unknown", () => {
+		expect(read("gleam", [], undefined).result).toEqual({
+			unknown: "version command gave no version",
+		});
+		expect(readLaunchedVersion(undefined, installer)).toEqual({
+			unknown: "no launch command",
+		});
 	});
 });
