@@ -14,6 +14,7 @@ import {
 	runInstalledCommands,
 } from "../support/installed-commands.js";
 import { createNpmLayout, distEntry } from "../support/npm-layout.js";
+import { npx, pinnedPackArgs } from "../support/pinned-npm.js";
 
 // Recurrence prevented (#6480): `pi-lens` and `pi-lens-mcp` crashed at launch
 // from every npm install through 4.7.0, because they import packages that only
@@ -29,10 +30,12 @@ describe.runIf(fs.existsSync(distEntry))(
 
 		beforeAll(() => {
 			scratch = claimScratchDir(SCRATCH_DIR_ROOT, "npm-commands");
-			// No lifecycle scripts: the pack takes the dist/ that is already built.
+			// The pack takes the dist/ that is already built. The pinned npm,
+			// because the host's npm 9 or 10 runs `prepare` (a rebuild of dist/)
+			// even under --ignore-scripts.
 			const name = execFileSync(
-				process.platform === "win32" ? "npm.cmd" : "npm",
-				["pack", "--ignore-scripts", "--silent"],
+				npx,
+				pinnedPackArgs(["--ignore-scripts", "--silent"]),
 				{
 					cwd: repoRoot,
 					env: {
