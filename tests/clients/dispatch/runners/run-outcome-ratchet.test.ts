@@ -1862,6 +1862,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"safeSpawnAsync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:2]",
 	"scripts/post-publish-check.mjs":
 		"defaultRun returns the spawn result to collectFacts, and judge reads error and status off it, so a dead or failed child fails every outcome it feeds instead of reading as a clean empty run; #6239 [blind] [open-sites:1]",
+	"scripts/release-tarball.mjs":
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so an unreadable tarball refuses the publish instead of reading as a clean manifest; #6481 [open-sites:1]",
 	"scripts/release-install-gate.mjs":
 		"execFileSync throws on a failed `gh` read, and runGate turns the throw into an unreadable verdict that blocks at the deadline; #6481 [open-sites:1]",
 	"scripts/pr-preflight.mjs":
