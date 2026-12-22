@@ -1676,7 +1676,6 @@
    "\"failed\"",
    "\"disk-change-recovered-drift-failed\"",
    "`chunk ${index + 1} of ${total} rejected, so its ${dropped} ${noun} path(s) were never republished to a server: ${cause instanceof Error ? cause.message : String(cause)}`",
-   "`project change log append failed for ${args.filePath}: ${err}`",
    "`${count} issue(s) fixed`",
    "\"edit_post_edit_pipeline_failed\"",
    "\"pipeline_failed\"",
@@ -1708,7 +1707,6 @@
    "`pi-lens skipped analysis for the edit at ${filePath} because it is outside the session root. Start pi in that directory or add it to the workspace to get analysis.`",
    "`tool_result: skipped pipeline - file outside project root or in node_modules: ${filePath}`",
    "\"write_failed\"",
-   "\"partial\"",
    "`tool_result: details.diff=${details?.diff ? \"present\" : \"missing\"}, details keys: ${Object.keys(event.details || {}).join(\", \")}`",
    "`turn state tracking error: ${err}`",
    "`turn state tracking error stack: ${(err as Error).stack}`",
@@ -1842,7 +1840,6 @@
    "\"host_tool_result\"",
    "\"own-edit\"",
    "\"classified-tool-result-analysis\"",
-   "\"tool-result\"",
    "`tool_result: tracking turn state for ${event.toolName} on ${filePath}`",
    "`tool_result: skipping gitignored file ${filePath}`",
    "`tool_result: resolved dispatch cwd ${dispatchCwd} for ${filePath} (turnState cwd ${turnStateCwd})`",
@@ -1853,12 +1850,6 @@
    "\"pipeline-analysis\"",
    "\"autofix\"",
    "\"pipeline\"",
-   "`tool_result: queued deferred autofix for ${filePath}`",
-   "\"no-autoformat\"",
-   "\"immediate-format\"",
-   "`tool_result: queued deferred format for ${filePath}`",
-   "\"deferred_format_queued\"",
-   "\"format\"",
    "\"tool-result-linked-worktree\"",
    "`analysed a linked worktree of this repository: ${worktreeRoot}`",
    "\"no-complexity\"",
@@ -1884,7 +1875,11 @@
     "literal": "\"clean\"",
     "count": 1
    },
-   "\"PI_LENS_TOOL_RESULT_DEBOUNCE_MS\""
+   "\"PI_LENS_TOOL_RESULT_DEBOUNCE_MS\"",
+   "\"capture\"",
+   "\"handled\"",
+   "\"stamp\"",
+   "\"after-analysis\""
   ]
  }
 }

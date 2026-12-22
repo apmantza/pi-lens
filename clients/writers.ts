@@ -90,12 +90,12 @@ export type WriterCell =
  * files (its `pipeline` writer) folded onto it in #5551, and the classified
  * chain's turn-state ranges and change-log row for its own call's write (its
  * `tool-result` writer, one range per hunk) followed.
- * `tool-result` is what that chain still records itself in
- * `handleToolResult`, because only it has the timing or the inputs: the
- * fix-run capture and the handled mark before its first await, its own-write
- * stamp, and the deferral after its pipeline. The pipeline's row for the
- * dispatched file stays there too: that file already holds the agent's
- * ranges.
+ * `tool-result` marks a route the classified chain (`handleToolResult`)
+ * drives: it takes each step of the record at its own time through that same
+ * body (the fix-run capture and the handled mark before its first await, its
+ * own-write stamp, and the deferral after its pipeline), and its pipeline's
+ * rewrite of the dispatched file adds a row with no hunks, because that file
+ * already holds the agent's ranges.
  */
 export type WriterRecorder = "recordMutationOutcome" | "tool-result" | "none";
 
