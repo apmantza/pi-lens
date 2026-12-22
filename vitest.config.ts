@@ -562,6 +562,8 @@ export const realHarnessInclude = [
 	"tests/real-harness/runner-host-exit-5703.test.ts",
 	// #6358 slice 1: idle startup must start no package-manager discovery.
 	"tests/real-harness/startup-idle-manager-probes-6358.test.ts",
+	// #6473: the built package in pi's npm layout, under a real pi.
+	"tests/real-harness/npm-layout-6473.test.ts",
 ];
 
 // #1920: files that assert REAL wall-clock elapsed-time budgets (Date.now()
@@ -1218,6 +1220,7 @@ export const wallClockBudgetInclude = [
 	// #2369: the fixture-ordering defect lives in the CLI's own module-load
 	// order; only a real child process is the script under test.
 	"tests/scripts/smoke-tools-lsp-fixture-registration.test.ts",
+	"tests/scripts/smoke-tools-settle.test.ts",
 	// #3322: the Sonar gate CLI's exit codes and rendered stdout/stderr are the
 	// process-boundary contract; keep its real child out of the fork storm.
 	"tests/scripts/sonar-master-gate.test.ts",
@@ -1241,7 +1244,6 @@ export const wallClockBudgetInclude = [
 	// under a fully pinned env; the child's own os.homedir() fallback decides
 	// where the record lands and is unobservable in-process (flake-shape
 	// admission).
-	"tests/scripts/warm-loader-cache.test.ts",
 	// #2042 2026-09-15: the sample-tail wiring is proven by spawning the real
 	// wrapper (its own real setInterval sampling loop cannot be faked from the
 	// test process) and, in one case, killing the wrapper's real process mid-run

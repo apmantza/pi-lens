@@ -1789,6 +1789,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary",
 	},
+	"real-process-spawn:real-harness/npm-layout-6473.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6473: whether pi's loader transforms the installed bundle is decided inside a real pi over an npm layout; an in-process import resolves the checkout's own host packages",
+	},
 	"real-process-spawn:real-harness/outside-root.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2224,6 +2229,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the fixture-ordering defect lives in the CLI's own module-load order; no in-process call is the script under test",
 	},
+	// #6475: `--lsp-gate` exited 0 with no report when Node found nothing
+	// holding it; only a child process has that exit.
+	"real-process-spawn:scripts/smoke-tools-settle.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the exit status of a process Node ends while main() is pending is the subject; no in-process call has it",
+	},
 	"real-process-spawn:scripts/sonar-master-gate.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2274,11 +2286,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the committed script's process exit code (0 advisory, 1 on --fail-on-new, 2 unusable report) is the CI contract; only a child status observes it",
-	},
-	"real-process-spawn:scripts/warm-loader-cache.test.ts": {
-		detector: "real-process-spawn",
-		reason:
-			"the record's landing spot is decided by a child's own env-pinned os.homedir() fallback; unobservable in-process",
 	},
 	// #5111: the worktree-removal helper's decision over a real git fixture --
 	// the worktree registry, the on-disk node_modules symlink-or-directory

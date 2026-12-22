@@ -840,7 +840,7 @@ const OPERAND =
 const STAGED_REPLAY =
 	"the staged-delta gate's one git runner (runGit in clients/staged-delta.ts): it replays the agent's own git add, git rm (as rm --cached), git mv (as mv -n, then update-index on the copy) and git commit --dry-run, the command about to run, on a private index copy with core.hooksPath set to a net whose prepare-commit-msg hook refuses, and reads blobs with rev-parse, ls-files, diff, hash-object and cat-file; the command is git and no verb it runs installs anything";
 const REGISTRY_PATH =
-	"a PowerShell -Command whose script is one fixed string literal reading the Machine and User Path variables (readWindowsRegistryPath); it starts no installer, and its script is pinned by text, so a changed script is a finding";
+	"a PowerShell -Command whose script is one fixed string literal reading the Machine and User Path variables (readWindowsRegistryPathAsync); it starts no installer, and its script is pinned by text, so a changed script is a finding";
 
 const ROWS: Readonly<Record<string, Row>> = {
 	// ROWS-BEGIN
@@ -853,7 +853,6 @@ const ROWS: Readonly<Record<string, Row>> = {
 	"clients/installer/managed-tool-refresh.ts#safeSpawnAsync": GATED(2),
 	// -- the rest: classified, each count pinned --
 	...because(LSP, {
-		"clients/lsp/launch.ts#safeSpawn": 1,
 		"clients/lsp/server-launch.ts#safeSpawnAsync": {
 			sites: 4,
 			pins: [
@@ -899,10 +898,10 @@ const ROWS: Readonly<Record<string, Row>> = {
 		},
 	}),
 	...because(REGISTRY_PATH, {
-		"clients/lsp/launch.ts#runStderrGuardedProbe": {
+		"clients/lsp/launch.ts#safeSpawnAsync": {
 			sites: 1,
 			pins: [
-				`"powershell.exe" ["-NoProfile", "-NonInteractive", "-Command", "[System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')"]`,
+				`"powershell.exe" ["-NoProfile", "-NonInteractive", "-Command", "[System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')"] {timeout: 3000, ignoreAmbientSignal: true, input: ""}`,
 			],
 		},
 	}),

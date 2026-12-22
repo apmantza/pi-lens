@@ -418,7 +418,8 @@ describe("the Windows layers each report on their own and none ends the next (#5
 	// Recurrence: a layer with no cap hangs the job to the 360-minute default;
 	// every layer step names its own (sized from runs 48772388627, 48778726118).
 	it("caps every layer step and the job", () => {
-		for (const [id] of LAYERS) {
+		const ids = ["lsp_handshake", "lsp_gate", ...LAYERS.map(([id]) => id)];
+		for (const id of ids) {
 			const cap = step(smoke, id)["timeout-minutes"];
 			expect(typeof cap, id).toBe("number");
 			expect(cap as number, id).toBeLessThanOrEqual(25);

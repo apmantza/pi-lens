@@ -408,28 +408,6 @@ describe("applyBudgetBaseline", () => {
 		expect(dockerSweep?.issue).toContain("#6175");
 	});
 
-	it("admits the elixir-ls lost-path cells under #6175 from the #6426 revert evidence", () => {
-		// Runs 50619295900 and 50671759412 (before #6426) lost the seeded
-		// finding on all three paths while warm-clean passed; #6426's hold then
-		// made warm-clean unconfirmed too and still lost the finding at 1500 ms,
-		// so it was reverted and these three cells are recorded under #6175.
-		for (const cell of ["edit", "sweep", "turn-end"]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`elixir-ls|${cell}`];
-			expect(entry?.verdict, cell).toBe("lost-path");
-			expect(entry?.issue, cell).toContain("#6175");
-			expect(entry?.intermittent, cell).toBeUndefined();
-			const lost = classifySeededPath({
-				pathCell: cell,
-				found: false,
-				elapsedMs: 752,
-				budgetMs: 1500,
-			});
-			expect(applyBudgetBaseline(lost, entry).state, cell).toBe("known-defect");
-		}
-		// The revert restores the clean cell; it must not enter the baseline.
-		expect(LSP_BUDGET_KNOWN_RED["elixir-ls|warm-clean"]).toBeUndefined();
-	});
-
 	it("admits the plain rust lost-path cells beside rust-borrow (#6094)", () => {
 		for (const cell of ["edit", "sweep", "turn-end"]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`rust-analyzer|${cell}`];

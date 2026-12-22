@@ -31,6 +31,7 @@ import {
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { createLSPClient } from "../../../clients/lsp/client.js";
 import { LSPService } from "../../../clients/lsp/index.js";
+import { FILE_CHANGED } from "../../../clients/lsp/watch-queue.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
 
@@ -381,6 +382,58 @@ describe("#5131 — the client's own watched-files notice cannot clear a real er
 			fs.writeFileSync(file, FIXED);
 			await client.notify.open(file, FIXED, "groovy", false, true);
 			await until(() => publishCount() >= 2);
+			expect(heldRows()).toEqual([]);
+		} finally {
+			await client.shutdown();
+		}
+	}, 30_000);
+
+	it("forgets a notice the watch filter held back (#5961)", async (ctx) => {
+		// Recurrence (#6476 r3): the filter's all-held batch returned before the
+		// echo bookkeeping, so the next lone outside change of the file "sent"
+		// the notice, and the server's clear for it was held as an echo.
+		const file = path.join(tmp, "a.groovy");
+		fs.writeFileSync(file, BROKEN);
+		if (!(fs.statSync(file).birthtimeMs > 0))
+			ctx.skip("filesystem reports no birth time");
+		// A start an hour ahead makes the notice a Changed, which can be held.
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 3_600_000 });
+		const started = await startClient({
+			FAKE_LSP_RECOMPILE_CLEARS_MS: "100",
+		}).finally(() => vi.useRealTimers());
+		const { client, until, frames, publishCount } = started;
+		try {
+			const answered = new Promise<void>((resolve) => {
+				client.connection.onNotification("$/test/answered", () => resolve());
+			});
+			await client.connection.sendNotification("$/test/sendRequest", {
+				id: "test-request",
+				request: {
+					method: "client/registerCapability",
+					params: {
+						registrations: [
+							{
+								id: "watch",
+								method: "workspace/didChangeWatchedFiles",
+								registerOptions: {
+									watchers: [{ globPattern: "**/*.gradle" }],
+								},
+							},
+						],
+					},
+				},
+			});
+			await answered;
+			await client.notify.open(file, BROKEN, "groovy");
+			client.notify.flushWatched?.();
+			await until(() => publishCount() >= 1);
+			client.notify.watchedFileChange(file, FILE_CHANGED);
+			client.notify.flushWatched?.();
+			await until(() => publishCount() >= 2);
+			// The one frame is the outside change: the own notice was held back.
+			expect(frames).toHaveLength(1);
+			await client.waitForDiagnostics(file, 3000);
+			expect(client.getDiagnostics(file)).toEqual([]);
 			expect(heldRows()).toEqual([]);
 		} finally {
 			await client.shutdown();

@@ -1,7 +1,5 @@
 /**
- * #6008 new-seam literal rows, split from env-boolean-knob-literals.test.ts so
- * the PI_LENS_SKIP_WARM_CACHE behavioural red on master is not masked by the
- * missing exports these rows import.
+ * #6008 literal rows, split from env-boolean-knob-literals.test.ts.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { isPublishDebugEnabled } from "../../clients/env-utils.js";

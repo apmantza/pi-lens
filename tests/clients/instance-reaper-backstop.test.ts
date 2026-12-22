@@ -644,6 +644,9 @@ describe("#1864 review F1: concurrent sweeps are mutually exclusive", () => {
 
 	it("two sweeps started together do not both scan", async () => {
 		h.state.stdout = "";
+		// #6467: this process holds the lock. Read as dead, its lock was taken over
+		// and both sweeps ended "clean" on one shared scan.
+		h.state.alivePids = new Set([process.pid]);
 
 		const [first, second] = await Promise.all([
 			sweepUntrackedOrphans({ verifyAttempts: 1, verifyIntervalMs: 0 }),

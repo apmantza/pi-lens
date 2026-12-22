@@ -686,6 +686,8 @@ jobs:
       # status is the worse of the two.
       - name: Tool layer (install + run each tool through real dispatch)
         id: tool_layer
+        # #6475: 216 s was the slowest of 15 runs.
+        timeout-minutes: 8
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
@@ -728,6 +730,8 @@ jobs:
       # toolchain wobble.
       - name: LSP handshake layer (install + spawn + initialize each server)
         id: lsp_handshake
+        # #6475: 226 s was the slowest of 15 runs.
+        timeout-minutes: 8
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
@@ -974,6 +978,8 @@ jobs:
 
       - name: Format layer (select + reformat through formatter pipeline)
         id: format_layer
+        # #6475: 18 s was the slowest of 14 runs; installs need the margin.
+        timeout-minutes: 5
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail

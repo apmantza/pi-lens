@@ -152,6 +152,8 @@ jobs:
       # the 25 leaves five for registry wobble.
       - name: LSP handshake layer (install + spawn + initialize each server)
         id: lsp_handshake
+        # #6475: 312 s was the slowest of 5 runs.
+        timeout-minutes: 12
         shell: bash
         env:
           ROWS: ${{ steps.rows.outputs.lsp }}
@@ -163,6 +165,8 @@ jobs:
       # Runs after a red handshake too, so one night reports both layers.
       - name: LSP diagnostics clean-gate (primary finding per installed server)
         id: lsp_gate
+        # #6475: 403 s was the slowest of 5 runs.
+        timeout-minutes: 15
         if: ${{ !cancelled() && steps.lsp_handshake.outcome != 'skipped' }}
         shell: bash
         env:
@@ -322,7 +326,7 @@ jobs:
               echo 'Failing rows, marked with a cross, from the layer logs in the run:'
               echo
               echo '```'
-              grep -h '^✗' "$RUNNER_TEMP"/windows-notify-inputs/tool-smoke-windows-*.log 2>/dev/null | head -60 || echo '(no row logs: the job failed before a layer wrote one)'
+              grep -h '^✗' "$RUNNER_TEMP"/windows-notify-inputs/tool-smoke-windows-*.log 2>/dev/null | awk '!seen[$0]++ && ++n <= 60' || echo '(no row logs: the job failed before a layer wrote one)'
               echo '```'
             } > "$body"
             gh label create nightly-drift --color B60205 --description 'Nightly automated drift finding' || true
