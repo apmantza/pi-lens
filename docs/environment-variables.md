@@ -497,8 +497,9 @@ endpoint socket in the temp directory goes after one day, and only when its
 owner process has exited or nothing answers on it. A project data directory goes after 30 days, and only
 when no path on disk can still be the project the directory name encodes. The cleanup
 never removes a project data directory on Windows, and it keeps any entry it
-cannot judge. It runs once per session start, off the startup path, and shows
-a `🧹` notice when it removed something.
+cannot judge. It runs once per session start, off the startup path. In pi it
+records what it removed or rotated in `sessionstart.log`, not in the UI. When a
+limit variable is unusable, the UI warning carries that report instead.
 
 ### `PI_LENS_MAX_LOG_SIZE_MB`
 
