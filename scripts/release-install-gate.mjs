@@ -6,9 +6,9 @@
  *
  *   Linux and Windows cells  completed success, or the publish is blocked
  *   macOS cell ran, failed   blocked
- *   macOS cell running       waited for
- *   macOS cell queued, or    published, and printed "not measured on macOS"
- *   no runner took it
+ *   macOS cell running, or   waited for; blocked at the deadline
+ *   queued
+ *   no runner took it        published, and printed "not measured on macOS"
  *   unreadable, missing      blocked
  *
  * Usage: node scripts/release-install-gate.mjs
@@ -34,8 +34,9 @@ function ghApi(args) {
 /**
  * One reading of the run's jobs. `block` ends the gate, `wait` asks for another
  * reading, and neither means publish, with `notMeasured` printed.
- * `readUntested(row)` answers "queued", "no-runner" or null for a macOS job
- * that no runner has tested (#6483).
+ * `readUntested(job)` answers "queued", "no-runner" or null for a macOS job
+ * that is queued or was cancelled (#6483). Only "no-runner" publishes; null
+ * (a red on this head, or a failed read) blocks.
  */
 export function judgeInstallJobs(jobs, readUntested) {
 	const block = [];
@@ -60,8 +61,9 @@ export function judgeInstallJobs(jobs, readUntested) {
 			(job.status === "queued" ||
 				(job.status === "completed" && job.conclusion === "cancelled"));
 		const why = mayBeUntested ? readUntested(job) : null;
-		if (why === "queued" || why === "no-runner")
-			notMeasured.push(`${name} (${why})`);
+		if (why === "no-runner") notMeasured.push(`${name} (${why})`);
+		else if (mayBeUntested && why !== "queued")
+			block.push(`${state} (no untested answer)`);
 		else if (job.status === "completed") block.push(state);
 		else wait.push(state);
 	}
@@ -70,13 +72,15 @@ export function judgeInstallJobs(jobs, readUntested) {
 
 /**
  * #6483 owns the rule for a macOS job without a runner: its
- * `readUntestedLeg`. On a tree without it no job reads as untested, so the
- * gate waits and then blocks.
+ * `readUntestedLeg`, which reads a check-run row, so the job's `html_url`
+ * stands in for `detailsUrl`. A tree without it answers null, which blocks.
  */
 // `Reflect.get`: a named import of a missing export does not load.
 const readFromCiVerdict = (repository) => (job) =>
-	Reflect.get(ciVerdict, "readUntestedLeg")?.(repository, job)?.untested ??
-	null;
+	Reflect.get(ciVerdict, "readUntestedLeg")?.(repository, {
+		...job,
+		detailsUrl: job.html_url,
+	})?.untested ?? null;
 
 export async function runGate({
 	repository,

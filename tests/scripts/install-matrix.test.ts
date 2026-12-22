@@ -99,6 +99,7 @@ const withCell = (
 			: job,
 	);
 const never = () => null;
+const MAC = { os: "macos-latest", pm: "npm" };
 
 describe("judgeInstallJobs (#6481)", () => {
 	it("passes when every cell succeeded", () => {
@@ -150,19 +151,25 @@ describe("judgeInstallJobs (#6481)", () => {
 		expect(verdict.notMeasured).toEqual([]);
 	});
 
-	it.each([
-		["queued", null, "queued"],
-		["completed", "cancelled", "no-runner"],
-	])("publishes past a macOS cell that is %s/%s", (status, conclusion, why) => {
+	it("publishes past a macOS cell that got no runner", () => {
 		const verdict = judgeInstallJobs(
-			withCell("macos-latest", status, conclusion),
-			() => why,
+			withCell("macos-latest", "completed", "cancelled"),
+			() => "no-runner",
 		);
 		expect(verdict.block).toEqual([]);
 		expect(verdict.wait).toEqual([]);
 		expect(verdict.notMeasured).toEqual([
-			`${cellJobName({ os: "macos-latest", pm: "npm" })} (${why})`,
+			`${cellJobName({ os: "macos-latest", pm: "npm" })} (no-runner)`,
 		]);
+	});
+
+	it("waits for a queued macOS cell and publishes nothing past it", () => {
+		const verdict = judgeInstallJobs(
+			withCell("macos-latest", "queued"),
+			() => "queued",
+		);
+		expect(verdict).toMatchObject({ block: [], notMeasured: [] });
+		expect(verdict.wait).toHaveLength(1);
 	});
 
 	it("blocks a cancelled macOS cell that did run", () => {
@@ -205,21 +212,30 @@ describe("runGate (#6481)", () => {
 		expect((await gate(() => listing(passed()))).code).toBe(0);
 	});
 
-	it.each(["queued", "in_progress"])(
-		"blocks a macOS cell still %s at the deadline when nothing calls it untested",
-		async (status) => {
-			const result = await gate(() =>
-				listing(withCell("macos-latest", status)),
-			);
-			expect(result.code).toBe(1);
-			expect(result.out).toContain("BLOCK ");
-		},
-	);
-
-	it("prints an untested macOS cell and publishes", async () => {
+	it.each([
+		["in_progress", null],
+		["queued", "queued"],
+	])("blocks a macOS cell still %s at the deadline", async (status, answer) => {
 		const result = await gate(
-			() => listing(withCell("macos-latest", "queued")),
-			(() => "queued") as unknown as typeof never,
+			() => listing(withCell("macos-latest", status)),
+			(() => answer) as unknown as typeof never,
+		);
+		expect(result.code).toBe(1);
+		expect(result.out).toContain(`BLOCK ${cellJobName(MAC)}: ${status}`);
+	});
+
+	it("blocks a queued macOS cell with no untested answer, naming its state", async () => {
+		const result = await gate(() =>
+			listing(withCell("macos-latest", "queued")),
+		);
+		expect(result.code).toBe(1);
+		expect(result.out).toContain("queued/null (no untested answer)");
+	});
+
+	it("prints a macOS cell that got no runner and publishes", async () => {
+		const result = await gate(
+			() => listing(withCell("macos-latest", "completed", "cancelled")),
+			(() => "no-runner") as unknown as typeof never,
 		);
 		expect(result.code).toBe(0);
 		expect(result.out).toContain("not measured on macOS");
