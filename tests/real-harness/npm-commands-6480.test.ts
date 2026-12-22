@@ -3,16 +3,17 @@
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterAll, beforeAll, describe, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+	checkoutTools,
+	runInstalledCommands,
+} from "../../scripts/installed-commands.mjs";
 import {
 	claimScratchDir,
 	SCRATCH_DIR_ROOT,
 } from "../../scripts/lib/scratch-dir.mjs";
 import { removeTempDirSync } from "../clients/test-utils.js";
-import {
-	commandEnv,
-	runInstalledCommands,
-} from "../support/installed-commands.js";
+import { commandEnv } from "../support/installed-commands.js";
 import { createNpmLayout, distEntry } from "../support/npm-layout.js";
 
 // Recurrence prevented (#6480): `pi-lens` and `pi-lens-mcp` crashed at launch
@@ -57,7 +58,13 @@ describe.runIf(fs.existsSync(distEntry))(
 			async (_label, packed) => {
 				const dir = path.join(scratch, packed ? "tarball" : "layout");
 				const packageDir = createNpmLayout(dir, packed ? tarball : undefined);
-				await runInstalledCommands(packageDir, dir);
+				const env = commandEnv(dir);
+				expect(
+					await runInstalledCommands(packageDir, dir, {
+						env,
+						expectedTools: await checkoutTools(env, dir),
+					}),
+				).toEqual([]);
 			},
 			120_000,
 		);
