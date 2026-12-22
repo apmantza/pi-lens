@@ -17,7 +17,9 @@ describe("budget smoke edits reach the disk (#6469)", () => {
 	it("writes each touched text to the file before the server sees it", async () => {
 		const unwritten: string[] = [];
 		let touches = 0;
-		const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "budgets-disk-"));
+		const workspace = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-budgets-disk-"),
+		);
 		const absFile = path.join(workspace, "smoke.gleam");
 		fs.writeFileSync(absFile, "seeded dirty\n");
 		vi.spyOn(console, "log").mockImplementation(() => {});
