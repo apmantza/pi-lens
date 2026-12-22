@@ -326,39 +326,41 @@ carries the named admission until then.
 | svelte | svelte-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
 | deno | deno (alt of typescript) | pull | — | n/a (pull) | 1 | dev+ci | 2.9.9 | global-path | — | — | — |
 | ruby | ruby-lsp | pull | — | n/a (pull) | 1 | ci | — | — | — | — | — |
-| typescript | typescript-language-server | push-only | silent | direct | 3 | dev+ci | 5.3.0 | pi-lens-auto | — | — | — |
-| markdown | marksman | push-only | silent | direct | 3 | ci | — | global-path | — | — | — |
-| lua | lua-language-server | push-only | silent | direct | 3 | dev+ci | — | archive-dist | — | — | — |
+| typescript | typescript-language-server | push-only | silent | direct | 3 | dev+ci | 5.3.0 | pi-lens-auto | — | yes | publishes |
+| markdown | marksman | push-only | silent | direct | 3 | ci | — | global-path | — | yes | silent |
+| lua | lua-language-server | push-only | silent | direct | 3 | dev+ci | — | archive-dist | — | yes | silent |
 | python | pyright | pull | — | n/a (pull) | 1 | dev+ci | 1.1.414 | pi-lens-auto | — | — | — |
-| jedi | jedi-language-server (alt of python) | push-only | publishes-versioned | direct | 2 | ci | 0.47.0 | global-path | — | — | — |
-| yaml | yaml-language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | 2.0.0 | pi-lens-auto | — | — | — |
-| shell | bash-language-server | push-only | publishes-versioned | direct | 2 | dev+ci | 5.8.1 | pi-lens-auto | — | — | — |
-| dockerfile | docker-langserver | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — | — | — |
-| dockerfile-official | docker-language-server (official) | push-only | publishes-versioned | direct | 2 | dev+ci | — | — | — | — | — |
-| toml | taplo | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.10.0 | global-path | — | — | — |
-| terraform | terraform-ls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.39.1 | global-path | — | — | — |
-| prisma | @prisma/language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — | — | — |
-| php | intelephense | push-only | publishes-unversioned | empty-first | 2* | dev+ci | — | pi-lens-auto | — | — | — |
-| zig | zls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.17.1 | global-path | — | — | — |
+| jedi | jedi-language-server (alt of python) | push-only | publishes-versioned | direct | 2 | ci | 0.47.0 | global-path | — | yes | publishes |
+| yaml | yaml-language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | 2.0.0 | pi-lens-auto | — | yes | publishes |
+| shell | bash-language-server | push-only | publishes-versioned | direct | 2 | dev+ci | 5.8.1 | pi-lens-auto | — | yes | publishes |
+| dockerfile | docker-langserver | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — | yes | publishes |
+| dockerfile-official | docker-language-server (official) | push-only | silent | direct | 3 | dev+ci | — | — | — | no | publishes |
+| toml | taplo | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.10.0 | global-path | — | yes | publishes |
+| terraform | terraform-ls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.39.1 | global-path | — | yes | silent |
+| prisma | @prisma/language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — | yes | — |
+| php | intelephense | push-only | publishes-unversioned | empty-first | 2* | dev+ci | — | pi-lens-auto | — | yes | publishes |
+| zig | zls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.17.1 | global-path | — | yes | publishes |
 | vue | @vue/language-server | push-only | unknown | unknown | 2/3? | dev+ci | 3.4.1 | pi-lens-auto | — | — | — |
 | groovy | groovy-language-server (built-in, no fixture) | push-only | unknown | unknown | 3? | — | — | — | — | — | — |
-| dart | dart language-server | push-only | publishes-unversioned | direct | 2* | ci | — | — | — | — | — |
-| gleam | gleam lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.19.2 | global-path | — | — | — |
-| clojure | clojure-lsp | push-only | publishes-unversioned | direct | 2* | ci | 2026.10.15-11.42.38 | global-path | — | — | — |
+| dart | dart language-server | push-only | publishes-unversioned | direct | 2* | ci | — | — | — | yes | silent |
+| gleam | gleam lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.19.2 | global-path | — | yes | — |
+| clojure | clojure-lsp | push-only | publishes-unversioned | direct | 2* | ci | 2026.10.15-11.42.38 | global-path | — | yes | publishes |
 | opengrep | opengrep (aux) | push-only | publishes-unversioned | direct | 2* | dev+ci | — | global-path | — | — | — |
 | ast-grep | ast-grep (aux) | push-only | publishes-versioned | direct | 2 | dev+ci | — | — | — | — | — |
-| cue | CUE Language Server (cue lsp serve) | push-only | publishes-versioned | direct | 2 | dev+ci | 0.18.1 | global-path | — | — | — |
-| powershell | PowerShell Editor Services (pwsh Start-EditorServices.ps1 -Stdio) | push-only | publishes-unversioned | direct | 2* | ci | — | archive-dist | — | — | — |
-| go | gopls | push-only | publishes-versioned | direct | 2 | ci | — | — | — | — | — |
-| kotlin | kotlin-language-server | push-only | publishes-unversioned | direct | 2* | ci | — | global-path | — | — | — |
-| cpp | clangd | push-only | publishes-versioned | direct | 2 | ci | — | archive-dist | — | — | — |
+| cue | CUE Language Server (cue lsp serve) | push-only | publishes-versioned | direct | 2 | dev+ci | 0.18.1 | global-path | — | yes | silent |
+| powershell | PowerShell Editor Services (pwsh Start-EditorServices.ps1 -Stdio) | push-only | publishes-unversioned | direct | 2* | ci | — | archive-dist | — | yes | publishes |
+| go | gopls | push-only | publishes-versioned | direct | 2 | ci | — | — | — | yes | publishes |
+| kotlin | kotlin-language-server | push-only | publishes-unversioned | direct | 2* | ci | — | global-path | — | yes | publishes |
+| cpp | clangd | push-only | publishes-versioned | direct | 2 | ci | — | archive-dist | — | yes | publishes |
 | expert | Expert (alternate of ElixirLS) | push-only | publishes-unversioned | unknown | 2* | ci | 17.0.1 | global-path | — | — | — |
-| typst | tinymist | push-only | publishes-unversioned | direct | 2* | ci | 0.15.14 | global-path | — | — | — |
-| fish | fish-lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.1.5 | pi-lens-auto | — | — | — |
+| typst | tinymist | push-only | publishes-unversioned | direct | 2* | ci | 0.15.14 | global-path | — | yes | silent |
+| fish | fish-lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.1.5 | pi-lens-auto | — | yes | publishes |
 | zizmor | zizmor (auxiliary) | push-only | publishes-versioned | direct | 2 | ci | 1.33.1 | global-path | — | — | — |
 | typos | typos (auxiliary) | push-only | publishes-versioned | direct | 2 | ci | — | global-path | — | — | — |
-| fsharp | fsautocomplete | push-only | publishes-versioned | direct | 2 | ci | — | — | — | — | — |
+| fsharp | fsautocomplete | push-only | publishes-versioned | direct | 2 | ci | — | — | — | yes | — |
 | shuck | shuck | pull | — | n/a (pull) | 1 | ci | — | — | — | — | — |
+| elixir | elixir-ls | push-only | publishes-versioned | direct | 2 | ci | — | — | — | — | — |
+| ocaml | ocamllsp | push-only | publishes-unversioned | direct | 2* | ci | — | — | — | — | — |
 
 **Servers without a row.** A server gets a row the first night characterize-lsp
 measures its mode (`pull` or `push-only`); a server it has never measured has
@@ -388,8 +390,6 @@ first night characterize-lsp did not measure the server, kept until it does.
 | fallow | push-only | fallow-lsp (auxiliary) | ci | — | archive-dist | — |
 | csharp | push-only | csharp-ls | ci | — | — | — |
 | lean | push-only | lake serve (Lean 4) | ci | — | — | — |
-| elixir | push-only | elixir-ls | ci | — | — | — |
-| ocaml | push-only | ocamllsp | ci | — | — | — |
 
 ## Key findings
 - **Mode ≠ tier, and the split needs BOTH axes.** Push-only further splits along
@@ -560,7 +560,7 @@ dispatched nightly replaces it on the first night that reaches the server.
 | cpp | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture cpp) |
 | lua | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture lua) |
 | python-jedi | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture jedi) |
-| opengrep | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 2 publish events. Auxiliary, not gated. | `node scripts/probe-save-verdict.mjs` (fixture opengrep) |
+| opengrep | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Auxiliary, not gated. | `node scripts/probe-save-verdict.mjs` (fixture opengrep) |
 | gleam | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture gleam) |
 | go | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture go) |
 | zig | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture zig) |
@@ -569,7 +569,7 @@ dispatched nightly replaces it on the first night that reaches the server.
 | fsharp | `save+text` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture fsharp-script) |
 | zizmor | · (registered dynamically) | no | Source: `didSave` is registered dynamically and pi-lens does not map that registration, so no save is sent. Auxiliary, not gated. | zizmor `crates/zizmor/src/lsp.rs` (`initialized`); `clients/lsp/wait-policy/strategies.ts:400-410` (#3548) |
 | clojure | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 2 publish events. Gated. | `node scripts/probe-save-verdict.mjs` (fixture clojure) |
-| fish | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture fish) |
+| fish | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture fish) |
 | tinymist | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture typst) |
 | cue | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture cue) |
 | csharp | `save+text` | no (pull) | Measured: pull mode — no save needed; a later save+request answered: 1 diagnostic. Gated. | `node scripts/probe-save-verdict.mjs` (fixture csharp) |
@@ -579,8 +579,8 @@ dispatched nightly replaces it on the first night that reaches the server.
 | cmake | `save` | inconclusive | Measured: inconclusive — no arm published, so this fixture does not distinguish a save-triggered server from one that never diagnoses it (arms: no-save silent (6000 ms), save alone silent (6000 ms), saved write silent (6000 ms)). Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture cmake) |
 | elixir | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture elixir) |
 | fallow | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Auxiliary, not gated. | `node scripts/probe-save-verdict.mjs` (fixture fallow) |
-| lean | `save+text` | inconclusive | Measured: inconclusive — 1 finding(s) arrived in the untriggered window after the no-save arm, so no arm owns the answer (arms: no-save silent (6000 ms), save alone silent (6000 ms), saved write silent (6000 ms)). Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture lean) |
-| ocaml | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture ocaml) |
+| lean | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture lean) |
+| ocaml | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture ocaml) |
 
 Notes.
 
@@ -663,5 +663,5 @@ the pending `idle-eviction-doc` flips (#5667).
 Regenerated every run; never a measurement.
 
 ```json
-{"clean-behavior":{"dockerfile-official":{"pendingBehavior":"silent","pendingTier":"3","runs":1},"elixir":{"pendingBehavior":"publishes-versioned","pendingTier":"2","runs":1},"fallow":{"pendingBehavior":"silent","pendingTier":"3","runs":1},"lean":{"pendingBehavior":"publishes-versioned","pendingTier":"2","runs":1},"ocaml":{"pendingBehavior":"publishes-unversioned","pendingTier":"2*","runs":1}},"first-publish":{"elixir":{"pendingFirstPublish":"direct","runs":1},"lean":{"pendingFirstPublish":"empty-first","runs":1},"ocaml":{"pendingFirstPublish":"direct","runs":1}},"withdrawal":{"clojure":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"cpp":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"cue":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"dart":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"dockerfile":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"dockerfile-official":{"pendingValue":"no","runs":1,"day":"2026-12-21"},"fish":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"fsharp":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"gleam":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"go":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"jedi":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"kotlin":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"lua":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"markdown":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"php":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"powershell":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"prisma":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"shell":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"terraform":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"toml":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"typescript":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"typst":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"yaml":{"pendingValue":"yes","runs":1,"day":"2026-12-21"},"zig":{"pendingValue":"yes","runs":1,"day":"2026-12-21"}},"open-clean":{"clojure":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"cpp":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"cue":{"pendingValue":"silent","runs":1,"day":"2026-12-21"},"dart":{"pendingValue":"silent","runs":1,"day":"2026-12-21"},"dockerfile":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"dockerfile-official":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"fish":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"go":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"jedi":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"kotlin":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"lua":{"pendingValue":"silent","runs":1,"day":"2026-12-21"},"markdown":{"pendingValue":"silent","runs":1,"day":"2026-12-21"},"php":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"powershell":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"shell":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"terraform":{"pendingValue":"silent","runs":1,"day":"2026-12-21"},"toml":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"typescript":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"typst":{"pendingValue":"silent","runs":1,"day":"2026-12-21"},"yaml":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"},"zig":{"pendingValue":"publishes","runs":1,"day":"2026-12-21"}},"idle-eviction":{"csharp":{"nights":[{"day":"2026-11-19","rssMb":236,"coldMs":2942},{"day":"2026-11-20","rssMb":237,"coldMs":2951}]},"dart":{"nights":[{"day":"2026-11-06","rssMb":75,"coldMs":511},{"day":"2026-11-07","rssMb":75,"coldMs":538}]},"elixir":{"nights":[{"day":"2026-12-21","rssMb":123,"coldMs":2328}]},"go":{"nights":[{"day":"2026-11-06","rssMb":89,"coldMs":567},{"day":"2026-11-07","rssMb":90,"coldMs":595}]},"lean":{"nights":[{"day":"2026-12-21","rssMb":1249,"coldMs":1178}]},"ocaml":{"nights":[{"day":"2026-12-21","rssMb":61,"coldMs":680}]}},"idle-eviction-doc":{"elixir":{"pendingCells":"eligible|·|ok|preserved","runs":1},"lean":{"pendingCells":"eligible|·|ok|preserved","runs":1},"ocaml":{"pendingCells":"eligible|·|ok|preserved","runs":1},"shuck":{"pendingCells":"eligible|·|ok|preserved","runs":1}}}
+{"clean-behavior":{"fallow":{"pendingBehavior":"silent","pendingTier":"3","runs":1},"lean":{"pendingBehavior":"publishes-versioned","pendingTier":"2","runs":1}},"first-publish":{"fallow":{"pendingFirstPublish":"direct","runs":1},"lean":{"pendingFirstPublish":"empty-first","runs":1}},"open-clean":{"elixir":{"pendingValue":"publishes","runs":1,"day":"2026-12-22"},"ocaml":{"pendingValue":"publishes","runs":1,"day":"2026-12-22"}},"idle-eviction":{"csharp":{"nights":[{"day":"2026-11-19","rssMb":236,"coldMs":2942},{"day":"2026-11-20","rssMb":237,"coldMs":2951}]},"dart":{"nights":[{"day":"2026-11-06","rssMb":75,"coldMs":511},{"day":"2026-11-07","rssMb":75,"coldMs":538}]},"elixir":{"nights":[{"day":"2026-12-21","rssMb":123,"coldMs":2328},{"day":"2026-12-22","rssMb":119,"coldMs":2085}]},"go":{"nights":[{"day":"2026-11-06","rssMb":89,"coldMs":567},{"day":"2026-11-07","rssMb":90,"coldMs":595}]},"lean":{"nights":[{"day":"2026-12-21","rssMb":1249,"coldMs":1178},{"day":"2026-12-22","rssMb":1261,"coldMs":1063}]},"ocaml":{"nights":[{"day":"2026-12-21","rssMb":61,"coldMs":680},{"day":"2026-12-22","rssMb":61,"coldMs":678}]}},"save-verdict":{"powershell":{"pendingSaveVerdict":"yes","runs":1}}}
 ```
