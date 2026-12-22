@@ -2358,6 +2358,9 @@ export class LSPService {
 				 *  so one fresh send of the latest content is owed. */
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
+				/** #6369: when the content the server holds was sent; absent while
+				 *  a send is queued or running, or with no record. */
+				sentAtMs?: number | undefined;
 				/** The client was removed by notify-stall teardown and may be replaced. */
 				notifyStallDemoted?: boolean;
 				/** When the demoted client generation was removed. */
@@ -2374,6 +2377,7 @@ export class LSPService {
 				publishPending?: boolean;
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
+				sentAtMs?: number | undefined;
 				notifyStallDemoted?: boolean;
 				demotedAt?: number;
 			}
@@ -2421,6 +2425,9 @@ export class LSPService {
 				// this read only carries it to the drain.
 				answerRecoveryOwed: backlog?.recoveryOwed === true,
 				unattributed,
+				sentAtMs: client.hasNotifyInFlight?.(filePath)
+					? undefined
+					: client.getSentContent?.(filePath)?.sentAtMs,
 			});
 		}
 		return out;
