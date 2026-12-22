@@ -76,6 +76,9 @@ function nextTelemetrySessionId(): string {
  */
 export const MAX_CUT_ADVISORY_LANES = 16;
 
+/** #6162: blocked files one session remembers; the oldest is evicted past it. */
+const MAX_BLOCKED_EXPORTERS = 64;
+
 /**
  * Every background startup scan name. `session_start` starts scans under these
  * names, the defer table in `runtime-session.ts` is keyed by them, and the
@@ -399,6 +402,12 @@ export interface CascadeCell {
 	autofixDemotedThisTurn: PathKeyedMap<true>;
 	reportedThisTurn: Set<string>;
 	cutAdvisoryItems: BoundedFifoMap<string, unknown[]>;
+	/**
+	 * #6162: files whose cascade was skipped for their own blockers. Outlives
+	 * the turn; `computeCascadeForFile` widens to their importers when an edit
+	 * reaches one, and forgets one when its own cascade runs.
+	 */
+	blockedExporters: BoundedFifoMap<string, true>;
 }
 
 export interface CascadeCapture {
@@ -420,6 +429,7 @@ function newTurnStateCell(): CascadeCell {
 		cutAdvisoryItems: new BoundedFifoMap<string, unknown[]>(
 			MAX_CUT_ADVISORY_LANES,
 		),
+		blockedExporters: new BoundedFifoMap<string, true>(MAX_BLOCKED_EXPORTERS),
 	};
 }
 
