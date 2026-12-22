@@ -165,7 +165,11 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 			);
 			_setWarmAttachForTests(workspace, process.ppid);
 			let seen:
-				| { auxiliaryServerIds?: string[]; sessionId?: string }
+				| {
+						auxiliaryServerIds?: string[];
+						sessionId?: string;
+						saved?: boolean;
+				  }
 				| undefined;
 			const server = net.createServer((socket) => {
 				socket.setEncoding("utf8");
@@ -178,6 +182,7 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 						contentHash: string;
 						auxiliaryServerIds?: string[];
 						sessionId?: string;
+						saved?: boolean;
 					};
 					seen = request;
 					socket.end(
@@ -213,6 +218,9 @@ describe("LSP dispatch runner per-file auxiliary switch (#6418)", () => {
 				} as never);
 				expect(seen?.auxiliaryServerIds).toContain("ast-grep");
 				expect(seen?.sessionId).toBe("requester-session");
+				// #6433: a judged per-edit warm touch carries the local path's
+				// saved declaration so fallow refreshes through the incumbent.
+				expect(seen?.saved).toBe(true);
 			} finally {
 				(
 					server as net.Server & { closeAllConnections?: () => void }

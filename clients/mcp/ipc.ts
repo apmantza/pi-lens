@@ -29,13 +29,14 @@ import type { DiagnosticBinding } from "../lsp/diagnostic-binding.js";
 import type { TsserverProjectIdentity } from "../lsp/tsserver-sync.js";
 import type { McpAnalyzeResult } from "./analyze.js";
 
-// v4 (#6427 C3.1) carries the requester session id so a pending auxiliary
-// pair the incumbent marks for that peer is foreign to its own turn end. A v3
-// incumbent ignores the field and would still attribute the peer's late
-// finding to its own turn. Older peers use the existing version refusal and
-// local fallback (v3 lacked the requester session; v2 lacked deferred ids; v1
-// lacked the requested auxiliary population added in v2, #6418).
-export const WARM_DIAGNOSTICS_SCHEMA_VERSION = 4;
+// v5 (#6433) carries the requester's saved declaration so a judged touch
+// reaches the incumbent as a save (fallow refreshes over warm attach). A v4
+// incumbent ignores the field and a save-only server keeps the previous
+// answer. Older peers use the existing version refusal and local fallback: v4
+// (#6427 C3.1) added the requester session id, v3 lacked the requester
+// session, v2 lacked deferred ids, and v1 lacked the requested auxiliary
+// population (#6418).
+export const WARM_DIAGNOSTICS_SCHEMA_VERSION = 5;
 export const WARM_CODE_ACTION_LOOKUP_LIMIT = 6;
 
 /**
@@ -398,6 +399,12 @@ export interface WarmDiagnosticsRequest {
 	 * ignores it and leaves the pair unattributed.
 	 */
 	sessionId?: string;
+	/**
+	 * #6433: the requester's touch is a judged saved touch (`TouchFileOptions.saved`),
+	 * so the incumbent's touch declares the same save. Requires schema version 5:
+	 * a v4 incumbent ignores the field and a save-only server never refreshes.
+	 */
+	saved?: boolean;
 }
 
 export interface WarmDiagnosticsResponse {
@@ -638,6 +645,7 @@ export function requestWarmDiagnostics(
 	timeoutMs: number,
 	auxiliaryServerIds?: readonly string[],
 	sessionId?: string,
+	saved?: boolean,
 ): Promise<WarmDiagnosticsResult> {
 	const expectedHash = contentHash(content);
 	return requestOverWarmIpc<WarmDiagnosticsResponse>(
@@ -658,6 +666,7 @@ export function requestWarmDiagnostics(
 				auxiliaryServerIds: [...auxiliaryServerIds],
 			}),
 			...(sessionId !== undefined && { sessionId }),
+			...(saved === true && { saved: true }),
 		}),
 		(result, deadlineAt) => {
 			if (
