@@ -353,7 +353,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			LSP_GATE_LOG: writeLog(dir, "silent-gate.log", "[rust] ensureTool\n"),
 		});
 		expect(out).toContain("action=file-or-refresh");
-		expect(out).toContain("Failing layer: **LSP clean gate**");
+		expect(out).toContain("Failing layer: **LSP diagnostics clean-gate**");
 		expect(out).toContain("printed no report");
 	});
 

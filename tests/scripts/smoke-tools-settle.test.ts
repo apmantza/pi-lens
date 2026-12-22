@@ -83,6 +83,11 @@ describe("a harness run that ends early is red (#6475)", () => {
 			);
 			expect(out).toMatch(/0 passed · 1 failed/);
 			expect(out).toContain("LSP clean-gate census:");
+			// The row is printed when it is decided, ahead of the table.
+			expect(run.stdout.indexOf("✗  rust")).toBeGreaterThan(-1);
+			expect(run.stdout.indexOf("✗  rust")).toBeLessThan(
+				run.stdout.indexOf("LSP clean-gate (lsp_diagnostics"),
+			);
 			expect(run.status).toBe(1);
 		},
 		TIMEOUT_MS,
