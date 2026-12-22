@@ -428,7 +428,7 @@ export function classifyExecuteCommandEdits(
 ): CellResult;
 export function classifyRenameResult(
 	rows: WireRow[],
-	ctx?: { capabilities?: Record<string, unknown> },
+	ctx?: { capabilities?: Record<string, unknown>; positionResolved?: boolean },
 ): CellResult;
 export function classifyCodeActionResolve(
 	rows: WireRow[],
@@ -478,9 +478,13 @@ export function classifyCallHierarchyTwoStep(
 	ctx?: { capabilities?: Record<string, unknown> },
 ): CellResult;
 export function probeRequestWindowMs(measuredSpanMs: number): number;
-export function probePosition(text: string): {
+export function probePosition(
+	text: string,
+	symbols?: unknown,
+): {
 	line: number;
 	character: number;
+	resolved: boolean;
 };
 export function renameProbePosition(
 	prepareResult: unknown,

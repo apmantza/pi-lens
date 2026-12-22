@@ -717,7 +717,24 @@ async function probeFixture(fx, entry, bound) {
 					ms,
 				),
 			);
-		const pos = probePosition(lastSentText(plan, incremental));
+		let documentSymbols;
+		if (provider(cap.documentSymbolProvider)) {
+			await settleWithin(
+				connection
+					.sendRequest("textDocument/documentSymbol", { textDocument: { uri } })
+					.then((result) => {
+						documentSymbols = result;
+					})
+					.catch(() => {}),
+				probeWindowMs,
+			);
+		}
+		const probe = probePosition(
+			lastSentText(plan, incremental),
+			documentSymbols,
+		);
+		const pos = { line: probe.line, character: probe.character };
+		const positionResolved = probe.resolved === true;
 		const shapePlan = resultShapeProbePlan({
 			capabilities: cap,
 			uri,
@@ -764,8 +781,6 @@ async function probeFixture(fx, entry, bound) {
 				textDocument: { uri },
 				position: pos,
 			});
-		if (provider(cap.documentSymbolProvider))
-			req("textDocument/documentSymbol", { textDocument: { uri } });
 		if (shapePlan.workspaceSymbol)
 			settle(
 				connection
@@ -1018,6 +1033,7 @@ async function probeFixture(fx, entry, bound) {
 			watchedUri,
 			watchedControlUri,
 			clientUri,
+			positionResolved,
 			noDiagnostics: noDiagnosticsDeclarationFor(entry.info),
 			deviationFor: (id) => deviationFor(entry.info, id),
 		};

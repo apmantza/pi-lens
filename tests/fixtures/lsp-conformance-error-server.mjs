@@ -1,7 +1,11 @@
 // Controlled fake LSP server process for the #6424 driver artifact witness:
 // it answers initialize with minimal capabilities and returns a sentinel error
 // on shutdown so the driver's JSONL and matrix must drop all server text.
+import * as fs from "node:fs";
+
 const sentinel = process.env.CONFORMANCE_TEST_SENTINEL ?? "SENTINEL";
+const trace = process.env.CONFORMANCE_TEST_TRACE;
+const emptySymbols = process.env.CONFORMANCE_TEST_EMPTY_SYMBOLS === "1";
 function send(message) {
 	const json = JSON.stringify(message);
 	process.stdout.write(
@@ -15,7 +19,12 @@ function handle(message) {
 			jsonrpc: "2.0",
 			id: message.id,
 			result: {
-				capabilities: { textDocumentSync: 1 },
+				capabilities: {
+					textDocumentSync: 1,
+					documentSymbolProvider: true,
+					definitionProvider: true,
+					renameProvider: { prepareProvider: true },
+				},
 				serverInfo: { name: "conformance-error-test", version: "1.0.0" },
 			},
 		});
@@ -34,6 +43,36 @@ function handle(message) {
 	}
 	if (message.method === "exit") {
 		process.exit(0);
+	}
+	if (message.method === "textDocument/documentSymbol") {
+		send({
+			jsonrpc: "2.0",
+			id: message.id,
+			result: emptySymbols
+				? []
+				: [
+						{
+							name: "probeSymbol",
+							kind: 12,
+							range: {
+								start: { line: 0, character: 1 },
+								end: { line: 0, character: 3 },
+							},
+							selectionRange: {
+								start: { line: 0, character: 1 },
+								end: { line: 0, character: 3 },
+							},
+						},
+					],
+		});
+		return;
+	}
+	if (message.method === "textDocument/definition") {
+		if (trace)
+			fs.appendFileSync(
+				trace,
+				`${JSON.stringify({ method: message.method, position: message.params?.position })}\n`,
+			);
 	}
 	if (message.id !== undefined && message.method !== undefined) {
 		send({ jsonrpc: "2.0", id: message.id, result: null });
