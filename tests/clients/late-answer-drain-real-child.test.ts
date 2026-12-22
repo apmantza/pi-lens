@@ -298,9 +298,10 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 			fs
 				.readFileSync(trace, "utf-8")
 				.match(/^recv textDocument\/did(Open|Change) /gm)?.length;
+		// The open and the recovery send; the child logs them after the fact.
+		await vi.waitFor(() => expect(sends()).toBe(2));
 		await touch();
-		const sentBefore = sends();
 		expect(await settlePolls(service, args)).toBeGreaterThan(1);
-		expect(sends()).toBe(sentBefore);
+		expect(sends()).toBe(2);
 	}, 20_000);
 });
