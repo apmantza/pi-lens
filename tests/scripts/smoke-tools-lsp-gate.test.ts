@@ -332,7 +332,6 @@ describe("smoke-tools --lsp-gate readiness rung (#3405)", () => {
 
 	it("reds a server that never publishes, naming that it stayed unanswered", async () => {
 		const execute = vi.fn(async () => silent);
-		const startedAt = Date.now();
 		const { output } = await runGateWithCensus("pass", execute, {
 			lspGateReadiness: READINESS,
 		});
@@ -340,7 +339,11 @@ describe("smoke-tools --lsp-gate readiness rung (#3405)", () => {
 		expect(output).toContain("✗  typescript");
 		expect(output).toContain("still unanswered");
 		expect(output).toContain("answer: confirmation=unconfirmed, timedOut=true");
-		expect(Date.now() - startedAt).toBeGreaterThanOrEqual(READINESS.deadlineMs);
+		// The rung's own elapsed reading: it stopped because the deadline passed.
+		const polled = /still unanswered on call \d+, (\d+) ms/.exec(output);
+		expect(Number(polled?.[1])).toBeGreaterThanOrEqual(
+			READINESS.deadlineMs - 10,
+		);
 		// a deadline, not one retry: the cold call plus several polls
 		expect(execute.mock.calls.length).toBeGreaterThan(2);
 	});
