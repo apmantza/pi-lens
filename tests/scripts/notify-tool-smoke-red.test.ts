@@ -50,6 +50,11 @@ const REPLAY_LOG = [
 	"",
 ].join("\n");
 
+const CLEAN =
+	"40 passed · 0 failed · 0 setup-failed · 0 skipped (tool/config unavailable)\n";
+
+const VITEST_CLEAN = " Test Files  5 passed (5)\n      Tests  65 passed (65)\n";
+
 function runDryRun(env: Record<string, string>) {
 	return execFileSync(process.execPath, [CLI, "--dry-run"], {
 		env: { ...process.env, ...env },
@@ -126,9 +131,9 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 				"✗  characterize-lsp  evaluated floor  21  evaluated 21, below the floor of 35\n",
 			),
 			SAVE_VERDICT_OUTCOME: "success",
-			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", CLEAN),
 			LSP_BUDGETS_OUTCOME: "success",
-			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", CLEAN),
 		});
 		expect(out).toContain("action=file-or-refresh");
 		expect(out).toContain("Failing layer: **LSP evaluated floor**");
@@ -144,7 +149,11 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 		const dir = mkTempDir("pi-lens-tool-smoke-cascade-");
 		const ok = (name: string) => ({
 			[`${name}_OUTCOME`]: "success",
-			[`${name}_LOG`]: writeLog(dir, `${name}.log`, ""),
+			[`${name}_LOG`]: writeLog(
+				dir,
+				`${name}.log`,
+				name === "LIVE_SUITES" ? VITEST_CLEAN : CLEAN,
+			),
 		});
 		const out = runDryRun({
 			...ok("TOOL_LAYER"),
@@ -174,7 +183,11 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 		const dir = mkTempDir("pi-lens-tool-smoke-live-suites-");
 		const ok = (name: string) => ({
 			[`${name}_OUTCOME`]: "success",
-			[`${name}_LOG`]: writeLog(dir, `${name}.log`, ""),
+			[`${name}_LOG`]: writeLog(
+				dir,
+				`${name}.log`,
+				name === "LIVE_SUITES" ? VITEST_CLEAN : CLEAN,
+			),
 		});
 		const out = runDryRun({
 			...ok("TOOL_LAYER"),
@@ -215,7 +228,11 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 		const dir = mkTempDir("pi-lens-tool-smoke-live-suites-tail-");
 		const ok = (name: string) => ({
 			[`${name}_OUTCOME`]: "success",
-			[`${name}_LOG`]: writeLog(dir, `${name}.log`, ""),
+			[`${name}_LOG`]: writeLog(
+				dir,
+				`${name}.log`,
+				name === "LIVE_SUITES" ? VITEST_CLEAN : CLEAN,
+			),
 		});
 		const lines = Array.from({ length: 30 }, (_, i) => `setup line ${i + 1}`);
 		lines.push("no managed classic tsc at /tmp/missing/tsc");
@@ -277,7 +294,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 				"save-verdict: measured NO row — no save-declaring server was reached; nothing was written\n",
 			),
 			LSP_BUDGETS_OUTCOME: "success",
-			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", CLEAN),
 		});
 		expect(out).toContain("action=file-or-refresh");
 		expect(out).toContain("Failing layer: **LSP save verdict**");
@@ -349,9 +366,9 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 				"38 passed · 0 failed · 0 setup-failed · 0 skipped\n",
 			),
 			LSP_CASCADE_OUTCOME: "success",
-			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", ""),
+			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", CLEAN),
 			LIVE_SUITES_OUTCOME: "success",
-			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", ""),
+			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", VITEST_CLEAN),
 			LENS_FULL_OUTCOME: "success",
 			LENS_FULL_LOG: writeLog(
 				dir,
@@ -365,11 +382,11 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 				"10 passed · 0 failed · 0 setup-failed · 0 skipped (tool/config unavailable)\n",
 			),
 			EVALUATED_FLOOR_OUTCOME: "success",
-			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
+			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", CLEAN),
 			SAVE_VERDICT_OUTCOME: "success",
-			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", CLEAN),
 			LSP_BUDGETS_OUTCOME: "success",
-			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", CLEAN),
 			RESOLUTION_LAYER_OUTCOME: "success",
 			RESOLUTION_LAYER_LOG: writeLog(
 				dir,
@@ -459,9 +476,9 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 				"1 passed · 0 failed · 0 setup-failed · 0 skipped\n",
 			),
 			LSP_CASCADE_OUTCOME: "success",
-			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", ""),
+			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", CLEAN),
 			LIVE_SUITES_OUTCOME: "success",
-			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", ""),
+			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", VITEST_CLEAN),
 			LENS_FULL_OUTCOME: "failure",
 			LENS_FULL_LOG: writeLog(
 				dir,
@@ -475,11 +492,11 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 				"1 passed · 0 failed · 0 setup-failed · 0 skipped\n",
 			),
 			EVALUATED_FLOOR_OUTCOME: "success",
-			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
+			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", CLEAN),
 			SAVE_VERDICT_OUTCOME: "success",
-			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", CLEAN),
 			LSP_BUDGETS_OUTCOME: "success",
-			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", CLEAN),
 			RESOLUTION_LAYER_OUTCOME: "success",
 			RESOLUTION_LAYER_LOG: writeLog(
 				dir,
@@ -506,9 +523,9 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			LSP_GATE_OUTCOME: "success",
 			LSP_GATE_LOG: writeLog(dir, "lsp-gate.log", ok),
 			LSP_CASCADE_OUTCOME: "success",
-			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", ""),
+			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", CLEAN),
 			LIVE_SUITES_OUTCOME: "success",
-			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", ""),
+			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", VITEST_CLEAN),
 			LENS_FULL_OUTCOME: "success",
 			LENS_FULL_LOG: writeLog(dir, "lens-full.log", ok),
 			FORMAT_LAYER_OUTCOME: "success",
@@ -742,9 +759,9 @@ const GREEN_ENV = (dir: string) => ({
 		"38 passed · 0 failed · 0 setup-failed · 0 skipped\n",
 	),
 	LSP_CASCADE_OUTCOME: "success",
-	LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", ""),
+	LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", CLEAN),
 	LIVE_SUITES_OUTCOME: "success",
-	LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", ""),
+	LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", VITEST_CLEAN),
 	LENS_FULL_OUTCOME: "success",
 	LENS_FULL_LOG: writeLog(
 		dir,
@@ -758,11 +775,11 @@ const GREEN_ENV = (dir: string) => ({
 		"10 passed · 0 failed · 0 setup-failed · 0 skipped (tool/config unavailable)\n",
 	),
 	EVALUATED_FLOOR_OUTCOME: "success",
-	EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
+	EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", CLEAN),
 	SAVE_VERDICT_OUTCOME: "success",
-	SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+	SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", CLEAN),
 	LSP_BUDGETS_OUTCOME: "success",
-	LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
+	LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", CLEAN),
 	RESOLUTION_LAYER_OUTCOME: "success",
 	RESOLUTION_LAYER_LOG: writeLog(
 		dir,

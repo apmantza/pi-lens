@@ -64,6 +64,7 @@ export const TOOL_SMOKE_DRIFT_TITLE =
  * @property {{passed: number, failed: number, setupFailed: number, skipped: number} | null} summary
  * @property {FailingRow[]} failingRows
  * @property {string} [failureDetails]
+ * @property {boolean} [expectsReport]
  */
 
 /**
@@ -130,10 +131,13 @@ const FAILING_ROW_RE = /^✗ {2}(\S+) +(.+?) +(\d+) {2,}(\S.*)$/;
  */
 export function parseFailingRows(text) {
 	if (!text) return [];
+	// #6475: a row is printed when it is decided and again in the table.
+	const seen = new Set();
 	const rows = [];
 	for (const line of text.split("\n")) {
 		const m = FAILING_ROW_RE.exec(line.replace(/\r$/, ""));
-		if (!m) continue;
+		if (!m || seen.has(m[0])) continue;
+		seen.add(m[0]);
 		rows.push({
 			lang: m[1].trim(),
 			runner: m[2].trim(),
@@ -227,7 +231,8 @@ function extractVitestFailureDetails(text) {
  * @param {string} name
  * @param {string} outcome
  * @param {string | null | undefined} logText
- * @param {{ format?: "smoke" | "vitest" }} [opts]
+ * @param {{ format?: "smoke" | "vitest", reportless?: boolean }} [opts] A
+ *   step prints a report unless `reportless` says otherwise (#6475).
  * @returns {ToolSmokeLayer}
  */
 export function buildLayer(name, outcome, logText, opts = {}) {
@@ -238,6 +243,7 @@ export function buildLayer(name, outcome, logText, opts = {}) {
 			outcome,
 			summary: parseVitestLayerSummary(logText),
 			failingRows: [],
+			expectsReport: !opts.reportless,
 		};
 		if (outcome === "failure") {
 			const failureDetails = extractVitestFailureDetails(logText);
@@ -250,7 +256,17 @@ export function buildLayer(name, outcome, logText, opts = {}) {
 		outcome,
 		summary: parseLayerSummary(logText),
 		failingRows: parseFailingRows(logText),
+		expectsReport: !opts.reportless,
 	};
+}
+
+/** #6475: a step that succeeded, owes a report and left none is red. */
+function ranWithoutReport(layer) {
+	return (
+		layer.expectsReport === true &&
+		layer.outcome === "success" &&
+		!layer.summary
+	);
 }
 
 const CONSECUTIVE_RED_RE = /Consecutive red nights:\s*\*\*(\d+)\*\*/;
@@ -312,6 +328,10 @@ export function nextConsecutiveRedCount(existingBody) {
 export function decideToolSmokeAction(report, jobStatus) {
 	const layerAction = decideAction({ steps: report.layers });
 
+	if (layerAction !== "unknown" && report.layers.some(ranWithoutReport)) {
+		return { action: "file-or-refresh", outsideTrackedLayers: false };
+	}
+
 	if (
 		(layerAction === "no-action" || layerAction === "close-if-open") &&
 		jobStatus === "failure"
@@ -329,10 +349,9 @@ export function decideToolSmokeAction(report, jobStatus) {
 /**
  * True only when no layer has a `"failure"` outcome and every layer's PARSED
  * summary (where one was captured) shows zero failed AND zero setup-failed
- * (and is not an all-skipped run). A `"success"` layer with no summary at all
- * is not itself evidence of dirtiness here — `decideAction`'s outcome-based
- * check already covers a step that didn't run cleanly — while a `"failure"`
- * layer with an unparseable summary fails closed.
+ * (and is not an all-skipped run). A `"success"` layer that owes a report and
+ * has none is dirty (#6475): the gate exited 0 halfway for weeks. A
+ * `"failure"` layer with an unparseable summary fails closed too.
  *
  * @param {ToolSmokeLayer[]} layers
  * @returns {boolean}
@@ -341,10 +360,19 @@ export function layersGenuinelyClean(layers) {
 	return layers.every(
 		(l) =>
 			l.outcome !== "failure" &&
+			!ranWithoutReport(l) &&
 			(!l.summary ||
 				(l.summary.failed === 0 &&
 					l.summary.setupFailed === 0 &&
 					!(l.summary.passed === 0 && l.summary.skipped > 0))),
+	);
+}
+
+function failingLabel(layers, outsideTrackedLayers) {
+	return (
+		firstFailingStep({ steps: layers }) ??
+		layers.find(ranWithoutReport)?.name ??
+		(outsideTrackedLayers ? "(outside the tracked layers)" : "unknown")
 	);
 }
 
@@ -358,10 +386,7 @@ export function layersGenuinelyClean(layers) {
  */
 export function buildToolSmokeDriftBody(report, opts = {}) {
 	const { layers, consecutiveRed, outsideTrackedLayers } = report;
-	const failingLayer = firstFailingStep({ steps: layers });
-	const failingLayerLabel =
-		failingLayer ??
-		(outsideTrackedLayers ? "(outside the tracked layers)" : "unknown");
+	const failingLayerLabel = failingLabel(layers, outsideTrackedLayers);
 	const lines = [
 		"The nightly `Tool smoke (nightly)` workflow's `tool-smoke` job — which" +
 			" installs and spawns real tools/LSP servers and drives pi-lens's" +
@@ -383,7 +408,9 @@ export function buildToolSmokeDriftBody(report, opts = {}) {
 				? `${s.passed === 0 && s.failed === 0 && s.setupFailed === 0 && s.skipped > 0 ? "SKIPPED: " : ""}${s.passed} passed · ${s.failed} failed · ${s.setupFailed} setup-failed · ${s.skipped} skipped`
 				: l.failureDetails
 					? "(failure log captured — see details below)"
-					: "(no report — step did not run)";
+					: ranWithoutReport(l)
+						? "RED: the step succeeded and printed no report"
+						: "(no report — step did not run)";
 			return `| ${l.name} | ${l.outcome} | ${summaryText} |`;
 		}),
 	);
@@ -429,9 +456,6 @@ export function buildToolSmokeDriftBody(report, opts = {}) {
  * @returns {string}
  */
 export function buildToolSmokeDriftComment(report) {
-	const failingLayer = firstFailingStep({ steps: report.layers });
-	const failingLayerLabel =
-		failingLayer ??
-		(report.outsideTrackedLayers ? "(outside the tracked layers)" : "unknown");
-	return `Still red: failing layer **${failingLayerLabel}**.`;
+	const label = failingLabel(report.layers, report.outsideTrackedLayers);
+	return `Still red: failing layer **${label}**.`;
 }

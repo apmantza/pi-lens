@@ -124,6 +124,7 @@ import {
 	TEST_RUNNER_ROWS,
 } from "./lib/test-runner-smoke.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { runUntilSettled, tracked } from "./lib/settle-guard.mjs";
 import {
 	cellKind,
 	gridCitedIssues,
@@ -3435,17 +3436,69 @@ const ICON = {
 	"setup-failed": "✗",
 };
 
-export function report(rows, title, { failOnSkipOnly = false } = {}) {
-	const pad = (s, n) => String(s).padEnd(n);
+const pad = (s, n) => String(s).padEnd(n);
+const formatRow = (r) =>
+	`${ICON[r.state]}  ${pad(r.lang, 12)} ${pad(r.runner, 28)} ${pad(r.diags, 5)} ${r.detail}`;
+
+/**
+ * A row list that prints each row as it is pushed (#6475), in the table's own
+ * format, so a run killed before `report()` still shows its verdicts.
+ */
+function liveRows() {
+	const rows = [];
+	Object.defineProperties(rows, {
+		push: {
+			value: (...added) => {
+				for (const r of added) console.log(formatRow(r));
+				return Array.prototype.push.apply(rows, added);
+			},
+		},
+	});
+	return rows;
+}
+
+/**
+ * The rows a run was asked for: the fixtures the layer selected, plus any name
+ * on the command line that is no row of the layer's table (a typo or a rename).
+ */
+const asked = (langs, selected, table) => [
+	...selected.map((f) => ({ lang: f.lang })),
+	...langs
+		.filter((lang) => !table.some((f) => f.lang === lang))
+		.map((lang) => ({ lang })),
+];
+
+export function report(
+	rows,
+	title,
+	{ failOnSkipOnly = false, expected = [] } = {},
+) {
+	// #6475: a run that lost a row, or produced none, is never a pass.
+	const missing = expected.filter(
+		(e) =>
+			!rows.some(
+				(r) =>
+					r.lang === e.lang &&
+					(e.runner === undefined || r.runner === e.runner),
+			),
+	);
+	if (rows.length === 0 && missing.length === 0)
+		missing.push({ lang: "(none)" });
+	rows = [
+		...rows,
+		...missing.map((e) => ({
+			lang: e.lang,
+			runner: e.runner ?? "(no row)",
+			state: "fail",
+			detail: "asked for, produced no row",
+			diags: 0,
+		})),
+	];
 	console.log(`\nLive tool-smoke (#209) — ${title}\n`);
 	console.log(
 		`${pad("", 2)} ${pad("LANG", 12)} ${pad("RUNNER/SERVER", 28)} ${pad("DIAG", 5)} DETAIL`,
 	);
-	for (const r of rows) {
-		console.log(
-			`${ICON[r.state]}  ${pad(r.lang, 12)} ${pad(r.runner, 28)} ${pad(r.diags, 5)} ${r.detail}`,
-		);
-	}
+	for (const r of rows) console.log(formatRow(r));
 	const counts = {
 		pass: 0,
 		fail: 0,
@@ -4204,7 +4257,7 @@ export async function runGridPhases(
 	ctx,
 	firstCleanBaselines = readFirstCleanBaselines(),
 ) {
-	const rows = [];
+	const rows = liveRows();
 	for (const phase of LSP_PHASES) {
 		if (phase === "appears") continue;
 		const cell = fx.phases?.[phase];
@@ -4366,10 +4419,10 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 	);
 	if (selected.length === 0) {
 		console.log(`No opted-in LSP gate fixtures matched: ${langs.join(", ")}`);
-		return 0;
+		return 1;
 	}
-	const rows = [];
-	const witnessRows = [];
+	const rows = liveRows();
+	const witnessRows = liveRows();
 	const gridRows = [];
 	let handshakeCensus = {};
 	const censusPath = process.env.PI_LENS_HOME
@@ -4386,7 +4439,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 	// injected through `deps` by the tests that drive a budgeted row.
 	const firstCleanBaselines =
 		deps?.firstCleanBaselines ?? readFirstCleanBaselines();
-	for (const fx of selected) {
+	for (const fx of tracked(selected)) {
 		// #6117: a fixture's `serverOverrides` may name a binary this row's
 		// `ensureTool` step resolved; the map feeds the override resolution at
 		// bootstrap (and the handshake layer, which launches the same server).
@@ -4582,11 +4635,34 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 	const failures = report(
 		rows,
 		"LSP clean-gate (lsp_diagnostics primary findings)",
-		{ failOnSkipOnly: true },
+		{
+			failOnSkipOnly: true,
+			expected: asked(langs, selected, population.eligible),
+		},
 	);
 	console.log(formatGateCensus(population, rows, langs));
 	let total = failures;
-	if (gridRows.length > 0) total += report(gridRows, "LSP phase grid (#5949)");
+	// A fixture whose row is red or unavailable has named why its phases are
+	// absent; every other one owes each declared phase a row (#6475).
+	const expectedPhases = selected.flatMap((fx) =>
+		rows.some(
+			(r) =>
+				r.lang === fx.lang && r.state !== "pass" && r.state !== "known-defect",
+		)
+			? []
+			: LSP_PHASES.filter(
+					(phase) =>
+						phase !== "appears" &&
+						["run", "knownRed"].includes(cellKind(fx.phases?.[phase])),
+				).map((phase) => ({
+					lang: fx.lang,
+					runner: `${fx.serverHint} ${phase}`,
+				})),
+	);
+	if (gridRows.length > 0 || expectedPhases.length > 0)
+		total += report(gridRows, "LSP phase grid (#5949)", {
+			expected: expectedPhases,
+		});
 	// Printed even when no row reached the grid, so a night of unavailable
 	// servers reads "0 of N", not nothing (review 5966 R7).
 	if (selected.some((fx) => fx.phases))
@@ -4902,10 +4978,10 @@ export async function runLspCascade({
 		maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
 		source: "smoke-lsp-cascade",
 	};
-	const rows = [];
+	const rows = liveRows();
 	const measurements = {};
 	let seq = 0;
-	for (const cascadeFx of selected) {
+	for (const cascadeFx of tracked(selected)) {
 		const base = LSP_FIXTURES.find((f) => f.lang === cascadeFx.lang);
 		const fx = { ...base, ...cascadeFx };
 		const push = (state, detail, diags = 0) =>
@@ -5092,7 +5168,10 @@ export async function runLspCascade({
 	const failures = report(
 		rows,
 		"LSP cascade (edit the exporter → importers conclude)",
-		{ failOnSkipOnly: true },
+		{
+			failOnSkipOnly: true,
+			expected: asked(langs, selected, deps?.fixtures ?? CASCADE_FIXTURES),
+		},
 	);
 	if (timesOut) {
 		fs.writeFileSync(
@@ -5202,9 +5281,9 @@ export async function runLensFull({ langs = [], install, verbose, deps } = {}) {
 		console.log(
 			`No lens_diagnostics mode=full fixture matched: ${langs.join(", ")}`,
 		);
-		return 0;
+		return 1;
 	}
-	const rows = [];
+	const rows = liveRows();
 	let handshakeCensus = {};
 	const censusPath = process.env.PI_LENS_HOME
 		? path.join(process.env.PI_LENS_HOME, "lsp-handshake-census.json")
@@ -5216,7 +5295,7 @@ export async function runLensFull({ langs = [], install, verbose, deps } = {}) {
 			// A missing or malformed census cannot admit a row.
 		}
 	}
-	for (const fx of selected) {
+	for (const fx of tracked(selected)) {
 		await ensureFixtureTools(
 			fx.tools ?? [],
 			install
@@ -5297,7 +5376,7 @@ export async function runLensFull({ langs = [], install, verbose, deps } = {}) {
 	const failures = report(
 		rows,
 		"lens_diagnostics mode=full (LSP primary findings)",
-		{ failOnSkipOnly: true },
+		{ failOnSkipOnly: true, expected: asked(langs, selected, population) },
 	);
 	return failures;
 }
@@ -5575,7 +5654,7 @@ export async function runLspBudgets({
 		};
 	};
 	const doSleep = deps?.sleep ?? sleep;
-	const rows = [];
+	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
 	const pushCell = (fx, cell, verdict, diags = 0) => {
 		const applied = applyBudgetBaseline(
@@ -5590,7 +5669,7 @@ export async function runLspBudgets({
 			diags,
 		});
 	};
-	for (const fx of selected) {
+	for (const fx of tracked(selected)) {
 		const { unavailableTools, attemptSnapshots } = await ensureFixtureTools(
 			fx.tools ?? [],
 			deps && !install
@@ -6309,7 +6388,9 @@ export async function runLspBudgets({
 	try {
 		await lsp.shutdown?.();
 	} catch {}
-	return report(rows, "LSP production budgets (#6163)");
+	return report(rows, "LSP production budgets (#6163)", {
+		expected: asked(langs, selected, population),
+	});
 }
 
 /**
@@ -6382,8 +6463,8 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 	}
 
 	const lsp = getLSPService();
-	const rows = [];
-	for (const fx of selected) {
+	const rows = liveRows();
+	for (const fx of tracked(selected)) {
 		// #6117: a fixture's `serverOverrides` may name a binary this row's
 		// `ensureTool` step resolved; the map feeds the override resolution at
 		// bootstrap, so the handshake launches the same explicit command the
@@ -6807,7 +6888,13 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 			),
 		);
 	}
-	const failures = report(rows, "LSP handshake (install → spawn → initialize)");
+	const failures = report(
+		rows,
+		"LSP handshake (install → spawn → initialize)",
+		{
+			expected: asked(langs, selected, LSP_FIXTURES),
+		},
+	);
 	// #4514: an unavailable server reports a warning, never a failure, so a run
 	// where every install failed would exit 0 having proved nothing. The same
 	// `--min-pass` floor the tier-1 parser lane carries (parser-smoke.yml).
@@ -6866,8 +6953,8 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 		process.exit(2);
 	}
 
-	const rows = [];
-	for (const fx of selected) {
+	const rows = liveRows();
+	for (const fx of tracked(selected)) {
 		await ensureFixtureTools(
 			install ? (fx.tools ?? []) : [],
 			ensureTool,
@@ -6937,7 +7024,9 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 		}
 	}
 
-	return report(rows, "Format (select → reformat)");
+	return report(rows, "Format (select → reformat)", {
+		expected: asked(langs, selected, FORMAT_FIXTURES),
+	});
 }
 
 /**
@@ -7186,13 +7275,18 @@ export async function runResolutionSmoke({ verbose, deps } = {}) {
 	);
 	try {
 		plantResolutionFixture(root);
-		const rows = [];
-		for (const c of RESOLUTION_CASES) {
+		const rows = liveRows();
+		for (const c of tracked(RESOLUTION_CASES)) {
 			const r = await evaluateResolutionCase(resolved, root, c);
 			if (verbose) console.error(`[resolution] ${c.id}: ${r.state}`);
 			rows.push(r);
 		}
-		return report(rows, "Resolution (project-local bin dirs → resolved path)");
+		return report(rows, "Resolution (project-local bin dirs → resolved path)", {
+			expected: RESOLUTION_CASES.map((c) => ({
+				lang: c.source,
+				runner: `${c.seam}:${c.tool}`,
+			})),
+		});
 	} finally {
 		safeRm(root);
 	}
@@ -7216,8 +7310,8 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
 		process.exit(2);
 	}
 	const { TestRunnerClient } = await import(pathToFileURL(entry).href);
-	const results = [];
-	for (const rowDef of rows) {
+	const results = liveRows();
+	for (const rowDef of tracked(rows)) {
 		const root = pathIdentity(
 			fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}testrunner-`)),
 		);
@@ -7286,8 +7380,8 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 
 	const getFlag = () => undefined;
 	const dbg = verbose ? (m) => console.error(`  ${m}`) : () => {};
-	const rows = [];
-	for (const fx of selected) {
+	const rows = liveRows();
+	for (const fx of tracked(selected)) {
 		if (install && ensureTool) {
 			for (const toolId of fx.tools ?? []) {
 				const resolved = await ensureTool(toolId);
@@ -7350,7 +7444,9 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 		}
 	}
 
-	return report(rows, "Autofix (policy-select → safe --fix)");
+	return report(rows, "Autofix (policy-select → safe --fix)", {
+		expected: asked(langs, selected, AUTOFIX_FIXTURES),
+	});
 }
 
 /**
@@ -7527,10 +7623,10 @@ async function main() {
 	// `!== null`: an empty `--grid-issues=` must reach the mode check and be
 	// refused, not fall through to the default smoke (review 5966 R8).
 	if (gridIssues !== null) {
-		process.exit((await runGridIssues(gridIssues)) > 0 ? 1 : 0);
+		return (await runGridIssues(gridIssues)) > 0 ? 1 : 0;
 	}
 	if (budgetIssues !== null) {
-		process.exit((await runBudgetIssues(budgetIssues)) > 0 ? 1 : 0);
+		return (await runBudgetIssues(budgetIssues)) > 0 ? 1 : 0;
 	}
 
 	// Clean leftovers from prior runs (their file locks are released now).
@@ -7541,55 +7637,53 @@ async function main() {
 	if (installRegistry) {
 		const result = await runInstallRegistrySmoke({ verbose, installerRoot });
 		console.log(JSON.stringify(result));
-		process.exit(result.ok ? 0 : 1);
+		return result.ok ? 0 : 1;
 	}
 
 	if (lsp) {
-		process.exit(
-			(await runLspHandshake({ langs, install, verbose, minPass })) > 0 ? 1 : 0,
-		);
+		return (await runLspHandshake({ langs, install, verbose, minPass })) > 0
+			? 1
+			: 0;
 	}
 
 	if (lspBudgets) {
-		process.exit(
-			(await runLspBudgets({ langs, install, verbose })) > 0 ? 1 : 0,
-		);
+		return (await runLspBudgets({ langs, install, verbose })) > 0 ? 1 : 0;
 	}
 
 	if (lspGate) {
-		process.exit((await runLspGate({ langs, install, verbose })) > 0 ? 1 : 0);
+		return (await runLspGate({ langs, install, verbose })) > 0 ? 1 : 0;
 	}
 
 	if (lspCascade) {
-		process.exit(
-			(await runLspCascade({ langs, install, verbose, timesOut, minPass })) > 0
-				? 1
-				: 0,
-		);
+		return (await runLspCascade({
+			langs,
+			install,
+			verbose,
+			timesOut,
+			minPass,
+		})) > 0
+			? 1
+			: 0;
 	}
 
 	if (lensFull) {
-		process.exit((await runLensFull({ langs, install, verbose })) > 0 ? 1 : 0);
+		return (await runLensFull({ langs, install, verbose })) > 0 ? 1 : 0;
 	}
 
 	if (format) {
-		process.exit(
-			(await runFormatSmoke({ langs, install, verbose })) > 0 ? 1 : 0,
-		);
+		return (await runFormatSmoke({ langs, install, verbose })) > 0 ? 1 : 0;
 	}
 
 	if (resolution) {
-		process.exit((await runResolutionSmoke({ verbose })) > 0 ? 1 : 0);
+		return (await runResolutionSmoke({ verbose })) > 0 ? 1 : 0;
 	}
 
 	if (testRunners) {
-		process.exit((await runTestRunnerSmoke({ verbose })) > 0 ? 1 : 0);
+		return (await runTestRunnerSmoke({ verbose })) > 0 ? 1 : 0;
 	}
 
 	if (autofix) {
-		process.exit(
-			(await runAutofixSmoke({ langs, install, verbose })) > 0 ? 1 : 0,
-		);
+		return (await runAutofixSmoke({ langs, install, verbose })) > 0 ? 1 : 0;
 	}
 
 	const distEntry = path.join(
@@ -7603,7 +7697,7 @@ async function main() {
 		console.error(
 			`dist build missing: ${distEntry}\nRun \`npm run build:dist\` first.`,
 		);
-		process.exit(2);
+		return 2;
 	}
 	const { dispatchLintDetailed } = await import(pathToFileURL(distEntry).href);
 
@@ -7630,14 +7724,14 @@ async function main() {
 		console.error(
 			`No fixtures matched: ${langs.join(", ") || (tier1 ? "--tier1" : "(all)")}`,
 		);
-		process.exit(2);
+		return 2;
 	}
 
 	// Disable delta filtering so every applicable runner reports its full output.
 	const pi = { getFlag: (flag) => (flag === "no-delta" ? true : undefined) };
 
-	const rows = [];
-	for (const fixture of selected) {
+	const rows = liveRows();
+	for (const fixture of tracked(selected)) {
 		if (install && ensureTool) {
 			for (const toolId of fixture.tools ?? []) {
 				const resolved = await ensureTool(toolId);
@@ -7756,20 +7850,25 @@ async function main() {
 	const failures = report(
 		rows,
 		step2 ? "Step 2 (spawn + diagnostic)" : "Step 1 (spawn + exit clean)",
+		{
+			expected: [
+				...selected.flatMap((f) =>
+					f.targets.map((runner) => ({ lang: f.lang, runner })),
+				),
+				...asked(langs, [], pool),
+			],
+		},
 	);
 	const floorBreach = passFloorBreach(rows, minPass);
 	if (floorBreach) console.error(floorBreach);
-	process.exit(failures > 0 || floorBreach ? 1 : 0);
+	return failures > 0 || floorBreach ? 1 : 0;
 }
 
 // Run main() only when executed directly, not when imported (the
 // smoke-fixture-coverage guard imports the fixture arrays below).
 const invokedDirectly = isMainModule(import.meta.url);
 if (invokedDirectly) {
-	main().catch((err) => {
-		console.error(err);
-		process.exit(2);
-	});
+	runUntilSettled("smoke-tools", main);
 }
 
 export {
