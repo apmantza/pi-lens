@@ -2179,7 +2179,13 @@ export async function safeSpawnAsync(
 		process.platform !== "linux" &&
 		!ownStartWaitSpent() &&
 		!abortSignal?.aborted &&
-		timeout > 0
+		timeout > 0 &&
+		// A command the chokepoint below will refuse leaves the one wait unspent.
+		admitSpawn(
+			command,
+			options?.cwd,
+			getSpawnEnvironment(command, options?.env, options?.stripNpmConfig),
+		).admitted
 	) {
 		const waitStartedAt = Date.now();
 		ownerTag = await withDeadline(
@@ -3360,7 +3366,7 @@ export async function safeSpawnAsync(
 	// #5413: a child that used up its OWN budget is negative evidence about the
 	// tool, so the next edit does not hand it another one. A budget a deadline
 	// cut short, or one gone before the child started, says nothing about it.
-	if (cooldown && result.failure === "timeout" && ownBudget) {
+	if (cooldown && result.failure === "timeout" && ownBudget && timeout > 0) {
 		noteSpawnTimeout({
 			tool: cooldown.tool,
 			command,

@@ -4,6 +4,7 @@
  * record of it. Each case here names that recurrence. The only double is the
  * process boundary (`node:child_process`): the start query is a held `ps`.
  */
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -13,6 +14,7 @@ import {
 import { makeFakeChild, type FakeChild } from "../support/fake-child.js";
 import { setPlatform } from "../support/platform-stub.js";
 import { waitFor } from "./interleaving-kit.js";
+import { setupTestEnvironment } from "./test-utils.js";
 
 interface Spawned {
 	command: string;
@@ -64,6 +66,9 @@ const { safeSpawn, safeSpawnAsync } =
 	await import("../../clients/safe-spawn.js");
 const { __resetProcessSnapshotForTests, ownProcessStart } =
 	await import("../../clients/process-snapshot.js");
+
+const { withUnadmittedRootSpawns } =
+	await import("../../clients/session-repository.js");
 
 const { isInSpawnTimeoutCooldown, resetSpawnTimeoutCooldowns } =
 	await import("../../clients/spawn-timeout-cooldown.js");
@@ -266,6 +271,54 @@ describe("safeSpawnAsync owner tag where the start is not yet known (#5703)", ()
 		await vi.advanceTimersByTimeAsync(5_000);
 		expect((await result).failure).toBe("timeout");
 		expect(isInSpawnTimeoutCooldown(process.execPath)).toBe(true);
+	});
+
+	// The wait can outlast the budget on a stalled loop or a clock jump; arming
+	// the cooldown then skips, next time, a tool that never ran.
+	it("arms no cooldown when the wait used up the budget", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const result = run({
+			timeout: 1_000,
+			cooldown: {
+				tool: "tool-5703",
+				subject: process.execPath,
+				phase: "lint",
+			},
+		});
+		await vi.advanceTimersByTimeAsync(0);
+		vi.setSystemTime(Date.now() + 2_000);
+		exit(queries()[0], 1);
+		await vi.advanceTimersByTimeAsync(0);
+		expect((await result).failure).toBe("timeout");
+		expect(runners()).toHaveLength(0);
+		expect(isInSpawnTimeoutCooldown(process.execPath)).toBe(false);
+	});
+
+	// A refused command starts no child, so it must not use the one wait that
+	// tags the next admitted runner.
+	it("spends no wait on a command admission refuses", async () => {
+		const env = setupTestEnvironment("pi-lens-5703-refused-");
+		try {
+			const tool = path.join(env.tmpDir, "tool-5703");
+			writeFileSync(tool, "#!/bin/sh\n", { mode: 0o755 });
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+			const refused = withUnadmittedRootSpawns(env.tmpDir, () =>
+				safeSpawnAsync("tool-5703", [], { env: { PATH: env.tmpDir } }),
+			);
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect((await refused).error?.message).toContain("Refusing to run");
+			expect(queries()).toHaveLength(0);
+			const result = run();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(runners()).toHaveLength(0);
+			answer(queries()[0]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(runners()[0].env.PI_LENS_OWNER).toBe(TAG);
+			exit(runners()[0], 0);
+			await result;
+		} finally {
+			env.cleanup();
+		}
 	});
 
 	it("waits once in total for 8 sequential spawns under a hung query", async () => {
