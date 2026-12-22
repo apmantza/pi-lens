@@ -85,7 +85,7 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 		name: string,
 		content: string,
 		publishDelayMs: number,
-		auxTraceFile?: string,
+		auxEnv: NodeJS.ProcessEnv = {},
 	) {
 		const base = fixture();
 		const file = path.join(base.cwd, name);
@@ -107,9 +107,7 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 						FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
 						FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:0",
 						FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS: String(delayMs),
-						...(id === "opengrep" && auxTraceFile
-							? { FAKE_LSP_TRACE_FILE: auxTraceFile }
-							: {}),
+						...(id === "opengrep" ? auxEnv : {}),
 					},
 				}),
 				source: "direct" as const,
@@ -248,9 +246,39 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 		);
 	});
 
+	// #6460 F4: a timed-out write recorded no send time, so the new content's
+	// pair inherited the previous send's spent deadline.
+	it("starts a new allowance for a send whose write timed out", async () => {
+		vi.stubEnv("PI_LENS_LSP_NOTIFY_BUDGET_MS", "200");
+		const { args, touch } = await realAux("code.py", "value = 1\n", 120_000, {
+			FAKE_LSP_WEDGE_STDIN_AFTER_INIT: "1",
+		});
+		const [first] = drainPendingAuxiliaryCoverage();
+		const spentAtMs = Date.now() - 1;
+		markPendingAuxiliaryCoverage(
+			args.file,
+			["opengrep"],
+			first!.markedAtMs,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			args.sessionId,
+			spentAtMs,
+		);
+		// Larger than any pipe buffer, so the write cannot complete.
+		const big = "value = 2\n".concat("# pad\n".repeat(1_500_000));
+		fs.writeFileSync(args.file, big);
+		await touch(big);
+		const [second] = drainPendingAuxiliaryCoverage();
+		expect(second!.answerDeadlineAtMs).toBeGreaterThan(spentAtMs + 1);
+	}, 20_000);
+
 	it("keeps the send's deadline over a touch that sent nothing", async () => {
 		const trace = path.join(fixture().cwd, "aux-wire.log");
-		const { touch } = await realAux("code.py", "value = 1\n", 120_000, trace);
+		const { touch } = await realAux("code.py", "value = 1\n", 120_000, {
+			FAKE_LSP_TRACE_FILE: trace,
+		});
 		const [first] = drainPendingAuxiliaryCoverage();
 		// The open's watched-files batch reaches the child as Created or Changed
 		// (birth time against client start). A Created voids the debounce

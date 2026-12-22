@@ -3908,9 +3908,9 @@ export class LSPService {
 			// (#3543). The touch must not stamp the drift record, and its
 			// lsp_touch_file row names them.
 			const supersededServerIds: string[] = [];
-			// #6369: when this touch's write landed, per server: the send time
-			// an auxiliary's answer allowance is counted from.
-			const notifyLandedAtMs = new Map<string, number>();
+			// #6369: per server, the send time an auxiliary's answer allowance is
+			// counted from: the write landed, or it timed out and may still land.
+			const notifySentAtMs = new Map<string, number>();
 			if (!notifySkipped) {
 				const budget = notifyWriteBudgetMs();
 				// #1459: how long a queued auxiliary may wait for its resync slot. Bounded
@@ -3996,7 +3996,7 @@ export class LSPService {
 							// touch that looks fully delivered (which the silent-clean gates
 							// would then read as a confirmed clean).
 							this.markTouched(filePath, entry.info.id, entry.client);
-							notifyLandedAtMs.set(entry.info.id, Date.now());
+							notifySentAtMs.set(entry.info.id, Date.now());
 							// A save rode the push only where the server declared one.
 							if (
 								options.saved === true &&
@@ -4010,6 +4010,7 @@ export class LSPService {
 							supersededServerIds.push(entry.info.id);
 						} else {
 							notifyWriteTimedOutServerIds.push(entry.info.id);
+							notifySentAtMs.set(entry.info.id, Date.now());
 						}
 					}),
 				);
@@ -5343,7 +5344,7 @@ export class LSPService {
 										// A debounced touch sent nothing; the earlier send's
 										// recorded time still counts.
 										const sentAtMs =
-											notifyLandedAtMs.get(serverId) ??
+											notifySentAtMs.get(serverId) ??
 											(notifySkippedServerIds.has(serverId)
 												? this.recentTouches.get(
 														this.recentTouchKey(filePath, serverId),
