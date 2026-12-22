@@ -603,9 +603,9 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		why: "the project-diagnostics snapshot and delta report",
 	},
 	"clients/project-snapshot.ts": {
-		sites: 10,
+		sites: 11,
 		cls: "state",
-		why: "the project snapshot and its staging files",
+		why: "the project snapshot, its sequence-index meta and staging files",
 	},
 	"clients/recent-touches.ts": {
 		sites: 2,

@@ -2484,6 +2484,13 @@ export type DegradationKind =
 	 */
 	| "snapshot-integrity"
 	/**
+	 * `snapshot-sequence-meta-write-failed`: #5984: persisting the folded sequence
+	 * index into the snapshot meta sidecar failed, so the read result stands for
+	 * this session but the next session has no saved index to bound its replay.
+	 * Recorded at most once per session and project root.
+	 */
+	| "snapshot-sequence-meta-write-failed"
+	/**
 	 * `snapshot-sequence-read-timeout`: `session_start`'s bounded change-log sequence read (#1162) blew its
 	 * budget and a project snapshot existed on disk, but the freshness gate
 	 * could not tell whether that snapshot was current (#1785). Hydration was

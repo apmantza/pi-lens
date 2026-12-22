@@ -74,7 +74,7 @@ import { isPrintMode } from "./print-mode.js";
 import {
 	type ProjectSequenceBase,
 	type ProjectSequenceIndex,
-	readLatestProjectSequence,
+	projectChangeLogReplayExceedsSyncBudget,
 	readLatestProjectSequenceAsync,
 } from "./project-changes.js";
 import {
@@ -86,6 +86,7 @@ import {
 	isProjectSnapshotMetaStale,
 	loadProjectSnapshot,
 	loadProjectSnapshotExportsAndRules,
+	persistProjectSequenceSnapshotMeta,
 	PROJECT_SNAPSHOT_VERSION,
 	type ProjectSnapshot,
 	type ProjectSnapshotExportsAndRules,
@@ -421,6 +422,65 @@ function snapshotSequenceBase(root: string): ProjectSequenceBase | undefined {
 		logEntries: meta.logEntries ?? 0,
 	};
 }
+/**
+ * #5984: after a seed/merge lands a folded sequence, mirror it into the tiny
+ * snapshot meta so the next session's #1019 replay starts at the folded seq
+ * (the #1019 base used to persist seq 0 whenever the only save predated the
+ * sequence read). The folded map is already normalized and live-pruned; a
+ * large map's copy/write is scheduled off the interactive path, and an
+ * incomplete view or a newer session never overwrites the meta.
+ */
+function persistFoldedSequenceMeta(args: {
+	snapshotRoot: string;
+	runtime: RuntimeCoordinator;
+	sessionGeneration: number;
+	dbg: (msg: string) => void;
+	defer: boolean;
+}): void {
+	const { snapshotRoot, runtime, sessionGeneration, dbg, defer } = args;
+	if (typeof runtime.getFileSeqEntries !== "function") return;
+	const persist = () => {
+		if (!runtime.isCurrentSession(sessionGeneration)) return;
+		if (runtime.viewMissesLoggedEntries) return;
+		try {
+			const result = persistProjectSequenceSnapshotMeta({
+				cwd: snapshotRoot,
+				projectSeq: runtime.projectSeq,
+				fileSeqByPath: {
+					[Symbol.iterator]: function* () {
+						yield* runtime.getFileSeqEntries();
+					},
+				},
+				fileSeqCount: runtime.fileSeqCount,
+				logEntries: runtime.viewLogEntries,
+			});
+			if (result.persisted) {
+				dbg(
+					`project_snapshot: sequence meta persisted seq=${runtime.projectSeq} entries=${runtime.fileSeqCount}`,
+				);
+			} else if (
+				result.reason !== undefined &&
+				result.reason !== "unchanged" &&
+				result.reason !== "no-sequence"
+			) {
+				dbg(`project_snapshot: sequence meta not persisted (${result.reason})`);
+			}
+		} catch (err) {
+			dbg(`project_snapshot: sequence meta persist failed: ${err}`);
+			recordDegradationOnce({
+				kind: "snapshot-sequence-meta-write-failed",
+				subject: snapshotRoot,
+				reason: `sequence meta persist failed: ${err instanceof Error ? err.message : String(err)}`,
+			});
+		}
+	};
+	if (!defer) {
+		persist();
+		return;
+	}
+	const immediate = setImmediate(persist);
+	immediate.unref?.();
+}
 
 /**
  * #1785: one bounded ledger record per timed-out sequence read, so a real
@@ -684,6 +744,15 @@ async function readSequenceAndHydrateFreshSnapshot(args: {
 		latestSeq.fileSeqByPath,
 		latestSeq.logEntries,
 	);
+	if (runtime.isCurrentSession(sessionGeneration)) {
+		persistFoldedSequenceMeta({
+			snapshotRoot,
+			runtime,
+			sessionGeneration,
+			dbg,
+			defer: !timedOut && runtime.fileSeqCount > 1000,
+		});
+	}
 	const effectiveSeq = runtime.projectSeq ?? latestSeq.projectSeq;
 	dbg(
 		`session_start sequence: projectSeq=${effectiveSeq} fileSeqEntries=${latestSeq.fileSeqByPath.size}`,
@@ -868,19 +937,30 @@ async function readSequenceWithBudget(args: {
 		dbg,
 		onDeferredSequenceResolved,
 	} = args;
+	const skipWait = projectChangeLogReplayExceedsSyncBudget(snapshotRoot, base);
+	if (skipWait && isPrintMode()) {
+		dbg(
+			"session_start: change log exceeds the synchronous replay budget — one-shot print keeps the cold sequence",
+		);
+		return coldSequenceRead();
+	}
 	const readPromise = readLatestProjectSequenceAsync(snapshotRoot, base);
 
-	const raced = await withBudget(
-		readPromise.then((latestSeq) => ({ latestSeq })),
-		sequenceReadBudgetMs(),
-	);
+	const raced = skipWait
+		? undefined
+		: await withBudget(
+				readPromise.then((latestSeq) => ({ latestSeq })),
+				sequenceReadBudgetMs(),
+			);
 
 	if (raced !== undefined) {
 		return { latestSeq: raced.latestSeq, timedOut: false };
 	}
 
 	dbg(
-		`session_start: sequence read exceeded ${sequenceReadBudgetMs()}ms budget — falling back to cold-start sequence`,
+		skipWait
+			? `session_start: change log exceeds the synchronous replay budget — replaying in the background and falling back to cold-start sequence`
+			: `session_start: sequence read exceeded ${sequenceReadBudgetMs()}ms budget — falling back to cold-start sequence`,
 	);
 
 	if (!isPrintMode()) {
@@ -930,6 +1010,13 @@ async function readSequenceWithBudget(args: {
 					dbg(
 						`session_start: deferred sequence read completed after an in-window edit — merged projectSeq=${latestSeq.projectSeq} into the advanced session (now ${runtime.projectSeq})`,
 					);
+					persistFoldedSequenceMeta({
+						snapshotRoot,
+						runtime,
+						sessionGeneration,
+						dbg,
+						defer: runtime.fileSeqCount > 1000,
+					});
 					return;
 				}
 				const reseedStartedAt = Date.now();
@@ -949,6 +1036,13 @@ async function readSequenceWithBudget(args: {
 				dbg(
 					`session_start: deferred sequence read completed — reseeded projectSeq=${latestSeq.projectSeq} fileSeqEntries=${latestSeq.fileSeqByPath.size}`,
 				);
+				persistFoldedSequenceMeta({
+					snapshotRoot,
+					runtime,
+					sessionGeneration,
+					dbg,
+					defer: runtime.fileSeqCount > 1000,
+				});
 				onDeferredSequenceResolved?.(latestSeq);
 			})
 			.catch((err) => {
@@ -1346,10 +1440,18 @@ async function buildOrRefreshWordIndex(args: {
 		| import("./word-index.js").WordIndexPreflightFiles
 		| undefined;
 
-	const latestSeq = readLatestProjectSequence(
-		snapshotRoot,
-		snapshotSequenceBase(snapshotRoot),
-	);
+	const latestSeq = (await bounded(
+		readLatestProjectSequenceAsync(
+			snapshotRoot,
+			snapshotSequenceBase(snapshotRoot),
+		),
+		{
+			ms: HOOK_WALL_BUDGET_MS.session_start,
+			signal: undefined,
+			hook: "session_start",
+			label: "buildOrRefreshWordIndex",
+		},
+	)) ?? { projectSeq: 0, fileSeqByPath: new Map<string, number>() };
 	const effectiveSeq = runtime.projectSeq ?? latestSeq.projectSeq;
 	const snapshotLoadStartMs = Date.now();
 	const snapshot = loadProjectSnapshot(snapshotRoot);

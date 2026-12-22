@@ -1,0 +1,2 @@
+{"seq":1,"source":"agent-edit","filePath":"/legacy/project/src/a.ts","fileSeq":2,"changedRange":{"start":1,"end":3}}
+{"seq":2,"timestamp":"2025-01-01T00:00:00.000Z","sessionId":"old","turnIndex":0,"source":"opaque-script","filePath":"/legacy/project/src/b.ts","fileSeq":1,"unlocked":true}
