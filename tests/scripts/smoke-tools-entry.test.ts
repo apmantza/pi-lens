@@ -18,7 +18,7 @@ describe("smoke-tools.mjs entry", () => {
 			readFileSync(resolve(ROOT, "scripts/smoke-tools.mjs"), "utf8"),
 		);
 		expect(code).toMatch(
-			/if \(testRunners\) \{\s*process\.exit\(\(await runTestRunnerSmoke\(\{ verbose \}\)\) > 0 \? 1 : 0\);/,
+			/if \(testRunners\) \{\s*return \(await runTestRunnerSmoke\(\{ verbose \}\)\) > 0 \? 1 : 0;/,
 		);
 	});
 });

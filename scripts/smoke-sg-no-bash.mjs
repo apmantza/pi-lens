@@ -37,6 +37,7 @@ import { isMainModule } from "./lib/is-main-module.mjs";
 import { adoptFixtureProjectTrust } from "./lib/lsp-fixture-workspace.mjs";
 import { safeRm } from "./lib/safe-rm.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
+import { holdUntilSettled } from "./lib/settle-guard.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const SELF = path.join(import.meta.dirname, "smoke-sg-no-bash.mjs");
@@ -230,7 +231,7 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-	main().catch((err) => {
+	holdUntilSettled(main()).catch((err) => {
 		console.error(err);
 		process.exit(2);
 	});

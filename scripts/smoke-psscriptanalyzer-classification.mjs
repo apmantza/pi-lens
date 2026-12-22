@@ -89,6 +89,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { holdUntilSettled } from "./lib/settle-guard.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const repoRoot = path.resolve(path.dirname(__filename), "..");
@@ -461,7 +462,7 @@ if (process.env[LEG_ENV]) {
 		},
 	);
 } else {
-	main().catch((err) => {
+	holdUntilSettled(main()).catch((err) => {
 		console.error("smoke-psscriptanalyzer-classification.mjs crashed:", err);
 		process.exit(2);
 	});
