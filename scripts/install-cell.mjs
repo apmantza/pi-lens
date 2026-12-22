@@ -29,7 +29,11 @@ import { runInstalledCommands } from "./installed-commands.mjs";
 import { HOST_PROVIDED_PACKAGES } from "./lib/host-provided-deps.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
-import { sampleStarts, startBudgetFailures } from "./rpc-load-check.mjs";
+import {
+	median,
+	sampleStarts,
+	startBudgetFailures,
+} from "./rpc-load-check.mjs";
 
 /**
  * What a start may cost on a runner of each platform: the first and second
@@ -45,9 +49,9 @@ export const START_BUDGETS = Object.freeze({
 /** Host packages that resolve from `packageDir`, with where they were found. */
 export function resolvableHostPackages(packageDir) {
 	const found = [];
-	const froms = [packageDir, fs.realpathSync(packageDir)];
+	const searchRoots = [packageDir, fs.realpathSync(packageDir)];
 	for (const name of HOST_PROVIDED_PACKAGES) {
-		const dirs = froms.flatMap(
+		const dirs = searchRoots.flatMap(
 			(from) =>
 				createRequire(path.join(from, "package.json")).resolve.paths(name) ??
 				[],
@@ -66,22 +70,22 @@ export function cellBudgetFailures(rounds, platform) {
 	if (!budget) return [`no start budget for platform ${platform}`];
 	const failures = startBudgetFailures(rounds, budget.ms);
 	const peaks = rounds.map((r) => r.peakKb).filter(Boolean);
-	// The lowest sample is judged, so a round without one cannot hide a breach;
-	// none at all blocks (one of three was lost on Windows, run 51080043171).
+	// The median of the measured rounds; none at all blocks (one of three was
+	// lost on Windows, run 51080043171).
 	if (peaks.length === 0) failures.push("peak memory was not measured");
-	else if (Math.min(...peaks) > budget.peakMb * 1024)
+	else if (median(peaks) > budget.peakMb * 1024)
 		failures.push(
-			`peak memory ${Math.round(Math.min(...peaks) / 1024)} MB, budget ${budget.peakMb} MB`,
+			`peak memory ${Math.round(median(peaks) / 1024)} MB, budget ${budget.peakMb} MB`,
 		);
 	return failures;
 }
 
-const best = (rounds, key) =>
-	Math.min(...rounds.map((r) => r[key]).filter(Boolean));
+const typical = (rounds, key) =>
+	median(rounds.map((r) => r[key]).filter(Boolean));
 const summary = (rounds) => ({
-	firstMs: best(rounds, "first"),
-	secondMs: best(rounds, "second"),
-	peakMb: Math.round(best(rounds, "peakKb") / 1024),
+	firstMs: typical(rounds, "first"),
+	secondMs: typical(rounds, "second"),
+	peakMb: Math.round(typical(rounds, "peakKb") / 1024),
 });
 
 const describeStart = (m) =>

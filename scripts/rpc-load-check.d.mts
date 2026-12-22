@@ -58,7 +58,4 @@ export function startBudgetFailures(
 	rounds: readonly StartRound[],
 	budgetMs: number,
 ): string[];
-export function measureStarts(
-	piBin: string,
-	options: { extension?: string; budgetMs?: number },
-): Promise<number>;
+export function median(values: readonly number[]): number;

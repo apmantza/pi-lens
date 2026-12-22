@@ -173,13 +173,13 @@ describe("judgeInstallJobs (#6481)", () => {
 		expect(verdict.wait).toHaveLength(1);
 	});
 
-	it("blocks a cancelled macOS cell that did run", () => {
-		expect(
-			judgeInstallJobs(
-				withCell("macos-latest", "completed", "cancelled"),
-				never,
-			).block,
-		).toHaveLength(1);
+	it("waits on a cancelled macOS cell that may have run", () => {
+		const verdict = judgeInstallJobs(
+			withCell("macos-latest", "completed", "cancelled"),
+			never,
+		);
+		expect(verdict).toMatchObject({ block: [], notMeasured: [] });
+		expect(verdict.wait).toHaveLength(1);
 	});
 
 	it("blocks a missing cell once the pack failed, and waits for it before", () => {
@@ -277,12 +277,58 @@ describe("runGate (#6481)", () => {
 		expect(reads).toBe(3);
 	});
 
-	it("blocks a queued macOS cell with no untested answer, naming its state", async () => {
+	// Recurrence: #6486 F4. One failed re-read, or a runner taking the job
+	// between the list and the re-read, blocked the release at once.
+	it.each([
+		["queued", null],
+		["completed", "cancelled"],
+	])(
+		"polls again when a %s macOS cell gets no answer",
+		async (status, conclusion) => {
+			let asked = 0;
+			const result = await gate(
+				() => listing(withCell("macos-latest", status, conclusion)),
+				(() => (++asked < 2 ? null : "no-runner")) as unknown as typeof never,
+			);
+			expect(result.code).toBe(0);
+			expect(asked).toBe(2);
+		},
+	);
+
+	it("blocks a macOS cell that never gets an answer, at the deadline", async () => {
 		const result = await gate(() =>
 			listing(withCell("macos-latest", "queued")),
 		);
 		expect(result.code).toBe(1);
-		expect(result.out).toContain("queued/null (no untested answer)");
+		expect(result.out).toContain(`BLOCK ${cellJobName(MAC)}: queued/null`);
+		expect(result.out).toContain("waiting on 1 job(s): ");
+	});
+
+	it.each(["failure", "skipped", null, "timed_out"])(
+		"blocks at once on a macOS cell that finished with %s",
+		async (conclusion) => {
+			const result = await gate(() =>
+				listing(withCell("macos-latest", "completed", conclusion)),
+			);
+			expect(result.code).toBe(1);
+			expect(result.out).not.toContain("waiting");
+		},
+	);
+
+	// Recurrence: #6486 F5. Run 51112239403 printed six waiting cells as blocked.
+	it("prints a waiting cell as waiting beside a blocked one", async () => {
+		const failed = cellJobName({ os: "windows-latest", pm: "npm" });
+		const waiting = cellJobName({ os: "ubuntu-latest", pm: "npm" });
+		const result = await gate(() =>
+			listing(
+				withCell("ubuntu-latest", "queued").map((job) =>
+					job.name === failed ? { ...job, conclusion: "failure" } : job,
+				),
+			),
+		);
+		expect(result.out).toContain(`BLOCK ${failed}`);
+		expect(result.out).toContain(`still waiting: ${waiting}`);
+		expect(result.out).not.toContain(`BLOCK ${waiting}`);
 	});
 
 	it("prints a macOS cell that got no runner and publishes", async () => {
@@ -339,6 +385,24 @@ describe("the job names the gate reads (#6481)", () => {
 				"utf8",
 			),
 		) as { jobs: Record<string, { name?: string; uses?: string }> };
+
+	// Recurrence: #6486 F7. `if: false` on the verdict step left every test
+	// green and the gate reading the job as a success.
+	it("runs the cell's verdict step unconditionally", () => {
+		const cell = read("install-matrix.yml").jobs.cell as unknown as {
+			if?: unknown;
+			"continue-on-error"?: unknown;
+			steps: Array<Record<string, unknown>>;
+		};
+		const verdict = cell.steps.filter((step) =>
+			String(step.run).includes("scripts/install-cell.mjs"),
+		);
+		expect(verdict).toHaveLength(1);
+		for (const part of [cell, verdict[0]]) {
+			expect(part).not.toHaveProperty("if");
+			expect(part).not.toHaveProperty("continue-on-error");
+		}
+	});
 
 	it("match install-matrix.yml as release.yml calls it", () => {
 		const matrix = read("install-matrix.yml").jobs;

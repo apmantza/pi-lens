@@ -10,6 +10,7 @@
  *   macOS cell queued        waited for; at the deadline published, and
  *                            printed "not measured on macOS"
  *   no runner took it        published, and printed "not measured on macOS"
+ *   no answer about it       waited for; blocked at the deadline
  *   unreadable, missing      blocked
  *
  * Usage: node scripts/release-install-gate.mjs
@@ -37,8 +38,8 @@ function ghApi(args) {
  * reading, and neither means publish, with `notMeasured` printed.
  * `readUntested(job)` answers "queued", "no-runner" or null for a macOS job
  * that is queued or was cancelled (#6483). "no-runner" publishes, "queued"
- * does so only `atDeadline`, and null (a red on this head, or a failed read)
- * blocks.
+ * does so only `atDeadline`, and null (a failed read, a runner just taken, or
+ * an earlier red) is not known yet: waited for, blocked at the deadline.
  */
 export function judgeInstallJobs(jobs, readUntested, atDeadline = false) {
 	const block = [];
@@ -65,9 +66,7 @@ export function judgeInstallJobs(jobs, readUntested, atDeadline = false) {
 		const why = mayBeUntested ? readUntested(job) : null;
 		if (why === "no-runner" || (why === "queued" && atDeadline))
 			notMeasured.push(`${name} (${why})`);
-		else if (mayBeUntested && why !== "queued")
-			block.push(`${state} (no untested answer)`);
-		else if (job.status === "completed") block.push(state);
+		else if (job.status === "completed" && !mayBeUntested) block.push(state);
 		else wait.push(state);
 	}
 	return { block, wait, notMeasured };
@@ -121,7 +120,9 @@ export async function runGate({
 		}
 		const { block, wait, notMeasured } = verdict;
 		if (block.length || (wait.length && atDeadline)) {
-			for (const line of [...block, ...wait]) log(`BLOCK ${line}`);
+			for (const line of block) log(`BLOCK ${line}`);
+			for (const line of wait)
+				log(`${atDeadline ? "BLOCK" : "still waiting:"} ${line}`);
 			return 1;
 		}
 		if (!wait.length) {
