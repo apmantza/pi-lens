@@ -68,6 +68,7 @@ Expect these rows to differ from the GitHub run of the same commit:
 
 - **Servers GitHub does not install.** Haskell, Nix, Swift, OmniSharp, Groovy, and the full jdtls and ElixirLS rows run here and read as skipped there.
 - **Known reds that pass.** The baselines of the budget rows describe the GitHub runner. A faster machine passes some of them, and the harness then reports `stale-known-red`. Do not change a baseline or a budget from a local run.
+- **Groovy, Haskell and Swift.** They have red rows here, and no baseline admits them. Groovy and Haskell do not answer for a file that was always clean. The first answer of a cold Swift server is empty.
 - **jedi.** Its budget rows are red here. pi-lens installs jedi and cmake-language-server into one Python environment, and each needs its own version of `pygls`. The GitHub runner installs them another way.
 
 ## Servers
