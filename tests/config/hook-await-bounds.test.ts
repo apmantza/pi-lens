@@ -2623,7 +2623,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			signal:
 				"`undefined` is intentional: pi quit has no caller abort signal. This join spends only the shared shutdown deadline; expiry retains recovery evidence and records the abandoned wait.",
 		},
-	"call:clients/late-answer-drain.ts#collectSettledLateAnswers:df18bffa~cd6898d9":
+	"call:clients/late-answer-drain.ts#collectSettledLateAnswers:df18bffa~f0e22806":
 		{
 			work: "pure-read",
 			signal:
