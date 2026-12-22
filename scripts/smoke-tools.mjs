@@ -103,6 +103,7 @@ import {
 	DIRTY_TAIL_LOAD_MODE,
 	DIRTY_TAIL_SAMPLES,
 	TOUCH_TRACE_LANGS,
+	EDIT_TIMING_PREFIX,
 	TOUCH_TRACE_SAMPLE_CONFIG,
 	dirtyTailSampleConfig,
 } from "./lib/lsp-touch-measurements.mjs";
@@ -5650,26 +5651,58 @@ export async function runLspBudgets({
 	const measure = async (fn) => {
 		const start = budgetNow();
 		const value = await fn();
+		const scripted = Boolean(elapsedQueue?.length);
 		return {
 			value,
-			elapsedMs: elapsedQueue?.length
-				? elapsedQueue.shift()
-				: budgetNow() - start,
+			scripted,
+			elapsedMs: scripted ? elapsedQueue.shift() : budgetNow() - start,
+		};
+	};
+	// #6475: one judged cell's edits, summed. The budget reads `primaryMs`; the
+	// rest is printed and stored, and nothing judges it yet.
+	const cellTiming = () => {
+		const sum = { primaryMs: 0, wholeMs: 0, auxMs: 0, unreadable: null };
+		return {
+			sum,
+			add(measured, timing) {
+				sum.wholeMs += timing.wholeMs;
+				sum.auxMs += timing.auxMs ?? 0;
+				sum.unreadable ??= timing.unreadable;
+				sum.primaryMs += measured.scripted
+					? measured.elapsedMs
+					: (timing.primaryMs ?? 0);
+			},
 		};
 	};
 	const doSleep = deps?.sleep ?? sleep;
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
-	const pushCell = (fx, cell, verdict, diags = 0) => {
+	const pushCell = (fx, cell, verdict, diags = 0, timing) => {
+		let judged = verdict;
+		let timed = "";
+		if (timing) {
+			const { unreadable, wholeMs, auxMs } = timing;
+			const primaryMs = unreadable ? null : timing.primaryMs;
+			if (unreadable)
+				judged = {
+					state: "fail",
+					verdict: "primary-unreadable",
+					detail: `the primary server's answer time could not be read: ${unreadable} (primary-unreadable)`,
+				};
+			timed = ` primary=${unreadable ? "?" : `${primaryMs}ms`} whole=${wholeMs}ms aux=${auxMs}ms`;
+			console.log(
+				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, primaryMs, wholeMs, auxMs, unreadable })}`,
+			);
+		}
 		const applied = applyBudgetBaseline(
-			verdict,
+			judged,
 			knownRedBaseline[`${fx.serverHint}|${cell}`],
 		);
 		rows.push({
 			lang: fx.lang,
 			runner: `${fx.serverHint} [${cell}]`,
 			state: applied.state,
-			detail: `${cell}: ${applied.verdict} — ${applied.detail}`,
+			detail: `${cell}: ${applied.verdict} — ${applied.detail}${timed}`,
 			diags,
 		});
 	};
@@ -5773,6 +5806,7 @@ export async function runLspBudgets({
 			// Judged: the production edit (#6475). `judgedOptions` is what the
 			// runner's touch was sent, for reading its answer.
 			let judgedOptions;
+			let lastTiming;
 			const editing =
 				(file, content, { primaryOnly = false } = {}) =>
 				async (source) => {
@@ -5783,6 +5817,7 @@ export async function runLspBudgets({
 						traceSource: source,
 					});
 					judgedOptions = driven.options;
+					lastTiming = driven.timing;
 					return driven.touched;
 				};
 			const touch = async (file, send) => {
@@ -6118,7 +6153,8 @@ export async function runLspBudgets({
 					let judged = await measure(() =>
 						touch(absFile, editing(absFile, `${fx.kit.cleanText}\n`)),
 					);
-					let elapsedMs = judged.elapsedMs;
+					const timing = cellTiming();
+					timing.add(judged, lastTiming);
 					let wallMs = judged.elapsedMs;
 					const cellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
 					let touched = judged.value;
@@ -6145,7 +6181,7 @@ export async function runLspBudgets({
 						judged = await measure(() =>
 							touch(absFile, editing(absFile, `${fx.kit.cleanText}\n`)),
 						);
-						elapsedMs += judged.elapsedMs;
+						timing.add(judged, lastTiming);
 						wallMs += judged.elapsedMs;
 						touched = judged.value;
 						diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
@@ -6155,12 +6191,13 @@ export async function runLspBudgets({
 						fx,
 						"warm-clean",
 						classifyWarmClean({
-							elapsedMs,
+							elapsedMs: timing.sum.primaryMs,
 							budgetMs: spec.primaryMs,
 							confirmed: touched?.confirmation === "confirmed",
 							diagCount: diags?.length ?? 0,
 						}),
 						diags?.length ?? 0,
+						timing.sum,
 					);
 				}
 			}
@@ -6180,6 +6217,8 @@ export async function runLspBudgets({
 				);
 				editDiags = touchAnsweredDiagnostics(edit.value, judgedOptions, lsp);
 				editFound = seededDiagnosticFound(editDiags, fx);
+				const timing = cellTiming();
+				timing.add(edit, lastTiming);
 				let editWallMs = edit.elapsedMs;
 				const editCellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
 				while (
@@ -6193,10 +6232,8 @@ export async function runLspBudgets({
 					const next = await measure(() =>
 						touch(absFile, editing(absFile, dirtyText)),
 					);
-					edit = {
-						value: next.value,
-						elapsedMs: edit.elapsedMs + next.elapsedMs,
-					};
+					edit = next;
+					timing.add(next, lastTiming);
 					editWallMs += next.elapsedMs;
 					editDiags = touchAnsweredDiagnostics(edit.value, judgedOptions, lsp);
 					editFound = seededDiagnosticFound(editDiags, fx);
@@ -6207,10 +6244,11 @@ export async function runLspBudgets({
 					classifySeededPath({
 						pathCell: "edit",
 						found: editFound,
-						elapsedMs: edit.elapsedMs,
+						elapsedMs: timing.sum.primaryMs,
 						budgetMs: spec.primaryMs,
 					}),
 					editDiags?.length ?? 0,
+					timing.sum,
 				);
 			}
 			// (b) Seeded finding: mode=full sweep. The sweep has no internal
@@ -6363,15 +6401,19 @@ export async function runLspBudgets({
 					judgedOptions,
 					lsp,
 				);
+				const timing = cellTiming();
+				timing.add(auxTouch, lastTiming);
 				pushCell(
 					fx,
 					`auxiliary:${aux.id}`,
 					classifyAuxiliaryPublish({
 						found: foundIn(auxDiags, true),
+						// The whole edit: this budget is the auxiliary's own.
 						elapsedMs: auxTouch.elapsedMs,
 						budgetMs: aux.budgetMs,
 					}),
 					auxDiags?.length ?? 0,
+					timing.sum,
 				);
 			}
 			if (isDirtyTailFixture) {

@@ -277,6 +277,8 @@ describe("the born-after-start phase over a real language-server wire (#4521)", 
 				.default,
 			FactStore,
 			profiles: AUXILIARY_LSP_PROFILES,
+			// The witness reads no timing, and test mode writes no latency log.
+			rows: { mark: async () => 0, since: async () => [] },
 		});
 	}
 

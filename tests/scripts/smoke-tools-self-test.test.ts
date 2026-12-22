@@ -39,6 +39,13 @@ const SERVERS = {
 		message: "unused local constant",
 		runner: "zls",
 	},
+	// The one row with a 1000 ms budget, for the two-timings rows.
+	typescript: {
+		bin: "typescript-language-server",
+		marker: '"not a number"',
+		message: "Type 'string' is not assignable to type 'number'.",
+		runner: "typescript-language-server",
+	},
 	cue: {
 		bin: "cue",
 		marker: "a: {\n",
@@ -54,6 +61,7 @@ interface Script {
 	diesOnPull?: number;
 	saveOnly?: boolean;
 	delayMs?: number;
+	push?: boolean;
 	items?: { severity: number; message: string; line?: number }[];
 }
 
@@ -73,14 +81,19 @@ async function harness(
 	layer: "--lsp-gate" | "--lsp-budgets",
 	langs: Lang[],
 	scripts: Partial<Record<Lang, Script>>,
+	// Default-on auxiliaries beside it, by binary name: every edit waits for them.
+	auxiliaries: Record<string, Script> = {},
 ) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6475-self-"));
 	tmpDirs.push(root);
 	const bin = path.join(root, "bin");
 	fs.mkdirSync(bin);
-	for (const [lang, script] of Object.entries(scripts)) {
-		const { bin: name } = SERVERS[lang as Lang];
-		const control = path.join(root, `${lang}.json`);
+	const fakes: [string, Script][] = Object.entries(scripts).map(
+		([lang, script]) => [SERVERS[lang as Lang].bin, script],
+	);
+	fakes.push(...Object.entries(auxiliaries));
+	for (const [name, script] of fakes) {
+		const control = path.join(root, `${name}.json`);
 		fs.writeFileSync(control, JSON.stringify(script));
 		fs.writeFileSync(
 			path.join(bin, name),
@@ -88,6 +101,28 @@ async function harness(
 			{ mode: 0o755 },
 		);
 	}
+	// The one default-on auxiliary with no fake: left out, not merely missing,
+	// which would leave every answer partial.
+	fs.writeFileSync(
+		path.join(root, "lsp.json"),
+		'{"disabledServers":["opengrep"]}',
+	);
+	// The fixture is copied under here. typos declines a file with no project
+	// above it, which would leave the edit with no auxiliary to wait for.
+	const tmp = path.join(root, "tmp");
+	fs.mkdirSync(path.join(tmp, ".git"), { recursive: true });
+	// The classic launch admits only a TypeScript install, found here through
+	// its `tsc`; the scripted server never loads it.
+	const ts = path.join(root, "typescript");
+	for (const [file, text] of [
+		["lib/tsserver.js", ""],
+		["package.json", '{"name":"typescript","version":"5.9.3"}'],
+		["bin/tsc", "#!/bin/sh\necho Version 5.9.3\n"],
+	]) {
+		fs.mkdirSync(path.dirname(path.join(ts, file)), { recursive: true });
+		fs.writeFileSync(path.join(ts, file), text, { mode: 0o755 });
+	}
+	fs.symlinkSync(path.join(ts, "bin/tsc"), path.join(bin, "tsc"));
 	// The gate admits a row only on the handshake layer's census.
 	fs.writeFileSync(
 		path.join(root, "lsp-handshake-census.json"),
@@ -101,14 +136,17 @@ async function harness(
 		),
 	) as Record<string, string>;
 	// A real server installed on this machine would answer for a missing one, so
-	// the child's PATH is the private bin alone, with a link for `git`, the one
-	// command the harness runs by name.
-	const git = (inherited.PATH ?? "")
-		.split(path.delimiter)
-		.map((dir) => path.join(dir, "git"))
-		.find((file) => fs.existsSync(file));
-	if (!git) throw new Error("git is not on PATH");
-	fs.symlinkSync(git, path.join(bin, "git"));
+	// the child's PATH is the private bin alone, with links for the two commands
+	// run by name.
+	// `which` is how production turns that `tsc` into the absolute path it needs.
+	for (const command of ["git", "which"]) {
+		const found = (inherited.PATH ?? "")
+			.split(path.delimiter)
+			.map((dir) => path.join(dir, command))
+			.find((file) => fs.existsSync(file));
+		if (!found) throw new Error(`${command} is not on PATH`);
+		fs.symlinkSync(found, path.join(bin, command));
+	}
 	const child = spawn(
 		process.execPath,
 		["scripts/smoke-tools.mjs", layer, ...langs],
@@ -121,6 +159,7 @@ async function harness(
 				USERPROFILE: root,
 				PI_LENS_HOME: root,
 				PILENS_DATA_DIR: root,
+				TMPDIR: tmp,
 				PI_LENS_DISABLE_LSP_INSTALL: "1",
 				PI_LENS_DISABLE_TOOL_INSTALL: "1",
 			}),
@@ -336,6 +375,30 @@ describe.skipIf(process.platform === "win32")(
 				for (const c of ["edit", "sweep", "turn-end"])
 					expect(run.cell("cue", ` [${c}]`)).toMatch(/^✓ /);
 				expect(run.status).toBe(0);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		// Recurrence: #6475 slice 3. The real edit waits for the auxiliaries too,
+		// and the primary server's budget was judged against that whole wait.
+		it(
+			"budgets: judges the primary's time and prints the whole edit beside a slow auxiliary",
+			async () => {
+				const run = await harness(
+					"--lsp-budgets",
+					["typescript"],
+					{ typescript: { ...honest("typescript"), delayMs: 50 } },
+					{
+						"typos-lsp": { items: [], push: true, delayMs: 1_200 },
+					},
+				);
+				const row = run.cell("typescript", " [warm-clean]");
+				expect(row).toMatch(/^✓ .*of 1000ms budget/);
+				const [, primary, whole, aux] =
+					/primary=(\d+)ms whole=(\d+)ms aux=(\d+)ms/.exec(row) ?? [];
+				expect(Number(primary)).toBeLessThan(1_000);
+				expect(Number(whole)).toBeGreaterThan(1_100);
+				expect(Number(aux)).toBeGreaterThan(900);
 			},
 			TEST_TIMEOUT_MS,
 		);

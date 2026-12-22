@@ -1,18 +1,46 @@
 export interface DriveEditOptions {
-	cwd?: string;
+	cwd: string;
 	auxiliaryServerIds?: readonly string[];
 	primaryOnly?: boolean;
 	traceSource?: string;
 }
 
+export interface EditTiming {
+	wholeMs: number;
+	primaryMs: number | null;
+	auxMs: number | null;
+	unreadable: string | null;
+}
+
+export interface EditRows {
+	mark(): Promise<number>;
+	since(mark: number, file: string): Promise<any[]>;
+}
+
+export function primaryFromRows(
+	rows: readonly any[],
+	touch: {
+		source: string | undefined;
+		offsetMs: number;
+		profiles: readonly { serverId: string }[];
+	},
+): Omit<EditTiming, "wholeMs">;
+
+export function latencyRows(latency: {
+	flushLatencyLog(): Promise<void>;
+	getLatencyLogPath(): string;
+	normalizeLoggedPath(file: string): string;
+}): EditRows;
+
 export type DriveEdit = (
 	file: string,
 	content: string,
-	options?: DriveEditOptions,
+	options: DriveEditOptions,
 ) => Promise<{
 	touched: any;
 	options: Record<string, unknown> | undefined;
 	result: any;
+	timing: EditTiming;
 }>;
 
 export function createEditDriver(deps: {
@@ -26,6 +54,7 @@ export function createEditDriver(deps: {
 		killSwitchFlag?: string;
 		optInFlag?: string;
 	}[];
+	rows: EditRows;
 }): DriveEdit;
 
 export function loadEditDriver(repoRoot: string, lsp: any): Promise<DriveEdit>;

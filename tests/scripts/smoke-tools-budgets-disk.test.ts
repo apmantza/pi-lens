@@ -58,11 +58,18 @@ describe("budget smoke edits reach the disk (#6469)", () => {
 						touchFile: async (
 							file: string,
 							text: string,
-							options?: { saved?: boolean },
+							options?: { saved?: boolean; source?: string },
 						) => {
 							touches += 1;
 							if (fs.readFileSync(file, "utf8") !== text) unwritten.push(text);
-							if (options?.saved !== true) unsaved.push(text);
+							// The harness's own touches only: the double writes the
+							// runner's options, so a judged touch's save is pinned on the
+							// real seam, by the self-test's save-only server.
+							if (
+								options?.source !== "dispatch-lsp-runner" &&
+								options?.saved !== true
+							)
+								unsaved.push(text);
 							const diags = text.startsWith("clean") ? [] : [{ message: "x" }];
 							return { diags, confirmation: "confirmed" };
 						},

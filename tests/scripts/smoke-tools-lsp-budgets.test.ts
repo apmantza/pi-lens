@@ -12,6 +12,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import { editDriverDouble } from "../support/edit-driver-double.js";
+import { primaryFromRows } from "../../scripts/lib/drive-edit.mjs";
 import yaml from "../../clients/deps/js-yaml.js";
 import { createNdjsonLogger } from "../../clients/ndjson-logger.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
@@ -704,8 +705,33 @@ function withDriver<T extends { lsp: unknown }>(deps: T) {
 	return { ...deps, driveEdit: editDriverDouble(() => deps.lsp) };
 }
 
+function withTiming<T extends { lsp: unknown }>(
+	timing: StubOpts["editTiming"],
+	deps: T,
+) {
+	const { driveEdit } = withDriver(deps);
+	return {
+		...deps,
+		driveEdit: async (...args: unknown[]) => {
+			const driven = (await driveEdit(...args)) as object;
+			return timing
+				? {
+						...driven,
+						timing: { auxMs: 0, unreadable: null, ...timing },
+					}
+				: driven;
+		},
+	};
+}
+
 interface StubOpts {
 	fx: Record<string, unknown>;
+	/** What every judged edit's rows said of its two times. */
+	editTiming?: {
+		primaryMs: number;
+		wholeMs: number;
+		unreadable?: string;
+	};
 	touches: Array<{ diags: unknown[]; confirmation: string }>;
 	elapsed?: number[];
 	budgetKnownRed?: Record<string, { verdict: string; issue: string }>;
@@ -754,7 +780,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 		failures = await runLspBudgets({
 			langs: opts.langs ?? [String(opts.fx.lang)],
 			verbose: false,
-			deps: withDriver({
+			deps: withTiming(opts.editTiming, {
 				setLspWireTap: (tap: typeof wireTap) => {
 					wireTap = tap;
 				},
@@ -1164,6 +1190,7 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 		].join("\n");
 		expect(parseTouchMeasurementRows(legacy)).toEqual({
 			traces: [],
+			editTimings: [],
 			dirtyTails: [],
 			skipped: 0,
 		});
@@ -1478,7 +1505,12 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 			]);
 			for (const payload of ["{bad", "null", "42", '\"text\"']) {
 				const parsed = parseTouchMeasurementRows(`${prefix} ${payload}`);
-				expect(parsed).toEqual({ traces: [], dirtyTails: [], skipped: 1 });
+				expect(parsed).toEqual({
+					traces: [],
+					dirtyTails: [],
+					editTimings: [],
+					skipped: 1,
+				});
 				expect(
 					compareCarryNights(
 						[...parsed.traces, ...parsed.dirtyTails],
@@ -2749,4 +2781,109 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 			console.error = origErr;
 		}
 	});
+});
+
+// Recurrence: #6475 slice 3. A budget row judged the whole edit, auxiliaries
+// included, under the primary server's budget.
+describe("the edit's two timings (#6475)", () => {
+	const touchRow = (patch: Record<string, unknown> = {}) => ({
+		phase: "lsp_touch_file",
+		durationMs: 1_200,
+		metadata: {
+			source: "s",
+			clientScope: "with-auxiliary",
+			serverIds: ["typescript", "typos"],
+			...patch,
+		},
+	});
+	const wait = (waitShape = "aux_grace") => ({
+		phase: "lsp_aux_wait_outcome",
+		durationMs: 1_100,
+		metadata: { waitShape },
+	});
+	const read = (rows: unknown[]) =>
+		primaryFromRows(rows, {
+			source: "s",
+			offsetMs: 10,
+			profiles: [{ serverId: "typos" }],
+		});
+
+	it("takes the primary from the write to the touch, less the auxiliary wait", () => {
+		expect(read([wait(), touchRow()])).toEqual({
+			primaryMs: 110,
+			auxMs: 1_100,
+			unreadable: null,
+		});
+		expect(read([touchRow({ serverIds: ["typescript"] })])).toEqual({
+			primaryMs: 1_210,
+			auxMs: 0,
+			unreadable: null,
+		});
+	});
+
+	it("says why when the rows name no primary time", () => {
+		const reason = (rows: unknown[]) => read(rows).unreadable;
+		expect(reason([])).toBe("0 lsp_touch_file rows for s");
+		expect(reason([touchRow()])).toBe(
+			"0 lsp_aux_wait_outcome rows for a with-auxiliary touch",
+		);
+		expect(reason([wait("aggregate"), touchRow()])).toBe(
+			"lsp_aux_wait_outcome waitShape aggregate records no primary answer time",
+		);
+		expect(
+			reason([touchRow({ serverIds: undefined, failureKind: "no_clients" })]),
+		).toBe("lsp_touch_file names no answering server (no_clients)");
+	});
+
+	it("reads a night from before the timing line, and a night with it", () => {
+		const old = 'LSP_DIRTY_TAIL {"fixture":"dart","launch":"dart"}';
+		expect(parseTouchMeasurementRows(old)).toMatchObject({
+			dirtyTails: [{ fixture: "dart" }],
+			editTimings: [],
+			skipped: 0,
+		});
+		const timing = { fixture: "dart", primaryMs: 60, wholeMs: 1_240 };
+		expect(
+			parseTouchMeasurementRows(
+				`${old}\nLSP_EDIT_TIMING ${JSON.stringify(timing)}`,
+			).editTimings,
+		).toEqual([timing]);
+	});
+});
+
+// The mirror pair of #6475 slice 3: the same whole edit, a fast primary and a
+// slow one. Only the primary's time meets the budget.
+describe("the warm clean budget reads the primary's time (#6475)", () => {
+	it.each([
+		[60, "pass", /primary=60ms whole=1640ms/],
+		[1_600, "fail", /\(budget-burn\).*primary=1600ms whole=1640ms/],
+	])("primary %sms: %s", async (primaryMs, state, detail) => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			editTiming: { primaryMs, wholeMs: 1_640 },
+			budgetKnownRed: {},
+		});
+		const row = text.split("\n").find((l) => l.includes("[warm-clean]"));
+		expect(row).toMatch(state === "pass" ? /^✓/ : /^✗/);
+		expect(row).toMatch(detail);
+	});
+});
+
+it("reds a row whose primary time cannot be read, with the reason (#6475)", async () => {
+	const { text } = await runStubbedBudgets({
+		fx: MARKS_FX,
+		touches: [confirmed(DIRTY), confirmed([]), confirmed([]), confirmed(DIRTY)],
+		editTiming: { primaryMs: 0, wholeMs: 40, unreadable: "no rows" },
+		budgetKnownRed: {},
+	});
+	for (const cell of ["warm-clean", "edit"]) {
+		const row = text.split("\n").find((l) => l.includes("[" + cell + "]"));
+		expect(row).toMatch(/^✗.*read: no rows \(primary-unreadable\) primary=\?/);
+	}
 });

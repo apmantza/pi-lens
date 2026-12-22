@@ -75,6 +75,7 @@ function setup(opts: { runnerThrows?: boolean; ownMethod?: boolean } = {}) {
 		},
 		FactStore: class {},
 		profiles: PROFILES,
+		rows: { mark: async () => 0, since: async () => [] },
 	});
 	return { driveEdit, file, dir, calls, flags, lsp, touch };
 }

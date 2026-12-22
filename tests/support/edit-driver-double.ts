@@ -17,6 +17,9 @@ const { createEditDriver } = (await import(specifier)) as {
  * the runner is one touch in the runner's shape. `smoke-tools-self-test` and
  * `drive-edit` run the real ones.
  */
+const traceSource = (args: unknown[]) =>
+	(args[2] as { traceSource?: string } | undefined)?.traceSource;
+
 export function editDriverDouble(lsp: () => unknown) {
 	return (...args: unknown[]) => {
 		const service = lsp() as {
@@ -55,6 +58,22 @@ export function editDriverDouble(lsp: () => unknown) {
 				},
 			},
 			FactStore: class {},
+			// The rows a real touch logs: one, naming the touch, with no auxiliary
+			// wait, so the primary's time is the edit's own.
+			rows: {
+				mark: async () => 0,
+				since: async () => [
+					{
+						phase: "lsp_touch_file",
+						durationMs: 0,
+						metadata: {
+							source: traceSource(args) ?? "dispatch-lsp-runner",
+							clientScope: "primary",
+							serverIds: [],
+						},
+					},
+				],
+			},
 			profiles: AUXILIARY_LSP_PROFILES,
 		})(...args);
 	};

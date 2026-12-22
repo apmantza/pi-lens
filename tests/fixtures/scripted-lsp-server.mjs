@@ -12,6 +12,8 @@
 // relaunch finds the `<control file>.dead` marker and exits at once.
 // `saveOnly` is an honest server that reports only a saved document: `items`
 // once a `didSave` follows the last open or change, nothing before it.
+// `push` publishes instead of answering pulls: `items` (under `whenText`),
+// `delayMs` after each open or change.
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
@@ -39,6 +41,35 @@ function control() {
 	}
 }
 
+function diagnostic({ severity, message, line = 0 }) {
+	return {
+		severity,
+		message,
+		source: "scripted",
+		range: { start: { line, character: 0 }, end: { line, character: 1 } },
+	};
+}
+
+function publish(uri, version) {
+	const { push, delayMs, whenText, items = [] } = control();
+	if (!push) return;
+	const found =
+		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
+	setTimeout(
+		() =>
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri,
+					version,
+					diagnostics: found ? items.map(diagnostic) : [],
+				},
+			}),
+		delayMs ?? 0,
+	);
+}
+
 function handle(message) {
 	if (message.method === "initialize") {
 		send({
@@ -49,17 +80,21 @@ function handle(message) {
 					textDocumentSync: control().saveOnly
 						? { openClose: true, change: 1, save: true }
 						: 1,
-					diagnosticProvider: {
-						identifier: "scripted",
-						interFileDependencies: false,
-						workspaceDiagnostics: false,
-					},
+					...(!control().push && {
+						diagnosticProvider: {
+							identifier: "scripted",
+							interFileDependencies: false,
+							workspaceDiagnostics: false,
+						},
+					}),
 				},
 			},
 		});
 	} else if (message.method === "textDocument/didOpen") {
-		const { uri, text } = message.params.textDocument;
+		const { uri, text, version } = message.params.textDocument;
+		saved.delete(uri);
 		documents.set(uri, text);
+		publish(uri, version);
 	} else if (message.method === "textDocument/didSave") {
 		saved.add(message.params.textDocument.uri);
 	} else if (message.method === "textDocument/didChange") {
@@ -67,6 +102,10 @@ function handle(message) {
 		documents.set(
 			message.params.textDocument.uri,
 			message.params.contentChanges.at(-1)?.text ?? "",
+		);
+		publish(
+			message.params.textDocument.uri,
+			message.params.textDocument.version,
 		);
 	} else if (message.method === "textDocument/diagnostic") {
 		const script = control();
@@ -88,18 +127,7 @@ function handle(message) {
 				send({
 					jsonrpc: "2.0",
 					id: message.id,
-					result: {
-						kind: "full",
-						items: items.map(({ severity, message: text, line = 0 }) => ({
-							severity,
-							message: text,
-							source: "scripted",
-							range: {
-								start: { line, character: 0 },
-								end: { line, character: 1 },
-							},
-						})),
-					},
+					result: { kind: "full", items: items.map(diagnostic) },
 				}),
 			delayMs ?? 0,
 		);
