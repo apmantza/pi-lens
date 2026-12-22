@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -6,6 +7,7 @@ import {
 	buildEsbuildExecInvocation,
 	buildSplitEsbuildExecInvocation,
 	escapeNonAscii,
+	installedHostPackages,
 	HOST_MODULE_SHIMS,
 	SPLIT_ENTRIES,
 } from "../../scripts/bundle-dist.mjs";
@@ -145,12 +147,15 @@ describe("buildSplitEsbuildExecInvocation (#3219)", () => {
 			// import.meta.url then resolves where the single-file bundle's does.
 			expect(split.argv).toContain("--chunk-names=chunk-[hash]");
 			// The index bundle takes the host's copies from its entry (#6473); the
-			// split entries run outside pi and keep every external.
+			// split entries run outside pi and inline what they import (#6480).
 			const externals = (argv: string[]) =>
 				argv.filter((a) => a.startsWith("--external:"));
-			expect(externals(split.argv)).toEqual(
-				BUNDLE_EXTERNALS.map((name) => `--external:${name}`),
-			);
+			// The expected list is literal: a checkout has both host packages.
+			expect(externals(split.argv)).toEqual([
+				"--external:@earendil-works/pi-coding-agent",
+				"--external:@ast-grep/napi",
+				"--external:web-tree-sitter",
+			]);
 			expect(externals(index.argv)).toEqual(
 				BUNDLE_EXTERNALS.filter((name) => !(name in HOST_MODULE_SHIMS)).map(
 					(name) => `--external:${name}`,
@@ -166,6 +171,32 @@ describe("buildSplitEsbuildExecInvocation (#3219)", () => {
 			);
 		} finally {
 			fs.rmSync(execPrefix, { recursive: true, force: true });
+		}
+	});
+});
+
+// #6480: a `git:` install has no dev dependencies. Recurrence prevented: a
+// bundle step that inlines a package that is not there, and fails the install.
+describe("installedHostPackages (#6480)", () => {
+	it("names only the runtime host packages the tree has", () => {
+		const dir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-host-packages-"),
+		);
+		try {
+			expect(installedHostPackages(dir)).toEqual([]);
+			const typebox = path.join(dir, "node_modules", "typebox");
+			fs.mkdirSync(typebox, { recursive: true });
+			fs.writeFileSync(path.join(typebox, "package.json"), "{}");
+			expect(installedHostPackages(dir)).toEqual(["typebox"]);
+			const split = buildSplitEsbuildExecInvocation({
+				runnerCli: "/fake/npm-cli.js",
+				execPrefix: "/fake/empty-prefix",
+				inline: installedHostPackages(dir),
+			});
+			expect(split.argv).not.toContain("--external:typebox");
+			expect(split.argv).toContain("--external:@earendil-works/pi-tui");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
 		}
 	});
 });

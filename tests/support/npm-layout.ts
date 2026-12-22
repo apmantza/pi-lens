@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,9 +23,11 @@ export const distEntry = path.join(repoRoot, "dist", "index.js");
  * difference between this layout and a dev checkout (#6473).
  *
  * `dist/` and the entry files are copies, so a test can edit them; the asset
- * directories and the dependencies are links. Returns the package directory.
+ * directories and the dependencies are links. With `tarball` (an `npm pack`
+ * output) the package is that archive unpacked, so it holds what would be
+ * published and nothing else. Returns the package directory.
  */
-export function createNpmLayout(dir: string): string {
+export function createNpmLayout(dir: string, tarball?: string): string {
 	const manifest = JSON.parse(
 		fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"),
 	) as {
@@ -35,11 +38,19 @@ export function createNpmLayout(dir: string): string {
 	const nodeModules = path.join(dir, "node_modules");
 	const packageDir = path.join(nodeModules, "pi-lens");
 	fs.mkdirSync(path.join(packageDir, "dist"), { recursive: true });
-	fs.copyFileSync(
-		path.join(repoRoot, "package.json"),
-		path.join(packageDir, "package.json"),
-	);
-	for (const pattern of manifest.files) {
+	if (tarball === undefined)
+		fs.copyFileSync(
+			path.join(repoRoot, "package.json"),
+			path.join(packageDir, "package.json"),
+		);
+	else
+		// Relative, with no drive letter: GNU tar reads `C:` as a remote host.
+		execFileSync(
+			"tar",
+			["-xzf", path.relative(packageDir, tarball), "--strip-components=1"],
+			{ cwd: packageDir, stdio: "pipe" },
+		);
+	for (const pattern of tarball === undefined ? manifest.files : []) {
 		for (const entry of fs.globSync(pattern.replace(/\/$/, ""), {
 			cwd: repoRoot,
 		})) {
