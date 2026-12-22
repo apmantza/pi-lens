@@ -56,8 +56,8 @@
  *
  * The matrix is rewritten after every server (`complete: false` until the
  * last), so a run killed by its step bound still leaves every row it
- * measured. `--previous` is last night's matrix: each cell then says whether
- * it reproduced and for how many nights (`carryNights`).
+ * measured. `--previous` is the last run's matrix: each cell then says whether
+ * it reproduced and on how many days in a row (`carryNights`).
  *
  * Requires `npm run build:dist`. Report-only: it installs nothing and
  * measures the servers earlier steps installed. It exits 1 when it measured
@@ -315,10 +315,11 @@ const servers = {};
 function writeMatrix(finished, progress) {
 	// #6279 F4: a night the budget cut is never complete.
 	const { complete, evaluated } = evaluation({ servers, ...progress });
+	const date = new Date().toISOString();
 	const matrix = {
 		schema: MATRIX_SCHEMA,
 		complete: finished && complete,
-		date: new Date().toISOString(),
+		date,
 		os: process.platform,
 		piLensSha: process.env.GITHUB_SHA ?? "unknown",
 		runner: process.env.CI ? "ci" : "dev",
@@ -344,7 +345,7 @@ function writeMatrix(finished, progress) {
 		previous: {
 			status: previous.status,
 			...(previous.matrix?.date ? { date: previous.matrix.date } : {}),
-			compared: carryNights(servers, previous.matrix),
+			compared: carryNights(servers, previous.matrix, date),
 		},
 		servers,
 		// #6279 slice 3: judged on every measured server's trace.

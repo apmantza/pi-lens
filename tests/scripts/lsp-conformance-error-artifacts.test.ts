@@ -100,6 +100,18 @@ function runDriver(
 	});
 }
 
+/** `carryNights` for a previous matrix captured the day before tonight's. */
+function carryNextDay(
+	servers: Parameters<typeof carryNights>[0],
+	previous: Parameters<typeof carryNights>[1],
+) {
+	return carryNights(
+		servers,
+		previous && { date: "2026-12-20T07:00:00.000Z", ...previous },
+		"2026-12-21T07:00:00.000Z",
+	);
+}
+
 describe("lsp conformance driver artifact text (#6424)", () => {
 	it("omits setup exception text, previous-read errors and summary-write errors", () => {
 		const dirs = workspace();
@@ -149,7 +161,7 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 			"utf8",
 		);
 		const matrix = JSON.parse(matrixText);
-		expect(matrix.schema).toBe(23);
+		expect(matrix.schema).toBe(24);
 		expect(matrix.previous.status).toBe("unreadable");
 		expect(matrix.servers.csharp.detail).toBe("setup failed");
 		expect(result.stderr).toContain("setup failed");
@@ -204,7 +216,7 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 				"utf8",
 			);
 			const matrix = JSON.parse(matrixText);
-			expect(matrix.schema).toBe(23);
+			expect(matrix.schema).toBe(24);
 			expect(matrix.servers.ocaml.rows.RENAME_RESULT).toMatchObject({
 				cell: "n/a",
 				raw: { reason: "prepareRename returned null" },
@@ -364,7 +376,7 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 		});
 		// A second crash night neither adds to nor resets the earlier count.
 		const second = structuredClone(crashed);
-		carryNights({ ocaml: second }, matrix);
+		carryNextDay({ ocaml: second }, matrix);
 		expect(second.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
 			cell: "inconclusive",
 			nights: 1,
@@ -432,7 +444,7 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 			notExercised: ["ocaml"],
 		});
 		const second = structuredClone(crashed);
-		carryNights({ ocaml: second }, matrix);
+		carryNextDay({ ocaml: second }, matrix);
 		expect(second.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
 			cell: "inconclusive",
 			nights: 1,
@@ -471,6 +483,7 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 				path.join(previousDir, "lsp-conformance-matrix.json"),
 				JSON.stringify({
 					schema: MATRIX_SCHEMA,
+					date: new Date().toISOString(),
 					servers: {
 						ocaml: {
 							status: "measured",
@@ -577,6 +590,71 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 		},
 	);
 
+	// Recurrence (#6247): the driver counted runs, so two runs on one day
+	// advanced `nights`, and a run after a missing day kept the old count.
+	it(
+		"counts capture days, not driver runs",
+		() => {
+			const dirs = workspace();
+			const server = path.join(
+				repoRoot,
+				"tests",
+				"fixtures",
+				"lsp-conformance-pull-resend-crash-server.mjs",
+			);
+			if (process.platform === "win32") {
+				fs.writeFileSync(
+					path.join(dirs.bin, "ocamllsp.cmd"),
+					`@echo off\r\n"${process.execPath}" "${server}" %*\r\n`,
+				);
+			} else {
+				fs.writeFileSync(
+					path.join(dirs.bin, "ocamllsp"),
+					`#!/bin/sh\nexec "${process.execPath}" "${server}"\n`,
+					{ mode: 0o755 },
+				);
+			}
+			const run = (out: string, previous?: string) => {
+				const result = runDriver(dirs, [
+					"ocaml",
+					"--out-dir",
+					path.join(dirs.root, out),
+					...(previous ? ["--previous", path.join(dirs.root, previous)] : []),
+					"--budget-seconds",
+					"60",
+					"--per-server-seconds",
+					"45",
+					"--wait-ms",
+					"500",
+					"--drain-ms",
+					"500",
+				]);
+				expect(result.error).toBeUndefined();
+				const file = path.join(dirs.root, out, "lsp-conformance-matrix.json");
+				const matrix = JSON.parse(fs.readFileSync(file, "utf8"));
+				return { file, matrix, row: matrix.servers.ocaml.rows.INITIALIZE_RAW };
+			};
+			const day = (date: string) => Math.floor(Date.parse(date) / 86_400_000);
+
+			const first = run("first");
+			const second = run("second", "first");
+			expect(second.row.reproduced).toBe(true);
+			// 1 on one day; 2 only if UTC midnight fell between the two runs.
+			expect(second.row.nights).toBe(
+				1 + day(second.matrix.date) - day(first.matrix.date),
+			);
+
+			second.matrix.date = new Date(Date.now() - 3 * 86_400_000).toISOString();
+			second.row.nights = 3;
+			fs.writeFileSync(second.file, JSON.stringify(second.matrix));
+			expect(run("third", "second").row).toMatchObject({
+				reproduced: true,
+				nights: 1,
+			});
+		},
+		scaledTestTimeout(120_000),
+	);
+
 	it("records the probe-rejected fixed literal with no exception text", () => {
 		const dirs = workspace();
 		const dieServer = path.join(dirs.root, "die-after-initialize.mjs");
@@ -639,7 +717,7 @@ describe("lsp conformance driver artifact text (#6424)", () => {
 			"utf8",
 		);
 		const matrix = JSON.parse(matrixText);
-		expect(matrix.schema).toBe(23);
+		expect(matrix.schema).toBe(24);
 		expect(matrix.servers.ocaml.status).toBe("crash");
 		expect(matrix.servers.ocaml.detail).toBe("probe rejected");
 		// The initialize reply arrived before the exit, so its cell stays; the

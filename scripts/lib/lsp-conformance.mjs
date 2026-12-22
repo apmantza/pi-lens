@@ -87,9 +87,11 @@ export const CELLS = [
  * captures are never compared cell by cell with one or relabelled. 23
  * (#6247 S8 remainder) judges spec-allowed rename refusals from those closed
  * reason labels and resolves the shape probes from a server documentSymbol,
- * so a schema-22 inconclusive cell is never compared with a judged one.
+ * so a schema-22 inconclusive cell is never compared with a judged one. 24
+ * (#6247 L5 slice 3a) makes `nights` count UTC capture days instead of runs,
+ * so a schema-23 run count is never added to.
  */
-export const MATRIX_SCHEMA = 23;
+export const MATRIX_SCHEMA = 24;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -7752,31 +7754,52 @@ function sameServer(last, server) {
 }
 
 /**
- * Stamp each cell with how many nights in a row it has read the same, so the
- * design's two-night rule (a cell is trusted once it reproduces) is a count.
- * `previous` is the last night's matrix, or undefined. A cell is compared
- * only against last night's cell with the same schema, the same server id
- * and the same server name and version (reported, else installed; an upgrade
- * is a new server), and only when it is a measurement (yes, no, n/a). It then reads
- * `reproduced: true` with `nights` one more than last night's when the cells
- * match, and `reproduced: false` with `nights: 1` when they differ or last
- * night's matrix lacks the server. Every other cell reads `reproduced: null`
- * with `nights: 1`: no comparable previous matrix (absent, or another
- * schema), another server version (`serverChanged`), or a non-measurement
- * (inconclusive, unavailable, pending). A crash-voided cell keeps the last
- * measured verdict and count in `lastMeasured`, so any number of crash nights
- * neither add to nor reset the earlier count. Returns the matrix-level status.
+ * The UTC day number of a matrix's capture `date`, in the one form the driver
+ * writes (`toISOString`), else NaN: an unreadable date is adjacent to nothing.
+ */
+function captureDay(date) {
+	const at = new Date(typeof date === "string" ? date : Number.NaN);
+	return !Number.isNaN(at.getTime()) && at.toISOString() === date
+		? Math.floor(at.getTime() / 86_400_000)
+		: Number.NaN;
+}
+
+/**
+ * Stamp each cell with how many UTC days in a row it has read the same, so
+ * the design's multi-night rule is a count of days, not of runs. `previous`
+ * is the last run's matrix, or undefined; `date` is tonight's capture date. A
+ * cell is compared only against the previous cell with the same schema, the
+ * same server id and the same server name and version (reported, else
+ * installed; an upgrade is a new server), and only when it is a measurement
+ * (yes, no, n/a). `reproduced` says whether the two cells match. `nights`
+ * then reads the previous count unchanged when both matrices have the same
+ * date, one more when the previous one is dated the day before, and 1
+ * otherwise: the cells differ, a day is missing, the previous date is later
+ * than tonight's, or either date is missing or unreadable. Every other cell
+ * reads `reproduced: null` with `nights: 1`: no comparable previous matrix
+ * (absent, or another schema), another server version (`serverChanged`), or a
+ * non-measurement (inconclusive, unavailable, pending).
+ *
+ * A crash-voided cell keeps the last measured verdict and count in
+ * `lastMeasured`. A crash night is not a measured day: it adds nothing, and,
+ * dated the same day as or the day after the previous matrix, it keeps the
+ * run of days unbroken. After a missing day or an unreadable date it keeps
+ * the verdict with a count of 0, so the next measurement starts at 1.
+ * Returns the matrix-level status.
  *
  * @param {Record<string, { rows: Record<string, { cell: string }> }>} servers
- * @param {{ schema?: number, servers?: Record<string, any> } | undefined} previous
+ * @param {{ schema?: number, date?: string, servers?: Record<string, any> } | undefined} previous
+ * @param {string | undefined} date
  * @returns {"absent" | "schema-mismatch" | "compared"}
  */
-export function carryNights(servers, previous) {
+export function carryNights(servers, previous, date) {
 	const status = !previous
 		? "absent"
 		: previous.schema !== MATRIX_SCHEMA
 			? "schema-mismatch"
 			: "compared";
+	const days = captureDay(date) - captureDay(previous?.date);
+	const unbroken = days === 0 || days === 1;
 	for (const [id, server] of Object.entries(servers)) {
 		const last = status === "compared" ? previous.servers?.[id] : undefined;
 		for (const [rule, row] of Object.entries(server.rows)) {
@@ -7788,17 +7811,17 @@ export function carryNights(servers, previous) {
 				const carried = MEASURED_CELLS.has(previousRow?.cell)
 					? previousRow
 					: previousRow?.lastMeasured;
-				// A crash voided this cell: the night neither adds to nor
-				// resets the earlier count (no verdict was kept tonight).
+				// A crash voided this cell: no verdict was kept tonight.
 				if (
 					status === "compared" &&
 					server.status === "crash" &&
 					row.cell === "inconclusive" &&
 					Number.isInteger(carried?.nights)
 				) {
+					const nights = unbroken ? carried.nights : 0;
 					row.reproduced = null;
-					row.nights = carried.nights;
-					row.lastMeasured = { cell: carried.cell, nights: carried.nights };
+					row.nights = Math.max(1, nights);
+					row.lastMeasured = { cell: carried.cell, nights };
 					continue;
 				}
 				row.reproduced = null;
@@ -7821,8 +7844,8 @@ export function carryNights(servers, previous) {
 			const same = beforeMeasured?.cell === row.cell;
 			row.reproduced = same;
 			row.nights =
-				same && Number.isInteger(beforeMeasured?.nights)
-					? beforeMeasured.nights + 1
+				same && unbroken && Number.isInteger(beforeMeasured?.nights)
+					? Math.max(1, beforeMeasured.nights + days)
 					: 1;
 		}
 	}
