@@ -1330,6 +1330,15 @@ export async function computeCascadeForFile(
 				filePath,
 				reason: "primary_has_blockers",
 			});
+			// #6162: the cell of a replaced session is never read again, so this
+			// needs no write guard.
+			// Only a graphed kind reaches the delete below, or has importers.
+			if (CASCADE_GRAPH_KINDS.has(detectFileKind(filePath) ?? "")) {
+				sessionOwner?.cell.blockedExporters.set(
+					normalizeMapKey(resolveRunnerPath(cwd, filePath)),
+					true,
+				);
+			}
 			const blockedRun: CascadeRun = {
 				filePath,
 				result: undefined,
@@ -1847,6 +1856,38 @@ export async function computeCascadeForFile(
 						},
 					});
 				}
+			}
+
+			// #6162: a file skipped for its own blockers never checked its
+			// importers. When this edit's neighbors include it, this edit may be what
+			// clears it, so check those importers too.
+			const unblockedImporters = [...impact.neighborFiles]
+				.map((file) => normalizeMapKey(file))
+				.filter((file) => sessionOwner?.cell.blockedExporters.has(file))
+				.flatMap((file) => {
+					const cap = MAX_FILES * 2;
+					// One past the cap, so a cut is seen and reported.
+					const importers = getAffectedFilesFromIndex(
+						reverseDepsIndex,
+						file,
+						1,
+						cap + 1,
+					);
+					if (importers.length > cap) transitiveTruncated = true;
+					return importers.slice(0, cap);
+				});
+			if (unblockedImporters.length > 0) {
+				impact.neighborFiles = [
+					...new Set([...impact.neighborFiles, ...unblockedImporters]),
+				];
+				logCascade({
+					phase: "neighbor_snapshot",
+					filePath,
+					neighborFile: "[blocked-exporter]",
+					diagnosticCount: unblockedImporters.length,
+					autoPropagate: false,
+					metadata: { blockedExporter: true },
+				});
 			}
 
 			// #1080: exclude KNOWN test-role files from every collateral impact
@@ -3042,6 +3083,9 @@ export async function computeCascadeForFile(
 			auxSuppressed: policyCounts.auxSuppressed,
 			inputTruncated: policyCounts.inputTruncated,
 		});
+
+		// #6162: this file's own cascade has now run.
+		sessionOwner?.cell.blockedExporters.delete(normalizedFileKey);
 
 		// #4403 round 4 (N2): a neighbour no primary answered for stays in the
 		// result only while the run names its server, so turn_end's ownership

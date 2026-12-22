@@ -1169,6 +1169,7 @@ const PROJECT_ROOT: Kernel = {
 			sites: [
 				"ebb217b5",
 				"findGoModule:999fbd88",
+				"findPackageImportsScope:493d4ab5",
 				"javaSourceRoots:999fbd88",
 				"pythonRoots:873c1627",
 			],
