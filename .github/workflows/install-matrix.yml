@@ -168,7 +168,7 @@ jobs:
         shell: bash
         env:
           PM: ${{ matrix.pm }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ inputs.version || '4.7.0' }}
         run: |
           set -euo pipefail
           source="${VERSION:-$RUNNER_TEMP/package/pi-lens.tgz}"
