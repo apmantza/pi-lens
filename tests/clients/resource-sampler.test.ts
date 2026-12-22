@@ -956,8 +956,11 @@ describe("sampleProcesses (Linux / procfs path)", () => {
 			vi.setSystemTime(10_000);
 			counter = 200;
 			await sampleProcesses([111]);
-			counter = 201;
 
+			// An idle process: the counter has not moved either.
+			const idle = requireMap(await sampleProcesses([111]));
+			expect(idle.get(111)).toEqual({ rssBytes: 8192, cpuPercent: 100 });
+			counter = 201;
 			const tie = requireMap(await sampleProcesses([111]));
 			expect(tie.get(111)).toEqual({ rssBytes: 8192, cpuPercent: 100 });
 
