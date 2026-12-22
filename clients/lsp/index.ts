@@ -89,6 +89,7 @@ import { recordLspMutation, type LspMutationContext } from "../lsp-mutation.js";
 import {
 	auxiliaryCoverageGap,
 	auxiliaryPublicationEvidence,
+	type StoredAuxiliaryAnswer,
 	bindingStateLabel,
 	composeBoundToCurrentDisk,
 	createDiskBindingCache,
@@ -3853,6 +3854,24 @@ export class LSPService {
 			// `spawned` (a breaker-skipped scanner, which never attached) and any
 			// primary-role server, whose findings are governed by #570's
 			// timeout-preserves-last-known semantics rather than by this exemption.
+			// #6495: a server this touch sent nothing has no new answer to give, so
+			// its stored answer is asked about instead (and nothing waits for it).
+			const storedAuxAnswer = (
+				serverId: string,
+			): StoredAuxiliaryAnswer | undefined => {
+				const entry = spawnedByServerId.get(serverId);
+				if (!entry || !notifySkippedServerIds.has(serverId)) return undefined;
+				const backlog = auxAnswerBacklog(serverId);
+				const sent = entry.client.getSentContent?.(filePath);
+				return {
+					sentContentHash: sent?.hash,
+					contentHash,
+					currentAnswer: backlog?.currentAnswer === true,
+					owedSends: backlog?.owedSends,
+					rulesModifiedAt: entry.info.rulesModifiedAt?.(entry.client.root),
+					serverStartedAt: sent?.clientStartedAtMs,
+				};
+			};
 			const auxCoversThisContent = (serverId: string): boolean => {
 				const entry = spawnedByServerId.get(serverId);
 				if (!entry || !isAuxiliary(entry.info)) return false;
@@ -3860,7 +3879,13 @@ export class LSPService {
 					auxPublishedThisContent.has(serverId) ||
 					bindingMatchesTouchContent(
 						entry.client.getDiagnosticBinding?.(filePath),
-					)
+					) ||
+					auxiliaryPublicationEvidence({
+						bindingMatchesContent: false,
+						baseline: undefined,
+						currentPathVersion: undefined,
+						stored: storedAuxAnswer(serverId),
+					})
 				);
 			};
 			// #4763: how many diagnostics an auxiliary's publication for this touch
@@ -4731,39 +4756,47 @@ export class LSPService {
 											timeoutMs -
 											Date.now(),
 									);
+						// #6495: a helper whose stored answer covers these bytes, and
+						// which was sent nothing, has nothing to wait for.
 						return (
-							(!notifySkippedServerIds.has(entry.info.id) || answerDueMs > 0) &&
-							Number.isFinite(baseline)
-								? entry.client.waitForDiagnostics(
-										filePath,
-										answerDueMs > 0 ? answerDueMs : timeoutMs,
-										{
-											minVersion: baseline,
-											...(pullOnly && { pullOnly: true }),
-											...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
-											...signalOptions,
-										},
-									)
-								: pullOnly
-									? entry.client.waitForDiagnostics(filePath, timeoutMs, {
-											pullOnly: true,
-											...(isWarmupTouch && {
-												pullSettleSource: "pull-warmup",
-											}),
-											...signalOptions,
-										})
-									: isWarmupTouch
+							notifySkippedServerIds.has(entry.info.id) &&
+							auxCoversThisContent(entry.info.id)
+								? Promise.resolve(undefined)
+								: (!notifySkippedServerIds.has(entry.info.id) ||
+											answerDueMs > 0) &&
+									  Number.isFinite(baseline)
+									? entry.client.waitForDiagnostics(
+											filePath,
+											answerDueMs > 0 ? answerDueMs : timeoutMs,
+											{
+												minVersion: baseline,
+												...(pullOnly && { pullOnly: true }),
+												...(isWarmupTouch && {
+													pullSettleSource: "pull-warmup",
+												}),
+												...signalOptions,
+											},
+										)
+									: pullOnly
 										? entry.client.waitForDiagnostics(filePath, timeoutMs, {
-												pullSettleSource: "pull-warmup",
+												pullOnly: true,
+												...(isWarmupTouch && {
+													pullSettleSource: "pull-warmup",
+												}),
 												...signalOptions,
 											})
-										: // #5940 F13: a debounced push-only touch lands here
-											// too, so it names the touch's abort like every branch.
-											entry.client.waitForDiagnostics(
-												filePath,
-												timeoutMs,
-												signalOptions,
-											)
+										: isWarmupTouch
+											? entry.client.waitForDiagnostics(filePath, timeoutMs, {
+													pullSettleSource: "pull-warmup",
+													...signalOptions,
+												})
+											: // #5940 F13: a debounced push-only touch lands here
+												// too, so it names the touch's abort like every branch.
+												entry.client.waitForDiagnostics(
+													filePath,
+													timeoutMs,
+													signalOptions,
+												)
 						).then((outcome) => {
 							// #5895 r9: fail closed. Only an answer and a race loser's
 							// "cancelled" (another answer won) skip the mark; a void from a
@@ -5202,6 +5235,7 @@ export class LSPService {
 											earlierSendMayAnswer: auxEarlierSendMayAnswer(
 												aux.serverId,
 											),
+											stored: storedAuxAnswer(aux.serverId),
 										});
 										// #6041: the stamp moved while an earlier send was still
 										// owed, so it may be that send's late answer. Only a content
@@ -5469,6 +5503,7 @@ export class LSPService {
 							const publishedEvidence = auxiliaryPublicationEvidence({
 								...stampEvidence,
 								earlierSendMayAnswer: auxEarlierSendMayAnswer(entry.info.id),
+								stored: storedAuxAnswer(entry.info.id),
 							});
 							// #6041: as on the grace path.
 							const stampUnbound =

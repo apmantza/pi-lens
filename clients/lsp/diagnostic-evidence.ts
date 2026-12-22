@@ -564,6 +564,9 @@ export interface PathSendLedger {
 	lapsed: boolean;
 	/** A declared out-of-order PUBLISH_VERSION burst is outstanding. */
 	ambiguous: boolean;
+	/** #6495: owed sends were written off as lost since the last send made with
+	 *  nothing owed, so a later receipt may be an older send's answer. */
+	presumedLost?: boolean;
 	/** When the latest send went out (declared skip quiet gap). */
 	lastSentAt: number;
 	/** The stored push answer's ledger stamp (version-less pairing). */
@@ -721,6 +724,9 @@ export interface AnswerBacklog {
 	 *  so waiting cannot repair attribution; one fresh send of the latest
 	 *  content is owed. Derived only here; every reader consumes this verdict. */
 	recoveryOwed: boolean;
+	/** #6495: the stored publication reads as an answer for the latest send
+	 *  (clean, or findings bound to it), and no send was written off as lost. */
+	currentAnswer?: true;
 }
 
 function owedSendsForPath(
@@ -751,12 +757,14 @@ export function noteAnswerableSend(
 	if (priorOwed === 0) {
 		ledger.lapsed = false;
 		ledger.ambiguous = false;
+		ledger.presumedLost = false;
 	} else if (rules.publishOrder === "out-of-order") {
 		if (now - ledger.lastSentAt > readLateAuxRearmTtlMs()) {
 			// The declared out-of-order auxiliary's late-answer bound: its
 			// older owed sends are presumed lost, so pairing starts over.
 			ledger.answered += priorOwed;
 			ledger.ambiguous = false;
+			ledger.presumedLost = true;
 		} else {
 			ledger.ambiguous = true;
 		}
@@ -793,9 +801,14 @@ export function answerBacklogForPath(
 			reading.rule === "PUBLISH_VERSION" &&
 			reading.reason === "unattributed") ||
 		(reading.kind === "finding" && reading.pushBinding === "unattributed");
+	const currentAnswer =
+		(reading.kind === "clean" ||
+			(reading.kind === "finding" && reading.pushBinding === "current")) &&
+		dataOf(state).sendLedgers?.get(normalizedPath)?.presumedLost !== true;
 	return {
 		owedSends,
 		unattributed,
+		...(currentAnswer && { currentAnswer }),
 		// #6230: the terminal burst state. A fresh send has zero prior debt
 		// (`noteAnswerableSend` clears `ambiguous`), so the send itself is the
 		// transition waiting can never make.

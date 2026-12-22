@@ -667,12 +667,41 @@ export interface AuxiliaryWaitEvidence {
  * undefined means the client cannot say (a double that predates the
  * accessor) and keeps the stamp rule.
  */
+/** #6495: what a touch that sent a helper nothing knows about its stored
+ * answer. */
+export interface StoredAuxiliaryAnswer {
+	/** The hash of the client's last send, and of this touch's text. */
+	sentContentHash: string | undefined;
+	contentHash: string;
+	/** {@link AnswerBacklog.currentAnswer}. */
+	currentAnswer: boolean;
+	owedSends: number | undefined;
+	/** The mtime of a rule file the server reads only at start, if it has one. */
+	rulesModifiedAt: number | undefined;
+	serverStartedAt: number | undefined;
+}
+
+/** #6495: nothing was sent, so nothing new is owed: a stored answer covers the
+ * text when the client holds it, no send is owed, and no rule file changed
+ * since the server started. */
+function storedAnswerCovers(stored: StoredAuxiliaryAnswer): boolean {
+	const { rulesModifiedAt, serverStartedAt } = stored;
+	return (
+		stored.sentContentHash === stored.contentHash &&
+		stored.currentAnswer &&
+		stored.owedSends === 0 &&
+		(rulesModifiedAt === undefined ||
+			(serverStartedAt !== undefined && rulesModifiedAt <= serverStartedAt))
+	);
+}
+
 export function auxiliaryPublicationEvidence({
 	bindingMatchesContent,
 	baseline,
 	currentPathVersion,
 	raced = true,
 	earlierSendMayAnswer,
+	stored,
 }: {
 	bindingMatchesContent: boolean;
 	baseline: number | undefined;
@@ -680,9 +709,12 @@ export function auxiliaryPublicationEvidence({
 	/** Whether the raced wait established the stamp evidence for this row. */
 	raced?: boolean;
 	earlierSendMayAnswer?: boolean | undefined;
+	/** #6495: present only when this touch skipped the send. */
+	stored?: StoredAuxiliaryAnswer | undefined;
 }): boolean {
 	return (
 		bindingMatchesContent ||
+		(stored !== undefined && storedAnswerCovers(stored)) ||
 		(earlierSendMayAnswer !== true &&
 			raced &&
 			Number.isFinite(baseline) &&

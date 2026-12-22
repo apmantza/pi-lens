@@ -3,6 +3,7 @@
  * ast-grep, zizmor, typos and fallow (#277 step 1, split from server.ts).
  */
 
+import { statSync } from "node:fs";
 import { KIND_EXTENSIONS } from "../../file-kinds.js";
 import { ensureTool } from "../../installer/index.js";
 import { logLatency } from "../../latency-logger.js";
@@ -92,6 +93,14 @@ export const OpengrepServer: LSPServerInfo = launchedServer({
 	},
 	id: "opengrep",
 	idleEviction: "transparent",
+	// #6495: `scan.configuration` is read once per server start. A registry name
+	// (`auto`, `p/...`) has no file to stat.
+	rulesModifiedAt(root) {
+		const { configArg } = resolveOpengrepConfig(root, { enabled: true });
+		return configArg === undefined
+			? undefined
+			: statSync(configArg, { throwIfNoEntry: false })?.mtimeMs;
+	},
 	role: "auxiliary",
 	// #6230: a version-less publish binds to its send only by the bytes sent
 	// (#6041's hash attribution), never by send order.
