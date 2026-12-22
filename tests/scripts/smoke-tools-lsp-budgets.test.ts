@@ -2775,7 +2775,7 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 	});
 
 	it("names the product's reason and this fixture's failed pull when unconfirmed", async () => {
-		const pull = (server: string, pid: number) => ({
+		const pull = (server: string, pid: number, from = server) => ({
 			type: "phase",
 			phase: "lsp_pull_failed",
 			pid,
@@ -2783,7 +2783,7 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 				server,
 				method: "textDocument/diagnostic",
 				code: -32801,
-				message: `${server} content modified`,
+				message: `${from} content modified`,
 			},
 		});
 		const row = await run(
@@ -2800,7 +2800,7 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 					wireTap({ serverId: "json", root: "/r" }, {});
 					sink.log(pull("json", process.pid));
 					sink.log(pull("css", process.pid));
-					sink.log(pull("json", process.pid + 1));
+					sink.log(pull("json", process.pid + 1, "other process"));
 				},
 			},
 		);
@@ -2813,6 +2813,7 @@ describe("a red warm-clean row names what was left (#6475)", () => {
 			'pull failed: json textDocument/diagnostic code=-32801 "json content modified"',
 		);
 		expect(row).not.toContain("css content modified");
+		expect(row).not.toContain("other process content modified");
 		expect(row).toContain("leftover (0): none");
 	});
 
