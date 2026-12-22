@@ -167,7 +167,12 @@ describe("requestWarmDiagnostics", () => {
 			const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-ipc-diag-"));
 			const pid = 99001;
 			let seen:
-				| { contentHash: string; auxiliaryServerIds?: string[] }
+				| {
+						contentHash: string;
+						auxiliaryServerIds?: string[];
+						sessionId?: string;
+						saved?: boolean;
+				  }
 				| undefined;
 			activeServer = net.createServer((socket) => {
 				socket.setEncoding("utf8");
@@ -175,6 +180,8 @@ describe("requestWarmDiagnostics", () => {
 					const request = JSON.parse(chunk.trim()) as {
 						contentHash: string;
 						auxiliaryServerIds?: string[];
+						sessionId?: string;
+						saved?: boolean;
 					};
 					seen = request;
 					socket.end(
@@ -205,12 +212,16 @@ describe("requestWarmDiagnostics", () => {
 				"const x = 1;",
 				1000,
 				["ast-grep"],
+				"requester-session",
+				true,
 			);
 			expect(result.available).toBe(true);
 			expect(result.available && result.response.contentHash).toBe(
 				contentHash("const x = 1;"),
 			);
 			expect(seen?.auxiliaryServerIds).toEqual(["ast-grep"]);
+			expect(seen?.sessionId).toBe("requester-session");
+			expect(seen?.saved).toBe(true);
 			removeTempDirSync(cwd);
 		},
 	);
@@ -364,7 +375,7 @@ describe("requestWarmDiagnostics", () => {
 	// version makes the existing result-version check refuse that answer, so a
 	// new requester never accepts or caches it as covering the auxiliaries.
 	// v2 has the same response shape for clean answers but drops deferred ids.
-	it.skipIf(PID_NAME_SHARED).each([1, 2, 3])(
+	it.skipIf(PID_NAME_SHARED).each([1, 2, 3, 4])(
 		"refuses an old-incumbent v%i response fixture through the version check (#6418)",
 		async (version) => {
 			const fixture = JSON.parse(

@@ -708,6 +708,14 @@ export interface MatrixServer {
 	flags?: string[];
 	/** #6279 slice 2: each carried flag's value. */
 	flagValues?: Record<string, unknown>;
+	serverInfo?: { name?: string; version?: string };
+	/** #6247: what ran, recorded when `serverInfo` names no version. */
+	serverVersion?: {
+		source?: "package" | "version-command";
+		package?: string;
+		version?: string;
+		unknown?: string;
+	};
 	/** #6279 slice 3: this server's cells for the client's rules. */
 	clientCells?: Record<string, { cell: Cell; raw?: Record<string, unknown> }>;
 	[key: string]: unknown;

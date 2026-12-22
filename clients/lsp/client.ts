@@ -579,6 +579,8 @@ export interface LSPClientInfo {
 	 * client without it keeps the pre-#2358 demote-at-budget behavior.
 	 */
 	getProcessPid?: () => number | undefined;
+	/** #6247: what was spawned, for the nightly's installed-version stamp. */
+	getLaunchCommand?: () => { command: string; args: readonly string[] };
 	notify: {
 		open(
 			filePath: string,
@@ -9092,6 +9094,7 @@ export async function createLSPClient(options: {
 
 		/** #2358: the OS pid of the live server process (see interface doc). */
 		getProcessPid: () => lspProcess.pid,
+		getLaunchCommand: () => lspProcess,
 
 		notify: {
 			async open(
