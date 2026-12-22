@@ -1361,21 +1361,25 @@ function activateExtension(hostPi: ExtensionAPI) {
 		if (typeof value === "string") cliValues.unshift(value);
 		return cliValues.length > 0 ? cliValues.join(",") : undefined;
 	};
-	// The `ctx.cwd` of this activation's session_start. Project tool config is
-	// read there, because `runtime.projectRoot` is bound later (and a
-	// concurrent secondary never binds it).
-	let sessionCwd: string | undefined;
-	const isToolEnabled = (name: string): boolean =>
+	// Project tool config is read at the cwd of the session asked about: each
+	// caller passes its own. Sessions sharing this activation can disagree, so
+	// no cwd is remembered here (#6443). `runtime.projectRoot` answers only
+	// where no session exists yet, at factory time.
+	const cwdOf = (ctx: unknown): string | undefined =>
+		(ctx as { cwd?: string } | undefined)?.cwd;
+	const isToolEnabled = (name: string, cwd: string | undefined): boolean =>
 		resolveLensToolEnabled(
 			name,
 			globalConfig,
-			loadPiLensProjectConfig(sessionCwd ?? runtime.projectRoot).raw,
+			loadPiLensProjectConfig(cwd ?? runtime.projectRoot).raw,
 			noToolFlag(),
 		);
 	// Read at use, never at load: `--no-tool <name>` reaches `pi.getFlag` only
 	// after every factory has run (#4913).
-	const disabledToolNames = (): string[] =>
-		LENS_TOOL_NAMES.filter((name) => !isToolEnabled(name));
+	const disabledToolNames = (cwd: string | undefined): string[] =>
+		LENS_TOOL_NAMES.filter((name) => !isToolEnabled(name, cwd));
+	const isToolEnabledFor = (name: string, ctx: unknown): boolean =>
+		isToolEnabled(name, cwdOf(ctx));
 	const formatDisabledToolNames = (names: readonly string[]): string => {
 		const shown = names.slice(0, 8);
 		const omitted = names.length - shown.length;
@@ -2345,9 +2349,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 		> => "situational" in entry && entry.situational === true,
 	).map(({ name, summary }) => ({ name, summary }));
 	const enabledLazyTools = new Set(
-		LAZY_TOOL_CATALOG.filter((tool) => isToolEnabled(tool.name)).map(
-			(tool) => tool.name,
-		),
+		LAZY_TOOL_CATALOG.filter((tool) =>
+			isToolEnabled(tool.name, runtime.projectRoot),
+		).map((tool) => tool.name),
 	);
 	const filteredLazyTools = lazyTools.filter((tool) =>
 		enabledLazyTools.has((tool as { name: string }).name),
@@ -2380,7 +2384,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 		}
 	};
 	const activateToolsTool = createActivateToolsTool(pi, filteredLazyCatalog, {
-		isEnabled: isToolEnabled,
+		isEnabled: isToolEnabledFor,
 		onActivated: (names, ctx) => {
 			observeSituationalToolActivation(names);
 			// #3612: the calling session's scope owns its activations (#4723 r4).
@@ -2415,7 +2419,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 		...filteredLazyTools,
 	].filter(
 		(tool) =>
-			tool.name === "pi_lens_activate_tools" || isToolEnabled(tool.name),
+			tool.name === "pi_lens_activate_tools" ||
+			isToolEnabled(tool.name, runtime.projectRoot),
 	);
 	for (const tool of toolsToRegister) {
 		try {
@@ -2573,11 +2578,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 		ctx: unknown,
 		reason: string | undefined,
 		trigger: "session_start" | "model_select" = "session_start",
+		modelSource: unknown = ctx,
 	): void => {
 		if (codemodeExposure?.applied) return;
 		try {
 			const model = (
-				ctx as { model?: Parameters<typeof lazyToolsApply>[1] } | undefined
+				modelSource as
+					| { model?: Parameters<typeof lazyToolsApply>[1] }
+					| undefined
 			)?.model;
 			const mode = resolveLazyToolsMode(
 				getLensFlag("no-lazy-tools") === true,
@@ -2597,7 +2605,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 				lazy ? getRememberedLazyTools(scope) : lazyNames,
 				// #4913: `--no-tool <name>` arrives after registration, so the
 				// tools it names are registered and dropped here.
-				new Set(disabledToolNames()),
+				new Set(disabledToolNames(cwdOf(ctx))),
 			);
 			if (!plan.changed) return;
 			pi.setActiveTools(plan.desired);
@@ -2632,7 +2640,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 	// `undefined` means the setting is off. While it is applied the lazy plan
 	// below never runs: every enabled tool is script-callable and undeclared.
 	let codemodeExposure: CodemodeExposureResult | undefined;
-	const decideCodemodeExposure = (): void => {
+	const decideCodemodeExposure = (cwd: string | undefined): void => {
 		codemodeExposure = undefined;
 		if (readToolExposureSetting(globalConfig) !== "codemode") return;
 		codemodeExposure = applyCodemodeExposure(
@@ -2640,7 +2648,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 			getLensFlag("lens-compact-tool-line") === true
 				? wrapToolsForCompactLine(loadedLensTools as any)
 				: loadedLensTools,
-			(name) => name === "pi_lens_activate_tools" || !isToolEnabled(name),
+			(name) => name === "pi_lens_activate_tools" || !isToolEnabled(name, cwd),
 		);
 	};
 	// Recorded after `handleSessionStart` reset the ledger, or the row is lost.
@@ -2774,7 +2782,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 				const sessionStartFiredAt = Date.now();
 				try {
 					dbg("session_start fired");
-					sessionCwd = (ctx as { cwd?: string }).cwd;
+					const startCwd = cwdOf(ctx);
 					// The wrapped tool definitions register here for the same reason
 					// (see `loadedLensTools`).
 					if (getLensFlag("lens-compact-tool-line") === true) {
@@ -2792,8 +2800,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 					if (buildIdentity) dbg(formatBuildIdentity(buildIdentity));
 					const sessionReason = sessionStartReason;
 					// After the compact copies, which it re-registers over.
-					decideCodemodeExposure();
-					const disabledTools = disabledToolNames();
+					decideCodemodeExposure(startCwd);
+					const disabledTools = disabledToolNames(startCwd);
 					if (disabledTools.length > 0) {
 						dbg(
 							`session_start: disabled tools = ${formatDisabledToolNames(disabledTools)}`,
@@ -3164,7 +3172,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 						handlerEnteredAt,
 						globalConfig,
 						// Read at the session's cwd: the handler binds the root itself.
-						projectConfig: loadPiLensProjectConfig(sessionCwd ?? process.cwd()),
+						projectConfig: loadPiLensProjectConfig(startCwd ?? process.cwd()),
 						projectTrustNotice,
 						// #2967: the session-start orientation renders from the set the
 						// registration predicate actually loaded, never a constant.
@@ -3342,8 +3350,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 	// only when the model really changed (`modelsAreEqual`), and the plan is
 	// idempotent, so a switch between two models with the same capability
 	// writes nothing.
-	pi.on("model_select", (event) => {
-		applyToolSetPlan({ model: event.model }, undefined, "model_select");
+	pi.on("model_select", (event, ctx) => {
+		applyToolSetPlan(ctx, undefined, "model_select", event);
 	});
 
 	// #3521: `/tree` moves the conversation inside this activation. Keep only

@@ -93,6 +93,12 @@ function recordedFailures(): string[] {
 		.map((meta) => String(meta.subject));
 }
 
+/** How many rows the file's one latency log holds; a case slices from it. */
+function latencyRowCount(): number {
+	const log = path.join(fixture.root, "home", "latency.log");
+	return fs.existsSync(log) ? readNdjsonRows(log).rows.length : 0;
+}
+
 /** The failures this session recorded: the rows written after `before`. */
 async function failures(handle: PiSession, before: number): Promise<string[]> {
 	await handle.latencyRows();
@@ -143,6 +149,7 @@ describe("#6443: codemode exposure", () => {
 		const blocking = path.join(proj, "b.ts");
 		fs.mkdirSync(proj, { recursive: true });
 		const before = recordedFailures().length;
+		const rowsBefore = latencyRowCount();
 		await run(
 			{
 				slug: "script",
@@ -167,7 +174,7 @@ describe("#6443: codemode exposure", () => {
 				// pi-lens's write hooks ran on the nested call.
 				expect(out).toContain("debugger_statement");
 				expect(await failures(handle, before)).toEqual([]);
-				const rows = (await handle.latencyRows()).rows;
+				const rows = (await handle.latencyRows()).rows.slice(rowsBefore);
 				expect(
 					rows
 						.filter((row) => row.phase === "tool_set_mutation")
@@ -246,6 +253,12 @@ describe("#6443: codemode exposure", () => {
 						expect(results.map((r) => r.text).join("\n")).toContain(
 							"tools.symbol_search does not exist",
 						);
+						// Nor does the session-start guidance name it.
+						const guidance = JSON.stringify(handle.requests[0])
+							.split("pi-lens active")
+							.at(1);
+						expect(guidance).toContain("module_report");
+						expect(guidance).not.toContain("symbol_search");
 					} else {
 						expect(lensDeclared(handle)).toContain("module_report");
 						expect(lensDeclared(handle)).not.toContain("symbol_search");
@@ -273,6 +286,92 @@ describe("#6443: codemode exposure", () => {
 					.map((meta) => [meta.kind, meta.subject].join(":")),
 			).toContain("startup-analyzer-disabled:startup-scans");
 		});
+	});
+
+	// Recurrence: #6458 C7, one cwd remembered per activation, so the last
+	// session to start decided what every session on a shared loader may use.
+	it.each(["A", "B"])(
+		"resolves a project disable for the calling session when %s disables, on a shared loader",
+		async (disabling) => {
+			const slug = `shared-`;
+			const cwds = ["A", "B"].map((name) =>
+				path.join(fixture.root, slug, name),
+			);
+			for (const [index, cwd] of cwds.entries()) {
+				fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
+				const off = ["A", "B"][index] === disabling;
+				fs.writeFileSync(
+					path.join(cwd, ".pi-lens.json"),
+					JSON.stringify(
+						off ? { tools: { ast_grep_search: { enabled: false } } } : {},
+					),
+				);
+			}
+			const activate = step(
+				fauxToolCall("pi_lens_activate_tools", {
+					tools: ["ast_grep_search"],
+				}),
+				"activating",
+			);
+			await run(
+				{
+					slug,
+					config: { tools: { lazy: "auto" } },
+					codemode: false,
+					options: { cwd: cwds[0] },
+					responses: [
+						endTurn("done"),
+						activate,
+						endTurn("done"),
+						activate,
+						endTurn("done"),
+					],
+				},
+				async (a) => {
+					const b = await a.sibling(cwds[1] as string);
+					const answer = async (handle: PiSession): Promise<string> => {
+						await handle.prompt("activate");
+						return toolResults(
+							handle.requests.at(-1) ?? [],
+							"pi_lens_activate_tools",
+						).at(-1)?.text as string;
+					};
+					const refused = "No valid tool names given";
+					const activated = "Activated: ast_grep_search";
+					expect(await answer(a)).toContain(
+						disabling === "A" ? refused : activated,
+					);
+					expect(await answer(b)).toContain(
+						disabling === "B" ? refused : activated,
+					);
+					// A model that takes every lazy tool re-plans B's set.
+					await b.switchModel({});
+					expect(
+						b.session.getActiveToolNames().includes("ast_grep_search"),
+					).toBe(disabling !== "B");
+					expect(b.errors).toEqual([]);
+				},
+			);
+		},
+	);
+
+	// Recurrence: #6458 C7, the session-start plan of a second session read the
+	// first session's project root and left its own disabled tool active.
+	it("drops a second session's own disabled tool at its session start", async () => {
+		const cwd = path.join(fixture.root, "second-start", "B");
+		fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
+		fs.writeFileSync(
+			path.join(cwd, ".pi-lens.json"),
+			JSON.stringify({ tools: { module_report: { enabled: false } } }),
+		);
+		await run(
+			{ slug: "second-start", config: {}, codemode: false },
+			async (a) => {
+				expect(a.session.getActiveToolNames()).toContain("module_report");
+				const b = await a.sibling(cwd);
+				expect(b.session.getActiveToolNames()).not.toContain("module_report");
+			},
+		);
 	});
 
 	it("does not re-declare under tools.lazy=false", async () => {
