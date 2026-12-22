@@ -205,6 +205,17 @@ describe("runGate (#6481)", () => {
 		expect((await gate(() => listing(passed()))).code).toBe(0);
 	});
 
+	it.each(["queued", "in_progress"])(
+		"blocks a macOS cell still %s at the deadline when nothing calls it untested",
+		async (status) => {
+			const result = await gate(() =>
+				listing(withCell("macos-latest", status)),
+			);
+			expect(result.code).toBe(1);
+			expect(result.out).toContain("BLOCK ");
+		},
+	);
+
 	it("prints an untested macOS cell and publishes", async () => {
 		const result = await gate(
 			() => listing(withCell("macos-latest", "queued")),
