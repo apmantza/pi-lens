@@ -207,11 +207,14 @@ describe("safeSpawnAsync owner tag where the start is not yet known (#5703)", ()
 		await result;
 	});
 
-	it("asks and records nothing on Windows, which has no tag", async () => {
+	it("does not wait, ask or record on Windows, which has no tag", async () => {
 		setPlatform("win32");
-		const result = run();
+		const controller = new AbortController();
+		const result = run({ signal: controller.signal });
+		// Too late to stop a spawn that waited for nothing.
+		controller.abort();
 		for (const entry of all()) exit(entry, 0);
-		await result;
+		expect((await result).failure).not.toBe("aborted");
 		expect(queries()).toHaveLength(0);
 		expect(records()).toEqual([]);
 	});
