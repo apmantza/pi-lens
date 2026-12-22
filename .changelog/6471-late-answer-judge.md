@@ -4,7 +4,7 @@ audience: user
 area: blockers
 ---
 
-- **The final wait no longer polls a language server that is gone.** Turn end,
-  the final wait and the commit gate now judge a late answer the same way. The
-  commit gate also waits for a server's backlog of scans, and an answer that
-  lands during the last poll is delivered. (refs #6471)
+- **A late rust-analyzer error now reaches turn end and the final wait.** It
+  was held for publications the server never sends. Turn end, the final wait
+  and the commit gate judge a late answer the same way, and the final wait no
+  longer polls a language server that is gone. (refs #6471)

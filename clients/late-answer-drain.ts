@@ -96,7 +96,7 @@ export function judgeLateAnswer(args: {
 	entry: LateAnswerEntry | undefined;
 	cwd: string;
 	readContent: () => string | undefined;
-	/** A reader that only peeks writes no freshness record. */
+	/** A reader that only peeks: it writes no freshness record and consumes no pair. */
 	quiet?: boolean;
 }): LateAnswerVerdict {
 	const { pair, entry } = args;
@@ -115,9 +115,11 @@ export function judgeLateAnswer(args: {
 	if (
 		// #6206: newer than the mark, and than the answer a kept pair delivered.
 		!hasNewerLatePublication(pair, entry.publishedAt) ||
-		// #3482: and past the scans the server still owed at the mark.
-		!isAuxBacklogPublished(pair) ||
-		(isPrimaryPair && latePrimaryAnswerUnsettled(pair, entry))
+		// #3482: and past the scans a scanner still owed at the mark. A primary
+		// publishes less often than it is sent to (#6471): see below.
+		(isPrimaryPair
+			? latePrimaryAnswerUnsettled(pair, entry, args.quiet === true)
+			: !isAuxBacklogPublished(pair))
 	)
 		return { kind: "waiting" };
 	if (entry.diags.length === 0) return { kind: "clean" };
@@ -126,18 +128,25 @@ export function judgeLateAnswer(args: {
 
 /**
  * #6094 r13: a primary's published answer does not settle the pair while a
- * newer publish waits in the client's quiet window (Db3), or while it is
- * empty and the server's check is running (CR Jh) or may still begin (r3).
+ * newer publish waits in the client's quiet window (Db3), its server's check is
+ * running (CR Jh) or that check may still begin (r3). Turn end and settle
+ * consume the pair, so they wait with findings in hand too (#6471): the check
+ * may add to them. The commit gate only peeks and blocks on what is published.
+ * The publication backlog holds an empty answer only (EHS3F): a finding never
+ * waits for it, because rust-analyzer's backlog does not close.
  */
 function latePrimaryAnswerUnsettled(
 	pair: PendingAuxCoverageEntry,
 	entry: LateAnswerEntry,
+	peekOnly: boolean,
 ): boolean {
 	if (entry.publishPending === true) return true;
-	if (entry.diags.length > 0) return false;
+	const empty = entry.diags.length === 0;
+	if (peekOnly && !empty) return false;
 	if (entry.progressActive === true) return true;
 	const grace = getStrategy(pair.serverId).progressBeginGraceMs;
-	return grace !== undefined && Date.now() - pair.markedAtMs < grace;
+	if (grace !== undefined && Date.now() - pair.markedAtMs < grace) return true;
+	return empty && !isAuxBacklogPublished(pair);
 }
 
 /** Freshness, then policy, on an admitted answer that holds findings. */
@@ -431,12 +440,14 @@ export async function absorbLatePrimaryBlockers(
 		// session.
 		if (!runtime.isCurrentSession(sessionGeneration)) break;
 		for (const pair of filePairs) {
-			const bytes = readBytes(filePath);
+			// Read on first need: a pair that keeps waiting costs no file read.
+			let read: { bytes: Buffer | undefined } | undefined;
+			const fileBytes = () => (read ??= { bytes: readBytes(filePath) }).bytes;
 			const verdict = judgeLateAnswer({
 				pair,
 				entry: cached.get(pair.serverId),
 				cwd,
-				readContent: () => bytes?.toString("utf-8"),
+				readContent: () => fileBytes()?.toString("utf-8"),
 				quiet: true,
 			});
 			// Only a settling answer writes: gone, demoted, recover, waiting and
@@ -452,7 +463,7 @@ export async function absorbLatePrimaryBlockers(
 				pair.serverId,
 				kept,
 				pair.markedAtMs,
-				bytes,
+				fileBytes(),
 				pair.sessionId ?? sessionId,
 			);
 			recorded += outcome.recorded;
@@ -481,6 +492,8 @@ function readBytes(filePath: string): Buffer | undefined {
  * auxiliary stops earlier, at its own send's deadline (#6369).
  */
 export const LATE_AUX_SETTLE_BOUND_MS = AUX_ANSWER_ALLOWANCE_MS;
+/** A cached read resolves a root first, so the read at the wall needs this long. */
+const SETTLE_READ_FLOOR_MS = 100;
 
 /** Final caller of the same publication, freshness, and disposition drain. */
 export async function collectSettledLateAnswers(args: {
@@ -652,7 +665,7 @@ export async function collectSettledLateAnswers(args: {
 							new Set([pair.serverId]),
 						),
 						{
-							ms: Math.max(1, deadline - Date.now()),
+							ms: Math.max(SETTLE_READ_FLOOR_MS, deadline - Date.now()),
 							signal: args.signal,
 							hook: "agent_before_settle",
 							label: "settledLateAuxiliaryProbe",

@@ -2,7 +2,8 @@
  * #6471 slice 1: one judge for a late language-server answer. Turn end, the
  * settle drain and the commit gate each composed "is this an answer yet?"
  * themselves and drifted: settle polled a dead or demoted server to its wall,
- * and the commit gate never read the publication backlog.
+ * and turn end and settle held a rust finding on a publication backlog that
+ * never closes.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -28,6 +29,7 @@ import {
 	hasPendingAuxiliaryCoverage,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
+	peekPendingLatePrimaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
 import type { LSPDiagnostic } from "../../clients/lsp/client.js";
@@ -151,6 +153,8 @@ interface Row {
 	backlog?: boolean;
 	/** The blockers the file holds after the reader, starting from ["OLD"]. */
 	want: string[];
+	/** What settle, which only consumes, holds instead. */
+	settleWants?: string[];
 }
 
 const ROWS: Record<string, Row> = {
@@ -182,10 +186,29 @@ const ROWS: Record<string, Row> = {
 		entry: (mark) => ({ diags: [diag("NEW")], publishedAt: mark }),
 		want: ["OLD"],
 	},
-	"an answer inside the publication backlog": {
+	// Measured with rust-analyzer 1.99: it publishes less often than it is
+	// sent to, so the backlog of a primary pair with findings never closes.
+	"an error inside the publication backlog": {
 		entry: (mark) => ({ diags: [diag("NEW")], publishedAt: mark + 1 }),
 		backlog: true,
+		want: ["NEW"],
+	},
+	"an empty answer inside the publication backlog": {
+		entry: (mark) => ({ diags: [], publishedAt: mark + 1 }),
+		backlog: true,
 		want: ["OLD"],
+	},
+	// Only the gate consumes nothing, so only it (turn end runs it first) acts
+	// on a finding while the check that may add to it still runs.
+	"an error under active progress": {
+		entry: (mark) => ({
+			diags: [diag("NEW")],
+			publishedAt: mark + 1,
+			progressActive: true,
+		}),
+		backlog: true,
+		want: ["NEW"],
+		settleWants: ["OLD"],
 	},
 	"a dead client": { entry: () => undefined, want: ["OLD"] },
 	"a demoted client": {
@@ -236,7 +259,45 @@ describe("the three readers judge one cache entry alike (#6471)", () => {
 				(
 					args.runtime.blockers.getInlineBlockerDiagnostics(args.file) ?? []
 				).map((d) => d.rule?.split(":")[1]),
-			).toEqual(spec.want);
+			).toEqual((reader === "settle" && spec.settleWants) || spec.want);
+		},
+		20_000,
+	);
+});
+
+// A warning under a running check: delivering it would consume the pair, and the
+// errors the check publishes later would have no reader.
+describe("turn end keeps the pair while the check may add findings (#6471)", () => {
+	it.each([
+		["a check is running", { progressActive: true }, 5000],
+		["a check may still begin", {}, 100],
+	])(
+		"%s",
+		async (_name, state, age) => {
+			const args = fixture();
+			const mark = Date.now() - age;
+			await installLspServiceDouble({
+				readCachedDiagnosticsForServers: async () =>
+					new Map([
+						[
+							"rust",
+							{
+								diags: [{ ...diag("WARN"), severity: 2 }],
+								publishedAt: mark + 1,
+								...state,
+							},
+						],
+					]),
+			});
+			markPendingLatePrimaryCoverage(
+				args.file,
+				["rust"],
+				mark,
+				undefined,
+				args.sessionId,
+			);
+			await turnEnd(args);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
 		},
 		20_000,
 	);
@@ -470,6 +531,44 @@ describe("settle reads once more at its wall (#6460 carry)", () => {
 							: { diags: [] },
 					],
 				]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			[SERVER],
+			Date.now() - 2000,
+			undefined,
+			args.sessionId,
+		);
+		let done = false;
+		const run = collectSettledLateAnswers(args).finally(() => {
+			done = true;
+		});
+		while (!done) {
+			await new Promise((resolve) => setImmediate(resolve));
+			await vi.advanceTimersToNextTimerAsync();
+		}
+		expect(await run).toContain("LAST_POLL");
+		expect(await settleGapReasons(args.file)).toEqual([]);
+	});
+
+	it("gives the read at the wall time to answer", async () => {
+		const args = fixture();
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+		const landsAt = Date.now() + LATE_AUX_SETTLE_BOUND_MS - 100;
+		await installLspServiceDouble({
+			// A real cached read awaits root resolution before it answers.
+			readCachedDiagnosticsForServers: async () => {
+				const landed = Date.now() >= landsAt;
+				if (landed) await new Promise((resolve) => setTimeout(resolve, 30));
+				return new Map([
+					[
+						SERVER,
+						landed
+							? { diags: [diag("LAST_POLL")], publishedAt: landsAt }
+							: { diags: [] },
+					],
+				]);
+			},
 		});
 		markPendingLatePrimaryCoverage(
 			args.file,

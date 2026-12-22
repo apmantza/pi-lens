@@ -6642,13 +6642,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							}
 						}
 					}
-					// #3482: a publish inside the backlog is counted beside the
-					// verdict that keeps the pair waiting.
-					if (!isAuxBacklogPublished(pair)) lateAuxBacklogPending += 1;
 					if (
 						lateVerdict.kind === "waiting" ||
 						lateVerdict.kind === "recover"
 					) {
+						// #3482: a publish inside the backlog is counted beside the
+						// verdict that keeps the pair waiting.
+						if (!isAuxBacklogPublished(pair)) lateAuxBacklogPending += 1;
 						// Still scanning (or published nothing yet) — keep waiting
 						// so a scan finishing before the NEXT turn end still
 						// delivers. Two clocks, deliberately decoupled: the

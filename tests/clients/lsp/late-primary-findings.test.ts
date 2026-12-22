@@ -1061,7 +1061,8 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			(markPendingLatePrimaryCoverage as any)(
 				file,
 				["rust"],
-				Date.now() - 500,
+				// Past the begin window: turn end consumes no answer inside it (#6471).
+				Date.now() - 5000,
 				undefined,
 				"session-a",
 			);
