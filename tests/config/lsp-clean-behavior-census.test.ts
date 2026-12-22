@@ -276,6 +276,38 @@ function staleAdmissions(
 		);
 }
 
+/**
+ * Measured push rows whose marker disagrees with their clean-behavior. A
+ * `silent` row owes `silentOnClean`, except one measured `withdrawal=no`
+ * (#6468): silence after a fix is a missed withdrawal there, so the marker
+ * would let a lapsed wait read a still-broken file as clean (#5961, and the
+ * #5960 census refuses it). Only the exact value `no` exempts: unmeasured or
+ * unrecognized cells still owe the marker.
+ */
+function cleanMarkerMismatches(
+	rows: MatrixRow[],
+	marked: readonly string[],
+): string[] {
+	const mismatches: string[] = [];
+	for (const row of rows) {
+		if (
+			row.mode !== "push-only" ||
+			!MEASURED_CLEAN_BEHAVIORS.has(row.cleanBehavior)
+		)
+			continue;
+		const key = strategyKeyForLang(row.lang);
+		const isMarked = marked.includes(key);
+		const shouldBeSilent =
+			row.cleanBehavior === "silent" && row.withdrawal !== "no";
+		if (isMarked !== shouldBeSilent) {
+			mismatches.push(
+				`${row.lang} (${row.server}) → ${key}: matrix clean-behavior=${row.cleanBehavior}, withdrawal=${JSON.stringify(row.withdrawal)}, registry silentOnClean=${isMarked}`,
+			);
+		}
+	}
+	return mismatches;
+}
+
 describe("#3347 clean-behavior marker census", () => {
 	it("measures or admits by name every push row", () => {
 		const pushRows = matrixRows().filter((row) => row.mode === "push-only");
@@ -332,23 +364,36 @@ describe("#3347 clean-behavior marker census", () => {
 	});
 
 	it("matches every measured push server in both directions", () => {
-		const mismatches: string[] = [];
-		for (const row of matrixRows()) {
-			if (
-				row.mode !== "push-only" ||
-				!MEASURED_CLEAN_BEHAVIORS.has(row.cleanBehavior)
-			)
-				continue;
-			const key = strategyKeyForLang(row.lang);
-			const marked = SERVER_DIAGNOSTIC_STRATEGIES[key]?.silentOnClean === true;
-			const shouldBeSilent = row.cleanBehavior === "silent";
-			if (marked !== shouldBeSilent) {
-				mismatches.push(
-					`${row.lang} (${row.server}) → ${key}: matrix clean-behavior=${row.cleanBehavior}, registry silentOnClean=${marked}`,
-				);
-			}
+		expect(cleanMarkerMismatches(matrixRows(), markedServers())).toEqual([]);
+	});
+
+	// Recurrence it prevents (#6468): this rule demanded a marker that the #5960
+	// silence census refuses, so no edit could turn the nightly census green.
+	it("owes no marker for a silent row only when it measured no withdrawal", () => {
+		const row = (withdrawal: string | undefined): MatrixRow => ({
+			lang: "fixturelang",
+			server: "fixture-language-server",
+			mode: "push-only",
+			cleanBehavior: "silent",
+			withdrawal,
+		});
+		expect(cleanMarkerMismatches([row("no")], [])).toEqual([]);
+		// Marked anyway: still a mismatch.
+		expect(cleanMarkerMismatches([row("no")], ["fixturelang"])).toHaveLength(1);
+		for (const value of [
+			"yes",
+			"unknown",
+			"—",
+			"",
+			undefined,
+			"No",
+			"no (held)",
+		]) {
+			expect(
+				cleanMarkerMismatches([row(value)], []),
+				JSON.stringify(value),
+			).toHaveLength(1);
 		}
-		expect(mismatches).toEqual([]);
 	});
 
 	it("backs every silentOnClean marker with a measured silent push row", () => {
@@ -586,11 +631,7 @@ const UNMEASURED_SILENCE_CELLS = new Set(["—", "unknown"]);
  * Shrink-only: `staleSilenceMarkerAdmissions` reds once the cell is measured,
  * so a landed measurement cannot leave an exemption behind.
  */
-const UNMEASURED_SILENCE_MARKERS = new Map<string, string>([
-	["typescript", "wire probe 2026-12-10: publishes the empty set on a fix"],
-	["marksman", "wire probe 2026-12-10: publishes the empty set on a fix"],
-	["lua", "wire probe 2026-12-10: publishes the empty set on a fix"],
-]);
+const UNMEASURED_SILENCE_MARKERS = new Map<string, string>();
 
 /**
  * Rows measured `withdrawal=yes` and `open-clean=silent` that the source does
@@ -604,6 +645,7 @@ const UNREFLECTED_SILENCE_ROWS = new Map<string, string>([
 	["cue", "#5960 S2 marks it"],
 	["dart", "#5960 S2 marks it"],
 	["expert", "#5960 S2 marks it"],
+	["terraform", "#5955 open: never-dirty file; #5960 S2 marks it"],
 	["typst", "#5960 S2 marks it"],
 ]);
 
@@ -619,15 +661,12 @@ const UNREFLECTED_SILENCE_ROWS = new Map<string, string>([
  * needs a second, visible edit here, and S2 deleting one must delete it here
  * too.
  */
-const UNMEASURED_SILENCE_MARKER_CEILING: Readonly<Record<string, string>> = {
-	typescript: "wire probe 2026-12-10: publishes the empty set on a fix",
-	marksman: "wire probe 2026-12-10: publishes the empty set on a fix",
-	lua: "wire probe 2026-12-10: publishes the empty set on a fix",
-};
+const UNMEASURED_SILENCE_MARKER_CEILING: Readonly<Record<string, string>> = {};
 const UNREFLECTED_SILENCE_ROW_CEILING: Readonly<Record<string, string>> = {
 	cue: "#5960 S2 marks it",
 	dart: "#5960 S2 marks it",
 	expert: "#5960 S2 marks it",
+	terraform: "#5955 open: never-dirty file; #5960 S2 marks it",
 	typst: "#5960 S2 marks it",
 };
 

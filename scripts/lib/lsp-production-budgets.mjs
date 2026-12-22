@@ -316,9 +316,8 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// clean text never lands within the landing ceiling and whose edit,
 	// sweep and turn-end cells lose the seeded finding at the same deadline.
 	// Run 49424876577: css, csharp and deno passed after burning in run
-	// 49412838944, so they carry `intermittent: true` below; tinymist
-	// burned in every completed run and stays strict; terraform joined the
-	// intermittent set on the runs after #6298 (below).
+	// 49412838944, so they carry `intermittent: true` below; terraform
+	// (after #6298) and tinymist joined the intermittent set later (below).
 	// Run 49611490718 passed cue once after it was red in the four earlier runs.
 	// Run 49991417219 passed gleam once (1024 ms of 1500 ms) after it burned in
 	// 49696084753, 49848293687 and 49975201469 (1560, 1628 and 1614 ms), and no
@@ -354,9 +353,13 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue: "#6175 gleam warm clean edit waits out its budget",
 		intermittent: true,
 	},
+	// Runs 50739527308 and 50976778508 passed tinymist (850 and 1081 ms of
+	// 1500 ms) and runs 50619295900, 50671759412 and 50816810048 burned it
+	// (1569, 1594, 1599 ms): intermittent by the standing rule (#6468).
 	"tinymist|warm-clean": {
 		verdict: "unconfirmed",
 		issue: "#6175 tinymist warm clean edit waits out its budget",
+		intermittent: true,
 	},
 	"deno (alternate of typescript)|warm-clean": {
 		verdict: "unconfirmed",
