@@ -6810,14 +6810,12 @@ function initializedSent(rows) {
 }
 
 /**
- * Whether the re-send's observation window closed: the server answered the
- * re-send step's own pull, published for the probed document, or the driver
- * sent a later document notification for it (after the wait). Any request,
- * the step's own pull included, stays open: a request never proves the wait
- * ended. Notifications for another document and server log rows that are not
- * a publish stay open too.
+ * Whether the driver waited the re-send's window out: it sent a later
+ * document notification for the probed document. Nothing the server sends
+ * closes the window (a late or version-less publish, or a failed pull, is not
+ * the re-send's answer), and neither does a request.
  */
-function resendWindowClosed(rows, ctx) {
+function resendWaitEnded(rows, ctx) {
 	const at = rows.findIndex(
 		(r) =>
 			clientSend(r) &&
@@ -6825,35 +6823,19 @@ function resendWindowClosed(rows, ctx) {
 			r.version === ctx.resendVersion &&
 			(ctx.uri === undefined || r.uri === ctx.uri),
 	);
-	if (at < 0) return false;
-	const pull = rows.findIndex(
-		(r, i) =>
-			i > at &&
-			clientSend(r) &&
-			r.kind === "request" &&
-			r.method === "textDocument/diagnostic" &&
-			r.uri === ctx.uri,
-	);
-	if (pull >= 0 && responseTo(rows, rows[pull].id, pull) !== undefined)
-		return true;
-	return rows.some((r, i) => {
-		if (i <= at) return false;
-		if (
-			r.dir === "recv" &&
-			r.kind === "notification" &&
-			r.method === "textDocument/publishDiagnostics" &&
-			r.uri === ctx.uri
+	return (
+		at >= 0 &&
+		rows.some(
+			(r, i) =>
+				i > at &&
+				clientSend(r) &&
+				r.kind === "notification" &&
+				r.uri === ctx.uri &&
+				(r.method === "textDocument/didSave" ||
+					r.method === "textDocument/didClose" ||
+					r.method === "textDocument/didChange"),
 		)
-			return true;
-		return (
-			clientSend(r) &&
-			r.kind === "notification" &&
-			r.uri === ctx.uri &&
-			(r.method === "textDocument/didSave" ||
-				r.method === "textDocument/didClose" ||
-				r.method === "textDocument/didChange")
-		);
-	});
+	);
 }
 
 /** Whether every request of `method` in the log got a server response. */
@@ -6925,7 +6907,8 @@ export const CRASH_WINDOWS = {
 	"resend-identical": (rows, ctx, result) =>
 		result.cell === "n/a"
 			? documentClosed(rows, ctx.uri)
-			: resendWindowClosed(rows, ctx),
+			: // `yes` means the classifier matched an answer to the re-send.
+				result.cell === "yes" || resendWaitEnded(rows, ctx),
 	"workspace-edit-shape": (rows) => shutdownSent(rows),
 	"apply-edit-answer": (rows) => shutdownSent(rows),
 	"first-publish": (rows, ctx) => documentClosed(rows, ctx.uri),

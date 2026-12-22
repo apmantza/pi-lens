@@ -1654,6 +1654,41 @@ describe("the matrix row covers the rule list (#6247)", () => {
 			expect(resend(otherDocument).cell).toBe("inconclusive");
 		});
 
+		// Recurrence (#6247 F7): any publish or pull reply closed the window, so
+		// a server that died before it answered the re-send read `no`, and a
+		// second such night read reproduced.
+		it("keeps the resend window open on server traffic that does not answer the re-send", () => {
+			const publish = (version?: number) =>
+				row(10, "recv", "notification", {
+					method: "textDocument/publishDiagnostics",
+					uri,
+					count: 0,
+					ranges: [],
+					...(version === undefined ? {} : { version }),
+				});
+			const ownPull = row(9, "send", "request", {
+				method: "textDocument/diagnostic",
+				id: 3,
+				uri,
+			});
+			const failedPull = row(10, "recv", "response", {
+				id: 3,
+				responseIdPresent: true,
+				responseIdValid: true,
+				errorCode: -32603,
+			});
+			const open: Record<string, WireRow[]> = {
+				"push, late publish": [...pushPrefix, publish(2)],
+				"push, version-less publish": [...pushPrefix, publish()],
+				"pull, publish for the re-send": [...pullPrefix, ownPull, publish(3)],
+				"pull, late publish": [...pullPrefix, ownPull, publish(2)],
+				"pull, version-less publish": [...pullPrefix, ownPull, publish()],
+				"pull, failed pull": [...pullPrefix, ownPull, failedPull],
+			};
+			for (const [name, rows] of Object.entries(open))
+				expect(resend(rows).cell, name).toBe("inconclusive");
+		});
+
 		it("closes the resend window on a probed-document publish or notification", () => {
 			const published = [
 				...pushPrefix,
