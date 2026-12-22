@@ -39,6 +39,7 @@ const IMAGE = `localhost/${NAME}`;
 const RECIPE = [
 	"local-nightly/Containerfile",
 	"local-nightly/plan.mjs",
+	"local-nightly/select.mjs",
 	"local-nightly/run.sh",
 	"local-nightly/server-text.mjs",
 	"provision-lsp-servers.sh",

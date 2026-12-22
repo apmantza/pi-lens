@@ -17,6 +17,7 @@ import {
 	tally,
 	UsageError,
 } from "../../scripts/lib/local-nightly.mjs";
+import { select } from "../../scripts/local-nightly/select.mjs";
 import {
 	frameReader,
 	lineReader,
@@ -152,6 +153,34 @@ describe("local nightly options", () => {
 		[["go", "--repaet=5"]],
 	])("refuses %j", (argv) => {
 		expect(() => parseOptions(argv)).toThrow(UsageError);
+	});
+});
+
+// A fixture the plan loses leaves no row behind, so the run would read green.
+describe("local nightly plan", () => {
+	const go = { lang: "go", runs: ["go"] };
+	const rust = { lang: "rust", runs: ["rust"] };
+	const borrow = { lang: "rust-borrow", runs: ["rust"] };
+	const populations = { lsp: [go, rust, borrow], "lsp-gate": [go] };
+	const pick = (names: string[], layers = ["lsp", "lsp-gate"]) =>
+		select(populations, layers, names, (fx) => fx.runs);
+
+	it("plans every fixture when no name is given", () => {
+		expect(pick([])).toEqual({
+			layers: { lsp: ["go", "rust", "rust-borrow"], "lsp-gate": ["go"] },
+			servers: ["go", "rust"],
+			unknown: [],
+		});
+	});
+
+	it("picks one fixture by its name and all of a server by its id", () => {
+		expect(pick(["rust-borrow"]).layers).toEqual({ lsp: ["rust-borrow"] });
+		expect(pick(["rust"]).layers).toEqual({ lsp: ["rust", "rust-borrow"] });
+		expect(pick(["rust-borrow"]).servers).toEqual(["rust"]);
+	});
+
+	it("reports each name that selects nothing", () => {
+		expect(pick(["go", "nosuch"]).unknown).toEqual(["nosuch"]);
 	});
 });
 

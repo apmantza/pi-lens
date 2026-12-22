@@ -13,6 +13,7 @@
  */
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { select } from "./select.mjs";
 
 const [root, layerList, ...names] = process.argv.slice(2);
 const load = (rel) => import(pathToFileURL(path.join(root, rel)).href);
@@ -44,20 +45,14 @@ const LAYERS = {
 	"lsp-budgets": harness.productionBudgetPopulation(),
 };
 
-const matches = (fx, name) => fx.lang === name || serversOf(fx).includes(name);
-const all = Object.values(LAYERS).flat();
-const unknown = names.filter((name) => !all.some((fx) => matches(fx, name)));
+const { layers, servers, unknown } = select(
+	LAYERS,
+	layerList.split(","),
+	names,
+	serversOf,
+);
 if (unknown.length > 0) {
 	console.error(`no fixture and no server is named: ${unknown.join(", ")}`);
 	process.exit(64);
 }
-const picked = (fx) =>
-	names.length === 0 || names.some((name) => matches(fx, name));
-
-const layers = {};
-for (const layer of layerList.split(",")) {
-	const langs = [...new Set(LAYERS[layer].filter(picked).map((fx) => fx.lang))];
-	if (langs.length > 0) layers[layer] = langs;
-}
-const servers = [...new Set(all.filter(picked).flatMap(serversOf))].sort();
 console.log(JSON.stringify({ layers, servers }));

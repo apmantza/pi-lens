@@ -80,5 +80,5 @@ RUN /opt/dl/rustup-init -y --no-modify-path --profile minimal \
     --default-toolchain 1.100.1 --component clippy --component rustfmt --component rust-src
 WORKDIR /work
 
-COPY provision-lsp-servers.sh local-nightly/run.sh local-nightly/plan.mjs local-nightly/server-text.mjs /opt/local-nightly/
+COPY provision-lsp-servers.sh local-nightly/run.sh local-nightly/plan.mjs local-nightly/select.mjs local-nightly/server-text.mjs /opt/local-nightly/
 ENTRYPOINT ["/opt/local-nightly/run.sh"]
