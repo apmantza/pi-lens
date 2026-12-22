@@ -5715,7 +5715,7 @@ export async function runLspBudgets({
 		if (timing) {
 			const { unreadable, wholeMs, auxMs } = timing;
 			const primaryMs = unreadable ? null : timing.primaryMs;
-			if (unreadable)
+			if (unreadable && !cell.startsWith("auxiliary:"))
 				judged = {
 					state: "fail",
 					verdict: "primary-unreadable",

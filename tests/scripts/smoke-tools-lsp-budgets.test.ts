@@ -2962,6 +2962,26 @@ describe("the warm clean budget reads the primary's time (#6475)", () => {
 	});
 });
 
+// The auxiliary's budget is judged on the edit's own time, so a primary that
+// cannot be read must not replace that verdict (#6475, PR #6493 review).
+it("keeps the auxiliary cell's verdict when the primary's time cannot be read", async () => {
+	const { text } = await runStubbedBudgets({
+		fx: {
+			...MARKS_FX,
+			lang: "php",
+			serverHint: "probe",
+			auxiliaryServerIds: ["typos"],
+		},
+		touches: Array.from({ length: 6 }, () => confirmed(DIRTY)),
+		editTiming: { primaryMs: 0, wholeMs: 40, unreadable: "no rows" },
+		budgetKnownRed: {},
+		landingCeilingMs: 1,
+	});
+	const row = /auxiliary:typos: .*/.exec(text)?.[0];
+	expect(row).toContain("primary=?");
+	expect(row).not.toContain("primary-unreadable");
+});
+
 it("reds a row whose primary time cannot be read, with the reason (#6475)", async () => {
 	const { text } = await runStubbedBudgets({
 		fx: MARKS_FX,
