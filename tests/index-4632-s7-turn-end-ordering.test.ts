@@ -584,6 +584,14 @@ describe("a blocked primary's importers, once another edit clears it (#6162)", (
 			[["g.ts", G_FIXED]],
 		]);
 		expect(run.turns.map(importerChecked)).toEqual([false, true]);
+		expect(
+			run.log.some(
+				(row) =>
+					row.phase === "neighbor_snapshot" &&
+					row.neighborFile === "[blocked-exporter]",
+			),
+			"the widening is on record",
+		).toBe(true);
 		// The skip stays on record.
 		expect(run.log.some((row) => row.reason === "primary_has_blockers")).toBe(
 			true,
