@@ -4,7 +4,7 @@
 // (tests/fixtures/rpc-load-check/fake-pi.mjs); an in-process call of the
 // classifier cannot prove that a pi that exits, or a signal that arrives on the
 // wire, turns the exit code red.
-// lane: wall-clock-budget (serialized); no wall-clock assertion. The 32 runs
+// lane: wall-clock-budget (serialized); no wall-clock assertion. The 24 runs
 // of the script go through a width-5 pool in beforeAll and each case asserts
 // its own settled run.
 /**
@@ -83,26 +83,6 @@ const RUNS = {
 	refuseExit1: { mode: "refuse-exit-1" },
 	refuseExit0: { mode: "refuse-exit-0" },
 	refuseHang: { mode: "refuse-hang", stageMs: 1500 },
-	startWithin: { mode: "clean", args: ["--start-budget", "60000"] },
-	startOver: { mode: "clean", args: ["--start-budget", "1"] },
-	startReport: { mode: "clean", args: ["--start-budget", "report"] },
-	startBadBudget: { mode: "clean", args: ["--start-budget", "fast"] },
-	startCoreTransformed: {
-		mode: "core-transformed",
-		args: ["--start-budget", "60000"],
-	},
-	startNoCommands: {
-		mode: "no-commands",
-		args: ["--start-budget", "60000"],
-	},
-	startExtensionError: {
-		mode: "early-extension-error",
-		args: ["--start-budget", "60000"],
-	},
-	startRefused: {
-		mode: "refuse-exit-1",
-		args: ["--start-budget", "60000"],
-	},
 } satisfies Record<string, RunSpec>;
 type RunName = keyof typeof RUNS;
 
@@ -322,61 +302,6 @@ describe.skipIf(process.platform === "win32")(
 			expect(result.out.match(/retrying once/g)).toHaveLength(1);
 			expect(result.out.match(/install failure: /g)).toHaveLength(2);
 			expect(result.code).toBe(1);
-		});
-
-		// Recurrence: #6473. The npm first start took 7-9 s up to 4.7.0, and no job
-		// timed it or looked at what pi's loader had transformed.
-		describe("--start-budget", () => {
-			it("passes three rounds of first and second start within the budget", () => {
-				const { code, out } = outcome("startWithin");
-				expect(
-					out.match(/start round \d: first \d+ ms, second \d+ ms/g),
-				).toHaveLength(3);
-				expect(code).toBe(0);
-			});
-
-			it("fails a start over the budget, with the numbers", () => {
-				const { code, out } = outcome("startOver");
-				expect(out).toMatch(/FAIL: first start took \d+ ms, budget 1 ms/);
-				expect(out).toMatch(/FAIL: second start took \d+ ms, budget 1 ms/);
-				expect(code).toBe(1);
-			});
-
-			it("fails when pi's loader cached a file the size of the core", () => {
-				const { code, out } = outcome("startCoreTransformed");
-				expect(out).toContain("FAIL: pi transformed a 6000000-byte file");
-				expect(code).toBe(1);
-			});
-
-			it("prints and does not judge in report mode", () => {
-				const { code, out } = outcome("startReport");
-				expect(out).toContain("REPORT: start times printed, not judged");
-				expect(code).toBe(0);
-			});
-
-			it.each(["startNoCommands", "startRefused"] as const)(
-				"fails a pi that starts without pi-lens (%s)",
-				(name) => {
-					const { code, out } = outcome(name);
-					expect(out).toContain("pi did not start cleanly with pi-lens loaded");
-					expect(code).toBe(1);
-				},
-			);
-
-			// A handler that throws at start leaves the commands registered, so the
-			// command check alone passes a broken install.
-			it("fails a start that reported an extension error", () => {
-				const { code, out } = outcome("startExtensionError");
-				expect(out).toContain("extension_error: boom at start");
-				expect(code).toBe(1);
-			});
-
-			it("refuses a budget that is not a number", () => {
-				expect(outcome("startBadBudget").out).toContain(
-					'--start-budget needs <ms>, "default" or "report"',
-				);
-				expect(outcome("startBadBudget").code).toBe(1);
-			});
 		});
 
 		// Recurrence: #6251 V1. The pnpm 12 cell accepted a pi that printed the

@@ -95,7 +95,7 @@ describe("release.yml runs the install cells before it tags (#6193)", () => {
 			expect.arrayContaining(["prepare", "install-cells"]),
 		);
 		expect(flat(tag.if)).toBe(
-			"needs.prepare.outputs.should_release == 'true' && needs.install-cells.result == 'success' && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')",
+			"needs.prepare.outputs.should_release == 'true' && needs.install-cells.result == 'success' && needs.install-gate.result == 'success' && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')",
 		);
 		expect(tag["continue-on-error"]).toBeUndefined();
 		expect(

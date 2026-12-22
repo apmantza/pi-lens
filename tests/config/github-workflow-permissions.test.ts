@@ -51,7 +51,6 @@ const EXPECTED_PERMISSIONS: Record<
 		jobs: {
 			// #4291: the diff classifier reads the PR's file list.
 			scope: { contents: "read", "pull-requests": "read" },
-			smoke: { contents: "read" },
 			// #6193: calls install-cells.yml, whose jobs read contents only.
 			"install-cells": { contents: "read" },
 			"pi-load": { contents: "read" },

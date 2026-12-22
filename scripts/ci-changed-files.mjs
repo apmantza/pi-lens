@@ -222,6 +222,12 @@ export const INSTALL_PATHS = [
 	".github/workflows/ci.yml",
 	".github/workflows/install-smoke.yml",
 	".github/workflows/install-cells.yml",
+	// The install matrix and the scripts its cells run (#6481).
+	".github/workflows/install-matrix.yml",
+	"scripts/install-cell.mjs",
+	"scripts/installed-commands.mjs",
+	"scripts/install-matrix-cells.mjs",
+	"scripts/lib/peak-rss.cjs",
 ];
 
 /**
