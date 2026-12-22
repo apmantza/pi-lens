@@ -56,7 +56,6 @@
     "clients/lsp/integration.test.ts": 16,
     "clients/lsp/kill-process-tree-real-child.test.ts": 2,
     "clients/lsp/late-primary-findings.test.ts": 3,
-    "clients/lsp/launch-stderr-guard.test.ts": 2,
     "clients/lsp/lean-real-smoke.test.ts": 3,
     "clients/lsp/liveness-probe-capability-gate.test.ts": 2,
     "clients/lsp/navigation-timeout.integration.test.ts": 5,

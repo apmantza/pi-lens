@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withRegistryRead } from "../../support/fake-child.js";
 import { withPlatform } from "../../support/platform-stub.js";
 import {
 	removeTempDirSync,
@@ -92,7 +93,7 @@ describe("lsp launch", () => {
 		vi.doMock("node:child_process", () => ({
 			spawnSync: vi.fn(emptyRegistryRead),
 			execFileSync: vi.fn(() => ""),
-			spawn: spawnMock,
+			spawn: withRegistryRead(spawnMock),
 		}));
 		const { launchLSP, withLspProjectCodePermission } =
 			await import("../../../clients/lsp/launch.js");
@@ -392,7 +393,7 @@ describe("lsp launch", () => {
 				return {
 					spawnSync: vi.fn(emptyRegistryRead),
 					execFileSync: vi.fn(() => ""),
-					spawn: spawnSpy,
+					spawn: withRegistryRead(spawnSpy),
 				};
 			});
 

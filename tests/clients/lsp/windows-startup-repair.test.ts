@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withRegistryRead } from "../../support/fake-child.js";
 import { setPlatform } from "../../support/platform-stub.js";
 
 /**
@@ -80,7 +81,7 @@ function mockExit1Launch(globalBinary?: string): void {
 	vi.doMock("node:child_process", () => ({
 		spawnSync: vi.fn(emptyRegistryRead),
 		execFileSync: vi.fn(() => ""),
-		spawn: spawnDouble,
+		spawn: withRegistryRead(spawnDouble),
 	}));
 	vi.doMock("../../../clients/package-manager.js", async (importActual) => ({
 		...(await importActual<

@@ -255,8 +255,8 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"forwards a caller-supplied SpawnOptions object unchanged; its process-snapshot caller supplies no cwd and its argv does not resolve project configuration",
 	],
 	[
-		"clients/lsp/launch.ts#runStderrGuardedProbe:efa508b2",
-		"safeSpawn runs a stderr-guarded probe (the Windows registry PATH read) and does not resolve project configuration",
+		"clients/lsp/launch.ts#readWindowsRegistryPathAsync:ceb442cb",
+		"reads the Windows registry PATH through PowerShell and does not resolve project configuration",
 	],
 	// #4532 removed `clients/lsp/launch.ts#findBinaryOnPath:90f3c9a8` ("runs a
 	// PATH lookup and does not resolve project configuration"): round 2 passed

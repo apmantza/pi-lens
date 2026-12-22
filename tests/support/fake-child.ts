@@ -51,3 +51,28 @@ export function makeFakeChild(pid?: number): FakeChild {
 	});
 	return child;
 }
+
+/** The Windows registry PATH read, and no other PowerShell or chcp start. */
+export const isRegistryRead = (args: unknown): boolean =>
+	Array.isArray(args) && String(args.at(-1)).includes("GetEnvironmentVariable");
+
+/** A child that answers the registry PATH read with `answer`, then exits 0. */
+export function registryReadChild(answer = "") {
+	const child = Object.assign(makeFakeChild(4321), {
+		exitCode: null as number | null,
+		stdin: Object.assign(new EventEmitter(), { end: vi.fn() }),
+	});
+	setImmediate(() => {
+		child.stdout.emit("data", Buffer.from(`${answer}\r\n`));
+		child.exitCode = 0;
+		child.emit("exit", 0, null);
+		child.emit("close", 0, null);
+	});
+	return child;
+}
+
+/** Answer the registry PATH read (#6431); every other start goes to `double`. */
+export const withRegistryRead =
+	(double: (...a: unknown[]) => unknown) =>
+	(command: unknown, args?: unknown, options?: unknown) =>
+		isRegistryRead(args) ? registryReadChild() : double(command, args, options);
