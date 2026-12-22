@@ -2,8 +2,10 @@
 // LSP client and real fixtures; only the language server is fake. The verdict
 // under test is the child's own exit code and report.
 //
-// Recurrence: the clean gate stopped halfway and exited 0 for 14 nights, and CI
-// could not notice, because no test ran the harness end to end.
+// Recurrence: #6475's audit found cells that pass without proving anything; no
+// test drove the command line with a lying server, so nothing in CI could see
+// it. The other #6475 failure, a gate that exits 0 unfinished, is pinned by
+// smoke-tools-settle.test.ts, not here.
 //
 // One honest control per layer and one row per lie. A row marked GAP pins a lie
 // that PASSES today and that a later #6475 slice owns: it reds when that slice
@@ -51,7 +53,7 @@ interface Script {
 	silent?: boolean;
 	diesOnPull?: number;
 	delayMs?: number;
-	items?: { severity: number; message: string }[];
+	items?: { severity: number; message: string; line?: number }[];
 }
 
 const tmpDirs: string[] = [];
@@ -97,15 +99,15 @@ async function harness(
 			([k]) => !/^(PI_LENS_|PILENS_|VITEST)/.test(k),
 		),
 	) as Record<string, string>;
-	// A real server installed on this machine would answer for a missing one.
-	const realPath = (inherited.PATH ?? "")
+	// A real server installed on this machine would answer for a missing one, so
+	// the child's PATH is the private bin alone, with a link for `git`, the one
+	// command the harness runs by name.
+	const git = (inherited.PATH ?? "")
 		.split(path.delimiter)
-		.filter(
-			(dir) =>
-				!Object.values(SERVERS).some((s) =>
-					fs.existsSync(path.join(dir, s.bin)),
-				),
-		);
+		.map((dir) => path.join(dir, "git"))
+		.find((file) => fs.existsSync(file));
+	if (!git) throw new Error("git is not on PATH");
+	fs.symlinkSync(git, path.join(bin, "git"));
 	const child = spawn(
 		process.execPath,
 		["scripts/smoke-tools.mjs", layer, ...langs],
@@ -113,7 +115,7 @@ async function harness(
 			cwd: ROOT,
 			timeout: CHILD_TIMEOUT_MS,
 			env: mergeWindowsEnvironment(inherited, {
-				PATH: [bin, ...realPath].join(path.delimiter),
+				PATH: bin,
 				HOME: root,
 				USERPROFILE: root,
 				PI_LENS_HOME: root,
@@ -199,9 +201,8 @@ describe.skipIf(process.platform === "win32")(
 					lua: { ...honest("lua"), diesOnPull: 2 },
 				});
 				expect(run.cell("lua")).toMatch(/^✓ /);
-				expect(run.cell("lua", " fixToClean")).toMatch(
-					/^✗ never confirmed clean/,
-				);
+				for (const phase of ["fixToClean", "secondProject", "confirmedClean"])
+					expect(run.cell("lua", ` ${phase}`)).toMatch(/^✗ /);
 				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
@@ -262,6 +263,34 @@ describe.skipIf(process.platform === "win32")(
 					},
 				});
 				expect(run.cell("lua")).toMatch(/^✓ .*1 primary finding/);
+				expect(run.status).toBe(0);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		it(
+			"gate: reds a run whose only server is missing",
+			async () => {
+				const run = await harness("--lsp-gate", ["zig"], {});
+				expect(run.cell("zig")).toMatch(/^⚠ LSP unavailable/);
+				expect(run.status).toBe(1);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		// GAP, slice 4 (every fixture names its finding): no cell reads where the
+		// finding sits, so the right message on a line the file lacks passes.
+		it(
+			"budgets, GAP slice 4: passes a server reporting the seeded finding in the wrong place",
+			async () => {
+				const run = await harness("--lsp-budgets", ["cue"], {
+					cue: {
+						whenText: SERVERS.cue.marker,
+						items: [{ severity: 1, message: SERVERS.cue.message, line: 40 }],
+					},
+				});
+				for (const c of ["warm-clean", "edit", "sweep", "turn-end"])
+					expect(run.cell("cue", ` [${c}]`)).toMatch(/^✓ /);
 				expect(run.status).toBe(0);
 			},
 			TEST_TIMEOUT_MS,

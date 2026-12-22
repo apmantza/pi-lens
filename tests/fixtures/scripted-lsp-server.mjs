@@ -15,7 +15,8 @@ import fs from "node:fs";
 let buffer = Buffer.alloc(0);
 const documents = new Map();
 let pulls = 0;
-const deadMarker = `.dead`;
+// Keyed to the control file: a relaunch runs in another project's directory.
+const deadMarker = `${process.env.SCRIPTED_LSP_CONTROL}.dead`;
 if (fs.existsSync(deadMarker)) process.exit(1);
 
 function send(message) {
