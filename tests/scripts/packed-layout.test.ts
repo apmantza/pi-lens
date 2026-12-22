@@ -331,6 +331,36 @@ describe("packedImportResolutionViolations (#5365)", () => {
 		]);
 	});
 
+	// #6473: the core is CommonJS, where esbuild calls an imported function as
+	// `(0, import_node_url4.pathToFileURL)`. Recurrence prevented: admitting any
+	// comma expression would let the #4314 bug back in under that spelling.
+	it("admits esbuild's CommonJS spelling of it, from node:url only", () => {
+		expect(
+			checkImports({
+				"dist/core.cjs": [
+					"import((0, import_node_url4.pathToFileURL)(entry).href);",
+					"import((0, import_lsp.pathToFileURL)(entry).href);",
+					"import((0, import_node_url4.other)(entry).href);",
+					"import((0, import_node_url4[pathToFileURL])(entry).href);",
+				].join("\n"),
+				"package.json": "{}",
+			}),
+		).toEqual([
+			"dist/core.cjs: computed import((0, import_lsp.pathToFileURL)(entry).href)",
+			"dist/core.cjs: computed import((0, import_node_url4.other)(entry).href)",
+			"dist/core.cjs: computed import((0, import_node_url4[pathToFileURL])(entry).href)",
+		]);
+	});
+
+	it("reads a .cjs file for reaches into the unbundled tree (#6473)", () => {
+		expect(
+			packedLayoutViolations(
+				["dist/core.cjs"],
+				() => 'new URL("./clients/x.js", u)',
+			),
+		).toHaveLength(1);
+	});
+
 	it("admits the install scripts' computed arguments by exact file and text, and no other", () => {
 		// Each is a bare package specifier or an absolute `file://` URL the
 		// script resolves at run time inside the installed package. The

@@ -562,6 +562,8 @@ export const realHarnessInclude = [
 	"tests/real-harness/runner-host-exit-5703.test.ts",
 	// #6358 slice 1: idle startup must start no package-manager discovery.
 	"tests/real-harness/startup-idle-manager-probes-6358.test.ts",
+	// #6473: the built package in pi's npm layout, under a real pi.
+	"tests/real-harness/npm-layout-6473.test.ts",
 ];
 
 // #1920: files that assert REAL wall-clock elapsed-time budgets (Date.now()

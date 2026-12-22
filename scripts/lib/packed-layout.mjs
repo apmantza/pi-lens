@@ -42,7 +42,7 @@ export function packedLayoutViolations(packedPaths, readText) {
 			violations.push(`ships unbundled ${packedPath}`);
 			continue;
 		}
-		if (!/\.m?js$/.test(packedPath)) continue;
+		if (!JS_SUFFIXES.some((s) => packedPath.endsWith(s))) continue;
 		const text = readText(packedPath);
 		for (const match of text.matchAll(RELATIVE_REFERENCE)) {
 			const target = path.posix.normalize(
@@ -97,6 +97,13 @@ export const COMPUTED_ADMISSIONS = [
 		kind: "require.resolve",
 		argument: "specifier",
 		reason: "bare package specifier",
+	},
+	// The extension entry loads the core by the path it just resolved (#6473).
+	{
+		file: "dist/index.js",
+		kind: "require",
+		argument: "file",
+		reason: 'the path of require.resolve("./core.cjs")',
 	},
 	// warm-loader-cache.mjs resolves jiti and the extension entry.
 	{
@@ -155,7 +162,8 @@ const LOADER_MEMBERS = [
  *   a trailing slash or `.` is not a file);
  * - a literal that is a Node builtin or an npm package name: out of scope;
  * - `import(pathToFileURL(<identifier>)[.href])`, the form the deleted #4314
- *   pin admitted (esbuild renames a colliding import `pathToFileURL2`);
+ *   pin admitted (esbuild renames a colliding import `pathToFileURL2`, and
+ *   writes `(0, import_node_url.pathToFileURL)` in the CommonJS core);
  * - the exact (file, call, argument) rows of `COMPUTED_ADMISSIONS`.
  * A computed argument, a literal outside the package (`file:`, `/abs`), and a
  * file that does not parse are findings. #4314 shipped
@@ -273,6 +281,23 @@ function stringValue(node) {
 	return null;
 }
 
+/** The name a call goes to; esbuild's CommonJS output calls an import as
+ * `(0, import_node_url4.pathToFileURL)(entry)` (#6473). */
+function calleeName(callee) {
+	if (callee.type === "ParenthesizedExpression")
+		return calleeName(callee.expression);
+	if (callee.type === "SequenceExpression" && callee.expressions.length === 2) {
+		const member = callee.expressions[1];
+		return member.type === "MemberExpression" &&
+			!member.computed &&
+			member.object.type === "Identifier" &&
+			/^import_node_url\d*$/.test(member.object.name)
+			? member.property.name
+			: undefined;
+	}
+	return callee.type === "Identifier" ? callee.name : undefined;
+}
+
 /** `pathToFileURL(<identifier>)`, optionally `.href`: a path the caller resolved. */
 function isPathToFileUrl(node) {
 	const call =
@@ -283,8 +308,7 @@ function isPathToFileUrl(node) {
 			: node;
 	return (
 		call.type === "CallExpression" &&
-		call.callee.type === "Identifier" &&
-		PATH_TO_FILE_URL.test(call.callee.name) &&
+		PATH_TO_FILE_URL.test(calleeName(call.callee) ?? "") &&
 		call.arguments.length === 1 &&
 		call.arguments[0].type === "Identifier"
 	);

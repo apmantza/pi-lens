@@ -99,6 +99,7 @@
 	"files": [
 		"extension-build-guard.mjs",
 		"dist/index.js",
+		"dist/core.cjs",
 		"dist/chunk-*.js",
 		"dist/mcp/cli.js",
 		"dist/mcp/server.js",

@@ -10,6 +10,7 @@ import {
 	LAZY_NATIVE_PACKAGES,
 } from "../scripts/lib/host-provided-deps.mjs";
 import { readLockedToolVersion } from "../scripts/lib/exec-isolation.mjs";
+import { HOST_MODULE_SHIMS } from "../scripts/bundle-dist.mjs";
 // The baseline doc's verified-host table has ONE reader (#4632 acceptance 9):
 // the certified-host spread (scripts/probe-pi-host-tiers.mjs) reads the same
 // table, so a second parser here is how the spread and this ratchet would
@@ -82,6 +83,7 @@ describe("published package entry points (dist mode, #182)", () => {
 		const files = pkg.files ?? [];
 		// #3219: the bundled entries, never the whole dist/ tree.
 		expect(files).toContain("dist/index.js");
+		expect(files).toContain("dist/core.cjs");
 		for (const f of files) {
 			// A .ts entry (or a clients/commands/tools source glob) would put pi
 			// back on the jiti transpile-on-startup path.
@@ -670,7 +672,10 @@ describe("build tools read from the lock are direct dev dependencies (#4513)", (
 describe("bundled dist entry shape (#335)", () => {
 	const distEntry = path.join(root, "dist", "index.js");
 	const built = fs.existsSync(distEntry);
-	const src = built ? fs.readFileSync(distEntry, "utf8") : "";
+	const entry = built ? fs.readFileSync(distEntry, "utf8") : "";
+	const src = built
+		? fs.readFileSync(path.join(root, "dist", "core.cjs"), "utf8")
+		: "";
 
 	it.runIf(built)("inlines the pure-JS deps (no bare import at load)", () => {
 		for (const dep of ["minimatch", "js-yaml", "vscode-jsonrpc"]) {
@@ -684,44 +689,28 @@ describe("bundled dist entry shape (#335)", () => {
 		}
 	});
 
-	it.runIf(built)(
-		"carries exactly ONE require banner (bundle is idempotent)",
-		() => {
-			// The banner line mentions __pilensCreateRequire twice (import alias +
-			// call). A doubled banner — the pre-guard artifact of running
-			// `bundle:dist` standalone on an already-bundled entry — would show 4 and
-			// fail to load ("Identifier ... has already been declared").
-			const count = src.match(/__pilensCreateRequire/g)?.length ?? 0;
-			expect(count).toBe(2);
-		},
-	);
-
-	it.runIf(built)("keeps host-provided packages external", () => {
-		// Derived from the same list bundle-dist.mjs uses (#1926), so the bundle
-		// contract and the dependency contract cannot drift apart. Only the ones
-		// the entry actually imports are asserted; pi-coding-agent is types-only
-		// apart from the one lazy lookup `tests/host-sdk-type-only.test.ts`
-		// admits in `index.ts` (#3506), admitted here by the same exact count.
+	// #6473: pi's loader ran Babel over the whole bundle on the first start,
+	// because the bundle itself imported packages only the host has. Recurrence
+	// prevented: a new value import of a host package reaches the core (Node then
+	// cannot load it), or the extension moves back into the transformed entry.
+	it.runIf(built)("keeps the host's packages out of the core", () => {
+		expect(entry.length).toBeLessThan(10_000);
+		for (const dep of Object.keys(HOST_MODULE_SHIMS))
+			expect(entry, dep).toContain(`from "${dep}"`);
 		const count = (needle: string) => src.split(needle).length - 1;
-		const lazyImports: Readonly<Record<string, number>> = {
-			"@earendil-works/pi-coding-agent": 1,
-		};
-		const imported = HOST_PROVIDED_PACKAGES.filter(
-			(dep) => count(`"${dep}"`) > count(`import("${dep}")`),
-		);
-		expect(imported.length).toBeGreaterThan(0);
 		for (const dep of HOST_PROVIDED_PACKAGES) {
-			expect(
-				count(`import("${dep}")`),
-				`${dep}: lazy dynamic imports in dist/index.js`,
-			).toBe(lazyImports[dep] ?? 0);
+			expect(count(`require("${dep}")`), `${dep} required by the core`).toBe(0);
+			// The default of `activate`'s second parameter in index.ts, for a loader
+			// that runs the source; the entry always passes its own (#3506).
+			expect(count(`import("${dep}")`), `${dep} imported by the core`).toBe(
+				dep === "@earendil-works/pi-coding-agent" ? 1 : 0,
+			);
 		}
-		for (const dep of imported) {
-			expect(
-				src.includes(`from "${dep}"`),
-				`${dep} must stay an external import`,
-			).toBe(true);
-		}
+		expect(entry).toContain('import("@earendil-works/pi-coding-agent")');
+	});
+
+	it.runIf(built)("ships the core as ASCII", () => {
+		expect(/[^\x00-\x7f]/.exec(src)).toBeNull();
 	});
 
 	it.runIf(built)(

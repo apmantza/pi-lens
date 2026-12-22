@@ -1789,6 +1789,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary",
 	},
+	"real-process-spawn:real-harness/npm-layout-6473.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6473: whether pi's loader transforms the installed bundle is decided inside a real pi over an npm layout; an in-process import resolves the checkout's own host packages",
+	},
 	"real-process-spawn:real-harness/outside-root.test.ts": {
 		detector: "real-process-spawn",
 		reason:
