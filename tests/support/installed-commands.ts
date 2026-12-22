@@ -22,6 +22,8 @@ const repoRoot = path.resolve(
  * temp dir rather than the host's shared one.
  */
 export function commandEnv(scratch: string): NodeJS.ProcessEnv {
+	const scannerTmp = path.join(scratch, "scanner-tmp");
+	fs.mkdirSync(scannerTmp, { recursive: true });
 	return {
 		...process.env,
 		...scratchEnv(scratch),
@@ -29,6 +31,8 @@ export function commandEnv(scratch: string): NodeJS.ProcessEnv {
 		TMPDIR: os.tmpdir(),
 		TEMP: os.tmpdir(),
 		TMP: os.tmpdir(),
+		PI_LENS_TEST_SCANNER_TMPDIR: scannerTmp,
+		PI_LENS_TEST_SCANNER_HARNESS: "1",
 	};
 }
 

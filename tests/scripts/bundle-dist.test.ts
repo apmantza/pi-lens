@@ -179,7 +179,9 @@ describe("buildSplitEsbuildExecInvocation (#3219)", () => {
 // bundle step that inlines a package that is not there, and fails the install.
 describe("installedHostPackages (#6480)", () => {
 	it("names only the runtime host packages the tree has", () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-packages-"));
+		const dir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-host-packages-"),
+		);
 		try {
 			expect(installedHostPackages(dir)).toEqual([]);
 			const typebox = path.join(dir, "node_modules", "typebox");
