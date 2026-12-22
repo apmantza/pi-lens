@@ -142,7 +142,7 @@ describe("Windows LSP startup repair classification (#4263)", () => {
 		vi.doMock("node:child_process", () => ({
 			spawnSync: vi.fn(emptyRegistryRead),
 			execFileSync: vi.fn(() => ""),
-			spawn: vi.fn(exitWith(1)),
+			spawn: withRegistryRead(vi.fn(exitWith(1))),
 		}));
 		vi.doMock("../../../clients/installer/index.js", async (importActual) => ({
 			...(await importActual<

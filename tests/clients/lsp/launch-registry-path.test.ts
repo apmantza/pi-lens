@@ -1,3 +1,5 @@
+// lane: windows-vitest — #6431: the registry read and the PATH merge run only on
+// win32, and Linux can only simulate the resolver and path rules they use.
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";

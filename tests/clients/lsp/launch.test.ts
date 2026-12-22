@@ -134,7 +134,7 @@ describe("lsp launch", () => {
 		vi.doMock("node:child_process", () => ({
 			spawnSync: vi.fn(emptyRegistryRead),
 			execFileSync: vi.fn(() => ""),
-			spawn: vi.fn(() => new MockChildProcess(8642)),
+			spawn: withRegistryRead(vi.fn(() => new MockChildProcess(8642))),
 		}));
 		// #5231: spread the real module. safe-spawn.ts reads
 		// `isToolInstallDisabled` on the Windows registry-PATH probe, and a
@@ -226,15 +226,17 @@ describe("lsp launch", () => {
 				return {
 					spawnSync: vi.fn(emptyRegistryRead),
 					execFileSync: vi.fn(() => ""),
-					spawn: vi.fn(() => {
-						const proc = new MockChildProcess(4321);
-						setTimeout(() => {
-							proc.exitCode = 1;
-							proc.emit("exit", 1, null);
-							proc.emit("close", 1, null);
-						}, 120);
-						return proc;
-					}),
+					spawn: withRegistryRead(
+						vi.fn(() => {
+							const proc = new MockChildProcess(4321);
+							setTimeout(() => {
+								proc.exitCode = 1;
+								proc.emit("exit", 1, null);
+								proc.emit("close", 1, null);
+							}, 120);
+							return proc;
+						}),
+					),
 				};
 			});
 
@@ -268,7 +270,7 @@ describe("lsp launch", () => {
 						}
 						return "";
 					}),
-					spawn: vi.fn(() => new MockChildProcess(9876)),
+					spawn: withRegistryRead(vi.fn(() => new MockChildProcess(9876))),
 				};
 			});
 
@@ -421,10 +423,12 @@ describe("lsp launch", () => {
 				return {
 					spawnSync: vi.fn(emptyRegistryRead),
 					execFileSync: vi.fn(() => ""),
-					spawn: vi.fn((command: string) => {
-						spawnedCommand = command;
-						return new MockChildProcess(1234);
-					}),
+					spawn: withRegistryRead(
+						vi.fn((command: string) => {
+							spawnedCommand = command;
+							return new MockChildProcess(1234);
+						}),
+					),
 				};
 			});
 
@@ -461,11 +465,13 @@ describe("lsp launch", () => {
 				return {
 					spawnSync: vi.fn(emptyRegistryRead),
 					execFileSync: vi.fn(() => ""),
-					spawn: vi.fn((command: string, args: string[]) => {
-						spawnedCommand = command;
-						spawnedArgs = args;
-						return new MockChildProcess(5678);
-					}),
+					spawn: withRegistryRead(
+						vi.fn((command: string, args: string[]) => {
+							spawnedCommand = command;
+							spawnedArgs = args;
+							return new MockChildProcess(5678);
+						}),
+					),
 				};
 			});
 
@@ -500,10 +506,12 @@ describe("lsp launch", () => {
 		vi.doMock("node:child_process", () => ({
 			spawnSync: vi.fn(emptyRegistryRead),
 			execFileSync: vi.fn(() => ""),
-			spawn: vi.fn((command: string, args: string[]) => {
-				spawned = { command, args };
-				return new MockChildProcess(9012);
-			}),
+			spawn: withRegistryRead(
+				vi.fn((command: string, args: string[]) => {
+					spawned = { command, args };
+					return new MockChildProcess(9012);
+				}),
+			),
 		}));
 
 		await withPlatform("win32", async () => {

@@ -73,6 +73,8 @@ export function registryReadChild(answer = "") {
 
 /** Answer the registry PATH read (#6431); every other start goes to `double`. */
 export const withRegistryRead =
-	(double: (...a: unknown[]) => unknown) =>
-	(command: unknown, args?: unknown, options?: unknown) =>
-		isRegistryRead(args) ? registryReadChild() : double(command, args, options);
+	(double: (...a: never[]) => unknown) =>
+	(...call: unknown[]) =>
+		isRegistryRead(call[1])
+			? registryReadChild()
+			: (double as (...a: unknown[]) => unknown)(...call);
