@@ -65,8 +65,9 @@ release PR:
 `install-gate` (`scripts/release-install-gate.mjs`, #6481) runs before the tag
 and the publish. It reads the job fields of `install-matrix.yml`'s cells: a
 Linux or Windows cell must succeed; a macOS cell that ran and failed blocks;
-a macOS cell no runner took is printed `not measured on macOS`; a queued or
-running cell, or an unreadable or incomplete job list, blocks after 45 min.
+a macOS cell no runner took, or one still queued after 45 min, is printed
+`not measured on macOS`; any other unfinished cell, or an unreadable or
+incomplete job list, blocks after 45 min.
 
 ### Post-publish check
 

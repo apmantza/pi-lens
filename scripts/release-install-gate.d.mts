@@ -12,6 +12,7 @@ export interface GateVerdict {
 export function judgeInstallJobs(
 	jobs: readonly GateJob[],
 	readUntested: (job: GateJob) => string | null,
+	atDeadline?: boolean,
 ): GateVerdict;
 export function runGate(options: {
 	repository: string;

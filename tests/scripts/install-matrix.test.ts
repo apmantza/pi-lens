@@ -213,16 +213,68 @@ describe("runGate (#6481)", () => {
 		expect((await gate(() => listing(passed()))).code).toBe(0);
 	});
 
-	it.each([
-		["in_progress", null],
-		["queued", "queued"],
-	])("blocks a macOS cell still %s at the deadline", async (status, answer) => {
+	// Recurrence: a busy macOS queue blocked the release after 45 minutes.
+	const queued = (() => "queued") as unknown as typeof never;
+
+	it("publishes a macOS cell still queued at the deadline, and prints it", async () => {
 		const result = await gate(
-			() => listing(withCell("macos-latest", status)),
-			(() => answer) as unknown as typeof never,
+			() => listing(withCell("macos-latest", "queued")),
+			queued,
+		);
+		expect(result.code).toBe(0);
+		expect(result.out).toContain(
+			`not measured on macOS: ${cellJobName(MAC)} (queued)`,
+		);
+		expect(result.out).toContain("waiting on 1 job(s)");
+	});
+
+	it.each(["macos-latest", "ubuntu-latest"])(
+		"blocks a %s cell still running at the deadline",
+		async (os) => {
+			const result = await gate(
+				() => listing(withCell(os, "in_progress")),
+				queued,
+			);
+			expect(result.code).toBe(1);
+			expect(result.out).toContain(
+				`BLOCK ${cellJobName({ os, pm: "npm" })}: in_progress`,
+			);
+		},
+	);
+
+	it("blocks a Linux cell still queued at the deadline", async () => {
+		const result = await gate(
+			() => listing(withCell("ubuntu-latest", "queued")),
+			queued,
 		);
 		expect(result.code).toBe(1);
-		expect(result.out).toContain(`BLOCK ${cellJobName(MAC)}: ${status}`);
+		expect(result.out).toContain("BLOCK ");
+	});
+
+	it("blocks a queued macOS cell beside a failed one", async () => {
+		const failed = cellJobName({ os: "macos-latest", pm: "pnpm" });
+		const result = await gate(
+			() =>
+				listing(
+					withCell("macos-latest", "queued").map((job) =>
+						job.name === failed ? { ...job, conclusion: "failure" } : job,
+					),
+				),
+			queued,
+		);
+		expect(result.code).toBe(1);
+		expect(result.out).toContain(`BLOCK ${failed}: completed/failure`);
+	});
+
+	it("judges the deadline on a reading taken at it", async () => {
+		let reads = 0;
+		const result = await gate(() =>
+			listing(
+				++reads < 3 ? withCell("ubuntu-latest", "in_progress") : passed(),
+			),
+		);
+		expect(result.code).toBe(0);
+		expect(reads).toBe(3);
 	});
 
 	it("blocks a queued macOS cell with no untested answer, naming its state", async () => {

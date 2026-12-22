@@ -189,7 +189,8 @@ jobs:
       ref: ${{ needs.prepare.outputs.publish_ref }}
 
   # Polls instead of `needs: install-matrix`, which would hold the publish for
-  # every macOS runner (#6483).
+  # every macOS runner (#6483). A macOS cell still queued at the deadline
+  # publishes as not measured.
   install-gate:
     needs: prepare
     if: >-

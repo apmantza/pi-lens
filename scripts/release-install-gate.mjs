@@ -6,8 +6,9 @@
  *
  *   Linux and Windows cells  completed success, or the publish is blocked
  *   macOS cell ran, failed   blocked
- *   macOS cell running, or   waited for; blocked at the deadline
- *   queued
+ *   macOS cell running       waited for; blocked at the deadline
+ *   macOS cell queued        waited for; at the deadline published, and
+ *                            printed "not measured on macOS"
  *   no runner took it        published, and printed "not measured on macOS"
  *   unreadable, missing      blocked
  *
@@ -35,10 +36,11 @@ function ghApi(args) {
  * One reading of the run's jobs. `block` ends the gate, `wait` asks for another
  * reading, and neither means publish, with `notMeasured` printed.
  * `readUntested(job)` answers "queued", "no-runner" or null for a macOS job
- * that is queued or was cancelled (#6483). Only "no-runner" publishes; null
- * (a red on this head, or a failed read) blocks.
+ * that is queued or was cancelled (#6483). "no-runner" publishes, "queued"
+ * does so only `atDeadline`, and null (a red on this head, or a failed read)
+ * blocks.
  */
-export function judgeInstallJobs(jobs, readUntested) {
+export function judgeInstallJobs(jobs, readUntested, atDeadline = false) {
 	const block = [];
 	const wait = [];
 	const notMeasured = [];
@@ -61,7 +63,8 @@ export function judgeInstallJobs(jobs, readUntested) {
 			(job.status === "queued" ||
 				(job.status === "completed" && job.conclusion === "cancelled"));
 		const why = mayBeUntested ? readUntested(job) : null;
-		if (why === "no-runner") notMeasured.push(`${name} (${why})`);
+		if (why === "no-runner" || (why === "queued" && atDeadline))
+			notMeasured.push(`${name} (${why})`);
 		else if (mayBeUntested && why !== "queued")
 			block.push(`${state} (no untested answer)`);
 		else if (job.status === "completed") block.push(state);
@@ -92,6 +95,9 @@ export async function runGate({
 }) {
 	const deadline = now() + GATE_DEADLINE_MS;
 	for (;;) {
+		// Taken before the read, so the last verdict rests on a reading made at
+		// or after the deadline.
+		const atDeadline = now() >= deadline;
 		let verdict;
 		try {
 			const listed = JSON.parse(
@@ -105,7 +111,7 @@ export async function runGate({
 				listed.total_count > listed.jobs.length
 			)
 				throw new Error("the job list is incomplete");
-			verdict = judgeInstallJobs(listed.jobs, readUntested);
+			verdict = judgeInstallJobs(listed.jobs, readUntested, atDeadline);
 		} catch (error) {
 			verdict = {
 				block: [],
@@ -114,7 +120,7 @@ export async function runGate({
 			};
 		}
 		const { block, wait, notMeasured } = verdict;
-		if (block.length || (wait.length && now() >= deadline)) {
+		if (block.length || (wait.length && atDeadline)) {
 			for (const line of [...block, ...wait]) log(`BLOCK ${line}`);
 			return 1;
 		}
@@ -125,7 +131,7 @@ export async function runGate({
 			return 0;
 		}
 		log(`waiting on ${wait.length} job(s): ${wait[0]}`);
-		await sleep(POLL_MS);
+		await sleep(Math.max(0, Math.min(POLL_MS, deadline - now())));
 	}
 }
 
