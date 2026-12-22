@@ -183,6 +183,8 @@ interface SessionStartDeps {
 	 * full all-enabled default, unchanged from before.
 	 */
 	disabledToolNames?: readonly string[];
+	/** #6443: see {@link SessionStartGuidanceOptions.codemodeExposure}. */
+	codemodeExposure?: boolean;
 	/**
 	 * Host-provided startup-mode override. When set, the first-call-quick
 	 * heuristic (TUI cold-start latency mitigation) is skipped and this value
@@ -2429,6 +2431,8 @@ export function resetSessionScopedState(
  * names; there is no parallel roster to drift from `TOOL_REGISTRY`.
  */
 export interface SessionStartGuidanceOptions {
+	/** #6443: the tools are reached from codemode scripts, not declared. */
+	codemodeExposure?: boolean | undefined;
 	/** Registry tool names absent from the loaded, enabled pi tool set. */
 	disabledToolNames?: readonly string[] | undefined;
 	/**
@@ -2481,6 +2485,7 @@ function readSubstituteGuidance(
 /** Compose the situational-tool bullet from whichever members are enabled. */
 function situationalGuidance(
 	isEnabled: (name: string) => boolean,
+	codemode: boolean,
 ): string | undefined {
 	// #4682: the same registry rows that feed the lazy catalog (index.ts
 	// LAZY_TOOL_CATALOG), so a situational tool added to TOOL_REGISTRY is named
@@ -2495,7 +2500,9 @@ function situationalGuidance(
 	// (and auto on an eager model) the tools are already declared, so nothing
 	// is activated; only an unlisted tool needs the loader. Rendered once at
 	// session_start, never changed mid-session (prompt-cache prefix).
-	let text = `• Situational (activate via pi_lens_activate_tools if unlisted): ${active.join(", ")}.`;
+	let text = codemode
+		? `• Situational: ${active.join(", ")}.`
+		: `• Situational (activate via pi_lens_activate_tools if unlisted): ${active.join(", ")}.`;
 	if (isEnabled("ast_grep_search")) {
 		text += " Use ast_grep_search dump=true to inspect AST.";
 	}
@@ -2524,12 +2531,19 @@ export function renderSessionStartGuidance(
 	}
 	const readSubstitute = readSubstituteGuidance(isEnabled);
 	if (readSubstitute) bullets.push(readSubstitute);
-	const situational = situationalGuidance(isEnabled);
+	const situational = situationalGuidance(
+		isEnabled,
+		options.codemodeExposure === true,
+	);
 	if (situational) bullets.push(situational);
 
 	const lines = [header];
 	if (bullets.length > 0) {
-		lines.push("Key tools (see each tool's own description for args):");
+		lines.push(
+			options.codemodeExposure
+				? 'Key tools (call them from codemode scripts as tools.<name>; api("lens") shows their args):'
+				: "Key tools (see each tool's own description for args):",
+		);
 		lines.push(...bullets);
 	}
 	if (options.projectTrustNotice) lines.push(options.projectTrustNotice);
@@ -3415,6 +3429,7 @@ export async function handleSessionStart(
 
 	const agentStartupGuidance = renderSessionStartGuidance({
 		disabledToolNames: deps.disabledToolNames,
+		codemodeExposure: deps.codemodeExposure,
 		requirePreExistingFixes:
 			deps.globalConfig?.contextInjection?.requirePreExistingFixes,
 		projectTrustNotice: deps.projectTrustNotice,

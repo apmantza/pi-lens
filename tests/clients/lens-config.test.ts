@@ -1570,3 +1570,37 @@ describe("global pi-lens config", () => {
 		});
 	});
 });
+
+// #6443: `tools.exposure` shares the `tools` section with the per-tool entries,
+// so a valid value must not read as an unknown tool name, and an unknown value
+// must be reported and ignored.
+describe("tools.exposure", () => {
+	const load = (exposure: unknown) => {
+		const file = path.join(makeTempHome(), "config.json");
+		fs.writeFileSync(file, JSON.stringify({ tools: { exposure } }));
+		resetGlobalConfigWarnCache();
+		const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const config = loadPiLensGlobalConfig(file);
+			return {
+				exposure: (config?.tools as { exposure?: string } | undefined)
+					?.exposure,
+				warnings: spy.mock.calls.map((call) => String(call[0])),
+			};
+		} finally {
+			spy.mockRestore();
+		}
+	};
+
+	it("keeps a known value without a warning", () => {
+		expect(load("codemode")).toEqual({ exposure: "codemode", warnings: [] });
+	});
+
+	it("warns about an unknown value and leaves it unset", () => {
+		const result = load("Codemode");
+		expect(result.exposure).toBeUndefined();
+		expect(result.warnings.join("\n")).toContain(
+			'tools.exposure must be "direct" or "codemode"',
+		);
+	});
+});

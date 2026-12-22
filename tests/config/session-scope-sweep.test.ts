@@ -138,6 +138,8 @@ const ACTIVATION_STATE: Readonly<Record<string, string>> = {
 		"whether this activation ran a full admission; an unmatched leave of one that admitted none keeps the classifier's answer for the registration (#4106, #4704)",
 	astGrepClient:
 		"a per-activation AstGrepClient handle for the tools this factory registers; it holds no conversation facts",
+	codemodeExposure:
+		"the codemode decision of this activation's last session_start, read by its later model switches; recomputed at every start (#6443)",
 	contextInjectionEnabled:
 		"the /lens-context-toggle choice; D6 was not approved, so it resets per activation (N6 accepted)",
 	enabledLazyTools:

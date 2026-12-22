@@ -140,6 +140,20 @@ const GLOBAL_HONOR_CHECKS: ReadonlyMap<string, GlobalHonorCheck> = new Map([
 			read: (configPath) => getGlobalLspQueryMaxFileLines(configPath),
 		},
 	],
+	[
+		// #6443: `tools` is project-recognized (the per-tool switches), so this
+		// sibling needs the dotted global-only notice.
+		"tools.exposure",
+		{
+			value: "codemode",
+			read: (configPath) =>
+				(
+					loadPiLensGlobalConfig(configPath)?.tools as
+						| { exposure?: string }
+						| undefined
+				)?.exposure,
+		},
+	],
 ]);
 
 let tmpDirs: string[] = [];

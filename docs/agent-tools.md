@@ -349,6 +349,11 @@ alone.
 
 ## Codemode
 
+Set `tools.exposure: "codemode"` in the user config to keep every pi-lens tool
+out of the declared tool list and call them from scripts under the `lens`
+namespace. See [Codemode exposure](globalconfig.md#codemode-exposure). The
+notes about lazy loading below apply to the default, `"direct"`.
+
 - When lazy tool loading is active (`tools.lazy: true`, the default, or
   `"auto"` on a model that supports mid-conversation system messages), the situational pi-lens tools are not callable from a
   codemode script until `pi_lens_activate_tools` has run. They become

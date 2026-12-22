@@ -165,6 +165,7 @@ import {
 import {
 	LENS_FLAGS,
 	readLazyToolsSetting,
+	readToolExposureSetting,
 } from "./clients/lens-flag-registry.js";
 import {
 	LENS_TOOL_NAMES,
@@ -348,6 +349,8 @@ const LOOP_BLOCK_IDENTITY = "<pi-lens>";
 import {
 	isFreshSessionStart,
 	getRememberedLazyTools,
+	applyCodemodeExposure,
+	type CodemodeExposureResult,
 	lazyToolsApply,
 	planToolSet,
 	recordToolSetDecision,
@@ -2287,6 +2290,15 @@ function activateExtension(hostPi: ExtensionAPI) {
 		),
 	];
 
+	const deferredToolSupport = (ctx: unknown): boolean => {
+		try {
+			return supportsDeferredTools(
+				(ctx as { model?: Parameters<typeof supportsDeferredTools>[0] })?.model,
+			);
+		} catch {
+			return false;
+		}
+	};
 	// Situational tools (6): registered but, on hosts that support pi's dynamic
 	// tooling (`pi.getActiveTools`/`pi.setActiveTools`), left inactive at load —
 	// deactivated in the block below right after registration. The model
@@ -2379,16 +2391,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 				});
 			}
 		},
-		deferredToolSupport: (ctx) => {
-			try {
-				return supportsDeferredTools(
-					(ctx as { model?: Parameters<typeof supportsDeferredTools>[0] })
-						?.model,
-				);
-			} catch {
-				return false;
-			}
-		},
+		deferredToolSupport,
 		onMutation: recordToolSetMutation,
 	});
 
@@ -2567,6 +2570,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 		reason: string | undefined,
 		trigger: "session_start" | "model_select" = "session_start",
 	): void => {
+		if (codemodeExposure?.applied) return;
 		try {
 			const model = (
 				ctx as { model?: Parameters<typeof lazyToolsApply>[1] } | undefined
@@ -2618,6 +2622,40 @@ function activateExtension(hostPi: ExtensionAPI) {
 		} catch (toolSetErr) {
 			dbg(`dynamic tool set restore failed: ${toolSetErr}`);
 		}
+	};
+
+	// #6443: `tools.exposure: "codemode"`. Decided at every session_start;
+	// `undefined` means the setting is off. While it is applied the lazy plan
+	// below never runs: every enabled tool is script-callable and undeclared.
+	let codemodeExposure: CodemodeExposureResult | undefined;
+	const decideCodemodeExposure = (): void => {
+		codemodeExposure = undefined;
+		if (readToolExposureSetting(globalConfig) !== "codemode") return;
+		codemodeExposure = applyCodemodeExposure(
+			pi,
+			getLensFlag("lens-compact-tool-line") === true
+				? wrapToolsForCompactLine(loadedLensTools as any)
+				: loadedLensTools,
+			(name) => name === "pi_lens_activate_tools" || !isToolEnabled(name),
+		);
+	};
+	// Recorded after `handleSessionStart` reset the ledger, or the row is lost.
+	const recordCodemodeExposure = (ctx: unknown): void => {
+		if (!codemodeExposure) return;
+		if (!codemodeExposure.applied) {
+			recordDegradationOnce({
+				kind: "codemode-exposure-unavailable",
+				subject: codemodeExposure.failed,
+				reason: `tools stay declared: ${codemodeExposure.condition}`,
+			});
+			return;
+		}
+		recordToolSetMutation({
+			addedCount: 0,
+			removedCount: codemodeExposure.removedCount,
+			reason: "codemode_exposure",
+			deferralApplies: deferredToolSupport(ctx),
+		});
 	};
 
 	// #1929: wrapped like the other reachable handlers. The ctx delivered here
@@ -2748,6 +2786,8 @@ function activateExtension(hostPi: ExtensionAPI) {
 					const buildIdentity = getBuildIdentity(import.meta.url);
 					if (buildIdentity) dbg(formatBuildIdentity(buildIdentity));
 					const sessionReason = sessionStartReason;
+					// After the compact copies, which it re-registers over.
+					decideCodemodeExposure();
 					const disabledTools = disabledToolNames();
 					if (disabledTools.length > 0) {
 						dbg(
@@ -3123,6 +3163,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 						// #2967: the session-start orientation renders from the set the
 						// registration predicate actually loaded, never a constant.
 						disabledToolNames: disabledTools,
+						codemodeExposure: codemodeExposure?.applied === true,
 						// #2129: this call site is only reached for "primary"/
 						// "sequential-replacement" — a declined start returned above.
 						sessionStartClassification: sessionStartDecision.classification,
@@ -3281,6 +3322,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 					// #3653: primary and secondary alike, after the hand-off
 					// restored this scope's activations, and even when a step above
 					// threw, so a session never keeps every lazy tool active.
+					recordCodemodeExposure(ctx);
 					applyToolSetPlan(ctx, sessionStartReason);
 				}
 			},

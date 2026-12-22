@@ -99,6 +99,30 @@ The loader tool stays registered under every value and keeps describing itself
 as activating inactive tools; when the tools it names are already active,
 calling it does nothing.
 
+## Codemode exposure
+
+`tools.exposure` decides how the model reaches pi-lens's tools.
+
+| `tools.exposure` | Effect |
+| --- | --- |
+| `"direct"` (default) | The tools are declared to the model, as `tools.lazy` describes above. |
+| `"codemode"` | No pi-lens tool is declared. Codemode scripts call them as `tools.<name>`, and `api("lens")` lists them. |
+
+`"codemode"` needs pi 1.9.0 or newer and pi's codemode tool. pi-lens switches
+codemode on if it is off. On an older pi, or when the session has no codemode
+tool (for example `--tools` or `--exclude-tools` leaves it out), the tools stay
+declared as under `"direct"`, and pi-lens records one
+`codemode-exposure-unavailable` entry naming the reason. You can read it with
+`/lens-health`.
+
+In this mode `tools.lazy` and `--no-lazy-tools` have no effect, the
+`pi_lens_activate_tools` loader cannot be called, and a tool disabled with
+`tools.<name>.enabled: false` or `--no-tool` cannot be called from a script.
+Hooks, guards, diagnostics and formatting work as before, including on calls
+made from a script. The setting is user-level only: a project `.pi-lens.json`
+that sets it is reported and ignored. Any value other than the two above is
+reported once and ignored.
+
 Keys are positive (`"enabled": true` means the feature runs), so a `--no-*` flag corresponds to setting its key `false`. A `no-*` flag on the command line is a one-way switch: it can disable, never re-enable, so `--no-lsp` wins over `lsp.enabled: true` but nothing on the CLI overrides `lsp.enabled: false`. Set the key back to `true` to re-enable.
 
 Resolution order for a single toggle, highest first:
@@ -229,7 +253,7 @@ disabled.
 
 In addition to the user-level `~/.pi-lens/config.json` above, pi-lens reads a per-project `.pi-lens.json` (or `pi-lens.json`) at the project root. Walked upward from the cwd, so a monorepo can keep the config at the repo root and have every subdir pick it up. The schema is intentionally small — only fields pi-lens actually honors:
 
-Note that most toggles from the table above are **user-level only**. Of them, a project config honors the three [mutation controls](#mutation-controls) (`format.enabled`, `autofix.enabled`, `actionableWarnings.autoFix.enabled`), the per-tool switches `tools.<name>.enabled` — but not `tools.lazy`, which stays user-level and is reported as such when a project file sets it — and the auxiliary kill switches `opengrep.enabled`, `astGrep.enabled`, `zizmor.enabled` and `typos.enabled`. Putting a user-level toggle such as `"lsp": { "enabled": false }` in a `.pi-lens.json` is **not** honored at project scope; pi-lens now logs a one-time warning saying so rather than dropping it silently, so you get a signal instead of a setting that quietly does nothing. Set it in `~/.pi-lens/config.json` or pass `--no-lsp` instead. A genuinely unrecognized key (a typo) is likewise logged once. Foreign namespaces that a shared `.pi-lens.json` legitimately carries for the LSP loader (`servers`, `serverOverrides`, `disabledServers`, `warmFiles`) and `$schema` are tolerated without warning.
+Note that most toggles from the table above are **user-level only**. Of them, a project config honors the three [mutation controls](#mutation-controls) (`format.enabled`, `autofix.enabled`, `actionableWarnings.autoFix.enabled`), the per-tool switches `tools.<name>.enabled` — but not `tools.lazy` or `tools.exposure`, which stay user-level and are reported as such when a project file sets it — and the auxiliary kill switches `opengrep.enabled`, `astGrep.enabled`, `zizmor.enabled` and `typos.enabled`. Putting a user-level toggle such as `"lsp": { "enabled": false }` in a `.pi-lens.json` is **not** honored at project scope; pi-lens now logs a one-time warning saying so rather than dropping it silently, so you get a signal instead of a setting that quietly does nothing. Set it in `~/.pi-lens/config.json` or pass `--no-lsp` instead. A genuinely unrecognized key (a typo) is likewise logged once. Foreign namespaces that a shared `.pi-lens.json` legitimately carries for the LSP loader (`servers`, `serverOverrides`, `disabledServers`, `warmFiles`) and `$schema` are tolerated without warning.
 
 ```json
 {
