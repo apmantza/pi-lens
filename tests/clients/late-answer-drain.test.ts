@@ -2673,6 +2673,37 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		]);
 	});
 
+	// #6460 V2: primary pairs are exempt from that filter; their gap follows
+	// the settle that waited on them, not the stored object.
+	it("still records the gap of a primary replaced after its last read", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		const other = path.join(args.cwd, "other.py");
+		fs.writeFileSync(other, "value = 2\n");
+		const markPrimary = () =>
+			markPendingLatePrimaryCoverage(
+				args.file,
+				["typescript"],
+				Date.now(),
+				undefined,
+				args.sessionId,
+			);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (file: string) => {
+				if (file === other) markPrimary();
+				return new Map();
+			},
+		});
+		markPrimary();
+		markAux(other, args.sessionId);
+		const settle = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+		await settle;
+		expect(await reasons(args.file)).toEqual([
+			"late-primary-answer-never-published-at-settle-bound",
+		]);
+	});
+
 	// #6369: a primary has no allowance; one that took the send time would be
 	// dropped from polling before the settle wall.
 	it("polls a primary to the wall whatever its send time", async () => {
