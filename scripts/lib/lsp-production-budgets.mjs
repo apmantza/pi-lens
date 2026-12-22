@@ -322,8 +322,9 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// #6013 is closed. The wait in both typos rows is marksman's 1300 ms quiet
 	// window for a server silent on clean files (typos answers in about 1 ms;
 	// a 300 ms window gave 311-316 ms, 1700 ms the red row). The auxiliary row
-	// also passed once (run 50739527308, 1500 ms): intermittent. No warm-clean
-	// run has passed on the runner, so that row is strict.
+	// also passed in runs 50739527308, 51032185268 and 51007270867:
+	// intermittent. No warm-clean run has
+	// passed on the runner, so that row is strict.
 	"typos (auxiliary)|auxiliary:typos": {
 		verdict: "over-budget",
 		issue: "#6175 typos fixture waits on marksman's silent-on-clean window",
