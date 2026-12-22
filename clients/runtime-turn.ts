@@ -182,9 +182,9 @@ import {
 	recoverLateAnswer,
 	reconcileLatePrimaryAnswer,
 	formatLateAnswerPart,
-	queueMissingAnswerLine,
 	recordLateAnswerGap,
 } from "./late-answer-drain.js";
+import { queueMissingAnswerLine } from "./agent-nudge.js";
 import {
 	findingsResult,
 	hasEntries,

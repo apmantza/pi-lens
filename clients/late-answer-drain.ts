@@ -35,7 +35,10 @@ import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import * as fs from "node:fs";
 import { bounded, deadlineAfter, sleep } from "./deadline-utils.js";
 import { emitBounded } from "./bounded-telemetry.js";
-import { queueAgentAdvisory } from "./agent-nudge.js";
+import {
+	claimMissingAnswerLine,
+	queueMissingAnswerLine,
+} from "./agent-nudge.js";
 import { getLSPService } from "./lsp/capabilities.js";
 import {
 	AUX_ANSWER_ALLOWANCE_MS,
@@ -43,11 +46,7 @@ import {
 	getStrategy,
 } from "./lsp/wait-policy/index.js";
 import { claimPhaseOncePerSession, logLatency } from "./latency-logger.js";
-import {
-	defineSessionStore,
-	scopeCell,
-	type SessionScope,
-} from "./session-scope.js";
+import type { SessionScope } from "./session-scope.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
 	incrementDegradationCount,
@@ -295,58 +294,6 @@ export function recordLateAnswerGap(args: {
 			},
 		},
 	);
-}
-
-const TOLD_CELL = "late-answer-missing-told";
-
-const toldServers = (scope: SessionScope): Set<string> =>
-	scopeCell(scope, TOLD_CELL, () => new Set<string>()) as Set<string>;
-
-/** A reload or resume keeps the conversation, so the agent is not told twice. */
-defineSessionStore<string[]>({
-	name: TOLD_CELL,
-	policy: {
-		startup: "none",
-		new: "none",
-		resume: "adopt",
-		fork: "none",
-		reload: "adopt",
-	},
-	snapshot: (scope) => [...toldServers(scope)],
-	restore: (scope, payload) => {
-		if (!Array.isArray(payload)) return { itemsIn: 0, itemsKept: 0 };
-		const told = toldServers(scope);
-		const before = told.size;
-		for (const serverId of payload)
-			if (typeof serverId === "string") told.add(serverId);
-		return { itemsIn: payload.length, itemsKept: told.size - before };
-	},
-	reason:
-		"the servers whose missing answer the session was already told about, so each is named once",
-});
-
-/**
- * The line naming the servers this session has not yet been told about, or
- * undefined. Claiming is telling: the caller delivers or queues what it gets.
- */
-function claimMissingAnswerLine(
-	scope: SessionScope,
-	serverIds: readonly string[],
-): string | undefined {
-	const told = toldServers(scope);
-	const fresh = [...new Set(serverIds)].filter((id) => !told.has(id));
-	if (fresh.length === 0) return undefined;
-	for (const id of fresh) told.add(id);
-	return `No current answer from ${fresh.join(", ")}: diagnostics coverage of the latest edits is incomplete, not clean.`;
-}
-
-/** Carry the line on the next message the session gets; never a turn of its own. */
-export function queueMissingAnswerLine(
-	scope: SessionScope,
-	serverIds: readonly string[],
-): void {
-	const line = claimMissingAnswerLine(scope, serverIds);
-	if (line) queueAgentAdvisory(line, scope.capture());
 }
 
 /** Recovery shares the notify owner, deadline and failure record across both callers. */

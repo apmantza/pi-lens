@@ -350,7 +350,7 @@ export const SESSION_STORE_REGISTRY: Readonly<
 		ownerKey: "session",
 	},
 	"late-answer-missing-told": {
-		module: "late-answer-drain.ts",
+		module: "agent-nudge.ts",
 		state:
 			"a per-scope Set of the servers whose missing answer the session was told about",
 		ownerKey: "session",
@@ -400,8 +400,8 @@ export const SESSION_STORE_REGISTRY: Readonly<
  *   `knip-carried-files`: the declared stores and turn-end cells of #3609
  */
 export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
+	"clients/agent-nudge.ts": ["late-answer-missing-told"],
 	"clients/cache-observability.ts": ["cache-observability"],
-	"clients/late-answer-drain.ts": ["late-answer-missing-told"],
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
 	"clients/read-guard-branch.ts": ["read-guard"],
 	"clients/runtime-context.ts": [

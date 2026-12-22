@@ -9,10 +9,14 @@ import {
 import {
 	_resetAgentNudgeForTests,
 	consumeAgentNudge,
+	queueAgentAdvisory,
+	agentAdvisoryStore,
+	queueMissingAnswerLine,
 } from "../../clients/agent-nudge.js";
 import {
 	adoptHandoff,
 	beginScope,
+	retireScope,
 	snapshotSessionStores,
 } from "../../clients/session-scope.js";
 import {
@@ -645,6 +649,113 @@ describe("settlement late-answer drain", () => {
 		expect(await settle(beginScope({ role: "secondary" }))).toHaveLength(1);
 	});
 
+	// Recurrence: #6489 review, "told" was committed when the line was claimed,
+	// so a line that never reached the agent stayed suppressed for good.
+	async function missingPrimary() {
+		vi.useFakeTimers();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["rust-analyzer", { diags: [], answerRecoveryOwed: false }]]),
+		});
+		const args = fixture();
+		const settle = async (scope: ReturnType<typeof beginScope>) => {
+			markPendingLatePrimaryCoverage(
+				args.file,
+				["rust-analyzer"],
+				Date.now() - 2000,
+				undefined,
+				args.sessionId,
+			);
+			const result = collectSettledLateAnswers({ ...args, scope });
+			await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+			expect(await result).toBeUndefined();
+		};
+		const carry = async (
+			from: ReturnType<typeof beginScope>,
+			reason: "startup" | "resume" | "reload",
+			source: "own" | "parent",
+		) => {
+			const persisted = {
+				version: 1,
+				savedAt: 1,
+				stores: snapshotSessionStores(from),
+			};
+			const next = beginScope({ role: "primary" });
+			await adoptHandoff(next, {
+				reason,
+				sessionFile: undefined,
+				sessionManager: undefined,
+				cwd: args.cwd,
+				loadOwnSidecar: async () => (source === "own" ? persisted : undefined),
+				loadParentSidecar: async () =>
+					source === "parent" ? persisted : undefined,
+			});
+			return next;
+		};
+		return { settle, carry };
+	}
+	const drain = (scope: ReturnType<typeof beginScope>) =>
+		consumeAgentNudge(undefined, scope)?.messages.length ?? 0;
+
+	it("names a server again when the full advisory queue dropped its line", async () => {
+		const { settle } = await missingPrimary();
+		const scope = beginScope({ role: "primary" });
+		for (let n = 0; n < 8; n++)
+			queueAgentAdvisory("filler " + n, scope.capture());
+		await settle(scope);
+		expect(drain(scope)).toBe(8);
+		await settle(scope);
+		expect(drain(scope)).toBe(1);
+	});
+
+	it("names a server again when a resume lost the undelivered line", async () => {
+		const { settle, carry } = await missingPrimary();
+		const scope = beginScope({ role: "primary" });
+		await settle(scope);
+		const resumed = await carry(scope, "resume", "own");
+		await settle(resumed);
+		expect(drain(resumed)).toBe(1);
+	});
+
+	it.each([
+		["startup", "own", 0],
+		["resume", "own", 0],
+		["startup", "parent", 1],
+		["resume", "parent", 1],
+	] as const)(
+		"after a %s on the %s sidecar queues %i line for a delivered server",
+		async (reason, source, lines) => {
+			const { settle, carry } = await missingPrimary();
+			const scope = beginScope({ role: "primary" });
+			await settle(scope);
+			expect(drain(scope)).toBe(1);
+			const next = await carry(scope, reason, source);
+			await settle(next);
+			expect(drain(next)).toBe(lines);
+		},
+	);
+
+	it("keeps one line queued across misses, and a reload moves it with its servers", async () => {
+		const { settle } = await missingPrimary();
+		const scope = beginScope({ role: "primary" });
+		await settle(scope);
+		await settle(scope);
+		const payload = agentAdvisoryStore.snapshot(scope);
+		expect(payload).toHaveLength(1);
+		retireScope(scope, "reload");
+		const reloaded = beginScope({ role: "primary" });
+		void agentAdvisoryStore.restore(reloaded, payload, {
+			reason: "reload",
+			source: "slot",
+			savedAt: undefined,
+			sessionManager: undefined,
+			cwd: "/",
+		});
+		expect(drain(reloaded)).toBe(1);
+		await settle(reloaded);
+		expect(drain(reloaded)).toBe(0);
+	});
+
 	it("restores an unanswerable primary pair and records one role-true gap at the bound or an abort", async () => {
 		vi.useFakeTimers();
 		for (const abort of [false, true]) {
@@ -1162,6 +1273,8 @@ describe("settlement late-answer drain", () => {
 			["opengrep", "ast-grep"],
 			Date.now() - 2000,
 		);
+		// A turn end already queued this server's line: the entry takes it over.
+		queueMissingAnswerLine(args.runtime.sessionScope, ["ast-grep"]);
 		const result = collectSettledLateAnswers(args);
 		await vi.advanceTimersByTimeAsync(3000);
 		const content = await result;
