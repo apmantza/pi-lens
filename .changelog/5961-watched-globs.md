@@ -4,4 +4,4 @@ audience: user
 area: lsp
 ---
 
-- **Language servers now get only the file events they asked to watch.** A server that registered file watchers is sent matching changes only, so Gleam no longer loses its project state and reports no answer for a fix made right after a file opened. (refs #5961)
+- **Gleam answers for a fix made right after a file opens.** Pi-lens no longer tells a language server that a file it just sent has changed when the server's file watchers do not name such a file; new, deleted and outside changes are sent as before. (refs #5961)
