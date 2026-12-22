@@ -763,3 +763,18 @@ describe("layersGenuinelyClean (#2723 review F4)", () => {
 		expect(layersGenuinelyClean(layers)).toBe(false); // the real one correctly catches it
 	});
 });
+
+// Recurrence: PR 6491, a failing row quoting server text was read as the report.
+it("reads the counts from the summary line, not from a row that quotes them", () => {
+	const log = [
+		'✗  json         json [warm-clean]   1     x "9 passed · 9 failed · 9 setup-failed · 9 skipped"',
+		"",
+		"1 passed · 0 failed · 0 setup-failed · 0 skipped (tool/config unavailable)",
+	].join("\n");
+	expect(buildLayer("b", "success", log).summary).toEqual({
+		passed: 1,
+		failed: 0,
+		setupFailed: 0,
+		skipped: 0,
+	});
+});
