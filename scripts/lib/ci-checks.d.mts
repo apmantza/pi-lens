@@ -11,6 +11,7 @@ export declare function isUnitTestsJobName(name: unknown): boolean;
 export declare function isUnitTestsShardJobName(name: unknown): boolean;
 export declare const ADVISORY_CHECKS: Set<string>;
 export declare function isNonPrCiEvent(event: unknown): boolean;
+export declare const CAPACITY_LEGS: ReadonlySet<string>;
 export declare function isAdvisoryCheck(name: string): boolean;
 export declare function isBlockingConclusion(
 	conclusion: string | null | undefined,

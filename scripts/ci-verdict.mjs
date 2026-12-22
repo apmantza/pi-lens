@@ -75,6 +75,13 @@
  * `run()` itself, and a FAILED verdict now names the failed step, the failing
  * test lines and a remedy hint -- see `readFailureDetails` and `watchOpenPrs`.
  *
+ * #6483: `Install test (macos-latest)` (`CAPACITY_LEGS`) does not hold the
+ * verdict while queued or after GitHub cancelled it unacquired. Exit is then
+ * whatever the other rows give, with one `Untested on macOS: <name>
+ * (queued|no-runner)` line. Running, failed on a runner, a queued re-run of a
+ * failure, and unreadable evidence hold or red as for any row
+ * (`readUntestedLeg`).
+ *
  * Exit codes:
  *   0  -- every gating check-run concluded "success", or (discovered rows
  *         only) a non-blocking terminal conclusion: "skipped"/"neutral"
@@ -224,6 +231,7 @@ import { jobCapEntries, runtimeCapLines } from "./lib/ci-runtime-cap.mjs";
 import { parseVitestSummary } from "./lib/vitest-summary.mjs";
 import {
 	BRANCH_PROTECTION_CONTEXTS as REQUIRED_CHECKS,
+	CAPACITY_LEGS,
 	isAdvisoryCheck,
 	isBlockingConclusion,
 	isGatingCheckName,
@@ -710,6 +718,7 @@ export function computeVerdict(
 	noiseRowIds = null,
 	gateViewContext = null,
 	noRunnerContext = null,
+	untestedContext = null,
 ) {
 	const checkRuns = Array.isArray(checkRunsPayload?.check_runs)
 		? checkRunsPayload.check_runs
@@ -842,12 +851,29 @@ export function computeVerdict(
 			parentStarted >= shardCompleted
 		);
 	};
+	// #6483: a capacity leg nobody has tested drops out of both holding sets
+	// below. A required name is never excused, and a superseded row keeps its
+	// pending reading: a newer run owns that name.
+	const legs = rows.filter(
+		(row) =>
+			CAPACITY_LEGS.has(row.name) &&
+			!requiredNameSet.has(row.name) &&
+			!supersededRows.has(row) &&
+			(row.status === "queued" ||
+				(row.status === "completed" && row.conclusion === "cancelled")),
+	);
+	const untested = legs.length > 0 ? untestedContext?.(legs) : undefined;
+	for (const row of legs) {
+		const why = untested?.get(row.id);
+		if (why) row.untested = why;
+	}
 	const cancelledLatestRows = rows.filter(
 		(row) =>
 			row.gating &&
 			row.present &&
 			row.status === "completed" &&
 			!supersededRows.has(row) &&
+			!row.untested &&
 			isUncertainConclusion(row.conclusion) &&
 			!aggregateJudgedGreen(row),
 	);
@@ -868,7 +894,7 @@ export function computeVerdict(
 	});
 	const noiseRows = rows.filter((row) => row.gating && isNoiseRow(row));
 	const pendingGatingRows = rows.filter((row) => {
-		if (!row.gating) return false;
+		if (!row.gating || row.untested) return false;
 		if (row.status !== "completed") return true;
 		return supersededRows.has(row);
 	});
@@ -1028,6 +1054,11 @@ export function computeVerdict(
 					: "every gating check concluded success";
 		}
 	}
+	const untestedRows = rows.filter((row) => row.untested);
+	if (untestedRows.length > 0) {
+		const names = untestedRows.map((row) => `${row.name} (${row.untested})`);
+		reason += `; untested on macOS: ${names.join(", ")}`;
+	}
 	return {
 		exitCode,
 		rows,
@@ -1137,6 +1168,91 @@ export function readNoRunnerCancel(
 	} catch (error) {
 		return { noRunner: false, note: firstLine(error) };
 	}
+}
+
+// ---------------------------------------------------------------------------
+// #6483: a capacity leg (`CAPACITY_LEGS`) does not hold the verdict when no
+// runner tested it. Evidence is the job's own fields, admitted by their
+// recorded forms only; anything else, and any failed read, holds as before.
+// ---------------------------------------------------------------------------
+
+// The recorded form of a job waiting for a runner (run 51056068194).
+function waitingForRunner(job) {
+	return (
+		job.status === "queued" &&
+		job.conclusion === null &&
+		job.runner_id === 0 &&
+		job.runner_name === "" &&
+		Array.isArray(job.steps) &&
+		job.steps.length === 0
+	);
+}
+
+/**
+ * Whether no earlier attempt of this job ended in a red a runner produced.
+ * A re-run waiting for a runner does not answer the failure it re-runs, so
+ * such a row keeps holding. Walks back to the last attempt a runner finished:
+ * a success clears it, a no-runner cancel looks one further, anything else
+ * (and a job the attempt does not list) is not cleared.
+ */
+function noEarlierRed(repository, job, ghExec, timeoutMs) {
+	if (!(Number.isInteger(job.run_attempt) && job.run_attempt >= 1))
+		return false;
+	for (let attempt = job.run_attempt - 1; attempt >= 1; attempt -= 1) {
+		const listed = JSON.parse(
+			ghExec(
+				[
+					"api",
+					`repos/${repository}/actions/runs/${job.run_id}/attempts/${attempt}/jobs?per_page=100`,
+				],
+				{ timeoutMs },
+			),
+		);
+		const prior = listed.jobs.find((candidate) => candidate.name === job.name);
+		if (prior?.conclusion === "success") return true;
+		if (!prior || !neverStarted(prior)) return false;
+	}
+	return true;
+}
+
+/**
+ * Reads one capacity-leg row (queued, or completed cancelled). `untested` is
+ * "queued" or "no-runner" when no runner has tested it, else null. A read that
+ * throws is null with a `note`: unreadable evidence never passes.
+ */
+export function readUntestedLeg(
+	repository,
+	row,
+	ghExec = gh,
+	timeoutMs = DEFAULT_GH_TIMEOUT_MS,
+) {
+	try {
+		let why = "queued";
+		if (row.status === "completed") {
+			const cancel = readNoRunnerCancel(repository, row, ghExec, timeoutMs);
+			if (!cancel.noRunner) return { untested: null, note: cancel.note };
+			why = "no-runner";
+		}
+		const job = JSON.parse(
+			ghExec(["api", `repos/${repository}/actions/jobs/${row.id}`], {
+				timeoutMs,
+			}),
+		);
+		const admitted =
+			job.name === row.name &&
+			(why === "no-runner" ? job.runner_id === 0 : waitingForRunner(job)) &&
+			noEarlierRed(repository, job, ghExec, timeoutMs);
+		return { untested: admitted ? why : null, note: null };
+	} catch (error) {
+		return { untested: null, note: firstLine(error) };
+	}
+}
+
+/** The one line per untested leg, read by the land tooling. */
+export function formatUntestedLines(rows) {
+	return rows
+		.filter((row) => row.untested)
+		.map((row) => `Untested on macOS: ${row.name} (${row.untested})`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1323,6 +1439,7 @@ export async function pollVerdict({
 	absentContext = null,
 	gateViewContext = null,
 	noRunnerContext = null,
+	untestedContext = null,
 	sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	now = () => Date.now(),
 	onRetry = () => {},
@@ -1350,6 +1467,7 @@ export async function pollVerdict({
 			null,
 			gateViewContext,
 			noRunnerContext,
+			untestedContext,
 		);
 		polls += 1;
 		if (verdict.exitCode !== EXIT_PENDING) break;
@@ -3319,6 +3437,31 @@ export async function run({
 						);
 					}
 				: null;
+		// #6483: which capacity legs no runner tested, read again on every poll:
+		// a queued job can start and a failed read can succeed. REST has no
+		// annotation or attempt read, so its legs hold as before.
+		const notedLegs = new Set();
+		const untestedContext =
+			transport === TRANSPORT_GH
+				? (rows) =>
+						new Map(
+							rows.map((row) => {
+								const { untested, note } = readUntestedLeg(
+									repository,
+									row,
+									ghExec,
+									initialTimeoutMs,
+								);
+								if (note && !notedLegs.has(row.id)) {
+									notedLegs.add(row.id);
+									stderr(
+										`untested-leg evidence unreadable for ${row.name}: ${note}; the leg keeps holding`,
+									);
+								}
+								return [row.id, untested];
+							}),
+						)
+				: null;
 		// #2609: read once, before polling starts (branch protection does not
 		// change between polls of the same head). `null` means unreadable --
 		// `requiredChecks` then falls back to the constant default, and every
@@ -3396,6 +3539,7 @@ export async function run({
 			absentContext,
 			gateViewContext,
 			noRunnerContext,
+			untestedContext,
 			onRetry: stderr,
 			...(sleepImpl ? { sleepImpl } : {}),
 			...(now ? { now } : {}),
@@ -3439,6 +3583,7 @@ export async function run({
 					found.noiseRowIds,
 					gateViewContext,
 					noRunnerContext,
+					untestedContext,
 				);
 			}
 			verdict = { ...verdict, details: found.details, hints: found.hints };
@@ -3457,6 +3602,7 @@ export async function run({
 			stdout(line);
 		}
 		for (const line of formatTriggerAdvisoryLines(verdict.rows)) stdout(line);
+		for (const line of formatUntestedLines(verdict.rows)) stdout(line);
 		if (triggerScopeNote) stdout(triggerScopeNote);
 		for (const line of formatFailureLines(verdict)) stdout(line);
 		// #3920 item 3: a non-gating runtime-vs-cap report over the same
