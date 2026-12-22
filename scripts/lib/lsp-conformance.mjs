@@ -30,6 +30,7 @@
 // argument, so a test passes the real `SPEC_RULES` and the driver the built one.
 
 import { createHash } from "node:crypto";
+import { elapsedDays } from "./md-matrix.mjs";
 
 /** The cell vocabulary. */
 export const CELLS = [
@@ -7754,14 +7755,14 @@ function sameServer(last, server) {
 }
 
 /**
- * The UTC day number of a matrix's capture `date`, in the one form the driver
- * writes (`toISOString`), else NaN: an unreadable date is adjacent to nothing.
+ * The UTC `YYYY-MM-DD` of a matrix's capture `date`, only from the one form
+ * the driver writes (`toISOString`): anything else is adjacent to nothing.
  */
 function captureDay(date) {
 	const at = new Date(date);
 	return !Number.isNaN(at.getTime()) && at.toISOString() === date
-		? Math.floor(at.getTime() / 86_400_000)
-		: Number.NaN;
+		? date.slice(0, 10)
+		: undefined;
 }
 
 /**
@@ -7798,7 +7799,7 @@ export function carryNights(servers, previous, date) {
 		: previous.schema !== MATRIX_SCHEMA
 			? "schema-mismatch"
 			: "compared";
-	const days = captureDay(date) - captureDay(previous?.date);
+	const days = elapsedDays(captureDay(previous?.date), captureDay(date));
 	const unbroken = days === 0 || days === 1;
 	for (const [id, server] of Object.entries(servers)) {
 		const last = status === "compared" ? previous.servers?.[id] : undefined;
