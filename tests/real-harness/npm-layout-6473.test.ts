@@ -7,6 +7,7 @@ import {
 	claimScratchDir,
 	SCRATCH_DIR_ROOT,
 } from "../../scripts/lib/scratch-dir.mjs";
+import { removeTempDirSync } from "../clients/test-utils.js";
 import { createNpmLayout, distCore } from "../support/npm-layout.js";
 import {
 	realHarnessFixtureRoot,
@@ -94,6 +95,8 @@ it.runIf(fs.existsSync(distCore))(
 				);
 			},
 		);
+		// 20 MB of copied dist and loader cache; a failed run keeps it as evidence.
+		removeTempDirSync(home);
 	},
 	90_000,
 );
