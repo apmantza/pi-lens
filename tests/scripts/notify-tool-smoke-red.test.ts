@@ -344,6 +344,19 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 		expect(out).not.toContain("outside the tracked layers");
 	});
 
+	// Recurrence (#6475): the gate step exited 0 with no report and the tracker
+	// read that night as green.
+	it("files a success step that left no report", () => {
+		const dir = mkTempDir("pi-lens-tool-smoke-silent-");
+		const out = runDryRun({
+			...GREEN_ENV(dir),
+			LSP_GATE_LOG: writeLog(dir, "silent-gate.log", "[rust] ensureTool\n"),
+		});
+		expect(out).toContain("action=file-or-refresh");
+		expect(out).toContain("Failing layer: **LSP clean gate**");
+		expect(out).toContain("printed no report");
+	});
+
 	it("plans a close when all eight gating layers succeeded", () => {
 		const dir = mkTempDir("pi-lens-tool-smoke-clean-");
 		const out = runDryRun({
