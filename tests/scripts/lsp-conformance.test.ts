@@ -1196,13 +1196,12 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		}
 	});
 
-	it("reads a server cut by its per-server bound, or one that died mid-probe, as inconclusive, never unavailable", () => {
+	it("reads a server cut by its per-server bound, or one that died before any capture, as inconclusive, never unavailable", () => {
 		// Recurrence: a typescript server SIGKILLed 9 s into a real probe
 		// read `unavailable` (the driver's "error: Connection is disposed."),
 		// the cell for a server that never started (#6255 r3 state table).
-		const partial = wire("typescript-language-server-5.3.0-clean-to-clean");
 		for (const interrupted of ["timeout", "crash"] as const) {
-			const row = serverRuleRows(rules, { rows: partial, interrupted });
+			const row = serverRuleRows(rules, { interrupted });
 			for (const rule of SPEC_RULES) {
 				expect(row[rule.id].cell, `${interrupted} ${rule.id}`).toBe(
 					(rule.probe as string) === "pending" ? "pending" : "inconclusive",
@@ -1215,24 +1214,713 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		}
 	});
 
-	it("reads a crashed server's cells as inconclusive and names the request it died at", () => {
-		const rows = wire("typescript-language-server-5.3.0-clean-to-clean");
+	it("voids every open window at the crash and keeps only initialized-handshake cells", () => {
+		// clangd's re-send log cut at the re-send send: the server died during
+		// the re-send window, so the re-send silence is not a measured `no`.
+		// The document windows stay open until didClose; only the initialize
+		// handshake closed.
+		const rows = wire("clangd-22.1.0-resend").slice(0, 12);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			resendVersion: 5,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		expect(row.INITIALIZE_RAW.cell).toBe("yes");
+		for (const id of [
+			"PUBLISH_VERSION",
+			"REPUBLISH_ON_CHANGE",
+			"FIRST_PUBLISH",
+			"PULL_RELATED_DOCUMENTS",
+			"RESEND_IDENTICAL_ANSWERED",
+		])
+			expect(row[id].cell, id).toBe("inconclusive");
+		expect(row.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			cell: "inconclusive",
+			raw: { reason: "server exited at textDocument/didClose" },
+			verdict: { agreement: "not-exercised" },
+		});
+		const lists = flagEvidence(
+			{
+				clangd: {
+					status: "measured",
+					flags: ["resendRecheck"],
+					flagValues: {},
+					rows: row,
+				},
+			},
+			matrixRulesOf(),
+		).find((e) => e.flag === "resendRecheck")?.rules.RESEND_IDENTICAL_ANSWERED;
+		expect(lists).toMatchObject({
+			conforms: [],
+			contradicts: [],
+			policyUnmet: [],
+			notExercised: ["clangd"],
+		});
+		// Once the driver has closed the document, the closed windows keep the
+		// verdicts the full capture reads.
+		const full = wire("clangd-22.1.0-resend");
+		const closed = serverRuleRows(rules, {
+			rows: full,
+			uri: opened(full),
+			resendVersion: 5,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		expect(closed.PUBLISH_VERSION.cell).toBe("yes");
+		expect(closed.REPUBLISH_ON_CHANGE.cell).toBe("yes");
+		expect(closed.FIRST_PUBLISH.cell).toBe("yes");
+		expect(closed.RESEND_IDENTICAL_ANSWERED.cell).toBe("no");
+		expect(closed.PULL_RELATED_DOCUMENTS.cell).toBe("n/a");
+	});
+
+	it("keeps only initialize-decided n/a cells and voids a cell whose phase never opened", () => {
+		const full = wire("fallow-6279s3");
+		const rows = full.slice(0, 2);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(full),
+			resendVersion: 5,
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		});
+		expect(row.INITIALIZE_RAW.cell).toBe("yes");
+		expect(row.POSITION_ENCODING.cell).toBe("yes");
+		expect(row.DOCUMENT_SYMBOL_SHAPES.cell).toBe("n/a");
+		expect(row.WORKDONE_PROGRESS_READY.cell).toBe("n/a");
+		expect(row.PUBLISH_VERSION.cell).toBe("inconclusive");
+		expect(row.PULL_RELATED_DOCUMENTS.cell).toBe("inconclusive");
+		expect(row.CANCEL_REQUEST.cell).toBe("n/a");
+		const clientOpen = full.slice(0, 29);
+		const clientUri = full.find(
+			(r) =>
+				r.method === "textDocument/didOpen" && r.uri?.includes("client-probe"),
+		)?.uri;
+		const clientRow = serverRuleRows(rules, {
+			rows: clientOpen,
+			uri: opened(full),
+			clientUri,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		expect(clientRow.OPEN_CLOSE_BALANCED.cell).toBe("inconclusive");
+		expect(clientRow.CHANGE_VERSION_INCREASES.cell).toBe("inconclusive");
+	});
+
+	it("voids a lagging publish verdict when the crash cut its confirmation", () => {
+		const rows = wire("fsautocomplete-0.87.0-A");
 		const row = serverRuleRows(rules, {
 			rows,
 			uri: opened(rows),
 			interrupted: "crash",
 			exitedAt: "textDocument/didClose",
+		}).PUBLISH_VERSION;
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw?.reason).toBe("server exited at textDocument/didClose");
+	});
+
+	it("voids a watched-files verdict cut before its step closed, and keeps one after it", () => {
+		const full = wire("fallow-6279s3");
+		const uri = opened(full);
+		const watchedUri = full.find(
+			(r) =>
+				r.method === "textDocument/didOpen" && r.uri?.includes("watched-probe"),
+		)?.uri;
+		const clientUri = full.find(
+			(r) =>
+				r.method === "textDocument/didOpen" && r.uri?.includes("client-probe"),
+		)?.uri;
+		const cut = full.slice(0, 26);
+		const voided = serverRuleRows(rules, {
+			rows: cut,
+			uri,
+			watchedUri,
+			clientUri,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		}).WATCHED_FILES_NOTICE;
+		expect(voided.cell).toBe("inconclusive");
+		expect(voided.raw?.reason).toBe("server exited at textDocument/didClose");
+		const closed = full.slice(0, 31);
+		const kept = serverRuleRows(rules, {
+			rows: closed,
+			uri,
+			watchedUri,
+			clientUri,
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		}).WATCHED_FILES_NOTICE;
+		expect(kept.cell).toBe("yes");
+	});
+
+	it("voids edit-family cells whose edit command did not run before the crash", () => {
+		const full = wire("typescript-language-server-5.3.0-6279s3");
+		const rows = full.slice(0, 29);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			interrupted: "crash",
+			exitedAt: "workspace/executeCommand",
 		});
+		for (const id of [
+			"WORKSPACE_EDIT_SHAPE",
+			"APPLY_EDIT_ANSWER",
+			"RESOURCE_OPERATION_ORDER",
+			"EXECUTE_COMMAND_EDITS",
+			"VERSIONED_EDIT_STALE",
+		])
+			expect(row[id].cell, id).toBe("inconclusive");
+	});
+
+	it("voids pull-family cells whose pull step the crash cut off", () => {
+		const full = wire("pyright-1.1.414-6279s3");
+		const rows = full.slice(0, 62);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			interrupted: "crash",
+			exitedAt: "textDocument/documentSymbol",
+		});
+		for (const id of [
+			"PULL_UNCHANGED",
+			"PULL_RELATED_DOCUMENTS",
+			"SERVER_CANCELLED_RETRIGGER",
+		])
+			expect(row[id].cell, id).toBe("inconclusive");
+	});
+
+	it("voids the rules whose driver phase the crash cut off", () => {
+		// After initialize only: the server advertised workDoneProgress,
+		// documentSymbolProvider and codeActionProvider, but the crash came
+		// before the driver reached progress, the shape batch or the cancel.
+		const rustFull = wire("rust-analyzer-1.100.0-6279s3");
+		const cut = serverRuleRows(rules, {
+			rows: rustFull.slice(0, 3),
+			uri: opened(rustFull),
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		});
+		for (const id of [
+			"WORKDONE_PROGRESS_READY",
+			"CODE_ACTION_RESOLVE",
+			"CANCEL_REQUEST",
+			"RULES_REFRESHED",
+		])
+			expect(cut[id].cell, id).toBe("inconclusive");
+		// A register request whose client response the crash cut off is not
+		// a measured `no`.
+		const pyrightFull = wire("pyright-1.1.414-6279s3");
+		const registration = serverRuleRows(rules, {
+			rows: pyrightFull.slice(0, 6),
+			uri: opened(pyrightFull),
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		}).DYNAMIC_REGISTRATION;
+		expect(registration.cell).toBe("inconclusive");
+	});
+
+	it("declares a crash window for every probed rule and reads an unlisted window inconclusive", () => {
+		expect(Object.keys(lspConformance.CRASH_WINDOWS).sort()).toEqual(
+			Object.keys(PROBES).sort(),
+		);
 		for (const rule of SPEC_RULES) {
-			const probed = (rule.probe as string) !== "pending";
-			expect(row[rule.id].cell, rule.id).toBe(
-				probed ? "inconclusive" : "pending",
-			);
-			if (probed)
-				expect(row[rule.id].raw?.reason, rule.id).toBe(
-					"server exited at textDocument/didClose",
-				);
+			if ((rule.probe as string) === "pending") continue;
+			expect(
+				typeof lspConformance.CRASH_WINDOWS[rule.probe as string],
+				rule.id,
+			).toBe("function");
+			expect(
+				serverRuleRows([rule], { interrupted: "crash" })[rule.id].cell,
+				rule.id,
+			).toBe("inconclusive");
 		}
+		const rows = wire("clangd-22.1.0-resend");
+		const unlisted = serverRuleRows(
+			[{ id: "UNLISTED", probe: "unlisted-probe", kind: "spec" }],
+			{
+				rows,
+				uri: opened(rows),
+				interrupted: "crash",
+				exitedAt: "textDocument/didClose",
+			},
+		);
+		expect(unlisted.UNLISTED.cell).toBe("inconclusive");
+	});
+
+	it("keeps every crashed prefix cell equal to the full capture's verdict on every fixture", () => {
+		const dir = path.join(__dirname, "../fixtures/lsp-conformance");
+		const fixtures = fs
+			.readdirSync(dir)
+			.filter((name) => name.endsWith(".jsonl"))
+			.sort();
+		expect(fixtures.length).toBeGreaterThan(0);
+		const sequence = withCleanSequence();
+		for (const name of fixtures) {
+			const rows = wire(name.slice(0, -".jsonl".length));
+			const uri = rows.find((r) => r.method === "textDocument/didOpen")?.uri;
+			const mk = (rs: WireRow[], extra: Record<string, unknown>) => {
+				const openedUri = (part: string) =>
+					rs.find(
+						(r) => r.method === "textDocument/didOpen" && r.uri?.includes(part),
+					)?.uri;
+				return serverRuleRows(rules, {
+					rows: rs,
+					uri,
+					...sequence,
+					watchedUri: openedUri("watched-probe"),
+					watchedControlUri: openedUri("watched-control"),
+					clientUri: openedUri("client-probe"),
+					...extra,
+				});
+			};
+			const full = mk(rows, {});
+			for (let k = 1; k < rows.length; k += 1) {
+				const cut = mk(rows.slice(0, k), {
+					interrupted: "crash",
+					exitedAt: "x",
+				});
+				for (const rule of SPEC_RULES) {
+					const kept = cut[rule.id].cell;
+					if (kept === "inconclusive" || kept === "pending") continue;
+					expect(kept, `${name} prefix ${k} ${rule.id}`).toBe(
+						full[rule.id].cell,
+					);
+				}
+			}
+		}
+	});
+
+	describe("the crash windows close on their own evidence (#6247 r3)", () => {
+		const uri = "file:///workspace/main.ml";
+		const row = (
+			t: number,
+			dir: "send" | "recv",
+			kind: "request" | "notification" | "response",
+			fields: Partial<WireRow> = {},
+		): WireRow => ({
+			t,
+			dir,
+			kind,
+			envelope: kind,
+			...fields,
+		});
+		const initRows = (caps: Record<string, unknown>): WireRow[] => [
+			row(0, "send", "request", { method: "initialize", id: 0 }),
+			row(1, "recv", "response", {
+				id: 0,
+				responseIdPresent: true,
+				responseIdValid: true,
+				result: { capabilities: caps, serverInfo: { name: "x", version: "1" } },
+			}),
+		];
+		const resendRule = [
+			{
+				id: "RESEND_IDENTICAL_ANSWERED",
+				probe: "resend-identical",
+				kind: "policy" as const,
+			},
+		];
+		const resend = (rows: WireRow[]) =>
+			serverRuleRows(resendRule, {
+				rows,
+				uri,
+				resendVersion: 3,
+				interrupted: "crash",
+				exitedAt: "x",
+			}).RESEND_IDENTICAL_ANSWERED;
+		const pushCaps = { textDocumentSync: 1 };
+		const pushPrefix = [
+			...initRows(pushCaps),
+			row(2, "send", "notification", {
+				method: "textDocument/didOpen",
+				uri,
+				version: 1,
+			}),
+			row(3, "recv", "notification", {
+				method: "textDocument/publishDiagnostics",
+				uri,
+				version: 1,
+				count: 0,
+				ranges: [],
+			}),
+			row(4, "send", "notification", {
+				method: "textDocument/didChange",
+				uri,
+				version: 2,
+			}),
+			row(5, "recv", "notification", {
+				method: "textDocument/publishDiagnostics",
+				uri,
+				version: 2,
+				count: 0,
+				ranges: [],
+			}),
+			row(6, "send", "notification", {
+				method: "textDocument/didChange",
+				uri,
+				version: 3,
+			}),
+		];
+		const pullCaps = {
+			textDocumentSync: 1,
+			diagnosticProvider: {
+				interFileDependencies: false,
+				workspaceDiagnostics: false,
+			},
+		};
+		const digest =
+			"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+		const pullAnswer = (t: number, id: number): WireRow[] => [
+			row(t, "send", "request", {
+				method: "textDocument/diagnostic",
+				id,
+				uri,
+			}),
+			row(t + 1, "recv", "response", {
+				id,
+				responseIdPresent: true,
+				responseIdValid: true,
+				report: { kind: "full", resultId: `r${id}`, related: 0 },
+				pull: { count: 0, ranges: [], digest },
+			}),
+		];
+		const pullPrefix = [
+			...initRows(pullCaps),
+			row(2, "send", "notification", {
+				method: "textDocument/didOpen",
+				uri,
+				version: 1,
+			}),
+			...pullAnswer(3, 1),
+			row(5, "send", "notification", {
+				method: "textDocument/didChange",
+				uri,
+				version: 2,
+			}),
+			...pullAnswer(6, 2),
+			row(8, "send", "notification", {
+				method: "textDocument/didChange",
+				uri,
+				version: 3,
+			}),
+		];
+
+		it("keeps the resend window open on its own pull request and closes it on the answer", () => {
+			const waiting = [
+				...pullPrefix,
+				row(9, "send", "request", {
+					method: "textDocument/diagnostic",
+					id: 3,
+					uri,
+				}),
+			];
+			expect(resend(waiting).cell).toBe("inconclusive");
+			const answered = [
+				...pullPrefix,
+				row(9, "send", "request", {
+					method: "textDocument/diagnostic",
+					id: 3,
+					uri,
+				}),
+				row(10, "recv", "response", {
+					id: 3,
+					responseIdPresent: true,
+					responseIdValid: true,
+					report: { kind: "full", resultId: "r3", related: 0 },
+					pull: { count: 0, ranges: [], digest },
+				}),
+			];
+			expect(resend(answered).cell).toBe("yes");
+		});
+
+		it("keeps the resend window open on other requests and other-document notifications", () => {
+			const otherRequest = [
+				...pushPrefix,
+				row(7, "send", "request", {
+					method: "textDocument/hover",
+					id: 9,
+					uri,
+				}),
+			];
+			expect(resend(otherRequest).cell).toBe("inconclusive");
+			const otherDocument = [
+				...pushPrefix,
+				row(7, "send", "notification", {
+					method: "textDocument/didSave",
+					uri: "file:///workspace/other.ml",
+				}),
+			];
+			expect(resend(otherDocument).cell).toBe("inconclusive");
+		});
+
+		// Recurrence (#6247 F7): any publish or pull reply closed the window, so
+		// a server that died before it answered the re-send read `no`, and a
+		// second such night read reproduced.
+		it("keeps the resend window open on server traffic that does not answer the re-send", () => {
+			const publish = (version?: number) =>
+				row(10, "recv", "notification", {
+					method: "textDocument/publishDiagnostics",
+					uri,
+					count: 0,
+					ranges: [],
+					...(version === undefined ? {} : { version }),
+				});
+			const ownPull = row(9, "send", "request", {
+				method: "textDocument/diagnostic",
+				id: 3,
+				uri,
+			});
+			const failedPull = row(10, "recv", "response", {
+				id: 3,
+				responseIdPresent: true,
+				responseIdValid: true,
+				errorCode: -32603,
+			});
+			const open: Record<string, WireRow[]> = {
+				"push, late publish": [...pushPrefix, publish(2)],
+				"push, version-less publish": [...pushPrefix, publish()],
+				"pull, publish for the re-send": [...pullPrefix, ownPull, publish(3)],
+				"pull, late publish": [...pullPrefix, ownPull, publish(2)],
+				"pull, version-less publish": [...pullPrefix, ownPull, publish()],
+				"pull, failed pull": [...pullPrefix, ownPull, failedPull],
+			};
+			for (const [name, rows] of Object.entries(open))
+				expect(resend(rows).cell, name).toBe("inconclusive");
+		});
+
+		it("closes the resend window on a probed-document publish or notification", () => {
+			const published = [
+				...pushPrefix,
+				row(7, "recv", "notification", {
+					method: "textDocument/publishDiagnostics",
+					uri,
+					version: 3,
+					count: 0,
+					ranges: [],
+				}),
+			];
+			expect(resend(published).cell).toBe("yes");
+			for (const method of [
+				"textDocument/didSave",
+				"textDocument/didClose",
+				"textDocument/didChange",
+			]) {
+				const closed = [
+					...pushPrefix,
+					row(7, "send", "notification", {
+						method,
+						uri,
+						...(method === "textDocument/didChange" ? { version: 4 } : {}),
+					}),
+				];
+				expect(resend(closed).cell, method).toBe("no");
+			}
+		});
+
+		it("keeps an answered documentSymbol cell before didClose, ignoring an unanswered cancelled request", () => {
+			const caps = { documentSymbolProvider: true };
+			const docSymbolRule = [
+				{
+					id: "DOCUMENT_SYMBOL_SHAPES",
+					probe: "document-symbol-shapes",
+					kind: "spec" as const,
+				},
+			];
+			const shape = {
+				array: true,
+				count: 1,
+				documentSymbols: 1,
+				symbolInformations: 0,
+			};
+			const answered = [
+				...initRows(caps),
+				row(2, "send", "request", {
+					method: "textDocument/documentSymbol",
+					id: 1,
+				}),
+				row(3, "recv", "response", { id: 1, resultShape: shape }),
+			];
+			const rowOf = (rows: WireRow[]) =>
+				serverRuleRows(docSymbolRule, {
+					rows,
+					interrupted: "crash",
+					exitedAt: "x",
+				}).DOCUMENT_SYMBOL_SHAPES;
+			expect(rowOf(answered).cell).toBe("yes");
+			const cancelled = [
+				...answered,
+				row(4, "send", "request", {
+					method: "textDocument/documentSymbol",
+					id: 2,
+				}),
+				row(4, "send", "notification", {
+					method: "$/cancelRequest",
+					cancels: 2,
+				}),
+			];
+			expect(rowOf(cancelled).cell).toBe("yes");
+		});
+
+		it("closes the location and null-result windows on capability n/a or the requests' own answers", () => {
+			const locationCaps = { definitionProvider: true };
+			const nullCaps = { referencesProvider: true };
+			const unanswered = initRows(locationCaps);
+			expect(
+				lspConformance.CRASH_WINDOWS["location-result-shapes"](
+					unanswered,
+					{ capabilities: locationCaps },
+					{ cell: "inconclusive" },
+				),
+			).toBe(false);
+			expect(
+				lspConformance.CRASH_WINDOWS["null-is-no-result"](
+					initRows(nullCaps),
+					{ capabilities: nullCaps },
+					{ cell: "inconclusive" },
+				),
+			).toBe(false);
+			const noCaps = initRows({});
+			expect(
+				lspConformance.CRASH_WINDOWS["location-result-shapes"](
+					noCaps,
+					{ capabilities: {} },
+					{
+						cell: "n/a",
+						raw: { reason: "server advertised no location method" },
+					},
+				),
+			).toBe(true);
+			expect(
+				lspConformance.CRASH_WINDOWS["null-is-no-result"](
+					noCaps,
+					{ capabilities: {} },
+					{
+						cell: "n/a",
+						raw: { reason: "server advertised no null-result method" },
+					},
+				),
+			).toBe(true);
+			const answeredLocation = [
+				...initRows(locationCaps),
+				row(2, "send", "request", {
+					method: "textDocument/definition",
+					id: 1,
+				}),
+				row(3, "recv", "response", { id: 1, resultShape: { array: false } }),
+			];
+			expect(
+				lspConformance.CRASH_WINDOWS["location-result-shapes"](
+					answeredLocation,
+					{ capabilities: locationCaps },
+					{ cell: "yes" },
+				),
+			).toBe(true);
+			const answeredNull = [
+				...initRows(nullCaps),
+				row(2, "send", "request", {
+					method: "textDocument/references",
+					id: 1,
+				}),
+				row(3, "recv", "response", { id: 1, resultNull: true }),
+			];
+			expect(
+				lspConformance.CRASH_WINDOWS["null-is-no-result"](
+					answeredNull,
+					{ capabilities: nullCaps },
+					{ cell: "yes" },
+				),
+			).toBe(true);
+		});
+	});
+
+	it("keeps no crash night count on a voided cell and does not reset the earlier count", () => {
+		const night = (cell: Cell, nights: number, status = "measured") => ({
+			x: {
+				status,
+				serverInfo: { name: "x-ls", version: "1.0" },
+				rows: {
+					RESEND_IDENTICAL_ANSWERED: {
+						probe: "resend-identical",
+						cell,
+						...(cell === "inconclusive"
+							? { raw: { reason: "server exited at x" } }
+							: {}),
+						nights,
+						reproduced: cell === "inconclusive" ? null : true,
+					},
+				},
+			},
+		});
+		const secondCrash = night("inconclusive", 1, "crash");
+		carryNights(secondCrash, {
+			schema: MATRIX_SCHEMA,
+			servers: night("inconclusive", 1, "crash"),
+		});
+		expect(secondCrash.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			reproduced: null,
+			nights: 1,
+		});
+		const afterVerdict = night("inconclusive", 1, "crash");
+		carryNights(afterVerdict, {
+			schema: MATRIX_SCHEMA,
+			servers: night("no", 2),
+		});
+		expect(afterVerdict.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			reproduced: null,
+			nights: 2,
+		});
+	});
+
+	it("keeps the earlier count across any number of crash nights and resumes it on a repeat", () => {
+		const night = (cell: Cell, status: string) => ({
+			x: {
+				status,
+				serverInfo: { name: "x-ls", version: "1.0" },
+				rows: {
+					RESEND_IDENTICAL_ANSWERED: {
+						probe: "resend-identical",
+						cell,
+						...(cell === "inconclusive"
+							? { raw: { reason: "server exited at x" } }
+							: {}),
+					},
+				},
+			},
+		});
+		let previous: ReturnType<typeof night> | undefined;
+		for (const [cell, status] of [
+			["yes", "measured"],
+			["yes", "measured"],
+			["inconclusive", "crash"],
+			["inconclusive", "crash"],
+			["inconclusive", "crash"],
+		] as const) {
+			const today = night(cell, status);
+			carryNights(
+				today,
+				previous ? { schema: MATRIX_SCHEMA, servers: previous } : undefined,
+			);
+			if (status === "crash")
+				expect(today.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+					cell: "inconclusive",
+					reproduced: null,
+					nights: 2,
+				});
+			previous = today;
+		}
+		const resumed = night("yes", "measured");
+		carryNights(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
+		expect(resumed.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			reproduced: true,
+			nights: 3,
+		});
+		const flipped = night("no", "measured");
+		carryNights(flipped, { schema: MATRIX_SCHEMA, servers: previous! });
+		expect(flipped.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			reproduced: false,
+			nights: 1,
+		});
 	});
 
 	it("keeps a timeout identical to master: every probed cell inconclusive with the bound reason", () => {
@@ -10121,6 +10809,15 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			deviationFor: (id) => deviationFor(server, id as never),
 		}).DIAGNOSTIC_REFRESH;
 		expect(row).toMatchObject({ cell: "no", declared: deviation });
+		const crashed = serverRuleRows(rules, {
+			rows,
+			uri: DOC,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+			deviationFor: (id) => deviationFor(server, id as never),
+		}).DIAGNOSTIC_REFRESH;
+		expect(crashed.cell).toBe("inconclusive");
+		expect(crashed.raw?.reason).toBe("server exited at textDocument/didClose");
 	});
 
 	it("keeps a zero-refresh pull server inconclusive for a declaration on another rule", () => {
@@ -11905,6 +12602,50 @@ describe("an installed version in the night count (#6247)", () => {
 		};
 		expect(carried(withBoth("2.0.0"), withBoth("1.0.0"))).toMatchObject({
 			nights: 4,
+		});
+	});
+
+	it("keeps the count across any number of crash nights for a server versioned only by serverVersion", () => {
+		const crashNight = (cell: Cell, status: string) => ({
+			x: {
+				status,
+				serverVersion: installed("1.0.0"),
+				rows: {
+					PUBLISH_VERSION: {
+						probe: "publish-version",
+						cell,
+						...(cell === "inconclusive"
+							? { raw: { reason: "server exited at x" } }
+							: {}),
+					},
+				},
+			},
+		});
+		let previous: ReturnType<typeof crashNight> | undefined;
+		for (const [cell, status] of [
+			["yes", "measured"],
+			["yes", "measured"],
+			["inconclusive", "crash"],
+			["inconclusive", "crash"],
+		] as const) {
+			const today = crashNight(cell, status);
+			carryNights(
+				today,
+				previous ? { schema: MATRIX_SCHEMA, servers: previous } : undefined,
+			);
+			if (status === "crash")
+				expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
+					cell: "inconclusive",
+					reproduced: null,
+					nights: 2,
+				});
+			previous = today;
+		}
+		const resumed = crashNight("yes", "measured");
+		carryNights(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
+		expect(resumed.x.rows.PUBLISH_VERSION).toMatchObject({
+			reproduced: true,
+			nights: 3,
 		});
 	});
 });
