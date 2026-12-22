@@ -39,7 +39,11 @@ import {
 	PROJECT_SNAPSHOT_VERSION,
 	saveProjectSnapshot,
 } from "../../../clients/project-snapshot.js";
-import { removeTempDirSync, setupTestEnvironment } from "../test-utils.js";
+import {
+	drainBackgroundWritesForTests,
+	removeTempDirSync,
+	setupTestEnvironment,
+} from "../test-utils.js";
 
 function makeFakeHost(overrides: Partial<WorkspaceSweepHost> = {}): {
 	host: WorkspaceSweepHost;
@@ -135,8 +139,12 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PULL", "");
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
 		vi.unstubAllEnvs();
+		// #4909: a seeded project snapshot's body is written by a worker thread
+		// after `saveProjectSnapshot` returns, so the write can still be filling
+		// `.pi-lens/cache` while the root is removed (ENOTEMPTY).
+		await drainBackgroundWritesForTests();
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	});
 
