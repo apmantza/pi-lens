@@ -5637,6 +5637,9 @@ export async function runLspBudgets({
 		let dirtyTailSkipReason = "not-measured";
 		// The primary server, which owns every tail fixture's seeded finding.
 		let tailOwnerId = null;
+		// The edit the tail sent: an owner that publishes only on change
+		// (marksman) has a different latency per shape. Null if none was sent.
+		let tailEditShape = null;
 		const emitDirtyTail = (samples = [], incompleteReason = null) => {
 			if (!isDirtyTailFixture || dirtyTailEmitted) return;
 			dirtyTailEmitted = true;
@@ -5656,7 +5659,9 @@ export async function runLspBudgets({
 				samples,
 				incompleteReason,
 			});
-			console.log(`LSP_DIRTY_TAIL ${JSON.stringify(row)}`);
+			console.log(
+				`LSP_DIRTY_TAIL ${JSON.stringify({ ...row, editShape: tailEditShape })}`,
+			);
 		};
 		try {
 			({ workspace, absFile, cleanup } = await (
@@ -6287,6 +6292,9 @@ export async function runLspBudgets({
 					const content = fx.dirtyTailShiftsFinding
 						? "\n".repeat(1 + (i % 2)) + dirtyText
 						: dirtyText + "\n".repeat(2 + (i % 2));
+					tailEditShape = content.startsWith(dirtyText)
+						? "appends-after-seeded-text"
+						: "shifts-seeded-text";
 					const startedAt = Date.now();
 					let touched;
 					let error = null;

@@ -40,6 +40,7 @@ import {
 	classifyDirtyTailRow,
 	classifyTouchTraceRow,
 	compareCarryNights,
+	DIRTY_TAIL_LANGS,
 	DIRTY_TAIL_SAMPLES,
 	dirtyTailSampleConfig,
 	parseTouchMeasurementRows,
@@ -858,6 +859,11 @@ async function runStubbedBudgets(opts: StubOpts) {
 								{ serverId: "stub", root: "/root-a" },
 								{ ...sent, message: { ...sent.message, method: "unrelated" } },
 							);
+							const scripted = opts.answer?.(text, options);
+							const answered = (scripted ?? opts.touches[touchIndex]) as
+								| { confirmation?: string }
+								| undefined;
+							const unconfirmed = answered?.confirmation === "unconfirmed";
 							if (opts.trace?.mode !== "missing") {
 								const metadata = {
 									source: options.source,
@@ -873,7 +879,9 @@ async function runStubbedBudgets(opts: StubOpts) {
 											: opts.trace?.mode === "timeout" ||
 												  opts.trace?.mode === "timeout-no-reason"
 												? undefined
-												: "confirmed",
+												: unconfirmed
+													? "inconclusive"
+													: "confirmed",
 									...(opts.trace?.mode !== "incomplete"
 										? {
 												primaryAnswered:
@@ -881,7 +889,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 													opts.trace?.mode !== "timeout-no-reason",
 											}
 										: {}),
-									...(opts.trace?.mode === "timeout"
+									...(opts.trace?.mode === "timeout" || unconfirmed
 										? { inconclusiveReason: "diagnostics-wait" }
 										: {}),
 								};
@@ -903,7 +911,6 @@ async function runStubbedBudgets(opts: StubOpts) {
 								if (opts.trace?.mode === "duplicate") sink.log(row);
 							}
 							touchTexts.push(text);
-							const scripted = opts.answer?.(text, options);
 							return scripted ?? opts.touches[touchIndex++];
 						},
 					),
@@ -1865,6 +1872,38 @@ describe("dirty-edit tail rows name and time the finding's owner (#6175)", () =>
 		};
 	};
 
+	// Recurrence: marksman's 507 ms held only for an edit that moves the
+	// finding, and no field of the row said which edit it timed.
+	it.each([...DIRTY_TAIL_LANGS])(
+		"says which edit the %s tail row sampled",
+		async (lang) => {
+			const fixture = LSP_FIXTURES.find((f) => f.lang === lang)!;
+			const { row, touchTexts } = await tailRun({
+				fx: {
+					...MARKS_FX,
+					lang,
+					dirtyTailShiftsFinding: fixture.dirtyTailShiftsFinding,
+				},
+			});
+			const dirty = touchTexts[0];
+			const tail = touchTexts.slice(-3);
+			const shape = tail.every((text) => text.startsWith(dirty))
+				? "appends-after-seeded-text"
+				: "shifts-seeded-text";
+			expect(shape).toBe(
+				lang === "markdown"
+					? "shifts-seeded-text"
+					: "appends-after-seeded-text",
+			);
+			expect(row.editShape).toBe(shape);
+		},
+	);
+
+	it("names no edit on a row that sent none", async () => {
+		const { row } = await tailRun({ serverCeilingMs: 0 });
+		expect(row.editShape).toBeNull();
+	});
+
 	// The stub's only `serverInfo` comes from server "stub", as typos' did.
 	it("does not take another server's name for an owner that sent none", async () => {
 		const { row } = await tailRun({
@@ -1951,8 +1990,14 @@ describe("warm-clean touch traces (#6175)", () => {
 				);
 				expect(judged).toHaveLength(2);
 				expect(judged.map((row) => row.touchMs)).toEqual([725, 725]);
-				expect(judged[0].confirmation).toBe("confirmed");
-				expect(judged[0].evidence).toBe("observed");
+				expect(judged.map((row) => row.confirmation)).toEqual([
+					"inconclusive",
+					"confirmed",
+				]);
+				expect(judged.map((row) => row.evidence)).toEqual([
+					"observed",
+					"observed",
+				]);
 			} finally {
 				spy.mockRestore();
 			}

@@ -59,6 +59,8 @@ export interface LspFixture {
 	/** Auxiliary (diagnostic-only) servers attached alongside the primary. */
 	auxiliaryServerIds?: string[];
 	auxiliarySourceMatch?: string;
+	/** A tail edit moves the finding's line instead of appending below it. */
+	dirtyTailShiftsFinding?: boolean;
 	gitInit?: boolean;
 	/** #6117: the budgeted confirmedClean phase runs in a fresh nested git project, so it measures a fresh client. */
 	confirmedCleanProjectBoundary?: boolean;
