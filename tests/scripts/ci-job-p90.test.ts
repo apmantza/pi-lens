@@ -184,7 +184,58 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 			"Unit tests (shard 1/2)",
 			"Unit tests Windows",
 		]);
-		expect(result.measuredContexts).toEqual(["CI gate"]);
+		// #6483: the macOS leg is measured as itself, outside CI gate.
+		expect(result.measuredContexts.sort()).toEqual([
+			"CI gate",
+			"Install test (macos-latest)",
+		]);
+	});
+
+	// #6485: the two install jobs share one name template, so the macOS rows were
+	// credited to `install-test`, which still feeds CI gate.
+	it("credits each install leg to the job whose matrix declares it (#6483)", () => {
+		const jobOf = (name: string) =>
+			caps.filter((e) => e.pattern.test(name)).map((e) => e.jobId);
+		expect(jobOf("Install test (macos-latest)")).toEqual([
+			"install-test-macos",
+		]);
+		expect(jobOf("Install test (ubuntu-latest)")).toEqual(["install-test"]);
+		const [run] = fixture.runs;
+		const result = report(
+			[
+				{
+					...run,
+					jobs: [
+						{
+							name: "Install test (macos-latest)",
+							started_at: "2026-10-18T10:00:00Z",
+							completed_at: "2026-10-18T10:20:00Z",
+						},
+					],
+				},
+			],
+			["CI gate"],
+		);
+		expect(result.warnings.map((w) => [w.name, w.jobId])).toEqual([
+			["Install test (macos-latest)", "install-test-macos"],
+		]);
+	});
+
+	it("keeps the wide pattern for a matrix that is not a literal list", () => {
+		const [entry] = jobCapEntries(
+			{
+				jobs: {
+					t: {
+						name: "Install test (${{ matrix.os }})",
+						"timeout-minutes": 5,
+						strategy: { matrix: { os: "${{ fromJSON(needs.a.outputs.os) }}" } },
+					},
+				},
+			},
+			"x.yml",
+			escapeRegExp,
+		);
+		expect(entry.pattern.test("Install test (any-os)")).toBe(true);
 	});
 
 	it("names missing gate producers even when sibling jobs have samples (#5505)", () => {
