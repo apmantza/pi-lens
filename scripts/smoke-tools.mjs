@@ -4487,7 +4487,9 @@ export async function runOpengrepEditWitness({ install, deps } = {}) {
 			["eval of argOne", "eval of argZero"],
 		],
 		["edit 2", "eval(argTwo);\n", ["eval of argTwo"]],
-		["fix", "const x = 1;\n", []],
+		// One finding stays: an empty expectation would also pass with no scan,
+		// since a not-covered file reads complete.
+		["fix", "eval(argKept);\n", ["eval of argKept"]],
 	];
 	let failed = 0;
 	const report = (label, ok, got) => {
