@@ -20,11 +20,15 @@
 // `delayMs` after each open or change. With `importers` (URIs), a push that
 // found `items` publishes them for those documents too, the way a server
 // reports an importer it was never sent again (#6500).
+// `onSetChange` with `push` is docker-language-server as measured (#5961): a
+// `didChange` publishes only when the finding set differs from the last one
+// published, and `didClose` publishes a version-less empty set.
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
 const documents = new Map();
 const saved = new Set();
+const published = new Map();
 let pulls = 0;
 // Keyed to the control file: a relaunch runs in another project's directory.
 const deadMarker = `${process.env.SCRIPTED_LSP_CONTROL}.dead`;
@@ -56,22 +60,25 @@ function diagnostic({ severity, message, line = 0 }) {
 	};
 }
 
-function publish(uri, version) {
+function publish(uri, version, onlyIfChanged) {
 	const { push, delayMs, whenText, items = [], importers = [] } = control();
 	if (!push) return;
 	const found =
 		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
-	const notify = (target, targetVersion, diagnostics) =>
+	const diagnostics = found ? items.map(diagnostic) : [];
+	const set = JSON.stringify(diagnostics);
+	if (onlyIfChanged && published.get(uri) === set) return;
+	published.set(uri, set);
+	const notify = (target, targetVersion) =>
 		send({
 			jsonrpc: "2.0",
 			method: "textDocument/publishDiagnostics",
 			params: { uri: target, version: targetVersion, diagnostics },
 		});
 	setTimeout(() => {
-		notify(uri, version, found ? items.map(diagnostic) : []);
+		notify(uri, version);
 		if (!found) return;
-		for (const importer of importers)
-			notify(importer, undefined, items.map(diagnostic));
+		for (const importer of importers) notify(importer, undefined);
 	}, delayMs ?? 0);
 }
 
@@ -119,7 +126,15 @@ function handle(message) {
 		publish(
 			message.params.textDocument.uri,
 			message.params.textDocument.version,
+			control().onSetChange,
 		);
+	} else if (message.method === "textDocument/didClose") {
+		if (control().onSetChange)
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: { uri: message.params.textDocument.uri, diagnostics: [] },
+			});
 	} else if (message.method === "textDocument/diagnostic") {
 		const script = control();
 		const { delayMs, whenText, silent, diesOnPull } = script;

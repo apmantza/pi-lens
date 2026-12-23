@@ -2,6 +2,9 @@ import { pathToFileURL } from "node:url";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	FILE_CHANGED,
+	FILE_CREATED,
+	serverCouldAlreadySee,
 	WATCH_BIRTH_MARGIN_MS,
 	WATCH_DEBOUNCE_MS,
 	readWatchMatchers,
@@ -314,7 +317,7 @@ describe("watched-files own-notice filtering (#5961)", () => {
 		]);
 	});
 
-	it("holds only an own Changed, and only from a server that registered", () => {
+	it("holds only a marked own notice, never a Deleted, and only from a server that registered", () => {
 		const changes = [
 			{ uri: uri("new.rs"), type: 1, held: true },
 			{ uri: uri("own.rs"), type: 2, held: true },
@@ -324,7 +327,6 @@ describe("watched-files own-notice filtering (#5961)", () => {
 		const names = (list: ReadonlyArray<{ uri: string }>) =>
 			list.map((c) => c.uri.slice(c.uri.lastIndexOf("/") + 1));
 		expect(names(watchedChangesFor(changes, [{ watchers: [] }]))).toEqual([
-			"new.rs",
 			"disk.rs",
 			"gone.rs",
 		]);
@@ -378,5 +380,21 @@ describe("watched-files own-notice filtering (#5961)", () => {
 				q.release("u");
 			}),
 		).toEqual([false]);
+	});
+});
+
+// #5961 recurrence: the fixture and a fresh checkout write files just before
+// the server starts, so the first-open notice read Created, escaped the hold,
+// and gleam swallowed the next clearing publish.
+describe("serverCouldAlreadySee (#5961)", () => {
+	const START = 1_000_000;
+	it.each([
+		["a Changed file", FILE_CHANGED, undefined, true],
+		["a Created born 50 ms before the start", FILE_CREATED, START - 50, true],
+		["a Created born inside the stamp grain", FILE_CREATED, START - 10, false],
+		["a Created born after the start", FILE_CREATED, START + 1, false],
+		["a Created with no birth time", FILE_CREATED, undefined, false],
+	])("%s", (_name, type, birth, expected) => {
+		expect(serverCouldAlreadySee(type, birth, START)).toBe(expected);
 	});
 });
