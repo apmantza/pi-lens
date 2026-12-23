@@ -75,6 +75,36 @@
 			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
 		},
 		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > ends a link step that hangs at its bound",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > points the elixir-ls launcher at the dependencies it pre-built",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/local-nightly-process.test.ts",
+			"title": "local nightly processes > refuses, and removes nothing, when another run holds the name",
+			"lane": "win32",
+			"reason": "POSIX-only: shell stubs stand in for the container engine (#6498)"
+		},
+		{
+			"file": "tests/scripts/local-nightly-process.test.ts",
+			"title": "local nightly processes > removes the container it started, by its id",
+			"lane": "win32",
+			"reason": "POSIX-only: shell stubs stand in for the container engine (#6498)"
+		},
+		{
+			"file": "tests/scripts/local-nightly-process.test.ts",
+			"title": "local nightly processes > marks a fixture installed only when every row of its first run passed",
+			"lane": "win32",
+			"reason": "POSIX-only: shell stubs stand in for the container engine (#6498)"
+		},
+		{
 			"file": "tests/scripts/changelog.test.ts",
 			"title": "repo CHANGELOG.md contract > every v3.* git tag has a non-empty CHANGELOG section",
 			"lane": "linux",

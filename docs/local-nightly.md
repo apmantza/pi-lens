@@ -25,7 +25,7 @@ node scripts/local-nightly.mjs --all                 every server
 
 `--slow` is a CPU quota on the container. It slows the servers and the harness together. It does not slow the disk, the network, or a timer, so a server that waits on those keeps its speed.
 
-One run at a time can exist. `--stop` removes the container that a killed run left behind. `--clean` removes the container, the volume, and the images of this tool.
+One run at a time can exist: a second one is refused with exit 64 and leaves the first one running. `--stop` removes the container that a killed run left behind. `--clean` removes the container, the volume, and the images of this tool.
 
 ## Read the result
 
