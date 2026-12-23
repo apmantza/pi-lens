@@ -268,25 +268,30 @@ function simulatedDriver(profile: Profile) {
 		}));
 	};
 
+	const diagnosticOf = (item: CurrentFinding, line: number) => ({
+		range: {
+			start: { line, character: 0 },
+			end: { line, character: 4 },
+		},
+		severity: item.severity === "error" ? 1 : 2,
+		source: "typescript",
+		code: codeOf(item),
+		message: item.message,
+	});
 	const answer = async (peer: Peer, uri: string, found: CurrentFinding[]) => {
 		lastKey = keyOf(found);
 		standing = found;
 		sentTo = { peer, uri };
 		sentThisEdit = true;
 		answered = true;
-		await peer.sendNotification("textDocument/publishDiagnostics", {
-			uri,
-			diagnostics: found.map((item, line) => ({
-				range: {
-					start: { line, character: 0 },
-					end: { line, character: 4 },
-				},
-				severity: item.severity === "error" ? 1 : 2,
-				source: "typescript",
-				code: codeOf(item),
-				message: item.message,
-			})),
-		});
+		// A pull server cannot send a set; it asks to be pulled again.
+		if (profile === "pull")
+			await peer.sendRequest("workspace/diagnostic/refresh");
+		else
+			await peer.sendNotification("textDocument/publishDiagnostics", {
+				uri,
+				diagnostics: found.map(diagnosticOf),
+			});
 	};
 
 	const onText = (peer: Peer, uri: string, text: string) => {
@@ -323,7 +328,12 @@ function simulatedDriver(profile: Profile) {
 		...(profile === "pull" && {
 			onPull: async () => {
 				if (reply !== "now") await closed;
-				return [];
+				// The first pull reads the edit's set; later ones a republished one.
+				if (!sentThisEdit) standing = current;
+				sentTo = openOn;
+				sentThisEdit = true;
+				answered = true;
+				return standing.map(diagnosticOf);
 			},
 		}),
 	});
@@ -1096,6 +1106,25 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 		});
 	});
 
+	// Recurrence (#6094, measured 2026-12-23): sourcekit-lsp answered the pull
+	// empty while SwiftPM still read the manifest, then asked to be pulled again.
+	it.each([
+		["settle", (driver: LateAnswerDriver) => driver.settle()],
+		["turn end", (driver: LateAnswerDriver) => driver.turnEnd()],
+	] as const)(
+		"%s tells what a second pull found after an empty one",
+		async (_name, read) => {
+			await withDriver("pull", async (driver, _model, settleMs) => {
+				expect((await driver.edit("none", "now")).readClean).toBe(true);
+				await driver.settle();
+				expect(settleMs()).toBeLessThan(1_000);
+				await driver.republish("error");
+				expect((await driver.commit()).blocked).toBe(true);
+				expect(await read(driver)).toContain("finding-1");
+			});
+		},
+	);
+
 	// Recurrence (#6514 r3): the only answer was a pull, and the next edit
 	// cleared its stamp, so the server read as one that never says anything.
 	it("settle waits for a pull server whose only answer an edit cleared", async () => {
@@ -1149,15 +1178,29 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 	it("settle waits for an answer the client received and has not stored", async () => {
 		await withDriver("marksman", async (driver) => {
 			await driver.edit("none", "now");
-			const editing = driver.edit("error", "late");
 			// Received inside the wait, and stored 150 ms later, after it.
-			await new Promise((resolve) => setTimeout(resolve, Number(WAIT_MS) / 2));
-			const publishing = driver.publish();
-			const { inline } = await editing;
+			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "100");
+			const { inline } = await driver.edit("error", "now");
 			const [pair] = peekLatePrimaryPairsToSettle();
 			expect(inline.length > 0 || (pair && owesAnswer(pair))).toBe(true);
-			await publishing;
 			expect(inline.join() + (await driver.settle())).toContain("finding-1");
+		});
+	});
+
+	// Recurrence it prevents: a turn end that holds a finding it already has,
+	// because the server's next set is on its way.
+	it("turn end tells a finding while a newer set is not stored yet", async () => {
+		await withDriver("marksman", async (driver) => {
+			await driver.edit("error", "late");
+			await driver.publish();
+			const [{ filePath }] = peekLatePrimaryPairsToSettle();
+			const client = (await getLSPService().getWarmClientForFile(filePath))!
+				.client;
+			const republishing = driver.republish("warning");
+			while (!client.hasPendingPublication!(filePath))
+				await new Promise((resolve) => setImmediate(resolve));
+			expect(await driver.turnEnd()).toContain("finding-1");
+			await republishing;
 		});
 	});
 
