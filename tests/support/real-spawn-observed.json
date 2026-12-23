@@ -66,6 +66,12 @@
       "execFile:getconf via tests/clients/cascade-ambiguous-reference-5055.test.ts:158"
     ]
   },
+  "clients/cascade-answer-before-cascade-6500.test.ts": {
+    "reason": "starts the scripted stdio language server: the case compares the real client's own stamp of the didChange it wrote with the stamp of a publish it read off the wire, and a client double would supply both.",
+    "routes": [
+      "spawn:node via tests/clients/cascade-answer-before-cascade-6500.test.ts:99"
+    ]
+  },
   "clients/cascade-classic-ts-live.test.ts": {
     "reason": "#1712/#4485/#5965: whether classic typescript-language-server answers typescript.tsserverRequest in-lane across repeated cascades exists only in a real wrapper over a real classic tsserver; the suite is opt-in (PI_LENS_INTEGRATION=1), serialized in lsp-spawn-heavy, and reaches child spawns through the production LSP service.",
     "routes": [

@@ -334,6 +334,9 @@ const timingSensitiveInclude = [
 // silently goes stale.
 const lspSpawnHeavyInclude = [
 	"tests/clients/ast-grep-rule-precedence-followups.test.ts",
+	// #6500: runPipeline, the real LSPService and a real stdio scripted-server
+	// child; waits on a real handshake and a publish per file.
+	"tests/clients/cascade-answer-before-cascade-6500.test.ts",
 	// #1712/#4485: the cascade's live twin over a real classic TypeScript
 	// server (opt-in, PI_LENS_INTEGRATION=1); three cascades each wait on
 	// the wrapper's tsserver answers.
