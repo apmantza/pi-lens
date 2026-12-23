@@ -87,6 +87,18 @@ describe("local nightly verdict", () => {
 		expect(outcomeOf(row("go", "flaky"))).toBe("fail");
 	});
 
+	// Recurrence: #6475, a row with nothing to judge must not read as a pass, a
+	// defect or a row that never ran.
+	it("counts a no-diagnostics row as its own outcome", () => {
+		expect(outcomeOf(row("cmake", "no-diagnostics"))).toBe("no-diagnostics");
+		const run = pass([row("cmake", "no-diagnostics")]);
+		const tallied = tally({ layers: { lsp: ["cmake"] } }, [run]);
+		expect(exitCodeOf(tallied)).toBe(EXIT.ok);
+		const [counted] = tallied.rows;
+		expect(counted).toMatchObject({ passed: 0, failed: 0, notRun: 0, none: 1 });
+		expect(rateOf(counted)).toBe("0/1 passed, 1 no-diagnostics");
+	});
+
 	it("reports a red over a row that did not run", () => {
 		expect(verdict(pass([row("go", "fail"), row("rust", "skip")], 1))).toBe(
 			EXIT.red,

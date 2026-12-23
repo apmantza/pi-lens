@@ -29,6 +29,7 @@ type Fault =
 	| "repeatReplays"
 	| "createdStale"
 	| "secondSilent"
+	| "secondOther"
 	| "neverConfirm"
 	| "noFinding"
 	| "fixUnconfirmed"
@@ -119,6 +120,8 @@ function scriptedTool(
 				message = "Type 'string' is not assignable to type 'number'.";
 				renderOnly = true;
 			}
+			if (faults.has("secondOther") && nested("second-project"))
+				message = "another finding";
 			if (message) {
 				if (!renderOnly && !(faults.has("noRecord") && isMain))
 					widgetState.reconcileScanDiagnostics(
@@ -138,7 +141,13 @@ function scriptedTool(
 					content: [
 						{ text: `Primary LSP (typescript): 1 finding\n${message}` },
 					],
-					details: { primaryDiagnosticsCount: 1, totalDiagnostics: 1 },
+					details: {
+						primaryDiagnosticsCount: 1,
+						totalDiagnostics: 1,
+						primaryServerId: "typescript",
+						// 0-based, as the tool reports it.
+						diagnostics: [{ line: 2, message }],
+					},
 				};
 			}
 			if (faults.has("errorClean") && nested("clean-project")) {
@@ -336,6 +345,13 @@ describe("LSP phase grid phases (#5949)", () => {
 
 	// #5937 (review 5966 R3): a nested copy answered by the first project's
 	// client is not a second project; typescript and pyright both did that.
+	// Recurrence: #6475, the phase passed on any finding in the second project.
+	it("reds secondProject when the second project reports another finding", async () => {
+		const { state, text } = await runRow(["secondOther"]);
+		expect(state("secondProject")).toBe("✗");
+		expect(text).toContain("seeded finding never appeared");
+	});
+
 	it("reds secondProject when the second project is answered by the first project's client", async () => {
 		const { state, text } = await runRow(["secondShared"]);
 		expect(state("secondProject")).toBe("✗");
@@ -443,7 +459,9 @@ describe("LSP phase grid phases (#5949)", () => {
 	it("reds secondProject when the second project's finding never appears", async () => {
 		const { state, text } = await runRow(["secondSilent"]);
 		expect(state("secondProject")).toBe("✗");
-		expect(text).toContain("the second project's finding never appeared");
+		expect(text).toContain(
+			"the second project's seeded finding never appeared",
+		);
 	});
 
 	// #5943: a clean file that only ever answers unconfirmed.
@@ -485,7 +503,12 @@ describe("LSP phase grid phases (#5949)", () => {
 			install: false,
 			verbose: false,
 			deps: {
-				population: { eligible: [kotlin!], gated: [kotlin!], exempt: [] },
+				population: {
+					// The scripted tool answers with the TypeScript finding.
+					eligible: [{ ...kotlin!, finding: typescript.finding }],
+					gated: [{ ...kotlin!, finding: typescript.finding }],
+					exempt: [],
+				},
 				ensureTool: vi.fn(async () => "/mock/tool"),
 				getInstallAttempt: vi.fn(),
 				initLSPConfig: vi.fn(async () => undefined),
