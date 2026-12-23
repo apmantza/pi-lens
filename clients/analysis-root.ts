@@ -21,6 +21,7 @@ import { isPiLensInternalPath } from "./file-utils.js";
 import { PROJECT_CONFIG_LOCATIONS } from "./config-locations.js";
 import { getDirectoryMarkers } from "./workspace-topology.js";
 import {
+	type GitCheckout,
 	resolveGitCheckout,
 	resolveLinkedWorktreeOwner,
 	sameCheckoutOtherRoot,
@@ -146,20 +147,27 @@ export function resolveAnalysisRoot(
  * caller that asks one file against many roots. `false` proves
  * {@link classifyAnalysisRoot} answers neither for that root, so it can only
  * answer `adopted` or `none`; `true` proves nothing and the caller classifies.
- * The file's facts are read once; each root costs its real path and, when the
- * file is in a checkout, one `.git` walk. Nothing is kept between calls.
+ * Each root costs its real path and one `.git` walk. The file's own checkout is
+ * read at most once, and only for a root that is in a checkout, so a file in an
+ * outside project is not read while every root is outside git. Nothing is kept
+ * between calls.
  */
 export function analysisRootWriteCandidates(
 	filePath: string,
 ): (sessionRoot: string) => boolean {
 	const resolved = realpathOrResolve(filePath);
 	if (isVendorPath(resolved)) return () => false;
-	const owner = resolveGitCheckout(nodePath.dirname(resolved));
+	// `undefined` until a root shows a checkout; `null` is the answer for a file
+	// outside git, so it must not be read as "not yet resolved".
+	let owner: GitCheckout | null | undefined;
 	return (sessionRoot) => {
 		if (isUnderDir(resolved, realpathOrResolve(sessionRoot))) return true;
-		if (!owner) return false;
 		const checkout = resolveGitCheckout(sessionRoot);
-		return checkout !== null && sameCheckoutOtherRoot(checkout, owner);
+		if (checkout === null) return false;
+		if (owner === undefined) {
+			owner = resolveGitCheckout(nodePath.dirname(resolved));
+		}
+		return owner !== null && sameCheckoutOtherRoot(checkout, owner);
 	};
 }
 

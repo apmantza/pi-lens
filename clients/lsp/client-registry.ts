@@ -495,11 +495,13 @@ export class ClientRegistry {
 	 * (`session`, `linked-worktree`) from any root wins over `adopted`.
 	 *
 	 * #6505: a root that lexically holds the file is asked first, so an edit
-	 * inside a served root reads nothing for the other roots; when a session and
-	 * a linked-worktree root both claim the file, the holding root's answer is
-	 * returned. A file no root holds still visits every root, at the price of
-	 * {@link analysisRootWriteCandidates} once one root has answered `adopted`.
-	 * Nothing is cached: every answer is read from the disk on this call.
+	 * inside a served root reads nothing for the other roots. When two holding
+	 * roots disagree (a worktree nested under the main checkout's
+	 * `.claude/worktrees/`, with both registered), the first in sort order
+	 * answers, so `linked-worktree` stays possible. A file no root holds still
+	 * visits every root, at the price of {@link analysisRootWriteCandidates} once
+	 * one root has answered `adopted`. Nothing is cached: every answer is read
+	 * from the disk on this call.
 	 */
 	analysisRootModeForFile(filePath: string): string {
 		const roots = getSessionRootsForTelemetry(128);

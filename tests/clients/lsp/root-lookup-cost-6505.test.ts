@@ -14,13 +14,17 @@ import * as path from "node:path";
 import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const probe = vi.hoisted(() => ({ calls: 0 }));
+const probe = vi.hoisted(() => ({ calls: 0, reads: [] as string[] }));
 
 vi.mock("node:fs", async (importOriginal) => {
 	const real = await importOriginal<typeof import("node:fs")>();
-	const counted = <T extends (...args: never[]) => unknown>(fn: T): T =>
+	const counted = <T extends (...args: never[]) => unknown>(
+		fn: T,
+		onCall?: (args: never[]) => void,
+	): T =>
 		((...args: never[]) => {
 			probe.calls++;
+			onCall?.(args);
 			return fn(...args);
 		}) as T;
 	const realpathSync = Object.assign(counted(real.realpathSync), {
@@ -32,7 +36,9 @@ vi.mock("node:fs", async (importOriginal) => {
 		statSync: counted(real.statSync),
 		lstatSync: counted(real.lstatSync),
 		existsSync: counted(real.existsSync),
-		readFileSync: counted(real.readFileSync),
+		readFileSync: counted(real.readFileSync, (args) => {
+			probe.reads.push(String(args[0]));
+		}),
 		readdirSync: counted(real.readdirSync),
 		readlinkSync: counted(real.readlinkSync),
 	};
@@ -150,6 +156,29 @@ describe("the cost of one lookup", () => {
 		// A file no root holds still asks every root whether it is a writing
 		// one: its real path and one `.git` walk, not a full classification.
 		expect((many - one) / 63).toBeLessThan(15);
+	});
+
+	it("reads no outside project's .git file while no root is in a checkout", () => {
+		const roots = [
+			project(path.join(env.tmpDir, "a-root")),
+			project(path.join(env.tmpDir, "b-root")),
+		];
+		const foreign = project(path.join(env.tmpDir, "foreign"));
+		const gitFile = path.join(foreign, ".git");
+		fs.writeFileSync(gitFile, "gitdir: ../elsewhere\n");
+		const target = file(foreign);
+		resetSessionRootsForTests();
+		for (const root of roots) registerSessionRoot(root);
+		probe.reads = [];
+
+		const mode = registryFor().analysisRootModeForFile(target);
+
+		// The first root adopts the file, so the write gate runs for the second.
+		// Neither root is in a checkout, so the gate must not read the file's own
+		// `.git` pointer: a hostile one cost 134 ms per lookup (#6505 round 1, F3).
+		expect(mode).toBe("adopted");
+		const gitReads = probe.reads.filter((read) => read === gitFile).length;
+		expect(gitReads).toBe(0);
 	});
 });
 
