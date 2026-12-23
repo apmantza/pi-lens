@@ -452,6 +452,44 @@ async function startVerdict(
 	return unproven ? "unproven" : "broken";
 }
 
+/**
+ * One download per failed version: has the version this install is about to
+ * fetch already failed its start check inside the refresh retry cooldown?
+ */
+async function rejectedStartBlocks(tool: ToolDefinition): Promise<boolean> {
+	const id = lastInstallResolutionId.get(tool.id);
+	if (id === undefined) return false;
+	const refresh = await import("./managed-tool-refresh.js");
+	const until = await refresh.rejectedStartRetryAt(tool.id, id);
+	if (until === undefined) return false;
+	recordStartFailure(
+		tool,
+		`${tool.name} ${id} did not pass its start check; not downloading it again until ${new Date(until).toISOString()} or a new version`,
+	);
+	return true;
+}
+
+/** Why `runtime`, which the tool cannot start without, is missing, if it is. */
+async function missingRuntime(
+	tool: ToolDefinition,
+	runtime: string,
+	checkArgs?: string[],
+): Promise<string | undefined> {
+	const viaHome = runtimeHomeVerdict(runtime);
+	if (viaHome ?? (await isCommandAvailable(runtime, checkArgs))) return;
+	const reason =
+		viaHome === undefined
+			? `runtime ${runtime} not found on PATH`
+			: `runtime ${runtime} is not an executable file under ${ARCHIVE_RUNTIME_HOMES[runtime]?.env}`;
+	installFailureReasons.set(tool.id, reason);
+	recordDegradationOnce({
+		kind: "managed-tool-install",
+		subject: `${tool.id}:runtime`,
+		reason: `${tool.name} is not installed: ${reason}`,
+	});
+	return reason;
+}
+
 function recordStartFailure(tool: ToolDefinition, reason: string): void {
 	installFailureReasons.set(tool.id, reason);
 	recordDegradationOnce({
@@ -486,6 +524,11 @@ async function mayPublish(
 		tool,
 		`${verdict === "broken" ? "the downloaded file does not start" : "the downloaded file's start check did not finish"}; ${installed ? "the installed copy is unchanged" : "not installed"}`,
 	);
+	const id = lastInstallResolutionId.get(tool.id);
+	if (id !== undefined) {
+		const refresh = await import("./managed-tool-refresh.js");
+		await refresh.stampRejectedStart(tool.id, id);
+	}
 	return false;
 }
 
@@ -529,6 +572,12 @@ export async function installedFileStamp(
 			? `${tool.archive.launcher}${platform === "win32" ? ".bat" : ""}`
 			: resolveTreeMarker(tool.archive, platform);
 		file = path.join(TOOLS_DIR, tool.id, ...(inner ? inner.split("/") : []));
+		// A folder marker (clangd's `bin`): stamp the executable the spec names.
+		const exe = path.join(
+			file,
+			`${tool.binaryName ?? tool.id}${platform === "win32" ? ".exe" : ""}`,
+		);
+		if (existsSync(exe)) file = exe;
 	} else if (tool.github) {
 		file = ["jar", "phar"]
 			.map((ext) => path.join(GITHUB_BIN_DIR, `${tool.id}.${ext}`))
@@ -615,6 +664,8 @@ interface GitHubAssetSpec {
 	extraAssets?: (platform: string, arch: string) => string[];
 	/** Runtime wrapper for a platform asset that is a PHAR or runnable JAR. */
 	launcher?: "php" | "java";
+	/** Runtime the asset cannot start without; checked before any request. */
+	runtime?: string;
 	/**
 	 * A Windows zip whose executable imports DLLs shipped beside it (opengrep:
 	 * libstdc++-6, libgmp-10, libpcre2-8-0, libzstd-1 and their dependencies).
@@ -1591,6 +1642,7 @@ export const TOOLS: ToolDefinition[] = [
 				return undefined;
 			},
 			extraAssets: (platform) => (platform === "win32" ? ["ktlint"] : []),
+			runtime: "java",
 		},
 	},
 	{
@@ -1615,7 +1667,7 @@ export const TOOLS: ToolDefinition[] = [
 		// SpotBugs (bytecode bug-pattern analyzer for Java/Kotlin/Scala/Groovy)
 		// ships as a distribution archive — a lib/ of many JARs + bin/ launchers,
 		// NOT a runnable fat JAR — so it uses the archive strategy, not maven
-		// (refs #133). Requires a JRE (gated by the runner, not the install).
+		// (refs #133). Requires a JRE (`runtime`: no download without one).
 		id: "spotbugs",
 		autoInstall: true,
 		name: "SpotBugs",
@@ -1628,6 +1680,7 @@ export const TOOLS: ToolDefinition[] = [
 			url: "https://github.com/spotbugs/spotbugs/releases/download/4.10.2/spotbugs-4.10.2.tgz",
 			kind: "tgz",
 			launcher: "bin/spotbugs",
+			runtime: "java",
 			sha256: {
 				"https://github.com/spotbugs/spotbugs/releases/download/4.10.2/spotbugs-4.10.2.tgz":
 					"63d7687c35fba12cbc8e55ec2a889a2bbf1b9be299dea91f2b0d351dc285308a",
@@ -3084,7 +3137,7 @@ export async function verifyNpmPackageEntry(
 	const packageDir = path.join(nodeModulesDir, ...bareName.split("/"));
 	const shimName = path
 		.basename(binPath)
-		.replace(/\.(cmd|exe|ps1|bat)$/i, "")
+		.replace(WINDOWS_LAUNCHER_SUFFIX, "")
 		.toLowerCase();
 
 	const fail = (reason: string): false => {
@@ -3220,12 +3273,12 @@ export async function verifyToolBinary(
 	// lifetimeCoupled tree-kill prevents orphans; result.signal gives a typed
 	// kill-reason for transient classification.
 	const isWindows = installerPlatform() === "win32";
-	const hasKnownWindowsExt = /\.(cmd|exe|ps1)$/i.test(binPath);
+	const hasKnownWindowsExt = hasExecutableExtension(binPath);
 
 	// On Windows, resolve the best executable path:
 	// - extensionless → prefer .cmd (cmd.exe-safe)
 	// - .ps1 → prefer .cmd sibling to avoid PowerShell execution-policy hangs
-	// - .cmd / .exe → use as-is
+	// - .cmd / .bat / .exe → use as-is
 	let execPath = isWindows && !hasKnownWindowsExt ? `${binPath}.cmd` : binPath;
 
 	if (isWindows && /\.ps1$/i.test(execPath)) {
@@ -3940,8 +3993,11 @@ export async function findManagedToolBinary(
 	return findGitHubToolPath(tool.binaryName || tool.id);
 }
 
+/** Every suffix pi-lens gives a launcher it writes or runs on Windows. */
+const WINDOWS_LAUNCHER_SUFFIX = /\.(exe|bat|cmd|ps1)$/i;
+
 function hasExecutableExtension(name: string): boolean {
-	return /\.(exe|bat|cmd|ps1)$/i.test(name);
+	return WINDOWS_LAUNCHER_SUFFIX.test(name);
 }
 
 function getGitHubInstalledBinaryName(
@@ -4520,6 +4576,19 @@ async function installGitHubTool(
 		return undefined;
 	}
 
+	const assetName = asset.name;
+	const launcherRuntime = launcherForGitHubAsset(spec, assetName);
+	if (
+		launcherRuntime &&
+		(await missingRuntime(tool, launcherRuntime, ["--version"])) !== undefined
+	) {
+		logSessionStart(
+			`github-install ${tool.id}: ${launcherRuntime} not found — asset requires a runtime launcher`,
+		);
+		return undefined;
+	}
+	if (await rejectedStartBlocks(tool)) return undefined;
+
 	logSessionStart(`github-install ${tool.id}: downloading ${asset.name}`);
 	debugLog(
 		`[github] downloading ${asset.name} from ${asset.browser_download_url}`,
@@ -4565,18 +4634,6 @@ async function installGitHubTool(
 		});
 		logSessionStart(
 			`github-install ${tool.id}: streamed download failed: ${(err as Error).message}`,
-		);
-		return undefined;
-	}
-
-	const assetName = asset.name;
-	const launcherRuntime = launcherForGitHubAsset(spec, assetName);
-	if (
-		launcherRuntime &&
-		!(await isCommandAvailable(launcherRuntime, ["--version"]))
-	) {
-		logSessionStart(
-			`github-install ${tool.id}: ${launcherRuntime} not found — asset requires a runtime launcher`,
 		);
 		return undefined;
 	}
@@ -5348,10 +5405,15 @@ async function refreshGitHubManagedTool(
 			// attempt a 304 and skip the download this one never completed.
 			resolutionId: known.resolutionId,
 			version: known.version,
+			// A publish that stopped half way already moved the recorded file.
+			replaced: fileMatches && !(await matchesRecordedFile(tool.id, known)),
 			reason: `install from release ${tag} failed: ${installFailureReasons.get(tool.id) ?? "see log"}`,
 		};
 	}
 	await updateProbeCache(tool.id, installed);
+	// An unproven publish drops the resolution id: record no version for it.
+	if (!lastInstallResolutionId.has(tool.id))
+		return { ok: true, unchanged: false };
 	return {
 		ok: true,
 		unchanged: false,
@@ -5480,10 +5542,8 @@ async function refreshPinnedManagedTool(
 			reason: "no coordinate for this platform",
 		};
 	}
-	if (
-		known.resolutionId === coordinate &&
-		(await matchesRecordedFile(tool.id, known))
-	) {
+	const fileMatches = await matchesRecordedFile(tool.id, known);
+	if (known.resolutionId === coordinate && fileMatches) {
 		return {
 			ok: true,
 			unchanged: true,
@@ -5501,10 +5561,13 @@ async function refreshPinnedManagedTool(
 			unchanged: true,
 			resolutionId: known.resolutionId,
 			version: known.version,
+			replaced: fileMatches && !(await matchesRecordedFile(tool.id, known)),
 			reason: `reinstall from ${coordinate} failed: ${installFailureReasons.get(tool.id) ?? "see log"}`,
 		};
 	}
 	await updateProbeCache(tool.id, installed);
+	if (!lastInstallResolutionId.has(tool.id))
+		return { ok: true, unchanged: false };
 	return {
 		ok: true,
 		// A first-ever stamp is an adoption, not a version move: the coordinate did
@@ -5580,6 +5643,7 @@ async function installMavenTool(
 	}.jar`;
 	const url = `${base}/${groupPath}/${spec.artifactId}/${spec.version}/${jarFile}`;
 	lastInstallResolutionId.set(tool.id, mavenCoordinate(spec));
+	if (await rejectedStartBlocks(tool)) return undefined;
 
 	logSessionStart(`maven-install ${tool.id}: downloading ${url}`);
 	await fs.mkdir(GITHUB_BIN_DIR, { recursive: true });
@@ -5852,6 +5916,7 @@ async function installArchiveTool(
 	}
 
 	lastInstallResolutionId.set(tool.id, url);
+	if (await rejectedStartBlocks(tool)) return undefined;
 
 	logSessionStart(`archive-install ${tool.id}: downloading ${url}`);
 	await fs.mkdir(TOOLS_DIR, { recursive: true });
@@ -7123,6 +7188,17 @@ export async function installTool(
 		`auto-install ${tool.id}: start strategy=${tool.installStrategy} package=${tool.packageName ?? "n/a"}`,
 	);
 
+	// #3400: a tool that needs a runtime (java) is `unavailable` without it,
+	// decided before any request. A set home env var (JAVA_HOME) decides alone;
+	// otherwise a PATH walk.
+	const runtime = tool.archive?.runtime ?? tool.github?.runtime;
+	const missing = runtime ? await missingRuntime(tool, runtime) : undefined;
+	if (missing !== undefined) {
+		noteInstallAttempt(tool.id, "unavailable", missing);
+		logSessionStart(`auto-install ${tool.id}: ${missing}`);
+		return false;
+	}
+
 	try {
 		switch (tool.installStrategy) {
 			case "npm": {
@@ -7213,20 +7289,6 @@ export async function installTool(
 				if (!tool.archive) return false;
 				if (!resolveArchiveUrl(tool.archive)) {
 					const reason = `unsupported platform=${process.platform} arch=${process.arch}`;
-					noteInstallAttempt(tool.id, "unavailable", reason);
-					logSessionStart(`auto-install ${tool.id}: ${reason}`);
-					return false;
-				}
-				// #3400: a launcher that needs a runtime (java) is `unavailable`
-				// without it, decided BEFORE the download, no spawn. A set home env
-				// var (JAVA_HOME) decides alone; otherwise a PATH walk.
-				const runtime = tool.archive.runtime;
-				const viaHome = runtime ? runtimeHomeVerdict(runtime) : undefined;
-				if (runtime && !(viaHome ?? (await isCommandAvailable(runtime)))) {
-					const reason =
-						viaHome === undefined
-							? `runtime ${runtime} not found on PATH`
-							: `runtime ${runtime} is not an executable file under ${ARCHIVE_RUNTIME_HOMES[runtime]?.env}`;
 					noteInstallAttempt(tool.id, "unavailable", reason);
 					logSessionStart(`auto-install ${tool.id}: ${reason}`);
 					return false;

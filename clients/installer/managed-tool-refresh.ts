@@ -182,6 +182,11 @@ export interface ManagedToolRefreshEntry {
 	file?: string;
 	/** The run failed; `retryIntervalMs` applies instead of `intervalMs`. */
 	failed?: boolean;
+	/**
+	 * The last version whose download failed its start check, and when. It is
+	 * not downloaded again for `retryIntervalMs`.
+	 */
+	rejected?: { id: string; at: number };
 }
 
 export interface ManagedToolRefreshState {
@@ -216,6 +221,9 @@ function parseEntry(value: unknown): ManagedToolRefreshEntry | undefined {
 	const candidate = value as Record<string, unknown>;
 	if (typeof candidate.checkedAt !== "number") return undefined;
 	if (!Number.isFinite(candidate.checkedAt)) return undefined;
+	const rejected = candidate.rejected as
+		| { id?: unknown; at?: unknown }
+		| undefined;
 	return {
 		checkedAt: candidate.checkedAt,
 		...(typeof candidate.version === "string" && {
@@ -227,6 +235,10 @@ function parseEntry(value: unknown): ManagedToolRefreshEntry | undefined {
 		...(typeof candidate.etag === "string" && { etag: candidate.etag }),
 		...(typeof candidate.file === "string" && { file: candidate.file }),
 		...(candidate.failed === true && { failed: true }),
+		...(typeof rejected?.id === "string" &&
+			typeof rejected.at === "number" && {
+				rejected: { id: rejected.id, at: rejected.at },
+			}),
 	};
 }
 
@@ -286,7 +298,7 @@ export async function readManagedToolRefreshState(): Promise<ManagedToolRefreshS
 async function writeRefreshStamp(
 	toolId: string,
 	entry: ManagedToolRefreshEntry,
-	options: { retainNewerSuccess?: boolean } = {},
+	options: { retainNewerSuccess?: boolean; onlyRejected?: boolean } = {},
 ): Promise<void> {
 	try {
 		await fs.mkdir(getManagedToolsDir(), { recursive: true });
@@ -312,7 +324,13 @@ async function writeRefreshStamp(
 				) {
 					return disk;
 				}
-				disk.tools[toolId] = entry;
+				// A rejection outlives failed stamps; a success drops it.
+				if (entry.failed === true && current?.rejected !== undefined)
+					entry.rejected ??= current.rejected;
+				disk.tools[toolId] =
+					options.onlyRejected === true && current !== undefined
+						? { ...current, rejected: entry.rejected }
+						: entry;
 				return disk;
 			},
 			serialize: (disk) => JSON.stringify(disk, null, 2),
@@ -329,7 +347,7 @@ async function writeRefreshStamp(
 		});
 		if (outcome.kind === "written") {
 			const committed = outcome.value;
-			if (committed.tools[toolId] !== entry) {
+			if (!options.onlyRejected && committed.tools[toolId] !== entry) {
 				// The merge kept another writer's newer success: one bounded record, and
 				// the caller's failure record still stands (only the stamp is kept).
 				logSessionStart(
@@ -362,6 +380,33 @@ async function writeRefreshStamp(
 			`managed-tool-refresh ${toolId}: stamp write failed (${(err as Error).message})`,
 		);
 	}
+}
+
+/** Record that `id` failed its start check, leaving the rest of the record. */
+export async function stampRejectedStart(
+	toolId: string,
+	id: string,
+	now: number = Date.now(),
+): Promise<void> {
+	await writeRefreshStamp(
+		toolId,
+		{ checkedAt: now, failed: true, rejected: { id, at: now } },
+		{ onlyRejected: true },
+	);
+}
+
+/** When `id` may be downloaded again, or undefined when it may be now. */
+export async function rejectedStartRetryAt(
+	toolId: string,
+	id: string,
+	now: number = Date.now(),
+): Promise<number | undefined> {
+	const read = await readManagedToolRefreshState();
+	if (read.status === "unreadable") return undefined;
+	const rejected = read.state.tools[toolId]?.rejected;
+	if (rejected?.id !== id) return undefined;
+	const until = rejected.at + retryIntervalMs();
+	return now < until ? until : undefined;
 }
 
 /**
@@ -550,7 +595,8 @@ export type ManagedToolRefreshSkipReason =
 	| "session-budget"
 	| "no-candidates"
 	| "state-unreadable"
-	| "nothing-due";
+	| "nothing-due"
+	| "tools-dir-escape";
 
 export interface ManagedToolRefreshResult {
 	toolId: string;
@@ -992,7 +1038,8 @@ export function runManagedToolRefresh(
 	// budget (a GET and one validate, not a package manager), and never throws.
 	const run = executeManagedToolRefresh(now, noopTap)
 		.then(async (outcome) => {
-			if (options.rulePack !== false) await refreshOpengrepRulePack(now);
+			if (options.rulePack !== false && outcome.skipped !== "tools-dir-escape")
+				await refreshOpengrepRulePack(now);
 			return outcome;
 		})
 		.finally(() => {
@@ -1022,6 +1069,14 @@ async function executeManagedToolRefresh(
 ): Promise<ManagedToolRefreshOutcome> {
 	if (process.env.PI_LENS_DISABLE_TOOL_REFRESH === "1") {
 		return { skipped: "disabled", refreshed: [] };
+	}
+	// A record that cannot be written makes its tool due again every session,
+	// so a linked `tools` is refused before anything is downloaded.
+	try {
+		assertManagedToolsDirInsidePinnedHome("refresh");
+	} catch (error) {
+		logSessionStart("tool-refresh: nothing downloaded: " + String(error));
+		return { skipped: "tools-dir-escape", refreshed: [] };
 	}
 	// Reserve BEFORE any await. Reading the budget here and spending it after
 	// the two reads below is the F1 race; `reserveManagedToolRefreshSlot`

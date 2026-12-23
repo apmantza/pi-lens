@@ -83,12 +83,19 @@ const ENV_KEYS = [
 	"PI_LENS_DISABLE_TOOL_INSTALL",
 	"PI_LENS_TEST_PLATFORM",
 	"SystemRoot",
+	"JAVA_HOME",
 ];
 
 beforeEach(() => {
 	extractorCalls.length = 0;
 	for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
 	delete process.env.PI_LENS_DISABLE_TOOL_INSTALL;
+	// spotbugs is not downloaded without its runtime (#6509): a fake JDK.
+	const jdk = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-jdk-"));
+	roots.push(jdk);
+	fs.mkdirSync(path.join(jdk, "bin"));
+	fs.writeFileSync(path.join(jdk, "bin", "java"), "x", { mode: 0o755 });
+	process.env.JAVA_HOME = jdk;
 	process.env.PI_LENS_TEST_PLATFORM = "win32";
 	process.env.SystemRoot = "Z:/Sentinel Root/";
 	const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-system32-arc-"));

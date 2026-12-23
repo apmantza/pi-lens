@@ -235,5 +235,10 @@ describe("pip tools get their own venv (#6504)", () => {
 			ok: false,
 			reason: expect.stringContaining("cannot be named"),
 		});
+		// The claim on the old launcher is dropped, in memory and on disk.
+		await installer.flushProbeCache();
+		expect(
+			fs.readFileSync(path.join(home, "probe-cache.json"), "utf-8"),
+		).not.toContain(JSON.stringify(launcher(shared, JEDI)));
 	});
 });
