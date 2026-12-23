@@ -77,7 +77,6 @@ export interface LspFixture {
 		/** Why a confirmed-clean answer is asked again (#6475). */
 		retriesConfirmedClean?: string;
 	};
-	expectDiagnosticCode?: string;
 	/** The one fixture the nightly `lens_diagnostics mode=full` row drives
 	 *  (#2780). */
 	lensFull?: boolean;
@@ -98,14 +97,18 @@ export interface LspFixture {
 	venvInstall?: VenvInstallWitness;
 	lombokJar?: boolean;
 	expectNoMessageMatch?: string;
-	/** A diagnostic message that MUST arrive. The lane's default verdict passes
-	 * on zero diagnostics, which is backwards for a fixture whose purpose is to
-	 * prove a defect is seen; setting this makes zero diagnostics a FAILURE. */
-	expectMessageMatch?: string;
+	expectCleanConfirmation?: string;
+	/** The finding the fixture seeds, read by every layer (#6475). */
+	finding?: import("./lib/lsp-production-budgets.mjs").SeededFinding;
+	/** The handshake layer passes only on `finding`; otherwise on a handshake. */
+	handshakeJudgesFinding?: boolean;
+	/** The server reports no diagnostics, with the evidence. Its rows say so. */
+	noDiagnostics?: string;
 	disableServers?: string[];
 	expectServerId?: string;
-	expectSourceMatch?: string;
 	/** Optional custom-server config written into the copied fixture workspace. */
+	/** The install whose path replaces `customServer.command`. */
+	customServerTool?: string;
 	customServer?: {
 		id: string;
 		name: string;
@@ -245,26 +248,17 @@ export interface SmokeDiagnostic {
 	source?: string;
 	severity?: number;
 }
-/**
- * Diagnostics whose `message` matches `pattern` (case-insensitive). Exported so
- * an `expectMessageMatch` fixture's pass/fail decision is testable without a
- * live language server.
- */
-export function matchDiagnosticMessages(
-	pattern: string,
-	diags: readonly SmokeDiagnostic[] | undefined,
-): SmokeDiagnostic[];
 /** Classify one real lsp_diagnostics primary-finding gate result. */
 export function classifyLspGateResult(
 	result: unknown,
-	fixture: Pick<LspFixture, "serverHint">,
+	fixture: Pick<LspFixture, "serverHint" | "finding">,
 	unavailable?: boolean,
 ): { state: "pass" | "skip" | "fail"; detail: string; diags: number };
 /** Classify the official Docker BuildKit-rule witness (#3939). */
 export function classifyOfficialDockerGateResult(
 	result: unknown,
+	fixture: Pick<LspFixture, "finding">,
 	buildxAvailable: boolean,
-	expectedCode?: string,
 ): { state: "pass" | "skip" | "fail"; detail: string; diags: number };
 /** How a fixture's server reports an import the witness creates (#4346). */
 export interface CreatedModuleWitness {
@@ -396,7 +390,7 @@ export function lensFullPopulation(fixtures?: LspFixture[]): LspFixture[];
 /** Classify one real `lens_diagnostics mode=full` LSP-primary-finding result. */
 export function classifyLensFullResult(
 	result: unknown,
-	fixture: Pick<LspFixture, "serverHint">,
+	fixture: Pick<LspFixture, "serverHint" | "finding">,
 ): { state: "pass" | "fail"; detail: string; diags: number };
 /** #6163: fixtures the production-budget layer drives (kit or auxiliary). */
 export function productionBudgetPopulation(
@@ -429,7 +423,13 @@ export function runLensFull(options?: {
 export interface SmokeRow {
 	lang?: string;
 	runner?: string;
-	state: "pass" | "fail" | "skip" | "known-defect" | "setup-failed";
+	state:
+		| "pass"
+		| "fail"
+		| "skip"
+		| "known-defect"
+		| "setup-failed"
+		| "no-diagnostics";
 	/** The harness asked for this row and nothing produced it (#6498). */
 	noRow?: boolean;
 	detail?: string;
@@ -598,6 +598,11 @@ export function runFixtureSetup(
 	cwd: string,
 	verbose: boolean,
 ): { ok: boolean; detail?: string };
+/** Run a fixture's setup and throw its failure detail. */
+export function requireFixtureSetup(
+	setup: NonNullable<LspFixture["setup"]>,
+	cwd: string,
+): void;
 /** Copy the cached lombok.jar into a fixture workspace, downloading it once. */
 export function ensureSmokeLombokJar(
 	workspace: string,
@@ -673,7 +678,7 @@ export function runBudgetIssues(
 	options?: {
 		baseline?: Record<
 			string,
-			{ verdict: string; issue: string; intermittent?: boolean }
+			{ verdict: string | string[]; issue: string; intermittent?: boolean }
 		>;
 		fetchState?: (issueNumber: number) => Promise<string>;
 	},

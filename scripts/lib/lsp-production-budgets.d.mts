@@ -17,28 +17,47 @@ export interface BudgetRowVerdict {
 	detail: string;
 }
 
-export interface SeededDiagnosticExpectation {
-	expectedMessage?: string;
-	expectMessageMatch?: string;
-	expectServerId?: string;
-	expectDiagnosticCode?: string;
+export interface SeededFinding {
+	server: string;
+	line: number;
+	message?: string;
+	code?: string;
 }
 
+export interface SeededDiagnosticExpectation {
+	finding?: SeededFinding;
+}
+
+type SeededDiagnostic = {
+	message?: string;
+	serverId?: string;
+	code?: string | number;
+	rule?: string;
+	line?: number;
+	range?: { start?: { line?: number } };
+};
+
 export function seededDiagnosticFound(
-	diags:
-		| ReadonlyArray<{
-				message?: string;
-				source?: string;
-				serverId?: string;
-				code?: string | number;
-				rule?: string;
-		  }>
-		| undefined,
+	diags: ReadonlyArray<SeededDiagnostic> | undefined,
 	fx?: SeededDiagnosticExpectation,
+	options?: { lineShift?: number },
 ): boolean;
 
+export function sweepTextHasFinding(
+	text: string | undefined,
+	fx?: SeededDiagnosticExpectation,
+	options?: { lineShift?: number },
+): boolean;
+
+export function describeFindings(
+	diags: ReadonlyArray<SeededDiagnostic> | undefined,
+): string;
+
 export interface BudgetKnownRedEntry {
-	verdict: string;
+	/** The verdicts this row admits; an array is one fact with two readings. */
+	verdict: string | string[];
+	/** `landing-unconfirmed` is admitted only for a landing with no findings. */
+	emptyLanding?: boolean;
 	issue: string;
 	intermittent?: boolean;
 }
@@ -67,7 +86,8 @@ export function classifyLandingUnconfirmed(obs: {
 	elapsedMs: number;
 	ceilingMs: number;
 	attempts: number;
-}): BudgetRowVerdict;
+	diags?: unknown[];
+}): BudgetRowVerdict & { landingDiags?: number };
 
 export function classifyServerCeiling(obs: {
 	cell: string;

@@ -74,6 +74,7 @@ import {
 import {
 	adoptFixtureProjectTrust,
 	bootstrapFixtureWorkspace,
+	FIXTURE_COPY,
 	launchVariantMismatch,
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
@@ -121,10 +122,12 @@ import {
 	classifyServerCeiling,
 	classifyTurnEndCell,
 	classifyWarmClean,
+	describeFindings,
 	describeLeftover,
 	LSP_BUDGET_KNOWN_RED,
 	productionBudgetMs,
 	seededDiagnosticFound,
+	sweepTextHasFinding,
 	VERDICTS_NAMING_LEFTOVER,
 } from "./lib/lsp-production-budgets.mjs";
 import {
@@ -183,19 +186,21 @@ function pathIdentity(p) {
 	}
 }
 
+/** How a fixture's seeded finding reads in a row. */
+const findingName = (finding) =>
+	finding
+		? `${finding.server} line ${finding.line}: ${finding.code ?? finding.message}`
+		: "none declared";
+
 /**
- * Diagnostics whose `message` matches `pattern` (case-insensitive).
- *
- * Exported so the decision an `expectMessageMatch` fixture rests on is
- * testable without a live language server: an empty list must yield zero
- * matches, which the LSP lane turns into a FAIL. The lane's default verdict
- * passes on zero diagnostics, so a fixture that exists to prove a diagnostic
- * fires needs this binding instead.
+ * An `lsp_diagnostics` answer's rows carry no server id; in primary scope they
+ * are the primary's, which the answer names.
  */
-export function matchDiagnosticMessages(pattern, diags) {
-	const re = new RegExp(pattern, "i");
-	return (diags ?? []).filter((d) => re.test(d?.message ?? ""));
-}
+const answerDiagnostics = (details) =>
+	(details?.diagnostics ?? []).map((d) => ({
+		...d,
+		serverId: details.primaryServerId,
+	}));
 
 /**
  * Partition the LSP fixtures into the clean-gate population (#3217).
@@ -253,10 +258,11 @@ export function classifyLspGateResult(result, fx, unavailable = false) {
 		details.totalDiagnostics ?? details.diagnostics?.length ?? 0,
 	);
 	const primary = Number(details.primaryDiagnosticsCount ?? 0);
-	if (primary > 0) {
+	const found = answerDiagnostics(details);
+	if (primary > 0 && seededDiagnosticFound(found, fx)) {
 		return {
 			state: "pass",
-			detail: `lsp_diagnostics returned ${primary} primary finding${primary === 1 ? "" : "s"}`,
+			detail: `lsp_diagnostics returned the seeded finding (${findingName(fx.finding)}) among ${primary} primary finding${primary === 1 ? "" : "s"}`,
 			diags,
 		};
 	}
@@ -269,7 +275,7 @@ export function classifyLspGateResult(result, fx, unavailable = false) {
 	];
 	return {
 		state: "fail",
-		detail: `lsp_diagnostics returned ${diags} diagnostic(s) but 0 primary findings (auxiliary=${details.auxiliaryDiagnosticsCount ?? 0}) | answer: ${why.join(", ")}`,
+		detail: `lsp_diagnostics returned ${diags} diagnostic(s), ${primary} primary findings (auxiliary=${details.auxiliaryDiagnosticsCount ?? 0}), none the seeded one (${findingName(fx.finding)}); got: ${describeFindings(found) || "nothing"} | answer: ${why.join(", ")}`,
 		diags,
 	};
 }
@@ -279,11 +285,7 @@ export function classifyLspGateResult(result, fx, unavailable = false) {
  * An empty result is only an honest skip when the runner cannot provide the
  * BuildKit check command; otherwise it is a regression in the rule witness.
  */
-export function classifyOfficialDockerGateResult(
-	result,
-	buildxAvailable,
-	expectedCode = "JSONArgsRecommended",
-) {
+export function classifyOfficialDockerGateResult(result, fx, buildxAvailable) {
 	const diagnostics = result?.details?.diagnostics ?? [];
 	if (result?.details?.unavailable) {
 		return {
@@ -292,10 +294,10 @@ export function classifyOfficialDockerGateResult(
 			diags: diagnostics.length,
 		};
 	}
-	if (diagnostics.some((diagnostic) => diagnostic?.code === expectedCode)) {
+	if (seededDiagnosticFound(answerDiagnostics(result?.details), fx)) {
 		return {
 			state: "pass",
-			detail: `official Docker server returned ${expectedCode}`,
+			detail: `official Docker server returned the seeded finding (${findingName(fx.finding)})`,
 			diags: diagnostics.length,
 		};
 	}
@@ -308,7 +310,7 @@ export function classifyOfficialDockerGateResult(
 	}
 	return {
 		state: "fail",
-		detail: `official Docker server did not return ${expectedCode}`,
+		detail: `official Docker server did not return the seeded finding (${findingName(fx.finding)})`,
 		diags: diagnostics.length,
 	};
 }
@@ -359,12 +361,8 @@ export function classifyLensFullResult(result, fx) {
 	const projectFindings =
 		Number(details.totalBlocking ?? 0) + Number(details.totalErrors ?? 0);
 	const renderedText = result.content?.[0]?.text ?? "";
-	const renderedMessage = fx.expectedMessage;
-	const renderedMessageMissing =
-		typeof renderedMessage === "string" &&
-		renderedMessage.length > 0 &&
-		!renderedText.includes(renderedMessage);
-	if (primary > 0 && projectFindings > 0 && !renderedMessageMissing) {
+	const seededMissing = !sweepTextHasFinding(renderedText, fx);
+	if (primary > 0 && projectFindings > 0 && !seededMissing) {
 		return {
 			state: "pass",
 			detail: `lens_diagnostics mode=full returned ${primary} primary finding${primary === 1 ? "" : "s"}`,
@@ -373,7 +371,7 @@ export function classifyLensFullResult(result, fx) {
 	}
 	return {
 		state: "fail",
-		detail: `lens_diagnostics mode=full returned ${projectFindings} finding(s) but ${primary} primary LSP findings (auxiliary=${auxiliary}, lspFilesUnconfirmed=${details.lspFilesUnconfirmed ?? 0}, auxPartial=${details.lspFilesPartiallyCovered ?? 0}${renderedMessageMissing ? `, rendered text missing expected message "${renderedMessage}"` : ""})`,
+		detail: `lens_diagnostics mode=full returned ${projectFindings} finding(s) but ${primary} primary LSP findings (auxiliary=${auxiliary}, lspFilesUnconfirmed=${details.lspFilesUnconfirmed ?? 0}, auxPartial=${details.lspFilesPartiallyCovered ?? 0}${seededMissing ? `, rendered text missing the seeded finding (${findingName(fx.finding)})` : ""})`,
 		diags: primary + auxiliary,
 	};
 }
@@ -768,6 +766,11 @@ export function isFakeLspFixture(fx) {
 const LSP_FIXTURES = [
 	{
 		lang: "typescript",
+		finding: {
+			server: "typescript",
+			line: 3,
+			message: "Type 'string' is not assignable to type 'number'.",
+		},
 		// #5949: the first full row of the phase grid, on the classic server
 		// (typescript-language-server over the managed TypeScript 5.9.3).
 		phases: {
@@ -791,7 +794,6 @@ const LSP_FIXTURES = [
 		disableServers: ["deno", "vue"],
 		expectServerId: "typescript",
 		lspGateMarker: '"not a number"',
-		expectedMessage: "Type 'string' is not assignable to type 'number'.",
 		// The single fixture the nightly `lens_diagnostics mode=full` row drives
 		// (#2780). Cheap (typescript-language-server, no toolchain setup) and
 		// seeded with a type error only the real LSP can see, so a zero primary
@@ -801,6 +803,11 @@ const LSP_FIXTURES = [
 	{
 		// #2777: the nested package marker must become the LSP root for this file.
 		lang: "typescript-nested-root-markers",
+		finding: {
+			server: "typescript-nested-root",
+			line: 1,
+			message: "Type 'string' is not assignable to type 'number'.",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -822,6 +829,10 @@ const LSP_FIXTURES = [
 		expectedCwd: "packages/app",
 		expectedReason: "marker:package.json",
 		expectedTool: "typescript-nested-root",
+		// The built-in servers come first for `.ts` and would answer for it.
+		disableServers: ["typescript", "deno"],
+		// The install is not on PATH, so bootstrap writes its path (#6475).
+		customServerTool: "typescript-language-server",
 		customServer: {
 			id: "typescript-nested-root",
 			name: "typescript-language-server (nested rootMarkers)",
@@ -833,6 +844,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "python",
+		finding: {
+			server: "python",
+			line: 14,
+			message: 'is not assignable to declared type "int"',
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -905,6 +921,11 @@ const LSP_FIXTURES = [
 	// POSIX `.bin` shim absolutely; a Windows row would need its `.cmd` shim.
 	{
 		lang: "python-explicit-command",
+		finding: {
+			server: "python",
+			line: 14,
+			message: 'is not assignable to declared type "int"',
+		},
 		// Give the measured nested copy its own root so confirmedClean starts a
 		// fresh Python client instead of reusing the warmed session client.
 		confirmedCleanProjectBoundary: true,
@@ -995,6 +1016,11 @@ const LSP_FIXTURES = [
 	// diagnostic alone can't tell them apart).
 	{
 		lang: "typescript7",
+		finding: {
+			server: "typescript",
+			line: 4,
+			message: "Type 'string' is not assignable to type 'number'.",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1032,10 +1058,16 @@ const LSP_FIXTURES = [
 	// own `effect-tsgo tsc --lsp --stdio`. Both packages are pinned (the issue's
 	// measured pair) and installed into the COPIED workspace, as the typescript7
 	// row does. `expectLaunchVariant` fails the row if selection fell back to the
-	// native or classic launch; `expectMessageMatch` fails it on a handshake that
-	// publishes nothing, so a real `effect-tsgo` must publish the seeded error.
+	// native or classic launch; `handshakeJudgesFinding` fails it on a handshake
+	// that publishes nothing, so a real `effect-tsgo` must publish the finding.
 	{
 		lang: "effect-tsgo",
+		finding: {
+			server: "typescript",
+			line: 4,
+			message: "Type 'string' is not assignable to type 'number'.",
+		},
+		handshakeJudgesFinding: true,
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1057,10 +1089,14 @@ const LSP_FIXTURES = [
 		setup:
 			"npm install typescript@7.0.2 @effect/tsgo@0.62.0 --no-save --no-audit --no-fund",
 		expectLaunchVariant: "effect-tsgo",
-		expectMessageMatch: "not assignable to type 'number'",
 	},
 	{
 		lang: "yaml",
+		finding: {
+			server: "yaml",
+			line: 5,
+			message: "Map keys must be unique",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1080,6 +1116,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "json",
+		finding: {
+			server: "json",
+			line: 4,
+			message: "Trailing comma",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1099,6 +1140,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "shell",
+		finding: {
+			server: "bash",
+			line: 6,
+			message: "Double quote to prevent globbing and word splitting.",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1118,6 +1164,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "shuck",
+		finding: {
+			server: "shuck",
+			line: 12,
+			message: "variable `undefined_var` is referenced before assignment",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1143,6 +1194,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "css",
+		finding: {
+			server: "css",
+			line: 3,
+			message: "property value expected",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1162,6 +1218,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "html",
+		finding: {
+			server: "html",
+			line: 9,
+			message: "Unknown property: 'colr'",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1182,6 +1243,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "dockerfile",
+		finding: {
+			server: "docker",
+			line: 6,
+			message: "COPY requires at least two arguments",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1205,6 +1271,11 @@ const LSP_FIXTURES = [
 		// #3939: BuildKit owns this official server's Dockerfile diagnostics. The
 		// binary is provisioned by the nightly workflow, not the installer registry.
 		lang: "dockerfile-official",
+		finding: {
+			server: "docker-official",
+			line: 2,
+			code: "JSONArgsRecommended",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: {
@@ -1233,10 +1304,14 @@ const LSP_FIXTURES = [
 		tools: [],
 		disableServers: ["docker"],
 		expectServerId: "docker-official",
-		expectDiagnosticCode: "JSONArgsRecommended",
 	},
 	{
 		lang: "toml",
+		finding: {
+			server: "toml",
+			line: 2,
+			message: 'expected "]"',
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1256,6 +1331,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "terraform",
+		finding: {
+			server: "terraform",
+			line: 3,
+			message: 'No declaration found for "var.does_not_exist_gate_seed"',
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1285,6 +1365,11 @@ const LSP_FIXTURES = [
 		// The fixture's bad.md carries a broken intra-repo link so a provisioned run
 		// also exercises marksman's cross-file check, not just the handshake.
 		lang: "markdown",
+		finding: {
+			server: "marksman",
+			line: 7,
+			message: "Link to non-existent document './does-not-exist.md'",
+		},
 		// marksman publishes only when its diagnostics change, so a tail edit
 		// has to move the seeded finding's line to draw an answer (#6175).
 		dirtyTailShiftsFinding: true,
@@ -1313,6 +1398,12 @@ const LSP_FIXTURES = [
 		// pi-lens can see a CUE defect at all — the bare-pass default let this
 		// fixture ship broken twice.
 		lang: "cue",
+		finding: {
+			server: "cue",
+			line: 1,
+			message: "expected '}', found 'EOF'",
+		},
+		handshakeJudgesFinding: true,
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1332,10 +1423,14 @@ const LSP_FIXTURES = [
 		serverHint: "CUE Language Server (cue lsp serve)",
 		tools: ["cue"],
 		lspGateMarker: "a: {",
-		expectMessageMatch: "expected '\\}'|found 'EOF'",
 	},
 	{
 		lang: "prisma",
+		finding: {
+			server: "prisma",
+			line: 16,
+			message: "This field declaration is invalid.",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1356,6 +1451,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "php",
+		finding: {
+			server: "php",
+			line: 6,
+			message: "Undefined variable '$naem'.", // spellchecker:disable-line
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1388,6 +1488,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "rust",
+		finding: {
+			server: "rust",
+			line: 3,
+			message: "&'static str",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1416,6 +1521,11 @@ const LSP_FIXTURES = [
 		// the `rust` row's own error (a type mismatch) is native analysis and
 		// arrives by pull, which is why it never saw the defect.
 		lang: "rust-borrow",
+		finding: {
+			server: "rust",
+			line: 7,
+			message: "borrow of moved value: `s`",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1441,6 +1551,11 @@ const LSP_FIXTURES = [
 		// (archive tree bundle), not a binary. Needs pwsh on the runner (present on
 		// the nightly ubuntu image); installs the bundle via the archive strategy.
 		lang: "powershell",
+		finding: {
+			server: "powershell",
+			line: 3,
+			message: "The variable 'unused' is assigned but never used.",
+		},
 		phases: {
 			appears: {
 				exempt:
@@ -1478,6 +1593,12 @@ const LSP_FIXTURES = [
 	// fixture stays durable so a provisioned CI run completes the matrix.
 	{
 		lang: "go",
+		finding: {
+			server: "go",
+			line: 8,
+			message:
+				'cannot use "not a number" (untyped string constant) as int value',
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1497,6 +1618,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "ruby",
+		finding: {
+			server: "ruby",
+			line: 6,
+			message: "unterminated string meets end of file",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1521,6 +1647,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "csharp",
+		finding: {
+			server: "csharp",
+			line: 7,
+			message: "Cannot implicitly convert type 'string' to 'int'",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1547,6 +1678,12 @@ const LSP_FIXTURES = [
 		// #6498: the fallback for csharp-ls. No managed install; the shared recipe
 		// (scripts/provision-lsp-servers.sh) provides it to the local nightly.
 		lang: "omnisharp",
+		finding: {
+			server: "omnisharp",
+			line: 10,
+			message: "Cannot implicitly convert type 'string' to 'int'",
+		},
+		handshakeJudgesFinding: true,
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1568,13 +1705,18 @@ const LSP_FIXTURES = [
 		optionalHostBinary: "OmniSharp",
 		disableServers: ["csharp"],
 		expectServerId: "omnisharp",
-		expectMessageMatch: "Cannot implicitly convert type 'string' to 'int'",
 	},
 	{
 		// #6498: provided by the shared recipe, like OmniSharp above. The server
 		// compiles to the phase that resolves names, so an unknown class is its
 		// finding and a type mismatch is not.
 		lang: "groovy",
+		finding: {
+			server: "groovy",
+			line: 2,
+			message: "unable to resolve class MissingTemplate",
+		},
+		handshakeJudgesFinding: true,
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1593,10 +1735,14 @@ const LSP_FIXTURES = [
 		serverHint: "groovy-language-server",
 		tools: [],
 		optionalHostBinary: "groovy-language-server",
-		expectMessageMatch: "unable to resolve class MissingTemplate",
 	},
 	{
 		lang: "fsharp",
+		finding: {
+			server: "fsharp",
+			line: 5,
+			message: "This expression was expected to have type",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: {
@@ -1638,6 +1784,11 @@ const LSP_FIXTURES = [
 	// unconfirmed for another reason and hides it.
 	{
 		lang: "fsharp-script",
+		finding: {
+			server: "fsharp",
+			line: 5,
+			message: "'Array.sum' does not support the type 'string'",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: {
@@ -1665,6 +1816,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "java",
+		finding: {
+			server: "java",
+			line: 4,
+			message: "Type mismatch: cannot convert from String to int",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1701,6 +1857,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "kotlin",
+		finding: {
+			server: "kotlin",
+			line: 8,
+			message: "Type mismatch: inferred type is String but Int was expected",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1735,6 +1896,11 @@ const LSP_FIXTURES = [
 		// availability limit elixir/rust record (#3311).
 		lspGateMarker: '"not a natural number"',
 		lang: "lean",
+		finding: {
+			server: "lean",
+			line: 4,
+			message: "Type mismatch",
+		},
 		phases: {
 			appears: {
 				exempt:
@@ -1757,6 +1923,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "swift",
+		finding: {
+			server: "swift",
+			line: 4,
+			message: "Cannot convert value of type 'String' to specified type 'Int'",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1776,6 +1947,12 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "dart",
+		finding: {
+			server: "dart",
+			line: 3,
+			message:
+				"A value of type 'String' can't be assigned to a variable of type 'int'.",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1798,6 +1975,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "lua",
+		finding: {
+			server: "lua",
+			line: 5,
+			message: "Undefined global `undefined_global_for_gate`.",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1817,6 +1999,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "lua-custom-provenance",
+		finding: {
+			server: "emmylua",
+			line: 1,
+			message: "diagnostic from pushed custom server",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: NOT_BUILT,
@@ -1846,6 +2033,12 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "cpp",
+		finding: {
+			server: "cpp",
+			line: 2,
+			message:
+				"Cannot initialize a variable of type 'int' with an lvalue of type",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1865,6 +2058,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "zig",
+		finding: {
+			server: "zig",
+			line: 3,
+			message: "unused local constant",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1884,6 +2082,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "haskell",
+		finding: {
+			server: "haskell",
+			line: 7,
+			message: "Couldn't match type",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1905,6 +2108,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "elixir",
+		finding: {
+			server: "elixir",
+			line: 4,
+			message: "undefined function undefined_function/0",
+		},
 		phases: {
 			appears: {
 				exempt:
@@ -1951,6 +2159,11 @@ const LSP_FIXTURES = [
 		},
 		lspGateMarker: "undefined_function()",
 		lang: "expert",
+		finding: {
+			server: "expert",
+			line: 4,
+			message: "undefined function undefined_function/0",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -1977,6 +2190,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "gleam",
+		finding: {
+			server: "gleam",
+			line: 4,
+			message: "Type mismatch",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: {
@@ -2010,6 +2228,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "typst",
+		finding: {
+			server: "tinymist",
+			line: 6,
+			message: "unknown variable: undefined_function",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -2038,6 +2261,12 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "ocaml",
+		finding: {
+			server: "ocaml",
+			line: 4,
+			message:
+				"This expression has type string but an expression was expected of type",
+		},
 		// ocamllsp reports "No config found" until the project is built. The
 		// seeded type error fails `dune build`, so the merlin config it writes
 		// is the proof that the build reached main.ml.
@@ -2067,6 +2296,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "clojure",
+		finding: {
+			server: "clojure",
+			line: 2,
+			message: "Found an opening ( with no matching )",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -2086,6 +2320,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "fish",
+		finding: {
+			server: "fish",
+			line: 1,
+			message: "extra closing token",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -2108,6 +2347,9 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "cmake",
+		// #6175 (2026-12-23): no row of this server can name a finding.
+		noDiagnostics:
+			"cmake-language-server 0.1.11 has no diagnostics: the word does not occur in its source and it sends no publishDiagnostics",
 		phases: {
 			appears: {
 				exempt: "cmake-language-server documents no diagnostics provider #5956",
@@ -2131,6 +2373,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "nix",
+		finding: {
+			server: "nix",
+			line: 2,
+			message: "undefined variable `undefinedVariableForGate`",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -2150,6 +2397,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "vue",
+		finding: {
+			server: "typescript",
+			line: 3,
+			message: "Type 'string' is not assignable to type 'number'.",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -2172,6 +2424,11 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "svelte",
+		finding: {
+			server: "svelte",
+			line: 2,
+			message: "Type 'string' is not assignable to type 'number'.",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -2198,6 +2455,11 @@ const LSP_FIXTURES = [
 	// in-workspace. Generic: add a server-def + profile and a fixture entry here.
 	{
 		lang: "opengrep",
+		finding: {
+			server: "opengrep",
+			line: 7,
+			message: "Avoid eval() on untrusted input",
+		},
 		kit: {
 			cleanText:
 				'// Fixture for the auxiliary-LSP harness layer: the sibling `.opengrep.yml` rule\n// flags an `eval(userInput)` (code injection) — a hermetic local rule, so the\n// scan needs no network `auto` ruleset. The harness drives this through the\n// with-auxiliary touchFile path and asserts the opengrep (source "Semgrep")\n// diagnostic comes back.\nfunction run(userInput) {\n\treturn userInput;\n}\n\nrun(1);\n',
@@ -2215,6 +2477,11 @@ const LSP_FIXTURES = [
 	// own rule (#239 Phase 1). Proves install→spawn→compile-rules→scan→publish.
 	{
 		lang: "ast-grep",
+		finding: {
+			server: "ast-grep",
+			line: 2,
+			message: "Avoid console.log in committed code",
+		},
 		kit: {
 			cleanText: "function run() {\n\treturn 1;\n}\n\nrun();\n",
 		},
@@ -2232,6 +2499,11 @@ const LSP_FIXTURES = [
 	// Proves install→spawn→scan→publish on the with-auxiliary path.
 	{
 		lang: "zizmor",
+		finding: {
+			server: "zizmor",
+			line: 17,
+			message: "code injection via template expansion",
+		},
 		kit: {
 			cleanText:
 				"name: ci\non:\n  issues:\n    types: [opened]\n\npermissions: {}\n\njobs:\n  echo-title:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Print the issue title\n        run: echo hello\n",
@@ -2251,6 +2523,11 @@ const LSP_FIXTURES = [
 	// auxiliaries). Proves install→spawn→scan→publish on the with-auxiliary path.
 	{
 		lang: "typos",
+		finding: {
+			server: "typos",
+			line: 3,
+			message: "`recieve` should be `receive`", // spellchecker:disable-line
+		},
 		kit: {
 			cleanText:
 				"# Release notes\n\nWe receive the payload and process it before the response is sent.\nThis sentence has a known typo so the spell checker has something to flag.\n",
@@ -2270,6 +2547,11 @@ const LSP_FIXTURES = [
 	// the `fallow.enabled` gate (the gate has its own tests and verify scenario).
 	{
 		lang: "fallow",
+		finding: {
+			server: "fallow",
+			line: 4,
+			message: "Export 'unusedExport' is unused",
+		},
 		kit: {
 			cleanText:
 				"export function used(): number {\n\treturn 1;\n}\n\nused();\n",
@@ -2289,6 +2571,11 @@ const LSP_FIXTURES = [
 	// sgconfig-gated team-rules path above.
 	{
 		lang: "ast-grep-baseline",
+		finding: {
+			server: "ast-grep",
+			line: 5,
+			message: ".sort()/.toSorted() without a compare function",
+		},
 		dir: "tests/fixtures/tool-smoke/ast-grep-baseline",
 		file: "bad.ts",
 		serverHint: "ast-grep (no-sgconfig baseline)",
@@ -2302,11 +2589,16 @@ const LSP_FIXTURES = [
 	// reached only when the default is unavailable/disabled, so the harness writes
 	// a `.pi-lens/lsp.json` disabling the default into the temp workspace (the real
 	// user-facing selection mechanism) → getClientForFile falls through to the
-	// alternate. The alternate must spawn + handshake + diagnose; `expectSourceMatch`
-	// fingerprints the diagnostic `source` to prove the alternate (not the default)
-	// produced it. Both auto-install via their `tools` ids under --install.
+	// alternate. The alternate must spawn + handshake + diagnose; `finding.server` proves
+	// the alternate (not the default) produced it. Both auto-install via their `tools` ids under --install.
 	{
 		lang: "deno",
+		finding: {
+			server: "deno",
+			line: 6,
+			message: "Type 'string' is not assignable to type 'number'.",
+		},
+		handshakeJudgesFinding: true,
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -2327,10 +2619,15 @@ const LSP_FIXTURES = [
 		tools: ["deno"],
 		disableServers: ["typescript"],
 		expectServerId: "deno",
-		expectSourceMatch: "deno",
 	},
 	{
 		lang: "jedi",
+		finding: {
+			server: "python-jedi",
+			line: 5,
+			message: "SyntaxError: expected ':'",
+		},
+		handshakeJudgesFinding: true,
 		phases: {
 			appears: RUN,
 			fixToClean: RUN,
@@ -2350,7 +2647,6 @@ const LSP_FIXTURES = [
 		tools: ["jedi-language-server"],
 		disableServers: ["python"],
 		expectServerId: "python-jedi",
-		expectSourceMatch: "compile|jedi",
 	},
 ];
 
@@ -3093,6 +3389,32 @@ function runFixtureSetup(setup, cwd, verbose) {
 	}
 }
 
+/** How long a server declared to report no diagnostics is watched (#6475). */
+const NO_DIAGNOSTICS_WINDOW_MS = 30_000;
+
+/**
+ * #6475: why a `noDiagnostics` declaration is not proven, or null. Silence
+ * counts only from a server that is still there and answers a request.
+ */
+async function silentServerFault(lsp, absFile, diags, wait) {
+	const got = (found) =>
+		`declared to report no diagnostics, got: ${describeFindings(found)}`;
+	if (diags.length > 0) return got(diags);
+	await wait(NO_DIAGNOSTICS_WINDOW_MS);
+	const active = await lsp.getWarmClientForFile(absFile);
+	if (!active) return "no live client after didOpen";
+	const late = active.client.getDiagnostics(absFile);
+	if (late.length > 0) return got(late);
+	const answer = await active.client.hover(absFile, 0, 2).catch(() => null);
+	return answer ? null : "the live client did not answer a hover";
+}
+
+/** `runFixtureSetup` for a caller with no row state: a failed build throws. */
+export function requireFixtureSetup(setup, cwd) {
+	const built = runFixtureSetup(setup, cwd, false);
+	if (!built.ok) throw new Error(built.detail);
+}
+
 async function ensureSmokeLombokJar(workspace, verbose) {
 	const cached = path.join(os.tmpdir(), "pi-lens-smoke-cache", "lombok.jar");
 	if (!fs.existsSync(cached) || fs.statSync(cached).size === 0) {
@@ -3560,6 +3882,8 @@ const ICON = {
 	skip: "⚠",
 	"known-defect": "≈",
 	"setup-failed": "✗",
+	// The server reports no diagnostics, so there is no finding to judge (#6475).
+	"no-diagnostics": "∅",
 };
 
 const pad = (s, n) => String(s).padEnd(n);
@@ -3639,11 +3963,12 @@ export function report(
 		skip: 0,
 		"known-defect": 0,
 		"setup-failed": 0,
+		"no-diagnostics": 0,
 	};
 	for (const r of rows) counts[r.state]++;
 	// The known-defect clause trails the line `tool-smoke-drift.mjs` parses, and
 	// appears only when a row has that state (#1712).
-	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}`;
+	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (the server reports none, not a pass)` : ""}`;
 	const skippedOnly =
 		counts.pass === 0 &&
 		counts.fail === 0 &&
@@ -4152,7 +4477,7 @@ function phaseAnswer(result) {
 /** A copy of the row's committed project nested in the session workspace. */
 function nestedFixtureCopy(fx, workspace, name, initRepo = gitExecFileSync) {
 	const root = path.join(workspace, name);
-	fs.cpSync(path.join(repoRoot, fx.dir), root, { recursive: true });
+	fs.cpSync(path.join(repoRoot, fx.dir), root, FIXTURE_COPY);
 	const liveConfig = path.join(workspace, ".pi-lens", "lsp.json");
 	if (fs.existsSync(liveConfig)) {
 		fs.mkdirSync(path.join(root, ".pi-lens"), { recursive: true });
@@ -4325,13 +4650,14 @@ const GRID_PHASE_RUNNERS = {
 		ctx.initRepo(project);
 		let found;
 		const appeared = await pollUntil(async () => {
-			found = phaseAnswer(await ctx.check(file));
-			return found.primary > 0;
+			const answer = await ctx.check(file);
+			found = phaseAnswer(answer);
+			return seededDiagnosticFound(answerDiagnostics(answer?.details), fx);
 		}, ctx.poll);
 		if (!appeared.ok)
 			return {
 				ok: false,
-				detail: `the second project's finding never appeared (${found?.summary}, ${appeared.polls} calls over ${appeared.elapsedMs} ms)`,
+				detail: `the second project's seeded finding never appeared (${found?.summary}, ${appeared.polls} calls over ${appeared.elapsedMs} ms)`,
 			};
 		const projectKey = pathIdentity(project);
 		const roots = ctx.clientRoots();
@@ -4747,11 +5073,11 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 					{ cwd: workspace },
 				);
 			const classify = (answer) =>
-				fx.expectDiagnosticCode
+				fx.serverId === "docker-official"
 					? classifyOfficialDockerGateResult(
 							answer,
+							fx,
 							deps?.hasDockerBuildx?.() ?? hasDockerBuildx(),
-							fx.expectDiagnosticCode,
 						)
 					: classifyLspGateResult(answer, fx);
 			const first = await diagnose();
@@ -5400,6 +5726,8 @@ export async function runLspCascade({
 				seq += 1;
 				const cascadeStart = Date.now();
 				const run = await computeCascadeForFile(absPrimary, workspace, {
+					// The bytes the edit sent, as the pipeline passes them (#6500).
+					fileContent: after,
 					turnSeq: seq,
 					writeSeq: seq,
 					projectRoot: workspace,
@@ -5973,7 +6301,21 @@ export async function runLspBudgets({
 	let warmReadiness;
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
+	// #6475: the auxiliary that owns the current fixture's finding is not
+	// installed, so no seeded cell can be judged.
+	let ownerMissing = null;
 	const pushCell = (fx, cell, verdict, diags = 0, timing, evidence = "") => {
+		if (ownerMissing && ["edit", "sweep", "turn-end"].includes(cell)) {
+			rows.push({
+				lang: fx.lang,
+				runner: `${fx.serverHint} [${cell}]`,
+				// The auxiliary cell carries an install failure's red.
+				state: "skip",
+				detail: `${cell}: unavailable — ${ownerMissing.detail}`,
+				diags,
+			});
+			return;
+		}
 		let judged = verdict;
 		let timed = "";
 		if (timing) {
@@ -6398,16 +6740,11 @@ export async function runLspBudgets({
 				source: "smoke-lsp-budgets",
 			};
 			const dirtyText = fs.readFileSync(absFile, "utf8");
-			const auxRe =
-				useAux && fx.auxiliarySourceMatch
-					? new RegExp(fx.auxiliarySourceMatch, "i")
-					: null;
-			const foundIn = (diags, auxOnly) => {
-				if (!diags?.length) return false;
-				if (auxOnly && auxRe)
-					return diags.some((d) => auxRe.test(d.source || ""));
-				return true;
-			};
+			// Lines the harness put above the seeded text in `text`.
+			const shiftOf = (text) =>
+				text?.endsWith(dirtyText) ? text.length - dirtyText.length : 0;
+			const seededIn = (diags, text = heldText) =>
+				seededDiagnosticFound(diags, fx, { lineShift: shiftOf(text) });
 			// Per-server total ceiling (run 49394921505): wall time since this
 			// fixture started, plus the settle sleeps counted nominally (a
 			// conservative overstatement when the real sleep already elapsed).
@@ -6433,13 +6770,23 @@ export async function runLspBudgets({
 						ceilingMs: serverCeilingMs,
 					}),
 				);
+			ownerMissing = fx.auxiliaryServerIds?.includes(fx.finding?.server)
+				? classifyBudgetUnavailability({
+						fx,
+						unavailableTools,
+						attemptSnapshots,
+						classifyDeps,
+						hasHostBinary,
+						fallbackSkipDetail: `auxiliary ${fx.finding.server} unavailable (tool not installed; pass --install)`,
+					})
+				: null;
 			// Warm-up (not judged): generous budgets until the seeded finding
 			// appears, so a cold spawn/rule-load cannot pose as a production red.
 			let warmDiags;
 			for (let attempt = 1; attempt <= AUX_TOUCH_ATTEMPTS; attempt++) {
 				const touched = await touch(absFile, warmUp(absFile, dirtyText));
 				warmDiags = touchAnsweredDiagnostics(touched, warmOptions, lsp);
-				if (warmDiags && foundIn(warmDiags, useAux)) break;
+				if (warmDiags && (fx.noDiagnostics || seededIn(warmDiags))) break;
 				if (attempt < AUX_TOUCH_ATTEMPTS)
 					await countedSleep(AUX_RETRY_SETTLE_MS);
 			}
@@ -6463,6 +6810,26 @@ export async function runLspBudgets({
 						: `no client ready under generous warm-up budgets`,
 					diags: 0,
 				});
+				continue;
+			}
+			// #6475: a server that reports no diagnostics has no seeded finding to
+			// time. A finding from it makes the declaration stale.
+			if (fx.noDiagnostics) {
+				const fault = await silentServerFault(lsp, absFile, warmDiags, doSleep);
+				for (const cell of [
+					...(fx.kit?.cleanText ? ["warm-clean"] : []),
+					"edit",
+					"sweep",
+					"turn-end",
+				]) {
+					rows.push({
+						lang: fx.lang,
+						runner: `${fx.serverHint} [${cell}]`,
+						state: fault ? "fail" : "no-diagnostics",
+						detail: `${cell}: ${fault ?? fx.noDiagnostics}`,
+						diags: warmDiags.length,
+					});
+				}
 				continue;
 			}
 			// #6475: the judged edit waits for every auxiliary the flags allow, so
@@ -6610,6 +6977,7 @@ export async function runLspBudgets({
 						elapsedMs: landingWallMs,
 						ceilingMs: landingCeilingMs,
 						attempts: landingAttempts,
+						diags: lastLanding.diags,
 					});
 					const { touched, diags } = lastLanding;
 					pushCell(
@@ -6664,16 +7032,13 @@ export async function runLspBudgets({
 				const { timing, touched, diags } = await judgedEdit(
 					dirtyText,
 					(answer, found) =>
-						seededDiagnosticFound(found, fx) ||
-						primaryConfirmed(answer, helperIds),
+						seededIn(found) || primaryConfirmed(answer, helperIds),
 				);
 				editDiags = diags;
-				editFound = seededDiagnosticFound(diags, fx);
+				editFound = seededIn(diags);
 				// #6475: a finding only an auxiliary reported arrived when that
 				// server answered, after the primary's time.
-				const seeded = (editDiags ?? []).filter((d) =>
-					seededDiagnosticFound([d], fx),
-				);
+				const seeded = (editDiags ?? []).filter((d) => seededIn([d]));
 				const arrived = seeded.every((d) =>
 					driveEdit.auxiliaryIds?.has(d.serverId),
 				)
@@ -6749,16 +7114,9 @@ export async function runLspBudgets({
 			if (!sweepTimedOut) {
 				const sDetails = sweep.value?.details ?? {};
 				const sweepText = String(sweep.value?.content?.[0]?.text ?? "");
-				const sweepSeeded =
-					typeof fx.expectedMessage === "string" && fx.expectedMessage
-						? sweepText.includes(fx.expectedMessage)
-						: typeof fx.expectMessageMatch === "string" && fx.expectMessageMatch
-							? new RegExp(fx.expectMessageMatch, "i").test(sweepText)
-							: true;
-				const sweepFound =
-					sweepSeeded &&
-					(Number(sDetails.lspPrimaryDiagnosticsCount ?? 0) > 0 ||
-						(useAux && Number(sDetails.lspAuxiliaryDiagnosticsCount ?? 0) > 0));
+				const sweepFound = sweepTextHasFinding(sweepText, fx, {
+					lineShift: shiftOf(heldText),
+				});
 				pushCell(
 					fx,
 					"sweep",
@@ -6794,7 +7152,10 @@ export async function runLspBudgets({
 						)
 							return false;
 						if (backlogPublished && !backlogPublished(pair)) return false;
-						return seededDiagnosticFound(entry.diags, fx);
+						// A cached entry is one server's and names none.
+						return seededIn(
+							entry.diags.map((d) => ({ ...d, serverId: pair.serverId })),
+						);
 					});
 				} catch {
 					pendingCollected = false;
@@ -6857,7 +7218,7 @@ export async function runLspBudgets({
 				const timing = cellTiming();
 				timing.add(auxTouch, lastTiming, wireAttempt(auxTouch.value));
 				const verdict = classifyAuxiliaryPublish({
-					found: foundIn(auxDiags, true),
+					found: seededIn(auxDiags),
 					// The whole edit: this budget is the auxiliary's own.
 					elapsedMs: auxTouch.elapsedMs,
 					budgetMs: aux.budgetMs,
@@ -6924,7 +7285,7 @@ export async function runLspBudgets({
 					samples.push({
 						ms,
 						confirmed: touched?.confirmation === "confirmed",
-						found: seededDiagnosticFound(diags, fx),
+						found: seededIn(diags, content),
 						error: error ? String(error?.message ?? error) : null,
 					});
 					if (error) {
@@ -7129,10 +7490,7 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 			// first (overrun) scan only cached. Stop the moment the expected source
 			// appears. Non-aux fixtures resolve on the primary's first push, so one
 			// touch suffices.
-			const auxRe =
-				useAux && fx.auxiliarySourceMatch
-					? new RegExp(fx.auxiliarySourceMatch, "i")
-					: null;
+			const judgesAux = useAux && Boolean(fx.finding);
 			// Don't burn retries on a tool that never installed — a zero result there
 			// is "unavailable" (⚠), classified below, not a flake worth re-touching.
 			// (Mirrors the `auxUnavailable` check in the assertion: known-unavailable
@@ -7141,7 +7499,8 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 			const auxToolUnavailable =
 				auxToolList.length > 0 &&
 				auxToolList.every((t) => unavailableTools.has(t));
-			const maxAttempts = auxRe && !auxToolUnavailable ? AUX_TOUCH_ATTEMPTS : 1;
+			const maxAttempts =
+				judgesAux && !auxToolUnavailable ? AUX_TOUCH_ATTEMPTS : 1;
 			const touchOptions = {
 				diagnostics: "document",
 				collectDiagnostics: true,
@@ -7169,25 +7528,37 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 						fx.expectedTool ?? fx.serverHint,
 					);
 				}
-				if (!auxRe) break;
-				const hit = (touchedDiags ?? []).some((d) =>
-					auxRe.test(d.source || ""),
-				);
+				if (!judgesAux) break;
+				const hit = seededDiagnosticFound(touchedDiags, fx);
 				if (hit || attempt === maxAttempts) break;
 				if (verbose) {
 					console.error(
-						`[${fx.lang}] aux=${auxIds.join(",")} attempt ${attempt}/${maxAttempts} no ${fx.auxiliarySourceMatch} finding yet — re-touching after ${AUX_RETRY_SETTLE_MS}ms`,
+						`[${fx.lang}] aux=${auxIds.join(",")} attempt ${attempt}/${maxAttempts} no seeded finding yet — re-touching after ${AUX_RETRY_SETTLE_MS}ms`,
 					);
 				}
 				// Wait past the touch-notify debounce so the next touch re-opens the
 				// document and forces a fresh auxiliary scan (not a deduped no-op).
 				await sleep(AUX_RETRY_SETTLE_MS);
 			}
-			// Auxiliary fixtures assert the cross-cutting server actually produced a
-			// finding (proves install→spawn→scan→publish), matched by LSP `source`.
-			if (auxRe && !threw) {
+			if (fx.noDiagnostics && touchedDiags && !threw) {
+				const fault = await silentServerFault(
+					lsp,
+					absFile,
+					touchedDiags,
+					sleep,
+				);
+				push(
+					fault ? "fail" : "no-diagnostics",
+					fault ?? fx.noDiagnostics,
+					touchedDiags.length,
+				);
+				continue;
+			}
+			// Auxiliary fixtures assert the cross-cutting server produced the seeded
+			// finding (proves install→spawn→scan→publish).
+			if (judgesAux && !threw) {
 				const list = touchedDiags ?? [];
-				const auxDiags = list.filter((d) => auxRe.test(d.source || ""));
+				const auxDiags = list.filter((d) => d.serverId === fx.finding.server);
 				if (verbose) {
 					console.error(
 						`[${fx.lang}] aux=${auxIds.join(",")} matched=${auxDiags.length}/${list.length} sources=${JSON.stringify([...new Set(list.map((d) => d.source))])}`,
@@ -7214,11 +7585,12 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 					push(outcome.row, outcome.detail);
 					continue;
 				}
+				const hit = seededDiagnosticFound(list, fx);
 				push(
-					auxDiags.length > 0 ? "pass" : "fail",
-					auxDiags.length > 0
-						? `auxiliary ${auxIds.join(",")} returned ${auxDiags.length} diagnostic(s)`
-						: `auxiliary ${auxIds.join(",")} produced no diagnostics (expected /${fx.auxiliarySourceMatch}/)`,
+					hit ? "pass" : "fail",
+					hit
+						? `auxiliary ${auxIds.join(",")} returned the seeded finding among ${auxDiags.length} diagnostic(s)`
+						: `auxiliary ${auxIds.join(",")} did not return the seeded finding (${findingName(fx.finding)}); got: ${describeFindings(list) || "nothing"}`,
 					list.length,
 				);
 				continue;
@@ -7261,8 +7633,8 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 					);
 					continue;
 				}
-				// A declared message is judged below, after this identity check.
-				if (!fx.expectSourceMatch && !fx.expectMessageMatch) {
+				// A fixture's seeded finding is judged below, after this check.
+				if (!fx.handshakeJudgesFinding) {
 					push(
 						"pass",
 						`alternate ${fx.expectServerId} handshook`,
@@ -7270,26 +7642,6 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 					);
 					continue;
 				}
-			}
-			if (fx.expectServerId && fx.expectSourceMatch && !threw) {
-				const sources = [...new Set(touchedDiags.map((d) => d.source || "?"))];
-				const re = new RegExp(fx.expectSourceMatch, "i");
-				const matched = touchedDiags.filter((d) => re.test(d.source || ""));
-				if (verbose) {
-					console.error(
-						`[${fx.lang}] alternate sources=${JSON.stringify(sources)} matched=${matched.length}/${touchedDiags.length}`,
-					);
-				}
-				push(
-					matched.length > 0 ? "pass" : "fail",
-					matched.length > 0
-						? `alternate ${fx.expectServerId} served ${matched.length} diagnostic${matched.length === 1 ? "" : "s"} (source /${fx.expectSourceMatch}/; default [${fx.disableServers.join(",")}] disabled)`
-						: touchedDiags.length
-							? `${fx.expectServerId}: ${touchedDiags.length} diagnostic(s) but none matched source /${fx.expectSourceMatch}/ (got: ${sources.join(",")})`
-							: `expected ${fx.expectServerId} to serve a diagnostic, got none (server missing/slow?)`,
-					touchedDiags.length,
-				);
-				continue;
 			}
 			if (threw) {
 				push("fail", `handshake/server error: ${threw}`, diags);
@@ -7316,27 +7668,16 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 					}
 				}
 				// A fixture whose whole point is that a diagnostic fires. The
-				// lane's default verdict is "handshook — server replied", which
-				// passes on ZERO diagnostics; that is right for fixtures proving
-				// a server starts, and exactly backwards for one proving pi-lens
-				// can SEE a defect. Bind the claim to the message text.
-				if (fx.expectMessageMatch) {
-					const matched = matchDiagnosticMessages(
-						fx.expectMessageMatch,
-						touchedDiags,
-					);
-					if (verbose) {
-						console.error(
-							`[${fx.lang}] messages=${JSON.stringify(touchedDiags.map((d) => d.message))} matched=${matched.length}/${touchedDiags.length}`,
-						);
-					}
+				// layer's default verdict is "handshook — server replied", which
+				// passes on zero diagnostics; that is right for fixtures proving a
+				// server starts, and backwards for one proving pi-lens sees a defect.
+				if (fx.handshakeJudgesFinding) {
+					const hit = seededDiagnosticFound(touchedDiags, fx);
 					push(
-						matched.length > 0 ? "pass" : "fail",
-						matched.length > 0
-							? `served ${matched.length} diagnostic${matched.length === 1 ? "" : "s"} matching /${fx.expectMessageMatch}/`
-							: touchedDiags.length
-								? `${touchedDiags.length} diagnostic(s) but none matched /${fx.expectMessageMatch}/ (got: ${touchedDiags.map((d) => d.message).join("; ")})`
-								: `expected a diagnostic matching /${fx.expectMessageMatch}/, got none — a handshake alone does not prove this fixture works`,
+						hit ? "pass" : "fail",
+						hit
+							? `served the seeded finding (${findingName(fx.finding)})`
+							: `did not serve the seeded finding (${findingName(fx.finding)}); got: ${describeFindings(touchedDiags) || "nothing"} — a handshake alone does not prove this fixture works`,
 						touchedDiags.length,
 					);
 					continue;

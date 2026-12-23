@@ -1021,6 +1021,8 @@ const CLEAN_NEIGHBOR: CleanValues<CascadeNeighborResult> = {
 	reason: anyValue,
 	lspTouched: anyValue,
 	durationMs: anyValue,
+	// A stamp, not a finding.
+	checkedAt: anyValue,
 	diagnostics: (value) => value.length === 0,
 	// The "inconclusive" note is the form this exists for.
 	inconclusive: anyValue,
@@ -2901,7 +2903,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					sectionObservations.push({
 						filePath: n.filePath,
 						diagnostics: n.diagnostics,
-						checkedAt: sectionRun?.checkedAt,
+						checkedAt: n.checkedAt ?? sectionRun?.checkedAt,
 					});
 				}
 				injectedNeighborCount += ownedNeighbors.length;
