@@ -403,7 +403,14 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 			"after-settle",
 			"refreshed,dirty",
 			undefined,
-			1500,
+			1,
+		);
+		const release = path.join(workspace, "release");
+		fs.appendFileSync(
+			path.join(workspace, "opengrep-server.mjs"),
+			"process.env.FAKE_LSP_PUBLISH_HOLD_FILE = " +
+				JSON.stringify(release) +
+				";",
 		);
 		const file = path.join(workspace, "after.json");
 		fs.writeFileSync(file, '{"a": 1}\n');
@@ -412,6 +419,7 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		await editTouch(file, '{"a": 1}\n');
 
 		expect(await settle(workspace)).toBeUndefined();
+		fs.writeFileSync(release, "");
 		const { clients } = await getLSPService().getClientsForFile(file);
 		const opengrep = clients.find((entry) => entry.info.id === "opengrep");
 		await opengrep?.client.waitForStoredFindings?.(file, Date.now() + 5_000);

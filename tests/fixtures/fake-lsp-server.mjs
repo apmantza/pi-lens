@@ -1084,6 +1084,16 @@ function publishSequenceFor(uri) {
 			if (SHOW_MESSAGES_AFTER_FIRST_PUBLISH) scheduleShowMessages();
 			return;
 		}
+		const hold = process.env.FAKE_LSP_PUBLISH_HOLD_FILE;
+		if (hold && shape !== "refreshed") {
+			const poll = setInterval(() => {
+				if (!fs.existsSync(hold)) return;
+				clearInterval(poll);
+				emit();
+			}, 20);
+			poll.unref?.();
+			return;
+		}
 		const timer = setTimeout(
 			() => {
 				emit();
