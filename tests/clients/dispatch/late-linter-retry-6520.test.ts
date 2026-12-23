@@ -146,6 +146,7 @@ async function dispatch(
 	registry: InstanceType<typeof RunnerRegistry>,
 	dir: string,
 	file: string,
+	postWrite = true,
 ) {
 	const ctx = createDispatchContext(
 		file,
@@ -154,7 +155,8 @@ async function dispatch(
 		new FactStore(),
 	);
 	writeIndex += 1;
-	Object.defineProperty(ctx, "writeIndex", { value: writeIndex });
+	if (postWrite)
+		Object.defineProperty(ctx, "writeIndex", { value: writeIndex });
 	Object.defineProperty(ctx, "sessionId", { value: SESSION });
 	runtime.bumpFileSeq(file);
 	cacheManager.addModifiedRange(
@@ -418,6 +420,31 @@ describe("a runner whose own child times out (#6520)", () => {
 		expect(retryRows()).toContain("slow-lint:exhausted");
 	});
 
+	it("does not call a retry that faulted a second timeout", async () => {
+		children = ["hang", "ok"];
+		const dir = project();
+		let runs = 0;
+		const { registry } = spawning(async () => {
+			runs += 1;
+			if (runs === 2) throw new Error("retry crashed");
+		});
+		await dispatch(registry, dir, write(dir));
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("retry crashed");
+		expect(delivered).not.toContain(EXHAUSTED);
+		expect(retryRows()).toContain("slow-lint:exhausted");
+	});
+
+	it("reserves nothing for a dispatch with no turn end to answer", async () => {
+		const dir = project();
+		const { state, registry } = spawning();
+		await dispatch(registry, dir, write(dir), false);
+		await idle(dir);
+		expect(state.starts).toBe(1);
+		expect(retryRows()).toEqual([]);
+	});
+
 	it("a success does not refill the allowance", async () => {
 		children = ["hang", "ok", "hang", "ok"];
 		const dir = project();
@@ -451,6 +478,7 @@ describe("a runner whose own child times out (#6520)", () => {
 		resetSpawnTimeoutCooldowns();
 		await held.release();
 		await queued;
+		await idle(dir);
 		expect(held.state.starts).toBe(1);
 	});
 
