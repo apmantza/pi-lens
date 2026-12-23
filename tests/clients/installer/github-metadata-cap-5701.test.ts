@@ -15,6 +15,7 @@
  */
 import { EventEmitter } from "node:events";
 import https from "node:https";
+import * as path from "node:path";
 import { Readable } from "node:stream";
 import {
 	afterAll,
@@ -118,8 +119,15 @@ describe("GitHub release metadata cap (#5701)", () => {
 		const pad = "x".repeat(CAP - 1024);
 		serveMetadata(Buffer.from(JSON.stringify({ tag_name: "v9", pad })));
 
+		// "unchanged" needs the recorded file to still be installed (#6509).
+		const installed = path.join(TEST_HOME, "bin", "shellcheck");
+		fs.mkdirSync(path.dirname(installed), { recursive: true });
+		fs.writeFileSync(installed, "bin");
+		const stat = fs.statSync(installed);
+
 		const attempt = await refreshManagedTool("shellcheck", {
 			resolutionId: "v9",
+			file: `${stat.size}:${stat.mtimeMs}`,
 		});
 
 		expect(attempt).toMatchObject({ ok: true, unchanged: true });

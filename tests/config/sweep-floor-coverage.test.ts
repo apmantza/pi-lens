@@ -189,6 +189,8 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 	"tests/clients/installer/install-lock.test.ts":
 		"lock behavior cases; it lists one lock directory and asserts an empty " +
 		"degradation ledger, not a production population sweep",
+	"tests/clients/installer/managed-tool-refresh-strategies.test.ts":
+		"refresh behaviour cases over a fixture home; its readdirSync lists that one home's bin for leftover stage directories, not a production population sweep (#6509)",
 	"tests/clients/installer/opengrep-pack-refresh-4765.test.ts":
 		"refresh behavior cases; it lists the rule-pack cache directory once to assert no " +
 		"candidate file outlives a refresh, not a production population sweep",

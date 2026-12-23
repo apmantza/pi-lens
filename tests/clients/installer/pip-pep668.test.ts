@@ -739,7 +739,8 @@ describe("a PATH candidate that cannot run is not a resolution (#3311)", () => {
 		});
 
 		// pipx reported success and put the launcher on PATH…
-		expect(program.result.installed).toBe(true);
+		// #6509: a launcher that exits 1 is a failed install.
+		expect(program.result.installed).toBe(false);
 		expect(program.result.path).toContain("pipx-bin");
 		// …and the ladder still refuses to call that a resolved tool.
 		expect(program.result.resolved).toBeUndefined();
@@ -883,7 +884,8 @@ describe("both pip and uv backends are constrained (#3396 round 2)", () => {
 			FAKE_REQUIRE_CONSTRAINT: "1",
 		});
 
-		expect(program.result.installed).toBe(true);
+		// #6509: a launcher that exits 1 is a failed install.
+		expect(program.result.installed).toBe(false);
 		expect(program.result.resolved).toBeUndefined();
 		expect(
 			program.result.summary.map((entry: { kind: string }) => entry.kind),
