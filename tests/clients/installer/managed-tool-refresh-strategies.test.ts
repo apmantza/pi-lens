@@ -1012,6 +1012,8 @@ describe("github strategy", () => {
 		expect(apiCalls()).toHaveLength(1);
 		expect(assetDownloads()).toEqual([]);
 		expect(outcome.refreshed[0]).toMatchObject({ changed: false, ok: true });
+		// #6509: an unchanged tool spawns only the token lookup, no start check.
+		expect(spawnLines()).toEqual(["gh auth token"]);
 	});
 
 	it("replays the stored ETag and treats 304 as unchanged", async () => {
@@ -2276,6 +2278,41 @@ describe("a record names a file that exists and starts (#6509)", () => {
 		expect(fs.readFileSync(path.join(BIN_DIR, "ktfmt.jar"), "utf-8")).toBe(
 			"jar",
 		);
+	});
+
+	// Windows holds a running JAR open: nothing else may be replaced then.
+	it("maven: a JAR that cannot be moved leaves the launcher alone", async () => {
+		installManagedBin("ktfmt");
+		const stamp = installKtfmtJar();
+		freshenAllExcept("ktfmt", {
+			ktfmt: due({ resolutionId: `old`, file: stamp }),
+		});
+		httpsRoutes.push({
+			match: (url) => url.startsWith("https://repo1.maven.org/"),
+			respond: () => ({ statusCode: 200, body: Buffer.from("new-jar") }),
+		});
+		const actual =
+			await vi.importActual<typeof import("node:fs/promises")>(
+				"node:fs/promises",
+			);
+		renameMock.mockImplementation(async (from: string, to: string) => {
+			if (to === path.join(BIN_DIR, "ktfmt.jar")) throw new Error("EBUSY");
+			return actual.rename(from, to);
+		});
+		const launcher = path.join(
+			BIN_DIR,
+			process.platform === "win32" ? "ktfmt.cmd" : "ktfmt",
+		);
+		fs.writeFileSync(launcher, "old launcher");
+
+		try {
+			const outcome = await runManagedToolRefresh(NOW);
+
+			expect(outcome.refreshed[0]).toMatchObject({ ok: false });
+			expect(fs.readFileSync(launcher, "utf-8")).toBe("old launcher");
+		} finally {
+			renameMock.mockImplementation(actual.rename);
+		}
 	});
 
 	it("archive: a launcher that does not start leaves the old tree", async () => {

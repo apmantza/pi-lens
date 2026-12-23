@@ -1253,6 +1253,8 @@ describe("post-update verification (review F2)", () => {
 		expect(group?.latestReasons[0].reason).toContain("failed verification");
 		// Stamped failed, so the shorter retry cooldown brings it back sooner.
 		expect(readState().knip.failed).toBe(true);
+		// #6509: the record never names a version whose binary does not start.
+		expect(readState().knip.version).toBeUndefined();
 	});
 
 	it("leaves the package in place when verification fails", async () => {
