@@ -101,6 +101,7 @@ import {
 	getDegradationLedgerGeneration,
 	recordDegradationOnce,
 } from "../degradation-ledger.js";
+import { notifyUserDegradation } from "../user-notify.js";
 import { commitDurableStoreAsync } from "../durable-store.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
 import { createGenerationMap } from "../generation-guard.js";
@@ -469,24 +470,44 @@ async function rejectedStartBlocks(tool: ToolDefinition): Promise<boolean> {
 	return true;
 }
 
-/** Why `runtime`, which the tool cannot start without, is missing, if it is. */
+/** What the user does about a runtime a tool cannot start without. */
+const RUNTIME_HINTS: Record<string, string> = {
+	java: "Install a Java runtime (JRE or JDK) and put `java` on PATH.",
+	php: "Install PHP and put `php` on PATH.",
+};
+
+/**
+ * Why `runtime`, which the tool cannot start without, is missing, if it is.
+ * The user is told once per session.
+ */
 async function missingRuntime(
 	tool: ToolDefinition,
 	runtime: string,
 	checkArgs?: string[],
 ): Promise<string | undefined> {
-	const viaHome = runtimeHomeVerdict(runtime);
+	// An archive's launcher reads the runtime's home variable; the others run
+	// what PATH finds.
+	const viaHome = tool.archive ? runtimeHomeVerdict(runtime) : undefined;
 	if (viaHome ?? (await isCommandAvailable(runtime, checkArgs))) return;
+	const home = ARCHIVE_RUNTIME_HOMES[runtime]?.env;
 	const reason =
 		viaHome === undefined
 			? `runtime ${runtime} not found on PATH`
-			: `runtime ${runtime} is not an executable file under ${ARCHIVE_RUNTIME_HOMES[runtime]?.env}`;
+			: `runtime ${runtime} is not an executable file under ${home}`;
 	installFailureReasons.set(tool.id, reason);
-	recordDegradationOnce({
+	const message = `${tool.name} is not installed: ${reason}`;
+	const first = recordDegradationOnce({
 		kind: "managed-tool-install",
 		subject: `${tool.id}:runtime`,
-		reason: `${tool.name} is not installed: ${reason}`,
+		reason: message,
 	});
+	if (first) {
+		const hint =
+			viaHome === undefined
+				? RUNTIME_HINTS[runtime]
+				: `Point ${home} at a JDK, or unset it.`;
+		notifyUserDegradation(`pi-lens: ${message}. ${hint}`);
+	}
 	return reason;
 }
 
@@ -3556,7 +3577,10 @@ export async function getAllToolStatuses(
 		// A failed install attempt in this session carries its bounded reason so
 		// /lens-tools says why the tool is missing (#5827).
 		const attempt = installAttempts.get(tool.id);
-		if (attempt?.outcome === "failed" && attempt.reason) {
+		if (
+			(attempt?.outcome === "failed" || attempt?.outcome === "unavailable") &&
+			attempt.reason
+		) {
 			status.reason = attempt.reason;
 		}
 
@@ -4513,6 +4537,45 @@ async function unpackArchive(
 	destDir: string,
 	stripComponents = 0,
 ): Promise<UnpackResult> {
+	try {
+		return await runUnpack(archivePath, destDir, stripComponents);
+	} catch (error) {
+		logSessionStart("archive unpack threw: " + oneLine(String(error)));
+		return {
+			ok: false,
+			reason: "extractor-error",
+			detail: oneLine((error as Error).message),
+		};
+	}
+}
+
+/** A program's output as one bounded line, for a log row or a reason. */
+function oneLine(text: string): string {
+	return text
+		.replace(/[\s\p{Cc}]+/gu, " ")
+		.trim()
+		.slice(0, 400);
+}
+
+/**
+ * Give every folder of a scratch tree its owner write bit: a release can carry a
+ * read-only folder, which would block every later delete of the tree.
+ */
+async function makeFoldersWritable(dir: string): Promise<void> {
+	if (!existsSync(dir)) return;
+	await fs.chmod(dir, (await fs.stat(dir)).mode | 0o700);
+	for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+		if (entry.isDirectory())
+			await makeFoldersWritable(path.join(dir, entry.name));
+	}
+}
+
+async function runUnpack(
+	archivePath: string,
+	destDir: string,
+	stripComponents: number,
+): Promise<UnpackResult> {
+	await makeFoldersWritable(destDir);
 	// A leftover from an interrupted run must not pass the no-file check below.
 	await fs.rm(destDir, { recursive: true, force: true });
 	await fs.mkdir(destDir, { recursive: true });
@@ -4543,12 +4606,13 @@ async function unpackArchive(
 			lifetimeCoupled: true,
 		},
 	);
-	const detail = (
+	await makeFoldersWritable(destDir);
+	const detail = oneLine(
 		result.stderr?.trim() ||
-		result.stdout?.trim() ||
-		result.error?.message ||
-		"no error output"
-	).slice(0, 400);
+			result.stdout?.trim() ||
+			result.error?.message ||
+			"no error output",
+	);
 	if (result.error || result.status !== 0) {
 		const reason =
 			result.spawnFailure?.kind === "tool-not-found"
@@ -5691,7 +5755,7 @@ async function installMavenTool(
 	const binaryName = tool.binaryName ?? tool.id;
 	const isWindows = process.platform === "win32";
 
-	if (!(await isCommandAvailable("java", ["-version"]))) {
+	if ((await missingRuntime(tool, "java", ["-version"])) !== undefined) {
 		logSessionStart(
 			`maven-install ${tool.id}: java not found — a JAR tool can't run without a JRE`,
 		);

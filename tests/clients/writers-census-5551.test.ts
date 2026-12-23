@@ -489,7 +489,7 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		// the github and maven installs write into a stage directory (create,
 		// publish by rename, remove). 86 -> 87: a read-only folder of a scratch
 		// tree gets its write bit back before the delete.
-		sites: 86,
+		sites: 87,
 		cls: "install",
 		why: "tool installs, their stamps and their locks",
 	},

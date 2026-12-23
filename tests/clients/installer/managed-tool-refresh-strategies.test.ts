@@ -163,6 +163,10 @@ import {
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
 import {
+	resetUserNotifier,
+	wireUserNotifier,
+} from "../../../clients/user-notify.js";
+import {
 	checkProbeCache,
 	flushProbeCache,
 	getRefreshableManagedTools,
@@ -172,6 +176,7 @@ import {
 	resolveArchiveUrl,
 	swapExtractedDir,
 	TOOLS,
+	getAllToolStatuses,
 	updateProbeCache,
 	verifyToolBinary,
 } from "../../../clients/installer/index.js";
@@ -2494,6 +2499,91 @@ describe("a record names a file that exists and starts (#6509)", () => {
 			]);
 		},
 	);
+
+	const removeJava = () => {
+		fs.rmSync(path.join(fakeBin!, "java"));
+		fs.rmSync(path.join(fakeBin!, "java.exe"));
+	};
+
+	/** A JAVA_HOME holding (or not) an executable java. */
+	function javaHome(withJava: boolean): string {
+		const home = path.join(TEST_HOME, "jdk-" + String(withJava));
+		fs.mkdirSync(path.join(home, "bin"), { recursive: true });
+		if (withJava) {
+			fs.writeFileSync(path.join(home, "bin", "java"), "x", { mode: 0o755 });
+		}
+		return home;
+	}
+
+	// Recurrence: a stale JAVA_HOME refused ktlint, which runs PATH's java.
+	it("ktlint ignores a stale JAVA_HOME when java is on PATH", async () => {
+		vi.stubEnv("JAVA_HOME", javaHome(false));
+
+		await installTool("ktlint");
+
+		expect(installRows().map((r) => r.subject)).not.toContain("ktlint:runtime");
+		expect(httpsUrls().length).toBeGreaterThan(0);
+	});
+
+	// Recurrence: a JAVA_HOME-only java let ktlint download, then fail.
+	it("ktlint needs java on PATH even with a JAVA_HOME", async () => {
+		removeJava();
+		vi.stubEnv("JAVA_HOME", javaHome(true));
+		spawnMock.mockImplementation(async () => ({
+			stdout: "",
+			stderr: "",
+			status: 127,
+		}));
+
+		expect(await installTool("ktlint")).toBe(false);
+
+		expect(httpsUrls()).toEqual([]);
+	});
+
+	// Recurrence: a missing runtime reached only the log and the ledger.
+	it.each(["ktlint", "spotbugs", "ktfmt"])(
+		"%s without java tells the user once what to install",
+		async (toolId) => {
+			removeJava();
+			vi.stubEnv("JAVA_HOME", "");
+			spawnMock.mockImplementation(async () => ({
+				stdout: "",
+				stderr: "",
+				status: 127,
+			}));
+			const notify = vi.fn();
+			wireUserNotifier(() => notify);
+
+			try {
+				await installTool(toolId);
+				await installTool(toolId);
+
+				expect(notify.mock.calls).toEqual([
+					[expect.stringContaining("Install a Java runtime"), "warning"],
+				]);
+				const name = TOOLS.find((tool) => tool.id === toolId)!.name;
+				expect(notify.mock.calls[0][0]).toContain(name);
+				const row = (await getAllToolStatuses()).find((t) => t.id === toolId);
+				expect(row?.reason).toContain("java");
+			} finally {
+				resetUserNotifier();
+			}
+		},
+	);
+
+	it("names JAVA_HOME when it is what refuses spotbugs", async () => {
+		vi.stubEnv("JAVA_HOME", javaHome(false));
+		const notify = vi.fn();
+		wireUserNotifier(() => notify);
+
+		try {
+			await installTool("spotbugs");
+
+			expect(notify.mock.calls[0]?.[0]).toContain("Point JAVA_HOME at a JDK");
+		} finally {
+			resetUserNotifier();
+		}
+	});
 
 	/** A download that fails its start check, then two more sessions. */
 	async function threeSessions(toolId: string): Promise<void> {

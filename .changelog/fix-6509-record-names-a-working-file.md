@@ -10,4 +10,5 @@ area: install
   version download each tool once, one per session. A version that fails its
   start check is not downloaded again for a day or until a newer one appears,
   ktlint and SpotBugs are not downloaded without Java, and a linked `tools`
-  folder is refused before anything is downloaded. (refs #6509)
+  folder is refused before anything is downloaded. A missing runtime is
+  reported to you with what to install. (refs #6509)

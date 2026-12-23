@@ -36,6 +36,8 @@ const { httpsGetMock, extractor } = vi.hoisted(() => ({
 		files: [] as string[],
 		unavailable: false,
 		folders: [] as string[],
+		throws: false,
+		readOnly: [] as string[],
 	},
 }));
 
@@ -51,6 +53,7 @@ vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
 			const at = args.indexOf("-C");
 			if (at < 0) return { stdout: "1.0.0", stderr: "", status: 0 };
 			extractor.calls.push({ command, args });
+			if (extractor.throws) throw new Error("spawn seam threw");
 			if (extractor.unavailable)
 				return {
 					stdout: "",
@@ -66,6 +69,12 @@ vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
 				const target = path.join(dest, file);
 				fs.mkdirSync(path.dirname(target), { recursive: true });
 				fs.writeFileSync(target, `new:${file}`);
+			}
+			for (const folder of extractor.readOnly) {
+				const locked = path.join(dest, folder);
+				fs.mkdirSync(locked, { recursive: true });
+				fs.writeFileSync(path.join(locked, "member"), "x");
+				fs.chmodSync(locked, 0o555);
 			}
 			return {
 				stdout: "",
@@ -132,6 +141,8 @@ beforeEach(() => {
 	extractor.files = [];
 	extractor.unavailable = false;
 	extractor.folders = [];
+	extractor.throws = false;
+	extractor.readOnly = [];
 	for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
 	delete process.env.PI_LENS_DISABLE_TOOL_INSTALL;
 	process.env.PI_LENS_TEST_PLATFORM = "win32";
@@ -183,11 +194,13 @@ const ROUTES = [
 		subject: "tflint:zip",
 		member: "tflint.exe",
 		installed: ["bin", "tflint.exe"],
+		archive: ["bin", "_tmp_tflint_windows_amd64.zip"],
 	},
 	{
 		route: "pinned archive",
 		tool: "powershell-editor-services",
 		subject: "powershell-editor-services:zip",
+		archive: ["tools", "powershell-editor-services.download.zip"],
 		member: "PowerShellEditorServices/Start-EditorServices.ps1",
 		installed: [
 			"tools",
@@ -284,4 +297,50 @@ describe("a leftover unpack folder (#6517)", () => {
 			"archive extraction extractor-unavailable: spawn tar.exe ENOENT",
 		);
 	});
+});
+
+describe.each(ROUTES)("$route: a failed unpack (#6509)", (row) => {
+	// Recurrence: a throw left the downloaded archive and recorded nothing.
+	it("that throws removes the archive and records one failure", async () => {
+		extractor.throws = true;
+		const { installer, unpackRows } = await load();
+
+		expect(await installer.installTool(row.tool)).toBe(false);
+
+		expect(fs.existsSync(path.join(home, ...row.archive))).toBe(false);
+		expect(unpackRows()[0]?.count).toBe(1);
+		expect(JSON.stringify(unpackRows())).toContain(
+			"archive extraction extractor-error: spawn seam threw",
+		);
+	});
+
+	// Recurrence: a multi-line extractor error reached the log and the record.
+	it("puts the program's text on one line", async () => {
+		extractor.status = 1;
+		extractor.stderr = "tar.exe: first\r\n  second\u001b\nthird";
+		const { installer } = await load();
+
+		expect(await installer.installTool(row.tool)).toBe(false);
+
+		expect(installer.getInstallFailureReason(row.tool)).toBe(
+			"archive extraction extractor-exit: tar.exe: first second third",
+		);
+	});
+
+	// Recurrence: a read-only folder in a bad release made the scratch folder
+	// undeletable, so the next good release failed too.
+	it.skipIf(process.platform === "win32")(
+		"that leaves a read-only folder does not block the next release",
+		async () => {
+			extractor.status = 1;
+			extractor.readOnly = ["locked"];
+			const { installer } = await load();
+			expect(await installer.installTool(row.tool)).toBe(false);
+
+			extractor.status = 0;
+			extractor.readOnly = [];
+			extractor.files = [row.member];
+			expect(await installer.installTool(row.tool)).toBe(true);
+		},
+	);
 });
