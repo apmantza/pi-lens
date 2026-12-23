@@ -315,12 +315,19 @@ function simulatedDriver(profile: Profile) {
 				return answer(peer, uri, found);
 			};
 	};
+	/** A pull the server does not answer is held until the driver closes. */
+	let releasePulls = () => {};
+	const closed = new Promise<void>((resolve) => {
+		releasePulls = resolve;
+	});
 	const server = simSpawn(onText, {
 		onProbe: publishInGap,
 		...(profile === "typescript" && { onCommand }),
 		...(profile === "pull" && {
-			onPull: () =>
-				reply === "now" ? Promise.resolve([]) : new Promise(() => {}),
+			onPull: async () => {
+				if (reply !== "now") await closed;
+				return [];
+			},
 		}),
 	});
 
@@ -584,6 +591,7 @@ function simulatedDriver(profile: Profile) {
 			signal = AbortSignal.abort();
 		},
 		async close() {
+			releasePulls();
 			server.kill();
 			server.dispose();
 			env.cleanup();
