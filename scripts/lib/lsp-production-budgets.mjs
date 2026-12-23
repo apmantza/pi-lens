@@ -363,14 +363,6 @@ export function describeFindings(diags) {
  * pass in any completed run never gains the mark.
  */
 export const LSP_BUDGET_KNOWN_RED = {
-	// #6499: opengrep loses its answer when it is sent the same text twice in a
-	// row. The harness names that verdict only when the wire shows the double
-	// send and a finding published by opengrep; any other lost-path stays red.
-	"opengrep (auxiliary)|auxiliary:opengrep": {
-		verdict: "lost-path-resent",
-		issue: "#6499 opengrep loses the answer to a text sent twice",
-		intermittent: true,
-	},
 	// marksman warm-clean (#6161) has no row: #6169 fixed its path and run
 	// 49611490718 passed it. A new red there now fails the gate.
 	// Run 49611490718 passed marksman sweep once; it was red in the four earlier
@@ -407,11 +399,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// Run 49394921505 triage (round 4): issues now exist for the shapes the
 	// r3 triage left as TBD placeholders. The RUNNER-MARGIN rows stay OUT
 	// until a completed run shows whether they repeat (TRIAGE.md).
-	"typescript-language-server (nested rootMarkers)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-	},
 	// Sweep rows red in the four earlier completed runs and passed once in
 	// run 49611490718 with no merged fix: intermittent by the standing rule.
 	"clangd|sweep": {

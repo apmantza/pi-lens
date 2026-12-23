@@ -393,7 +393,6 @@ describe("seededDiagnosticFound", () => {
 describe("applyBudgetBaseline", () => {
 	it("admits the sweep-loss row for every server in the #6162 widened population", () => {
 		for (const hint of [
-			"typescript-language-server (nested rootMarkers)",
 			"marksman",
 			"clangd",
 			"docker-langserver",
@@ -579,7 +578,7 @@ describe("applyBudgetBaseline", () => {
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the nineteen run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the eighteen run-disagreeing rows", () => {
 		// Review r1 F1 added six rows to the set: five sweep rows and CUE
 		// warm-clean were red in the earlier runs and passed once in 49611490718.
 		// #6136 added gleam warm-clean: it passed once in 49991417219.
@@ -606,7 +605,6 @@ describe("applyBudgetBaseline", () => {
 			"lua-language-server|sweep",
 			"lua-language-server|warm-clean",
 			"marksman|sweep",
-			"opengrep (auxiliary)|auxiliary:opengrep",
 			"terraform-ls|warm-clean",
 			"tinymist|sweep",
 			"tinymist|warm-clean",
@@ -2710,21 +2708,20 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
 		// #6161 left the set with its marksman warm-clean row (fixed by #6169),
 		// and #6173 left with its stale fallow auxiliary row.
-		expect(cited).toEqual([6094, 6125, 6162, 6175, 6499]);
+		expect(cited).toEqual([6094, 6125, 6162, 6175]);
 	});
 
 	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(19);
+		expect(Object.keys(intermittentOnly).length).toBe(18);
 
 		// All open -> 0 problems
 		const openStates = new Map([
 			[6125, "OPEN"],
 			[6162, "OPEN"],
 			[6175, "OPEN"],
-			[6499, "OPEN"],
 		]);
 		expect(budgetBaselineIssueProblems(intermittentOnly, openStates)).toEqual(
 			[],
@@ -2737,8 +2734,6 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				[6125, "CLOSED"],
 				[6162, "OPEN"],
 				[6175, "OPEN"],
-				[6499, "OPEN"],
-				[6499, "OPEN"],
 			]),
 		);
 		expect(closedProblems).toHaveLength(1);
@@ -3832,7 +3827,18 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 
 	// Recurrence: #6499. opengrep answers nothing for a text sent to it twice
 	// in a row; a lost answer without that send is a different defect.
-	const entry = LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
+	const entry = { verdict: "lost-path-resent", issue: "#6499 test-local row" };
+	// Recurrence: #6499, fixed by #6512: a lost opengrep finding must red again.
+	it("reds a lost opengrep answer, resent or not", () => {
+		for (const verdict of ["lost-path", "lost-path-resent"])
+			expect(
+				applyBudgetBaseline(
+					{ state: "fail", verdict, detail: "" },
+					LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"],
+				).state,
+				verdict,
+			).toBe("fail");
+	});
 	it.each([
 		[
 			"sent twice in the judged touch",
@@ -3902,8 +3908,6 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 		"keeps the auxiliary row red when %s",
 		async (_, auxDiags, elapsed, expected) => {
 			let calls = 0;
-			const entry =
-				LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
 			const range = {
 				start: { line: 0, character: 0 },
 				end: { line: 0, character: 0 },
@@ -3954,8 +3958,6 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 		"keeps a repeated send red when %s",
 		async (_, publishes) => {
 			let calls = 0;
-			const entry =
-				LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
 			const { row } = await run(
 				[confirmed([]), confirmed(DIRTY), confirmed([])],
 				{
