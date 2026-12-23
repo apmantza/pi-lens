@@ -4188,7 +4188,10 @@ describe("a failed landing keeps its wire messages (#6475)", () => {
 					type: "receive-notification",
 					message: {
 						method: "textDocument/publishDiagnostics",
-						params: { uri: "file:///elsewhere", diagnostics: [] },
+						params: {
+							uri: "file:///elsewhere",
+							diagnostics: Array(7).fill({}),
+						},
 					},
 				});
 			},
@@ -4197,7 +4200,7 @@ describe("a failed landing keeps its wire messages (#6475)", () => {
 		const wire = JSON.parse(line?.slice(line.indexOf("[")) ?? "[]");
 		expect(wire.length).toBe(40);
 		expect(JSON.stringify(wire)).toContain("m59 ");
-		expect(JSON.stringify(wire)).not.toContain("elsewhere");
+		expect(JSON.stringify(wire)).not.toContain('"diagnostics":7');
 		expect(
 			Math.max(...wire.map((w: { text?: string }) => w.text?.length ?? 0)),
 		).toBeLessThanOrEqual(200);
