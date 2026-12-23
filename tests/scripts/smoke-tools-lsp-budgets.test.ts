@@ -450,6 +450,28 @@ describe("applyBudgetBaseline", () => {
 		expect(dockerSweep?.issue).toContain("#6175");
 	});
 
+	// Recurrence (#6475): the groovy and haskell warm rows are declared silent;
+	// each entry must red once the server answers or the product claims clean.
+	it("declares the groovy and haskell warm rows strict, so an answer reds them", () => {
+		for (const [hint, verdict] of [
+			["groovy-language-server", "landing-unconfirmed"],
+			["haskell-language-server", "unconfirmed"],
+		]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
+			expect(entry?.verdict, hint).toBe(verdict);
+			expect(entry?.intermittent, hint).toBeUndefined();
+			expect(
+				applyBudgetBaseline(
+					{ state: "pass", verdict: "clean-in-budget", detail: "" },
+					entry,
+				).state,
+				hint,
+			).toBe("fail");
+		}
+		const groovy = LSP_BUDGET_KNOWN_RED["groovy-language-server|warm-clean"];
+		expect(groovy?.emptyLanding).toBe(true);
+	});
+
 	it("marks only the rows that both passed and failed across the completed runs intermittent", () => {
 		// Standing rule (TRIAGE.md run-5 table, runs 49384701349,
 		// 49412838944, 49424876577, 49431583032): a row that both passed

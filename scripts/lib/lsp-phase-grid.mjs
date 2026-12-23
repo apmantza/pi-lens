@@ -50,7 +50,10 @@ export const PRISMA_NESTED = {
  *  - `"run"`: the phase runs, a fail reds the gate;
  *  - `{ knownRed: "<reason> #N" }`: the phase runs, a fail prints as a known
  *    defect, a pass reds as stale (the issue is fixed and the cell must flip);
- *  - `{ exempt: "<reason> #N" }`: the phase does not run.
+ *  - `{ exempt: "<reason> #N" }`: the phase does not run;
+ *  - `{ silent: "<evidence> #N" }`: `confirmedClean` only. The server publishes
+ *    nothing for a clean file, so the phase runs and passes on that silence
+ *    alone; a confirmed clean or a publication reds it (#6475).
  * Returns the kind, or `null` for anything else.
  */
 export function cellKind(cell) {
@@ -59,7 +62,7 @@ export function cellKind(cell) {
 	const keys = Object.keys(cell);
 	if (keys.length !== 1) return null;
 	const [key] = keys;
-	if (key !== "knownRed" && key !== "exempt") return null;
+	if (key !== "knownRed" && key !== "exempt" && key !== "silent") return null;
 	const reason = cell[key];
 	if (typeof reason !== "string" || reason.trim().length < 20) return null;
 	return key;
@@ -116,7 +119,7 @@ export function gridCitedIssues(fixtures) {
 		for (const phase of LSP_PHASES) {
 			const cell = row.phases?.[phase];
 			const kind = cellKind(cell);
-			if (kind === "knownRed" || kind === "exempt") {
+			if (kind !== null && kind !== "run") {
 				for (const n of citedIssues(cell[kind])) cited.add(n);
 			}
 		}

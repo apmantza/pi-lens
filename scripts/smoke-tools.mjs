@@ -1719,11 +1719,23 @@ const LSP_FIXTURES = [
 		handshakeJudgesFinding: true,
 		phases: {
 			appears: RUN,
-			fixToClean: RUN,
-			repeatWriteSilent: RUN,
+			fixToClean: {
+				knownRed:
+					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
+			},
+			repeatWriteSilent: {
+				knownRed:
+					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
+			},
 			createdModule: NOT_BUILT,
-			secondProject: RUN,
-			confirmedClean: RUN,
+			secondProject: {
+				knownRed:
+					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
+			},
+			confirmedClean: {
+				silent:
+					"groovy-language-server publishes nothing for a clean file (INV 2026-12-23) #6475",
+			},
 		},
 		kit: {
 			cleanText:
@@ -2093,7 +2105,10 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			secondProject: RUN,
-			confirmedClean: RUN,
+			confirmedClean: {
+				silent:
+					"haskell-language-server publishes nothing while the set stays empty (INV 2026-12-23) #6475",
+			},
 		},
 		kit: {
 			cleanText: "module Main where\nmain :: IO ()\nmain = return ()\n",
@@ -4579,6 +4594,8 @@ export function evaluateFirstCleanBudget({
  * rows for the file (what `lens_diagnostics source=session` and the footer
  * read); `ctx.retired` holds every file the retire hook named.
  */
+const RUNS_A_PHASE = ["run", "knownRed", "silent"];
+
 const GRID_PHASE_RUNNERS = {
 	// #5932/#5784: a fixed file must read confirmed clean, and the record the
 	// finding left must retire, or the agent keeps a blocker on a clean file.
@@ -4721,7 +4738,7 @@ export async function runGridPhases(
 		if (phase === "appears") continue;
 		const cell = fx.phases?.[phase];
 		const kind = cellKind(cell);
-		if (kind !== "run" && kind !== "knownRed") continue;
+		if (!RUNS_A_PHASE.includes(kind)) continue;
 		const runner = `${fx.serverHint} ${phase}`;
 		if (!appearsPassed) {
 			rows.push({
@@ -4733,6 +4750,17 @@ export async function runGridPhases(
 			});
 			continue;
 		}
+		if (kind === "silent" && phase !== "confirmedClean") {
+			rows.push({
+				lang: fx.lang,
+				runner,
+				state: "fail",
+				detail: "a silent cell is measured for confirmedClean only",
+				diags: 0,
+			});
+			continue;
+		}
+		const heard = kind === "silent" ? ctx.listen(fx) : undefined;
 		let result;
 		try {
 			result = await GRID_PHASE_RUNNERS[phase](fx, ctx);
@@ -4747,6 +4775,8 @@ export async function runGridPhases(
 				diags: 0,
 			});
 			continue;
+		} finally {
+			heard?.stop();
 		}
 		// #6117: a budgeted row's first clean check reds over the stated
 		// multiple of its recorded baseline, and a budgeted row with no usable
@@ -4772,11 +4802,35 @@ export async function runGridPhases(
 		rows.push({
 			lang: fx.lang,
 			runner,
-			...cellVerdict(cell, result.ok, result.detail),
+			...(heard
+				? silentVerdict(cell, result, heard)
+				: cellVerdict(cell, result.ok, result.detail)),
 			diags: 0,
 		});
 	}
 	return rows;
+}
+
+/**
+ * A `silent` cell (#6475): green only when the server was sent the file,
+ * published nothing for it, and pi-lens therefore did not confirm it clean.
+ */
+function silentVerdict(cell, result, heard) {
+	const why = !heard.sent
+		? "the server was never sent the file, so its silence is not measured"
+		: heard.published > 0
+			? `the server now publishes for a clean file (${heard.published}), so the silent cell is stale`
+			: result.ok
+				? "the product says confirmed clean for a silent server"
+				: result.isError
+					? "the check errored, which is no measurement of silence"
+					: undefined;
+	return why
+		? { state: "fail", detail: `${why} (${cell.silent}): ${result.detail}` }
+		: {
+				state: "pass",
+				detail: `silent on a clean file as declared (${cell.silent}): ${result.detail}`,
+			};
 }
 
 /**
@@ -4803,18 +4857,17 @@ function cellVerdict(cell, ok, detail) {
  * numbers (review 5966 R7).
  */
 function formatGridCensus(fixtures, rows) {
-	const cells = { run: 0, knownRed: 0, exempt: 0 };
+	const cells = { run: 0, knownRed: 0, exempt: 0, silent: 0 };
 	let declared = 0;
 	for (const fx of fixtures) {
 		for (const phase of LSP_PHASES) {
 			const kind = cellKind(fx.phases?.[phase]);
 			if (kind) cells[kind] += 1;
-			if (phase !== "appears" && (kind === "run" || kind === "knownRed"))
-				declared += 1;
+			if (phase !== "appears" && RUNS_A_PHASE.includes(kind)) declared += 1;
 		}
 	}
 	const reached = rows.filter((row) => row.state !== "skip").length;
-	return `LSP phase grid: ${fixtures.length} rows, cells run ${cells.run} / known-red ${cells.knownRed} / exempt ${cells.exempt}; phases reached ${reached} of ${declared}`;
+	return `LSP phase grid: ${fixtures.length} rows, cells run ${cells.run} / known-red ${cells.knownRed} / silent ${cells.silent} / exempt ${cells.exempt}; phases reached ${reached} of ${declared}`;
 }
 
 /**
@@ -5241,7 +5294,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 			: LSP_PHASES.filter(
 					(phase) =>
 						phase !== "appears" &&
-						["run", "knownRed"].includes(cellKind(fx.phases?.[phase])),
+						RUNS_A_PHASE.includes(cellKind(fx.phases?.[phase])),
 				).map((phase) => ({
 					lang: fx.lang,
 					runner: `${fx.serverHint} ${phase}`,
@@ -5274,7 +5327,7 @@ async function gridPhaseContext(
 	const runs = LSP_PHASES.some(
 		(phase) =>
 			phase !== "appears" &&
-			["run", "knownRed"].includes(cellKind(fx.phases?.[phase])),
+			RUNS_A_PHASE.includes(cellKind(fx.phases?.[phase])),
 	);
 	if (!runs) return undefined;
 	const retired = new Set();
@@ -5311,11 +5364,37 @@ async function gridPhaseContext(
 		).getLSPService;
 	const driveEdit =
 		deps?.driveEdit ?? (await loadEditDriver(repoRoot, service()));
+	const setLspWireTap =
+		deps?.setLspWireTap ??
+		(
+			await import(
+				pathToFileURL(
+					path.join(repoRoot, "dist", "clients", "lsp", "client.js"),
+				).href
+			)
+		).setLspWireTap;
 	return {
 		workspace,
 		absFile,
 		execute,
 		check,
+		/** What the row's server is sent and publishes for the clean copy. */
+		listen(row) {
+			const heard = { sent: false, published: 0, stop: () => setLspWireTap() };
+			const copy = `/clean-project/${row.file}`;
+			setLspWireTap((client, record) => {
+				const { method, params } = record?.message ?? {};
+				const uri = params?.textDocument?.uri ?? params?.uri;
+				if (
+					client.serverId !== row.finding?.server ||
+					!decodeURIComponent(uri ?? "").endsWith(copy)
+				)
+					return;
+				if (method === "textDocument/didOpen") heard.sent = true;
+				if (method === "textDocument/publishDiagnostics") heard.published += 1;
+			});
+			return heard;
+		},
 		/** A write as the agent's tool makes it (#6475). */
 		edit: (file, content) => driveEdit(file, content, { cwd: workspace }),
 		retired,
@@ -5348,6 +5427,7 @@ async function gridPhaseContext(
 				// recorded baseline instead of reading the rendered string.
 				elapsedMs: result.elapsedMs,
 				polls: result.polls,
+				isError: last?.isError === true,
 				detail: result.ok
 					? `confirmed clean on call ${result.polls} (${result.elapsedMs} ms)`
 					: `never confirmed clean: ${last?.summary} after ${result.polls} calls over ${result.elapsedMs} ms`,

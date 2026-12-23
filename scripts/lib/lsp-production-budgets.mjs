@@ -481,6 +481,17 @@ export const LSP_BUDGET_KNOWN_RED = {
 	},
 	// #6475: the server publishes nothing for a clean file, which one night
 	// reads as `unconfirmed` and another as `landing-unconfirmed`.
+	// #6475: both servers publish nothing for a clean file, so these rows
+	// stay red until one answers or pi-lens claims it did.
+	"groovy-language-server|warm-clean": {
+		verdict: "landing-unconfirmed",
+		emptyLanding: true,
+		issue: "#6175 groovy publishes nothing for a clean file",
+	},
+	"haskell-language-server|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 haskell publishes nothing while the set stays empty",
+	},
 	"gleam lsp|warm-clean": {
 		verdict: ["unconfirmed", "landing-unconfirmed"],
 		emptyLanding: true,

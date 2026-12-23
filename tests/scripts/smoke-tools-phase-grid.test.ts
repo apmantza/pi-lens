@@ -18,6 +18,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import * as widgetState from "../../clients/widget-state.js";
+import { pathToFileURL } from "node:url";
 import { LSP_FIXTURES, runLspGate } from "../../scripts/smoke-tools.mjs";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import { editDriverDouble } from "../support/edit-driver-double.js";
@@ -36,7 +37,10 @@ type Fault =
 	| "secondShared"
 	| "noRecord"
 	| "errorClean"
-	| "throws";
+	| "throws"
+	| "answers"
+	| "unsent"
+	| "othersSpeak";
 
 const typescript = LSP_FIXTURES.find((f) => f.lang === "typescript")!;
 const SEED = '"not a number"';
@@ -66,6 +70,7 @@ function scriptedTool(
 	workspace: string,
 	roots: Set<string>,
 	calls: string[],
+	tap: { current?: (client: unknown, record: unknown) => void } = {},
 ) {
 	let cleanAnswers = 0;
 	return (
@@ -104,6 +109,30 @@ function scriptedTool(
 			// predicates on `file` and `second` use `/`, not `path.sep`, which
 			// is `\` on Windows and never matches (#5971).
 			const nested = (name: string) => file.includes(`/${name}/`);
+			const wire = (method: string) =>
+				tap.current?.(
+					{ serverId: "typescript" },
+					{ message: { method, params: { uri: pathToFileURL(file).href } } },
+				);
+			if (nested("clean-project") && !faults.has("unsent"))
+				wire("textDocument/didOpen");
+			if (nested("clean-project") && faults.has("answers"))
+				wire("textDocument/publishDiagnostics");
+			// Another server on the copy, and this server on another file.
+			if (nested("clean-project") && faults.has("othersSpeak")) {
+				const publish = (serverId: string, target: string) =>
+					tap.current?.(
+						{ serverId },
+						{
+							message: {
+								method: "textDocument/publishDiagnostics",
+								params: { uri: pathToFileURL(target).href },
+							},
+						},
+					);
+				publish("ast-grep", file);
+				publish("typescript", absFile());
+			}
 			const isMain = file === normalizeMapKey(absFile());
 			let message: string | undefined;
 			// #5784's shape: a carried finding re-announced in the answer while the
@@ -237,6 +266,7 @@ async function runRow(
 	const row = { ...typescript, file, phases };
 	const roots = new Set<string>();
 	const calls: string[] = [];
+	const tap: { current?: (client: unknown, record: unknown) => void } = {};
 	const output: string[] = [];
 	vi.spyOn(console, "log").mockImplementation((...args) =>
 		output.push(args.join(" ")),
@@ -262,7 +292,11 @@ async function runRow(
 				workspace,
 				roots,
 				calls,
+				tap,
 			),
+			setLspWireTap: (next?: (client: unknown, record: unknown) => void) => {
+				tap.current = next;
+			},
 			adoptProjectTrustFromContext: vi.fn(),
 			driveEdit: editDriverDouble(() => makeLspServiceDouble()),
 			getLSPService: () =>
@@ -462,6 +496,37 @@ describe("LSP phase grid phases (#5949)", () => {
 		expect(text).toContain(
 			"the second project's seeded finding never appeared",
 		);
+	});
+
+	// Recurrence (#6475): a server that says nothing about a clean file read as a
+	// red row every night, and a row that hid it could also hide a false clean.
+	it("passes a silent cell only on a sent file, no publication and no clean claim", async () => {
+		const silent = {
+			...typescript.phases,
+			confirmedClean: { silent: "publishes nothing for a clean file #6475" },
+		};
+		const read = async (faults: Fault[]) => {
+			widgetState.clearWidgetState();
+			vi.restoreAllMocks();
+			return runRow(faults, silent);
+		};
+		const quiet = await read(["neverConfirm"]);
+		expect(quiet.state("confirmedClean")).toBe("✓");
+		expect(quiet.text).toContain("silent on a clean file as declared");
+		const others = await read(["neverConfirm", "othersSpeak"]);
+		expect(others.state("confirmedClean")).toBe("✓");
+		const claimed = await read([]);
+		expect(claimed.state("confirmedClean")).toBe("✗");
+		expect(claimed.text).toContain("the product says confirmed clean");
+		const answered = await read(["neverConfirm", "answers"]);
+		expect(answered.state("confirmedClean")).toBe("✗");
+		expect(answered.text).toContain("now publishes for a clean file");
+		const unsent = await read(["neverConfirm", "unsent"]);
+		expect(unsent.state("confirmedClean")).toBe("✗");
+		expect(unsent.text).toContain("never sent the file");
+		const errored = await read(["errorClean"]);
+		expect(errored.state("confirmedClean")).toBe("✗");
+		expect(errored.text).toContain("the check errored");
 	});
 
 	// #5943: a clean file that only ever answers unconfirmed.
