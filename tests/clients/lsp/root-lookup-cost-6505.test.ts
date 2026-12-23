@@ -211,10 +211,10 @@ function layout() {
 }
 
 describe("the answer", () => {
-	it("is the one the loop over every root gave, over generated layouts", () => {
+	it("is the one the loop over every root gave, over generated layouts", async () => {
 		const { roots, files } = layout();
 		const seen = new Set<string>();
-		void fc.assert(
+		await fc.assert(
 			fc.property(
 				fc.shuffledSubarray(roots),
 				fc.constantFrom(...files),
