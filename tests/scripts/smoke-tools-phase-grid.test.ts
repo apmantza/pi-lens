@@ -347,8 +347,9 @@ describe("LSP phase grid phases (#5949)", () => {
 	// client is not a second project; typescript and pyright both did that.
 	// Recurrence: #6475, the phase passed on any finding in the second project.
 	it("reds secondProject when the second project reports another finding", async () => {
-		const { state } = await runRow(["secondOther"]);
+		const { state, text } = await runRow(["secondOther"]);
 		expect(state("secondProject")).toBe("✗");
+		expect(text).toContain("seeded finding never appeared");
 	});
 
 	it("reds secondProject when the second project is answered by the first project's client", async () => {

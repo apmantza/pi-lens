@@ -2496,6 +2496,7 @@ describe("turn-end drained cache", () => {
 		{ filePath: "placeholder", serverId: "opengrep", markedAtMs: 100 },
 	];
 
+	// A cached entry names no server; the harness takes the drained pair's.
 	it("collects late only from a fresh drained-pair publish, without a second touch", async () => {
 		const { text, touchTexts } = await runStubbedBudgets({
 			fx,
@@ -2509,7 +2510,6 @@ describe("turn-end drained cache", () => {
 						diags: [
 							{
 								message: "seeded",
-								serverId: "opengrep",
 								range: { start: { line: 0 } },
 							},
 						],
@@ -2535,7 +2535,6 @@ describe("turn-end drained cache", () => {
 						diags: [
 							{
 								message: "seeded",
-								serverId: "opengrep",
 								range: { start: { line: 0 } },
 							},
 						],

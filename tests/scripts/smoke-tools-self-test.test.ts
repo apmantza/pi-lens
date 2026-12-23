@@ -391,6 +391,29 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
+		// Recurrence: #6475, an auxiliary row passed on any finding of its server.
+		it(
+			"handshake: reds an auxiliary reporting another finding",
+			async () => {
+				const run = await harness(
+					"--lsp",
+					["typos" as Lang],
+					{},
+					{
+						"typos-lsp": {
+							items: [{ severity: 2, message: "another", line: 2 }],
+							push: true,
+						},
+					},
+				);
+				expect(run.out).toMatch(
+					/✗ +typos .*did not return the seeded finding \(typos line 3: /,
+				);
+				expect(run.status).toBe(1);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
 		// GAP, slice 7 (expected-available list): a missing server is a skip,
 		// which only reds a run where no other row passes.
 		it(
