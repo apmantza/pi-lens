@@ -1133,6 +1133,7 @@ export const wallClockBudgetInclude = [
 	// #5249: the Lint prose selection and its run block read real git diffs of
 	// fixture repos and real bash/node exit statuses (flake-shape admission).
 	"tests/scripts/lint-prose-files.test.ts",
+	"tests/scripts/local-nightly-process.test.ts",
 	"tests/scripts/lockfile-completeness.test.ts",
 	// #6279 R3-1: the watcher glob matcher's cost (previously catastrophic regex
 	// backtracking) is wall-clock only; a fake clock measures nothing.

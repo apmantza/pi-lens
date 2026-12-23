@@ -182,22 +182,39 @@ async function ensureImage(log, seconds) {
 	return image;
 }
 
-const containerState = () =>
-	run(engine, ["inspect", "--format", "{{.State.Status}}", NAME]).stdout.trim();
+const containerState = (container = NAME) =>
+	run(engine, [
+		"inspect",
+		"--format",
+		"{{.State.Status}}",
+		container,
+	]).stdout.trim();
 
-function removeContainer() {
-	run(engine, ["rm", "--force", "--time", "0", NAME]);
-	return containerState() === "";
+/** By name only for `--stop` and `--clean`; a run removes its own id. */
+function removeContainer(container = NAME) {
+	run(engine, ["rm", "--force", "--time", "0", container]);
+	return containerState(container) === "";
+}
+
+/** The id the engine wrote for the container this run created, or "". */
+function idIn(cidfile) {
+	try {
+		return fs.readFileSync(cidfile, "utf8").trim();
+	} catch {
+		return "";
+	}
 }
 
 /** Run one side to its end, its bound or an interrupt; the container is gone after. */
 async function runSide(options, { image, source, out }) {
 	const seconds = Math.ceil(options.timeoutMin * 60);
+	const cidfile = `${source}.cid`;
 	const args = [
 		"run",
 		"--rm",
 		"--init",
 		"--interactive",
+		`--cidfile=${cidfile}`,
 		`--name=${NAME}`,
 		`--cpus=${options.cpus / options.slow}`,
 		`--memory=${options.memoryGb}g`,
@@ -217,10 +234,23 @@ async function runSide(options, { image, source, out }) {
 		args,
 		[stdin, "inherit", "inherit"],
 		seconds + 60,
-		removeContainer,
+		(child) => {
+			const id = idIn(cidfile);
+			// No container yet: end the client that would create it.
+			if (id) removeContainer(id);
+			else child.kill("SIGTERM");
+		},
 	);
 	fs.closeSync(stdin);
-	if (!removeContainer())
+	const id = idIn(cidfile);
+	fs.rmSync(cidfile, { force: true });
+	// 125 is the engine's own refusal; with no id of ours, the name was taken.
+	if (code === 125 && !id && containerState())
+		throw new RunError(
+			`another run holds the container ${NAME}; wait for it, or --stop removes it`,
+			EXIT.usage,
+		);
+	if (id && !removeContainer(id))
 		throw new RunError(`the container ${NAME} is still there; run --stop`);
 	// 137: `timeout` had to kill what ignored its first signal.
 	return code === 137 ? EXIT.timeout : code;

@@ -91,9 +91,15 @@ mapfile -t cold < <(jq -r '.layers.lsp[]?' /out/plan.json |
   grep -vFxf <(ls /cache/installed 2>/dev/null))
 if [ "${#cold[@]}" -gt 0 ]; then
   say "first install of the servers for ${#cold[@]} fixtures"
-  node scripts/smoke-tools.mjs --lsp --install --verbose "${cold[@]}" \
+  PI_LENS_SMOKE_ROWS=/out/install.rows.jsonl \
+    node scripts/smoke-tools.mjs --lsp --install --verbose "${cold[@]}" \
     >/out/install.log 2>&1 </dev/null
-  mkdir -p /cache/installed && (cd /cache/installed && touch -- "${cold[@]}")
+  # Installed means every row of the fixture passed; a failed, skipped or
+  # missing row leaves it cold, so the next run gives it this first use again.
+  mkdir -p /cache/installed
+  jq -rs '[.[].rows[]] | group_by(.lang)[]
+    | select(all(.state == "pass" or .state == "known-defect")) | .[0].lang' \
+    /out/install.rows.jsonl | (cd /cache/installed && xargs -r touch --)
 fi
 
 for pass in $(seq 1 "$passes"); do
