@@ -529,6 +529,17 @@ describe("LSP phase grid phases (#5949)", () => {
 		expect(errored.text).toContain("the check errored");
 	});
 
+	// Recurrence (#6475): a silent cell on another phase would pass a fix that
+	// never confirmed, since no other phase's silence is measured.
+	it("refuses a silent cell on any phase but confirmedClean", async () => {
+		const { state, text } = await runRow([], {
+			...typescript.phases,
+			fixToClean: { silent: "publishes nothing for a clean file #6475" },
+		});
+		expect(state("fixToClean")).toBe("✗");
+		expect(text).toContain("measured for confirmedClean only");
+	});
+
 	// #5943: a clean file that only ever answers unconfirmed.
 	it("reds confirmedClean when a never-dirty file never confirms clean", async () => {
 		const { state, text } = await runRow(["neverConfirm"]);
