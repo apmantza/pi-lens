@@ -17,7 +17,9 @@
 // `noProvider` advertises hover and no diagnostics, and answers a hover unless
 // `silent`; `exitOnOpen` dies on `didOpen` and stays dead.
 // `push` publishes instead of answering pulls: `items` (under `whenText`),
-// `delayMs` after each open or change.
+// `delayMs` after each open or change. With `importers` (URIs), a push that
+// found `items` publishes them for those documents too, the way a server
+// reports an importer it was never sent again (#6500).
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
@@ -55,23 +57,22 @@ function diagnostic({ severity, message, line = 0 }) {
 }
 
 function publish(uri, version) {
-	const { push, delayMs, whenText, items = [] } = control();
+	const { push, delayMs, whenText, items = [], importers = [] } = control();
 	if (!push) return;
 	const found =
 		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
-	setTimeout(
-		() =>
-			send({
-				jsonrpc: "2.0",
-				method: "textDocument/publishDiagnostics",
-				params: {
-					uri,
-					version,
-					diagnostics: found ? items.map(diagnostic) : [],
-				},
-			}),
-		delayMs ?? 0,
-	);
+	const notify = (target, targetVersion, diagnostics) =>
+		send({
+			jsonrpc: "2.0",
+			method: "textDocument/publishDiagnostics",
+			params: { uri: target, version: targetVersion, diagnostics },
+		});
+	setTimeout(() => {
+		notify(uri, version, found ? items.map(diagnostic) : []);
+		if (!found) return;
+		for (const importer of importers)
+			notify(importer, undefined, items.map(diagnostic));
+	}, delayMs ?? 0);
 }
 
 function handle(message) {
