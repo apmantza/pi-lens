@@ -48,6 +48,14 @@ const SERVERS = {
 		line: 2,
 		runner: "typescript-language-server",
 	},
+	// No finding: the fixture declares `noDiagnostics`.
+	cmake: {
+		bin: "cmake-language-server",
+		marker: "project(smoke)",
+		message: "boom",
+		line: 0,
+		runner: "cmake-language-server",
+	},
 	cue: {
 		bin: "cue",
 		marker: "a: {\n",
@@ -66,6 +74,8 @@ interface Script {
 	delayMs?: number;
 	initDelayMs?: number;
 	exitOnInit?: boolean;
+	noProvider?: boolean;
+	exitOnOpen?: boolean;
 	push?: boolean;
 	items?: { severity: number; message: string; line?: number }[];
 }
@@ -529,6 +539,50 @@ describe.skipIf(process.platform === "win32")(
 				});
 				for (const c of ["edit", "sweep", "turn-end"])
 					expect(run.cell("cue", ` [${c}]`)).toMatch(/^✗ .*\(lost-path\)/);
+				expect(run.status).toBe(1);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		// Recurrence: #6475, a broken cmake server read as `no-diagnostics`.
+		it.each(["--lsp", "--lsp-budgets"] as const)(
+			"%s: says no diagnostics for a live server that answers a hover",
+			async (layer) => {
+				const run = await harness(layer, ["cmake"], {
+					cmake: { noProvider: true },
+				});
+				const suffix = layer === "--lsp" ? "" : " [edit]";
+				expect(run.cell("cmake", suffix)).toMatch(/^∅ /);
+				expect(run.status).toBe(0);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		it.each(
+			(["--lsp", "--lsp-budgets"] as const).flatMap((layer) =>
+				(
+					[
+						["dies on didOpen", { exitOnOpen: true }],
+						["answers nothing", { silent: true }],
+						[
+							"publishes late",
+							{
+								push: true,
+								delayMs: 20_000,
+								items: [{ severity: 1, message: "boom" }],
+							},
+						],
+					] as const
+				).map(([name, script]) => [layer, name, script] as const),
+			),
+		)(
+			"%s: reds a no-diagnostics server that %s",
+			async (layer, _name, script) => {
+				const run = await harness(layer, ["cmake"], {
+					cmake: { noProvider: true, ...(script as Script) },
+				});
+				const suffix = layer === "--lsp" ? "" : " [edit]";
+				expect(run.cell("cmake", suffix)).not.toMatch(/^∅ /);
 				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,

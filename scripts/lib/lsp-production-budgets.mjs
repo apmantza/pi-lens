@@ -215,12 +215,20 @@ export function classifyWarmClean({
  * `setup-failed`, not a product failure counted against the server. A
  * #6175 baseline entry still admits it as known-defect.
  */
-export function classifyLandingUnconfirmed({ elapsedMs, ceilingMs, attempts }) {
-	return row(
-		"setup-failed",
-		"landing-unconfirmed",
-		`clean text never landed confirmed clean after ${attempts} touch(es) over ${elapsedMs}ms (landing ceiling ${ceilingMs}ms) (landing-unconfirmed)`,
-	);
+export function classifyLandingUnconfirmed({
+	elapsedMs,
+	ceilingMs,
+	attempts,
+	diags,
+}) {
+	return {
+		...row(
+			"setup-failed",
+			"landing-unconfirmed",
+			`clean text never landed confirmed clean after ${attempts} touch(es) over ${elapsedMs}ms (landing ceiling ${ceilingMs}ms) (landing-unconfirmed)`,
+		),
+		landingDiags: diags?.length,
+	};
 }
 
 export function classifyServerCeiling({ cell, elapsedMs, ceilingMs }) {
@@ -483,6 +491,7 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// reads as `unconfirmed` and another as `landing-unconfirmed`.
 	"CUE Language Server (cue lsp serve)|warm-clean": {
 		verdict: ["unconfirmed", "landing-unconfirmed"],
+		emptyLanding: true,
 		issue: "#6175 cue warm clean edit waits out its budget",
 		intermittent: true,
 	},
@@ -495,6 +504,7 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// reads as `unconfirmed` and another as `landing-unconfirmed`.
 	"gleam lsp|warm-clean": {
 		verdict: ["unconfirmed", "landing-unconfirmed"],
+		emptyLanding: true,
 		issue: "#6175 gleam warm clean edit waits out its budget",
 		intermittent: true,
 	},
@@ -550,11 +560,15 @@ export const LSP_BUDGET_KNOWN_RED = {
 		verdict: "landing-unconfirmed",
 		issue: "#6175 Expert clean text never lands in its landing ceiling",
 	},
+	// #6475: run 51350107816 returned the finding in 1248 ms of the 1500 ms
+	// budget and delivered it at turn end, after runs that lost it.
 	"Expert (alternate of ElixirLS)|edit": {
+		intermittent: true,
 		verdict: "lost-path",
 		issue: "#6175 Expert edit loses the seeded finding at the same deadline",
 	},
 	"Expert (alternate of ElixirLS)|turn-end": {
+		intermittent: true,
 		verdict: "lost-path",
 		issue:
 			"#6175 Expert turn-end loses the seeded finding at the same deadline",
@@ -611,7 +625,12 @@ export function applyBudgetBaseline(verdict, entry) {
 		};
 	}
 	const admitted = [entry.verdict].flat();
-	if (admitted.includes(verdict.verdict)) {
+	// #6475: a finding that stays on the fixed text is not a silent server.
+	const stale =
+		entry.emptyLanding &&
+		verdict.verdict === "landing-unconfirmed" &&
+		verdict.landingDiags !== 0;
+	if (!stale && admitted.includes(verdict.verdict)) {
 		return {
 			...verdict,
 			state: "known-defect",

@@ -579,7 +579,7 @@ describe("applyBudgetBaseline", () => {
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the seventeen run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the nineteen run-disagreeing rows", () => {
 		// Review r1 F1 added six rows to the set: five sweep rows and CUE
 		// warm-clean were red in the earlier runs and passed once in 49611490718.
 		// #6136 added gleam warm-clean: it passed once in 49991417219.
@@ -587,12 +587,15 @@ describe("applyBudgetBaseline", () => {
 		// 50088515795 and passed once in 50082336614.
 		// #6468 added tinymist warm-clean: it passed 50739527308 and
 		// 50976778508.
+		// #6475 added the two Expert cells that passed in 51350107816.
 		const intermittentKeys = Object.entries(LSP_BUDGET_KNOWN_RED)
 			.filter(([, entry]) => entry.intermittent)
 			.map(([key]) => key)
 			.sort();
 		expect(intermittentKeys).toEqual([
 			"CUE Language Server (cue lsp serve)|warm-clean",
+			"Expert (alternate of ElixirLS)|edit",
+			"Expert (alternate of ElixirLS)|turn-end",
 			"clangd|sweep",
 			"csharp-ls|warm-clean",
 			"dart language-server|warm-clean",
@@ -677,7 +680,7 @@ describe("applyBudgetBaseline", () => {
 		for (const key of keys) {
 			const judge = (verdict: string) =>
 				applyBudgetBaseline(
-					{ state: "fail", verdict, detail: "" },
+					{ state: "fail", verdict, detail: "", ...{ landingDiags: 0 } },
 					LSP_BUDGET_KNOWN_RED[key],
 				);
 			expect(judge("unconfirmed").state, key).toBe("known-defect");
@@ -937,7 +940,13 @@ async function runStubbedBudgets(opts: StubOpts) {
 					supportsLSP: () => true,
 					getWarmClientForFile: vi.fn(async () =>
 						opts.warmServerId
-							? { info: { id: opts.warmServerId }, client: {} }
+							? {
+									info: { id: opts.warmServerId },
+									client: {
+										getDiagnostics: () => [],
+										hover: async () => ({ contents: "doc" }),
+									},
+								}
 							: undefined,
 					),
 					touchFile: vi.fn(
@@ -2484,6 +2493,7 @@ describe("a fixture whose server reports no diagnostics (#6475)", () => {
 		const { failures, text, touchTexts } = await runStubbedBudgets({
 			fx: silentFx,
 			touches: [confirmed([])],
+			warmServerId: "cmake",
 		});
 		expect(failures).toBe(0);
 		for (const cell of ["warm-clean", "edit", "sweep", "turn-end"])
@@ -2707,7 +2717,7 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(17);
+		expect(Object.keys(intermittentOnly).length).toBe(19);
 
 		// All open -> 0 problems
 		const openStates = new Map([
@@ -2747,8 +2757,8 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				fetchState: async (n: number) => (n === 6175 ? "CLOSED" : "OPEN"),
 			});
 			// Ten intermittent rows cite #6175: css, csharp, deno, dart,
-			// php, cue, gleam, terraform, tinymist and typos.
-			expect(closedCount).toBe(10);
+			// php, cue, gleam, terraform, tinymist, typos and two Expert cells.
+			expect(closedCount).toBe(12);
 			expect(errs.some((l) => l.includes("#6175 is CLOSED"))).toBe(true);
 
 			errs.length = 0;
@@ -3988,4 +3998,38 @@ it("requireFixtureSetup throws a failed build and passes a good one", () => {
 	expect(() => requireFixtureSetup(exit(1), os.tmpdir())).toThrow(
 		"setup failed (1)",
 	);
+});
+
+// Recurrence: #6475, a permanent finding on the fixed text read as the silent
+// server the cue and gleam entries admit.
+it("admits a silent server's landing only when it held no finding", () => {
+	for (const key of ["CUE Language Server (cue lsp serve)", "gleam lsp"]) {
+		const judge = (diags?: unknown[]) =>
+			applyBudgetBaseline(
+				classifyLandingUnconfirmed({
+					elapsedMs: 1,
+					ceilingMs: 1,
+					attempts: 1,
+					diags,
+				}),
+				LSP_BUDGET_KNOWN_RED[`${key}|warm-clean`],
+			).state;
+		expect(judge([]), key).toBe("known-defect");
+		expect(judge([{}]), key).toBe("fail");
+		expect(judge(undefined), key).toBe("fail");
+	}
+});
+
+// Recurrence: #6475, a new seeded fixture with no declared finding would pass
+// its handshake on any reply.
+it("declares a finding or noDiagnostics on every seeded fixture", () => {
+	const undeclared = LSP_FIXTURES.filter(
+		(fx) =>
+			!fx.clean &&
+			!fx.expectCleanConfirmation &&
+			!fx.expectNoMessageMatch &&
+			Boolean(fx.finding) === Boolean(fx.noDiagnostics),
+	).map((fx) => fx.lang);
+	expect(undeclared).toEqual([]);
+	expect(LSP_FIXTURES.length).toBeGreaterThan(50);
 });

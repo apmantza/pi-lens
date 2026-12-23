@@ -56,6 +56,8 @@ export function describeFindings(
 export interface BudgetKnownRedEntry {
 	/** The verdicts this row admits; an array is one fact with two readings. */
 	verdict: string | string[];
+	/** `landing-unconfirmed` is admitted only for a landing with no findings. */
+	emptyLanding?: boolean;
 	issue: string;
 	intermittent?: boolean;
 }
@@ -84,7 +86,8 @@ export function classifyLandingUnconfirmed(obs: {
 	elapsedMs: number;
 	ceilingMs: number;
 	attempts: number;
-}): BudgetRowVerdict;
+	diags?: unknown[];
+}): BudgetRowVerdict & { landingDiags?: number };
 
 export function classifyServerCeiling(obs: {
 	cell: string;

@@ -197,14 +197,25 @@ export async function bootstrapFixtureWorkspace(fx, opts) {
 		typeof fx.serverOverrides === "function"
 			? await fx.serverOverrides({ resolvedTools: opts.resolvedTools })
 			: fx.serverOverrides;
-	if (fx.customServer || serverOverrides) {
+	let { customServer } = fx;
+	if (fx.customServerTool) {
+		const { getToolPath } = await import(
+			pathToFileURL(path.join(repoRoot, "dist/clients/installer/index.js")).href
+		);
+		const command =
+			opts.resolvedTools?.get(fx.customServerTool) ??
+			(await getToolPath(fx.customServerTool, { storeOnly: true })) ??
+			customServer.command;
+		customServer = { ...customServer, command };
+	}
+	if (customServer || serverOverrides) {
 		fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
 		fs.writeFileSync(
 			path.join(workspace, ".pi-lens", "lsp.json"),
 			JSON.stringify(
 				{
-					...(fx.customServer
-						? { servers: { [fx.customServer.id]: fx.customServer } }
+					...(customServer
+						? { servers: { [customServer.id]: customServer } }
 						: {}),
 					...(serverOverrides ? { serverOverrides } : {}),
 					disabledServers: fx.disableServers ?? [],

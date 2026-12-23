@@ -803,10 +803,8 @@ const LSP_FIXTURES = [
 	{
 		// #2777: the nested package marker must become the LSP root for this file.
 		lang: "typescript-nested-root-markers",
-		// The built-in `typescript` comes first for `.ts` and answers this row;
-		// the custom server below shows only in the cwd record (#6475).
 		finding: {
-			server: "typescript",
+			server: "typescript-nested-root",
 			line: 1,
 			message: "Type 'string' is not assignable to type 'number'.",
 		},
@@ -831,6 +829,10 @@ const LSP_FIXTURES = [
 		expectedCwd: "packages/app",
 		expectedReason: "marker:package.json",
 		expectedTool: "typescript-nested-root",
+		// The built-in servers come first for `.ts` and would answer for it.
+		disableServers: ["typescript", "deno"],
+		// The install is not on PATH, so bootstrap writes its path (#6475).
+		customServerTool: "typescript-language-server",
 		customServer: {
 			id: "typescript-nested-root",
 			name: "typescript-language-server (nested rootMarkers)",
@@ -1452,7 +1454,7 @@ const LSP_FIXTURES = [
 		finding: {
 			server: "php",
 			line: 6,
-			message: "Undefined variable '$naem'.",
+			message: "Undefined variable '$naem'.", // spellchecker:disable-line
 		},
 		phases: {
 			appears: RUN,
@@ -2347,7 +2349,7 @@ const LSP_FIXTURES = [
 		lang: "cmake",
 		// #6175 (2026-12-23): no row of this server can name a finding.
 		noDiagnostics:
-			"cmake-language-server 0.1.5 has no diagnostics: the word does not occur in its source and it sends no publishDiagnostics",
+			"cmake-language-server 0.1.11 has no diagnostics: the word does not occur in its source and it sends no publishDiagnostics",
 		phases: {
 			appears: {
 				exempt: "cmake-language-server documents no diagnostics provider #5956",
@@ -2524,7 +2526,7 @@ const LSP_FIXTURES = [
 		finding: {
 			server: "typos",
 			line: 3,
-			message: "`recieve` should be `receive`",
+			message: "`recieve` should be `receive`", // spellchecker:disable-line
 		},
 		kit: {
 			cleanText:
@@ -3382,6 +3384,26 @@ function runFixtureSetup(setup, cwd, verbose) {
 			: `setup failed (${err?.status ?? err?.message ?? err}): ${cmd} ${args.join(" ")}${stderr ? ` — ${stderr}` : ""}`;
 		return failed(detail);
 	}
+}
+
+/** How long a server declared to report no diagnostics is watched (#6475). */
+const NO_DIAGNOSTICS_WINDOW_MS = 30_000;
+
+/**
+ * #6475: why a `noDiagnostics` declaration is not proven, or null. Silence
+ * counts only from a server that is still there and answers a request.
+ */
+async function silentServerFault(lsp, absFile, diags, wait) {
+	const got = (found) =>
+		`declared to report no diagnostics, got: ${describeFindings(found)}`;
+	if (diags.length > 0) return got(diags);
+	await wait(NO_DIAGNOSTICS_WINDOW_MS);
+	const active = await lsp.getWarmClientForFile(absFile);
+	if (!active) return "no live client after didOpen";
+	const late = active.client.getDiagnostics(absFile);
+	if (late.length > 0) return got(late);
+	const answer = await active.client.hover(absFile, 0, 2).catch(() => null);
+	return answer ? null : "the live client did not answer a hover";
 }
 
 /** `runFixtureSetup` for a caller with no row state: a failed build throws. */
@@ -6691,7 +6713,7 @@ export async function runLspBudgets({
 			// #6475: a server that reports no diagnostics has no seeded finding to
 			// time. A finding from it makes the declaration stale.
 			if (fx.noDiagnostics) {
-				const found = warmDiags.length > 0;
+				const fault = await silentServerFault(lsp, absFile, warmDiags, doSleep);
 				for (const cell of [
 					...(fx.kit?.cleanText ? ["warm-clean"] : []),
 					"edit",
@@ -6701,10 +6723,8 @@ export async function runLspBudgets({
 					rows.push({
 						lang: fx.lang,
 						runner: `${fx.serverHint} [${cell}]`,
-						state: found ? "fail" : "no-diagnostics",
-						detail: found
-							? `${cell}: declared to report no diagnostics, got: ${describeFindings(warmDiags)}`
-							: `${cell}: ${fx.noDiagnostics}`,
+						state: fault ? "fail" : "no-diagnostics",
+						detail: `${cell}: ${fault ?? fx.noDiagnostics}`,
 						diags: warmDiags.length,
 					});
 				}
@@ -6855,6 +6875,7 @@ export async function runLspBudgets({
 						elapsedMs: landingWallMs,
 						ceilingMs: landingCeilingMs,
 						attempts: landingAttempts,
+						diags: lastLanding.diags,
 					});
 					const { touched, diags } = lastLanding;
 					pushCell(
@@ -7416,6 +7437,20 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 				// Wait past the touch-notify debounce so the next touch re-opens the
 				// document and forces a fresh auxiliary scan (not a deduped no-op).
 				await sleep(AUX_RETRY_SETTLE_MS);
+			}
+			if (fx.noDiagnostics && touchedDiags && !threw) {
+				const fault = await silentServerFault(
+					lsp,
+					absFile,
+					touchedDiags,
+					sleep,
+				);
+				push(
+					fault ? "fail" : "no-diagnostics",
+					fault ?? fx.noDiagnostics,
+					touchedDiags.length,
+				);
+				continue;
 			}
 			// Auxiliary fixtures assert the cross-cutting server produced the seeded
 			// finding (proves install→spawn→scan→publish).

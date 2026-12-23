@@ -97,6 +97,7 @@ export interface LspFixture {
 	venvInstall?: VenvInstallWitness;
 	lombokJar?: boolean;
 	expectNoMessageMatch?: string;
+	expectCleanConfirmation?: string;
 	/** The finding the fixture seeds, read by every layer (#6475). */
 	finding?: import("./lib/lsp-production-budgets.mjs").SeededFinding;
 	/** The handshake layer passes only on `finding`; otherwise on a handshake. */
@@ -106,6 +107,8 @@ export interface LspFixture {
 	disableServers?: string[];
 	expectServerId?: string;
 	/** Optional custom-server config written into the copied fixture workspace. */
+	/** The install whose path replaces `customServer.command`. */
+	customServerTool?: string;
 	customServer?: {
 		id: string;
 		name: string;
