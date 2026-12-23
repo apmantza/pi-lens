@@ -415,7 +415,13 @@ export function runLensFull(options?: {
 export interface SmokeRow {
 	lang?: string;
 	runner?: string;
-	state: "pass" | "fail" | "skip" | "known-defect" | "setup-failed";
+	state:
+		| "pass"
+		| "fail"
+		| "skip"
+		| "known-defect"
+		| "setup-failed"
+		| "no-diagnostics";
 	/** The harness asked for this row and nothing produced it (#6498). */
 	noRow?: boolean;
 	detail?: string;
