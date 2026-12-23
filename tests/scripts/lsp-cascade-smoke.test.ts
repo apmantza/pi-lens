@@ -228,7 +228,10 @@ describe("cascadeRow (#1712)", () => {
 	const open = Object.fromEntries(
 		go.neighbours.map((rel) => [rel, "unconfirmed"]),
 	);
-	const goRow = (concludedRun: object, discarded = go.neighbours) =>
+	const goRow = (
+		concludedRun: Record<string, unknown>,
+		discarded = go.neighbours,
+	) =>
 		cascadeRow(
 			go,
 			m({
@@ -260,35 +263,39 @@ describe("cascadeRow (#1712)", () => {
 		expect(cascadeRow(go, none).state).toBe("fail");
 	});
 
-	it("counts only an answer published after the edit and before the cascade", () => {
-		const at = (metadata: object, rel = go.neighbours[0]) =>
-			JSON.stringify({
-				phase: "neighbor_touch",
-				neighborFile: path.join(WS, rel),
-				metadata: {
-					preEditAnswer: true,
-					answerPublishedAt: 20,
-					cascadeStart: 30,
-					...metadata,
-				},
-			});
-		const read = (...rows: string[]) =>
-			discardedAfterEdit(rows.join("\n"), WS, go.neighbours, 10);
-		expect(read(at({}), at({}, go.neighbours[1]))).toEqual(go.neighbours);
-		expect(read(at({}).replace("neighbor_touch", "neighbor_snapshot"))).toEqual(
-			[],
+	const touched = (metadata: Record<string, unknown>, rel = go.neighbours[0]) =>
+		JSON.stringify({
+			phase: "neighbor_touch",
+			neighborFile: path.join(WS, rel),
+			metadata: {
+				preEditAnswer: true,
+				answerPublishedAt: 20,
+				cascadeStart: 30,
+				...metadata,
+			},
+		});
+	const read = (...rows: string[]) =>
+		discardedAfterEdit(rows.join("\n"), WS, go.neighbours, 10);
+
+	it("counts an answer published after the edit and before the cascade", () => {
+		expect(read(touched({}), touched({}, go.neighbours[1]))).toEqual(
+			go.neighbours,
 		);
-		expect(read(at({}, "src/other.go"))).toEqual([]);
-		for (const metadata of [
-			{ answerPublishedAt: 5 },
-			{ answerPublishedAt: 40 },
-			{ answerPublishedAt: undefined },
-			{ cascadeStart: undefined },
-			{ preEditAnswer: undefined },
-			{ primaryUnavailableCause: "unstarted" },
-		])
-			expect(read(at(metadata)), JSON.stringify(metadata)).toEqual([]);
-		expect(read("not json", "")).toEqual([]);
+	});
+
+	it.each([
+		["published before the edit", touched({ answerPublishedAt: 5 })],
+		["published after the cascade start", touched({ answerPublishedAt: 40 })],
+		["without a publish time", touched({ answerPublishedAt: undefined })],
+		["without a cascade start", touched({ cascadeStart: undefined })],
+		["not a discarded answer", touched({ preEditAnswer: undefined })],
+		["for a missing primary", touched({ primaryUnavailableCause: "x" })],
+		["of another phase", touched({}).replace("_touch", "_snapshot")],
+		["of no importer", touched({}, "src/other.go")],
+		["unreadable", "not json"],
+	])("counts nothing from a row %s", (_, row) => {
+		const good = touched({}, go.neighbours[1]);
+		expect(read(row, good)).toEqual([go.neighbours[1]]);
 	});
 
 	it("keeps the Go cascade's #6500 shape a named known-defect, and passes a fast run", () => {

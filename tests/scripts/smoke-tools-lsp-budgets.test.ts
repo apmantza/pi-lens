@@ -3609,7 +3609,10 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 					budgetKnownRed: { "other-server|auxiliary:typos": entry as never },
 					onTouch: (wireTap, _sink, file) => {
 						const uri = pathToUri(realpathOrResolve(file));
-						const send = (method: string, textDocument: object) =>
+						const send = (
+							method: string,
+							textDocument: Record<string, unknown>,
+						) =>
 							wireTap(
 								{ serverId: "typos", root: "/r" },
 								{
