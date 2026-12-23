@@ -34,10 +34,12 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
 import {
 	absorbLatePrimaryBlockers,
 	collectSettledLateAnswers,
+	recordLatePrimaryBlockers,
 } from "../../clients/late-answer-drain.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
@@ -177,6 +179,8 @@ function simulatedDriver(profile: Profile) {
 	let sentTo: { peer: Peer; uri: string } | undefined;
 	let findings = 0;
 	let lastKey = "";
+	/** The set a publish-on-change server left unsaid for the current text. */
+	let unsaid: CurrentFinding[] = [];
 	let late = false;
 	const keyOf = (found: CurrentFinding[]) =>
 		found.map((item) => item.message).join();
@@ -184,6 +188,7 @@ function simulatedDriver(profile: Profile) {
 	let serverHolds: string | undefined;
 	let held: (() => Promise<void>) | undefined;
 	let sentThisEdit = false;
+	let answered = false;
 	let dead = false;
 
 	const answer = async (peer: Peer, uri: string, found: CurrentFinding[]) => {
@@ -191,6 +196,7 @@ function simulatedDriver(profile: Profile) {
 		standing = found;
 		sentTo = { peer, uri };
 		sentThisEdit = true;
+		answered = true;
 		await peer.sendNotification("textDocument/publishDiagnostics", {
 			uri,
 			diagnostics: found.map((item, line) => ({
@@ -214,8 +220,12 @@ function simulatedDriver(profile: Profile) {
 		const found = current;
 		// Publish-on-change servers say nothing for an unchanged set; an
 		// answer they still owe stays owed.
-		if (publishOnChange && keyOf(found) === lastKey) return;
+		if (publishOnChange && keyOf(found) === lastKey) {
+			unsaid = found;
+			return;
+		}
 		held = undefined;
+		unsaid = [];
 		if (reply === "now") void answer(peer, uri, found);
 		if (reply === "late")
 			held = () => {
@@ -299,11 +309,13 @@ function simulatedDriver(profile: Profile) {
 					nextFinding === "none"
 						? []
 						: [{ message: `finding-${++findings}`, severity: nextFinding }];
-				standing = [];
-				late = false;
-				sentTo = undefined;
 			}
+			standing = [];
+			unsaid = [];
+			late = false;
+			sentTo = undefined;
 			sentThisEdit = false;
+			answered = false;
 			// A line per finding a republish may add.
 			const content = `revision ${revision}\n`.repeat(10);
 			fs.writeFileSync(file, content);
@@ -317,18 +329,50 @@ function simulatedDriver(profile: Profile) {
 				env.tmpDir,
 				SESSION,
 			);
+			// The write path's order (`resyncLspFile`, then the dispatch runner).
+			const readStamp = performance.now();
+			const readAtMs = Date.now();
+			await service.touchFile(file, content, {
+				diagnostics: "none",
+				clientScope: "primary",
+				source: "lsp_sync",
+				saved: true,
+				readStamp,
+			});
 			const result = await service.touchFile(file, content, {
 				diagnostics: "document",
 				collectDiagnostics: true,
 				clientScope: "primary",
 				source: "dispatch",
 				sessionId: SESSION,
+				readStamp,
 			});
 			const inline = (result?.diags ?? []).map((d) => d.message);
+			const readClean =
+				result !== undefined && !result.inconclusive && inline.length === 0;
+			// No driver runs the dispatch pipeline. Its last step is this
+			// (`runtime-tool-result.ts`): a clean write drops the file's blockers,
+			// and any other records what it saw, or what it could not re-check,
+			// against the new bytes.
+			const blockers = inline.length
+				? convertLspDiagnostics(result!.diags, file).filter(
+						(d) => d.semantic === "blocking",
+					)
+				: (runtime.blockers.getInlineBlockerDiagnostics(file) ?? []);
+			runtime.blockers.clearInlineBlockers(file);
+			if (!readClean && blockers.length > 0)
+				recordLatePrimaryBlockers(
+					runtime,
+					file,
+					profile,
+					blockers,
+					readAtMs,
+					Buffer.from(content),
+					SESSION,
+				);
 			return {
 				inline,
-				readClean:
-					result !== undefined && !result.inconclusive && inline.length === 0,
+				readClean,
 				missedWait: !dead && !sentThisEdit,
 				pairOrGap: peekLatePrimaryPairsToSettle().some(
 					(pair) => pair.serverId === profile,
@@ -406,6 +450,8 @@ function simulatedDriver(profile: Profile) {
 			};
 		},
 		published: () => standing,
+		answered: () => answered,
+		stillFound: () => [...standing, ...unsaid],
 		alive: () => !dead,
 		answeredLate: () => late,
 	};
@@ -422,6 +468,16 @@ function simulatedDriver(profile: Profile) {
 				env.tmpDir,
 				SESSION,
 			),
+		/** A touch whose content was read before the one the server holds. */
+		staleTouch: () =>
+			service.touchFile(file, "stale\n", {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+				sessionId: SESSION,
+				readStamp: 1,
+			}),
 		abortSettle: () => {
 			signal = AbortSignal.abort();
 		},
@@ -441,6 +497,7 @@ async function withDriver(
 		settleMs: () => number,
 		abortSettle: () => void,
 		touchTurn: () => void,
+		staleTouch: () => Promise<unknown>,
 	) => Promise<void>,
 ): Promise<void> {
 	resetPendingAuxiliaryCoverage();
@@ -454,6 +511,7 @@ async function withDriver(
 			sim.settleMs,
 			sim.abortSettle,
 			sim.touchTurn,
+			sim.staleTouch,
 		);
 	} finally {
 		await sim.close();
@@ -463,7 +521,6 @@ async function withDriver(
 
 beforeEach(() => {
 	vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", WAIT_MS);
-	vi.stubEnv("PI_LENS_LSP_TOUCH_DEBOUNCE_MS", "0");
 });
 afterAll(() => resetLSPService());
 afterEach(() => {
@@ -474,19 +531,56 @@ afterEach(() => {
 
 /** The sequences the random run must not be trusted to draw. */
 const PINNED: Record<string, ReturnType<typeof edit>[]> = {
-	"an owed finding survives an edit that leaves it": [
+	// Recurrence (#6514 F1): the server publishes less often than it is sent to,
+	// so its backlog never closes, and a fixed error blocked every later commit.
+	"an error recorded at a commit, then fixed": [
+		edit("none", "now"),
 		edit("none", "now"),
 		edit("error", "late"),
+		publish(),
+		commit(),
+		edit("none", "now"),
+		commit(),
+		turnEnd(),
+		commit(),
+	],
+	"an error recorded at a commit, then fixed, answered late": [
+		edit("none", "now"),
+		edit("none", "now"),
+		edit("error", "late"),
+		publish(),
+		commit(),
+		edit("none", "late"),
+		publish(),
+		commit(),
+		turnEnd(),
+		commit(),
+	],
+	// Recurrence (#6514 F4): the touch returned the warning and turn end told it
+	// again as late, from the pair the edit before had left.
+	"a late warning the next touch returns is not told again": [
+		edit("warning", "late"),
 		edit("keep", "now"),
+		turnEnd(),
+	],
+	"a late warning the next touch returns, then settle": [
+		edit("warning", "late"),
+		edit("keep", "now"),
+		settle(),
+		turnEnd(),
+	],
+	// Recurrence (#6514 F6): the gate recorded the error, so turn end saw nothing
+	// new to show and marked it told.
+	"an error first recorded at a commit is told at turn end": [
+		edit("error", "late"),
 		publish(),
 		commit(),
 		turnEnd(),
 	],
-	"a published finding survives an edit that leaves it": [
-		edit("none", "now"),
+	"an untold finding an edit leaves is in the next answer": [
 		edit("error", "late"),
+		edit("keep", "late"),
 		publish(),
-		edit("keep", "now"),
 		commit(),
 		turnEnd(),
 	],
@@ -678,6 +772,53 @@ describe("a finding after a silent clean (#6094)", () => {
 			},
 		);
 	}, 30_000);
+});
+
+describe("which touch owns the pair, and what settle waits for (#6094)", () => {
+	// Recurrence (#6514 F8): a mark for a send the server never got would move
+	// the newer touch's baseline past the answer that touch is owed.
+	it("a superseded send leaves the newer touch's pair as it is", async () => {
+		await withDriver("python", async (driver, _m, _s, _a, _t, staleTouch) => {
+			await driver.edit("error", "late");
+			const [pair] = peekLatePrimaryPairsToSettle();
+			expect(pair).toBeDefined();
+			expect(await staleTouch()).toMatchObject({
+				supersededServerIds: ["python"],
+			});
+			expect(peekLatePrimaryPairsToSettle()[0]).toBe(pair);
+		});
+	});
+
+	// Recurrence (#6514 F3): settle waited its whole 3 s for a server that never
+	// says anything, and a quit in that wait lost pi's shutdown.
+	it("settle waits only for a server that has said something", async () => {
+		await withDriver("python", async (driver, _model, settleMs) => {
+			await driver.edit("error", "never");
+			await driver.settle();
+			expect(settleMs()).toBeLessThan(1_000);
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			await driver.edit("none", "now");
+			await driver.edit("error", "never");
+			await driver.settle();
+			expect(settleMs()).toBeGreaterThanOrEqual(2_900);
+		});
+	});
+
+	// Accepted: a publish-on-change server says nothing for an unchanged set, so
+	// an edit made before the finding was told leaves it untold. The file must
+	// then not read clean, and the pair must stay owed.
+	it("a set left unsaid reads unconfirmed and stays owed", async () => {
+		await withDriver("marksman", async (driver) => {
+			await driver.edit("none", "now");
+			await driver.edit("error", "late");
+			await driver.publish();
+			expect(await driver.edit("keep", "now")).toMatchObject({
+				readClean: false,
+				pairOrGap: true,
+			});
+			expect(peekLatePrimaryPairsToSettle()[0]?.silentClean).toBeUndefined();
+		});
+	});
 });
 
 // #6094 slice 2: an answer the touch took, replaced later, owes no pair.

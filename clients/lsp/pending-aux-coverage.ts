@@ -59,7 +59,6 @@
 import { BoundedFifoMap } from "../bounded-cache.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import { nonNegativeIntEnv } from "../env-utils.js";
-import type { LSPDiagnostic } from "./client.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
 
 /** Maximum pending (filePath, serverId) pairs; oldest evicted beyond this. */
@@ -118,13 +117,6 @@ export interface PendingAuxCoverageEntry {
 	 */
 	readonly silentClean?: boolean;
 	/**
-	 * #6094: findings a publish-on-change server published for this file that no
-	 * reader had told when a newer touch resynced it. The resync clears the
-	 * client's cache and the server says nothing for an unchanged set, so the
-	 * pair is their only copy. A newer publication supersedes them.
-	 */
-	readonly carried?: readonly LSPDiagnostic[];
-	/**
 	 * #6094 CR, #6427 C3.1: the producing session (pi session id, the form
 	 * turn-end snapshots filter by). A primary or auxiliary pair is delivered
 	 * and recorded for this session, never for whichever session's turn end
@@ -171,11 +163,11 @@ export interface PendingAuxCoverageEntry {
 	 */
 	readonly deliveredAnswerAtMs?: number;
 	/**
-	 * #6471: `cascadeErrorKey` of every finding this pair has told the agent.
+	 * #6471: `lateFindingKey` of every finding this pair has told the agent.
 	 * The watermark says which finished answer was told, this says what was told:
 	 * a check publishes in parts, so a later read tells only the rest. A pair
 	 * that has it is never a missing answer. A producer re-mark (new content)
-	 * starts empty.
+	 * starts with the findings its touch returned inline, if any (#6094).
 	 */
 	readonly toldKeys?: ReadonlySet<string>;
 }
@@ -356,20 +348,11 @@ function storeEntry(key: string, entry: PendingAuxCoverageEntry): void {
 }
 
 /**
- * What {@link PendingAuxCoverageEntry.carried} takes before a resync:
- * the client's findings now, else what the pair already carries. The cache is
- * read only for a pair still untold.
+ * Is a missing answer from this pair a gap? Not once it told a finding, and
+ * not when its silence already read as clean (#6094).
  */
-export function owedLatePrimaryFindings(
-	filePath: string,
-	serverId: string,
-	sessionId: string | undefined,
-	readCached: () => readonly LSPDiagnostic[],
-): readonly LSPDiagnostic[] | undefined {
-	const pair = pending.get(pairKey(filePath, serverId, sessionId));
-	if (pair?.role !== "primary" || pair.toldKeys) return undefined;
-	const cached = readCached();
-	return cached.length > 0 ? cached : pair.carried;
+export function owesAnswer(pair: PendingAuxCoverageEntry): boolean {
+	return pair.toldKeys === undefined && !pair.silentClean;
 }
 
 /** The one eviction at the cap; see the file's "Bounds". */
@@ -380,7 +363,7 @@ function evictOnePair(): void {
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	pending.delete(key);
 	capEvictedCount += 1;
-	if (pair.role !== "primary" || pair.silentClean || pair.toldKeys) return;
+	if (pair.role !== "primary" || !owesAnswer(pair)) return;
 	incrementDegradationCount({
 		kind: "late-primary-pair-evicted",
 		subject: `late-primary:${pair.serverId}`,
@@ -427,7 +410,7 @@ export function markPendingAuxiliaryCoverage(
 	role?: PendingLateRole,
 	sessionId?: string,
 	silentClean?: boolean,
-	carried?: readonly LSPDiagnostic[],
+	told?: DeliveredLateAnswer,
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId, sessionId);
@@ -442,20 +425,22 @@ export function markPendingAuxiliaryCoverage(
 			storeEntry(
 				key,
 				rearmedAtMs === undefined
-					? {
-							filePath,
-							serverId,
-							markedAtMs,
-							...((role ?? existing.role)
-								? { role: role ?? existing.role }
-								: {}),
-							...((sessionId ?? existing.sessionId)
-								? { sessionId: sessionId ?? existing.sessionId }
-								: {}),
-							...(backlog && { backlog }),
-							...(silentClean && { silentClean }),
-							...(carried && { carried }),
-						}
+					? withDelivered(
+							{
+								filePath,
+								serverId,
+								markedAtMs,
+								...((role ?? existing.role)
+									? { role: role ?? existing.role }
+									: {}),
+								...((sessionId ?? existing.sessionId)
+									? { sessionId: sessionId ?? existing.sessionId }
+									: {}),
+								...(backlog && { backlog }),
+								...(silentClean && { silentClean }),
+							},
+							told,
+						)
 					: {
 							filePath,
 							serverId,
@@ -465,7 +450,6 @@ export function markPendingAuxiliaryCoverage(
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
 							...(existing.silentClean && { silentClean: true }),
-							...(existing.carried && { carried: existing.carried }),
 							...(existing.backlog && { backlog: existing.backlog }),
 						},
 			);
@@ -474,16 +458,18 @@ export function markPendingAuxiliaryCoverage(
 		storeEntry(
 			key,
 			rearmedAtMs === undefined
-				? {
-						filePath,
-						serverId,
-						markedAtMs,
-						...(role ? { role } : {}),
-						...(sessionId ? { sessionId } : {}),
-						...(backlog && { backlog }),
-						...(silentClean && { silentClean }),
-						...(carried && { carried }),
-					}
+				? withDelivered(
+						{
+							filePath,
+							serverId,
+							markedAtMs,
+							...(role ? { role } : {}),
+							...(sessionId ? { sessionId } : {}),
+							...(backlog && { backlog }),
+							...(silentClean && { silentClean }),
+						},
+						told,
+					)
 				: {
 						filePath,
 						serverId,
@@ -551,7 +537,7 @@ export function markPendingLatePrimaryCoverage(
 	backlog?: AuxPublicationBacklog,
 	sessionId?: string,
 	silentClean?: boolean,
-	carried?: readonly LSPDiagnostic[],
+	told?: DeliveredLateAnswer,
 ): void {
 	markPendingAuxiliaryCoverage(
 		filePath,
@@ -563,7 +549,7 @@ export function markPendingLatePrimaryCoverage(
 		"primary",
 		sessionId,
 		silentClean,
-		carried,
+		told,
 	);
 }
 

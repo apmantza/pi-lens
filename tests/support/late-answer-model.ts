@@ -6,11 +6,14 @@
  * judges.
  *
  * Rules, checked after each action:
- *  1. no file reads clean while a published error for its current text stands;
- *  2. each finding for the current text reaches the agent, and no late part
- *     tells it twice;
+ *  1. no file reads clean while an error the server found in its current text
+ *     stands;
+ *  2. each finding published for the current text reaches the agent, and no
+ *     late part tells it twice, or after the touch returned it;
  *  3. a commit is blocked while an error published after the touch stands;
- *  4. each missed wait leaves a pair or a gap record.
+ *  4. each missed wait leaves a pair or a gap record;
+ *  5. once the server answered for the current text, no finding it does not
+ *     hold is told, and none blocks.
  */
 import * as fc from "fast-check";
 
@@ -48,6 +51,13 @@ export interface LateAnswerDriver {
 	commit(): Promise<{ blocked: boolean }>;
 	/** What the server has published for the current text. */
 	published(): readonly CurrentFinding[];
+	/** The server published something, findings or none, for the current text. */
+	answered(): boolean;
+	/**
+	 * What the server is known to find in the current text: also a set it left
+	 * unsaid because it did not change.
+	 */
+	stillFound(): readonly CurrentFinding[];
 	alive(): boolean;
 	/** The standing answer arrived after its touch returned. */
 	answeredLate(): boolean;
@@ -62,11 +72,22 @@ export class LateAnswerModel {
 	/** The message reached the agent by any channel. */
 	readonly reached = new Set<string>();
 
-	told(output: string): void {
+	/** A new text: what it holds may be told once more. */
+	edited(): void {
+		this.inline.clear();
+		this.late.clear();
+	}
+
+	told(output: string, driver: LateAnswerDriver): void {
+		const held = new Set(driver.published().map((f) => f.message));
 		for (const part of output.split("\n\n")) {
 			const late = part.includes("Late primary diagnostics");
 			for (const message of new Set(part.match(/finding-\d+/g))) {
 				this.reached.add(message);
+				if (driver.alive() && driver.answered() && !held.has(message))
+					throw new Error(`rule 5: ${message} told after it was fixed`);
+				if (late && this.inline.has(message))
+					throw new Error(`rule 2: ${message} told late after the touch`);
 				if (late) this.late.set(message, (this.late.get(message) ?? 0) + 1);
 			}
 		}
@@ -101,12 +122,13 @@ export const edit = (
 	reply: Reply,
 ): LateAnswerCommand =>
 	command(`edit(${finding},${reply})`, async (model, driver) => {
+		model.edited();
 		const seen = await driver.edit(finding, reply);
 		for (const message of seen.inline) {
 			model.inline.add(message);
 			model.reached.add(message);
 		}
-		const error = standingError(driver);
+		const error = driver.stillFound().find((f) => f.severity === "error");
 		if (seen.readClean && error)
 			throw new Error(`rule 1: read clean while ${error.message} stands`);
 		if (seen.missedWait && driver.alive() && !seen.pairOrGap)
@@ -130,22 +152,22 @@ export const crash = (): LateAnswerCommand =>
 
 export const turnEnd = (): LateAnswerCommand =>
 	command("turnEnd", async (model, driver) => {
-		model.told(await driver.turnEnd());
+		model.told(await driver.turnEnd(), driver);
 	});
 
 export const settle = (): LateAnswerCommand =>
 	command("settle", async (model, driver) => {
-		model.told(await driver.settle());
+		model.told(await driver.settle(), driver);
 	});
 
 export const commit = (): LateAnswerCommand =>
-	command("commit", async (model, driver) => {
+	command("commit", async (_model, driver) => {
 		const { blocked } = await driver.commit();
-		// An error the touch itself returned is recorded by dispatch, which
-		// no driver runs.
 		const error = standingError(driver);
-		if (driver.alive() && error && !model.inline.has(error.message) && !blocked)
+		if (driver.alive() && error && !blocked)
 			throw new Error(`rule 3: commit allowed while ${error.message} stands`);
+		if (driver.alive() && driver.answered() && !error && blocked)
+			throw new Error("rule 5: commit blocked with no error standing");
 	});
 
 /** Rule 2's other half: after one last turn end, the finding has arrived. */
@@ -154,7 +176,7 @@ export async function assertDelivered(
 	driver: LateAnswerDriver,
 ): Promise<void> {
 	const published = driver.published();
-	model.told(await driver.turnEnd());
+	model.told(await driver.turnEnd(), driver);
 	const missing = published.find((f) => !model.reached.has(f.message));
 	if (driver.alive() && missing)
 		throw new Error(`rule 2: ${missing.message} never reached the agent`);
@@ -168,7 +190,7 @@ export const lateAnswerCommands = [
 	fc.tuple(findingArb, fc.constant<Reply>("late")).map(([f, r]) => edit(f, r)),
 	fc.constant(publish()),
 	findingArb.map(republish),
-	fc.constant(edit("keep", "now")),
+	replyArb.map((reply) => edit("keep", reply)),
 	fc.constant(turnEnd()),
 	fc.constant(settle()),
 	fc.constant(commit()),

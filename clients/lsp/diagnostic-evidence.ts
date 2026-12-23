@@ -713,6 +713,14 @@ export function publicationCountsForPath(
 	};
 }
 
+/** #6094: has any file received a publication or a pull answer? */
+export function hasAnyAnswer(state: LSPClientState): boolean {
+	return (
+		(dataOf(state).documentPullDiagnosticTimestamps?.size ?? 0) > 0 ||
+		[...dataOf(state).sendLedgers.values()].some((ledger) => ledger.credited)
+	);
+}
+
 /** #6041: what a touch reads from {@link answerBacklogForPath}. */
 export interface AnswerBacklog {
 	/** Sends still owed an answer (`sent - answered`). */

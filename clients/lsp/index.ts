@@ -34,6 +34,10 @@ import {
 	isOptInAuxiliaryServerId,
 	dropExcludedServers,
 } from "../dispatch/auxiliary-lsp.js";
+import {
+	convertLspDiagnostics,
+	lateFindingKey,
+} from "../dispatch/utils/lsp-diagnostics.js";
 import { publishDiskChangeChunked } from "../disk-changes.js";
 import { emitBounded } from "../bounded-telemetry.js";
 import { logLatency } from "../latency-logger.js";
@@ -69,9 +73,9 @@ import {
 import { exceedsLspSyncLimits } from "./content-limits.js";
 import {
 	captureAuxPublicationBacklog,
+	hasPendingAuxiliaryCoverage,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
-	owedLatePrimaryFindings,
 	napiFallbackCoveredSince,
 } from "./pending-aux-coverage.js";
 import {
@@ -83,7 +87,6 @@ import {
 } from "../path-utils.js";
 import type {
 	LSPClientInfo,
-	LSPDiagnostic,
 	LSPOperationSupport,
 	LSPShutdownOptions,
 } from "./client.js";
@@ -2364,6 +2367,9 @@ export class LSPService {
 				/** #6369: when the content the server holds was sent; absent while
 				 *  a send is queued or running, or with no record. */
 				sentAtMs?: number | undefined;
+				/** #6094: false until the server first published, answered a pull or
+				 *  reported progress. */
+				hasSpoken?: boolean;
 				/** The client was removed by notify-stall teardown and may be replaced. */
 				notifyStallDemoted?: boolean;
 				/** When the demoted client generation was removed. */
@@ -2381,6 +2387,7 @@ export class LSPService {
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
 				sentAtMs?: number | undefined;
+				hasSpoken?: boolean;
 				notifyStallDemoted?: boolean;
 				demotedAt?: number;
 			}
@@ -2431,6 +2438,7 @@ export class LSPService {
 				sentAtMs: client.hasNotifyInFlight?.(filePath)
 					? undefined
 					: client.getSentContent?.(filePath)?.sentAtMs,
+				hasSpoken: client.hasSpoken?.(),
 			});
 		}
 		return out;
@@ -3926,8 +3934,6 @@ export class LSPService {
 			// (#3543). The touch must not stamp the drift record, and its
 			// lsp_touch_file row names them.
 			const supersededServerIds: string[] = [];
-			// #6094: per primary, the untold findings its resync is about to clear.
-			const owedByServer = new Map<string, readonly LSPDiagnostic[]>();
 			if (!notifySkipped) {
 				const budget = notifyWriteBudgetMs();
 				// #1459: how long a queued auxiliary may wait for its resync slot. Bounded
@@ -3966,20 +3972,6 @@ export class LSPService {
 						// nothing — leave its debounce entry (and its original timestamp)
 						// alone so the window still expires naturally.
 						if (notifySkippedServerIds.has(entry.info.id)) return;
-						if (
-							options.collectDiagnostics === true &&
-							!isAuxiliary(entry.info) &&
-							getStrategy(entry.info.id, entry.client.getLaunchVariant?.())
-								.silentOnClean
-						) {
-							const owed = owedLatePrimaryFindings(
-								filePath,
-								entry.info.id,
-								options.sessionId,
-								() => entry.client.getDiagnostics?.(filePath) ?? [],
-							);
-							if (owed) owedByServer.set(entry.info.id, owed);
-						}
 						// Same identity as the broken/demonstratedReady maps.
 						const clientKey = await this.demonstratedReadyKeyFor(
 							entry.info,
@@ -6327,16 +6319,41 @@ export class LSPService {
 				for (const entry of spawned) {
 					if (isAuxiliary(entry.info)) continue;
 					const serverId = entry.info.id;
-					const missed =
-						missedWaitPrimaryIds.includes(serverId) &&
-						!supersededServerIds.includes(serverId);
+					const superseded = supersededServerIds.includes(serverId);
+					const inline = entry.client.getDiagnostics?.(filePath) ?? [];
+					if (inline.length > 0) {
+						// #6094: this touch returns them, so an earlier edit's pair
+						// must not tell them again as late.
+						if (
+							!superseded &&
+							hasPendingAuxiliaryCoverage(filePath, serverId, options.sessionId)
+						)
+							markPendingLatePrimaryCoverage(
+								filePath,
+								[serverId],
+								startedAt,
+								captureAuxPublicationBacklog(entry.client, filePath),
+								options.sessionId,
+								false,
+								{
+									publishedAtMs:
+										entry.client.hasActiveProgress?.() === true
+											? undefined
+											: entry.client.getAllDiagnostics?.().get(normalizedPath)
+													?.ts,
+									keys: convertLspDiagnostics(inline, filePath).map(
+										lateFindingKey,
+									),
+								},
+							);
+						continue;
+					}
+					const missed = missedWaitPrimaryIds.includes(serverId) && !superseded;
 					if (
 						!missed &&
 						!getStrategy(serverId, entry.client.getLaunchVariant?.())
 							.workDoneProgress
 					)
-						continue;
-					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
 						continue;
 					markPendingLatePrimaryCoverage(
 						filePath,
@@ -6345,7 +6362,6 @@ export class LSPService {
 						captureAuxPublicationBacklog(entry.client, filePath),
 						options.sessionId,
 						missed && !diagnosticsUnansweredPrimaryServerIds.includes(serverId),
-						owedByServer.get(serverId),
 					);
 				}
 			}
