@@ -14,6 +14,8 @@
 // once a `didSave` follows the last open or change, nothing before it.
 // `initDelayMs` answers `initialize` late, and `exitOnInit` exits on it: a
 // server slow to start, and one that cannot.
+// `noProvider` advertises hover and no diagnostics, and answers a hover unless
+// `silent`; `exitOnOpen` dies on `didOpen` and stays dead.
 // `push` publishes instead of answering pulls: `items` (under `whenText`),
 // `delayMs` after each open or change. With `importers` (URIs), a push that
 // found `items` publishes them for those documents too, the way a server
@@ -75,7 +77,7 @@ function publish(uri, version) {
 
 function handle(message) {
 	if (message.method === "initialize") {
-		const { initDelayMs, exitOnInit } = control();
+		const { initDelayMs, exitOnInit, noProvider } = control();
 		if (exitOnInit) process.exit(1);
 		const reply = {
 			jsonrpc: "2.0",
@@ -85,7 +87,8 @@ function handle(message) {
 					textDocumentSync: control().saveOnly
 						? { openClose: true, change: 1, save: true }
 						: 1,
-					...(!control().push && {
+					...(noProvider && { hoverProvider: true }),
+					...(!control().push && !noProvider && {
 						diagnosticProvider: {
 							identifier: "scripted",
 							interFileDependencies: false,
@@ -98,6 +101,10 @@ function handle(message) {
 		setTimeout(() => send(reply), initDelayMs ?? 0);
 	} else if (message.method === "textDocument/didOpen") {
 		const { uri, text, version } = message.params.textDocument;
+		if (control().exitOnOpen) {
+			fs.writeFileSync(deadMarker, "");
+			process.exit(1);
+		}
 		saved.delete(uri);
 		documents.set(uri, text);
 		publish(uri, version);
@@ -137,6 +144,9 @@ function handle(message) {
 				}),
 			delayMs ?? 0,
 		);
+	} else if (message.method === "textDocument/hover") {
+		if (!control().silent)
+			send({ jsonrpc: "2.0", id: message.id, result: { contents: "doc" } });
 	} else if (message.method === "shutdown") {
 		send({ jsonrpc: "2.0", id: message.id, result: null });
 	} else if (message.method === "exit") {

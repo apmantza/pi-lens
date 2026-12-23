@@ -197,9 +197,11 @@ export function deadlineAfter(ms: number): number {
  *
  * The combined operation a bounded poll needs: `withDeadline` owns only the
  * timer and `untilAborted` only the abort race, so composing them abandons
- * the loser's resource on the winning path. This owns one unref'd timer (a
- * turn-end wait must not hold the event loop open) and `untilAborted`'s one
- * listener, and clears both in `finally` on every settle path.
+ * the loser's resource on the winning path. This owns one timer and
+ * `untilAborted`'s one listener, and clears both in `finally` on every settle
+ * path. The timer holds the event loop open: language-server pipes are unref'd,
+ * so while a hook polls it can be the only thing left, and Node then exits pi
+ * in the middle of the hook with no `session_shutdown` (#6094).
  */
 export async function sleep(
 	ms: number,
@@ -209,7 +211,6 @@ export async function sleep(
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const wait = new Promise<true>((resolve) => {
 		timer = setTimeout(() => resolve(true), ms);
-		timer.unref?.();
 	});
 	const aborted = Symbol("pi-lens/sleep/aborted");
 	try {

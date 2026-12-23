@@ -32,6 +32,10 @@ import {
 	isForeignDrainedPair,
 	settleDrainedPendingPair,
 } from "../../../clients/lsp/pending-aux-coverage.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 
 beforeEach(() => {
 	resetPendingAuxiliaryCoverage();
@@ -473,5 +477,36 @@ describe("settleDrainedPendingPair owns the post-drain order (#6206)", () => {
 		expect(back).toBe(pair);
 		expect(back?.sessionId).toBe("session-a");
 		expect(back?.markedAtMs).toBe(1000);
+	});
+});
+
+describe("the pair cap with a mark for every primary (#6094)", () => {
+	const owed = () =>
+		getDegradationSummary().find(
+			(group) => group.kind === "late-primary-pair-evicted",
+		)?.count ?? 0;
+
+	// Recurrence: silent-clean marks on a sweep pushing out pairs that still
+	// owe an answer, with nothing saying so.
+	it("evicts silent-clean pairs first, and counts an owed one", () => {
+		resetDegradationLedger();
+		markPendingLatePrimaryCoverage("/p/owed.ts", ["python"], 1);
+		markPendingLatePrimaryCoverage(
+			"/p/clean.md",
+			["marksman"],
+			2,
+			undefined,
+			undefined,
+			true,
+		);
+		for (let i = 0; i < MAX_PENDING_AUX_ENTRIES - 1; i += 1)
+			markPendingLatePrimaryCoverage(`/p/f${i}.ts`, ["python"], 3 + i);
+		const held = () => peekLatePrimaryPairsToSettle().map((p) => p.filePath);
+		expect(held().some((f) => f.endsWith("owed.ts"))).toBe(true);
+		expect(held().some((f) => f.endsWith("clean.md"))).toBe(false);
+		expect(owed()).toBe(0);
+		markPendingLatePrimaryCoverage("/p/last.ts", ["python"], 100);
+		expect(held().some((f) => f.endsWith("owed.ts"))).toBe(false);
+		expect(owed()).toBe(1);
 	});
 });

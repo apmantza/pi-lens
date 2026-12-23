@@ -192,6 +192,18 @@ describe("deadlineAfter", () => {
 });
 
 describe("sleep", () => {
+	// Recurrence (#6514 F3): every other handle was unref'd while a hook polled,
+	// so Node exited pi in the middle of the hook, with no `session_shutdown`.
+	// `getActiveResourcesInfo` leaves out unref'd timers.
+	it("holds the event loop open until it settles", async () => {
+		const timers = () =>
+			process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+		const before = timers();
+		const waited = sleep(20, undefined);
+		expect(timers()).toBe(before + 1);
+		await waited;
+	});
+
 	it("resolves true when the delay elapses and clears its timer", async () => {
 		vi.useFakeTimers();
 		try {

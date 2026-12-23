@@ -23,6 +23,22 @@ export interface ConvertLspDiagnosticsOptions {
 	fixSuggestionByIndex?: Map<number, string>;
 }
 
+/**
+ * #6471: one late finding's identity for "was the agent told this?"; a warning
+ * that becomes an error is told again. The touch
+ * that returned it inline and the late readers compare it (#6094).
+ */
+export function lateFindingKey(d: Diagnostic): string {
+	return [
+		d.severity,
+		d.id,
+		d.rule ?? "",
+		d.line ?? 0,
+		d.column ?? 0,
+		d.message,
+	].join(":");
+}
+
 export function convertLspDiagnostics(
 	diags: LSPDiagnostic[],
 	filePath: string,
