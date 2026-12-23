@@ -339,7 +339,7 @@ export function seededDiagnosticFound(diags, fx = {}) {
 export const LSP_BUDGET_KNOWN_RED = {
 	// #6499: opengrep loses its answer when it is sent the same text twice in a
 	// row. The harness names that verdict only when the wire shows the double
-	// send; any other lost-path stays red.
+	// send and a finding published by opengrep; any other lost-path stays red.
 	"opengrep (auxiliary)|auxiliary:opengrep": {
 		verdict: "lost-path-resent",
 		issue: "#6499 opengrep loses the answer to a text sent twice",

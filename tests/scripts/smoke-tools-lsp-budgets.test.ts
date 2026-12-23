@@ -3442,6 +3442,24 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 		// Warm-up and landing are unjudged.
 		return { row, judged: touchTexts.slice(2) };
 	};
+	const HINT = { message: "seeded", severity: 4 };
+	const publisher =
+		(serverId: string) =>
+		(
+			wireTap: (client: unknown, record: unknown) => void,
+			uri: string,
+			diagnostics: unknown[],
+		) =>
+			wireTap(
+				{ serverId, root: "/r" },
+				{
+					type: "receive-notification",
+					message: {
+						method: "textDocument/publishDiagnostics",
+						params: { uri, diagnostics },
+					},
+				},
+			);
 	const partial = (diags: unknown[], ids: string[]) => ({
 		diags,
 		confirmation: "partial",
@@ -3602,6 +3620,7 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 		"names a lost auxiliary answer only from the wire: %s",
 		async (_, texts, expected) => {
 			let calls = 0;
+			const publish = publisher("typos");
 			const { row } = await run(
 				[confirmed([]), confirmed(DIRTY), confirmed([])],
 				{
@@ -3620,6 +3639,8 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 									message: { method, params: { textDocument } },
 								},
 							);
+						// The judged auxiliary touch is the fifth.
+						if (calls === 4) publish(wireTap, uri, [HINT]);
 						// The real order between two sends: save, close, open.
 						for (const text of texts[calls++] ?? []) {
 							send("textDocument/didOpen", { uri, text });
@@ -3661,6 +3682,9 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 					elapsed,
 					onTouch: (wireTap, _sink, file) => {
 						if (calls++ !== 4) return;
+						publisher("typos")(wireTap, pathToUri(realpathOrResolve(file)), [
+							HINT,
+						]);
 						for (let i = 0; i < 2; i++)
 							wireTap(
 								{ serverId: "typos", root: "/r" },
@@ -3681,6 +3705,49 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 				},
 			);
 			expect(row("auxiliary:typos")).toMatch(expected);
+		},
+	);
+
+	// Recurrence: #6493 verify R3. A server that never sends its finding read as
+	// the known #6499 loss because it had also been sent the text twice.
+	it.each([
+		["nothing was published", []],
+		["only an empty publish arrived", [[4, "typos", "", []]]],
+		["another server published", [[4, "other", "", [HINT]]]],
+		["the publish named another file", [[4, "typos", ".other", [HINT]]]],
+		["the publish came before the judged touch", [[3, "typos", "", [HINT]]]],
+	] as Array<[string, Array<[number, string, string, unknown[]]>]>)(
+		"keeps a repeated send red when %s",
+		async (_, publishes) => {
+			let calls = 0;
+			const entry =
+				LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
+			const { row } = await run(
+				[confirmed([]), confirmed(DIRTY), confirmed([])],
+				{
+					fx: { ...fx, auxiliaryServerIds: ["typos"] },
+					budgetKnownRed: { "other-server|auxiliary:typos": entry as never },
+					onTouch: (wireTap, _sink, file) => {
+						const uri = pathToUri(realpathOrResolve(file));
+						for (const [call, server, suffix, diagnostics] of publishes)
+							if (call === calls)
+								publisher(server)(wireTap, uri + suffix, diagnostics);
+						if (calls++ !== 4) return;
+						for (let i = 0; i < 2; i++)
+							wireTap(
+								{ serverId: "typos", root: "/r" },
+								{
+									type: "send-notification",
+									message: {
+										method: "textDocument/didOpen",
+										params: { textDocument: { uri, text: "a" } },
+									},
+								},
+							);
+					},
+				},
+			);
+			expect(row("auxiliary:typos")).toMatch(/^\u2717.*lost-path \u2014/);
 		},
 	);
 });

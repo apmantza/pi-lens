@@ -5895,6 +5895,8 @@ export async function runLspBudgets({
 				: "";
 		// #6499: the judged file's full texts, per server, in the order sent.
 		const sentTexts = [];
+		// Who published a finding for the judged file, in the order received.
+		const findingPublishers = [];
 		onWireServerInfo = (client, record) => {
 			const message = record?.message;
 			const doc = message?.params?.textDocument;
@@ -5927,6 +5929,8 @@ export async function runLspBudgets({
 			}
 			if (message?.method === "textDocument/publishDiagnostics") {
 				const { uri, version, diagnostics } = message.params ?? {};
+				if (judgedUris.includes(uri) && diagnostics?.length > 0)
+					findingPublishers.push(client.serverId);
 				if (judgedUris.includes(uri))
 					for (const d of diagnostics ?? [])
 						publishedVersions.set(diagnosticKey(client.serverId, d), version);
@@ -6635,6 +6639,7 @@ export async function runLspBudgets({
 				}
 				await countedSleep(AUX_RETRY_SETTLE_MS);
 				const auxText = newBytes(`${dirtyText}\n`);
+				const publishedBefore = findingPublishers.length;
 				const sentBefore = sentTexts.filter((s) => s.server === aux.id).length;
 				const auxTouch = await measure(() =>
 					touch(absFile, editing(absFile, auxText)),
@@ -6659,10 +6664,14 @@ export async function runLspBudgets({
 						s.text !== undefined &&
 						s.text === sent[i - 1]?.text,
 				);
+				// The double send explains the loss only if the server did answer.
+				const published = findingPublishers
+					.slice(publishedBefore)
+					.includes(aux.id);
 				pushCell(
 					fx,
 					`auxiliary:${aux.id}`,
-					verdict.verdict === "lost-path" && resent
+					verdict.verdict === "lost-path" && resent && published
 						? { ...verdict, verdict: "lost-path-resent" }
 						: verdict,
 					auxDiags?.length ?? 0,
