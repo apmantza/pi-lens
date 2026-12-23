@@ -436,7 +436,8 @@ describe("a runner whose own child times out (#6520)", () => {
 		const { state, registry } = spawning();
 		await dispatch(registry, dir, write(dir));
 		await idle(dir);
-		expect(await turnEnd(dir)).toContain(EXHAUSTED);
+		// The one message, not wrapped in the generic "did not finish" words.
+		expect(await turnEnd(dir)).toContain(`a.ts: `);
 		const other = project();
 		await dispatch(registry, other, write(other));
 		await idle(other);
@@ -558,7 +559,10 @@ const lintSpawns = () =>
 
 describe("every announced retry ends with one message (#6520)", () => {
 	// Recurrence (review F4): a retry that found nothing said nothing.
-	it("reports a clean retry as checked clean, once", async () => {
+	it.each([
+		["untouched", 0, "a.ts: checked clean"],
+		["edited", 2_000, "a.ts: the file changed, so it is not checked"],
+	])("reports a clean retry of an %s file once", async (_, later, words) => {
 		children = ["hang", "ok"];
 		const dir = project();
 		const registry = new RunnerRegistry();
@@ -577,12 +581,14 @@ describe("every announced retry ends with one message (#6520)", () => {
 				},
 			}),
 		);
-		const edit = await dispatch(registry, dir, write(dir));
+		const file = write(dir);
+		const edit = await dispatch(registry, dir, file);
 		expect(edit.output).toContain(PENDING);
 		await idle(dir);
+		if (later) stamp(file, later);
 		const delivered = await turnEnd(dir);
-		expect(delivered.match(/a\.ts: checked clean/g)).toHaveLength(1);
-		expect(await turnEnd(dir)).not.toContain("checked clean");
+		expect(delivered.split(words)).toHaveLength(2);
+		expect(await turnEnd(dir)).not.toContain(words);
 	});
 
 	it("says not checked when an edit lands after the retry answered", async () => {
