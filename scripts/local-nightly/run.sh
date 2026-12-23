@@ -18,8 +18,13 @@ if [ "${1:-}" != "--inner" ]; then
   shift 2
   # A quota alone leaves every host CPU visible, and a server sizes its thread
   # pool from that count; the affinity makes it see what a runner has.
+  # The first `cpus` of the CPUs this container may run on: its set need not
+  # start at 0.
+  allowed=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status |
+    tr ',' '\n' | while IFS=- read -r from to; do seq "$from" "${to:-$from}"; done |
+    head -n "$cpus" | paste -sd,)
   exec timeout --kill-after=20s "$bound" \
-    taskset --cpu-list "0-$((cpus - 1))" "$0" --inner "$@"
+    taskset --cpu-list "$allowed" "$0" --inner "$@"
 fi
 shift
 passes="$1" layers="$2"

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LSP_SERVERS } from "../../../clients/lsp/server.js";
+import { isAuxiliary } from "../../../clients/lsp/server-traits.js";
 import { selectFixtureForServer } from "../../../scripts/lib/lsp-idle-eviction-probe.mjs";
 // Typed via scripts/smoke-tools.d.mts (the harness itself is plain ESM JS).
 import { LSP_FIXTURES } from "../../../scripts/smoke-tools.mjs";
@@ -50,9 +51,18 @@ type Row = {
 assertNonEmptyScan("LSP_SERVERS registry", LSP_SERVERS.length, 26);
 assertNonEmptyScan("LSP_FIXTURES registry", LSP_FIXTURES.length, 32);
 
+/** An auxiliary runs only when a fixture asks for it, so an extension is not enough. */
+function fixtureFor(server: (typeof LSP_SERVERS)[number]): Row | null {
+	const fixture = selectFixtureForServer(server, LSP_FIXTURES) as
+		| (Row & { auxiliaryServerIds?: string[] })
+		| null;
+	if (!isAuxiliary(server)) return fixture;
+	return fixture?.auxiliaryServerIds?.includes(server.id) ? fixture : null;
+}
+
 const pairs = LSP_SERVERS.map((server) => ({
 	id: server.id,
-	fixture: selectFixtureForServer(server, LSP_FIXTURES) as Row | null,
+	fixture: fixtureFor(server),
 }));
 const withFixture = pairs.filter((pair) => pair.fixture !== null);
 
@@ -95,6 +105,16 @@ describe("LSP fixture coverage: one project fixture per registered server", () =
 		const omnisharp = LSP_SERVERS.find((server) => server.id === "omnisharp");
 		if (!omnisharp) throw new Error("omnisharp left the registry");
 		expect(selectFixtureForServer(omnisharp, csharpOnly)).toBeNull();
+	});
+
+	it("an auxiliary is covered only by a fixture that asks for it", () => {
+		// Recurrence (#6501 review): a `.groovy` auxiliary would have read the
+		// Groovy row as its own, though no run ever asked for it.
+		const listed = LSP_SERVERS.find(isAuxiliary);
+		if (!listed) throw new Error("no auxiliary left in the registry");
+		const unlisted = { ...listed, id: "unlisted-aux", extensions: [".groovy"] };
+		expect(selectFixtureForServer(unlisted, LSP_FIXTURES)).not.toBeNull();
+		expect(fixtureFor(unlisted)).toBeNull();
 	});
 
 	it("no listed reason outlives its gap", () => {

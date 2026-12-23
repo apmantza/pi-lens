@@ -151,13 +151,47 @@ describe.skipIf(process.platform !== "linux")("provision-lsp-servers", () => {
 		};
 	}
 	const linked = (name: string) => existsSync(join(home, "bin", name));
+	/** A payload an earlier run installed to its end. */
+	function installed(marker: string, body: string, id: string) {
+		executable(join(home, marker), body);
+		writeFileSync(
+			join(home, "tools/extra-lsps", `${id}.complete`),
+			`${join(home, marker)}\n`,
+		);
+	}
 
 	it("links a payload that is already there and installs nothing", () => {
-		executable(join(home, SHUCK), "echo shuck 0.2.13");
+		installed(SHUCK, "echo shuck 0.2.13", "shuck");
 		const result = provision("shuck");
 		expect(result.status, result.output).toBe(0);
 		expect(result.output).toContain("shuck 0.2.13");
 		expect(linked("shuck")).toBe(true);
+	});
+
+	// Recurrence: #6501 review. A run killed during an install left an
+	// executable marker, and the next run linked the partial payload.
+	it("reinstalls a payload whose install never completed", () => {
+		executable(join(home, SHUCK), "echo partial");
+		const result = provision("shuck");
+		expect(result.warnings).toEqual([
+			"::warning::shuck is not provisioned: install failed (exit 1)",
+		]);
+		expect(existsSync(join(home, SHUCK))).toBe(false);
+		expect(linked("shuck")).toBe(false);
+	});
+
+	it("installs once and then reuses what completed", () => {
+		executable(join(stubs, "sha256sum"), "exit 0");
+		executable(
+			join(stubs, "tar"),
+			`echo install >>"$TMPDIR/installs"
+mkdir -p "$PI_LENS_HOME/${dirname(SHUCK)}"
+printf '#!/bin/sh\\n' >"$PI_LENS_HOME/${SHUCK}"
+chmod +x "$PI_LENS_HOME/${SHUCK}"`,
+		);
+		expect(provision("shuck").status).toBe(0);
+		expect(provision("shuck").status).toBe(0);
+		expect(readFileSync(join(root, "installs"), "utf8")).toBe("install\n");
 	});
 
 	it("refuses a download with another digest and drops the old link", () => {
@@ -191,7 +225,7 @@ exit 9`,
 	});
 
 	it("links nothing for a payload whose version check fails", () => {
-		executable(join(home, SHUCK), "exit 7");
+		installed(SHUCK, "exit 7", "shuck");
 		const result = provision("shuck");
 		expect(result.status).toBe(1);
 		expect(result.warnings).toEqual([
@@ -201,7 +235,7 @@ exit 9`,
 	});
 
 	it("still provides the servers after one that failed", () => {
-		executable(join(home, LAKE), "echo Lake 5");
+		installed(LAKE, "echo Lake 5", "lean");
 		const result = provision("shuck", "nope", "lean");
 		expect(result.status).toBe(1);
 		expect(result.warnings).toEqual([
@@ -225,7 +259,7 @@ exit 9`,
 	});
 
 	it("withdraws the first link when the second one fails", () => {
-		executable(join(home, LAKE), "echo Lake 5");
+		installed(LAKE, "echo Lake 5", "lean");
 		executable(
 			join(stubs, "ln"),
 			'for last; do :; done\n[ "$last" = "$PI_LENS_HOME/bin/lean" ] && exit 9\nexec /usr/bin/ln "$@"',
@@ -247,6 +281,7 @@ exit 9`,
 	])("ocaml: dune finds %s", (_name, probe, found) => {
 		const names = ["ocamllsp", "dune", "ocamlc", "ocamlopt", "ocamldep"];
 		for (const name of names) executable(join(home, OCAML, name), "echo 5.2.1");
+		installed(`${OCAML}/dune`, "exit 0", "ocaml");
 		executable(
 			join(home, OCAML, "dune"),
 			`[ "$1" = build ] || exit 0
@@ -376,7 +411,7 @@ mkdir -p "$3/_build/default"
 
 	// Recurrence: #6501 review F4, a bound and an export the move left untested.
 	it("ends a link step that hangs at its bound", () => {
-		executable(join(home, SHUCK), "echo shuck 0.2.13");
+		installed(SHUCK, "echo shuck 0.2.13", "shuck");
 		executable(
 			join(stubs, "timeout"),
 			'shift\n[ "$1" = 60s ] && exit 124\nshift\nexec "$@"',
@@ -390,9 +425,10 @@ mkdir -p "$3/_build/default"
 	});
 
 	it("points the elixir-ls launcher at the dependencies it pre-built", () => {
-		executable(
-			join(home, ELIXIR, "language_server.sh"),
+		installed(
+			`${ELIXIR}/language_server.sh`,
 			'echo "deps=$MIX_INSTALL_DIR"',
+			"elixir",
 		);
 		writeFileSync(join(home, ELIXIR, "VERSION"), "0.31.1\n");
 		executable(join(stubs, "elixir"), "echo Elixir 1.18");

@@ -119,7 +119,13 @@ if (out) {
 			text: said.slice(0, MAX_TEXT),
 		})}\n`;
 		written += line.length;
-		fs.appendFileSync(out, line);
+		try {
+			fs.appendFileSync(out, line);
+		} catch (error) {
+			// This runs inside the child's stream: stop recording, keep the data.
+			written = Number.POSITIVE_INFINITY;
+			console.error(`server text is no longer recorded: ${error.message}`);
+		}
 	};
 	const watch = (stream, onChunk, onEnd) => {
 		if (!stream) return;

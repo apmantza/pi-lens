@@ -7118,7 +7118,8 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 					);
 					continue;
 				}
-				if (!fx.expectSourceMatch) {
+				// A declared message is judged below, after this identity check.
+				if (!fx.expectSourceMatch && !fx.expectMessageMatch) {
 					push(
 						"pass",
 						`alternate ${fx.expectServerId} handshook`,
@@ -7126,6 +7127,8 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 					);
 					continue;
 				}
+			}
+			if (fx.expectServerId && fx.expectSourceMatch && !threw) {
 				const sources = [...new Set(touchedDiags.map((d) => d.source || "?"))];
 				const re = new RegExp(fx.expectSourceMatch, "i");
 				const matched = touchedDiags.filter((d) => re.test(d.source || ""));

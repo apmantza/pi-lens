@@ -7,8 +7,8 @@
 #   provision-lsp-servers.sh --list           print the ids it knows
 #
 # Ids are the registry's (clients/lsp/server.ts). Payloads go to
-# $PI_LENS_HOME/tools/extra-lsps and links to $PI_LENS_HOME/bin; a payload that
-# is already there is linked again and not reinstalled. A server that fails to
+# $PI_LENS_HOME/tools/extra-lsps and links to $PI_LENS_HOME/bin; a payload whose
+# install completed is linked again and not reinstalled. A server that fails to
 # install loses its links, so it reads as unavailable and never as a stale
 # pass; the others still run, and the exit status is 1.
 #
@@ -301,13 +301,20 @@ provision() {
   shift 4
   # Old links go first: whatever fails below leaves the server unavailable.
   for name in "$@"; do rm -f "${bin:?}/${name:?}"; done
-  if [ ! -x "$marker" ]; then
+  # A killed install leaves an executable marker, so only the record written
+  # after the install says the payload is whole.
+  local record="$extra/$id.complete"
+  if [ ! -x "$marker" ] || [ "$(cat "$record" 2>/dev/null)" != "$marker" ]; then
+    rm -f "$record"
+    [ -z "$payload" ] || rm -rf "${payload:?}"
     timeout --kill-after=30s "$budget" bash "$0" --step "install_$step" || rc=$?
     if [ "$rc" -ne 0 ]; then
       why="install failed (exit $rc)"
       [ -z "$payload" ] || rm -rf "${payload:?}"
     elif [ ! -x "$marker" ]; then
       why="binary missing after the install"
+    else
+      echo "$marker" >"$record"
     fi
   fi
   if [ -z "$why" ]; then

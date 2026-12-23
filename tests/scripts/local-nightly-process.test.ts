@@ -94,6 +94,60 @@ esac`,
 		expect(result.removed, result.stderr).toEqual(["0123abc"]);
 	});
 
+	// Recurrence: #6501 review. A CPU set that does not start at 0 made taskset
+	// fail, and no layer ran.
+	it("pins to CPUs the container is allowed to use", () => {
+		const last = /^Cpus_allowed_list:.*?(\d+)$/m.exec(
+			readFileSync("/proc/self/status", "utf8"),
+		)?.[1] as string;
+		executable(join(stubs, "taskset"), `echo "$2" >"${root}/cpus"`);
+		const result = spawnSync(
+			"/usr/bin/taskset",
+			[
+				"--cpu-list",
+				last,
+				"bash",
+				join(ROOT, "scripts/local-nightly/run.sh"),
+				"5",
+				"1",
+				"1",
+				"lsp",
+			],
+			{
+				encoding: "utf8",
+				env: { PATH: [stubs, "/usr/bin", "/bin"].join(delimiter) },
+			},
+		);
+		expect(result.status, result.stderr).toBe(0);
+		expect(read("cpus").trim()).toBe(last);
+	});
+
+	// Recurrence: #6501 review. A failed append threw inside the child's
+	// `emit`, so the client under test lost that data.
+	it("passes a child's output on when the recorder cannot write", () => {
+		const script = join(root, "emit.mjs");
+		mkdirSync(root, { recursive: true });
+		writeFileSync(
+			script,
+			`import { spawn } from "node:child_process";
+let seen = "";
+const child = spawn("sh", ["-c", "echo one >&2; echo two >&2"]);
+child.stderr.on("data", (chunk) => (seen += chunk));
+child.on("close", () => process.stdout.write(seen));`,
+		);
+		const result = spawnSync(
+			process.execPath,
+			["--import", join(ROOT, "scripts/local-nightly/server-text.mjs"), script],
+			{
+				cwd: ROOT,
+				encoding: "utf8",
+				env: { PATH: "/usr/bin:/bin", PI_LENS_SERVER_TEXT: root },
+			},
+		);
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toBe("one\ntwo\n");
+	});
+
 	// Recurrence: #6501 review, unproven note. A fixture whose first install
 	// failed was marked installed, so no later run gave it an unscored first use.
 	it("marks a fixture installed only when every row of its first run passed", () => {
