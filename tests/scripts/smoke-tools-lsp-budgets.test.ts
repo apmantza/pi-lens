@@ -2677,6 +2677,10 @@ describe("tool-smoke workflow budget step", () => {
 		expect(budgetStep.env?.TMPDIR).toBe(
 			"${{ runner.temp }}/pi-lens-budgets-home/tmp",
 		);
+		// The moved HOME hid the Rust toolchain: rust-analyzer loaded no
+		// workspace and eight Rust rows read as lost findings (run 51373132456).
+		expect(budgetStep.env?.RUSTUP_HOME).toBe("/home/runner/.rustup");
+		expect(budgetStep.env?.CARGO_HOME).toBe("/home/runner/.cargo");
 		expect(budgetStep.run).toContain('"$TMPDIR"');
 		// #6164 F5: live closed-issue check runs before --lsp-budgets and records
 		// its exit status so a closed issue on an intermittent baseline entry

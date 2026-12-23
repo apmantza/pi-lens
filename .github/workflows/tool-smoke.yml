@@ -1023,6 +1023,11 @@ jobs:
           XDG_CACHE_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.cache
           PIP_CACHE_DIR: ${{ runner.temp }}/pi-lens-budgets-home/.cache/pip
           TMPDIR: ${{ runner.temp }}/pi-lens-budgets-home/tmp
+          # rustup finds its toolchain under HOME. Without these two, cargo has no
+          # default toolchain, rust-analyzer loads no workspace, and all eight
+          # Rust rows read as lost findings (run 51373132456).
+          RUSTUP_HOME: /home/runner/.rustup
+          CARGO_HOME: /home/runner/.cargo
         run: |
           set -o pipefail
           mkdir -p "$HOME/.local/share" "$HOME/.config" "$HOME/.cache" "$HOME/.npm" "$TMPDIR"
