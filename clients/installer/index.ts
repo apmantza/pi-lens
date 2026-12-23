@@ -5411,9 +5411,6 @@ async function refreshGitHubManagedTool(
 		};
 	}
 	await updateProbeCache(tool.id, installed);
-	// An unproven publish drops the resolution id: record no version for it.
-	if (!lastInstallResolutionId.has(tool.id))
-		return { ok: true, unchanged: false };
 	return {
 		ok: true,
 		unchanged: false,
@@ -5566,6 +5563,9 @@ async function refreshPinnedManagedTool(
 		};
 	}
 	await updateProbeCache(tool.id, installed);
+	// An unproven publish drops the resolution id: record no version for it.
+	// (A release never gets here unproven: its refresh replaces a present
+	// launcher, which the start check refuses.)
 	if (!lastInstallResolutionId.has(tool.id))
 		return { ok: true, unchanged: false };
 	return {

@@ -2630,6 +2630,69 @@ describe("a record names a file that exists and starts (#6509)", () => {
 		expect(readState().spotbugs.file).toBeUndefined();
 	});
 
+	// Recurrence: a PHAR without PHP was downloaded before the check refused it.
+	it("a PHAR without php is not downloaded, and says what is missing", async () => {
+		httpsRoutes.push({
+			match: (url) => url.startsWith("https://api.github.com/"),
+			respond: () => ({
+				statusCode: 200,
+				body: JSON.stringify({
+					tag_name: "v3.0.0",
+					assets: [
+						{
+							name: "php-cs-fixer.phar",
+							browser_download_url: "https://github.com/x/php-cs-fixer.phar",
+						},
+					],
+				}),
+			}),
+		});
+		spawnMock.mockImplementation(async () => ({
+			stdout: "",
+			stderr: "",
+			status: 127,
+		}));
+
+		expect(await installTool("php-cs-fixer")).toBe(false);
+
+		expect(assetDownloads()).toEqual([]);
+		expect(httpsUrls()).toHaveLength(1);
+		expect(installRows().map((r) => r.subject)).toContain(
+			"php-cs-fixer:runtime",
+		);
+	});
+
+	// Recurrence: the launcher was replaced, a later publish step failed, and
+	// the record kept naming the old release.
+	it("a release publish that stops after the move claims no version", async () => {
+		installManagedBin("shfmt");
+		freshenAllExcept("shfmt", {
+			shfmt: due({
+				resolutionId: "v3.7.0",
+				version: "v3.7.0",
+				file: fileStamp(SHFMT),
+			}),
+		});
+		routeGitHubRelease("v3.12.0");
+		const actual =
+			await vi.importActual<typeof import("node:fs/promises")>(
+				"node:fs/promises",
+			);
+		renameMock.mockImplementation(async (from: string, to: string) => {
+			await actual.rename(from, to);
+			if (path.dirname(to) === BIN_DIR) throw new Error("EBUSY");
+		});
+
+		try {
+			await runManagedToolRefresh(NOW);
+
+			expect(readState().shfmt).toMatchObject({ failed: true });
+			expect(readState().shfmt.version).toBeUndefined();
+		} finally {
+			renameMock.mockImplementation(actual.rename);
+		}
+	});
+
 	// Recurrence: the payload moved, a later file did not, and the record kept
 	// naming the old version.
 	it("a publish that stops half way claims no version", async () => {
