@@ -47,17 +47,16 @@
  * - GitHub releases (platform-specific binaries → ~/.pi-lens/bin/)
  */
 
-import { randomUUID } from "node:crypto";
 import {
-	createReadStream,
-	createWriteStream,
 	existsSync,
 	readFileSync,
 	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import https from "node:https";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -66,6 +65,7 @@ import { writeFileAtomicAsync } from "../atomic-write.js";
 import { registerBackgroundWriteDrain } from "../background-write-drains.js";
 import { BoundedLruCache } from "../bounded-cache.js";
 import { findCommandOnPath } from "../command-path.js";
+import { logExtension } from "../extension-log.js";
 import {
 	isToolInstallDisabled,
 	MAX_TIMER_DELAY_MS,
@@ -73,7 +73,6 @@ import {
 	testNpmScriptOverride,
 	testOnlyEnv,
 } from "../env-utils.js";
-import { logExtension } from "../extension-log.js";
 import {
 	isFullyQualified,
 	isUnderDir,
@@ -93,13 +92,15 @@ import {
 
 const _installerRequire = createRequire(import.meta.url);
 
-import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
+import { pipeline } from "node:stream/promises";
+import { downloadInstallerFile as streamDownloadInstallerFile } from "./download.js";
+import { extractVersionToken } from "./version-token.js";
+import { TRANSIENT_MAX_COOLDOWN_MS } from "../dispatch/runners/utils/availability-policy.js";
 import {
 	getDegradationLedgerGeneration,
 	recordDegradationOnce,
 } from "../degradation-ledger.js";
-import { TRANSIENT_MAX_COOLDOWN_MS } from "../dispatch/runners/utils/availability-policy.js";
 import { commitDurableStoreAsync } from "../durable-store.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
 import { createGenerationMap } from "../generation-guard.js";
@@ -115,24 +116,22 @@ import {
 	startGenerationHeartbeat,
 	tryAcquireGeneration,
 } from "../generation-lock.js";
+import { windowsExe } from "../process-snapshot.js";
+import { resolveToolCwd } from "../tool-cwd.js";
 import {
 	allAvailableGlobalBinDirs,
 	installArgs,
 	pmBinary,
 	resolveNodePackageManager,
 } from "../package-manager.js";
-import { windowsExe } from "../process-snapshot.js";
 import {
 	resetSafeSpawnWindowsCommandCache,
 	type SpawnResult,
 	safeSpawnAsync,
 } from "../safe-spawn.js";
-import { logSessionStart } from "../sessionstart-logger.js";
-import { resolveToolCwd } from "../tool-cwd.js";
 import { probeToolAsync } from "../tool-probe.js";
+import { logSessionStart } from "../sessionstart-logger.js";
 import { resolveGitHubToken } from "../zizmor-config.js";
-import { downloadInstallerFile as streamDownloadInstallerFile } from "./download.js";
-import { extractVersionToken } from "./version-token.js";
 
 // Global installation directory for pi-lens tools
 const TOOLS_DIR = path.join(getGlobalPiLensDir(), "tools");
@@ -2673,7 +2672,12 @@ export async function checkProbeCache(
 	// #6504: in the shared venv another install changes a tool's dependencies
 	// without touching its launcher, so mtime and size are no evidence it starts.
 	// A miss sends it back through the spawn-verified discovery.
-	if (entry.path.startsWith(sharedPipVenvDir() + path.sep)) return undefined;
+	// A non-string path (a hand-edited cache) falls through to the eviction below.
+	if (
+		typeof entry.path === "string" &&
+		entry.path.startsWith(sharedPipVenvDir() + path.sep)
+	)
+		return undefined;
 
 	// A transient-tainted entry (#1569) is not trusted past the shorter
 	// transient cooldown, even inside the 24h TTL — the selection it recorded
@@ -3967,63 +3971,6 @@ function pipToolEnvDir(toolId: string): string {
 /** The venv every pip tool shared before #6504. Read, never written. */
 function sharedPipVenvDir(): string {
 	return path.join(getGlobalPiLensDir(), "pip-tools");
-}
-
-/** Distribution names in a venv; undefined when they cannot all be read. */
-async function venvDistributions(venv: string): Promise<string[] | undefined> {
-	try {
-		let libs = [path.join(venv, "Lib")];
-		if (installerPlatform() !== "win32") {
-			const lib = path.join(venv, "lib");
-			libs = (await fs.readdir(lib)).map((name) => path.join(lib, name));
-		}
-		const names: string[] = [];
-		for (const dir of libs) {
-			for (const entry of await fs.readdir(path.join(dir, "site-packages"))) {
-				// Metadata this cannot name: keep the venv.
-				if (/\.egg-(info|link)$/.test(entry)) return undefined;
-				if (entry.endsWith(".dist-info")) names.push(entry.replace(/-.*/, ""));
-			}
-		}
-		return names;
-	} catch (err) {
-		logSessionStart(
-			`auto-install pip: unreadable venv ${venv}: ${err instanceof Error ? err.message : String(err)}`,
-		);
-		return undefined;
-	}
-}
-
-/**
- * Remove the shared venv once every distribution in it is also in a per-tool
- * venv, so nothing in it is the only copy. A tool not yet reinstalled, or a
- * package added by hand, keeps it.
- */
-async function retireSharedPipVenv(): Promise<void> {
-	const shared = sharedPipVenvDir();
-	// No `pyvenv.cfg`: no shared venv the installer made.
-	if (!existsSync(path.join(shared, "pyvenv.cfg"))) return;
-	try {
-		const held = await venvDistributions(shared);
-		if (!held) return;
-		const envs = path.join(getGlobalPiLensDir(), "pip-envs");
-		const own = new Set(["pip"]);
-		for (const toolId of await fs.readdir(envs)) {
-			for (const name of (await venvDistributions(path.join(envs, toolId))) ??
-				[]) {
-				own.add(name);
-			}
-		}
-		if (held.some((name) => !own.has(name))) return;
-		await fs.rm(shared, { recursive: true, force: true });
-		logSessionStart(
-			"auto-install pip: removed the shared pip-tools venv; per-tool venvs hold all its packages",
-		);
-	} catch (err) {
-		logSessionStart(
-			`auto-install pip: kept the shared pip-tools venv, removal failed: ${err instanceof Error ? err.message : String(err)}`,
-		);
-	}
 }
 
 async function findPipUserToolPath(
@@ -5351,6 +5298,21 @@ async function refreshPackageManagerManagedTool(
 			version: previous,
 			reason: `${tool.installStrategy} upgrade failed`,
 		};
+	}
+	if (tool.installStrategy === "pip") {
+		// #6504: the upgrade can move the tool out of the shared venv, so the
+		// probe below reads the launcher the install returned. The pip `--user`
+		// rung can return a bare name, which PATH resolves.
+		const launcher = isFullyQualified(installed)
+			? installed
+			: findCommandOnPath(
+					tool.binaryName ?? tool.id,
+					installerPlatform() === "win32",
+				);
+		if (launcher) {
+			resolvedPathCache.delete(tool.id);
+			await updateProbeCache(tool.id, launcher);
+		}
 	}
 	const current = await probeManagedToolVersion(tool);
 	if (previous !== undefined && current === undefined) {
@@ -6761,10 +6723,7 @@ async function installPipTool(
 			const error = (result.error?.message ?? result.stderr).trim();
 			if (result.status === 0) {
 				const binaryPath = await addBinToPath(venvBin);
-				if (binaryPath) {
-					await retireSharedPipVenv();
-					return succeeded("venv", binaryPath);
-				}
+				if (binaryPath) return succeeded("venv", binaryPath);
 				throw new Error(
 					`venv installed ${packageName} but ${binaryName} is not resolvable`,
 				);

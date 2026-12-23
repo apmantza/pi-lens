@@ -37,7 +37,7 @@ function makeVenv(venv: string): void {
 }
 
 /** `pip install`: the package, its launcher, and ITS `pygls`, for the venv. */
-function pipInstall(venv: string, name: string): void {
+function pipInstall(venv: string, name: string, version = "1.0.0"): void {
 	fs.mkdirSync(
 		path.join(sitePackages(venv), `${name.replaceAll("-", "_")}-1.0.dist-info`),
 		{
@@ -45,7 +45,7 @@ function pipInstall(venv: string, name: string): void {
 		},
 	);
 	if (NEEDS[name]) touch(path.join(venv, "pygls"), NEEDS[name]);
-	touch(path.join(venv, BIN, `${name}${EXE}`));
+	touch(path.join(venv, BIN, `${name}${EXE}`), version);
 }
 
 function onPath(command: string): string | undefined {
@@ -66,18 +66,28 @@ vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
 		const name = path.basename(file, EXE);
 		const venv = path.dirname(path.dirname(file));
 		if (name.startsWith("py") && args[1] === "venv") {
+			if (venvBroken) return no;
 			makeVenv(args[2] as string);
 			return ok;
 		}
 		if (name === "pip" && args[0] === "install") {
 			const spec = args.at(-1) as string;
-			pipInstall(venv, spec.replace(/[<>=[].*/, ""));
+			const version = args.includes("-U") ? "2.0.0" : "1.0.0";
+			pipInstall(venv, spec.replace(/[<>=[].*/, ""), version);
 			return ok;
 		}
 		if (name === "pip") return ok;
+		// The `--user` rung: the launcher lands on PATH; `-m site` never answers.
+		if (args[1] === "pip" && args[2] === "install") {
+			const spec = args.at(-1) as string;
+			touch(path.join(fakeBin, `${spec}${EXE}`), "2.0.0");
+			touch(path.join(home, "pygls"), NEEDS[spec]);
+			return ok;
+		}
 		if (!NEEDS[name]) return no;
 		const has = fs.readFileSync(path.join(venv, "pygls"), "utf8");
-		return has === NEEDS[name] ? ok : no;
+		const stdout = fs.readFileSync(file, "utf8");
+		return has === NEEDS[name] ? { ...ok, stdout } : no;
 	},
 }));
 
@@ -89,6 +99,7 @@ const ownEnv = (id: string) => path.join(home, "pip-envs", id);
 
 let savedPath: string | undefined;
 let fakeBin: string;
+let venvBroken = false;
 
 /** A new session: module caches gone, and PATH without an install's prepends. */
 async function session() {
@@ -107,6 +118,7 @@ beforeEach(() => {
 	savedPath = process.env.PATH;
 	// The suite sets the install kill switch; this file installs, into fakes.
 	vi.stubEnv("PI_LENS_DISABLE_TOOL_INSTALL", "0");
+	venvBroken = false;
 	fakeBin = path.join(home, "fake-bin");
 	touch(path.join(fakeBin, `python3${EXE}`));
 	touch(path.join(fakeBin, `python${EXE}`));
@@ -115,7 +127,13 @@ beforeEach(() => {
 afterEach(() => {
 	process.env.PATH = savedPath;
 	vi.unstubAllEnvs();
-	for (const entry of ["pip-envs", "pip-tools", "fake-bin", "probe-cache.json"])
+	for (const entry of [
+		"pip-envs",
+		"pip-tools",
+		"fake-bin",
+		"pygls",
+		"probe-cache.json",
+	])
 		fs.rmSync(path.join(home, entry), { recursive: true, force: true });
 });
 
@@ -161,36 +179,58 @@ describe("pip tools get their own venv (#6504)", () => {
 		).toBeUndefined();
 	});
 
-	it("removes the shared venv once every package in it has a per-tool copy", async () => {
+	it("keeps the shared venv after every tool in it has moved", async () => {
 		seedShared([CMAKE, JEDI]);
 		const installer = await session();
 
 		await installer.installTool(JEDI);
-		// cmake is still only in the shared venv.
-		expect(fs.existsSync(shared)).toBe(true);
-
 		await installer.installTool(CMAKE);
-		expect(fs.existsSync(shared)).toBe(false);
-	});
 
-	it.each([
-		["a package added by hand", "dist-info"],
-		["metadata it cannot name", "egg-info"],
-		["no pyvenv.cfg, so not a venv the installer made", "no-cfg"],
-	])("keeps the shared venv with %s", async (_label, kind) => {
-		seedShared([JEDI]);
-		if (kind === "no-cfg") fs.rmSync(path.join(shared, "pyvenv.cfg"));
-		else
-			fs.mkdirSync(path.join(sitePackages(shared), `mine-1.0.${kind}`), {
-				recursive: true,
-			});
-		const installer = await session();
-
-		await installer.installTool(JEDI);
-
-		expect(fs.existsSync(shared)).toBe(true);
+		expect(fs.existsSync(launcher(shared, CMAKE))).toBe(true);
 		// The new venv answers ahead of the shared one that stays.
 		const next = await session();
 		expect(await next.getToolPath(JEDI)).toBe(launcher(ownEnv(JEDI), JEDI));
+	});
+
+	it("evicts a probe cache entry whose path is not a string", async () => {
+		touch(path.join(home, "probe-cache.json"), `{"${JEDI}":{}}`);
+		const installer = await session();
+
+		expect(await installer.checkProbeCache(JEDI)).toBeUndefined();
+	});
+
+	// Recurrence: the refresh read the version through the cached shared-venv
+	// launcher while the upgrade had moved the tool to its own venv.
+	it.each([
+		["the shared launcher still there", false],
+		["the shared launcher gone", true],
+	])("reads the upgraded launcher with %s", async (_label, gone) => {
+		seedShared([JEDI]);
+		const before = await session();
+		await before.updateProbeCache(JEDI, launcher(shared, JEDI));
+		await before.flushProbeCache();
+		if (gone) fs.rmSync(shared, { recursive: true });
+		const installer = await session();
+
+		expect(await installer.refreshManagedTool(JEDI, {})).toMatchObject({
+			ok: true,
+			version: "2.0.0",
+		});
+		expect(await installer.ensureTool(JEDI)).toBe(launcher(ownEnv(JEDI), JEDI));
+	});
+
+	it("reads the launcher on PATH when the pip-user rung returns a bare name", async () => {
+		seedShared([JEDI]);
+		const before = await session();
+		await before.updateProbeCache(JEDI, launcher(shared, JEDI));
+		await before.flushProbeCache();
+		fs.rmSync(shared, { recursive: true });
+		venvBroken = true;
+		const installer = await session();
+
+		expect(await installer.refreshManagedTool(JEDI, {})).toMatchObject({
+			ok: true,
+			version: "2.0.0",
+		});
 	});
 });
