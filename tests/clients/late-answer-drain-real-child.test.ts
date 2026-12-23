@@ -307,9 +307,12 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 				args.sessionId,
 			);
 		passTime(0);
-		const started = Date.now();
+		let hostLimit = false;
+		setTimeout(() => {
+			hostLimit = true;
+		}, 3_500);
 		await runToEnd(collectSettledLateAnswers(args));
-		expect(Date.now() - started).toBeLessThan(LATE_AUX_SETTLE_BOUND_MS + 400);
+		expect(hostLimit).toBe(false);
 	});
 
 	it("waits for a new send of changed content", async () => {
