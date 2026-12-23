@@ -1514,7 +1514,7 @@ export const TOOLS: ToolDefinition[] = [
 		// no digest, so its pin is trust-on-first-use (the hash of the download). The initialize handshake is the nightly
 		// tool-smoke `kotlin` row. fwcd 1.3.13 (2025-01-18) rather than JetBrains'
 		// kotlin-lsp (v263.4702.0): its CDN ships the macOS standalone archives as
-		// `.sit`, which this installer's tar/unzip/Expand-Archive paths cannot
+		// `.sit`, which this installer's tar/unzip paths cannot
 		// extract, and its six per-platform archives would need six pins.
 		id: "kotlin-language-server",
 		name: "Kotlin Language Server",
