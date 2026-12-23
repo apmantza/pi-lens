@@ -590,6 +590,11 @@ export function runFixtureSetup(
 	cwd: string,
 	verbose: boolean,
 ): { ok: boolean; detail?: string };
+/** Run a fixture's setup and throw its failure detail. */
+export function requireFixtureSetup(
+	setup: NonNullable<LspFixture["setup"]>,
+	cwd: string,
+): void;
 /** Copy the cached lombok.jar into a fixture workspace, downloading it once. */
 export function ensureSmokeLombokJar(
 	workspace: string,

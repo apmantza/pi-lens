@@ -3384,6 +3384,12 @@ function runFixtureSetup(setup, cwd, verbose) {
 	}
 }
 
+/** `runFixtureSetup` for a caller with no row state: a failed build throws. */
+export function requireFixtureSetup(setup, cwd) {
+	const built = runFixtureSetup(setup, cwd, false);
+	if (!built.ok) throw new Error(built.detail);
+}
+
 async function ensureSmokeLombokJar(workspace, verbose) {
 	const cached = path.join(os.tmpdir(), "pi-lens-smoke-cache", "lombok.jar");
 	if (!fs.existsSync(cached) || fs.statSync(cached).size === 0) {

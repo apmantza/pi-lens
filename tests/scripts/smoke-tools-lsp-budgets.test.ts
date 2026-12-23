@@ -44,6 +44,7 @@ import {
 	productionBudgetPopulation,
 	runBudgetIssues,
 	runGridPhases,
+	requireFixtureSetup,
 	runFixtureSetup,
 	runLspBudgets,
 } from "../../scripts/smoke-tools.mjs";
@@ -3972,5 +3973,19 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 			);
 			expect(row("auxiliary:typos")).toMatch(/^\u2717.*lost-path \u2014/);
 		},
+	);
+});
+
+// Recurrence: #6475, a benchmark that ignored a failed build would time a
+// project its server cannot resolve.
+it("requireFixtureSetup throws a failed build and passes a good one", () => {
+	const exit = (code: number) => [
+		process.execPath,
+		"-e",
+		`process.exit(${code})`,
+	];
+	expect(() => requireFixtureSetup(exit(0), os.tmpdir())).not.toThrow();
+	expect(() => requireFixtureSetup(exit(1), os.tmpdir())).toThrow(
+		"setup failed (1)",
 	);
 });
