@@ -34,6 +34,8 @@ const { httpsGetMock, extractor } = vi.hoisted(() => ({
 		status: 0,
 		stderr: "",
 		files: [] as string[],
+		unavailable: false,
+		folders: [] as string[],
 	},
 }));
 
@@ -49,7 +51,17 @@ vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
 			const at = args.indexOf("-C");
 			if (at < 0) return { stdout: "1.0.0", stderr: "", status: 0 };
 			extractor.calls.push({ command, args });
+			if (extractor.unavailable)
+				return {
+					stdout: "",
+					stderr: "",
+					status: null,
+					error: new Error("spawn tar.exe ENOENT"),
+					spawnFailure: { kind: "tool-not-found" },
+				};
 			const dest = path.resolve(options.cwd ?? "", args[at + 1] ?? "");
+			for (const folder of extractor.folders)
+				fs.mkdirSync(path.join(dest, folder), { recursive: true });
 			for (const file of extractor.files) {
 				const target = path.join(dest, file);
 				fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -118,6 +130,8 @@ beforeEach(() => {
 	extractor.status = 0;
 	extractor.stderr = "";
 	extractor.files = [];
+	extractor.unavailable = false;
+	extractor.folders = [];
 	for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
 	delete process.env.PI_LENS_DISABLE_TOOL_INSTALL;
 	process.env.PI_LENS_TEST_PLATFORM = "win32";
@@ -250,22 +264,24 @@ describe("a leftover unpack folder (#6517)", () => {
 
 	// An archive of folders only leaves no file either.
 	it("an unpack that leaves only empty folders is a failed extraction", async () => {
+		extractor.folders = ["a/b"];
 		const { installer, unpackRows } = await load();
-		const spawn = await import("../../../clients/safe-spawn.js");
-		vi.mocked(spawn.safeSpawnAsync).mockImplementationOnce(
-			async (_command, args, options) => {
-				const dest = path.resolve(
-					String(options?.cwd),
-					args[args.indexOf("-C") + 1] ?? "",
-				);
-				fs.mkdirSync(path.join(dest, "a", "b"), { recursive: true });
-				return { stdout: "", stderr: "", status: 0 } as never;
-			},
-		);
 
 		expect(await installer.installTool("tflint")).toBe(false);
 		expect(JSON.stringify(unpackRows())).toContain(
 			"archive extraction extractor-empty: no error output",
+		);
+	});
+
+	// Windows before 1803 has no System32 tar.exe: that reads as a missing
+	// extractor, never as a bad archive.
+	it("a missing extractor is reported as unavailable", async () => {
+		extractor.unavailable = true;
+		const { installer, unpackRows } = await load();
+
+		expect(await installer.installTool("tflint")).toBe(false);
+		expect(JSON.stringify(unpackRows())).toContain(
+			"archive extraction extractor-unavailable: spawn tar.exe ENOENT",
 		);
 	});
 });

@@ -129,6 +129,7 @@ describe("the Windows archive extractors are named through the System32 seam", (
 		const call = await extractorFor("spotbugs");
 		expect(call.command).toBe("Z:\\Sentinel Root\\System32\\tar.exe");
 		expect(call.args[0]).toBe("-xzf");
+		expect(call.args).toContain("--strip-components=1");
 	});
 
 	it("a .zip archive is extracted with the pinned tar.exe", async () => {
