@@ -51,8 +51,13 @@ const { RuntimeCoordinator } =
 	await import("../../../clients/runtime-coordinator.js");
 const { handleTurnEnd } = await import("../../../clients/runtime-turn.js");
 const { safeSpawnAsync } = await import("../../../clients/safe-spawn.js");
-const { isInSpawnTimeoutCooldown, resetSpawnTimeoutCooldowns } =
-	await import("../../../clients/spawn-timeout-cooldown.js");
+const {
+	isInSpawnTimeoutCooldown,
+	reserveSpawnTimeoutRetry,
+	resetSpawnTimeoutCooldowns,
+	retargetSpawnTimeoutRetry,
+	settleSpawnTimeoutRetry,
+} = await import("../../../clients/spawn-timeout-cooldown.js");
 const { asRunner } = await import("../../support/runner-double.js");
 const { setupTestEnvironment } = await import("../test-utils.js");
 
@@ -159,6 +164,7 @@ async function dispatch(
 	dir: string,
 	file: string,
 	postWrite = true,
+	id = RUNNER,
 ) {
 	writeIndex += 1;
 	const ctx = createDispatchContext(
@@ -184,7 +190,7 @@ async function dispatch(
 		SESSION,
 	);
 	noteCascadeWrite(file, ["lsp"]);
-	return dispatchForFile(ctx, [{ mode: "all", runnerIds: [RUNNER] }], registry);
+	return dispatchForFile(ctx, [{ mode: "all", runnerIds: [id] }], registry);
 }
 
 async function turnEnd(cwd: string): Promise<string> {
@@ -219,8 +225,8 @@ async function turnEnd(cwd: string): Promise<string> {
 }
 
 /** Wait until no run of the runner is in flight or queued for the project. */
-async function idle(dir: string): Promise<void> {
-	const key = runnerFlightKey(dir, RUNNER);
+async function idle(dir: string, id = RUNNER): Promise<void> {
+	const key = runnerFlightKey(dir, id);
 	for (let tail = flightTail(key); tail; tail = flightTail(key)) await tail;
 	await new Promise((resolve) => setImmediate(resolve));
 }
@@ -270,12 +276,12 @@ async function timedOutAndHeld(dir: string, file: string) {
 }
 
 /** A runner that runs a real `safeSpawnAsync` child with a 40 ms budget. */
-function spawning(afterSpawn?: () => Promise<void>, timeout = 40) {
+function spawning(afterSpawn?: () => Promise<void>, timeout = 40, id = RUNNER) {
 	const state = { starts: 0, files: [] as string[] };
 	const registry = new RunnerRegistry();
 	registry.register(
 		asRunner({
-			id: RUNNER,
+			id,
 			appliesTo: ["jsts"],
 			priority: 1,
 			run: async (ctx) => {
@@ -412,7 +418,10 @@ describe("a runner whose own child times out (#6520)", () => {
 		expect(edit.output).not.toContain("✓");
 		await idle(dir);
 		expect(state.starts).toBe(2);
-		expect(await turnEnd(dir)).toContain("late finding");
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("late finding");
+		// Recurrence: findings are the retry's one message.
+		expect(delivered).not.toContain("checked clean");
 		// The success cleared the negative verdict.
 		expect(isInSpawnTimeoutCooldown(RUNNER)).toBe(false);
 		expect(retryRows()).toEqual([
@@ -668,6 +677,90 @@ describe("every announced retry ends with one message (#6520)", () => {
 		await held.release();
 		expect(held.state.starts).toBe(1);
 		expect(await turnEnd(dir)).toContain("disabled by configuration");
+	});
+
+	it("runs no retry for a linter the language config now leaves out", async () => {
+		const dir = project();
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		const { state, registry } = spawning(() => held, 40, "oxlint");
+		const edit = dispatch(registry, dir, write(dir), true, "oxlint");
+		await vi.waitFor(() => expect(lintSpawns()).toBe(1));
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		fs.writeFileSync(
+			path.join(dir, ".pi-lens.json"),
+			JSON.stringify({
+				languages: { typescript: { lint: { tools: ["eslint"] } } },
+			}),
+		);
+		release();
+		await edit;
+		await idle(dir, "oxlint");
+		expect(state.starts).toBe(1);
+		expect(await turnEnd(dir)).toContain("another linter is configured");
+	});
+
+	it("runs no retry when the runner no longer applies", async () => {
+		const dir = project();
+		let applies = true;
+		let runs = 0;
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				when: () => applies,
+				run: async () => {
+					runs += 1;
+					await safeSpawnAsync(process.execPath, ["lint"], { timeout: 40 });
+					applies = false;
+					return { status: "skipped", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
+		await dispatch(registry, dir, write(dir));
+		await idle(dir);
+		expect(runs).toBe(1);
+		expect(await turnEnd(dir)).toContain("no longer applies");
+	});
+
+	it("does not call an inconclusive retry checked", async () => {
+		const dir = project();
+		let runs = 0;
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async () => {
+					runs += 1;
+					if (runs === 1)
+						await safeSpawnAsync(process.execPath, ["lint"], { timeout: 40 });
+					return {
+						status: "succeeded",
+						diagnostics: [],
+						semantic: "none",
+						inconclusive: true,
+					};
+				},
+			}),
+		);
+		await dispatch(registry, dir, write(dir));
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("did not finish: it reached no verdict");
+		expect(delivered).not.toContain("checked clean");
+	});
+
+	it("releases the stored target once the retry is spent", () => {
+		const retry = reserveSpawnTimeoutRetry(SESSION, "spent-runner", {
+			file: "a.ts",
+		});
+		settleSpawnTimeoutRetry(retry!, false);
+		retargetSpawnTimeoutRetry(SESSION, "spent-runner", { file: "b.ts" });
+		expect(retry!.target).toBeUndefined();
 	});
 
 	it("says why a runner refused the retry on trust", async () => {
