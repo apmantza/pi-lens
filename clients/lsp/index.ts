@@ -2445,8 +2445,13 @@ export class LSPService {
 				// CR: an empty entry under active progress is the provisional
 				// native pull, not the deferred check's completion.
 				progressActive: client.hasActiveProgress?.() === true,
-				// #6094 r13 (Db3): the stored answer is about to be replaced.
-				publishPending: client.hasPendingPublication?.(filePath) === true,
+				// #6094 r13 (Db3): the stored answer is about to be replaced. Only
+				// under progress: that server's stored empty answer is the pull from
+				// before its check.
+				publishPending:
+					getStrategy(server.id, client.getLaunchVariant?.())
+						.workDoneProgress === true &&
+					client.hasPendingPublication?.(filePath) === true,
 				...(client.isNotCovered?.(filePath) && { notCovered: true }),
 				// #6230: the verdict is derived once by answerBacklogForPath;
 				// this read only carries it to the drain.
@@ -6268,8 +6273,15 @@ export class LSPService {
 					// #6094 r13 (state table P3): the check published and ended
 					// its progress, but the client has not stored the publish yet
 					// (rust: 150 ms quiet window); the empty answer read here is
-					// the earlier pull, not the check's. Trait-gated in the client.
-					if (entry.client.hasPendingPublication?.(filePath) === true)
+					// the earlier pull, not the check's.
+					const { progressBeginGraceMs: grace, workDoneProgress } = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					);
+					if (
+						workDoneProgress === true &&
+						entry.client.hasPendingPublication?.(filePath) === true
+					)
 						return true;
 					// #6094 r3: the warm order — the pull answered before the
 					// server's checking work even began. Inside the trait's
@@ -6277,10 +6289,6 @@ export class LSPService {
 					// changed on the server, an empty answer is unsettled
 					// (the work may still begin); a completed progress cycle
 					// whose answer is stamped at/after its begin settles it.
-					const grace = getStrategy(
-						entry.info.id,
-						entry.client.getLaunchVariant?.(),
-					).progressBeginGraceMs;
 					if (grace === undefined) return false;
 					const changedAtMs =
 						entry.client.getDocumentChangedAtMs?.(filePath) ??
@@ -6321,11 +6329,12 @@ export class LSPService {
 					if (!owed && !marked && options.sessionId === undefined) continue;
 					// The silence read clean, or the server published findings before
 					// and would have published a change to them inside its measured
-					// window.
+					// window. One it did publish, not stored yet, is still due.
 					const noAnswerDue = owed
 						? missed &&
 							(!diagnosticsUnansweredPrimaryServerIds.includes(serverId) ||
 								(measuredQuietWindowMs(strategy) !== undefined &&
+									entry.client.hasPendingPublication?.(filePath) !== true &&
 									entry.client.hasUnwithdrawnPushFindings?.(filePath) === true))
 						: inline.diags.length === 0 && inline.publishedAt === undefined;
 					markPendingLatePrimaryCoverage(

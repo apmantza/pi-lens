@@ -42,11 +42,13 @@ import {
 	type LateAnswerEntry,
 	recordLatePrimaryBlockers,
 } from "../../clients/late-answer-drain.js";
+import { resetOncePerSessionPhases } from "../../clients/latency-logger.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
 import {
 	MAX_LATE_AUX_REARMS,
+	owesAnswer,
 	peekLatePrimaryPairsToSettle,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
@@ -608,6 +610,7 @@ async function withDriver(
 ): Promise<void> {
 	resetPendingAuxiliaryCoverage();
 	resetBoundedTelemetry();
+	resetOncePerSessionPhases();
 	resetDegradationLedger();
 	const sim = simulatedDriver(profile);
 	try {
@@ -1038,10 +1041,13 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 		});
 	});
 
-	// Recurrence (#6514 F3): settle waited its whole 3 s for a server that never
-	// says anything, and a quit in that wait lost pi's shutdown.
-	it("settle waits only for a server that has said something", async () => {
+	// Recurrence (#6514 F3): settle waited its whole 3 s, on every run, for a
+	// server that never says anything.
+	it("settle waits once a session for a server that has said nothing", async () => {
 		await withDriver("python", async (driver, _model, settleMs) => {
+			await driver.edit("error", "never");
+			await driver.settle();
+			expect(settleMs()).toBeGreaterThanOrEqual(2_900);
 			await driver.edit("error", "never");
 			await driver.settle();
 			expect(settleMs()).toBeLessThan(1_000);
@@ -1050,6 +1056,27 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			await driver.edit("error", "never");
 			await driver.settle();
 			expect(settleMs()).toBeGreaterThanOrEqual(2_900);
+		});
+	});
+
+	// Recurrence (measured on a cold fsautocomplete with 2 CPUs): the first
+	// answer came 0.5 to 1.2 s after the touch, and settle had not waited.
+	it("settle delivers a cold server's first answer", async () => {
+		await withDriver("python", async (driver) => {
+			await driver.edit("error", "late");
+			const settling = driver.settle();
+			await driver.publish();
+			expect(await settling).toContain("finding-1");
+		});
+	});
+
+	// Recurrence it prevents: a silence nobody could judge (this touch started
+	// the server) taken for an unchanged set, with no set published before.
+	it("a cold marksman's silence stays owed", async () => {
+		await withDriver("marksman", async (...sim) => {
+			await sim[5]();
+			const [pair] = peekLatePrimaryPairsToSettle();
+			expect(pair && owesAnswer(pair)).toBe(true);
 		});
 	});
 
@@ -1113,6 +1140,24 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			expect((await driver.commit()).blocked).toBe(false);
 			expect(await driver.settle()).toBe("");
 			expect(await driver.turnEnd()).not.toContain("finding-1");
+		});
+	});
+
+	// Recurrence (measured on a cold marksman under load): its first answer was
+	// received and not stored yet when the wait ran out. It read as a set that
+	// stood before the edit, so settle did not wait for it.
+	it("settle waits for an answer the client received and has not stored", async () => {
+		await withDriver("marksman", async (driver) => {
+			await driver.edit("none", "now");
+			const editing = driver.edit("error", "late");
+			// Received inside the wait, and stored 150 ms later, after it.
+			await new Promise((resolve) => setTimeout(resolve, Number(WAIT_MS) / 2));
+			const publishing = driver.publish();
+			const { inline } = await editing;
+			const [pair] = peekLatePrimaryPairsToSettle();
+			expect(inline.length > 0 || (pair && owesAnswer(pair))).toBe(true);
+			await publishing;
+			expect(inline.join() + (await driver.settle())).toContain("finding-1");
 		});
 	});
 

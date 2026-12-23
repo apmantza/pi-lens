@@ -748,10 +748,8 @@ export interface LSPClientInfo {
 	getDocumentChangedAtMs?(filePath: string): number | undefined;
 	/**
 	 * #6094 r13: does a publication for this path wait in the client's quiet
-	 * window (received, not yet stored)? Gated like {@link hasActiveProgress}:
-	 * only a `workDoneProgress` server is read this way, because its stored
-	 * empty answer is then the earlier pull, not the check that just
-	 * published. Optional; a double that predates it reads as none pending.
+	 * window (received, not yet stored)? Optional; a double that predates it
+	 * reads as none pending.
 	 */
 	hasPendingPublication?(filePath: string): boolean;
 	/** #6506: the server scanned the text it holds and published nothing. */
@@ -5503,22 +5501,6 @@ function hasActiveProgress(state: LSPClientState): boolean {
 }
 
 /**
- * #6094 r13 (state table P3/P6): a receipt in the quiet window is the
- * check's publish on its way to the store. Between the server's progress
- * end and the store, the stored empty answer is the earlier pull, so a
- * reader that took it as the check's answer certified a file whose error
- * had already arrived. Same trait gate as {@link hasActiveProgress}.
- */
-function hasPendingPublication(
-	state: LSPClientState,
-	normalizedPath: string,
-): boolean {
-	if (!getStrategy(state.serverId, state.launchVariant).workDoneProgress)
-		return false;
-	return state.evidence.pendingDiagnostics.has(normalizedPath);
-}
-
-/**
  * #6094 r13 (R13-WIN): see {@link LSPClientInfo.waitForStoredFindings}. It
  * listens on the same `"diagnostics"` event that stores and stamps a
  * publication, the stamp the late readers compare against their mark, so
@@ -9316,7 +9298,7 @@ export async function createLSPClient(options: {
 			return isNotCovered(state, normalizeMapKey(filePath));
 		},
 		hasPendingPublication(filePath) {
-			return hasPendingPublication(state, normalizeMapKey(filePath));
+			return state.evidence.pendingDiagnostics.has(normalizeMapKey(filePath));
 		},
 
 		waitForStoredFindings(filePath, deadlineAt) {

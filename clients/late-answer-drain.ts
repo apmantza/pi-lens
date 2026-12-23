@@ -793,6 +793,17 @@ export async function collectSettledLateAnswers(args: {
 			]);
 			return undefined;
 		};
+		const firstAnswerWaits = new Map<string, boolean>();
+		const waitsForFirstAnswer = (serverId: string): boolean => {
+			const waits =
+				firstAnswerWaits.get(serverId) ??
+				claimPhaseOncePerSession(
+					`late_primary_first_answer:${serverId}`,
+					args.sessionId,
+				);
+			firstAnswerWaits.set(serverId, waits);
+			return waits;
+		};
 		const service = getLSPService();
 		while (waiting.length > 0) {
 			if (!deliveryEnabled())
@@ -879,16 +890,18 @@ export async function collectSettledLateAnswers(args: {
 					readContent,
 					final: readsAtWall,
 				});
-				// #6094: settle adds no wait for a file that read clean, nor for a
-				// server that never said anything, which would cost each run the
-				// whole wall; the pair stays for turn end and the commit gate.
+				// #6094: settle adds no wait for a file that read clean. A server
+				// that never said anything may be cold, or never answer at all, so
+				// it gets one wait a session, not one a run. The pair stays for turn
+				// end and the commit gate.
 				if (
 					(pair.noAnswerDue &&
 						verdict.kind !== "clean" &&
 						verdict.kind !== "answered") ||
 					(isPrimaryPair &&
 						verdict.kind === "waiting" &&
-						entry?.hasSpoken === false)
+						entry?.hasSpoken === false &&
+						!waitsForFirstAnswer(pair.serverId))
 				)
 					continue;
 				heldPart.set(pair, verdict.kind === "waiting" && verdict.partial);
