@@ -436,9 +436,7 @@ describe("applyBudgetBaseline", () => {
 			expect([entry?.verdict].flat(), hint).toContain("unconfirmed");
 			expect(entry?.issue, hint).toContain("#6175");
 		}
-		for (const hint of [
-			"Expert (alternate of ElixirLS)",
-		]) {
+		for (const hint of ["Expert (alternate of ElixirLS)"]) {
 			const landing = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
 			expect(landing?.verdict, hint).toBe("landing-unconfirmed");
 			expect(landing?.issue, hint).toContain("#6175");
