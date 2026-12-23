@@ -2687,7 +2687,7 @@ const NOT_COVERED = "not-covered";
 
 /**
  * #6506: no publish will answer this version. It settles the send it was owed
- * (#3482) and, for the current version, ends the wait as unanswered.
+ * (#3482) and, for the current version, ends the wait.
  */
 function noteNotCovered(
 	state: LSPClientState,
@@ -5754,8 +5754,8 @@ export type PushWaitOutcome =
 	| "cancelled"
 	| "client-died"
 	| "aborted"
-	/** #6506: the server scanned this version and published nothing for it,
-	 *  or never scanned it. Never clean. */
+	/** #6506: the server has nothing to say about this version (ignored, targeted
+	 *  by no rule, replaced or closed). */
 	| "not-covered";
 
 type PushWaitSettle = PushWaitOutcome | typeof PULL_REGISTERED;
@@ -7579,6 +7579,8 @@ async function closeDocumentOnce(
 	state.openDocuments.delete(normalizedPath);
 	state.closedDocuments?.add(normalizedPath);
 	state.openDocumentUris?.delete(normalizedPath);
+	// #6506: the next lifetime's versions restart, so the notice ends here.
+	state.notCoveredVersions?.delete(normalizedPath);
 	// #3482: the scans this lifetime expected still publish, after the close
 	// (counted as they are dropped) or after a reopen, so the counts span it.
 	carryExpectedPublicationsAcrossClose(state, normalizedPath);

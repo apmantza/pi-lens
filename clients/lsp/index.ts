@@ -4605,7 +4605,7 @@ export class LSPService {
 				// rows read it, so an aborted wait is never labelled "silent" (which
 				// means the server's own budget lapsed with nothing published).
 				const abortedWaitServerIds = new Set<string>();
-				// #6506: the server answered that no publish covers these bytes.
+				// #6506: the server has nothing to say about these bytes.
 				const notCoveredWaitServerIds = new Set<string>();
 				// #5895 r10 (CodeRabbit AKf0K): custom servers whose first-contact
 				// probe ended without measuring the server's silence (a death, a
@@ -5335,9 +5335,7 @@ export class LSPService {
 												// #5911 r2: was labelled silent, and keeps its mark.
 												o.outcome === "died" ||
 												// #5911 r3: labelled aborted, and keeps the silent mark.
-												o.outcome === "aborted" ||
-												// #6506: a publish after the settle still delivers.
-												o.outcome === "not_covered") &&
+												o.outcome === "aborted") &&
 											// #2324 R2-A/R3-A: ast-grep's napi fallback is a
 											// SECOND producer of coverage for this exact pair,
 											// dispatched CONCURRENTLY with this whole touch

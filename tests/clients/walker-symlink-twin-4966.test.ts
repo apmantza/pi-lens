@@ -586,6 +586,11 @@ const EXEMPT: Readonly<Record<string, { reason: string; pinnedBy: string }>> = {
 			"import resolution is bounded by the scan root on the graph's spelling (`spelling: true`, `isWithin(cwd, dir)`); keys are taken from the spelled file",
 		pinnedBy: "tests/clients/review-graph/import-resolvers.test.ts",
 	},
+	"clients/lsp/opengrep-private-root.ts": {
+		reason:
+			"asks only whether pi-lens's own private folder sits below any `.git`; it answers no owner and takes no user-spelled path",
+		pinnedBy: "tests/clients/lsp/opengrep-private-root.test.ts",
+	},
 	"clients/lsp/edits.ts": {
 		reason:
 			"the parent check of a workspace edit climbs the confined identity the overlay is keyed by (`spelling: true`)",

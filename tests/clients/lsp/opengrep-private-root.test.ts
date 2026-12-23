@@ -239,6 +239,20 @@ describe("opengrep private root (#6506)", () => {
 		await client.shutdown();
 	});
 
+	// Recurrence: #6512 CR-2699, the notice outlived close, so a reopened
+	// document read not covered before its own scan answered.
+	it("forgets the not-covered notice when the document closes", async () => {
+		writeFileSync(path.join(root, ".semgrepignore"), "vendor/\n");
+		mkdirSync(path.join(root, "vendor"));
+		const file = path.join(root, "vendor", "a.ts");
+		const client = await openClient();
+		await edit(client, file, "eval(a);\n");
+		await client.closeDocument(file);
+		writeFileSync(path.join(root, ".semgrepignore"), "");
+		expect((await edit(client, file, "eval(a);\n")).outcome).toBe("answered");
+		await client.shutdown();
+	});
+
 	it("keeps private copies owner-only and removes them", async () => {
 		const file = path.join(root, "src", "a.ts");
 		mkdirSync(path.dirname(file));
@@ -445,13 +459,79 @@ describe("opengrep private root ordering (#6506)", () => {
 		).toBeDefined();
 	});
 
-	it("a server without folder changes covers nothing", async () => {
+	const privateRootRecords = () =>
+		getDegradationSummary().find((d) => d.kind === "lsp-private-root");
+
+	// Recurrence: #6512 F2, a failure reported as "nothing to say" would read
+	// clean once not-covered stopped being a coverage gap.
+	it("a server without folder changes answers nothing, and records it", async () => {
 		const h = harness({ folders: false });
 		await h.start();
 		await h.send("textDocument/didOpen", "a.ts", 1, "one");
-		await h.until(() => h.answers().length > 0);
-		expect(h.answers()).toEqual([["not-covered", "a.ts", 1]]);
+		await vi.waitFor(() => expect(privateRootRecords()).toBeDefined());
+		await new Promise((wake) => setTimeout(wake, 100));
+		expect(h.answers()).toEqual([]);
 		expect(h.folderChanges()).toEqual([]);
+	});
+
+	// Recurrence: an outer repository's ignore file swallowed every private
+	// copy (real opengrep 1.30.0), which must not read as "nothing to say".
+	it("answers nothing for an unpublished scan below a git repository", async () => {
+		mkdirSync(path.join(home, ".git"));
+		const h = harness();
+		await h.start();
+		await h.send("textDocument/didOpen", "a.ts", 1, "one");
+		await h.scanStarted(1);
+		vi.useFakeTimers();
+		h.progress("t1", "begin");
+		h.progress("t1", "end");
+		await vi.advanceTimersByTimeAsync(SETTLE_MS);
+		expect(h.answers()).toEqual([]);
+	});
+
+	// Recurrence: #6512 F3, the closed lifetime's late scan answered the
+	// reopened document, whose version restarts.
+	it("drops a closed document's scan", async () => {
+		const h = harness();
+		await h.start();
+		await h.send("textDocument/didOpen", "a.ts", 0, "old");
+		await h.scanStarted(1);
+		const old = h.copyUri("a.ts");
+		await h.send("textDocument/didClose", "a.ts", 0, "");
+		await h.send("textDocument/didOpen", "a.ts", 0, "new");
+		h.publish(old, "from old");
+		expect(h.answers()).toEqual([["not-covered", "a.ts", 0]]);
+		await h.scanStarted(2);
+		h.publish(h.copyUri("a.ts"), "from new");
+		expect(h.answers().at(-1)).toEqual(["publish", "a.ts", 0, "from new"]);
+	});
+
+	// Recurrence: #6512 CR-PREP, a hung copy stalled every later scan.
+	it("counts the copy against the scan deadline", async () => {
+		const h = harness();
+		await h.start();
+		vi.useFakeTimers();
+		await h.send("textDocument/didOpen", "a.ts", 1, "one");
+		vi.advanceTimersByTime(SCAN_DEADLINE_MS);
+		expect(h.kill).toHaveBeenCalledTimes(1);
+	});
+
+	// Recurrence: #6512 CR-293, 297 of 300 copies were written after dispose.
+	it("writes no copy after dispose", async () => {
+		const h = harness();
+		await h.start();
+		await h.send("textDocument/didOpen", "f0.ts", 0, "x");
+		await h.scanStarted(1);
+		for (let i = 1; i < 300; i++)
+			await h.send("textDocument/didOpen", `f${i}.ts`, 0, "x");
+		h.publish(h.copyUri("f0.ts"), "");
+		const base = path.join(home, "opengrep-roots");
+		const [session] = readdirSync(base);
+		while (!existsSync(path.join(base, session!, "2", "f1.ts")))
+			await new Promise(setImmediate);
+		h.wrapped.dispose();
+		await new Promise((wake) => setTimeout(wake, 1_000));
+		expect(readdirSync(base)).toEqual([]);
 	});
 
 	it("never writes outside the private folder, and records it", async () => {

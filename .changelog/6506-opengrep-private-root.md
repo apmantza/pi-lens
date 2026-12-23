@@ -4,4 +4,4 @@ audience: user
 area: lsp
 ---
 
-- **Opengrep findings added after the first edit are no longer lost.** Messages that quote code stay correct across later edits, and a file opengrep skips is reported as not scanned instead of clean. (refs #6506)
+- **Opengrep findings added after the first edit are no longer lost.** Messages that quote code stay correct across later edits, and a file opengrep does not scan raises no warning. (refs #6506)

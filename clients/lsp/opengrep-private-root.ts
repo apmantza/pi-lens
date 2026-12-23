@@ -7,10 +7,13 @@
  * the same relative path, and tells the server with
  * `workspace/didChangeWorkspaceFolders`.
  *
- * The client keeps real paths. Every didOpen/didChange gets one answer: a
- * publish carrying the document version, or `onNotCovered` when
- * the server scanned and published nothing (or the version was replaced before
- * it was scanned). Neither a missed deadline nor a crash answers.
+ * The client keeps real paths. A didOpen/didChange gets a publish carrying the
+ * document version, or `onNotCovered` when the server has nothing to say about
+ * it: it scanned and published nothing (ignored, targeted by no rule), the file
+ * is outside the root, or the version was replaced or closed. A failure (a
+ * copy, the private folder, a missed deadline, a crash, or an unpublished scan
+ * below a git repository, whose ignore files may have caused it) answers
+ * nothing, so it reads as a missing answer.
  *
  * One folder change is in flight at a time. Edits queue while it runs, the
  * newest text per file wins, and all waiting files share the next folder.
@@ -97,10 +100,15 @@ interface Version {
 	uri: string;
 	version: number;
 	text: string;
+	/** Published or reported not covered. */
+	settled?: boolean;
+	/** Its document was closed: nothing of it is delivered. */
+	closed?: boolean;
 }
 
 interface Scan {
 	dir: string;
+	batch: Version[];
 	/** Keyed by the private copy's path. */
 	files: Map<string, Version>;
 	unanswered: Set<string>;
@@ -136,11 +144,6 @@ async function createSessionDir(
 	await removeStaleSessions(base).catch((error) =>
 		recordFailure("stale-cleanup-failed", String(error)),
 	);
-	if (findNearestContaining(base, [".git"]))
-		recordFailure(
-			"base-in-git-repository",
-			`${base} is inside a git repository; its ignore rules can leave edits not covered`,
-		);
 	const dir = path.join(
 		base,
 		`${process.pid}-${randomBytes(4).toString("hex")}`,
@@ -177,6 +180,7 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 	let session: Promise<string | undefined> | undefined;
 	let sessionDir: string | undefined;
 	let initializeId: unknown;
+	let belowRepository = false;
 	let folders = false;
 	let previousDir: string | undefined;
 	let scan: Scan | undefined;
@@ -195,8 +199,10 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 			// none: a dead pipe reaches the client's own close and exit handlers
 		});
 	};
-	const notCovered = ({ uri, version }: Version): void =>
-		onNotCovered(uri, version);
+	const notCovered = (entry: Version): void => {
+		entry.settled = true;
+		onNotCovered(entry.uri, entry.version);
+	};
 	const deadline = (what: string): ReturnType<typeof setTimeout> => {
 		const timer = setTimeout(() => {
 			recordFailure("deadline", `${what} passed ${SCAN_DEADLINE_MS} ms`);
@@ -227,18 +233,22 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 		if (scan !== done) return;
 		clearTimeout(done.timer);
 		clearTimeout(done.settle);
-		for (const copy of done.unanswered) notCovered(done.files.get(copy)!);
+		for (const copy of done.unanswered) {
+			const entry = done.files.get(copy)!;
+			if (!entry.closed && !belowRepository) notCovered(entry);
+		}
 		finished = done;
 		scan = undefined;
 		removeDir(done.dir);
 		void pump();
 	};
 
-	/** Write one version below `dir`; returns the copy's path. */
-	const copyVersion = async (dir: string, entry: Version): Promise<string> => {
-		const file = uriToPath(entry.uri);
-		const relative = relativeInside(root, path.resolve(file));
-		if (!relative) throw new Error(`${file} is outside ${root}`);
+	/** Write one version at `relative` below `dir`; returns the copy's path. */
+	const copyVersion = async (
+		dir: string,
+		relative: string,
+		text: string,
+	): Promise<string> => {
 		const parts = relative.split("/");
 		const copy = path.join(dir, ...parts);
 		await mkdir(path.dirname(copy), { recursive: true, mode: 0o700 });
@@ -259,7 +269,7 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 			}
 			below = path.join(below, part);
 		}
-		await writeFile(copy, entry.text, { mode: 0o600 });
+		await writeFile(copy, text, { mode: 0o600 });
 		return copy;
 	};
 
@@ -269,35 +279,52 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 		queue.clear();
 		const current: Scan = {
 			dir: "",
+			batch,
 			files: new Map(),
 			unanswered: new Set(),
 			tokens: new Set(),
 		};
 		scan = current;
+		// Armed before the copies, so a hung write is bounded too.
+		current.timer = deadline("a scan");
 		const base = await session;
 		if (base) current.dir = path.join(base, String(++scans));
 		for (const entry of batch) {
+			if (dead) break;
+			if (entry.closed) continue;
 			try {
 				if (!base || !folders)
 					throw new Error(
 						base ? "no workspace folder support" : "no private folder",
 					);
-				const copy = await copyVersion(current.dir, entry);
+				const file = uriToPath(entry.uri);
+				const relative = relativeInside(root, path.resolve(file));
+				if (!relative) {
+					recordFailure("outside-root", `${file} is outside ${root}`);
+					notCovered(entry);
+					continue;
+				}
+				const copy = await copyVersion(current.dir, relative, entry.text);
 				current.files.set(normalizeMapKey(copy), entry);
 				current.unanswered.add(normalizeMapKey(copy));
 			} catch (error) {
 				recordFailure("copy-failed", String(error));
-				notCovered(entry);
 			}
 		}
-		if (dead) return;
+		if (dead) {
+			// A copy in flight at dispose can have made the folder again.
+			if (base) {
+				liveSessionDirs.add(base);
+				removeDir(base);
+			}
+			return;
+		}
 		if (current.files.size === 0) {
 			finish(current);
 			return;
 		}
 		versions += current.files.size;
 		finished = undefined;
-		current.timer = deadline("a scan");
 		const folder = (dir: string) => ({ uri: pathToUri(dir), name: "scan" });
 		toServer({
 			jsonrpc: "2.0",
@@ -320,6 +347,23 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 		void pump();
 	};
 
+	/** The server's copy of a closed document's scan must not answer the next
+	 * one, whose versions restart. */
+	const close = (uri: string): void => {
+		const key = normalizeMapKey(uriToPath(uri));
+		for (const entry of [
+			queue.get(key),
+			...(scan?.batch ?? []),
+			...(finished?.batch ?? []),
+		]) {
+			if (!entry || entry.closed) continue;
+			if (normalizeMapKey(uriToPath(entry.uri)) !== key) continue;
+			entry.closed = true;
+			if (!entry.settled) notCovered(entry);
+		}
+		queue.delete(key);
+	};
+
 	const onPublish = (params: Message): void => {
 		const copy = normalizeMapKey(uriToPath(String(params?.uri)));
 		// The first publish for a version counts. Any later one, and any for an
@@ -328,11 +372,14 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 		const entry = owner?.files.get(copy);
 		if (!owner || !entry) return;
 		owner.unanswered.delete(copy);
-		deliver({
-			jsonrpc: "2.0",
-			method: "textDocument/publishDiagnostics",
-			params: { ...params, uri: entry.uri, version: entry.version },
-		});
+		if (!entry.closed) {
+			entry.settled = true;
+			deliver({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: { ...params, uri: entry.uri, version: entry.version },
+			});
+		}
 		if (owner === scan && owner.unanswered.size === 0) finish(owner);
 	};
 
@@ -357,9 +404,6 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 		switch (message?.method) {
 			case "textDocument/publishDiagnostics":
 				onPublish(message.params);
-				return;
-			// A scan that will never publish: its progress end answers for it.
-			case "telemetry/event":
 				return;
 			case "workspace/workspaceFolders":
 				toServer({
@@ -411,6 +455,13 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 		});
 		const base = await session;
 		sessionDir = base;
+		belowRepository =
+			base !== undefined && findNearestContaining(base, [".git"]) !== undefined;
+		if (belowRepository)
+			recordFailure(
+				"base-in-git-repository",
+				`${base} is inside a git repository; an unpublished scan reads as no answer`,
+			);
 		// Disposed while the folder was being made: nothing else will remove it.
 		if (dead && base) return removeDir(base);
 		const empty = path.join(
@@ -452,8 +503,10 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 		}
 		switch (message.method) {
 			// Nothing that names a real path, and no save: the folder change scans.
-			case "textDocument/didSave":
 			case "textDocument/didClose":
+				close(document.uri);
+				return Promise.resolve();
+			case "textDocument/didSave":
 			case "workspace/didChangeWatchedFiles":
 			case "workspace/didCreateFiles":
 			case "workspace/didRenameFiles":
