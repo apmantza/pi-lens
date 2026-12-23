@@ -385,6 +385,17 @@ const RENAME_NOTIFY_TIMEOUT_MS = Math.max(
 	),
 );
 
+/**
+ * One contributor's answer, as the touch returns it: frozen in the merge tick,
+ * or the tsserver confirm's answer in its place.
+ */
+interface AnswerAtMerge {
+	readonly diags: import("./client.js").LSPDiagnostic[];
+	readonly pathVersion?: number;
+	/** When the client stored it, or when the confirm answered. */
+	readonly publishedAt?: number;
+}
+
 // #1621: bound a single rename-propagation notify call and classify how it
 // failed. `withDeadline` rejects with the deterministic `"Timeout after Nms"`
 // message on the timer branch (see deadline-utils.ts) — the same signal
@@ -4216,9 +4227,7 @@ export class LSPService {
 			// sync-confirm gates below and the per-server wait's settle-source tag
 			// read the same fact, so it is derived once, here.
 			const isWarmupTouch = source === "lsp_sweep_warmup";
-			let tsserverSyncConfirmed:
-				| import("./client.js").LSPDiagnostic[]
-				| undefined;
+			let tsserverSyncConfirmed: AnswerAtMerge | undefined;
 			let diagnosticsUnsupportedServerIds: string[] = [];
 			if (diagnosticsMode !== "none") {
 				// Resolution: env wins so users can tune the cap without rebuilding.
@@ -5112,7 +5121,10 @@ export class LSPService {
 									await primaryPhase;
 									return;
 								}
-								tsserverSyncConfirmed = answer;
+								tsserverSyncConfirmed = {
+									diags: answer,
+									publishedAt: Date.now(),
+								};
 								// #707: a definitive answer well under the push-wait budget.
 								// Not a timeout, not inconclusive. #6015: written when it
 								// answers, before any auxiliary grace, against the raced
@@ -6024,24 +6036,22 @@ export class LSPService {
 			// scan): a server that publishes in one of those moves its version past
 			// the baseline while `collected` still carries the older array, and the
 			// later read would call that array the touch's own answer.
-			const answerAtMerge = options.collectDiagnostics
-				? new Map(
-						spawned.map((entry) => [
+			// #6015 (WK): the diagnostics are read here once too. The end-of-wait
+			// retry below merges again after its sync await; re-reading the caches
+			// then let an auxiliary that published meanwhile into a result whose
+			// coverage was decided without it. #6094: the late-pair mark reads this
+			// record as well, so a finding counts as told only if the caller got it.
+			const answerAtMerge = new Map<LSPClientInfo, AnswerAtMerge>(
+				options.collectDiagnostics
+					? spawned.map((entry) => [
 							entry.client,
 							{
+								diags: entry.client.getDiagnostics(filePath),
 								pathVersion: readPathVersion(entry.client),
 								publishedAt: entry.client.getDiagnosticsPublishedAt?.(filePath),
 							},
-						]),
-					)
-				: undefined;
-			// #6015 (WK): each contributor's cache, read once, in the same tick as
-			// `answerAtMerge` and the frozen coverage above. The end-of-wait retry
-			// below merges again after its sync await; re-reading the caches then
-			// let an auxiliary that published meanwhile into a result whose
-			// coverage was decided without it.
-			const contributorDiags = spawned.map((entry) =>
-				options.collectDiagnostics ? entry.client.getDiagnostics(filePath) : [],
+						])
+					: [],
 			);
 			// #707: when the racing sync confirm won the wait, its answer IS the raced
 			// primary's contribution: the file's real syntactic + semantic state
@@ -6049,10 +6059,11 @@ export class LSPService {
 			// silentOnClean server had computed but never published). #6015: every
 			// other contributor (the auxiliaries of a with-auxiliary touch) merges
 			// from its cache as always.
-			const mergeCollected = (
-				syncAnswer: import("./client.js").LSPDiagnostic[] | undefined,
-			) =>
-				mergeLspDiagnostics([
+			const mergeCollected = (syncAnswer: AnswerAtMerge | undefined) => {
+				const syncPrimary = primaryEntries[0]?.client;
+				if (syncAnswer && syncPrimary)
+					answerAtMerge.set(syncPrimary, syncAnswer);
+				return mergeLspDiagnostics([
 					// #1459: a DEFERRED server's cache still holds the PREVIOUS
 					// content's findings — the resync that would have cleared it never
 					// ran. Merging them would report another revision's findings (and
@@ -6061,20 +6072,19 @@ export class LSPService {
 					// #1586: unless the scanner has since published for exactly these
 					// bytes — `droppedAuxiliaryServerIds` is the one frozen answer the
 					// coverage naming and the merged binding read too.
-					...spawned.flatMap((entry, entryIndex) =>
+					...spawned.flatMap((entry) =>
 						droppedAuxiliaryServerIds.has(entry.info.id)
 							? []
 							: attributeDiagnostics(
 									entry.info.id,
-									syncAnswer !== undefined && entry === primaryEntries[0]
-										? syncAnswer
-										: contributorDiags[entryIndex]!,
+									answerAtMerge.get(entry.client)!.diags,
 								),
 					),
 					...carriedAuxiliary.flatMap((entry) =>
 						attributeDiagnostics(entry.serverId, entry.diags),
 					),
 				]);
+			};
 			let collected = options.collectDiagnostics
 				? mergeCollected(tsserverSyncConfirmed)
 				: undefined;
@@ -6138,7 +6148,10 @@ export class LSPService {
 						retractPrimaryTimeoutAttribution(); // #1549
 						syncConfirmed = true;
 						// #6015: the auxiliaries' findings stay in the result.
-						collected = mergeCollected(syncResult);
+						collected = mergeCollected({
+							diags: syncResult,
+							publishedAt: Date.now(),
+						});
 						logLatency({
 							type: "phase",
 							phase: "lsp_tsserver_sync_confirm",
@@ -6320,10 +6333,14 @@ export class LSPService {
 					if (isAuxiliary(entry.info)) continue;
 					const serverId = entry.info.id;
 					const superseded = supersededServerIds.includes(serverId);
-					const inline = entry.client.getDiagnostics?.(filePath) ?? [];
-					if (inline.length > 0) {
+					const inline = answerAtMerge.get(entry.client)!;
+					if (
+						inline.diags.length > 0 ||
+						(syncConfirmed && entry === primaryEntries[0])
+					) {
 						// #6094: this touch returns them, so an earlier edit's pair
-						// must not tell them again as late.
+						// must not tell them again as late, nor stay owed an answer
+						// after the sync confirm read the file clean.
 						if (
 							!superseded &&
 							hasPendingAuxiliaryCoverage(filePath, serverId, options.sessionId)
@@ -6339,9 +6356,8 @@ export class LSPService {
 									publishedAtMs:
 										entry.client.hasActiveProgress?.() === true
 											? undefined
-											: entry.client.getAllDiagnostics?.().get(normalizedPath)
-													?.ts,
-									keys: convertLspDiagnostics(inline, filePath).map(
+											: inline.publishedAt,
+									keys: convertLspDiagnostics(inline.diags, filePath).map(
 										lateFindingKey,
 									),
 								},
@@ -6759,7 +6775,7 @@ export class LSPService {
 					// publication past it, at the moment `collected` was merged, landed
 					// inside the touch and is in `collected`.
 					const versionBeforeTouch = diagnosticBaselines.get(entry.client);
-					const merged = answerAtMerge?.get(entry.client);
+					const merged = answerAtMerge.get(entry.client);
 					if (
 						versionBeforeTouch !== undefined &&
 						merged?.pathVersion !== undefined &&

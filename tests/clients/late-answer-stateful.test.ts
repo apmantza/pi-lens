@@ -77,14 +77,29 @@ const WAIT_MS = "250";
 /**
  * How a simulated server behaves. `python` misses its wait and reads
  * unconfirmed. `marksman` publishes only when a file's findings change, so a
- * lapsed wait can read clean (`judgeSilence`).
+ * lapsed wait can read clean (`judgeSilence`). `typescript` also answers
+ * tsserver's direct command. `pull` is asked for a clean file and never
+ * publishes.
  */
 type Profile = string;
 
 type Peer = ReturnType<typeof createMessageConnection>;
 
+/** What the simulated server does on a request, beyond a changed text. */
+interface PeerRequests {
+	/** The liveness probe of a silence that may read clean. */
+	onProbe?: () => Promise<void>;
+	/** tsserver's direct command; a throw is a failed command. */
+	onCommand?: (sub: string) => Promise<unknown[]>;
+	/** A document pull; with it, the server advertises pull diagnostics. */
+	onPull?: () => Promise<unknown[]>;
+}
+
 /** The only simulated part: a language server process, over two pipes. */
-function simSpawn(onText: (peer: Peer, uri: string, text: string) => void) {
+function simSpawn(
+	onText: (peer: Peer, uri: string, text: string) => void,
+	{ onProbe, onCommand, onPull }: PeerRequests = {},
+) {
 	const peers: Peer[] = [];
 	const exits: Array<() => void> = [];
 	const spawn = async () => {
@@ -120,10 +135,32 @@ function simSpawn(onText: (peer: Peer, uri: string, text: string) => void) {
 				textDocumentSync: 1,
 				documentSymbolProvider: true,
 				workspaceSymbolProvider: true,
+				...(onCommand && {
+					executeCommandProvider: { commands: ["typescript.tsserverRequest"] },
+				}),
+				...(onPull && {
+					diagnosticProvider: {
+						interFileDependencies: false,
+						workspaceDiagnostics: false,
+					},
+				}),
 			},
 		}));
-		// The probe answers at once, ahead of any diagnostics still owed.
-		peer.onRequest("workspace/symbol", () => []);
+		// The probe answers ahead of any diagnostics still owed.
+		peer.onRequest("workspace/symbol", async () => {
+			await onProbe?.();
+			return [];
+		});
+		if (onCommand)
+			peer.onRequest("workspace/executeCommand", async (p: any) => ({
+				success: true,
+				body: await onCommand(p.arguments[0]),
+			}));
+		if (onPull)
+			peer.onRequest("textDocument/diagnostic", async () => ({
+				kind: "full",
+				items: await onPull(),
+			}));
 		peer.onRequest("textDocument/documentSymbol", () => []);
 		peer.onRequest("shutdown", () => null);
 		peer.onNotification("exit", exit);
@@ -184,6 +221,7 @@ function simulatedDriver(profile: Profile) {
 	let current: CurrentFinding[] = [];
 	let standing: CurrentFinding[] = [];
 	let sentTo: { peer: Peer; uri: string } | undefined;
+	let openOn: typeof sentTo;
 	let findings = 0;
 	let lastKey = "";
 	/** The set a publish-on-change server left unsaid for the current text. */
@@ -191,12 +229,43 @@ function simulatedDriver(profile: Profile) {
 	let late = false;
 	const keyOf = (found: CurrentFinding[]) =>
 		found.map((item) => item.message).join();
+	const codeOf = (item: CurrentFinding) => Number(item.message.split("-")[1]);
 	const publishOnChange = profile === "marksman" || profile === "lua";
 	let serverHolds: string | undefined;
 	let held: (() => Promise<void>) | undefined;
 	let sentThisEdit = false;
 	let answered = false;
 	let dead = false;
+	/** Commands asked since the edit; the wait's own confirm asks the first 3. */
+	let commands = 0;
+
+	/** The held answer lands now, before any request that found it is answered. */
+	let gap: Promise<void> | undefined;
+	const publishInGap = async () => {
+		if (reply !== "between") return;
+		const send = held;
+		held = undefined;
+		if (send) gap = send().then(() => delivered());
+		await gap;
+	};
+	const onCommand = async (sub: string) => {
+		if (sub === "projectInfo") throw new Error("No Project.");
+		commands += 1;
+		if (commands > 3) await publishInGap();
+		if (reply !== "command") throw new Error("No Project.");
+		standing = current;
+		sentTo = openOn;
+		sentThisEdit = true;
+		answered = true;
+		if (sub !== "semanticDiagnosticsSync") return [];
+		return current.map((item, line) => ({
+			message: item.message,
+			category: item.severity,
+			code: codeOf(item),
+			startLocation: { line: line + 1, offset: 1 },
+			endLocation: { line: line + 1, offset: 5 },
+		}));
+	};
 
 	const answer = async (peer: Peer, uri: string, found: CurrentFinding[]) => {
 		lastKey = keyOf(found);
@@ -212,18 +281,19 @@ function simulatedDriver(profile: Profile) {
 					end: { line, character: 4 },
 				},
 				severity: item.severity === "error" ? 1 : 2,
-				source: "sim",
-				code: item.message,
+				source: "typescript",
+				code: codeOf(item),
 				message: item.message,
 			})),
 		});
 	};
 
-	const server = simSpawn((peer, uri, text) => {
+	const onText = (peer: Peer, uri: string, text: string) => {
 		if (path.resolve(fileURLToPath(uri)) !== path.resolve(file)) return;
 		// The same bytes again are no new work for a push server.
 		if (text === serverHolds) return;
 		serverHolds = text;
+		openOn = { peer, uri };
 		const found = current;
 		// Publish-on-change servers say nothing for an unchanged set; an
 		// answer they still owe stays owed.
@@ -233,12 +303,25 @@ function simulatedDriver(profile: Profile) {
 		}
 		held = undefined;
 		unsaid = [];
-		if (reply === "now") void answer(peer, uri, found);
-		if (reply === "late")
+		if (profile === "pull") return;
+		const byCommand = reply === "command" && profile === "typescript";
+		// typescript-language-server publishes nothing from clean to clean.
+		if (byCommand && found.length === 0 && lastKey === "") return;
+		if (reply === "now" || (reply === "command" && !byCommand))
+			void answer(peer, uri, found);
+		else if (reply !== "never")
 			held = () => {
-				late = true;
+				late = !byCommand;
 				return answer(peer, uri, found);
 			};
+	};
+	const server = simSpawn(onText, {
+		onProbe: publishInGap,
+		...(profile === "typescript" && { onCommand }),
+		...(profile === "pull" && {
+			onPull: () =>
+				reply === "now" ? Promise.resolve([]) : new Promise(() => {}),
+		}),
 	});
 
 	_setServersForFileForTests(() => [
@@ -329,6 +412,8 @@ function simulatedDriver(profile: Profile) {
 			sentTo = undefined;
 			sentThisEdit = false;
 			answered = false;
+			commands = 0;
+			gap = undefined;
 			// A line per finding a republish may add.
 			const content = `revision ${revision}\n`.repeat(10);
 			fs.writeFileSync(file, content);
@@ -649,6 +734,26 @@ const PINNED: Record<string, ReturnType<typeof edit>[]> = {
 		publish(),
 		commit(),
 	],
+	// Recurrence (#6514 r3): the mark read the client again after the answer was
+	// frozen, so a finding published in between was recorded as told.
+	"a first finding published after the answer was frozen": [
+		edit("none", "now"),
+		edit("warning", "between"),
+	],
+	"an owed finding published after the answer was frozen": [
+		edit("none", "now"),
+		edit("error", "late"),
+		edit("keep", "between"),
+		commit(),
+	],
+	// The other direction: the command returned it, and the mark did not say so.
+	"a late finding the direct command returns is not told again": [
+		edit("none", "now"),
+		edit("warning", "late"),
+		edit("keep", "command"),
+		publish(),
+		turnEnd(),
+	],
 	"a silent clean, then the error": [
 		edit("none", "now"),
 		edit("error", "late"),
@@ -664,18 +769,20 @@ const PINNED: Record<string, ReturnType<typeof edit>[]> = {
 	],
 };
 
-describe.each(["python", "marksman"])(
+describe.each(["python", "marksman", "typescript"])(
 	"late answers, simulated %s server (#6094)",
 	(profile) => {
 		it("holds the rules over the pinned sequences", async () => {
+			const broken: string[] = [];
 			for (const [name, commands] of Object.entries(PINNED)) {
 				await withDriver(profile, async (driver, model) => {
 					for (const command of commands) await command.run(model, driver);
 					await assertDelivered(model, driver);
 				}).catch((error: unknown) => {
-					throw new Error(`${name}: ${String(error)}`, { cause: error });
+					broken.push(`${name}: ${String(error)}`);
 				});
 			}
+			expect(broken).toEqual([]);
 		}, 60_000);
 
 		it("holds the rules over random sequences", async () => {
@@ -823,6 +930,35 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			expect(settleMs()).toBeLessThan(1_000);
 			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
 			await driver.edit("none", "now");
+			await driver.edit("error", "never");
+			await driver.settle();
+			expect(settleMs()).toBeGreaterThanOrEqual(2_900);
+		});
+	});
+
+	// Recurrence (#6514 r3): the direct command read the file clean, and the
+	// pair of the edit before stayed owed: settle waited its whole 3 s.
+	it("a clean the direct command confirms leaves nothing owed", async () => {
+		await withDriver("typescript", async (driver, _model, settleMs) => {
+			await driver.edit("none", "now");
+			await driver.edit("error", "late");
+			expect(await driver.edit("none", "command")).toMatchObject({
+				readClean: true,
+			});
+			expect(await driver.settle()).toBe("");
+			expect(settleMs()).toBeLessThan(1_000);
+			await driver.republish("error");
+			expect(await driver.settle()).toContain("finding-2");
+		});
+	});
+
+	// Recurrence (#6514 r3): the only answer was a pull, and the next edit
+	// cleared its stamp, so the server read as one that never says anything.
+	it("settle waits for a pull server whose only answer an edit cleared", async () => {
+		await withDriver("pull", async (driver, _model, settleMs) => {
+			expect(await driver.edit("none", "now")).toMatchObject({
+				readClean: true,
+			});
 			await driver.edit("error", "never");
 			await driver.settle();
 			expect(settleMs()).toBeGreaterThanOrEqual(2_900);

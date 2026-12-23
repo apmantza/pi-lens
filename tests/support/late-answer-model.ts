@@ -19,8 +19,14 @@ import * as fc from "fast-check";
 
 export type Finding = "none" | "warning" | "error";
 /** `keep`: a new edit that leaves the same findings in the file. */
-/** `now`: publishes on receipt. `late`: holds until `publish`. `never`. */
-export type Reply = "now" | "late" | "never";
+/**
+ * `now`: publishes on receipt. `late`: holds until `publish`. `never`.
+ * `between`: publishes after the touch froze its answer and before it returns,
+ * where the server is asked something then; else as `late`.
+ * `command`: a server with a direct diagnostics command answers that, and holds
+ * its publication until `publish`; else as `now`.
+ */
+export type Reply = "now" | "late" | "never" | "between" | "command";
 
 /** One finding of the current text, by its unique message. */
 export interface CurrentFinding {
@@ -188,7 +194,13 @@ export async function assertDelivered(
 }
 
 const findingArb = fc.constantFrom<Finding>("none", "warning", "error");
-const replyArb = fc.constantFrom<Reply>("now", "late", "never");
+const replyArb = fc.constantFrom<Reply>(
+	"now",
+	"late",
+	"never",
+	"between",
+	"command",
+);
 
 export const lateAnswerCommands = [
 	fc.tuple(findingArb, replyArb).map(([f, r]) => edit(f, r)),
