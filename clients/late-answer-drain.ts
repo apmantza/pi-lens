@@ -63,6 +63,8 @@ export interface LateAnswerEntry {
 	progressActive?: boolean;
 	/** #6094 r13 (Db3): a newer publish waits in the client's quiet window. */
 	publishPending?: boolean;
+	/** #6506: the scan ended with nothing to say; a later publish clears it. */
+	notCovered?: boolean;
 	answerRecoveryOwed?: boolean;
 	unattributed?: boolean;
 	sentAtMs?: number | undefined;
@@ -124,6 +126,7 @@ export function judgeLateAnswer(args: {
 			? { kind: "demoted" }
 			: { kind: "gone" };
 	}
+	if (entry.notCovered === true) return { kind: "clean" };
 	if (entry.answerRecoveryOwed === true) return { kind: "recover" };
 	// #6206: newer than the mark, and than the answer a kept pair delivered.
 	if (!hasNewerLatePublication(pair, entry.publishedAt))
@@ -627,8 +630,9 @@ export async function collectSettledLateAnswers(args: {
 	const deliveryEnabled = () => args.isDeliveryEnabled?.() !== false;
 	if (!deliveryEnabled()) return undefined;
 	// #6430 interface A: read in place, consume on hand-off. An auxiliary pair
-	// leaves the store only when its part reaches the host or it settles clean;
-	// a primary pair is never consumed here (#6430 r9 G1), only watermarked
+	// leaves the store only when its part reaches the host or it settles clean
+	// ("not covered" is not final, #6506); a primary pair is never consumed
+	// here (#6430 r9 G1), only watermarked
 	// when its answer delivered a finding (#6430 r10 B1), so the commit absorb
 	// and turn end still see every newer publication and a clean judgement
 	// leaves the pair visible and unwatermarked. The owner releases this
@@ -661,6 +665,7 @@ export async function collectSettledLateAnswers(args: {
 			answer: LateAnswerVerdict;
 			publishedAt: number | undefined;
 			isPrimary: boolean;
+			notCovered: boolean;
 		}> = [];
 		// Pairs no poll can answer (gone or demoted): read once, gapped, released.
 		const unreachable = new Map<PendingAuxCoverageEntry, "gone" | "demoted">();
@@ -916,6 +921,7 @@ export async function collectSettledLateAnswers(args: {
 					answer,
 					publishedAt: entry?.publishedAt,
 					isPrimary: isPrimaryPair,
+					notCovered: entry?.notCovered === true,
 				});
 				const untold = untoldLateFindings(pair, kept);
 				if (untold.length > 0) {
@@ -975,9 +981,11 @@ export async function collectSettledLateAnswers(args: {
 		emitCoverageGaps(unanswered);
 		const restored = releaseClaimedSettledPairs(unanswered);
 		for (const item of processed) {
-			const { pair, answer, publishedAt, isPrimary } = item;
+			const { pair, answer, publishedAt, isPrimary, notCovered } = item;
 			if (!isPrimary) {
-				consumeSettledPendingPair(pair);
+				// #6506: "not covered" is not final, a later publish clears it.
+				if (notCovered) releaseClaimedSettledPairs([pair]);
+				else consumeSettledPendingPair(pair);
 				continue;
 			}
 			// #6430 r9 G1: settle never consumes a primary pair; primary

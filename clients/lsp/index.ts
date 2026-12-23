@@ -69,6 +69,7 @@ import {
 import { exceedsLspSyncLimits } from "./content-limits.js";
 import {
 	captureAuxPublicationBacklog,
+	markUnpublishedScan,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
 	napiFallbackCoveredSince,
@@ -89,6 +90,7 @@ import { recordLspMutation, type LspMutationContext } from "../lsp-mutation.js";
 import {
 	auxiliaryCoverageGap,
 	auxiliaryPublicationEvidence,
+	type AuxiliaryWaitOutcome,
 	type StoredAuxiliaryAnswer,
 	bindingStateLabel,
 	composeBoundToCurrentDisk,
@@ -2355,6 +2357,8 @@ export class LSPService {
 				progressActive?: boolean;
 				/** #6094 r13 (Db3): a newer publish waits in the client's quiet window. */
 				publishPending?: boolean;
+				/** #6506: the scan ended with nothing to say. */
+				notCovered?: boolean;
 				/** #6230: an ambiguous version-less burst has no owed sends left,
 				 *  so one fresh send of the latest content is owed. */
 				answerRecoveryOwed: boolean;
@@ -2376,6 +2380,7 @@ export class LSPService {
 				publishedAt?: number;
 				progressActive?: boolean;
 				publishPending?: boolean;
+				notCovered?: boolean;
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
 				sentAtMs?: number | undefined;
@@ -2422,6 +2427,7 @@ export class LSPService {
 				progressActive: client.hasActiveProgress?.() === true,
 				// #6094 r13 (Db3): the stored answer is about to be replaced.
 				publishPending: client.hasPendingPublication?.(filePath) === true,
+				...(client.isNotCovered?.(filePath) && { notCovered: true }),
 				// #6230: the verdict is derived once by answerBacklogForPath;
 				// this read only carries it to the drain.
 				answerRecoveryOwed: backlog?.recoveryOwed === true,
@@ -4605,6 +4611,8 @@ export class LSPService {
 				// rows read it, so an aborted wait is never labelled "silent" (which
 				// means the server's own budget lapsed with nothing published).
 				const abortedWaitServerIds = new Set<string>();
+				// #6506: the server has nothing to say about these bytes.
+				const notCoveredWaitServerIds = new Set<string>();
 				// #5895 r10 (CodeRabbit AKf0K): custom servers whose first-contact
 				// probe ended without measuring the server's silence (a death, a
 				// race loser's cancel, a caller abort, or a value the probe does not
@@ -4641,6 +4649,54 @@ export class LSPService {
 					} catch {
 						return false;
 					}
+				};
+				/**
+				 * The one answer to "what did this auxiliary say about these bytes?"
+				 * once its wait is over (#6512 V1). The grace row, the aggregate row and
+				 * the lapse below all read it; each used to decide for itself, and they
+				 * disagreed about a file the scanner skips. `raced` is false when our
+				 * grace timer ended the wait.
+				 */
+				const auxWaitRow = (serverId: string, raced = true) => {
+					const { client } = spawned.find((e) => e.info.id === serverId)!;
+					const stampEvidence = {
+						bindingMatchesContent: false,
+						baseline: diagnosticBaselines.get(client),
+						currentPathVersion: readPathVersion(client),
+						raced,
+					};
+					const covers = auxCoversThisContent(serverId);
+					const published = auxiliaryPublicationEvidence({
+						...stampEvidence,
+						earlierSendMayAnswer: auxEarlierSendMayAnswer(serverId),
+						stored: storedAuxAnswer(serverId),
+					});
+					const outcome = (): AuxiliaryWaitOutcome => {
+						// #1459: never sent these bytes and not waited on, so not "silent".
+						if (deferredResyncServerIds.has(serverId)) return "deferred";
+						if (!raced) return "cut_off";
+						if (published) return "answered";
+						// #6041: the stamp moved while an earlier send was still owed, so it
+						// may be that send's late answer. Only a content binding then ties
+						// the publication to this send.
+						if (auxiliaryPublicationEvidence(stampEvidence))
+							return covers ? "answered" : "unbound";
+						if (diedWaitServerIds.has(serverId)) return "died";
+						if (abortedWaitServerIds.has(serverId)) return "aborted";
+						if (notCoveredWaitServerIds.has(serverId)) return "not_covered";
+						return "silent";
+					};
+					return {
+						serverId,
+						outcome: outcome(),
+						// #1493, #2914: binding only. The stamp already decided the outcome
+						// and must not re-admit the row here.
+						publishedThisContent: covers,
+						publishedCount: auxPublishedCount(client, published || covers),
+						// #6060 review F3: the backlog at the send, so a path whose backlog
+						// stays is told from one that drains.
+						owedSends: auxOwedSends(serverId),
+					};
 				};
 				const perServerRaceBudgets = spawned.map((entry, entryIndex) => {
 					return hasTouchAuxiliaries && isAuxiliary(entry.info)
@@ -4826,6 +4882,10 @@ export class LSPService {
 							if (outcome === "client-died") {
 								unlapsedWaitServerIds.add(entry.info.id);
 								diedWaitServerIds.add(entry.info.id);
+							}
+							if (outcome === "not-covered") {
+								unlapsedWaitServerIds.add(entry.info.id);
+								notCoveredWaitServerIds.add(entry.info.id);
 							}
 							// #6055: a silent-on-clean primary's lapse is recorded like any
 							// other. Whether its silence is clean is `judgeSilence`'s question,
@@ -5134,11 +5194,7 @@ export class LSPService {
 				// The push wait — same per-server budget composition as before #707.
 				const pushWait: Promise<void> = hasTouchAuxiliaries
 					? (() => {
-							// Aux waits: auxiliary servers (advisory). `client` and the
-							// pre-notify `diagnosticsVersion` baseline travel alongside the
-							// promise so the outcome can be decided from EVIDENCE after the
-							// race, not from how the raced promise settled (#1458 S1 — see
-							// below).
+							// Aux waits: auxiliary servers (advisory).
 							const auxWaits = perServerWaits
 								.map((p, i) =>
 									isAuxiliary(spawned[i].info)
@@ -5146,7 +5202,6 @@ export class LSPService {
 												promise: p,
 												serverId: spawned[i].info.id,
 												client: spawned[i].client,
-												baseline: diagnosticBaselines.get(spawned[i].client),
 												budgetMs: perServerRaceBudgets[i],
 												root: spawned[i].client.root ?? filePath,
 												// #5895 r6: the grace-cut cancel for this aux's loser wait.
@@ -5162,7 +5217,6 @@ export class LSPService {
 										serverId: string;
 										root: string;
 										client: (typeof spawned)[number]["client"];
-										baseline: number | undefined;
 										budgetMs: number;
 										cancel: AbortController | undefined;
 									} => x !== null,
@@ -5205,7 +5259,7 @@ export class LSPService {
 										// published nothing looks identical, promise-wise, to one
 										// that answered. `raced === true` only means "the promise
 										// settled before our timer fired"; it is not proof anything
-										// was published. Decide the outcome from evidence instead:
+										// was published. `auxWaitRow` decides from evidence instead:
 										// did this aux's `diagnosticsVersion` advance past the
 										// pre-notify baseline captured before the wait started?
 										//   - raced === false            → "cut_off" (our timer won;
@@ -5222,71 +5276,11 @@ export class LSPService {
 										// hand this one an unearned "answered" row. The per-path stamp
 										// carries the global counter's value at store time, so the
 										// comparison stays monotonic across cache evictions while
-										// ignoring sibling paths — and it is the SAME axis `baseline`
-										// was captured on above.
-										const currentPathVersion = readPathVersion(aux.client);
-										const stampEvidence = {
-											bindingMatchesContent: false,
-											baseline: aux.baseline,
-											currentPathVersion,
-											raced,
-										};
-										const publishedEvidence = auxiliaryPublicationEvidence({
-											...stampEvidence,
-											earlierSendMayAnswer: auxEarlierSendMayAnswer(
-												aux.serverId,
-											),
-											stored: storedAuxAnswer(aux.serverId),
-										});
-										// #6041: the stamp moved while an earlier send was still
-										// owed, so it may be that send's late answer. Only a content
-										// binding then ties the publication to this send.
-										const stampUnbound =
-											!publishedEvidence &&
-											auxiliaryPublicationEvidence(stampEvidence);
-										// #1459: a DEFERRED aux was never sent this content and is not
-										// waited on at all, so its instantly-resolved placeholder
-										// promise must not read as "silent". "Silent" is the reserved
-										// signal for a scanner that HAD the content, finished inside
-										// its own budget, and published nothing (#1493) — recording a
-										// deferral there would corrupt the one row that tracks it.
-										const outcome = deferredResyncServerIds.has(aux.serverId)
-											? ("deferred" as const)
-											: !raced
-												? ("cut_off" as const)
-												: stampUnbound
-													? auxCoversThisContent(aux.serverId)
-														? ("answered" as const)
-														: ("unbound" as const)
-													: publishedEvidence
-														? ("answered" as const)
-														: diedWaitServerIds.has(aux.serverId)
-															? ("died" as const)
-															: abortedWaitServerIds.has(aux.serverId)
-																? ("aborted" as const)
-																: ("silent" as const);
+										// ignoring sibling paths.
 										const elapsedMs = Date.now() - auxWaitStartedAt;
 
 										return {
-											serverId: aux.serverId,
-											outcome,
-											// #1493: carried into the coverage-gap policy so a silent
-											// auxiliary that already published for these exact bytes is
-											// not uncovered. Logged too — it is the reason a `silent` row
-											// did not narrow the touch.
-											// #1586: through the one predicate, so this row and the merge
-											// below cannot disagree about the same scanner.
-											// #2914: binding-only by construction — the direct call
-											// below is master's line; the stamp axis already decided
-											// the outcome above and must not re-admit the row here.
-											publishedThisContent: auxCoversThisContent(aux.serverId),
-											publishedCount: auxPublishedCount(
-												aux.client,
-												publishedEvidence || auxCoversThisContent(aux.serverId),
-											),
-											// #6060 review F3: the backlog at the send, so a path
-											// whose backlog stays is told from one that drains.
-											owedSends: auxOwedSends(aux.serverId),
+											...auxWaitRow(aux.serverId, raced),
 											budgetMs,
 											elapsedMs,
 											// #1458 S3: elapsed measured from BEFORE the primary wait
@@ -5373,6 +5367,15 @@ export class LSPService {
 											options.sessionId,
 										);
 									}
+								}
+								for (const { serverId, outcome } of outcomes) {
+									if (outcome === "not_covered")
+										markUnpublishedScan(
+											filePath,
+											serverId,
+											startedAt,
+											options.sessionId,
+										);
 								}
 								logLatency({
 									type: "phase",
@@ -5493,52 +5496,12 @@ export class LSPService {
 				if (!hasTouchAuxiliaries && options.collectDiagnostics === true) {
 					const auxEntries = spawned.filter((entry) => isAuxiliary(entry.info));
 					if (auxEntries.length > 0) {
-						const outcomes = auxEntries.map((entry) => {
-							const baseline = diagnosticBaselines.get(entry.client);
-							const currentPathVersion = readPathVersion(entry.client);
-							const stampEvidence = {
-								bindingMatchesContent: false,
-								baseline,
-								currentPathVersion,
-							};
-							const publishedEvidence = auxiliaryPublicationEvidence({
-								...stampEvidence,
-								earlierSendMayAnswer: auxEarlierSendMayAnswer(entry.info.id),
-								stored: storedAuxAnswer(entry.info.id),
-							});
-							// #6041: as on the grace path.
-							const stampUnbound =
-								!publishedEvidence &&
-								auxiliaryPublicationEvidence(stampEvidence);
-							return {
-								serverId: entry.info.id,
-								outcome: deferredResyncServerIds.has(entry.info.id)
-									? ("deferred" as const)
-									: stampUnbound
-										? auxCoversThisContent(entry.info.id)
-											? ("answered" as const)
-											: ("unbound" as const)
-										: publishedEvidence
-											? ("answered" as const)
-											: diedWaitServerIds.has(entry.info.id)
-												? ("died" as const)
-												: abortedWaitServerIds.has(entry.info.id)
-													? ("aborted" as const)
-													: ("silent" as const),
-								// #2914: binding-only by construction — the direct call
-								// below is master's line; the stamp axis already decided
-								// the outcome above and must not re-admit the row here.
-								publishedThisContent: auxCoversThisContent(entry.info.id),
-								publishedCount: auxPublishedCount(
-									entry.client,
-									publishedEvidence || auxCoversThisContent(entry.info.id),
-								),
-								owedSends: auxOwedSends(entry.info.id),
-								budgetMs: timeoutFor(entry.client.serverId),
-								elapsedMs: waitedMs,
-								elapsedSinceNotifyMs: waitedMs,
-							};
-						});
+						const outcomes = auxEntries.map((entry) => ({
+							...auxWaitRow(entry.info.id),
+							budgetMs: timeoutFor(entry.client.serverId),
+							elapsedMs: waitedMs,
+							elapsedSinceNotifyMs: waitedMs,
+						}));
 						const uncovered = auxiliaryCoverageGap(outcomes);
 						if (uncovered.length > 0) auxUnconfirmedServerIds = uncovered;
 						logLatency({
@@ -5604,8 +5567,10 @@ export class LSPService {
 							!deferredResyncServerIds.has(entry.info.id) &&
 							!diagnosticsUnsupportedServerIds.includes(entry.info.id),
 					);
-					const unanswered = waited.filter(
-						(entry) => !answeredForThisTouch(entry),
+					const unanswered = waited.filter((entry) =>
+						isAuxiliary(entry.info)
+							? auxiliaryCoverageGap([auxWaitRow(entry.info.id)]).length > 0
+							: !answeredForThisTouch(entry),
 					);
 					diagnosticsUnansweredServerIds = unanswered.map((e) => e.info.id);
 					diagnosticsUnansweredPrimaryServerIds = unanswered

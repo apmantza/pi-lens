@@ -228,6 +228,8 @@ export interface LSPServerInfo {
 	extensions: readonly string[];
 	/** #6495: the change time of the local rule file the server loads only at
 	 *  start; a stored answer from a server started before it does not cover. */
+	/** #6506: wraps this server's JSON-RPC streams. */
+	transportWrapper?: import("./opengrep-private-root.js").TransportWrapper;
 	rulesModifiedAt?(
 		root: string,
 		initialization: Record<string, unknown> | undefined,

@@ -988,6 +988,11 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["LOMBOK_ENV_KEYS:3b77b4ca"],
 			reason: CONFIG_LOOKUP,
 		},
+		"clients/lsp/opengrep-private-root.ts#marker-list": {
+			sites: ["STARTUP_SCAN_WAIT_MS:eb8a1d45"],
+			reason:
+				"the ignore files copied beside a private copy (#6506); they pick no project root",
+		},
 		"clients/lsp/server-config-files.ts#marker-list": {
 			sites: [
 				"CONFIG_FILE_SERVERS:2cefe7d2",
