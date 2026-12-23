@@ -121,6 +121,15 @@ export async function readMeasuredDiagnosticMode(readSupport, opts = {}) {
 }
 
 /**
+ * How a fixture directory is copied. A local build's `_build` is left behind:
+ * dune reads its recorded paths and the server answers from the old tree.
+ */
+export const FIXTURE_COPY = {
+	recursive: true,
+	filter: (source) => path.basename(source) !== "_build",
+};
+
+/**
  * #2670 (folds #2658). The one "copy fixture → register session root →
  * optional `.pi-lens/lsp.json` disable + reload → optional `git init` →
  * assert registered" bootstrap every LSP dev-harness script needs, shared
@@ -175,7 +184,7 @@ export async function bootstrapFixtureWorkspace(fx, opts) {
 		sweepScratchDirs(SCRATCH_DIR_ROOT, tmpPrefix);
 		workspace = claimScratchDir(SCRATCH_DIR_ROOT, tmpPrefix);
 	}
-	fs.cpSync(path.join(repoRoot, fx.dir), workspace, { recursive: true });
+	fs.cpSync(path.join(repoRoot, fx.dir), workspace, FIXTURE_COPY);
 	// #6117: `serverOverrides` is the built-in server's explicit-command
 	// override (the `lsp.serverOverrides` namespace of the project config),
 	// written into the fixture workspace's `.pi-lens/lsp.json` beside the
@@ -188,14 +197,29 @@ export async function bootstrapFixtureWorkspace(fx, opts) {
 		typeof fx.serverOverrides === "function"
 			? await fx.serverOverrides({ resolvedTools: opts.resolvedTools })
 			: fx.serverOverrides;
-	if (fx.customServer || serverOverrides) {
+	let { customServer } = fx;
+	if (fx.customServerTool) {
+		let command = opts.resolvedTools?.get(fx.customServerTool);
+		if (!command) {
+			const { getToolPath } = await import(
+				pathToFileURL(path.join(repoRoot, "dist/clients/installer/index.js"))
+					.href
+			);
+			command = await getToolPath(fx.customServerTool, { storeOnly: true });
+		}
+		customServer = {
+			...customServer,
+			command: command ?? customServer.command,
+		};
+	}
+	if (customServer || serverOverrides) {
 		fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
 		fs.writeFileSync(
 			path.join(workspace, ".pi-lens", "lsp.json"),
 			JSON.stringify(
 				{
-					...(fx.customServer
-						? { servers: { [fx.customServer.id]: fx.customServer } }
+					...(customServer
+						? { servers: { [customServer.id]: customServer } }
 						: {}),
 					...(serverOverrides ? { serverOverrides } : {}),
 					disabledServers: fx.disableServers ?? [],

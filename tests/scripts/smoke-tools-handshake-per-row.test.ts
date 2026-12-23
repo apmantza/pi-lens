@@ -298,13 +298,13 @@ describe("smoke-tools --lsp: a named server must still report the declared messa
 		{ timeout: 60_000 },
 		() => {
 			// Recurrence: the identity check ended the row with a pass, so the
-			// OmniSharp row never read its `expectMessageMatch`.
+			// OmniSharp row never read its declared finding.
 			// `runHandshake` runs an entry beside links to `lib`, `dist` and `tests`.
 			const copy = path.join(freshTmpDir("pi-lens-6501-"), "smoke-copy.mjs");
 			const source = fs.readFileSync(SMOKE_ENTRY, "utf8");
 			const changed = source.replace(
 				'expectServerId: "typescript",',
-				'expectServerId: "typescript",\n\t\texpectMessageMatch: "no such diagnostic",',
+				'expectServerId: "typescript",\n\t\tfinding: { server: "typescript", line: 1, message: "no such diagnostic" },\n\t\thandshakeJudgesFinding: true,',
 			);
 			expect(changed).not.toBe(source);
 			fs.writeFileSync(copy, changed);
@@ -312,7 +312,9 @@ describe("smoke-tools --lsp: a named server must still report the declared messa
 				"--lsp",
 				"typescript",
 			]);
-			expect(stdout, stderr).toContain("none matched /no such diagnostic/");
+			expect(stdout, stderr).toContain(
+				"did not serve the seeded finding (typescript line 1: no such diagnostic)",
+			);
 			expect(status).toBe(1);
 		},
 	);

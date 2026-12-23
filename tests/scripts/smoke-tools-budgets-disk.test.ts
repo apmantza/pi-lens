@@ -39,6 +39,7 @@ describe("budget smoke edits reach the disk (#6469)", () => {
 						{
 							lang,
 							serverHint: "gleam lsp",
+							finding: { server: "gleam", line: 1, message: "x" },
 							file: "smoke.gleam",
 							tools: ["gleam"],
 							kit: { cleanText: "clean\n" },
@@ -70,7 +71,15 @@ describe("budget smoke edits reach the disk (#6469)", () => {
 								options?.saved !== true
 							)
 								unsaved.push(text);
-							const diags = text.startsWith("clean") ? [] : [{ message: "x" }];
+							const diags = text.startsWith("clean")
+								? []
+								: [
+										{
+											message: "x",
+											serverId: "gleam",
+											range: { start: { line: 0 } },
+										},
+									];
 							return { diags, confirmation: "confirmed" };
 						},
 						getAliveServerIds: () => ["gleam"],

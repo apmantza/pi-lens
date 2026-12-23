@@ -20,6 +20,7 @@ import {
 import yaml from "../../clients/deps/js-yaml.js";
 import { createNdjsonLogger } from "../../clients/ndjson-logger.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
+import { assertNonEmptyScan } from "../support/sweep-kit.js";
 import {
 	applyBudgetBaseline,
 	budgetBaselineCitedIssues,
@@ -44,6 +45,7 @@ import {
 	productionBudgetPopulation,
 	runBudgetIssues,
 	runGridPhases,
+	requireFixtureSetup,
 	runFixtureSetup,
 	runLspBudgets,
 } from "../../scripts/smoke-tools.mjs";
@@ -242,7 +244,9 @@ describe("classifyAuxiliaryPublish", () => {
 
 describe("runLspBudgets with stubbed touches", () => {
 	it("emits one row per cell naming the server and cell, with the marksman burn red", async () => {
-		const dirty = [{ message: "x", source: "Marksman" }];
+		const dirty = [
+			{ message: "x", serverId: "marksman", range: { start: { line: 0 } } },
+		];
 		const touches = [
 			{ diags: dirty, confirmation: "confirmed" }, // warm-up dirty
 			{ diags: [], confirmation: "confirmed" }, // (a) unjudged clean landing
@@ -254,6 +258,7 @@ describe("runLspBudgets with stubbed touches", () => {
 		const fx = {
 			lang: "markdown",
 			serverHint: "marksman",
+			finding: { server: "marksman", line: 1, message: "x" },
 			dir: "tests/fixtures/tool-smoke/markdown",
 			file: "bad.md",
 			tools: ["marksman"],
@@ -324,32 +329,64 @@ describe("runLspBudgets with stubbed touches", () => {
 	});
 });
 
+// Recurrence: #6475, a row passed on any finding of the fixture.
 describe("seededDiagnosticFound", () => {
-	it("rejects an unrelated finding when the fixture names its seeded message", () => {
-		const fx = { expectMessageMatch: "not assignable to type 'number'" };
+	const at = (extra: Record<string, unknown>) => ({
+		serverId: "typescript",
+		range: { start: { line: 2 } },
+		message: "Type 'string' is not\n  assignable to type 'number'.",
+		...extra,
+	});
+	const fx = {
+		finding: {
+			server: "typescript",
+			line: 3,
+			message: "not assignable to type 'number'",
+		},
+	};
+
+	it("admits the named server, line and message", () => {
+		expect(seededDiagnosticFound([at({})], fx)).toBe(true);
+	});
+
+	it.each([
+		["another message", at({ message: "something else" })],
+		["another line", at({ range: { start: { line: 3 } } })],
+		["another server", at({ serverId: "other" })],
+		["no server", at({ serverId: undefined })],
+		["no line", at({ range: undefined })],
+	])("refuses %s", (_name, diag) => {
+		expect(seededDiagnosticFound([diag], fx)).toBe(false);
+	});
+
+	it("refuses every finding when the fixture names none", () => {
+		expect(seededDiagnosticFound([at({})], {})).toBe(false);
 		expect(
-			seededDiagnosticFound([{ message: "something else", source: "ts" }], fx),
+			seededDiagnosticFound([at({})], {
+				finding: { server: "typescript", line: 3 },
+			}),
 		).toBe(false);
+	});
+
+	it("moves the line by the lines put above the seeded text", () => {
+		expect(seededDiagnosticFound([at({})], fx, { lineShift: 1 })).toBe(false);
 		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "Type 'string' is not assignable to type 'number'.",
-						source: "ts",
-					},
-				],
-				fx,
-			),
+			seededDiagnosticFound([at({ range: { start: { line: 3 } } })], fx, {
+				lineShift: 1,
+			}),
 		).toBe(true);
 	});
 
-	it("requires the named server when diagnostics carry a structured serverId", () => {
-		const fx = { expectServerId: "typescript", expectedMessage: "nope" };
+	it("judges a declared code, not the message", () => {
+		const coded = {
+			finding: { server: "typescript", line: 3, code: "JSONArgsRecommended" },
+		};
+		expect(seededDiagnosticFound([at({ code: "Other" })], coded)).toBe(false);
 		expect(
-			seededDiagnosticFound([{ message: "nope", serverId: "other" }], fx),
-		).toBe(false);
+			seededDiagnosticFound([at({ code: "JSONArgsRecommended" })], coded),
+		).toBe(true);
 		expect(
-			seededDiagnosticFound([{ message: "nope", serverId: "typescript" }], fx),
+			seededDiagnosticFound([at({ rule: "JSONArgsRecommended" })], coded),
 		).toBe(true);
 	});
 });
@@ -357,14 +394,12 @@ describe("seededDiagnosticFound", () => {
 describe("applyBudgetBaseline", () => {
 	it("admits the sweep-loss row for every server in the #6162 widened population", () => {
 		for (const hint of [
-			"typescript-language-server (nested rootMarkers)",
 			"marksman",
 			"clangd",
 			"docker-langserver",
 			"fallow-lsp (auxiliary)",
 			"lua-language-server",
 			"tinymist",
-			"cmake-language-server",
 		]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|sweep`];
 			expect(entry?.verdict, hint).toBe("lost-path");
@@ -398,13 +433,12 @@ describe("applyBudgetBaseline", () => {
 			"deno (alternate of typescript)",
 		]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
-			expect(entry?.verdict, hint).toBe("unconfirmed");
+			expect([entry?.verdict].flat(), hint).toContain("unconfirmed");
 			expect(entry?.issue, hint).toContain("#6175");
 		}
 		for (const hint of [
 			"docker-language-server (official)",
 			"Expert (alternate of ElixirLS)",
-			"cmake-language-server",
 		]) {
 			const landing = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
 			expect(landing?.verdict, hint).toBe("landing-unconfirmed");
@@ -545,7 +579,7 @@ describe("applyBudgetBaseline", () => {
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the seventeen run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the eighteen run-disagreeing rows", () => {
 		// Review r1 F1 added six rows to the set: five sweep rows and CUE
 		// warm-clean were red in the earlier runs and passed once in 49611490718.
 		// #6136 added gleam warm-clean: it passed once in 49991417219.
@@ -553,12 +587,15 @@ describe("applyBudgetBaseline", () => {
 		// 50088515795 and passed once in 50082336614.
 		// #6468 added tinymist warm-clean: it passed 50739527308 and
 		// 50976778508.
+		// #6475 added the two Expert cells that passed in 51350107816.
 		const intermittentKeys = Object.entries(LSP_BUDGET_KNOWN_RED)
 			.filter(([, entry]) => entry.intermittent)
 			.map(([key]) => key)
 			.sort();
 		expect(intermittentKeys).toEqual([
 			"CUE Language Server (cue lsp serve)|warm-clean",
+			"Expert (alternate of ElixirLS)|edit",
+			"Expert (alternate of ElixirLS)|turn-end",
 			"clangd|sweep",
 			"csharp-ls|warm-clean",
 			"dart language-server|warm-clean",
@@ -569,7 +606,6 @@ describe("applyBudgetBaseline", () => {
 			"lua-language-server|sweep",
 			"lua-language-server|warm-clean",
 			"marksman|sweep",
-			"opengrep (auxiliary)|auxiliary:opengrep",
 			"terraform-ls|warm-clean",
 			"tinymist|sweep",
 			"tinymist|warm-clean",
@@ -634,15 +670,41 @@ describe("applyBudgetBaseline", () => {
 	});
 
 	// #6475: both typos rows wait on marksman's window (#6175); #6013 is closed.
-	it("admits the typos rows (#6175) and the lua warm-clean burn (#6125) only", () => {
-		for (const [cell, verdict] of [
-			["auxiliary:typos", "over-budget"],
-			["warm-clean", "budget-burn"],
-		]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`typos (auxiliary)|${cell}`];
-			expect(entry?.issue, cell).toContain("#6175");
-			expect(entry?.verdict, cell).toBe(verdict);
+	// Recurrence: #6475, a server silent on a clean file read `unconfirmed`
+	// (known) one night and `landing-unconfirmed` (red) the next.
+	it("admits both readings of a silent clean file for cue and gleam only", () => {
+		const keys = ["CUE Language Server (cue lsp serve)", "gleam lsp"].map(
+			(hint) => `${hint}|warm-clean`,
+		);
+		for (const key of keys) {
+			const judge = (verdict: string) =>
+				applyBudgetBaseline(
+					{ state: "fail", verdict, detail: "", ...{ landingDiags: 0 } },
+					LSP_BUDGET_KNOWN_RED[key],
+				);
+			expect(judge("unconfirmed").state, key).toBe("known-defect");
+			expect(judge("landing-unconfirmed").state, key).toBe("known-defect");
+			expect(judge("lost-path").state, key).toBe("fail");
+			expect(judge("lost-path").detail, key).toContain(
+				"admits unconfirmed or landing-unconfirmed via #6175",
+			);
 		}
+		expect(
+			Object.entries(LSP_BUDGET_KNOWN_RED)
+				.filter(([, entry]) => Array.isArray(entry.verdict))
+				.map(([key]) => key),
+		).toEqual(keys);
+	});
+
+	it("admits the typos rows (#6175) and the lua warm-clean burn (#6125) only", () => {
+		const auxiliary = LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"];
+		expect(auxiliary?.issue).toContain("#6175");
+		expect(auxiliary?.verdict).toBe("over-budget");
+		// #6475: the warm clean edit passes in 1.33 s of 1.5 s since the
+		// marksman wait is gone, so a burn there is a new red.
+		expect(
+			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|warm-clean"],
+		).toBeUndefined();
 		expect(
 			LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"]?.issue,
 		).toContain("#6125");
@@ -802,6 +864,11 @@ interface StubOpts {
 	) => unknown | undefined;
 }
 
+function sweepRows(fx: Record<string, unknown>) {
+	const finding = fx.finding as { line: number; message: string } | undefined;
+	return finding ? `  L${finding.line}: ${finding.message}` : "";
+}
+
 async function runStubbedBudgets(opts: StubOpts) {
 	let wireTap: ((client: unknown, record: unknown) => void) | undefined;
 	const logDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-touch-trace-"));
@@ -872,7 +939,13 @@ async function runStubbedBudgets(opts: StubOpts) {
 					supportsLSP: () => true,
 					getWarmClientForFile: vi.fn(async () =>
 						opts.warmServerId
-							? { info: { id: opts.warmServerId }, client: {} }
+							? {
+									info: { id: opts.warmServerId },
+									client: {
+										getDiagnostics: () => [],
+										hover: async () => ({ contents: "doc" }),
+									},
+								}
 							: undefined,
 					),
 					touchFile: vi.fn(
@@ -1010,7 +1083,14 @@ async function runStubbedBudgets(opts: StubOpts) {
 								lspAuxiliaryDiagnosticsCount: 0,
 								totalBlocking: 0,
 							},
-							content: [{ text: "sweep text" }],
+							// The sweep's row shape, for a fixture whose finding it counts.
+							content: [
+								{
+									text: Object.values(opts.sweepDetails ?? {}).some(Boolean)
+										? sweepRows(opts.fx)
+										: "sweep text",
+								},
+							],
 						})),
 				}),
 				drainPendingAuxiliaryCoverage: () =>
@@ -1033,12 +1113,15 @@ async function runStubbedBudgets(opts: StubOpts) {
 const MARKS_FX = {
 	lang: "markdown",
 	serverHint: "marksman",
+	finding: { server: "marksman", line: 1, message: "x" },
 	dir: "tests/fixtures/tool-smoke/markdown",
 	file: "bad.md",
 	tools: ["marksman"],
 	kit: { cleanText: "# Clean\n" },
 };
-const DIRTY = [{ message: "x", source: "Marksman" }];
+const DIRTY = [
+	{ message: "x", serverId: "marksman", range: { start: { line: 0 } } },
+];
 const confirmed = (diags: unknown[]) => ({ diags, confirmation: "confirmed" });
 
 describe("touch measurement classifiers and artifact parser (#6175)", () => {
@@ -2026,7 +2109,12 @@ describe("dirty-edit tail rows name and time the finding's owner (#6175)", () =>
 		const marksman = LSP_FIXTURES.find((f) => f.lang === "markdown");
 		let line: number | undefined;
 		const { row } = await tailRun({
-			fx: { ...MARKS_FX, ...marksman, kit: MARKS_FX.kit },
+			fx: {
+				...MARKS_FX,
+				...marksman,
+				kit: MARKS_FX.kit,
+				finding: MARKS_FX.finding,
+			},
 			warmServerId: "marksman",
 			answer: (text, options) => {
 				if (options.clientScope !== "primary") return undefined;
@@ -2034,7 +2122,7 @@ describe("dirty-edit tail rows name and time the finding's owner (#6175)", () =>
 				const changed = next !== line;
 				line = next;
 				return changed
-					? confirmed(DIRTY)
+					? confirmed([{ ...DIRTY[0], range: { start: { line: next } } }])
 					: { diags: [], confirmation: "unconfirmed" };
 			},
 		});
@@ -2391,29 +2479,76 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 	});
 });
 
+// Recurrence: #6175, cmake-language-server has no diagnostics and its four
+// cells were carried as known defects.
+describe("a fixture whose server reports no diagnostics (#6475)", () => {
+	const silentFx = {
+		...MARKS_FX,
+		finding: undefined,
+		noDiagnostics: "it has none, measured",
+	};
+
+	it("says so on every cell, neither passed nor a defect", async () => {
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: silentFx,
+			touches: [confirmed([])],
+			warmServerId: "cmake",
+		});
+		expect(failures).toBe(0);
+		for (const cell of ["warm-clean", "edit", "sweep", "turn-end"])
+			expect(text).toMatch(
+				new RegExp(`∅ .*\\[${cell}\\].*it has none, measured`),
+			);
+		expect(text).toContain("4 no-diagnostics");
+		// The warm-up only: nothing is timed.
+		expect(touchTexts).toHaveLength(1);
+	});
+
+	it("reds when that server reports a finding after all", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: silentFx,
+			touches: [confirmed(DIRTY)],
+		});
+		expect(failures).toBe(4);
+		expect(text).toContain("declared to report no diagnostics, got: marksman");
+	});
+});
+
 describe("turn-end drained cache", () => {
 	const fx = {
 		lang: "markdown",
 		serverHint: "otherte",
+		finding: { server: "opengrep", line: 1, message: "seeded" },
 		dir: "tests/fixtures/tool-smoke/markdown",
 		file: "bad.md",
 		tools: [],
+	};
+	const SEEDED_AUX = {
+		message: "seeded",
+		serverId: "opengrep",
+		range: { start: { line: 0 } },
 	};
 	const drained = [
 		{ filePath: "placeholder", serverId: "opengrep", markedAtMs: 100 },
 	];
 
+	// A cached entry names no server; the harness takes the drained pair's.
 	it("collects late only from a fresh drained-pair publish, without a second touch", async () => {
 		const { text, touchTexts } = await runStubbedBudgets({
 			fx,
-			touches: [confirmed(DIRTY), confirmed([])],
+			touches: [confirmed([SEEDED_AUX]), confirmed([])],
 			elapsed: [100, 100],
 			drained,
 			cached: new Map([
 				[
 					"opengrep",
 					{
-						diags: [{ message: "seeded", source: "opengrep" }],
+						diags: [
+							{
+								message: "seeded",
+								range: { start: { line: 0 } },
+							},
+						],
 						publishedAt: 200,
 					},
 				],
@@ -2426,14 +2561,19 @@ describe("turn-end drained cache", () => {
 	it("does not collect a publish that predates the mark", async () => {
 		const { text } = await runStubbedBudgets({
 			fx,
-			touches: [confirmed(DIRTY), confirmed([])],
+			touches: [confirmed([SEEDED_AUX]), confirmed([])],
 			elapsed: [100, 100],
 			drained,
 			cached: new Map([
 				[
 					"opengrep",
 					{
-						diags: [{ message: "seeded", source: "opengrep" }],
+						diags: [
+							{
+								message: "seeded",
+								range: { start: { line: 0 } },
+							},
+						],
 						publishedAt: 50,
 					},
 				],
@@ -2447,13 +2587,16 @@ describe("auxiliary availability and freshness", () => {
 	const fx = {
 		lang: "opengrep",
 		serverHint: "opengrep (auxiliary)",
+		finding: { server: "opengrep", line: 1, message: "evil" },
 		dir: "tests/fixtures/tool-smoke/opengrep-aux",
 		file: "danger.js",
 		tools: ["opengrep"],
 		auxiliaryServerIds: ["opengrep"],
 		auxiliarySourceMatch: "semgrep|opengrep",
 	};
-	const auxDiag = [{ message: "evil", source: "opengrep" }];
+	const auxDiag = [
+		{ message: "evil", serverId: "opengrep", range: { start: { line: 0 } } },
+	];
 
 	it("reports an uninstalled auxiliary as unavailable, not lost-path", async () => {
 		const { failures, text } = await runStubbedBudgets({
@@ -2566,21 +2709,20 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
 		// #6161 left the set with its marksman warm-clean row (fixed by #6169),
 		// and #6173 left with its stale fallow auxiliary row.
-		expect(cited).toEqual([6094, 6125, 6162, 6175, 6499]);
+		expect(cited).toEqual([6094, 6125, 6162, 6175]);
 	});
 
 	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(17);
+		expect(Object.keys(intermittentOnly).length).toBe(18);
 
 		// All open -> 0 problems
 		const openStates = new Map([
 			[6125, "OPEN"],
 			[6162, "OPEN"],
 			[6175, "OPEN"],
-			[6499, "OPEN"],
 		]);
 		expect(budgetBaselineIssueProblems(intermittentOnly, openStates)).toEqual(
 			[],
@@ -2593,8 +2735,6 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				[6125, "CLOSED"],
 				[6162, "OPEN"],
 				[6175, "OPEN"],
-				[6499, "OPEN"],
-				[6499, "OPEN"],
 			]),
 		);
 		expect(closedProblems).toHaveLength(1);
@@ -2613,8 +2753,8 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				fetchState: async (n: number) => (n === 6175 ? "CLOSED" : "OPEN"),
 			});
 			// Ten intermittent rows cite #6175: css, csharp, deno, dart,
-			// php, cue, gleam, terraform, tinymist and typos.
-			expect(closedCount).toBe(10);
+			// php, cue, gleam, terraform, tinymist, typos and two Expert cells.
+			expect(closedCount).toBe(12);
 			expect(errs.some((l) => l.includes("#6175 is CLOSED"))).toBe(true);
 
 			errs.length = 0;
@@ -2701,13 +2841,20 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 		const typosFx = {
 			lang: "typos",
 			serverHint: "typos (auxiliary)",
+			finding: { server: "typos", line: 1, message: "evil" },
 			dir: "tests/fixtures/tool-smoke/typos-aux",
 			file: "bad.md",
 			tools: ["typos-lsp"],
 			auxiliaryServerIds: ["typos"],
 			auxiliarySourceMatch: "typos",
 		};
-		const primaryDiag = [{ message: "broken link", source: "Marksman" }];
+		const primaryDiag = [
+			{
+				message: "broken link",
+				serverId: "marksman",
+				range: { start: { line: 0 } },
+			},
+		];
 		const fourPrimaryTouches = [
 			confirmed(primaryDiag),
 			confirmed(primaryDiag),
@@ -2724,6 +2871,11 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 		});
 		expect(skipped.failures).toBe(0);
 		expect(skipped.text).toContain("auxiliary:typos: unavailable");
+		// The finding is typos', so no seeded cell can be judged.
+		for (const cell of ["edit", "sweep", "turn-end"])
+			expect(skipped.text).toMatch(
+				new RegExp(`⚠ .*\\[${cell}\\].*${cell}: unavailable`),
+			);
 		expect(skipped.text).not.toContain("auxiliary:typos: lost-path");
 
 		const installFailed = await runStubbedBudgets({
@@ -2767,49 +2919,6 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 		expect(failures).toBe(1);
 		expect(text).toContain("error: boom-immediate-sweep-crash");
 		expect(text).not.toContain("server-ceiling");
-	});
-
-	it("honours fx.expectDiagnosticCode in seededDiagnosticFound (F11)", () => {
-		const fx = {
-			expectServerId: "docker-official",
-			expectDiagnosticCode: "JSONArgsRecommended",
-		};
-		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "some other warning",
-						serverId: "docker-official",
-						code: "OtherRule",
-					},
-				],
-				fx,
-			),
-		).toBe(false);
-		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "JSON arguments recommended",
-						serverId: "docker-official",
-						code: "JSONArgsRecommended",
-					},
-				],
-				fx,
-			),
-		).toBe(true);
-		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "JSON arguments recommended",
-						serverId: "docker-official",
-						rule: "JSONArgsRecommended",
-					},
-				],
-				fx,
-			),
-		).toBe(true);
 	});
 
 	it("returns non-zero when an explicit language filter matches no fixture (F12)", async () => {
@@ -2941,11 +3050,11 @@ describe("the edit cell's arrival time (#6475)", () => {
 		["opengrep", / in 760ms from opengrep \(budget/],
 		["marksman", / in 60ms \(budget/],
 	])("a finding from %s", async (serverId, detail) => {
-		const found = [{ message: "x", serverId }];
+		const found = [{ message: "x", serverId, range: { start: { line: 0 } } }];
 		const { text } = await runStubbedBudgets({
-			fx: MARKS_FX,
+			fx: { ...MARKS_FX, finding: { server: serverId, line: 1, message: "x" } },
 			touches: [
-				confirmed(DIRTY),
+				confirmed([{ ...found[0] }]),
 				confirmed([]),
 				confirmed([]),
 				confirmed(found),
@@ -2964,12 +3073,28 @@ describe("the edit cell's arrival time (#6475)", () => {
 // Recurrence: verify of #6493. A retried edit dropped the earlier attempts'
 // auxiliary waits, and a finding the primary also reported is the primary's.
 describe("the edit cell's elapsed time (#6475)", () => {
-	const auxiliary = { message: "x", serverId: "opengrep" };
-	const primary = { message: "x", serverId: "marksman" };
-	const run = async (answers: Array<ReturnType<typeof confirmed>>) => {
+	const auxiliary = {
+		message: "x",
+		serverId: "opengrep",
+		range: { start: { line: 0 } },
+	};
+	const primary = {
+		message: "x",
+		serverId: "marksman",
+		range: { start: { line: 0 } },
+	};
+	const run = async (
+		answers: Array<ReturnType<typeof confirmed>>,
+		server = "marksman",
+	) => {
 		const { text } = await runStubbedBudgets({
-			fx: MARKS_FX,
-			touches: [confirmed(DIRTY), confirmed([]), confirmed([]), ...answers],
+			fx: { ...MARKS_FX, finding: { server, line: 1, message: "x" } },
+			touches: [
+				confirmed([{ ...primary, serverId: server }]),
+				confirmed([]),
+				confirmed([]),
+				...answers,
+			],
 			editTiming: {
 				primaryMs: 60,
 				wholeMs: 800,
@@ -2988,7 +3113,9 @@ describe("the edit cell's elapsed time (#6475)", () => {
 		"a retry adds the first attempt in full to %s",
 		async (_, found, detail) => {
 			const unconfirmed = { diags: [], confirmation: "unconfirmed" };
-			expect(await run([unconfirmed, confirmed([found])])).toMatch(detail);
+			expect(
+				await run([unconfirmed, confirmed([found])], found.serverId),
+			).toMatch(detail);
 		},
 	);
 
@@ -3701,7 +3828,18 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 
 	// Recurrence: #6499. opengrep answers nothing for a text sent to it twice
 	// in a row; a lost answer without that send is a different defect.
-	const entry = LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
+	const entry = { verdict: "lost-path-resent", issue: "#6499 test-local row" };
+	// Recurrence: #6499, fixed by #6512: a lost opengrep finding must red again.
+	it("reds a lost opengrep answer, resent or not", () => {
+		for (const verdict of ["lost-path", "lost-path-resent"])
+			expect(
+				applyBudgetBaseline(
+					{ state: "fail", verdict, detail: "" },
+					LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"],
+				).state,
+				verdict,
+			).toBe("fail");
+	});
 	it.each([
 		[
 			"sent twice in the judged touch",
@@ -3771,8 +3909,6 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 		"keeps the auxiliary row red when %s",
 		async (_, auxDiags, elapsed, expected) => {
 			let calls = 0;
-			const entry =
-				LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
 			const range = {
 				start: { line: 0, character: 0 },
 				end: { line: 0, character: 0 },
@@ -3823,8 +3959,6 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 		"keeps a repeated send red when %s",
 		async (_, publishes) => {
 			let calls = 0;
-			const entry =
-				LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
 			const { row } = await run(
 				[confirmed([]), confirmed(DIRTY), confirmed([])],
 				{
@@ -3853,4 +3987,52 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 			expect(row("auxiliary:typos")).toMatch(/^\u2717.*lost-path \u2014/);
 		},
 	);
+});
+
+// Recurrence: #6475, a benchmark that ignored a failed build would time a
+// project its server cannot resolve.
+it("requireFixtureSetup throws a failed build and passes a good one", () => {
+	const exit = (code: number) => [
+		process.execPath,
+		"-e",
+		`process.exit(${code})`,
+	];
+	expect(() => requireFixtureSetup(exit(0), os.tmpdir())).not.toThrow();
+	expect(() => requireFixtureSetup(exit(1), os.tmpdir())).toThrow(
+		"setup failed (1)",
+	);
+});
+
+// Recurrence: #6475, a permanent finding on the fixed text read as the silent
+// server the cue and gleam entries admit.
+it("admits a silent server's landing only when it held no finding", () => {
+	for (const key of ["CUE Language Server (cue lsp serve)", "gleam lsp"]) {
+		const judge = (diags?: unknown[]) =>
+			applyBudgetBaseline(
+				classifyLandingUnconfirmed({
+					elapsedMs: 1,
+					ceilingMs: 1,
+					attempts: 1,
+					diags,
+				}),
+				LSP_BUDGET_KNOWN_RED[`${key}|warm-clean`],
+			).state;
+		expect(judge([]), key).toBe("known-defect");
+		expect(judge([{}]), key).toBe("fail");
+		expect(judge(undefined), key).toBe("fail");
+	}
+});
+
+// Recurrence: #6475, a new seeded fixture with no declared finding would pass
+// its handshake on any reply.
+it("declares a finding or noDiagnostics on every seeded fixture", () => {
+	const undeclared = LSP_FIXTURES.filter(
+		(fx) =>
+			!fx.clean &&
+			!fx.expectCleanConfirmation &&
+			!fx.expectNoMessageMatch &&
+			Boolean(fx.finding) === Boolean(fx.noDiagnostics),
+	).map((fx) => fx.lang);
+	expect(undeclared).toEqual([]);
+	assertNonEmptyScan("LSP fixtures", LSP_FIXTURES.length, 50);
 });

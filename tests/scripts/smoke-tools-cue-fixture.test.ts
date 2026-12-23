@@ -15,10 +15,8 @@ import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import {
-	LSP_FIXTURES,
-	matchDiagnosticMessages,
-} from "../../scripts/smoke-tools.mjs";
+import { seededDiagnosticFound } from "../../scripts/lib/lsp-production-budgets.mjs";
+import { LSP_FIXTURES } from "../../scripts/smoke-tools.mjs";
 
 const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -29,7 +27,8 @@ interface LspFixture {
 	lang: string;
 	dir: string;
 	file: string;
-	expectMessageMatch?: string;
+	finding?: { server: string; line: number; message?: string };
+	handshakeJudgesFinding?: boolean;
 }
 
 const cueFixture = (LSP_FIXTURES as LspFixture[]).find(
@@ -63,50 +62,28 @@ describe("CUE tool-smoke fixture (#1520 F2)", () => {
 	});
 });
 
-describe("expectMessageMatch decides on message text, not handshake", () => {
-	const pattern = "expected '\\}'|found 'EOF'";
-	const realCuelspDiagnostic = {
-		source: "cue",
-		severity: 1,
+// Recurrence: #1520 F2, the fixture passed on a handshake that published
+// nothing.
+describe("the cue fixture's seeded finding", () => {
+	// What real cuelsp publishes for this fixture.
+	const real = {
+		serverId: "cue",
+		range: { start: { line: 0 } },
 		message: "expected '}', found 'EOF'",
 	};
 
-	// The regression itself: the old lane passed here. A fixture that must
-	// surface a defect and surfaces nothing has to go red.
-	it("matches nothing when the server published no diagnostics", () => {
-		expect(matchDiagnosticMessages(pattern, [])).toHaveLength(0);
-		expect(matchDiagnosticMessages(pattern, undefined)).toHaveLength(0);
+	it("is judged by the handshake layer", () => {
+		expect(cueFixture?.handshakeJudgesFinding).toBe(true);
 	});
 
-	it("matches the diagnostic real cuelsp publishes for this fixture", () => {
+	it("matches what cuelsp publishes and nothing else", () => {
+		expect(seededDiagnosticFound([real], cueFixture)).toBe(true);
+		expect(seededDiagnosticFound([], cueFixture)).toBe(false);
 		expect(
-			matchDiagnosticMessages(pattern, [realCuelspDiagnostic]),
-		).toHaveLength(1);
-	});
-
-	it("does not match an unrelated diagnostic", () => {
-		expect(
-			matchDiagnosticMessages(pattern, [
-				{
-					source: "cue",
-					severity: 1,
-					message: "conflicting values int and string",
-				},
-			]),
-		).toHaveLength(0);
-	});
-
-	// Without a pattern on the fixture the lane falls through to the bare
-	// "handshook" pass, which treats zero diagnostics as success — backwards for
-	// this fixture. Matching the real message also reds a dropped or wrong
-	// pattern (#1520 F2). An empty pattern skips the smoke lane's message check
-	// (#1520 F2).
-	it("uses the fixture's own pattern against the real message", () => {
-		expect(cueFixture?.expectMessageMatch).toBeTruthy();
-		expect(
-			matchDiagnosticMessages(cueFixture?.expectMessageMatch ?? "$^", [
-				realCuelspDiagnostic,
-			]),
-		).toHaveLength(1);
+			seededDiagnosticFound(
+				[{ ...real, message: "conflicting values int and string" }],
+				cueFixture,
+			),
+		).toBe(false);
 	});
 });

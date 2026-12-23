@@ -27,13 +27,22 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync,
 }));
 
-const fixture = { lang: "lua", serverHint: "probe-primary" };
+const seeded = { server: "probe", line: 1, message: "x" };
+/** A primary answer that carries the seeded finding. */
+const seededAnswer = {
+	totalDiagnostics: 1,
+	primaryDiagnosticsCount: 1,
+	primaryServerId: "probe",
+	diagnostics: [{ line: 0, message: "x" }],
+};
+const fixture = { lang: "lua", serverHint: "probe-primary", finding: seeded };
 
 const gateFixture = {
 	lang: "typescript",
 	dir: "tests/fixtures/tool-smoke/typescript",
 	file: "bad.ts",
 	serverHint: "probe-primary",
+	finding: seeded,
 	tools: [],
 	setup: undefined,
 };
@@ -110,27 +119,40 @@ describe("LSP diagnostics clean-gate classification (#2780/#2776)", () => {
 			details: {
 				totalDiagnostics: 1,
 				primaryDiagnosticsCount: 1,
-				diagnostics: [{ code: "JSONArgsRecommended" }],
+				primaryServerId: "docker-official",
+				diagnostics: [{ line: 1, code: "JSONArgsRecommended" }],
 			},
 		};
-		expect(classifyOfficialDockerGateResult(finding, true)).toMatchObject({
+		const official = {
+			finding: {
+				server: "docker-official",
+				line: 2,
+				code: "JSONArgsRecommended",
+			},
+		};
+		expect(
+			classifyOfficialDockerGateResult(finding, official, true),
+		).toMatchObject({
 			state: "pass",
 		});
 		expect(
 			classifyOfficialDockerGateResult(
 				{ details: { totalDiagnostics: 0, diagnostics: [] } },
+				official,
 				true,
 			),
 		).toMatchObject({ state: "fail" });
 		expect(
 			classifyOfficialDockerGateResult(
 				{ details: { totalDiagnostics: 0, diagnostics: [] } },
+				official,
 				false,
 			),
 		).toMatchObject({ state: "skip", detail: "buildx unavailable" });
 		expect(
 			classifyOfficialDockerGateResult(
 				{ details: { unavailable: "official server unavailable" } },
+				official,
 				true,
 			),
 		).toMatchObject({ state: "skip", detail: "official server unavailable" });
@@ -169,7 +191,7 @@ describe("smoke-tools --lsp-gate census admission (#3309)", () => {
 		// R2-M1 recurrence: a census row that did not pass was admitted to the
 		// diagnostic handler, so an unavailable handshake could look gated.
 		const execute = vi.fn(async () => ({
-			details: { totalDiagnostics: 1, primaryDiagnosticsCount: 1 },
+			details: seededAnswer,
 		}));
 		const { output } = await runGateWithCensus("skip", execute);
 
@@ -214,7 +236,14 @@ describe("smoke-tools --lsp-gate census admission (#3309)", () => {
 		const { output } = await runGateWithCensus(
 			"pass",
 			execute,
-			{ expectDiagnosticCode: "AnyDeclaredRule" },
+			{
+				serverId: "docker-official",
+				finding: {
+					server: "docker-official",
+					line: 1,
+					code: "AnyDeclaredRule",
+				},
+			},
 			true,
 		);
 
@@ -222,13 +251,13 @@ describe("smoke-tools --lsp-gate census admission (#3309)", () => {
 		// generic primary-finding classifier accept the wrong rule.
 		expect(output).toContain("✗  typescript");
 		expect(output).toContain(
-			"official Docker server did not return AnyDeclaredRule",
+			"official Docker server did not return the seeded finding (docker-official line 1: AnyDeclaredRule)",
 		);
 	});
 
 	it("adopts the host trust result before driving diagnostics", async () => {
 		const execute = vi.fn(async () => ({
-			details: { totalDiagnostics: 1, primaryDiagnosticsCount: 1 },
+			details: seededAnswer,
 		}));
 		const { deps } = await runGateWithCensus("pass", execute);
 
@@ -246,7 +275,7 @@ describe("smoke-tools --lsp-gate census admission (#3309)", () => {
 describe("smoke-tools --lsp-gate readiness rung (#3405)", () => {
 	const READINESS = { deadlineMs: 400, intervalMs: 2 };
 	const finding = {
-		details: { totalDiagnostics: 1, primaryDiagnosticsCount: 1 },
+		details: seededAnswer,
 	};
 	// The two empty answers `lsp_diagnostics` tells apart: not computed yet, and
 	// computed with nothing in it.
@@ -543,7 +572,7 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 				fs.readFileSync(params.path, "utf8"),
 			)?.[1];
 			return {
-				details: { totalDiagnostics: 1, primaryDiagnosticsCount: 1 },
+				details: seededAnswer,
 				content: [{ text: `Import "${name}" could not be resolved` }],
 			};
 		});
@@ -553,7 +582,12 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 			install: false,
 			verbose: false,
 			deps: {
-				population: { eligible: [python], gated: [python], exempt: [] },
+				population: {
+					// The scripted tool answers with `seededAnswer`'s finding.
+					eligible: [{ ...python, finding: seeded }],
+					gated: [{ ...python, finding: seeded }],
+					exempt: [],
+				},
 				ensureTool: vi.fn(async () => "/mock/tool"),
 				getInstallAttempt: vi.fn(),
 				initLSPConfig: vi.fn(async () => undefined),
@@ -878,17 +912,9 @@ describe("LSP gate asked-for rows (#6475)", () => {
 	// with nothing red.
 	it("fails a declared phase the grid returned no row for", async () => {
 		const deps = {
-			...gateDeps(
-				async () =>
-					({
-						details: {
-							totalDiagnostics: 1,
-							primaryDiagnosticsCount: 1,
-							diagnostics: [{ code: "X" }],
-						},
-					}) as never,
-				{ phases: { fixToClean: "run" } },
-			),
+			...gateDeps(async () => ({ details: seededAnswer }) as never, {
+				phases: { fixToClean: "run" },
+			}),
 			runGridPhases: async () => [],
 			widgetState: { getFileDiagnostics: () => [] },
 		};

@@ -29,7 +29,7 @@ One run at a time can exist: a second one is refused with exit 64 and leaves the
 
 ## Read the result
 
-A row is red, not run, passed, or a known defect. A server that did not install, a fixture that was not prepared, and a row that never appeared read as not run. They never read as passed.
+A row is red, not run, passed, a known defect, or no diagnostics. A fixture whose server reports none declares that with its evidence (`noDiagnostics`), and its budget rows read no diagnostics: neither a pass nor a defect. A finding from such a server is a red. A server that did not install, a fixture that was not prepared, and a row that never appeared read as not run. They never read as passed.
 
 | Exit code | Meaning |
 | --- | --- |
