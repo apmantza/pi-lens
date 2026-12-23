@@ -1,7 +1,9 @@
 // flake-shape: real-process-spawn — the fixture-ordering defect lives in the
 // CLI entry point's own module-load order and its real dist/clients/lsp/*.js
 // imports; an in-process call can't reproduce "which fixture registered a
-// session root first" without literally being the script under test.
+// session root first" without literally being the script under test. The
+// clean-text case (#6475) spawns the shipped ast-grep binary: its rule
+// verdicts are the subject.
 /**
  * #2369/#2655. The nightly `--lsp` lane's auxiliary rows (opengrep, ast-grep,
  * zizmor, typos, ast-grep-baseline) went to zero on every run from 2026-08-26
@@ -53,6 +55,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { resolveAstGrepNativeExe } from "../../clients/lsp/wait-policy/strategies.js";
+import { resolveBaselineSgconfig } from "../../clients/sgconfig.js";
 import { requireBuiltDist } from "../support/require-built-dist.js";
 
 const repoRoot = path.resolve(
@@ -216,5 +220,45 @@ describe("smoke-tools --grid-issues with an empty mode (#5949)", () => {
 	it("is refused by the mode check, not run as the default smoke", () => {
 		const { stderr } = runSmokeLsp(["--grid-issues="]);
 		expect(stderr).toContain("--grid-issues takes refresh or check, not ");
+	});
+});
+
+// Recurrence: #6475, the deno fixture's clean text called `console.log`, which
+// ast-grep's `no-console-except-error` flags, so its warm clean row could never
+// read clean.
+describe("every fixture's clean text has no ast-grep finding (#6475)", () => {
+	it("scans each kit.cleanText with the shipped rules", async () => {
+		const { LSP_FIXTURES } = await import("../../scripts/smoke-tools.mjs");
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-clean-text-"));
+		try {
+			const write = (name: string, file: string, text: string) => {
+				fs.mkdirSync(path.join(root, name), { recursive: true });
+				fs.writeFileSync(path.join(root, name, path.basename(file)), text);
+			};
+			// The control proves the scan reads files and loads rules.
+			write("control", "control.ts", "console.log(1);\n");
+			for (const fx of LSP_FIXTURES)
+				if (fx.kit?.cleanText) write(fx.lang, fx.file, fx.kit.cleanText);
+			const config = resolveBaselineSgconfig(root);
+			const binary = resolveAstGrepNativeExe();
+			expect(config).toBeDefined();
+			expect(binary).toBeDefined();
+			const scan = spawnSync(
+				binary!,
+				["scan", "--config", config!, "--json=compact", "."],
+				{ cwd: root, encoding: "utf8", timeout: 60_000 },
+			);
+			const found = JSON.parse(scan.stdout) as Array<{
+				file: string;
+				ruleId: string;
+			}>;
+			expect(
+				found
+					.map((m) => m.file.split(path.sep).join("/") + " " + m.ruleId)
+					.sort(),
+			).toEqual(["control/control.ts no-console-except-error"]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
 	});
 });
