@@ -261,6 +261,10 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 		"mocks node:fs's readdirSync to fault-inject the bundled tree-sitter-queries root and asserts notify/degradation counts with toHaveLength(0); not a registered-or-fail production population sweep (#2636, same shape as skills-resolver.test.ts)",
 	"tests/clients/tree-sitter-cache-stats-astgrep-coverage.test.ts":
 		"tree-sitter behavior cases, not a production population sweep",
+	"tests/scripts/local-nightly-process.test.ts":
+		"lists the marker files one run.sh wrote into its scratch volume; a behavior case, not a production population sweep (#6498)",
+	"tests/scripts/provision-lsp-servers.test.ts":
+		"lists the links one recipe left in its scratch tool tree; a behavior case, not a production population sweep (#6498)",
 	"tests/host-sdk-type-only.test.ts":
 		"host type cases, not a production population sweep",
 	"tests/packaging.test.ts":
