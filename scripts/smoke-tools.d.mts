@@ -665,7 +665,7 @@ export function runBudgetIssues(
 	options?: {
 		baseline?: Record<
 			string,
-			{ verdict: string; issue: string; intermittent?: boolean }
+			{ verdict: string | string[]; issue: string; intermittent?: boolean }
 		>;
 		fetchState?: (issueNumber: number) => Promise<string>;
 	},

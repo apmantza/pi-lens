@@ -803,8 +803,10 @@ const LSP_FIXTURES = [
 	{
 		// #2777: the nested package marker must become the LSP root for this file.
 		lang: "typescript-nested-root-markers",
+		// The built-in `typescript` comes first for `.ts` and answers this row;
+		// the custom server below shows only in the cwd record (#6475).
 		finding: {
-			server: "typescript-nested-root",
+			server: "typescript",
 			line: 1,
 			message: "Type 'string' is not assignable to type 'number'.",
 		},

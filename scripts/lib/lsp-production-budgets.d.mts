@@ -54,7 +54,8 @@ export function describeFindings(
 ): string;
 
 export interface BudgetKnownRedEntry {
-	verdict: string;
+	/** The verdicts this row admits; an array is one fact with two readings. */
+	verdict: string | string[];
 	issue: string;
 	intermittent?: boolean;
 }

@@ -432,7 +432,7 @@ describe("applyBudgetBaseline", () => {
 			"deno (alternate of typescript)",
 		]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
-			expect(entry?.verdict, hint).toBe("unconfirmed");
+			expect([entry?.verdict].flat(), hint).toContain("unconfirmed");
 			expect(entry?.issue, hint).toContain("#6175");
 		}
 		for (const hint of [
@@ -667,15 +667,41 @@ describe("applyBudgetBaseline", () => {
 	});
 
 	// #6475: both typos rows wait on marksman's window (#6175); #6013 is closed.
-	it("admits the typos rows (#6175) and the lua warm-clean burn (#6125) only", () => {
-		for (const [cell, verdict] of [
-			["auxiliary:typos", "over-budget"],
-			["warm-clean", "budget-burn"],
-		]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`typos (auxiliary)|${cell}`];
-			expect(entry?.issue, cell).toContain("#6175");
-			expect(entry?.verdict, cell).toBe(verdict);
+	// Recurrence: #6475, a server silent on a clean file read `unconfirmed`
+	// (known) one night and `landing-unconfirmed` (red) the next.
+	it("admits both readings of a silent clean file for cue and gleam only", () => {
+		const keys = ["CUE Language Server (cue lsp serve)", "gleam lsp"].map(
+			(hint) => `${hint}|warm-clean`,
+		);
+		for (const key of keys) {
+			const judge = (verdict: string) =>
+				applyBudgetBaseline(
+					{ state: "fail", verdict, detail: "" },
+					LSP_BUDGET_KNOWN_RED[key],
+				);
+			expect(judge("unconfirmed").state, key).toBe("known-defect");
+			expect(judge("landing-unconfirmed").state, key).toBe("known-defect");
+			expect(judge("lost-path").state, key).toBe("fail");
+			expect(judge("lost-path").detail, key).toContain(
+				"admits unconfirmed or landing-unconfirmed via #6175",
+			);
 		}
+		expect(
+			Object.entries(LSP_BUDGET_KNOWN_RED)
+				.filter(([, entry]) => Array.isArray(entry.verdict))
+				.map(([key]) => key),
+		).toEqual(keys);
+	});
+
+	it("admits the typos rows (#6175) and the lua warm-clean burn (#6125) only", () => {
+		const auxiliary = LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"];
+		expect(auxiliary?.issue).toContain("#6175");
+		expect(auxiliary?.verdict).toBe("over-budget");
+		// #6475: the warm clean edit passes in 1.33 s of 1.5 s since the
+		// marksman wait is gone, so a burn there is a new red.
+		expect(
+			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|warm-clean"],
+		).toBeUndefined();
 		expect(
 			LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"]?.issue,
 		).toContain("#6125");

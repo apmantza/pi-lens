@@ -381,16 +381,12 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// window for a server silent on clean files (typos answers in about 1 ms;
 	// a 300 ms window gave 311-316 ms, 1700 ms the red row). The auxiliary row
 	// also passed in runs 50739527308, 51032185268 and 51007270867:
-	// intermittent. No warm-clean run has
-	// passed on the runner, so that row is strict.
+	// intermittent. The warm-clean row has no entry: it passed in 1.33 s of
+	// 1.5 s in runs 51339520514 and 51328482560.
 	"typos (auxiliary)|auxiliary:typos": {
 		verdict: "over-budget",
 		issue: "#6175 typos fixture waits on marksman's silent-on-clean window",
 		intermittent: true,
-	},
-	"typos (auxiliary)|warm-clean": {
-		verdict: "budget-burn",
-		issue: "#6175 typos fixture waits on marksman's silent-on-clean window",
 	},
 	"lua-language-server|warm-clean": {
 		verdict: "budget-burn",
@@ -483,8 +479,10 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue: "#6175 terraform-ls warm clean edit waits out its budget",
 		intermittent: true,
 	},
+	// #6475: the server publishes nothing for a clean file, which one night
+	// reads as `unconfirmed` and another as `landing-unconfirmed`.
 	"CUE Language Server (cue lsp serve)|warm-clean": {
-		verdict: "unconfirmed",
+		verdict: ["unconfirmed", "landing-unconfirmed"],
 		issue: "#6175 cue warm clean edit waits out its budget",
 		intermittent: true,
 	},
@@ -493,8 +491,10 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue: "#6175 csharp warm clean edit waits out its budget",
 		intermittent: true,
 	},
+	// #6475: the server publishes nothing for a clean file, which one night
+	// reads as `unconfirmed` and another as `landing-unconfirmed`.
 	"gleam lsp|warm-clean": {
-		verdict: "unconfirmed",
+		verdict: ["unconfirmed", "landing-unconfirmed"],
 		issue: "#6175 gleam warm clean edit waits out its budget",
 		intermittent: true,
 	},
@@ -610,7 +610,8 @@ export function applyBudgetBaseline(verdict, entry) {
 			detail: `now passes, so the known-red baseline entry is stale: remove it (${entry.issue}): ${verdict.detail}`,
 		};
 	}
-	if (verdict.verdict === entry.verdict) {
+	const admitted = [entry.verdict].flat();
+	if (admitted.includes(verdict.verdict)) {
 		return {
 			...verdict,
 			state: "known-defect",
@@ -620,7 +621,7 @@ export function applyBudgetBaseline(verdict, entry) {
 	return {
 		...verdict,
 		state: "fail",
-		detail: `${verdict.detail} (baseline for this cell admits ${entry.verdict} via ${entry.issue}; this verdict is new)`,
+		detail: `${verdict.detail} (baseline for this cell admits ${admitted.join(" or ")} via ${entry.issue}; this verdict is new)`,
 	};
 }
 
