@@ -115,9 +115,19 @@ async function loadFresh() {
 }
 
 beforeEach(() => {
-	for (const key of ["PI_LENS_HOME", "PI_LENS_DISABLE_TOOL_INSTALL"])
+	for (const key of [
+		"PI_LENS_HOME",
+		"PI_LENS_DISABLE_TOOL_INSTALL",
+		"JAVA_HOME",
+	])
 		savedEnv[key] = process.env[key];
 	delete process.env.PI_LENS_DISABLE_TOOL_INSTALL;
+	// spotbugs is not downloaded without its runtime (#6509): a fake JDK.
+	const jdk = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-jdk-"));
+	roots.push(jdk);
+	fs.mkdirSync(path.join(jdk, "bin"));
+	fs.writeFileSync(path.join(jdk, "bin", "java"), "x", { mode: 0o755 });
+	process.env.JAVA_HOME = jdk;
 });
 
 afterEach(() => {

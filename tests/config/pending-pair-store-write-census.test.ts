@@ -62,6 +62,10 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/lsp/index.ts",
 		why: "the aux-grace wait's producer mark (a fresh object per mark)",
 	},
+	markUnpublishedScan: {
+		file: "clients/lsp/index.ts",
+		why: "the aux-grace wait's mark for a scan that ended unpublished (#6512 V5)",
+	},
 	markPendingLatePrimaryCoverage: {
 		file: "clients/lsp/index.ts",
 		why: "the touch's primary producer mark (#6094)",

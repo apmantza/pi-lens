@@ -572,7 +572,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"`python -m site --user-base`, a Python installation query unrelated to any project, runs from HOME on purpose (#4530): `-m` puts the cwd on sys.path, so a session cwd would let a project's own `site.py` answer",
 	],
 	[
-		"clients/installer/index.ts#unpackArchive:07183ba9~60d216ff",
+		"clients/installer/index.ts#runUnpack:07183ba9~60d216ff",
 		"cwd is the folder that holds the downloaded archive, a managed-tool install directory (GITHUB_BIN_DIR or TOOLS_DIR), never a project",
 	],
 	[

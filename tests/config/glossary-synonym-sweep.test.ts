@@ -701,7 +701,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// answered push/workspace-pull version before converting positions.
 		// 41 -> 47 (#6233 r3): the stored-row reference and the sent-content
 		// binding carry the LSP document version field those positions used.
-		"clients/lsp/client.ts": 47,
+		// #6506: the LSP document `version`, a protocol name, for a version no
+		// publish will answer.
+		"clients/lsp/client.ts": 53,
+		// #6506: the LSP document `version` each private copy is made for.
+		"clients/lsp/opengrep-private-root.ts": 10,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		// #6234: the stored binding's own `version` field, written and compared
 		// once where the push answer is stored (moved from client.ts).

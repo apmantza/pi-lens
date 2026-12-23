@@ -84,6 +84,10 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 	// #5960 r3 (F7): the nested-copy skip reads two named real rows (prisma,
 	// typescript) through LSP_FIXTURES. It walks no population, and its empty
 	// checks assert the probe's own silence, not a directory or fixture sweep.
+	// #6506: the readdir calls read one private folder this case itself made;
+	// there is no source population to floor.
+	"tests/clients/lsp/opengrep-private-root.test.ts":
+		"private-folder behaviour cases; its readdir checks what one run wrote and left, not a source population sweep",
 	"tests/scripts/clean-signal.test.ts":
 		"single-row lookups of two real LSP fixtures by language (prisma, typescript), no population walk; the empty checks are the probe's own silence assertions",
 	// #5411: an outcome table over four report-scanning clients. Its readdir
@@ -189,6 +193,8 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 	"tests/clients/installer/install-lock.test.ts":
 		"lock behavior cases; it lists one lock directory and asserts an empty " +
 		"degradation ledger, not a production population sweep",
+	"tests/clients/installer/managed-tool-refresh-strategies.test.ts":
+		"refresh behaviour cases over a fixture home; its readdirSync lists that one home's bin for leftover stage directories, not a production population sweep (#6509)",
 	"tests/clients/installer/opengrep-pack-refresh-4765.test.ts":
 		"refresh behavior cases; it lists the rule-pack cache directory once to assert no " +
 		"candidate file outlives a refresh, not a production population sweep",

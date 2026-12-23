@@ -623,7 +623,10 @@ does not read it — the producer's field already folded it in. */
  *     collect-later mark: the stored publication stays unattributed until the
  *     next one is stored, so the drain could not deliver it either.
  */
-type AuxiliaryWaitOutcome =
+export type AuxiliaryWaitOutcome =
+	/** #6506: the server has nothing to say about these bytes (ignored, or
+	 *  targeted by no rule). Not a gap: {@link auxiliaryCoverageGap}. */
+	| "not_covered"
 	| "answered"
 	| "silent"
 	| "died"
@@ -731,9 +734,10 @@ export function auxiliaryPublicationEvidence({
  *   - `cut_off` (#1470) — our grace timer ended the wait.
  *   - `silent` — the auxiliary's own budget lapsed with nothing published.
  *   - `deferred` (#1459) — the fan-out gate never sent it these bytes.
- * The rule is written as `outcome !== "answered"`, not as a list, so a new
- * no-answer shape fails closed by default instead of needing to be remembered
- * here — which is how `deferred` joined without touching this filter.
+ * The rule excludes only `answered` and `not_covered` (#6506: the scanner does
+ * not cover the file, so no answer is missing), so a new no-answer shape fails
+ * closed by default instead of needing to be remembered here — which is how
+ * `deferred` joined without touching this filter.
  * An auxiliary that never reported has told us nothing about the file, and
  * whether a SIBLING answered fast enough for the wait to settle early is
  * irrelevant to that. Before this policy, a silent auxiliary was a gap only by
@@ -766,7 +770,10 @@ export function auxiliaryCoverageGap(
 ): string[] {
 	return evidence
 		.filter(
-			(aux) => aux.outcome !== "answered" && aux.publishedThisContent !== true,
+			(aux) =>
+				aux.outcome !== "answered" &&
+				aux.outcome !== "not_covered" &&
+				aux.publishedThisContent !== true,
 		)
 		.map((aux) => aux.serverId);
 }

@@ -1009,6 +1009,33 @@ function publishOnChange(uri, text, version) {
 	});
 }
 
+// #6506: `FAKE_LSP_FOLDER_SCAN=1` is opengrep behind its private-root
+// transport: rules load after `initialized` (only when the publish sequence
+// holds `refreshed`; else never), then each added workspace folder is scanned,
+// a scan progress followed by the post-`refreshed` sequence for each file.
+const FOLDER_SCAN = process.env.FAKE_LSP_FOLDER_SCAN === "1";
+function sendScanProgress() {
+	const token = `scan-${Math.random()}`;
+	for (const kind of ["begin", "end"]) {
+		send({
+			jsonrpc: "2.0",
+			method: "$/progress",
+			params: { token, value: { kind, title: "scan" } },
+		});
+	}
+}
+function scanAddedFolders(params) {
+	for (const { uri } of params.event.added) {
+		const folder = fileURLToPath(uri);
+		for (const name of fs.readdirSync(folder, { recursive: true })) {
+			const file = path.join(folder, name);
+			if (name.startsWith(".") || !fs.statSync(file).isFile()) continue;
+			sendScanProgress();
+			publishSequenceFor(pathToFileURL(file).href);
+		}
+	}
+}
+
 function publishSequenceFor(uri) {
 	if (PUBLISH_SEQUENCE.length === 0) return false;
 	const sequence = sequenceRefreshed
@@ -1055,6 +1082,16 @@ function publishSequenceFor(uri) {
 		if (index === 0 && PUBLISH_SEQUENCE_FIRST_MS <= 0) {
 			emit();
 			if (SHOW_MESSAGES_AFTER_FIRST_PUBLISH) scheduleShowMessages();
+			return;
+		}
+		const hold = process.env.FAKE_LSP_PUBLISH_HOLD_FILE;
+		if (hold && shape !== "refreshed") {
+			const poll = setInterval(() => {
+				if (!fs.existsSync(hold)) return;
+				clearInterval(poll);
+				emit();
+			}, 20);
+			poll.unref?.();
 			return;
 		}
 		const timer = setTimeout(
@@ -1839,8 +1876,22 @@ function handle(raw) {
 						? {}
 						: { workspaceSymbolProvider: true }),
 					codeActionProvider,
-					...(workspaceFileOperations
-						? { workspace: { fileOperations: workspaceFileOperations } }
+					...(workspaceFileOperations || FOLDER_SCAN
+						? {
+								workspace: {
+									...(workspaceFileOperations
+										? { fileOperations: workspaceFileOperations }
+										: {}),
+									...(FOLDER_SCAN
+										? {
+												workspaceFolders: {
+													supported: true,
+													changeNotifications: true,
+												},
+											}
+										: {}),
+								},
+							}
 						: {}),
 					executeCommandProvider: {
 						commands: [
@@ -1919,8 +1970,20 @@ function handle(raw) {
 		return;
 	}
 
+	if (FOLDER_SCAN && data.method === "workspace/didChangeWorkspaceFolders") {
+		scanAddedFolders(data.params);
+		return;
+	}
+
 	// Ignore notifications without id
 	if (data.method === "initialized") {
+		if (FOLDER_SCAN && PUBLISH_SEQUENCE.includes("refreshed")) {
+			setTimeout(() => {
+				sequenceRefreshed = true;
+				send({ jsonrpc: "2.0", method: "semgrep/rulesRefreshed" });
+				sendScanProgress();
+			}, PUBLISH_SEQUENCE_GAP_MS);
+		}
 		if (LOADING_AFTER_PULL_MS >= 0) loadingUntil = Number.POSITIVE_INFINITY;
 		else startLoading();
 		if (

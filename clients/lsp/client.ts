@@ -53,6 +53,10 @@ import {
 } from "./workspace-diagnostics-session.js";
 import { logLatency } from "../latency-logger.js";
 import {
+	type TransportWrapper,
+	type WrappedTransport,
+} from "./opengrep-private-root.js";
+import {
 	type LspMutationContext,
 	newLspMutationCorrelationId,
 } from "../lsp-mutation.js";
@@ -749,6 +753,8 @@ export interface LSPClientInfo {
 	 * published. Optional; a double that predates it reads as none pending.
 	 */
 	hasPendingPublication?(filePath: string): boolean;
+	/** #6506: the server scanned the text it holds and published nothing. */
+	isNotCovered?(filePath: string): boolean;
 	/**
 	 * #6094 r13: the progress-begin window wait. Resolves once this path's
 	 * stored answer holds a finding (read at once, then on each stored
@@ -858,6 +864,8 @@ export interface LSPClientInfo {
 	 *  Undefined = single-variant server or not yet reported (fail-safe:
 	 *  consumers must treat that as classic/default behavior). */
 	getLaunchVariant(): LspLaunchVariant | undefined;
+	/** #6506: the transport asked for a planned replacement and is idle. */
+	recycleDue?(): boolean;
 	/**
 	 * Run a server command via workspace/executeCommand. Hardened: the command
 	 * MUST be in the server's advertised list or this rejects without sending.
@@ -1536,6 +1544,10 @@ export interface LSPClientState {
 	 */
 	exitedAt: number | undefined;
 	connectionDisposed: boolean;
+	/** #6506: the server's own transport wrapper, disposed with the connection. */
+	transport?: WrappedTransport;
+	/** #6506: per path, the document version no publish will answer. */
+	notCoveredVersions?: Map<string, number>;
 	lastError: Error | undefined;
 	readonly connection: MessageConnection;
 	/** #6234: what the server answered for each file and how current it is.
@@ -2023,6 +2035,7 @@ function disposeClientConnection(state: LSPClientState): void {
 	// above, means a crash that never re-attaches still frees its retained
 	// text instead of pinning it for the rest of the process lifetime.
 	activeLspClientSet().delete(state);
+	state.transport?.dispose();
 	finishWireObserver(state.connection);
 	try {
 		state.connection.dispose();
@@ -2676,6 +2689,28 @@ export function diagnosticsVersionForPath(
  * that read it as a store would settle on an empty cache.
  */
 const PENDING_RECEIPT_DROPPED = "pending-receipt-dropped";
+const NOT_COVERED = "not-covered";
+
+/**
+ * #6506: no publish will answer this version. It settles the send it was owed
+ * (#3482) and, for the current version, ends the wait.
+ */
+function noteNotCovered(
+	state: LSPClientState,
+	uri: string,
+	version: number,
+): void {
+	const normalizedPath = normalizeMapKey(uriToPath(uri));
+	recordPublicationReceipt(state, normalizedPath, version);
+	(state.notCoveredVersions ??= new Map()).set(normalizedPath, version);
+	state.diagnosticEmitter.emit(NOT_COVERED, normalizedPath);
+}
+
+/** Did the server say nothing about the version it holds now (#6506)? */
+function isNotCovered(state: LSPClientState, normalizedPath: string): boolean {
+	const at = state.notCoveredVersions?.get(normalizedPath);
+	return at !== undefined && at === state.documentVersions.get(normalizedPath);
+}
 
 /** #6073: emitted on `diagnosticEmitter` when a dynamic registration turns a
  * push-only server into a pull server. A wait armed before it may wait for a
@@ -3396,6 +3431,7 @@ export function setupIncomingHandlers(
 			const filePath = uriToPath(params.uri);
 			const normalizedPath = normalizeMapKey(filePath);
 			const docVersion = params.version;
+			state.notCoveredVersions?.delete(normalizedPath);
 			// #6230 L2: the receipt is capped at the sends that had left when it
 			// arrived, so it can answer no send made after it.
 			const sentWhenReceived = publicationCountsForPath(
@@ -5729,7 +5765,10 @@ export type PushWaitOutcome =
 	| "deadline-expired"
 	| "cancelled"
 	| "client-died"
-	| "aborted";
+	| "aborted"
+	/** #6506: the server has nothing to say about this version (ignored, targeted
+	 *  by no rule, replaced or closed). */
+	| "not-covered";
 
 type PushWaitSettle = PushWaitOutcome | typeof PULL_REGISTERED;
 
@@ -5766,6 +5805,7 @@ export async function clientWaitForDiagnostics(
 			Math.max(0, deadlineAt - Date.now()),
 			{ ...options, abortSignal: callerSignal, pushDeadlineAt: deadlineAt },
 		);
+	if (isNotCovered(state, normalizedPath)) return "not-covered";
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
 	// #6114: a pull can land between the caller's send and this wait. Without
@@ -6042,6 +6082,7 @@ export async function clientWaitForDiagnostics(
 				noteReadinessGate(state);
 			if (debounceTimer) clearTimeout(debounceTimer);
 			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
+			state.diagnosticEmitter.off(NOT_COVERED, onNotCovered);
 			state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 			state.diagnosticEmitter.off(PULL_REGISTERED, onPullRegistered);
 			state.diagnosticEmitter.off(SERVER_STATUS_CHANGED, finishAfterFailedLoad);
@@ -6074,6 +6115,11 @@ export async function clientWaitForDiagnostics(
 			finish("client-died");
 		};
 		state.pendingPushWaits.add(shutdownCancel);
+		const onNotCovered = (fp: string): void => {
+			if (fp === normalizedPath && isNotCovered(state, fp))
+				finish("not-covered");
+		};
+		state.diagnosticEmitter.on(NOT_COVERED, onNotCovered);
 
 		// A failed load withdraws the deferred clean answer. A viable finding,
 		// even one that cannot settle until a later receipt drops, keeps the wait open.
@@ -7542,6 +7588,8 @@ async function closeDocumentOnce(
 	state.openDocuments.delete(normalizedPath);
 	state.closedDocuments?.add(normalizedPath);
 	state.openDocumentUris?.delete(normalizedPath);
+	// #6506: the next lifetime's versions restart, so the notice ends here.
+	state.notCoveredVersions?.delete(normalizedPath);
 	// #3482: the scans this lifetime expected still publish, after the close
 	// (counted as they are dropped) or after a reopen, so the counts span it.
 	carryExpectedPublicationsAcrossClose(state, normalizedPath);
@@ -8617,6 +8665,8 @@ export async function createLSPClient(options: {
 	onDiagnosticsPublished?: (serverId: string) => void;
 	/** #5700: `LSPClientState.openDocumentCap`, from the registry. */
 	openDocumentCap?: number;
+	/** #6506: `LSPServerInfo.transportWrapper`, from the registry. */
+	transportWrapper?: TransportWrapper;
 }): Promise<LSPClientInfo> {
 	installCrashGuard();
 
@@ -8791,9 +8841,22 @@ export async function createLSPClient(options: {
 		streamErrorHandler("stderr"),
 	);
 
-	const reader = new StreamMessageReader(lspProcess.stdout);
+	const rawReader = new StreamMessageReader(lspProcess.stdout);
 	// #5169: no onPartialMessage consumer; prevent the ref’d timer from arming.
-	reader.partialMessageTimeout = 0;
+	rawReader.partialMessageTimeout = 0;
+	const rawWriter = new StreamMessageWriter(lspProcess.stdin);
+	// #6506: a server's own transport wrapper sits under the observers, so they
+	// see the client's real paths.
+	const transport = options.transportWrapper?.({
+		reader: rawReader,
+		writer: rawWriter,
+		root,
+		serverId,
+		kill: () => void killProcessTree(lspProcess.process, lspProcess.pid),
+		// Only called once the server is initialized, so `state` exists.
+		onNotCovered: (uri, version) => noteNotCovered(state, uri, version),
+	});
+	const reader = transport?.reader ?? rawReader;
 	// #6322: one bounded wire observer wraps every inbound/outbound JSON-RPC
 	// message at the connection seam; no handler writes its own counter.
 	const wireObserver = createWireObserver({ serverId, root });
@@ -8801,10 +8864,7 @@ export async function createLSPClient(options: {
 	const connection = observeConnection(
 		createMessageConnection(
 			observeMessageReader(tap.reader, wireObserver),
-			observeMessageWriter(
-				new StreamMessageWriter(lspProcess.stdin),
-				wireObserver,
-			),
+			observeMessageWriter(transport?.writer ?? rawWriter, wireObserver),
 		),
 		wireObserver,
 	);
@@ -8841,6 +8901,7 @@ export async function createLSPClient(options: {
 		connectionDisposed: false,
 		lastError: undefined,
 		connection,
+		...(transport !== undefined && { transport }),
 		get evidence() {
 			return evidence;
 		},
@@ -9242,6 +9303,9 @@ export async function createLSPClient(options: {
 			return sentContentFor(state, filePath)?.changedAtMs;
 		},
 
+		isNotCovered(filePath) {
+			return isNotCovered(state, normalizeMapKey(filePath));
+		},
 		hasPendingPublication(filePath) {
 			return hasPendingPublication(state, normalizeMapKey(filePath));
 		},
@@ -9352,6 +9416,13 @@ export async function createLSPClient(options: {
 
 		getLaunchVariant() {
 			return state.launchVariant;
+		},
+
+		recycleDue() {
+			return (
+				state.pendingPushWaits.size === 0 &&
+				state.transport?.recycleDue() === true
+			);
 		},
 
 		async executeCommand(command, args, mutationContext) {
