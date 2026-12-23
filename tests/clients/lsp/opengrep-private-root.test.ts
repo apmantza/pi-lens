@@ -269,7 +269,7 @@ describe("opengrep private root (#6506)", () => {
 
 /** The wrapper alone, both streams scripted: orderings a server cannot be
  *  made to produce on demand. */
-function harness(options: { folders?: boolean } = {}) {
+function harness(options: { folders?: boolean; root?: string } = {}) {
 	const sent: any[] = [];
 	const got: any[] = [];
 	let server: (message: unknown) => void = () => {};
@@ -286,7 +286,7 @@ function harness(options: { folders?: boolean } = {}) {
 				changed();
 			},
 		} as never,
-		root,
+		root: options.root ?? root,
 		serverId: "opengrep",
 		kill,
 		onNotCovered: (uri, version) => {
@@ -547,6 +547,19 @@ describe("opengrep private root ordering (#6506)", () => {
 		h.wrapped.dispose();
 		await new Promise((wake) => setTimeout(wake, 1_000));
 		expect(readdirSync(base)).toEqual([]);
+	});
+
+	// Recurrence: #6512 F6, the server root spelled as Windows' 8.3 short name
+	// (or a symlink, macOS /var) read every file as outside it, so quiet.
+	it("copies a file whose root is spelled another way", async () => {
+		const alias = path.join(home, "alias");
+		symlinkSync(root, alias, "junction");
+		const h = harness({ root: alias });
+		await h.start();
+		await h.send("textDocument/didOpen", "a.ts", 1, "one");
+		await h.until(() => h.folderChanges().length + h.answers().length > 0);
+		expect(h.answers()).toEqual([]);
+		expect(readFileSync(uriToPath(h.copyUri("a.ts")), "utf8")).toBe("one");
 	});
 
 	it("never writes outside the private folder, and records it", async () => {

@@ -42,6 +42,7 @@ import {
 	findNearestContaining,
 	normalizeMapKey,
 	pathToUri,
+	realpathOrResolve,
 	relativeInside,
 	uriToPath,
 } from "../path-utils.js";
@@ -297,7 +298,11 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 						base ? "no workspace folder support" : "no private folder",
 					);
 				const file = uriToPath(entry.uri);
-				const relative = relativeInside(root, path.resolve(file));
+				// The root and the file can be spelled two ways (Windows 8.3
+				// names, a symlinked parent); the identities decide then.
+				const relative =
+					relativeInside(root, path.resolve(file)) ??
+					relativeInside(realpathOrResolve(root), realpathOrResolve(file));
 				if (!relative) {
 					recordFailure("outside-root", `${file} is outside ${root}`);
 					notCovered(entry);
