@@ -113,26 +113,22 @@ describe("tool-smoke.yml carries the live cascade lane (#1712)", () => {
 			// best-effort, and its output path is written only after the digest
 			// check and the unpack, so a failure reads as "not provisioned".
 			expect(install?.["continue-on-error"]).toBe(true);
+			// The recipe checks the digest and exits 1 on a failed install, which
+			// ends the step here (`set -e`) before the path is written.
 			const run = install?.run ?? "";
-			expect(run.indexOf("sha256sum --check")).toBeGreaterThan(-1);
-			// Recurrence: #5021 verify F9. The step is best-effort, so a digest
-			// mismatch must say what it saw (`--status` printed nothing, and a
-			// corrupt archive read as "no network tonight").
-			expect(run).not.toMatch(/sha256sum --check --status/);
-			expect(run).toMatch(/::error::jdtls archive failed its pinned digest/);
+			expect(run).toMatch(/^\s*set -euo pipefail$/m);
+			expect(run.indexOf("provision-lsp-servers.sh java")).toBeGreaterThan(-1);
 			expect(run.indexOf('echo "path=')).toBeGreaterThan(
-				run.indexOf("sha256sum --check"),
+				run.indexOf("provision-lsp-servers.sh java"),
 			);
-			expect(run.indexOf('echo "path=')).toBeGreaterThan(run.indexOf("tar -x"));
+			// A tree of its own: in the job's PI_LENS_HOME/bin it would be on PATH.
+			expect(run).toContain('PI_LENS_HOME="$tree"');
 			const jdk = steps.find((s) => s.id === "java25");
 			expect(at("java25")).toBeLessThan(at("jdtls"));
 			expect(jdk?.with?.["java-version"]).toBe("25");
 			expect(jdk?.with?.["set-default"]).toBe(false);
 			expect(install?.env?.JAVA_HOME).toBe("${{ steps.java25.outputs.path }}");
 			expect(cascade.env?.JAVA_HOME).toBe("${{ steps.java25.outputs.path }}");
-			// The archive is verified against a pinned digest before it is unpacked.
-			expect(install?.run).toMatch(/sha256sum --check/);
-			expect(install?.run).toMatch(/digest="[0-9a-f]{64}"/);
 		}
 	});
 

@@ -1844,6 +1844,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:4]",
 	"scripts/lint-js-advisory.mjs":
 		"spawnSync reads status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
+	"scripts/local-nightly.mjs":
+		"spawnSync reads error,status and spawn reads error,close on its own spawn result, and a row the container left out reads not run; #6498 [open-sites:3]",
 	"scripts/mutate.mjs":
 		"spawn, spawnSync reads close,code,error,signal,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:3]",
 	"scripts/notify-clean-signal-drift.mjs":

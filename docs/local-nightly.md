@@ -1,0 +1,82 @@
+# Run the LSP nightly on your machine
+
+`scripts/local-nightly.mjs` runs the nightly's own harness, `scripts/smoke-tools.mjs`, in a container with every Linux language server that pi-lens supports. Use it to repeat a red row, to slow the servers down, to compare two commits, and to read what a server said. The GitHub nightly (`tool-smoke.yml`) stays the source of truth.
+
+You need rootless podman or Docker. The tool installs nothing on the host.
+
+## Commands
+
+```
+node scripts/local-nightly.mjs rust                  every fixture of one server
+node scripts/local-nightly.mjs rust-borrow           one fixture
+node scripts/local-nightly.mjs --all                 every server
+```
+
+| Option | Effect |
+| --- | --- |
+| `--repeat=N` | Runs each row N times and prints its pass rate. |
+| `--slow=N` | Gives the container 1/N of its CPU time. |
+| `--ref=<ref>` | Tests that commit. The default is the working tree, without ignored files. |
+| `--against=<ref>` | Runs the same rows on a second commit and lists the rows that differ. |
+| `--layers=a,b` | Limits the run to these layers. The handshake (`lsp`) always runs, because the others read its result. |
+| `--cpus=N`, `--memory-gb=N` | Change the limits. The defaults are 4 CPUs and 16 GB, like the GitHub runner. |
+| `--timeout-min=N` | Stops the image build, or one side, after this time. The default is 180. |
+| `--out=<dir>` | Sets the results directory. The default is `.local-nightly/<time>`. |
+
+`--slow` is a CPU quota on the container. It slows the servers and the harness together. It does not slow the disk, the network, or a timer, so a server that waits on those keeps its speed.
+
+One run at a time can exist: a second one is refused with exit 64 and leaves the first one running. `--stop` removes the container that a killed run left behind. `--clean` removes the container, the volume, and the images of this tool.
+
+## Read the result
+
+A row is red, not run, passed, or a known defect. A server that did not install, a fixture that was not prepared, and a row that never appeared read as not run. They never read as passed.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every planned row ran, and none is red. |
+| 1 | A row is red. |
+| 3 | No row is red, but a row did not run. |
+| 64 | The command line is wrong, or another run exists. |
+| 124 | The run reached its time limit. |
+| 130 | You interrupted the run. |
+
+For each red row the tool prints the last messages of its server. The results directory keeps the rest: `run/pass<N>.<layer>.log` is the harness output, and `run/pass<N>.<layer>.servers.jsonl` holds the diagnostics and the error output of each server.
+
+`--ref` and `--against` need a commit whose harness writes its rows as data (#6498 or later). An older commit reads as not run.
+
+## Cost
+
+Measured on 2026-12-23 with the default limits, on a 32-core machine with a fast network:
+
+| Run | Time | Disk after it |
+| --- | --- | --- |
+| First run, `--all` | 42 minutes: 3 for the image, 10 to install servers, 29 for the rows | 7 GB image and 21.5 GB volume |
+| Second run, `--all` | 27 minutes | 0.2 GB more |
+| First run, `rust-borrow --layers=lsp-gate` | 3 minutes for the image, then 27 seconds | 7 GB image and 0.8 GB volume |
+| Second run, `rust-borrow --layers=lsp-gate` | 16 seconds | no more |
+| Second run, `rust`, every layer | 1 minute | no more |
+
+The volume keeps the servers between runs, so a second run installs nothing. The image holds the runtimes. `--clean` returns the space. It never forces: if another container uses the image, it says which one and exits with 3.
+
+If you interrupt the image build, the build stops, but podman keeps its stopped working containers. `podman ps --all --external` lists them.
+
+## Differences from the GitHub nightly
+
+The container runs the handshake, the clean gate, the full scan, the cascade, and the production budgets. It does not run the conformance matrix, the formatter and linter layers, or the steps that write to GitHub issues.
+
+Expect these rows to differ from the GitHub run of the same commit:
+
+- **Servers GitHub does not install.** Haskell, Nix, Swift, OmniSharp, Groovy, and the full jdtls and ElixirLS rows run here and read as skipped there.
+- **Known reds that pass.** The baselines of the budget rows describe the GitHub runner. A faster machine passes some of them, and the harness then reports `stale-known-red`. Do not change a baseline or a budget from a local run.
+- **Groovy, Haskell and Swift.** They have red rows here, and no baseline admits them. Groovy and Haskell do not answer for a file that was always clean. The first answer of a cold Swift server is empty.
+- **jedi.** Its budget rows are red here. pi-lens installs jedi and cmake-language-server into one Python environment, and each needs its own version of `pygls`. The GitHub runner installs them another way.
+
+## Servers
+
+`scripts/provision-lsp-servers.sh` holds one pinned recipe for each server that pi-lens cannot install itself. The workflow and the container both call it, so change a version there. pi-lens installs the other servers on their first use.
+
+The container installs five servers that the GitHub runner does not have: Haskell, Nix, Swift, OmniSharp, and Groovy.
+
+One registered server has no row: the Vue server, a fallback that answers nothing without the TypeScript server (#5957). The `vue` row runs the TypeScript server with the Vue plugin.
+
+When you register a new server, add its fixture to `LSP_FIXTURES` in `scripts/smoke-tools.mjs`. `tests/clients/lsp/lsp-fixture-coverage.test.ts` fails until the server has a fixture or a listed reason.

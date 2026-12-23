@@ -425,6 +425,8 @@ export interface SmokeRow {
 	lang?: string;
 	runner?: string;
 	state: "pass" | "fail" | "skip" | "known-defect" | "setup-failed";
+	/** The harness asked for this row and nothing produced it (#6498). */
+	noRow?: boolean;
 	detail?: string;
 	diags?: number;
 }

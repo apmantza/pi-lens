@@ -932,9 +932,6 @@ export const wallClockBudgetInclude = [
 	// process twice: once for the tree, once for all plants (flake-shape
 	// admission).
 	"tests/config/diagnostic-evidence-write-census.test.ts",
-	// #6247 F1: the provisioning step's bash run block is executed under bash -e
-	// with stubbed server binaries (flake-shape admission); serial spawns, bounded.
-	"tests/config/extra-lsp-provisioning.test.ts",
 	"tests/config/gitignore-tracked-shadow.test.ts",
 	// #6128: real Git status decides whether the redirected logs are untracked.
 	"tests/config/global-dir-probe-redirect.test.ts",
@@ -1136,6 +1133,7 @@ export const wallClockBudgetInclude = [
 	// #5249: the Lint prose selection and its run block read real git diffs of
 	// fixture repos and real bash/node exit statuses (flake-shape admission).
 	"tests/scripts/lint-prose-files.test.ts",
+	"tests/scripts/local-nightly-process.test.ts",
 	"tests/scripts/lockfile-completeness.test.ts",
 	// #6279 R3-1: the watcher glob matcher's cost (previously catastrophic regex
 	// backtracking) is wall-clock only; a fake clock measures nothing.
@@ -1189,6 +1187,9 @@ export const wallClockBudgetInclude = [
 	// #5854: prove-diff cuts real detached worktrees and runs a real build and
 	// vitest in them (flake-shape admission).
 	"tests/scripts/prove-diff.test.ts",
+	// #6498: runs the shared install recipe's bash with stubbed binaries
+	// (flake-shape admission); serial spawns, bounded.
+	"tests/scripts/provision-lsp-servers.test.ts",
 	"tests/scripts/prune-agent-worktrees.test.ts",
 	"tests/scripts/red-on-base.test.ts",
 	// #2619 review F1: the release-QA hermeticity canary spawns a REAL child

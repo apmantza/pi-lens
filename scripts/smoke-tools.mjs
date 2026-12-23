@@ -1544,6 +1544,58 @@ const LSP_FIXTURES = [
 		expectServerId: "csharp",
 	},
 	{
+		// #6498: the fallback for csharp-ls. No managed install; the shared recipe
+		// (scripts/provision-lsp-servers.sh) provides it to the local nightly.
+		lang: "omnisharp",
+		phases: {
+			appears: RUN,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"namespace Tally;\n\nclass Counter\n{\n    static void Main()\n    {\n        System.Console.WriteLine(3);\n    }\n}\n",
+		},
+		serverId: "omnisharp",
+		lspGateMarker: 'int total = "three words here";',
+		dir: "tests/fixtures/tool-smoke/omnisharp",
+		file: "Counter.cs",
+		serverHint: "OmniSharp (alternate of csharp-ls)",
+		tools: [],
+		optionalHostBinary: "OmniSharp",
+		disableServers: ["csharp"],
+		expectServerId: "omnisharp",
+		expectMessageMatch: "Cannot implicitly convert type 'string' to 'int'",
+	},
+	{
+		// #6498: provided by the shared recipe, like OmniSharp above. The server
+		// compiles to the phase that resolves names, so an unknown class is its
+		// finding and a type mismatch is not.
+		lang: "groovy",
+		phases: {
+			appears: RUN,
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
+			createdModule: NOT_BUILT,
+			secondProject: RUN,
+			confirmedClean: RUN,
+		},
+		kit: {
+			cleanText:
+				"class Greeter {\n    String greet(String name) {\n        return 'Hello, ' + name\n    }\n}\n",
+		},
+		lspGateMarker: "MissingTemplate template",
+		dir: "tests/fixtures/tool-smoke/groovy",
+		file: "src/main/groovy/Greeter.groovy",
+		serverHint: "groovy-language-server",
+		tools: [],
+		optionalHostBinary: "groovy-language-server",
+		expectMessageMatch: "unable to resolve class MissingTemplate",
+	},
+	{
 		lang: "fsharp",
 		phases: {
 			appears: RUN,
@@ -1844,6 +1896,8 @@ const LSP_FIXTURES = [
 			cleanText: "module Main where\nmain :: IO ()\nmain = return ()\n",
 		},
 		lspGateMarker: 'gateSeed = "not a number"',
+		// HLS refuses a module the enclosing package's cabal file does not list.
+		confirmedCleanProjectBoundary: true,
 		dir: "tests/fixtures/tool-smoke/haskell",
 		file: "Main.hs",
 		serverHint: "haskell-language-server",
@@ -3561,8 +3615,16 @@ export function report(
 			state: "fail",
 			detail: "asked for, produced no row",
 			diags: 0,
+			noRow: true,
 		})),
 	];
+	// #6498: the rows as data, one table per line, so a program that reads the
+	// verdicts (scripts/local-nightly.mjs) never parses the printed table.
+	if (process.env.PI_LENS_SMOKE_ROWS)
+		fs.appendFileSync(
+			process.env.PI_LENS_SMOKE_ROWS,
+			`${JSON.stringify({ title, rows })}\n`,
+		);
 	console.log(`\nLive tool-smoke (#209) — ${title}\n`);
 	console.log(
 		`${pad("", 2)} ${pad("LANG", 12)} ${pad("RUNNER/SERVER", 28)} ${pad("DIAG", 5)} DETAIL`,
@@ -7099,7 +7161,8 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 					);
 					continue;
 				}
-				if (!fx.expectSourceMatch) {
+				// A declared message is judged below, after this identity check.
+				if (!fx.expectSourceMatch && !fx.expectMessageMatch) {
 					push(
 						"pass",
 						`alternate ${fx.expectServerId} handshook`,
@@ -7107,6 +7170,8 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 					);
 					continue;
 				}
+			}
+			if (fx.expectServerId && fx.expectSourceMatch && !threw) {
 				const sources = [...new Set(touchedDiags.map((d) => d.source || "?"))];
 				const re = new RegExp(fx.expectSourceMatch, "i");
 				const matched = touchedDiags.filter((d) => re.test(d.source || ""));
