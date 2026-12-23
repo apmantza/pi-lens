@@ -9,6 +9,7 @@ area: install
   behind its record is downloaded again, and records written by an older
   version download each tool once, one per session. A version that fails its
   start check is not downloaded again for a day or until a newer one appears,
-  ktlint and SpotBugs are not downloaded without Java, and a linked `tools`
-  folder is refused before anything is downloaded. A missing runtime is
-  reported to you with what to install. (refs #6509)
+  a first install of ktlint or SpotBugs does not download without Java, and a
+  background update refuses a linked `tools` folder before it downloads
+  anything. A missing runtime is reported to you with what to install.
+  (refs #6509)
