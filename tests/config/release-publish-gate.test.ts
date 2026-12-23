@@ -11,6 +11,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
+import {
+	lexShell,
+	npmPinBoundAt,
+} from "../support/workflow-shell-portability.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 
@@ -35,6 +39,8 @@ type Scenario = {
 	republish: string;
 	/** #6193: the install-cells result; a scenario that omits it passed. */
 	cellsResult?: string;
+	/** #6481: the install-gate result, likewise. */
+	gateResult?: string;
 };
 
 /**
@@ -59,6 +65,10 @@ function evaluate(condition: string, scenario: Scenario): boolean {
 		.replaceAll(
 			"needs.install-cells.result",
 			JSON.stringify(scenario.cellsResult ?? "success"),
+		)
+		.replaceAll(
+			"needs.install-gate.result",
+			JSON.stringify(scenario.gateResult ?? "success"),
 		)
 		.replaceAll("github.event_name", JSON.stringify(scenario.eventName))
 		.replaceAll("github.ref", JSON.stringify("refs/heads/master"));
@@ -117,6 +127,22 @@ describe("release.yml publish-npm gate (#6184)", () => {
 		).toBe(false);
 	});
 
+	// Recurrence #6481: 4.7.0 published a package no job had installed.
+	it.each(["failure", "cancelled", "skipped"])(
+		"does not publish when the install gate result is %s",
+		(gateResult) => {
+			expect(
+				evaluate(condition, {
+					prepareResult: "success",
+					releaseResult: "success",
+					eventName: "push",
+					republish: "false",
+					gateResult,
+				}),
+			).toBe(false);
+		},
+	);
+
 	it("publishes after a successful release on a push", () => {
 		expect(
 			evaluate(condition, {
@@ -164,4 +190,98 @@ describe("release.yml publish-npm gate (#6184)", () => {
 			}
 		},
 	);
+});
+
+type Step = {
+	name?: string;
+	uses?: string;
+	run?: string;
+	if?: unknown;
+	env?: Record<string, string>;
+	with?: Record<string, unknown>;
+	"continue-on-error"?: unknown;
+};
+
+const stepsOf = (file: string, job: string): Step[] => {
+	const workflow = yaml.load(
+		readFileSync(resolve(ROOT, ".github/workflows", file), "utf8"),
+	) as { jobs: Record<string, { steps: Step[] }> };
+	return workflow.jobs[job].steps;
+};
+const checkoutRefs = (file: string, job: string) =>
+	stepsOf(file, job)
+		.filter((step) => step.uses?.startsWith("actions/checkout@"))
+		.map((step) => step.with?.ref);
+
+// Recurrence (#6481): the matrix installed one tarball, `publish-npm` built and
+// packed a second one and published that, and a republished tag without the
+// gate scripts could not pass the gate.
+describe("release.yml publishes the tarball the cells installed (#6481)", () => {
+	const WORKFLOW_COMMIT = "${{ github.sha }}";
+	const RELEASE_REF = "${{ inputs.ref || github.sha }}";
+	const publish = stepsOf("release.yml", "publish-npm");
+	const pack = stepsOf("install-matrix.yml", "pack");
+
+	it("takes only the packed files from the release ref", () => {
+		expect(checkoutRefs("install-matrix.yml", "pack")).toEqual([
+			RELEASE_REF,
+			WORKFLOW_COMMIT,
+		]);
+		for (const [file, job] of [
+			["install-matrix.yml", "scope"],
+			["install-matrix.yml", "cell"],
+			["release.yml", "install-gate"],
+			["release.yml", "publish-npm"],
+		])
+			expect(checkoutRefs(file, job), job).toEqual([WORKFLOW_COMMIT]);
+	});
+
+	it("packs with the pinned npm and records the file the cells download", () => {
+		const run = pack.find((step) => step.run?.includes(" pack "))?.run ?? "";
+		const pinned = 'npx -y "npm@${npm_pin}"';
+		const uses = run.split(pinned).length - 1;
+		expect(uses).toBe(3);
+		for (
+			let at = run.indexOf(pinned);
+			at >= 0;
+			at = run.indexOf(pinned, at + 1)
+		)
+			expect(npmPinBoundAt(run, "npm_pin", at)).toBe(true);
+		expect(lexShell(run)).not.toMatch(/(?<![\w@.-])npm\s/);
+		expect(run).toContain(
+			'node "$RUNNER_TEMP/verifier/scripts/release-tarball.mjs" record "$RUNNER_TEMP/package"',
+		);
+		const artifact = (steps: Step[], action: string) =>
+			steps.find((step) => step.uses?.startsWith(`actions/${action}@`))?.with
+				?.name;
+		expect(artifact(publish, "download-artifact")).toBe(
+			artifact(pack, "upload-artifact"),
+		);
+		expect(
+			artifact(stepsOf("install-matrix.yml", "cell"), "download-artifact"),
+		).toBe(artifact(pack, "upload-artifact"));
+	});
+
+	it("checks the file, then publishes that file, and builds nothing", () => {
+		const runs = publish.filter((step) => step.run !== undefined);
+		expect(runs.map((step) => step.name)).toEqual([
+			"Check the tarball against the record of the pack",
+			"Assert the publish toolchain is the pinned npm",
+			"Publish to npm",
+		]);
+		const [verify, , last] = runs;
+		expect(verify.run).toBe(
+			'node scripts/release-tarball.mjs verify "$RUNNER_TEMP/package" "$VERSION"',
+		);
+		expect(verify.env).toEqual({
+			VERSION: "${{ needs.prepare.outputs.version }}",
+		});
+		expect(last.run?.trim().split("\n").at(-1)).toBe(
+			'npx -y "npm@${npm_pin}" publish "$RUNNER_TEMP/package/pi-lens.tgz"',
+		);
+		for (const step of publish) {
+			expect(step.if).toBeUndefined();
+			expect(step["continue-on-error"]).toBeUndefined();
+		}
+	});
 });

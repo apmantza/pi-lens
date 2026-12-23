@@ -26,8 +26,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { workflowDocument } from "../../scripts/dispatch-safety.mjs";
 import { TLA_TOOLS } from "../../scripts/check-tla-models.mjs";
+import { workflowDocument } from "../../scripts/dispatch-safety.mjs";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -204,10 +204,10 @@ export function fetchSites(
 	const doc = workflowDocument(source) as Document;
 	const sites: Array<{ key: string; why: string }> = [];
 	const addEnv = (scope: string, env: Record<string, unknown> | undefined) => {
+		// Unlike a run block, an env value is not shell: a `$` or `${{ }}`
+		// is data until a run block uses it, so only a literal or an
+		// expression carrying `://` is a hit here.
 		for (const [name, value] of Object.entries(env ?? {}))
-			// Unlike a run block, an env value is not shell: a `$` or `${{ }}`
-			// is data until a run block uses it, so only a literal or an
-			// expression carrying `://` is a hit here.
 			if (typeof value === "string" && URL_LITERAL.test(value))
 				sites.push({
 					key: `${file}::${scope}::env.${name}`,
@@ -1155,7 +1155,11 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 		// and unretried. `npm install --global bun@latest` keeps `latest` and
 		// takes the platform binary from the registry, where the workflow's
 		// npm_config_fetch_retries applies and a 404 is not retried.
-		const jobs = ["install-smoke.yml", "strict-install.yml"].flatMap((file) => {
+		const jobs = [
+			"install-smoke.yml",
+			"strict-install.yml",
+			"install-matrix.yml",
+		].flatMap((file) => {
 			const doc = workflowDocument(
 				readFileSync(join(WORKFLOWS, file), "utf8"),
 			) as Document;
@@ -1193,7 +1197,7 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 		}
 		expect(installs).toContain("host-latest-smoke");
 		assertNonEmptyScan(
-			"bun install steps in install-smoke.yml and strict-install.yml",
+			"bun install steps in the install workflows",
 			installs.length,
 			4,
 		);

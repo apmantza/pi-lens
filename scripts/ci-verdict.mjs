@@ -75,7 +75,7 @@
  * `run()` itself, and a FAILED verdict now names the failed step, the failing
  * test lines and a remedy hint -- see `readFailureDetails` and `watchOpenPrs`.
  *
- * #6483: `Install test (macos-latest)` (`CAPACITY_LEGS`) does not hold the
+ * #6483: a macOS install leg (`CAPACITY_LEGS`) does not hold the
  * verdict while queued or after GitHub cancelled it unacquired. Exit is then
  * whatever the other rows give, with one `Untested on macOS: <name>
  * (queued|no-runner)` line. Running, failed on a runner, a red in any run or
@@ -233,6 +233,7 @@ import {
 	BRANCH_PROTECTION_CONTEXTS as REQUIRED_CHECKS,
 	CAPACITY_LEGS,
 	INSTALL_MATRIX_SIBLINGS,
+	INSTALL_TEST_MACOS,
 	isAdvisoryCheck,
 	isBlockingConclusion,
 	isGatingCheckName,
@@ -1177,13 +1178,14 @@ export function readNoRunnerCancel(
 // recorded forms only; anything else, and any failed read, holds as before.
 // ---------------------------------------------------------------------------
 
-// The recorded form of a job waiting for a runner (run 51056068194).
+// The two recorded forms of a job waiting for a runner: 0 and "" (run
+// 51056068194), null and null (run 51161783635). A mixed pair is neither.
 function waitingForRunner(job) {
 	return (
 		job.status === "queued" &&
 		job.conclusion === null &&
-		job.runner_id === 0 &&
-		job.runner_name === "" &&
+		((job.runner_id === 0 && job.runner_name === "") ||
+			(job.runner_id === null && job.runner_name === null)) &&
 		Array.isArray(job.steps) &&
 		job.steps.length === 0
 	);
@@ -1275,8 +1277,7 @@ export function formatUntestedLines(rows) {
 		present.some(
 			(row) =>
 				INSTALL_MATRIX_SIBLINGS.has(row.name) && row.conclusion !== "skipped",
-		) &&
-		[...CAPACITY_LEGS].some((name) => !present.some((r) => r.name === name));
+		) && !present.some((row) => row.name === INSTALL_TEST_MACOS);
 	return [
 		...rows
 			.filter((row) => row.untested)

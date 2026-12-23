@@ -519,6 +519,8 @@ export interface LSPClientInfo {
 	/** Session cwd, distinct from the language-server project root. */
 	sessionCwd?: string;
 	connection: MessageConnection;
+	/** The `initializationOptions` this server started with (#6495). */
+	initialization?: Record<string, unknown> | undefined;
 	/** Check if the connection is still alive */
 	isAlive: () => boolean;
 	/** True if the server process has exited or been killed */
@@ -9104,6 +9106,7 @@ export async function createLSPClient(options: {
 		serverId,
 		root,
 		connection,
+		initialization,
 		isAlive: () => isClientAlive(state),
 
 		/** True if the server process has exited or been killed. */
