@@ -171,6 +171,7 @@ import {
 	isAuxBacklogPublished,
 	isForeignDrainedPair,
 	isPendingAuxiliaryPastRearmTtl,
+	owesAnswer,
 	pendingAuxiliaryCoverageSize,
 	canKeepDrainedPair,
 	canRearmPendingAuxiliary,
@@ -6694,7 +6695,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						if (
 							(settled === "ceiling" ||
 								(isPrimaryPair && settled === "expired")) &&
-							pair.toldKeys === undefined &&
+							owesAnswer(pair) &&
 							(isPrimaryPair || cachedEntry.publishedAt === undefined)
 						)
 							lateAuxCoverageGapPairs.push({
@@ -6727,6 +6728,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
 						}
 						lateAuxCleanConfirmed += 1;
+						// #6094: an answer to a later send may still come. The file
+						// reads clean until then, so its absence is no gap.
+						if (isPrimaryPair && !lateVerdict.settled)
+							countLateAuxSettlement(
+								settleLateAux({ ...pair, silentClean: true }),
+							);
 						continue;
 					}
 					lateAuxAuxSuppressed += lateVerdict.auxSuppressed;

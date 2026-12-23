@@ -29,9 +29,12 @@
  *     stats against. Past the TTL, or when the client is gone, the entry is
  *     dropped silently (best-effort by design).
  *
- * Bounds: at most MAX_PENDING_ENTRIES (file, server) pairs, insertion-order
- * eviction of the OLDEST pair when the cap is exceeded (shape 9 discipline —
+ * Bounds: at most MAX_PENDING_ENTRIES (file, server) pairs (shape 9 discipline —
  * the axis that grows is the pair count, so that is the axis that is capped).
+ * The cap is shared by auxiliaries and by every primary that missed a wait
+ * (#6094 slice 3). Past it the oldest silent-clean pair leaves first, because
+ * its file already reads clean; then the oldest pair. An evicted primary that
+ * still owed an answer is counted as `late-primary-pair-evicted`.
  * Keys fold through `normalizeEphemeralMapKey`: this is a hot single-process
  * index whose keys are produced by this same process's touch path, so the
  * cheap ephemeral normalizer is the lifetime-appropriate choice per the
@@ -54,6 +57,7 @@
  */
 
 import { BoundedFifoMap } from "../bounded-cache.js";
+import { incrementDegradationCount } from "../degradation-ledger.js";
 import { nonNegativeIntEnv } from "../env-utils.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
 
@@ -106,6 +110,13 @@ export interface PendingAuxCoverageEntry {
 	/** #6094: absent reads as `"auxiliary"` (every pre-#6094 mark). */
 	readonly role?: PendingLateRole;
 	/**
+	 * #6094 slice 3: the touch read this primary's silence as clean
+	 * (`judgeSilence`), so no answer may ever come. A later publication is
+	 * delivered like any other; settle does not wait for it, and its absence
+	 * is no gap.
+	 */
+	readonly silentClean?: boolean;
+	/**
 	 * #6094 CR, #6427 C3.1: the producing session (pi session id, the form
 	 * turn-end snapshots filter by). A primary or auxiliary pair is delivered
 	 * and recorded for this session, never for whichever session's turn end
@@ -152,11 +163,11 @@ export interface PendingAuxCoverageEntry {
 	 */
 	readonly deliveredAnswerAtMs?: number;
 	/**
-	 * #6471: `cascadeErrorKey` of every finding this pair has told the agent.
+	 * #6471: `lateFindingKey` of every finding this pair has told the agent.
 	 * The watermark says which finished answer was told, this says what was told:
 	 * a check publishes in parts, so a later read tells only the rest. A pair
 	 * that has it is never a missing answer. A producer re-mark (new content)
-	 * starts empty.
+	 * starts with the findings its touch returned inline, if any (#6094).
 	 */
 	readonly toldKeys?: ReadonlySet<string>;
 }
@@ -332,7 +343,32 @@ let capEvictedCount = 0;
  */
 function storeEntry(key: string, entry: PendingAuxCoverageEntry): void {
 	pending.delete(key);
-	capEvictedCount += pending.set(key, Object.freeze(entry)).length;
+	if (pending.size >= MAX_PENDING_AUX_ENTRIES) evictOnePair();
+	pending.set(key, Object.freeze(entry));
+}
+
+/**
+ * Is a missing answer from this pair a gap? Not once it told a finding, and
+ * not when its silence already read as clean (#6094).
+ */
+export function owesAnswer(pair: PendingAuxCoverageEntry): boolean {
+	return pair.toldKeys === undefined && !pair.silentClean;
+}
+
+/** The one eviction at the cap; see the file's "Bounds". */
+function evictOnePair(): void {
+	const pairs = [...pending.values()];
+	const pair = pairs.find((candidate) => candidate.silentClean) ?? pairs[0];
+	if (!pair) return;
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	pending.delete(key);
+	capEvictedCount += 1;
+	if (pair.role !== "primary" || !owesAnswer(pair)) return;
+	incrementDegradationCount({
+		kind: "late-primary-pair-evicted",
+		subject: `late-primary:${pair.serverId}`,
+		reason: "the pair cap evicted a primary that still owed an answer",
+	});
 }
 
 /**
@@ -373,6 +409,8 @@ export function markPendingAuxiliaryCoverage(
 	backlog?: AuxPublicationBacklog,
 	role?: PendingLateRole,
 	sessionId?: string,
+	silentClean?: boolean,
+	told?: DeliveredLateAnswer,
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId, sessionId);
@@ -387,18 +425,22 @@ export function markPendingAuxiliaryCoverage(
 			storeEntry(
 				key,
 				rearmedAtMs === undefined
-					? {
-							filePath,
-							serverId,
-							markedAtMs,
-							...((role ?? existing.role)
-								? { role: role ?? existing.role }
-								: {}),
-							...((sessionId ?? existing.sessionId)
-								? { sessionId: sessionId ?? existing.sessionId }
-								: {}),
-							...(backlog && { backlog }),
-						}
+					? withDelivered(
+							{
+								filePath,
+								serverId,
+								markedAtMs,
+								...((role ?? existing.role)
+									? { role: role ?? existing.role }
+									: {}),
+								...((sessionId ?? existing.sessionId)
+									? { sessionId: sessionId ?? existing.sessionId }
+									: {}),
+								...(backlog && { backlog }),
+								...(silentClean && { silentClean }),
+							},
+							told,
+						)
 					: {
 							filePath,
 							serverId,
@@ -407,6 +449,7 @@ export function markPendingAuxiliaryCoverage(
 							markedAtMs: existing.markedAtMs,
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
+							...(existing.silentClean && { silentClean: true }),
 							...(existing.backlog && { backlog: existing.backlog }),
 						},
 			);
@@ -415,14 +458,18 @@ export function markPendingAuxiliaryCoverage(
 		storeEntry(
 			key,
 			rearmedAtMs === undefined
-				? {
-						filePath,
-						serverId,
-						markedAtMs,
-						...(role ? { role } : {}),
-						...(sessionId ? { sessionId } : {}),
-						...(backlog && { backlog }),
-					}
+				? withDelivered(
+						{
+							filePath,
+							serverId,
+							markedAtMs,
+							...(role ? { role } : {}),
+							...(sessionId ? { sessionId } : {}),
+							...(backlog && { backlog }),
+							...(silentClean && { silentClean }),
+						},
+						told,
+					)
 				: {
 						filePath,
 						serverId,
@@ -493,7 +540,7 @@ export function markUnpublishedScan(
 		serverId,
 		markedAtMs,
 		...(sessionId && { sessionId }),
-		toldKeys: new Set(),
+		silentClean: true,
 	});
 }
 
@@ -511,6 +558,8 @@ export function markPendingLatePrimaryCoverage(
 	markedAtMs: number = Date.now(),
 	backlog?: AuxPublicationBacklog,
 	sessionId?: string,
+	silentClean?: boolean,
+	told?: DeliveredLateAnswer,
 ): void {
 	markPendingAuxiliaryCoverage(
 		filePath,
@@ -521,6 +570,8 @@ export function markPendingLatePrimaryCoverage(
 		backlog,
 		"primary",
 		sessionId,
+		silentClean,
+		told,
 	);
 }
 

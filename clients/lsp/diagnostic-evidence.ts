@@ -713,6 +713,16 @@ export function publicationCountsForPath(
 	};
 }
 
+/** #6094: has any file ever received a publication or a pull answer? The
+ * version counts every stored answer and no resync or close resets it; the
+ * ledgers add the receipts that stored nothing. */
+export function hasAnyAnswer(state: LSPClientState): boolean {
+	return (
+		dataOf(state).diagnosticsVersion > 0 ||
+		[...dataOf(state).sendLedgers.values()].some((ledger) => ledger.credited)
+	);
+}
+
 /** #6041: what a touch reads from {@link answerBacklogForPath}. */
 export interface AnswerBacklog {
 	/** Sends still owed an answer (`sent - answered`). */
