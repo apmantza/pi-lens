@@ -2806,6 +2806,7 @@ function parseArgs(argv) {
 	let lsp = false;
 	let lspBudgets = false;
 	let lspGate = false;
+	let opengrepEdits = false;
 	let lspCascade = false;
 	let timesOut = null;
 	let lensFull = false;
@@ -2827,6 +2828,7 @@ function parseArgs(argv) {
 		else if (arg === "--lsp") lsp = true;
 		else if (arg === "--lsp-budgets") lspBudgets = true;
 		else if (arg === "--lsp-gate") lspGate = true;
+		else if (arg === "--opengrep-edits") opengrepEdits = true;
 		else if (arg === "--lsp-cascade") lspCascade = true;
 		else if (arg.startsWith("--times-out="))
 			timesOut = arg.slice("--times-out=".length);
@@ -2855,6 +2857,7 @@ function parseArgs(argv) {
 		lsp,
 		lspBudgets,
 		lspGate,
+		opengrepEdits,
 		lspCascade,
 		timesOut,
 		lensFull,
@@ -4424,6 +4427,93 @@ function formatGridCensus(fixtures, rows) {
 	}
 	const reached = rows.filter((row) => row.state !== "skip").length;
 	return `LSP phase grid: ${fixtures.length} rows, cells run ${cells.run} / known-red ${cells.knownRed} / exempt ${cells.exempt}; phases reached ${reached} of ${declared}`;
+}
+
+/**
+ * #6506: opengrep keeps the text it first read for a path, so a rule whose
+ * message quotes `$X` answered later edits from old bytes, and a file it skips
+ * read as clean. Drives the real `lsp_diagnostics` handler: an open, two edits
+ * and a fix, exact messages each time, then an ignored file. Returns the
+ * number of failed cells.
+ */
+export async function runOpengrepEditWitness({ install, deps } = {}) {
+	const load = async (...parts) =>
+		import(pathToFileURL(path.join(repoRoot, "dist", ...parts)).href);
+	const { createLspDiagnosticsTool } =
+		deps ?? (await load("tools", "lsp-diagnostics.js"));
+	const { initLSPConfig } = deps ?? (await load("clients", "lsp", "config.js"));
+	const { ensureTool } =
+		deps ?? (await load("clients", "installer", "index.js"));
+	await adoptFixtureProjectTrust({
+		repoRoot,
+		adopt: deps?.adoptProjectTrustFromContext,
+	});
+	await ensureTool("opengrep", { allowInstall: install });
+	const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-og-edits-"));
+	const write = (name, text) => {
+		const file = path.join(workspace, name);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, text);
+		return file;
+	};
+	fs.mkdirSync(path.join(workspace, ".git"));
+	write(
+		".opengrep.yml",
+		"rules:\n  - id: eval-argument\n    languages: [javascript]\n    severity: ERROR\n    message: eval of $X\n    pattern: eval($X)\n",
+	);
+	write(".semgrepignore", "vendor/\n");
+	await initLSPConfig(workspace);
+	const ask = async (file) => {
+		const result = await createLspDiagnosticsTool().execute(
+			"smoke-opengrep-edits",
+			{ path: file, waitMs: LSP_DIAGNOSTICS_WAIT_MS, serverScope: "all" },
+			undefined,
+			null,
+			{ cwd: workspace },
+		);
+		const text = String(result?.content?.[0]?.text ?? "");
+		return {
+			messages: [...new Set(text.match(/eval of \w+/g) ?? [])].sort(),
+			// The notice opengrep earns when it gave no answer for this text.
+			incomplete: text.includes("Auxiliary coverage INCOMPLETE — opengrep"),
+		};
+	};
+	const steps = [
+		["open", "eval(argZero);\n", ["eval of argZero"]],
+		[
+			"edit 1",
+			"eval(argZero);\neval(argOne);\n",
+			["eval of argOne", "eval of argZero"],
+		],
+		["edit 2", "eval(argTwo);\n", ["eval of argTwo"]],
+		["fix", "const x = 1;\n", []],
+	];
+	let failed = 0;
+	const report = (label, ok, got) => {
+		if (!ok) failed += 1;
+		const verdict = ok ? "pass" : "fail";
+		console.log(
+			verdict + " opengrep edits (" + label + "): " + JSON.stringify(got),
+		);
+	};
+	try {
+		for (const [label, text, expected] of steps) {
+			const got = await ask(write("a.js", text));
+			report(
+				label,
+				!got.incomplete && got.messages.join() === expected.join(),
+				got,
+			);
+		}
+		const skipped = await ask(write("vendor/b.js", "eval(argIgnored);\n"));
+		report("ignored file", skipped.incomplete, skipped);
+	} finally {
+		await (deps ?? (await load("clients", "lsp", "index.js")))
+			.getLSPService()
+			.shutdown();
+		fs.rmSync(workspace, { recursive: true, force: true });
+	}
+	return failed;
 }
 
 export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
@@ -8011,6 +8101,7 @@ async function main() {
 		lsp,
 		lspBudgets,
 		lspGate,
+		opengrepEdits,
 		lspCascade,
 		timesOut,
 		lensFull,
@@ -8054,6 +8145,10 @@ async function main() {
 
 	if (lspBudgets) {
 		return (await runLspBudgets({ langs, install, verbose })) > 0 ? 1 : 0;
+	}
+
+	if (opengrepEdits) {
+		return (await runOpengrepEditWitness({ install })) > 0 ? 1 : 0;
 	}
 
 	if (lspGate) {

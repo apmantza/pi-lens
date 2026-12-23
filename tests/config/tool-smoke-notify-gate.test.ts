@@ -671,6 +671,7 @@ describe("the clean-gate step keeps the live grid-issue check's exit status (#59
 			"status=0",
 			'node scripts/smoke-tools.mjs --grid-issues=check 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-gate.log" || status=1',
 			'node scripts/smoke-tools.mjs --lsp-gate --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-gate.log" || status=1',
+			'node scripts/smoke-tools.mjs --opengrep-edits --install 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-gate.log" || status=1',
 			'exit "$status"',
 		]);
 	});
