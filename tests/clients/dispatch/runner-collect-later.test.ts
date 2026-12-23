@@ -332,23 +332,20 @@ describe("observed runner collect-later tier (#2116)", () => {
 					await settlePendingRunnerFindingsForTests();
 					const late = await drainPendingRunnerFindings(0);
 					expect(
-						late.map((entry) => [
-							entry.writeIndex,
-							entry.result?.status,
-							entry.result?.failureKind,
-						]),
-					).toEqual(
-						mode === "preset"
-							? [
-									[1, "failed", "timeout"],
-									[2, "succeeded", undefined],
-									[3, "succeeded", undefined],
-								]
-							: [
-									[2, "succeeded", undefined],
-									[3, "succeeded", undefined],
-								],
-					);
+						late
+							.map((entry) => [
+								entry.writeIndex,
+								entry.result?.status,
+								entry.result?.failureKind,
+							])
+							.sort((a, b) => Number(a[0]) - Number(b[0])),
+						// #6520: the run that outlived its budget keeps its answer, inline
+						// or collect-later.
+					).toEqual([
+						[1, "succeeded", undefined],
+						[2, "succeeded", undefined],
+						[3, "succeeded", undefined],
+					]);
 					await flushLatencyLog();
 					const rows = readNdjsonRows<{
 						runnerId?: string;
@@ -359,8 +356,7 @@ describe("observed runner collect-later tier (#2116)", () => {
 					expect(rows.rows).toContainEqual(
 						expect.objectContaining({
 							runnerId: "budget-flight-runner",
-							status: "failed",
-							metadata: expect.objectContaining({ failureKind: "timeout" }),
+							status: "succeeded",
 						}),
 					);
 				} finally {

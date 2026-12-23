@@ -20,6 +20,11 @@
  *   failure budget per lane per session (invariant 1) and a timeout/skipped
  *   result is never re-reported as clean (invariant 4).
  *
+ * One exception (#6520): a runner whose child timed out gets one background
+ * retry per session, reserved here (`reserveSpawnTimeoutRetry`). Only that
+ * reservation's lint run passes the dispatcher's cooldown check; the
+ * availability probe and autofix keep reading the cooldown.
+ *
  * Durability contract: SESSION. A hot loop of edits must not retry (a wedged
  * `.cmd` shim does not heal between edits), but a new session may — the
  * executable or its environment may have changed. Reset is registered in the
@@ -50,13 +55,18 @@ interface SpawnTimeoutRecord {
  */
 interface SpawnTimeoutGlobalState {
 	timedOutByCommand: Map<string, SpawnTimeoutRecord>;
+	/** #6520: one entry per (session, runner), kept once spent. */
+	retries: Map<string, SpawnTimeoutRetry<unknown>>;
 }
-function cooldowns(): Map<string, SpawnTimeoutRecord> {
+function state(): SpawnTimeoutGlobalState {
 	return getProcessSingleton<SpawnTimeoutGlobalState>(
 		"spawn-timeout-cooldown",
-		1,
-		() => ({ timedOutByCommand: new Map() }),
-	).timedOutByCommand;
+		2,
+		() => ({ timedOutByCommand: new Map(), retries: new Map() }),
+	);
+}
+function cooldowns(): Map<string, SpawnTimeoutRecord> {
+	return state().timedOutByCommand;
 }
 
 /** Wrapper kind for the telemetry record: how the command will be launched. */
@@ -159,6 +169,66 @@ export function isInSpawnTimeoutCooldown(command: string): boolean {
 	return cooldowns().has(cooldownKey(command));
 }
 
+/** A runner's one background retry; `target` is what it will run on. */
+export interface SpawnTimeoutRetry<T> {
+	readonly sessionId: string;
+	readonly runnerId: string;
+	target: T;
+	/** True until the retry settles; a spent entry stays and blocks another. */
+	pending: boolean;
+}
+
+function retryKey(sessionId: string, runnerId: string): string {
+	return `${sessionId}\0${runnerId}`;
+}
+
+/** A retry is current until a session reset drops it. */
+function isCurrentRetry(retry: SpawnTimeoutRetry<unknown>): boolean {
+	return (
+		state().retries.get(retryKey(retry.sessionId, retry.runnerId)) === retry
+	);
+}
+
+/** Reserve the one retry; `undefined` when this session already spent it. */
+export function reserveSpawnTimeoutRetry<T>(
+	sessionId: string,
+	runnerId: string,
+	target: T,
+): SpawnTimeoutRetry<T> | undefined {
+	const key = retryKey(sessionId, runnerId);
+	if (state().retries.has(key)) return undefined;
+	const retry = { sessionId, runnerId, target, pending: true };
+	state().retries.set(key, retry);
+	return retry;
+}
+
+/** A later dispatch the cooldown skipped is the retry's latest known file. */
+export function retargetSpawnTimeoutRetry<T>(
+	sessionId: string,
+	runnerId: string,
+	target: T,
+): void {
+	const retry = state().retries.get(retryKey(sessionId, runnerId));
+	if (retry?.pending) retry.target = target;
+}
+
+/** The target to retry, or `undefined` when a session reset cancelled it. */
+export function startSpawnTimeoutRetry<T>(
+	retry: SpawnTimeoutRetry<T>,
+): T | undefined {
+	return isCurrentRetry(retry) ? retry.target : undefined;
+}
+
+/** Spend the retry. Recovery clears the runner's negative verdict. */
+export function settleSpawnTimeoutRetry(
+	retry: SpawnTimeoutRetry<unknown>,
+	recovered: boolean,
+): void {
+	if (!isCurrentRetry(retry)) return;
+	retry.pending = false;
+	if (recovered) cooldowns().delete(cooldownKey(retry.runnerId));
+}
+
 /**
  * Session-start re-arm seam (registered in the session-state registry):
  * a new session may retry a command the previous session cooled down -
@@ -166,4 +236,5 @@ export function isInSpawnTimeoutCooldown(command: string): boolean {
  */
 export function resetSpawnTimeoutCooldowns(): void {
 	cooldowns().clear();
+	state().retries.clear();
 }

@@ -3367,6 +3367,7 @@ export async function safeSpawnAsync(
 	// tool, so the next edit does not hand it another one. A budget a deadline
 	// cut short, or one gone before the child started, says nothing about it.
 	if (cooldown && result.failure === "timeout" && ownBudget && timeout > 0) {
+		cooldown.onTimeout?.();
 		noteSpawnTimeout({
 			tool: cooldown.tool,
 			command,

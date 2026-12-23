@@ -111,14 +111,24 @@ describe.skipIf(process.platform === "win32")(
 
 		it("spawns the wedged tool once across three edits and records the skip once", async () => {
 			await edit(1);
-			expect(lintSpawns()).toBe(1);
 			await edit(2);
 			await edit(3);
 			// A collect-later rerun would spawn off the edit path; wait for every
 			// deferred run so a second spawn cannot land after the count.
 			await settlePendingRunnerFindingsForTests();
 
-			expect(lintSpawns()).toBe(1);
+			// #6520: the first lint spawn and its one background retry, which
+			// reaches the tool although the cooldown is armed; never a third.
+			await vi.waitFor(
+				() =>
+					expect(
+						getDegradationSummary().flatMap((group) =>
+							group.latestReasons.map((row) => row.subject),
+						),
+					).toContain("swiftlint:exhausted"),
+				{ timeout: 40_000 },
+			);
+			expect(lintSpawns()).toBe(2);
 			const skips = getDegradationSummary().filter(
 				(group) => group.kind === "runner-spawn-timeout-cooldown",
 			);

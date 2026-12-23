@@ -40,6 +40,8 @@ export interface SpawnCooldownIdentity {
 	subject: string;
 	/** Which lane paid the budget ("lint", "autofix"). */
 	phase: string;
+	/** #6520: told synchronously when this spawn's own budget expired. */
+	onTimeout?: () => void;
 }
 
 /**
