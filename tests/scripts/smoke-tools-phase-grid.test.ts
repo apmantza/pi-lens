@@ -1,3 +1,4 @@
+// flake-shape: service-double — #6475: the no-clean-answer verdict reads what the server's own process received and published; a real server cannot be told to stay silent, die or publish on demand
 // #5949: the phase grid's verdicts, through the real gate entry
 // (`runLspGate`) on the real `typescript` row (its cells and kit), the real
 // fixture copies and the real in-process record (`clients/widget-state.ts`).
