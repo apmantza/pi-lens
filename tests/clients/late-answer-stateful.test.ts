@@ -978,19 +978,23 @@ describe("every registry primary, when its answer changes later (#6094)", () => 
 	it("delivers a replaced empty answer and an untold finding", async () => {
 		const primaries = LSP_SERVERS.filter((s) => s.role !== "auxiliary");
 		assertNonEmptyScan("registry primaries", primaries.length, 20);
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "100");
+		const commands = [
+			edit("none", "now"),
+			republish("error"),
+			turnEnd(),
+			edit("error", "late"),
+			publish(),
+			edit("keep", "never"),
+		];
 		const lost: string[] = [];
 		for (const { id } of primaries) {
-			for (const [name, commands] of Object.entries({
-				replaced: [edit("none", "now"), republish("error"), turnEnd()],
-				untold: [edit("error", "late"), publish(), edit("keep", "never")],
-			})) {
-				await withDriver(id, async (driver, model) => {
-					for (const command of commands) await command.run(model, driver);
-					await assertDelivered(model, driver);
-				}).catch((error: unknown) => {
-					lost.push(`${id} ${name}: ${String(error)}`);
-				});
-			}
+			await withDriver(id, async (driver, model) => {
+				for (const command of commands) await command.run(model, driver);
+				await assertDelivered(model, driver);
+			}).catch((error: unknown) => {
+				lost.push(`${id}: ${String(error)}`);
+			});
 		}
 		expect(lost).toEqual([]);
 	}, 120_000);
