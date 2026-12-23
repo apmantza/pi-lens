@@ -42,6 +42,14 @@ vi.mock("../../clients/latency-logger.js", async (importActual) => ({
 }));
 
 import {
+	pendingAuxiliaryCoverageSize,
+	resetPendingAuxiliaryCoverage,
+} from "../../clients/lsp/pending-aux-coverage.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
@@ -145,9 +153,15 @@ function opengrepOutcomes(): Array<{
 
 describe("#4763 opengrep's empty publish before its rules load", () => {
 	const savedInstall = process.env.PI_LENS_DISABLE_LSP_INSTALL;
+	const savedHome = process.env.PI_LENS_HOME;
 
 	beforeAll(() => {
 		process.env.PI_LENS_DISABLE_LSP_INSTALL = "1";
+		// The test default sits inside this checkout, and below a git
+		// repository opengrep's unpublished scan is a missing answer (#6506).
+		process.env.PI_LENS_HOME = setupTestEnvironment("pi-lens-4763-", {
+			rootMarker: false,
+		}).tmpDir;
 		// Host-boundary stub: the command overrides are project config, which
 		// #4248 admits only in a project pi has trusted.
 		setProjectTrustState("trusted");
@@ -166,6 +180,8 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 			},
 		});
 		resetProjectTrust();
+		if (savedHome === undefined) delete process.env.PI_LENS_HOME;
+		else process.env.PI_LENS_HOME = savedHome;
 		if (savedInstall === undefined)
 			delete process.env.PI_LENS_DISABLE_LSP_INSTALL;
 		else process.env.PI_LENS_DISABLE_LSP_INSTALL = savedInstall;
@@ -225,20 +241,44 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		]);
 	});
 
-	// Recurrence (#6506): a scan that publishes nothing (an ignored file) read as
-	// clean.
-	it("does not report a scan that published nothing as having found nothing", async () => {
-		const workspace = createWorkspace("skipped", "empty,refreshed");
+	// Recurrence (#6506, #6512 F2): a file opengrep scanned and said nothing
+	// about (ignored, or targeted by no rule) read "silent, findings arrive at
+	// turn end" on every edit.
+	it("reads a scan that published nothing as not covered: no gap, no turn-end promise", async () => {
+		const workspace = createWorkspace("skipped", "refreshed");
 		const file = path.join(workspace, "skip.json");
 		fs.writeFileSync(file, '{"a": 1}\n');
+		resetDegradationLedger();
 
 		const { text, details } = await diagnose(workspace, file);
 
-		expect(text).toContain("Auxiliary coverage INCOMPLETE");
-		expect(details.unconfirmed).toBe(true);
+		expect(text).not.toContain("Auxiliary coverage INCOMPLETE");
+		expect(details.unconfirmed).not.toBe(true);
 		expect(opengrepOutcomes()).toEqual([
 			expect.objectContaining({ outcome: "not_covered", publishedCount: 0 }),
 		]);
+
+		resetPendingAuxiliaryCoverage();
+		const touched = await getLSPService().touchFile(file, '{"a": 2}\n', {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "with-auxiliary",
+			auxiliaryServerIds: ["opengrep"],
+			maxClientWaitMs: 5_000,
+			maxDiagnosticsWaitMs: 3_000,
+			source: "test-6506",
+		});
+
+		// No turn-end probe is queued either.
+		expect(pendingAuxiliaryCoverageSize()).toBe(0);
+		expect(touched?.unconfirmedServerIds).toBeUndefined();
+		expect(touched?.deferredServerIds).toBeUndefined();
+		expect(touched?.confirmation).toBe("confirmed");
+		expect(
+			getDegradationSummary().find(
+				(entry) => entry.kind === "lsp-scanner-coverage-gap",
+			),
+		).toBeUndefined();
 	});
 
 	it("delivers the finding on an edit after the rules loaded (a new private copy)", async () => {

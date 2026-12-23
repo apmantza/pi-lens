@@ -506,6 +506,21 @@ describe("opengrep private root ordering (#6506)", () => {
 		expect(h.answers().at(-1)).toEqual(["publish", "a.ts", 0, "from new"]);
 	});
 
+	// Recurrence: #6512 F3, a second "not covered" after close marked the
+	// reopened document.
+	it("says nothing more when a closed document's scan ends unpublished", async () => {
+		const h = harness();
+		await h.start();
+		await h.send("textDocument/didOpen", "a.ts", 0, "old");
+		await h.scanStarted(1);
+		await h.send("textDocument/didClose", "a.ts", 0, "");
+		vi.useFakeTimers();
+		h.progress("t1", "begin");
+		h.progress("t1", "end");
+		await vi.advanceTimersByTimeAsync(SETTLE_MS);
+		expect(h.answers()).toEqual([["not-covered", "a.ts", 0]]);
+	});
+
 	// Recurrence: #6512 CR-PREP, a hung copy stalled every later scan.
 	it("counts the copy against the scan deadline", async () => {
 		const h = harness();

@@ -291,7 +291,6 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 		if (base) current.dir = path.join(base, String(++scans));
 		for (const entry of batch) {
 			if (dead) break;
-			if (entry.closed) continue;
 			try {
 				if (!base || !folders)
 					throw new Error(

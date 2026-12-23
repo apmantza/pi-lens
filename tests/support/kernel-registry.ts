@@ -989,12 +989,12 @@ const PROJECT_ROOT: Kernel = {
 			reason: CONFIG_LOOKUP,
 		},
 		"clients/lsp/opengrep-private-root.ts#marker-list": {
-			sites: ["STARTUP_SCAN_WAIT_MS:eb8a1d45", "createSessionDir:b70c9e82"],
+			sites: ["STARTUP_SCAN_WAIT_MS:eb8a1d45", "opengrepPrivateRoot:1198ee6e"],
 			reason:
 				"the ignore files copied beside a private copy, and the .git probe of the private-copy folder (#6506); neither picks a project root",
 		},
 		"clients/lsp/opengrep-private-root.ts#root-climb": {
-			sites: ["bc578df8", "createSessionDir:b70c9e82"],
+			sites: ["bc578df8", "opengrepPrivateRoot:1198ee6e"],
 			reason:
 				"asks only whether the private-copy folder is inside a git repository (#6506), not where a project starts",
 		},
