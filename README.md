@@ -478,6 +478,13 @@ Thanks goes to these wonderful people:
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/carlosvillu"><img src="https://avatars.githubusercontent.com/u/179462?v=4" width="100px;" alt=""/><br /><sub><b>Carlos Villuendas Zambrana</b></sub></a><br /><a href="#code-carlosvillu" title="Code">💻</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/RealBhupesh"><img src="https://avatars.githubusercontent.com/u/76155786?v=4" width="100px;" alt=""/><br /><sub><b>Bhupesh Cholake</b></sub></a><br /><a href="#code-RealBhupesh" title="Code">💻</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/Frankstar"><img src="https://avatars.githubusercontent.com/u/176627?v=4" width="100px;" alt=""/><br /><sub><b>Franz H.</b></sub></a><br /><a href="#bug-Frankstar" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/AmmarJamil23"><img src="https://avatars.githubusercontent.com/u/218534258?v=4" width="100px;" alt=""/><br /><sub><b>Ammar Jamil</b></sub></a><br /><a href="#code-AmmarJamil23" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://sqlmaster.mooo.com/"><img src="https://avatars.githubusercontent.com/u/6665313?v=4" width="100px;" alt=""/><br /><sub><b>@sqlmaster</b></sub></a><br /><a href="#code-psqlmaster" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://williycole.github.io/cb-site/"><img src="https://avatars.githubusercontent.com/u/64283810?v=4" width="100px;" alt=""/><br /><sub><b>Cole Boren </b></sub></a><br /><a href="#bug-williycole" title="Bug reports">🐛</a></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/adamhl8"><img src="https://avatars.githubusercontent.com/u/1844269?v=4" width="100px;" alt=""/><br /><sub><b>Adam Langbert</b></sub></a><br /><a href="#bug-adamhl8" title="Bug reports">🐛</a> <a href="#ideas-adamhl8" title="Ideas & Planning">🤔</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/cai7199"><img src="https://avatars.githubusercontent.com/u/225668426?v=4" width="100px;" alt=""/><br /><sub><b>cai7199</b></sub></a><br /><a href="#ideas-cai7199" title="Ideas & Planning">🤔</a></td>
     </tr>
   </tbody>
 </table>

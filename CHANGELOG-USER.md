@@ -1,5 +1,11 @@
 # User changelog
 
+## [4.8.0] - 2026-12-23
+
+3 features, 26 fixes, 11 other changes.
+
+Full notes: https://github.com/apmantza/pi-lens/releases/tag/v4.8.0
+
 ## [4.7.0] - 2026-12-19
 
 44 fixes, 3 other changes.
@@ -23,9 +29,3 @@ Full notes: https://github.com/apmantza/pi-lens/releases/tag/v4.6.1
 3 features, 22 fixes, 3 other changes.
 
 Full notes: https://github.com/apmantza/pi-lens/releases/tag/v4.6.0
-
-## [4.5.3] - 2026-11-27
-
-2 features, 13 fixes, 2 other changes.
-
-Full notes: https://github.com/apmantza/pi-lens/releases/tag/v4.5.3
