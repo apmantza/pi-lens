@@ -676,7 +676,8 @@ export interface StoredAuxiliaryAnswer {
 	/** {@link AnswerBacklog.currentAnswer}. */
 	currentAnswer: boolean;
 	owedSends: number | undefined;
-	/** The mtime of a rule file the server reads only at start, if it has one. */
+	/** The change time of a rule file the server reads only at start, if it has
+	 *  one. */
 	rulesModifiedAt: number | undefined;
 	serverStartedAt: number | undefined;
 }

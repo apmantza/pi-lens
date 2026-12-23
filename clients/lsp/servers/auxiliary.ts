@@ -74,6 +74,19 @@ const OPENGREP_EXTENSIONS: readonly string[] = Array.from(
 	),
 );
 
+/** When a rule file last changed. The change time, not the modification time:
+ * `cp -p` or an archive replaces a file and keeps its older date. */
+function ruleFileChangedAt(file: string): number {
+	try {
+		return statSync(file).ctimeMs;
+	} catch {
+		// none: the failure is the answer. A file that cannot be stat'd reads as
+		// changed, so the stored answer stays unconfirmed and the outcome row
+		// records that.
+		return Number.POSITIVE_INFINITY;
+	}
+}
+
 function opengrepInitialization(root: string) {
 	// As an always-on LSP server, enablement is structural (the server is
 	// registered); resolveOpengrepConfig here only chooses WHICH rules — a local
@@ -99,7 +112,7 @@ export const OpengrepServer: LSPServerInfo = launchedServer({
 	idleEviction: "transparent",
 	// #6495: `scan.configuration` is read once per server start. `Infinity`
 	// (never covered) unless the server started with what resolves now and
-	// every rule file it names is still there. A registry name has no file.
+	// every rule file it names can still be stat'd. A registry name has no file.
 	rulesModifiedAt(root, initialization) {
 		const loaded = (initialization?.scan as { configuration?: unknown })
 			?.configuration;
@@ -107,13 +120,7 @@ export const OpengrepServer: LSPServerInfo = launchedServer({
 		if (!isDeepStrictEqual(loaded, now)) return Number.POSITIVE_INFINITY;
 		const files = now.filter((entry) => !isRegistryOrAutoConfig(entry));
 		// No file at all (a registry name) is older than any start.
-		return Math.max(
-			...files.map(
-				(file) =>
-					statSync(file, { throwIfNoEntry: false })?.mtimeMs ??
-					Number.POSITIVE_INFINITY,
-			),
-		);
+		return Math.max(...files.map(ruleFileChangedAt));
 	},
 	role: "auxiliary",
 	// #6230: a version-less publish binds to its send only by the bytes sent

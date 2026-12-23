@@ -27,8 +27,22 @@ import {
 	StreamMessageWriter,
 } from "vscode-jsonrpc/node";
 
-vi.hoisted(() => {
+const race = vi.hoisted(() => {
 	process.env.PI_LENS_LSP_TOUCH_DEBOUNCE_MS = "60000";
+	return { beforeStat: undefined as ((file: unknown) => void) | undefined };
+});
+
+// The host filesystem, unchanged, with one seam: a test changes a file between
+// the rule resolution that finds it and the stat that dates it.
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>();
+	return {
+		...actual,
+		statSync: ((file, options) => {
+			race.beforeStat?.(file);
+			return actual.statSync(file, options);
+		}) as typeof actual.statSync,
+	};
 });
 
 import { createLSPClient } from "../../../clients/lsp/client.js";
@@ -67,6 +81,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	race.beforeStat = undefined;
 	vi.unstubAllEnvs();
 	delete process.env.PI_LENS_LATE_AUX_REARM_TTL_MS;
 	await service.shutdown().catch(() => {});
@@ -200,6 +215,19 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 	};
 }
 
+/** Runs `change` until the file's change time is past the server start: the
+ *  kernel stamps files with a clock a few milliseconds coarse. */
+function changeAfterStart(
+	scanner: Awaited<ReturnType<typeof arm>>,
+	file: string,
+	change: () => void,
+) {
+	const startedAt = scanner.client.getSentContent?.(scanner.file)
+		?.clientStartedAtMs as number;
+	do change();
+	while (fs.statSync(file).ctimeMs <= startedAt);
+}
+
 describe("#6495 a repeated touch of the same text", () => {
 	// Recurrence #6495: the second touch waited its budget and reported the
 	// stored clean answer as partial.
@@ -309,12 +337,57 @@ describe("#6495 a repeated touch of the same text", () => {
 		await scanner.publish([]);
 		expect((await scanner.touch(V1)).confirmation).toBe("confirmed");
 
-		const future = new Date(Date.now() + 60_000);
-		fs.utimesSync(rules, future, future);
+		changeAfterStart(scanner, rules, () =>
+			fs.writeFileSync(rules, "rules: [] # edited\n"),
+		);
 		scanner.wait.mockClear();
 		expect((await scanner.touch(V1)).confirmation).toBe("partial");
 		expect(scanner.wait).toHaveBeenCalledTimes(1);
 	});
+
+	// Recurrence #6495 r3: `cp -p` or an archive replaced the rules with a file
+	// that keeps an older modification time, and the repeat confirmed.
+	it("keeps a rule file replaced by an older one partial", async () => {
+		const rules = path.join(env.tmpDir, ".opengrep.yml");
+		fs.writeFileSync(rules, "rules: []\n");
+		const scanner = await arm();
+		await scanner.touch(V1);
+		await scanner.publish([]);
+		expect((await scanner.touch(V1)).confirmation).toBe("confirmed");
+
+		changeAfterStart(scanner, rules, () => {
+			const next = path.join(env.tmpDir, "replacement.yml");
+			fs.writeFileSync(next, "rules: [] # replaced\n");
+			fs.utimesSync(next, new Date(1_000), new Date(1_000));
+			fs.renameSync(next, rules);
+		});
+		expect((await scanner.touch(V1)).confirmation).toBe("partial");
+	});
+
+	// Recurrence #6495 r3: a rule file that cannot be stat'd made the touch
+	// reject. Resolution skips a path that already fails, so the loop appears
+	// after it. POSIX only: Windows needs a privilege to create a symlink.
+	it.skipIf(process.platform === "win32")(
+		"resolves partial when the rule file turns into a symlink loop",
+		async () => {
+			const rules = path.join(env.tmpDir, ".opengrep.yml");
+			fs.writeFileSync(rules, "rules: []\n");
+			const scanner = await arm();
+			await scanner.touch(V1);
+			await scanner.publish([]);
+			let looped = false;
+			race.beforeStat = (file) => {
+				if (file !== rules) return;
+				race.beforeStat = undefined;
+				fs.rmSync(rules);
+				fs.symlinkSync(rules, rules);
+				looped = true;
+			};
+
+			expect((await scanner.touch(V1)).confirmation).toBe("partial");
+			expect(looped).toBe(true);
+		},
+	);
 
 	// Recurrence: ast-grep and typos name a version, so the second touch was
 	// already confirmed but still waited out its budget.
