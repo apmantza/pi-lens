@@ -131,6 +131,7 @@ import {
 	WatchedFilesQueue,
 	watchedChangesFor,
 	type WatchMatcher,
+	serverCouldAlreadySee,
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
@@ -6298,7 +6299,10 @@ function enqueueWatchedChange(
 	type: number,
 	onDisk = true,
 	birthMs?: number,
-	/** #5961: queued beside this client's own didOpen of the document. */
+	/**
+	 * #5961: queued beside this client's own didOpen of a document the server
+	 * could already see on disk (`serverCouldAlreadySee`).
+	 */
 	own = false,
 ): void {
 	if (type === FILE_CREATED && onDisk) {
@@ -7005,14 +7009,15 @@ async function handleNotifyOpenOnce(
 		// re-analyze the project once per burst rather than once per file. didOpen
 		// (below) still carries this file's content immediately, so the open
 		// document is analyzed without waiting on the batched watcher notify.
+		const birthMs = info ? pathBirthtimeMs(info, normalizedPath) : undefined;
 		enqueueWatchedChange(
 			state,
 			normalizedPath,
 			uri,
 			watchedType,
 			onDisk,
-			info ? pathBirthtimeMs(info, normalizedPath) : undefined,
-			true,
+			birthMs,
+			serverCouldAlreadySee(watchedType, birthMs, state.startedAtMs),
 		);
 		// #5131 round 2: only a config-declared or `echoesOwnNotice` server's
 		// notice can be its echo.

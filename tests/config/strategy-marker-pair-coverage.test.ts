@@ -75,6 +75,11 @@ const PAIR_TESTS: Record<string, PairTest> = {
 		title:
 			"a fence-dropped $shape on the indexing server leaves the hold spent=$spent",
 	},
+	"docker-official:publishesOnClose+reopenOnResync": {
+		file: "tests/clients/lsp/docker-official-reopen-5961.test.ts",
+		title:
+			"keeps the finding when the close-time empty precedes the reopen's answer",
+	},
 	"opengrep:emptyUntilRulesRefreshed+reopenOnResync": {
 		file: "tests/clients/lsp/opengrep-pre-rules-publish-4763.test.ts",
 		title:
