@@ -10,6 +10,9 @@ export interface CascadeNeighborResult {
 	reason: "imports" | "calls" | "references" | "fallback";
 	diagnostics: Diagnostic[];
 	lspTouched: boolean;
+	/** #6500: when this neighbour's bytes were read, for an active touch. A
+	 *  cached answer carries none; `CascadeRun.checkedAt` bounds it. */
+	checkedAt?: number;
 	/** The touch did not confirm either clean state or diagnostics. */
 	inconclusive?: boolean;
 	/**
@@ -179,9 +182,10 @@ export interface CascadeRun {
 	observedAt?: number;
 	/**
 	 * #4495 round 3: the earliest moment the content behind this run's
-	 * neighbour diagnostics could have been read: the in-lane compute's start
-	 * (every touch, pull, post-edit snapshot and fallback reads after it), or
-	 * a late answer's pre-notify touch stamp. The pending record keeps it as
+	 * neighbour diagnostics could have been read: in lane the moment the edit
+	 * was sent, which bounds a cached snapshot or fallback (an active touch
+	 * carries its own read time on the neighbour), or a late answer's
+	 * pre-notify touch stamp. The pending record keeps it as
 	 * `checkedAt`, so a file written after it (by anything pi never saw) is
 	 * known to have changed since the check. `observedAt` is the publish stamp
 	 * and only labels a carried run's age.
@@ -213,7 +217,7 @@ export interface CascadeRun {
  * How long a cascade neighbour's diagnostics stay usable (#1816), in
  * `clients/lsp/index.ts`'s neighbour-diagnostics cache. #4486: the cascade
  * compute no longer reads it; an observation is current there only when it
- * was published after the compute started (`isPostEditObservation` in
+ * was published after the edit (`isPostEditObservation` in
  * clients/dispatch/integration.ts), whatever its age.
  */
 export const CASCADE_DIAGNOSTICS_TTL_MS = 240_000;
