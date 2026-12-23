@@ -17,7 +17,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetObservedRunnerLatency } from "../../../clients/dispatch/collect-later-tier.js";
+import {
+	flightTail,
+	resetObservedRunnerLatency,
+	runnerFlightKey,
+} from "../../../clients/dispatch/collect-later-tier.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -119,15 +123,8 @@ describe.skipIf(process.platform === "win32")(
 
 			// #6520: the first lint spawn and its one background retry, which
 			// reaches the tool although the cooldown is armed; never a third.
-			await vi.waitFor(
-				() =>
-					expect(
-						getDegradationSummary().flatMap((group) =>
-							group.latestReasons.map((row) => row.subject),
-						),
-					).toContain("swiftlint:exhausted"),
-				{ timeout: 40_000 },
-			);
+			// The retry is queued on this flight; its own lint spawn times out.
+			await flightTail(runnerFlightKey(env.tmpDir, "swiftlint"));
 			expect(lintSpawns()).toBe(2);
 			const skips = getDegradationSummary().filter(
 				(group) => group.kind === "runner-spawn-timeout-cooldown",

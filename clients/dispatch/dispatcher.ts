@@ -45,6 +45,7 @@ import {
 import { loadPiLensProjectConfig } from "../project-lens-config.js";
 import { withBudget } from "../deadline-utils.js";
 import { spawnCooldownScope } from "../spawn-abort-scope.js";
+import { freshnessFromMtime } from "../freshness.js";
 import {
 	isInSpawnTimeoutCooldown,
 	reserveSpawnTimeoutRetry,
@@ -2692,11 +2693,9 @@ function recordTimeoutRetry(runnerId: string, stage: string): void {
 
 /** True when the file was edited after `sinceMs` by nothing a dispatch saw. */
 function changedSince(filePath: string, sinceMs: number): boolean {
-	try {
-		return fs.statSync(filePath).mtimeMs > sinceMs;
-	} catch {
-		return true;
-	}
+	const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+	const facts = { mtimeMs: stat?.mtimeMs, referenceMs: sinceMs };
+	return freshnessFromMtime(facts).verdict !== "fresh";
 }
 
 /**
@@ -2739,7 +2738,13 @@ function queueTimeoutRetry(
 		// Its own queue slot: a queued write's rerun of this file keeps its own.
 		filePath: `${ctx.filePath}\0retry`,
 		start: run,
-	}).promise.catch(() => undefined);
+	}).promise.catch((error: unknown) => {
+		recordDegradationOnce({
+			kind: "runner-timeout-retry",
+			subject: `${runner.id}:failed`,
+			reason: String(error).slice(0, 200),
+		});
+	});
 }
 
 async function runRunner(
@@ -2827,7 +2832,7 @@ async function runRunner(
 		const queueRetry = (): void => {
 			if (reserved) queueTimeoutRetry(runner, reserved);
 		};
-		void runnerPromise.then(queueRetry, queueRetry);
+		void Promise.allSettled([runnerPromise]).then(queueRetry);
 		// Claim before the first await: concurrent first writes must see this run,
 		// even before its budget observation promotes it to collect-later (#5547).
 		if (ctx.writeIndex !== undefined && !options.holdFlightUntilSettled) {
@@ -2850,17 +2855,15 @@ async function runRunner(
 				if (late.status === "fulfilled" && hasUsableResult(late.value.value))
 					outcome = late.value;
 			} else if (postWrite) {
-				void runnerPromise.then(
-					({ value }) => {
-						if (hasUsableResult(value))
-							publishLateResult(
-								target,
-								runner.id,
-								normalizeRunnerResult(ctx, value, defaultSemantic),
-							);
-					},
-					() => undefined,
-				);
+				// A late rejection reached no result, so there is nothing to tell.
+				void Promise.allSettled([runnerPromise]).then(([late]) => {
+					if (late.status === "fulfilled" && hasUsableResult(late.value.value))
+						publishLateResult(
+							target,
+							runner.id,
+							normalizeRunnerResult(ctx, late.value.value, defaultSemantic),
+						);
+				});
 			}
 			if (outcome === undefined)
 				throw new Error(`Runner ${runner.id} timed out after ${timeoutMs}ms`);

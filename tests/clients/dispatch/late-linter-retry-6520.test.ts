@@ -20,12 +20,6 @@ vi.mock("node:child_process", async (importOriginal) => ({
 	...(await importOriginal<typeof import("node:child_process")>()),
 	spawn: (...args: unknown[]) => spawnMock(...args),
 }));
-vi.mock("../../../clients/resource-sampler.js", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("../../../clients/resource-sampler.js")
-	>()),
-	startSpawnUsageSampler: () => ({ stop: () => null }),
-}));
 
 const { CacheManager } = await import("../../../clients/cache-manager.js");
 const { noteCascadeWrite } = await import("../../../clients/cascade-format.js");
@@ -207,10 +201,8 @@ async function turnEnd(cwd: string): Promise<string> {
 
 /** Wait until no run of the runner is in flight or queued for the project. */
 async function idle(dir: string): Promise<void> {
-	await vi.waitFor(
-		() => expect(flightTail(runnerFlightKey(dir, RUNNER))).toBeUndefined(),
-		{ timeout: 5_000 },
-	);
+	const key = runnerFlightKey(dir, RUNNER);
+	for (let tail = flightTail(key); tail; tail = flightTail(key)) await tail;
 	await new Promise((resolve) => setImmediate(resolve));
 }
 
@@ -240,9 +232,14 @@ function gated() {
 async function timedOutAndHeld(dir: string, file: string) {
 	let release!: () => void;
 	const held = new Promise<void>((resolve) => (release = resolve));
-	const runner = spawning(held);
+	let timedOut!: () => void;
+	const spawnedOut = new Promise<void>((resolve) => (timedOut = resolve));
+	const runner = spawning(() => {
+		timedOut();
+		return held;
+	});
 	const edit = dispatch(runner.registry, dir, file);
-	await vi.waitFor(() => expect(isInSpawnTimeoutCooldown(RUNNER)).toBe(true));
+	await spawnedOut;
 	return {
 		...runner,
 		release: async () => {
@@ -254,7 +251,7 @@ async function timedOutAndHeld(dir: string, file: string) {
 }
 
 /** A runner that runs a real `safeSpawnAsync` child with a 40 ms budget. */
-function spawning(afterSpawn?: Promise<void>) {
+function spawning(afterSpawn?: () => Promise<void>) {
 	const state = { starts: 0, files: [] as string[] };
 	const registry = new RunnerRegistry();
 	registry.register(
@@ -268,7 +265,7 @@ function spawning(afterSpawn?: Promise<void>) {
 				const spawned = await safeSpawnAsync(process.execPath, ["lint"], {
 					timeout: 40,
 				});
-				await afterSpawn;
+				await afterSpawn?.();
 				if (spawned.failure)
 					return { status: "skipped", diagnostics: [], semantic: "none" };
 				return {
@@ -325,7 +322,6 @@ describe("a run that outlives the dispatcher budget (#6520)", () => {
 		const file = write(dir);
 		const { state, registry } = gated();
 		await dispatch(registry, dir, file);
-		await new Promise((resolve) => setTimeout(resolve, 10));
 		// An on-time clean result of this run would have preceded this record.
 		const bytes = fs.readFileSync(file);
 		runtime.blockers.recordInlineBlockers(
@@ -343,6 +339,9 @@ describe("a run that outlives the dispatcher budget (#6520)", () => {
 					semantic: "blocking",
 				},
 			],
+			undefined,
+			// Recorded after the run above started.
+			Date.now() + 1,
 		);
 		state.answers[0]?.(CLEAN);
 		await idle(dir);
@@ -374,8 +373,10 @@ describe("a run that outlives the dispatcher budget (#6520)", () => {
 		runtime.beginTurn();
 		// The first run lapsed its budget, so this write is collect-later.
 		const second = write(dir, "b.ts");
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		await dispatch(registry, dir, second);
-		await new Promise((resolve) => setTimeout(resolve, 80));
+		await vi.advanceTimersByTimeAsync(80);
+		vi.useRealTimers();
 		state.answers[1]?.(found(second));
 		await idle(dir);
 		expect(await turnEnd(dir)).toContain("late finding");
@@ -443,11 +444,13 @@ describe("a runner whose own child times out (#6520)", () => {
 	it("a session reset cancels the queued retry", async () => {
 		const dir = project();
 		const held = await timedOutAndHeld(dir, write(dir));
+		// The queued retry hangs off this tail, which the reset forgets.
+		const queued = flightTail(runnerFlightKey(dir, RUNNER));
 		resetObservedRunnerLatency();
 		resetPendingRunnerFindings();
 		resetSpawnTimeoutCooldowns();
 		await held.release();
-		await new Promise((resolve) => setTimeout(resolve, 80));
+		await queued;
 		expect(held.state.starts).toBe(1);
 	});
 
