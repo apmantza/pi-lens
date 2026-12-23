@@ -134,7 +134,7 @@ describe("pip venv rung on a host whose python3 has no pip (#5827)", () => {
 		expect(result.reason).toContain("the venv has no pip");
 		expect(result.reason).toContain("python3-venv");
 		// The pip-less venv is removed so the next run does not reuse it.
-		expect(fs.existsSync(path.join(root, "pip-tools"))).toBe(false);
+		expect(fs.existsSync(path.join(root, "pip-envs", "ruff"))).toBe(false);
 		const row = result.summary.find(
 			(entry) => entry.kind === "pip-venv-unusable",
 		);
@@ -157,7 +157,7 @@ describe("pip venv rung on a host whose python3 has no pip (#5827)", () => {
 		writeFailingPipx(bin);
 
 		const result = await runInstaller(root, bin, (home) => {
-			const venvBin = path.join(home, "pip-tools", "bin");
+			const venvBin = path.join(home, "pip-envs", "ruff", "bin");
 			fs.mkdirSync(venvBin, { recursive: true });
 			// A venv from a previous run: an interpreter, no pip.
 			writeExecutable(path.join(venvBin, "python"), "#!/bin/sh\nexit 1\n");
@@ -165,7 +165,7 @@ describe("pip venv rung on a host whose python3 has no pip (#5827)", () => {
 
 		expect(result.installed).toBe(false);
 		expect(result.reason).toContain("python3-venv");
-		expect(fs.existsSync(path.join(root, "pip-tools"))).toBe(false);
+		expect(fs.existsSync(path.join(root, "pip-envs", "ruff"))).toBe(false);
 	});
 
 	it("rejects a venv whose pip script cannot run", async () => {
@@ -176,7 +176,7 @@ describe("pip venv rung on a host whose python3 has no pip (#5827)", () => {
 		writeFailingPipx(bin);
 
 		const result = await runInstaller(root, bin, (home) => {
-			const venvBin = path.join(home, "pip-tools", "bin");
+			const venvBin = path.join(home, "pip-envs", "ruff", "bin");
 			fs.mkdirSync(venvBin, { recursive: true });
 			// The pip script exists but the pip module is gone: the file check
 			// passes and only the --version probe can see it.
@@ -189,7 +189,7 @@ describe("pip venv rung on a host whose python3 has no pip (#5827)", () => {
 		expect(result.installed).toBe(false);
 		expect(result.reason).toContain("No module named pip");
 		expect(result.reason).toContain("python3-venv");
-		expect(fs.existsSync(path.join(root, "pip-tools"))).toBe(false);
+		expect(fs.existsSync(path.join(root, "pip-envs", "ruff"))).toBe(false);
 		const row = result.summary.find(
 			(entry) => entry.kind === "pip-venv-unusable",
 		);
@@ -277,8 +277,8 @@ exit 1
 	});
 
 	// Recurrence (#5827 review r1 F1): any non-zero verdict of the pip probe,
-	// a timeout, spawn error or signal included, removed the pip-tools venv
-	// every pip tool shares, and blamed python3-venv on a healthy host.
+	// a timeout, spawn error or signal included, removed the venv (then one
+	// shared by every pip tool), and blamed python3-venv on a healthy host.
 	async function expectProbeKeepsVenv(pipScript: string): Promise<void> {
 		const root = scratchDir();
 		const bin = path.join(root, "bin");
@@ -287,17 +287,17 @@ exit 1
 		writeFailingPipx(bin);
 
 		const result = await runInstaller(root, bin, (home) => {
-			const venvBin = path.join(home, "pip-tools", "bin");
+			const venvBin = path.join(home, "pip-envs", "ruff", "bin");
 			fs.mkdirSync(venvBin, { recursive: true });
 			writeExecutable(path.join(venvBin, "sqlfluff"), "#!/bin/sh\nexit 0\n");
 			writeExecutable(path.join(venvBin, "pip"), pipScript);
 		});
 
 		expect(result.installed).toBe(false);
-		// Another pip tool's install survives a probe that never answered.
-		expect(fs.existsSync(path.join(root, "pip-tools", "bin", "sqlfluff"))).toBe(
-			true,
-		);
+		// What the venv already held survives a probe that never answered.
+		expect(
+			fs.existsSync(path.join(root, "pip-envs", "ruff", "bin", "sqlfluff")),
+		).toBe(true);
 		// A probe that never answered says nothing about python3-venv.
 		expect(result.reason).not.toContain("python3-venv");
 		expect(result.reason).toContain("did not complete");
@@ -323,7 +323,7 @@ exit 1
 
 	// Recurrence (#5827 review r1 F1, the create-failure removal): a
 	// `python -m venv` that is killed leaves a half-built venv that is not
-	// evidence about ensurepip either, and must not take the shared venv.
+	// evidence about ensurepip either, and must not be removed.
 	it("keeps the shared venv when venv creation is killed instead of exiting", async () => {
 		const root = scratchDir();
 		const bin = path.join(root, "bin");
@@ -341,15 +341,15 @@ kill -9 $$
 		writeFailingPipx(bin);
 
 		const result = await runInstaller(root, bin, (home) => {
-			const venvBin = path.join(home, "pip-tools", "bin");
+			const venvBin = path.join(home, "pip-envs", "ruff", "bin");
 			fs.mkdirSync(venvBin, { recursive: true });
 			writeExecutable(path.join(venvBin, "sqlfluff"), "#!/bin/sh\nexit 0\n");
 		});
 
 		expect(result.installed).toBe(false);
-		expect(fs.existsSync(path.join(root, "pip-tools", "bin", "sqlfluff"))).toBe(
-			true,
-		);
+		expect(
+			fs.existsSync(path.join(root, "pip-envs", "ruff", "bin", "sqlfluff")),
+		).toBe(true);
 		expect(result.reason).not.toContain("python3-venv");
 	});
 
@@ -380,7 +380,7 @@ kill -9 $$
 		const result = await runInstaller(root, bin);
 
 		expect(result.installed).toBe(false);
-		expect(fs.existsSync(path.join(root, "pip-tools"))).toBe(false);
+		expect(fs.existsSync(path.join(root, "pip-envs", "ruff"))).toBe(false);
 		const row = result.summary.find(
 			(entry) => entry.kind === "pip-venv-unusable",
 		);

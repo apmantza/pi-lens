@@ -1971,10 +1971,10 @@ export type DegradationKind =
 	 * usable venv — `python -m venv` failed (no venv module or no ensurepip),
 	 * the created venv holds no pip script, or the venv's pip script does not
 	 * run. When the interpreter or pip script answered (a clean non-zero exit,
-	 * or no pip script), the venv under `<PI_LENS_HOME>/pip-tools` is removed so
+	 * or no pip script), that tool's venv under `<PI_LENS_HOME>/pip-envs` is removed so
 	 * the next attempt recreates from scratch and the reason leads with the
 	 * python3-venv hint. When the check never answered (timeout, spawn error,
-	 * signal) the shared venv is kept and the reason says the check did not
+	 * signal) the venv is kept and the reason says the check did not
 	 * complete. Subject is `<toolId>:venv`; once per session.
 	 */
 	| "pip-venv-unusable"

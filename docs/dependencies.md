@@ -70,7 +70,7 @@ Pi-lens does not install rubocop, rustfmt or rust-clippy. `gem install` changes 
 For pip-backed tools, pi-lens uses this order:
 
 1. Use `pipx install` when `pipx` is available.
-2. Create or reuse `<PI_LENS_HOME>/pip-tools` with `python3 -m venv`, then use that venv's `pip`.
+2. Create or reuse `<PI_LENS_HOME>/pip-envs/<tool>` with `python3 -m venv`, then use that venv's `pip`. Each tool has its own venv, so one tool's dependency bounds cannot break another. The shared `<PI_LENS_HOME>/pip-tools` venv from earlier releases is still read; pi-lens removes it once the per-tool venvs hold every package in it.
 3. Use `pip install --user` when the interpreter accepts a normal user install.
 4. If PEP 668 refuses the user install, use `--user --break-system-packages` only with `PYTHONUSERBASE` set to the pi-lens-private `<PI_LENS_HOME>/pip-user` prefix.
 
