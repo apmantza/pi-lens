@@ -436,10 +436,7 @@ describe("applyBudgetBaseline", () => {
 			expect([entry?.verdict].flat(), hint).toContain("unconfirmed");
 			expect(entry?.issue, hint).toContain("#6175");
 		}
-		for (const hint of [
-			"docker-language-server (official)",
-			"Expert (alternate of ElixirLS)",
-		]) {
+		for (const hint of ["Expert (alternate of ElixirLS)"]) {
 			const landing = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
 			expect(landing?.verdict, hint).toBe("landing-unconfirmed");
 			expect(landing?.issue, hint).toContain("#6175");
@@ -449,10 +446,6 @@ describe("applyBudgetBaseline", () => {
 				expect(entry?.issue, `${hint}|${cell}`).toContain("#6175");
 			}
 		}
-		const dockerSweep =
-			LSP_BUDGET_KNOWN_RED["docker-language-server (official)|sweep"];
-		expect(dockerSweep?.verdict).toBe("lost-path");
-		expect(dockerSweep?.issue).toContain("#6175");
 	});
 
 	it("admits the plain rust lost-path cells beside rust-borrow (#6094)", () => {

@@ -211,7 +211,7 @@ describe("LSP method census (#6247)", () => {
 describe("the census fails closed on the real tree (#6268 review r1)", () => {
 	const client = readWalkedFile(path.join(ROOT, "clients/lsp/client.ts")) ?? "";
 	const SEND_LINE =
-		"await connection.sendNotification(method as never, params as never);";
+		"await connection.sendNotification(method as never, ...paramsArgs(params));";
 
 	it(
 		"refuses safeSendNotification sending a for-of variable (F2)",

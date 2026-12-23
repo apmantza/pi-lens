@@ -523,26 +523,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue: "#6175 dart warm clean edit waits out its budget",
 		intermittent: true,
 	},
-	"docker-language-server (official)|warm-clean": {
-		verdict: "landing-unconfirmed",
-		issue:
-			"#6175 docker-official clean text never lands in its landing ceiling",
-	},
-	"docker-language-server (official)|edit": {
-		verdict: "lost-path",
-		issue:
-			"#6175 docker-official edit loses the seeded finding at the same deadline",
-	},
-	"docker-language-server (official)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6175 docker-official sweep loses the seeded finding at the same deadline",
-	},
-	"docker-language-server (official)|turn-end": {
-		verdict: "lost-path",
-		issue:
-			"#6175 docker-official turn-end loses the seeded finding at the same deadline",
-	},
 	"Expert (alternate of ElixirLS)|warm-clean": {
 		verdict: "landing-unconfirmed",
 		issue: "#6175 Expert clean text never lands in its landing ceiling",

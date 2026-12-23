@@ -132,6 +132,7 @@ import {
 	WatchedFilesQueue,
 	watchedChangesFor,
 	type WatchMatcher,
+	serverCouldAlreadySee,
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
@@ -6281,7 +6282,10 @@ function enqueueWatchedChange(
 	type: number,
 	onDisk = true,
 	birthMs?: number,
-	/** #5961: queued beside this client's own didOpen of the document. */
+	/**
+	 * #5961: queued beside this client's own didOpen of a document the server
+	 * could already see on disk (`serverCouldAlreadySee`).
+	 */
 	own = false,
 ): void {
 	if (type === FILE_CREATED && onDisk) {
@@ -6996,14 +7000,15 @@ async function handleNotifyOpenOnce(
 		// re-analyze the project once per burst rather than once per file. didOpen
 		// (below) still carries this file's content immediately, so the open
 		// document is analyzed without waiting on the batched watcher notify.
+		const birthMs = info ? pathBirthtimeMs(info, normalizedPath) : undefined;
 		enqueueWatchedChange(
 			state,
 			normalizedPath,
 			uri,
 			watchedType,
 			onDisk,
-			info ? pathBirthtimeMs(info, normalizedPath) : undefined,
-			true,
+			birthMs,
+			serverCouldAlreadySee(watchedType, birthMs, state.startedAtMs),
 		);
 		// #5131 round 2: only a config-declared or `echoesOwnNotice` server's
 		// notice can be its echo.
@@ -7775,7 +7780,7 @@ async function clientShutdownOnce(
 		if (!options.fast) {
 			try {
 				const shutdownAck = await withDeadline(
-					safeSendRequest(state.connection, "shutdown", {}),
+					safeSendRequest(state.connection, "shutdown", undefined),
 					{ ms: SHUTDOWN_REQUEST_TIMEOUT_MS },
 				);
 				if (shutdownAck === undefined) shutdownRequestUndelivered = true;
@@ -7789,7 +7794,7 @@ async function clientShutdownOnce(
 			}
 			try {
 				const exitSent = await withDeadline(
-					safeSendNotification(state.connection, "exit", {}),
+					safeSendNotification(state.connection, "exit", undefined),
 					{ ms: EXIT_NOTIFY_TIMEOUT_MS },
 				);
 				if (exitSent === false) exitNotifyUndelivered = true;
@@ -9890,13 +9895,22 @@ function armDiagnosticsFence(
 	reply.then(replied, replied);
 }
 
+/**
+ * #6525: a method LSP defines without params (`shutdown`, `exit`) passes
+ * `undefined`, and the argument is then not passed at all. vscode-jsonrpc
+ * writes a passed `undefined` as `params: [null]`, which a server may refuse.
+ */
+function paramsArgs(params: unknown): never[] {
+	return (params === undefined ? [] : [params]) as never[];
+}
+
 async function safeSendNotification(
 	connection: MessageConnection,
 	method: string,
 	params: unknown,
 ): Promise<boolean> {
 	try {
-		await connection.sendNotification(method as never, params as never);
+		await connection.sendNotification(method as never, ...paramsArgs(params));
 		return true;
 	} catch (err) {
 		if (isStreamError(err)) {
@@ -10029,10 +10043,10 @@ async function safeSendRequest<T>(
 		tokenSource
 			? connection.sendRequest(
 					method as never,
-					params as never,
+					...paramsArgs(params),
 					tokenSource.token as never,
 				)
-			: connection.sendRequest(method as never, params as never);
+			: connection.sendRequest(method as never, ...paramsArgs(params));
 
 	activeRequestsByConnection.set(
 		connection,
