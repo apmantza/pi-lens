@@ -22,6 +22,7 @@ All notable changes to pi-lens will be documented in this file.
 
 - **Swift: the first check after the server starts can report a file with an error as clean; the next check finds it.** 4.7.0 does this too. (refs #6503)
 - **opengrep: a rule whose message quotes the matched code can miss a finding that a later edit adds to an open file.** 4.7.0 does this too. (refs #6506)
+- **Markdown and Lua: a very large file can read as clean, and a finding that arrives later is not reported.** 4.7.0 does this too. (refs #6094)
 - **Elixir: an edit can read as clean about a second before `elixir-ls` publishes the finding.** (refs #6423)
 - **opengrep: an edit sent twice reads as unconfirmed, and its finding can arrive a turn later.** (refs #6499)
 - **Importer checks: an error the server publishes very early can read as undecided.** 4.7.0 does this too. (refs #6500)
