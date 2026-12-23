@@ -18,6 +18,15 @@ All notable changes to pi-lens will be documented in this file.
 
 ## [4.8.0] - 2026-12-23
 
+### Known issues
+
+- **Swift: the first check after the server starts can report a file with an error as clean; the next check finds it.** 4.7.0 does this too. (refs #6503)
+- **opengrep: a rule whose message quotes the matched code can miss a finding that a later edit adds to an open file.** 4.7.0 does this too. (refs #6506)
+- **Elixir: an edit can read as clean about a second before `elixir-ls` publishes the finding.** (refs #6423)
+- **opengrep: an edit sent twice reads as unconfirmed, and its finding can arrive a turn later.** (refs #6499)
+- **Importer checks: an error the server publishes very early can read as undecided.** 4.7.0 does this too. (refs #6500)
+- **Clean edits: some take about 1.5 seconds longer than they should, with a correct result.** 4.7.0 does this too. (refs #6508)
+
 ### Added
 
 #### Tools and reports
@@ -81,7 +90,7 @@ All notable changes to pi-lens will be documented in this file.
 
 - **C# cold checks wait for loading progress.** A csharp-ls answer given while the project loads no longer reads clean. (refs #6077)
 
-- **Late primary findings now reach the agent before settlement.** A settling session collects its own primary language-server answers, records blocking findings for the commit gate and persists them in the git-guard record, keeps a primary pair watermarked at the publication that delivered its finding without spending its re-arm budget and leaves a clean judgement visible and unwatermarked, retires the persisted record on a clean answer, and restores uncollected pairs with a bounded coverage gap. Settle claims cannot evict each other, and releasing an evicted pair preserves newer marks. Foreign sessions' pairs and the injected transcript prefix stay unchanged. (refs #6094)
+- **Late rust-analyzer findings now reach the agent before settlement.** A settling session collects its own late rust-analyzer answers, records blocking findings for the commit gate and persists them in the git-guard record, keeps a primary pair watermarked at the publication that delivered its finding without spending its re-arm budget and leaves a clean judgement visible and unwatermarked, retires the persisted record on a clean answer, and restores uncollected pairs with a bounded coverage gap. Settle claims cannot evict each other, and releasing an evicted pair preserves newer marks. Foreign sessions' pairs and the injected transcript prefix stay unchanged. (refs #6094)
 
 - **Slow auxiliary scanners keep their late delivery.** Repeated scan cutoffs no longer disable collection for the session. Edits report deferred coverage, and the existing turn-end drain collects current answers. An unanswered auxiliary pair retires at its re-arm ceiling with a bounded coverage-gap record. (refs #6369)
 

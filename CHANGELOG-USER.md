@@ -2,7 +2,7 @@
 
 ## [4.8.0] - 2026-12-23
 
-3 features, 26 fixes, 11 other changes.
+3 features, 26 fixes, 17 other changes.
 
 Full notes: https://github.com/apmantza/pi-lens/releases/tag/v4.8.0
 
