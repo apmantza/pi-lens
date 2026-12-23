@@ -6153,6 +6153,8 @@ export async function runLspBudgets({
 		pipCandidates: [],
 	};
 	let budgets;
+	let collectSettled = deps?.collectSettledLateAnswers;
+	let settleRuntime;
 	let latency = deps?.latency;
 	let setLspWireTap = deps?.setLspWireTap;
 	let onWire;
@@ -6215,6 +6217,17 @@ export async function runLspBudgets({
 			).href
 		));
 		budgets = await loadProductionBudgets();
+		({ collectSettledLateAnswers: collectSettled } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "late-answer-drain.js"),
+			).href
+		));
+		const { RuntimeCoordinator } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "runtime-coordinator.js"),
+			).href
+		);
+		settleRuntime = new RuntimeCoordinator();
 		const logger = await import(
 			pathToFileURL(path.join(repoRoot, "dist", "clients", "latency-logger.js"))
 				.href
@@ -6384,7 +6397,30 @@ export async function runLspBudgets({
 		const sentVersions = new Map();
 		const pendingPulls = new Map();
 		const pullFailures = [];
+		// The last messages of the servers on the judged file, for a landing
+		// that fails only on a runner (CUE).
+		const wireTail = [];
+		const keepWire = (client, record) => {
+			const message = record?.message;
+			const params = message?.params;
+			const uri = params?.textDocument?.uri ?? params?.uri;
+			if (uri && !judgedUris.includes(uri)) return;
+			const text =
+				message?.error?.message ?? params?.message ?? params?.value?.kind;
+			wireTail.push({
+				at: Date.now(),
+				server: client.serverId,
+				type: record?.type,
+				method: message?.method,
+				id: message?.id,
+				version: params?.textDocument?.version ?? params?.version,
+				diagnostics: params?.diagnostics?.length,
+				...(text && { text: String(text).slice(0, 200) }),
+			});
+			if (wireTail.length > 40) wireTail.shift();
+		};
 		const openJudgedWindow = () => {
+			wireTail.length = 0;
 			pendingPulls.clear();
 			pullFailures.length = 0;
 		};
@@ -6437,6 +6473,7 @@ export async function runLspBudgets({
 		};
 		onWireServerInfo = (client, record) => {
 			recordEditWire(client, record);
+			keepWire(client, record);
 			const message = record?.message;
 			const doc = message?.params?.textDocument;
 			const key = JSON.stringify([client.serverId, client.root, message?.id]);
@@ -6750,7 +6787,7 @@ export async function runLspBudgets({
 			// server-ceiling instead of spending more of the step.
 			const landingCeilingMs = deps?.landingCeilingMs ?? LANDING_CEILING_MS;
 			const serverCeilingMs = deps?.serverCeilingMs ?? SERVER_TOTAL_CEILING_MS;
-			const serverStartedAt = Date.now();
+			let serverStartedAt = Date.now();
 			let countedSettleMs = 0;
 			const countedSleep = async (ms) => {
 				countedSettleMs += ms;
@@ -6758,12 +6795,13 @@ export async function runLspBudgets({
 			};
 			const serverWallMs = () => Date.now() - serverStartedAt + countedSettleMs;
 			const serverExhausted = () => serverWallMs() >= serverCeilingMs;
-			const pushCeiling = (cell) =>
+			const pushCeiling = (cell, started = false) =>
 				pushCell(
 					fx,
 					cell,
 					classifyServerCeiling({
 						cell,
+						started,
 						elapsedMs: serverWallMs(),
 						ceilingMs: serverCeilingMs,
 					}),
@@ -6885,6 +6923,17 @@ export async function runLspBudgets({
 					}
 				}
 			}
+			// The ceiling times measurement: a warm-up installs and cold-starts
+			// the server (gopls took about 55 s of 90, run 51373132456).
+			serverStartedAt = Date.now();
+			countedSettleMs = 0;
+			// A server's own arrival, from its write: the earlier attempts in
+			// full, then the last one up to its answer.
+			const ownArrivalMs = (sum, serverId) =>
+				sum.primaryMs +
+				sum.auxMs -
+				(lastTiming.auxMs ?? 0) +
+				(lastTiming.auxArrivalMs[serverId] - lastTiming.primaryMs);
 			const helperNote = (touched) => {
 				const ids = unconfirmedHelpers(touched, helperIds);
 				return ids.length ? ` helper-unconfirmed=${ids.join("+")}` : "";
@@ -6971,6 +7020,9 @@ export async function runLspBudgets({
 					if (landingWallMs >= landingCeilingMs) break;
 				}
 				if (!landedClean) {
+					console.log(
+						`LSP_LANDING_WIRE ${fx.lang} ${JSON.stringify(wireTail)}`,
+					);
 					const verdict = classifyLandingUnconfirmed({
 						elapsedMs: landingWallMs,
 						ceilingMs: landingCeilingMs,
@@ -7001,9 +7053,18 @@ export async function runLspBudgets({
 						(answer, found) =>
 							primaryConfirmed(answer, helperIds) && (found?.length ?? 0) === 0,
 					);
+					// A fixture that tests an auxiliary is judged on that server's
+					// answer, not on the primary's wait (typos under marksman).
+					const own = auxList.find(
+						(aux) =>
+							aux.id === fx.finding?.server &&
+							lastTiming.auxArrivalMs?.[aux.id] !== undefined,
+					);
 					const verdict = classifyWarmClean({
-						elapsedMs: timing.sum.primaryMs,
-						budgetMs: spec.primaryMs,
+						elapsedMs: own
+							? ownArrivalMs(timing.sum, own.id)
+							: timing.sum.primaryMs,
+						budgetMs: own ? own.budgetMs : spec.primaryMs,
 						confirmed: primaryConfirmed(touched, helperIds),
 						diagCount: diags?.length ?? 0,
 					});
@@ -7014,7 +7075,7 @@ export async function runLspBudgets({
 						verdict,
 						diags?.length ?? 0,
 						timing.sum,
-						helperNote(touched) + leftoverEvidence(verdict, touched, diags),
+						`${own ? ` own=${own.id}` : ""}${helperNote(touched)}${leftoverEvidence(verdict, touched, diags)}`,
 					);
 				}
 			}
@@ -7049,13 +7110,11 @@ export async function runLspBudgets({
 						pathCell: "edit",
 						found: editFound,
 						// Earlier attempts in full, then this one up to the answer.
-						elapsedMs:
-							timing.sum.primaryMs +
-							timing.sum.auxMs -
-							(lastTiming.auxMs ?? 0) +
-							(arrived
-								? lastTiming.auxArrivalMs[arrived] - lastTiming.primaryMs
-								: 0),
+						elapsedMs: arrived
+							? ownArrivalMs(timing.sum, arrived)
+							: timing.sum.primaryMs +
+								timing.sum.auxMs -
+								(lastTiming.auxMs ?? 0),
 						budgetMs: spec.primaryMs,
 						from: arrived,
 					}),
@@ -7107,7 +7166,7 @@ export async function runLspBudgets({
 				} finally {
 					clearTimeout(sweepTimer);
 				}
-				if (sweepTimedOut) pushCeiling("sweep");
+				if (sweepTimedOut) pushCeiling("sweep", true);
 			}
 			if (!sweepTimedOut) {
 				const sDetails = sweep.value?.details ?? {};
@@ -7133,9 +7192,36 @@ export async function runLspBudgets({
 			// with no outstanding backlog. No second touch: a new scan's
 			// finding is not evidence the drained entry was collectable.
 			let pendingCollected = false;
+			let settleNote = "";
+			// Production's own wait for a late answer (`agent_before_settle`),
+			// before the drain that would empty its pairs.
+			if (!editFound && collectSettled && !serverExhausted()) {
+				try {
+					const late = await collectSettled({
+						cwd: workspace,
+						sessionId: "smoke-lsp-budgets",
+						signal: undefined,
+						isCurrent: () => true,
+						runtime: settleRuntime,
+						cacheManager: new CacheManager(false),
+						lensGuardEnabled: false,
+					});
+					pendingCollected = sweepTextHasFinding(late, fx, {
+						lineShift: shiftOf(heldText),
+						at: (line) => `${path.basename(absFile)}:${line}:`,
+					});
+				} catch (err) {
+					settleNote = ` settle-failed=${err?.message ?? err}`;
+				}
+			}
 			const drained = drainPending?.() ?? [];
 			const drainedPairs = drained.filter((e) => e.filePath === absFile);
-			if (!editFound && drainedPairs.length && !serverExhausted()) {
+			if (
+				!editFound &&
+				!pendingCollected &&
+				drainedPairs.length &&
+				!serverExhausted()
+			) {
 				try {
 					const cached = await lsp.readCachedDiagnosticsForServers?.(
 						absFile,
@@ -7170,6 +7256,8 @@ export async function runLspBudgets({
 						pendingCollected,
 					}),
 					editDiags?.length ?? 0,
+					undefined,
+					settleNote,
 				);
 			}
 			// (c) Auxiliary: ONE production touch, no retries. An auxiliary
@@ -7217,8 +7305,10 @@ export async function runLspBudgets({
 				timing.add(auxTouch, lastTiming, wireAttempt(auxTouch.value));
 				const verdict = classifyAuxiliaryPublish({
 					found: seededIn(auxDiags),
-					// The whole edit: this budget is the auxiliary's own.
-					elapsedMs: auxTouch.elapsedMs,
+					// This server's own answer: another auxiliary's wait is in the
+					// whole edit (opengrep on fallow's row, run 51373132456). With
+					// no arrival read, the whole edit, the longer time.
+					elapsedMs: lastTiming.auxArrivalMs?.[aux.id] ?? auxTouch.elapsedMs,
 					budgetMs: aux.budgetMs,
 				});
 				const sent = sentTexts.filter((s) => s.server === aux.id);

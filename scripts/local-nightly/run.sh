@@ -103,7 +103,8 @@ if [ "${#cold[@]}" -gt 0 ]; then
   # missing row leaves it cold, so the next run gives it this first use again.
   mkdir -p /cache/installed
   jq -rs '[.[].rows[]] | group_by(.lang)[]
-    | select(all(.state == "pass" or .state == "known-defect")) | .[0].lang' \
+    | select(all(.state == "pass" or .state == "known-defect"
+      or .state == "no-diagnostics")) | .[0].lang' \
     /out/install.rows.jsonl | (cd /cache/installed && xargs -r touch --)
 fi
 

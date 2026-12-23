@@ -837,6 +837,10 @@ interface StubOpts {
 	getInstallAttempt?: () => unknown;
 	classifyDeps?: unknown;
 	drained?: Array<Record<string, unknown>>;
+	/** Production's settle delivery, run for a turn-end the edit did not serve. */
+	collectSettledLateAnswers?: (args: {
+		sessionId: string;
+	}) => Promise<string | undefined>;
 	cached?: Map<string, { diags: unknown[]; publishedAt?: number }>;
 	landingCeilingMs?: number;
 	serverCeilingMs?: number;
@@ -913,6 +917,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 				budgetKnownRed: opts.budgetKnownRed,
 				landingCeilingMs: opts.landingCeilingMs,
 				serverCeilingMs: opts.serverCeilingMs,
+				collectSettledLateAnswers: opts.collectSettledLateAnswers,
 				hasHostBinary: opts.hasHostBinary,
 				initLSPConfig: vi.fn(async () => undefined),
 				CacheManager: class {},
@@ -2681,6 +2686,9 @@ describe("tool-smoke workflow budget step", () => {
 		// workspace and eight Rust rows read as lost findings (run 51373132456).
 		expect(budgetStep.env?.RUSTUP_HOME).toBe("/home/runner/.rustup");
 		expect(budgetStep.env?.CARGO_HOME).toBe("/home/runner/.cargo");
+		// The moved HOME also moved GOPATH, so gopls was rebuilt inside its
+		// own measurement and the go sweep never ran (run 51373132456).
+		expect(budgetStep.env?.GOPATH).toBe("/home/runner/go");
 		expect(budgetStep.run).toContain('"$TMPDIR"');
 		// #6164 F5: live closed-issue check runs before --lsp-budgets and records
 		// its exit status so a closed issue on an intermittent baseline entry
@@ -4039,4 +4047,159 @@ it("declares a finding or noDiagnostics on every seeded fixture", () => {
 	).map((fx) => fx.lang);
 	expect(undeclared).toEqual([]);
 	assertNonEmptyScan("LSP fixtures", LSP_FIXTURES.length, 50);
+});
+
+// #6475 harness slice: the gate must charge each row the time that row's
+// server took, and say what happened.
+describe("a row is charged its own server's time (#6475)", () => {
+	const fx = {
+		...MARKS_FX,
+		lang: "typos",
+		serverHint: "typos (auxiliary)",
+		finding: { server: "typos", line: 1, message: "x" },
+		auxiliaryServerIds: ["typos"],
+	};
+	const found = confirmed([{ ...DIRTY[0], serverId: "typos" }]);
+	const run = (editTiming: StubOpts["editTiming"]) =>
+		runStubbedBudgets({
+			fx,
+			touches: [found, confirmed([]), confirmed([]), found, found],
+			editTiming,
+			budgetKnownRed: {},
+		});
+
+	// Run 51373132456: fallow's row read 2169 of 1500 ms, opengrep's wait; the
+	// typos warm clean read marksman's quiet window.
+	it("judges the auxiliary and its warm clean on its own arrival", async () => {
+		const { text } = await run({
+			primaryMs: 9_000,
+			wholeMs: 9_100,
+			auxArrivalMs: { typos: 20 },
+		});
+		expect(/auxiliary:typos: .*/.exec(text)?.[0]).toMatch(
+			/auxiliary:typos: in-budget .*in 20ms/,
+		);
+		expect(/warm-clean: .*/.exec(text)?.[0]).toMatch(
+			/clean-in-budget .*in 20ms.*own=typos/,
+		);
+	});
+
+	it("keeps the edit's time when the auxiliary's arrival is unread", async () => {
+		const { text } = await run({ primaryMs: 9_000, wholeMs: 9_100 });
+		expect(/warm-clean: .*/.exec(text)?.[0]).toMatch(/budget-burn.*9000ms/);
+	});
+});
+
+describe("the per-server ceiling times measurement only (#6475)", () => {
+	// Run 51373132456: the go warm-up built gopls for about 55 s of its 90, and
+	// the sweep was recorded as never run.
+	it("does not count the warm-up", async () => {
+		const unseeded = confirmed([]);
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				unseeded,
+				unseeded,
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+			],
+			serverCeilingMs: 3_400,
+			budgetKnownRed: {},
+		});
+		expect(text).toContain("warm-clean: clean-in-budget");
+	}, 20_000);
+
+	it("says a sweep cut by the ceiling had started", async () => {
+		const { text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, kit: undefined },
+			touches: [confirmed(DIRTY), confirmed(DIRTY)],
+			serverCeilingMs: 4_000,
+			sweepExecute: () => new Promise(() => {}),
+			budgetKnownRed: {},
+		});
+		expect(/sweep: .*/.exec(text)?.[0]).toContain("started and did not finish");
+	}, 20_000);
+
+	it("says a cell past a spent ceiling never started", async () => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [confirmed(DIRTY)],
+			serverCeilingMs: 0,
+			budgetKnownRed: {},
+		});
+		expect(/sweep: .*/.exec(text)?.[0]).toContain("never started");
+	});
+});
+
+// Run 51395285199: the Expert turn-end cell read pending coverage without the
+// wait production gives a late answer at settle.
+describe("the turn-end cell waits as production does (#6475)", () => {
+	const fx = { ...MARKS_FX, serverHint: "expert", kit: undefined };
+	const run = (part: (session: string) => string | undefined) =>
+		runStubbedBudgets({
+			fx,
+			touches: Array.from({ length: 12 }, () => confirmed([])),
+			budgetKnownRed: {},
+			collectSettledLateAnswers: async ({ sessionId }) => part(sessionId),
+		});
+
+	it.each([
+		["its own file", "bad.md:1:1 [r] x", "collected-late"],
+		["another file", "other.md:1:1 [r] x", "neither delivered inline"],
+		["another line", "bad.md:7:1 [r] x", "neither delivered inline"],
+	])("a late answer for %s", async (_, row, expected) => {
+		const { text } = await run(() => `Late diagnostics:\n  ${row}`);
+		expect(/turn-end: .*/.exec(text)?.[0]).toContain(expected);
+	});
+
+	it("names a settle that threw and still judges the cell", async () => {
+		const { text } = await run(() => {
+			throw new Error("probe settle");
+		});
+		expect(/turn-end: .*/.exec(text)?.[0]).toMatch(
+			/neither delivered inline.*settle-failed=probe settle/,
+		);
+	});
+});
+
+// The CUE landing fails only on GitHub, and its log kept no wire message.
+describe("a failed landing keeps its wire messages (#6475)", () => {
+	it("prints the last messages of the judged server, bounded", async () => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				{ diags: DIRTY, confirmation: "unconfirmed" },
+			],
+			landingCeilingMs: 1,
+			budgetKnownRed: {},
+			onTouch: (tap) => {
+				const client = { serverId: "stub", root: "/r" };
+				for (let i = 0; i < 60; i++)
+					tap(client, {
+						type: "receive-notification",
+						message: {
+							method: "window/logMessage",
+							params: { message: `m${i} ${"y".repeat(500)}` },
+						},
+					});
+				tap(client, {
+					type: "receive-notification",
+					message: {
+						method: "textDocument/publishDiagnostics",
+						params: { uri: "file:///elsewhere", diagnostics: [] },
+					},
+				});
+			},
+		});
+		const line = text.split("\n").find((l) => l.startsWith("LSP_LANDING_WIRE"));
+		const wire = JSON.parse(line?.slice(line.indexOf("[")) ?? "[]");
+		expect(wire.length).toBe(40);
+		expect(JSON.stringify(wire)).toContain("m59 ");
+		expect(JSON.stringify(wire)).not.toContain("elsewhere");
+		expect(
+			Math.max(...wire.map((w: { text?: string }) => w.text?.length ?? 0)),
+		).toBeLessThanOrEqual(200);
+	});
 });

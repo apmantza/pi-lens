@@ -1028,6 +1028,9 @@ jobs:
           # Rust rows read as lost findings (run 51373132456).
           RUSTUP_HOME: /home/runner/.rustup
           CARGO_HOME: /home/runner/.cargo
+          # Without it GOPATH follows the moved HOME, and gopls is rebuilt
+          # inside its own measurement (run 51373132456).
+          GOPATH: /home/runner/go
         run: |
           set -o pipefail
           mkdir -p "$HOME/.local/share" "$HOME/.config" "$HOME/.cache" "$HOME/.npm" "$TMPDIR"

@@ -231,11 +231,14 @@ export function classifyLandingUnconfirmed({
 	};
 }
 
-export function classifyServerCeiling({ cell, elapsedMs, ceilingMs }) {
+export function classifyServerCeiling({ cell, started, elapsedMs, ceilingMs }) {
+	const what = started
+		? "started and did not finish within the per-server ceiling"
+		: "never started, the per-server ceiling was already spent";
 	return row(
 		"fail",
 		"server-ceiling",
-		`${cell}: per-server ceiling already spent (${elapsedMs}ms of ${ceilingMs}ms) before this cell ran (server-ceiling)`,
+		`${cell}: ${what} (${elapsedMs}ms of ${ceilingMs}ms) (server-ceiling)`,
 	);
 }
 
@@ -317,10 +320,14 @@ export function seededDiagnosticFound(diags, fx = {}, { lineShift = 0 } = {}) {
  * The same question of a `lens_diagnostics mode=full` text, which shows each
  * finding as `L<line>: <message>` and names no server.
  */
-export function sweepTextHasFinding(text, fx = {}, { lineShift = 0 } = {}) {
+export function sweepTextHasFinding(
+	text,
+	fx = {},
+	{ lineShift = 0, at: rowAt = (line) => `L${line}: ` } = {},
+) {
 	const finding = fx.finding;
 	if (!finding) return false;
-	const at = `L${finding.line + lineShift}: `;
+	const at = rowAt(finding.line + lineShift);
 	const wanted = oneLine(finding.message ?? finding.code);
 	return (
 		wanted !== "" &&
