@@ -153,7 +153,7 @@ describe("pip tools get their own venv (#6504)", () => {
 		seedShared([CMAKE, JEDI]);
 		const before = await session();
 		await before.updateProbeCache(CMAKE, launcher(shared, CMAKE));
-		before.resetProbeCacheStateForTesting();
+		await before.flushProbeCache();
 
 		const installer = await session();
 		expect(
@@ -189,5 +189,8 @@ describe("pip tools get their own venv (#6504)", () => {
 		await installer.installTool(JEDI);
 
 		expect(fs.existsSync(shared)).toBe(true);
+		// The new venv answers ahead of the shared one that stays.
+		const next = await session();
+		expect(await next.getToolPath(JEDI)).toBe(launcher(ownEnv(JEDI), JEDI));
 	});
 });
