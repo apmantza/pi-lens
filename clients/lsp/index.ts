@@ -4096,6 +4096,10 @@ export class LSPService {
 			// #1549: the primary subset of the list above, captured when the wait lapsed
 			// so the attribution survives the silent-clean/sync gates clearing the flag.
 			let diagnosticsUnansweredPrimaryServerIds: string[] = [];
+			// #6094 slice 3: every primary whose wait ended with no publication,
+			// kept when a clean-confirm gate retracts it below: its late answer is
+			// still collected.
+			let missedWaitPrimaryIds: string[] = [];
 			// #5487: the primaries whose wait lapsed while they still announced they
 			// were loading (a subset of the lapsed waits).
 			const loadingExpiredServerIds = new Set<string>();
@@ -5611,6 +5615,7 @@ export class LSPService {
 					diagnosticsUnansweredPrimaryServerIds = unanswered
 						.filter((entry) => !isAuxiliary(entry.info))
 						.map((e) => e.info.id);
+					missedWaitPrimaryIds = [...diagnosticsUnansweredPrimaryServerIds];
 					// Fail-safe: a touch with no waited-on primary has no primary answer to
 					// preserve, so it keeps the pre-#1549 touch-wide verdict rather than
 					// absolving itself on an auxiliary's evidence.
@@ -6113,6 +6118,10 @@ export class LSPService {
 						tsserverSyncChannel(syncClient, syncDeadlineAt, touchAbortSignal),
 					);
 					if (syncResult !== undefined) {
+						// #6094: the command answered; nothing later is owed.
+						missedWaitPrimaryIds = missedWaitPrimaryIds.filter(
+							(id) => id !== primaryEntries[0]?.info.id,
+						);
 						// Sync answered — confirmed result (clean or with diagnostics).
 						// Clear the timed-out flag so the touch is no longer inconclusive.
 						diagnosticsTimedOut = false;
@@ -6291,11 +6300,21 @@ export class LSPService {
 					return changedAtMs !== undefined && Date.now() - changedAtMs < grace;
 				})
 				.map((entry) => entry.info.id);
+			// #6094 slice 3: every primary that ends a touch without an answer
+			// marks its pair, whatever the server, and so does a progress-trait
+			// primary's empty answer. The mark changes no verdict here; turn end,
+			// settle and the commit gate collect what the server publishes later.
+			// A superseded send marks nothing: the newer touch owns the pair.
 			if (options.collectDiagnostics === true) {
 				for (const entry of spawned) {
 					if (isAuxiliary(entry.info)) continue;
+					const serverId = entry.info.id;
+					const missed =
+						missedWaitPrimaryIds.includes(serverId) &&
+						!supersededServerIds.includes(serverId);
 					if (
-						!getStrategy(entry.info.id, entry.client.getLaunchVariant?.())
+						!missed &&
+						!getStrategy(serverId, entry.client.getLaunchVariant?.())
 							.workDoneProgress
 					)
 						continue;
@@ -6303,10 +6322,11 @@ export class LSPService {
 						continue;
 					markPendingLatePrimaryCoverage(
 						filePath,
-						[entry.info.id],
+						[serverId],
 						startedAt,
 						captureAuxPublicationBacklog(entry.client, filePath),
 						options.sessionId,
+						missed && !diagnosticsUnansweredPrimaryServerIds.includes(serverId),
 					);
 				}
 			}

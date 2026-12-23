@@ -6695,6 +6695,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							(settled === "ceiling" ||
 								(isPrimaryPair && settled === "expired")) &&
 							pair.toldKeys === undefined &&
+							!pair.silentClean &&
 							(isPrimaryPair || cachedEntry.publishedAt === undefined)
 						)
 							lateAuxCoverageGapPairs.push({

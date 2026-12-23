@@ -1,0 +1,508 @@
+/**
+ * #6094 slice 3: random sequences of edits, server answers, turn ends,
+ * settles and commits over the real late-answer code. Only the language
+ * server process is simulated: an in-process JSON-RPC peer behind the
+ * `spawn` of a registry entry. The rules live in
+ * `tests/support/late-answer-model.ts`.
+ *
+ * Recurrence this file guards: a late answer no reader delivers, or delivers
+ * twice (#6094 slice 3, #6430, #6471, #6489).
+ */
+import { EventEmitter } from "node:events";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
+import * as fc from "fast-check";
+import {
+	afterAll,
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
+import {
+	createMessageConnection,
+	StreamMessageReader,
+	StreamMessageWriter,
+} from "vscode-jsonrpc/node";
+import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
+import { evaluateGitGuard } from "../../clients/git-guard.js";
+import {
+	absorbLatePrimaryBlockers,
+	collectSettledLateAnswers,
+} from "../../clients/late-answer-drain.js";
+import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import { LSP_SERVERS } from "../../clients/lsp/server.js";
+import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
+import {
+	peekLatePrimaryPairsToSettle,
+	resetPendingAuxiliaryCoverage,
+} from "../../clients/lsp/pending-aux-coverage.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
+import {
+	assertDelivered,
+	commit,
+	edit,
+	type CurrentFinding,
+	type Finding,
+	type LateAnswerDriver,
+	LateAnswerModel,
+	lateAnswerCommands,
+	publish,
+	type Reply,
+	settle,
+	turnEnd,
+} from "../support/late-answer-model.js";
+import { setupTestEnvironment } from "./test-utils.js";
+
+const SESSION = "stateful-6094";
+/** A wait that lapses fast; the production env knob. */
+const WAIT_MS = "250";
+
+/**
+ * How a simulated server behaves. `python` misses its wait and reads
+ * unconfirmed. `marksman` publishes only when a file's findings change, so a
+ * lapsed wait can read clean (`judgeSilence`).
+ */
+type Profile = string;
+
+type Peer = ReturnType<typeof createMessageConnection>;
+
+/** The only simulated part: a language server process, over two pipes. */
+function simSpawn(onText: (peer: Peer, uri: string, text: string) => void) {
+	const peers: Peer[] = [];
+	const exits: Array<() => void> = [];
+	const spawn = async () => {
+		const toServer = new PassThrough();
+		const toClient = new PassThrough();
+		const peer = createMessageConnection(
+			new StreamMessageReader(toServer),
+			new StreamMessageWriter(toClient),
+		);
+		let exited = false;
+		const exit = () => {
+			if (exited) return;
+			exited = true;
+			child.exitCode = 1;
+			child.emit("exit", 1, null);
+			toClient.end();
+			child.emit("close", 1, null);
+		};
+		const child = Object.assign(new EventEmitter(), {
+			killed: false,
+			exitCode: null as number | null,
+			signalCode: null,
+			pid: 0,
+			kill: () => {
+				exit();
+				return true;
+			},
+			unref: () => {},
+			ref: () => {},
+		});
+		peer.onRequest("initialize", () => ({
+			capabilities: { textDocumentSync: 1, documentSymbolProvider: true },
+		}));
+		peer.onRequest("textDocument/documentSymbol", () => []);
+		peer.onRequest("shutdown", () => null);
+		peer.onNotification("exit", exit);
+		peer.onNotification("textDocument/didOpen", (p: any) => {
+			onText(peer, p.textDocument.uri, p.textDocument.text);
+		});
+		peer.onNotification("textDocument/didChange", (p: any) => {
+			onText(peer, p.textDocument.uri, p.contentChanges.at(-1).text);
+		});
+		peer.listen();
+		peers.push(peer);
+		exits.push(exit);
+		return {
+			process: {
+				process: child,
+				stdin: toServer,
+				stdout: toClient,
+				stderr: new PassThrough(),
+				pid: 0,
+				command: "sim",
+				args: [],
+			} as never,
+			source: "direct" as const,
+		};
+	};
+	return {
+		spawn,
+		kill: () => {
+			for (const exit of exits) exit();
+		},
+		dispose: () => {
+			for (const peer of peers) peer.dispose();
+		},
+	};
+}
+
+/** Reusable per run: one workspace, one service, one simulated server. */
+function simulatedDriver(profile: Profile) {
+	const env = setupTestEnvironment("pi-lens-late-stateful");
+	const file = path.join(env.tmpDir, "code.sim");
+	const cacheManager = new CacheManager(false);
+	const runtime = new RuntimeCoordinator();
+	runtime.setTelemetryIdentity({ sessionId: SESSION });
+	runtime.beginTurn();
+	// The process singleton, so the commit gate peeks the service that touched.
+	// It outlives the run (a reset costs a second of teardown); each run has its
+	// own workspace, so its own client.
+	const service = getLSPService();
+
+	let revision = 0;
+	let reply: Reply = "never";
+	let finding: Finding = "none";
+	let current: CurrentFinding | undefined;
+	let publishedNow: CurrentFinding | undefined;
+	let serverHolds: string | undefined;
+	let lastSet = 0;
+	let held: (() => Promise<void>) | undefined;
+	let sentThisEdit = false;
+	let dead = false;
+
+	const answer = async (
+		peer: ReturnType<typeof createMessageConnection>,
+		uri: string,
+		found: CurrentFinding | undefined,
+	) => {
+		lastSet = found ? 1 : 0;
+		publishedNow = found;
+		sentThisEdit = true;
+		await peer.sendNotification("textDocument/publishDiagnostics", {
+			uri,
+			diagnostics: found
+				? [
+						{
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 4 },
+							},
+							severity: found.severity === "error" ? 1 : 2,
+							source: "sim",
+							code: found.message,
+							message: found.message,
+						},
+					]
+				: [],
+		});
+	};
+
+	const server = simSpawn((peer, uri, text) => {
+		if (path.resolve(fileURLToPath(uri)) !== path.resolve(file)) return;
+		// The same bytes again are no new work for a push server.
+		if (text === serverHolds) return;
+		serverHolds = text;
+		held = undefined;
+		const found = current;
+		const silent =
+			profile === "marksman" && found === undefined && lastSet === 0;
+		if (reply === "now" && !silent) void answer(peer, uri, found);
+		if (reply === "late" && !silent) held = () => answer(peer, uri, found);
+	});
+
+	_setServersForFileForTests(() => [
+		{
+			id: profile,
+			name: `sim-${profile}`,
+			extensions: [".sim"],
+			idleEviction: "resident" as const,
+			role: "language" as const,
+			root: async () => env.tmpDir,
+			spawn: server.spawn,
+		},
+	]);
+
+	const turnEndDeps = {
+		ctxCwd: env.tmpDir,
+		getFlag: (name: string) => name === "lens-guard",
+		dbg: () => {},
+		runtime,
+		cacheManager,
+		sessionId: SESSION,
+		knipClient: {
+			ensureAvailable: async () => false,
+			analyze: async () => ({
+				success: true,
+				issues: [],
+				unusedExports: [],
+				unusedFiles: [],
+				unusedDeps: [],
+				unlistedDeps: [],
+				summary: "skipped",
+			}),
+		},
+		deadCodeClients: [],
+		depChecker: { ensureAvailable: async () => false },
+		testRunnerClient: { getTestRunTarget: () => null },
+		resetLSPService: () => {},
+		resetFormatService: () => {},
+	} as never;
+
+	/** Let the peer's notification reach the client's cache. */
+	const delivered = async () => {
+		for (let i = 0; i < 10; i += 1)
+			await new Promise((resolve) => setImmediate(resolve));
+		await new Promise((resolve) => setTimeout(resolve, 200));
+	};
+
+	const driver: LateAnswerDriver = {
+		async edit(nextFinding, nextReply) {
+			revision += 1;
+			finding = nextFinding;
+			reply = nextReply;
+			current =
+				finding === "none"
+					? undefined
+					: { message: `finding-${revision}`, severity: finding };
+			publishedNow = undefined;
+			sentThisEdit = false;
+			const content = `revision ${revision}\n`;
+			fs.writeFileSync(file, content);
+			// Older than the touch, so the freshness gate reads it as this text.
+			const past = new Date(Date.now() - 2_000 + revision);
+			fs.utimesSync(file, past, past);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				SESSION,
+			);
+			const result = await service.touchFile(file, content, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+				sessionId: SESSION,
+			});
+			const inline = (result?.diags ?? []).map((d) => d.message);
+			return {
+				inline,
+				readClean:
+					result !== undefined && !result.inconclusive && inline.length === 0,
+				missedWait: !dead && !sentThisEdit,
+				pairOrGap: peekLatePrimaryPairsToSettle().some(
+					(pair) => pair.serverId === profile,
+				),
+			};
+		},
+		async publish() {
+			const send = held;
+			held = undefined;
+			if (!send) return;
+			await send();
+			await delivered();
+		},
+		async crash() {
+			if (dead || serverHolds === undefined) return;
+			dead = true;
+			held = undefined;
+			server.kill();
+			await delivered();
+		},
+		async turnEnd() {
+			cacheManager.writeCache("turn-end-findings", { content: "" }, env.tmpDir);
+			await handleTurnEnd(turnEndDeps);
+			return (
+				cacheManager.readCache<{ content: string }>(
+					"turn-end-findings",
+					env.tmpDir,
+				)?.data?.content ?? ""
+			);
+		},
+		async settle() {
+			// The settle wall is 3 s; move the clock instead of waiting it out.
+			vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+			try {
+				let done = false;
+				const run = collectSettledLateAnswers({
+					cwd: env.tmpDir,
+					sessionId: SESSION,
+					signal: undefined,
+					isCurrent: () => true,
+					runtime,
+					cacheManager,
+					lensGuardEnabled: true,
+				}).finally(() => {
+					done = true;
+				});
+				while (!done) {
+					await new Promise((resolve) => setImmediate(resolve));
+					await vi.advanceTimersToNextTimerAsync();
+				}
+				return (await run) ?? "";
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+		async commit() {
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir, SESSION);
+			return {
+				blocked: evaluateGitGuard(runtime, cacheManager, env.tmpDir).block,
+			};
+		},
+		published: () => publishedNow,
+		alive: () => !dead,
+	};
+
+	return {
+		driver,
+		async close() {
+			server.kill();
+			server.dispose();
+			env.cleanup();
+		},
+	};
+}
+
+async function withDriver(
+	profile: Profile,
+	body: (driver: LateAnswerDriver, model: LateAnswerModel) => Promise<void>,
+): Promise<void> {
+	resetPendingAuxiliaryCoverage();
+	resetBoundedTelemetry();
+	resetDegradationLedger();
+	const sim = simulatedDriver(profile);
+	try {
+		await body(sim.driver, new LateAnswerModel());
+	} finally {
+		await sim.close();
+		_setServersForFileForTests(undefined);
+	}
+}
+
+beforeEach(() => {
+	vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", WAIT_MS);
+	vi.stubEnv("PI_LENS_LSP_TOUCH_DEBOUNCE_MS", "0");
+});
+afterAll(() => resetLSPService());
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllEnvs();
+	resetPendingAuxiliaryCoverage();
+});
+
+/** The sequences the random run must not be trusted to draw. */
+const PINNED: Record<string, ReturnType<typeof edit>[]> = {
+	"a missed wait, then the error, at turn end": [
+		edit("error", "late"),
+		publish(),
+		turnEnd(),
+		commit(),
+	],
+	"a missed wait, then the error, at settle": [
+		edit("error", "late"),
+		publish(),
+		settle(),
+		turnEnd(),
+	],
+	"a missed wait, then the error, at commit": [
+		edit("error", "late"),
+		publish(),
+		commit(),
+	],
+	"a silent clean, then the error": [
+		edit("none", "now"),
+		edit("error", "late"),
+		publish(),
+		commit(),
+		turnEnd(),
+	],
+	"a settle, then a turn end, tell a warning once": [
+		edit("warning", "late"),
+		publish(),
+		settle(),
+		turnEnd(),
+	],
+};
+
+describe.each(["python", "marksman"])(
+	"late answers, simulated %s server (#6094)",
+	(profile) => {
+		it.each(Object.entries(PINNED))(
+			"%s",
+			async (_name, commands) => {
+				await withDriver(profile, async (driver, model) => {
+					for (const command of commands) await command.run(model, driver);
+					await assertDelivered(model, driver);
+				});
+			},
+			30_000,
+		);
+
+		it("holds the rules over random sequences", async () => {
+			await fc.assert(
+				fc.asyncProperty(
+					fc.commands(lateAnswerCommands, { maxCommands: 8, size: "max" }),
+					async (commands) => {
+						await withDriver(profile, async (driver, model) => {
+							await fc.asyncModelRun(() => ({ model, real: driver }), commands);
+							await assertDelivered(model, driver);
+						});
+					},
+				),
+				{ seed: 6094, numRuns: 12, endOnFailure: false },
+			);
+		}, 60_000);
+	},
+);
+
+describe("every registry primary that misses its wait (#6094)", () => {
+	// Recurrence: the mark was limited to one strategy trait, so only rust's
+	// late answer was ever collected. The list is the registry's own.
+	it("leaves a pair", async () => {
+		const primaries = LSP_SERVERS.filter((s) => s.role !== "auxiliary");
+		expect(primaries.length).toBeGreaterThan(20);
+		const env = setupTestEnvironment("pi-lens-late-registry");
+		const silent = simSpawn(() => {});
+		_setServersForFileForTests((filePath) =>
+			primaries
+				.filter((s) => filePath.endsWith(`.${s.id}`))
+				.map((s) => ({
+					id: s.id,
+					name: s.name,
+					extensions: [`.${s.id}`],
+					idleEviction: "resident" as const,
+					role: s.role,
+					root: async () => env.tmpDir,
+					spawn: silent.spawn,
+				})),
+		);
+		resetLSPService();
+		const service = getLSPService();
+		try {
+			// One at a time: a burst of cold spawns outruns the spawn budget.
+			for (const { id } of primaries) {
+				const file = path.join(env.tmpDir, `code.${id}`);
+				fs.writeFileSync(file, "text\n");
+				await service.touchFile(file, "text\n", {
+					diagnostics: "document",
+					collectDiagnostics: true,
+					clientScope: "primary",
+					source: "dispatch",
+					sessionId: SESSION,
+				});
+			}
+			const marked = new Set(
+				peekLatePrimaryPairsToSettle().map((pair) => pair.serverId),
+			);
+			expect(
+				primaries.map((s) => s.id).filter((id) => !marked.has(id)),
+			).toEqual([]);
+		} finally {
+			resetLSPService();
+			silent.dispose();
+			_setServersForFileForTests(undefined);
+			env.cleanup();
+		}
+	}, 30_000);
+});

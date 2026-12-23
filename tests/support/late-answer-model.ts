@@ -1,0 +1,160 @@
+/**
+ * The actions and rules of the late-answer stateful test (#6094 slice 3),
+ * over a {@link LateAnswerDriver}. CI drives them with a simulated language
+ * server (`tests/clients/late-answer-stateful.test.ts`); the local nightly
+ * can drive them with real servers. A driver observes; only this module
+ * judges.
+ *
+ * Rules, checked after each action:
+ *  1. no file reads clean while a published error for its current text stands;
+ *  2. each finding for the current text reaches the agent, and no late part
+ *     tells it twice;
+ *  3. a commit is blocked while an error published after the touch stands;
+ *  4. each missed wait leaves a pair or a gap record.
+ */
+import * as fc from "fast-check";
+
+export type Finding = "none" | "warning" | "error";
+/** `now`: publishes on receipt. `late`: holds until `publish`. `never`. */
+export type Reply = "now" | "late" | "never";
+
+/** One finding of the current text, by its unique message. */
+export interface CurrentFinding {
+	message: string;
+	severity: "warning" | "error";
+}
+
+export interface EditObservation {
+	/** Messages the touch itself returned to the agent. */
+	inline: string[];
+	/** The touch read the file clean: confirmed, with no finding. */
+	readClean: boolean;
+	/** The server published nothing before the touch returned. */
+	missedWait: boolean;
+	/** A pending pair or a gap record names this file and server. */
+	pairOrGap: boolean;
+}
+
+export interface LateAnswerDriver {
+	edit(finding: Finding, reply: Reply): Promise<EditObservation>;
+	/** Publish the held answer, if any. */
+	publish(): Promise<void>;
+	crash(): Promise<void>;
+	turnEnd(): Promise<string>;
+	settle(): Promise<string>;
+	commit(): Promise<{ blocked: boolean }>;
+	/** What the server has published for the current text. */
+	published(): CurrentFinding | undefined;
+	alive(): boolean;
+}
+
+/** What the agent has been told, over one sequence. */
+export class LateAnswerModel {
+	/** The message was returned by the touch that found it. */
+	readonly inline = new Set<string>();
+	/** Late-answer parts that named the message. */
+	readonly late = new Map<string, number>();
+	/** The message reached the agent by any channel. */
+	readonly reached = new Set<string>();
+
+	told(output: string): void {
+		for (const part of output.split("\n\n")) {
+			const late = part.includes("Late primary diagnostics");
+			for (const message of new Set(part.match(/finding-\d+/g))) {
+				this.reached.add(message);
+				if (late) this.late.set(message, (this.late.get(message) ?? 0) + 1);
+			}
+		}
+		for (const [message, count] of this.late) {
+			if (count > 1)
+				throw new Error(`rule 2: ${message} told late ${count} times`);
+		}
+	}
+}
+
+export type LateAnswerCommand = fc.AsyncCommand<
+	LateAnswerModel,
+	LateAnswerDriver
+>;
+
+function command(
+	name: string,
+	run: (model: LateAnswerModel, driver: LateAnswerDriver) => Promise<void>,
+): LateAnswerCommand {
+	return {
+		check: () => true,
+		run,
+		toString: () => name,
+	};
+}
+
+export const edit = (finding: Finding, reply: Reply): LateAnswerCommand =>
+	command(`edit(${finding},${reply})`, async (model, driver) => {
+		const seen = await driver.edit(finding, reply);
+		for (const message of seen.inline) {
+			model.inline.add(message);
+			model.reached.add(message);
+		}
+		const published = driver.published();
+		if (seen.readClean && published?.severity === "error")
+			throw new Error(`rule 1: read clean while ${published.message} stands`);
+		if (seen.missedWait && driver.alive() && !seen.pairOrGap)
+			throw new Error("rule 4: a missed wait left no pair and no gap record");
+	});
+
+export const publish = (): LateAnswerCommand =>
+	command("publish", async (_model, driver) => driver.publish());
+
+export const crash = (): LateAnswerCommand =>
+	command("crash", async (_model, driver) => driver.crash());
+
+export const turnEnd = (): LateAnswerCommand =>
+	command("turnEnd", async (model, driver) => {
+		model.told(await driver.turnEnd());
+	});
+
+export const settle = (): LateAnswerCommand =>
+	command("settle", async (model, driver) => {
+		model.told(await driver.settle());
+	});
+
+export const commit = (): LateAnswerCommand =>
+	command("commit", async (model, driver) => {
+		const { blocked } = await driver.commit();
+		const published = driver.published();
+		// An error the touch itself returned is recorded by dispatch, which
+		// no driver runs.
+		if (
+			driver.alive() &&
+			published?.severity === "error" &&
+			!model.inline.has(published.message) &&
+			!blocked
+		)
+			throw new Error(
+				`rule 3: commit allowed while ${published.message} stands`,
+			);
+	});
+
+/** Rule 2's other half: after one last turn end, the finding has arrived. */
+export async function assertDelivered(
+	model: LateAnswerModel,
+	driver: LateAnswerDriver,
+): Promise<void> {
+	const published = driver.published();
+	model.told(await driver.turnEnd());
+	if (driver.alive() && published && !model.reached.has(published.message))
+		throw new Error(`rule 2: ${published.message} never reached the agent`);
+}
+
+const findingArb = fc.constantFrom<Finding>("none", "warning", "error");
+const replyArb = fc.constantFrom<Reply>("now", "late", "never");
+
+export const lateAnswerCommands = [
+	fc.tuple(findingArb, replyArb).map(([f, r]) => edit(f, r)),
+	fc.tuple(findingArb, fc.constant<Reply>("late")).map(([f, r]) => edit(f, r)),
+	fc.constant(publish()),
+	fc.constant(turnEnd()),
+	fc.constant(settle()),
+	fc.constant(commit()),
+	fc.constant(crash()),
+];

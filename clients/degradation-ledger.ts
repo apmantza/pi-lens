@@ -1067,6 +1067,12 @@ export type DegradationKind =
 	 */
 	| "late-auxiliary-recovery-failed"
 	/**
+	 * `late-primary-pair-evicted`: #6094: the late-answer pair cap evicted a
+	 * primary that still owed an answer, so its late findings are not collected.
+	 * Counted; subject is `late-primary:<serverId>`.
+	 */
+	| "late-primary-pair-evicted"
+	/**
 	 * `late-primary-probe-failed`: #6174 r14: the commit-gate absorb could not read a late primary pair's
 	 * cached diagnostics (the probe rejected). The pair stays pending for turn
 	 * end, so nothing is lost, but without this row a gate that could not read

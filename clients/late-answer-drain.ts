@@ -672,6 +672,8 @@ export async function collectSettledLateAnswers(args: {
 				// #6430 F3, #6471: a pair that told a finding, or holds one the wall
 				// cut, is never reported as a missing-answer gap.
 				if (pair.toldKeys !== undefined || heldPart.get(pair)) continue;
+				// #6094: a silence already read as clean owes no answer.
+				if (pair.silentClean) continue;
 				const allowanceSpent =
 					deadlineFor(pair) < deadline && Date.now() >= deadlineFor(pair);
 				const lost = unreachable.get(pair);
@@ -810,7 +812,7 @@ export async function collectSettledLateAnswers(args: {
 				}
 				// A failed probe says nothing about the pair; keep polling it.
 				if (!probe) {
-					next.push(pair);
+					if (!pair.silentClean) next.push(pair);
 					continue;
 				}
 				const verdict = judgeLateAnswer({
@@ -820,6 +822,14 @@ export async function collectSettledLateAnswers(args: {
 					readContent,
 					final: readsAtWall,
 				});
+				// #6094: settle adds no wait for a file that read clean; its pair
+				// stays for turn end and the commit gate.
+				if (
+					pair.silentClean &&
+					verdict.kind !== "clean" &&
+					verdict.kind !== "answered"
+				)
+					continue;
 				heldPart.set(pair, verdict.kind === "waiting" && verdict.partial);
 				if (verdict.kind === "gone" || verdict.kind === "demoted") {
 					unreachable.set(pair, verdict.kind);
