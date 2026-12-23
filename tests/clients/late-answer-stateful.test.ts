@@ -263,7 +263,12 @@ function simulatedDriver(profile: Profile) {
 	} as never;
 
 	/** Wait until the client's cache holds what the server last sent. */
-	const delivered = async () => {
+	const publishedAt = async () =>
+		(
+			await service.readCachedDiagnosticsForServers(file, new Set([profile]))
+		).get(profile)?.publishedAt ?? 0;
+	/** `after`: the publication time the new one must pass. */
+	const delivered = async (after = 0) => {
 		const deadline = Date.now() + 10_000;
 		for (;;) {
 			const entry = (
@@ -271,9 +276,9 @@ function simulatedDriver(profile: Profile) {
 			).get(profile);
 			const settled = dead
 				? entry === undefined
-				: entry?.publishedAt !== undefined &&
-					entry.publishPending === false &&
-					entry.diags.length === standing.length;
+				: (entry?.publishedAt ?? 0) > after &&
+					entry?.publishPending === false &&
+					entry?.diags.length === standing.length;
 			if (settled) return;
 			if (Date.now() > deadline)
 				throw new Error("the client never took the publication");
@@ -343,8 +348,12 @@ function simulatedDriver(profile: Profile) {
 				more === "none"
 					? []
 					: [{ message: `finding-${++findings}`, severity: more }];
+			const before = await publishedAt();
+			// The stamp is in milliseconds; a republish must read as newer.
+			while (Date.now() <= before)
+				await new Promise((resolve) => setImmediate(resolve));
 			await answer(sentTo.peer, sentTo.uri, [...standing, ...added]);
-			await delivered();
+			await delivered(before);
 		},
 		async crash() {
 			if (dead || serverHolds === undefined) return;
@@ -354,14 +363,6 @@ function simulatedDriver(profile: Profile) {
 			await delivered();
 		},
 		async turnEnd() {
-			// A turn end drains only after a turn that edited something.
-			cacheManager.addModifiedRange(
-				file,
-				{ start: 1, end: 1 },
-				false,
-				env.tmpDir,
-				SESSION,
-			);
 			cacheManager.writeCache("turn-end-findings", { content: "" }, env.tmpDir);
 			await handleTurnEnd(turnEndDeps);
 			return (
@@ -412,6 +413,15 @@ function simulatedDriver(profile: Profile) {
 	return {
 		driver,
 		settleMs: () => settleMs,
+		/** Record an edit, as each turn of a working session does. */
+		touchTurn: () =>
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				SESSION,
+			),
 		abortSettle: () => {
 			signal = AbortSignal.abort();
 		},
@@ -430,6 +440,7 @@ async function withDriver(
 		model: LateAnswerModel,
 		settleMs: () => number,
 		abortSettle: () => void,
+		touchTurn: () => void,
 	) => Promise<void>,
 ): Promise<void> {
 	resetPendingAuxiliaryCoverage();
@@ -442,6 +453,7 @@ async function withDriver(
 			new LateAnswerModel(),
 			sim.settleMs,
 			sim.abortSettle,
+			sim.touchTurn,
 		);
 	} finally {
 		await sim.close();
@@ -536,16 +548,16 @@ const PINNED: Record<string, ReturnType<typeof edit>[]> = {
 describe.each(["python", "marksman"])(
 	"late answers, simulated %s server (#6094)",
 	(profile) => {
-		it.each(Object.entries(PINNED))(
-			"%s",
-			async (_name, commands) => {
+		it("holds the rules over the pinned sequences", async () => {
+			for (const [name, commands] of Object.entries(PINNED)) {
 				await withDriver(profile, async (driver, model) => {
 					for (const command of commands) await command.run(model, driver);
 					await assertDelivered(model, driver);
+				}).catch((error: unknown) => {
+					throw new Error(`${name}: ${String(error)}`, { cause: error });
 				});
-			},
-			30_000,
-		);
+			}
+		}, 60_000);
 
 		it("holds the rules over random sequences", async () => {
 			await fc.assert(
@@ -645,7 +657,7 @@ describe("a finding after a silent clean (#6094)", () => {
 	it("a true clean costs no settle wait and reports no missing answer", async () => {
 		await withDriver(
 			"marksman",
-			async (driver, _model, settleMs, abortSettle) => {
+			async (driver, _model, settleMs, abortSettle, touchTurn) => {
 				await driver.edit("none", "now");
 				const seen = await driver.edit("none", "now");
 				expect(seen).toMatchObject({ readClean: true, pairOrGap: true });
@@ -653,7 +665,7 @@ describe("a finding after a silent clean (#6094)", () => {
 				expect(settleMs()).toBeLessThan(1_000);
 				const told: string[] = [];
 				for (let turn = 0; turn < MAX_LATE_AUX_REARMS + 2; turn += 1)
-					told.push(await driver.turnEnd());
+					told.push((touchTurn(), await driver.turnEnd()));
 				expect(told.join("")).toBe("");
 				await driver.edit("none", "now");
 				abortSettle();
