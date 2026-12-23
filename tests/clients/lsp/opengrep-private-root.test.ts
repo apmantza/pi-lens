@@ -17,6 +17,7 @@ import {
 	readFileSync,
 	statSync,
 	symlinkSync,
+	watch,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -262,10 +263,18 @@ describe("opengrep private root (#6506)", () => {
 		const [session] = readdirSync(base);
 		for (const dir of [base, path.join(base, session!)])
 			expect(statSync(dir).mode & 0o777).toBe(0o700);
-		// The answered version's folder "1" goes at once, not at shutdown.
-		await vi.waitFor(() =>
-			expect(readdirSync(path.join(base, session!))).toEqual(["0"]),
-		);
+		// The answered version's folder goes at once, not at shutdown. A watch
+		// that starts after the removal finds the folder gone.
+		const answered = path.join(base, session!, "1");
+		await new Promise<void>((gone) => {
+			const watcher = watch(path.join(base, session!), check);
+			function check() {
+				if (existsSync(answered)) return;
+				watcher.close();
+				gone();
+			}
+			check();
+		});
 		await client.shutdown();
 		expect(readdirSync(base).length).toBe(0);
 	});

@@ -304,9 +304,11 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		expect(touched?.unconfirmedServerIds).toBeUndefined();
 		expect(touched?.deferredServerIds).toBeUndefined();
 		expect(touched?.confirmation).toBe("confirmed");
-		const started = Date.now();
+		// One read answers: settle does not poll for a publish that never comes.
+		const reads = vi.spyOn(getLSPService(), "readCachedDiagnosticsForServers");
 		expect(await settle(workspace)).toBeUndefined();
-		expect(Date.now() - started).toBeLessThan(1_000);
+		expect(reads).toHaveBeenCalledTimes(1);
+		reads.mockRestore();
 		expect(
 			getDegradationSummary().find(
 				(entry) => entry.kind === "lsp-scanner-coverage-gap",
@@ -334,16 +336,9 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 			"not_covered",
 		]);
 		expect(touched?.unconfirmedServerIds).toBeUndefined();
-		await vi.waitFor(
-			async () => {
-				const cached = await getLSPService().readCachedDiagnosticsForServers(
-					file,
-					new Set(["opengrep"]),
-				);
-				expect(cached.get("opengrep")?.diags).toHaveLength(1);
-			},
-			{ timeout: 5_000 },
-		);
+		const { clients } = await getLSPService().getClientsForFile(file);
+		const opengrep = clients.find((entry) => entry.info.id === "opengrep");
+		await opengrep?.client.waitForStoredFindings?.(file, Date.now() + 5_000);
 		expect(await settle(workspace)).toContain(FINDING);
 	});
 
