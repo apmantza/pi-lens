@@ -59,6 +59,7 @@
 import { BoundedFifoMap } from "../bounded-cache.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import { nonNegativeIntEnv } from "../env-utils.js";
+import type { LSPDiagnostic } from "./client.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
 
 /** Maximum pending (filePath, serverId) pairs; oldest evicted beyond this. */
@@ -116,6 +117,13 @@ export interface PendingAuxCoverageEntry {
 	 * is no gap.
 	 */
 	readonly silentClean?: boolean;
+	/**
+	 * #6094: findings a publish-on-change server published for this file that no
+	 * reader had told when a newer touch resynced it. The resync clears the
+	 * client's cache and the server says nothing for an unchanged set, so the
+	 * pair is their only copy. A newer publication supersedes them.
+	 */
+	readonly carried?: readonly LSPDiagnostic[];
 	/**
 	 * #6094 CR, #6427 C3.1: the producing session (pi session id, the form
 	 * turn-end snapshots filter by). A primary or auxiliary pair is delivered
@@ -347,6 +355,21 @@ function storeEntry(key: string, entry: PendingAuxCoverageEntry): void {
 	pending.set(key, Object.freeze(entry));
 }
 
+/**
+ * What {@link PendingAuxCoverageEntry.carried} takes before a resync:
+ * `cached`, the client's findings now, else what the pair already carries.
+ */
+export function owedLatePrimaryFindings(
+	filePath: string,
+	serverId: string,
+	sessionId: string | undefined,
+	cached: readonly LSPDiagnostic[],
+): readonly LSPDiagnostic[] | undefined {
+	const pair = pending.get(pairKey(filePath, serverId, sessionId));
+	if (pair?.role !== "primary" || pair.toldKeys) return undefined;
+	return cached.length > 0 ? cached : pair.carried;
+}
+
 /** The one eviction at the cap; see the file's "Bounds". */
 function evictOnePair(): void {
 	const pairs = [...pending.values()];
@@ -402,6 +425,7 @@ export function markPendingAuxiliaryCoverage(
 	role?: PendingLateRole,
 	sessionId?: string,
 	silentClean?: boolean,
+	carried?: readonly LSPDiagnostic[],
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId, sessionId);
@@ -428,6 +452,7 @@ export function markPendingAuxiliaryCoverage(
 								: {}),
 							...(backlog && { backlog }),
 							...(silentClean && { silentClean }),
+							...(carried && { carried }),
 						}
 					: {
 							filePath,
@@ -438,6 +463,7 @@ export function markPendingAuxiliaryCoverage(
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
 							...(existing.silentClean && { silentClean: true }),
+							...(existing.carried && { carried: existing.carried }),
 							...(existing.backlog && { backlog: existing.backlog }),
 						},
 			);
@@ -454,6 +480,7 @@ export function markPendingAuxiliaryCoverage(
 						...(sessionId ? { sessionId } : {}),
 						...(backlog && { backlog }),
 						...(silentClean && { silentClean }),
+						...(carried && { carried }),
 					}
 				: {
 						filePath,
@@ -522,6 +549,7 @@ export function markPendingLatePrimaryCoverage(
 	backlog?: AuxPublicationBacklog,
 	sessionId?: string,
 	silentClean?: boolean,
+	carried?: readonly LSPDiagnostic[],
 ): void {
 	markPendingAuxiliaryCoverage(
 		filePath,
@@ -533,6 +561,7 @@ export function markPendingLatePrimaryCoverage(
 		"primary",
 		sessionId,
 		silentClean,
+		carried,
 	);
 }
 

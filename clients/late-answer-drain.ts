@@ -126,8 +126,16 @@ export function judgeLateAnswer(args: {
 	}
 	if (entry.answerRecoveryOwed === true) return { kind: "recover" };
 	// #6206: newer than the mark, and than the answer a kept pair delivered.
-	if (!hasNewerLatePublication(pair, entry.publishedAt))
-		return { kind: "waiting", partial: false };
+	if (!hasNewerLatePublication(pair, entry.publishedAt)) {
+		// #6094: what a publish-on-change server said before this pair's resync
+		// still stands until it says otherwise.
+		return pair.carried &&
+			!pair.toldKeys &&
+			entry.publishedAt === undefined &&
+			entry.publishPending !== true
+			? judgeLateFindings({ ...args, diags: [...pair.carried], partial: false })
+			: { kind: "waiting", partial: false };
+	}
 	// #3482: and past the scans a scanner still owed at the mark. A primary
 	// publishes less often than it is sent to (#6471): see below.
 	const unsettled = isPrimaryPair

@@ -50,6 +50,7 @@ import {
 	commit,
 	edit,
 	type CurrentFinding,
+	type Finding,
 	type LateAnswerDriver,
 	LateAnswerModel,
 	lateAnswerCommands,
@@ -107,8 +108,14 @@ function simSpawn(onText: (peer: Peer, uri: string, text: string) => void) {
 			ref: () => {},
 		});
 		peer.onRequest("initialize", () => ({
-			capabilities: { textDocumentSync: 1, documentSymbolProvider: true },
+			capabilities: {
+				textDocumentSync: 1,
+				documentSymbolProvider: true,
+				workspaceSymbolProvider: true,
+			},
 		}));
+		// The probe answers at once, ahead of any diagnostics still owed.
+		peer.onRequest("workspace/symbol", () => []);
 		peer.onRequest("textDocument/documentSymbol", () => []);
 		peer.onRequest("shutdown", () => null);
 		peer.onNotification("exit", exit);
@@ -164,14 +171,17 @@ function simulatedDriver(profile: Profile) {
 	let standing: CurrentFinding[] = [];
 	let sentTo: { peer: Peer; uri: string } | undefined;
 	let findings = 0;
+	let lastKey = "";
+	const keyOf = (found: CurrentFinding[]) =>
+		found.map((item) => item.message).join();
+	const publishOnChange = profile === "marksman" || profile === "lua";
 	let serverHolds: string | undefined;
-	let lastSet = 0;
 	let held: (() => Promise<void>) | undefined;
 	let sentThisEdit = false;
 	let dead = false;
 
 	const answer = async (peer: Peer, uri: string, found: CurrentFinding[]) => {
-		lastSet = found.length;
+		lastKey = keyOf(found);
 		standing = found;
 		sentTo = { peer, uri };
 		sentThisEdit = true;
@@ -195,12 +205,13 @@ function simulatedDriver(profile: Profile) {
 		// The same bytes again are no new work for a push server.
 		if (text === serverHolds) return;
 		serverHolds = text;
-		held = undefined;
 		const found = current;
-		const silent =
-			profile === "marksman" && found.length === 0 && lastSet === 0;
-		if (reply === "now" && !silent) void answer(peer, uri, found);
-		if (reply === "late" && !silent) held = () => answer(peer, uri, found);
+		// Publish-on-change servers say nothing for an unchanged set; an
+		// answer they still owe stays owed.
+		if (publishOnChange && keyOf(found) === lastKey) return;
+		held = undefined;
+		if (reply === "now") void answer(peer, uri, found);
+		if (reply === "late") held = () => answer(peer, uri, found);
 	});
 
 	_setServersForFileForTests(() => [
@@ -252,12 +263,14 @@ function simulatedDriver(profile: Profile) {
 		async edit(nextFinding, nextReply) {
 			revision += 1;
 			reply = nextReply;
-			current =
-				nextFinding === "none"
-					? []
-					: [{ message: `finding-${++findings}`, severity: nextFinding }];
-			standing = [];
-			sentTo = undefined;
+			if (nextFinding !== "keep") {
+				current =
+					nextFinding === "none"
+						? []
+						: [{ message: `finding-${++findings}`, severity: nextFinding }];
+				standing = [];
+				sentTo = undefined;
+			}
 			sentThisEdit = false;
 			// A line per finding a republish may add.
 			const content = `revision ${revision}\n`.repeat(10);
@@ -397,6 +410,22 @@ afterEach(() => {
 
 /** The sequences the random run must not be trusted to draw. */
 const PINNED: Record<string, ReturnType<typeof edit>[]> = {
+	"an owed finding survives an edit that leaves it": [
+		edit("none", "now"),
+		edit("error", "late"),
+		edit("keep", "now"),
+		publish(),
+		commit(),
+		turnEnd(),
+	],
+	"a published finding survives an edit that leaves it": [
+		edit("none", "now"),
+		edit("error", "late"),
+		publish(),
+		edit("keep", "now"),
+		commit(),
+		turnEnd(),
+	],
 	"a warning beside a blocker is told once across republishes": [
 		edit("error", "late"),
 		publish(),
@@ -489,6 +518,7 @@ describe("every registry primary that misses its wait (#6094)", () => {
 	it("leaves a pair", async () => {
 		const primaries = LSP_SERVERS.filter((s) => s.role !== "auxiliary");
 		expect(primaries.length).toBeGreaterThan(20);
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "100");
 		const env = setupTestEnvironment("pi-lens-late-registry");
 		const silent = simSpawn(() => {});
 		_setServersForFileForTests((filePath) =>
@@ -532,4 +562,29 @@ describe("every registry primary that misses its wait (#6094)", () => {
 			env.cleanup();
 		}
 	}, 30_000);
+});
+
+describe("a finding after a silent clean (#6094)", () => {
+	// Recurrence: marksman and lua read "clean" while they still owed the
+	// finding, and no reader looked again. The read must stay clean: the fix
+	// adds no wait, only the pair.
+	it.each<[string, Finding]>([
+		["marksman", "error"],
+		["lua", "warning"],
+	])(
+		"%s reads clean, then its %s is delivered",
+		async (profile, severity) => {
+			await withDriver(profile, async (driver, model) => {
+				await driver.edit("none", "now");
+				const seen = await driver.edit(severity, "late");
+				expect(seen).toMatchObject({ readClean: true, pairOrGap: true });
+				await driver.publish();
+				const { blocked } = await driver.commit();
+				expect(blocked).toBe(severity === "error");
+				await assertDelivered(model, driver);
+				expect(model.reached.size).toBe(1);
+			});
+		},
+		30_000,
+	);
 });

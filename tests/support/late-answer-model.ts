@@ -15,6 +15,7 @@
 import * as fc from "fast-check";
 
 export type Finding = "none" | "warning" | "error";
+/** `keep`: a new edit that leaves the same findings in the file. */
 /** `now`: publishes on receipt. `late`: holds until `publish`. `never`. */
 export type Reply = "now" | "late" | "never";
 
@@ -36,7 +37,7 @@ export interface EditObservation {
 }
 
 export interface LateAnswerDriver {
-	edit(finding: Finding, reply: Reply): Promise<EditObservation>;
+	edit(finding: Finding | "keep", reply: Reply): Promise<EditObservation>;
 	/** Publish the held answer, if any. */
 	publish(): Promise<void>;
 	/** Publish what stands again, adding one new finding when asked. */
@@ -93,7 +94,10 @@ function command(
 	};
 }
 
-export const edit = (finding: Finding, reply: Reply): LateAnswerCommand =>
+export const edit = (
+	finding: Finding | "keep",
+	reply: Reply,
+): LateAnswerCommand =>
 	command(`edit(${finding},${reply})`, async (model, driver) => {
 		const seen = await driver.edit(finding, reply);
 		for (const message of seen.inline) {
@@ -158,6 +162,7 @@ export const lateAnswerCommands = [
 	fc.tuple(findingArb, fc.constant<Reply>("late")).map(([f, r]) => edit(f, r)),
 	fc.constant(publish()),
 	findingArb.map(republish),
+	fc.constant(edit("keep", "now")),
 	fc.constant(turnEnd()),
 	fc.constant(settle()),
 	fc.constant(commit()),

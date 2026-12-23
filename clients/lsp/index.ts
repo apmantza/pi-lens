@@ -71,6 +71,7 @@ import {
 	captureAuxPublicationBacklog,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
+	owedLatePrimaryFindings,
 	napiFallbackCoveredSince,
 } from "./pending-aux-coverage.js";
 import {
@@ -82,6 +83,7 @@ import {
 } from "../path-utils.js";
 import type {
 	LSPClientInfo,
+	LSPDiagnostic,
 	LSPOperationSupport,
 	LSPShutdownOptions,
 } from "./client.js";
@@ -3924,6 +3926,8 @@ export class LSPService {
 			// (#3543). The touch must not stamp the drift record, and its
 			// lsp_touch_file row names them.
 			const supersededServerIds: string[] = [];
+			// #6094: per primary, the untold findings its resync is about to clear.
+			const owedByServer = new Map<string, readonly LSPDiagnostic[]>();
 			if (!notifySkipped) {
 				const budget = notifyWriteBudgetMs();
 				// #1459: how long a queued auxiliary may wait for its resync slot. Bounded
@@ -3962,6 +3966,20 @@ export class LSPService {
 						// nothing — leave its debounce entry (and its original timestamp)
 						// alone so the window still expires naturally.
 						if (notifySkippedServerIds.has(entry.info.id)) return;
+						if (
+							options.collectDiagnostics === true &&
+							!isAuxiliary(entry.info) &&
+							getStrategy(entry.info.id, entry.client.getLaunchVariant?.())
+								.silentOnClean
+						) {
+							const owed = owedLatePrimaryFindings(
+								filePath,
+								entry.info.id,
+								options.sessionId,
+								entry.client.getDiagnostics?.(filePath) ?? [],
+							);
+							if (owed) owedByServer.set(entry.info.id, owed);
+						}
 						// Same identity as the broken/demonstratedReady maps.
 						const clientKey = await this.demonstratedReadyKeyFor(
 							entry.info,
@@ -6327,6 +6345,7 @@ export class LSPService {
 						captureAuxPublicationBacklog(entry.client, filePath),
 						options.sessionId,
 						missed && !diagnosticsUnansweredPrimaryServerIds.includes(serverId),
+						owedByServer.get(serverId),
 					);
 				}
 			}
