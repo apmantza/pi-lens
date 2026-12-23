@@ -3986,7 +3986,10 @@ async function venvDistributions(venv: string): Promise<string[] | undefined> {
 			}
 		}
 		return names;
-	} catch {
+	} catch (err) {
+		logSessionStart(
+			`auto-install pip: unreadable venv ${venv}: ${err instanceof Error ? err.message : String(err)}`,
+		);
 		return undefined;
 	}
 }
