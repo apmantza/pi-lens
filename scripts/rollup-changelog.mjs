@@ -255,16 +255,18 @@ function renderBody(bodies) {
 		.join("\n\n");
 }
 
+const KNOWN_ISSUES_HEADING = "Known issues";
+
 // Five recent releases keep skipped-update notes useful without shipping the
 // full historical changelog to pi's uncapped Extension Updates renderer (#5198).
 export const USER_RELEASE_LIMIT = 5;
 
 // One count line per release for pi's Extension Updates view (#5264). Added counts
 // as features, Fixed as fixes, and every other user-facing bucket (Changed,
-// Removed, Security, Deprecated, any other heading) as other changes. Internal
-// entries are not user-facing: parseSectionEntries counts them apart and never
-// buckets them. The counts come from parseSectionEntries, the parse
-// summarizeSection renders from.
+// Removed, Security, Deprecated, any other heading) as other changes. Known
+// issues are not changes, so they count nowhere. Internal entries are not
+// user-facing: parseSectionEntries counts them apart and never buckets them. The
+// counts come from parseSectionEntries, the parse summarizeSection renders from.
 export function userCountLine(body) {
 	const { buckets } = parseSectionEntries(body);
 	let features = 0;
@@ -273,7 +275,7 @@ export function userCountLine(body) {
 	for (const [heading, items] of buckets) {
 		if (heading === "Added") features += items.length;
 		else if (heading === "Fixed") fixes += items.length;
-		else other += items.length;
+		else if (heading !== KNOWN_ISSUES_HEADING) other += items.length;
 	}
 	const counted = [
 		[features, "feature", "features"],
