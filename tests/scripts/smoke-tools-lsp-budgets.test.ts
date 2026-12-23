@@ -407,14 +407,9 @@ describe("applyBudgetBaseline", () => {
 		}
 	});
 
-	it("admits the rust-borrow cargo-push rows (#6094) and no fallow auxiliary row (#6173)", () => {
-		for (const cell of ["edit", "sweep", "turn-end"]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`rust-analyzer (cargo check)|${cell}`];
-			expect(entry?.verdict, cell).toBe("lost-path");
-			expect(entry?.issue, cell).toContain("#6094");
-		}
-		// #6173: the fallow auxiliary cell passed in runs 50289658415 and
-		// 50351403782 (1334 and 1337 ms of 1500 ms), so its stale row is gone.
+	// #6173: the fallow auxiliary cell passed in runs 50289658415 and
+	// 50351403782 (1334 and 1337 ms of 1500 ms), so its stale row is gone.
+	it("admits no fallow auxiliary row (#6173)", () => {
 		expect(
 			LSP_BUDGET_KNOWN_RED["fallow-lsp (auxiliary)|auxiliary:fallow"],
 		).toBeUndefined();
@@ -453,14 +448,6 @@ describe("applyBudgetBaseline", () => {
 			LSP_BUDGET_KNOWN_RED["docker-language-server (official)|sweep"];
 		expect(dockerSweep?.verdict).toBe("lost-path");
 		expect(dockerSweep?.issue).toContain("#6175");
-	});
-
-	it("admits the plain rust lost-path cells beside rust-borrow (#6094)", () => {
-		for (const cell of ["edit", "sweep", "turn-end"]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`rust-analyzer|${cell}`];
-			expect(entry?.verdict, cell).toBe("lost-path");
-			expect(entry?.issue, cell).toContain("#6094");
-		}
 	});
 
 	it("marks only the rows that both passed and failed across the completed runs intermittent", () => {
@@ -556,6 +543,24 @@ describe("applyBudgetBaseline", () => {
 		expect(stale.verdict).toBe("stale-known-red");
 	});
 
+	// Runs 51405500877 (GitHub) and 2026-12-23T19-45-56 (local) agree: the
+	// rust paths find the seeded error, the warm clean edit is unconfirmed,
+	// and Expert's landing fails only on some runs.
+	it("admits the rust and Expert rows as two runs measured them", () => {
+		for (const server of ["rust-analyzer", "rust-analyzer (cargo check)"]) {
+			expect(LSP_BUDGET_KNOWN_RED[`${server}|warm-clean`]).toMatchObject({
+				verdict: "unconfirmed",
+				issue: expect.stringMatching(/#6094 .*server-progress/),
+			});
+			for (const cell of ["edit", "sweep", "turn-end"])
+				expect(LSP_BUDGET_KNOWN_RED).not.toHaveProperty([`${server}|${cell}`]);
+		}
+		expect(
+			LSP_BUDGET_KNOWN_RED["Expert (alternate of ElixirLS)|warm-clean"]
+				?.intermittent,
+		).toBe(true);
+	});
+
 	it("admits the php and dart burns intermittently by the run-history rule", () => {
 		// php passed runs 49384701349 and 49412838944 and burned in
 		// 49424876577 and 49431583032, so it is intermittent.
@@ -579,7 +584,7 @@ describe("applyBudgetBaseline", () => {
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the eighteen run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the nineteen run-disagreeing rows", () => {
 		// Review r1 F1 added six rows to the set: five sweep rows and CUE
 		// warm-clean were red in the earlier runs and passed once in 49611490718.
 		// #6136 added gleam warm-clean: it passed once in 49991417219.
@@ -587,7 +592,8 @@ describe("applyBudgetBaseline", () => {
 		// 50088515795 and passed once in 50082336614.
 		// #6468 added tinymist warm-clean: it passed 50739527308 and
 		// 50976778508.
-		// #6475 added the two Expert cells that passed in 51350107816.
+		// #6475 added the two Expert cells that passed in 51350107816, and
+		// Expert warm-clean, which passed the local run 2026-12-23T19-45-56.
 		const intermittentKeys = Object.entries(LSP_BUDGET_KNOWN_RED)
 			.filter(([, entry]) => entry.intermittent)
 			.map(([key]) => key)
@@ -596,6 +602,7 @@ describe("applyBudgetBaseline", () => {
 			"CUE Language Server (cue lsp serve)|warm-clean",
 			"Expert (alternate of ElixirLS)|edit",
 			"Expert (alternate of ElixirLS)|turn-end",
+			"Expert (alternate of ElixirLS)|warm-clean",
 			"clangd|sweep",
 			"csharp-ls|warm-clean",
 			"dart language-server|warm-clean",
@@ -612,20 +619,6 @@ describe("applyBudgetBaseline", () => {
 			"typos (auxiliary)|auxiliary:typos",
 			"vscode-css-language-server|warm-clean",
 		]);
-	});
-
-	it("admits rust and rust-borrow landing-unconfirmed as a #6094 known setup outcome", () => {
-		for (const hint of ["rust-analyzer", "rust-analyzer (cargo check)"]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
-			expect(entry?.verdict, hint).toBe("landing-unconfirmed");
-			expect(entry?.issue, hint).toContain("#6094");
-			const landing = classifyLandingUnconfirmed({
-				elapsedMs: 21_220,
-				ceilingMs: 20_000,
-				attempts: 12,
-			});
-			expect(applyBudgetBaseline(landing, entry).state).toBe("known-defect");
-		}
 	});
 
 	it("records a landing that never confirmed as a setup outcome, not a server failure", () => {
@@ -2728,7 +2721,7 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(18);
+		expect(Object.keys(intermittentOnly).length).toBe(19);
 
 		// All open -> 0 problems
 		const openStates = new Map([
@@ -2764,9 +2757,9 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				baseline: intermittentOnly,
 				fetchState: async (n: number) => (n === 6175 ? "CLOSED" : "OPEN"),
 			});
-			// Ten intermittent rows cite #6175: css, csharp, deno, dart,
-			// php, cue, gleam, terraform, tinymist, typos and two Expert cells.
-			expect(closedCount).toBe(12);
+			// Thirteen intermittent rows cite #6175: css, csharp, deno, dart,
+			// php, cue, gleam, terraform, tinymist, typos and three Expert cells.
+			expect(closedCount).toBe(13);
 			expect(errs.some((l) => l.includes("#6175 is CLOSED"))).toBe(true);
 
 			errs.length = 0;

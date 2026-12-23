@@ -437,21 +437,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 			"#6162 sweep loses a finding the edit path returned (widened population)",
 		intermittent: true,
 	},
-	"rust-analyzer (cargo check)|edit": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
-	},
-	"rust-analyzer (cargo check)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
-	},
-	"rust-analyzer (cargo check)|turn-end": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
-	},
 	// Run 49412838944 triage (round 5): the same servers waited out their
 	// budget in both completed runs (49384701349, 49412838944), so the
 	// RUNNER-MARGIN rows are settled under #6175 — every warm-clean cell
@@ -551,6 +536,7 @@ export const LSP_BUDGET_KNOWN_RED = {
 			"#6175 docker-official turn-end loses the seeded finding at the same deadline",
 	},
 	"Expert (alternate of ElixirLS)|warm-clean": {
+		intermittent: true,
 		verdict: "landing-unconfirmed",
 		issue: "#6175 Expert clean text never lands in its landing ceiling",
 	},
@@ -570,21 +556,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// Run 49412838944 triage (round 5): plain rust-analyzer loses the seeded
 	// finding exactly as the cargo-check row does — its edit answer is
 	// instant/lost at the same #6094 shape, so it joins rust-borrow here.
-	"rust-analyzer|edit": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
-	},
-	"rust-analyzer|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
-	},
-	"rust-analyzer|turn-end": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
-	},
 	// Run 49424876577 triage (round 6): both rust rows' clean texts never
 	// confirm clean within the 20 s landing ceiling on CI (12 touches over
 	// ~21.2 s), recorded as `setup-failed` by the harness. That is the
@@ -592,14 +563,14 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// cell admits it as a known setup outcome; until #6174 lands the
 	// warm-clean cell cannot judge rust.
 	"rust-analyzer|warm-clean": {
-		verdict: "landing-unconfirmed",
+		verdict: "unconfirmed",
 		issue:
-			"#6094 rust-analyzer clean text never lands in its landing ceiling (warm-clean cell cannot judge rust until #6174 lands)",
+			"#6094 rust-analyzer warm clean edit reads unconfirmed (server-progress)",
 	},
 	"rust-analyzer (cargo check)|warm-clean": {
-		verdict: "landing-unconfirmed",
+		verdict: "unconfirmed",
 		issue:
-			"#6094 rust-analyzer (cargo check) clean text never lands in its landing ceiling (warm-clean cell cannot judge rust until #6174 lands)",
+			"#6094 rust-analyzer (cargo check) warm clean edit reads unconfirmed (server-progress)",
 	},
 };
 
