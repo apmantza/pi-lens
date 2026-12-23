@@ -182,17 +182,19 @@ async function ensureImage(log, seconds) {
 	return image;
 }
 
+/** An engine that hangs must not hold up the cleanup: past this, the call throws. */
+const CONTAINER_CALL = { timeout: 30_000, killSignal: "SIGKILL" };
+
 const containerState = (container = NAME) =>
-	run(engine, [
-		"inspect",
-		"--format",
-		"{{.State.Status}}",
-		container,
-	]).stdout.trim();
+	run(
+		engine,
+		["inspect", "--format", "{{.State.Status}}", container],
+		CONTAINER_CALL,
+	).stdout.trim();
 
 /** By name only for `--stop` and `--clean`; a run removes its own id. */
 function removeContainer(container = NAME) {
-	run(engine, ["rm", "--force", "--time", "0", container]);
+	run(engine, ["rm", "--force", "--time", "0", container], CONTAINER_CALL);
 	return containerState(container) === "";
 }
 
@@ -237,8 +239,15 @@ async function runSide(options, { image, source, out }) {
 		(child) => {
 			const id = idIn(cidfile);
 			// No container yet: end the client that would create it.
-			if (id) removeContainer(id);
-			else child.kill("SIGTERM");
+			if (!id) return child.kill("SIGTERM");
+			let removed = false;
+			try {
+				removed = removeContainer(id);
+			} catch (error) {
+				console.error(`could not remove the container: ${error.message}`);
+			}
+			// The client waits for a container that is still there; end it too.
+			if (!removed) child.kill("SIGKILL");
 		},
 	);
 	fs.closeSync(stdin);

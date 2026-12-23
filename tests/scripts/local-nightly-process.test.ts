@@ -39,14 +39,14 @@ describe.skipIf(process.platform !== "linux")("local nightly processes", () => {
 		existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : "";
 
 	/** Launch against an engine whose `run` does what `onRun` says. */
-	function launch(onRun: string) {
+	function launch(onRun: string, { rm = ":", nodeArgs = [] as string[] } = {}) {
 		executable(
 			join(stubs, "podman"),
 			`case $1 in
 --version) exit 0 ;;
 images | build) exit 0 ;;
 inspect) for last; do :; done; [ -f "${root}/c.$last" ] && echo running; exit 0 ;;
-rm) for last; do :; done; echo "$last" >>"${root}/removed"; rm -f "${root}/c.$last"; exit 0 ;;
+rm) ${rm}; for last; do :; done; echo "$last" >>"${root}/removed"; rm -f "${root}/c.$last"; exit 0 ;;
 run)
   for a; do case $a in --cidfile=*) cidfile=\${a#--cidfile=} ;; esac; done
   ${onRun} ;;
@@ -55,6 +55,7 @@ esac`,
 		const result = spawnSync(
 			process.execPath,
 			[
+				...nodeArgs,
 				join(ROOT, "scripts/local-nightly.mjs"),
 				"go",
 				"--ref=HEAD",
@@ -62,6 +63,8 @@ esac`,
 			],
 			{
 				encoding: "utf8",
+				timeout: 15_000,
+				killSignal: "SIGKILL",
 				env: {
 					PATH: [stubs, process.env.PATH].join(delimiter),
 					HOME: root,
@@ -70,6 +73,7 @@ esac`,
 		);
 		return {
 			status: result.status,
+			signal: result.signal,
 			stderr: result.stderr,
 			removed: read("removed").split("\n").filter(Boolean),
 		};
@@ -92,6 +96,34 @@ esac`,
   : >"${root}/c.${NAME}"
   exit 0`);
 		expect(result.removed, result.stderr).toEqual(["0123abc"]);
+	});
+
+	// Recurrence: #6501 review. An engine that hung on `rm` blocked the cleanup
+	// for good, so neither the bound nor a Ctrl-C ended the run.
+	it("ends when the engine hangs while the container is removed", () => {
+		// The real bound is 30 s; a call without one still hangs here.
+		const quick = `import cp from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const real = cp.spawnSync;
+cp.spawnSync = (file, args, options) =>
+	real(file, args, options?.timeout ? { ...options, timeout: 500 } : options);
+syncBuiltinESMExports();`;
+		const result = launch(
+			`echo 0123abc >"$cidfile"
+  : >"${root}/c.0123abc"
+  kill -TERM $PPID
+  exec sleep 60`,
+			{
+				rm: "exec sleep 60",
+				nodeArgs: [
+					"--import",
+					`data:text/javascript,${encodeURIComponent(quick)}`,
+				],
+			},
+		);
+		expect(result.signal, result.stderr).toBeNull();
+		expect(result.status, result.stderr).not.toBe(0);
+		expect(result.stderr).toContain("could not remove the container");
 	});
 
 	// Recurrence: #6501 review. A CPU set that does not start at 0 made taskset
