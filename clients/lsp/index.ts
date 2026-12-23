@@ -391,9 +391,9 @@ const RENAME_NOTIFY_TIMEOUT_MS = Math.max(
  */
 interface AnswerAtMerge {
 	readonly diags: import("./client.js").LSPDiagnostic[];
-	readonly pathVersion?: number;
+	readonly pathVersion?: number | undefined;
 	/** When the client stored it, or when the confirm answered. */
-	readonly publishedAt?: number;
+	readonly publishedAt?: number | undefined;
 }
 
 // #1621: bound a single rename-propagation notify call and classify how it
