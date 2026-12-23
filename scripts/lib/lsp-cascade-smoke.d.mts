@@ -93,6 +93,8 @@ export interface CascadeMeasurement {
 	why?: string;
 	neighbours?: Record<string, NeighbourVerdict>;
 	concluded?: CascadeClassification;
+	/** Neighbours whose post-edit answer the cascade discarded (#6500). */
+	discarded?: string[];
 	rename?: RenameMeasurement;
 }
 
@@ -105,6 +107,12 @@ export interface CascadeRow {
 }
 
 export const CASCADE_FIXTURES: CascadeFixture[];
+export function discardedAfterEdit(
+	logText: string,
+	workspace: string,
+	neighbours: string[],
+	editSentAt: number,
+): string[];
 export function neighbourVerdict(
 	run: CascadeRunLike | undefined,
 	workspace: string,

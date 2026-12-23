@@ -337,6 +337,14 @@ export function seededDiagnosticFound(diags, fx = {}) {
  * pass in any completed run never gains the mark.
  */
 export const LSP_BUDGET_KNOWN_RED = {
+	// #6499: opengrep loses its answer when it is sent the same text twice in a
+	// row. The harness names that verdict only when the wire shows the double
+	// send; any other lost-path stays red.
+	"opengrep (auxiliary)|auxiliary:opengrep": {
+		verdict: "lost-path-resent",
+		issue: "#6499 opengrep loses the answer to a text sent twice",
+		intermittent: true,
+	},
 	// marksman warm-clean (#6161) has no row: #6169 fixed its path and run
 	// 49611490718 passed it. A new red there now fails the gate.
 	// Run 49611490718 passed marksman sweep once; it was red in the four earlier

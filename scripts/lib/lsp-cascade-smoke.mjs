@@ -57,7 +57,9 @@ export const CASCADE_RENAME_EXTRA_DEADLINES = 2;
  * reason, a wrong verdict, and a run that concluded (the defect is gone:
  * remove the declaration). A defect that depends on timing declares
  * `intermittent: true`: a concluded run then passes, says so, and keeps the
- * declaration. Declared today: go (#6500).
+ * declaration, and an inconclusive run is excused only when each unconfirmed
+ * neighbour is in `discarded` (`discardedAfterEdit`). Declared today: go
+ * (#6500).
  */
 export const CASCADE_FIXTURES = [
 	{
@@ -134,6 +136,40 @@ export const CASCADE_FIXTURES = [
 ];
 
 const posix = (p) => p.split(path.sep).join("/");
+
+/**
+ * #6500: the neighbours whose answer arrived after the edit was sent and was
+ * then discarded as older than the cascade. Read from `cascade.log`'s
+ * `neighbor_touch` rows: `preEditAnswer`, `answerPublishedAt` and
+ * `cascadeStart`. A missing field, or a row for a missing primary, counts for
+ * nothing.
+ */
+export function discardedAfterEdit(logText, workspace, neighbours, editSentAt) {
+	const found = new Set();
+	for (const line of String(logText).split("\n")) {
+		let row;
+		try {
+			row = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		const meta = row?.metadata;
+		if (
+			row?.phase !== "neighbor_touch" ||
+			meta?.preEditAnswer !== true ||
+			meta.primaryUnavailableCause !== undefined ||
+			!(meta.answerPublishedAt >= editSentAt) ||
+			!(meta.answerPublishedAt < meta.cascadeStart)
+		)
+			continue;
+		const rel = neighbours.find(
+			(n) =>
+				path.resolve(workspace, n) === path.resolve(String(row.neighborFile)),
+		);
+		if (rel) found.add(rel);
+	}
+	return [...found];
+}
 
 /**
  * The verdict for one neighbour of one cascade run: `unconfirmed` (the server
@@ -357,7 +393,15 @@ export function cascadeRow(fx, m) {
 		};
 	}
 	const why = `${m.concluded?.detail ?? "no cascade ran"} after ${m.attempts} attempt(s), ${m.elapsedMs} ms`;
-	if (defect && m.concluded?.skipReason === defect.skipReason)
+	const open = Object.entries(m.concluded?.neighbours ?? {}).filter(
+		([, verdict]) => verdict === "unconfirmed",
+	);
+	if (
+		defect &&
+		m.concluded?.skipReason === defect.skipReason &&
+		(!defect.intermittent ||
+			(open.length > 0 && open.every(([rel]) => m.discarded?.includes(rel))))
+	)
 		// The declared shape and nothing else. It is a row of its own, not a
 		// `skip` (unavailable): the durable record names the cause.
 		return {

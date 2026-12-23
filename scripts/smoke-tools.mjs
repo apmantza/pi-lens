@@ -89,6 +89,7 @@ import {
 	CASCADE_RETRY_INTERVAL_MS,
 	CASCADE_WARM_DEADLINE_MS,
 	cascadeRow,
+	discardedAfterEdit,
 	cascadeTimesRecord,
 	classifyCascadeRun,
 	classifyRenameImporter,
@@ -5074,6 +5075,22 @@ export async function runLspCascade({
 	}
 	const lsp = getLSPService();
 	const driveEdit = deps?.driveEdit ?? (await loadEditDriver(repoRoot, lsp));
+	const readCascadeLog =
+		deps?.readCascadeLog ??
+		(async () => {
+			const load = (name) =>
+				import(
+					pathToFileURL(path.join(repoRoot, "dist", "clients", name)).href
+				);
+			await (await load("ndjson-logger.js")).flushAllNdjsonWriters();
+			const dir = (await load("probe-home-state.js")).getGlobalPiLensLogDir();
+			try {
+				return fs.readFileSync(path.join(dir, "cascade.log"), "utf8");
+			} catch {
+				// No log, no discarded answer: the row stays red.
+				return "";
+			}
+		});
 	const touchOptions = {
 		diagnostics: "document",
 		collectDiagnostics: true,
@@ -5255,6 +5272,16 @@ export async function runLspCascade({
 						`[${fx.lang}] rename: ${measured.rename.state} (${measured.rename.detail})`,
 					);
 			}
+			if (
+				fx.expectDefect?.intermittent &&
+				measured.concluded.state === "inconclusive"
+			)
+				measured.discarded = discardedAfterEdit(
+					await readCascadeLog(),
+					workspace,
+					fx.neighbours,
+					editStart,
+				);
 			const row = cascadeRow(fx, measured);
 			push(row.state, row.detail, row.diags);
 		} catch (err) {
@@ -5866,6 +5893,8 @@ export async function runLspBudgets({
 						pullFailures,
 					})}`
 				: "";
+		// #6499: the judged file's full texts, per server, in the order sent.
+		const sentTexts = [];
 		onWireServerInfo = (client, record) => {
 			const message = record?.message;
 			const doc = message?.params?.textDocument;
@@ -5875,6 +5904,13 @@ export async function runLspBudgets({
 					sentVersions.set(client.serverId, doc.version);
 				if (message.method === "textDocument/diagnostic")
 					pendingPulls.set(key, message.method);
+				const change = message.params.contentChanges?.[0];
+				// A ranged change is no full text; it still separates two sends.
+				if (message.method !== "textDocument/diagnostic")
+					sentTexts.push({
+						server: client.serverId,
+						text: doc.text ?? (change?.range ? undefined : change?.text),
+					});
 			}
 			if (record?.type === "receive-response" && pendingPulls.has(key)) {
 				if (message.error)
@@ -5940,6 +5976,13 @@ export async function runLspBudgets({
 				resolvedTools: undefined,
 			}));
 			judgedUris = documentUris(absFile);
+			// #6475: a helper is an auxiliary the fixture does not test. Its own
+			// auxiliary is its subject, and a silent subject is not confirmed.
+			const helperIds = new Set(
+				[...(driveEdit.auxiliaryIds ?? [])].filter(
+					(id) => !fx.auxiliaryServerIds?.includes(id),
+				),
+			);
 			// Measurement only: sources distinguish sequential touches even when
 			// another writer appends a late row inside this touch's sink window.
 			let touchNumber = 0;
@@ -6265,7 +6308,7 @@ export async function runLspBudgets({
 				}
 			}
 			const helperNote = (touched) => {
-				const ids = unconfirmedHelpers(touched, driveEdit.auxiliaryIds);
+				const ids = unconfirmedHelpers(touched, helperIds);
 				return ids.length ? ` helper-unconfirmed=${ids.join("+")}` : "";
 			};
 			// The judged edit of one cell: repeat it, with new bytes, until
@@ -6377,13 +6420,12 @@ export async function runLspBudgets({
 					const { timing, touched, diags } = await judgedEdit(
 						fx.kit.cleanText,
 						(answer, found) =>
-							primaryConfirmed(answer, driveEdit.auxiliaryIds) &&
-							(found?.length ?? 0) === 0,
+							primaryConfirmed(answer, helperIds) && (found?.length ?? 0) === 0,
 					);
 					const verdict = classifyWarmClean({
 						elapsedMs: timing.sum.primaryMs,
 						budgetMs: spec.primaryMs,
-						confirmed: primaryConfirmed(touched, driveEdit.auxiliaryIds),
+						confirmed: primaryConfirmed(touched, helperIds),
 						diagCount: diags?.length ?? 0,
 					});
 					tracedCell = null;
@@ -6410,7 +6452,7 @@ export async function runLspBudgets({
 					dirtyText,
 					(answer, found) =>
 						seededDiagnosticFound(found, fx) ||
-						primaryConfirmed(answer, driveEdit.auxiliaryIds),
+						primaryConfirmed(answer, helperIds),
 				);
 				editDiags = diags;
 				editFound = seededDiagnosticFound(diags, fx);
@@ -6589,6 +6631,7 @@ export async function runLspBudgets({
 				}
 				await countedSleep(AUX_RETRY_SETTLE_MS);
 				const auxText = newBytes(`${dirtyText}\n`);
+				const sentBefore = sentTexts.filter((s) => s.server === aux.id).length;
 				const auxTouch = await measure(() =>
 					touch(absFile, editing(absFile, auxText)),
 				);
@@ -6599,15 +6642,25 @@ export async function runLspBudgets({
 				);
 				const timing = cellTiming();
 				timing.add(auxTouch, lastTiming);
+				const verdict = classifyAuxiliaryPublish({
+					found: foundIn(auxDiags, true),
+					// The whole edit: this budget is the auxiliary's own.
+					elapsedMs: auxTouch.elapsedMs,
+					budgetMs: aux.budgetMs,
+				});
+				const sent = sentTexts.filter((s) => s.server === aux.id);
+				const resent = sent.some(
+					(s, i) =>
+						i >= sentBefore &&
+						s.text !== undefined &&
+						s.text === sent[i - 1]?.text,
+				);
 				pushCell(
 					fx,
 					`auxiliary:${aux.id}`,
-					classifyAuxiliaryPublish({
-						found: foundIn(auxDiags, true),
-						// The whole edit: this budget is the auxiliary's own.
-						elapsedMs: auxTouch.elapsedMs,
-						budgetMs: aux.budgetMs,
-					}),
+					verdict.verdict === "lost-path" && resent
+						? { ...verdict, verdict: "lost-path-resent" }
+						: verdict,
 					auxDiags?.length ?? 0,
 					timing.sum,
 					helperNote(auxTouch.value),

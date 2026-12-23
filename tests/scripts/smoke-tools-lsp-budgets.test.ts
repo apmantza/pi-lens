@@ -545,7 +545,7 @@ describe("applyBudgetBaseline", () => {
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the sixteen run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the seventeen run-disagreeing rows", () => {
 		// Review r1 F1 added six rows to the set: five sweep rows and CUE
 		// warm-clean were red in the earlier runs and passed once in 49611490718.
 		// #6136 added gleam warm-clean: it passed once in 49991417219.
@@ -569,6 +569,7 @@ describe("applyBudgetBaseline", () => {
 			"lua-language-server|sweep",
 			"lua-language-server|warm-clean",
 			"marksman|sweep",
+			"opengrep (auxiliary)|auxiliary:opengrep",
 			"terraform-ls|warm-clean",
 			"tinymist|sweep",
 			"tinymist|warm-clean",
@@ -2565,20 +2566,21 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
 		// #6161 left the set with its marksman warm-clean row (fixed by #6169),
 		// and #6173 left with its stale fallow auxiliary row.
-		expect(cited).toEqual([6094, 6125, 6162, 6175]);
+		expect(cited).toEqual([6094, 6125, 6162, 6175, 6499]);
 	});
 
 	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(16);
+		expect(Object.keys(intermittentOnly).length).toBe(17);
 
 		// All open -> 0 problems
 		const openStates = new Map([
 			[6125, "OPEN"],
 			[6162, "OPEN"],
 			[6175, "OPEN"],
+			[6499, "OPEN"],
 		]);
 		expect(budgetBaselineIssueProblems(intermittentOnly, openStates)).toEqual(
 			[],
@@ -2591,6 +2593,8 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				[6125, "CLOSED"],
 				[6162, "OPEN"],
 				[6175, "OPEN"],
+				[6499, "OPEN"],
+				[6499, "OPEN"],
 			]),
 		);
 		expect(closedProblems).toHaveLength(1);
@@ -3558,4 +3562,123 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 		expect(judged.at(-1)).toBe(`${seeded}\n\n`);
 		expect(new Set(judged).size).toBe(judged.length);
 	});
+
+	// Recurrence: #6493 verify R1. zizmor's clean answer was dropped and its
+	// own warm-clean row passed, naming zizmor as an unconfirmed helper.
+	it("reds warm-clean while the fixture's own auxiliary stays silent on the clean edit", async () => {
+		const silent = partial([], ["opengrep"]);
+		const { row } = await run(
+			Array.from({ length: 12 }, () => silent),
+			{
+				fx: { ...fx, auxiliaryServerIds: ["opengrep"] },
+				elapsed: [25, 25, 25],
+			},
+		);
+		expect(row("warm-clean")).toMatch(/^\u2717.*unconfirmed/);
+		expect(row("warm-clean")).not.toContain("helper-unconfirmed=opengrep");
+	});
+
+	// Recurrence: #6499. opengrep answers nothing for a text sent to it twice
+	// in a row; a lost answer without that send is a different defect.
+	const entry = LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
+	it.each([
+		[
+			"sent twice in the judged touch",
+			[[], [], [], [], ["a", "a"]],
+			/^\u2248.*lost-path-resent.*#6499/,
+		],
+		["sent once", [[], [], [], [], ["a"]], /^\u2717.*lost-path \u2014/],
+		[
+			"sent twice, not in a row",
+			[[], [], [], [], ["a", "b", "a"]],
+			/^\u2717.*lost-path \u2014/,
+		],
+		[
+			"sent twice before the judged touch",
+			[[], [], [], ["a", "a"], ["b"]],
+			/^\u2717.*lost-path \u2014/,
+		],
+	])(
+		"names a lost auxiliary answer only from the wire: %s",
+		async (_, texts, expected) => {
+			let calls = 0;
+			const { row } = await run(
+				[confirmed([]), confirmed(DIRTY), confirmed([])],
+				{
+					fx: { ...fx, auxiliaryServerIds: ["typos"] },
+					budgetKnownRed: { "other-server|auxiliary:typos": entry as never },
+					onTouch: (wireTap, _sink, file) => {
+						for (const text of texts[calls++] ?? [])
+							wireTap(
+								{ serverId: "typos", root: "/r" },
+								{
+									type: "send-notification",
+									message: {
+										method: "textDocument/didOpen",
+										params: {
+											textDocument: {
+												uri: pathToUri(realpathOrResolve(file)),
+												text,
+											},
+										},
+									},
+								},
+							);
+					},
+				},
+			);
+			expect(row("auxiliary:typos")).toMatch(expected);
+		},
+	);
+
+	// Recurrence: #6499. Two identical ranged changes are not the same content,
+	// and a slow answer after a double send is not the lost one.
+	it.each([
+		["ranged changes repeat", [], undefined, /^\u2717.*lost-path \u2014/],
+		[
+			"the answer only came late",
+			DIRTY,
+			[25, 25, 25, 90_000],
+			/^\u2717.*over-budget/,
+		],
+	])(
+		"keeps the auxiliary row red when %s",
+		async (_, auxDiags, elapsed, expected) => {
+			let calls = 0;
+			const entry =
+				LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
+			const range = {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 0 },
+			};
+			const { row } = await run(
+				[confirmed([]), confirmed(DIRTY), confirmed(auxDiags)],
+				{
+					fx: { ...fx, auxiliaryServerIds: ["typos"] },
+					budgetKnownRed: { "other-server|auxiliary:typos": entry as never },
+					elapsed,
+					onTouch: (wireTap, _sink, file) => {
+						if (calls++ !== 4) return;
+						for (let i = 0; i < 2; i++)
+							wireTap(
+								{ serverId: "typos", root: "/r" },
+								{
+									type: "send-notification",
+									message: {
+										method: "textDocument/didChange",
+										params: {
+											textDocument: { uri: pathToUri(realpathOrResolve(file)) },
+											contentChanges: [
+												elapsed ? { text: "a" } : { range, text: "a" },
+											],
+										},
+									},
+								},
+							);
+					},
+				},
+			);
+			expect(row("auxiliary:typos")).toMatch(expected);
+		},
+	);
 });
