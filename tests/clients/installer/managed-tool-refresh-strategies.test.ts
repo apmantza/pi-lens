@@ -2569,6 +2569,25 @@ describe("a record names a file that exists and starts (#6509)", () => {
 		});
 	});
 
+	// Recurrence: stamping a rejection outside the refresh dropped the record of
+	// the installed copy, which no later stamp puts back.
+	it("an install that rejects a version keeps the installed copy's record", async () => {
+		installManagedBin("shfmt");
+		writeState({
+			shfmt: { checkedAt: NOW, resolutionId: "v3.7.0", version: "v3.7.0" },
+		});
+		routeGitHubRelease("v3.12.0");
+		stubStart(BROKEN);
+
+		await installTool("shfmt");
+
+		expect(readState().shfmt).toMatchObject({
+			resolutionId: "v3.7.0",
+			version: "v3.7.0",
+			rejected: { id: "v3.12.0" },
+		});
+	});
+
 	it("maven: a JAR that does not start is fetched once", async () => {
 		httpsRoutes.push({
 			match: (url) => url.startsWith("https://repo1.maven.org/"),
