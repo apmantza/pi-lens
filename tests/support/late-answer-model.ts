@@ -39,12 +39,14 @@ export interface LateAnswerDriver {
 	edit(finding: Finding, reply: Reply): Promise<EditObservation>;
 	/** Publish the held answer, if any. */
 	publish(): Promise<void>;
+	/** Publish what stands again, adding one new finding when asked. */
+	republish(more: Finding): Promise<void>;
 	crash(): Promise<void>;
 	turnEnd(): Promise<string>;
 	settle(): Promise<string>;
 	commit(): Promise<{ blocked: boolean }>;
 	/** What the server has published for the current text. */
-	published(): CurrentFinding | undefined;
+	published(): readonly CurrentFinding[];
 	alive(): boolean;
 }
 
@@ -77,6 +79,9 @@ export type LateAnswerCommand = fc.AsyncCommand<
 	LateAnswerDriver
 >;
 
+const standingError = (driver: LateAnswerDriver) =>
+	driver.published().find((f) => f.severity === "error");
+
 function command(
 	name: string,
 	run: (model: LateAnswerModel, driver: LateAnswerDriver) => Promise<void>,
@@ -95,15 +100,20 @@ export const edit = (finding: Finding, reply: Reply): LateAnswerCommand =>
 			model.inline.add(message);
 			model.reached.add(message);
 		}
-		const published = driver.published();
-		if (seen.readClean && published?.severity === "error")
-			throw new Error(`rule 1: read clean while ${published.message} stands`);
+		const error = standingError(driver);
+		if (seen.readClean && error)
+			throw new Error(`rule 1: read clean while ${error.message} stands`);
 		if (seen.missedWait && driver.alive() && !seen.pairOrGap)
 			throw new Error("rule 4: a missed wait left no pair and no gap record");
 	});
 
 export const publish = (): LateAnswerCommand =>
 	command("publish", async (_model, driver) => driver.publish());
+
+export const republish = (more: Finding): LateAnswerCommand =>
+	command(`republish(${more})`, async (_model, driver) =>
+		driver.republish(more),
+	);
 
 export const crash = (): LateAnswerCommand =>
 	command("crash", async (_model, driver) => driver.crash());
@@ -121,18 +131,11 @@ export const settle = (): LateAnswerCommand =>
 export const commit = (): LateAnswerCommand =>
 	command("commit", async (model, driver) => {
 		const { blocked } = await driver.commit();
-		const published = driver.published();
 		// An error the touch itself returned is recorded by dispatch, which
 		// no driver runs.
-		if (
-			driver.alive() &&
-			published?.severity === "error" &&
-			!model.inline.has(published.message) &&
-			!blocked
-		)
-			throw new Error(
-				`rule 3: commit allowed while ${published.message} stands`,
-			);
+		const error = standingError(driver);
+		if (driver.alive() && error && !model.inline.has(error.message) && !blocked)
+			throw new Error(`rule 3: commit allowed while ${error.message} stands`);
 	});
 
 /** Rule 2's other half: after one last turn end, the finding has arrived. */
@@ -142,8 +145,9 @@ export async function assertDelivered(
 ): Promise<void> {
 	const published = driver.published();
 	model.told(await driver.turnEnd());
-	if (driver.alive() && published && !model.reached.has(published.message))
-		throw new Error(`rule 2: ${published.message} never reached the agent`);
+	const missing = published.find((f) => !model.reached.has(f.message));
+	if (driver.alive() && missing)
+		throw new Error(`rule 2: ${missing.message} never reached the agent`);
 }
 
 const findingArb = fc.constantFrom<Finding>("none", "warning", "error");
@@ -153,6 +157,7 @@ export const lateAnswerCommands = [
 	fc.tuple(findingArb, replyArb).map(([f, r]) => edit(f, r)),
 	fc.tuple(findingArb, fc.constant<Reply>("late")).map(([f, r]) => edit(f, r)),
 	fc.constant(publish()),
+	findingArb.map(republish),
 	fc.constant(turnEnd()),
 	fc.constant(settle()),
 	fc.constant(commit()),

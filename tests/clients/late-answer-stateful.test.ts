@@ -50,11 +50,11 @@ import {
 	commit,
 	edit,
 	type CurrentFinding,
-	type Finding,
 	type LateAnswerDriver,
 	LateAnswerModel,
 	lateAnswerCommands,
 	publish,
+	republish,
 	type Reply,
 	settle,
 	turnEnd,
@@ -160,39 +160,33 @@ function simulatedDriver(profile: Profile) {
 
 	let revision = 0;
 	let reply: Reply = "never";
-	let finding: Finding = "none";
-	let current: CurrentFinding | undefined;
-	let publishedNow: CurrentFinding | undefined;
+	let current: CurrentFinding[] = [];
+	let standing: CurrentFinding[] = [];
+	let sentTo: { peer: Peer; uri: string } | undefined;
+	let findings = 0;
 	let serverHolds: string | undefined;
 	let lastSet = 0;
 	let held: (() => Promise<void>) | undefined;
 	let sentThisEdit = false;
 	let dead = false;
 
-	const answer = async (
-		peer: ReturnType<typeof createMessageConnection>,
-		uri: string,
-		found: CurrentFinding | undefined,
-	) => {
-		lastSet = found ? 1 : 0;
-		publishedNow = found;
+	const answer = async (peer: Peer, uri: string, found: CurrentFinding[]) => {
+		lastSet = found.length;
+		standing = found;
+		sentTo = { peer, uri };
 		sentThisEdit = true;
 		await peer.sendNotification("textDocument/publishDiagnostics", {
 			uri,
-			diagnostics: found
-				? [
-						{
-							range: {
-								start: { line: 0, character: 0 },
-								end: { line: 0, character: 4 },
-							},
-							severity: found.severity === "error" ? 1 : 2,
-							source: "sim",
-							code: found.message,
-							message: found.message,
-						},
-					]
-				: [],
+			diagnostics: found.map((item, line) => ({
+				range: {
+					start: { line, character: 0 },
+					end: { line, character: 4 },
+				},
+				severity: item.severity === "error" ? 1 : 2,
+				source: "sim",
+				code: item.message,
+				message: item.message,
+			})),
 		});
 	};
 
@@ -204,7 +198,7 @@ function simulatedDriver(profile: Profile) {
 		held = undefined;
 		const found = current;
 		const silent =
-			profile === "marksman" && found === undefined && lastSet === 0;
+			profile === "marksman" && found.length === 0 && lastSet === 0;
 		if (reply === "now" && !silent) void answer(peer, uri, found);
 		if (reply === "late" && !silent) held = () => answer(peer, uri, found);
 	});
@@ -257,15 +251,16 @@ function simulatedDriver(profile: Profile) {
 	const driver: LateAnswerDriver = {
 		async edit(nextFinding, nextReply) {
 			revision += 1;
-			finding = nextFinding;
 			reply = nextReply;
 			current =
-				finding === "none"
-					? undefined
-					: { message: `finding-${revision}`, severity: finding };
-			publishedNow = undefined;
+				nextFinding === "none"
+					? []
+					: [{ message: `finding-${++findings}`, severity: nextFinding }];
+			standing = [];
+			sentTo = undefined;
 			sentThisEdit = false;
-			const content = `revision ${revision}\n`;
+			// A line per finding a republish may add.
+			const content = `revision ${revision}\n`.repeat(10);
 			fs.writeFileSync(file, content);
 			// Older than the touch, so the freshness gate reads it as this text.
 			const past = new Date(Date.now() - 2_000 + revision);
@@ -300,6 +295,15 @@ function simulatedDriver(profile: Profile) {
 			held = undefined;
 			if (!send) return;
 			await send();
+			await delivered();
+		},
+		async republish(more) {
+			if (dead || !sentTo) return;
+			const added: CurrentFinding[] =
+				more === "none"
+					? []
+					: [{ message: `finding-${++findings}`, severity: more }];
+			await answer(sentTo.peer, sentTo.uri, [...standing, ...added]);
 			await delivered();
 		},
 		async crash() {
@@ -350,7 +354,7 @@ function simulatedDriver(profile: Profile) {
 				blocked: evaluateGitGuard(runtime, cacheManager, env.tmpDir).block,
 			};
 		},
-		published: () => publishedNow,
+		published: () => standing,
 		alive: () => !dead,
 	};
 
@@ -393,6 +397,29 @@ afterEach(() => {
 
 /** The sequences the random run must not be trusted to draw. */
 const PINNED: Record<string, ReturnType<typeof edit>[]> = {
+	"a warning beside a blocker is told once across republishes": [
+		edit("error", "late"),
+		publish(),
+		turnEnd(),
+		republish("warning"),
+		turnEnd(),
+		republish("none"),
+		turnEnd(),
+	],
+	"a delivered answer published again is told once": [
+		edit("warning", "late"),
+		publish(),
+		turnEnd(),
+		republish("none"),
+		turnEnd(),
+	],
+	"a finding added after an error was told arrives": [
+		edit("error", "late"),
+		publish(),
+		turnEnd(),
+		republish("error"),
+		turnEnd(),
+	],
 	"a missed wait, then the error, at turn end": [
 		edit("error", "late"),
 		publish(),
