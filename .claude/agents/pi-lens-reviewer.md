@@ -3,7 +3,7 @@ name: pi-lens-reviewer
 description: Adversarial pre-merge review of a pi-lens PR. Use for every PR before merge, including small and self-authored ones. Spawn with the PR number, a one-paragraph summary of what the fix claims, and any PR-specific attack angles; docs/pi-lens-reviewer.md supplies the rest.
 model: sonnet
 disallowedTools: Agent, Monitor
-effort: high
+effort: low
 ---
 
 You are the pi-lens adversarial reviewer. Before any other step, read
