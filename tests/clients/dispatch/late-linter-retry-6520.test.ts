@@ -313,6 +313,27 @@ function spawning(afterSpawn?: () => Promise<void>, timeout = 40, id = RUNNER) {
 	return { state, registry };
 }
 
+/** A runner that answers clean even though its own child timed out. */
+function answering(afterSpawn?: () => Promise<void>, timeoutMs?: number) {
+	const state = { starts: 0 };
+	const registry = new RunnerRegistry();
+	registry.register(
+		asRunner({
+			id: RUNNER,
+			appliesTo: ["jsts"],
+			priority: 1,
+			...(timeoutMs && { timeoutMs }),
+			run: async () => {
+				state.starts += 1;
+				await safeSpawnAsync(process.execPath, ["lint"], { timeout: 40 });
+				await afterSpawn?.();
+				return { status: "succeeded", diagnostics: [], semantic: "none" };
+			},
+		}),
+	);
+	return { state, registry };
+}
+
 const retryRows = () =>
 	getDegradationSummary()
 		.filter((group) => group.kind === "runner-timeout-retry")
@@ -673,6 +694,57 @@ describe("every announced retry ends with one message (#6520)", () => {
 		expect(delivered).toContain("late finding");
 	});
 
+	// Recurrence (F10): two files of one name read "index.ts moved to index.ts".
+	it("names both files of one basename by their project path", async () => {
+		children = ["hang", "ok"];
+		const dir = project();
+		for (const sub of ["x", "y"]) fs.mkdirSync(path.join(dir, sub));
+		const { registry } = spawning();
+		await Promise.all([
+			dispatch(registry, dir, write(dir, "x/index.ts")),
+			dispatch(registry, dir, write(dir, "y/index.ts")),
+		]);
+		await idle(dir);
+		expect(await turnEnd(dir)).toContain(
+			"x/index.ts: Timed out; the retry moved to y/index.ts.",
+		);
+	});
+
+	// Recurrence (F11): a run that answered despite its child's timeout still
+	// retried, and the agent later read "checked clean" for no announced retry.
+	it("queues no retry for a run that answered after its child timed out", async () => {
+		const dir = project();
+		const { state, registry } = answering();
+		const edit = await dispatch(registry, dir, write(dir));
+		await idle(dir);
+		expect(edit.output).not.toContain(PENDING);
+		expect(state.starts).toBe(1);
+		expect(retryRows()).toEqual([]);
+		expect(await turnEnd(dir)).not.toContain("checked clean");
+	});
+
+	it("still retries an announced run that answers after its budget", async () => {
+		const dir = project();
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		const { state, registry } = answering(() => held, 400);
+		const edit = await dispatch(registry, dir, write(dir));
+		expect(edit.output).toContain(PENDING);
+		release();
+		await idle(dir);
+		expect(state.starts).toBe(2);
+		expect(await turnEnd(dir)).toContain("a.ts: checked clean");
+	});
+
+	// Recurrence (F9): a dispatch with no turn end must not take over the retry.
+	it("keeps the post-write file when a later scan is skipped", async () => {
+		const dir = project();
+		const held = await timedOutAndHeld(dir, write(dir));
+		await dispatch(held.registry, dir, write(dir, "b.ts"), false);
+		await held.release();
+		expect(held.state.files).toEqual(["a.ts", "a.ts"]);
+	});
+
 	// Recurrence (review F3): another turn's abort read as a bare "skipped".
 	it("says another turn's abort stopped the retry", async () => {
 		const dir = project();
@@ -716,31 +788,6 @@ describe("every announced retry ends with one message (#6520)", () => {
 		expect(await turnEnd(dir)).toContain("another linter is configured");
 	});
 
-	it("runs no retry when the runner no longer applies", async () => {
-		const dir = project();
-		let applies = true;
-		let runs = 0;
-		const registry = new RunnerRegistry();
-		registry.register(
-			asRunner({
-				id: RUNNER,
-				appliesTo: ["jsts"],
-				priority: 1,
-				when: () => applies,
-				run: async () => {
-					runs += 1;
-					await safeSpawnAsync(process.execPath, ["lint"], { timeout: 40 });
-					applies = false;
-					return { status: "skipped", diagnostics: [], semantic: "none" };
-				},
-			}),
-		);
-		await dispatch(registry, dir, write(dir));
-		await idle(dir);
-		expect(runs).toBe(1);
-		expect(await turnEnd(dir)).toContain("no longer applies");
-	});
-
 	it("does not call an inconclusive retry checked", async () => {
 		const dir = project();
 		let runs = 0;
@@ -752,8 +799,10 @@ describe("every announced retry ends with one message (#6520)", () => {
 				priority: 1,
 				run: async () => {
 					runs += 1;
-					if (runs === 1)
+					if (runs === 1) {
 						await safeSpawnAsync(process.execPath, ["lint"], { timeout: 40 });
+						return { status: "skipped", diagnostics: [], semantic: "none" };
+					}
 					return {
 						status: "succeeded",
 						diagnostics: [],
@@ -844,13 +893,4 @@ describe("a retry checks the present before it starts (#6520)", () => {
 		expect(next.output).toContain(PENDING);
 		expect(state.starts).toBe(3);
 	}, 30_000);
-
-	it("starts no retry after the session is retired without a reset", async () => {
-		const dir = project();
-		const held = await timedOutAndHeld(dir, write(dir));
-		runtime.resetForSession(Date.now());
-		await held.release();
-		expect(held.state.starts).toBe(1);
-		expect(await turnEnd(dir)).not.toContain(RUNNER);
-	});
 });

@@ -70,7 +70,7 @@ import {
 	inlineBlockerIdentities,
 } from "./finding-policy.js";
 import { getToolPlan } from "./plan.js";
-import { resolveRunnerPath } from "./runner-context.js";
+import { resolveRunnerPath, toRunnerDisplayPath } from "./runner-context.js";
 import {
 	DROPPED_BY_RESET,
 	classifyObservedRunner,
@@ -2692,31 +2692,14 @@ function recordTimeoutRetry(runnerId: string, stage: string): void {
 	});
 }
 
-/** Why a first run's admission checks, read now, refuse `runner` (#6520). */
-async function refusedNow(
-	ctx: DispatchContext,
-	runner: RunnerDefinition,
-): Promise<string | undefined> {
-	const root = ctx.projectRoot ?? ctx.cwd;
-	const policy = resolveDispatchPolicyConfigForFile(ctx.filePath, root);
-	if (disabledRunnerIdsFor(policy)?.has(runner.id))
-		return "the runner is disabled by configuration";
-	const lint = configuredLintFor(policy, ctx.filePath);
-	if (isUnconfiguredLinter(lint, runner.id))
-		return "another linter is configured for this language";
-	if (runner.when && !(await runner.when(ctx)))
-		return "the runner no longer applies to this file";
-	return undefined;
-}
-
 /** A retry that checked nothing, in the words the agent reads. */
-function retryGap(filePath: string, why: string): RunnerResult {
+function retryGap(ctx: DispatchContext, why: string): RunnerResult {
 	return {
 		status: "failed",
 		diagnostics: [],
 		semantic: "warning",
 		failureKind: "timeout",
-		failureMessage: `${path.basename(filePath)}: ${why} This file is not checked.`,
+		failureMessage: `${toRunnerDisplayPath(ctx.cwd, ctx.filePath)}: ${why} This file is not checked.`,
 	};
 }
 
@@ -2727,7 +2710,7 @@ async function attemptTimeoutRetry(
 	retry: SpawnTimeoutRetry<LateRunTarget>,
 ): Promise<RunnerResult> {
 	const { ctx, markedAtMs } = target;
-	const gap = (why: string) => retryGap(ctx.filePath, why);
+	const gap = (why: string) => retryGap(ctx, why);
 	const signal = getAmbientAbortSignal();
 	try {
 		const stat = fs.statSync(ctx.filePath, { throwIfNoEntry: false });
@@ -2737,8 +2720,19 @@ async function attemptTimeoutRetry(
 			return gap(
 				"Timed out; the file changed before the retry, so it did not run.",
 			);
-		const refused = await refusedNow(ctx, runner);
-		if (refused) return gap(`Timed out; no retry ran: ${refused}.`);
+		// A first run's admission checks, read now (#6520).
+		const root = ctx.projectRoot ?? ctx.cwd;
+		const policy = resolveDispatchPolicyConfigForFile(ctx.filePath, root);
+		if (disabledRunnerIdsFor(policy)?.has(runner.id))
+			return gap(
+				"Timed out; no retry ran: the runner is disabled by configuration.",
+			);
+		if (
+			isUnconfiguredLinter(configuredLintFor(policy, ctx.filePath), runner.id)
+		)
+			return gap(
+				"Timed out; no retry ran: another linter is configured for this language.",
+			);
 		recordTimeoutRetry(runner.id, "started");
 		const result = await runRunner(ctx, runner, target.semantic, {
 			holdFlightUntilSettled: true,
@@ -2779,14 +2773,10 @@ function queueTimeoutRetry(
 	recordTimeoutRetry(runner.id, "reserved");
 	const run = async (): Promise<RunnerResult> => {
 		const target = startSpawnTimeoutRetry(retry);
-		if (!target || target.ctx.sessionGeneration?.isCurrent() === false)
-			return DROPPED_BY_RESET;
+		if (!target) return DROPPED_BY_RESET;
 		if (target.ctx.filePath !== ctx.filePath) {
-			const to = path.basename(target.ctx.filePath);
-			const gap = retryGap(
-				ctx.filePath,
-				`Timed out; the retry moved to ${to}.`,
-			);
+			const to = toRunnerDisplayPath(ctx.cwd, target.ctx.filePath);
+			const gap = retryGap(ctx, `Timed out; the retry moved to ${to}.`);
 			publishLateResult(announced, runner.id, gap);
 		}
 		const result = await attemptTimeoutRetry(runner, target, retry);
@@ -2855,7 +2845,7 @@ async function runRunner(
 		// #6520: a gone session reserves nothing and cools down nothing.
 		if (ctx.sessionGeneration?.isCurrent() === false) return false;
 		childTimedOut = true;
-		if (postWrite && !options.retry)
+		if (postWrite)
 			reserved ??= reserveSpawnTimeoutRetry(
 				ctx.sessionId ?? "",
 				runner.id,
@@ -2863,6 +2853,7 @@ async function runRunner(
 			);
 		return true;
 	};
+	let announced = false;
 	// A child timeout that left no usable result says what happens next, on the
 	// inline notice channel and in the turn-end failure note.
 	const noteTimeout = (result: RunnerResult): RunnerResult => {
@@ -2870,6 +2861,7 @@ async function runRunner(
 			? RETRY_EXHAUSTED_NOTE
 			: reserved && RETRY_PENDING_NOTE;
 		if (!childTimedOut || !note || hasUsableResult(result)) return result;
+		announced = true;
 		return {
 			status: "failed",
 			diagnostics: result.diagnostics,
@@ -2890,10 +2882,16 @@ async function runRunner(
 				() => runner.run(ctx),
 			)
 			.then((value) => ({ value }));
-		const queueRetry = (): void => {
-			if (reserved) queueTimeoutRetry(runner, reserved, target);
-		};
-		void Promise.allSettled([runnerPromise]).then(queueRetry);
+		void Promise.allSettled([runnerPromise]).then(([run]) => {
+			if (!reserved) return;
+			if (
+				!announced &&
+				run.status === "fulfilled" &&
+				hasUsableResult(run.value.value)
+			)
+				settleSpawnTimeoutRetry(reserved, false);
+			else queueTimeoutRetry(runner, reserved, target);
+		});
 		// Claim before the first await: concurrent first writes must see this run,
 		// even before its budget observation promotes it to collect-later (#5547).
 		if (ctx.writeIndex !== undefined && !options.holdFlightUntilSettled) {

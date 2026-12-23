@@ -2067,8 +2067,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		result: RunnerResult,
 		verdict: ReturnType<typeof judgeDeferredRunnerFindings>,
 	): string | undefined => {
-		if (!result.timeoutRetry || !hasUsableResult(result) || verdict.kept.length)
-			return undefined;
+		if (!result.timeoutRetry || verdict.kept.length) return undefined;
 		const changed =
 			verdict.editedFileFreshness !== "live" || verdict.stale.length > 0;
 		const note = `Deferred runner ${pending.runnerId} retry, ${toRunnerDisplayPath(cwd, pending.filePath)}: ${changed ? "the file changed, so it is not checked" : "checked clean"}`;
