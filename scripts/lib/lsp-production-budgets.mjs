@@ -470,7 +470,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// reads as `unconfirmed` and another as `landing-unconfirmed`.
 	"CUE Language Server (cue lsp serve)|warm-clean": {
 		verdict: ["unconfirmed", "landing-unconfirmed"],
-		emptyLanding: true,
 		issue: "#6175 cue warm clean edit waits out its budget",
 		intermittent: true,
 	},
@@ -483,7 +482,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// stay red until one answers or pi-lens claims it did.
 	"groovy-language-server|warm-clean": {
 		verdict: "landing-unconfirmed",
-		emptyLanding: true,
 		issue: "#6175 groovy publishes nothing for a clean file",
 	},
 	"haskell-language-server|warm-clean": {
@@ -494,7 +492,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// reads as `unconfirmed` and another as `landing-unconfirmed`.
 	"gleam lsp|warm-clean": {
 		verdict: ["unconfirmed", "landing-unconfirmed"],
-		emptyLanding: true,
 		issue: "#6175 gleam warm clean edit waits out its budget",
 		intermittent: true,
 	},
@@ -577,9 +574,7 @@ export function applyBudgetBaseline(verdict, entry) {
 	const admitted = [entry.verdict].flat();
 	// #6475: a finding that stays on the fixed text is not a silent server.
 	const stale =
-		entry.emptyLanding &&
-		verdict.verdict === "landing-unconfirmed" &&
-		verdict.landingDiags !== 0;
+		verdict.verdict === "landing-unconfirmed" && verdict.landingDiags !== 0;
 	if (!stale && admitted.includes(verdict.verdict)) {
 		return {
 			...verdict,

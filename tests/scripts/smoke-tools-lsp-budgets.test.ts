@@ -472,8 +472,32 @@ describe("applyBudgetBaseline", () => {
 				hint,
 			).toBe("fail");
 		}
-		const groovy = LSP_BUDGET_KNOWN_RED["groovy-language-server|warm-clean"];
-		expect(groovy?.emptyLanding).toBe(true);
+	});
+
+	// Recurrence (#6475): Expert's entry admitted a clean text that landed with
+	// three findings as a known defect, because the check was opt-in per entry.
+	it("fails every landing entry whose clean text still carries findings", () => {
+		const landing = Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, entry]) =>
+			[entry.verdict].flat().includes("landing-unconfirmed"),
+		);
+		expect(landing.map(([key]) => key)).toContain(
+			"Expert (alternate of ElixirLS)|warm-clean",
+		);
+		for (const [key, entry] of landing) {
+			const judge = (landingDiags?: number) =>
+				applyBudgetBaseline(
+					{
+						state: "fail",
+						verdict: "landing-unconfirmed",
+						detail: "",
+						...{ landingDiags },
+					},
+					entry,
+				).state;
+			expect(judge(0), key).toBe("known-defect");
+			expect(judge(3), key).toBe("fail");
+			expect(judge(undefined), key).toBe("fail");
+		}
 	});
 
 	it("marks only the rows that both passed and failed across the completed runs intermittent", () => {
