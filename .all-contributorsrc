@@ -2490,6 +2490,52 @@
       "contributions": [
         "bug"
       ]
+    },
+    {
+      "login": "AmmarJamil23",
+      "name": "Ammar Jamil",
+      "avatar_url": "https://avatars.githubusercontent.com/u/218534258?v=4",
+      "profile": "https://github.com/AmmarJamil23",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "psqlmaster",
+      "name": "@sqlmaster",
+      "avatar_url": "https://avatars.githubusercontent.com/u/6665313?v=4",
+      "profile": "https://sqlmaster.mooo.com/",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "williycole",
+      "name": "Cole Boren ",
+      "avatar_url": "https://avatars.githubusercontent.com/u/64283810?v=4",
+      "profile": "https://williycole.github.io/cb-site/",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "adamhl8",
+      "name": "Adam Langbert",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1844269?v=4",
+      "profile": "https://github.com/adamhl8",
+      "contributions": [
+        "bug",
+        "ideas"
+      ]
+    },
+    {
+      "login": "cai7199",
+      "name": "cai7199",
+      "avatar_url": "https://avatars.githubusercontent.com/u/225668426?v=4",
+      "profile": "https://github.com/cai7199",
+      "contributions": [
+        "ideas"
+      ]
     }
   ]
 }
