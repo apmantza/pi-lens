@@ -9,8 +9,8 @@
  * Driven through the production entry point (`installTool("opengrep")`: release
  * lookup, asset pick, download, extraction, move into the managed bin) with the
  * platform set to win32. Only `node:https` and the process spawn seam are
- * doubled, the way #4789's test does it: the spawn double plays PowerShell's
- * `Expand-Archive` by writing the real zip's member list into the destination.
+ * doubled, the way #4789's test does it: the spawn double plays
+ * `tar.exe` by writing the real zip's member list into the destination.
  * The home is pinned under the test's own temp dir.
  */
 
@@ -43,18 +43,20 @@ vi.mock("node:https", () => ({
 vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../../clients/safe-spawn.js")>()),
 	safeSpawn: vi.fn(() => ({ stdout: "", stderr: "", status: 0 })),
-	safeSpawnAsync: vi.fn(async (command: string, args: string[]) => {
-		if (command === "powershell") {
-			const destination = /-DestinationPath '([^']+)'/.exec(args[2] ?? "")?.[1];
-			if (!destination) throw new Error("no -DestinationPath in the argv");
-			for (const member of extractedMembers) {
-				const target = path.join(destination, member);
-				fs.mkdirSync(path.dirname(target), { recursive: true });
-				fs.writeFileSync(target, `bytes:${member}`);
+	safeSpawnAsync: vi.fn(
+		async (_command: string, args: string[], options: { cwd?: string }) => {
+			const at = args.indexOf("-C");
+			if (at >= 0) {
+				const destination = path.resolve(options.cwd ?? "", args[at + 1] ?? "");
+				for (const member of extractedMembers) {
+					const target = path.join(destination, member);
+					fs.mkdirSync(path.dirname(target), { recursive: true });
+					fs.writeFileSync(target, `bytes:${member}`);
+				}
 			}
-		}
-		return { stdout: "2.0.0", stderr: "", status: 0 };
-	}),
+			return { stdout: "2.0.0", stderr: "", status: 0 };
+		},
+	),
 }));
 
 /** The member list of the real opengrep_windows_x86.zip (v2.0.0, `unzip -l`). */

@@ -8,7 +8,7 @@
  * lookup, asset pick, derived get.helm.sh URL, download, extraction, move into
  * the managed bin) with platform and arch overridden per cell. Only `node:https`
  * and the process spawn seam are doubled, the way #5624's test does it: the
- * spawn double plays `tar` / `Expand-Archive` by writing the real archive's
+ * spawn double plays `tar` / `tar.exe` by writing the real archive's
  * member layout (`<os>-<arch>/helm`, `LICENSE`, `README.md`) into the
  * destination. The home is pinned under the test's own temp dir.
  */
@@ -42,20 +42,23 @@ vi.mock("node:https", () => ({
 vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../../clients/safe-spawn.js")>()),
 	safeSpawn: vi.fn(() => ({ stdout: "", stderr: "", status: 0 })),
-	safeSpawnAsync: vi.fn(async (command: string, args: string[]) => {
-		let destination: string | undefined;
-		if (command === "tar") destination = args[args.indexOf("-C") + 1];
-		if (command === "powershell")
-			destination = /-DestinationPath '([^']+)'/.exec(args[2] ?? "")?.[1];
-		if (destination) {
-			for (const member of [extractLayout.exe, "LICENSE", "README.md"]) {
-				const target = path.join(destination, extractLayout.dir, member);
-				fs.mkdirSync(path.dirname(target), { recursive: true });
-				fs.writeFileSync(target, `bytes:${member}`);
+	safeSpawnAsync: vi.fn(
+		async (_command: string, args: string[], options: { cwd?: string }) => {
+			const at = args.indexOf("-C");
+			const destination =
+				at < 0
+					? undefined
+					: path.resolve(options.cwd ?? "", args[at + 1] ?? "");
+			if (destination) {
+				for (const member of [extractLayout.exe, "LICENSE", "README.md"]) {
+					const target = path.join(destination, extractLayout.dir, member);
+					fs.mkdirSync(path.dirname(target), { recursive: true });
+					fs.writeFileSync(target, `bytes:${member}`);
+				}
 			}
-		}
-		return { stdout: "v4.3.2", stderr: "", status: 0 };
-	}),
+			return { stdout: "v4.3.2", stderr: "", status: 0 };
+		},
+	),
 }));
 
 const TAG = "v4.3.2";

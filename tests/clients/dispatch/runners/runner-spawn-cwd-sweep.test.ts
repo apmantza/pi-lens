@@ -198,8 +198,6 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/gitleaks-client.ts:runScan",
 	"clients/govulncheck-client.ts:runScan",
 	"clients/installer/index.ts:runCommand",
-	"clients/installer/index.ts:runCommand",
-	"clients/installer/index.ts:runCommand",
 	"clients/jscpd-client.ts:runScan",
 	"clients/knip-client.ts:runAnalyze",
 	"clients/lsp/launch.ts:trySpawn",
@@ -330,14 +328,6 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
 		"clients/installer/index.ts#installGitHubTool:13e31114~e4877154",
 		"`tar xf <archive> -C <tmpDir>` extraction inside the global pi-lens bin directory (GITHUB_BIN_DIR): the name carries no `cwd`, and the target is not a project",
-	],
-	[
-		"clients/installer/index.ts#installGitHubTool:34276407~e4877154",
-		"Windows `Expand-Archive` extraction inside the global pi-lens bin directory",
-	],
-	[
-		"clients/installer/index.ts#installGitHubTool:bd7b7ee6~e4877154",
-		"`unzip -q -o <archive> -d <tmpDir>` extraction inside the global pi-lens bin directory",
 	],
 	[
 		"clients/installer/index.ts#installGemTool:94a5faab",
@@ -582,8 +572,8 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"`python -m site --user-base`, a Python installation query unrelated to any project, runs from HOME on purpose (#4530): `-m` puts the cwd on sys.path, so a session cwd would let a project's own `site.py` answer",
 	],
 	[
-		"clients/installer/index.ts#installArchiveTool:fb1fa312~a938e107",
-		"cwd is TOOLS_DIR, the managed-tool install directory this archive is being extracted into",
+		"clients/installer/index.ts#unpackArchive:07183ba9~60d216ff",
+		"cwd is the folder that holds the downloaded archive, a managed-tool install directory (GITHUB_BIN_DIR or TOOLS_DIR), never a project",
 	],
 	[
 		"clients/installer/index.ts#installNpmTool.runInstallAttempt:166c7cea~a938e107",

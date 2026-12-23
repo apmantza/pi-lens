@@ -1697,7 +1697,7 @@ export const TOOLS: ToolDefinition[] = [
 		// no digest, so its pin is trust-on-first-use (the hash of the download). The initialize handshake is the nightly
 		// tool-smoke `kotlin` row. fwcd 1.3.13 (2025-01-18) rather than JetBrains'
 		// kotlin-lsp (v263.4702.0): its CDN ships the macOS standalone archives as
-		// `.sit`, which this installer's tar/unzip/Expand-Archive paths cannot
+		// `.sit`, which this installer's tar/unzip paths cannot
 		// extract, and its six per-platform archives would need six pins.
 		id: "kotlin-language-server",
 		name: "Kotlin Language Server",
@@ -4486,6 +4486,87 @@ async function runCommand(
 	return !result.error && result.status === 0;
 }
 
+type UnpackResult =
+	| { ok: true }
+	| {
+			ok: false;
+			reason:
+				| "extractor-unavailable"
+				| "extractor-error"
+				| "extractor-exit"
+				| "extractor-empty";
+			/** The program's own error text, bounded. */
+			detail: string;
+	  };
+
+/**
+ * Unpack a `.zip` or `.tgz` into a fresh `destDir`, which sits on the same
+ * volume as the archive. Exit 0 is not proof: an extractor that leaves no file
+ * failed (#6517, `Expand-Archive` under a PowerShell 7 parent).
+ *
+ * Windows uses System32 `tar.exe` (bsdtar, reads both formats), pinned so a
+ * writable PATH entry cannot replace it. The paths are relative to the
+ * archive's folder because GNU tar reads `C:\…` as `host:path`.
+ */
+async function unpackArchive(
+	archivePath: string,
+	destDir: string,
+	stripComponents = 0,
+): Promise<UnpackResult> {
+	// A leftover from an interrupted run must not pass the no-file check below.
+	await fs.rm(destDir, { recursive: true, force: true });
+	await fs.mkdir(destDir, { recursive: true });
+	const cwd = path.dirname(archivePath);
+	const archive = path.basename(archivePath);
+	const dest = path.relative(cwd, destDir);
+	const isZip = archive.endsWith(".zip");
+	const isWindows = installerPlatform() === "win32";
+	const unzip = isZip && !isWindows;
+	const tar = isWindows ? windowsExe("tar.exe") : "tar";
+	const result = await safeSpawnAsync(
+		unzip ? "unzip" : tar,
+		unzip
+			? ["-q", "-o", archive, "-d", dest]
+			: [
+					isZip ? "-xf" : "-xzf",
+					archive,
+					"-C",
+					dest,
+					...(!isZip && stripComponents > 0
+						? [`--strip-components=${stripComponents}`]
+						: []),
+				],
+		{
+			cwd,
+			timeout: ARCHIVE_COMMAND_TIMEOUT_MS,
+			ignoreAmbientSignal: true,
+			lifetimeCoupled: true,
+		},
+	);
+	const detail = (
+		result.stderr?.trim() ||
+		result.stdout?.trim() ||
+		result.error?.message ||
+		"no error output"
+	).slice(0, 400);
+	if (result.error || result.status !== 0) {
+		const reason =
+			result.spawnFailure?.kind === "tool-not-found"
+				? "extractor-unavailable"
+				: result.spawnFailure
+					? "extractor-error"
+					: "extractor-exit";
+		return { ok: false, reason, detail };
+	}
+	const entries = await fs.readdir(destDir, {
+		recursive: true,
+		withFileTypes: true,
+	});
+	if (entries.every((entry) => entry.isDirectory()))
+		return { ok: false, reason: "extractor-empty", detail };
+	return { ok: true };
+}
+
 /**
  * Download and install a tool from a GitHub release.
  * Returns the path to the installed binary, or undefined on failure.
@@ -4717,34 +4798,19 @@ async function installGitHubTool(
 			await fs.rm(tmpDir, { recursive: true, force: true });
 			if (!isWindows) await fs.chmod(destPath, 0o750);
 		} else if (assetName.endsWith(".zip")) {
-			// Write zip to temp, extract with unzip (Linux/macOS) or Expand-Archive (Windows)
 			const tmpArchive = path.join(GITHUB_BIN_DIR, `_tmp_${assetName}`);
 			await fs.rename(downloadPath, tmpArchive);
 			const tmpDir = path.join(GITHUB_BIN_DIR, `_tmp_extract_${tool.id}`);
-			await fs.mkdir(tmpDir, { recursive: true });
 
-			const extracted = isWindows
-				? await runCommand(
-						"powershell",
-						[
-							"-NoProfile",
-							"-Command",
-							`Expand-Archive -LiteralPath '${tmpArchive}' -DestinationPath '${tmpDir}' -Force`,
-						],
-						GITHUB_BIN_DIR,
-					)
-				: await runCommand(
-						"unzip",
-						["-q", "-o", tmpArchive, "-d", tmpDir],
-						GITHUB_BIN_DIR,
-					);
+			const unpacked = await unpackArchive(tmpArchive, tmpDir);
 
 			await fs.rm(tmpArchive, { force: true });
 
-			if (!extracted) {
+			if (!unpacked.ok) {
 				await fs.rm(tmpDir, { recursive: true, force: true });
+				reportUnpackFailure(tool.id, "zip", unpacked);
 				logSessionStart(
-					`github-install ${tool.id}: zip extraction failed for ${assetName}`,
+					`github-install ${tool.id}: zip extraction failed for ${assetName} (${unpacked.reason}: ${unpacked.detail})`,
 				);
 				return undefined;
 			}
@@ -5757,6 +5823,16 @@ export function resolveArchiveKind(
 		: spec.kind;
 }
 
+function reportUnpackFailure(
+	toolId: string,
+	format: "tgz" | "zip",
+	failed: Extract<UnpackResult, { ok: false }>,
+): void {
+	const reason = `${failed.reason}: ${failed.detail}`;
+	recordArchiveExtractionDegradation(toolId, format, reason);
+	installFailureReasons.set(toolId, `archive extraction ${reason}`);
+}
+
 function recordArchiveExtractionDegradation(
 	toolId: string,
 	format: "tgz" | "zip",
@@ -5967,12 +6043,6 @@ async function installArchiveTool(
 		return undefined;
 	}
 
-	// Use basenames + cwd:TOOLS_DIR for the tar spawn so no argument contains a
-	// drive-letter colon — GNU tar (MSYS) otherwise reads `C:\…` as an rsync
-	// `host:path` ("Cannot connect to C:"). Relative paths work for both GNU tar
-	// and Windows bsdtar, so we avoid the GNU-only `--force-local` (which bsdtar
-	// rejects). fs.* calls still use the absolute paths.
-	//
 	// #1759 review F1: extraction and verification happen in a TMP dir, never
 	// in `extractDir` itself. `extractDir` is the location a refresh's caller
 	// (and every prior session) is currently serving from; the old code
@@ -5988,74 +6058,24 @@ async function installArchiveTool(
 	const tmpArchive = path.join(TOOLS_DIR, archiveName);
 	try {
 		await fs.mkdir(TOOLS_DIR, { recursive: true });
-		// Clear any stale tmp dir from an interrupted prior attempt — this is the
-		// SCRATCH location, never the live install, so clearing it never risks the
-		// working copy.
-		await fs.rm(tmpExtractDir, { recursive: true, force: true });
-		await fs.mkdir(tmpExtractDir, { recursive: true });
 		await fs.rename(archiveDownloadPath, tmpArchive);
 
 		// `--strip-components=N` drops N leading path components. Default 1 drops a
 		// versioned top-level dir so a launcher path stays stable (bin/… not
 		// spotbugs-X.Y.Z/bin/…). A TREE BUNDLE (stripComponents:0) has no wrapping
 		// dir — stripping would flatten/merge its sibling module folders — so the
-		// flag is omitted. bsdtar handles both .tgz and .zip with -xf.
+		// flag is omitted. A zip is stripped after the unpack instead.
 		const stripComponents = spec.stripComponents ?? 1;
-		const extractionArgs =
-			archiveKind === "zip" && isWindows
-				? [
-						"-NoProfile",
-						"-Command",
-						`Expand-Archive -LiteralPath '${archiveName}' -DestinationPath '${tmpExtractName}' -Force`,
-					]
-				: archiveKind === "zip"
-					? ["-q", "-o", archiveName, "-d", tmpExtractName]
-					: [
-							"-xzf",
-							archiveName,
-							"-C",
-							tmpExtractName,
-							...(stripComponents > 0
-								? [`--strip-components=${stripComponents}`]
-								: []),
-						];
-		// Resolve `tar` to an absolute path on Windows (System32\tar.exe is the
-		// bsdtar shipped with Windows 10+) so extraction can't be hijacked via a
-		// writable PATH entry — same hardening as the taskkill spawn. On POSIX `tar`
-		// is a trusted coreutil whose absolute path varies by distro, so it stays
-		// bare (consistent with every other tool spawn).
-		const extractor =
-			archiveKind === "zip" && isWindows
-				? windowsExe("WindowsPowerShell\\v1.0\\powershell.exe")
-				: archiveKind === "zip"
-					? "unzip"
-					: isWindows
-						? windowsExe("tar.exe")
-						: "tar";
-		const extractionResult = await safeSpawnAsync(extractor, extractionArgs, {
-			cwd: TOOLS_DIR,
-			timeout: 120_000,
-			ignoreAmbientSignal: true,
-			lifetimeCoupled: true,
-		});
-		const extracted = {
-			ok: extractionResult.status === 0,
-			reason:
-				extractionResult.spawnFailure?.kind === "tool-not-found"
-					? "extractor-unavailable"
-					: extractionResult.spawnFailure
-						? "extractor-error"
-						: "extractor-exit",
-		};
+		const unpacked = await unpackArchive(
+			tmpArchive,
+			tmpExtractDir,
+			stripComponents,
+		);
 		await fs.rm(tmpArchive, { force: true });
-		if (!extracted.ok) {
-			recordArchiveExtractionDegradation(
-				tool.id,
-				archiveKind,
-				extracted.reason,
-			);
+		if (!unpacked.ok) {
+			reportUnpackFailure(tool.id, archiveKind, unpacked);
 			logSessionStart(
-				`archive-install ${tool.id}: ${archiveKind} extraction failed (${extracted.reason}) — keeping installed version`,
+				`archive-install ${tool.id}: ${archiveKind} extraction failed (${unpacked.reason}: ${unpacked.detail}) — keeping installed version`,
 			);
 			await fs
 				.rm(tmpExtractDir, { recursive: true, force: true })
