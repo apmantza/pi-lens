@@ -437,7 +437,7 @@ describe("a runner whose own child times out (#6520)", () => {
 		await dispatch(registry, dir, write(dir));
 		await idle(dir);
 		// The one message, not wrapped in the generic "did not finish" words.
-		expect(await turnEnd(dir)).toContain(`a.ts: `);
+		expect(await turnEnd(dir)).toContain(`a.ts: ${EXHAUSTED}`);
 		const other = project();
 		await dispatch(registry, other, write(other));
 		await idle(other);
