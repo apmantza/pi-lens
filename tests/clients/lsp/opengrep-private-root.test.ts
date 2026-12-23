@@ -465,6 +465,9 @@ describe("opengrep private root ordering (#6506)", () => {
 		expect(
 			existsSync(path.join(base, readdirSync(base)[0]!, "escape.ts")),
 		).toBe(false);
+		expect(
+			getDegradationSummary().find((d) => d.kind === "lsp-private-root"),
+		).toBeDefined();
 	});
 
 	it("hides save, close and watched files, and gives the server no real path", async () => {
