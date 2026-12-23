@@ -15,6 +15,8 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BiomeClient } from "../../clients/biome-client.js";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { resetCascadePendingNeighbors } from "../../clients/cascade-format.js";
 import {
 	computeCascadeForFile,
 	dispatchLintWithResult,
@@ -30,6 +32,9 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
+import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import type { RuffClient } from "../../clients/ruff-client.js";
 import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
 import { installLspService } from "../support/lsp-service-seam.js";
@@ -60,6 +65,7 @@ afterEach(async () => {
 	await service.shutdown();
 	_setServersForFileForTests(undefined);
 	resetProjectTrust();
+	resetCascadePendingNeighbors();
 	env.cleanup();
 });
 
@@ -226,4 +232,60 @@ it("keeps the cascade's start as the bound when the server does not hold the edi
 
 	expect(run.result?.formatted ?? "").not.toContain(ERROR);
 	expect(run.unconfirmed?.servers[0]?.reason).toBe("pre-edit-answer");
+});
+
+// Review F1: the pending record's read bound is when the importer was read, not
+// when the edit was sent. A write pi never saw, made in between, was read and
+// reported, and then read as a later change that dropped the error.
+it("keeps the importer error pending after an outside write the cascade read", async () => {
+	const { exporter, importer, answered } = await setup();
+	const run = await edit(exporter, AFTER, async () => {
+		const publishedAt = await answered();
+		fs.appendFileSync(importer, "// BROKEN, written outside pi\n");
+		const written = fs.statSync(importer).mtimeMs;
+		expect(written).toBeGreaterThanOrEqual(publishedAt);
+	});
+	const runtime = new RuntimeCoordinator();
+	const cacheManager = new CacheManager(false);
+	cacheManager.addModifiedRange(
+		exporter,
+		{ start: 1, end: 1 },
+		false,
+		env.tmpDir,
+	);
+	runtime.appendCascadeRun(run!);
+	const turns: string[] = [];
+	for (let turn = 1; turn <= 3; turn++) {
+		await handleTurnEnd({
+			ctxCwd: env.tmpDir,
+			getFlag: () => false,
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			knipClient: {
+				ensureAvailable: async () => false,
+				analyze: async () => ({
+					success: true,
+					issues: [],
+					unusedExports: [],
+					unusedFiles: [],
+					unusedDeps: [],
+					unlistedDeps: [],
+					summary: "skipped",
+				}),
+			},
+			deadCodeClients: [],
+			depChecker: { ensureAvailable: async () => false },
+			testRunnerClient: { getTestRunTarget: () => null },
+			resetLSPService: () => {},
+			resetFormatService: () => {},
+		} as never);
+		turns.push(
+			consumeTurnEndFindings(cacheManager, env.tmpDir)?.messages[0]?.content ??
+				"",
+		);
+		runtime.beginTurn();
+	}
+
+	expect(turns[2]).toMatch(/importer\.go: 1 error\(s\) unresolved/);
 });

@@ -11,6 +11,7 @@ import { setupTestEnvironment } from "./test-utils.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { writeOrderToken } from "../../clients/write-ordering-guard.js";
+import { hashDiagnosticContent } from "../../clients/lsp/diagnostic-binding.js";
 import {
 	installLspService,
 	installLspServiceDouble,
@@ -5442,5 +5443,214 @@ describe("computeCascadeForFile", () => {
 				env.cleanup();
 			}
 		});
+	});
+
+	// #6500 round 2: the send, then the dispatch runners, then the cascade. An
+	// answer published between the send and the cascade's start counts only
+	// when it carries a language server's error: a clean one may answer the
+	// edit before this one (review H1). One case per reader, so a reader that
+	// goes back to the cascade's start reds on its own.
+	describe("answers published between the send and the cascade (#6500)", () => {
+		const EDITED = "export const x = 2;\n";
+		const SENT = () => Date.now() - 60_000;
+		const BETWEEN = () => Date.now() - 30_000;
+		const auxError = { ...lspError("aux error"), source: "ast-grep" };
+
+		async function cascadeAfterSend(
+			env: { tmpDir: string },
+			neighborNames: string[],
+			service: (neighbors: string[]) => Record<string, unknown>,
+		) {
+			const primary = path.join(env.tmpDir, "main.ts");
+			fs.writeFileSync(primary, EDITED);
+			const neighbors = neighborNames.map((name) => {
+				const file = path.join(env.tmpDir, name);
+				fs.writeFileSync(file, "import { x } from './main';\n");
+				return file;
+			});
+			mocks.computeImpactCascade.mockReturnValue(impact(primary, neighbors));
+			const changedAtMs = SENT();
+			installLspService(
+				Object.assign(service(neighbors), {
+					getTrackedContent: () => ({
+						hash: hashDiagnosticContent(EDITED),
+						changedAtMs,
+					}),
+				}),
+			);
+			const { computeCascadeForFile } =
+				await import("../../clients/dispatch/integration.js");
+			const run = await computeCascadeForFile(primary, env.tmpDir, {
+				turnSeq: 1,
+				writeSeq: 1,
+				fileContent: EDITED,
+			});
+			return { run, neighbors, changedAtMs };
+		}
+
+		const snapshot = (file: string, diags: unknown[]): Map<string, unknown> =>
+			new Map([[normalizeMapKey(file), { diags, ts: BETWEEN() }]]);
+		const reused = (diags: unknown[], rechecks = false) => ({
+			diags,
+			reusedAnswer: {
+				serverId: "double",
+				publishedAt: BETWEEN(),
+				...(rechecks && { rechecks: true }),
+			},
+		});
+
+		async function withEnv(
+			body: (env: { tmpDir: string }) => Promise<void>,
+		): Promise<void> {
+			const env = setupTestEnvironment("cascade-window-");
+			try {
+				await body(env);
+			} finally {
+				env.cleanup();
+			}
+		}
+
+		it("shows the passive snapshot's error, read bound at the send", () =>
+			withEnv(async (env) => {
+				const touchFile = vi.fn();
+				const { run, changedAtMs } = await cascadeAfterSend(
+					env,
+					["dep.ts"],
+					([dep]) =>
+						makeLspServiceDouble({
+							getAllDiagnostics: vi
+								.fn()
+								.mockResolvedValue(snapshot(dep, [lspError("passive error")])),
+							touchFile,
+						}),
+				);
+
+				expect(run.result?.formatted).toContain("passive error");
+				expect(touchFile).not.toHaveBeenCalled();
+				expect(run.checkedAt).toBe(changedAtMs);
+				expect(run.result?.neighbors[0]?.checkedAt).toBeUndefined();
+			}));
+
+		it.each([
+			["clean", []],
+			["only an auxiliary error", [auxError]],
+		])("touches again when the passive snapshot is %s", (_, diags) =>
+			withEnv(async (env) => {
+				const touchFile = vi.fn().mockResolvedValue(reused(diags));
+				const { run } = await cascadeAfterSend(env, ["dep.ts"], ([dep]) =>
+					makeLspServiceDouble({
+						getAllDiagnostics: vi.fn().mockResolvedValue(snapshot(dep, diags)),
+						touchFile,
+					}),
+				);
+
+				expect(touchFile).toHaveBeenCalled();
+				expect(run.unconfirmed?.servers[0]?.reason).toBe("pre-edit-answer");
+			}),
+		);
+
+		it("takes a touch's reused error, read bound at the read, without sending again", () =>
+			withEnv(async (env) => {
+				const before = Date.now();
+				const touchFile = vi
+					.fn()
+					.mockResolvedValue(reused([lspError("reused error")], true));
+				const { run } = await cascadeAfterSend(env, ["dep.py"], () =>
+					makeLspServiceDouble({
+						touchFile,
+					}),
+				);
+
+				expect(run.result?.formatted).toContain("reused error");
+				expect(touchFile).toHaveBeenCalledTimes(1);
+				expect(run.result?.neighbors[0]?.checkedAt).toBeGreaterThanOrEqual(
+					before,
+				);
+			}));
+
+		it("shows a fallback server's error beside an unavailable primary", () =>
+			withEnv(async (env) => {
+				const { run } = await cascadeAfterSend(env, ["dep.py"], () =>
+					makeLspServiceDouble({
+						touchFile: vi.fn().mockResolvedValue({
+							...reused([lspError("alternate error")]),
+							inconclusiveReason: "primary-unavailable",
+							inconclusiveServerIds: ["owner"],
+						}),
+					}),
+				);
+
+				expect(run.result?.formatted).toContain("alternate error");
+			}));
+
+		it("shows the snapshot's error when the touch throws", () =>
+			withEnv(async (env) => {
+				const { run } = await cascadeAfterSend(env, ["dep.py"], ([dep]) =>
+					makeLspServiceDouble({
+						getAllDiagnostics: vi
+							.fn()
+							.mockResolvedValue(
+								snapshot(dep, [lspError("thrown-touch error")]),
+							),
+						touchFile: vi.fn().mockRejectedValue(new Error("touch failed")),
+					}),
+				);
+
+				expect(run.result?.formatted).toContain("thrown-touch error");
+			}));
+
+		it.each([
+			["no neighbour answered", ["dep.foo"]],
+			["another neighbour answered", ["dep.foo", "other.py"]],
+		])("shows a server-less neighbour's cached error when %s", (_, names) =>
+			withEnv(async (env) => {
+				const { run } = await cascadeAfterSend(env, names, ([dep]) =>
+					makeLspServiceDouble({
+						getAllDiagnostics: vi
+							.fn()
+							.mockResolvedValue(snapshot(dep, [lspError("degraded error")])),
+						supportsLSP: (file: string) => !file.endsWith(".foo"),
+						touchFile: vi
+							.fn()
+							.mockResolvedValue({ diags: [lspError("other error")] }),
+					}),
+				);
+
+				expect(run.result?.formatted).toContain("degraded error");
+			}),
+		);
+
+		it("reads the bytes of a silent server's answered touch at their own time", () =>
+			withEnv(async (env) => {
+				let version = 0;
+				const before = Date.now();
+				const client = silentClient();
+				client.getDiagnosticsVersionForPath = () => version;
+				client.waitForDiagnostics = async () => {
+					version = 1;
+				};
+				client.getDiagnostics = () => [lspError("silent error")];
+				const { run } = await cascadeAfterSend(env, ["dep.ts"], () =>
+					makeLspServiceDouble({
+						touchFile: vi.fn(),
+						getCapabilitySnapshots: vi.fn().mockResolvedValue([
+							{
+								serverId: "typescript",
+								root: env.tmpDir,
+								operationSupport: {},
+								workspaceDiagnosticsSupport: { mode: "push-only" },
+								advertisedCommands: [],
+								rawCapabilityKeys: [],
+							},
+						]),
+						getClientForFile: vi.fn().mockResolvedValue({ client }),
+					}),
+				);
+
+				expect(run.result?.formatted).toContain("silent error");
+				expect(run.result?.neighbors[0]?.checkedAt).toBeGreaterThanOrEqual(
+					before,
+				);
+			}));
 	});
 });

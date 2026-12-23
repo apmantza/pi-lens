@@ -680,21 +680,34 @@ function ensureCascadeTurnScope(turnSeq: number): void {
 	primaryFilesThisTurn.clear();
 }
 
+/** #6500: the moment the client sent these bytes and the moment this compute
+ * started. Every dispatch runner is awaited between the two. */
+interface EditWindow {
+	editSentAt: number;
+	cascadeStart: number;
+}
+
 /**
  * #4486: an answer is an observation of the state this compute is asked about
- * only when it was published after the edit was sent (`editSentAt`). Erring
- * late costs a touch; erring early served a pre-edit clean as current (a 4 s
- * old snapshot of a neighbour the edit had broken). #6500: the compute's own
- * start is not that moment, because every dispatch runner is awaited between
- * the two and a server that answered meanwhile will not answer again. Applies
+ * only when it was published after the compute started, or (#6500) after the
+ * edit was sent and it carries a language server's error: a server that
+ * answered while the runners ran will not answer again. A clean answer in that
+ * window may still be for the edit before, so it stays unknown. So does one
+ * whose only errors are an auxiliary scanner's, which are file-local. Applies
  * at every reader: the passive snapshot, the touch-error fallback, the
  * degraded fallback, and (#5040) a touch's own reused answer.
  */
 function isPostEditObservation(
 	publishedAt: number,
-	editSentAt: number,
+	diags: readonly import("../lsp/client.js").LSPDiagnostic[],
+	neighborPath: string,
+	{ editSentAt, cascadeStart }: EditWindow,
 ): boolean {
-	return publishedAt > editSentAt;
+	return (
+		publishedAt > cascadeStart ||
+		(publishedAt > editSentAt &&
+			cascadeReconcilableLspErrors(diags, neighborPath).length > 0)
+	);
 }
 
 /**
@@ -902,12 +915,18 @@ function readReusedAnswer(
  */
 function isPreEditAnswer(
 	rawDiags: TouchFileResult,
-	editSentAt: number,
+	neighborPath: string,
+	window: EditWindow,
 ): boolean {
 	const reused = readReusedAnswer(rawDiags);
 	return (
 		reused !== undefined &&
-		!isPostEditObservation(reused.publishedAt, editSentAt)
+		!isPostEditObservation(
+			reused.publishedAt,
+			rawDiags.diags,
+			neighborPath,
+			window,
+		)
 	);
 }
 
@@ -2080,6 +2099,7 @@ export async function computeCascadeForFile(
 			sent?.hash === hashDiagnosticContent(fileContent)
 				? (sent.changedAtMs ?? cascadeStart)
 				: cascadeStart;
+		const editWindow: EditWindow = { editSentAt, cascadeStart };
 
 		const neighbors: CascadeResult["neighbors"] = [];
 		let producedLspData = false;
@@ -2245,7 +2265,13 @@ export async function computeCascadeForFile(
 				// observation of the edited state; an older one, whatever its age,
 				// falls through to the touch below.
 				const postEdit =
-					entry != null && isPostEditObservation(entry.ts, editSentAt);
+					entry != null &&
+					isPostEditObservation(
+						entry.ts,
+						entry.diags,
+						neighborPath,
+						editWindow,
+					);
 				// #1095: content binding is the INNER gate; post-edit stays the outer bound.
 				//   false     → the server's diagnostics were computed against a DIFFERENT
 				//               disk state (e.g. the PRE-fix content) — don't trust or
@@ -2510,6 +2536,7 @@ export async function computeCascadeForFile(
 											),
 											diagnostics: diags,
 											lspTouched: true as const,
+											checkedAt: readAtMs,
 											durationMs,
 										} satisfies CascadeResult["neighbors"][number];
 									}
@@ -2628,7 +2655,7 @@ export async function computeCascadeForFile(
 					const firstReused =
 						firstTouch !== undefined &&
 						firstTouch.inconclusiveReason !== "primary-unavailable" &&
-						isPreEditAnswer(firstTouch, editSentAt)
+						isPreEditAnswer(firstTouch, neighborPath, editWindow)
 							? readReusedAnswer(firstTouch)
 							: undefined;
 					const retouchedAnswer = firstReused?.rechecks
@@ -2687,7 +2714,11 @@ export async function computeCascadeForFile(
 						// applies) or one computed for other bytes than disk (#1095, the
 						// rule the runner applies to this touch shape, #5034 r3 F7) is
 						// withheld; the line stays, so the neighbour never reads clean.
-						const preEditAnswer = isPreEditAnswer(rawDiags, editSentAt)
+						const preEditAnswer = isPreEditAnswer(
+							rawDiags,
+							neighborPath,
+							editWindow,
+						)
 							? readReusedAnswer(rawDiags)
 							: undefined;
 						const bindingRejected = readBoundToCurrentDisk(rawDiags) === false;
@@ -2741,7 +2772,7 @@ export async function computeCascadeForFile(
 					// and both fallbacks already make, #4486).
 					const reusedAnswer = readReusedAnswer(rawDiags);
 					if (
-						isPreEditAnswer(rawDiags, editSentAt) &&
+						isPreEditAnswer(rawDiags, neighborPath, editWindow) &&
 						reusedAnswer !== undefined
 					) {
 						const durationMs = Date.now() - neighborStart;
@@ -2964,6 +2995,7 @@ export async function computeCascadeForFile(
 						reason: neighborReason(importerSet, callerSet, neighborPath),
 						diagnostics: diags,
 						lspTouched: true as const,
+						checkedAt: readAtMs,
 						...((inconclusive || bindingRejected) && {
 							inconclusive: true as const,
 						}),
@@ -2997,7 +3029,13 @@ export async function computeCascadeForFile(
 					// #4486: the same post-edit gate as the passive snapshot; a
 					// pre-edit entry is not this neighbour's current state.
 					const postEdit =
-						entry != null && isPostEditObservation(entry.ts, editSentAt);
+						entry != null &&
+						isPostEditObservation(
+							entry.ts,
+							entry.diags,
+							neighborPath!,
+							editWindow,
+						);
 					// #1104: consult binding before trusting a post-edit fallback snapshot —
 					// MATCH #1100/#1095 semantics (false → skip, "unknown" → use, true →
 					// use). Without this, a failed active touch could still re-display a
@@ -3055,7 +3093,7 @@ export async function computeCascadeForFile(
 				cwd,
 				filePath,
 				cascadeDisplay,
-				editSentAt,
+				editWindow,
 				noLspCandidatePaths,
 			);
 			if (bindingRejected) fallbackBindingRejected = true;
@@ -3067,7 +3105,7 @@ export async function computeCascadeForFile(
 				cwd,
 				filePath,
 				cascadeDisplay,
-				editSentAt,
+				editWindow,
 			);
 			if (bindingRejected) fallbackBindingRejected = true;
 			if (neighbors.some((n) => n.reason === "fallback")) {
@@ -3321,7 +3359,8 @@ export async function computeCascadeForFile(
 			},
 			neighborCount: visibleNeighbors.length,
 			diagnosticCount: diagCount,
-			// #4495 round 3: the read bound of every neighbour listed above.
+			// #4495 round 3: the read bound of the neighbours listed above that
+			// carry none of their own (the cached answers).
 			checkedAt: editSentAt,
 			...(unconfirmed && { unconfirmed }),
 			...(observedNeighborPaths && { observedNeighborPaths }),
@@ -3374,8 +3413,8 @@ function appendFallbackNeighbors(
 		rawDiags: readonly import("../lsp/client.js").LSPDiagnostic[],
 		neighborPath: string,
 	) => CascadeResult["neighbors"][number]["diagnostics"],
-	/** #4486: only an entry published after the edit was sent is shown. */
-	editSentAt: number,
+	/** #4486: only an observation of the edited state is shown. */
+	editWindow: EditWindow,
 	allowedPaths?: ReadonlySet<string>,
 ): boolean {
 	const seen = new Set(neighbors.map((n) => normalizeMapKey(n.filePath)));
@@ -3396,7 +3435,7 @@ function appendFallbackNeighbors(
 		// #4486: a cached entry from before the compute started describes the
 		// tree before the edit. Both injected runs of the forensic window came
 		// from here, under the 240 s TTL this replaced.
-		if (!isPostEditObservation(entry.ts, editSentAt)) continue;
+		if (!isPostEditObservation(entry.ts, diags, diagPath, editWindow)) continue;
 		// #1104: a post-edit entry is not automatically trustworthy — consult
 		// binding the same way the reconcile path (#1100) and the touch-error
 		// fallback above do. `false` → skip (a stale/pre-fix-edit snapshot whose
