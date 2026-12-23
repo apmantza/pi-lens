@@ -11,6 +11,12 @@ import { realpathOrResolve, pathToUri } from "../../clients/path-utils.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { editDriverDouble } from "../support/edit-driver-double.js";
+import {
+	describeReadiness,
+	primaryFromRows,
+	readinessFromRows,
+} from "../../scripts/lib/drive-edit.mjs";
 import yaml from "../../clients/deps/js-yaml.js";
 import { createNdjsonLogger } from "../../clients/ndjson-logger.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
@@ -261,7 +267,7 @@ describe("runLspBudgets with stubbed touches", () => {
 			failures = await runLspBudgets({
 				langs: ["markdown"],
 				verbose: false,
-				deps: {
+				deps: withDriver({
 					population: [fx],
 					ensureTool: vi.fn(async () => "/bin/marksman"),
 					getInstallAttempt: vi.fn(),
@@ -290,7 +296,7 @@ describe("runLspBudgets with stubbed touches", () => {
 					createLensDiagnosticsTool: () => classifySweepStub(),
 					drainPendingAuxiliaryCoverage: () => [],
 					sleep: vi.fn(async () => undefined),
-				},
+				}),
 			});
 		} finally {
 			console.log = origLog;
@@ -539,7 +545,7 @@ describe("applyBudgetBaseline", () => {
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the sixteen run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the seventeen run-disagreeing rows", () => {
 		// Review r1 F1 added six rows to the set: five sweep rows and CUE
 		// warm-clean were red in the earlier runs and passed once in 49611490718.
 		// #6136 added gleam warm-clean: it passed once in 49991417219.
@@ -563,6 +569,7 @@ describe("applyBudgetBaseline", () => {
 			"lua-language-server|sweep",
 			"lua-language-server|warm-clean",
 			"marksman|sweep",
+			"opengrep (auxiliary)|auxiliary:opengrep",
 			"terraform-ls|warm-clean",
 			"tinymist|sweep",
 			"tinymist|warm-clean",
@@ -594,6 +601,36 @@ describe("applyBudgetBaseline", () => {
 		expect(row.state).toBe("setup-failed");
 		expect(row.verdict).toBe("landing-unconfirmed");
 		expect(row.detail).toContain("landing ceiling 20000ms");
+	});
+
+	// Recurrence (#6475): the v1 nights measured a touch without the disk write
+	// and save, and #6474's edit shape was not part of a night's identity, so a
+	// carry step could average two different measurements.
+	it("keys a night by its sample config and edit shape, and an old record carries nowhere", () => {
+		const night = (
+			editShape?: string,
+			sampleConfig = dirtyTailSampleConfig(1),
+		) =>
+			classifyDirtyTailRow({
+				fixture: "dart",
+				launch: "dart",
+				loadMode: "idle",
+				sampleConfig,
+				editShape,
+				expectedN: 1,
+				samples: [{ ms: 10, confirmed: true, found: true }],
+			});
+		const [old] = parseTouchMeasurementRows(
+			'LSP_DIRTY_TAIL {"kind":"dirty-tail","fixture":"dart","launch":"dart","loadMode":"idle","sampleConfig":"dirty-edit-tail-idle-n1-v1","state":"measured","reason":null,"expectedN":1,"n":1,"confirmedN":1,"foundN":1,"p50Ms":10,"p95Ms":10,"maxMs":10,"editShape":"moved-finding"}',
+		).dirtyTails;
+		expect(old.sampleConfig).toBe("dirty-edit-tail-idle-n1-v1");
+		for (const previous of [old, night("whitespace")])
+			expect(
+				compareCarryNights([night("moved-finding")], [previous]),
+			).toMatchObject({ matched: [], fresh: [night("moved-finding")] });
+		expect(
+			compareCarryNights([night("whitespace")], [night("whitespace")]).matched,
+		).toHaveLength(1);
 	});
 
 	// #6475: both typos rows wait on marksman's window (#6175); #6013 is closed.
@@ -680,8 +717,54 @@ describe("budget identity (loadProductionBudgets)", () => {
 	);
 });
 
+function withDriver<T extends { lsp: unknown }>(deps: T) {
+	return { ...deps, driveEdit: editDriverDouble(() => deps.lsp) };
+}
+
+function withTiming<T extends { lsp: unknown }>(
+	{ editTiming: timing, warmsAuxiliaries }: StubOpts,
+	deps: T,
+) {
+	const { driveEdit } = withDriver(deps);
+	if (warmsAuxiliaries)
+		Object.assign(driveEdit, {
+			auxiliariesFor: (
+				_file: string,
+				{ auxiliaryServerIds }: { auxiliaryServerIds?: string[] },
+			) => auxiliaryServerIds ?? [],
+			warmAuxiliaries: async (
+				_file: string,
+				_source: string,
+				ready: string[],
+				send: () => Promise<unknown>,
+			) => ({
+				value: await send(),
+				readiness: { ms: 5, ready, cold: [], notReady: [] },
+			}),
+		});
+	const timed = async (...args: unknown[]) => {
+		const driven = (await driveEdit(...args)) as object;
+		return timing
+			? { ...driven, timing: { auxMs: 0, unreadable: null, ...timing } }
+			: driven;
+	};
+	return { ...deps, driveEdit: Object.assign(timed, { ...driveEdit }) };
+}
+
 interface StubOpts {
 	fx: Record<string, unknown>;
+	/** More than one fixture in one run; `fx` alone without it. */
+	fixtures?: Array<Record<string, unknown>>;
+	/** The driver warms each fixture's own auxiliaries, and says it waited. */
+	warmsAuxiliaries?: boolean;
+	/** What every judged edit's rows said of its two times. */
+	editTiming?: {
+		primaryMs: number;
+		wholeMs: number;
+		unreadable?: string;
+		auxArrivalMs?: Record<string, number>;
+		auxMs?: number;
+	};
 	touches: Array<{ diags: unknown[]; confirmation: string }>;
 	elapsed?: number[];
 	budgetKnownRed?: Record<string, { verdict: string; issue: string }>;
@@ -734,9 +817,10 @@ async function runStubbedBudgets(opts: StubOpts) {
 	let failures = -1;
 	try {
 		failures = await runLspBudgets({
-			langs: opts.langs ?? [String(opts.fx.lang)],
+			langs:
+				opts.langs ?? (opts.fixtures ?? [opts.fx]).map((fx) => String(fx.lang)),
 			verbose: false,
-			deps: {
+			deps: withTiming(opts, {
 				setLspWireTap: (tap: typeof wireTap) => {
 					wireTap = tap;
 				},
@@ -755,7 +839,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 					realpathOrResolve,
 					pathToUri,
 				},
-				population: [opts.fx],
+				population: opts.fixtures ?? [opts.fx],
 				ensureTool: opts.ensureTool ?? vi.fn(async () => "/bin/tool"),
 				getInstallAttempt: opts.getInstallAttempt ?? vi.fn(() => undefined),
 				classifyDeps: opts.classifyDeps,
@@ -935,7 +1019,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 						filePath: capturedAbsFile,
 					})),
 				sleep: vi.fn(async () => undefined),
-			},
+			}),
 		});
 	} finally {
 		await sink.flush();
@@ -1147,6 +1231,7 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 		].join("\n");
 		expect(parseTouchMeasurementRows(legacy)).toEqual({
 			traces: [],
+			editTimings: [],
 			dirtyTails: [],
 			skipped: 0,
 		});
@@ -1411,6 +1496,7 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 					complete.launch,
 					complete.loadMode,
 					complete.sampleConfig,
+					null,
 				]),
 			);
 			expect(compareCarryNights([present], [present])).toMatchObject({
@@ -1460,7 +1546,12 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 			]);
 			for (const payload of ["{bad", "null", "42", '\"text\"']) {
 				const parsed = parseTouchMeasurementRows(`${prefix} ${payload}`);
-				expect(parsed).toEqual({ traces: [], dirtyTails: [], skipped: 1 });
+				expect(parsed).toEqual({
+					traces: [],
+					dirtyTails: [],
+					editTimings: [],
+					skipped: 1,
+				});
 				expect(
 					compareCarryNights(
 						[...parsed.traces, ...parsed.dirtyTails],
@@ -1572,27 +1663,30 @@ describe("production touch correlation (#6175)", () => {
 			for (const row of traces) expect(row.wireSends).toHaveLength(2);
 		},
 	);
-	it("keeps trace flushing outside the judged touch budget", async () => {
+	// The auxiliary cell is the judged touch still timed by the harness clock:
+	// the other cells read the driver's rows.
+	it("keeps trace flushing out of the auxiliary cell's time", async () => {
 		const clock = { now: 0, flushMs: 80, touchMs: 1400 };
 		const spy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
 		try {
 			const { text } = await runStubbedBudgets({
-				fx: { ...MARKS_FX, lang: "php", serverHint: "probe" },
-				touches: [
-					confirmed(DIRTY),
-					confirmed([]),
-					confirmed([]),
-					confirmed(DIRTY),
-				],
+				fx: {
+					...MARKS_FX,
+					lang: "php",
+					serverHint: "probe",
+					auxiliaryServerIds: ["typos"],
+				},
+				touches: Array.from({ length: 6 }, () => confirmed(DIRTY)),
 				clock,
 				budgetKnownRed: {},
+				landingCeilingMs: 1,
 			});
-			expect(text).toContain("clean-in-budget");
-			expect(text).not.toContain("budget-burn");
+			expect(/auxiliary:typos: .*/.exec(text)?.[0]).toContain("1400ms");
 		} finally {
 			spy.mockRestore();
 		}
 	});
+
 	it.each(["read", "flush"])(
 		"preserves touch results when trace %s fails",
 		async (failure) => {
@@ -2472,20 +2566,21 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
 		// #6161 left the set with its marksman warm-clean row (fixed by #6169),
 		// and #6173 left with its stale fallow auxiliary row.
-		expect(cited).toEqual([6094, 6125, 6162, 6175]);
+		expect(cited).toEqual([6094, 6125, 6162, 6175, 6499]);
 	});
 
 	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(16);
+		expect(Object.keys(intermittentOnly).length).toBe(17);
 
 		// All open -> 0 problems
 		const openStates = new Map([
 			[6125, "OPEN"],
 			[6162, "OPEN"],
 			[6175, "OPEN"],
+			[6499, "OPEN"],
 		]);
 		expect(budgetBaselineIssueProblems(intermittentOnly, openStates)).toEqual(
 			[],
@@ -2498,6 +2593,8 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				[6125, "CLOSED"],
 				[6162, "OPEN"],
 				[6175, "OPEN"],
+				[6499, "OPEN"],
+				[6499, "OPEN"],
 			]),
 		);
 		expect(closedProblems).toHaveLength(1);
@@ -2731,6 +2828,255 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 			console.error = origErr;
 		}
 	});
+});
+
+// Recurrence: #6475 slice 3. A budget row judged the whole edit, auxiliaries
+// included, under the primary server's budget.
+describe("the edit's two timings (#6475)", () => {
+	const touchRow = (patch: Record<string, unknown> = {}) => ({
+		phase: "lsp_touch_file",
+		durationMs: 1_200,
+		metadata: {
+			source: "s",
+			clientScope: "with-auxiliary",
+			serverIds: ["typescript", "typos"],
+			...patch,
+		},
+	});
+	const wait = (waitShape = "aux_grace") => ({
+		phase: "lsp_aux_wait_outcome",
+		durationMs: 1_100,
+		metadata: { waitShape },
+	});
+	const read = (rows: unknown[]) =>
+		primaryFromRows(rows, {
+			source: "s",
+			offsetMs: 10,
+			profiles: [{ serverId: "typos" }],
+		});
+
+	it("takes the primary from the write to the touch, less the auxiliary wait", () => {
+		expect(read([wait(), touchRow()])).toEqual({
+			primaryMs: 110,
+			auxMs: 1_100,
+			unreadable: null,
+		});
+		expect(read([touchRow({ serverIds: ["typescript"] })])).toEqual({
+			primaryMs: 1_210,
+			auxMs: 0,
+			unreadable: null,
+		});
+	});
+
+	it("says why when the rows name no primary time", () => {
+		const reason = (rows: unknown[]) => read(rows).unreadable;
+		expect(reason([])).toBe("0 lsp_touch_file rows for s");
+		expect(reason([touchRow()])).toBe(
+			"0 lsp_aux_wait_outcome rows for a with-auxiliary touch",
+		);
+		expect(reason([wait("aggregate"), touchRow()])).toBe(
+			"lsp_aux_wait_outcome waitShape aggregate records no primary answer time",
+		);
+		expect(
+			reason([touchRow({ serverIds: undefined, failureKind: "no_clients" })]),
+		).toBe("lsp_touch_file names no answering server (no_clients)");
+	});
+
+	// Each guard below reds nothing else: without it a second touch's row, a
+	// half-written timing line or an auxiliary with no client goes unsaid.
+	it("refuses two touch rows, and names each auxiliary with no client", () => {
+		expect(read([wait(), touchRow(), touchRow()]).unreadable).toBe(
+			"2 lsp_touch_file rows for s",
+		);
+		const ready = {
+			phase: "auxiliary_readiness",
+			durationMs: 627,
+			metadata: { source: "s", serverIds: ["typos"], coldServerIds: ["typos"] },
+		};
+		const readiness = readinessFromRows([ready], {
+			source: "s",
+			wanted: ["typos", "opengrep"],
+		});
+		expect(describeReadiness(readiness!)).toBe(
+			"627ms(typos cold=typos not-ready=opengrep)",
+		);
+		expect(readinessFromRows([ready], { source: "other" })).toBeUndefined();
+	});
+
+	it("times each auxiliary's answer from the primary's", () => {
+		const answered = wait();
+		Object.assign(answered.metadata, {
+			outcomes: [{ serverId: "typos", elapsedMs: 700 }],
+		});
+		expect(read([answered, touchRow()]).auxArrivalMs).toEqual({ typos: 810 });
+	});
+
+	it("keeps only a timing line that carries a whole time", () => {
+		expect(
+			parseTouchMeasurementRows('LSP_EDIT_TIMING {"fixture":"dart"}'),
+		).toMatchObject({ editTimings: [], skipped: 1 });
+	});
+
+	it("reads a night from before the timing line, and a night with it", () => {
+		const old = 'LSP_DIRTY_TAIL {"fixture":"dart","launch":"dart"}';
+		expect(parseTouchMeasurementRows(old)).toMatchObject({
+			dirtyTails: [{ fixture: "dart" }],
+			editTimings: [],
+			skipped: 0,
+		});
+		const timing = { fixture: "dart", primaryMs: 60, wholeMs: 1_240 };
+		expect(
+			parseTouchMeasurementRows(
+				`${old}\nLSP_EDIT_TIMING ${JSON.stringify(timing)}`,
+			).editTimings,
+		).toEqual([timing]);
+	});
+});
+
+// Recurrence: #6475, fix round of #6493. An auxiliary's finding was reported
+// with the primary's time, so a row read "found in 119ms" for an answer that
+// arrived after 778 ms.
+describe("the edit cell's arrival time (#6475)", () => {
+	it.each([
+		["opengrep", / in 760ms from opengrep \(budget/],
+		["marksman", / in 60ms \(budget/],
+	])("a finding from %s", async (serverId, detail) => {
+		const found = [{ message: "x", serverId }];
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(found),
+			],
+			editTiming: {
+				primaryMs: 60,
+				wholeMs: 800,
+				auxArrivalMs: { opengrep: 760 },
+			},
+			budgetKnownRed: {},
+		});
+		expect(/edit: found.*/.exec(text)?.[0]).toMatch(detail);
+	});
+});
+
+// Recurrence: verify of #6493. A retried edit dropped the earlier attempts'
+// auxiliary waits, and a finding the primary also reported is the primary's.
+describe("the edit cell's elapsed time (#6475)", () => {
+	const auxiliary = { message: "x", serverId: "opengrep" };
+	const primary = { message: "x", serverId: "marksman" };
+	const run = async (answers: Array<ReturnType<typeof confirmed>>) => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [confirmed(DIRTY), confirmed([]), confirmed([]), ...answers],
+			editTiming: {
+				primaryMs: 60,
+				wholeMs: 800,
+				auxMs: 500,
+				auxArrivalMs: { opengrep: 460 },
+			},
+			budgetKnownRed: {},
+		});
+		return /edit: .*/.exec(text)?.[0];
+	};
+
+	it.each([
+		["an auxiliary's", auxiliary, / in 1020ms from opengrep /],
+		["the primary's", primary, / in 620ms \(/],
+	])(
+		"a retry adds the first attempt in full to %s",
+		async (_, found, detail) => {
+			const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+			expect(await run([unconfirmed, confirmed([found])])).toMatch(detail);
+		},
+	);
+
+	it("reads the primary's time when both reported the finding", async () => {
+		expect(await run([confirmed([auxiliary, primary])])).toMatch(/ in 60ms \(/);
+	});
+});
+
+// The mirror pair of #6475 slice 3: the same whole edit, a fast primary and a
+// slow one. Only the primary's time meets the budget.
+describe("the warm clean budget reads the primary's time (#6475)", () => {
+	it.each([
+		[60, "pass", /primary=60ms whole=1640ms/],
+		[1_600, "fail", /\(budget-burn\).*primary=1600ms whole=1640ms/],
+	])("primary %sms: %s", async (primaryMs, state, detail) => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			editTiming: { primaryMs, wholeMs: 1_640 },
+			budgetKnownRed: {},
+		});
+		const row = text.split("\n").find((l) => l.includes("[warm-clean]"));
+		expect(row).toMatch(state === "pass" ? /^✓/ : /^✗/);
+		expect(row).toMatch(detail);
+	});
+});
+
+// The auxiliary's budget is judged on the edit's own time, so a primary that
+// cannot be read must not replace that verdict (#6475, PR #6493 review).
+it("keeps the auxiliary cell's verdict when the primary's time cannot be read", async () => {
+	const { text } = await runStubbedBudgets({
+		fx: {
+			...MARKS_FX,
+			lang: "php",
+			serverHint: "probe",
+			auxiliaryServerIds: ["typos"],
+		},
+		touches: Array.from({ length: 6 }, () => confirmed(DIRTY)),
+		editTiming: { primaryMs: 0, wholeMs: 40, unreadable: "no rows" },
+		budgetKnownRed: {},
+		landingCeilingMs: 1,
+	});
+	const row = /auxiliary:typos: .*/.exec(text)?.[0];
+	expect(row).toContain("primary=?");
+	expect(row).not.toContain("primary-unreadable");
+});
+
+// Recurrence: verify of #6493. One fixture's auxiliary warm-up wait stayed on
+// the next fixture's warm row.
+it("does not carry a warm-up wait to the next fixture's warm row", async () => {
+	const first = {
+		...MARKS_FX,
+		lang: "php",
+		serverHint: "probe",
+		auxiliaryServerIds: ["typos"],
+	};
+	const second = { ...MARKS_FX, lang: "ruby", serverHint: "other" };
+	const { text } = await runStubbedBudgets({
+		fx: first,
+		fixtures: [first, second],
+		warmsAuxiliaries: true,
+		touches: Array.from({ length: 12 }, () => confirmed([])),
+		budgetKnownRed: {},
+		landingCeilingMs: 1,
+	});
+	const rows = text.split("\n").filter((l) => /^\S+\s.*\[warm-clean\]/.test(l));
+	const warm = [...new Set(rows)];
+	expect(warm).toHaveLength(2);
+	expect(warm[0]).toContain("warm-up-readiness=");
+	expect(warm[1]).not.toContain("warm-up-readiness=");
+});
+
+it("reds a row whose primary time cannot be read, with the reason (#6475)", async () => {
+	const { text } = await runStubbedBudgets({
+		fx: MARKS_FX,
+		touches: [confirmed(DIRTY), confirmed([]), confirmed([]), confirmed(DIRTY)],
+		editTiming: { primaryMs: 0, wholeMs: 40, unreadable: "no rows" },
+		budgetKnownRed: {},
+	});
+	for (const cell of ["warm-clean", "edit"]) {
+		const row = text.split("\n").find((l) => l.includes("[" + cell + "]"));
+		expect(row).toMatch(/^✗.*read: no rows \(primary-unreadable\) primary=\?/);
+	}
 });
 
 // #6475: opengrep and ocaml warm-clean stayed red for days and ast-grep
@@ -3073,4 +3419,335 @@ describe("a setup that must leave a proof file (#6475)", () => {
 		expect(failures).toBe(1);
 		expect(text).toContain("setup left no built");
 	});
+});
+
+// Recurrence: run 51155252115 (#6475). A retried judged edit sent identical
+// bytes, which reach no server, so the row added the harness's own wait.
+describe("a judged edit is retried only for the primary, with new bytes (#6475)", () => {
+	const fx = { ...MARKS_FX, serverHint: "other-server" };
+	const clean = fx.kit.cleanText;
+	const seeded = "[x](missing.md)\n";
+	const run = async (
+		judged: Array<Record<string, unknown>>,
+		extra: Partial<StubOpts> = {},
+	) => {
+		const { text, touchTexts } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(DIRTY), confirmed([]), ...judged] as never,
+			budgetKnownRed: {},
+			...extra,
+		});
+		const row = (cell: string) =>
+			text.split("\n").find((l) => l.includes(`${cell}: `));
+		// Warm-up and landing are unjudged.
+		return { row, judged: touchTexts.slice(2) };
+	};
+	const HINT = { message: "seeded", severity: 4 };
+	const publisher =
+		(serverId: string) =>
+		(
+			wireTap: (client: unknown, record: unknown) => void,
+			uri: string,
+			diagnostics: unknown[],
+		) =>
+			wireTap(
+				{ serverId, root: "/r" },
+				{
+					type: "receive-notification",
+					message: {
+						method: "textDocument/publishDiagnostics",
+						params: { uri, diagnostics },
+					},
+				},
+			);
+	const partial = (diags: unknown[], ids: string[]) => ({
+		diags,
+		confirmation: "partial",
+		primaryAnswered: true,
+		unconfirmedServerIds: ids,
+	});
+
+	it("judges the first edit when only a helper is unconfirmed, and names it", async () => {
+		const { row, judged } = await run([
+			partial([], ["opengrep"]),
+			partial(DIRTY, ["ast-grep", "typos"]),
+		]);
+		expect(row("warm-clean")).toMatch(
+			/^✓.*clean-in-budget.* helper-unconfirmed=opengrep$/,
+		);
+		expect(row("edit")).toContain("helper-unconfirmed=ast-grep+typos");
+		expect(judged).toEqual([`${clean}\n`, seeded]);
+	});
+
+	it("names no helper on a fully confirmed row", async () => {
+		const { row } = await run([confirmed([]), confirmed(DIRTY)]);
+		expect(row("warm-clean")).not.toContain("helper-unconfirmed");
+		expect(row("edit")).not.toContain("helper-unconfirmed");
+	});
+
+	it.each([
+		["no confirmation", { diags: [] }],
+		[
+			"partial without primaryAnswered",
+			{
+				diags: [],
+				confirmation: "partial",
+				unconfirmedServerIds: ["opengrep"],
+			},
+		],
+		["partial naming the primary", partial([], ["opengrep", "marksman"])],
+		[
+			"partial naming no server",
+			{
+				diags: [],
+				confirmation: "partial",
+				primaryAnswered: true,
+			},
+		],
+		["partial with an empty list", partial([], [])],
+		[
+			"no confirmation beside an unconfirmed helper",
+			{ diags: [], primaryAnswered: true, unconfirmedServerIds: ["opengrep"] },
+		],
+	])("retries with changed clean text: %s", async (_, first) => {
+		const { row, judged } = await run([first, confirmed([]), confirmed(DIRTY)]);
+		expect(judged).toEqual([`${clean}\n`, `${clean}\n\n`, seeded]);
+		expect(row("warm-clean")).toMatch(/^✓/);
+	});
+
+	it("does not call the primary a helper on a row it never confirmed", async () => {
+		const { row } = await run(
+			Array.from({ length: 12 }, () => partial([], ["opengrep", "marksman"])),
+			{ elapsed: [25, 25, 25] },
+		);
+		expect(row("warm-clean")).toMatch(
+			/^✗.*unconfirmed.* helper-unconfirmed=opengrep \|/,
+		);
+	});
+
+	it("does not repeat a seeded edit that found its finding", async () => {
+		const { judged } = await run([confirmed([]), { diags: DIRTY }]);
+		expect(judged).toEqual([`${clean}\n`, seeded]);
+	});
+
+	it("names an unconfirmed helper on the auxiliary row", async () => {
+		const { row } = await run(
+			[confirmed([]), confirmed(DIRTY), partial(DIRTY, ["opengrep"])],
+			{ fx: { ...fx, auxiliaryServerIds: ["typos"] } },
+		);
+		expect(row("auxiliary:typos")).toContain("helper-unconfirmed=opengrep");
+	});
+
+	it("stays red with new bytes each time while a finding remains on clean text", async () => {
+		const { row, judged } = await run(
+			Array.from({ length: 12 }, () => confirmed(DIRTY)),
+			{ elapsed: [25, 25, 25] },
+		);
+		expect(row("warm-clean")).toMatch(/^✗.*unexpected-findings/);
+		const cleanSends = judged.filter((t) => t.startsWith(clean));
+		expect(cleanSends.length).toBeGreaterThan(1);
+		expect(new Set(judged).size).toBe(judged.length);
+	});
+
+	it.each([
+		["appended", {}, `${seeded}\n`],
+		["shifted", { dirtyTailShiftsFinding: true }, `\n${seeded}`],
+	])(
+		"retries the seeded edit with the finding kept, %s",
+		async (_, flags, retried) => {
+			const { judged } = await run(
+				[confirmed([]), { diags: [] }, confirmed(DIRTY)],
+				{ fx: { ...fx, ...flags } },
+			);
+			expect(judged).toEqual([`${clean}\n`, seeded, retried]);
+		},
+	);
+
+	it("sends a first seeded edit the servers do not already hold", async () => {
+		const { touchTexts } = await runStubbedBudgets({
+			fx: { ...fx, kit: undefined } as never,
+			touches: [confirmed(DIRTY), confirmed(DIRTY)],
+			budgetKnownRed: {},
+		});
+		expect(touchTexts).toEqual([seeded, `${seeded}\n`]);
+	});
+
+	it("never sends the auxiliary cell bytes an earlier attempt sent", async () => {
+		const { judged } = await run(
+			[confirmed([]), { diags: [] }, confirmed(DIRTY), confirmed(DIRTY)],
+			{ fx: { ...fx, auxiliaryServerIds: ["typos"] } },
+		);
+		expect(judged.at(-1)).toBe(`${seeded}\n\n`);
+		expect(new Set(judged).size).toBe(judged.length);
+	});
+
+	// Recurrence: #6493 verify R1. zizmor's clean answer was dropped and its
+	// own warm-clean row passed, naming zizmor as an unconfirmed helper.
+	it("reds warm-clean while the fixture's own auxiliary stays silent on the clean edit", async () => {
+		const silent = partial([], ["opengrep"]);
+		const { row } = await run(
+			Array.from({ length: 12 }, () => silent),
+			{
+				fx: { ...fx, auxiliaryServerIds: ["opengrep"] },
+				elapsed: [25, 25, 25],
+			},
+		);
+		expect(row("warm-clean")).toMatch(/^\u2717.*unconfirmed/);
+		expect(row("warm-clean")).not.toContain("helper-unconfirmed=opengrep");
+	});
+
+	// Recurrence: #6499. opengrep answers nothing for a text sent to it twice
+	// in a row; a lost answer without that send is a different defect.
+	const entry = LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
+	it.each([
+		[
+			"sent twice in the judged touch",
+			[[], [], [], [], ["a", "a"]],
+			/^\u2248.*lost-path-resent.*#6499/,
+		],
+		["sent once", [[], [], [], [], ["a"]], /^\u2717.*lost-path \u2014/],
+		[
+			"sent twice, not in a row",
+			[[], [], [], [], ["a", "b", "a"]],
+			/^\u2717.*lost-path \u2014/,
+		],
+		[
+			"sent twice before the judged touch",
+			[[], [], [], ["a", "a"], ["b"]],
+			/^\u2717.*lost-path \u2014/,
+		],
+	])(
+		"names a lost auxiliary answer only from the wire: %s",
+		async (_, texts, expected) => {
+			let calls = 0;
+			const publish = publisher("typos");
+			const { row } = await run(
+				[confirmed([]), confirmed(DIRTY), confirmed([])],
+				{
+					fx: { ...fx, auxiliaryServerIds: ["typos"] },
+					budgetKnownRed: { "other-server|auxiliary:typos": entry as never },
+					onTouch: (wireTap, _sink, file) => {
+						const uri = pathToUri(realpathOrResolve(file));
+						const send = (
+							method: string,
+							textDocument: Record<string, unknown>,
+						) =>
+							wireTap(
+								{ serverId: "typos", root: "/r" },
+								{
+									type: "send-notification",
+									message: { method, params: { textDocument } },
+								},
+							);
+						// The judged auxiliary touch is the fifth.
+						if (calls === 4) publish(wireTap, uri, [HINT]);
+						// The real order between two sends: save, close, open.
+						for (const text of texts[calls++] ?? []) {
+							send("textDocument/didOpen", { uri, text });
+							send("textDocument/didSave", { uri });
+							send("textDocument/didClose", { uri });
+						}
+					},
+				},
+			);
+			expect(row("auxiliary:typos")).toMatch(expected);
+		},
+	);
+
+	// Recurrence: #6499. Two identical ranged changes are not the same content,
+	// and a slow answer after a double send is not the lost one.
+	it.each([
+		["ranged changes repeat", [], undefined, /^\u2717.*lost-path \u2014/],
+		[
+			"the answer only came late",
+			DIRTY,
+			[25, 25, 25, 90_000],
+			/^\u2717.*over-budget/,
+		],
+	])(
+		"keeps the auxiliary row red when %s",
+		async (_, auxDiags, elapsed, expected) => {
+			let calls = 0;
+			const entry =
+				LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
+			const range = {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 0 },
+			};
+			const { row } = await run(
+				[confirmed([]), confirmed(DIRTY), confirmed(auxDiags)],
+				{
+					fx: { ...fx, auxiliaryServerIds: ["typos"] },
+					budgetKnownRed: { "other-server|auxiliary:typos": entry as never },
+					elapsed,
+					onTouch: (wireTap, _sink, file) => {
+						if (calls++ !== 4) return;
+						publisher("typos")(wireTap, pathToUri(realpathOrResolve(file)), [
+							HINT,
+						]);
+						for (let i = 0; i < 2; i++)
+							wireTap(
+								{ serverId: "typos", root: "/r" },
+								{
+									type: "send-notification",
+									message: {
+										method: "textDocument/didChange",
+										params: {
+											textDocument: { uri: pathToUri(realpathOrResolve(file)) },
+											contentChanges: [
+												elapsed ? { text: "a" } : { range, text: "a" },
+											],
+										},
+									},
+								},
+							);
+					},
+				},
+			);
+			expect(row("auxiliary:typos")).toMatch(expected);
+		},
+	);
+
+	// Recurrence: #6493 verify R3. A server that never sends its finding read as
+	// the known #6499 loss because it had also been sent the text twice.
+	it.each([
+		["nothing was published", []],
+		["only an empty publish arrived", [[4, "typos", "", []]]],
+		["another server published", [[4, "other", "", [HINT]]]],
+		["the publish named another file", [[4, "typos", ".other", [HINT]]]],
+		["the publish came before the judged touch", [[3, "typos", "", [HINT]]]],
+	] as Array<[string, Array<[number, string, string, unknown[]]>]>)(
+		"keeps a repeated send red when %s",
+		async (_, publishes) => {
+			let calls = 0;
+			const entry =
+				LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"];
+			const { row } = await run(
+				[confirmed([]), confirmed(DIRTY), confirmed([])],
+				{
+					fx: { ...fx, auxiliaryServerIds: ["typos"] },
+					budgetKnownRed: { "other-server|auxiliary:typos": entry as never },
+					onTouch: (wireTap, _sink, file) => {
+						const uri = pathToUri(realpathOrResolve(file));
+						for (const [call, server, suffix, diagnostics] of publishes)
+							if (call === calls)
+								publisher(server)(wireTap, uri + suffix, diagnostics);
+						if (calls++ !== 4) return;
+						for (let i = 0; i < 2; i++)
+							wireTap(
+								{ serverId: "typos", root: "/r" },
+								{
+									type: "send-notification",
+									message: {
+										method: "textDocument/didOpen",
+										params: { textDocument: { uri, text: "a" } },
+									},
+								},
+							);
+					},
+				},
+			);
+			expect(row("auxiliary:typos")).toMatch(/^\u2717.*lost-path \u2014/);
+		},
+	);
 });

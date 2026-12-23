@@ -27,13 +27,16 @@ export const TOUCH_TRACE_LANGS = new Set([
 	"powershell",
 	"vue",
 ]);
-export const TOUCH_TRACE_SAMPLE_CONFIG = "existing-budget-touches-v1";
+export const TOUCH_TRACE_SAMPLE_CONFIG = "existing-budget-touches-v2";
 export const TRACE_PREFIX = "LSP_PRODUCTION_TRACE ";
 export const DIRTY_TAIL_PREFIX = "LSP_DIRTY_TAIL ";
+// #6475: one judged budget cell's `primaryMs`, `wholeMs` and `auxMs`. A night
+// from before it has none.
+export const EDIT_TIMING_PREFIX = "LSP_EDIT_TIMING ";
 const CONFIRMATIONS = new Set(["confirmed", "inconclusive", "partial"]);
 
 export function dirtyTailSampleConfig(n) {
-	return `dirty-edit-tail-${DIRTY_TAIL_LOAD_MODE}-n${n}-v1`;
+	return `dirty-edit-tail-${DIRTY_TAIL_LOAD_MODE}-n${n}-v2`;
 }
 
 function nonEmptyString(value) {
@@ -48,6 +51,7 @@ function identityFields(row) {
 		serverVersion: row?.serverVersion ?? null,
 		loadMode: row?.loadMode ?? null,
 		sampleConfig: row?.sampleConfig ?? null,
+		editShape: row?.editShape ?? null,
 	};
 }
 
@@ -74,6 +78,7 @@ export function classifyDirtyTailRow({
 	expectedN,
 	samples = [],
 	incompleteReason = null,
+	editShape = null,
 }) {
 	const base = identityFields({
 		fixture,
@@ -82,6 +87,7 @@ export function classifyDirtyTailRow({
 		serverVersion,
 		loadMode,
 		sampleConfig,
+		editShape,
 	});
 	const finiteSamples = samples
 		.map((sample) => sample?.ms)
@@ -305,6 +311,7 @@ function normalizeParsedRow(kind, row) {
 export function parseTouchMeasurementRows(text) {
 	const traces = [];
 	const dirtyTails = [];
+	const editTimings = [];
 	let skipped = 0;
 	for (const line of String(text ?? "").split(/\r?\n/)) {
 		let kind = null;
@@ -315,12 +322,20 @@ export function parseTouchMeasurementRows(text) {
 		} else if (line.startsWith(DIRTY_TAIL_PREFIX)) {
 			kind = "dirty-tail";
 			payload = line.slice(DIRTY_TAIL_PREFIX.length);
+		} else if (line.startsWith(EDIT_TIMING_PREFIX)) {
+			kind = "edit-timing";
+			payload = line.slice(EDIT_TIMING_PREFIX.length);
 		} else continue;
 		let parsed;
 		try {
 			parsed = JSON.parse(payload);
 		} catch {
 			skipped += 1;
+			continue;
+		}
+		if (kind === "edit-timing") {
+			if (Number.isFinite(parsed?.wholeMs)) editTimings.push(parsed);
+			else skipped += 1;
 			continue;
 		}
 		const row = normalizeParsedRow(kind, parsed);
@@ -348,7 +363,7 @@ export function parseTouchMeasurementRows(text) {
 			}
 		} else subjects.set(key, row);
 	}
-	return { traces, dirtyTails, skipped };
+	return { traces, dirtyTails, editTimings, skipped };
 }
 
 export function carryNightKey(row) {
@@ -358,6 +373,9 @@ export function carryNightKey(row) {
 		row.launch,
 		row.loadMode,
 		row.sampleConfig,
+		// #6474: a server that publishes on change answers each edit shape
+		// at its own speed. A trace row carries none.
+		row.editShape ?? null,
 	]);
 }
 

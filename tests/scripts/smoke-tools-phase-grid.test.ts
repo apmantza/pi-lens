@@ -20,6 +20,7 @@ import { normalizeMapKey } from "../../clients/path-utils.js";
 import * as widgetState from "../../clients/widget-state.js";
 import { LSP_FIXTURES, runLspGate } from "../../scripts/smoke-tools.mjs";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { editDriverDouble } from "../support/edit-driver-double.js";
 
 type Fault =
 	| "fixStale"
@@ -254,6 +255,7 @@ async function runRow(
 				calls,
 			),
 			adoptProjectTrustFromContext: vi.fn(),
+			driveEdit: editDriverDouble(() => makeLspServiceDouble()),
 			getLSPService: () =>
 				makeLspServiceDouble({
 					livePrimaryClientRoots: () =>
@@ -500,6 +502,7 @@ describe("LSP phase grid phases (#5949)", () => {
 					calls,
 				),
 				adoptProjectTrustFromContext: vi.fn(),
+				driveEdit: editDriverDouble(() => makeLspServiceDouble()),
 				getLSPService: () =>
 					makeLspServiceDouble({
 						livePrimaryClientRoots: () =>

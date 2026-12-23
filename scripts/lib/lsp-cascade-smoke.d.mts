@@ -21,7 +21,11 @@ export interface CascadeFixture {
 	 * A known defect of the cascade for this fixture: the one outcome it
 	 * excuses, as a `known-defect` row. Every other outcome is red.
 	 */
-	expectDefect?: { skipReason: string; reason: string };
+	expectDefect?: {
+		skipReason: string;
+		reason: string;
+		intermittent?: boolean;
+	};
 	/** Env var the workflow sets when it provisioned this server itself. */
 	provisionedBy?: string;
 	warmDeadlineMs?: number;
@@ -89,6 +93,8 @@ export interface CascadeMeasurement {
 	why?: string;
 	neighbours?: Record<string, NeighbourVerdict>;
 	concluded?: CascadeClassification;
+	/** Neighbours whose post-edit answer the cascade discarded (#6500). */
+	discarded?: string[];
 	rename?: RenameMeasurement;
 }
 
@@ -101,6 +107,12 @@ export interface CascadeRow {
 }
 
 export const CASCADE_FIXTURES: CascadeFixture[];
+export function discardedAfterEdit(
+	logText: string,
+	workspace: string,
+	neighbours: string[],
+	editSentAt: number,
+): string[];
 export function neighbourVerdict(
 	run: CascadeRunLike | undefined,
 	workspace: string,

@@ -127,6 +127,32 @@ function row(state, verdict, detail) {
 	return { state, verdict, detail };
 }
 
+/**
+ * #6475: the auxiliaries a touch result says did not answer. They are named on
+ * the row; they do not make the primary's answer unconfirmed.
+ */
+export function unconfirmedHelpers(touched, auxiliaryIds) {
+	const ids = touched?.unconfirmedServerIds;
+	return Array.isArray(ids) ? ids.filter((id) => auxiliaryIds?.has(id)) : [];
+}
+
+/**
+ * #6475: did the primary answer this touch, by the result's own fields.
+ * `partial` counts only when every server it names is an auxiliary; a missing
+ * field reads as not confirmed.
+ */
+export function primaryConfirmed(touched, auxiliaryIds) {
+	if (touched?.confirmation === "confirmed") return true;
+	const ids = touched?.unconfirmedServerIds;
+	return (
+		touched?.confirmation === "partial" &&
+		touched.primaryAnswered === true &&
+		Array.isArray(ids) &&
+		ids.length > 0 &&
+		ids.every((id) => auxiliaryIds?.has(id))
+	);
+}
+
 /** (a) Warm clean edit at production budget. */
 export function classifyWarmClean({
 	elapsedMs,
@@ -206,12 +232,18 @@ export function classifyServerCeiling({ cell, elapsedMs, ceilingMs }) {
 }
 
 /** (b) One finding path (edit / sweep) carrying a seeded known finding. */
-export function classifySeededPath({ pathCell, found, elapsedMs, budgetMs }) {
+export function classifySeededPath({
+	pathCell,
+	found,
+	elapsedMs,
+	budgetMs,
+	from,
+}) {
 	if (found) {
 		return row(
 			"pass",
 			"found",
-			`${pathCell} path returned the seeded finding in ${elapsedMs}ms (budget ${budgetMs}ms)`,
+			`${pathCell} path returned the seeded finding in ${elapsedMs}ms${from ? ` from ${from}` : ""} (budget ${budgetMs}ms)`,
 		);
 	}
 	return row(
@@ -305,6 +337,14 @@ export function seededDiagnosticFound(diags, fx = {}) {
  * pass in any completed run never gains the mark.
  */
 export const LSP_BUDGET_KNOWN_RED = {
+	// #6499: opengrep loses its answer when it is sent the same text twice in a
+	// row. The harness names that verdict only when the wire shows the double
+	// send and a finding published by opengrep; any other lost-path stays red.
+	"opengrep (auxiliary)|auxiliary:opengrep": {
+		verdict: "lost-path-resent",
+		issue: "#6499 opengrep loses the answer to a text sent twice",
+		intermittent: true,
+	},
 	// marksman warm-clean (#6161) has no row: #6169 fixed its path and run
 	// 49611490718 passed it. A new red there now fails the gate.
 	// Run 49611490718 passed marksman sweep once; it was red in the four earlier

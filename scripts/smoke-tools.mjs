@@ -89,12 +89,14 @@ import {
 	CASCADE_RETRY_INTERVAL_MS,
 	CASCADE_WARM_DEADLINE_MS,
 	cascadeRow,
+	discardedAfterEdit,
 	cascadeTimesRecord,
 	classifyCascadeRun,
 	classifyRenameImporter,
 	describeLastTouch,
 } from "./lib/lsp-cascade-smoke.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
+import { describeReadiness, loadEditDriver } from "./lib/drive-edit.mjs";
 import { parseNdjsonEntries } from "./lib/latency-log-phases.mjs";
 import {
 	classifyDirtyTailRow,
@@ -103,6 +105,7 @@ import {
 	DIRTY_TAIL_LOAD_MODE,
 	DIRTY_TAIL_SAMPLES,
 	TOUCH_TRACE_LANGS,
+	EDIT_TIMING_PREFIX,
 	TOUCH_TRACE_SAMPLE_CONFIG,
 	dirtyTailSampleConfig,
 } from "./lib/lsp-touch-measurements.mjs";
@@ -112,6 +115,8 @@ import {
 	budgetBaselineIssueProblems,
 	classifyAuxiliaryPublish,
 	classifyLandingUnconfirmed,
+	primaryConfirmed,
+	unconfirmedHelpers,
 	classifySeededPath,
 	classifyServerCeiling,
 	classifyTurnEndCell,
@@ -216,6 +221,10 @@ export function lspGatePopulation(fixtures = LSP_FIXTURES) {
 	};
 }
 
+/** What a `lsp_diagnostics` answer claims about its own completeness. */
+const answerConfirmation = (details) =>
+	({ true: "unconfirmed", false: "clean" })[details.unconfirmed] ?? "unknown";
+
 /**
  * Classify the lsp_diagnostics clean-gate result (#2780/#2776). The gate
  * deliberately counts the handler's primary bucket, not the raw diagnostic
@@ -251,9 +260,16 @@ export function classifyLspGateResult(result, fx, unavailable = false) {
 			diags,
 		};
 	}
+	// #6475: the counts alone cannot tell "not computed yet" from "clean".
+	const why = [
+		`confirmation=${answerConfirmation(details)}`,
+		...["timedOut", "skipReason", "primaryUnavailable"].flatMap((key) =>
+			details[key] ? [`${key}=${details[key]}`] : [],
+		),
+	];
 	return {
 		state: "fail",
-		detail: `lsp_diagnostics returned ${diags} diagnostic(s) but 0 primary findings (auxiliary=${details.auxiliaryDiagnosticsCount ?? 0})`,
+		detail: `lsp_diagnostics returned ${diags} diagnostic(s) but 0 primary findings (auxiliary=${details.auxiliaryDiagnosticsCount ?? 0}) | answer: ${why.join(", ")}`,
 		diags,
 	};
 }
@@ -1413,6 +1429,8 @@ const LSP_FIXTURES = [
 				'fn main() {\n    let s = String::from("a");\n    println!("{}", s);\n}\n',
 		},
 		lspGateMarker: 'println!("{}{}", s, t);',
+		// #6094: cargo check can publish after the first answer gave up.
+		lspGateReadiness: { deadlineMs: 30_000, intervalMs: 1000 },
 		dir: "tests/fixtures/tool-smoke/rust-borrow",
 		file: "src/main.rs",
 		serverHint: "rust-analyzer (cargo check)",
@@ -1469,8 +1487,7 @@ const LSP_FIXTURES = [
 			confirmedClean: RUN,
 		},
 		kit: {
-			cleanText:
-				'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("hello")\n}\n',
+			cleanText: "package main\n\nfunc main() {}\n",
 		},
 		lspGateMarker: 'var gateSeed int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/go",
@@ -1872,7 +1889,12 @@ const LSP_FIXTURES = [
 		// separate BEAM node: the cold call answers 0 and a later call answers
 		// the seeded error (#3405). The deadline is a measurement; see the PR
 		// body.
-		lspGateReadiness: { deadlineMs: 150_000, intervalMs: 1000 },
+		lspGateReadiness: {
+			deadlineMs: 150_000,
+			intervalMs: 1000,
+			retriesConfirmedClean:
+				"Expert answers the cold call empty before its project node is up",
+		},
 		lspGateMarker: "undefined_function()",
 		lang: "expert",
 		phases: {
@@ -3658,7 +3680,7 @@ export async function runCreatedModuleWitness(
 	{
 		workspace,
 		execute,
-		getLSPService,
+		edit,
 		// Where the importer and module are written: the row's own source
 		// directory, so the case runs in the row's client (review 5966 B3: at the
 		// workspace root the nested-markers row hosted a second client at `.`).
@@ -3673,13 +3695,7 @@ export async function runCreatedModuleWitness(
 	const cases = [
 		{
 			label: "pi write",
-			create: async (modulePath) => {
-				fs.writeFileSync(modulePath, witness.moduleText);
-				await getLSPService().touchFile(modulePath, witness.moduleText, {
-					diagnostics: "none",
-					source: "smoke-created-module-witness",
-				});
-			},
+			create: (modulePath) => edit(modulePath, witness.moduleText),
 		},
 		{
 			label: "outside pi-lens",
@@ -4185,7 +4201,7 @@ const GRID_PHASE_RUNNERS = {
 					"precondition: the finding left no record, so its retirement proves nothing",
 			};
 		// `ctx.retired` is empty here: this is the row's first grid call.
-		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
+		await ctx.edit(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
 		const hooked = ctx.retired.has(pathIdentity(ctx.absFile));
@@ -4201,7 +4217,7 @@ const GRID_PHASE_RUNNERS = {
 	// line comes from the post-write pipeline over the session's inline-blocker
 	// record, which this harness does not host (review 5966 B4).
 	async repeatWriteSilent(fx, ctx) {
-		fs.writeFileSync(ctx.absFile, fx.kit.cleanText);
+		await ctx.edit(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
 		return {
@@ -4215,7 +4231,7 @@ const GRID_PHASE_RUNNERS = {
 		const rows = await runCreatedModuleWitness(fx, {
 			workspace: ctx.workspace,
 			execute: ctx.execute,
-			getLSPService: ctx.getLSPService,
+			edit: ctx.edit,
 			dir: path.dirname(ctx.absFile),
 			...ctx.poll,
 		});
@@ -4266,7 +4282,7 @@ const GRID_PHASE_RUNNERS = {
 				ok: false,
 				detail: `the second project's finding was answered with no client rooted in it (live roots: ${named(roots).join(", ") || "none"})`,
 			};
-		fs.writeFileSync(file, fx.kit.cleanText);
+		await ctx.edit(file, fx.kit.cleanText);
 		const clean = await ctx.untilClean(file);
 		return {
 			ok: clean.ok,
@@ -4576,8 +4592,16 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 							fx.expectDiagnosticCode,
 						)
 					: classifyLspGateResult(answer, fx);
-			let verdict = classify(await diagnose());
-			if (fx.lspGateReadiness && verdict.state === "fail") {
+			const first = await diagnose();
+			let verdict = classify(first);
+			// #6475: only an answer that says it is incomplete is worth asking
+			// again. A retry after a confirmed clean, or after an answer that
+			// does not say, would hide a false clean.
+			const retryable = (answer) =>
+				answer?.details?.unconfirmed === true ||
+				Boolean(fx.lspGateReadiness.retriesConfirmedClean);
+			if (fx.lspGateReadiness && verdict.state === "fail" && retryable(first)) {
+				let answered = "still unanswered";
 				// #3405: a server that compiles the project (Expert) publishes for the
 				// file only once its project is active, which boots a separate BEAM
 				// node, so the cold call answers 0 and a later call answers the finding.
@@ -4585,18 +4609,32 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 				// witness's seam), never a fixed sleep: a server that never publishes
 				// still reds, and the detail names the calls it took.
 				const ready = await pollUntil(async () => {
-					const next = classify(await diagnose());
+					const answer = await diagnose();
+					const next = classify(answer);
 					if (verbose)
 						console.error(`[${fx.lang}] readiness poll: ${next.detail}`);
 					// An unavailable poll never replaces the cold failure: a red the
 					// gate recorded must not become a skip (exit 0) because the server
 					// died while its project booted.
 					if (next.state !== "skip") verdict = next;
-					return next.state === "pass";
+					if (next.state === "pass") answered = "answered";
+					else if (next.state === "fail" && !retryable(answer))
+						answered = "answered without a finding";
+					return answered !== "still unanswered";
 				}, fx.lspGateReadiness);
+				// A pass on a retry still shows what the first answer claimed, so a
+				// false "confirmed clean" from the product stays visible.
+				const stated =
+					first.details?.unconfirmed === true
+						? ""
+						: `, retried because: ${fx.lspGateReadiness.retriesConfirmedClean}`;
+				const claimed =
+					verdict.state === "pass"
+						? `; first answer: confirmation=${answerConfirmation(first.details ?? {})}${stated}`
+						: "";
 				verdict = {
 					...verdict,
-					detail: `${verdict.detail} (${ready.ok ? "answered" : "still unanswered"} on call ${ready.polls + 1}, ${ready.elapsedMs} ms after the cold call)`,
+					detail: `${verdict.detail} (${answered} on call ${ready.polls + 1}, ${ready.elapsedMs} ms after the cold call${claimed})`,
 				};
 			}
 			// An unavailable server stays a skip; a knownRed appears cell (#5949)
@@ -4783,11 +4821,15 @@ async function gridPhaseContext(
 					.href
 			)
 		).getLSPService;
+	const driveEdit =
+		deps?.driveEdit ?? (await loadEditDriver(repoRoot, service()));
 	return {
 		workspace,
 		absFile,
 		execute,
 		check,
+		/** A write as the agent's tool makes it (#6475). */
+		edit: (file, content) => driveEdit(file, content, { cwd: workspace }),
 		retired,
 		poll,
 		getLSPService: service,
@@ -5032,6 +5074,23 @@ export async function runLspCascade({
 		}
 	}
 	const lsp = getLSPService();
+	const driveEdit = deps?.driveEdit ?? (await loadEditDriver(repoRoot, lsp));
+	const readCascadeLog =
+		deps?.readCascadeLog ??
+		(async () => {
+			const load = (name) =>
+				import(
+					pathToFileURL(path.join(repoRoot, "dist", "clients", name)).href
+				);
+			await (await load("ndjson-logger.js")).flushAllNdjsonWriters();
+			const dir = (await load("probe-home-state.js")).getGlobalPiLensLogDir();
+			try {
+				return fs.readFileSync(path.join(dir, "cascade.log"), "utf8");
+			} catch {
+				// No log, no discarded answer: the row stays red.
+				return "";
+			}
+		});
 	const touchOptions = {
 		diagnostics: "document",
 		collectDiagnostics: true,
@@ -5173,8 +5232,7 @@ export async function runLspCascade({
 			const deadlineMs =
 				fx.conclusiveDeadlineMs ?? CASCADE_CONCLUSIVE_DEADLINE_MS;
 			const editStart = Date.now();
-			fs.writeFileSync(absPrimary, after);
-			await lsp.touchFile(absPrimary, after, touchOptions);
+			await driveEdit(absPrimary, after, { cwd: workspace });
 			for (;;) {
 				measured.attempts += 1;
 				seq += 1;
@@ -5214,6 +5272,16 @@ export async function runLspCascade({
 						`[${fx.lang}] rename: ${measured.rename.state} (${measured.rename.detail})`,
 					);
 			}
+			if (
+				fx.expectDefect?.intermittent &&
+				measured.concluded.state === "inconclusive"
+			)
+				measured.discarded = discardedAfterEdit(
+					await readCascadeLog(),
+					workspace,
+					fx.neighbours,
+					editStart,
+				);
 			const row = cascadeRow(fx, measured);
 			push(row.state, row.detail, row.diags);
 		} catch (err) {
@@ -5472,18 +5540,9 @@ export async function loadProductionBudgets() {
 		"runners",
 		"lsp.js",
 	);
-	const runtimeConfigEntry = path.join(
-		repoRoot,
-		"dist",
-		"clients",
-		"runtime-config.js",
-	);
 	const { getStrategy } = await import(pathToFileURL(strategiesEntry).href);
 	const { LSP_DIAGNOSTICS_WAIT_MS } = await import(
 		pathToFileURL(runnerEntry).href
-	);
-	const { RUNTIME_CONFIG } = await import(
-		pathToFileURL(runtimeConfigEntry).href
 	);
 	const { strategyKeyForLang } = await import(
 		pathToFileURL(path.join(repoRoot, "scripts", "lib", "clean-signal.mjs"))
@@ -5502,7 +5561,6 @@ export async function loadProductionBudgets() {
 	return {
 		ceilingMs,
 		budgetForIdentity: budgetFor,
-		spawnBudgetMs: RUNTIME_CONFIG.pipeline.lspSpawnBudgetMs,
 		budgetsFor: (fx) => {
 			const primaryId =
 				fx.serverId ?? fx.expectServerId ?? strategyKeyForLang(fx.lang);
@@ -5696,6 +5754,7 @@ export async function runLspBudgets({
 		onWire?.(client, record);
 	});
 	const budgetSpec = deps?.budgetsFor ? null : budgets;
+	const driveEdit = deps?.driveEdit ?? (await loadEditDriver(repoRoot, lsp));
 	const elapsedQueue = deps?.elapsedSequence ? [...deps.elapsedSequence] : null;
 	const tailElapsedQueue = deps?.dirtyTailElapsedSequence
 		? [...deps.dirtyTailElapsedSequence]
@@ -5708,26 +5767,68 @@ export async function runLspBudgets({
 	const measure = async (fn) => {
 		const start = budgetNow();
 		const value = await fn();
+		const scripted = Boolean(elapsedQueue?.length);
 		return {
 			value,
-			elapsedMs: elapsedQueue?.length
-				? elapsedQueue.shift()
-				: budgetNow() - start,
+			scripted,
+			elapsedMs: scripted ? elapsedQueue.shift() : budgetNow() - start,
+		};
+	};
+	// #6475: one judged cell's edits, summed. The budget reads `primaryMs`; the
+	// rest is printed and stored, and nothing judges it yet.
+	const cellTiming = () => {
+		const sum = { primaryMs: 0, wholeMs: 0, auxMs: 0, unreadable: null };
+		return {
+			sum,
+			add(measured, timing) {
+				sum.wholeMs += timing.wholeMs;
+				sum.auxMs += timing.auxMs ?? 0;
+				sum.unreadable ??= timing.unreadable;
+				if ((timing.readiness?.ms ?? -1) > (sum.readiness?.ms ?? -1))
+					sum.readiness = timing.readiness;
+				sum.primaryMs += measured.scripted
+					? measured.elapsedMs
+					: (timing.primaryMs ?? 0);
+			},
 		};
 	};
 	const doSleep = deps?.sleep ?? sleep;
+	// #6475: what the current fixture's warm-up waited for, on its warm row.
+	let warmReadiness;
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
-	const pushCell = (fx, cell, verdict, diags = 0, evidence = "") => {
+	const pushCell = (fx, cell, verdict, diags = 0, timing, evidence = "") => {
+		let judged = verdict;
+		let timed = "";
+		if (timing) {
+			const { unreadable, wholeMs, auxMs } = timing;
+			const primaryMs = unreadable ? null : timing.primaryMs;
+			if (unreadable && !cell.startsWith("auxiliary:"))
+				judged = {
+					state: "fail",
+					verdict: "primary-unreadable",
+					detail: `the primary server's answer time could not be read: ${unreadable} (primary-unreadable)`,
+				};
+			timed = ` primary=${unreadable ? "?" : `${primaryMs}ms`} whole=${wholeMs}ms aux=${auxMs}ms`;
+			if (timing.readiness)
+				timed += ` readiness=${describeReadiness(timing.readiness)}`;
+			console.log(
+				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, primaryMs, wholeMs, auxMs, unreadable })}`,
+			);
+		}
 		const applied = applyBudgetBaseline(
-			verdict,
+			judged,
 			knownRedBaseline[`${fx.serverHint}|${cell}`],
 		);
 		rows.push({
 			lang: fx.lang,
 			runner: `${fx.serverHint} [${cell}]`,
 			state: applied.state,
-			detail: `${cell}: ${applied.verdict} — ${applied.detail}${evidence}`,
+			detail: `${cell}: ${applied.verdict} — ${applied.detail}${timed}${
+				cell === "warm-clean" && warmReadiness
+					? ` warm-up-readiness=${describeReadiness(warmReadiness)}`
+					: ""
+			}${evidence}`,
 			diags,
 		});
 	};
@@ -5792,6 +5893,10 @@ export async function runLspBudgets({
 						pullFailures,
 					})}`
 				: "";
+		// #6499: the judged file's full texts, per server, in the order sent.
+		const sentTexts = [];
+		// Who published a finding for the judged file, in the order received.
+		const findingPublishers = [];
 		onWireServerInfo = (client, record) => {
 			const message = record?.message;
 			const doc = message?.params?.textDocument;
@@ -5801,6 +5906,17 @@ export async function runLspBudgets({
 					sentVersions.set(client.serverId, doc.version);
 				if (message.method === "textDocument/diagnostic")
 					pendingPulls.set(key, message.method);
+				const change = message.params.contentChanges?.[0];
+				// Only content sends: save and close sit between the two opens of a
+				// double send. A ranged change is no full text, but it separates.
+				if (
+					message.method === "textDocument/didOpen" ||
+					message.method === "textDocument/didChange"
+				)
+					sentTexts.push({
+						server: client.serverId,
+						text: doc.text ?? (change?.range ? undefined : change?.text),
+					});
 			}
 			if (record?.type === "receive-response" && pendingPulls.has(key)) {
 				if (message.error)
@@ -5813,6 +5929,8 @@ export async function runLspBudgets({
 			}
 			if (message?.method === "textDocument/publishDiagnostics") {
 				const { uri, version, diagnostics } = message.params ?? {};
+				if (judgedUris.includes(uri) && diagnostics?.length > 0)
+					findingPublishers.push(client.serverId);
 				if (judgedUris.includes(uri))
 					for (const d of diagnostics ?? [])
 						publishedVersions.set(diagnosticKey(client.serverId, d), version);
@@ -5852,10 +5970,9 @@ export async function runLspBudgets({
 				expectedN: tailSamples,
 				samples,
 				incompleteReason,
+				editShape: tailEditShape,
 			});
-			console.log(
-				`LSP_DIRTY_TAIL ${JSON.stringify({ ...row, editShape: tailEditShape })}`,
-			);
+			console.log(`LSP_DIRTY_TAIL ${JSON.stringify(row)}`);
 		};
 		try {
 			({ workspace, absFile, cleanup } = await (
@@ -5867,6 +5984,13 @@ export async function runLspBudgets({
 				resolvedTools: undefined,
 			}));
 			judgedUris = documentUris(absFile);
+			// #6475: a helper is an auxiliary the fixture does not test. Its own
+			// auxiliary is its subject, and a silent subject is not confirmed.
+			const helperIds = new Set(
+				[...(driveEdit.auxiliaryIds ?? [])].filter(
+					(id) => !fx.auxiliaryServerIds?.includes(id),
+				),
+			);
 			// Measurement only: sources distinguish sequential touches even when
 			// another writer appends a late row inside this touch's sink window.
 			let touchNumber = 0;
@@ -5875,18 +5999,55 @@ export async function runLspBudgets({
 			// Fixture-local counters: one document and the clients acquired by its
 			// bounded touch sequence. These are wire ordinals, not evidence ids.
 			const wireOrdinals = new Map();
-			// #6469: an agent's edit reaches the disk before pi-lens sends it. A
-			// buffer the file does not hold gets a drift resync with didSave, and
-			// gleam then reads the older file and publishes nothing. `saved` is what
-			// pi-lens's post-write touches pass (#3405): a save-only server
-			// answers a change on didSave.
-			const editTouch = (file, content, options) => {
-				fs.writeFileSync(file, content);
-				return lsp.touchFile(file, content, { ...options, saved: true });
+			// Unjudged: the warm-up and the landing give a cold server generous
+			// waits, which no edit does. The file is written first (#6469: a
+			// buffer the disk does not hold gets a drift resync).
+			// #6475: an identical rewrite reaches no server, so a judged edit
+			// sends bytes the servers do not hold, not the landed clean text and
+			// not an earlier judged edit's. Added newlines keep a clean text clean;
+			// a fixture whose server republishes only for a moved finding gets
+			// them above its seeded text.
+			let heldText;
+			const judgedTexts = new Set([fx.kit?.cleanText]);
+			const newBytes = (base) => {
+				let text = base;
+				for (let n = 1; text === heldText || judgedTexts.has(text); n++)
+					text =
+						fx.dirtyTailShiftsFinding && base === dirtyText
+							? "\n".repeat(n) + base
+							: base + "\n".repeat(n);
+				judgedTexts.add(text);
+				heldText = text;
+				return text;
 			};
-			const touch = async (file, content, options) => {
-				if (!TOUCH_TRACE_LANGS.has(fx.lang))
-					return editTouch(file, content, options);
+			const warmUp = (file, content) => (source) => {
+				heldText = content;
+				fs.writeFileSync(file, content);
+				return lsp.touchFile(file, content, {
+					...warmOptions,
+					saved: true,
+					...(source && { source }),
+				});
+			};
+			// Judged: the production edit (#6475). `judgedOptions` is what the
+			// runner's touch was sent, for reading its answer.
+			let judgedOptions;
+			let lastTiming;
+			const editing =
+				(file, content, { primaryOnly = false } = {}) =>
+				async (source) => {
+					const driven = await driveEdit(file, content, {
+						cwd: workspace,
+						auxiliaryServerIds: fx.auxiliaryServerIds,
+						primaryOnly,
+						traceSource: source,
+					});
+					judgedOptions = driven.options;
+					lastTiming = driven.timing;
+					return driven.touched;
+				};
+			const touch = async (file, send) => {
+				if (!TOUCH_TRACE_LANGS.has(fx.lang)) return send();
 				const collectionStarted = Date.now();
 				const source = `smoke-lsp-budgets:${fx.lang}:${++touchNumber}`;
 				const subject = {
@@ -5937,7 +6098,7 @@ export async function runLspBudgets({
 				let result;
 				const touchStarted = Date.now();
 				try {
-					result = await editTouch(file, content, { ...options, source });
+					result = await send(source);
 				} finally {
 					const touchMs = Date.now() - touchStarted;
 					onWire = undefined;
@@ -6021,22 +6182,15 @@ export async function runLspBudgets({
 							budgetMs: spec.auxiliaryMs,
 						}))
 					: []);
-			const ceilingMs = budgetSpec?.ceilingMs ?? 2500;
-			const spawnBudgetMs = budgetSpec?.spawnBudgetMs ?? 5000;
 			const useAux = (fx.auxiliaryServerIds?.length ?? 0) > 0;
-			const prodOptions = {
+			const warmOptions = {
 				diagnostics: "document",
 				collectDiagnostics: true,
 				clientScope: useAux ? "with-auxiliary" : "primary",
 				...(useAux ? { auxiliaryServerIds: fx.auxiliaryServerIds } : {}),
-				maxClientWaitMs: spawnBudgetMs,
-				maxDiagnosticsWaitMs: ceilingMs,
-				source: "smoke-lsp-budgets",
-			};
-			const warmOptions = {
-				...prodOptions,
 				maxClientWaitMs: LSP_CLIENT_WAIT_MS,
 				maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
+				source: "smoke-lsp-budgets",
 			};
 			const dirtyText = fs.readFileSync(absFile, "utf8");
 			const auxRe =
@@ -6078,7 +6232,7 @@ export async function runLspBudgets({
 			// appears, so a cold spawn/rule-load cannot pose as a production red.
 			let warmDiags;
 			for (let attempt = 1; attempt <= AUX_TOUCH_ATTEMPTS; attempt++) {
-				const touched = await touch(absFile, dirtyText, warmOptions);
+				const touched = await touch(absFile, warmUp(absFile, dirtyText));
 				warmDiags = touchAnsweredDiagnostics(touched, warmOptions, lsp);
 				if (warmDiags && foundIn(warmDiags, useAux)) break;
 				if (attempt < AUX_TOUCH_ATTEMPTS)
@@ -6105,6 +6259,28 @@ export async function runLspBudgets({
 					diags: 0,
 				});
 				continue;
+			}
+			// #6475: the judged edit waits for every auxiliary the flags allow, so
+			// the warm-up starts them all, not only the fixture's own.
+			warmReadiness = undefined;
+			const editAux = driveEdit.auxiliariesFor?.(absFile, {
+				auxiliaryServerIds: fx.auxiliaryServerIds,
+			});
+			if (editAux?.length) {
+				const source = "smoke-lsp-budgets-aux-warm";
+				({ readiness: warmReadiness } = await driveEdit.warmAuxiliaries(
+					absFile,
+					source,
+					editAux,
+					() =>
+						lsp.touchFile(absFile, dirtyText, {
+							...warmOptions,
+							clientScope: "with-auxiliary",
+							auxiliaryServerIds: editAux,
+							saved: true,
+							source,
+						}),
+				));
 			}
 			// Derive the primary budget from the client that ANSWERED the
 			// warm-up (its live server id + launch variant, the same inputs
@@ -6139,6 +6315,34 @@ export async function runLspBudgets({
 					}
 				}
 			}
+			const helperNote = (touched) => {
+				const ids = unconfirmedHelpers(touched, helperIds);
+				return ids.length ? ` helper-unconfirmed=${ids.join("+")}` : "";
+			};
+			// The judged edit of one cell: repeat it, with new bytes, until
+			// `settled` or until its wall time (touches plus counted settles,
+			// run 49394921505) reaches the budget plus one settle. `timing` sums
+			// every attempt.
+			const judgedEdit = async (base, settled) => {
+				const timing = cellTiming();
+				const cellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
+				let wallMs = 0;
+				for (;;) {
+					const text = newBytes(base);
+					const judged = await measure(() =>
+						touch(absFile, editing(absFile, text)),
+					);
+					timing.add(judged, lastTiming);
+					wallMs += judged.elapsedMs;
+					const touched = judged.value;
+					const diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
+					const last = { timing, touched, diags };
+					if (settled(touched, diags) || wallMs >= cellCeilingMs) return last;
+					await countedSleep(AUX_RETRY_SETTLE_MS);
+					wallMs += AUX_RETRY_SETTLE_MS;
+					if (wallMs >= cellCeilingMs) return last;
+				}
+			};
 			// (a) Warm clean edit at production budget. The judged touch is
 			// clean→clean (#6161): a dirty→clean transition may publish the
 			// empty set and end the wait early, which would hide the burn a
@@ -6172,7 +6376,10 @@ export async function runLspBudgets({
 				for (;;) {
 					landingAttempts += 1;
 					const touchStartedAt = budgetNow();
-					const landed = await touch(absFile, fx.kit.cleanText, warmOptions);
+					const landed = await touch(
+						absFile,
+						warmUp(absFile, fx.kit.cleanText),
+					);
 					landingWallMs += budgetNow() - touchStartedAt;
 					const landedDiags = touchAnsweredDiagnostics(
 						landed,
@@ -6205,61 +6412,28 @@ export async function runLspBudgets({
 						"warm-clean",
 						verdict,
 						diags?.length ?? 0,
+						undefined,
 						leftoverEvidence(verdict, touched, diags),
 					);
 				} else {
 					await countedSleep(AUX_RETRY_SETTLE_MS);
 					// HARNESS (#6164 triage): a pull server can answer a judged touch
-					// instantly and unconfirmed (rust: 23-33 ms) because the answer
-					// is not computed yet. Re-touch inside the same production
-					// budget until the answer is conclusive; a touch that already
-					// waited out its budget is classified as-is, and a confidently
-					// confirmed answer is never re-touched. The loop's wall time
-					// (touches + counted settles, run 49394921505) stops at the
-					// budget plus one settle: an instant answer no longer buys
-					// a free settle per iteration. The verdict elapsed stays
-					// cumulative touch time.
+					// instantly and unconfirmed (rust: 23-33 ms), and a stale dirty
+					// publish can survive the landing (run 49412838944). Both get
+					// another edit inside the same wall bound; a clean text that is
+					// genuinely dirty exhausts it and reports unexpected-findings.
+					// An unconfirmed helper alone does not (#6475).
 					tracedCell = "warm-clean";
 					openJudgedWindow();
-					let judged = await measure(() =>
-						touch(absFile, `${fx.kit.cleanText}\n`, prodOptions),
+					const { timing, touched, diags } = await judgedEdit(
+						fx.kit.cleanText,
+						(answer, found) =>
+							primaryConfirmed(answer, helperIds) && (found?.length ?? 0) === 0,
 					);
-					let elapsedMs = judged.elapsedMs;
-					let wallMs = judged.elapsedMs;
-					const cellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
-					let touched = judged.value;
-					let diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
-					// A confirmed answer carrying diagnostics is not settled
-					// either (run 49412838944): pyright-explicit,
-					// docker-langserver, fsharp-script, dart and clojure-lsp
-					// each returned exactly their seeded dirty count on the
-					// judged touch while the clean gate confirms the same
-					// clean text clean — a stale dirty publish survived the
-					// landing. Re-touch inside the same wall bound; a clean
-					// text that is genuinely dirty still exhausts the bound
-					// and reports unexpected-findings from its last answer.
-					while (
-						!(
-							touched?.confirmation === "confirmed" &&
-							(diags?.length ?? 0) === 0
-						) &&
-						wallMs < cellCeilingMs
-					) {
-						await countedSleep(AUX_RETRY_SETTLE_MS);
-						wallMs += AUX_RETRY_SETTLE_MS;
-						if (wallMs >= cellCeilingMs) break;
-						judged = await measure(() =>
-							touch(absFile, `${fx.kit.cleanText}\n`, prodOptions),
-						);
-						elapsedMs += judged.elapsedMs;
-						wallMs += judged.elapsedMs;
-						touched = judged.value;
-						diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
-					}
 					const verdict = classifyWarmClean({
-						elapsedMs,
+						elapsedMs: timing.sum.primaryMs,
 						budgetMs: spec.primaryMs,
-						confirmed: touched?.confirmation === "confirmed",
+						confirmed: primaryConfirmed(touched, helperIds),
 						diagCount: diags?.length ?? 0,
 					});
 					tracedCell = null;
@@ -6268,55 +6442,58 @@ export async function runLspBudgets({
 						"warm-clean",
 						verdict,
 						diags?.length ?? 0,
-						leftoverEvidence(verdict, touched, diags),
+						timing.sum,
+						helperNote(touched) + leftoverEvidence(verdict, touched, diags),
 					);
 				}
 			}
-			// (b) Seeded finding: edit path at production budget. Same
-			// instant-unconfirmed rule as warm-clean (#6164 triage): re-touch
-			// only while the answer is inconclusive and budget remains; a
-			// confirmed empty answer for dirty text is a real lost-path. The
-			// re-touch loop is wall-bounded the same way (run 49394921505).
+			// (b) Seeded finding: edit path at production budget. Same retry
+			// rule as warm-clean: only while the primary has not confirmed. A
+			// confirmed empty answer for dirty text is a real lost-path.
 			let editDiags;
 			let editFound = false;
 			if (serverExhausted()) {
 				pushCeiling("edit");
 			} else {
 				await countedSleep(AUX_RETRY_SETTLE_MS);
-				let edit = await measure(() => touch(absFile, dirtyText, prodOptions));
-				editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
-				editFound = seededDiagnosticFound(editDiags, fx);
-				let editWallMs = edit.elapsedMs;
-				const editCellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
-				while (
-					!editFound &&
-					edit.value?.confirmation !== "confirmed" &&
-					editWallMs < editCellCeilingMs
-				) {
-					await countedSleep(AUX_RETRY_SETTLE_MS);
-					editWallMs += AUX_RETRY_SETTLE_MS;
-					if (editWallMs >= editCellCeilingMs) break;
-					const next = await measure(() =>
-						touch(absFile, dirtyText, prodOptions),
-					);
-					edit = {
-						value: next.value,
-						elapsedMs: edit.elapsedMs + next.elapsedMs,
-					};
-					editWallMs += next.elapsedMs;
-					editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
-					editFound = seededDiagnosticFound(editDiags, fx);
-				}
+				const { timing, touched, diags } = await judgedEdit(
+					dirtyText,
+					(answer, found) =>
+						seededDiagnosticFound(found, fx) ||
+						primaryConfirmed(answer, helperIds),
+				);
+				editDiags = diags;
+				editFound = seededDiagnosticFound(diags, fx);
+				// #6475: a finding only an auxiliary reported arrived when that
+				// server answered, after the primary's time.
+				const seeded = (editDiags ?? []).filter((d) =>
+					seededDiagnosticFound([d], fx),
+				);
+				const arrived = seeded.every((d) =>
+					driveEdit.auxiliaryIds?.has(d.serverId),
+				)
+					? seeded.find((d) => lastTiming.auxArrivalMs?.[d.serverId])?.serverId
+					: undefined;
 				pushCell(
 					fx,
 					"edit",
 					classifySeededPath({
 						pathCell: "edit",
 						found: editFound,
-						elapsedMs: edit.elapsedMs,
+						// Earlier attempts in full, then this one up to the answer.
+						elapsedMs:
+							timing.sum.primaryMs +
+							timing.sum.auxMs -
+							(lastTiming.auxMs ?? 0) +
+							(arrived
+								? lastTiming.auxArrivalMs[arrived] - lastTiming.primaryMs
+								: 0),
 						budgetMs: spec.primaryMs,
+						from: arrived,
 					}),
 					editDiags?.length ?? 0,
+					timing.sum,
+					helperNote(touched),
 				);
 			}
 			// (b) Seeded finding: mode=full sweep. The sweep has no internal
@@ -6461,23 +6638,45 @@ export async function runLspBudgets({
 					continue;
 				}
 				await countedSleep(AUX_RETRY_SETTLE_MS);
+				const auxText = newBytes(`${dirtyText}\n`);
+				const publishedBefore = findingPublishers.length;
+				const sentBefore = sentTexts.filter((s) => s.server === aux.id).length;
 				const auxTouch = await measure(() =>
-					touch(absFile, `${dirtyText}\n`, prodOptions),
+					touch(absFile, editing(absFile, auxText)),
 				);
 				const auxDiags = touchAnsweredDiagnostics(
 					auxTouch.value,
-					prodOptions,
+					judgedOptions,
 					lsp,
 				);
+				const timing = cellTiming();
+				timing.add(auxTouch, lastTiming);
+				const verdict = classifyAuxiliaryPublish({
+					found: foundIn(auxDiags, true),
+					// The whole edit: this budget is the auxiliary's own.
+					elapsedMs: auxTouch.elapsedMs,
+					budgetMs: aux.budgetMs,
+				});
+				const sent = sentTexts.filter((s) => s.server === aux.id);
+				const resent = sent.some(
+					(s, i) =>
+						i >= sentBefore &&
+						s.text !== undefined &&
+						s.text === sent[i - 1]?.text,
+				);
+				// The double send explains the loss only if the server did answer.
+				const published = findingPublishers
+					.slice(publishedBefore)
+					.includes(aux.id);
 				pushCell(
 					fx,
 					`auxiliary:${aux.id}`,
-					classifyAuxiliaryPublish({
-						found: foundIn(auxDiags, true),
-						elapsedMs: auxTouch.elapsedMs,
-						budgetMs: aux.budgetMs,
-					}),
+					verdict.verdict === "lost-path" && resent && published
+						? { ...verdict, verdict: "lost-path-resent" }
+						: verdict,
 					auxDiags?.length ?? 0,
+					timing.sum,
+					helperNote(auxTouch.value),
 				);
 			}
 			if (isDirtyTailFixture) {
@@ -6485,13 +6684,6 @@ export async function runLspBudgets({
 				let stopReason = null;
 				tailOwnerId =
 					(await lsp.getWarmClientForFile?.(absFile))?.info?.id ?? null;
-				// The owner alone: a slower auxiliary would set the touch's time,
-				// and its finding would pass for the seeded one.
-				const tailOptions = {
-					...prodOptions,
-					clientScope: "primary",
-					auxiliaryServerIds: undefined,
-				};
 				for (let i = 0; i < tailSamples; i++) {
 					if (serverExhausted()) {
 						stopReason = "server-ceiling";
@@ -6507,7 +6699,12 @@ export async function runLspBudgets({
 					let touched;
 					let error = null;
 					try {
-						touched = await editTouch(absFile, content, tailOptions);
+						// The owner alone (`primaryOnly`): a slower auxiliary would set
+						// the touch's time, and its finding would pass for the
+						// seeded one.
+						touched = await editing(absFile, content, {
+							primaryOnly: true,
+						})();
 					} catch (err) {
 						error = err;
 					}
@@ -6518,7 +6715,7 @@ export async function runLspBudgets({
 							: Date.now() - startedAt;
 					const diags = error
 						? undefined
-						: touchAnsweredDiagnostics(touched, tailOptions, lsp);
+						: touchAnsweredDiagnostics(touched, judgedOptions, lsp);
 					samples.push({
 						ms,
 						confirmed: touched?.confirmation === "confirmed",
