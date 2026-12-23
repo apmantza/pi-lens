@@ -590,6 +590,16 @@ function simulatedDriver(profile: Profile) {
 				sessionId: sessionId ?? undefined,
 				readStamp: 1,
 			}),
+		/** `lsp_diagnostics` on this one file: no edit, no session id. */
+		query: () =>
+			service.touchFile(file, fs.readFileSync(file, "utf8"), {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "lsp_diagnostics",
+				explicitQuery: true,
+				saved: true,
+			}),
 		beginProgress: async () => {
 			await server.beginProgress();
 			await untilEntry((entry) => entry?.hasSpoken === true);
@@ -616,6 +626,7 @@ async function withDriver(
 		touchTurn: () => void,
 		staleTouch: (sessionId?: string | null) => Promise<unknown>,
 		beginProgress: () => Promise<void>,
+		query: () => Promise<unknown>,
 	) => Promise<void>,
 ): Promise<void> {
 	resetPendingAuxiliaryCoverage();
@@ -632,6 +643,7 @@ async function withDriver(
 			sim.touchTurn,
 			sim.staleTouch,
 			sim.beginProgress,
+			sim.query,
 		);
 	} finally {
 		await sim.close();
@@ -1124,6 +1136,19 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			});
 		},
 	);
+
+	// Recurrence (#6094, the nightly's Swift row): `lsp_diagnostics` read a file
+	// nobody had edited clean, and the answer that replaced it was never told.
+	it("settle tells what replaced an empty answer to lsp_diagnostics", async () => {
+		await withDriver("pull", async (driver, ...sim) => {
+			await driver.edit("none", "now");
+			resetPendingAuxiliaryCoverage();
+			await sim[6]();
+			await driver.republish("error");
+			expect(await driver.settle()).toContain("finding-1");
+			expect((await driver.commit()).blocked).toBe(true);
+		});
+	});
 
 	// Recurrence (#6514 r3): the only answer was a pull, and the next edit
 	// cleared its stamp, so the server read as one that never says anything.

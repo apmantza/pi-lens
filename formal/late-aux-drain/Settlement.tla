@@ -11,8 +11,8 @@
 (* never consumes a primary pair. A publication newer than its floor      *)
 (* delivers what it holds, spending no re-arm budget so a later            *)
 (* re-arm budget so a later publication is still visible to the commit     *)
-(* absorb and turn end: a clean empty answer delivers no part and sets no  *)
-(* delivered watermark (#6430 r10 B1), leaving the pair visible for a      *)
+(* absorb and turn end: a clean empty answer delivers no part and keeps the *)
+(* pair watermarked at that publication (#6094), visible for a             *)
 (* newer publication; a warning answer delivers a part and keeps it        *)
 (* watermarked at that publication; a blocking answer records a blocker,   *)
 (* delivers a part and keeps it watermarked at that publication. A         *)
@@ -38,7 +38,7 @@
 (* A partial answer retires no blocker, so the pair is the only thing that  *)
 (* can release it: past its bound (charges = Bound) a pair whose server     *)
 (* still has a recorded blocker is kept, uncharged. It leaves when an       *)
-(* answer concludes, a new mark replaces it, its client is gone, the store  *)
+(* new mark replaces it, its client is gone or the store                    *)
 (* evicts it, or the session resets.                                        *)
 (* newer publication that ADDS findings (PublishMore, then a second settle *)
 (* round, "kept-more") delivers what it adds: a check publishes in parts.  *)
@@ -88,7 +88,7 @@ PrimaryOutcome(p, liveNow) ==
   ELSE IF p = "own-standing" THEN "own-restored-standing"
   ELSE IF p = "own-unsettled" THEN "own-restored-unsettled"
   ELSE IF p = "own-held" THEN "own-kept-held"
-  ELSE IF p = "own-clean" THEN "own-clean-unwatermarked"
+  ELSE IF p = "own-clean" THEN "own-clean-kept"
   ELSE IF p = "own-warning" THEN "own-kept-warning"
   ELSE IF p = "kept-clean" THEN "kept-clean"
   ELSE IF p = "kept-unchanged" THEN "kept-unchanged"
@@ -142,8 +142,10 @@ PublishMore == /\ phase = "done" /\ live
                /\ entries' = <<>> /\ continues' = 0 /\ gaps' = 0
                /\ UNCHANGED <<primaryGaps, prefix, live, allowance, drainVars>>
 \* One turn-end probe. "partial": a check still runs. "fixed" / "still": a
-\* complete answer without / with the error. "nothing": nothing newer, or the
-\* probe failed. Settling writes the pair unless it is spent and unheld.
+\* complete answer without / with the error. "broken": a later answer that
+\* replaces a clean one with an error; the pair a clean answer keeps is what
+\* lets a turn end see it. "nothing": nothing newer, or the probe failed.
+\* Settling writes the pair unless it is spent and unheld.
 Spent == charges = Bound
 Settle == IF Spent /\ ~blocker
           THEN pairKept' = FALSE /\ left' = "bound" /\ UNCHANGED charges
@@ -151,16 +153,16 @@ Settle == IF Spent /\ ~blocker
                /\ UNCHANGED <<pairKept, left>>
 DrainRead(read) ==
   /\ phase = "drain" /\ pairKept
-  /\ IF read = "fixed"
-     THEN /\ blocker' = FALSE /\ pairKept' = FALSE /\ left' = "concluded"
-          /\ UNCHANGED charges
+  /\ IF read \in {"fixed", "broken"}
+     THEN /\ blocker' = (read = "broken")
+          /\ UNCHANGED <<pairKept, left, charges>>
      ELSE /\ Settle /\ UNCHANGED blocker
   /\ UNCHANGED <<phase, settleVars>>
 Leave(why) == /\ phase = "drain" /\ pairKept /\ pairKept' = FALSE /\ left' = why
               /\ UNCHANGED <<phase, settleVars, blocker, charges>>
 Replace == /\ phase = "drain" /\ pairKept /\ charges' = 0
            /\ UNCHANGED <<phase, settleVars, pairKept, blocker, left>>
-Drains == \/ \E read \in {"partial", "fixed", "still", "nothing"} : DrainRead(read)
+Drains == \/ \E read \in {"partial", "fixed", "broken", "still", "nothing"} : DrainRead(read)
           \/ \E why \in {"gone", "evicted", "reset"} : Leave(why)
           \/ Replace
 HeldBlockerHasPair == (phase = "drain" /\ blocker /\ ~pairKept) =>
@@ -181,7 +183,7 @@ PrimaryRestoredGapped == (phase = "done" /\ primary \in
 PrimaryStandingNotDelivered == (phase = "done" /\ primary = "own-restored-standing") =>
   primaryGaps = 1 /\ (IF AuxDelivers THEN continues = 1 ELSE continues = 0)
 PrimarySupersedingDelivered == (phase = "done" /\
-  primary \in {"own-clean-unwatermarked", "own-kept-warning", "own-kept",
+  primary \in {"own-clean-kept", "own-kept-warning", "own-kept",
                "own-kept-held", "kept-clean", "kept-unchanged", "kept-republish"}) => primaryGaps = 0
 PrimaryForeignUntouched == (phase = "done" /\ primary = "foreign") =>
   primaryGaps = 0 /\ (IF live /\ AuxDelivers THEN continues = 1 ELSE continues = 0)
@@ -202,8 +204,8 @@ KeptMoreDelivered == (phase = "done" /\ primary = "kept-more") =>
   continues = 1 /\ primaryGaps = 0
 KeptCleanRetired == (phase = "done" /\ primary = "kept-clean") =>
   continues = (IF AuxDelivers THEN 1 ELSE 0) /\ primaryGaps = 0
-PrimaryCleanUnwatermarked == (phase = "done" /\
-  primary = "own-clean-unwatermarked") =>
+PrimaryCleanKept == (phase = "done" /\
+  primary = "own-clean-kept") =>
   continues = (IF AuxDelivers THEN 1 ELSE 0) /\ primaryGaps = 0
 ExpiredIsGapped == (phase = "done" /\ live /\ auxState = "expired" /\
   answer \in {"pending", "unattributed"}) => gaps = 1

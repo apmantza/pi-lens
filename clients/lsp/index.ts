@@ -6324,9 +6324,15 @@ export class LSPService {
 						inline.diags.length === 0 &&
 						!(syncConfirmed && entry === primaryEntries[0]) &&
 						(missed || strategy.workDoneProgress === true);
-					// Only an edit's touch pairs an answer it received: a sweep would
-					// fill the store.
-					if (!owed && !marked && options.sessionId === undefined) continue;
+					// Only an edit or a one-file query pairs an answer it received: a
+					// sweep would fill the store.
+					if (
+						!owed &&
+						!marked &&
+						options.sessionId === undefined &&
+						options.explicitQuery !== true
+					)
+						continue;
 					// The silence read clean, or the server published findings before
 					// and would have published a change to them inside its measured
 					// window. One it did publish, not stored yet, is still due.
