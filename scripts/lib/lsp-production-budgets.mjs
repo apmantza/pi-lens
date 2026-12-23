@@ -178,18 +178,18 @@ export function classifyWarmClean({
 			`warm clean edit received invalid diagCount (${diagCount}) (invalid-timing)`,
 		);
 	}
-	if (!confirmed) {
-		return row(
-			"fail",
-			"unconfirmed",
-			`warm clean edit unconfirmed after ${elapsedMs}ms (budget ${budgetMs}ms)`,
-		);
-	}
 	if (diagCount > 0) {
 		return row(
 			"fail",
 			"unexpected-findings",
 			`warm clean edit returned ${diagCount} diagnostic(s) in ${elapsedMs}ms (budget ${budgetMs}ms)`,
+		);
+	}
+	if (!confirmed) {
+		return row(
+			"fail",
+			"unconfirmed",
+			`warm clean edit unconfirmed after ${elapsedMs}ms (budget ${budgetMs}ms)`,
 		);
 	}
 	if (isBudgetBurn(elapsedMs, budgetMs)) {
@@ -479,8 +479,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue: "#6175 csharp warm clean edit waits out its budget",
 		intermittent: true,
 	},
-	// #6475: the server publishes nothing for a clean file, which one night
-	// reads as `unconfirmed` and another as `landing-unconfirmed`.
 	// #6475: both servers publish nothing for a clean file, so these rows
 	// stay red until one answers or pi-lens claims it did.
 	"groovy-language-server|warm-clean": {
@@ -492,6 +490,8 @@ export const LSP_BUDGET_KNOWN_RED = {
 		verdict: "unconfirmed",
 		issue: "#6175 haskell publishes nothing while the set stays empty",
 	},
+	// #6475: the server publishes nothing for a clean file, which one night
+	// reads as `unconfirmed` and another as `landing-unconfirmed`.
 	"gleam lsp|warm-clean": {
 		verdict: ["unconfirmed", "landing-unconfirmed"],
 		emptyLanding: true,

@@ -8,19 +8,13 @@ export type LspPhase =
 	| "secondProject"
 	| "confirmedClean";
 /** One grid cell: runs, runs as a declared known red, or does not run. */
-export type LspPhaseCell =
-	| "run"
-	| { knownRed: string }
-	| { exempt: string }
-	| { silent: string };
+export type LspPhaseCell = "run" | { knownRed: string } | { exempt: string };
 export type LspPhaseCells = Record<LspPhase, LspPhaseCell>;
 /** #5960 r3: the nested-copy cell the smoke record shares with the nightly probe. */
 export const PRISMA_NESTED: { exempt: string };
 export const LSP_PHASES: readonly LspPhase[];
 export const RUN: "run";
-export function cellKind(
-	cell: unknown,
-): "run" | "knownRed" | "exempt" | "silent" | null;
+export function cellKind(cell: unknown): "run" | "knownRed" | "exempt" | null;
 export function citedIssues(reason: string): number[];
 export function gridPopulation<T extends { lang: string }>(fixtures: T[]): T[];
 export function rowRuns(fixture: { phases?: unknown }): boolean;

@@ -4128,6 +4128,84 @@ describe("the per-server ceiling times measurement only (#6475)", () => {
 		expect(text).toContain("warm-clean: clean-in-budget");
 	}, 20_000);
 
+	// A warm-up that takes `warmUpMs` of wall time: the clock jumps inside the
+	// first touch. Both runs also count one retry settle before the reset.
+	const slowWarmUp = async (warmUpMs: number, serverCeilingMs: number) => {
+		const real = Date.now.bind(Date);
+		let offset = 0;
+		let touched = false;
+		const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+		try {
+			return await runStubbedBudgets({
+				fx: MARKS_FX,
+				touches: [confirmed(DIRTY), confirmed([]), confirmed([])],
+				serverCeilingMs,
+				budgetKnownRed: {},
+				onTouch: () => {
+					if (!touched) offset += warmUpMs;
+					touched = true;
+				},
+			});
+		} finally {
+			spy.mockRestore();
+		}
+	};
+
+	// Recurrence (#6475): the reset could be deleted with every test green.
+	it("does not charge a warm-up's wall time to the cells", async () => {
+		const { text } = await slowWarmUp(29_000, 30_000);
+		expect(text).toContain("warm-clean: clean-in-budget");
+		expect(text).toMatch(/edit: .* warm-up=29\d{3}ms/);
+		expect(text).not.toContain("[warm-up]");
+	}, 20_000);
+
+	// Recurrence (#6475): an unbounded warm-up was invisible.
+	it("fails a warm-up over its bound, by name", async () => {
+		const { text, failures } = await slowWarmUp(31_000, 30_000);
+		expect(text).toMatch(
+			/\[warm-up\].*warm-up: took 31\d{3}ms, over its 30000ms bound/,
+		);
+		expect(failures).toBeGreaterThan(0);
+	}, 20_000);
+
+	// The turn-end row said "never started" after it had collected.
+	it("says a turn-end cell that collected had started", async () => {
+		const real = Date.now.bind(Date);
+		let offset = 0;
+		const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+		try {
+			const { text } = await runStubbedBudgets({
+				fx: { ...MARKS_FX, kit: undefined },
+				touches: Array.from({ length: 12 }, () => confirmed([])),
+				serverCeilingMs: 60_000,
+				budgetKnownRed: {},
+				collectSettledLateAnswers: async () => {
+					offset += 61_000;
+					return undefined;
+				},
+			});
+			expect(/turn-end: .*/.exec(text)?.[0]).toContain("started and did not");
+		} finally {
+			spy.mockRestore();
+		}
+	}, 20_000);
+
+	// Recurrence (#6475): an `unconfirmed` baseline entry kept a row known-red
+	// while the clean file came back with findings.
+	it("fails an unconfirmed entry whose clean file has findings", () => {
+		const judged = classifyWarmClean({
+			elapsedMs: 1_600,
+			budgetMs: 1_500,
+			confirmed: false,
+			diagCount: 3,
+		});
+		const row = applyBudgetBaseline(
+			judged,
+			LSP_BUDGET_KNOWN_RED["haskell-language-server|warm-clean"],
+		);
+		expect([row.state, row.verdict]).toEqual(["fail", "unexpected-findings"]);
+	});
+
 	it("says a sweep cut by the ceiling had started", async () => {
 		// Held past the ceiling, which is what ends the cell; released below.
 		let release = () => {};

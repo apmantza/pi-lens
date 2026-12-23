@@ -18,7 +18,6 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import * as widgetState from "../../clients/widget-state.js";
-import { pathToFileURL } from "node:url";
 import { LSP_FIXTURES, runLspGate } from "../../scripts/smoke-tools.mjs";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import { editDriverDouble } from "../support/edit-driver-double.js";
@@ -38,9 +37,11 @@ type Fault =
 	| "noRecord"
 	| "errorClean"
 	| "throws"
-	| "answers"
-	| "unsent"
-	| "othersSpeak";
+	| "findings"
+	| "unavailable"
+	| "dies"
+	| "publishes"
+	| "unsent";
 
 const typescript = LSP_FIXTURES.find((f) => f.lang === "typescript")!;
 const SEED = '"not a number"';
@@ -70,7 +71,6 @@ function scriptedTool(
 	workspace: string,
 	roots: Set<string>,
 	calls: string[],
-	tap: { current?: (client: unknown, record: unknown) => void } = {},
 ) {
 	let cleanAnswers = 0;
 	return (
@@ -109,30 +109,6 @@ function scriptedTool(
 			// predicates on `file` and `second` use `/`, not `path.sep`, which
 			// is `\` on Windows and never matches (#5971).
 			const nested = (name: string) => file.includes(`/${name}/`);
-			const wire = (method: string) =>
-				tap.current?.(
-					{ serverId: "typescript" },
-					{ message: { method, params: { uri: pathToFileURL(file).href } } },
-				);
-			if (nested("clean-project") && !faults.has("unsent"))
-				wire("textDocument/didOpen");
-			if (nested("clean-project") && faults.has("answers"))
-				wire("textDocument/publishDiagnostics");
-			// Another server on the copy, and this server on another file.
-			if (nested("clean-project") && faults.has("othersSpeak")) {
-				const publish = (serverId: string, target: string) =>
-					tap.current?.(
-						{ serverId },
-						{
-							message: {
-								method: "textDocument/publishDiagnostics",
-								params: { uri: pathToFileURL(target).href },
-							},
-						},
-					);
-				publish("ast-grep", file);
-				publish("typescript", absFile());
-			}
 			const isMain = file === normalizeMapKey(absFile());
 			let message: string | undefined;
 			// #5784's shape: a carried finding re-announced in the answer while the
@@ -187,6 +163,16 @@ function scriptedTool(
 					details: { primaryDiagnosticsCount: 0, totalDiagnostics: 0 },
 				};
 			}
+			// The tool's three answers that are not a confirmed clean.
+			if (faults.has("unavailable") && nested("clean-project")) {
+				return {
+					content: [{ text: "Primary LSP (typescript): not available" }],
+					details: {
+						primaryDiagnosticsCount: 0,
+						primaryUnavailable: "not available",
+					},
+				};
+			}
 			if (faults.has("neverConfirm") && nested("clean-project")) {
 				return {
 					content: [
@@ -194,7 +180,11 @@ function scriptedTool(
 							text: "Primary LSP (typescript): unconfirmed — the server is silent on a clean re-check. NOT the same as 0 diagnostics.",
 						},
 					],
-					details: { primaryDiagnosticsCount: 0, totalDiagnostics: 0 },
+					details: {
+						primaryDiagnosticsCount: faults.has("findings") ? 2 : 0,
+						totalDiagnostics: 0,
+						timedOut: true,
+					},
 				};
 			}
 			if (isMain) cleanAnswers += 1;
@@ -230,7 +220,9 @@ async function runRow(
 		file = typescript.file,
 		handshake = "pass",
 		spelling = "real",
+		noCleanAnswer,
 	}: {
+		noCleanAnswer?: string;
 		file?: string;
 		handshake?: string;
 		/** `link` spells the workspace through a symlink (#5971). */
@@ -263,10 +255,9 @@ async function runRow(
 		fs.mkdirSync(path.dirname(absFile), { recursive: true });
 		fs.renameSync(path.join(workspace, typescript.file), absFile);
 	}
-	const row = { ...typescript, file, phases };
+	const row = { ...typescript, file, phases, noCleanAnswer };
 	const roots = new Set<string>();
 	const calls: string[] = [];
-	const tap: { current?: (client: unknown, record: unknown) => void } = {};
 	const output: string[] = [];
 	vi.spyOn(console, "log").mockImplementation((...args) =>
 		output.push(args.join(" ")),
@@ -292,17 +283,28 @@ async function runRow(
 				workspace,
 				roots,
 				calls,
-				tap,
 			),
-			setLspWireTap: (next?: (client: unknown, record: unknown) => void) => {
-				tap.current = next;
-			},
+			sleep: vi.fn(async () => undefined),
 			adoptProjectTrustFromContext: vi.fn(),
 			driveEdit: editDriverDouble(() => makeLspServiceDouble()),
 			getLSPService: () =>
 				makeLspServiceDouble({
 					livePrimaryClientRoots: () =>
 						[...roots].map((root) => ({ root, spawnedAt: 0 })),
+					getWarmClientForFile: vi.fn(async () =>
+						faults.includes("dies")
+							? undefined
+							: {
+									client: {
+										getDiagnostics: () => [],
+										hover: async () => ({ contents: "x" }),
+										getPublicationCountsForPath: () => ({
+											sent: faults.includes("unsent") ? 0 : 1,
+											published: faults.includes("publishes") ? 1 : 0,
+										}),
+									},
+								},
+					) as never,
 				}),
 			createdModulePoll: { deadlineMs: 60, intervalMs: 2 },
 			// git is the process boundary; a `.git` directory is what the
@@ -499,45 +501,31 @@ describe("LSP phase grid phases (#5949)", () => {
 	});
 
 	// Recurrence (#6475): a server that says nothing about a clean file read as a
-	// red row every night, and a row that hid it could also hide a false clean.
-	it("passes a silent cell only on a sent file, no publication and no clean claim", async () => {
-		const silent = {
-			...typescript.phases,
-			confirmedClean: { silent: "publishes nothing for a clean file #6475" },
-		};
+	// red row every night, and a cell listing the bad outcomes passed findings
+	// and a dead server (review of #6526).
+	it("passes a row with no clean answer on that outcome alone", async () => {
 		const read = async (faults: Fault[]) => {
 			widgetState.clearWidgetState();
 			vi.restoreAllMocks();
-			return runRow(faults, silent);
+			const run = await runRow(faults, typescript.phases!, {
+				noCleanAnswer: "publishes nothing for a clean file (#6475)",
+			});
+			return { state: run.state("confirmedClean"), text: run.text };
 		};
 		const quiet = await read(["neverConfirm"]);
-		expect(quiet.state("confirmedClean")).toBe("✓");
-		expect(quiet.text).toContain("silent on a clean file as declared");
-		const others = await read(["neverConfirm", "othersSpeak"]);
-		expect(others.state("confirmedClean")).toBe("✓");
-		const claimed = await read([]);
-		expect(claimed.state("confirmedClean")).toBe("✗");
-		expect(claimed.text).toContain("the product says confirmed clean");
-		const answered = await read(["neverConfirm", "answers"]);
-		expect(answered.state("confirmedClean")).toBe("✗");
-		expect(answered.text).toContain("now publishes for a clean file");
-		const unsent = await read(["neverConfirm", "unsent"]);
-		expect(unsent.state("confirmedClean")).toBe("✗");
-		expect(unsent.text).toContain("never sent the file");
-		const errored = await read(["errorClean"]);
-		expect(errored.state("confirmedClean")).toBe("✗");
-		expect(errored.text).toContain("the check errored");
-	});
-
-	// Recurrence (#6475): a silent cell on another phase would pass a fix that
-	// never confirmed, since no other phase's silence is measured.
-	it("refuses a silent cell on any phase but confirmedClean", async () => {
-		const { state, text } = await runRow([], {
-			...typescript.phases,
-			fixToClean: { silent: "publishes nothing for a clean file #6475" },
-		});
-		expect(state("fixToClean")).toBe("✗");
-		expect(text).toContain("measured for confirmedClean only");
+		expect(quiet.state).toBe("∅");
+		for (const [faults, why] of [
+			[["neverConfirm", "findings"], "did not report a missing answer"],
+			[["unavailable"], "did not report a missing answer"],
+			[[], "did not report a missing answer"],
+			[["neverConfirm", "dies"], "no live client after didOpen"],
+			[["neverConfirm", "publishes"], "published for a clean file (1)"],
+			[["neverConfirm", "unsent"], "never sent the file"],
+		] as [Fault[], string][]) {
+			const bad = await read(faults);
+			expect(bad.state, faults.join("+")).toBe("✗");
+			expect(bad.text, faults.join("+")).toContain(why);
+		}
 	});
 
 	// #5943: a clean file that only ever answers unconfirmed.

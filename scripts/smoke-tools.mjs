@@ -1732,16 +1732,15 @@ const LSP_FIXTURES = [
 				knownRed:
 					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
 			},
-			confirmedClean: {
-				silent:
-					"groovy-language-server publishes nothing for a clean file (INV 2026-12-23) #6475",
-			},
+			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText:
 				"class Greeter {\n    String greet(String name) {\n        return 'Hello, ' + name\n    }\n}\n",
 		},
 		lspGateMarker: "MissingTemplate template",
+		noCleanAnswer:
+			"groovy-language-server publishes nothing for a clean file (INV 2026-12-23, #6475)",
 		dir: "tests/fixtures/tool-smoke/groovy",
 		file: "src/main/groovy/Greeter.groovy",
 		serverHint: "groovy-language-server",
@@ -2105,15 +2104,14 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			secondProject: RUN,
-			confirmedClean: {
-				silent:
-					"haskell-language-server publishes nothing while the set stays empty (INV 2026-12-23) #6475",
-			},
+			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText: "module Main where\nmain :: IO ()\nmain = return ()\n",
 		},
 		lspGateMarker: 'gateSeed = "not a number"',
+		noCleanAnswer:
+			"haskell-language-server publishes nothing while the set stays empty (INV 2026-12-23, #6475)",
 		// HLS refuses a module the enclosing package's cabal file does not list.
 		confirmedCleanProjectBoundary: true,
 		dir: "tests/fixtures/tool-smoke/haskell",
@@ -4480,6 +4478,8 @@ function phaseAnswer(result) {
 		isError,
 		confirmedClean:
 			!isError && primary === 0 && CONFIRMED_CLEAN_ANSWER.test(text),
+		// The tool's own record of a check no server answered in time.
+		noAnswer: primary === 0 && result?.details?.timedOut === true,
 		summary: isError
 			? "an error result"
 			: primary > 0
@@ -4594,8 +4594,6 @@ export function evaluateFirstCleanBudget({
  * rows for the file (what `lens_diagnostics source=session` and the footer
  * read); `ctx.retired` holds every file the retire hook named.
  */
-const RUNS_A_PHASE = ["run", "knownRed", "silent"];
-
 const GRID_PHASE_RUNNERS = {
 	// #5932/#5784: a fixed file must read confirmed clean, and the record the
 	// finding left must retire, or the agent keeps a blocker on a clean file.
@@ -4712,7 +4710,7 @@ const GRID_PHASE_RUNNERS = {
 			ctx.initRepo,
 		);
 		fs.writeFileSync(file, fx.kit.cleanText);
-		return ctx.untilClean(file);
+		return { file, ...(await ctx.untilClean(file)) };
 	},
 };
 
@@ -4738,7 +4736,7 @@ export async function runGridPhases(
 		if (phase === "appears") continue;
 		const cell = fx.phases?.[phase];
 		const kind = cellKind(cell);
-		if (!RUNS_A_PHASE.includes(kind)) continue;
+		if (kind !== "run" && kind !== "knownRed") continue;
 		const runner = `${fx.serverHint} ${phase}`;
 		if (!appearsPassed) {
 			rows.push({
@@ -4750,17 +4748,6 @@ export async function runGridPhases(
 			});
 			continue;
 		}
-		if (kind === "silent" && phase !== "confirmedClean") {
-			rows.push({
-				lang: fx.lang,
-				runner,
-				state: "fail",
-				detail: "a silent cell is measured for confirmedClean only",
-				diags: 0,
-			});
-			continue;
-		}
-		const heard = kind === "silent" ? ctx.listen(fx) : undefined;
 		let result;
 		try {
 			result = await GRID_PHASE_RUNNERS[phase](fx, ctx);
@@ -4775,8 +4762,6 @@ export async function runGridPhases(
 				diags: 0,
 			});
 			continue;
-		} finally {
-			heard?.stop();
 		}
 		// #6117: a budgeted row's first clean check reds over the stated
 		// multiple of its recorded baseline, and a budgeted row with no usable
@@ -4802,8 +4787,8 @@ export async function runGridPhases(
 		rows.push({
 			lang: fx.lang,
 			runner,
-			...(heard
-				? silentVerdict(cell, result, heard)
+			...(phase === "confirmedClean" && fx.noCleanAnswer
+				? await noCleanAnswerVerdict(fx, result, ctx)
 				: cellVerdict(cell, result.ok, result.detail)),
 			diags: 0,
 		});
@@ -4812,25 +4797,28 @@ export async function runGridPhases(
 }
 
 /**
- * A `silent` cell (#6475): green only when the server was sent the file,
- * published nothing for it, and pi-lens therefore did not confirm it clean.
+ * A row declared `noCleanAnswer` (#6475) has one good outcome for its never
+ * dirty file: the server got it, still answers a hover, published nothing, and
+ * pi-lens says it got no answer. Anything else fails.
  */
-function silentVerdict(cell, result, heard) {
-	const why = !heard.sent
-		? "the server was never sent the file, so its silence is not measured"
-		: heard.published > 0
-			? `the server now publishes for a clean file (${heard.published}), so the silent cell is stale`
-			: result.ok
-				? "the product says confirmed clean for a silent server"
-				: result.isError
-					? "the check errored, which is no measurement of silence"
-					: undefined;
-	return why
-		? { state: "fail", detail: `${why} (${cell.silent}): ${result.detail}` }
-		: {
-				state: "pass",
-				detail: `silent on a clean file as declared (${cell.silent}): ${result.detail}`,
-			};
+async function noCleanAnswerVerdict(fx, result, ctx) {
+	const fail = (why) => ({
+		state: "fail",
+		detail: `${why} (${fx.noCleanAnswer}): ${result.detail}`,
+	});
+	if (!result.noAnswer) return fail("pi-lens did not report a missing answer");
+	const lsp = ctx.getLSPService();
+	const fault = await silentServerFault(lsp, result.file, [], ctx.wait);
+	if (fault) return fail(fault);
+	const active = await lsp.getWarmClientForFile(result.file);
+	const counts = active?.client.getPublicationCountsForPath?.(result.file);
+	if (!(counts?.sent > 0)) return fail("the server was never sent the file");
+	if (counts.published !== 0)
+		return fail(`the server published for a clean file (${counts.published})`);
+	return {
+		state: "no-diagnostics",
+		detail: `${fx.noCleanAnswer}: ${result.detail}`,
+	};
 }
 
 /**
@@ -4857,17 +4845,18 @@ function cellVerdict(cell, ok, detail) {
  * numbers (review 5966 R7).
  */
 function formatGridCensus(fixtures, rows) {
-	const cells = { run: 0, knownRed: 0, exempt: 0, silent: 0 };
+	const cells = { run: 0, knownRed: 0, exempt: 0 };
 	let declared = 0;
 	for (const fx of fixtures) {
 		for (const phase of LSP_PHASES) {
 			const kind = cellKind(fx.phases?.[phase]);
 			if (kind) cells[kind] += 1;
-			if (phase !== "appears" && RUNS_A_PHASE.includes(kind)) declared += 1;
+			if (phase !== "appears" && (kind === "run" || kind === "knownRed"))
+				declared += 1;
 		}
 	}
 	const reached = rows.filter((row) => row.state !== "skip").length;
-	return `LSP phase grid: ${fixtures.length} rows, cells run ${cells.run} / known-red ${cells.knownRed} / silent ${cells.silent} / exempt ${cells.exempt}; phases reached ${reached} of ${declared}`;
+	return `LSP phase grid: ${fixtures.length} rows, cells run ${cells.run} / known-red ${cells.knownRed} / exempt ${cells.exempt}; phases reached ${reached} of ${declared}`;
 }
 
 /**
@@ -5294,7 +5283,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 			: LSP_PHASES.filter(
 					(phase) =>
 						phase !== "appears" &&
-						RUNS_A_PHASE.includes(cellKind(fx.phases?.[phase])),
+						["run", "knownRed"].includes(cellKind(fx.phases?.[phase])),
 				).map((phase) => ({
 					lang: fx.lang,
 					runner: `${fx.serverHint} ${phase}`,
@@ -5327,7 +5316,7 @@ async function gridPhaseContext(
 	const runs = LSP_PHASES.some(
 		(phase) =>
 			phase !== "appears" &&
-			RUNS_A_PHASE.includes(cellKind(fx.phases?.[phase])),
+			["run", "knownRed"].includes(cellKind(fx.phases?.[phase])),
 	);
 	if (!runs) return undefined;
 	const retired = new Set();
@@ -5364,37 +5353,12 @@ async function gridPhaseContext(
 		).getLSPService;
 	const driveEdit =
 		deps?.driveEdit ?? (await loadEditDriver(repoRoot, service()));
-	const setLspWireTap =
-		deps?.setLspWireTap ??
-		(
-			await import(
-				pathToFileURL(
-					path.join(repoRoot, "dist", "clients", "lsp", "client.js"),
-				).href
-			)
-		).setLspWireTap;
 	return {
 		workspace,
 		absFile,
 		execute,
 		check,
-		/** What the row's server is sent and publishes for the clean copy. */
-		listen(row) {
-			const heard = { sent: false, published: 0, stop: () => setLspWireTap() };
-			const copy = `/clean-project/${row.file}`;
-			setLspWireTap((client, record) => {
-				const { method, params } = record?.message ?? {};
-				const uri = params?.textDocument?.uri ?? params?.uri;
-				if (
-					client.serverId !== row.finding?.server ||
-					!decodeURIComponent(uri ?? "").endsWith(copy)
-				)
-					return;
-				if (method === "textDocument/didOpen") heard.sent = true;
-				if (method === "textDocument/publishDiagnostics") heard.published += 1;
-			});
-			return heard;
-		},
+		wait: deps?.sleep ?? sleep,
 		/** A write as the agent's tool makes it (#6475). */
 		edit: (file, content) => driveEdit(file, content, { cwd: workspace }),
 		retired,
@@ -5427,7 +5391,7 @@ async function gridPhaseContext(
 				// recorded baseline instead of reading the rendered string.
 				elapsedMs: result.elapsedMs,
 				polls: result.polls,
-				isError: last?.isError === true,
+				noAnswer: last?.noAnswer === true,
 				detail: result.ok
 					? `confirmed clean on call ${result.polls} (${result.elapsedMs} ms)`
 					: `never confirmed clean: ${last?.summary} after ${result.polls} calls over ${result.elapsedMs} ms`,
@@ -6392,6 +6356,7 @@ export async function runLspBudgets({
 	const doSleep = deps?.sleep ?? sleep;
 	// #6475: what the current fixture's warm-up waited for, on its warm row.
 	let warmReadiness;
+	let warmUpMs;
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
 	// #6475: the auxiliary that owns the current fixture's finding is not
@@ -6439,7 +6404,7 @@ export async function runLspBudgets({
 				cell === "warm-clean" && warmReadiness
 					? ` warm-up-readiness=${describeReadiness(warmReadiness)}`
 					: ""
-			}${evidence}`,
+			}${cell === "edit" ? ` warm-up=${warmUpMs}ms` : ""}${evidence}`,
 			diags,
 		});
 	};
@@ -7006,7 +6971,18 @@ export async function runLspBudgets({
 				}
 			}
 			// The ceiling times measurement: a warm-up installs and cold-starts
-			// the server (gopls took about 55 s of 90, run 51373132456).
+			// the server (gopls took about 55 s of 90, run 51373132456), so it
+			// is bounded on its own, by the same ceiling.
+			warmUpMs = serverWallMs();
+			if (warmUpMs > serverCeilingMs) {
+				rows.push({
+					lang: fx.lang,
+					runner: `${fx.serverHint} [warm-up]`,
+					state: "fail",
+					detail: `warm-up: took ${warmUpMs}ms, over its ${serverCeilingMs}ms bound`,
+					diags: 0,
+				});
+			}
 			serverStartedAt = Date.now();
 			countedSettleMs = 0;
 			// A server's own arrival, from its write: the earlier attempts in
@@ -7275,10 +7251,12 @@ export async function runLspBudgets({
 			// finding is not evidence the drained entry was collectable.
 			let pendingCollected = false;
 			let settleNote = "";
+			let collectionStarted = false;
 			// Production's own wait for a late answer (`agent_before_settle`),
 			// before the drain that would empty its pairs.
 			if (!editFound && collectSettled && !serverExhausted()) {
 				try {
+					collectionStarted = true;
 					const late = await collectSettled({
 						cwd: workspace,
 						sessionId: "smoke-lsp-budgets",
@@ -7328,7 +7306,7 @@ export async function runLspBudgets({
 				}
 			}
 			if (!editFound && serverExhausted()) {
-				pushCeiling("turn-end");
+				pushCeiling("turn-end", collectionStarted);
 			} else {
 				pushCell(
 					fx,
