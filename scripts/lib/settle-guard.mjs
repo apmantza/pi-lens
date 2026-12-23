@@ -27,7 +27,11 @@ export function* tracked(items, label = (item) => item?.lang ?? item?.id) {
 	}
 }
 
-/** What {@link tracked} is working on now. */
+/**
+ * What {@link tracked} is working on now. The local nightly's recorder imports
+ * it by a computed path (`scripts/local-nightly/server-text.mjs`).
+ * @public
+ */
 export const runningItem = () => running;
 
 /**
