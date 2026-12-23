@@ -848,7 +848,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 	"clients/govulncheck-client.ts#safeSpawnAsync": GATED(2),
 	"clients/installer/index.ts#probeToolAsync": GATED(3),
 	"clients/installer/index.ts#run": GATED(2),
-	"clients/installer/index.ts#runCommand": GATED(3),
+	"clients/installer/index.ts#runCommand": GATED(1),
 	"clients/installer/index.ts#safeSpawnAsync": GATED(7),
 	"clients/installer/managed-tool-refresh.ts#safeSpawnAsync": GATED(2),
 	// -- the rest: classified, each count pinned --
