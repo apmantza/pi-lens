@@ -1,3 +1,4 @@
+// flake-shape: raw-timer-wait — the #5961 case needs a real file birth later than the client start; birthtime cannot be faked
 // flake-shape: real-process-spawn — Created versus Changed is read off the real didChangeWatchedFiles wire; Pyrefly's failed-lookup behavior exists only in a real server
 /**
  * #4320: Pyrefly keeps a failed `import new_module` lookup after the module is
@@ -271,6 +272,30 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 		);
 		changeAndFlush("edited.gleam");
 		expect(await frameNames(2)).toEqual(["gone.gleam", "edited.gleam"]);
+	});
+
+	// #5961 recurrence: a file written just before the server started was
+	// announced Created, escaped the hold, and gleam swallowed the next clear.
+	it("holds the Created of a file the server could see at start, not of a new one (#5961)", async (ctx) => {
+		requireBirthtime(ctx);
+		writeOld(dir, "seen.gleam");
+		// started 50 ms after the file was written: inside the birth margin
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 50 });
+		try {
+			await startClient();
+		} finally {
+			vi.useRealTimers();
+		}
+		await registerWatchers([{ globPattern: "**/gleam.toml", kind: 2 }]);
+		await openFile(dir, "seen.gleam");
+		client!.notify.flushWatched!();
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		writeOld(dir, "new.gleam");
+		await openFile(dir, "new.gleam");
+		client!.notify.flushWatched!();
+		expect((await framesReceived(1))[0]).toEqual([
+			{ uri: pathToFileURL(path.join(dir, "new.gleam")).href, type: 1 },
+		]);
 	});
 
 	it("sends an own notice that another event merged into (#5961)", async (ctx) => {

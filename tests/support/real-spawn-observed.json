@@ -373,6 +373,12 @@
       "spawn:ast-grep via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:240"
     ]
   },
+  "clients/lsp/docker-official-reopen-5961.test.ts": {
+    "reason": "the close-time empty publish and the reopen's answer are ordered by a real server process over stdio; a mocked connection would script the order the test asserts",
+    "routes": [
+      "spawn:node via tests/clients/lsp/docker-official-reopen-5961.test.ts:56"
+    ]
+  },
   "clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts": {
     "reason": "starts real `node` child process(es) (spawn), called from the file itself (tests/clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts:105), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

@@ -239,6 +239,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			"#6081 distinguishes natural exit from a referenced 2s inner timer; fake clocks cannot measure the child process lifetime",
 	},
 
+	"elapsed-time-assertion:clients/lsp/docker-official-reopen-5961.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#5961: a floor on the scripted answer delay tells the close-time empty from the reopen's answer",
+	},
 	"elapsed-time-assertion:clients/lsp/late-primary-findings.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
@@ -833,6 +838,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "raw-timer-wait",
 		reason:
 			"the client doubles stand for a server that stays silent through the diagnostics wait, so their wait sleeps its own budget (50 ms here); an immediate undefined reads as a different outcome and the gate is never reached (#5775)",
+	},
+	"raw-timer-wait:clients/lsp/watched-files-created-4320.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"#5961: a real file birth later than the client start needs real time; birthtime cannot be faked",
 	},
 	"raw-timer-wait:clients/persistent-reverify.test.ts": {
 		detector: "raw-timer-wait",

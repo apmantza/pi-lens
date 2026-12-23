@@ -402,7 +402,6 @@ describe("applyBudgetBaseline", () => {
 			expect(entry?.issue, hint).toContain("#6175");
 		}
 		for (const hint of [
-			"docker-language-server (official)",
 			"Expert (alternate of ElixirLS)",
 			"cmake-language-server",
 		]) {
@@ -415,10 +414,6 @@ describe("applyBudgetBaseline", () => {
 				expect(entry?.issue, `${hint}|${cell}`).toContain("#6175");
 			}
 		}
-		const dockerSweep =
-			LSP_BUDGET_KNOWN_RED["docker-language-server (official)|sweep"];
-		expect(dockerSweep?.verdict).toBe("lost-path");
-		expect(dockerSweep?.issue).toContain("#6175");
 	});
 
 	it("admits the plain rust lost-path cells beside rust-borrow (#6094)", () => {

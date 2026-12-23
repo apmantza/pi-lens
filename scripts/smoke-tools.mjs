@@ -1207,19 +1207,10 @@ const LSP_FIXTURES = [
 		lang: "dockerfile-official",
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				knownRed:
-					"the fixed file answers check timed out and the record keeps the finding #5961",
-			},
-			repeatWriteSilent: {
-				knownRed:
-					"the fixed file answers check timed out and the record keeps the finding #5961",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: {
-				knownRed:
-					"the fixed file answers check timed out and the record keeps the finding #5961",
-			},
+			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
@@ -1979,19 +1970,10 @@ const LSP_FIXTURES = [
 		lang: "gleam",
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				exempt:
-					"intermittent: timed out on run 48260700687, confirmed clean in 471 ms on run 48265220584 #5961",
-			},
-			repeatWriteSilent: {
-				exempt:
-					"intermittent: timed out on run 48260700687, confirmed clean in 471 ms on run 48265220584 #5961",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: {
-				exempt:
-					"intermittent: the nested fix timed out on run 48269691860, confirmed clean on the two before #5961",
-			},
+			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
 					"a never-dirty file answers check timed out at every call #5960",

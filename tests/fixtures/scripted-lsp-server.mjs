@@ -16,6 +16,8 @@
 // server slow to start, and one that cannot.
 // `push` publishes instead of answering pulls: `items` (under `whenText`),
 // `delayMs` after each open or change.
+// `openOnly` with `push` is docker-language-server as measured (#5961): it
+// lints on `didOpen` only, and `didClose` publishes a version-less empty set.
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
@@ -108,10 +110,18 @@ function handle(message) {
 			message.params.textDocument.uri,
 			message.params.contentChanges.at(-1)?.text ?? "",
 		);
-		publish(
-			message.params.textDocument.uri,
-			message.params.textDocument.version,
-		);
+		if (!control().openOnly)
+			publish(
+				message.params.textDocument.uri,
+				message.params.textDocument.version,
+			);
+	} else if (message.method === "textDocument/didClose") {
+		if (control().openOnly)
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: { uri: message.params.textDocument.uri, diagnostics: [] },
+			});
 	} else if (message.method === "textDocument/diagnostic") {
 		const script = control();
 		const { delayMs, whenText, silent, diesOnPull } = script;
