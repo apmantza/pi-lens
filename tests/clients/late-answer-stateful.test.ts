@@ -30,7 +30,10 @@ import {
 } from "vscode-jsonrpc/node";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
-import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
 import {
 	absorbLatePrimaryBlockers,
@@ -40,6 +43,7 @@ import { _setServersForFileForTests } from "../../clients/lsp/config.js";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
 import {
+	MAX_LATE_AUX_REARMS,
 	peekLatePrimaryPairsToSettle,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
@@ -277,6 +281,10 @@ function simulatedDriver(profile: Profile) {
 		}
 	};
 
+	/** Aborted: the next settle is cut before its first probe. */
+	let signal: AbortSignal | undefined;
+	/** The settle's own wall time, on the faked clock. */
+	let settleMs = 0;
 	const driver: LateAnswerDriver = {
 		async edit(nextFinding, nextReply) {
 			revision += 1;
@@ -346,6 +354,14 @@ function simulatedDriver(profile: Profile) {
 			await delivered();
 		},
 		async turnEnd() {
+			// A turn end drains only after a turn that edited something.
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				SESSION,
+			);
 			cacheManager.writeCache("turn-end-findings", { content: "" }, env.tmpDir);
 			await handleTurnEnd(turnEndDeps);
 			return (
@@ -358,12 +374,13 @@ function simulatedDriver(profile: Profile) {
 		async settle() {
 			// The settle wall is 3 s; move the clock instead of waiting it out.
 			vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+			const started = Date.now();
 			try {
 				let done = false;
 				const run = collectSettledLateAnswers({
 					cwd: env.tmpDir,
 					sessionId: SESSION,
-					signal: undefined,
+					signal,
 					isCurrent: () => true,
 					runtime,
 					cacheManager,
@@ -375,6 +392,7 @@ function simulatedDriver(profile: Profile) {
 					await new Promise((resolve) => setImmediate(resolve));
 					await vi.advanceTimersToNextTimerAsync();
 				}
+				settleMs = Date.now() - started;
 				return (await run) ?? "";
 			} finally {
 				vi.useRealTimers();
@@ -393,6 +411,10 @@ function simulatedDriver(profile: Profile) {
 
 	return {
 		driver,
+		settleMs: () => settleMs,
+		abortSettle: () => {
+			signal = AbortSignal.abort();
+		},
 		async close() {
 			server.kill();
 			server.dispose();
@@ -403,14 +425,24 @@ function simulatedDriver(profile: Profile) {
 
 async function withDriver(
 	profile: Profile,
-	body: (driver: LateAnswerDriver, model: LateAnswerModel) => Promise<void>,
+	body: (
+		driver: LateAnswerDriver,
+		model: LateAnswerModel,
+		settleMs: () => number,
+		abortSettle: () => void,
+	) => Promise<void>,
 ): Promise<void> {
 	resetPendingAuxiliaryCoverage();
 	resetBoundedTelemetry();
 	resetDegradationLedger();
 	const sim = simulatedDriver(profile);
 	try {
-		await body(sim.driver, new LateAnswerModel());
+		await body(
+			sim.driver,
+			new LateAnswerModel(),
+			sim.settleMs,
+			sim.abortSettle,
+		);
 	} finally {
 		await sim.close();
 		_setServersForFileForTests(undefined);
@@ -607,6 +639,33 @@ describe("a finding after a silent clean (#6094)", () => {
 		},
 		30_000,
 	);
+
+	// Recurrence: a mark on every silent clean would make each clean edit wait
+	// at settle, and end in a "no answer" line at the re-arm ceiling.
+	it("a true clean costs no settle wait and reports no missing answer", async () => {
+		await withDriver(
+			"marksman",
+			async (driver, _model, settleMs, abortSettle) => {
+				await driver.edit("none", "now");
+				const seen = await driver.edit("none", "now");
+				expect(seen).toMatchObject({ readClean: true, pairOrGap: true });
+				expect(await driver.settle()).toBe("");
+				expect(settleMs()).toBeLessThan(1_000);
+				const told: string[] = [];
+				for (let turn = 0; turn < MAX_LATE_AUX_REARMS + 2; turn += 1)
+					told.push(await driver.turnEnd());
+				expect(told.join("")).toBe("");
+				await driver.edit("none", "now");
+				abortSettle();
+				await driver.settle();
+				expect(
+					getDegradationSummary().filter(
+						(group) => group.kind === "lsp-scanner-coverage-gap",
+					),
+				).toEqual([]);
+			},
+		);
+	}, 30_000);
 });
 
 // #6094 slice 2: an answer the touch took, replaced later, owes no pair.
