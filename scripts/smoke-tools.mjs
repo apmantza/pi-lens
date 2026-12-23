@@ -5905,8 +5905,12 @@ export async function runLspBudgets({
 				if (message.method === "textDocument/diagnostic")
 					pendingPulls.set(key, message.method);
 				const change = message.params.contentChanges?.[0];
-				// A ranged change is no full text; it still separates two sends.
-				if (message.method !== "textDocument/diagnostic")
+				// Only content sends: save and close sit between the two opens of a
+				// double send. A ranged change is no full text, but it separates.
+				if (
+					message.method === "textDocument/didOpen" ||
+					message.method === "textDocument/didChange"
+				)
 					sentTexts.push({
 						server: client.serverId,
 						text: doc.text ?? (change?.range ? undefined : change?.text),

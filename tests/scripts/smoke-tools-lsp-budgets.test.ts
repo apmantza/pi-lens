@@ -3608,22 +3608,21 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 					fx: { ...fx, auxiliaryServerIds: ["typos"] },
 					budgetKnownRed: { "other-server|auxiliary:typos": entry as never },
 					onTouch: (wireTap, _sink, file) => {
-						for (const text of texts[calls++] ?? [])
+						const uri = pathToUri(realpathOrResolve(file));
+						const send = (method: string, textDocument: object) =>
 							wireTap(
 								{ serverId: "typos", root: "/r" },
 								{
 									type: "send-notification",
-									message: {
-										method: "textDocument/didOpen",
-										params: {
-											textDocument: {
-												uri: pathToUri(realpathOrResolve(file)),
-												text,
-											},
-										},
-									},
+									message: { method, params: { textDocument } },
 								},
 							);
+						// The real order between two sends: save, close, open.
+						for (const text of texts[calls++] ?? []) {
+							send("textDocument/didOpen", { uri, text });
+							send("textDocument/didSave", { uri });
+							send("textDocument/didClose", { uri });
+						}
 					},
 				},
 			);
