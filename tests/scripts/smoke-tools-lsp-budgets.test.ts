@@ -38,6 +38,7 @@ import {
 	LSP_BUDGET_KNOWN_RED,
 	productionBudgetMs,
 	seededDiagnosticFound,
+	sweepTextHasFinding,
 } from "../../scripts/lib/lsp-production-budgets.mjs";
 import {
 	LSP_FIXTURES,
@@ -375,6 +376,8 @@ describe("seededDiagnosticFound", () => {
 				lineShift: 1,
 			}),
 		).toBe(true);
+		const shifted = ["  L4: ", fx.finding.message].join("");
+		expect(sweepTextHasFinding(shifted, fx, { lineShift: 1 })).toBe(true);
 	});
 
 	it("judges a declared code, not the message", () => {
