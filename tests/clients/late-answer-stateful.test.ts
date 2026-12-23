@@ -39,6 +39,7 @@ import { evaluateGitGuard } from "../../clients/git-guard.js";
 import {
 	absorbLatePrimaryBlockers,
 	collectSettledLateAnswers,
+	type LateAnswerEntry,
 	recordLatePrimaryBlockers,
 } from "../../clients/late-answer-drain.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
@@ -283,24 +284,30 @@ function simulatedDriver(profile: Profile) {
 		(
 			await service.readCachedDiagnosticsForServers(file, new Set([profile]))
 		).get(profile)?.publishedAt ?? 0;
-	/** `after`: the publication time the new one must pass. */
-	const delivered = async (after = 0) => {
+	/** Wait, one event loop turn at a time, until the client's entry fits. */
+	const untilEntry = async (
+		fits: (entry: LateAnswerEntry | undefined) => boolean,
+	) => {
 		const deadline = Date.now() + 10_000;
 		for (;;) {
 			const entry = (
 				await service.readCachedDiagnosticsForServers(file, new Set([profile]))
 			).get(profile);
-			const settled = dead
-				? entry === undefined
-				: (entry?.publishedAt ?? 0) > after &&
-					entry?.publishPending === false &&
-					entry?.diags.length === standing.length;
-			if (settled) return;
+			if (fits(entry)) return;
 			if (Date.now() > deadline)
-				throw new Error("the client never took the publication");
+				throw new Error("the client never took what the server sent");
 			await new Promise((resolve) => setImmediate(resolve));
 		}
 	};
+	/** `after`: the publication time the new one must pass. */
+	const delivered = (after = 0) =>
+		untilEntry((entry) =>
+			dead
+				? entry === undefined
+				: (entry?.publishedAt ?? 0) > after &&
+					entry?.publishPending === false &&
+					entry?.diags.length === standing.length,
+		);
 
 	/** Aborted: the next settle is cut before its first probe. */
 	let signal: AbortSignal | undefined;
@@ -484,7 +491,10 @@ function simulatedDriver(profile: Profile) {
 				sessionId: SESSION,
 				readStamp: 1,
 			}),
-		beginProgress: server.beginProgress,
+		beginProgress: async () => {
+			await server.beginProgress();
+			await untilEntry((entry) => entry?.hasSpoken === true);
+		},
 		abortSettle: () => {
 			signal = AbortSignal.abort();
 		},
@@ -825,7 +835,6 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			async (driver, _m, settleMs, _a, _t, _s, beginProgress) => {
 				await driver.edit("error", "never");
 				await beginProgress();
-				await new Promise((resolve) => setTimeout(resolve, 50));
 				await driver.settle();
 				expect(settleMs()).toBeGreaterThanOrEqual(2_900);
 			},

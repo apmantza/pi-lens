@@ -767,6 +767,7 @@ export async function collectSettledLateAnswers(args: {
 			// pair once: an answer that landed inside that sleep is delivered
 			// (#6460). A pass the wall cuts into goes straight to that last pass.
 			const readsAtWall = Date.now() >= deadline;
+			let readStuck = false;
 			// One LSP service owns these reads and recovery sends; preserve their order.
 			for (const [index, pair] of waiting.entries()) {
 				const inHand = (rest: readonly PendingAuxCoverageEntry[]) => [
@@ -799,6 +800,7 @@ export async function collectSettledLateAnswers(args: {
 				if (!deliveryEnabled())
 					return stoppedForDelivery(inHand([...next, ...waiting.slice(index)]));
 				if (!args.isCurrent()) return undefined;
+				if (!probe && Date.now() >= deadline) readStuck = true;
 				// #6430 r7 F1: a clean absorb or producer re-mark during the probe
 				// replaced this exact object; the saved answer has no store authority.
 				if (!isStoredPendingAuxiliaryPair(pair)) continue;
@@ -973,8 +975,9 @@ export async function collectSettledLateAnswers(args: {
 				.filter((ms) => ms > 0);
 			if (remainingMs.length === 0) {
 				// A pass that began before the wall was not judged as the last read,
-				// or was cut before it read at all, so make that read now (#6471).
-				if (readsAtWall || now < deadline) break;
+				// or was cut before it read at all, so make that read now (#6471),
+				// unless a read that never returned used up the time: so would this one.
+				if (readsAtWall || readStuck || now < deadline) break;
 				continue;
 			}
 			const slept = await sleep(Math.min(250, ...remainingMs), args.signal);
