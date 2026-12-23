@@ -18,9 +18,14 @@ import { assertNonEmptyScan } from "../../support/sweep-kit.js";
  * exempted every fallback server by a computed rule, so OmniSharp had no
  * fixture for months while the guard was green. A server is now covered only by
  * a fixture that runs that server, and a gap, such as a server that cannot run
- * in a Linux container, needs a reason in `NO_FIXTURE`. None does today.
+ * in a Linux container, needs a reason in `NO_FIXTURE`.
  */
-const NO_FIXTURE = new Map<string, string>();
+const NO_FIXTURE = new Map<string, string>([
+	[
+		"vue",
+		"#5957: a fallback that answers no request without the TypeScript server; that server, with the Vue plugin, answers the `vue` row",
+	],
+]);
 
 /** A server whose fixture seeds no finding, with the reason (#6498). */
 const NO_SEEDED_FINDING = new Map<string, string>([
@@ -40,7 +45,7 @@ type Row = {
 	auxiliarySourceMatch?: unknown;
 };
 
-// Calibration: 52 servers and 64 fixtures on 2026-12-22; floors are half, so a
+// Calibration: 51 servers and 62 fixtures on 2026-12-23; floors are half, so a
 // narrowed registry or table cannot read as clean.
 assertNonEmptyScan("LSP_SERVERS registry", LSP_SERVERS.length, 26);
 assertNonEmptyScan("LSP_FIXTURES registry", LSP_FIXTURES.length, 32);

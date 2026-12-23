@@ -77,4 +77,6 @@ Expect these rows to differ from the GitHub run of the same commit:
 
 The container installs five servers that the GitHub runner does not have: Haskell, Nix, Swift, OmniSharp, and Groovy.
 
+One registered server has no row: the Vue server, a fallback that answers nothing without the TypeScript server (#5957). The `vue` row runs the TypeScript server with the Vue plugin.
+
 When you register a new server, add its fixture to `LSP_FIXTURES` in `scripts/smoke-tools.mjs`. `tests/clients/lsp/lsp-fixture-coverage.test.ts` fails until the server has a fixture or a listed reason.
