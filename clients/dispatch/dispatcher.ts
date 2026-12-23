@@ -2661,10 +2661,10 @@ function publishLateResult(
 		projectRoot: ctx.projectRoot ?? ctx.cwd,
 		runnerId,
 		markedAtMs,
-		writeIndex: ctx.writeIndex,
+		...(ctx.writeIndex !== undefined && { writeIndex: ctx.writeIndex }),
 		promise: Promise.resolve(result),
-		session: ctx.sessionGeneration,
-		sessionId: ctx.sessionId,
+		...(ctx.sessionGeneration && { session: ctx.sessionGeneration }),
+		...(ctx.sessionId !== undefined && { sessionId: ctx.sessionId }),
 	});
 }
 
