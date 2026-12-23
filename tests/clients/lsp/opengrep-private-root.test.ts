@@ -234,6 +234,8 @@ describe("opengrep private root (#6506)", () => {
 		const result = await edit(client, file, "eval(a);\n");
 		expect(result).toEqual({ outcome: "not-covered", found: [] });
 		expect(client.getAnswerBacklogForPath?.(file)?.owedSends).toBe(0);
+		// A wait armed after the notice hears the same answer.
+		expect(await client.waitForDiagnostics(file, 3000)).toBe("not-covered");
 		await client.shutdown();
 	});
 
