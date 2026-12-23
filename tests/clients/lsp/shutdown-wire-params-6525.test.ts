@@ -7,47 +7,61 @@
 
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
-import {
-	createMessageConnection,
-	StreamMessageReader,
-	StreamMessageWriter,
-} from "vscode-jsonrpc/node";
+import { describe, expect, it } from "vitest";
+import { StreamMessageWriter } from "vscode-jsonrpc/node";
 import { createLSPClient } from "../../../clients/lsp/client.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
-vi.mock("../../../clients/instance-registry.js", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("../../../clients/instance-registry.js")
-	>()),
-	recordLspChild: vi.fn().mockResolvedValue(undefined),
-	removeLspChild: vi.fn().mockResolvedValue(undefined),
-}));
+interface Frame {
+	id?: number;
+	method?: string;
+	params?: unknown;
+}
 
 describe("shutdown and exit on the wire (#6525)", () => {
 	it("sends neither message with a params key", async () => {
 		const env = setupTestEnvironment("pi-lens-6525-");
 		const toServer = new PassThrough();
 		const toClient = new PassThrough();
-		const tap = new PassThrough();
-		toServer.pipe(tap);
-		const wire: Array<{ method?: string; params?: unknown }> = [];
-		new StreamMessageReader(tap).listen((message) => {
-			wire.push(message as (typeof wire)[number]);
-		});
-		const peer = createMessageConnection(
-			new StreamMessageReader(toServer),
-			new StreamMessageWriter(toClient),
-		);
-		peer.onRequest("initialize", () => ({ capabilities: {} }));
-		peer.onRequest("shutdown", () => null);
-		peer.listen();
+		const reply = new StreamMessageWriter(toClient);
 		const child = Object.assign(new EventEmitter(), {
 			killed: false,
 			exitCode: null as number | null,
 			signalCode: null,
 			kill: () => true,
 			unref: () => {},
+		});
+		const wire: Frame[] = [];
+		let buffer = Buffer.alloc(0);
+		let exited: () => void;
+		const exitRead = new Promise<void>((resolve) => {
+			exited = resolve;
+		});
+		// The server: every request gets an empty result, and `exit` ends the
+		// child. LSP framing is a `Content-Length` header, a blank line, the body.
+		toServer.on("data", (chunk: Buffer) => {
+			buffer = Buffer.concat([buffer, chunk]);
+			for (;;) {
+				const start = buffer.indexOf("\r\n\r\n") + 4;
+				const header = buffer.subarray(0, start).toString("ascii");
+				const end = start + Number(header.split(":")[1]);
+				if (start < 4 || buffer.length < end) return;
+				const frame = JSON.parse(
+					buffer.subarray(start, end).toString("utf8"),
+				) as Frame;
+				buffer = buffer.subarray(end);
+				wire.push(frame);
+				if (frame.id !== undefined) {
+					const result =
+						frame.method === "initialize" ? { capabilities: {} } : null;
+					void reply.write({ jsonrpc: "2.0", id: frame.id, result } as never);
+				}
+				if (frame.method === "exit") {
+					child.exitCode = 0;
+					child.emit("exit", 0, null);
+					exited();
+				}
+			}
 		});
 		try {
 			const client = await createLSPClient({
@@ -61,14 +75,8 @@ describe("shutdown and exit on the wire (#6525)", () => {
 					pid: 0,
 				} as never,
 			});
-			peer.onNotification("exit", () => {
-				child.exitCode = 0;
-				child.emit("exit", 0, null);
-			});
 			await client.shutdown();
-			await vi.waitFor(() =>
-				expect(wire.map((m) => m.method)).toContain("exit"),
-			);
+			await exitRead;
 
 			const sent = (method: string) => wire.find((m) => m.method === method);
 			expect(sent("shutdown")).not.toHaveProperty("params");
@@ -76,7 +84,6 @@ describe("shutdown and exit on the wire (#6525)", () => {
 			// `initialized` takes an empty object by specification.
 			expect(sent("initialized")).toHaveProperty("params", {});
 		} finally {
-			peer.dispose();
 			env.cleanup();
 		}
 	});
