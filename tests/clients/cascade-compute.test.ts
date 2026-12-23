@@ -5557,8 +5557,10 @@ describe("computeCascadeForFile", () => {
 			withEnv(async (env) => {
 				const before = Date.now();
 				const touchFile = vi.fn().mockImplementation(async () => {
+					// Built first: the publish time stays before the cascade's start.
+					const answer = reused([lspError("reused error")], true);
 					vi.setSystemTime(before + ANSWER_LATER_MS);
-					return reused([lspError("reused error")], true);
+					return answer;
 				});
 				const { run } = await cascadeAfterSend(env, ["dep.py"], () =>
 					makeLspServiceDouble({
