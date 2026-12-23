@@ -2232,7 +2232,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:scripts/smoke-tools-lsp-fixture-registration.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the fixture-ordering defect lives in the CLI's own module-load order; no in-process call is the script under test",
+			"the fixture-ordering defect lives in the CLI's own module-load order; no in-process call is the script under test. #6475: the clean-text case spawns the shipped ast-grep, whose rule verdicts are the subject",
 	},
 	// #6475: a harness that lies must red in CI; only the real CLI, run as a
 	// child, has the exit code and report under test.

@@ -2997,6 +2997,103 @@ describe("the edit cell's elapsed time (#6475)", () => {
 	});
 });
 
+// Recurrence: #6475, Go and C++ warm clean took 2 s on the nightly and the line
+// held only sums, so nothing said how many edits there were or when the
+// primary was sent the text and answered.
+describe("a judged edit's attempts on its timing line (#6475)", () => {
+	const run = async (
+		publishes: number,
+		editTiming?: { primaryMs: number; wholeMs: number; unreadable: string },
+	) => {
+		const { text } = await runStubbedBudgets({
+			editTiming,
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				{ diags: [], confirmation: "unconfirmed" },
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			budgetKnownRed: {},
+			onTouch: (wireTap, _sink, file) => {
+				const uri = pathToUri(realpathOrResolve(file));
+				const wire = (
+					serverId: string,
+					type: string,
+					method: string,
+					params: unknown,
+				) =>
+					wireTap(
+						{ serverId, root: "/r" },
+						{ type, message: { method, params } },
+					);
+				const publish = (serverId: string, at: string, version: number) =>
+					wire(
+						serverId,
+						"receive-notification",
+						"textDocument/publishDiagnostics",
+						{ uri: at, version, diagnostics: [] },
+					);
+				wire("opengrep", "send-notification", "textDocument/didChange", {
+					textDocument: { uri, version: 99 },
+					contentChanges: [{ text: "x" }],
+				});
+				publish("opengrep", uri, 99);
+				publish("stub", "file:///sibling", 7);
+				for (let i = 0; i < publishes; i++) publish("stub", uri, 40 + i);
+			},
+		});
+		return text
+			.split("\n")
+			.filter((line) => line.startsWith("LSP_EDIT_TIMING "))
+			.map((line) => JSON.parse(line.slice("LSP_EDIT_TIMING ".length)));
+	};
+
+	it("lists each attempt's times, confirmation and the primary's wire", async () => {
+		const [warmClean, edit] = await run(1);
+		expect(warmClean.cell).toBe("warm-clean");
+		expect(warmClean.attempts).toHaveLength(2);
+		expect(edit.attempts).toHaveLength(1);
+		expect(
+			warmClean.attempts.map((a: { confirmed: boolean }) => a.confirmed),
+		).toEqual([false, true]);
+		for (const key of ["primaryMs", "wholeMs", "auxMs"])
+			expect(
+				warmClean.attempts.reduce(
+					(sum: number, a: Record<string, number>) => sum + a[key],
+					0,
+				),
+			).toBe(warmClean[key]);
+		const [first, second] = warmClean.attempts;
+		// The stub's primary is sent version `touchIndex + 1`.
+		expect([first.sent.version, second.sent.version]).toEqual([3, 4]);
+		expect(first.sent.ms).toBeGreaterThanOrEqual(0);
+		expect(first.published).toEqual([{ ms: expect.any(Number), version: 40 }]);
+	});
+
+	it("gives no primary time for an attempt whose rows named none", async () => {
+		const [warmClean] = await run(1, {
+			primaryMs: 60,
+			wholeMs: 80,
+			unreadable: "no row",
+		});
+		expect(warmClean.attempts[0]).toMatchObject({
+			primaryMs: null,
+			wholeMs: 80,
+		});
+	});
+
+	it("keeps the first four publications of an attempt", async () => {
+		const [warmClean] = await run(6);
+		expect(
+			warmClean.attempts[0].published.map(
+				(p: { version: number }) => p.version,
+			),
+		).toEqual([40, 41, 42, 43]);
+	});
+});
+
 // The mirror pair of #6475 slice 3: the same whole edit, a fast primary and a
 // slow one. Only the primary's time meets the budget.
 describe("the warm clean budget reads the primary's time (#6475)", () => {
