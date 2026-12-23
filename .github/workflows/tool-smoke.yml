@@ -398,40 +398,30 @@ jobs:
       - name: Build dist
         run: npm run build:dist
 
-      # #3939: the official Docker server has no installer-registry entry. Keep
-      # this release pinned to the GitHub asset digest, install it under the
-      # runner's disposable TMPDIR, and add only that directory to PATH so the
-      # real LSP client can measure it in the fixture/capability/idle lanes.
-      # #5409: one fetch-verified call per architecture, each with its own
-      # digest. A runner outside both fails the PATH step below.
-      - name: Download and verify the Docker language server v0.20.1 (x64)
-        if: ${{ runner.arch == 'X64' }}
-        uses: ./.github/actions/fetch-verified
+      # #6501 F2: the recipe's verified downloads are cached between nights, so
+      # one GitHub or vendor outage does not take a server (and, for this first
+      # step, every later layer) with it. The key is the recipe's hash, so a pin
+      # change downloads again; the recipe checks each cached file's digest.
+      - name: Restore the recipe's downloads
+        id: lsp_downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          tool: docker-language-server
-          version: v0.20.1
-          url: https://github.com/docker/docker-language-server/releases/download/v0.20.1/docker-language-server-linux-amd64-v0.20.1
-          sha256: 01907aa5b0eae11e44cffea0a993d08aa155542a9af570295dd1dff39e67692a
-          path: ${{ runner.temp }}/pi-lens-docker-language-server/bin/docker-language-server
+          path: ${{ runner.temp }}/lsp-downloads
+          key: lsp-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/provision-lsp-servers.sh') }}
 
-      - name: Download and verify the Docker language server v0.20.1 (arm64)
-        if: ${{ runner.arch == 'ARM64' }}
-        uses: ./.github/actions/fetch-verified
-        with:
-          tool: docker-language-server
-          version: v0.20.1
-          url: https://github.com/docker/docker-language-server/releases/download/v0.20.1/docker-language-server-linux-arm64-v0.20.1
-          sha256: bd56c7815e0a22cfb708669f3d5e817de91d9b54039ff7e52867142a132ad8d7
-          path: ${{ runner.temp }}/pi-lens-docker-language-server/bin/docker-language-server
-
-      - name: Put the Docker language server on PATH
+      # #3939: the official Docker server has no installer-registry entry. The
+      # shared recipe pins it; its own tree under RUNNER_TEMP keeps it out of the
+      # cached one, and only that directory is added to PATH so the real LSP
+      # client can measure it in the fixture/capability/idle lanes.
+      - name: Install the Docker language server and put it on PATH
+        id: docker_lsp
+        env:
+          PI_LENS_LSP_DOWNLOADS: ${{ runner.temp }}/lsp-downloads
         run: |
           set -euo pipefail
-          dest="$RUNNER_TEMP/pi-lens-docker-language-server"
-          test -f "$dest/bin/docker-language-server" || { echo "::error::no pinned docker-language-server for runner arch $(uname -m)" >&2; exit 1; }
-          chmod +x "$dest/bin/docker-language-server"
-          echo "$dest/bin" >> "$GITHUB_PATH"
-          "$dest/bin/docker-language-server" --version
+          tree="$RUNNER_TEMP/pi-lens-docker-language-server"
+          PI_LENS_HOME="$tree" scripts/provision-lsp-servers.sh docker-official
+          echo "$tree/bin" >> "$GITHUB_PATH"
 
       # #4358: restore the managed tool tree (the npm tools and release
       # binaries every `--install` step below shares through PI_LENS_HOME)
@@ -446,232 +436,28 @@ jobs:
           prefix: tool-smoke-tools
 
       # #6247 night 2: provision four more language servers under the cached
-      # managed tool tree (`$PI_LENS_HOME/tools/extra-lsps`, with symlinks in
-      # `$PI_LENS_HOME/bin`; tool_tree caches both paths). Expert already uses
-      # the installer's managed path; elixir-ls, Lean, ocamllsp and shuck have
-      # no registry entry today. nixd is deliberately not provisioned: it has
-      # no release asset and is a C++/Meson project, so no pinned install path
-      # exists here. Versions are pinned: elixir-ls v0.31.1, Lean v4.37.1,
-      # ocaml-lsp-server 1.21.0 on OCaml 5.2.1 (1.22+ needs OCaml 5.3/5.4)
-      # with its dune 3.25.0 dependency linked beside ocamllsp (ocaml-lsp runs
-      # `dune ocaml-merlin` for a dune project; run 50619295900 built dune in
-      # the switch but linked only ocamllsp, so ocaml answered -32600),
-      # shuck v0.2.13. The whole OCaml switch is cached and its compiler is
-      # linked too: `dune` takes the compiler from PATH, and apt's 4.14.1
-      # (pulled in by opam, absent on a cache hit) does not match ocamllsp
-      # (run 51105596274). Each release asset goes through the fetch-verified helper
-      # (SHA256 checked before use, cache hit checked too); each install
-      # failure emits a warning naming the server and leaves it unavailable,
-      # never a failed job. The 25-minute bound is sized from the measured 4m10s
-      # cold OCaml build plus downloads and the Elixir Mix.install pre-warm.
-      - name: Download and verify elixir-ls v0.31.1
-        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
-        continue-on-error: true
-        uses: ./.github/actions/fetch-verified
-        with:
-          tool: elixir-ls
-          version: v0.31.1
-          url: https://github.com/elixir-lsp/elixir-ls/releases/download/v0.31.1/elixir-ls-v0.31.1.zip
-          sha256: bac08322ea3698157eb2373bb5b65e38c15df9dd41e1c06f142f874367fa472f
-          path: ${{ runner.temp }}/elixir-ls-v0.31.1.zip
-
-      - name: Download and verify Lean v4.37.1
-        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
-        continue-on-error: true
-        uses: ./.github/actions/fetch-verified
-        with:
-          tool: lean
-          version: v4.37.1
-          url: https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.zip
-          sha256: 989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c
-          path: ${{ runner.temp }}/lean-4.37.1-linux.zip
-
-      - name: Download and verify shuck v0.2.13
-        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
-        continue-on-error: true
-        uses: ./.github/actions/fetch-verified
-        with:
-          tool: shuck
-          version: v0.2.13
-          url: https://github.com/ewhauser/shuck/releases/download/v0.2.13/shuck-cli-x86_64-unknown-linux-gnu.tar.xz
-          sha256: b181785d342bf263ca89e4f79d8edec2983de8d451f310e7823b23f3716f6383
-          path: ${{ runner.temp }}/shuck-v0.2.13.tar.xz
-
+      # managed tool tree (`$PI_LENS_HOME/tools/extra-lsps`, with links in
+      # `$PI_LENS_HOME/bin`; tool_tree caches both paths). The versions, digests
+      # and install steps are in scripts/provision-lsp-servers.sh, which the
+      # local nightly runs too (#6498). An install failure emits a warning naming
+      # the server and leaves it unavailable, never a failed job. The 30-minute
+      # bound covers the recipe's own bounds for these four (25 minutes) and
+      # their link steps (5); the measured cold run is 7 minutes.
       - name: Provision extra LSP servers (elixir-ls, lean, ocamllsp, shuck)
         id: extra_lsps
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
-        timeout-minutes: 25
+        timeout-minutes: 30
+        env:
+          PI_LENS_LSP_DOWNLOADS: ${{ runner.temp }}/lsp-downloads
         run: |
           set -uo pipefail
-          bin="$PI_LENS_HOME/bin"
-          extra="$PI_LENS_HOME/tools/extra-lsps"
-          if ! mkdir -p "$bin" "$extra"; then
-            echo "::warning::could not create extra LSP directories under $PI_LENS_HOME"
-          fi
-          if [ -n "${GITHUB_PATH:-}" ]; then
-            echo "$bin" >> "$GITHUB_PATH" || echo "::warning::could not append $bin to GITHUB_PATH"
-          fi
-          if [ -n "${GITHUB_ENV:-}" ]; then
-            echo "MIX_INSTALL_DIR=$extra/elixir-ls-v0.31.1/mix-installs" >> "$GITHUB_ENV" || echo "::warning::could not append MIX_INSTALL_DIR to GITHUB_ENV"
-          fi
-
-          # One install -> warn -> link path for every extra server (#6247 F1/F2):
-          # provision_server <label> <install-timeout> <marker> <payload-dir> <link-names...> --- <install-cmd...> --- <publish-cmd...>
-          provision_server() {
-            local label="$1" budget="$2" marker="$3" payload="$4"
-            shift 4
-            local links=() install=() publish=() name rc=0
-            while [ "$#" -gt 0 ] && [ "$1" != "---" ]; do
-              links+=("$1")
-              shift
-            done
-            if [ "$#" -gt 0 ]; then shift; fi
-            while [ "$#" -gt 0 ] && [ "$1" != "---" ]; do
-              install+=("$1")
-              shift
-            done
-            if [ "$#" -gt 0 ]; then shift; fi
-            publish=("$@")
-            if [ ! -x "$marker" ]; then
-              timeout --kill-after=30s "$budget" "${install[@]}" || rc=$?
-              if [ "$rc" -ne 0 ]; then
-                echo "::warning::${label} install failed (exit $rc)"
-                rm -rf "${payload:?}" || true
-                for name in "${links[@]}"; do rm -f "$bin/$name"; done
-                return 0
-              fi
-            fi
-            if [ ! -x "$marker" ]; then
-              echo "::warning::${label} binary missing after unpack"
-              for name in "${links[@]}"; do rm -f "$bin/$name"; done
-              return 0
-            fi
-            rc=0
-            timeout --kill-after=15s 30s "${publish[@]}" || rc=$?
-            if [ "$rc" -ne 0 ]; then
-              echo "::warning::${label} link or version check failed (exit $rc); leaving it unavailable"
-              for name in "${links[@]}"; do rm -f "$bin/$name"; done
-            fi
-            return 0
-          }
-
-          read -r -d '' ELIXIR_INSTALL <<'ELIXIR_INSTALL_EOF' || true
-          unzip -q -o "$1" -d "$2"
-          chmod +x "$2/language_server.sh" "$2/launch.sh"
-          echo "" | MIX_INSTALL_DIR="$3" elixir "$2/quiet_install.exs"
-          ELIXIR_INSTALL_EOF
-          read -r -d '' ELIXIR_PUBLISH <<'ELIXIR_PUBLISH_EOF' || true
-          set -o pipefail
-          rm -f "$2/elixir-ls"
-          v="$(cat "$1/VERSION")"
-          r="$(elixir --version | tail -1)"
-          ln -sf "$1/language_server.sh" "$2/elixir-ls"
-          echo "elixir-ls version $v (elixir $r)"
-          ELIXIR_PUBLISH_EOF
-          read -r -d '' LEAN_PUBLISH <<'LEAN_PUBLISH_EOF' || true
-          rm -f "$2/lake" "$2/lean"
-          "$1/bin/lake" --version
-          ln -sf "$1/bin/lake" "$2/lake"
-          ln -sf "$1/bin/lean" "$2/lean"
-          LEAN_PUBLISH_EOF
-          read -r -d '' OCAML_PUBLISH <<'OCAML_PUBLISH_EOF' || true
-          sw="$1/_opam/bin"
-          links="ocamllsp dune ocamlc ocamlopt ocamldep"
-          for name in $links; do rm -f "${2:?}/${name:?}"; done
-          "$sw/ocamllsp" --version
-          "$sw/dune" --version
-          for name in $links; do ln -sf "$sw/$name" "$2/$name"; done
-          # ocamllsp reads only what its own switch's compiler built, so ask
-          # dune which compiler it takes from this PATH.
-          probe="$(mktemp -d)"
-          echo '(lang dune 3.0)' > "$probe/dune-project"
-          echo '(rule (with-stdout-to v (echo %{ocaml_version})))' > "$probe/dune"
-          found="$(PATH="$2:$PATH" dune build --root "$probe" ./v && cat "$probe/_build/default/v")" || found=""
-          rm -rf "${probe:?}"
-          built="$("$sw/ocamlc" -version)"
-          if [ "$found" != "$built" ]; then
-            echo "::warning::ocamllsp was built for OCaml $built but dune finds OCaml ${found:-none}"
-            exit 1
-          fi
-          OCAML_PUBLISH_EOF
-          read -r -d '' SHUCK_INSTALL <<'SHUCK_INSTALL_EOF' || true
-          mkdir -p "$1"
-          tar -xJf "$2" -C "$1" --strip-components=1
-          SHUCK_INSTALL_EOF
-          read -r -d '' SHUCK_PUBLISH <<'SHUCK_PUBLISH_EOF' || true
-          rm -f "$2/shuck"
-          "$1/shuck" --version
-          ln -sf "$1/shuck" "$2/shuck"
-          SHUCK_PUBLISH_EOF
-
-          provision_server "elixir-ls v0.31.1" 4m \
-            "$extra/elixir-ls-v0.31.1/language_server.sh" \
-            "$extra/elixir-ls-v0.31.1" elixir-ls --- \
-            bash -e -c "$ELIXIR_INSTALL" _ \
-              "$RUNNER_TEMP/elixir-ls-v0.31.1.zip" "$extra/elixir-ls-v0.31.1" "$extra/elixir-ls-v0.31.1/mix-installs" --- \
-            bash -e -c "$ELIXIR_PUBLISH" _ \
-              "$extra/elixir-ls-v0.31.1" "$bin"
-
-          provision_server "Lean v4.37.1" 1m \
-            "$extra/lean-4.37.1-linux/bin/lake" \
-            "$extra/lean-4.37.1-linux" lake lean --- \
-            unzip -q -o "$RUNNER_TEMP/lean-4.37.1-linux.zip" -d "$extra" --- \
-            bash -e -c "$LEAN_PUBLISH" _ \
-              "$extra/lean-4.37.1-linux" "$bin"
-
-          export OPAMROOT="$RUNNER_TEMP/opam-root"
-          # A local switch keeps the compiler, ocamllsp and dune in one cached
-          # directory at a fixed path. Its dune is the install marker, so a
-          # cached tree without the switch reinstalls.
-          provision_server "ocaml-lsp-server 1.21.0" 14m \
-            "$extra/ocaml-5.2.1/_opam/bin/dune" \
-            "$extra/ocaml-5.2.1" ocamllsp dune ocamlc ocamlopt ocamldep --- \
-            bash -e -s -- "$extra/ocaml-5.2.1" --- \
-            bash -e -c "$OCAML_PUBLISH" _ \
-              "$extra/ocaml-5.2.1" "$bin" <<'OPAM_INSTALL'
-          set -uo pipefail
-          sudo apt-get update
-          sudo apt-get install --yes opam m4 make gcc
-          opam init --bare --disable-sandboxing -y
-          opam repository set-url default https://opam.ocaml.org
-          mkdir -p "$1"
-          opam switch create "$1" ocaml-base-compiler.5.2.1 -y
-          opam install --switch="$1" -y ocaml-lsp-server.1.21.0 dune.3.25.0
-          # The unpacked sources are 540 MB the cache never needs.
-          rm -rf "${1:?}/_opam/.opam-switch/sources"
-          OPAM_INSTALL
-
-          provision_server "shuck v0.2.13" 1m \
-            "$extra/shuck-v0.2.13/shuck" \
-            "$extra/shuck-v0.2.13" shuck --- \
-            bash -e -c "$SHUCK_INSTALL" _ \
-              "$extra/shuck-v0.2.13" "$RUNNER_TEMP/shuck-v0.2.13.tar.xz" --- \
-            bash -e -c "$SHUCK_PUBLISH" _ \
-              "$extra/shuck-v0.2.13" "$bin"
-          ls -l "$bin" || true
-
-      # #6247 S7: ocaml-lsp 1.21 runs `dune ocaml-merlin` for a dune project
-      # (the ocaml fixtures carry dune-project) and answers -32600 to every
-      # request when dune is missing. Run 50619295900 built dune 3.25.0 in the
-      # opam switch but linked only ocamllsp, so the ocaml row read four
-      # inconclusive shape cells. This check follows the provisioning policy
-      # above: when ocamllsp is installed without dune on PATH it emits one
-      # warning naming the server and withdraws the managed links so the ocaml
-      # row reads unavailable while every other language keeps running; when
-      # ocamllsp is absent it prints an explicit skip line. It never fails the
-      # job.
-      - name: Verify ocaml-lsp dune on PATH
-        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          if [ ! -x "$PI_LENS_HOME/bin/ocamllsp" ]; then
-            echo "ocamllsp not installed; dune precondition skipped"
-          elif ! command -v dune >/dev/null 2>&1; then
-            echo "::warning::ocaml-lsp-server is installed without dune on PATH; withdrawing ocamllsp"
-            rm -f "$PI_LENS_HOME/bin/ocamllsp" "$PI_LENS_HOME/bin/dune"
+          echo "$PI_LENS_HOME/bin" >> "$GITHUB_PATH"
+          if scripts/provision-lsp-servers.sh elixir lean ocaml shuck; then
+            echo "complete=true" >>"$GITHUB_OUTPUT"
           else
-            dune --version
+            echo "::warning::an extra LSP server is unavailable tonight"
           fi
+          ls -l "$PI_LENS_HOME/bin" || true
 
       # `id:` + a captured log (#2723): this is one of the six steps whose
       # outcome can actually turn the job red (no continue-on-error), so the
@@ -1049,8 +835,8 @@ jobs:
       #
       # jdtls has no managed installer (#3400), so the handshake and gate layers
       # skip it every night and the cascade layer could not cover it.
-      # Provision the pinned milestone here, verified against the digest Eclipse
-      # publishes beside it, and hand its path to the cascade step ALONE (a
+      # Provision the milestone the shared recipe pins here, in a tree of its own,
+      # and hand its path to the cascade step ALONE (a
       # step `env`, never `GITHUB_ENV` or `GITHUB_PATH`): the later capability,
       # clean-signal and idle-eviction measurements keep measuring the same
       # server population they did before this step existed. The launcher is a
@@ -1081,34 +867,33 @@ jobs:
         continue-on-error: true
         env:
           JAVA_HOME: ${{ steps.java25.outputs.path }}
+          PI_LENS_LSP_DOWNLOADS: ${{ runner.temp }}/lsp-downloads
         run: |
           set -euo pipefail
-          version="1.63.0"
-          archive="jdt-language-server-1.63.0-202610191322.tar.gz"
-          digest="b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4"
-          dest="$RUNNER_TEMP/pi-lens-jdtls"
-          mkdir -p "$dest"
-          curl --fail --location --proto '=https' --proto-redir '=https' --silent --show-error \
-            "https://download.eclipse.org/jdtls/milestones/$version/$archive" \
-            --output "$dest/$archive"
-          # Print what the check saw: this step is best-effort, and a mismatch
-          # must not read the same as "no network tonight" (#5021 verify F9).
-          if ! printf '%s  %s\n' "$digest" "$dest/$archive" | sha256sum --check; then
-            echo "::error::jdtls archive failed its pinned digest: expected $digest, got $(sha256sum "$dest/$archive" | cut -d' ' -f1)"
-            exit 1
-          fi
-          tar -xzf "$dest/$archive" -C "$dest"
-          chmod +x "$dest/bin/jdtls"
-          echo "path=$dest/bin/jdtls" >> "$GITHUB_OUTPUT"
+          tree="$RUNNER_TEMP/pi-lens-jdtls"
+          PI_LENS_HOME="$tree" JDTLS_JAVA_HOME="$JAVA_HOME" \
+            scripts/provision-lsp-servers.sh java
+          dest="$tree/tools/extra-lsps/jdtls-1.63.0"
+          echo "path=$tree/bin/jdtls" >> "$GITHUB_OUTPUT"
           # Launcher probe (informational): a row for a server that never
           # answers can only say "spawn-failure"; this prints the launcher's own
           # exit status, stderr and Equinox configuration log beside it, run as
           # the lane launches it (from the fixture, no arguments).
           set +e
-          (cd tests/fixtures/lsp-cascade/java && timeout 30 "$dest/bin/jdtls" </dev/null >"$RUNNER_TEMP/pi-lens-jdtls-probe.out" 2>&1; echo "jdtls launcher probe: exit $?")
+          (cd tests/fixtures/lsp-cascade/java && timeout 30 "$tree/bin/jdtls" </dev/null >"$RUNNER_TEMP/pi-lens-jdtls-probe.out" 2>&1; echo "jdtls launcher probe: exit $?")
           head -c 2000 "$RUNNER_TEMP/pi-lens-jdtls-probe.out"
           cat "$dest"/configuration/*.log 2>/dev/null | head -c 3000
           command -v python3 java || true
+
+      # Saved only when every server of the first two recipe steps installed: the
+      # key is first-wins, and a cache that lacks a file would never gain it.
+      # After a tool-tree hit the recipe downloads nothing, so nothing is saved.
+      - name: Save the recipe's downloads
+        if: ${{ !cancelled() && steps.lsp_downloads.outputs.cache-hit != 'true' && steps.tool_tree.outputs.cache-hit != 'true' && steps.docker_lsp.outcome == 'success' && steps.extra_lsps.outputs.complete == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lsp-downloads
+          key: ${{ steps.lsp_downloads.outputs.cache-primary-key }}
 
       # Cascade layer (#1712): the handshake proves initialize and the clean gate
       # proves a finding on the file itself; neither proves the path an agent's

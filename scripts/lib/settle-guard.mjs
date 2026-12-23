@@ -28,6 +28,13 @@ export function* tracked(items, label = (item) => item?.lang ?? item?.id) {
 }
 
 /**
+ * What {@link tracked} is working on now. The local nightly's recorder imports
+ * it by a computed path (`scripts/local-nightly/server-text.mjs`).
+ * @public
+ */
+export const runningItem = () => running;
+
+/**
  * Keep the process alive until `promise` settles; the promise is returned
  * unchanged, so the caller keeps its own `catch` and exit code.
  */

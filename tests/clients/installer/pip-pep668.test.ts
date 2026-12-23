@@ -320,10 +320,10 @@ fi
 			FAKE_USER_BASE: path.join(root, "user-base"),
 		});
 		expect(result.result.installed).toBe(true);
-		expect(result.result.path).toContain(path.join("pip-tools", "bin"));
-		expect(fs.existsSync(path.join(root, "pip-tools", "bin", "pip"))).toBe(
-			true,
-		);
+		expect(result.result.path).toContain(path.join("pip-envs", "ruff", "bin"));
+		expect(
+			fs.existsSync(path.join(root, "pip-envs", "ruff", "bin", "pip")),
+		).toBe(true);
 		const success = result.result.summary.find(
 			(entry: { kind: string }) =>
 				entry.kind === "pip-install-strategy-succeeded",

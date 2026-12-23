@@ -48,6 +48,8 @@
 		"scripts/lib/win32-gate-population.mjs",
 		// The Windows CI job invokes this parser directly from its summary step.
 		"scripts/lib/windows-vitest-failure-count.mjs",
+		// #6498: run.sh runs this file by path inside the container.
+		"scripts/local-nightly/plan.mjs",
 		// #6205: compile-time plants that `tsc` (the lint-and-typecheck gate)
 		// checks and nothing runs or imports; each `@ts-expect-error` is the test.
 		"tests/clients/dispatch/verdict-brand.typecheck.ts",

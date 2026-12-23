@@ -2669,6 +2669,16 @@ export async function checkProbeCache(
 	const entry = cache[toolId];
 	if (!entry) return undefined;
 
+	// #6504: in the shared venv another install changes a tool's dependencies
+	// without touching its launcher, so mtime and size are no evidence it starts.
+	// A miss sends it back through the spawn-verified discovery.
+	// A non-string path (a hand-edited cache) falls through to the eviction below.
+	if (
+		typeof entry.path === "string" &&
+		entry.path.startsWith(sharedPipVenvDir() + path.sep)
+	)
+		return undefined;
+
 	// A transient-tainted entry (#1569) is not trusted past the shorter
 	// transient cooldown, even inside the 24h TTL — the selection it recorded
 	// may be a degraded fallback that a since-recovered preferred tier should
@@ -3288,6 +3298,7 @@ export async function getAllToolStatuses(
 		// 3. Check pip user install
 		if (tool.installStrategy === "pip") {
 			const pipPath = await findPipUserToolPath(
+				tool.id,
 				tool.binaryName || tool.id,
 				undefined,
 				tool.checkArgs,
@@ -3654,6 +3665,7 @@ async function getToolPathResolved(
 	if (storeOnly) {
 		return tool.installStrategy === "pip"
 			? findPipUserToolPath(
+					tool.id,
 					tool.binaryName || tool.id,
 					onTransient,
 					tool.checkArgs,
@@ -3744,6 +3756,7 @@ async function getToolPathResolved(
 	// For pip tools, also probe user-level script locations
 	if (tool.installStrategy === "pip") {
 		const pipPath = await findPipUserToolPath(
+			tool.id,
 			tool.binaryName || tool.id,
 			onTransient,
 			tool.checkArgs,
@@ -3946,7 +3959,22 @@ async function getNpmGlobalBinCandidates(
 	return dirs;
 }
 
+/**
+ * The venv the pip ladder's venv rung installs `toolId` into: one per tool.
+ * pip resolves one version of a shared dependency per environment, so tools
+ * sharing one break each other (#6504: jedi needs `pygls>=2`, cmake `<2`).
+ */
+function pipToolEnvDir(toolId: string): string {
+	return path.join(getGlobalPiLensDir(), "pip-envs", toolId);
+}
+
+/** The venv every pip tool shared before #6504. Read, never written. */
+function sharedPipVenvDir(): string {
+	return path.join(getGlobalPiLensDir(), "pip-tools");
+}
+
 async function findPipUserToolPath(
+	toolId: string,
 	binaryName: string,
 	onTransient?: () => void,
 	verificationArgs: string[] = ["--version"],
@@ -3956,7 +3984,8 @@ async function findPipUserToolPath(
 ): Promise<string | undefined> {
 	const isWindows = installerPlatform() === "win32";
 	const userBaseCandidates = [
-		path.join(getGlobalPiLensDir(), "pip-tools"),
+		pipToolEnvDir(toolId),
+		sharedPipVenvDir(),
 		path.join(getGlobalPiLensDir(), "pip-user"),
 		...(piLensPrefixesOnly ? [] : await getPythonUserBaseCandidates()),
 	];
@@ -5270,6 +5299,21 @@ async function refreshPackageManagerManagedTool(
 			reason: `${tool.installStrategy} upgrade failed`,
 		};
 	}
+	if (tool.installStrategy === "pip") {
+		// #6504: the upgrade can move the tool out of the shared venv, so the
+		// probe below reads the launcher the install returned. The pip `--user`
+		// rung can return a bare name, which PATH resolves.
+		const launcher = isFullyQualified(installed)
+			? installed
+			: findCommandOnPath(
+					tool.binaryName ?? tool.id,
+					installerPlatform() === "win32",
+				);
+		if (launcher) {
+			resolvedPathCache.delete(tool.id);
+			await updateProbeCache(tool.id, launcher);
+		}
+	}
 	const current = await probeManagedToolVersion(tool);
 	if (previous !== undefined && current === undefined) {
 		// The tool answered `--version` before the upgrade and does not now: the
@@ -6565,7 +6609,7 @@ async function installPipTool(
 		const availablePythonCandidates = pythonCandidates.filter(
 			(_, index) => pythonAvailability[index],
 		);
-		const venvRoot = path.join(getGlobalPiLensDir(), "pip-tools");
+		const venvRoot = pipToolEnvDir(toolId);
 		// The venv rung's own failures, bounded (#5827): on a host whose
 		// python3 has no ensurepip (Debian/Ubuntu without python3-venv) the rung
 		// used to skip a pip-less venv silently and the aggregate failure
@@ -6589,15 +6633,15 @@ async function installPipTool(
 		// pip (a clean non-zero exit, or no pip script at all): the venv is
 		// removed and the reason leads with the python3-venv hint, ahead of the
 		// 200-char bound. `incomplete`: the check never answered (timeout,
-		// spawn error, signal): no evidence about ensurepip, so the venv, shared
-		// by every pip tool, stays and no hint is given.
+		// spawn error, signal): no evidence about ensurepip, so the venv stays
+		// and no hint is given.
 		const venvUnavailable = async (
 			verdict: "broken" | "incomplete",
 			description: string,
 			detail: string,
 		): Promise<void> => {
-			// No path in the reason: the venv root is the documented constant
-			// `<PI_LENS_HOME>/pip-tools`, and the ledger truncates reasons at
+			// No path in the reason: the venv root is the documented
+			// `<PI_LENS_HOME>/pip-envs/<toolId>`, and the ledger truncates reasons at
 			// 200 chars — a path would push the candidate errors out of the
 			// managed-tool-install row.
 			const text = `${description}${detail ? ` (${detail})` : ""}`;

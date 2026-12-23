@@ -120,6 +120,8 @@ const CELLS: Record<string, Cell> = {
 	"lib/windows-vitest-failure-count.mjs": {},
 	// Default argv is an unknown flag: the usage line and exit 2, no write.
 	"lint-prose-files.mjs": {},
+	// Unknown flag: the usage line and exit 64, no container.
+	"local-nightly.mjs": {},
 	"lsp-refresh-landing.mjs": {},
 	// Unknown flag: the usage line and exit 2, no report written.
 	"merge-lcov.mjs": {},
