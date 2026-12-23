@@ -398,11 +398,25 @@ jobs:
       - name: Build dist
         run: npm run build:dist
 
+      # #6501 F2: the recipe's verified downloads are cached between nights, so
+      # one GitHub or vendor outage does not take a server (and, for this first
+      # step, every later layer) with it. The key is the recipe's hash, so a pin
+      # change downloads again; the recipe checks each cached file's digest.
+      - name: Restore the recipe's downloads
+        id: lsp_downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lsp-downloads
+          key: lsp-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/provision-lsp-servers.sh') }}
+
       # #3939: the official Docker server has no installer-registry entry. The
       # shared recipe pins it; its own tree under RUNNER_TEMP keeps it out of the
       # cached one, and only that directory is added to PATH so the real LSP
       # client can measure it in the fixture/capability/idle lanes.
       - name: Install the Docker language server and put it on PATH
+        id: docker_lsp
+        env:
+          PI_LENS_LSP_DOWNLOADS: ${{ runner.temp }}/lsp-downloads
         run: |
           set -euo pipefail
           tree="$RUNNER_TEMP/pi-lens-docker-language-server"
@@ -438,8 +452,11 @@ jobs:
         run: |
           set -uo pipefail
           echo "$PI_LENS_HOME/bin" >> "$GITHUB_PATH"
-          scripts/provision-lsp-servers.sh elixir lean ocaml shuck ||
+          if scripts/provision-lsp-servers.sh elixir lean ocaml shuck; then
+            echo "complete=true" >>"$GITHUB_OUTPUT"
+          else
             echo "::warning::an extra LSP server is unavailable tonight"
+          fi
           ls -l "$PI_LENS_HOME/bin" || true
 
       # `id:` + a captured log (#2723): this is one of the six steps whose
@@ -849,6 +866,7 @@ jobs:
         continue-on-error: true
         env:
           JAVA_HOME: ${{ steps.java25.outputs.path }}
+          PI_LENS_LSP_DOWNLOADS: ${{ runner.temp }}/lsp-downloads
         run: |
           set -euo pipefail
           tree="$RUNNER_TEMP/pi-lens-jdtls"
@@ -865,6 +883,16 @@ jobs:
           head -c 2000 "$RUNNER_TEMP/pi-lens-jdtls-probe.out"
           cat "$dest"/configuration/*.log 2>/dev/null | head -c 3000
           command -v python3 java || true
+
+      # Saved only when every server of the first two recipe steps installed: the
+      # key is first-wins, and a cache that lacks a file would never gain it.
+      # After a tool-tree hit the recipe downloads nothing, so nothing is saved.
+      - name: Save the recipe's downloads
+        if: ${{ !cancelled() && steps.lsp_downloads.outputs.cache-hit != 'true' && steps.tool_tree.outputs.cache-hit != 'true' && steps.docker_lsp.outcome == 'success' && steps.extra_lsps.outputs.complete == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lsp-downloads
+          key: ${{ steps.lsp_downloads.outputs.cache-primary-key }}
 
       # Cascade layer (#1712): the handshake proves initialize and the clean gate
       # proves a finding on the file itself; neither proves the path an agent's

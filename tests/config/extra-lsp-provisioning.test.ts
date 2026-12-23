@@ -14,6 +14,9 @@ const RECIPE = "scripts/provision-lsp-servers.sh";
 
 interface Step {
 	id?: string;
+	if?: string;
+	uses?: string;
+	with?: Record<string, string>;
 	run?: string;
 	env?: Record<string, string>;
 	"timeout-minutes"?: number;
@@ -32,7 +35,7 @@ const calls = job.steps.flatMap((step) =>
 		.filter((line) => line.includes(RECIPE))
 		.map((line) => ({
 			step,
-			ids: line.split(RECIPE)[1].replace("||", "").trim().split(" "),
+			ids: line.split(RECIPE)[1].replace("; then", "").trim().split(" "),
 		})),
 );
 
@@ -75,12 +78,36 @@ describe("tool-smoke installs its extra LSP servers with the shared recipe", () 
 	it("lets the job go on without a server that did not install", () => {
 		// Recurrence: #6247 F1, one failed download skipped every later layer.
 		expect(extra.run).toMatch(
-			/ elixir lean ocaml shuck \|\|\n +echo "::warning::/,
+			/ elixir lean ocaml shuck; then\n.+\n *else\n *echo "::warning::/,
 		);
 		expect(extra.run).not.toMatch(/set -\w*e/);
 	});
 
-	it("keeps the archives out of the cached tool tree", () => {
-		expect(extra.env?.PI_LENS_LSP_DOWNLOADS).toContain("runner.temp");
+	// Recurrence: #6501 review F2. The downloads lost their cache in the move, so
+	// one outage failed the first step and skipped every later layer.
+	it("caches what the recipe downloads, outside the cached tool tree", () => {
+		const restore = job.steps.findIndex((step) => step.id === "lsp_downloads");
+		const save = job.steps.findIndex((step) =>
+			step.uses?.startsWith("actions/cache/save@"),
+		);
+		const cache = job.steps[restore].with as Record<string, string>;
+		expect(job.steps[restore].uses).toMatch(/^actions\/cache\/restore@/);
+		expect(cache.path).toContain("runner.temp");
+		expect(cache.key).toContain(`hashFiles('${RECIPE}')`);
+		expect(job.steps[save].with?.path).toBe(cache.path);
+		for (const call of calls) {
+			expect(call.step.env?.PI_LENS_LSP_DOWNLOADS).toBe(cache.path);
+			const at = job.steps.indexOf(call.step);
+			expect(at).toBeGreaterThan(restore);
+			expect(at).toBeLessThan(save);
+		}
+		// A partial download set must not take the first-wins key.
+		expect(job.steps[save].if).toContain(
+			"steps.docker_lsp.outcome == 'success'",
+		);
+		expect(job.steps[save].if).toContain(
+			"steps.extra_lsps.outputs.complete == 'true'",
+		);
+		expect(extra.run).toContain('echo "complete=true" >>"$GITHUB_OUTPUT"');
 	});
 });

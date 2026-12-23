@@ -63,8 +63,8 @@ esac`,
 			{
 				encoding: "utf8",
 				env: {
-					...process.env,
 					PATH: [stubs, process.env.PATH].join(delimiter),
+					HOME: root,
 				},
 			},
 		);
