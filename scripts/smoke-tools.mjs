@@ -5921,7 +5921,6 @@ export async function runLspBudgets({
 			const ms = Date.now() - editWire.startedAt;
 			const sent = params?.textDocument;
 			if (
-				record?.type === "send-notification" &&
 				(method === "textDocument/didOpen" ||
 					method === "textDocument/didChange") &&
 				judgedUris.includes(sent?.uri)

@@ -3035,10 +3035,16 @@ describe("a judged edit's attempts on its timing line (#6475)", () => {
 						"textDocument/publishDiagnostics",
 						{ uri: at, version, diagnostics: [] },
 					);
-				wire("opengrep", "send-notification", "textDocument/didChange", {
-					textDocument: { uri, version: 99 },
-					contentChanges: [{ text: "x" }],
-				});
+				const send = (serverId: string, at: string, version: number) =>
+					wire(serverId, "send-notification", "textDocument/didChange", {
+						textDocument: { uri: at, version },
+						contentChanges: [{ text: "x" }],
+					});
+				// Ahead of the stub's own send: a helper's, another file's, then the
+				// primary's first.
+				send("opengrep", uri, 99);
+				send("stub", "file:///sibling", 7);
+				send("stub", uri, 50);
 				publish("opengrep", uri, 99);
 				publish("stub", "file:///sibling", 7);
 				for (let i = 0; i < publishes; i++) publish("stub", uri, 40 + i);
@@ -3066,8 +3072,8 @@ describe("a judged edit's attempts on its timing line (#6475)", () => {
 				),
 			).toBe(warmClean[key]);
 		const [first, second] = warmClean.attempts;
-		// The stub's primary is sent version `touchIndex + 1`.
-		expect([first.sent.version, second.sent.version]).toEqual([3, 4]);
+		// The first send of each attempt, not the stub's later resend.
+		expect([first.sent.version, second.sent.version]).toEqual([50, 50]);
 		expect(first.sent.ms).toBeGreaterThanOrEqual(0);
 		expect(first.published).toEqual([{ ms: expect.any(Number), version: 40 }]);
 	});
