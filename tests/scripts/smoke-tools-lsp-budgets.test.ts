@@ -4153,10 +4153,11 @@ describe("the per-server ceiling times measurement only (#6475)", () => {
 
 	// Recurrence (#6475): the reset could be deleted with every test green.
 	it("does not charge a warm-up's wall time to the cells", async () => {
-		const { text } = await slowWarmUp(29_000, 30_000);
+		const { text } = await slowWarmUp(29_500, 30_000);
 		expect(text).toContain("warm-clean: clean-in-budget");
 		expect(text).toMatch(/edit: .* warm-up=29\d{3}ms/);
 		expect(text).not.toContain("[warm-up]");
+		expect(text).not.toContain("server-ceiling");
 	}, 20_000);
 
 	// Recurrence (#6475): an unbounded warm-up was invisible.
