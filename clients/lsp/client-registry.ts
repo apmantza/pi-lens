@@ -14,6 +14,7 @@ import { getTurnId } from "../turn-context.js";
  * Map; every write to them happens in this module.
  */
 
+import { logRecycle } from "./opengrep-private-root.js";
 import path from "node:path";
 import { emitBounded } from "../bounded-telemetry.js";
 import {
@@ -1158,7 +1159,13 @@ export class ClientRegistry {
 		};
 		const existing = this.clients.get(key);
 		if (existing) {
-			if (existing.isAlive()) return reuse(existing);
+			if (existing.isAlive() && existing.recycleDue?.() === true) {
+				// #6506: a planned replacement, never a death: no breaker count.
+				logRecycle(server.id, root);
+				this.hooks.releaseNotifyWrite(key);
+				await existing.shutdown({ reason: "recycle" });
+				this.retireClient(key);
+			} else if (existing.isAlive()) return reuse(existing);
 			// Dead client — was previously alive, now needs respawn
 			const spawnedAt = this.clientSpawnedAt.get(key);
 			// #1127: capture BEFORE calling existing.shutdown() below — both
@@ -1693,6 +1700,7 @@ export class ClientRegistry {
 					},
 					// #5700: the registry's resident budget, read per spawn.
 					openDocumentCap: getLspOpenDocumentCap(),
+					transportWrapper: server.transportWrapper,
 				});
 				this.documentLaunches.set(client, {
 					...(launched.launchVariant

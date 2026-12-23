@@ -1440,6 +1440,13 @@ export type DegradationKind =
 	 */
 	| "lsp-position-content-missing"
 	/**
+	 * `lsp-private-root`: #6506: the private workspace folder of a server that
+	 * keeps text by path could not be made, written, cleaned or trusted, or a
+	 * scan passed its deadline. The affected versions read "not covered" or
+	 * unanswered, never clean. Subject `<serverId>:<what>`, once per session.
+	 */
+	| "lsp-private-root"
+	/**
 	 * `lsp-probe-finding-policy`: #3071: `tools/lsp-diagnostics.ts`'s probe-disposition filter threw while
 	 * applying policy to a batch of findings; the batch is returned unfiltered
 	 * (nothing suppressed) rather than dropped. Subject is the cwd.

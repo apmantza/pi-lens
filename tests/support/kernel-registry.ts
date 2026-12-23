@@ -988,6 +988,16 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["LOMBOK_ENV_KEYS:3b77b4ca"],
 			reason: CONFIG_LOOKUP,
 		},
+		"clients/lsp/opengrep-private-root.ts#marker-list": {
+			sites: ["STARTUP_SCAN_WAIT_MS:eb8a1d45", "createSessionDir:b70c9e82"],
+			reason:
+				"the ignore files copied beside a private copy, and the .git probe of the private-copy folder (#6506); neither picks a project root",
+		},
+		"clients/lsp/opengrep-private-root.ts#root-climb": {
+			sites: ["bc578df8", "createSessionDir:b70c9e82"],
+			reason:
+				"asks only whether the private-copy folder is inside a git repository (#6506), not where a project starts",
+		},
 		"clients/lsp/server-config-files.ts#marker-list": {
 			sites: [
 				"CONFIG_FILE_SERVERS:2cefe7d2",

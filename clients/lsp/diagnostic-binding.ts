@@ -624,6 +624,8 @@ does not read it — the producer's field already folded it in. */
  *     next one is stored, so the drain could not deliver it either.
  */
 type AuxiliaryWaitOutcome =
+	/** #6506: the server said no publish covers these bytes. */
+	| "not_covered"
 	| "answered"
 	| "silent"
 	| "died"

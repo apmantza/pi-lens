@@ -547,6 +547,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "state",
 		why: "the session-start log",
 	},
+	"clients/lsp/opengrep-private-root.ts": {
+		sites: 11,
+		cls: "state",
+		why: "the private copies of edited files under the pi-lens data dir, removed after each scan, at exit and by the next start",
+	},
 	"clients/lsp/server-launch.ts": {
 		sites: 2,
 		cls: "install",

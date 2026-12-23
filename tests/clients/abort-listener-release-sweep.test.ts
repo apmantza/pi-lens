@@ -305,6 +305,11 @@ const ADMITTED_SITES: Readonly<
 		reason:
 			"the diagnostics emitter's named-constant event (PENDING_RECEIPT_DROPPED), not the abort event; an emitter of ours, not a signal",
 	},
+	"clients/lsp/client.ts#clientWaitForDiagnostics events-abort #4": {
+		release: "none",
+		reason:
+			"#6506: the diagnostics emitter's NOT_COVERED event, not an abort signal; finish() removes it on every settle",
+	},
 	"clients/lsp/client.ts#clientWaitForDiagnostics events-abort #3": {
 		release: "none",
 		reason:

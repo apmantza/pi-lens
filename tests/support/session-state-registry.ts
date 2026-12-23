@@ -2152,6 +2152,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: the resolved JVM location is a fact about this machine",
 		reason: "resolved JVM location; a session boundary cannot move it",
 	},
+	"lsp/opengrep-private-root.ts": {
+		ownerKey:
+			"process-wide: the private folders this OS process still has to remove at exit",
+		reason:
+			"live private-copy folders, added on creation and dropped on removal; a session boundary must not forget a folder that still exists",
+	},
 	"lsp/ruby-drive-dirs.ts": {
 		ownerKey: "project",
 		reason: "Ruby directory names are keyed by project root",
@@ -2769,6 +2775,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// (1 → 2). Registered above and cleared by the same
 	// `resetPendingAuxiliaryCoverage`. #6430 added `claimedPairs`, the weak
 	// settle-claim set (2 → 3), cleared by the same reset.
+	"lsp/opengrep-private-root.ts": 1,
 	"lsp/pending-aux-coverage.ts": 3,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:

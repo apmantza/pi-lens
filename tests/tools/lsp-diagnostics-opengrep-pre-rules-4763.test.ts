@@ -9,6 +9,10 @@
  * findings." while the finding arrived after the wait (0 of 86 aux waits in
  * the field carried findings).
  *
+ * Since #6506 the document reaches opengrep as a private copy, sent only after
+ * the rules load, so the pre-rules empty set cannot answer it. The client hold
+ * itself stays pinned by `opengrep-pre-rules-publish-4763.test.ts`.
+ *
  * These cases drive the REAL `lsp_diagnostics` handler, the real `LSPService`
  * and a real client over stdio. The command of the real `opengrep` registry
  * entry (so the strategy lookup is the production one, keyed by the server id)
@@ -79,6 +83,8 @@ function createWorkspace(name: string, sequence: string): string {
 	shim(opengrepShim, [
 		// Push-only, as measured: opengrep advertises no pull provider.
 		'process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER = "1";',
+		// #6506: opengrep is read through its private-root transport.
+		'process.env.FAKE_LSP_FOLDER_SCAN = "1";',
 		`process.env.FAKE_LSP_PUBLISH_SEQUENCE = ${JSON.stringify(sequence)};`,
 		`process.env.FAKE_LSP_PUBLISH_SEQUENCE_GAP_MS = ${JSON.stringify(String(GAP_MS))};`,
 	]);
@@ -219,11 +225,25 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		]);
 	});
 
-	it("delivers the finding on an edit after the rules loaded (reopen resync)", async () => {
-		// The warm edit path: opengrep ignores didChange, so the client closes and
-		// reopens the document, and the warm server publishes the scan alone
-		// (measured: one publish 0.25 to 0.5 s after the reopen, edit by edit).
-		// No empty publish precedes it, so nothing is held.
+	// Recurrence (#6506): a scan that publishes nothing (an ignored file) read as
+	// clean.
+	it("does not report a scan that published nothing as having found nothing", async () => {
+		const workspace = createWorkspace("skipped", "empty,refreshed");
+		const file = path.join(workspace, "skip.json");
+		fs.writeFileSync(file, '{"a": 1}\n');
+
+		const { text, details } = await diagnose(workspace, file);
+
+		expect(text).toContain("Auxiliary coverage INCOMPLETE");
+		expect(details.unconfirmed).toBe(true);
+		expect(opengrepOutcomes()).toEqual([
+			expect.objectContaining({ outcome: "not_covered", publishedCount: 0 }),
+		]);
+	});
+
+	it("delivers the finding on an edit after the rules loaded (a new private copy)", async () => {
+		// The warm edit path: the edit is scanned as a new private copy, and the
+		// warm server publishes that scan alone, so nothing is held.
 		const workspace = createWorkspace("warm", "empty,refreshed,dirty");
 		const file = path.join(workspace, "edit.json");
 		fs.writeFileSync(file, '{"a": 1}\n');
