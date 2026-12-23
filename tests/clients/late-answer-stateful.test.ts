@@ -172,6 +172,7 @@ function simulatedDriver(profile: Profile) {
 	let sentTo: { peer: Peer; uri: string } | undefined;
 	let findings = 0;
 	let lastKey = "";
+	let late = false;
 	const keyOf = (found: CurrentFinding[]) =>
 		found.map((item) => item.message).join();
 	const publishOnChange = profile === "marksman" || profile === "lua";
@@ -211,7 +212,11 @@ function simulatedDriver(profile: Profile) {
 		if (publishOnChange && keyOf(found) === lastKey) return;
 		held = undefined;
 		if (reply === "now") void answer(peer, uri, found);
-		if (reply === "late") held = () => answer(peer, uri, found);
+		if (reply === "late")
+			held = () => {
+				late = true;
+				return answer(peer, uri, found);
+			};
 	});
 
 	_setServersForFileForTests(() => [
@@ -269,6 +274,7 @@ function simulatedDriver(profile: Profile) {
 						? []
 						: [{ message: `finding-${++findings}`, severity: nextFinding }];
 				standing = [];
+				late = false;
 				sentTo = undefined;
 			}
 			sentThisEdit = false;
@@ -369,6 +375,7 @@ function simulatedDriver(profile: Profile) {
 		},
 		published: () => standing,
 		alive: () => !dead,
+		answeredLate: () => late,
 	};
 
 	return {
@@ -587,4 +594,13 @@ describe("a finding after a silent clean (#6094)", () => {
 		},
 		30_000,
 	);
+});
+
+// #6094 slice 2: an answer the touch took, replaced later, owes no pair.
+it.fails("#6094 slice 2: an empty answer replaced by an error is delivered", async () => {
+	await withDriver("python", async (driver, model) => {
+		await driver.edit("none", "now");
+		await driver.republish("error");
+		await assertDelivered(model, driver);
+	});
 });
