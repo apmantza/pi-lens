@@ -326,6 +326,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the cache_usage_summary and baseline rows go through logLatency and test mode skips the file sink, so a passed-through spy is the only reader; the scope store under test is real",
 		},
+	// 2026-12-23 (#6500): the real pipeline needs one slow runner between the
+	// LSP sync and the cascade, and only the dispatch result can be that runner.
+	"in-process-mock:clients/cascade-answer-before-cascade-6500.test.ts::clients/dispatch/integration":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the runners between the sync and the cascade stand in as one that returns once the importer answer is in; the pipeline, the cascade, the LSP service and the client are real",
+		},
 	// 2026-10-15 (#1712/#4485): the cascade's live twin over a real classic
 	// TypeScript server. Installation is the external tool boundary: the stub
 	// hands the real wrapper and a classic compiler to the real launcher.

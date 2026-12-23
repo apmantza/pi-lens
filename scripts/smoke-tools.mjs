@@ -5726,6 +5726,8 @@ export async function runLspCascade({
 				seq += 1;
 				const cascadeStart = Date.now();
 				const run = await computeCascadeForFile(absPrimary, workspace, {
+					// The bytes the edit sent, as the pipeline passes them (#6500).
+					fileContent: after,
 					turnSeq: seq,
 					writeSeq: seq,
 					projectRoot: workspace,

@@ -224,7 +224,16 @@ describe("cascadeRow (#1712)", () => {
 	// Recurrence: #6500, run 51155252115. gopls publishes the importers before
 	// the cascade starts when the edit's auxiliaries take long; a fast run
 	// passes. A strict declaration would red the fast run.
-	const go = CASCADE_FIXTURES.find((f) => f.lang === "go") as CascadeFixture;
+	// The declaration was dropped with the fix; the row logic is still pinned
+	// against that shape.
+	const go: CascadeFixture = {
+		...(CASCADE_FIXTURES.find((f) => f.lang === "go") as CascadeFixture),
+		expectDefect: {
+			skipReason: "indeterminate",
+			reason: "#6500: importer errors published before the cascade starts",
+			intermittent: true,
+		},
+	};
 	const open = Object.fromEntries(
 		go.neighbours.map((rel) => [rel, "unconfirmed"]),
 	);

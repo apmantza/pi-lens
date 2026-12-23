@@ -19,7 +19,7 @@ neighbour's server follows one publish model, chosen at Init from Models:
 
 Freshness is an epoch, not a clock: `epoch` counts the primary's edits, and
 a cache entry stamped with the current epoch was published after the edit
-the run is about (integration.ts `isPostEditObservation`, `ts > cascadeStart`).
+the run is about (integration.ts `isPostEditObservation`, `ts > editSentAt` for an error, `ts > cascadeStart` for a clean answer).
 
 Actions:
  - Edit: the primary's write and notify. Every neighbour's verdict may flip;
@@ -87,7 +87,7 @@ CONSTANTS
                         \* "deferQuiet" tier-3 neighbours are touched and deferred to the
                         \*              quiet window (pre-#4485)
     PassiveGate,        \* "afterEdit"  a passive snapshot serves only if published after
-                        \*              the cascade started (isPostEditObservation)
+                        \*              the edit was sent (isPostEditObservation)
                         \* "ttl"        any snapshot younger than the TTL serves (pre-#4486)
     FallbackGate,       \* "afterEdit"  the touch-error and degraded fallbacks display only
                         \*              post-edit entries

@@ -58,8 +58,7 @@ export const CASCADE_RENAME_EXTRA_DEADLINES = 2;
  * remove the declaration). A defect that depends on timing declares
  * `intermittent: true`: a concluded run then passes, says so, and keeps the
  * declaration, and an inconclusive run is excused only when each unconfirmed
- * neighbour is in `discarded` (`discardedAfterEdit`). Declared today: go
- * (#6500).
+ * neighbour is in `discarded` (`discardedAfterEdit`).
  */
 export const CASCADE_FIXTURES = [
 	{
@@ -100,14 +99,6 @@ export const CASCADE_FIXTURES = [
 		neighbours: ["app/app.go", "tool/tool.go"],
 		edit: { from: "(x int) int", to: "(x string) string" },
 		expectFindings: "cannot use",
-		// gopls publishes the importers as soon as the edit is sent, and the
-		// cascade counts only what arrives after it starts, later when the
-		// edit's auxiliaries take long.
-		expectDefect: {
-			skipReason: "indeterminate",
-			reason: "#6500: importer errors published before the cascade starts",
-			intermittent: true,
-		},
 	},
 	{
 		lang: "python",
