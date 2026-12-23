@@ -63,6 +63,8 @@ export interface LateAnswerEntry {
 	progressActive?: boolean;
 	/** #6094 r13 (Db3): a newer publish waits in the client's quiet window. */
 	publishPending?: boolean;
+	/** #6506: the scan ended with nothing to say; a later publish clears it. */
+	notCovered?: boolean;
 	answerRecoveryOwed?: boolean;
 	unattributed?: boolean;
 	sentAtMs?: number | undefined;
@@ -124,6 +126,7 @@ export function judgeLateAnswer(args: {
 			? { kind: "demoted" }
 			: { kind: "gone" };
 	}
+	if (entry.notCovered === true) return { kind: "clean" };
 	if (entry.answerRecoveryOwed === true) return { kind: "recover" };
 	// #6206: newer than the mark, and than the answer a kept pair delivered.
 	if (!hasNewerLatePublication(pair, entry.publishedAt))

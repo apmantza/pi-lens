@@ -476,6 +476,28 @@ function rearmEntry(
 }
 
 /**
+ * #6512 V5: a scan that ended with nothing published owes no answer, but its
+ * publish can still be on the way (our event loop was busy past the settle
+ * wait). Kept so that publish is delivered; the empty `toldKeys` keeps it from
+ * ever being told as a missing answer. The receipt is counted already, so no
+ * backlog travels with it.
+ */
+export function markUnpublishedScan(
+	filePath: string,
+	serverId: string,
+	markedAtMs: number,
+	sessionId: string | undefined,
+): void {
+	storeEntry(pairKey(filePath, serverId, sessionId), {
+		filePath,
+		serverId,
+		markedAtMs,
+		...(sessionId && { sessionId }),
+		toldKeys: new Set(),
+	});
+}
+
+/**
  * #6094 producer form for a primary pair: a language server whose clean
  * answer was provisional (progress active under its `workDoneProgress`
  * trait, or that trait server's clean answer a later check publish may

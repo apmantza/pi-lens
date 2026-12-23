@@ -4495,8 +4495,8 @@ function formatGridCensus(fixtures, rows) {
  * #6506: opengrep keeps the text it first read for a path, so a rule whose
  * message quotes `$X` answered later edits from old bytes, and a file it skips
  * read as clean. Drives the real `lsp_diagnostics` handler: an open, two edits
- * and a fix, exact messages each time, then an ignored file, which opengrep has
- * nothing to say about. Returns the
+ * and a fix, exact messages each time, then an ignored file three times, which
+ * opengrep has nothing to say about. Returns the
  * number of failed cells.
  */
 export async function runOpengrepEditWitness({ install, deps } = {}) {
@@ -4570,10 +4570,13 @@ export async function runOpengrepEditWitness({ install, deps } = {}) {
 				got,
 			);
 		}
-		const skipped = await ask(write("vendor/b.js", "eval(argIgnored);\n"));
+		// Asked again unchanged: a repeat takes other paths than the first ask, and
+		// each must stay quiet (#6512 V1).
+		const file = write("vendor/b.js", "eval(argIgnored);\n");
+		const skipped = [await ask(file), await ask(file), await ask(file)];
 		report(
 			"ignored file",
-			!skipped.incomplete && skipped.messages.length === 0,
+			skipped.every((got) => !got.incomplete && got.messages.length === 0),
 			skipped,
 		);
 	} finally {

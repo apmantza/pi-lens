@@ -623,7 +623,7 @@ does not read it — the producer's field already folded it in. */
  *     collect-later mark: the stored publication stays unattributed until the
  *     next one is stored, so the drain could not deliver it either.
  */
-type AuxiliaryWaitOutcome =
+export type AuxiliaryWaitOutcome =
 	/** #6506: the server has nothing to say about these bytes (ignored, or
 	 *  targeted by no rule). Not a gap: {@link auxiliaryCoverageGap}. */
 	| "not_covered"

@@ -474,23 +474,6 @@ describe("opengrep private root ordering (#6506)", () => {
 		expect(h.folderChanges()).toEqual([]);
 	});
 
-	// Recurrence: an outer repository's ignore file swallowed every private
-	// copy (real opengrep 1.30.0), which must not read as "nothing to say".
-	it("answers nothing for an unpublished scan below a git repository", async () => {
-		mkdirSync(path.join(home, ".git"));
-		const h = harness();
-		await h.start();
-		await h.send("textDocument/didOpen", "a.ts", 1, "one");
-		await h.scanStarted(1);
-		vi.useFakeTimers();
-		h.progress("t1", "begin");
-		h.progress("t1", "end");
-		await vi.advanceTimersByTimeAsync(SETTLE_MS);
-		expect(h.answers()).toEqual([]);
-	});
-
-	// Recurrence: #6512 F3, the closed lifetime's late scan answered the
-	// reopened document, whose version restarts.
 	it("drops a closed document's scan", async () => {
 		const h = harness();
 		await h.start();
@@ -562,20 +545,20 @@ describe("opengrep private root ordering (#6506)", () => {
 		expect(readFileSync(uriToPath(h.copyUri("a.ts")), "utf8")).toBe("one");
 	});
 
-	it("never writes outside the private folder, and records it", async () => {
+	// Recurrence: #6512 V4, read as "nothing to say", a root spelling we do not
+	// resolve hid every file on Windows.
+	it("a file outside the root answers nothing, writes nothing, and is recorded", async () => {
 		const h = harness();
 		await h.start();
 		await h.send("textDocument/didOpen", "../escape.ts", 1, "one");
-		await h.until(() => h.answers().length > 0);
-		expect(h.answers()).toEqual([["not-covered", "escape.ts", 1]]);
+		await vi.waitFor(() => expect(privateRootRecords()).toBeDefined());
+		await new Promise((wake) => setTimeout(wake, 100));
+		expect(h.answers()).toEqual([]);
 		expect(h.folderChanges()).toEqual([]);
 		const base = path.join(home, "opengrep-roots");
 		expect(
 			existsSync(path.join(base, readdirSync(base)[0]!, "escape.ts")),
 		).toBe(false);
-		expect(
-			getDegradationSummary().find((d) => d.kind === "lsp-private-root"),
-		).toBeDefined();
 	});
 
 	it("hides save, close and watched files, and gives the server no real path", async () => {
@@ -597,18 +580,23 @@ describe("opengrep private root ordering (#6506)", () => {
 		expect(JSON.stringify(h.sent)).not.toContain(pathToUri(root));
 	});
 
-	it("reaps a dead process's copies without following a symlink", async () => {
+	it("reaps only a dead process's copies, without following a symlink", async () => {
 		const base = path.join(home, "opengrep-roots");
 		const keep = path.join(root, "keep.txt");
 		writeFileSync(keep, "mine");
 		mkdirSync(path.join(base, "999999999-0000000a"), { recursive: true });
 		symlinkSync(root, path.join(base, "999999999-0000000b"));
 		mkdirSync(path.join(base, "unrelated"));
+		// Recurrence: #6512 V3, another live session's copies must stay; the
+		// parent process stands in for it.
+		const live = path.join(base, `${process.ppid}-0000000c`);
+		mkdirSync(live);
 		const h = harness();
 		await h.start();
 		expect(existsSync(path.join(base, "999999999-0000000a"))).toBe(false);
 		expect(existsSync(path.join(base, "999999999-0000000b"))).toBe(false);
 		expect(existsSync(path.join(base, "unrelated"))).toBe(true);
+		expect(existsSync(live)).toBe(true);
 		expect(readFileSync(keep, "utf8")).toBe("mine");
 	});
 

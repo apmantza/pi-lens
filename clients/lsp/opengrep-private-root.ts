@@ -9,11 +9,14 @@
  *
  * The client keeps real paths. A didOpen/didChange gets a publish carrying the
  * document version, or `onNotCovered` when the server has nothing to say about
- * it: it scanned and published nothing (ignored, targeted by no rule), the file
- * is outside the root, or the version was replaced or closed. A failure (a
- * copy, the private folder, a missed deadline, a crash, or an unpublished scan
- * below a git repository, whose ignore files may have caused it) answers
- * nothing, so it reads as a missing answer.
+ * it: it scanned and published nothing (ignored, targeted by no rule), or the
+ * version was replaced or closed. A failure (a copy, a file outside the root,
+ * the private folder, a missed deadline, a crash) answers nothing, so it reads
+ * as a missing answer.
+ *
+ * The scan needs `onlyGitDirty: false` (`servers/auxiliary.ts`). The server's
+ * default is true, and below a git repository that ignores the pi-lens home it
+ * then skips every copy (measured on 1.30.0 and 2.2.0).
  *
  * One folder change is in flight at a time. Edits queue while it runs, the
  * newest text per file wins, and all waiting files share the next folder.
@@ -39,7 +42,6 @@ import type {
 import { getGlobalPiLensDir } from "../file-utils.js";
 import { logLatency } from "../latency-logger.js";
 import {
-	findNearestContaining,
 	normalizeMapKey,
 	pathToUri,
 	realpathOrResolve,
@@ -181,7 +183,6 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 	let session: Promise<string | undefined> | undefined;
 	let sessionDir: string | undefined;
 	let initializeId: unknown;
-	let belowRepository = false;
 	let folders = false;
 	let previousDir: string | undefined;
 	let scan: Scan | undefined;
@@ -236,7 +237,7 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 		clearTimeout(done.settle);
 		for (const copy of done.unanswered) {
 			const entry = done.files.get(copy)!;
-			if (!entry.closed && !belowRepository) notCovered(entry);
+			if (!entry.closed) notCovered(entry);
 		}
 		finished = done;
 		scan = undefined;
@@ -305,7 +306,6 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 					relativeInside(realpathOrResolve(root), realpathOrResolve(file));
 				if (!relative) {
 					recordFailure("outside-root", `${file} is outside ${root}`);
-					notCovered(entry);
 					continue;
 				}
 				const copy = await copyVersion(current.dir, relative, entry.text);
@@ -459,13 +459,6 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 		});
 		const base = await session;
 		sessionDir = base;
-		belowRepository =
-			base !== undefined && findNearestContaining(base, [".git"]) !== undefined;
-		if (belowRepository)
-			recordFailure(
-				"base-in-git-repository",
-				`${base} is inside a git repository; an unpublished scan reads as no answer`,
-			);
 		// Disposed while the folder was being made: nothing else will remove it.
 		if (dead && base) return removeDir(base);
 		const empty = path.join(

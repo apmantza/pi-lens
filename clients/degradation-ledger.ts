@@ -1442,8 +1442,8 @@ export type DegradationKind =
 	/**
 	 * `lsp-private-root`: #6506: the private workspace folder of a server that
 	 * keeps text by path could not be made, written, cleaned or trusted, or a
-	 * scan passed its deadline. The affected versions read "not covered" or
-	 * unanswered, never clean. Subject `<serverId>:<what>`, once per session.
+	 * scan passed its deadline, or a file lies outside the server's root. The
+	 * affected versions read unanswered, never clean. Subject `<serverId>:<what>`, once per session.
 	 */
 	| "lsp-private-root"
 	/**

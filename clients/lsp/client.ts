@@ -749,6 +749,8 @@ export interface LSPClientInfo {
 	 * published. Optional; a double that predates it reads as none pending.
 	 */
 	hasPendingPublication?(filePath: string): boolean;
+	/** #6506: the server scanned the text it holds and published nothing. */
+	isNotCovered?(filePath: string): boolean;
 	/**
 	 * #6094 r13: the progress-begin window wait. Resolves once this path's
 	 * stored answer holds a finding (read at once, then on each stored
@@ -2698,6 +2700,15 @@ function noteNotCovered(
 	recordPublicationReceipt(state, normalizedPath, version);
 	(state.notCoveredVersions ??= new Map()).set(normalizedPath, version);
 	state.diagnosticEmitter.emit(NOT_COVERED, normalizedPath);
+}
+
+/** Did the server say nothing about the version it holds now (#6506)? */
+function isNotCovered(state: LSPClientState, normalizedPath: string): boolean {
+	const version = state.notCoveredVersions?.get(normalizedPath);
+	return (
+		version !== undefined &&
+		version === state.documentVersions.get(normalizedPath)
+	);
 }
 
 /** #6073: emitted on `diagnosticEmitter` when a dynamic registration turns a
@@ -5793,11 +5804,7 @@ export async function clientWaitForDiagnostics(
 			Math.max(0, deadlineAt - Date.now()),
 			{ ...options, abortSignal: callerSignal, pushDeadlineAt: deadlineAt },
 		);
-	const notCovered = (): boolean =>
-		state.notCoveredVersions?.has(normalizedPath) === true &&
-		state.notCoveredVersions.get(normalizedPath) ===
-			state.documentVersions.get(normalizedPath);
-	if (notCovered()) return "not-covered";
+	if (isNotCovered(state, normalizedPath)) return "not-covered";
 	const minVersion = options.minVersion;
 	const pullSettleSource = options.pullSettleSource ?? "pull";
 	// #6114: a pull can land between the caller's send and this wait. Without
@@ -6108,7 +6115,8 @@ export async function clientWaitForDiagnostics(
 		};
 		state.pendingPushWaits.add(shutdownCancel);
 		const onNotCovered = (fp: string): void => {
-			if (fp === normalizedPath && notCovered()) finish("not-covered");
+			if (fp === normalizedPath && isNotCovered(state, fp))
+				finish("not-covered");
 		};
 		state.diagnosticEmitter.on(NOT_COVERED, onNotCovered);
 
@@ -9290,6 +9298,9 @@ export async function createLSPClient(options: {
 			return sentContentFor(state, filePath)?.changedAtMs;
 		},
 
+		isNotCovered(filePath) {
+			return isNotCovered(state, normalizeMapKey(filePath));
+		},
 		hasPendingPublication(filePath) {
 			return hasPendingPublication(state, normalizeMapKey(filePath));
 		},

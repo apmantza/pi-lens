@@ -41,10 +41,10 @@ vi.mock("../../clients/latency-logger.js", async (importActual) => ({
 	logLatency,
 }));
 
-import {
-	pendingAuxiliaryCoverageSize,
-	resetPendingAuxiliaryCoverage,
-} from "../../clients/lsp/pending-aux-coverage.js";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { collectSettledLateAnswers } from "../../clients/late-answer-drain.js";
+import { resetPendingAuxiliaryCoverage } from "../../clients/lsp/pending-aux-coverage.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -73,7 +73,13 @@ const GAP_MS = 250;
  * publish sequence, and whose JSON primary answers clean. `.git` is the root
  * marker `OpengrepServer` keys on.
  */
-function createWorkspace(name: string, sequence: string): string {
+function createWorkspace(
+	name: string,
+	sequence: string,
+	primary = ['process.env.FAKE_LSP_RESPOND_PULL_WITH = "empty";'],
+	/** Delay from the scan's end to its publish. */
+	publishAfterMs = 0,
+): string {
 	const workspace = path.join(root, name);
 	fs.mkdirSync(path.join(workspace, ".git"), { recursive: true });
 	fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
@@ -95,9 +101,10 @@ function createWorkspace(name: string, sequence: string): string {
 		'process.env.FAKE_LSP_FOLDER_SCAN = "1";',
 		`process.env.FAKE_LSP_PUBLISH_SEQUENCE = ${JSON.stringify(sequence)};`,
 		`process.env.FAKE_LSP_PUBLISH_SEQUENCE_GAP_MS = ${JSON.stringify(String(GAP_MS))};`,
+		`process.env.FAKE_LSP_PUBLISH_SEQUENCE_FIRST_MS = ${JSON.stringify(String(publishAfterMs))};`,
 	]);
 	const jsonShim = path.join(workspace, "json-server.mjs");
-	shim(jsonShim, ['process.env.FAKE_LSP_RESPOND_PULL_WITH = "empty";']);
+	shim(jsonShim, primary);
 	fs.writeFileSync(
 		path.join(workspace, "package.json"),
 		'{"name":"synthetic-4763-fixture","private":true}\n',
@@ -118,6 +125,7 @@ function createWorkspace(name: string, sequence: string): string {
 async function diagnose(
 	workspace: string,
 	file: string,
+	waitMs = 3000,
 ): Promise<{ text: string; details: Record<string, unknown> }> {
 	const config = await import("../../clients/lsp/config.js");
 	await config.initLSPConfig(workspace);
@@ -125,7 +133,7 @@ async function diagnose(
 		await import("../../tools/lsp-diagnostics.js");
 	const result = (await createLspDiagnosticsTool().execute(
 		"probe-4763",
-		{ path: file, serverScope: "all", waitMs: 3000 },
+		{ path: file, serverScope: "all", waitMs },
 		undefined,
 		null,
 		{ cwd: workspace },
@@ -138,6 +146,33 @@ async function diagnose(
 		details: result.details ?? {},
 	};
 }
+
+const SESSION = "session-6506";
+
+/** The touch an edit makes. */
+const editTouch = (file: string, text: string) =>
+	getLSPService().touchFile(file, text, {
+		diagnostics: "document",
+		collectDiagnostics: true,
+		clientScope: "with-auxiliary",
+		auxiliaryServerIds: ["opengrep"],
+		maxClientWaitMs: 5_000,
+		maxDiagnosticsWaitMs: 3_000,
+		source: "test-6506",
+		sessionId: SESSION,
+	});
+
+/** The real late-answer reader; what it returns is told to the agent. */
+const settle = (cwd: string) =>
+	collectSettledLateAnswers({
+		cwd,
+		sessionId: SESSION,
+		signal: undefined,
+		isCurrent: () => true,
+		runtime: new RuntimeCoordinator(),
+		cacheManager: new CacheManager(false),
+		lensGuardEnabled: false,
+	});
 
 /** The `lsp_aux_wait_outcome` outcome rows for opengrep, oldest first. */
 function opengrepOutcomes(): Array<{
@@ -153,15 +188,9 @@ function opengrepOutcomes(): Array<{
 
 describe("#4763 opengrep's empty publish before its rules load", () => {
 	const savedInstall = process.env.PI_LENS_DISABLE_LSP_INSTALL;
-	const savedHome = process.env.PI_LENS_HOME;
 
 	beforeAll(() => {
 		process.env.PI_LENS_DISABLE_LSP_INSTALL = "1";
-		// The test default sits inside this checkout, and below a git
-		// repository opengrep's unpublished scan is a missing answer (#6506).
-		process.env.PI_LENS_HOME = setupTestEnvironment("pi-lens-4763-", {
-			rootMarker: false,
-		}).tmpDir;
 		// Host-boundary stub: the command overrides are project config, which
 		// #4248 admits only in a project pi has trusted.
 		setProjectTrustState("trusted");
@@ -169,6 +198,7 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 
 	beforeEach(() => {
 		logLatency.mockClear();
+		resetPendingAuxiliaryCoverage();
 		resetLSPService();
 		getLSPService();
 	});
@@ -180,8 +210,6 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 			},
 		});
 		resetProjectTrust();
-		if (savedHome === undefined) delete process.env.PI_LENS_HOME;
-		else process.env.PI_LENS_HOME = savedHome;
 		if (savedInstall === undefined)
 			delete process.env.PI_LENS_DISABLE_LSP_INSTALL;
 		else process.env.PI_LENS_DISABLE_LSP_INSTALL = savedInstall;
@@ -245,35 +273,88 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 	// about (ignored, or targeted by no rule) read "silent, findings arrive at
 	// turn end" on every edit.
 	it("reads a scan that published nothing as not covered: no gap, no turn-end promise", async () => {
-		const workspace = createWorkspace("skipped", "refreshed");
+		// The primary publishes once per change, as typescript does, so a repeat
+		// ask runs out its wait: 4000 ms is past opengrep's own 3500.
+		const workspace = createWorkspace("skipped", "refreshed", [
+			'process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER = "1";',
+			'process.env.FAKE_LSP_PUBLISH_SEQUENCE = "empty";',
+		]);
 		const file = path.join(workspace, "skip.json");
 		fs.writeFileSync(file, '{"a": 1}\n');
 		resetDegradationLedger();
 
-		const { text, details } = await diagnose(workspace, file);
+		// #6512 V1: from the second ask a separate check read "did not answer".
+		for (const ask of [1, 2]) {
+			const { text, details } = await diagnose(workspace, file, 4000);
 
-		expect(text).not.toContain("Auxiliary coverage INCOMPLETE");
-		expect(details.unconfirmed).not.toBe(true);
-		expect(opengrepOutcomes()).toEqual([
-			expect.objectContaining({ outcome: "not_covered", publishedCount: 0 }),
-		]);
+			expect(text, `ask ${ask}`).not.toContain("Auxiliary coverage INCOMPLETE");
+			expect(details.unconfirmed, `ask ${ask}`).not.toBe(true);
+		}
+		expect(opengrepOutcomes().map((row) => row.outcome)).toEqual(
+			Array(2).fill("not_covered"),
+		);
 
-		resetPendingAuxiliaryCoverage();
-		const touched = await getLSPService().touchFile(file, '{"a": 2}\n', {
-			diagnostics: "document",
-			collectDiagnostics: true,
-			clientScope: "with-auxiliary",
-			auxiliaryServerIds: ["opengrep"],
-			maxClientWaitMs: 5_000,
-			maxDiagnosticsWaitMs: 3_000,
-			source: "test-6506",
-		});
-
-		// No turn-end probe is queued either.
-		expect(pendingAuxiliaryCoverageSize()).toBe(0);
+		// The edit path: complete, and turn end has nothing to tell.
+		const touched = await editTouch(file, '{"a": 2}\n');
 		expect(touched?.unconfirmedServerIds).toBeUndefined();
 		expect(touched?.deferredServerIds).toBeUndefined();
 		expect(touched?.confirmation).toBe("confirmed");
+		const started = Date.now();
+		expect(await settle(workspace)).toBeUndefined();
+		expect(Date.now() - started).toBeLessThan(1_000);
+		expect(
+			getDegradationSummary().find(
+				(entry) => entry.kind === "lsp-scanner-coverage-gap",
+			),
+		).toBeUndefined();
+	}, 20_000);
+
+	// Recurrence (#6512 V5): with our event loop busy past the settle wait, real
+	// opengrep's publish was read after "not covered" and told to nobody.
+	it("tells a publish that lands after the scan read as not covered", async () => {
+		const workspace = createWorkspace(
+			"late",
+			"refreshed,dirty",
+			undefined,
+			900,
+		);
+		const file = path.join(workspace, "late.json");
+		fs.writeFileSync(file, '{"a": 1}\n');
+		const config = await import("../../clients/lsp/config.js");
+		await config.initLSPConfig(workspace);
+
+		const touched = await editTouch(file, '{"a": 1}\n');
+
+		expect(opengrepOutcomes().map((row) => row.outcome)).toEqual([
+			"not_covered",
+		]);
+		expect(touched?.unconfirmedServerIds).toBeUndefined();
+		await vi.waitFor(
+			async () => {
+				const cached = await getLSPService().readCachedDiagnosticsForServers(
+					file,
+					new Set(["opengrep"]),
+				);
+				expect(cached.get("opengrep")?.diags).toHaveLength(1);
+			},
+			{ timeout: 5_000 },
+		);
+		expect(await settle(workspace)).toContain(FINDING);
+	});
+
+	// A dead scanner after "not covered" still owes nothing.
+	it("tells no missing answer when the scanner is gone before turn end", async () => {
+		const workspace = createWorkspace("gone", "refreshed");
+		const file = path.join(workspace, "gone.json");
+		fs.writeFileSync(file, '{"a": 1}\n');
+		const config = await import("../../clients/lsp/config.js");
+		await config.initLSPConfig(workspace);
+		await editTouch(file, '{"a": 1}\n');
+		resetDegradationLedger();
+		await getLSPService().shutdown();
+		resetLSPService();
+
+		expect(await settle(workspace)).toBeUndefined();
 		expect(
 			getDegradationSummary().find(
 				(entry) => entry.kind === "lsp-scanner-coverage-gap",
