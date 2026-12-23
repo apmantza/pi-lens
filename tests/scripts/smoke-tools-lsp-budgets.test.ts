@@ -4111,13 +4111,19 @@ describe("the per-server ceiling times measurement only (#6475)", () => {
 	}, 20_000);
 
 	it("says a sweep cut by the ceiling had started", async () => {
+		// Held past the ceiling, which is what ends the cell; released below.
+		let release = () => {};
+		const held = new Promise((resolve) => {
+			release = () => resolve(undefined);
+		});
 		const { text } = await runStubbedBudgets({
 			fx: { ...MARKS_FX, kit: undefined },
 			touches: [confirmed(DIRTY), confirmed(DIRTY)],
 			serverCeilingMs: 4_000,
-			sweepExecute: () => new Promise(() => {}),
+			sweepExecute: () => held,
 			budgetKnownRed: {},
 		});
+		release();
 		expect(/sweep: .*/.exec(text)?.[0]).toContain("started and did not finish");
 	}, 20_000);
 
