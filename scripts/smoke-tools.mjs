@@ -1675,7 +1675,7 @@ const LSP_FIXTURES = [
 		},
 		kit: {
 			cleanText:
-				"public class Bad {\n    public static void main(String[] args) {\n        System.out.println(1);\n    }\n}\n",
+				"public class Bad {\n    public static void main(String[] args) {\n    }\n}\n",
 		},
 		lspGateMarker: 'int x = "not a number";',
 		dir: "tests/fixtures/tool-smoke/java",
@@ -2316,7 +2316,7 @@ const LSP_FIXTURES = [
 			confirmedClean: RUN,
 		},
 		kit: {
-			cleanText: "const greeting: number = 1;\nconsole.log(greeting);\n",
+			cleanText: "export const greeting: number = 1;\n",
 			createdModule: DENO_CREATED_MODULE,
 		},
 		serverId: "deno",
@@ -5839,18 +5839,32 @@ export async function runLspBudgets({
 	// #6475: one judged cell's edits, summed. The budget reads `primaryMs`; the
 	// rest is printed and stored, and nothing judges it yet.
 	const cellTiming = () => {
-		const sum = { primaryMs: 0, wholeMs: 0, auxMs: 0, unreadable: null };
+		const sum = {
+			primaryMs: 0,
+			wholeMs: 0,
+			auxMs: 0,
+			unreadable: null,
+			attempts: [],
+		};
 		return {
 			sum,
-			add(measured, timing) {
+			// `attempt`: what this one edit's answer and wire said.
+			add(measured, timing, attempt) {
 				sum.wholeMs += timing.wholeMs;
 				sum.auxMs += timing.auxMs ?? 0;
 				sum.unreadable ??= timing.unreadable;
 				if ((timing.readiness?.ms ?? -1) > (sum.readiness?.ms ?? -1))
 					sum.readiness = timing.readiness;
-				sum.primaryMs += measured.scripted
+				const primaryMs = measured.scripted
 					? measured.elapsedMs
 					: (timing.primaryMs ?? 0);
+				sum.primaryMs += primaryMs;
+				sum.attempts.push({
+					primaryMs: timing.unreadable ? null : primaryMs,
+					wholeMs: timing.wholeMs,
+					auxMs: timing.auxMs,
+					...attempt,
+				});
 			},
 		};
 	};
@@ -5863,7 +5877,7 @@ export async function runLspBudgets({
 		let judged = verdict;
 		let timed = "";
 		if (timing) {
-			const { unreadable, wholeMs, auxMs } = timing;
+			const { unreadable, wholeMs, auxMs, attempts } = timing;
 			const primaryMs = unreadable ? null : timing.primaryMs;
 			if (unreadable && !cell.startsWith("auxiliary:"))
 				judged = {
@@ -5875,7 +5889,7 @@ export async function runLspBudgets({
 			if (timing.readiness)
 				timed += ` readiness=${describeReadiness(timing.readiness)}`;
 			console.log(
-				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, primaryMs, wholeMs, auxMs, unreadable })}`,
+				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, primaryMs, wholeMs, auxMs, unreadable, attempts })}`,
 			);
 		}
 		const applied = applyBudgetBaseline(
@@ -5959,7 +5973,30 @@ export async function runLspBudgets({
 		const sentTexts = [];
 		// Who published a finding for the judged file, in the order received.
 		const findingPublishers = [];
+		// #6475: the latest edit's primary wire, in ms from its write: when the
+		// primary was sent the text and what it published, at which versions. A
+		// publication during the settle before the next edit is still this one's.
+		let editWire;
+		const recordEditWire = (client, record) => {
+			if (!editWire || driveEdit.auxiliaryIds?.has(client.serverId)) return;
+			const { method, params } = record?.message ?? {};
+			const ms = Date.now() - editWire.startedAt;
+			const sent = params?.textDocument;
+			if (
+				(method === "textDocument/didOpen" ||
+					method === "textDocument/didChange") &&
+				judgedUris.includes(sent?.uri)
+			)
+				editWire.sent ??= { ms, version: sent.version ?? null };
+			if (
+				method === "textDocument/publishDiagnostics" &&
+				judgedUris.includes(params?.uri) &&
+				editWire.published.length < 4
+			)
+				editWire.published.push({ ms, version: params.version ?? null });
+		};
 		onWireServerInfo = (client, record) => {
+			recordEditWire(client, record);
 			const message = record?.message;
 			const doc = message?.params?.textDocument;
 			const key = JSON.stringify([client.serverId, client.root, message?.id]);
@@ -6053,6 +6090,11 @@ export async function runLspBudgets({
 					(id) => !fx.auxiliaryServerIds?.includes(id),
 				),
 			);
+			const wireAttempt = (touched) => ({
+				confirmed: primaryConfirmed(touched, helperIds),
+				sent: editWire?.sent ?? null,
+				published: editWire?.published ?? [],
+			});
 			// Measurement only: sources distinguish sequential touches even when
 			// another writer appends a late row inside this touch's sink window.
 			let touchNumber = 0;
@@ -6098,6 +6140,7 @@ export async function runLspBudgets({
 			const editing =
 				(file, content, { primaryOnly = false } = {}) =>
 				async (source) => {
+					editWire = { startedAt: Date.now(), sent: null, published: [] };
 					const driven = await driveEdit(file, content, {
 						cwd: workspace,
 						auxiliaryServerIds: fx.auxiliaryServerIds,
@@ -6394,9 +6437,9 @@ export async function runLspBudgets({
 					const judged = await measure(() =>
 						touch(absFile, editing(absFile, text)),
 					);
-					timing.add(judged, lastTiming);
 					wallMs += judged.elapsedMs;
 					const touched = judged.value;
+					timing.add(judged, lastTiming, wireAttempt(touched));
 					const diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
 					const last = { timing, touched, diags };
 					if (settled(touched, diags) || wallMs >= cellCeilingMs) return last;
@@ -6712,7 +6755,7 @@ export async function runLspBudgets({
 					lsp,
 				);
 				const timing = cellTiming();
-				timing.add(auxTouch, lastTiming);
+				timing.add(auxTouch, lastTiming, wireAttempt(auxTouch.value));
 				const verdict = classifyAuxiliaryPublish({
 					found: foundIn(auxDiags, true),
 					// The whole edit: this budget is the auxiliary's own.

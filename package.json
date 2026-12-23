@@ -1,6 +1,6 @@
 {
 	"name": "pi-lens",
-	"version": "4.7.0",
+	"version": "4.8.0",
 	"type": "module",
 	"description": "Real-time code feedback for pi — LSP, linters, formatters, type-checking, structural analysis & booboo",
 	"repository": {
@@ -120,7 +120,7 @@
 		"scripts/lib/host-provided-deps.mjs",
 		"scripts/lib/install-log.mjs",
 		"scripts/lib/is-main-module.mjs",
-    "scripts/lib/peak-rss.cjs",
+		"scripts/lib/peak-rss.cjs",
 		"scripts/lib/latency-log-phases.mjs",
 		"scripts/lib/scratch-home-env.mjs",
 		"scripts/lib/skills-predicate.mjs",
