@@ -564,15 +564,9 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue:
 			"#6175 Expert turn-end loses the seeded finding at the same deadline",
 	},
-	// Run 49412838944 triage (round 5): plain rust-analyzer loses the seeded
-	// finding exactly as the cargo-check row does — its edit answer is
-	// instant/lost at the same #6094 shape, so it joins rust-borrow here.
-	// Run 49424876577 triage (round 6): both rust rows' clean texts never
-	// confirm clean within the 20 s landing ceiling on CI (12 touches over
-	// ~21.2 s), recorded as `setup-failed` by the harness. That is the
-	// #6094 late/progress-answer shape (fix PR #6174), so the warm-clean
-	// cell admits it as a known setup outcome; until #6174 lands the
-	// warm-clean cell cannot judge rust.
+	// Run 51405500877, with the Rust toolchain restored (#6475): both rust
+	// rows land, then the warm clean edit reads unconfirmed (server-progress,
+	// #6094). Edit, sweep and turn-end find the seeded error.
 	"rust-analyzer|warm-clean": {
 		verdict: "unconfirmed",
 		issue:
