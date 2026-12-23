@@ -2186,6 +2186,22 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// @delivery-surface: runtime-turn:late-runner-findings
 			advisoryParts.push(skipNote);
 		}
+		// #6520: an announced retry with no finding to show still ends in words.
+		if (
+			result.timeoutRetry === true &&
+			hasUsableResult(result) &&
+			verdict.kept.length === 0
+		) {
+			const changed =
+				verdict.editedFileFreshness !== "live" || verdict.stale.length > 0;
+			const retryNote = `Deferred runner ${pending.runnerId} retry, ${toRunnerDisplayPath(cwd, pending.filePath)}: ${changed ? "the file changed, so it is not checked" : "checked clean"}`;
+			deliveryHolds.push(
+				cutNoteHold(pending, result, "retry", "skipped", retryNote),
+			);
+			markFilelessPart(retryNote);
+			// @delivery-surface: runtime-turn:late-runner-findings
+			advisoryParts.push(retryNote);
+		}
 		if (verdict.live === 0) continue;
 		const displayPath = toRunnerDisplayPath(cwd, pending.filePath);
 		const runnerKept = verdict.kept;

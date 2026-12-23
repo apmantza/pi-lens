@@ -3366,8 +3366,13 @@ export async function safeSpawnAsync(
 	// #5413: a child that used up its OWN budget is negative evidence about the
 	// tool, so the next edit does not hand it another one. A budget a deadline
 	// cut short, or one gone before the child started, says nothing about it.
-	if (cooldown && result.failure === "timeout" && ownBudget && timeout > 0) {
-		cooldown.onTimeout?.();
+	if (
+		cooldown &&
+		result.failure === "timeout" &&
+		ownBudget &&
+		timeout > 0 &&
+		cooldown.onTimeout?.() !== false
+	) {
 		noteSpawnTimeout({
 			tool: cooldown.tool,
 			command,

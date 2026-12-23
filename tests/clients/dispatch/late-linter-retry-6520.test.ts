@@ -25,6 +25,15 @@ const { CacheManager } = await import("../../../clients/cache-manager.js");
 const { noteCascadeWrite } = await import("../../../clients/cascade-format.js");
 const { getDegradationSummary, resetDegradationLedger } =
 	await import("../../../clients/degradation-ledger.js");
+const { handleSessionStart } =
+	await import("../../../clients/runtime-session.js");
+const { setAmbientAbortSignal } =
+	await import("../../../clients/safe-spawn.js");
+const { withResidentBootstrap } =
+	await import("../../support/bootstrap-access.js");
+const { installLspServiceDouble } =
+	await import("../../support/lsp-service-seam.js");
+const { pinFixtureHome } = await import("../test-utils.js");
 const { flightTail, resetObservedRunnerLatency, runnerFlightKey } =
 	await import("../../../clients/dispatch/collect-later-tier.js");
 const {
@@ -77,9 +86,11 @@ beforeEach(() => {
 	runtime.beginTurn();
 	cacheManager = new CacheManager(false);
 	spawnMock.mockReset();
-	spawnMock.mockImplementation(() => {
+	spawnMock.mockImplementation((_command: unknown, args: unknown) => {
 		const child = makeFakeChild();
-		const plan = children.shift() ?? "hang";
+		// Only the runner's own child follows the plan; a probe answers at once.
+		const lint = Array.isArray(args) && args.includes("lint");
+		const plan = lint ? (children.shift() ?? "hang") : "ok";
 		const exit = (code: number | null, signal: string | null) => {
 			child.emit("exit", code, signal);
 			child.emit("close", code, signal);
@@ -94,6 +105,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	setAmbientAbortSignal(undefined);
 	resetSpawnTimeoutCooldowns();
 	resetObservedRunnerLatency();
 	resetPendingRunnerFindings();
@@ -148,16 +160,21 @@ async function dispatch(
 	file: string,
 	postWrite = true,
 ) {
+	writeIndex += 1;
 	const ctx = createDispatchContext(
 		file,
 		dir,
 		{ getFlag: () => false },
 		new FactStore(),
+		false,
+		undefined,
+		undefined,
+		postWrite ? writeIndex : undefined,
+		undefined,
+		undefined,
+		runtime.captureSessionGeneration(),
+		SESSION,
 	);
-	writeIndex += 1;
-	if (postWrite)
-		Object.defineProperty(ctx, "writeIndex", { value: writeIndex });
-	Object.defineProperty(ctx, "sessionId", { value: SESSION });
 	runtime.bumpFileSeq(file);
 	cacheManager.addModifiedRange(
 		file,
@@ -253,7 +270,7 @@ async function timedOutAndHeld(dir: string, file: string) {
 }
 
 /** A runner that runs a real `safeSpawnAsync` child with a 40 ms budget. */
-function spawning(afterSpawn?: () => Promise<void>) {
+function spawning(afterSpawn?: () => Promise<void>, timeout = 40) {
 	const state = { starts: 0, files: [] as string[] };
 	const registry = new RunnerRegistry();
 	registry.register(
@@ -265,7 +282,7 @@ function spawning(afterSpawn?: () => Promise<void>) {
 				state.starts += 1;
 				state.files.push(path.basename(ctx.filePath));
 				const spawned = await safeSpawnAsync(process.execPath, ["lint"], {
-					timeout: 40,
+					timeout,
 				});
 				await afterSpawn?.();
 				if (spawned.failure)
@@ -490,5 +507,241 @@ describe("a runner whose own child times out (#6520)", () => {
 		await held.release();
 		expect(held.state.starts).toBe(1);
 		expect(await turnEnd(dir)).toContain("changed before the retry");
+	});
+});
+
+/** The real session boundary, on the real coordinator. */
+async function startSession(cwd: string): Promise<void> {
+	const absent = {
+		isAvailable: () => false,
+		ensureAvailable: async () => false,
+	};
+	await handleSessionStart(
+		withResidentBootstrap({
+			ctxCwd: cwd,
+			getFlag: () => false,
+			notify: () => {},
+			dbg: () => {},
+			log: () => {},
+			runtime,
+			cacheManager,
+			todoScanner: { scanDirectory: () => ({ items: [] }) },
+			astGrepClient: { ...absent, scanExports: async () => new Map() },
+			biomeClient: absent,
+			ruffClient: absent,
+			knipClient: absent,
+			jscpdClient: absent,
+			depChecker: absent,
+			testRunnerClient: { detectRunner: () => null },
+			goClient: { isGoAvailableAsync: async () => false },
+			rustClient: { isAvailableAsync: async () => false },
+			ensureTool: async () => null,
+			cleanStaleTsBuildInfo: () => [],
+			resetDispatchBaselines: () => {},
+			resetLSPService: () => {},
+		}) as any,
+	);
+}
+
+const lintSpawns = () =>
+	spawnMock.mock.calls.filter((call) => (call[1] as string[]).includes("lint"))
+		.length;
+
+describe("every announced retry ends with one message (#6520)", () => {
+	// Recurrence (review F4): a retry that found nothing said nothing.
+	it("reports a clean retry as checked clean, once", async () => {
+		children = ["hang", "ok"];
+		const dir = project();
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async () => {
+					const spawned = await safeSpawnAsync(process.execPath, ["lint"], {
+						timeout: 40,
+					});
+					return spawned.failure
+						? { status: "skipped", diagnostics: [], semantic: "none" }
+						: { status: "succeeded", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
+		const edit = await dispatch(registry, dir, write(dir));
+		expect(edit.output).toContain(PENDING);
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered.match(/a\.ts: checked clean/g)).toHaveLength(1);
+		expect(await turnEnd(dir)).not.toContain("checked clean");
+	});
+
+	it("says not checked when an edit lands after the retry answered", async () => {
+		children = ["hang", "ok"];
+		const dir = project();
+		const file = write(dir);
+		const { registry } = spawning();
+		await dispatch(registry, dir, file);
+		await idle(dir);
+		stamp(file, 2_000);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("late finding");
+		expect(delivered).toContain("the file changed, so it is not checked");
+	});
+
+	// Recurrence (CodeRabbit 2741): a stat that threw ended the retry silently.
+	// A real EACCES; Windows has no directory mode that refuses a stat.
+	it.skipIf(process.platform === "win32")(
+		"reports a retry that cannot start",
+		async () => {
+			const dir = project();
+			const sub = path.join(dir, "locked");
+			fs.mkdirSync(sub);
+			const held = await timedOutAndHeld(dir, write(sub));
+			fs.chmodSync(sub, 0o000);
+			try {
+				await held.release();
+			} finally {
+				fs.chmodSync(sub, 0o755);
+			}
+			expect(held.state.starts).toBe(1);
+			expect(await turnEnd(dir)).toContain(
+				"a.ts: The retry could not start: Error: EACCES",
+			);
+			expect(retryRows()).toContain("slow-lint:exhausted");
+		},
+	);
+
+	it("reports a file deleted before the retry", async () => {
+		const dir = project();
+		const file = write(dir);
+		const held = await timedOutAndHeld(dir, file);
+		fs.rmSync(file);
+		await held.release();
+		expect(held.state.starts).toBe(1);
+		expect(await turnEnd(dir)).toContain(
+			"a.ts: Timed out; the file was deleted",
+		);
+	});
+
+	// Recurrence (review F5): the first file's promised answer never came.
+	it("tells the first file when the retry moved to a newer one", async () => {
+		children = ["hang", "ok"];
+		const dir = project();
+		const { registry } = spawning();
+		await Promise.all([
+			dispatch(registry, dir, write(dir)),
+			dispatch(registry, dir, write(dir, "b.ts")),
+		]);
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain(
+			"a.ts: Timed out; the retry moved to b.ts. This file is not checked.",
+		);
+		expect(delivered).toContain("late finding");
+	});
+
+	// Recurrence (review F3): another turn's abort read as a bare "skipped".
+	it("says another turn's abort stopped the retry", async () => {
+		const dir = project();
+		const held = await timedOutAndHeld(dir, write(dir));
+		const abort = new AbortController();
+		abort.abort();
+		setAmbientAbortSignal(abort.signal);
+		await held.release();
+		setAmbientAbortSignal(undefined);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain(
+			"a.ts: The retry did not finish: it was aborted. This file is not checked.",
+		);
+		expect(delivered).not.toContain("Deferred runner slow-lint skipped");
+	});
+
+	// Recurrence (review F2): a runner disabled meanwhile still ran.
+	it("runs no retry for a runner disabled meanwhile", async () => {
+		const dir = project();
+		const held = await timedOutAndHeld(dir, write(dir));
+		fs.writeFileSync(
+			path.join(dir, ".pi-lens.json"),
+			JSON.stringify({ dispatch: { disabledRunners: [RUNNER] } }),
+		);
+		await held.release();
+		expect(held.state.starts).toBe(1);
+		expect(await turnEnd(dir)).toContain("disabled by configuration");
+	});
+
+	it("says why a runner refused the retry on trust", async () => {
+		const dir = project();
+		let runs = 0;
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async () => {
+					runs += 1;
+					if (runs === 1)
+						await safeSpawnAsync(process.execPath, ["lint"], { timeout: 40 });
+					return {
+						status: "skipped",
+						diagnostics: [],
+						semantic: "none",
+						...(runs > 1 && { skipReason: "trust-refused" }),
+					};
+				},
+			}),
+		);
+		await dispatch(registry, dir, write(dir));
+		await idle(dir);
+		expect(await turnEnd(dir)).toMatch(/did not finish: .*trust/);
+	});
+});
+
+describe("a retry checks the present before it starts (#6520)", () => {
+	// Recurrence (review P1): a retired session's child reserved a retry and
+	// ran a second child in the new session.
+	it("reserves nothing when session start lands before the child timeout", async () => {
+		pinFixtureHome("late-linter-retry-6520");
+		await installLspServiceDouble();
+		const dir = project();
+		const { state, registry } = spawning(undefined, 2_000);
+		const edit = dispatch(registry, dir, write(dir));
+		await vi.waitFor(() => expect(lintSpawns()).toBe(1));
+		await startSession(dir);
+		runtime.setTelemetryIdentity({ sessionId: SESSION });
+		await edit;
+		await idle(dir);
+		expect(state.starts).toBe(1);
+		expect(retryRows()).toEqual([]);
+		expect(isInSpawnTimeoutCooldown(RUNNER)).toBe(false);
+	}, 30_000);
+
+	// Recurrence (review P8): same session id, and the new session got no retry.
+	it("keeps the new session's own retry under the same session id", async () => {
+		pinFixtureHome("late-linter-retry-6520");
+		await installLspServiceDouble();
+		children = ["hang", "hang", "ok"];
+		const dir = project();
+		const { state, registry } = spawning(undefined, 2_000);
+		const old = dispatch(registry, dir, write(dir));
+		await vi.waitFor(() => expect(lintSpawns()).toBe(1));
+		await startSession(dir);
+		runtime.setTelemetryIdentity({ sessionId: SESSION });
+		await old;
+		await idle(dir);
+		const next = await dispatch(registry, dir, write(dir));
+		await idle(dir);
+		expect(next.output).toContain(PENDING);
+		expect(state.starts).toBe(3);
+	}, 30_000);
+
+	it("starts no retry after the session is retired without a reset", async () => {
+		const dir = project();
+		const held = await timedOutAndHeld(dir, write(dir));
+		runtime.resetForSession(Date.now());
+		await held.release();
+		expect(held.state.starts).toBe(1);
+		expect(await turnEnd(dir)).not.toContain(RUNNER);
 	});
 });

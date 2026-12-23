@@ -44,6 +44,7 @@ import {
 } from "../path-utils.js";
 import { loadPiLensProjectConfig } from "../project-lens-config.js";
 import { withBudget } from "../deadline-utils.js";
+import { getAmbientAbortSignal } from "../safe-spawn.js";
 import { spawnCooldownScope } from "../spawn-abort-scope.js";
 import { freshnessFromMtime } from "../freshness.js";
 import {
@@ -2691,60 +2692,111 @@ function recordTimeoutRetry(runnerId: string, stage: string): void {
 	});
 }
 
-/** True when the file was edited after `sinceMs` by nothing a dispatch saw. */
-function changedSince(filePath: string, sinceMs: number): boolean {
-	const stat = fs.statSync(filePath, { throwIfNoEntry: false });
-	const facts = { mtimeMs: stat?.mtimeMs, referenceMs: sinceMs };
-	return freshnessFromMtime(facts).verdict !== "fresh";
+/** Why a first run's admission checks, read now, refuse `runner` (#6520). */
+async function refusedNow(
+	ctx: DispatchContext,
+	runner: RunnerDefinition,
+): Promise<string | undefined> {
+	const root = ctx.projectRoot ?? ctx.cwd;
+	const policy = resolveDispatchPolicyConfigForFile(ctx.filePath, root);
+	if (disabledRunnerIdsFor(policy)?.has(runner.id))
+		return "the runner is disabled by configuration";
+	const lint = configuredLintFor(policy, ctx.filePath);
+	if (isUnconfiguredLinter(lint, runner.id))
+		return "another linter is configured for this language";
+	if (runner.when && !(await runner.when(ctx)))
+		return "the runner no longer applies to this file";
+	return undefined;
+}
+
+/** A retry that checked nothing, in the words the agent reads. */
+function retryGap(filePath: string, why: string): RunnerResult {
+	return {
+		status: "failed",
+		diagnostics: [],
+		semantic: "warning",
+		failureKind: "timeout",
+		failureMessage: `${path.basename(filePath)}: ${why} This file is not checked.`,
+	};
+}
+
+/** Run the reserved retry; every answer but a verdict is a gap with a reason. */
+async function attemptTimeoutRetry(
+	runner: RunnerDefinition,
+	target: LateRunTarget,
+	retry: SpawnTimeoutRetry<LateRunTarget>,
+): Promise<RunnerResult> {
+	const { ctx, markedAtMs } = target;
+	const gap = (why: string) => retryGap(ctx.filePath, why);
+	const signal = getAmbientAbortSignal();
+	try {
+		const stat = fs.statSync(ctx.filePath, { throwIfNoEntry: false });
+		if (!stat) return gap("Timed out; the file was deleted before the retry.");
+		const facts = { mtimeMs: stat.mtimeMs, referenceMs: markedAtMs };
+		if (freshnessFromMtime(facts).verdict !== "fresh")
+			return gap(
+				"Timed out; the file changed before the retry, so it did not run.",
+			);
+		const refused = await refusedNow(ctx, runner);
+		if (refused) return gap(`Timed out; no retry ran: ${refused}.`);
+		recordTimeoutRetry(runner.id, "started");
+		const result = await runRunner(ctx, runner, target.semantic, {
+			holdFlightUntilSettled: true,
+			retry,
+		});
+		if (hasUsableResult(result) && result.inconclusive !== true)
+			return { ...result, timeoutRetry: true };
+		if (result.failureMessage === RETRY_EXHAUSTED_NOTE)
+			return gap("Timed out again; skipping this runner for this session.");
+		const skip = result.skipReason && SKIP_REASON_PHRASE[result.skipReason];
+		const why = signal?.aborted
+			? "it was aborted"
+			: (result.failureMessage ?? skip ?? "it reached no verdict");
+		return gap(`The retry did not finish: ${why}.`);
+	} catch (error) {
+		return gap(`The retry could not start: ${String(error).slice(0, 120)}.`);
+	}
 }
 
 /**
  * #6520: queue the one retry behind every run of this runner, so it starts
- * only after the timed-out child is torn down.
+ * only after the timed-out child is torn down. `run` is the one place a retry
+ * ends: a live session gets one outcome for the announced file (and one for
+ * the newer file it moved to), a gone session gets nothing.
  */
 function queueTimeoutRetry(
 	runner: RunnerDefinition,
 	retry: SpawnTimeoutRetry<LateRunTarget>,
+	announced: LateRunTarget,
 ): void {
-	const { ctx } = retry.target;
+	const { ctx } = announced;
 	recordTimeoutRetry(runner.id, "reserved");
 	const run = async (): Promise<RunnerResult> => {
 		const target = startSpawnTimeoutRetry(retry);
-		if (!target) return DROPPED_BY_RESET;
-		const changed = changedSince(target.ctx.filePath, target.markedAtMs);
-		if (!changed) recordTimeoutRetry(runner.id, "started");
-		const result: RunnerResult = changed
-			? {
-					status: "failed",
-					diagnostics: [],
-					semantic: "warning",
-					failureKind: "timeout",
-					failureMessage:
-						"Timed out; the file changed before the retry, so it did not run. This file is not checked.",
-				}
-			: await runRunner(target.ctx, runner, target.semantic, {
-					holdFlightUntilSettled: true,
-					retry,
-				});
-		const recovered = hasUsableResult(result);
+		if (!target || target.ctx.sessionGeneration?.isCurrent() === false)
+			return DROPPED_BY_RESET;
+		if (target.ctx.filePath !== ctx.filePath) {
+			const to = path.basename(target.ctx.filePath);
+			const gap = retryGap(
+				ctx.filePath,
+				`Timed out; the retry moved to ${to}.`,
+			);
+			publishLateResult(announced, runner.id, gap);
+		}
+		const result = await attemptTimeoutRetry(runner, target, retry);
+		const recovered = result.timeoutRetry === true;
 		settleSpawnTimeoutRetry(retry, recovered);
 		recordTimeoutRetry(runner.id, recovered ? "recovered" : "exhausted");
 		publishLateResult(target, runner.id, result);
 		return result;
 	};
-	runCollectLater({
+	void runCollectLater({
 		projectRoot: ctx.projectRoot ?? ctx.cwd,
 		runnerId: runner.id,
 		// Its own queue slot: a queued write's rerun of this file keeps its own.
 		filePath: `${ctx.filePath}\0retry`,
 		start: run,
-	}).promise.catch((error: unknown) => {
-		recordDegradationOnce({
-			kind: "runner-timeout-retry",
-			subject: `${runner.id}:failed`,
-			reason: String(error).slice(0, 200),
-		});
-	});
+	}).promise;
 }
 
 async function runRunner(
@@ -2793,7 +2845,9 @@ async function runRunner(
 	let childTimedOut = false;
 	let reserved: SpawnTimeoutRetry<LateRunTarget> | undefined;
 	// Reserves before any await, the moment the child's own budget expires.
-	const onTimeout = (): void => {
+	const onTimeout = (): boolean => {
+		// #6520: a gone session reserves nothing and cools down nothing.
+		if (ctx.sessionGeneration?.isCurrent() === false) return false;
 		childTimedOut = true;
 		if (postWrite && !options.retry)
 			reserved ??= reserveSpawnTimeoutRetry(
@@ -2801,6 +2855,7 @@ async function runRunner(
 				runner.id,
 				target,
 			);
+		return true;
 	};
 	// A child timeout that left no usable result says what happens next, on the
 	// inline notice channel and in the turn-end failure note.
@@ -2830,7 +2885,7 @@ async function runRunner(
 			)
 			.then((value) => ({ value }));
 		const queueRetry = (): void => {
-			if (reserved) queueTimeoutRetry(runner, reserved);
+			if (reserved) queueTimeoutRetry(runner, reserved, target);
 		};
 		void Promise.allSettled([runnerPromise]).then(queueRetry);
 		// Claim before the first await: concurrent first writes must see this run,

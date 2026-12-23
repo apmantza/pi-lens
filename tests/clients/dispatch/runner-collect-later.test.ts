@@ -359,6 +359,16 @@ describe("observed runner collect-later tier (#2116)", () => {
 							status: "succeeded",
 						}),
 					);
+					// Recurrence (review F6): with the late result dropped, a preset
+					// run's row read `failed` while the other rows satisfied the above.
+					if (mode === "preset")
+						expect(
+							rows.rows.filter(
+								(row) =>
+									row.runnerId === "budget-flight-runner" &&
+									row.status === "failed",
+							),
+						).toEqual([]);
 				} finally {
 					resetObservedRunnerLatency();
 					for (const release of gates) release();

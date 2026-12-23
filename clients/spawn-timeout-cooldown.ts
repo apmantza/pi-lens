@@ -173,9 +173,8 @@ export function isInSpawnTimeoutCooldown(command: string): boolean {
 export interface SpawnTimeoutRetry<T> {
 	readonly sessionId: string;
 	readonly runnerId: string;
-	target: T;
-	/** True until the retry settles; a spent entry stays and blocks another. */
-	pending: boolean;
+	/** Released on settle; the spent entry stays and blocks another. */
+	target: T | undefined;
 }
 
 function retryKey(sessionId: string, runnerId: string): string {
@@ -197,7 +196,7 @@ export function reserveSpawnTimeoutRetry<T>(
 ): SpawnTimeoutRetry<T> | undefined {
 	const key = retryKey(sessionId, runnerId);
 	if (state().retries.has(key)) return undefined;
-	const retry = { sessionId, runnerId, target, pending: true };
+	const retry = { sessionId, runnerId, target };
 	state().retries.set(key, retry);
 	return retry;
 }
@@ -209,7 +208,7 @@ export function retargetSpawnTimeoutRetry<T>(
 	target: T,
 ): void {
 	const retry = state().retries.get(retryKey(sessionId, runnerId));
-	if (retry?.pending) retry.target = target;
+	if (retry?.target) retry.target = target;
 }
 
 /** The target to retry, or `undefined` when a session reset cancelled it. */
@@ -225,7 +224,7 @@ export function settleSpawnTimeoutRetry(
 	recovered: boolean,
 ): void {
 	if (!isCurrentRetry(retry)) return;
-	retry.pending = false;
+	retry.target = undefined;
 	if (recovered) cooldowns().delete(cooldownKey(retry.runnerId));
 }
 
