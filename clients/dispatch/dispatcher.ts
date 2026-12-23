@@ -2754,7 +2754,13 @@ async function attemptTimeoutRetry(
 			: (result.failureMessage ?? skip ?? "it reached no verdict");
 		return gap(`The retry did not finish: ${why}.`);
 	} catch (error) {
-		return gap(`The retry could not start: ${String(error).slice(0, 120)}.`);
+		const why = String(error).slice(0, 120);
+		recordDegradationOnce({
+			kind: "runner-timeout-retry",
+			subject: `${runner.id}:errored`,
+			reason: why,
+		});
+		return gap(`The retry could not start: ${why}.`);
 	}
 }
 

@@ -932,10 +932,10 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		// marked finding each stop blocking, one mutation each).
 		// #6105 F3: three tagged seams share the one verdict call — the failure
 		// note, the skip-cause note, and the findings part — so the claim
-		// capacity is 3.
+		// capacity is 3, plus the #6520 retry outcome note: 4.
 		["judgeDeferredRunnerFindings"],
 		["judgeDeferredRunnerFindings("],
-		{ evidenceMin: 3 },
+		{ evidenceMin: 4 },
 	),
 	"runtime-turn:cascade-blocker": labeled(
 		RUNTIME_TURN_FILE,

@@ -76,6 +76,8 @@ let cacheManager: InstanceType<typeof CacheManager>;
 let writeIndex: number;
 /** What each spawned child does; the default hangs until it is killed. */
 let children: Array<"hang" | "ok">;
+/** Settles when the first runner child is spawned. */
+let lintSpawned: Promise<void>;
 
 beforeEach(() => {
 	resetSpawnTimeoutCooldowns();
@@ -90,12 +92,15 @@ beforeEach(() => {
 	runtime.setTelemetryIdentity({ sessionId: SESSION });
 	runtime.beginTurn();
 	cacheManager = new CacheManager(false);
+	let noteLint!: () => void;
+	lintSpawned = new Promise<void>((resolve) => (noteLint = resolve));
 	spawnMock.mockReset();
 	spawnMock.mockImplementation((_command: unknown, args: unknown) => {
 		const child = makeFakeChild();
 		// Only the runner's own child follows the plan; a probe answers at once.
 		const lint = Array.isArray(args) && args.includes("lint");
 		const plan = lint ? (children.shift() ?? "hang") : "ok";
+		if (lint) noteLint();
 		const exit = (code: number | null, signal: string | null) => {
 			child.emit("exit", code, signal);
 			child.emit("close", code, signal);
@@ -254,23 +259,27 @@ function gated() {
  * Start a dispatch whose timed-out run stays held until `release`, so the test
  * acts while the retry is queued behind it.
  */
-async function timedOutAndHeld(dir: string, file: string) {
+async function timedOutAndHeld(dir: string, file: string, id = RUNNER) {
 	let release!: () => void;
 	const held = new Promise<void>((resolve) => (release = resolve));
 	let timedOut!: () => void;
 	const spawnedOut = new Promise<void>((resolve) => (timedOut = resolve));
-	const runner = spawning(() => {
-		timedOut();
-		return held;
-	});
-	const edit = dispatch(runner.registry, dir, file);
+	const runner = spawning(
+		() => {
+			timedOut();
+			return held;
+		},
+		40,
+		id,
+	);
+	const edit = dispatch(runner.registry, dir, file, true, id);
 	await spawnedOut;
 	return {
 		...runner,
 		release: async () => {
 			release();
 			await edit;
-			await idle(dir);
+			await idle(dir, id);
 		},
 	};
 }
@@ -553,10 +562,6 @@ async function startSession(cwd: string): Promise<void> {
 	);
 }
 
-const lintSpawns = () =>
-	spawnMock.mock.calls.filter((call) => (call[1] as string[]).includes("lint"))
-		.length;
-
 describe("every announced retry ends with one message (#6520)", () => {
 	// Recurrence (review F4): a retry that found nothing said nothing.
 	it.each([
@@ -624,6 +629,7 @@ describe("every announced retry ends with one message (#6520)", () => {
 				"a.ts: The retry could not start: Error: EACCES",
 			);
 			expect(retryRows()).toContain("slow-lint:exhausted");
+			expect(retryRows()).toContain(`${RUNNER}:errored`);
 		},
 	);
 
@@ -687,22 +693,15 @@ describe("every announced retry ends with one message (#6520)", () => {
 
 	it("runs no retry for a linter the language config now leaves out", async () => {
 		const dir = project();
-		let release!: () => void;
-		const held = new Promise<void>((resolve) => (release = resolve));
-		const { state, registry } = spawning(() => held, 40, "oxlint");
-		const edit = dispatch(registry, dir, write(dir), true, "oxlint");
-		await vi.waitFor(() => expect(lintSpawns()).toBe(1));
-		await new Promise((resolve) => setTimeout(resolve, 100));
+		const held = await timedOutAndHeld(dir, write(dir), "oxlint");
 		fs.writeFileSync(
 			path.join(dir, ".pi-lens.json"),
 			JSON.stringify({
 				languages: { typescript: { lint: { tools: ["eslint"] } } },
 			}),
 		);
-		release();
-		await edit;
-		await idle(dir, "oxlint");
-		expect(state.starts).toBe(1);
+		await held.release();
+		expect(held.state.starts).toBe(1);
 		expect(await turnEnd(dir)).toContain("another linter is configured");
 	});
 
@@ -806,7 +805,7 @@ describe("a retry checks the present before it starts (#6520)", () => {
 		const dir = project();
 		const { state, registry } = spawning(undefined, 2_000);
 		const edit = dispatch(registry, dir, write(dir));
-		await vi.waitFor(() => expect(lintSpawns()).toBe(1));
+		await lintSpawned;
 		await startSession(dir);
 		runtime.setTelemetryIdentity({ sessionId: SESSION });
 		await edit;
@@ -824,7 +823,7 @@ describe("a retry checks the present before it starts (#6520)", () => {
 		const dir = project();
 		const { state, registry } = spawning(undefined, 2_000);
 		const old = dispatch(registry, dir, write(dir));
-		await vi.waitFor(() => expect(lintSpawns()).toBe(1));
+		await lintSpawned;
 		await startSession(dir);
 		runtime.setTelemetryIdentity({ sessionId: SESSION });
 		await old;

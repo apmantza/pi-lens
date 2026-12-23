@@ -1267,6 +1267,11 @@
     "count": 1,
     "producer": "own",
     "why": "turn_end latency row result before blocker parts are counted"
+   },
+   "`Deferred runner ${pending.runnerId} retry, ${toRunnerDisplayPath(cwd, pending.filePath)}: ${changed ? \"the file changed, so it is not checked\" : \"checked clean\"}`": {
+    "count": 1,
+    "producer": "own",
+    "why": "#6520: the announced retry ran to a usable, conclusive result with no finding, and the freshness gate read the file as live; otherwise the line says not checked"
    }
   },
   "finding": [
@@ -1639,7 +1644,8 @@
    "\"late-primary-no-settled-answer-at-rearm-ceiling\"",
    "\"late-auxiliary-never-published-at-rearm-ceiling\"",
    "`turn_end: late-auxiliary recovery failed: ${recovery.error}`",
-   "\"late-auxiliary-unattributed-publication-at-rearm-ceiling\""
+   "\"late-auxiliary-unattributed-publication-at-rearm-ceiling\"",
+   "\"retry\""
   ]
  },
  "clients/runtime-tool-result.ts": {
