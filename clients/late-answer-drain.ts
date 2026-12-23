@@ -157,15 +157,15 @@ export function judgeLateAnswer(args: {
  * #6094: the findings an edit took from an untold answer
  * ({@link PendingAuxCoverageEntry.carried}). Told when no newer answer is due,
  * or at the reader's last read: until then the server may still withdraw them.
- * The commit gate never judges them, and none is a blocker, because nothing
- * says they hold for the new text. `undefined`: nothing to tell now.
+ * None is a blocker, so the commit gate records nothing for them, because
+ * nothing says they hold for the new text. `undefined`: nothing to tell now.
  */
 function judgeCarriedFindings(
 	args: Parameters<typeof judgeLateAnswer>[0],
 ): LateAnswerVerdict | undefined {
 	const { pair } = args;
 	const { carried } = pair;
-	if (!carried || args.quiet === true) return undefined;
+	if (!carried) return undefined;
 	if (!pair.noAnswerDue && args.final !== true) return undefined;
 	const verdict = judgeLateFindings({
 		...args,
@@ -819,7 +819,7 @@ export async function collectSettledLateAnswers(args: {
 				];
 				if (!deliveryEnabled())
 					return stoppedForDelivery(inHand([...next, ...waiting.slice(index)]));
-				if (Date.now() >= passEnd) {
+				if (!readsAtWall && Date.now() >= deadline) {
 					next.push(...waiting.slice(index));
 					break;
 				}

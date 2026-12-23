@@ -601,8 +601,8 @@ The four primary host hooks are:
   100 ms limit for that whole pass. Every edit's touch leaves a pair for each
   primary. The client moves findings nobody was told onto it when it clears its
   cache for new text (`carryUntoldFindings`); turn end or settlement tells them
-  once, as a warning, unless the server publishes anything newer, and the commit
-  gate never judges them.
+  once, as a warning that blocks no commit, unless the server publishes anything
+  newer.
 - Only the write/edit `tool_result` path may block the host; `session_start`, `turn_end`, `agent_before_settle`, `agent_end`, `agent_settled`, and read-only `tool_result` are bounded by the outer wall; new hook awaits register in `tests/config/hook-await-bounds.test.ts`.
 
 `RuntimeCoordinator.recordProjectMutation` is the one mutation bookkeeping seam.

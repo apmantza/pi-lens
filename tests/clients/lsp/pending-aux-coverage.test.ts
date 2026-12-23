@@ -12,6 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	DEFAULT_LATE_AUX_REARM_TTL_MS,
+	carryUntoldFindings,
 	MAX_PENDING_AUX_ENTRIES,
 	captureAuxPublicationBacklog,
 	clearPendingAuxiliaryCoverage,
@@ -507,6 +508,53 @@ describe("the pair cap with a mark for every primary (#6094)", () => {
 		expect(owed()).toBe(0);
 		markPendingLatePrimaryCoverage("/p/last.ts", ["python"], 100);
 		expect(held().some((f) => f.endsWith("owed.ts"))).toBe(false);
+		expect(owed()).toBe(1);
+	});
+
+	// Recurrence (#6094): every edit now leaves a pair, so clean files would
+	// push out a pair that holds a finding nobody was told.
+	it("evicts pairs that told an empty answer first, and counts a carried finding", () => {
+		resetDegradationLedger();
+		const mark = (file: string, at: number, told: boolean) =>
+			markPendingLatePrimaryCoverage(
+				file,
+				["marksman"],
+				at,
+				undefined,
+				undefined,
+				!told,
+				told ? { publishedAtMs: at, keys: [] } : undefined,
+			);
+		mark("/p/untold.md", 1, false);
+		carryUntoldFindings(
+			"/p/untold.md",
+			"marksman",
+			[
+				{
+					message: "untold",
+					severity: 1,
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+				},
+			],
+			2,
+		);
+		markPendingLatePrimaryCoverage("/p/owed.md", ["marksman"], 3);
+		mark("/p/clean.md", 4, true);
+		const held = () => peekLatePrimaryPairsToSettle().map((p) => p.filePath);
+		const fill = (from: number, to: number) => {
+			for (let i = from; i < to; i += 1)
+				markPendingLatePrimaryCoverage(`/p/f${i}.md`, ["marksman"], 10 + i);
+		};
+		fill(0, MAX_PENDING_AUX_ENTRIES - 2);
+		expect(held().some((f) => f.endsWith("clean.md"))).toBe(false);
+		expect(held().some((f) => f.endsWith("untold.md"))).toBe(true);
+		expect(held().some((f) => f.endsWith("owed.md"))).toBe(true);
+		expect(owed()).toBe(0);
+		fill(100, 101);
+		expect(held().some((f) => f.endsWith("untold.md"))).toBe(false);
 		expect(owed()).toBe(1);
 	});
 });

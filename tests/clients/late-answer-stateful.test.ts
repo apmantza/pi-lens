@@ -569,13 +569,13 @@ function simulatedDriver(profile: Profile) {
 				SESSION,
 			),
 		/** A touch whose content was read before the one the server holds. */
-		staleTouch: () =>
+		staleTouch: (sessionId: string | null = SESSION) =>
 			service.touchFile(file, "stale\n", {
 				diagnostics: "document",
 				collectDiagnostics: true,
 				clientScope: "primary",
 				source: "dispatch",
-				sessionId: SESSION,
+				sessionId: sessionId ?? undefined,
 				readStamp: 1,
 			}),
 		beginProgress: async () => {
@@ -602,7 +602,7 @@ async function withDriver(
 		settleMs: () => number,
 		abortSettle: () => void,
 		touchTurn: () => void,
-		staleTouch: () => Promise<unknown>,
+		staleTouch: (sessionId?: string | null) => Promise<unknown>,
 		beginProgress: () => Promise<void>,
 	) => Promise<void>,
 ): Promise<void> {
@@ -822,6 +822,14 @@ const PINNED: Record<string, ReturnType<typeof edit>[]> = {
 		edit("warning", "late"),
 		publish(),
 		edit("keep", "never"),
+		edit("keep", "never"),
+		turnEnd(),
+	],
+	"an untold finding beside a told one the next edit keeps": [
+		edit("warning", "late"),
+		publish(),
+		turnEnd(),
+		republish("warning"),
 		edit("keep", "never"),
 		turnEnd(),
 	],
@@ -1154,6 +1162,47 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			expect(pair).toBeDefined();
 			await staleTouch();
 			expect(peekLatePrimaryPairsToSettle()[0]).toBe(pair);
+			// With no pair to leave as it is, its running check is still owed.
+			resetPendingAuxiliaryCoverage();
+			await staleTouch();
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+		});
+	});
+
+	// A sweep reads many files and tells what it reads; a pair for each clean
+	// one would push out the pairs of real edits at the cap.
+	it("a touch with no session leaves no pair for an answer it received", async () => {
+		await withDriver("python", async (driver, _m, _s, _a, _t, staleTouch) => {
+			await driver.edit("none", "now");
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			await staleTouch(null);
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+		});
+	});
+
+	// Recurrence (#6094): a finding an answer in between withdrew came back.
+	it("an empty answer withdraws an untold finding for every later edit", async () => {
+		await withDriver("marksman", async (driver) => {
+			await driver.edit("none", "now");
+			await driver.edit("error", "late");
+			await driver.publish();
+			await driver.edit("none", "late");
+			await driver.publish();
+			await driver.edit("none", "never");
+			expect(await driver.turnEnd()).not.toContain("finding-1");
+			expect(await driver.settle()).not.toContain("finding-1");
+		});
+	});
+
+	it("turn end says that an untold finding is from before the edit", async () => {
+		await withDriver("marksman", async (driver) => {
+			await driver.edit("none", "now");
+			await driver.edit("error", "late");
+			await driver.publish();
+			await driver.edit("keep", "never");
+			const told = await driver.turnEnd();
+			expect(told).toContain("before your last edit");
+			expect(told).toContain("finding-1");
 		});
 	});
 });

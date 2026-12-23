@@ -35,7 +35,7 @@
  * (#6094 slice 3), and by every primary whose answer an edit's touch received:
  * the server may still replace it. Past it the oldest pair that owes nothing
  * and told nothing leaves first; then the oldest pair. An evicted primary that
- * still owed an answer is counted as `late-primary-pair-evicted`.
+ * still owed an answer, or held one nobody was told, is counted as `late-primary-pair-evicted`.
  * Keys fold through `normalizeEphemeralMapKey`: this is a hot single-process
  * index whose keys are produced by this same process's touch path, so the
  * cheap ephemeral normalizer is the lifetime-appropriate choice per the
@@ -386,11 +386,12 @@ function evictOnePair(): void {
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	pending.delete(key);
 	capEvictedCount += 1;
-	if (pair.role !== "primary" || !owesAnswer(pair)) return;
+	if (pair.role !== "primary" || !(owesAnswer(pair) || pair.carried)) return;
 	incrementDegradationCount({
 		kind: "late-primary-pair-evicted",
 		subject: `late-primary:${pair.serverId}`,
-		reason: "the pair cap evicted a primary that still owed an answer",
+		reason:
+			"the pair cap evicted a primary with an answer still owed or untold",
 	});
 }
 
@@ -474,7 +475,6 @@ export function markPendingAuxiliaryCoverage(
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
 							...(existing.noAnswerDue && { noAnswerDue: true }),
-							...(existing.carried && { carried: existing.carried }),
 							...(existing.backlog && { backlog: existing.backlog }),
 						},
 			);
