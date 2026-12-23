@@ -3998,8 +3998,9 @@ async function venvDistributions(venv: string): Promise<string[] | undefined> {
  */
 async function retireSharedPipVenv(): Promise<void> {
 	const shared = sharedPipVenvDir();
+	// No `pyvenv.cfg`: no shared venv the installer made.
+	if (!existsSync(path.join(shared, "pyvenv.cfg"))) return;
 	try {
-		await fs.access(path.join(shared, "pyvenv.cfg"));
 		const held = await venvDistributions(shared);
 		if (!held) return;
 		const envs = path.join(getGlobalPiLensDir(), "pip-envs");
@@ -4015,8 +4016,10 @@ async function retireSharedPipVenv(): Promise<void> {
 		logSessionStart(
 			"auto-install pip: removed the shared pip-tools venv; per-tool venvs hold all its packages",
 		);
-	} catch {
-		// No shared venv, or it could not be removed: it is read-only from here.
+	} catch (err) {
+		logSessionStart(
+			`auto-install pip: kept the shared pip-tools venv, removal failed: ${err instanceof Error ? err.message : String(err)}`,
+		);
 	}
 }
 
