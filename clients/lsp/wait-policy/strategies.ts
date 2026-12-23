@@ -592,10 +592,12 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			rescansOnSave: true,
 		},
 		// docker-language-server (the primary `docker-official` alternate, #5961).
-		// Deviation, measured on v0.20.1 over raw stdio: it lints a document on
-		// `didOpen` only. `didChange`, `didSave` and a watched-files notice
-		// publish nothing; close+reopen publishes, at the reopen's version, and
-		// hover answers the same afterwards. Its `didClose` publishes a
+		// Deviation, measured on v0.20.1 with a real buildx: after `didOpen` it
+		// publishes on `didChange` only when its finding set changes (open BAD:
+		// v0, one row; BAD plus a newline: silent; GOOD: v2, none; GOOD plus a
+		// newline: silent; BAD: v4, one row), and no capability declares that.
+		// pi-lens clears its cache on resync, so an unchanged set reads as lost;
+		// close+reopen publishes each time. Its `didClose` publishes a
 		// version-less empty set while every lint carries a version, so
 		// `publishesOnClose` drops that set before it can answer the reopen.
 		// The other fields are DEFAULT_STRATEGY's: nothing else was measured.

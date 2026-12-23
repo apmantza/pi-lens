@@ -18,13 +18,15 @@
 // `silent`; `exitOnOpen` dies on `didOpen` and stays dead.
 // `push` publishes instead of answering pulls: `items` (under `whenText`),
 // `delayMs` after each open or change.
-// `openOnly` with `push` is docker-language-server as measured (#5961): it
-// lints on `didOpen` only, and `didClose` publishes a version-less empty set.
+// `onSetChange` with `push` is docker-language-server as measured (#5961): a
+// `didChange` publishes only when the finding set differs from the last one
+// published, and `didClose` publishes a version-less empty set.
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
 const documents = new Map();
 const saved = new Set();
+const published = new Map();
 let pulls = 0;
 // Keyed to the control file: a relaunch runs in another project's directory.
 const deadMarker = `${process.env.SCRIPTED_LSP_CONTROL}.dead`;
@@ -56,21 +58,21 @@ function diagnostic({ severity, message, line = 0 }) {
 	};
 }
 
-function publish(uri, version) {
+function publish(uri, version, onlyIfChanged) {
 	const { push, delayMs, whenText, items = [] } = control();
 	if (!push) return;
 	const found =
 		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
+	const diagnostics = found ? items.map(diagnostic) : [];
+	const set = JSON.stringify(diagnostics);
+	if (onlyIfChanged && published.get(uri) === set) return;
+	published.set(uri, set);
 	setTimeout(
 		() =>
 			send({
 				jsonrpc: "2.0",
 				method: "textDocument/publishDiagnostics",
-				params: {
-					uri,
-					version,
-					diagnostics: found ? items.map(diagnostic) : [],
-				},
+				params: { uri, version, diagnostics },
 			}),
 		delayMs ?? 0,
 	);
@@ -117,13 +119,13 @@ function handle(message) {
 			message.params.textDocument.uri,
 			message.params.contentChanges.at(-1)?.text ?? "",
 		);
-		if (!control().openOnly)
-			publish(
-				message.params.textDocument.uri,
-				message.params.textDocument.version,
-			);
+		publish(
+			message.params.textDocument.uri,
+			message.params.textDocument.version,
+			control().onSetChange,
+		);
 	} else if (message.method === "textDocument/didClose") {
-		if (control().openOnly)
+		if (control().onSetChange)
 			send({
 				jsonrpc: "2.0",
 				method: "textDocument/publishDiagnostics",

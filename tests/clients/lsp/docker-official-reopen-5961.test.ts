@@ -1,8 +1,9 @@
 // flake-shape: elapsed-time-assertion — a floor on the reopen's scripted delay is the only thing that tells the close-time empty from the answer; load only raises it
 /**
- * #5961: docker-language-server lints a document only when the client opens it,
- * so every finding after the first open was lost. pi-lens re-opens it on each
- * resync, and its `didClose` publishes an empty set that must answer nothing.
+ * #5961: docker-language-server publishes on `didChange` only when its finding
+ * set changes, and pi-lens clears its cache on resync, so an edit that kept the
+ * findings lost them. pi-lens re-opens it on each resync, and its `didClose`
+ * publishes an empty set that must answer nothing.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -46,7 +47,7 @@ describe(
 					control,
 					JSON.stringify({
 						push: true,
-						openOnly: true,
+						onSetChange: true,
 						delayMs,
 						whenText: "CMD ls",
 						items: [{ severity: 2, message: FINDING }],
@@ -91,7 +92,7 @@ describe(
 			script(ANSWER_DELAY_MS);
 			const startedAt = performance.now();
 			await open('FROM alpine\nCMD ["ls"]\n');
-			await client!.waitForDiagnostics(file, 5_000);
+			expect(await client!.waitForDiagnostics(file, 5_000)).toBe("answered");
 			expect(performance.now() - startedAt).toBeGreaterThanOrEqual(
 				ANSWER_DELAY_MS,
 			);

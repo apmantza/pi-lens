@@ -7017,7 +7017,7 @@ async function handleNotifyOpenOnce(
 			watchedType,
 			onDisk,
 			birthMs,
-			onDisk && serverCouldAlreadySee(watchedType, birthMs, state.startedAtMs),
+			serverCouldAlreadySee(watchedType, birthMs, state.startedAtMs),
 		);
 		// #5131 round 2: only a config-declared or `echoesOwnNotice` server's
 		// notice can be its echo.
