@@ -2704,11 +2704,8 @@ function noteNotCovered(
 
 /** Did the server say nothing about the version it holds now (#6506)? */
 function isNotCovered(state: LSPClientState, normalizedPath: string): boolean {
-	const version = state.notCoveredVersions?.get(normalizedPath);
-	return (
-		version !== undefined &&
-		version === state.documentVersions.get(normalizedPath)
-	);
+	const at = state.notCoveredVersions?.get(normalizedPath);
+	return at !== undefined && at === state.documentVersions.get(normalizedPath);
 }
 
 /** #6073: emitted on `diagnosticEmitter` when a dynamic registration turns a
