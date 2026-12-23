@@ -1194,6 +1194,21 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 		});
 	});
 
+	// The old findings say nothing about the new text, so they release nothing.
+	it("telling an untold finding keeps the blocker told beside it", async () => {
+		await withDriver("marksman", async (driver) => {
+			await driver.edit("none", "now");
+			await driver.edit("error", "late");
+			await driver.publish();
+			expect(await driver.turnEnd()).toContain("finding-1");
+			await driver.republish("error");
+			await driver.edit("keep", "never");
+			expect((await driver.commit()).blocked).toBe(true);
+			expect(await driver.turnEnd()).toContain("finding-2");
+			expect((await driver.commit()).blocked).toBe(true);
+		});
+	});
+
 	it("turn end says that an untold finding is from before the edit", async () => {
 		await withDriver("marksman", async (driver) => {
 			await driver.edit("none", "now");

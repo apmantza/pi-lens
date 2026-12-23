@@ -6794,25 +6794,6 @@ function recordDidSaveSendFailed(
 }
 
 /**
- * New text goes out: drop the answer about the old one, after its untold
- * findings moved to the pending pair (#6094). Here and not in the service, so
- * no publication can land between the two.
- */
-function clearDiagnosticsForSend(
-	state: LSPClientState,
-	filePath: string,
-	normalizedPath: string,
-): void {
-	carryUntoldFindings(
-		filePath,
-		state.serverId,
-		getMergedDiagnosticsForPath(state, normalizedPath),
-		diagnosticsPublishedAtForPath(state, normalizedPath),
-	);
-	clearDiagnosticsForPath(state, normalizedPath);
-}
-
-/**
  * The didChange send both resync paths share (`handleNotifyOpenOnce` on an open
  * document, `handleNotifyChangeOnce`): the fenced notification, the local mirror
  * of what was sent, then the save the entry carries. Resolves `true` only when
@@ -6911,7 +6892,15 @@ async function handleNotifyOpenOnce(
 		// transient "unconfirmed", never a false-clean), self-healing on the next
 		// publish — not a correctness hazard, unlike the reopen false-TRUE above.
 		if (!preserveDiagnostics) {
-			clearDiagnosticsForSend(state, filePath, normalizedPath);
+			// #6094: untold findings about the old text move to the pending pair.
+			// Here and not in the service, so no publication lands in between.
+			carryUntoldFindings(
+				filePath,
+				state.serverId,
+				getMergedDiagnosticsForPath(state, normalizedPath),
+				diagnosticsPublishedAtForPath(state, normalizedPath),
+			);
+			clearDiagnosticsForPath(state, normalizedPath);
 		}
 		// Scanners that only re-scan on a fresh open (opengrep ignores didChange):
 		// close + reopen so the re-edit actually triggers a re-scan instead of
@@ -7408,7 +7397,7 @@ async function handleNotifyChangeOnce(
 	noteDocumentSent(state, normalizedPath);
 	// Clear stale diagnostics before sending new content so waitForDiagnostics
 	// doesn't return immediately with the previous edit's results.
-	clearDiagnosticsForSend(state, filePath, normalizedPath);
+	clearDiagnosticsForPath(state, normalizedPath);
 	return sendDocumentChange(
 		state,
 		normalizedPath,
