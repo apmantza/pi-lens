@@ -141,6 +141,28 @@ export function resolveAnalysisRoot(
 	return classifyAnalysisRoot(filePath, sessionRoot, homeDirOverride).mode;
 }
 
+/**
+ * #6505: a cheap necessary condition for `session` or `linked-worktree`, for a
+ * caller that asks one file against many roots. `false` proves
+ * {@link classifyAnalysisRoot} answers neither for that root, so it can only
+ * answer `adopted` or `none`; `true` proves nothing and the caller classifies.
+ * The file's facts are read once; each root costs its real path and, when the
+ * file is in a checkout, one `.git` walk. Nothing is kept between calls.
+ */
+export function analysisRootWriteCandidates(
+	filePath: string,
+): (sessionRoot: string) => boolean {
+	const resolved = realpathOrResolve(filePath);
+	if (isVendorPath(resolved)) return () => false;
+	const owner = resolveGitCheckout(nodePath.dirname(resolved));
+	return (sessionRoot) => {
+		if (isUnderDir(resolved, realpathOrResolve(sessionRoot))) return true;
+		if (!owner) return false;
+		const checkout = resolveGitCheckout(sessionRoot);
+		return checkout !== null && sameCheckoutOtherRoot(checkout, owner);
+	};
+}
+
 export function canWriteAnalysisRoot(mode: AnalysisRootMode): boolean {
 	return mode === "session" || mode === "linked-worktree";
 }
