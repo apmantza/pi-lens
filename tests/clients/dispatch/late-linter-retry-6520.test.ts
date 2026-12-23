@@ -331,6 +331,17 @@ describe("a run that outlives the dispatcher budget (#6520)", () => {
 		expect(await turnEnd(dir)).toContain("late finding");
 	});
 
+	// Recurrence: only an announced retry owes a clean line; an ordinary late
+	// run that found nothing stays silent.
+	it("says nothing for a clean late run that was no retry", async () => {
+		const dir = project();
+		const { state, registry } = gated();
+		await dispatch(registry, dir, write(dir));
+		state.answers[0]?.(CLEAN);
+		await idle(dir);
+		expect(await turnEnd(dir)).not.toContain("checked clean");
+	});
+
 	it("starts no second run while the first still lives", async () => {
 		const dir = project();
 		const { state, registry } = gated();
