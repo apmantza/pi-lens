@@ -3976,7 +3976,7 @@ export class LSPService {
 								filePath,
 								entry.info.id,
 								options.sessionId,
-								entry.client.getDiagnostics?.(filePath) ?? [],
+								() => entry.client.getDiagnostics?.(filePath) ?? [],
 							);
 							if (owed) owedByServer.set(entry.info.id, owed);
 						}

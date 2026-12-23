@@ -60,6 +60,7 @@ import {
 	settle,
 	turnEnd,
 } from "../support/late-answer-model.js";
+import { assertNonEmptyScan } from "../support/sweep-kit.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const SESSION = "stateful-6094";
@@ -257,11 +258,23 @@ function simulatedDriver(profile: Profile) {
 		resetFormatService: () => {},
 	} as never;
 
-	/** Let the peer's notification reach the client's cache. */
+	/** Wait until the client's cache holds what the server last sent. */
 	const delivered = async () => {
-		for (let i = 0; i < 10; i += 1)
+		const deadline = Date.now() + 10_000;
+		for (;;) {
+			const entry = (
+				await service.readCachedDiagnosticsForServers(file, new Set([profile]))
+			).get(profile);
+			const settled = dead
+				? entry === undefined
+				: entry?.publishedAt !== undefined &&
+					entry.publishPending === false &&
+					entry.diags.length === standing.length;
+			if (settled) return;
+			if (Date.now() > deadline)
+				throw new Error("the client never took the publication");
 			await new Promise((resolve) => setImmediate(resolve));
-		await new Promise((resolve) => setTimeout(resolve, 200));
+		}
 	};
 
 	const driver: LateAnswerDriver = {
@@ -524,7 +537,7 @@ describe("every registry primary that misses its wait (#6094)", () => {
 	// late answer was ever collected. The list is the registry's own.
 	it("leaves a pair", async () => {
 		const primaries = LSP_SERVERS.filter((s) => s.role !== "auxiliary");
-		expect(primaries.length).toBeGreaterThan(20);
+		assertNonEmptyScan("registry primaries", primaries.length, 20);
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "100");
 		const env = setupTestEnvironment("pi-lens-late-registry");
 		const silent = simSpawn(() => {});

@@ -37,6 +37,11 @@ export const TEST_SERVER_TEARDOWN_ADMISSIONS: Record<
 	string,
 	ServerTeardownAdmission
 > = {
+	"tests/clients/late-answer-stateful.test.ts:peer": {
+		mechanism: "none",
+		reason:
+			"`peer` is an in-process JSON-RPC connection over two PassThrough streams, not a socket or server: `peer.listen()` opens no handle. `simSpawn` collects each and its `dispose()` closes them in the run's `finally`; the detector reads no close there.",
+	},
 	"tests/clients/lsp/repeated-touch-stored-answer-6495.test.ts:peer": {
 		mechanism: "none",
 		reason:

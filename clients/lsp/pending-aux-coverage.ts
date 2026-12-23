@@ -357,16 +357,18 @@ function storeEntry(key: string, entry: PendingAuxCoverageEntry): void {
 
 /**
  * What {@link PendingAuxCoverageEntry.carried} takes before a resync:
- * `cached`, the client's findings now, else what the pair already carries.
+ * the client's findings now, else what the pair already carries. The cache is
+ * read only for a pair still untold.
  */
 export function owedLatePrimaryFindings(
 	filePath: string,
 	serverId: string,
 	sessionId: string | undefined,
-	cached: readonly LSPDiagnostic[],
+	readCached: () => readonly LSPDiagnostic[],
 ): readonly LSPDiagnostic[] | undefined {
 	const pair = pending.get(pairKey(filePath, serverId, sessionId));
 	if (pair?.role !== "primary" || pair.toldKeys) return undefined;
+	const cached = readCached();
 	return cached.length > 0 ? cached : pair.carried;
 }
 

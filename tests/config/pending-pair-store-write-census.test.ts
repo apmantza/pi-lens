@@ -138,6 +138,7 @@ const READ: ReadonlySet<string> = new Set([
 	"hasNewerLatePublication",
 	"hasPendingAuxiliaryCoverage",
 	"isAuxBacklogPublished",
+	"owedLatePrimaryFindings",
 	"isStoredPendingAuxiliaryPair",
 	"isForeignDrainedPair",
 	"isPendingAuxiliaryPastRearmTtl",
