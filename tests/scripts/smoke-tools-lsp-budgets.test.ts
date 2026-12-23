@@ -20,6 +20,7 @@ import {
 import yaml from "../../clients/deps/js-yaml.js";
 import { createNdjsonLogger } from "../../clients/ndjson-logger.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
+import { assertNonEmptyScan } from "../support/sweep-kit.js";
 import {
 	applyBudgetBaseline,
 	budgetBaselineCitedIssues,
@@ -4033,5 +4034,5 @@ it("declares a finding or noDiagnostics on every seeded fixture", () => {
 			Boolean(fx.finding) === Boolean(fx.noDiagnostics),
 	).map((fx) => fx.lang);
 	expect(undeclared).toEqual([]);
-	expect(LSP_FIXTURES.length).toBeGreaterThan(50);
+	assertNonEmptyScan("LSP fixtures", LSP_FIXTURES.length, 50);
 });
