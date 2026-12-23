@@ -23,20 +23,21 @@ const SERVER = path.join(ROOT, "tests/fixtures/scripted-lsp-server.mjs");
 const CHILD_TIMEOUT_MS = 170_000;
 const TEST_TIMEOUT_MS = 180_000;
 
-// The gate has no finding identity, so its rows run on a fixture whose cells all
-// run and confirm quickly (lua). The budgets rows need a fixture that names its
-// finding, which only `cue` does among the single-binary ones.
+// The gate rows run on a fixture whose cells all run and confirm quickly (lua),
+// the budgets rows on cue. `line` is the fixture's seeded line, as LSP counts.
 const SERVERS = {
 	lua: {
 		bin: "lua-language-server",
 		marker: "undefined_global_for_gate()",
 		message: "Undefined global `undefined_global_for_gate`.",
+		line: 4,
 		runner: "lua-language-server",
 	},
 	zig: {
 		bin: "zls",
 		marker: "const x: u32 = 5;",
 		message: "unused local constant",
+		line: 2,
 		runner: "zls",
 	},
 	// The one row with a 1000 ms budget, for the two-timings rows.
@@ -44,12 +45,14 @@ const SERVERS = {
 		bin: "typescript-language-server",
 		marker: '"not a number"',
 		message: "Type 'string' is not assignable to type 'number'.",
+		line: 2,
 		runner: "typescript-language-server",
 	},
 	cue: {
 		bin: "cue",
 		marker: "a: {\n",
 		message: "expected '}', found 'EOF'",
+		line: 0,
 		runner: "CUE Language Server (cue lsp serve)",
 	},
 } as const;
@@ -71,8 +74,8 @@ const tmpDirs: string[] = [];
 
 /** An honest server: the finding while the seeded defect is in the document. */
 function honest(lang: Lang): Script {
-	const { marker, message } = SERVERS[lang];
-	return { whenText: marker, items: [{ severity: 1, message }] };
+	const { marker, message, line } = SERVERS[lang];
+	return { whenText: marker, items: [{ severity: 1, message, line }] };
 }
 
 /**
@@ -293,18 +296,38 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		// GAP, slice 4 (every fixture names its finding): the gate counts
-		// primary findings and never reads which one it got.
+		// Recurrence: #6475 slice 4. The gate passed on any primary finding.
+		it.each([
+			["a different message", { message: "unrelated finding", line: 4 }],
+			["the seeded message on another line", { line: 5 }],
+		])(
+			"gate: reds a server reporting %s",
+			async (_name, lie) => {
+				const run = await harness("--lsp-gate", ["lua"], {
+					lua: {
+						whenText: SERVERS.lua.marker,
+						items: [{ severity: 1, message: SERVERS.lua.message, ...lie }],
+					},
+				});
+				expect(run.cell("lua")).toMatch(/^✗ .*none the seeded one/);
+				expect(run.status).toBe(1);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
 		it(
-			"gate, GAP slice 4: passes a server reporting a different finding",
+			"gate: passes the seeded finding reported beside another one",
 			async () => {
 				const run = await harness("--lsp-gate", ["lua"], {
 					lua: {
 						whenText: SERVERS.lua.marker,
-						items: [{ severity: 1, message: "unrelated finding" }],
+						items: [
+							{ severity: 2, message: "unrelated finding", line: 0 },
+							...(honest("lua").items ?? []),
+						],
 					},
 				});
-				expect(run.cell("lua")).toMatch(/^✓ .*1 primary finding/);
+				expect(run.cell("lua")).toMatch(/^✓ .*among 2 primary findings/);
 				expect(run.status).toBe(0);
 			},
 			TEST_TIMEOUT_MS,
@@ -320,10 +343,9 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		// GAP, slice 4 (every fixture names its finding): no cell reads where the
-		// finding sits, so the right message on a line the file lacks passes.
+		// Recurrence: #6475 slice 4. No cell read where the finding sits.
 		it(
-			"budgets, GAP slice 4: passes a server reporting the seeded finding in the wrong place",
+			"budgets: reds the seeded message on a line the file lacks",
 			async () => {
 				const run = await harness("--lsp-budgets", ["cue"], {
 					cue: {
@@ -331,9 +353,9 @@ describe.skipIf(process.platform === "win32")(
 						items: [{ severity: 1, message: SERVERS.cue.message, line: 40 }],
 					},
 				});
-				for (const c of ["warm-clean", "edit", "sweep", "turn-end"])
-					expect(run.cell("cue", ` [${c}]`)).toMatch(/^✓ /);
-				expect(run.status).toBe(0);
+				for (const c of ["edit", "sweep", "turn-end"])
+					expect(run.cell("cue", ` [${c}]`)).toMatch(/^✗ .*\(lost-path\)/);
+				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
 		);

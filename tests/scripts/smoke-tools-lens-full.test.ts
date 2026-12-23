@@ -19,7 +19,11 @@ import {
 const fixture = {
 	lang: "typescript",
 	serverHint: "probe-primary",
-	expectedMessage: "Type 'string' is not assignable to type 'number'.",
+	finding: {
+		server: "typescript",
+		line: 3,
+		message: "Type 'string' is not assignable to type 'number'.",
+	},
 };
 
 // The real opted-in fixture, not a hand-shaped stand-in: the row is only ever
@@ -96,7 +100,7 @@ describe("lens_diagnostics mode=full row classification (#2780)", () => {
 					content: [
 						{
 							type: "text",
-							text: "Type 'string' is not assignable to type 'number'.",
+							text: "  L3: Type 'string' is not assignable to type 'number'.",
 						},
 					],
 					details: {
@@ -138,10 +142,10 @@ describe("lens_diagnostics mode=full row classification (#2780)", () => {
 		).toMatchObject({ state: "fail" });
 	});
 
-	it("fails when the rendered text omits the fixture's expected message", () => {
+	it("fails when the rendered text omits the fixture's seeded finding", () => {
 		const messageFixture = {
 			...fixture,
-			expectedMessage: "expected fixture message",
+			finding: { server: "typescript", line: 3, message: "another one" },
 		};
 		expect(
 			classifyLensFullResult(
@@ -152,6 +156,23 @@ describe("lens_diagnostics mode=full row classification (#2780)", () => {
 					details: { lspPrimaryDiagnosticsCount: 1, totalErrors: 1 },
 				},
 				messageFixture,
+			),
+		).toMatchObject({ state: "fail" });
+	});
+
+	it("fails when the seeded message is rendered on another line", () => {
+		expect(
+			classifyLensFullResult(
+				{
+					content: [
+						{
+							type: "text",
+							text: "  L13: Type 'string' is not assignable to type 'number'.",
+						},
+					],
+					details: { lspPrimaryDiagnosticsCount: 1, totalErrors: 1 },
+				},
+				fixture,
 			),
 		).toMatchObject({ state: "fail" });
 	});
@@ -181,7 +202,7 @@ describe("smoke-tools --lens-full entry (#2780)", () => {
 					content: [
 						{
 							type: "text",
-							text: "Type 'string' is not assignable to type 'number'.",
+							text: "  L3: Type 'string' is not assignable to type 'number'.",
 						},
 					],
 					details: { lspPrimaryDiagnosticsCount: 1, totalErrors: 1 },

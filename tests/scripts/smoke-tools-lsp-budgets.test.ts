@@ -242,7 +242,9 @@ describe("classifyAuxiliaryPublish", () => {
 
 describe("runLspBudgets with stubbed touches", () => {
 	it("emits one row per cell naming the server and cell, with the marksman burn red", async () => {
-		const dirty = [{ message: "x", source: "Marksman" }];
+		const dirty = [
+			{ message: "x", serverId: "marksman", range: { start: { line: 0 } } },
+		];
 		const touches = [
 			{ diags: dirty, confirmation: "confirmed" }, // warm-up dirty
 			{ diags: [], confirmation: "confirmed" }, // (a) unjudged clean landing
@@ -254,6 +256,7 @@ describe("runLspBudgets with stubbed touches", () => {
 		const fx = {
 			lang: "markdown",
 			serverHint: "marksman",
+			finding: { server: "marksman", line: 1, message: "x" },
 			dir: "tests/fixtures/tool-smoke/markdown",
 			file: "bad.md",
 			tools: ["marksman"],
@@ -324,32 +327,64 @@ describe("runLspBudgets with stubbed touches", () => {
 	});
 });
 
+// Recurrence: #6475, a row passed on any finding of the fixture.
 describe("seededDiagnosticFound", () => {
-	it("rejects an unrelated finding when the fixture names its seeded message", () => {
-		const fx = { expectMessageMatch: "not assignable to type 'number'" };
+	const at = (extra: Record<string, unknown>) => ({
+		serverId: "typescript",
+		range: { start: { line: 2 } },
+		message: "Type 'string' is not\n  assignable to type 'number'.",
+		...extra,
+	});
+	const fx = {
+		finding: {
+			server: "typescript",
+			line: 3,
+			message: "not assignable to type 'number'",
+		},
+	};
+
+	it("admits the named server, line and message", () => {
+		expect(seededDiagnosticFound([at({})], fx)).toBe(true);
+	});
+
+	it.each([
+		["another message", at({ message: "something else" })],
+		["another line", at({ range: { start: { line: 3 } } })],
+		["another server", at({ serverId: "other" })],
+		["no server", at({ serverId: undefined })],
+		["no line", at({ range: undefined })],
+	])("refuses %s", (_name, diag) => {
+		expect(seededDiagnosticFound([diag], fx)).toBe(false);
+	});
+
+	it("refuses every finding when the fixture names none", () => {
+		expect(seededDiagnosticFound([at({})], {})).toBe(false);
 		expect(
-			seededDiagnosticFound([{ message: "something else", source: "ts" }], fx),
+			seededDiagnosticFound([at({})], {
+				finding: { server: "typescript", line: 3 },
+			}),
 		).toBe(false);
+	});
+
+	it("moves the line by the lines put above the seeded text", () => {
+		expect(seededDiagnosticFound([at({})], fx, { lineShift: 1 })).toBe(false);
 		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "Type 'string' is not assignable to type 'number'.",
-						source: "ts",
-					},
-				],
-				fx,
-			),
+			seededDiagnosticFound([at({ range: { start: { line: 3 } } })], fx, {
+				lineShift: 1,
+			}),
 		).toBe(true);
 	});
 
-	it("requires the named server when diagnostics carry a structured serverId", () => {
-		const fx = { expectServerId: "typescript", expectedMessage: "nope" };
+	it("judges a declared code, not the message", () => {
+		const coded = {
+			finding: { server: "typescript", line: 3, code: "JSONArgsRecommended" },
+		};
+		expect(seededDiagnosticFound([at({ code: "Other" })], coded)).toBe(false);
 		expect(
-			seededDiagnosticFound([{ message: "nope", serverId: "other" }], fx),
-		).toBe(false);
+			seededDiagnosticFound([at({ code: "JSONArgsRecommended" })], coded),
+		).toBe(true);
 		expect(
-			seededDiagnosticFound([{ message: "nope", serverId: "typescript" }], fx),
+			seededDiagnosticFound([at({ rule: "JSONArgsRecommended" })], coded),
 		).toBe(true);
 	});
 });
@@ -364,7 +399,6 @@ describe("applyBudgetBaseline", () => {
 			"fallow-lsp (auxiliary)",
 			"lua-language-server",
 			"tinymist",
-			"cmake-language-server",
 		]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|sweep`];
 			expect(entry?.verdict, hint).toBe("lost-path");
@@ -404,7 +438,6 @@ describe("applyBudgetBaseline", () => {
 		for (const hint of [
 			"docker-language-server (official)",
 			"Expert (alternate of ElixirLS)",
-			"cmake-language-server",
 		]) {
 			const landing = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
 			expect(landing?.verdict, hint).toBe("landing-unconfirmed");
@@ -802,6 +835,11 @@ interface StubOpts {
 	) => unknown | undefined;
 }
 
+function sweepRows(fx: Record<string, unknown>) {
+	const finding = fx.finding as { line: number; message: string } | undefined;
+	return finding ? `  L${finding.line}: ${finding.message}` : "";
+}
+
 async function runStubbedBudgets(opts: StubOpts) {
 	let wireTap: ((client: unknown, record: unknown) => void) | undefined;
 	const logDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-touch-trace-"));
@@ -1010,7 +1048,14 @@ async function runStubbedBudgets(opts: StubOpts) {
 								lspAuxiliaryDiagnosticsCount: 0,
 								totalBlocking: 0,
 							},
-							content: [{ text: "sweep text" }],
+							// The sweep's row shape, for a fixture whose finding it counts.
+							content: [
+								{
+									text: Object.values(opts.sweepDetails ?? {}).some(Boolean)
+										? sweepRows(opts.fx)
+										: "sweep text",
+								},
+							],
 						})),
 				}),
 				drainPendingAuxiliaryCoverage: () =>
@@ -1033,12 +1078,15 @@ async function runStubbedBudgets(opts: StubOpts) {
 const MARKS_FX = {
 	lang: "markdown",
 	serverHint: "marksman",
+	finding: { server: "marksman", line: 1, message: "x" },
 	dir: "tests/fixtures/tool-smoke/markdown",
 	file: "bad.md",
 	tools: ["marksman"],
 	kit: { cleanText: "# Clean\n" },
 };
-const DIRTY = [{ message: "x", source: "Marksman" }];
+const DIRTY = [
+	{ message: "x", serverId: "marksman", range: { start: { line: 0 } } },
+];
 const confirmed = (diags: unknown[]) => ({ diags, confirmation: "confirmed" });
 
 describe("touch measurement classifiers and artifact parser (#6175)", () => {
@@ -2026,7 +2074,12 @@ describe("dirty-edit tail rows name and time the finding's owner (#6175)", () =>
 		const marksman = LSP_FIXTURES.find((f) => f.lang === "markdown");
 		let line: number | undefined;
 		const { row } = await tailRun({
-			fx: { ...MARKS_FX, ...marksman, kit: MARKS_FX.kit },
+			fx: {
+				...MARKS_FX,
+				...marksman,
+				kit: MARKS_FX.kit,
+				finding: MARKS_FX.finding,
+			},
 			warmServerId: "marksman",
 			answer: (text, options) => {
 				if (options.clientScope !== "primary") return undefined;
@@ -2034,7 +2087,7 @@ describe("dirty-edit tail rows name and time the finding's owner (#6175)", () =>
 				const changed = next !== line;
 				line = next;
 				return changed
-					? confirmed(DIRTY)
+					? confirmed([{ ...DIRTY[0], range: { start: { line: next } } }])
 					: { diags: [], confirmation: "unconfirmed" };
 			},
 		});
@@ -2395,9 +2448,15 @@ describe("turn-end drained cache", () => {
 	const fx = {
 		lang: "markdown",
 		serverHint: "otherte",
+		finding: { server: "opengrep", line: 1, message: "seeded" },
 		dir: "tests/fixtures/tool-smoke/markdown",
 		file: "bad.md",
 		tools: [],
+	};
+	const SEEDED_AUX = {
+		message: "seeded",
+		serverId: "opengrep",
+		range: { start: { line: 0 } },
 	};
 	const drained = [
 		{ filePath: "placeholder", serverId: "opengrep", markedAtMs: 100 },
@@ -2406,14 +2465,20 @@ describe("turn-end drained cache", () => {
 	it("collects late only from a fresh drained-pair publish, without a second touch", async () => {
 		const { text, touchTexts } = await runStubbedBudgets({
 			fx,
-			touches: [confirmed(DIRTY), confirmed([])],
+			touches: [confirmed([SEEDED_AUX]), confirmed([])],
 			elapsed: [100, 100],
 			drained,
 			cached: new Map([
 				[
 					"opengrep",
 					{
-						diags: [{ message: "seeded", source: "opengrep" }],
+						diags: [
+							{
+								message: "seeded",
+								serverId: "opengrep",
+								range: { start: { line: 0 } },
+							},
+						],
 						publishedAt: 200,
 					},
 				],
@@ -2426,14 +2491,20 @@ describe("turn-end drained cache", () => {
 	it("does not collect a publish that predates the mark", async () => {
 		const { text } = await runStubbedBudgets({
 			fx,
-			touches: [confirmed(DIRTY), confirmed([])],
+			touches: [confirmed([SEEDED_AUX]), confirmed([])],
 			elapsed: [100, 100],
 			drained,
 			cached: new Map([
 				[
 					"opengrep",
 					{
-						diags: [{ message: "seeded", source: "opengrep" }],
+						diags: [
+							{
+								message: "seeded",
+								serverId: "opengrep",
+								range: { start: { line: 0 } },
+							},
+						],
 						publishedAt: 50,
 					},
 				],
@@ -2447,13 +2518,16 @@ describe("auxiliary availability and freshness", () => {
 	const fx = {
 		lang: "opengrep",
 		serverHint: "opengrep (auxiliary)",
+		finding: { server: "opengrep", line: 1, message: "evil" },
 		dir: "tests/fixtures/tool-smoke/opengrep-aux",
 		file: "danger.js",
 		tools: ["opengrep"],
 		auxiliaryServerIds: ["opengrep"],
 		auxiliarySourceMatch: "semgrep|opengrep",
 	};
-	const auxDiag = [{ message: "evil", source: "opengrep" }];
+	const auxDiag = [
+		{ message: "evil", serverId: "opengrep", range: { start: { line: 0 } } },
+	];
 
 	it("reports an uninstalled auxiliary as unavailable, not lost-path", async () => {
 		const { failures, text } = await runStubbedBudgets({
@@ -2701,13 +2775,20 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 		const typosFx = {
 			lang: "typos",
 			serverHint: "typos (auxiliary)",
+			finding: { server: "typos", line: 1, message: "evil" },
 			dir: "tests/fixtures/tool-smoke/typos-aux",
 			file: "bad.md",
 			tools: ["typos-lsp"],
 			auxiliaryServerIds: ["typos"],
 			auxiliarySourceMatch: "typos",
 		};
-		const primaryDiag = [{ message: "broken link", source: "Marksman" }];
+		const primaryDiag = [
+			{
+				message: "broken link",
+				serverId: "marksman",
+				range: { start: { line: 0 } },
+			},
+		];
 		const fourPrimaryTouches = [
 			confirmed(primaryDiag),
 			confirmed(primaryDiag),
@@ -2767,49 +2848,6 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 		expect(failures).toBe(1);
 		expect(text).toContain("error: boom-immediate-sweep-crash");
 		expect(text).not.toContain("server-ceiling");
-	});
-
-	it("honours fx.expectDiagnosticCode in seededDiagnosticFound (F11)", () => {
-		const fx = {
-			expectServerId: "docker-official",
-			expectDiagnosticCode: "JSONArgsRecommended",
-		};
-		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "some other warning",
-						serverId: "docker-official",
-						code: "OtherRule",
-					},
-				],
-				fx,
-			),
-		).toBe(false);
-		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "JSON arguments recommended",
-						serverId: "docker-official",
-						code: "JSONArgsRecommended",
-					},
-				],
-				fx,
-			),
-		).toBe(true);
-		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "JSON arguments recommended",
-						serverId: "docker-official",
-						rule: "JSONArgsRecommended",
-					},
-				],
-				fx,
-			),
-		).toBe(true);
 	});
 
 	it("returns non-zero when an explicit language filter matches no fixture (F12)", async () => {
@@ -2941,11 +2979,11 @@ describe("the edit cell's arrival time (#6475)", () => {
 		["opengrep", / in 760ms from opengrep \(budget/],
 		["marksman", / in 60ms \(budget/],
 	])("a finding from %s", async (serverId, detail) => {
-		const found = [{ message: "x", serverId }];
+		const found = [{ message: "x", serverId, range: { start: { line: 0 } } }];
 		const { text } = await runStubbedBudgets({
-			fx: MARKS_FX,
+			fx: { ...MARKS_FX, finding: { server: serverId, line: 1, message: "x" } },
 			touches: [
-				confirmed(DIRTY),
+				confirmed([{ ...found[0] }]),
 				confirmed([]),
 				confirmed([]),
 				confirmed(found),
@@ -2964,12 +3002,28 @@ describe("the edit cell's arrival time (#6475)", () => {
 // Recurrence: verify of #6493. A retried edit dropped the earlier attempts'
 // auxiliary waits, and a finding the primary also reported is the primary's.
 describe("the edit cell's elapsed time (#6475)", () => {
-	const auxiliary = { message: "x", serverId: "opengrep" };
-	const primary = { message: "x", serverId: "marksman" };
-	const run = async (answers: Array<ReturnType<typeof confirmed>>) => {
+	const auxiliary = {
+		message: "x",
+		serverId: "opengrep",
+		range: { start: { line: 0 } },
+	};
+	const primary = {
+		message: "x",
+		serverId: "marksman",
+		range: { start: { line: 0 } },
+	};
+	const run = async (
+		answers: Array<ReturnType<typeof confirmed>>,
+		server = "marksman",
+	) => {
 		const { text } = await runStubbedBudgets({
-			fx: MARKS_FX,
-			touches: [confirmed(DIRTY), confirmed([]), confirmed([]), ...answers],
+			fx: { ...MARKS_FX, finding: { server, line: 1, message: "x" } },
+			touches: [
+				confirmed([{ ...primary, serverId: server }]),
+				confirmed([]),
+				confirmed([]),
+				...answers,
+			],
 			editTiming: {
 				primaryMs: 60,
 				wholeMs: 800,
@@ -2988,7 +3042,9 @@ describe("the edit cell's elapsed time (#6475)", () => {
 		"a retry adds the first attempt in full to %s",
 		async (_, found, detail) => {
 			const unconfirmed = { diags: [], confirmation: "unconfirmed" };
-			expect(await run([unconfirmed, confirmed([found])])).toMatch(detail);
+			expect(
+				await run([unconfirmed, confirmed([found])], found.serverId),
+			).toMatch(detail);
 		},
 	);
 

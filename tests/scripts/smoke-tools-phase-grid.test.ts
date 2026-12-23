@@ -138,7 +138,13 @@ function scriptedTool(
 					content: [
 						{ text: `Primary LSP (typescript): 1 finding\n${message}` },
 					],
-					details: { primaryDiagnosticsCount: 1, totalDiagnostics: 1 },
+					details: {
+						primaryDiagnosticsCount: 1,
+						totalDiagnostics: 1,
+						primaryServerId: "typescript",
+						// 0-based, as the tool reports it.
+						diagnostics: [{ line: 2, message }],
+					},
 				};
 			}
 			if (faults.has("errorClean") && nested("clean-project")) {
@@ -443,7 +449,9 @@ describe("LSP phase grid phases (#5949)", () => {
 	it("reds secondProject when the second project's finding never appears", async () => {
 		const { state, text } = await runRow(["secondSilent"]);
 		expect(state("secondProject")).toBe("✗");
-		expect(text).toContain("the second project's finding never appeared");
+		expect(text).toContain(
+			"the second project's seeded finding never appeared",
+		);
 	});
 
 	// #5943: a clean file that only ever answers unconfirmed.
@@ -485,7 +493,12 @@ describe("LSP phase grid phases (#5949)", () => {
 			install: false,
 			verbose: false,
 			deps: {
-				population: { eligible: [kotlin!], gated: [kotlin!], exempt: [] },
+				population: {
+					// The scripted tool answers with the TypeScript finding.
+					eligible: [{ ...kotlin!, finding: typescript.finding }],
+					gated: [{ ...kotlin!, finding: typescript.finding }],
+					exempt: [],
+				},
 				ensureTool: vi.fn(async () => "/mock/tool"),
 				getInstallAttempt: vi.fn(),
 				initLSPConfig: vi.fn(async () => undefined),

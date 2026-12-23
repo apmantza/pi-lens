@@ -17,25 +17,41 @@ export interface BudgetRowVerdict {
 	detail: string;
 }
 
-export interface SeededDiagnosticExpectation {
-	expectedMessage?: string;
-	expectMessageMatch?: string;
-	expectServerId?: string;
-	expectDiagnosticCode?: string;
+export interface SeededFinding {
+	server: string;
+	line: number;
+	message?: string;
+	code?: string;
 }
 
+export interface SeededDiagnosticExpectation {
+	finding?: SeededFinding;
+}
+
+type SeededDiagnostic = {
+	message?: string;
+	serverId?: string;
+	code?: string | number;
+	rule?: string;
+	line?: number;
+	range?: { start?: { line?: number } };
+};
+
 export function seededDiagnosticFound(
-	diags:
-		| ReadonlyArray<{
-				message?: string;
-				source?: string;
-				serverId?: string;
-				code?: string | number;
-				rule?: string;
-		  }>
-		| undefined,
+	diags: ReadonlyArray<SeededDiagnostic> | undefined,
 	fx?: SeededDiagnosticExpectation,
+	options?: { lineShift?: number },
 ): boolean;
+
+export function sweepTextHasFinding(
+	text: string | undefined,
+	fx?: SeededDiagnosticExpectation,
+	options?: { lineShift?: number },
+): boolean;
+
+export function describeFindings(
+	diags: ReadonlyArray<SeededDiagnostic> | undefined,
+): string;
 
 export interface BudgetKnownRedEntry {
 	verdict: string;

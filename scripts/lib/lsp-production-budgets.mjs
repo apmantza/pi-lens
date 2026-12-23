@@ -276,43 +276,61 @@ export function classifyTurnEndCell({ inlineFound, pendingCollected }) {
 	);
 }
 
+/** A message as the sweep renders it: one line, single spaces. */
+const oneLine = (text) =>
+	String(text ?? "")
+		.replace(/\s+/g, " ")
+		.trim();
+
 /**
- * Does `diags` carry the fixture's SEEDED diagnostic (not just any finding)?
- * A fixture that declares `expectedMessage` or `expectMessageMatch` is
- * matched on that text; `expectServerId` additionally requires a diag whose
- * `serverId`/`source` names it when the diag carries one. Fixtures that
- * declare neither pass on any finding, as before.
+ * Does `diags` carry the fixture's seeded finding (#6475)? A fixture names it
+ * once, `finding: { server, line, message | code }`, and every layer reads that:
+ * the named server, the 1-based line, and the message text or the code. A
+ * fixture that names none never passes. `lineShift` is the number of lines the
+ * harness put above the seeded text.
  */
-export function seededDiagnosticFound(diags, fx = {}) {
-	if (!diags?.length) return false;
-	let pool = diags;
-	if (fx.expectServerId) {
-		// Only a structured serverId pins identity: LSP `source` spellings
-		// ("ts") are the server's own label, not the pi-lens server id.
-		const identified = pool.filter((d) => typeof d?.serverId === "string");
-		if (identified.length) {
-			pool = identified.filter((d) => d.serverId === fx.expectServerId);
-			if (!pool.length) return false;
-		}
-	}
-	if (typeof fx.expectDiagnosticCode === "string" && fx.expectDiagnosticCode) {
-		pool = pool.filter(
+export function seededDiagnosticFound(diags, fx = {}, { lineShift = 0 } = {}) {
+	const finding = fx.finding;
+	if (!finding) return false;
+	const line = finding.line + lineShift;
+	return (diags ?? []).some((d) => {
+		if (d?.serverId !== finding.server) return false;
+		if ((d.range?.start?.line ?? d.line) + 1 !== line) return false;
+		if (finding.code !== undefined)
+			return String(d.code ?? d.rule ?? "") === finding.code;
+		return (
+			Boolean(finding.message) &&
+			oneLine(d.message).includes(oneLine(finding.message))
+		);
+	});
+}
+
+/**
+ * The same question of a `lens_diagnostics mode=full` text, which shows each
+ * finding as `L<line>: <message>` and names no server.
+ */
+export function sweepTextHasFinding(text, fx = {}, { lineShift = 0 } = {}) {
+	const finding = fx.finding;
+	if (!finding) return false;
+	const at = `L${finding.line + lineShift}: `;
+	const wanted = oneLine(finding.message ?? finding.code);
+	return (
+		wanted !== "" &&
+		String(text ?? "")
+			.split("\n")
+			.some((row) => row.includes(at) && row.includes(wanted))
+	);
+}
+
+/** The findings of an answer as `server line N: message`, for a red row. */
+export function describeFindings(diags) {
+	return (diags ?? [])
+		.slice(0, 5)
+		.map(
 			(d) =>
-				String(d?.code ?? "") === fx.expectDiagnosticCode ||
-				String(d?.rule ?? "") === fx.expectDiagnosticCode,
-		);
-		if (!pool.length) return false;
-	}
-	if (typeof fx.expectedMessage === "string" && fx.expectedMessage) {
-		return pool.some((d) =>
-			String(d?.message ?? "").includes(fx.expectedMessage),
-		);
-	}
-	if (typeof fx.expectMessageMatch === "string" && fx.expectMessageMatch) {
-		const re = new RegExp(fx.expectMessageMatch, "i");
-		return pool.some((d) => re.test(String(d?.message ?? "")));
-	}
-	return pool.length > 0;
+				`${d.serverId ?? "?"} line ${(d.range?.start?.line ?? d.line ?? -1) + 1}: ${oneLine(d.message).slice(0, 120)}`,
+		)
+		.join(" | ");
 }
 
 /**
@@ -421,11 +439,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 			"#6162 sweep loses a finding the edit path returned (widened population)",
 		intermittent: true,
 	},
-	"cmake-language-server|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-	},
 	"rust-analyzer (cargo check)|edit": {
 		verdict: "lost-path",
 		issue:
@@ -444,7 +457,7 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// Run 49412838944 triage (round 5): the same servers waited out their
 	// budget in both completed runs (49384701349, 49412838944), so the
 	// RUNNER-MARGIN rows are settled under #6175 — every warm-clean cell
-	// that reads unconfirmed, plus docker-official / Expert / cmake, whose
+	// that reads unconfirmed, plus docker-official / Expert, whose
 	// clean text never lands within the landing ceiling and whose edit,
 	// sweep and turn-end cells lose the seeded finding at the same deadline.
 	// Run 49424876577: css, csharp and deno passed after burning in run
@@ -545,18 +558,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 		verdict: "lost-path",
 		issue:
 			"#6175 Expert turn-end loses the seeded finding at the same deadline",
-	},
-	"cmake-language-server|warm-clean": {
-		verdict: "landing-unconfirmed",
-		issue: "#6175 cmake clean text never lands in its landing ceiling",
-	},
-	"cmake-language-server|edit": {
-		verdict: "lost-path",
-		issue: "#6175 cmake edit loses the seeded finding at the same deadline",
-	},
-	"cmake-language-server|turn-end": {
-		verdict: "lost-path",
-		issue: "#6175 cmake turn-end loses the seeded finding at the same deadline",
 	},
 	// Run 49412838944 triage (round 5): plain rust-analyzer loses the seeded
 	// finding exactly as the cargo-check row does — its edit answer is
