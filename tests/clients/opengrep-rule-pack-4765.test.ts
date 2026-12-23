@@ -113,7 +113,7 @@ describe.skipIf(process.platform === "win32")(
 		 * test is the initialization the server hands it.
 		 */
 		async function spawnInitialization(): Promise<{
-			scan: { configuration: string[] };
+			scan: { configuration: string[]; onlyGitDirty: boolean };
 		}> {
 			const stubDir = path.join(home, "stub-bin");
 			fs.mkdirSync(stubDir, { recursive: true });
@@ -127,8 +127,16 @@ describe.skipIf(process.platform === "win32")(
 				allowInstall: false,
 			});
 			launched.push(server as never);
-			return server?.initialization as { scan: { configuration: string[] } };
+			return server?.initialization as Awaited<
+				ReturnType<typeof spawnInitialization>
+			>;
 		}
+
+		// Recurrence: #6512 V2. With the server's default (true) every private
+		// copy is skipped below a git repository that ignores the pi-lens home.
+		it("starts the server with onlyGitDirty off", async () => {
+			expect((await spawnInitialization()).scan.onlyGitDirty).toBe(false);
+		});
 
 		// Recurrence: #4765. `opengrepInitialization` handed `auto` to every spawn,
 		// even after a refreshed pack sat in the cache.

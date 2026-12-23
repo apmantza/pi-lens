@@ -361,6 +361,11 @@ export function runLspGate(options?: {
 	verbose?: boolean;
 	deps?: unknown;
 }): Promise<number>;
+/** #6506: drive two edits, a fix and an ignored file through real opengrep. */
+export function runOpengrepEditWitness(options?: {
+	install?: boolean;
+	deps?: unknown;
+}): Promise<number>;
 /** #5949: the phase grid's issue snapshot against live state (refresh | check). */
 export function runGridIssues(
 	mode: string,

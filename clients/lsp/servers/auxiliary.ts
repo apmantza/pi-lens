@@ -12,6 +12,7 @@ import {
 	isRegistryOrAutoConfig,
 	resolveOpengrepConfig,
 } from "../../opengrep-config.js";
+import { opengrepPrivateRoot } from "../opengrep-private-root.js";
 import { resolvePackagePath } from "../../package-root.js";
 import { logSessionStart } from "../../sessionstart-logger.js";
 import { findLocalSgconfig, resolveBaselineSgconfig } from "../../sgconfig.js";
@@ -109,6 +110,7 @@ export const OpengrepServer: LSPServerInfo = launchedServer({
 		images: ["opengrep.exe", "opengrep-core.exe"],
 	},
 	id: "opengrep",
+	transportWrapper: opengrepPrivateRoot,
 	idleEviction: "transparent",
 	// #6495: `scan.configuration` is read once per server start. `Infinity`
 	// (never covered) unless the server started with what resolves now and
