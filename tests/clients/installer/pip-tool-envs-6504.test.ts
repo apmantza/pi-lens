@@ -211,6 +211,8 @@ describe("pip tools get their own venv (#6504)", () => {
 		await before.flushProbeCache();
 		if (gone) fs.rmSync(shared, { recursive: true });
 		const installer = await session();
+		// This session already holds the old launcher, when there is one.
+		await installer.ensureTool(JEDI, { allowInstall: false });
 
 		expect(await installer.refreshManagedTool(JEDI, {})).toMatchObject({
 			ok: true,
