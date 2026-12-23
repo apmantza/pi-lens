@@ -54,20 +54,14 @@ type FallbackAdmission = {
 	until: string;
 };
 
-// #3391 review r1: OmniSharp is registered as a fallback but has no committed
-// smoke fixture yet. This is an admission, not a silent gap: lane C (#3311)
-// owns adding the fixture and must remove this row in the same change.
+// A fallback server with no pinned fixture of its own is an admission, never a
+// silent gap (#3391 review r1).
 const FALLBACK_ADMISSIONS: readonly FallbackAdmission[] = [
 	{
 		serverId: "vue",
 		reason:
 			"#5957 V1: Vue 3.4.1 has no standalone semantic checker; the Vue fixture tests TypeScript with its plugin, and vue-primary-5957.test.ts pins the unanswered fallback.",
 		until: "#5957 accepted residual R1 / V2 verdict trait",
-	},
-	{
-		serverId: "omnisharp",
-		reason: "no smoke fixture yet; lane C (#3311) adds it",
-		until: "#3311 lane C",
 	},
 ];
 
@@ -641,19 +635,11 @@ describe("LSP clean-gate population (#3217)", () => {
 		).toEqual([
 			"elixir is an unlabelled fallback-family row",
 			"elixir is neither pinned by a fixture nor admitted",
-			"fallback fixture count 8 !== registry members minus admissions 9",
+			"fallback fixture count 9 !== registry members minus admissions 10",
 		]);
 	});
 
 	it("rejects an admission after its fixture arrives", () => {
-		const withOmnisharp = [
-			...fixtures,
-			{
-				lang: "omnisharp",
-				serverId: "omnisharp",
-				expectServerId: "omnisharp",
-			},
-		] as Fixture[];
 		const stale = [
 			...FALLBACK_ADMISSIONS,
 			{
@@ -662,8 +648,8 @@ describe("LSP clean-gate population (#3217)", () => {
 				until: "#3311 lane C",
 			},
 		];
-		expect(
-			fallbackPopulationIssues(withOmnisharp, LSP_SERVERS, stale),
-		).toContain("omnisharp admission is stale; fixture is present");
+		expect(fallbackPopulationIssues(fixtures, LSP_SERVERS, stale)).toContain(
+			"omnisharp admission is stale; fixture is present",
+		);
 	});
 });

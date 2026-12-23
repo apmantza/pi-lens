@@ -1571,14 +1571,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the I4 census asks the real TypeScript checker for every flow of the owner's client state; a hand-built symbol table would re-derive the binder, which is how the spelling census failed three rounds",
 	},
-	// #6247 F1: the provisioning step's degrade-to-unavailable guarantee is
-	// observable only by running its bash run block under GitHub's bash -e
-	// with stubbed server binaries at the host boundary.
-	"real-process-spawn:config/extra-lsp-provisioning.test.ts": {
-		detector: "real-process-spawn",
-		reason:
-			"the subject is the provisioning step's bash run block under GitHub's bash -e, with server binaries stubbed at the host boundary; only the real shell shows whether a failing version probe aborts the step or degrades",
-	},
 	"real-process-spawn:config/gitignore-tracked-shadow.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2044,6 +2036,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the prose selection and the Lint prose run block are the subject; they read real git diffs of fixture repos and the step's exit status under real bash and node, which an in-process double cannot prove",
 	},
+	// #6498: which container the launcher removes and what run.sh records.
+	"real-process-spawn:scripts/local-nightly-process.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the subjects are the real launcher CLI and the real run.sh with the container engine and its tools stubbed; process exit, signals and shell pipelines exist only in a real process",
+	},
 	"real-process-spawn:scripts/lockfile-completeness.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2152,6 +2150,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the real CLI, detached Git worktrees, a real build and vitest run, and process-group cleanup on exit, timeout and signal are the behavior under test; an in-process substitute cannot prove tree removal or child death",
+	},
+	// #6498: the shared install recipe is a bash script; only a real shell shows
+	// that a failed download or install leaves a server without its links.
+	"real-process-spawn:scripts/provision-lsp-servers.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the subject is a bash script with curl and the server binaries stubbed at the host boundary; errexit inside its functions and command substitutions exists only in a real shell",
 	},
 	"real-process-spawn:scripts/prune-agent-worktrees.test.ts": {
 		detector: "real-process-spawn",

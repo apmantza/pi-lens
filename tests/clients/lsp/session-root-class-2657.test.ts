@@ -239,10 +239,10 @@ describe("the analysis-root class decides what a session registers (#2657, #4242
 			// The edited file's own directory is NOT a root: that was the #2657
 			// population (one registration per directory touched).
 			expect(isSessionRootRegistered(path.dirname(worktreeFile))).toBe(false);
-			// The class survives registration, so dispatch, the writers and the
-			// delivery rung keep treating it as a linked worktree.
+			// The class stays a writing one after registration, never `adopted`.
+			// The registered worktree holds the file, so it answers (#6505).
 			expect(registryFor(repo).analysisRootModeForFile(worktreeFile)).toBe(
-				"linked-worktree",
+				"session",
 			);
 			// Nothing was evicted: the population is workspaces, not directories.
 			expect(
@@ -661,7 +661,8 @@ describe("the class and the registration read path identity (#4689 item 7)", () 
 			);
 			const registry = registryFor(repo);
 			expect(registry.fileIsOutsideRegisteredRoots(file)).toBe(false);
-			expect(registry.analysisRootModeForFile(file)).toBe("linked-worktree");
+			// The registered alias holds the file, so it answers (#6505).
+			expect(registry.analysisRootModeForFile(file)).toBe("session");
 		} finally {
 			fs.rmSync(checkoutRoot, { recursive: true, force: true });
 		}

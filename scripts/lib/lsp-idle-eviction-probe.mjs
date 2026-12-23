@@ -44,8 +44,11 @@ export function selectFixtureForServer(server, fixtures) {
 			(f) => f.serverId === server.id || f.expectServerId === server.id,
 		) ??
 		usable.find((f) => f.auxiliaryServerIds?.includes(server.id)) ??
+		// A fallback shares its extensions with the server that answers the file,
+		// so only a fixture that names it runs it (#6498: `vue`).
 		usable.find(
 			(f) =>
+				!server.fallbackFor &&
 				!f.serverId &&
 				!f.expectServerId &&
 				!f.auxiliaryServerIds?.length &&

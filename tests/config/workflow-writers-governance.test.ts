@@ -248,6 +248,8 @@ const WRITER_ACTIONS = [
 // reds `classifies every action` so its author decides.
 const READER_ACTIONS = [
 	"actions/cache",
+	"actions/cache/restore",
+	"actions/cache/save",
 	"actions/checkout",
 	"actions/download-artifact",
 	"actions/setup-java",
