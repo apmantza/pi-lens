@@ -170,13 +170,18 @@ export const commit = (): LateAnswerCommand =>
 			throw new Error("rule 5: commit blocked with no error standing");
 	});
 
-/** Rule 2's other half: after one last turn end, the finding has arrived. */
+/**
+ * Rule 2's other half: once the run ends, the finding has arrived. pi ends a
+ * run with a turn end, which returns early when the turn wrote no file, and
+ * then settles.
+ */
 export async function assertDelivered(
 	model: LateAnswerModel,
 	driver: LateAnswerDriver,
 ): Promise<void> {
 	const published = driver.published();
 	model.told(await driver.turnEnd(), driver);
+	model.told(await driver.settle(), driver);
 	const missing = published.find((f) => !model.reached.has(f.message));
 	if (driver.alive() && missing)
 		throw new Error(`rule 2: ${missing.message} never reached the agent`);

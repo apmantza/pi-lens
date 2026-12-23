@@ -531,6 +531,12 @@ afterEach(() => {
 
 /** The sequences the random run must not be trusted to draw. */
 const PINNED: Record<string, ReturnType<typeof edit>[]> = {
+	"a warning published after a turn end that missed it": [
+		edit("warning", "late"),
+		turnEnd(),
+		publish(),
+		turnEnd(),
+	],
 	// Recurrence (#6514 F1): the server publishes less often than it is sent to,
 	// so its backlog never closes, and a fixed error blocked every later commit.
 	"an error recorded at a commit, then fixed": [
