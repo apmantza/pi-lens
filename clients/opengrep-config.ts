@@ -36,7 +36,7 @@ export function findLocalOpengrepConfig(startDir: string): string | undefined {
 	return findLocalToolConfig(startDir, LOCAL_OPENGREP_CONFIG_NAMES);
 }
 
-function isRegistryOrAutoConfig(config: string): boolean {
+export function isRegistryOrAutoConfig(config: string): boolean {
 	return (
 		config === "auto" || config.startsWith("p/") || config.startsWith("r/")
 	);
