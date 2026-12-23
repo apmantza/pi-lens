@@ -121,6 +121,56 @@ export async function readMeasuredDiagnosticMode(readSupport, opts = {}) {
 }
 
 /**
+ * #6475: the one owner of a layer's workspaces at its end: shut the servers
+ * down, wait, then remove. A server whose directory is removed under it can
+ * abort (sourcekit-lsp 6.4.4, at its next pull).
+ */
+export function heldWorkspaces() {
+	const held = [];
+	return {
+		hold(remove) {
+			if (remove) held.push(remove);
+		},
+		async release(service) {
+			try {
+				await service?.shutdown?.();
+			} catch {
+				// best-effort teardown; the directories still go
+			}
+			for (const remove of held.splice(0)) remove();
+		},
+	};
+}
+
+/**
+ * #6475: the language servers that died on their own, from the run's latency
+ * log. A death after a row was judged shows in no row. The client logs none it
+ * asked for itself.
+ */
+export function unexpectedServerExits(logFile, sinceMs) {
+	let text;
+	try {
+		text = fs.readFileSync(logFile, "utf8");
+	} catch {
+		return [];
+	}
+	const exits = [];
+	for (const line of text.split("\n")) {
+		let entry;
+		try {
+			entry = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (entry?.phase !== "lsp_server_unexpected_exit") continue;
+		if (Date.parse(entry.ts) < sinceMs) continue;
+		const { serverId, exitCode, exitSignal } = entry.metadata ?? {};
+		exits.push({ serverId, exitCode, exitSignal, root: entry.filePath });
+	}
+	return exits;
+}
+
+/**
  * How a fixture directory is copied. A local build's `_build` is left behind:
  * dune reads its recorded paths and the server answers from the old tree.
  */

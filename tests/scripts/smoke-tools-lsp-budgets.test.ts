@@ -268,6 +268,8 @@ describe("runLspBudgets with stubbed touches", () => {
 		const logs: string[] = [];
 		const origLog = console.log;
 		console.log = (...args: unknown[]) => logs.push(args.join(" "));
+		// #6475: the servers go before the directory they work in.
+		const teardown: string[] = [];
 		let failures: number;
 		try {
 			failures = await runLspBudgets({
@@ -288,14 +290,19 @@ describe("runLspBudgets with stubbed touches", () => {
 						return {
 							workspace,
 							absFile,
-							cleanup: () =>
-								fs.rmSync(workspace, { recursive: true, force: true }),
+							cleanup: () => {
+								teardown.push("remove");
+								fs.rmSync(workspace, { recursive: true, force: true });
+							},
 						};
 					}),
 					lsp: makeLspServiceDouble({
 						supportsLSP: () => true,
 						touchFile: vi.fn(async () => touches[touchIndex++]),
 						getAliveServerIds: () => ["marksman"],
+						shutdown: async () => {
+							teardown.push("shutdown");
+						},
 					}),
 					budgetsFor: () => ({ primaryMs: 1500, auxiliaryMs: null }),
 					elapsedSequence: elapsed,
@@ -321,6 +328,7 @@ describe("runLspBudgets with stubbed touches", () => {
 		// burn is a new red and fails the gate. (b) marksman sweep lost-path
 		// keeps its #6162 row as intermittent (red in four runs, one pass), so
 		// it reads as known.
+		expect(teardown).toEqual(["shutdown", "remove"]);
 		expect(failures).toBe(1);
 		expect(text).toContain("budget-burn");
 		expect(text).toMatch(/sweep/);

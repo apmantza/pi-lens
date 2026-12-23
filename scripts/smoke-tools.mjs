@@ -74,6 +74,8 @@ import {
 import {
 	adoptFixtureProjectTrust,
 	bootstrapFixtureWorkspace,
+	heldWorkspaces,
+	unexpectedServerExits,
 	FIXTURE_COPY,
 	launchVariantMismatch,
 	withScratchHome,
@@ -4932,10 +4934,11 @@ export async function runOpengrepEditWitness({ install, deps } = {}) {
 			skipped,
 		);
 	} finally {
-		await (deps ?? (await load("clients", "lsp", "index.js")))
-			.getLSPService()
-			.shutdown();
-		fs.rmSync(workspace, { recursive: true, force: true });
+		const owned = heldWorkspaces();
+		owned.hold(() => fs.rmSync(workspace, { recursive: true, force: true }));
+		await owned.release(
+			(deps ?? (await load("clients", "lsp", "index.js"))).getLSPService(),
+		);
 	}
 	return failed;
 }
@@ -5013,6 +5016,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 		console.log(`No opted-in LSP gate fixtures matched: ${langs.join(", ")}`);
 		return 1;
 	}
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	const witnessRows = liveRows();
 	const gridRows = [];
@@ -5243,9 +5247,10 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 				diags: 0,
 			});
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
+	await workspaces.release(await layerLspService(deps));
 	const failures = report(
 		rows,
 		"LSP clean-gate (lsp_diagnostics primary findings)",
@@ -5285,6 +5290,13 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 	return (
 		total + report(witnessRows, "LSP created-module witness (#4320/#4346)")
 	);
+}
+
+/** The service a layer's end shuts down; a test's `deps` names its own. */
+async function layerLspService(deps) {
+	if (deps) return deps.getLSPService?.();
+	const entry = path.join(repoRoot, "dist", "clients", "lsp", "index.js");
+	return (await import(pathToFileURL(entry).href)).getLSPService();
 }
 
 /**
@@ -5615,6 +5627,7 @@ export async function runLspCascade({
 		maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
 		source: "smoke-lsp-cascade",
 	};
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	const measurements = {};
 	let seq = 0;
@@ -5805,14 +5818,10 @@ export async function runLspCascade({
 		} catch (err) {
 			push("fail", `cascade error: ${err?.message ?? err}`);
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
-	try {
-		await lsp.shutdown();
-	} catch {
-		// best-effort teardown
-	}
+	await workspaces.release(lsp);
 	const failures = report(
 		rows,
 		"LSP cascade (edit the exporter → importers conclude)",
@@ -5931,6 +5940,7 @@ export async function runLensFull({ langs = [], install, verbose, deps } = {}) {
 		);
 		return 1;
 	}
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	let handshakeCensus = {};
 	const censusPath = process.env.PI_LENS_HOME
@@ -6018,9 +6028,10 @@ export async function runLensFull({ langs = [], install, verbose, deps } = {}) {
 				diags: 0,
 			});
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
+	await workspaces.release(await layerLspService(deps));
 	const failures = report(
 		rows,
 		"lens_diagnostics mode=full (LSP primary findings)",
@@ -6341,6 +6352,7 @@ export async function runLspBudgets({
 	// #6475: what the current fixture's warm-up waited for, on its warm row.
 	let warmReadiness;
 	let warmUpMs;
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
 	// #6475: the auxiliary that owns the current fixture's finding is not
@@ -7441,13 +7453,11 @@ export async function runLspBudgets({
 				emitDirtyTail([], dirtyTailSkipReason ?? "not-measured");
 			onWire = undefined;
 			onWireServerInfo = undefined;
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
 	setLspWireTap?.(undefined);
-	try {
-		await lsp.shutdown?.();
-	} catch {}
+	await workspaces.release(lsp);
 	return report(rows, "LSP production budgets (#6163)", {
 		expected: asked(langs, selected, population),
 	});
@@ -7523,6 +7533,7 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 	}
 
 	const lsp = getLSPService();
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	for (const fx of tracked(selected)) {
 		// #6117: a fixture's `serverOverrides` may name a binary this row's
@@ -7913,15 +7924,11 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 		} catch (err) {
 			push("fail", `error: ${err?.message ?? err}`);
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
 
-	try {
-		await lsp.shutdown();
-	} catch {
-		// best-effort teardown
-	}
+	await workspaces.release(lsp);
 	if (process.env.PI_LENS_HOME) {
 		fs.writeFileSync(
 			path.join(process.env.PI_LENS_HOME, "lsp-handshake-census.json"),
@@ -8917,7 +8924,39 @@ async function main() {
 // smoke-fixture-coverage guard imports the fixture arrays below).
 const invokedDirectly = isMainModule(import.meta.url);
 if (invokedDirectly) {
-	runUntilSettled("smoke-tools", main);
+	const startedMs = Date.now();
+	runUntilSettled("smoke-tools", async () => {
+		const code = await main();
+		// Registered after `dist/` loaded, so the latency log's own exit flush
+		// runs before this reads it.
+		process.on("exit", () => printUnexpectedExits(startedMs));
+		return code;
+	});
+}
+
+/** #6475: name each server that died on its own, beside the layer's rows. */
+function printUnexpectedExits(sinceMs) {
+	const home = process.env.PI_LENS_HOME;
+	if (!home) return;
+	const layer =
+		process.argv.slice(2).find((a) => a.startsWith("--")) ?? "tools";
+	const exits = unexpectedServerExits(path.join(home, "latency.log"), sinceMs);
+	if (exits.length === 0) return;
+	const lines = exits.map(
+		(e) =>
+			`UNEXPECTED EXIT ${layer} ${e.serverId} code=${e.exitCode} signal=${e.exitSignal} root=${e.root}`,
+	);
+	console.log(lines.join("\n"));
+	if (process.env.PI_LENS_SMOKE_ROWS)
+		fs.appendFileSync(
+			process.env.PI_LENS_SMOKE_ROWS,
+			`${JSON.stringify({ title: "", rows: [], unexpectedExits: lines })}\n`,
+		);
+	if (process.env.GITHUB_STEP_SUMMARY)
+		fs.appendFileSync(
+			process.env.GITHUB_STEP_SUMMARY,
+			`${lines.map((l) => `- ${l}`).join("\n")}\n`,
+		);
 }
 
 export {

@@ -112,6 +112,40 @@ async function runGateWithCensus(
 }
 
 describe("LSP diagnostics clean-gate classification (#2780/#2776)", () => {
+	// Recurrence: the gate removed each workspace under its live server, and
+	// sourcekit-lsp aborted at its next pull (INV 2026-12-23, #6475).
+	it("shuts the servers down before it removes a fixture's workspace", async () => {
+		const teardown: string[] = [];
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-gate-census-"));
+		tempHomes.push(home);
+		process.env.PI_LENS_HOME = home;
+		fs.writeFileSync(
+			path.join(home, "lsp-handshake-census.json"),
+			JSON.stringify({ typescript: { state: "pass" } }),
+		);
+		await runLspGate({
+			langs: ["typescript"],
+			install: false,
+			verbose: false,
+			deps: {
+				...gateDeps(async () => ({ details: {} })),
+				bootstrapFixtureWorkspace: vi.fn(async () => ({
+					workspace: "/tmp/pi-lens-gate-test-workspace",
+					absFile: "/tmp/pi-lens-gate-test-workspace/bad.ts",
+					cleanup: () => teardown.push("remove"),
+				})),
+				getLSPService: () =>
+					makeLspServiceDouble({
+						shutdown: async () => {
+							teardown.push("shutdown");
+						},
+					}),
+			},
+		});
+		expect(teardown).toEqual(["shutdown", "remove"]);
+	});
+
 	it("requires the official Docker BuildKit rule, or discloses unavailable buildx", () => {
 		// #3939 recurrence: the official server's old fixture produced an empty
 		// list, and allowEmptyBaseline turned that unsupported rule set into green.
