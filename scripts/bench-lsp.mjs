@@ -44,7 +44,9 @@ const langs = argv.filter((a) => !a.startsWith("--"));
 withScratchHome();
 
 const imp = (rel) => import(pathToFileURL(path.join(repoRoot, rel)).href);
-const { LSP_FIXTURES } = await imp("scripts/smoke-tools.mjs");
+const { LSP_FIXTURES, requireFixtureSetup } = await imp(
+	"scripts/smoke-tools.mjs",
+);
 const distLsp = path.join(repoRoot, "dist", "clients", "lsp", "index.js");
 if (!fs.existsSync(distLsp)) {
 	console.error("dist missing — run `npm run build:dist` first.");
@@ -102,6 +104,7 @@ for (const fx of fixtures) {
 	// FixtureCommandResolutionError from an unresolvable serverOverrides command
 	// records this row's named error below instead of aborting the whole
 	// benchmark before its report (the shape F7 fixed in runLspHandshake).
+	let workspace;
 	let absFile;
 	let cleanup;
 	try {
@@ -109,7 +112,7 @@ for (const fx of fixtures) {
 		// bootstrapFixtureWorkspace's early initLSPConfig call), not only when
 		// `disabledServers` below turns out non-empty — the exact #2369/#2655
 		// ordering bug this script shared with its four siblings.
-		({ absFile, cleanup } = await bootstrapFixtureWorkspace(fx, {
+		({ workspace, absFile, cleanup } = await bootstrapFixtureWorkspace(fx, {
 			initLSPConfig,
 			repoRoot,
 			tmpPrefix: "bench-lsp-",
@@ -139,6 +142,8 @@ for (const fx of fixtures) {
 				return matching.map((s) => s.id).filter((id) => !targetIds.has(id));
 			},
 		}));
+		// The copy carries no local build output, so build it here (#6475).
+		if (fx.setup) requireFixtureSetup(fx.setup, workspace);
 
 		if (!lsp.supportsLSP(absFile)) {
 			results.push({

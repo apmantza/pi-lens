@@ -120,7 +120,8 @@ export function parseOptions(argv) {
 export function outcomeOf(row) {
 	if (row.noRow || row.state === "skip" || row.state === "setup-failed")
 		return "not-run";
-	if (row.state === "pass" || row.state === "known-defect") return row.state;
+	if (["pass", "known-defect", "no-diagnostics"].includes(row.state))
+		return row.state;
 	return "fail";
 }
 
@@ -153,8 +154,7 @@ export function tally(plan, passes) {
 					const use = (uses.get(base) ?? 0) + 1;
 					uses.set(base, use);
 					const outcome = outcomeOf(row);
-					if (outcome !== "pass" && outcome !== "known-defect")
-						judgedRed = true;
+					if (outcome === "fail" || outcome === "not-run") judgedRed = true;
 					note(
 						use === 1 ? base : `${base} #${use}`,
 						{ layer, title, lang: row.lang, runner: row.runner },
@@ -187,13 +187,15 @@ export function tally(plan, passes) {
 		const passed = count("pass");
 		const known = count("known-defect");
 		const failed = count("fail");
+		const none = count("no-diagnostics");
 		return {
 			...row,
 			total,
 			passed,
 			known,
 			failed,
-			notRun: total - passed - known - failed,
+			none,
+			notRun: total - passed - known - failed - none,
 			detail:
 				outcomes.find((o) => o?.outcome === "fail")?.detail ??
 				outcomes.find((o) => o?.outcome === "not-run")?.detail ??
@@ -223,6 +225,7 @@ export function rateOf(row) {
 	const ran = row.total - row.notRun;
 	if (ran > 0) parts.push(`${row.passed}/${ran} passed`);
 	if (row.known > 0) parts.push(`${row.known} known-defect`);
+	if (row.none > 0) parts.push(`${row.none} no-diagnostics`);
 	if (row.failed > 0) parts.push(`${row.failed} failed`);
 	if (row.notRun > 0) parts.push(`${row.notRun} not run`);
 	return parts.join(", ");

@@ -23,7 +23,12 @@ export interface Options {
 	out: string | null;
 }
 export function parseOptions(argv: readonly string[]): Options;
-export type Outcome = "pass" | "known-defect" | "fail" | "not-run";
+export type Outcome =
+	| "pass"
+	| "known-defect"
+	| "no-diagnostics"
+	| "fail"
+	| "not-run";
 export function outcomeOf(row: { state: string; noRow?: boolean }): Outcome;
 export interface TalliedRow {
 	key: string;
@@ -36,6 +41,8 @@ export interface TalliedRow {
 	known: number;
 	failed: number;
 	notRun: number;
+	/** Rows whose server reports no diagnostics (#6475). */
+	none: number;
 	detail: string;
 }
 export interface Tally {
