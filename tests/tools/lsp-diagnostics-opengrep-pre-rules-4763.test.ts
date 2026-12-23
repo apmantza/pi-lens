@@ -41,10 +41,15 @@ vi.mock("../../clients/latency-logger.js", async (importActual) => ({
 	logLatency,
 }));
 
+import { consumeAgentNudge } from "../../clients/agent-nudge.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { collectSettledLateAnswers } from "../../clients/late-answer-drain.js";
-import { resetPendingAuxiliaryCoverage } from "../../clients/lsp/pending-aux-coverage.js";
+import {
+	hasPendingAuxiliaryCoverage,
+	resetPendingAuxiliaryCoverage,
+} from "../../clients/lsp/pending-aux-coverage.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -173,6 +178,47 @@ const settle = (cwd: string) =>
 		cacheManager: new CacheManager(false),
 		lensGuardEnabled: false,
 	});
+
+/** A real turn end with one edited file, so it runs past the quiet-turn exit. */
+async function turnEnd(cwd: string) {
+	const edited = path.join(cwd, "edited.py");
+	fs.writeFileSync(edited, "value = 1\n");
+	const cacheManager = new CacheManager(false);
+	cacheManager.addModifiedRange(
+		edited,
+		{ start: 1, end: 1 },
+		false,
+		cwd,
+		SESSION,
+	);
+	const runtime = new RuntimeCoordinator();
+	runtime.setTelemetryIdentity({ sessionId: SESSION });
+	await handleTurnEnd({
+		ctxCwd: cwd,
+		sessionId: SESSION,
+		getFlag: () => false,
+		dbg: () => {},
+		runtime,
+		cacheManager,
+		knipClient: {
+			ensureAvailable: async () => false,
+			analyze: async () => ({
+				success: true,
+				issues: [],
+				unusedExports: [],
+				unusedFiles: [],
+				unusedDeps: [],
+				summary: "skipped",
+			}),
+		},
+		deadCodeClients: [],
+		depChecker: { ensureAvailable: async () => false },
+		testRunnerClient: { getTestRunTarget: () => null },
+		resetLSPService: () => {},
+		resetFormatService: () => {},
+	} as any);
+	return { cacheManager, runtime };
+}
 
 /** The `lsp_aux_wait_outcome` outcome rows for opengrep, oldest first. */
 function opengrepOutcomes(): Array<{
@@ -308,7 +354,15 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		const reads = vi.spyOn(getLSPService(), "readCachedDiagnosticsForServers");
 		expect(await settle(workspace)).toBeUndefined();
 		expect(reads).toHaveBeenCalledTimes(1);
+		// #6512 V5: the pair settle kept leaves at turn end, which adds no read
+		// wait, gap, notice or finding for the file.
+		expect(hasPendingAuxiliaryCoverage(file, "opengrep", SESSION)).toBe(true);
+		const { cacheManager, runtime } = await turnEnd(workspace);
+		expect(reads).toHaveBeenCalledTimes(2);
 		reads.mockRestore();
+		expect(hasPendingAuxiliaryCoverage(file, "opengrep", SESSION)).toBe(false);
+		expect(cacheManager.readCache("turn-end-findings", workspace)).toBeFalsy();
+		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
 		expect(
 			getDegradationSummary().find(
 				(entry) => entry.kind === "lsp-scanner-coverage-gap",
@@ -341,6 +395,28 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		await opengrep?.client.waitForStoredFindings?.(file, Date.now() + 5_000);
 		expect(await settle(workspace)).toContain(FINDING);
 	});
+
+	// Recurrence (#6512 V5): settle consumed the pair on "not covered", so a
+	// publish just after that reading had no reader left.
+	it("keeps the pair settle read as not covered, for a publish still to come", async () => {
+		const workspace = createWorkspace(
+			"after-settle",
+			"refreshed,dirty",
+			undefined,
+			1500,
+		);
+		const file = path.join(workspace, "after.json");
+		fs.writeFileSync(file, '{"a": 1}\n');
+		const config = await import("../../clients/lsp/config.js");
+		await config.initLSPConfig(workspace);
+		await editTouch(file, '{"a": 1}\n');
+
+		expect(await settle(workspace)).toBeUndefined();
+		const { clients } = await getLSPService().getClientsForFile(file);
+		const opengrep = clients.find((entry) => entry.info.id === "opengrep");
+		await opengrep?.client.waitForStoredFindings?.(file, Date.now() + 5_000);
+		expect(await settle(workspace)).toContain(FINDING);
+	}, 20_000);
 
 	// A dead scanner after "not covered" still owes nothing.
 	it("tells no missing answer when the scanner is gone before turn end", async () => {
