@@ -221,7 +221,7 @@ describe("pip tools get their own venv (#6504)", () => {
 		expect(await installer.ensureTool(JEDI)).toBe(launcher(ownEnv(JEDI), JEDI));
 	});
 
-	it("reads the launcher on PATH when the pip-user rung returns a bare name", async () => {
+	it("drops the cached path when the pip-user rung cannot name its launcher", async () => {
 		seedShared([JEDI]);
 		const before = await session();
 		await before.updateProbeCache(JEDI, launcher(shared, JEDI));
@@ -230,9 +230,10 @@ describe("pip tools get their own venv (#6504)", () => {
 		venvBroken = true;
 		const installer = await session();
 
+		// #6509: PATH could answer with a copy this upgrade never touched.
 		expect(await installer.refreshManagedTool(JEDI, {})).toMatchObject({
-			ok: true,
-			version: "2.0.0",
+			ok: false,
+			reason: expect.stringContaining("cannot be named"),
 		});
 	});
 });

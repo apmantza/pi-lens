@@ -75,9 +75,11 @@ import { logSessionStart } from "../sessionstart-logger.js";
 import { downloadInstallerFile } from "./download.js";
 import {
 	acquireManagedInstallGate,
+	assertManagedToolsDirInsidePinnedHome,
 	findManagedToolBinary,
 	getManagedToolsDir,
 	getRefreshableManagedTools,
+	installedFileStamp,
 	invalidateManagedToolResolution,
 	isManagedToolPresent,
 	type ManagedToolStrategy,
@@ -173,6 +175,11 @@ export interface ManagedToolRefreshEntry {
 	 * would turn the retry into a 304 and skip the install forever.
 	 */
 	etag?: string;
+	/**
+	 * Size and mtime of the installed file (github, maven, archive). The record
+	 * says "unchanged" only while they still match (#6509).
+	 */
+	file?: string;
 	/** The run failed; `retryIntervalMs` applies instead of `intervalMs`. */
 	failed?: boolean;
 }
@@ -218,6 +225,7 @@ function parseEntry(value: unknown): ManagedToolRefreshEntry | undefined {
 			resolutionId: candidate.resolutionId,
 		}),
 		...(typeof candidate.etag === "string" && { etag: candidate.etag }),
+		...(typeof candidate.file === "string" && { file: candidate.file }),
 		...(candidate.failed === true && { failed: true }),
 	};
 }
@@ -282,6 +290,7 @@ async function writeRefreshStamp(
 ): Promise<void> {
 	try {
 		await fs.mkdir(getManagedToolsDir(), { recursive: true });
+		assertManagedToolsDirInsidePinnedHome(toolId);
 		const outcome = await commitDurableStoreAsync<ManagedToolRefreshState>({
 			path: getManagedToolRefreshStatePath(),
 			deserialize: (contents) => {
@@ -376,9 +385,13 @@ export async function stampManagedToolInstall(
 	resolutionId?: string,
 	now: number = Date.now(),
 ): Promise<void> {
+	// A version and the file it names are recorded together, or neither.
+	const file =
+		resolutionId === undefined ? undefined : await installedFileStamp(toolId);
 	await writeRefreshStamp(toolId, {
 		checkedAt: now,
 		...(resolutionId !== undefined && { resolutionId }),
+		...(file !== undefined && { file }),
 	});
 }
 
@@ -549,6 +562,8 @@ export interface ManagedToolRefreshResult {
 	/** The updated binary answered `--version`. False also covers a failed spawn. */
 	verified: boolean;
 	ok: boolean;
+	/** npm only: the update left a binary that does not start. */
+	broken?: boolean;
 	/** True when the package-manager or strategy refresh actually ran. */
 	attempted?: boolean;
 }
@@ -586,6 +601,7 @@ async function refreshNonNpmOne(
 	const previousVersion = entry?.version;
 	const startedAt = Date.now();
 	const attempt = await refreshManagedTool(candidate.toolId, {
+		...(entry?.file !== undefined && { file: entry.file }),
 		...(entry?.resolutionId !== undefined && {
 			resolutionId: entry.resolutionId,
 		}),
@@ -628,18 +644,23 @@ async function refreshNonNpmOne(
 			subject: candidate.toolId,
 			reason: `${candidate.strategy} refresh failed: ${attempt.reason ?? "unknown"}`,
 		});
+		// A replaced copy is not the one the old record named: claim neither.
+		const kept = attempt.replaced ? undefined : previousVersion;
 		logSessionStart(
-			`managed-tool-refresh ${candidate.toolId}: ${candidate.strategy} refresh failed after ${elapsedMs}ms — keeping ${previousVersion ?? "installed"} (${attempt.reason ?? "unknown"})`,
+			`managed-tool-refresh ${candidate.toolId}: ${candidate.strategy} refresh failed after ${elapsedMs}ms — ${attempt.replaced ? "the previous copy was replaced" : `keeping ${previousVersion ?? "installed"}`} (${attempt.reason ?? "unknown"})`,
 		);
 		await writeRefreshStamp(
 			candidate.toolId,
 			{
 				checkedAt: now,
 				failed: true,
-				...(previousVersion !== undefined && { version: previousVersion }),
+				...(kept !== undefined && { version: kept }),
 				...(entry?.resolutionId !== undefined && {
 					resolutionId: entry.resolutionId,
 				}),
+				// The installed file was not touched, so its stamp still holds: a
+				// network failure must not cost a reinstall.
+				...(entry?.file !== undefined && { file: entry.file }),
 				// Deliberately NOT carrying `entry.etag` forward: a stamp that replays
 				// the validator of a run whose download failed would get a 304 next
 				// time and skip the install that never happened.
@@ -653,10 +674,10 @@ async function refreshNonNpmOne(
 				packageName: candidate.packageName,
 			}),
 			previousVersion,
-			currentVersion: previousVersion,
+			currentVersion: kept,
 			changed: false,
-			// No spawn to verify for the non-npm strategies — a failed refresh never
-			// touched the installed copy, so there is nothing new to check.
+			// A failed refresh published nothing (#6509); the one exception, an
+			// in-place pip/gem upgrade, reports no version above.
 			verified: false,
 			ok: false,
 			attempted: true,
@@ -665,6 +686,10 @@ async function refreshNonNpmOne(
 
 	const currentVersion = attempt.version;
 	const changed = !attempt.unchanged;
+	const file =
+		attempt.resolutionId === undefined
+			? undefined
+			: await installedFileStamp(candidate.toolId);
 	await writeRefreshStamp(candidate.toolId, {
 		checkedAt: now,
 		...(currentVersion !== undefined && { version: currentVersion }),
@@ -672,6 +697,7 @@ async function refreshNonNpmOne(
 			resolutionId: attempt.resolutionId,
 		}),
 		...(attempt.etag !== undefined && { etag: attempt.etag }),
+		...(file !== undefined && { file }),
 	});
 	logSessionStart(
 		changed
@@ -850,15 +876,12 @@ async function performNpmRefresh(
 		// what lets `ensureTool`'s own probe-and-repair path see the breakage and
 		// reinstall. Stamped as failed so the shorter retry cooldown applies.
 		logSessionStart(
-			`managed-tool-refresh ${candidate.toolId}: ${pm} update ran but ${binPath} failed verification — package ${packageName}, covered ids ${coveredIds}; resolution cache cleared for re-probe (${elapsedMs}ms)`,
+			`managed-tool-refresh ${candidate.toolId}: ${pm} update ran but ${binPath} failed verification; the tool is now broken — package ${packageName}, covered ids ${coveredIds}; resolution cache cleared for re-probe (${elapsedMs}ms)`,
 		);
+		// No version: the record must not name one whose binary did not start.
 		await writeRefreshStamp(
 			candidate.toolId,
-			{
-				checkedAt: now,
-				failed: true,
-				...(currentVersion !== undefined && { version: currentVersion }),
-			},
+			{ checkedAt: now, failed: true },
 			{ retainNewerSuccess: true },
 		);
 		return {
@@ -869,6 +892,7 @@ async function performNpmRefresh(
 			currentVersion,
 			changed,
 			verified: false,
+			broken: true,
 			ok: false,
 			attempted: true,
 		};
@@ -1096,9 +1120,10 @@ async function executeManagedToolRefresh(
 								toolId,
 								{
 									checkedAt: now,
-									...(result.currentVersion !== undefined && {
-										version: result.currentVersion,
-									}),
+									...(!result.broken &&
+										result.currentVersion !== undefined && {
+											version: result.currentVersion,
+										}),
 									...(result.ok ? {} : { failed: true }),
 								},
 								{ retainNewerSuccess: true },

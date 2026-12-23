@@ -164,6 +164,7 @@ import {
 } from "../../../clients/degradation-ledger.js";
 import {
 	checkProbeCache,
+	flushProbeCache,
 	getRefreshableManagedTools,
 	installTool,
 	resetProbeCacheStateForTesting,
@@ -208,6 +209,28 @@ function installManagedBin(binaryName: string): void {
 	}
 }
 
+/** The record's fingerprint of a file, as a successful refresh wrote it. */
+function fileStamp(file: string): string {
+	const stat = fs.statSync(file);
+	return `${stat.size}:${stat.mtimeMs}`;
+}
+
+function installSpotbugsTree(): string {
+	const launcher = path.join(TOOLS_DIR, "spotbugs", "bin", "spotbugs");
+	fs.mkdirSync(path.dirname(launcher), { recursive: true });
+	for (const name of [launcher, `${launcher}.bat`]) {
+		fs.writeFileSync(name, "#!/bin/sh\nexit 0\n");
+	}
+	return fileStamp(process.platform === "win32" ? `${launcher}.bat` : launcher);
+}
+
+function installKtfmtJar(): string {
+	fs.mkdirSync(BIN_DIR, { recursive: true });
+	const jar = path.join(BIN_DIR, "ktfmt.jar");
+	fs.writeFileSync(jar, "jar");
+	return fileStamp(jar);
+}
+
 /** Record a pip/gem tool in the persisted probe cache, pointing at a real file. */
 function installProbeCached(toolId: string): void {
 	fs.mkdirSync(TEST_HOME, { recursive: true });
@@ -234,6 +257,7 @@ function readState(): Record<
 		resolutionId?: string;
 		etag?: string;
 		failed?: boolean;
+		file?: string;
 	}
 > {
 	return JSON.parse(fs.readFileSync(STATE_PATH, "utf-8")).tools;
@@ -386,11 +410,25 @@ function apiCalls(): string[] {
 function stubSpawn(options: { fail?: RegExp } = {}): void {
 	spawnMock.mockImplementation(async (command: string, args: string[]) => {
 		const line = `${command} ${(args ?? []).join(" ")}`;
+		if (args?.includes("--user-base")) {
+			return { stdout: userBase(), stderr: "", status: 0 };
+		}
 		if (options.fail?.test(line)) {
 			return { stdout: "", stderr: `boom: ${line}`, status: 1 };
 		}
 		return { stdout: "1.2.3", stderr: "", status: 0 };
 	});
+}
+
+/** A `pip --user` prefix holding the launcher an upgrade writes. */
+function userBase(): string {
+	const dir = path.join(TEST_HOME, "userbase");
+	const bin = path.join(dir, process.platform === "win32" ? "Scripts" : "bin");
+	fs.mkdirSync(bin, { recursive: true });
+	for (const name of ["ruff", "ruff.exe"]) {
+		fs.writeFileSync(path.join(bin, name), "#!/bin/sh\n", { mode: 0o755 });
+	}
+	return dir;
 }
 
 function spawnLines(): string[] {
@@ -961,7 +999,11 @@ describe("github strategy", () => {
 	it("downloads nothing when the release tag has not moved", async () => {
 		installManagedBin("shfmt");
 		freshenAllExcept("shfmt", {
-			shfmt: { checkedAt: NOW - 8 * DAY_MS, resolutionId: "v3.12.0" },
+			shfmt: {
+				file: fileStamp(path.join(BIN_DIR, "shfmt")),
+				checkedAt: NOW - 8 * DAY_MS,
+				resolutionId: "v3.12.0",
+			},
 		});
 		routeGitHubRelease("v3.12.0", { etag: 'W/"same"' });
 
@@ -976,6 +1018,7 @@ describe("github strategy", () => {
 		installManagedBin("shfmt");
 		freshenAllExcept("shfmt", {
 			shfmt: {
+				file: fileStamp(path.join(BIN_DIR, "shfmt")),
 				checkedAt: NOW - 8 * DAY_MS,
 				resolutionId: "v3.12.0",
 				etag: 'W/"cached"',
@@ -1271,10 +1314,9 @@ describe("pip strategy", () => {
 
 		expect(outcome.refreshed[0]).toMatchObject({ ok: false });
 		expect(degradationCount()).toBe(1);
-		expect(readState().ruff).toMatchObject({
-			failed: true,
-			version: "0.5.0",
-		});
+		// #6509: the upgrade replaced the copy 0.5.0 named, so nothing names it.
+		expect(readState().ruff).toMatchObject({ failed: true });
+		expect(readState().ruff.version).toBeUndefined();
 	});
 
 	it("degrades once and keeps the recorded version when pip fails", async () => {
@@ -1335,7 +1377,11 @@ describe("archive and maven strategies compare the registry pin", () => {
 	it("touches the network for archive only when the pin moved", async () => {
 		installManagedBin("spotbugs");
 		freshenAllExcept("spotbugs", {
-			spotbugs: { checkedAt: NOW - 8 * DAY_MS, resolutionId: SPOTBUGS_PIN },
+			spotbugs: {
+				checkedAt: NOW - 8 * DAY_MS,
+				resolutionId: SPOTBUGS_PIN,
+				file: installSpotbugsTree(),
+			},
 		});
 
 		const outcome = await runManagedToolRefresh(NOW);
@@ -1403,7 +1449,11 @@ describe("archive and maven strategies compare the registry pin", () => {
 	it("touches the network for maven only when the GAV moved", async () => {
 		installManagedBin("ktfmt");
 		freshenAllExcept("ktfmt", {
-			ktfmt: { checkedAt: NOW - 8 * DAY_MS, resolutionId: KTFMT_PIN },
+			ktfmt: {
+				checkedAt: NOW - 8 * DAY_MS,
+				resolutionId: KTFMT_PIN,
+				file: installKtfmtJar(),
+			},
 		});
 
 		const outcome = await runManagedToolRefresh(NOW);
@@ -2029,4 +2079,296 @@ describe("install kill-switch, trust gate, and install lock", () => {
 			fs.rmSync(lockPath, { force: true });
 		}
 	});
+});
+
+// --- a record names a file that exists and starts (#6509) ------------------
+
+describe("a record names a file that exists and starts (#6509)", () => {
+	const SHFMT = path.join(BIN_DIR, "shfmt");
+	const due = (extra: Record<string, unknown>) => ({
+		checkedAt: NOW - 8 * DAY_MS,
+		...extra,
+	});
+
+	/** Every start check answers as `answer`; package managers succeed. */
+	function stubStart(answer: {
+		status: number | null;
+		stdout?: string;
+		signal?: string;
+	}): void {
+		spawnMock.mockImplementation(async (_command: string, args: string[]) => {
+			if ((args ?? []).includes("--user-base")) {
+				return { stdout: userBase(), stderr: "", status: 0 };
+			}
+			if ((args ?? []).some((a) => /^-?-version$/.test(a))) {
+				return { stdout: "", stderr: "", ...answer };
+			}
+			return { stdout: "", stderr: "", status: 0 };
+		});
+	}
+	const BROKEN = { status: 1 };
+	const SILENT = { status: 0, stdout: "" };
+	const TIMEOUT = { status: null, signal: "SIGTERM" };
+
+	const installRows = () =>
+		getDegradationSummary().find((g) => g.kind === "managed-tool-install")
+			?.latestReasons ?? [];
+	const stageLeftovers = () =>
+		fs.existsSync(BIN_DIR)
+			? fs.readdirSync(BIN_DIR).filter((name) => name.startsWith("."))
+			: [];
+
+	// Recurrence: a github install recorded the tag of a binary nobody ran.
+	it("installTool: a binary that exits 1 fails the install, records nothing, degrades once", async () => {
+		routeGitHubRelease("v3.12.0");
+		stubStart(BROKEN);
+
+		expect(await installTool("shfmt")).toBe(false);
+
+		expect(fs.existsSync(SHFMT)).toBe(false);
+		expect(fs.existsSync(STATE_PATH) ? readState().shfmt : undefined).toBe(
+			undefined,
+		);
+		expect(installRows().map((r) => r.subject)).toEqual(["shfmt:start-check"]);
+		expect(stageLeftovers()).toEqual([]);
+	});
+
+	it("installTool: a tool that prints no version still installs and is recorded", async () => {
+		routeGitHubRelease("v3.12.0");
+		stubStart(SILENT);
+
+		expect(await installTool("shfmt")).toBe(true);
+
+		expect(readState().shfmt).toMatchObject({
+			resolutionId: "v3.12.0",
+			file: fileStamp(SHFMT),
+		});
+	});
+
+	// Recurrence: a slow first start (antivirus, cold JVM) read as a broken file.
+	it("installTool: a start check that times out keeps a first install and records no version", async () => {
+		routeGitHubRelease("v3.12.0");
+		stubStart(TIMEOUT);
+
+		expect(await installTool("shfmt")).toBe(true);
+
+		expect(fs.existsSync(SHFMT)).toBe(true);
+		expect(readState().shfmt.resolutionId).toBeUndefined();
+		expect(installRows()).toEqual([]);
+	});
+
+	// Recurrence: a probe home installed v2.2.0 through a linked `tools` and the
+	// real home's refresh then answered "unchanged" for a 1.30.0 binary.
+	it("A, B, C: a record whose file is another one is reinstalled, not 'unchanged'", async () => {
+		installManagedBin("shfmt");
+		freshenAllExcept("shfmt", {
+			shfmt: due({
+				resolutionId: "v3.12.0",
+				version: "v3.12.0",
+				etag: 'W/"b"',
+				file: fileStamp(SHFMT),
+			}),
+		});
+		fs.writeFileSync(SHFMT, "#!/bin/sh\n# the older 1.30.0 copy\n");
+		routeGitHubRelease("v3.12.0", { etag: 'W/"b"', notModified: true });
+
+		const outcome = await runManagedToolRefresh(NOW);
+
+		expect(outcome.refreshed[0]).toMatchObject({ ok: true });
+		expect(httpsHeadersFor("api.github.com")["If-None-Match"]).toBeUndefined();
+		expect(fs.readFileSync(SHFMT, "utf-8")).toBe("fake-binary");
+		expect(readState().shfmt.file).toBe(fileStamp(SHFMT));
+	});
+
+	it("reinstalls a record written before file stamps, once", async () => {
+		installManagedBin("shfmt");
+		freshenAllExcept("shfmt", { shfmt: due({ resolutionId: "v3.12.0" }) });
+		routeGitHubRelease("v3.12.0");
+
+		await runManagedToolRefresh(NOW);
+		resetManagedToolRefreshSession();
+		await runManagedToolRefresh(NOW + 8 * DAY_MS);
+
+		expect(assetDownloads()).toHaveLength(1);
+	});
+
+	// A whole home of old records costs one reinstall per session, not all.
+	it("a home full of old records downloads one tool in a session", async () => {
+		const tools: Record<string, unknown> = {};
+		for (const tool of getRefreshableManagedTools()) {
+			tools[tool.toolId] = due({ resolutionId: "v3.12.0" });
+		}
+		installManagedBin("shfmt");
+		installManagedBin("shellcheck");
+		writeState(tools);
+		routeGitHubRelease("v3.12.0");
+
+		const outcome = await runManagedToolRefresh(NOW);
+
+		expect(outcome.refreshed).toHaveLength(1);
+	});
+
+	// Recurrence: the refresh replaced the binary, then found it did not run.
+	it("a release that does not start leaves the old binary and says so", async () => {
+		installManagedBin("shfmt");
+		const before = fileStamp(SHFMT);
+		freshenAllExcept("shfmt", {
+			shfmt: due({ resolutionId: "v3.7.0", version: "v3.7.0", file: before }),
+		});
+		routeGitHubRelease("v3.12.0");
+		stubStart(BROKEN);
+
+		const outcome = await runManagedToolRefresh(NOW);
+
+		expect(outcome.refreshed[0]).toMatchObject({ ok: false });
+		expect(logRows().join("\n")).toContain("the installed copy is unchanged");
+		expect(fs.readFileSync(SHFMT, "utf-8")).toBe("#!/bin/sh\nexit 0\n");
+		expect(readState().shfmt).toMatchObject({
+			resolutionId: "v3.7.0",
+			file: before,
+		});
+		expect(stageLeftovers()).toEqual([]);
+	});
+
+	it("an upgrade whose start check times out does not replace the old binary", async () => {
+		installManagedBin("shfmt");
+		freshenAllExcept("shfmt", {
+			shfmt: due({ resolutionId: "v3.7.0", file: fileStamp(SHFMT) }),
+		});
+		routeGitHubRelease("v3.12.0");
+		stubStart(TIMEOUT);
+
+		const outcome = await runManagedToolRefresh(NOW);
+
+		expect(outcome.refreshed[0]).toMatchObject({ ok: false });
+		expect(fs.readFileSync(SHFMT, "utf-8")).toBe("#!/bin/sh\nexit 0\n");
+	});
+
+	// Recurrence: a network failure that drops the stamp redownloads the tool.
+	it("a failed release query keeps the file stamp", async () => {
+		installManagedBin("shfmt");
+		const stamp = fileStamp(SHFMT);
+		freshenAllExcept("shfmt", {
+			shfmt: due({ resolutionId: "v3.12.0", file: stamp }),
+		});
+		routeGitHubFailure();
+
+		await runManagedToolRefresh(NOW);
+
+		expect(readState().shfmt.file).toBe(stamp);
+	});
+
+	it("maven: a JAR that does not start leaves the old JAR", async () => {
+		installManagedBin("ktfmt");
+		const stamp = installKtfmtJar();
+		freshenAllExcept("ktfmt", {
+			ktfmt: due({ resolutionId: `${KTFMT_PIN}-old`, file: stamp }),
+		});
+		httpsRoutes.push({
+			match: (url) => url.startsWith("https://repo1.maven.org/"),
+			respond: () => ({ statusCode: 200, body: Buffer.from("broken-jar") }),
+		});
+		stubStart(BROKEN);
+
+		const outcome = await runManagedToolRefresh(NOW);
+
+		expect(outcome.refreshed[0]).toMatchObject({ ok: false });
+		expect(fs.readFileSync(path.join(BIN_DIR, "ktfmt.jar"), "utf-8")).toBe(
+			"jar",
+		);
+	});
+
+	it("archive: a launcher that does not start leaves the old tree", async () => {
+		const stamp = installSpotbugsTree();
+		installManagedBin("spotbugs");
+		const launcher = path.join(TOOLS_DIR, "spotbugs", "bin", "spotbugs");
+		freshenAllExcept("spotbugs", {
+			spotbugs: due({ resolutionId: `${SPOTBUGS_PIN}-old`, file: stamp }),
+		});
+		pinArchiveBody("spotbugs", Buffer.from("archive-bytes"));
+		httpsRoutes.push({
+			match: (url) => url.includes("spotbugs"),
+			respond: () => ({ statusCode: 200, body: Buffer.from("archive-bytes") }),
+		});
+		spawnMock.mockImplementation(async (command: string, args: string[]) => {
+			const argv = args ?? [];
+			if (
+				/tar(\.exe)?$/i.test(command) &&
+				argv.some((a) => a.startsWith("-x"))
+			) {
+				const dest = path.join(TOOLS_DIR, argv[argv.indexOf("-C") + 1], "bin");
+				fs.mkdirSync(dest, { recursive: true });
+				for (const name of ["spotbugs", "spotbugs.bat"]) {
+					fs.writeFileSync(path.join(dest, name), "new broken", {
+						mode: 0o755,
+					});
+				}
+				return { stdout: "", stderr: "", status: 0 };
+			}
+			return { stdout: "", stderr: "", status: 1 };
+		});
+
+		const outcome = await runManagedToolRefresh(NOW);
+
+		expect(outcome.refreshed[0]).toMatchObject({ ok: false });
+		expect(fs.readFileSync(launcher, "utf-8")).toBe("#!/bin/sh\nexit 0\n");
+	});
+
+	// Recurrence (#6511 review): neither side printed a version, so an upgrade
+	// that left a broken launcher read as success and re-cached it.
+	it("gem: an upgrade that leaves a launcher that does not start is not a success", async () => {
+		installProbeCached("rubocop");
+		freshenAllExcept("rubocop", { rubocop: due({}) });
+		stubStart(BROKEN);
+
+		const outcome = await runManagedToolRefresh(NOW);
+
+		expect(outcome.refreshed[0]).toMatchObject({ ok: false });
+		expect(logRows().join("\n")).toContain("the tool is now broken");
+		await flushProbeCache();
+		expect(
+			JSON.parse(fs.readFileSync(PROBE_CACHE_PATH, "utf-8")).rubocop,
+		).toBeUndefined();
+	});
+
+	// Recurrence: pip and gem installs reported success for a dead launcher.
+	it.each(["ruff", "rubocop"])(
+		"installTool: %s whose launcher exits 1 is a failed install",
+		async (toolId) => {
+			fs.writeFileSync(path.join(fakeBin!, toolId), "x", { mode: 0o755 });
+			stubStart(BROKEN);
+
+			expect(await installTool(toolId)).toBe(false);
+			expect(installRows().map((r) => r.subject)).toContain(
+				`${toolId}:start-check`,
+			);
+		},
+	);
+
+	// Recurrence: a probe home with `tools` linked to the real one wrote the
+	// real record.
+	it.skipIf(process.platform === "win32")(
+		"a pinned home with a linked tools folder never writes the outside record",
+		async () => {
+			const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6509-"));
+			const record = path.join(outside, path.basename(STATE_PATH));
+			fs.writeFileSync(record, '{"version":1,"tools":{}}');
+			fs.rmSync(TOOLS_DIR, { recursive: true, force: true });
+			fs.symlinkSync(outside, TOOLS_DIR);
+			routeGitHubRelease("v3.12.0");
+			try {
+				await installTool("shfmt");
+
+				expect(fs.readFileSync(record, "utf-8")).toBe(
+					'{"version":1,"tools":{}}',
+				);
+				expect(installRows().map((r) => r.subject)).toContain(
+					"shfmt:tools-dir-escape",
+				);
+			} finally {
+				fs.rmSync(TOOLS_DIR, { force: true });
+				fs.rmSync(outside, { recursive: true, force: true });
+			}
+		},
+	);
 });

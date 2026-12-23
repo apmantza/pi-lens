@@ -397,17 +397,147 @@ const GITHUB_BIN_DIR_PINNED = Boolean(process.env.PI_LENS_HOME?.trim());
  * (dotfiles) stays honored.
  */
 function assertManagedBinDirInsidePinnedHome(toolId: string): void {
+	assertInsidePinnedHome(toolId, "bin", GITHUB_BIN_DIR);
+}
+
+/**
+ * The refresh record lives in `tools`; a linked `tools` would record into
+ * another home a version whose binary went into this one (#6509).
+ */
+export function assertManagedToolsDirInsidePinnedHome(toolId: string): void {
+	assertInsidePinnedHome(toolId, "tools", TOOLS_DIR);
+}
+
+function assertInsidePinnedHome(
+	toolId: string,
+	name: "bin" | "tools",
+	dir: string,
+): void {
 	if (!GITHUB_BIN_DIR_PINNED) return;
 	const home = realpathOrResolve(GLOBAL_HOME_DIR);
-	const bin = realpathOrResolve(GITHUB_BIN_DIR);
-	if (isUnderDir(bin, home)) return;
-	const reason = `bin directory escapes the pinned PI_LENS_HOME: ${GITHUB_BIN_DIR} resolves to ${bin}, outside ${home}; refusing to write through the link`;
+	const resolved = realpathOrResolve(dir);
+	if (isUnderDir(resolved, home)) return;
+	const reason = `${name} directory escapes the pinned PI_LENS_HOME: ${dir} resolves to ${resolved}, outside ${home}; refusing to write through the link`;
 	recordDegradationOnce({
 		kind: "managed-tool-install",
-		subject: `${toolId}:bin-dir-escape`,
+		subject: `${toolId}:${name}-dir-escape`,
 		reason,
 	});
 	throw new Error(reason);
+}
+
+/**
+ * The one start check for an artifact pi-lens is about to publish or record
+ * (#6509). `unproven` is a probe that never got a verdict (timeout, spawn
+ * failure, truncated output): not proof the file is broken.
+ */
+async function startVerdict(
+	tool: ToolDefinition,
+	file: string,
+): Promise<"starts" | "broken" | "unproven"> {
+	let unproven = false;
+	const noVerdict = () => {
+		unproven = true;
+	};
+	const starts = await verifyToolBinary(
+		file,
+		undefined,
+		noVerdict,
+		getToolVerificationTimeout(tool),
+		tool.checkArgs,
+		undefined,
+		noVerdict,
+	);
+	if (starts) return "starts";
+	return unproven ? "unproven" : "broken";
+}
+
+function recordStartFailure(tool: ToolDefinition, reason: string): void {
+	installFailureReasons.set(tool.id, reason);
+	recordDegradationOnce({
+		kind: "managed-tool-install",
+		subject: `${tool.id}:start-check`,
+		reason,
+	});
+	logSessionStart(`auto-install ${tool.id}: ${reason}`);
+}
+
+/**
+ * May the staged artifact replace `destination`? A broken one never does. An
+ * unproven one fills an empty slot only, and is then recorded without a
+ * version, so a later refresh checks it again.
+ */
+async function mayPublish(
+	tool: ToolDefinition,
+	staged: string,
+	destination: string,
+): Promise<boolean> {
+	const verdict = await startVerdict(tool, staged);
+	if (verdict === "starts") return true;
+	const installed = existsSync(destination);
+	if (verdict === "unproven" && !installed) {
+		lastInstallResolutionId.delete(tool.id);
+		logSessionStart(
+			`auto-install ${tool.id}: the start check did not finish; installed without a recorded version`,
+		);
+		return true;
+	}
+	recordStartFailure(
+		tool,
+		`${verdict === "broken" ? "the downloaded file does not start" : "the downloaded file's start check did not finish"}; ${installed ? "the installed copy is unchanged" : "not installed"}`,
+	);
+	return false;
+}
+
+/**
+ * Check the staged start file, then move everything staged into the managed
+ * bin. `payload` moves first: if Windows holds it open, nothing else moved.
+ */
+async function publishStaged(
+	tool: ToolDefinition,
+	stageDir: string,
+	startName: string,
+	payload: string,
+): Promise<string | undefined> {
+	const destination = path.join(GITHUB_BIN_DIR, startName);
+	if (!(await mayPublish(tool, path.join(stageDir, startName), destination)))
+		return undefined;
+	const names = (await fs.readdir(stageDir)).sort(
+		(a, b) => Number(b === payload) - Number(a === payload),
+	);
+	for (const name of names) {
+		await fs.rename(path.join(stageDir, name), path.join(GITHUB_BIN_DIR, name));
+	}
+	return destination;
+}
+
+/**
+ * Size and mtime of the file that holds a github, maven or archive tool's
+ * version, so a record is trusted only while that file is the one it saw.
+ */
+export async function installedFileStamp(
+	toolId: string,
+): Promise<string | undefined> {
+	const tool = TOOLS.find((t) => t.id === toolId);
+	if (!tool) return undefined;
+	let file: string | undefined;
+	if (tool.maven) {
+		file = path.join(GITHUB_BIN_DIR, `${tool.id}.jar`);
+	} else if (tool.archive) {
+		const platform = installerPlatform();
+		const inner = tool.archive.launcher
+			? `${tool.archive.launcher}${platform === "win32" ? ".bat" : ""}`
+			: resolveTreeMarker(tool.archive, platform);
+		file = path.join(TOOLS_DIR, tool.id, ...(inner ? inner.split("/") : []));
+	} else if (tool.github) {
+		file = ["jar", "phar"]
+			.map((ext) => path.join(GITHUB_BIN_DIR, `${tool.id}.${ext}`))
+			.find((candidate) => existsSync(candidate));
+		file ??= await findGitHubToolPath(tool.binaryName ?? tool.id);
+	}
+	if (!file || !existsSync(file)) return undefined;
+	const stat = await fs.stat(file);
+	return `${stat.size}:${stat.mtimeMs}`;
 }
 
 // Debug flag - set via PI_LENS_DEBUG=1 or --debug
@@ -4404,7 +4534,14 @@ async function installGitHubTool(
 		platform,
 		asset.name,
 	);
-	let destPath = path.join(GITHUB_BIN_DIR, finalBinaryName);
+	// Everything is written here first and moved into the bin only once the
+	// start file answers (#6509).
+	const stageDir = path.join(
+		GITHUB_BIN_DIR,
+		`.stage-${tool.id}-${randomUUID()}`,
+	);
+	let destPath = path.join(stageDir, finalBinaryName);
+	let payload = finalBinaryName;
 	const downloadPath = path.join(
 		GITHUB_BIN_DIR,
 		`.${tool.id}.download-${randomUUID()}`,
@@ -4446,15 +4583,17 @@ async function installGitHubTool(
 
 	try {
 		assertManagedBinDirInsidePinnedHome(tool.id);
+		await fs.mkdir(stageDir, { recursive: true });
 		if (launcherRuntime) {
+			payload = `${tool.id}${assetName.endsWith(".phar") ? ".phar" : ".jar"}`;
 			const assetPath = path.join(
-				GITHUB_BIN_DIR,
+				stageDir,
 				`${tool.id}${assetName.endsWith(".phar") ? ".phar" : ".jar"}`,
 			);
 			await fs.rename(downloadPath, assetPath);
 			if (!isWindows) await fs.chmod(assetPath, 0o750);
 			const launcherName = isWindows ? `${binaryName}.bat` : binaryName;
-			destPath = path.join(GITHUB_BIN_DIR, launcherName);
+			destPath = path.join(stageDir, launcherName);
 			const runtimeTarget = assetName.endsWith(".phar")
 				? `${tool.id}.phar`
 				: `${tool.id}.jar`;
@@ -4574,7 +4713,7 @@ async function installGitHubTool(
 					if (entry.toLowerCase().endsWith(".dll")) {
 						await fs.rename(
 							path.join(siblingDir, entry),
-							path.join(GITHUB_BIN_DIR, entry),
+							path.join(stageDir, entry),
 						);
 					}
 				}
@@ -4587,8 +4726,56 @@ async function installGitHubTool(
 			await fs.rename(downloadPath, destPath);
 			if (!isWindows) await fs.chmod(destPath, 0o750);
 		}
+
+		// Download any sibling assets the primary wrapper depends on (e.g. ktlint's
+		// `ktlint` jar next to `ktlint.bat`, #218). Matched by EXACT name and written
+		// as bare files into the same dir; a missing one fails the install.
+		for (const extraName of spec.extraAssets?.(platform, arch) ?? []) {
+			const extraAsset = releaseJson.assets.find((a) => a.name === extraName);
+			if (!extraAsset) {
+				logSessionStart(
+					`github-install ${tool.id}: required extra asset "${extraName}" not found`,
+				);
+				return undefined;
+			}
+			const extraPath = path.join(
+				GITHUB_BIN_DIR,
+				`.${tool.id}.${extraName}.download-${randomUUID()}`,
+			);
+			try {
+				const { bytes } = await streamDownloadInstallerFile(
+					extraAsset.browser_download_url,
+					extraPath,
+				);
+				await fs.rename(extraPath, path.join(stageDir, extraName));
+				logSessionStart(
+					`github-install ${tool.id}: installed extra asset ${extraName} (${bytes} bytes)`,
+				);
+			} catch (err) {
+				await fs.rm(extraPath, { force: true });
+				recordDegradationOnce({
+					kind: "managed-tool-download",
+					subject: `${tool.id}:${extraName}`,
+					reason: (err as Error).message,
+				});
+				logSessionStart(
+					`github-install ${tool.id}: extra asset ${extraName} download failed: ${(err as Error).message}`,
+				);
+				return undefined;
+			}
+		}
+
+		const published = await publishStaged(
+			tool,
+			stageDir,
+			path.basename(destPath),
+			payload,
+		);
+		if (!published) return undefined;
+		debugLog(`[github] installed ${tool.name} → ${published}`);
+		logSessionStart(`github-install ${tool.id}: installed → ${published}`);
+		return published;
 	} catch (err) {
-		await fs.rm(downloadPath, { force: true });
 		logSessionStart(
 			`github-install ${tool.id}: install failed: ${(err as Error).message}`,
 		);
@@ -4596,49 +4783,8 @@ async function installGitHubTool(
 	} finally {
 		await fs.rm(downloadPath, { force: true });
 		await fs.rm(`${downloadPath}.decompressed`, { force: true });
+		await fs.rm(stageDir, { recursive: true, force: true });
 	}
-
-	// Download any sibling assets the primary wrapper depends on (e.g. ktlint's
-	// `ktlint` jar next to `ktlint.bat`, #218). Matched by EXACT name and written
-	// as bare files into the same dir; a missing one fails the install.
-	for (const extraName of spec.extraAssets?.(platform, arch) ?? []) {
-		const extraAsset = releaseJson.assets.find((a) => a.name === extraName);
-		if (!extraAsset) {
-			logSessionStart(
-				`github-install ${tool.id}: required extra asset "${extraName}" not found`,
-			);
-			return undefined;
-		}
-		const extraPath = path.join(
-			GITHUB_BIN_DIR,
-			`.${tool.id}.${extraName}.download-${randomUUID()}`,
-		);
-		try {
-			const { bytes } = await streamDownloadInstallerFile(
-				extraAsset.browser_download_url,
-				extraPath,
-			);
-			await fs.rename(extraPath, path.join(GITHUB_BIN_DIR, extraName));
-			logSessionStart(
-				`github-install ${tool.id}: installed extra asset ${extraName} (${bytes} bytes)`,
-			);
-		} catch (err) {
-			await fs.rm(extraPath, { force: true });
-			recordDegradationOnce({
-				kind: "managed-tool-download",
-				subject: `${tool.id}:${extraName}`,
-				reason: (err as Error).message,
-			});
-			logSessionStart(
-				`github-install ${tool.id}: extra asset ${extraName} download failed: ${(err as Error).message}`,
-			);
-			return undefined;
-		}
-	}
-
-	debugLog(`[github] installed ${tool.name} → ${destPath}`);
-	logSessionStart(`github-install ${tool.id}: installed → ${destPath}`);
-	return destPath;
 }
 
 /** Recursively find the first matching file under a directory. */
@@ -4943,6 +5089,8 @@ export interface ManagedToolRefreshKnownState {
 	etag?: string;
 	/** Last recorded installed version. */
 	version?: string;
+	/** {@link installedFileStamp} of the file that record describes. */
+	file?: string;
 }
 
 export interface ManagedToolRefreshAttempt {
@@ -4970,6 +5118,8 @@ export interface ManagedToolRefreshAttempt {
 	 * with the tool itself.
 	 */
 	declined?: boolean;
+	/** A failed upgrade already replaced the installed files. */
+	replaced?: boolean;
 }
 
 export interface ManagedInstallGate {
@@ -5111,6 +5261,13 @@ async function refreshGitHubManagedTool(
 	const spec = tool.github;
 	if (!spec) return { ok: false, unchanged: true, reason: "no github spec" };
 
+	// "Unchanged" needs the installed file to be the one the record saw (#6509).
+	// Otherwise a 304 or an equal tag would leave another binary in place, so
+	// neither the ETag nor the tag is trusted. A record with no file stamp
+	// (written before #6509) reinstalls once.
+	const fileMatches = await matchesRecordedFile(tool.id, known);
+	const etag = fileMatches ? known.etag : undefined;
+
 	let response: HttpGetResponse;
 	try {
 		response = await httpsGetWithMeta(
@@ -5118,7 +5275,7 @@ async function refreshGitHubManagedTool(
 			5,
 			{
 				...(await githubApiAuthHeaders()),
-				...(known.etag ? { "If-None-Match": known.etag } : {}),
+				...(etag ? { "If-None-Match": etag } : {}),
 			},
 		);
 	} catch (err) {
@@ -5172,7 +5329,7 @@ async function refreshGitHubManagedTool(
 	if (!tag) {
 		return { ok: false, unchanged: true, reason: "release has no tag_name" };
 	}
-	if (known.resolutionId === tag) {
+	if (fileMatches && known.resolutionId === tag) {
 		return {
 			ok: true,
 			unchanged: true,
@@ -5191,19 +5348,10 @@ async function refreshGitHubManagedTool(
 			// attempt a 304 and skip the download this one never completed.
 			resolutionId: known.resolutionId,
 			version: known.version,
-			reason: `install from release ${tag} failed`,
+			reason: `install from release ${tag} failed: ${installFailureReasons.get(tool.id) ?? "see log"}`,
 		};
 	}
-	const verified = await verifyRefreshedArtifact(tool, installed);
-	if (!verified) {
-		return {
-			ok: false,
-			unchanged: false,
-			resolutionId: known.resolutionId,
-			version: known.version,
-			reason: `release ${tag} installed but its binary does not run`,
-		};
-	}
+	await updateProbeCache(tool.id, installed);
 	return {
 		ok: true,
 		unchanged: false,
@@ -5213,52 +5361,15 @@ async function refreshGitHubManagedTool(
 	};
 }
 
-/**
- * Confirm a just-refreshed artifact still runs, and re-stamp the probe cache
- * with its new mtime.
- *
- * A refresh REPLACES a working binary in place. Without this check a release
- * that ships a broken or wrong-architecture asset would be written over a
- * healthy copy and surface later as a dispatch failure with no obvious cause.
- * The verdict goes back to the caller, which degrades and marks the stamp
- * failed so the shorter retry cooldown applies.
- *
- * An archive TREE BUNDLE has no single binary to run; `installArchiveTool`
- * already confirms its tree marker, so the install's own success is the check.
- */
-async function verifyRefreshedArtifact(
-	tool: ToolDefinition,
-	installedPath: string,
+/** Is the installed file still the one `known` was recorded against? */
+async function matchesRecordedFile(
+	toolId: string,
+	known: ManagedToolRefreshKnownState,
 ): Promise<boolean> {
-	if (
-		tool.installStrategy === "archive" &&
-		(!tool.archive?.launcher || tool.verification === "tree-manifest")
-	) {
-		// A tree bundle has no single binary to run — `installArchiveTool` already
-		// confirmed its tree marker — but it still needs its NEW mtime recorded
-		// (#1759 review F7), or the persisted probe entry keeps the pre-refresh
-		// mtime and forces a full re-resolution on the next dispatch anyway.
-		await updateProbeCache(tool.id, installedPath);
-		return true;
-	}
-	if (
-		!(await verifyToolBinary(
-			installedPath,
-			undefined,
-			undefined,
-			getToolVerificationTimeout(tool),
-			tool.checkArgs,
-		))
-	) {
-		logSessionStart(
-			`managed-tool-refresh ${tool.id}: refreshed artifact at ${installedPath} failed its verification check`,
-		);
-		return false;
-	}
-	// Record the NEW mtime rather than leaving the persisted entry to miss its
-	// mtime check and force a full re-resolution on the next dispatch.
-	await updateProbeCache(tool.id, installedPath);
-	return true;
+	return (
+		known.file !== undefined &&
+		known.file === (await installedFileStamp(toolId))
+	);
 }
 
 /**
@@ -5299,33 +5410,35 @@ async function refreshPackageManagerManagedTool(
 			reason: `${tool.installStrategy} upgrade failed`,
 		};
 	}
-	if (tool.installStrategy === "pip") {
-		// #6504: the upgrade can move the tool out of the shared venv, so the
-		// probe below reads the launcher the install returned. The pip `--user`
-		// rung can return a bare name, which PATH resolves.
-		const launcher = isFullyQualified(installed)
-			? installed
-			: findCommandOnPath(
-					tool.binaryName ?? tool.id,
-					installerPlatform() === "win32",
-				);
-		if (launcher) {
-			resolvedPathCache.delete(tool.id);
-			await updateProbeCache(tool.id, launcher);
-		}
-	}
-	const current = await probeManagedToolVersion(tool);
-	if (previous !== undefined && current === undefined) {
-		// The tool answered `--version` before the upgrade and does not now: the
-		// upgrade replaced a working copy with a broken one. Say so rather than
-		// stamping success on a tool that no longer runs.
+	// The launcher this upgrade changed. pip names it (#6504: the upgrade can
+	// move a tool out of the shared venv); a bare name from the `--user` rung
+	// names nothing, and PATH could answer with an unrelated copy (#6509). gem
+	// rewrites the binstub the cache already holds.
+	const launcher =
+		tool.installStrategy === "gem"
+			? (await readProbeCache())[tool.id]?.path
+			: isFullyQualified(installed)
+				? installed
+				: undefined;
+	// Drop every cached claim before the check: the upgrade already replaced
+	// the files, so nothing earlier still describes them.
+	invalidateManagedToolResolution(tool.id);
+	const verdict = launcher ? await startVerdict(tool, launcher) : undefined;
+	if (!launcher || verdict !== "starts") {
 		return {
 			ok: false,
 			unchanged: false,
-			version: previous,
-			reason: `${tool.installStrategy} upgrade left the binary unable to report a version`,
+			replaced: true,
+			reason:
+				verdict === "broken"
+					? `${tool.installStrategy} upgrade left ${launcher} unable to start; the tool is now broken`
+					: verdict === "unproven"
+						? `${tool.installStrategy} upgrade ran but the start check of ${launcher} did not finish`
+						: `${tool.installStrategy} upgrade ran but the launcher it changed cannot be named; its cached path was dropped`,
 		};
 	}
+	await updateProbeCache(tool.id, launcher);
+	const current = await probeManagedToolVersion(tool);
 	return {
 		ok: true,
 		// An unreadable version on both sides cannot prove a move, so it reads as
@@ -5367,7 +5480,10 @@ async function refreshPinnedManagedTool(
 			reason: "no coordinate for this platform",
 		};
 	}
-	if (known.resolutionId === coordinate) {
+	if (
+		known.resolutionId === coordinate &&
+		(await matchesRecordedFile(tool.id, known))
+	) {
 		return {
 			ok: true,
 			unchanged: true,
@@ -5385,24 +5501,17 @@ async function refreshPinnedManagedTool(
 			unchanged: true,
 			resolutionId: known.resolutionId,
 			version: known.version,
-			reason: `reinstall from ${coordinate} failed`,
+			reason: `reinstall from ${coordinate} failed: ${installFailureReasons.get(tool.id) ?? "see log"}`,
 		};
 	}
-	if (!(await verifyRefreshedArtifact(tool, installed))) {
-		return {
-			ok: false,
-			unchanged: false,
-			resolutionId: known.resolutionId,
-			version: known.version,
-			reason: `reinstall from ${coordinate} produced an artifact that does not run`,
-		};
-	}
+	await updateProbeCache(tool.id, installed);
 	return {
 		ok: true,
 		// A first-ever stamp is an adoption, not a version move: the coordinate did
 		// not change, pi-lens simply had no record of it. Reporting it as a move
 		// would put a false "x → y" row in the log.
-		unchanged: known.resolutionId === undefined,
+		unchanged:
+			known.resolutionId === undefined || known.resolutionId === coordinate,
 		resolutionId: coordinate,
 		version: coordinate,
 	};
@@ -5493,14 +5602,19 @@ async function installMavenTool(
 		return undefined;
 	}
 
+	const stageDir = path.join(
+		GITHUB_BIN_DIR,
+		`.stage-${tool.id}-${randomUUID()}`,
+	);
 	try {
 		assertManagedBinDirInsidePinnedHome(tool.id);
-		const jarPath = path.join(GITHUB_BIN_DIR, `${tool.id}.jar`);
+		await fs.mkdir(stageDir, { recursive: true });
+		const jarPath = path.join(stageDir, `${tool.id}.jar`);
 		await fs.rename(jarDownloadPath, jarPath);
 
 		// Launcher so the tool resolves as a normal command in the managed bin.
 		const launcherName = isWindows ? `${binaryName}.bat` : binaryName;
-		const launcherPath = path.join(GITHUB_BIN_DIR, launcherName);
+		const launcherPath = path.join(stageDir, launcherName);
 		if (isWindows) {
 			await writeFileAtomicAsync(
 				launcherPath,
@@ -5514,15 +5628,25 @@ async function installMavenTool(
 				{ bestEffort: false, mode: 0o750 },
 			);
 		}
-		logSessionStart(`maven-install ${tool.id}: installed → ${launcherPath}`);
-		debugLog(`[maven] installed ${tool.name} → ${launcherPath}`);
-		return launcherPath;
+		const published = await publishStaged(
+			tool,
+			stageDir,
+			launcherName,
+			`${tool.id}.jar`,
+		);
+		if (!published) return undefined;
+		logSessionStart(`maven-install ${tool.id}: installed → ${published}`);
+		debugLog(`[maven] installed ${tool.name} → ${published}`);
+		return published;
 	} catch (err) {
 		await fs.rm(jarDownloadPath, { force: true });
 		logSessionStart(
 			`maven-install ${tool.id}: install failed: ${(err as Error).message}`,
 		);
 		return undefined;
+	} finally {
+		await fs.rm(jarDownloadPath, { force: true });
+		await fs.rm(stageDir, { recursive: true, force: true });
 	}
 }
 
@@ -5970,6 +6094,20 @@ async function installArchiveTool(
 			await fs
 				.rm(tmpExtractDir, { recursive: true, force: true })
 				.catch(() => {});
+			return undefined;
+		}
+
+		// #6509: run the launcher from the extracted tree before it replaces the
+		// installed one. A tree-manifest launcher answers no check argument.
+		if (
+			tool.verification !== "tree-manifest" &&
+			!(await mayPublish(
+				tool,
+				tmpResolvedInner,
+				path.join(extractDir, path.relative(tmpExtractDir, tmpResolvedInner)),
+			))
+		) {
+			await fs.rm(tmpExtractDir, { recursive: true, force: true });
 			return undefined;
 		}
 
@@ -6925,6 +7063,27 @@ async function finishInstallAttempt(
 }
 
 /**
+ * pip and gem install in place, so there is nothing to stage: check the
+ * launcher the install can name. A name PATH cannot find, or a probe with no
+ * verdict, proves nothing and stays a success; the next lookup verifies it.
+ */
+async function installedLauncherStarts(
+	tool: ToolDefinition,
+	installed: string,
+): Promise<boolean> {
+	const launcher = isFullyQualified(installed)
+		? installed
+		: findCommandOnPath(
+				tool.binaryName ?? tool.id,
+				installerPlatform() === "win32",
+			);
+	if (!launcher || (await startVerdict(tool, launcher)) !== "broken")
+		return true;
+	recordStartFailure(tool, `installed, but ${launcher} does not start`);
+	return false;
+}
+
+/**
  * Install a tool by ID
  */
 export async function installTool(
@@ -7009,13 +7168,23 @@ export async function installTool(
 					tool.packageName,
 					tool.binaryName ?? tool.id,
 				);
-				return finishInstallAttempt(tool.id, pipPath !== undefined, startedAt);
+				return finishInstallAttempt(
+					tool.id,
+					pipPath !== undefined &&
+						(await installedLauncherStarts(tool, pipPath)),
+					startedAt,
+				);
 			}
 
 			case "gem": {
 				if (!tool.packageName) return false;
 				const gemPath = await installGemTool(tool.id, tool.packageName);
-				return finishInstallAttempt(tool.id, gemPath !== undefined, startedAt);
+				return finishInstallAttempt(
+					tool.id,
+					gemPath !== undefined &&
+						(await installedLauncherStarts(tool, gemPath)),
+					startedAt,
+				);
 			}
 
 			case "github": {
