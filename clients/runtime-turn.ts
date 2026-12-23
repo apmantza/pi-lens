@@ -6781,15 +6781,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								: undefined,
 							pair.sessionId ?? drainSessionId,
 						);
-						// #6094: a blocker the commit gate recorded first changes
-						// nothing here, but the agent has not been told it yet.
-						if (
-							outcome.recorded > 0 ||
-							outcome.retired > 0 ||
-							untoldLateFindings(pair, lateAuxKept).some(
-								(f) => f.semantic === "blocking",
-							)
-						)
+						if (outcome.recorded > 0 || outcome.retired > 0)
 							refreshLatePrimaryReplay(lateAuxPath);
 					}
 					// CR J3: the replay above delivers blocking survivors; a

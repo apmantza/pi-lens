@@ -521,6 +521,56 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 		20_000,
 	);
 
+	// Recurrence (#6514 F1): two sends, and the first one's empty answer arrives
+	// after the mark. It releases the file's block, but the second send's error
+	// still needs the pair; and if none comes, the clean file is no gap.
+	it.each(["commit gate", "turn end"])(
+		"an early empty answer read by %s leaves the pair for the next one",
+		async (reader) => {
+			for (const next of [[W1], []]) {
+				const args = fixture();
+				const mark = Date.now() - 2000;
+				let entry = { diags: [] as unknown[], publishedAt: mark + 1 };
+				await installLspServiceDouble({
+					readCachedDiagnosticsForServers: async () =>
+						new Map([[SERVER, entry]]),
+				});
+				getLSPService();
+				markPendingLatePrimaryCoverage(
+					args.file,
+					[SERVER],
+					mark,
+					{ unpublished: 2, publishedAtMark: 0, readPublished: () => 1 },
+					args.sessionId,
+				);
+				const contents: string[] = [];
+				const end = async () => {
+					args.runtime.beginTurn();
+					await turnEnd(args);
+					contents.push(
+						args.cacheManager.readCache<{ content?: string }>(
+							"turn-end-findings",
+							args.cwd,
+						)?.data?.content ?? "",
+					);
+				};
+				await READERS[reader]!(args);
+				if (next.length > 0) {
+					entry = { diags: next, publishedAt: mark + 2 };
+					await end();
+					expect(contents.join("")).toContain("rustc:W1]");
+				} else {
+					await end();
+					entry = { diags: [], publishedAt: mark };
+					for (let turn = 0; turn <= MAX_LATE_AUX_REARMS; turn += 1)
+						await end();
+					expect(await settleGapReasons(args.file)).toEqual([]);
+				}
+			}
+		},
+		20_000,
+	);
+
 	// Recurrence: a check that outlives the re-arm ceiling dropped the findings
 	// it had published, with a gap record in their place.
 	it("turn end tells a running check's findings when it can keep the pair no longer", async () => {

@@ -153,6 +153,12 @@ function simSpawn(onText: (peer: Peer, uri: string, text: string) => void) {
 		kill: () => {
 			for (const exit of exits) exit();
 		},
+		/** An open check, from a server that has published nothing. */
+		beginProgress: () =>
+			peers.at(-1)!.sendNotification("$/progress", {
+				token: "check",
+				value: { kind: "begin", title: "check" },
+			}),
 		dispose: () => {
 			for (const peer of peers) peer.dispose();
 		},
@@ -478,6 +484,7 @@ function simulatedDriver(profile: Profile) {
 				sessionId: SESSION,
 				readStamp: 1,
 			}),
+		beginProgress: server.beginProgress,
 		abortSettle: () => {
 			signal = AbortSignal.abort();
 		},
@@ -498,6 +505,7 @@ async function withDriver(
 		abortSettle: () => void,
 		touchTurn: () => void,
 		staleTouch: () => Promise<unknown>,
+		beginProgress: () => Promise<void>,
 	) => Promise<void>,
 ): Promise<void> {
 	resetPendingAuxiliaryCoverage();
@@ -512,6 +520,7 @@ async function withDriver(
 			sim.abortSettle,
 			sim.touchTurn,
 			sim.staleTouch,
+			sim.beginProgress,
 		);
 	} finally {
 		await sim.close();
@@ -575,13 +584,13 @@ const PINNED: Record<string, ReturnType<typeof edit>[]> = {
 		settle(),
 		turnEnd(),
 	],
-	// Recurrence (#6514 F6): the gate recorded the error, so turn end saw nothing
-	// new to show and marked it told.
-	"an error first recorded at a commit is told at turn end": [
+	// Recurrence (#6514 F6, seed 14): the commit gate records the error first, and
+	// the turn that follows wrote no file, so its turn end tells nothing.
+	"an error first recorded at a commit is told once the run ends": [
 		edit("error", "late"),
+		turnEnd(),
 		publish(),
 		commit(),
-		turnEnd(),
 	],
 	"an untold finding an edit leaves is in the next answer": [
 		edit("error", "late"),
@@ -808,6 +817,19 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			await driver.settle();
 			expect(settleMs()).toBeGreaterThanOrEqual(2_900);
 		});
+	});
+
+	it("settle waits for a server that has only reported progress", async () => {
+		await withDriver(
+			"python",
+			async (driver, _m, settleMs, _a, _t, _s, beginProgress) => {
+				await driver.edit("error", "never");
+				await beginProgress();
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				await driver.settle();
+				expect(settleMs()).toBeGreaterThanOrEqual(2_900);
+			},
+		);
 	});
 
 	// Accepted: a publish-on-change server says nothing for an unchanged set, so
