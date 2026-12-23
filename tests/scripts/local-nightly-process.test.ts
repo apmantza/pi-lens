@@ -122,7 +122,8 @@ syncBuiltinESMExports();`;
 			},
 		);
 		expect(result.signal, result.stderr).toBeNull();
-		expect(result.status, result.stderr).not.toBe(0);
+		// 3 is "did not run"; 1 would read as a red row.
+		expect(result.status, result.stderr).toBe(3);
 		expect(result.stderr).toContain("could not remove the container");
 	});
 

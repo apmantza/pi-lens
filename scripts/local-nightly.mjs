@@ -446,8 +446,8 @@ if (isMainModule(import.meta.url))
 					? error.message
 					: error,
 			);
-			process.exitCode =
-				error instanceof UsageError ? EXIT.usage : (error.code ?? EXIT.notRun);
-			if (typeof process.exitCode !== "number") process.exitCode = EXIT.notRun;
+			// A system error's code is a string, which `process.exitCode` refuses.
+			const code = error instanceof RunError ? error.code : EXIT.notRun;
+			process.exitCode = error instanceof UsageError ? EXIT.usage : code;
 		},
 	);
