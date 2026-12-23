@@ -172,6 +172,7 @@ import {
 	noteScanReplyFailure,
 	noteSendsRead,
 	noteUnwithdrawnPushFinding,
+	hasAnyAnswer,
 	publicationCountsForPath,
 	pullDiagnosticSources,
 	pullGenerationFor,
@@ -735,6 +736,9 @@ export interface LSPClientInfo {
 	 * behaviour), never as checking.
 	 */
 	hasActiveProgress?(): boolean;
+	/** #6094: has the server published, answered a pull or reported progress
+	 *  since it started? Until then nothing says it will ever answer. */
+	hasSpoken?(): boolean;
 	/**
 	 * #6094 r3: when a send last CHANGED this document's bytes on this
 	 * client (a re-send of the same bytes keeps the stamp), through the
@@ -9289,6 +9293,10 @@ export async function createLSPClient(options: {
 
 		hasActiveProgress() {
 			return hasActiveProgress(state);
+		},
+
+		hasSpoken() {
+			return state.activeProgressTokens !== undefined || hasAnyAnswer(state);
 		},
 
 		getDocumentChangedAtMs(filePath) {

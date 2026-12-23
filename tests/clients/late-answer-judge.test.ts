@@ -192,10 +192,13 @@ const ROWS: Record<string, Row> = {
 		backlog: true,
 		want: ["NEW"],
 	},
+	// A server may publish less often than it is sent to, so its backlog may never
+	// close; the empty answer releases (#6514 F1). Only a server that checks under
+	// progress keeps the block (`late-primary-findings.test.ts`, EHS3F).
 	"an empty answer inside the publication backlog": {
 		entry: (mark) => ({ diags: [], publishedAt: mark + 1 }),
 		backlog: true,
-		want: ["OLD"],
+		want: [],
 	},
 	// Turn end consumes the pair and may still get more from the running check,
 	// so it waits; the gate consumes nothing and settle reads for the last time.
@@ -514,6 +517,56 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 			expect(told).toEqual(steps.map((step) => step.told));
 			expect(waited).toEqual(steps.map((step) => step.waits));
 			expect(await settleGapReasons(args.file)).toEqual([]);
+		},
+		20_000,
+	);
+
+	// Recurrence (#6514 F1): two sends, and the first one's empty answer arrives
+	// after the mark. It releases the file's block, but the second send's error
+	// still needs the pair; and if none comes, the clean file is no gap.
+	it.each(["commit gate", "turn end"])(
+		"an early empty answer read by %s leaves the pair for the next one",
+		async (reader) => {
+			for (const next of [[W1], []]) {
+				const args = fixture();
+				const mark = Date.now() - 2000;
+				let entry = { diags: [] as unknown[], publishedAt: mark + 1 };
+				await installLspServiceDouble({
+					readCachedDiagnosticsForServers: async () =>
+						new Map([[SERVER, entry]]),
+				});
+				getLSPService();
+				markPendingLatePrimaryCoverage(
+					args.file,
+					[SERVER],
+					mark,
+					{ unpublished: 2, publishedAtMark: 0, readPublished: () => 1 },
+					args.sessionId,
+				);
+				const contents: string[] = [];
+				const end = async () => {
+					args.runtime.beginTurn();
+					await turnEnd(args);
+					contents.push(
+						args.cacheManager.readCache<{ content?: string }>(
+							"turn-end-findings",
+							args.cwd,
+						)?.data?.content ?? "",
+					);
+				};
+				await READERS[reader]!(args);
+				if (next.length > 0) {
+					entry = { diags: next, publishedAt: mark + 2 };
+					await end();
+					expect(contents.join("")).toContain("rustc:W1]");
+				} else {
+					await end();
+					entry = { diags: [], publishedAt: mark };
+					for (let turn = 0; turn <= MAX_LATE_AUX_REARMS; turn += 1)
+						await end();
+					expect(await settleGapReasons(args.file)).toEqual([]);
+				}
+			}
 		},
 		20_000,
 	);
@@ -904,6 +957,57 @@ describe("settle reads once more at its wall (#6460 carry)", () => {
 		await run;
 		expect(await settleGapReasons(args.file)).toEqual([]);
 		expect(await settleGapReasons(slow)).toHaveLength(1);
+	});
+
+	// Recurrence (nightly run 51301931154): a pass began within the last
+	// millisecond, the check before the read then saw the wall, and settle ended
+	// without its last read: turn end told W1 and W2 together.
+	it("still makes its last read when the wall falls between a pass and its read", async () => {
+		const args = fixture();
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+		const mark = Date.now() - 2000;
+		const wall = Date.now() + LATE_AUX_SETTLE_BOUND_MS;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						SERVER,
+						{
+							diags: [diag("LAST_POLL")],
+							publishedAt: mark + 1,
+							progressActive: true,
+						},
+					],
+				]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			[SERVER],
+			mark,
+			undefined,
+			args.sessionId,
+		);
+		// The switch is read once as the pass starts and once before each read.
+		let atPassStart = true;
+		const run = collectSettledLateAnswers({
+			...args,
+			isDeliveryEnabled: () => {
+				if (Date.now() >= wall - 300 && Date.now() < wall) {
+					vi.setSystemTime(atPassStart ? wall - 1 : wall);
+					atPassStart = false;
+				}
+				return true;
+			},
+		});
+		let done = false;
+		void run.finally(() => {
+			done = true;
+		});
+		while (!done) {
+			await new Promise((resolve) => setImmediate(resolve));
+			await vi.advanceTimersToNextTimerAsync();
+		}
+		expect(await run).toContain("LAST_POLL");
 	});
 
 	it("gives the read at the wall time to answer", async () => {

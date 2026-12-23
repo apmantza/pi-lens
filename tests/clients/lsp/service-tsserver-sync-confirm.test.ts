@@ -5262,6 +5262,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			publishPending: false,
 			answerRecoveryOwed: false,
 			unattributed: true,
+			hasSpoken: true,
 			sentAtMs: expect.any(Number),
 		});
 	}, 15_000);
