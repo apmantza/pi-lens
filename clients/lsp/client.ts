@@ -2696,7 +2696,6 @@ function noteNotCovered(
 ): void {
 	const normalizedPath = normalizeMapKey(uriToPath(uri));
 	recordPublicationReceipt(state, normalizedPath, version);
-	if (version !== state.documentVersions.get(normalizedPath)) return;
 	(state.notCoveredVersions ??= new Map()).set(normalizedPath, version);
 	state.diagnosticEmitter.emit(NOT_COVERED, normalizedPath);
 }
