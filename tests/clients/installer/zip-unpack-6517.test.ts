@@ -38,6 +38,7 @@ const { httpsGetMock, extractor } = vi.hoisted(() => ({
 		folders: [] as string[],
 		throws: false,
 		readOnly: [] as string[],
+		locked: [] as string[],
 	},
 }));
 
@@ -75,6 +76,7 @@ vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
 				fs.mkdirSync(locked, { recursive: true });
 				fs.writeFileSync(path.join(locked, "member"), "x");
 				fs.chmodSync(locked, 0o555);
+				extractor.locked.push(locked);
 			}
 			return {
 				stdout: "",
@@ -159,6 +161,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	// A red run leaves them read-only, and nothing could delete the fixture.
+	for (const locked of extractor.locked.splice(0))
+		if (fs.existsSync(locked)) fs.chmodSync(locked, 0o755);
 	if (realPlatform) Object.defineProperty(process, "platform", realPlatform);
 	for (const [key, value] of Object.entries(savedEnv)) {
 		if (value === undefined) delete process.env[key];
