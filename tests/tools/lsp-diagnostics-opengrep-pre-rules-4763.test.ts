@@ -273,8 +273,9 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 	// about (ignored, or targeted by no rule) read "silent, findings arrive at
 	// turn end" on every edit.
 	it("reads a scan that published nothing as not covered: no gap, no turn-end promise", async () => {
-		// The primary publishes once per change, as typescript does, so a repeat
-		// ask runs out its wait: 4000 ms is past opengrep's own 3500.
+		// The primary publishes once per change, as typescript does, so an ask
+		// that sends nothing runs out its wait. In a warm process the new file's
+		// Created record makes the second ask send again, hence three.
 		const workspace = createWorkspace("skipped", "refreshed", [
 			'process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER = "1";',
 			'process.env.FAKE_LSP_PUBLISH_SEQUENCE = "empty";',
@@ -283,16 +284,20 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		fs.writeFileSync(file, '{"a": 1}\n');
 		resetDegradationLedger();
 
-		// #6512 V1: from the second ask a separate check read "did not answer".
-		for (const ask of [1, 2]) {
+		// #6512 V1: once a wait lapsed, a separate check read "did not answer".
+		for (const ask of [1, 2, 3]) {
 			const { text, details } = await diagnose(workspace, file, 4000);
 
 			expect(text, `ask ${ask}`).not.toContain("Auxiliary coverage INCOMPLETE");
 			expect(details.unconfirmed, `ask ${ask}`).not.toBe(true);
 		}
 		expect(opengrepOutcomes().map((row) => row.outcome)).toEqual(
-			Array(2).fill("not_covered"),
+			Array(3).fill("not_covered"),
 		);
+		const touches = logLatency.mock.calls
+			.map(([row]) => row as { phase?: string; metadata?: any })
+			.filter((row) => row.phase === "lsp_touch_file");
+		expect(touches.at(-1)?.metadata.notifySkipped).toBe(true);
 
 		// The edit path: complete, and turn end has nothing to tell.
 		const touched = await editTouch(file, '{"a": 2}\n');

@@ -262,6 +262,10 @@ describe("opengrep private root (#6506)", () => {
 		const [session] = readdirSync(base);
 		for (const dir of [base, path.join(base, session!)])
 			expect(statSync(dir).mode & 0o777).toBe(0o700);
+		// The answered version's folder "1" goes at once, not at shutdown.
+		await vi.waitFor(() =>
+			expect(readdirSync(path.join(base, session!))).toEqual(["0"]),
+		);
 		await client.shutdown();
 		expect(readdirSync(base).length).toBe(0);
 	});
