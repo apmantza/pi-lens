@@ -5259,7 +5259,8 @@ export class LSPService {
 										// published nothing looks identical, promise-wise, to one
 										// that answered. `raced === true` only means "the promise
 										// settled before our timer fired"; it is not proof anything
-										// was published. `auxWaitRow` decides from evidence instead: did this aux's `diagnosticsVersion` advance past the
+										// was published. `auxWaitRow` decides from evidence instead:
+										// did this aux's `diagnosticsVersion` advance past the
 										// pre-notify baseline captured before the wait started?
 										//   - raced === false            → "cut_off" (our timer won;
 										//     the aux's own wait never got to answer for itself).
