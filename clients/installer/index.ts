@@ -3982,7 +3982,7 @@ async function venvDistributions(venv: string): Promise<string[] | undefined> {
 			for (const entry of await fs.readdir(path.join(dir, "site-packages"))) {
 				// Metadata this cannot name: keep the venv.
 				if (/\.egg-(info|link)$/.test(entry)) return undefined;
-				if (entry.endsWith(".dist-info")) names.push(entry.split("-")[0]);
+				if (entry.endsWith(".dist-info")) names.push(entry.replace(/-.*/, ""));
 			}
 		}
 		return names;
