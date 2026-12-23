@@ -2071,7 +2071,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			verdict.editedFileFreshness !== "live" || verdict.stale.length > 0;
 		const note = `Deferred runner ${pending.runnerId} retry, ${toRunnerDisplayPath(cwd, pending.filePath)}: ${changed ? "the file changed, so it is not checked" : "checked clean"}`;
 		deliveryHolds.push(cutNoteHold(pending, result, "retry", "skipped", note));
-		markFilelessPart(note);
 		return note;
 	};
 	for (const pending of pendingRunnerFindings) {
@@ -2202,6 +2201,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			advisoryParts.push(skipNote);
 		}
 		const retryNote = retryOutcomeNote(pending, result, verdict);
+		if (retryNote) markFilelessPart(retryNote);
 		// @delivery-surface: runtime-turn:late-runner-findings
 		if (retryNote) advisoryParts.push(retryNote);
 		if (verdict.live === 0) continue;
