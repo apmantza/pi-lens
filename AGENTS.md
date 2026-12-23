@@ -479,7 +479,7 @@ owner to call and extend even where its concern also appears under
 | Auxiliary servers switched off by config | `clients/dispatch/auxiliary-lsp.ts` (`configDisabledAuxiliaryLspServerIds`, `AUXILIARY_LSP_PROFILES`) | A second read of which auxiliaries the operator configuration disables. |
 | LSP wait strategies | `clients/lsp/wait-policy/strategies.ts` (`getStrategy`, `SERVER_DIAGNOSTIC_STRATEGIES`) | A per-server publish-behaviour guess outside the strategy table. |
 | LSP diagnostic evidence (`state.evidence`, `DiagnosticEvidence`) | `clients/lsp/diagnostic-evidence.ts` (`storePushAnswer`, `clearDiagnosticsForPath`, `clearPullStateOnRefresh`, `retainFindingsOnClose`, `retractUnscannedEmptyPublications`) | A write to an evidence field outside the module (the mutable fields are module-private and `state.evidence` is a read-only view, so `tsc` refuses it), or a hand-written clear beside the named ones (`tests/clients/lsp/diagnostic-evidence-clears.test.ts`). |
-| Pending late-primary and auxiliary pair store writes | `clients/lsp/pending-aux-coverage.ts` (`settleDrainedPendingPair`, `withPendingPairClaimsAtSettle`, `consumeSettledPendingPair`, `keepSettledPrimaryPair`, `releaseClaimedSettledPairs`, `hasNewerLatePublication`, `clearPendingAuxiliaryPairIfSame`) | A write to the pair store outside its named operations (`tests/config/pending-pair-store-write-census.test.ts`, which reads imports and their uses). A caller re-deriving the restore, budget and live-entry order is judgment-only; the hold's `canHold`/`onDropped` budget read is a named residual. |
+| Pending late-primary and auxiliary pair store writes | `clients/lsp/pending-aux-coverage.ts` (`settleDrainedPendingPair`, `withPendingPairClaimsAtSettle`, `consumeSettledPendingPair`, `keepSettledPrimaryPair`, `releaseClaimedSettledPairs`, `carryUntoldFindings`, `hasNewerLatePublication`) | A write to the pair store outside its named operations (`tests/config/pending-pair-store-write-census.test.ts`, which reads imports and their uses). A caller re-deriving the restore, budget and live-entry order is judgment-only; the hold's `canHold`/`onDropped` budget read is a named residual. |
 | LSP readiness decision and gate notice | `clients/lsp/client.ts` (`noteReadinessGate` records the gate notice, while pullDiagnosticsWhenReady waits in waitForQuiescence for the readiness decision) | A second readiness-decision wait beside pullDiagnosticsWhenReady or waitForQuiescence, or a gate-notice record beside the owner. |
 | LSP spec rules and per-server deviations | `clients/lsp/spec-contract.ts` (`SPEC_RULES`, `RULE_IDS`, `deviationFor`) | A new per-server behaviour flag that names no rule id, or a deviation read outside `deviationFor`. |
 
@@ -586,17 +586,23 @@ The four primary host hooks are:
   pairs as well as auxiliary pairs in place and marks them in flight through
   weak object membership without a separate cap; release never inserts an
   evicted or replaced object. It reconciles each primary answer before the
-  next await and consumes
-  them only on hand-off (or a clean settle), leaves a foreign session's primary
-  pairs verbatim, never spends a primary pair's re-arm budget, keeps a
-  primary pair that told a finding with what it told (a newer publication
-  tells only the rest; it is polled again only while the check that told it
-  runs, and never gapped; that part retires no blocker), resyncs the persisted
+  next await, consumes
+  an auxiliary pair only on hand-off (or a clean settle), leaves a foreign
+  session's primary pairs verbatim, never spends a primary pair's re-arm
+  budget, keeps a primary pair with the answer it read, an empty one too,
+  because the server may replace it (a newer publication tells only the rest;
+  it is polled again only while the check that told it runs, and never gapped;
+  that part retires no blocker), resyncs the persisted
   git-guard record when a clean answer retires a blocker, and records one bounded coverage gap for every remaining fresh
   uncollected pair (`clients/late-answer-drain.ts`). Turn end, settlement and
   the commit gate read one verdict (`judgeLateAnswer`); each keeps its own
   store writes. Settlement does not poll a pair whose client is gone or
-  demoted, and reads once more when its last sleep reaches the wall.
+  demoted, and reads once more when its last sleep reaches the wall, with one
+  100 ms limit for that whole pass. Every edit's touch leaves a pair for each
+  primary. The client moves findings nobody was told onto it when it clears its
+  cache for new text (`carryUntoldFindings`); turn end or settlement tells them
+  once, as a warning, unless the server publishes anything newer, and the commit
+  gate never judges them (#6094).
 - Only the write/edit `tool_result` path may block the host; `session_start`, `turn_end`, `agent_before_settle`, `agent_end`, `agent_settled`, and read-only `tool_result` are bounded by the outer wall; new hook awaits register in `tests/config/hook-await-bounds.test.ts`.
 
 `RuntimeCoordinator.recordProjectMutation` is the one mutation bookkeeping seam.

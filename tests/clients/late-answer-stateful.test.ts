@@ -226,7 +226,6 @@ function simulatedDriver(profile: Profile) {
 	let lastKey = "";
 	/** The set a publish-on-change server left unsaid for the current text. */
 	let unsaid: CurrentFinding[] = [];
-	let late = false;
 	const keyOf = (found: CurrentFinding[]) =>
 		found.map((item) => item.message).join();
 	const codeOf = (item: CurrentFinding) => Number(item.message.split("-")[1]);
@@ -309,11 +308,7 @@ function simulatedDriver(profile: Profile) {
 		if (byCommand && found.length === 0 && lastKey === "") return;
 		if (reply === "now" || (reply === "command" && !byCommand))
 			void answer(peer, uri, found);
-		else if (reply !== "never")
-			held = () => {
-				late = !byCommand;
-				return answer(peer, uri, found);
-			};
+		else if (reply !== "never") held = () => answer(peer, uri, found);
 	};
 	/** A pull the server does not answer is held until the driver closes. */
 	let releasePulls = () => {};
@@ -415,7 +410,6 @@ function simulatedDriver(profile: Profile) {
 			}
 			standing = [];
 			unsaid = [];
-			late = false;
 			sentTo = undefined;
 			sentThisEdit = false;
 			answered = false;
@@ -522,7 +516,9 @@ function simulatedDriver(profile: Profile) {
 			);
 		},
 		async settle() {
-			// The settle wall is 3 s; move the clock instead of waiting it out.
+			// The settle wall is 3 s; move the clock instead of waiting it out,
+			// after the real file reads of a pass had time to finish.
+			const realSetTimeout = setTimeout;
 			vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 			const started = Date.now();
 			try {
@@ -539,8 +535,8 @@ function simulatedDriver(profile: Profile) {
 					done = true;
 				});
 				while (!done) {
-					await new Promise((resolve) => setImmediate(resolve));
-					await vi.advanceTimersToNextTimerAsync();
+					await new Promise((resolve) => realSetTimeout(resolve, 10));
+					if (!done) await vi.advanceTimersToNextTimerAsync();
 				}
 				settleMs = Date.now() - started;
 				return (await run) ?? "";
@@ -558,7 +554,6 @@ function simulatedDriver(profile: Profile) {
 		answered: () => answered,
 		stillFound: () => [...standing, ...unsaid],
 		alive: () => !dead,
-		answeredLate: () => late,
 	};
 
 	return {
@@ -769,6 +764,87 @@ const PINNED: Record<string, ReturnType<typeof edit>[]> = {
 		commit(),
 		turnEnd(),
 	],
+	// Recurrence (#6423): elixir-ls published an empty set, the touch read the
+	// file clean, and the errors that replaced the set reached nobody.
+	"a clean answer replaced by an error, at turn end": [
+		edit("none", "now"),
+		republish("error"),
+		turnEnd(),
+		commit(),
+	],
+	"a clean answer replaced by an error, at commit": [
+		edit("none", "now"),
+		republish("error"),
+		commit(),
+	],
+	"a clean answer replaced by a warning, at settle": [
+		edit("none", "now"),
+		republish("warning"),
+		settle(),
+		turnEnd(),
+	],
+	"a clean answer republished empty, read, then replaced": [
+		edit("none", "now"),
+		republish("none"),
+		commit(),
+		turnEnd(),
+		republish("error"),
+		turnEnd(),
+	],
+	"a late empty answer a commit read, then replaced": [
+		edit("none", "late"),
+		publish(),
+		commit(),
+		republish("error"),
+		commit(),
+	],
+	"a late empty answer a turn end read, then replaced": [
+		edit("none", "late"),
+		publish(),
+		turnEnd(),
+		republish("warning"),
+		turnEnd(),
+	],
+	"a finding added to an answer the touch returned": [
+		edit("warning", "now"),
+		republish("error"),
+		turnEnd(),
+	],
+	// Recurrence (#6514 r2): marksman does not publish an unchanged set again.
+	"an untold error the next edit keeps": [
+		edit("error", "late"),
+		publish(),
+		edit("keep", "never"),
+		turnEnd(),
+		settle(),
+	],
+	"an untold warning two edits keep": [
+		edit("warning", "late"),
+		publish(),
+		edit("keep", "never"),
+		edit("keep", "never"),
+		turnEnd(),
+	],
+	"an untold finding a newer answer replaces": [
+		edit("warning", "late"),
+		publish(),
+		edit("none", "now"),
+		turnEnd(),
+	],
+	"an untold finding a newer late answer replaces": [
+		edit("warning", "late"),
+		publish(),
+		edit("none", "late"),
+		publish(),
+		turnEnd(),
+	],
+	"a told finding the next edit keeps is not told again": [
+		edit("warning", "late"),
+		publish(),
+		turnEnd(),
+		edit("keep", "never"),
+		turnEnd(),
+	],
 	"a settle, then a turn end, tell a warning once": [
 		edit("warning", "late"),
 		publish(),
@@ -860,6 +936,31 @@ describe("every registry primary that misses its wait (#6094)", () => {
 			env.cleanup();
 		}
 	}, 30_000);
+});
+
+describe("every registry primary, when its answer changes later (#6094)", () => {
+	// Recurrence (#6423, #6094): elixir-ls and F# replaced an empty answer that
+	// the touch had read as clean. The list is the registry's own, so a server
+	// that joins it is covered, whatever its wait policy.
+	it("delivers a replaced empty answer and an untold finding", async () => {
+		const primaries = LSP_SERVERS.filter((s) => s.role !== "auxiliary");
+		assertNonEmptyScan("registry primaries", primaries.length, 20);
+		const lost: string[] = [];
+		for (const { id } of primaries) {
+			for (const [name, commands] of Object.entries({
+				replaced: [edit("none", "now"), republish("error"), turnEnd()],
+				untold: [edit("error", "late"), publish(), edit("keep", "never")],
+			})) {
+				await withDriver(id, async (driver, model) => {
+					for (const command of commands) await command.run(model, driver);
+					await assertDelivered(model, driver);
+				}).catch((error: unknown) => {
+					lost.push(`${id} ${name}: ${String(error)}`);
+				});
+			}
+		}
+		expect(lost).toEqual([]);
+	}, 120_000);
 });
 
 describe("a finding after a silent clean (#6094)", () => {
@@ -985,11 +1086,10 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 		);
 	});
 
-	// Accepted: a publish-on-change server says nothing for an unchanged set, so
-	// an edit made before the finding was told leaves it untold. The file must
-	// then not read clean, and the pair must stay owed.
-	it("a set left unsaid reads unconfirmed and stays owed", async () => {
-		await withDriver("marksman", async (driver) => {
+	// Recurrence (#6514 r2): settle waited its whole 3 s for a set marksman does
+	// not publish again, and the finding was lost.
+	it("an untold finding is told as a warning, blocks nothing, and is not waited for", async () => {
+		await withDriver("marksman", async (driver, _model, settleMs) => {
 			await driver.edit("none", "now");
 			await driver.edit("error", "late");
 			await driver.publish();
@@ -997,16 +1097,63 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 				readClean: false,
 				pairOrGap: true,
 			});
-			expect(peekLatePrimaryPairsToSettle()[0]?.silentClean).toBeUndefined();
+			expect((await driver.commit()).blocked).toBe(false);
+			const told = await driver.settle();
+			expect(told).toContain("before your last edit");
+			expect(told).toContain("finding-1");
+			expect(settleMs()).toBeLessThan(1_000);
+			expect((await driver.commit()).blocked).toBe(false);
+			expect(await driver.settle()).toBe("");
+			expect(await driver.turnEnd()).not.toContain("finding-1");
 		});
 	});
-});
 
-// #6094 slice 2: an answer the touch took, replaced later, owes no pair.
-it.fails("#6094 slice 2: an empty answer replaced by an error is delivered", async () => {
-	await withDriver("python", async (driver, model) => {
-		await driver.edit("none", "now");
-		await driver.republish("error");
-		await assertDelivered(model, driver);
+	it("a told set that is not published again owes nothing", async () => {
+		await withDriver(
+			"marksman",
+			async (driver, _model, settleMs, _abort, touchTurn) => {
+				await driver.edit("warning", "now");
+				await driver.edit("keep", "now");
+				expect(await driver.settle()).toBe("");
+				expect(settleMs()).toBeLessThan(1_000);
+				for (let turn = 0; turn < MAX_LATE_AUX_REARMS + 2; turn += 1) {
+					touchTurn();
+					await driver.turnEnd();
+				}
+				expect(
+					getDegradationSummary().filter(
+						(group) => group.kind === "lsp-scanner-coverage-gap",
+					),
+				).toEqual([]);
+			},
+		);
+	}, 30_000);
+
+	// A server that still owes its answer may be about to withdraw the finding,
+	// so turn end waits for it and only the last read tells the old finding.
+	it("an untold finding waits for the answer a server still owes", async () => {
+		await withDriver("python", async (driver, _model, settleMs) => {
+			await driver.edit("error", "late");
+			await driver.publish();
+			await driver.edit("none", "late");
+			expect(await driver.turnEnd()).not.toContain("finding-1");
+			const told = await driver.settle();
+			expect(told).toContain("before your last edit");
+			expect(told).toContain("finding-1");
+			expect(settleMs()).toBeGreaterThanOrEqual(2_900);
+		});
+	});
+
+	// Recurrence (#6514 review): a superseded touch rebuilt rust's pair without
+	// its told set, so the finding the newer touch returned was told again.
+	it("a superseded send of a server that checks under progress keeps the told set", async () => {
+		await withDriver("rust", async (driver, _m, _s, _a, _t, staleTouch) => {
+			await driver.edit("none", "late");
+			await driver.publish();
+			const [pair] = peekLatePrimaryPairsToSettle();
+			expect(pair).toBeDefined();
+			await staleTouch();
+			expect(peekLatePrimaryPairsToSettle()[0]).toBe(pair);
+		});
 	});
 });

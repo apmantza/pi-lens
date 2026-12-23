@@ -6728,11 +6728,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
 						}
 						lateAuxCleanConfirmed += 1;
-						// #6094: an answer to a later send may still come. The file
-						// reads clean until then, so its absence is no gap.
-						if (isPrimaryPair && !lateVerdict.settled)
+						// #6094: the server may still replace an empty answer, so the
+						// pair stays for the finding, watermarked with this one.
+						if (isPrimaryPair)
 							countLateAuxSettlement(
-								settleLateAux({ ...pair, silentClean: true }),
+								settleLateAux(pair, {
+									publishedAtMs: cachedEntry.publishedAt,
+									keys: [],
+								}),
 							);
 						continue;
 					}
@@ -6745,7 +6748,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					}
 					if (lateVerdict.live === 0) {
 						// #6471: a partial answer concludes nothing, a held pair stays.
-						if (lateVerdict.partial && settleLateAux(pair) === "kept")
+						// #6094: a finished one of a primary may still be replaced.
+						const read =
+							isPrimaryPair && !lateVerdict.partial
+								? deliveredLateAnswer(cachedEntry.publishedAt, lateVerdict)
+								: undefined;
+						if (
+							(lateVerdict.partial || read) &&
+							settleLateAux(pair, read) === "kept"
+						)
 							lateAuxPairsKept += 1;
 						else lateAuxAnswered += 1;
 						continue;
@@ -6811,6 +6822,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						displayPath: displayLateAuxPath,
 						findings: advisoryKept,
 						suppressed: lateAuxSuppressedHere,
+						carried: lateAnswer.carried,
 					});
 					if (isPrimaryPair) {
 						// @delivery-surface: runtime-turn:late-primary-findings

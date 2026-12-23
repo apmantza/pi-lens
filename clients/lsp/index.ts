@@ -6288,36 +6288,56 @@ export class LSPService {
 					return changedAtMs !== undefined && Date.now() - changedAtMs < grace;
 				})
 				.map((entry) => entry.info.id);
-			// #6094 slice 3: every primary that ends a touch without an answer
-			// marks its pair, whatever the server, and so does a progress-trait
-			// primary's empty answer. The mark changes no verdict here; turn end,
-			// settle and the commit gate collect what the server publishes later.
-			// A superseded send marks nothing: the newer touch owns the pair.
+			// #6094: every primary leaves a pair, whatever the server, because any
+			// answer may still be replaced, also an empty one the touch read as
+			// clean (#6423). The pair says what this touch returned, so turn end,
+			// settle and the commit gate tell only what comes later. The mark
+			// changes no verdict here and adds no wait. A superseded send leaves
+			// the newer touch's pair as it is.
 			if (options.collectDiagnostics === true) {
 				for (const entry of spawned) {
 					if (isAuxiliary(entry.info)) continue;
 					const serverId = entry.info.id;
-					const superseded = supersededServerIds.includes(serverId);
+					const marked = hasPendingAuxiliaryCoverage(
+						filePath,
+						serverId,
+						options.sessionId,
+					);
+					if (marked && supersededServerIds.includes(serverId)) continue;
 					const inline = answerAtMerge.get(entry.client)!;
-					if (
-						inline.diags.length > 0 ||
-						(syncConfirmed && entry === primaryEntries[0])
-					) {
-						// #6094: this touch returns them, so an earlier edit's pair
-						// must not tell them again as late, nor stay owed an answer
-						// after the sync confirm read the file clean.
-						if (
-							!superseded &&
-							hasPendingAuxiliaryCoverage(filePath, serverId, options.sessionId)
-						)
-							markPendingLatePrimaryCoverage(
-								filePath,
-								[serverId],
-								startedAt,
-								captureAuxPublicationBacklog(entry.client, filePath),
-								options.sessionId,
-								false,
-								{
+					const strategy = getStrategy(
+						serverId,
+						entry.client.getLaunchVariant?.(),
+					);
+					const missed = missedWaitPrimaryIds.includes(serverId);
+					// A server that checks under progress answers empty first; its
+					// check still owes the answer.
+					const owed =
+						inline.diags.length === 0 &&
+						!(syncConfirmed && entry === primaryEntries[0]) &&
+						(missed || strategy.workDoneProgress === true);
+					// Only an edit's touch pairs an answer it received: a sweep would
+					// fill the store.
+					if (!owed && !marked && options.sessionId === undefined) continue;
+					// The silence read clean, or the server published findings before
+					// and would have published a change to them inside its measured
+					// window.
+					const noAnswerDue = owed
+						? missed &&
+							(!diagnosticsUnansweredPrimaryServerIds.includes(serverId) ||
+								(measuredQuietWindowMs(strategy) !== undefined &&
+									entry.client.hasUnwithdrawnPushFindings?.(filePath) === true))
+						: inline.diags.length === 0 && inline.publishedAt === undefined;
+					markPendingLatePrimaryCoverage(
+						filePath,
+						[serverId],
+						startedAt,
+						captureAuxPublicationBacklog(entry.client, filePath),
+						options.sessionId,
+						noAnswerDue,
+						owed || noAnswerDue
+							? undefined
+							: {
 									publishedAtMs:
 										entry.client.hasActiveProgress?.() === true
 											? undefined
@@ -6326,23 +6346,6 @@ export class LSPService {
 										lateFindingKey,
 									),
 								},
-							);
-						continue;
-					}
-					const missed = missedWaitPrimaryIds.includes(serverId) && !superseded;
-					if (
-						!missed &&
-						!getStrategy(serverId, entry.client.getLaunchVariant?.())
-							.workDoneProgress
-					)
-						continue;
-					markPendingLatePrimaryCoverage(
-						filePath,
-						[serverId],
-						startedAt,
-						captureAuxPublicationBacklog(entry.client, filePath),
-						options.sessionId,
-						missed && !diagnosticsUnansweredPrimaryServerIds.includes(serverId),
 					);
 				}
 			}
