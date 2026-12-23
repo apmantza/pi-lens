@@ -132,6 +132,33 @@ describe("bootstrapFixtureWorkspace (#2670/#2658)", () => {
 		}
 	});
 
+	// Recurrence: #6475, the nested-root custom server named a bare command that
+	// was not on PATH, so it never served.
+	it("launches a custom server from the resolved tool", async () => {
+		const { workspace, cleanup } = await bootstrapFixtureWorkspace(
+			{
+				...fx,
+				customServer: { id: "custom", command: "bare", args: [] },
+				customServerTool: "some-tool",
+			},
+			{
+				initLSPConfig,
+				repoRoot: fakeRepoRoot,
+				tmpPrefix: WORKSPACE_TEST_PREFIX,
+				resolvedTools: new Map([["some-tool", "/managed/some-tool"]]),
+			},
+		);
+		tmpDirs.push(workspace);
+		try {
+			const config = JSON.parse(
+				fs.readFileSync(path.join(workspace, ".pi-lens", "lsp.json"), "utf8"),
+			);
+			expect(config.servers.custom.command).toBe("/managed/some-tool");
+		} finally {
+			cleanup();
+		}
+	});
+
 	it("copies the fixture, registers the workspace as a session root, and returns workspace/absFile/cleanup", async () => {
 		const { workspace, absFile, cleanup } = await bootstrapFixtureWorkspace(
 			fx,

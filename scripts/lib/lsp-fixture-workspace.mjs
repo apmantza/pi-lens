@@ -199,14 +199,18 @@ export async function bootstrapFixtureWorkspace(fx, opts) {
 			: fx.serverOverrides;
 	let { customServer } = fx;
 	if (fx.customServerTool) {
-		const { getToolPath } = await import(
-			pathToFileURL(path.join(repoRoot, "dist/clients/installer/index.js")).href
-		);
-		const command =
-			opts.resolvedTools?.get(fx.customServerTool) ??
-			(await getToolPath(fx.customServerTool, { storeOnly: true })) ??
-			customServer.command;
-		customServer = { ...customServer, command };
+		let command = opts.resolvedTools?.get(fx.customServerTool);
+		if (!command) {
+			const { getToolPath } = await import(
+				pathToFileURL(path.join(repoRoot, "dist/clients/installer/index.js"))
+					.href
+			);
+			command = await getToolPath(fx.customServerTool, { storeOnly: true });
+		}
+		customServer = {
+			...customServer,
+			command: command ?? customServer.command,
+		};
 	}
 	if (customServer || serverOverrides) {
 		fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
