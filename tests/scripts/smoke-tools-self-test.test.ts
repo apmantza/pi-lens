@@ -83,7 +83,7 @@ function honest(lang: Lang): Script {
  * `scripts` on PATH. A lang with no entry is a server that is not installed.
  */
 async function harness(
-	layer: "--lsp-gate" | "--lsp-budgets",
+	layer: "--lsp" | "--lsp-gate" | "--lsp-budgets",
 	langs: Lang[],
 	scripts: Partial<Record<Lang, Script>>,
 	// Default-on auxiliaries beside it, by binary name: every edit waits for them.
@@ -356,6 +356,37 @@ describe.skipIf(process.platform === "win32")(
 				for (const c of ["edit", "sweep", "turn-end"])
 					expect(run.cell("cue", ` [${c}]`)).toMatch(/^✗ .*\(lost-path\)/);
 				expect(run.status).toBe(1);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		// Recurrence: #6475, the handshake layer passed cue on any reply.
+		it.each([
+			["a different message", { message: "unrelated finding" }],
+			["the seeded message on another line", { line: 3 }],
+		])(
+			"handshake: reds a server reporting %s",
+			async (_name, lie) => {
+				const run = await harness("--lsp", ["cue"], {
+					cue: {
+						whenText: SERVERS.cue.marker,
+						items: [
+							{ severity: 1, message: SERVERS.cue.message, line: 0, ...lie },
+						],
+					},
+				});
+				expect(run.cell("cue")).toMatch(/^✗ did not serve the seeded finding/);
+				expect(run.status).toBe(1);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		it(
+			"handshake: passes a server reporting the seeded finding",
+			async () => {
+				const run = await harness("--lsp", ["cue"], { cue: honest("cue") });
+				expect(run.cell("cue")).toMatch(/^✓ served the seeded finding/);
+				expect(run.status).toBe(0);
 			},
 			TEST_TIMEOUT_MS,
 		);

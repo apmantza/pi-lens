@@ -113,6 +113,25 @@ describe("bootstrapFixtureWorkspace (#2670/#2658)", () => {
 		fs.writeFileSync(path.join(fakeRepoRoot, "fx-dir", "a.txt"), "hello\n");
 	});
 
+	// Recurrence: #6475, a local dune build's `_build` went into the copy and
+	// ocamllsp answered from its recorded paths.
+	it("leaves a local build's _build out of the copy", async () => {
+		fs.mkdirSync(path.join(fakeRepoRoot, "fx-dir", "_build", "log"), {
+			recursive: true,
+		});
+		const { workspace, cleanup } = await bootstrapFixtureWorkspace(fx, {
+			initLSPConfig,
+			repoRoot: fakeRepoRoot,
+			tmpPrefix: "pi-lens-fixture-build-",
+		});
+		try {
+			expect(fs.existsSync(path.join(workspace, "a.txt"))).toBe(true);
+			expect(fs.existsSync(path.join(workspace, "_build"))).toBe(false);
+		} finally {
+			cleanup();
+		}
+	});
+
 	it("copies the fixture, registers the workspace as a session root, and returns workspace/absFile/cleanup", async () => {
 		const { workspace, absFile, cleanup } = await bootstrapFixtureWorkspace(
 			fx,

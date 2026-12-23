@@ -29,6 +29,7 @@ type Fault =
 	| "repeatReplays"
 	| "createdStale"
 	| "secondSilent"
+	| "secondOther"
 	| "neverConfirm"
 	| "noFinding"
 	| "fixUnconfirmed"
@@ -119,6 +120,8 @@ function scriptedTool(
 				message = "Type 'string' is not assignable to type 'number'.";
 				renderOnly = true;
 			}
+			if (faults.has("secondOther") && nested("second-project"))
+				message = "another finding";
 			if (message) {
 				if (!renderOnly && !(faults.has("noRecord") && isMain))
 					widgetState.reconcileScanDiagnostics(
@@ -342,6 +345,12 @@ describe("LSP phase grid phases (#5949)", () => {
 
 	// #5937 (review 5966 R3): a nested copy answered by the first project's
 	// client is not a second project; typescript and pyright both did that.
+	// Recurrence: #6475, the phase passed on any finding in the second project.
+	it("reds secondProject when the second project reports another finding", async () => {
+		const { state } = await runRow(["secondOther"]);
+		expect(state("secondProject")).toBe("✗");
+	});
+
 	it("reds secondProject when the second project is answered by the first project's client", async () => {
 		const { state, text } = await runRow(["secondShared"]);
 		expect(state("secondProject")).toBe("✗");

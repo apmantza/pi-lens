@@ -2444,6 +2444,40 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 	});
 });
 
+// Recurrence: #6175, cmake-language-server has no diagnostics and its four
+// cells were carried as known defects.
+describe("a fixture whose server reports no diagnostics (#6475)", () => {
+	const silentFx = {
+		...MARKS_FX,
+		finding: undefined,
+		noDiagnostics: "it has none, measured",
+	};
+
+	it("says so on every cell, neither passed nor a defect", async () => {
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: silentFx,
+			touches: [confirmed([])],
+		});
+		expect(failures).toBe(0);
+		for (const cell of ["warm-clean", "edit", "sweep", "turn-end"])
+			expect(text).toMatch(
+				new RegExp(`∅ .*\\[${cell}\\].*it has none, measured`),
+			);
+		expect(text).toContain("4 no-diagnostics");
+		// The warm-up only: nothing is timed.
+		expect(touchTexts).toHaveLength(1);
+	});
+
+	it("reds when that server reports a finding after all", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: silentFx,
+			touches: [confirmed(DIRTY)],
+		});
+		expect(failures).toBe(4);
+		expect(text).toContain("declared to report no diagnostics, got: marksman");
+	});
+});
+
 describe("turn-end drained cache", () => {
 	const fx = {
 		lang: "markdown",
@@ -2805,6 +2839,11 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 		});
 		expect(skipped.failures).toBe(0);
 		expect(skipped.text).toContain("auxiliary:typos: unavailable");
+		// The finding is typos', so no seeded cell can be judged.
+		for (const cell of ["edit", "sweep", "turn-end"])
+			expect(skipped.text).toMatch(
+				new RegExp(`⚠ .*\\[${cell}\\].*${cell}: unavailable`),
+			);
 		expect(skipped.text).not.toContain("auxiliary:typos: lost-path");
 
 		const installFailed = await runStubbedBudgets({
