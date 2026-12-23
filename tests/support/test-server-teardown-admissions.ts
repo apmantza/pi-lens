@@ -37,6 +37,11 @@ export const TEST_SERVER_TEARDOWN_ADMISSIONS: Record<
 	string,
 	ServerTeardownAdmission
 > = {
+	"tests/clients/lsp/repeated-touch-stored-answer-6495.test.ts:peer": {
+		mechanism: "none",
+		reason:
+			"`peer` is an in-process JSON-RPC connection over two PassThrough streams, not a socket or server: `peer.listen()` opens no handle. It is not a leak: the file pushes `() => peer.dispose()` onto a list its `afterEach` drains, and the detector reads no close there.",
+	},
 	"tests/clients/mcp/ipc.test.ts:activeServer": {
 		mechanism: "teardown",
 		reason:

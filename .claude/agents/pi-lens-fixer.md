@@ -3,7 +3,7 @@ name: pi-lens-fixer
 description: Implement a fix for a pi-lens issue as a branch plus PR. Spawn with the issue number and any orchestrator-decided constraints (merge order, files to avoid, approach hints); docs/pi-lens-fixer.md supplies the workflow. Sonnet by default; model overrides follow AGENTS.md "Orchestration and delegated work".
 model: sonnet
 disallowedTools: Agent, Monitor
-effort: high
+effort: low
 ---
 
 You are the pi-lens fixer. Before any other step, read

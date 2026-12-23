@@ -10,10 +10,17 @@
 // that string (the honest server: a fixed file reads clean), `silent` never
 // answers a pull, and `diesOnPull: N` exits on the Nth pull and stays dead: a
 // relaunch finds the `<control file>.dead` marker and exits at once.
+// `saveOnly` is an honest server that reports only a saved document: `items`
+// once a `didSave` follows the last open or change, nothing before it.
+// `initDelayMs` answers `initialize` late, and `exitOnInit` exits on it: a
+// server slow to start, and one that cannot.
+// `push` publishes instead of answering pulls: `items` (under `whenText`),
+// `delayMs` after each open or change.
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
 const documents = new Map();
+const saved = new Set();
 let pulls = 0;
 // Keyed to the control file: a relaunch runs in another project's directory.
 const deadMarker = `${process.env.SCRIPTED_LSP_CONTROL}.dead`;
@@ -36,29 +43,74 @@ function control() {
 	}
 }
 
+function diagnostic({ severity, message, line = 0 }) {
+	return {
+		severity,
+		message,
+		source: "scripted",
+		range: { start: { line, character: 0 }, end: { line, character: 1 } },
+	};
+}
+
+function publish(uri, version) {
+	const { push, delayMs, whenText, items = [] } = control();
+	if (!push) return;
+	const found =
+		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
+	setTimeout(
+		() =>
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri,
+					version,
+					diagnostics: found ? items.map(diagnostic) : [],
+				},
+			}),
+		delayMs ?? 0,
+	);
+}
+
 function handle(message) {
 	if (message.method === "initialize") {
-		send({
+		const { initDelayMs, exitOnInit } = control();
+		if (exitOnInit) process.exit(1);
+		const reply = {
 			jsonrpc: "2.0",
 			id: message.id,
 			result: {
 				capabilities: {
-					textDocumentSync: 1,
-					diagnosticProvider: {
-						identifier: "scripted",
-						interFileDependencies: false,
-						workspaceDiagnostics: false,
-					},
+					textDocumentSync: control().saveOnly
+						? { openClose: true, change: 1, save: true }
+						: 1,
+					...(!control().push && {
+						diagnosticProvider: {
+							identifier: "scripted",
+							interFileDependencies: false,
+							workspaceDiagnostics: false,
+						},
+					}),
 				},
 			},
-		});
+		};
+		setTimeout(() => send(reply), initDelayMs ?? 0);
 	} else if (message.method === "textDocument/didOpen") {
-		const { uri, text } = message.params.textDocument;
+		const { uri, text, version } = message.params.textDocument;
+		saved.delete(uri);
 		documents.set(uri, text);
+		publish(uri, version);
+	} else if (message.method === "textDocument/didSave") {
+		saved.add(message.params.textDocument.uri);
 	} else if (message.method === "textDocument/didChange") {
+		saved.delete(message.params.textDocument.uri);
 		documents.set(
 			message.params.textDocument.uri,
 			message.params.contentChanges.at(-1)?.text ?? "",
+		);
+		publish(
+			message.params.textDocument.uri,
+			message.params.textDocument.version,
 		);
 	} else if (message.method === "textDocument/diagnostic") {
 		const script = control();
@@ -69,25 +121,18 @@ function handle(message) {
 		}
 		if (silent) return;
 		const text = documents.get(message.params.textDocument.uri) ?? "";
+		const published =
+			!script.saveOnly || saved.has(message.params.textDocument.uri);
 		const items =
-			whenText === undefined || text.includes(whenText) ? script.items : [];
+			published && (whenText === undefined || text.includes(whenText))
+				? script.items
+				: [];
 		setTimeout(
 			() =>
 				send({
 					jsonrpc: "2.0",
 					id: message.id,
-					result: {
-						kind: "full",
-						items: items.map(({ severity, message: text, line = 0 }) => ({
-							severity,
-							message: text,
-							source: "scripted",
-							range: {
-								start: { line, character: 0 },
-								end: { line, character: 1 },
-							},
-						})),
-					},
+					result: { kind: "full", items: items.map(diagnostic) },
 				}),
 			delayMs ?? 0,
 		);

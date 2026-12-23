@@ -1294,6 +1294,10 @@ export const OVERRIDE_COPY_TRAITS: {
 		keep: true,
 		why: "Protective: a command override cannot widen document admission beyond its initialized launch.",
 	},
+	rulesModifiedAt: {
+		keep: true,
+		why: "Protective: it compares the initialization the server started with, so an override that names other rules voids a stored answer.",
+	},
 	orphanProcess: {
 		keep: false,
 		why: "Reset: built-in process markers cannot describe an overridden command.",

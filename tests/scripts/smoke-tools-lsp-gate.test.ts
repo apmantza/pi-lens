@@ -19,6 +19,7 @@ import {
 } from "../../scripts/tool-smoke-windows-rows.mjs";
 import * as widgetState from "../../clients/widget-state.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { editDriverDouble } from "../support/edit-driver-double.js";
 
 const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
@@ -68,6 +69,7 @@ function gateDeps(
 			cleanup: vi.fn(),
 		})),
 		createLspDiagnosticsTool: () => ({ execute }),
+		driveEdit: editDriverDouble(() => makeLspServiceDouble()),
 		adoptProjectTrustFromContext: vi.fn(),
 		hasDockerBuildx: vi.fn(() => hasDockerBuildx),
 	};
@@ -246,9 +248,78 @@ describe("smoke-tools --lsp-gate readiness rung (#3405)", () => {
 	const finding = {
 		details: { totalDiagnostics: 1, primaryDiagnosticsCount: 1 },
 	};
+	// The two empty answers `lsp_diagnostics` tells apart: not computed yet, and
+	// computed with nothing in it.
 	const silent = {
-		details: { totalDiagnostics: 0, primaryDiagnosticsCount: 0 },
+		details: {
+			totalDiagnostics: 0,
+			primaryDiagnosticsCount: 0,
+			unconfirmed: true,
+			timedOut: true,
+		},
 	};
+	const clean = {
+		details: {
+			totalDiagnostics: 0,
+			primaryDiagnosticsCount: 0,
+			unconfirmed: false,
+		},
+	};
+
+	// Recurrence: #6094/#6475. A retry after a confirmed clean hides a false
+	// clean, and an answer that says nothing about itself is not "incomplete".
+	it.each([
+		["a confirmed clean", clean, "confirmation=clean"],
+		[
+			"an answer with no confirmation",
+			{ details: { totalDiagnostics: 0, primaryDiagnosticsCount: 0 } },
+			"confirmation=unknown",
+		],
+	])(
+		"does not poll after %s that a later call would contradict",
+		async (_name, first, word) => {
+			let call = 0;
+			const execute = vi.fn(async () => (++call === 1 ? first : finding));
+			const { output } = await runGateWithCensus("pass", execute, {
+				lspGateReadiness: READINESS,
+			});
+
+			expect(execute).toHaveBeenCalledOnce();
+			expect(output).toContain("✗  typescript");
+			expect(output).toContain(`answer: ${word}`);
+		},
+	);
+
+	it("stops polling at the first confirmed clean, and stays red", async () => {
+		let call = 0;
+		const execute = vi.fn(async () =>
+			++call === 1 ? silent : call === 2 ? clean : finding,
+		);
+		const { output } = await runGateWithCensus("pass", execute, {
+			lspGateReadiness: READINESS,
+		});
+
+		expect(execute).toHaveBeenCalledTimes(2);
+		expect(output).toContain("✗  typescript");
+		expect(output).toContain("answered without a finding on call 2");
+	});
+
+	it("polls past a confirmed clean for a row that states why", async () => {
+		let call = 0;
+		const execute = vi.fn(async () => (++call === 1 ? clean : finding));
+		const { output } = await runGateWithCensus("pass", execute, {
+			lspGateReadiness: {
+				...READINESS,
+				retriesConfirmedClean: "the cold answer is empty by design",
+			},
+		});
+
+		expect(output).toContain("✓  typescript");
+		expect(output).toContain(
+			"first answer: confirmation=clean, retried because: the cold answer is empty by design",
+		);
+		expect(execute).toHaveBeenCalledTimes(2);
+	});
 
 	it("passes a server that answers 0 on the cold call and the finding on a later one", async () => {
 		let call = 0;
@@ -259,6 +330,7 @@ describe("smoke-tools --lsp-gate readiness rung (#3405)", () => {
 
 		expect(output).toContain("✓  typescript");
 		expect(output).toContain("answered on call 3");
+		expect(output).toContain("; first answer: confirmation=unconfirmed)");
 		expect(execute).toHaveBeenCalledTimes(3);
 	});
 
@@ -270,6 +342,12 @@ describe("smoke-tools --lsp-gate readiness rung (#3405)", () => {
 
 		expect(output).toContain("✗  typescript");
 		expect(output).toContain("still unanswered");
+		expect(output).toContain("answer: confirmation=unconfirmed, timedOut=true");
+		// The rung's own elapsed reading: it stopped because the deadline passed.
+		const polled = /still unanswered on call \d+, (\d+) ms/.exec(output);
+		expect(Number(polled?.[1])).toBeGreaterThanOrEqual(
+			READINESS.deadlineMs - 10,
+		);
 		// a deadline, not one retry: the cold call plus several polls
 		expect(execute.mock.calls.length).toBeGreaterThan(2);
 	});
@@ -398,7 +476,12 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 		const rows = await runCreatedModuleWitness(python, {
 			workspace,
 			execute,
-			getLSPService: () => makeLspServiceDouble({ touchFile }),
+			edit: (file: string, content: string) =>
+				editDriverDouble(() => makeLspServiceDouble({ touchFile }))(
+					file,
+					content,
+					{ cwd: workspace },
+				),
 			...poll,
 		});
 		return { rows, touchFile, workspace };
@@ -481,6 +564,7 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 				})),
 				createLspDiagnosticsTool: () => ({ execute }),
 				adoptProjectTrustFromContext: vi.fn(),
+				driveEdit: editDriverDouble(() => makeLspServiceDouble()),
 				getLSPService: () => makeLspServiceDouble(),
 				createdModulePoll: { deadlineMs: 30, intervalMs: 2 },
 				lookForOutOfBandChanges: vi.fn(async () => undefined),

@@ -5,6 +5,7 @@ export const TOUCH_TRACE_LANGS: Set<string>;
 export const TOUCH_TRACE_SAMPLE_CONFIG: string;
 export const TRACE_PREFIX: string;
 export const DIRTY_TAIL_PREFIX: string;
+export const EDIT_TIMING_PREFIX: string;
 export function dirtyTailSampleConfig(n: number): string;
 export interface TouchMeasurementRow {
 	[key: string]: unknown;
@@ -42,6 +43,7 @@ export function classifyTouchTraceRow(
 export function parseTouchMeasurementRows(text: string): {
 	traces: TouchMeasurementRow[];
 	dirtyTails: TouchMeasurementRow[];
+	editTimings: Array<Record<string, unknown>>;
 	skipped: number;
 };
 export function carryNightKey(row: Record<string, unknown>): string | null;
