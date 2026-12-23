@@ -5499,6 +5499,9 @@ describe("computeCascadeForFile", () => {
 			},
 		});
 
+		/** How far the clock moves while a touched server answers. */
+		const ANSWER_LATER_MS = 60_000;
+
 		async function withEnv(
 			body: (env: { tmpDir: string }) => Promise<void>,
 		): Promise<void> {
@@ -5506,6 +5509,7 @@ describe("computeCascadeForFile", () => {
 			try {
 				await body(env);
 			} finally {
+				vi.useRealTimers();
 				env.cleanup();
 			}
 		}
@@ -5552,9 +5556,10 @@ describe("computeCascadeForFile", () => {
 		it("takes a touch's reused error, read bound at the read, without sending again", () =>
 			withEnv(async (env) => {
 				const before = Date.now();
-				const touchFile = vi
-					.fn()
-					.mockResolvedValue(reused([lspError("reused error")], true));
+				const touchFile = vi.fn().mockImplementation(async () => {
+					vi.setSystemTime(before + ANSWER_LATER_MS);
+					return reused([lspError("reused error")], true);
+				});
 				const { run } = await cascadeAfterSend(env, ["dep.py"], () =>
 					makeLspServiceDouble({
 						touchFile,
@@ -5563,9 +5568,11 @@ describe("computeCascadeForFile", () => {
 
 				expect(run.result?.formatted).toContain("reused error");
 				expect(touchFile).toHaveBeenCalledTimes(1);
-				expect(run.result?.neighbors[0]?.checkedAt).toBeGreaterThanOrEqual(
-					before,
-				);
+				const checkedAt = run.result?.neighbors[0]?.checkedAt;
+				expect(checkedAt).toBeGreaterThanOrEqual(before);
+				// A stamp taken when the answer arrived would hide a write made
+				// between the read and the answer (#6521 review F1).
+				expect(checkedAt).toBeLessThan(before + ANSWER_LATER_MS);
 			}));
 
 		it("shows a fallback server's error beside an unavailable primary", () =>
@@ -5627,6 +5634,7 @@ describe("computeCascadeForFile", () => {
 				const client = silentClient();
 				client.getDiagnosticsVersionForPath = () => version;
 				client.waitForDiagnostics = async () => {
+					vi.setSystemTime(before + ANSWER_LATER_MS);
 					version = 1;
 				};
 				client.getDiagnostics = () => [lspError("silent error")];
@@ -5648,9 +5656,11 @@ describe("computeCascadeForFile", () => {
 				);
 
 				expect(run.result?.formatted).toContain("silent error");
-				expect(run.result?.neighbors[0]?.checkedAt).toBeGreaterThanOrEqual(
-					before,
-				);
+				const checkedAt = run.result?.neighbors[0]?.checkedAt;
+				expect(checkedAt).toBeGreaterThanOrEqual(before);
+				// A stamp taken when the answer arrived would hide a write made
+				// between the read and the answer (#6521 review F1).
+				expect(checkedAt).toBeLessThan(before + ANSWER_LATER_MS);
 			}));
 	});
 });
