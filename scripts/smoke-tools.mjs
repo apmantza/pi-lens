@@ -2107,7 +2107,9 @@ const LSP_FIXTURES = [
 			confirmedClean: RUN,
 		},
 		kit: {
-			cleanText: "module Main where\nmain :: IO ()\nmain = return ()\n",
+			// `main` leads the file: the liveness hover reads line 1, and HLS
+			// answers none on the `module` keyword.
+			cleanText: "main :: IO ()\nmain = return ()\n",
 		},
 		lspGateMarker: 'gateSeed = "not a number"',
 		noCleanAnswer:
