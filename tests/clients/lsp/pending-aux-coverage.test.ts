@@ -138,6 +138,24 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		expect(hasNewerLatePublication(pair!, 2020)).toBe(true);
 	});
 
+	// Recurrence (#6471): settle stopped at the first part of a running check.
+	it("a part told while its check runs is no delivered answer", () => {
+		const mark = (at: number, publishedAtMs: number | undefined) =>
+			markPendingLatePrimaryCoverage(
+				"/w/a.ts",
+				["ts"],
+				at,
+				undefined,
+				"session-x",
+				false,
+				{ publishedAtMs, keys: ["part"] },
+			);
+		mark(1000, undefined);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		mark(2000, 2020);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+	});
+
 	it("the first session that marks a file takes over the pair of no session", () => {
 		markPendingLatePrimaryCoverage("/w/a.ts", ["ts"], 1000);
 		markPendingLatePrimaryCoverage(
