@@ -26,6 +26,7 @@ import {
 import { compactRenderResult } from "./render-compact.js";
 import { combineAbortSignals } from "../clients/deadline-utils.js";
 import {
+	withSgconfigNotice,
 	astGrepSharedParams,
 	defaultedCwdHomeRefusal,
 	readAstGrepLang,
@@ -324,7 +325,7 @@ export function astGrepDumpCompatibilityResult(
 
 export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 	const shared = astGrepSharedParams();
-	return {
+	return withSgconfigNotice({
 		name: "ast_grep_search" as const,
 		label: "AST Search",
 		description:
@@ -931,5 +932,5 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 				};
 			}
 		},
-	};
+	});
 }

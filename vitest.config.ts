@@ -850,6 +850,8 @@ export const wallClockBudgetInclude = [
 	// (flake-shape admission).
 	"tests/clients/opaque-mutation-index-key.test.ts",
 	"tests/clients/opaque-mutation-scan.test.ts",
+	// #6550: real children that record their own start (flake-shape admission).
+	"tests/clients/per-edit-project-code-admission.test.ts",
 	// #2886 round 2: the /lens-perf occupancy row keeps its real-clock
 	// sampler assertion (a yield count is O(input) and cannot see per-chunk
 	// block growth), so the file runs here, fully serialized (flake-shape
@@ -926,6 +928,9 @@ export const wallClockBudgetInclude = [
 	// package-manager lookup against executable stand-in managers (flake-shape
 	// admission).
 	"tests/clients/test-runner-resolve-exec.test.ts",
+	// #6550: real git is the observer of which programs a repository's settings
+	// start (flake-shape admission).
+	"tests/clients/untrusted-git-programs.test.ts",
 	// #3511 review round 3: the quick-mode warmup witness joins session_start's
 	// background save with vi.waitFor (flake-shape admission).
 	"tests/clients/word-index-lifecycle.test.ts",
@@ -1031,6 +1036,10 @@ export const wallClockBudgetInclude = [
 	// #5553: real `sed`, ast-grep, git and fake-LSP children behind a real pi
 	// session; the gate reads the writers' baselines (flake-shape admission).
 	"tests/index-5553-writer-baselines.test.ts",
+	// The start-up scan of a real pi session settles inside the loaded extension
+	// copy; the witness joins its marker or log row with vi.waitFor
+	// (flake-shape admission).
+	"tests/index-project-code-admission.test.ts",
 	// #5150 R2: the parity smoke polls the real MCP child's background
 	// review-graph build on a scaled real-clock deadline (shape 86) before
 	// comparing the two surfaces' text (flake-shape admission); serializing it

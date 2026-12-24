@@ -16,6 +16,7 @@ import {
 	it,
 	vi,
 } from "vitest";
+import "../support/trusted-project.js";
 
 // The latency writer captures its path at import time, including through
 // transitive imports. A per-case PI_LENS_HOME cannot isolate its clears.

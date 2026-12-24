@@ -30,6 +30,7 @@ import {
 	UNTRUSTED_PROJECT_NOTICE,
 	readProjectTrustFromContext,
 	setHostProjectTrustLoader,
+	withProjectTrustRefused,
 } from "./clients/project-trust.js";
 import {
 	type ExtensionRunMode,
@@ -879,7 +880,7 @@ function activateExtension(
 	// capture window, so a dependency writing to console during our work reaches
 	// the log instead of pi's frame. Host-initiated output stays on the real
 	// console, because it runs outside every window.
-	const pi = withConsoleCaptureWindows(hostPi);
+	const pi = withConsoleCaptureWindows(hostPi, underOwnTrust);
 	// #3506: pi-lens' format and autofix writers join pi's per-file mutation
 	// queue. The lookup runs on the first write. It reaches the running host's
 	// copy of the package when jiti transpiles the file that holds the import
@@ -1102,6 +1103,37 @@ function activateExtension(
 						// apart by this session's key.
 						startKey(getSessionFile(ctx), getSessionManager(ctx)),
 					);
+	/** The role of the session `ctx` belongs to: its own start's record (#4554). */
+	const roleOfSession = (ctx: unknown): typeof ownedSessionRole => {
+		const sessionId = getStableSessionId(ctx);
+		return (
+			(sessionId === undefined
+				? undefined
+				: liveSessionMembers.find((member) => member.sessionId === sessionId)
+						?.role) ?? ownedSessionRole
+		);
+	};
+	/**
+	 * A second session in this process answers to pi for itself: while pi does
+	 * not trust it, every call pi makes into it runs refused. pi passes the
+	 * session's ctx last; a call without one has no answer, so it is refused
+	 * too. `session_start` decides the role, so it is not judged by the old one.
+	 */
+	function underOwnTrust(
+		fn: (...args: unknown[]) => unknown,
+	): (...args: unknown[]) => unknown {
+		return function (this: unknown, ...args: unknown[]): unknown {
+			const run = () => fn.apply(this, args);
+			const ctx = args.at(-1) as { isProjectTrusted?: unknown } | undefined;
+			const event = args[0] as { type?: unknown } | undefined;
+			const allowed =
+				roleOfSession(ctx) !== "concurrent-secondary" ||
+				event?.type === "session_start" ||
+				(typeof ctx?.isProjectTrusted === "function" &&
+					readProjectTrustFromContext(ctx) === "trusted");
+			return allowed ? run() : withProjectTrustRefused(run);
+		};
+	}
 	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous pi event ctx shapes
 	const rememberOwnEventCtx = (ctx: any): void => {
 		if (!ctx) return;
@@ -2814,30 +2846,6 @@ function activateExtension(
 						);
 					}
 
-					// #1334 S5: adopt the HOST's project-trust decision before anything
-					// below can auto-install a tool or spawn an LSP server. pi-lens is a
-					// CONSUMER of trust (`ctx.isProjectTrusted()`), never a handler of the
-					// `project_trust` event — answering that question on the user's behalf
-					// is the host's/user's job. Re-read here and on every turn_start because
-					// fork/reload/resume can change cwd and trust can change mid-session.
-					const trustState = adoptProjectTrustFromPorts(hostPorts);
-					if (trustState !== "unknown") {
-						dbg(`session_start: project trust = ${trustState}`);
-					}
-					if (trustState === "untrusted") {
-						dbg(
-							"session_start: untrusted project — tool auto-install and LSP spawns are disabled for this session",
-						);
-					}
-					// #6098: told once per session start, to the user here and to the
-					// model through the session-start guidance. `unknown` (an MCP host or
-					// before any decision is adopted) stays silent: nothing says the
-					// project is untrusted.
-					const projectTrustNotice =
-						trustState === "untrusted" ? UNTRUSTED_PROJECT_NOTICE : undefined;
-					if (projectTrustNotice !== undefined)
-						notifyUi(ctx, projectTrustNotice, "warning");
-
 					// #190: pi's session lifecycle. `reason` distinguishes new/resume/fork/
 					// reload/startup; the STABLE session id comes from the session manager
 					// (the event carries none), and is what lets a resumed session rehydrate.
@@ -2892,6 +2900,34 @@ function activateExtension(
 					ownedSessionRole = sessionStartDecision.runFullSessionStart
 						? "primary"
 						: "concurrent-secondary";
+					// #1334 S5: adopt the HOST's project-trust decision before anything
+					// below can auto-install a tool or spawn an LSP server. pi-lens is a
+					// CONSUMER of trust (`ctx.isProjectTrusted()`), never a handler of the
+					// `project_trust` event — answering that question on the user's behalf
+					// is the host's/user's job. Re-read here and on every turn_start because
+					// fork/reload/resume can change cwd and trust can change mid-session.
+					// Only the primary's answer is the process's, so the role comes first.
+					const trustState = adoptProjectTrustFromPorts(
+						hostPorts,
+						sessionStartDecision.runFullSessionStart,
+					);
+					if (trustState !== "unknown") {
+						dbg(`session_start: project trust = ${trustState}`);
+					}
+					if (trustState === "untrusted") {
+						dbg(
+							"session_start: untrusted project — tool auto-install and LSP spawns are disabled for this session",
+						);
+					}
+					// #6098: told once per session start, to the user here and to the
+					// model through the session-start guidance. `unknown` (an MCP host or
+					// before any decision is adopted) stays silent: nothing says the
+					// project is untrusted.
+					const projectTrustNotice =
+						trustState === "untrusted" ? UNTRUSTED_PROJECT_NOTICE : undefined;
+					if (projectTrustNotice !== undefined)
+						notifyUi(ctx, projectTrustNotice, "warning");
+
 					// #4554: every start of this activation is one live member, declined
 					// or not; the full start is also what makes the shared teardown this
 					// activation's to run.
@@ -3702,7 +3738,7 @@ function activateExtension(
 			setWidgetChangeCallback(updateIssuesStatus);
 		// Trust can change without a new session. Re-adopt before this turn can
 		// reach any install-capable or LSP-spawn path.
-		adoptProjectTrustFromPorts(hostPorts);
+		adoptProjectTrustFromPorts(hostPorts, roleOfSession(ctx) === "primary");
 		if (
 			lensWidgetVisible &&
 			ctx?.ui &&

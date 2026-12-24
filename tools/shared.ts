@@ -2,6 +2,7 @@
  * Shared constants and helpers for tool definitions
  */
 
+import { unusedSgconfigNotice } from "../clients/sg-runner.js";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -403,4 +404,30 @@ export function readAstGrepLang(
 	if (!lang.trim())
 		return required ? { lang: "", refusal: "lang is required" } : { lang: "" };
 	return { lang, refusal: `unknown lang "${lang}"; ${validIds}` };
+}
+
+type TextResult = {
+	content: Array<{ type: "text"; text: string }>;
+	isError?: boolean;
+};
+
+/** An ast-grep tool whose result says that the project's config was not used. */
+export function withSgconfigNotice<
+	A extends unknown[],
+	R extends TextResult,
+	T extends { execute: (...args: A) => Promise<R> },
+>(tool: T & { execute: (...args: A) => Promise<R> }): T {
+	const { execute } = tool;
+	return {
+		...tool,
+		async execute(...args: A) {
+			const result = await execute(...args);
+			const notice = unusedSgconfigNotice();
+			const [first, ...rest] = result.content;
+			// An error answer comes with no result of a run to qualify.
+			if (!notice || !first || result.isError) return result;
+			const text = `${first.text}\n\n${notice}`;
+			return { ...result, content: [{ ...first, text }, ...rest] };
+		},
+	};
 }

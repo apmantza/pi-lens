@@ -336,14 +336,17 @@ export function recordProjectCommandRefusal(resolvedCommand: string): void {
 		recordDegradationOnce({
 			kind: "trust-refusal",
 			subject: `project-command:${target}`,
-			reason: `lookup resolved inside the project and was refused: pi project trust is ${trust}`,
+			reason: isSessionRepositoryPath(target)
+				? `lookup resolved inside the project and was refused: pi project trust is ${trust}`
+				: "lookup resolved outside the session's project and was refused",
 		})
 	) {
 		logExtension({
 			subsystem: "project-trust",
 			level: "warn",
-			message:
-				"lookup resolved inside the project and was refused: mark the project trusted in pi or upgrade pi",
+			message: isSessionRepositoryPath(target)
+				? "lookup resolved inside the project and was refused: mark the project trusted in pi or upgrade pi"
+				: "lookup resolved outside the session's project and was refused",
 			metadata: { command: resolvedCommand, target, trust },
 		});
 	}

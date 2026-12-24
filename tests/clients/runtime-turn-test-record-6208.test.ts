@@ -20,6 +20,7 @@ import {
 	it,
 	vi,
 } from "vitest";
+import "../support/trusted-project.js";
 
 // The latency writer captures its path through these production imports.
 // Own it before import, independently of the per-case project homes.
