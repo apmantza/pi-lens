@@ -760,44 +760,48 @@ describe("the bounds of the look (#4535)", () => {
 		30_000,
 	);
 
-	it("reads unconfirmed when a listed file cannot be statted, naming it once", async () => {
-		const at = project("unstattable", {
-			"main.zed": 'import { OLD } from "./dep";\n',
-			"dep.ts": OLD,
-			"types.d.ts": "declare const T: 1;\n",
-		});
-		await diagnose({ path: at("main.zed") }, at(""));
-		const statSync = fs.statSync.bind(fs);
-		const stat = fsp.stat.bind(fsp);
-		const failing =
-			(real: (...args: never[]) => unknown) =>
-			(...args: unknown[]) => {
-				// Both of the walk's own checks read a declaration file.
-				if (args[0] === at("types.d.ts"))
-					throw Object.assign(new Error("EIO"), { code: "EIO" });
-				return real(...(args as never[]));
-			};
-		// Host boundary: the file system's answer for one file.
-		const spies = [
-			vi.spyOn(fs, "statSync").mockImplementation(failing(statSync) as never),
-			vi.spyOn(fsp, "stat").mockImplementation(failing(stat) as never),
-		];
-		syncBuiltinESMExports();
-		resetDegradationLedger();
-		try {
-			expect(await diagnose({ path: at("main.zed") }, at(""))).toContain(
-				"or the check failed",
-			);
-		} finally {
-			for (const spy of spies) spy.mockRestore();
+	// Both of the walk's own checks read a declaration file, one reads a source.
+	it.each(["types.d.ts", "dep.ts"])(
+		"reads unconfirmed when %s cannot be statted, naming it once",
+		async (file) => {
+			const at = project(`unstattable-${file}`, {
+				"main.zed": 'import { OLD } from "./dep";\n',
+				"dep.ts": OLD,
+				"types.d.ts": "declare const T: 1;\n",
+			});
+			await diagnose({ path: at("main.zed") }, at(""));
+			const statSync = fs.statSync.bind(fs);
+			const stat = fsp.stat.bind(fsp);
+			const failing =
+				(real: (...args: never[]) => unknown) =>
+				(...args: unknown[]) => {
+					if (args[0] === at(file))
+						throw Object.assign(new Error("EIO"), { code: "EIO" });
+					return real(...(args as never[]));
+				};
+			// Host boundary: the file system's answer for one file.
+			const spies = [
+				vi.spyOn(fs, "statSync").mockImplementation(failing(statSync) as never),
+				vi.spyOn(fsp, "stat").mockImplementation(failing(stat) as never),
+			];
 			syncBuiltinESMExports();
-		}
-		expect(
-			getDegradationSummary()
-				.filter((entry) => entry.kind === "lsp-declaration-walk-unreadable")
-				.map((entry) => JSON.stringify(entry.latestReasons)),
-		).toEqual([expect.stringContaining("and 1 unreadable file(s)")]);
-	}, 30_000);
+			resetDegradationLedger();
+			try {
+				expect(await diagnose({ path: at("main.zed") }, at(""))).toContain(
+					"or the check failed",
+				);
+			} finally {
+				for (const spy of spies) spy.mockRestore();
+				syncBuiltinESMExports();
+			}
+			expect(
+				getDegradationSummary()
+					.filter((entry) => entry.kind === "lsp-declaration-walk-unreadable")
+					.map((entry) => JSON.stringify(entry.latestReasons)),
+			).toEqual([expect.stringContaining("and 1 unreadable file(s)")]);
+		},
+		30_000,
+	);
 
 	// Recurrence: a look that does not walk (pi's, on a tool call) runs while the
 	// answer still waits for another root's walk. It must neither undo what the
