@@ -244,6 +244,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"#5961: a floor on the scripted answer delay tells the close-time empty from the reopen's answer",
 	},
+	"elapsed-time-assertion:clients/lsp/empty-until-refresh-6503.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#6503: a touch after the hold's bound must return without the wait; a fake clock cannot time the child's replies",
+	},
 	"elapsed-time-assertion:clients/lsp/late-primary-findings.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
@@ -1238,6 +1243,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"#5504: only a real child that exits after the launcher's startup window and before initialize answers reaches the registry's initialize fallback; a launcher double never exits that way.",
 		},
+	"real-process-spawn:clients/lsp/empty-until-refresh-6503.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6503: the order of the empty pull and the server's refresh request is the subject; a process stub cannot send it.",
+	},
 	["real-process-spawn:clients/lsp/fake-lsp-" +
 	"server-parent-watchdog.test.ts"]: {
 		detector: "real-process-spawn",

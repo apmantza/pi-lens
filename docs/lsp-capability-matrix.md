@@ -425,13 +425,28 @@ first night characterize-lsp did not measure the server, kept until it does.
   (`aux_wait_demoted`) skips the wait (0 ms); the explicit all-scope
   `lsp_diagnostics` call waits the full wait budget (3 s) every time and
   reports the coverage notice. The strategy marker
-  `emptyUntilRulesRefreshed` holds that `[]`, released by the notification, not
+  `emptyUntilRefreshed` holds that `[]`, released by the notification, not
   by a timer. The other three auxiliaries do not need it, measured in
   `tests/fixtures/opengrep-lsp-trace/auxiliary-first-publish.json`: ast-grep
   compiles its rules before the first parse (3/3, first publish carries the
   findings at +30..35 ms), zizmor audits inline and publishes once (3/3, +3 ms;
   its source runs every audit, online ones included, before the one publish),
   typos has the dictionary compiled in (3/3, +0..1 ms).
+- **sourcekit-lsp answers a pull before it has prepared the package (#6503).**
+  Swift 6.4.4, Linux: `[]` on the first pull of a session (60 of 60 calls) and
+  after a new Swift file (4 of 10), then `workspace/diagnostic/refresh`, 0.85 to
+  3.6 s after open. `emptyUntilRefreshed` reads such a pull as unanswered until
+  the refresh, for a root with `Package.swift`, for at most 10 s after the start
+  or the new file. The hold after a new file covers that file alone: a file
+  outside every target draws no refresh, so it can stay unconfirmed, while the
+  other files of the package read as before (measured with the file in the
+  package root and in an undeclared `Tests/` folder). The hold starts when
+  pi-lens queues the file's Created event and ends if the file is deleted. Past
+  256 such files the hold covers the whole server until the next refresh.
+  Measured in the same package: a new `README.md` or `.json`
+  draws no refresh. A lone `.swift` file answers its error at once and sends
+  none. A clean lone file and a `buildServer.json` root are not held and not
+  measured.
 - **fsautocomplete publishes before it checks a script, on every touch (#6050).**
   The `fsharp` row's `direct` is the project file's class, and it stands: an `.fs`
   in a project gets its first publish after the check. An `.fsx` does not:
@@ -606,7 +621,7 @@ Notes.
    for `sendDidSave`; it is at `clients/lsp/client.ts:4909`, with the save-capability
    gate at line 4917. The opengrep rescan claim is at
    `clients/lsp/wait-policy/strategies.ts:100`; line 345 is the
-   `emptyUntilRulesRefreshed` hold.
+   `emptyUntilRefreshed` hold.
 4. Clean-gate policy in a measured row is the fixture's own declaration, not
    hand prose: `Gated.` is a fixture whose phase-grid `appears` cell runs
    (`run` or `knownRed`), `Auxiliary, not gated.` an auxiliary scanner, and

@@ -4936,7 +4936,7 @@ export class LSPService {
 								expiredWaitServerIds.add(entry.info.id);
 								// #5487: it lapsed while the server still announced it was
 								// loading, so the verdict names that, not a silent server.
-								const block = entry.client.readinessBlock?.();
+								const block = entry.client.readinessBlock?.(filePath);
 								if (block?.reason === "server-loading") {
 									loadingExpiredServerIds.add(entry.info.id);
 								} else if (block?.reason === "server-load-failed") {
