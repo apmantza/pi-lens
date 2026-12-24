@@ -477,7 +477,7 @@ export function renderPromotionBody(promoted, skipped, runUrl) {
 	const notes = [
 		`- Each server measured \`eligible\` (eviction and respawn preserved every finding) on ${PROMOTE_NIGHTS} consecutive nightly runs. It held idle RSS of at least ${IDLE_EVICTION_MIN_RSS_BYTES / MB} MB and cold-started in at most ${COLD_START_MAX_MS} ms on both nights; the worse night counts.`,
 		"- Nothing is ever demoted here: a declared-transparent server the measurement vetoes is the drift issue's job (#3645).",
-		"- The bot pushed this PR with the repository `GITHUB_TOKEN`, so the nightly dispatches the required checks on its head (#5062).",
+		"- The bot pushed this PR with the repository `GITHUB_TOKEN`, so its required checks have not started (#5062). Close and reopen it to start them.",
 		"- To trigger it: the nightly `tool-smoke` run on master, or `workflow_dispatch` of `tool-smoke` on master. Two runs on one UTC day count as one night.",
 	];
 	if (runUrl) notes.push(`- Measured by workflow run: ${runUrl}`);

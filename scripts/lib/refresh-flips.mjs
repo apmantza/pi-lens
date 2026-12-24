@@ -133,8 +133,8 @@ const MAX_FENCE_LINES = 20;
  * The refresh PR body. `landing` is what the workflow can do with a flip-free
  * refresh: `automerge` (armed, the repository opted in), `ci-only` (CI starts
  * through the App token; a maintainer merges) or `manual` (the repository
- * `GITHUB_TOKEN` pushed it, so the nightly dispatches the required checks on
- * its head, #5062; a maintainer merges).
+ * `GITHUB_TOKEN` pushed it, so its required checks start when a maintainer
+ * closes and reopens it, #5062).
  *
  * The body follows .github/PULL_REQUEST_TEMPLATE.md because the PR is linted
  * like any other (#5062): the flips verdict and landing sit in the reviewer
@@ -156,7 +156,7 @@ export function buildRefreshPrBody({ flips, landing, issuesUrl, checkFailed }) {
 			"Landing: No flips: auto-merge is armed. CI runs on this PR because it was opened with the refresh App token, and GitHub merges it when the required checks pass.";
 	} else if (landing === "manual") {
 		landed =
-			"Landing: the bot pushed this PR with the repository `GITHUB_TOKEN`, so the nightly dispatches the required checks on its head (#5062), so nobody needs to close and reopen it. A maintainer merges it. Auto-merge needs the refresh App (`LSP_REFRESH_APP_ID`, `LSP_REFRESH_APP_PRIVATE_KEY`) and `LSP_REFRESH_AUTOMERGE=true`.";
+			"Landing: the bot pushed this PR with the repository `GITHUB_TOKEN`, so its required checks have not started (#5062). Close and reopen it to start them. A maintainer merges it. Auto-merge needs the refresh App (`LSP_REFRESH_APP_ID`, `LSP_REFRESH_APP_PRIVATE_KEY`) and `LSP_REFRESH_AUTOMERGE=true`.";
 	} else {
 		landed =
 			"Landing: CI runs on this PR because it was opened with the refresh App token. A maintainer merges it.";

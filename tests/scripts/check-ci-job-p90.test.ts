@@ -71,7 +71,7 @@ describe.skipIf(process.platform === "win32")(
 				'unmeasured required context "Install test (macos-latest)"',
 			);
 			expect(result.stdout).toContain(
-				"ci-job-p90: 8 of 9 required contexts measured",
+				"ci-job-p90: 6 of 7 required contexts measured",
 			);
 		});
 
@@ -91,7 +91,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(result.status).toBe(0);
 			expect(result.stdout).not.toContain("branch protection unreadable");
 			expect(result.stdout).toContain(
-				"ci-job-p90: 8 of 9 required contexts measured",
+				"ci-job-p90: 6 of 7 required contexts measured",
 			);
 		});
 

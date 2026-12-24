@@ -292,6 +292,23 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 		);
 	});
 
+	// Recurrence: #5182 skips an aggregate on green shards, so a green window has
+	// no sample of it and the nightly would warn about a producer it measured.
+	it("reads a skipped aggregate as measured through its shards, and only then", () => {
+		const window = (keep: (name: string) => boolean) =>
+			report(
+				fixture.runs.map((run) => ({
+					...run,
+					jobs: run.jobs.filter((job) => keep(String(job.name))),
+				})),
+				["CI gate"],
+			).unmeasuredProducers;
+		expect(window((name) => name !== "Unit tests")).not.toContain("Unit tests");
+		expect(window((name) => !/^Unit tests( \(|$)/.test(name))).toContain(
+			"Unit tests",
+		);
+	});
+
 	it("does not measure a required context whose only rows did not run, or whose job has no cap", () => {
 		const skipped = [
 			{
