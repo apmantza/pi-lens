@@ -146,8 +146,11 @@ import { getLatencyLogPath } from "../clients/latency-logger.js";
 import { LENS_FLAGS } from "../clients/lens-flag-registry.js";
 import {
 	clearWidgetState,
+	getFileDiagnosticSummaries,
 	recordDiagnostics,
 	recordRunner,
+	setRenderCallback,
+	scheduleStaleReconcile,
 	setSessionLanguages,
 } from "../clients/widget-state.js";
 import extension from "../index.js";
@@ -1596,7 +1599,10 @@ describe("ui.compactWidget mount seam (#3959)", () => {
 
 	// Walk the real extension → session_start → setWidget path to grab the
 	// factory and instantiate the component it returns.
-	async function mountWidget(config: Record<string, unknown>) {
+	async function mountWidget(
+		config: Record<string, unknown>,
+		flags: Record<string, boolean> = {},
+	) {
 		// Earlier tests leave a primary registration behind; without a reset this
 		// session_start is classified concurrent-secondary and skips mounting.
 		_resetSessionLifecycleForTests();
@@ -1609,6 +1615,8 @@ describe("ui.compactWidget mount seam (#3959)", () => {
 			setGlobalConfig(config);
 			const pi = createPiMock();
 			extension(pi.asExtensionAPI());
+			for (const [name, value] of Object.entries(flags))
+				pi.setFlag(name, value);
 			const ctx = makeCtx({
 				cwd: process.cwd(),
 				sessionId: `compact-widget-mount-${++mountSeq}`,
@@ -1646,6 +1654,59 @@ describe("ui.compactWidget mount seam (#3959)", () => {
 			clearWidgetState();
 		}
 	});
+
+	// Recurrence (#6536): a sweep scheduled without the host's flags keeps the
+	// changed row of a scanner the user switched off.
+	it.each(["a store change", "a drawn frame"])(
+		"hands the host's flags to the stale sweep on %s",
+		async (trigger) => {
+			const { tmpDir, cleanup } = setupTestEnvironment("pi-lens-sweep-flags-");
+			const file = path.join(tmpDir, "a.ts");
+			fs.writeFileSync(file, "export const value = 1;\n");
+			const later = new Date(Date.now() + 60_000);
+			fs.utimesSync(file, later, later);
+			const row = {
+				severity: "error",
+				message: "sqli",
+				line: 1,
+				serverId: "opengrep",
+			};
+			// Resolves on the store write of the sweep `act` leaves pending.
+			const swept = (act: () => void) =>
+				new Promise<void>((resolve) => {
+					act();
+					setRenderCallback(resolve);
+				});
+			// A sweep pending from an earlier mount carries that mount's flags.
+			const spendPending = () =>
+				swept(() => {
+					setRenderCallback(() => {});
+					recordDiagnostics(path.join(tmpDir, "gone.ts"), [row]);
+					scheduleStaleReconcile();
+				});
+			const mount = () => mountWidget({}, { "no-opengrep": true });
+			try {
+				if (trigger === "a store change") {
+					await spendPending();
+					await mount();
+					await swept(() => recordDiagnostics(file, [row]));
+				} else {
+					const component = await mount();
+					// Only the draw can ask: the store's own callback is replaced.
+					await spendPending();
+					setRenderCallback(() => {});
+					recordDiagnostics(file, [row]);
+					await swept(() => component.render(120));
+				}
+				expect(getFileDiagnosticSummaries()).toMatchObject([
+					{ hasFinalSnapshot: false, diagnostics: [] },
+				]);
+			} finally {
+				clearWidgetState();
+				cleanup();
+			}
+		},
+	);
 
 	it("keeps the multi-line widget when the flag is not set", async () => {
 		try {
