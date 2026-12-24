@@ -202,8 +202,13 @@ describe("a deleted file's open document is closed (#6538)", () => {
 
 		write("mod.ts");
 		await open(module);
+		const version = client!.diagnosticsVersion;
 		await open(importer, 'import "./mod"\n');
+		// The reload is sent on this publication, so it precedes the next send.
+		await client!.waitForDiagnostics(importer, 5_000, { minVersion: version });
+		await open(write("z.ts"));
 
+		await waitForWire(path.join(dir, "z.ts"), ["didOpen"]);
 		await waitForWire(module, ["didOpen", "didClose", "didOpen"]);
 		expect(fs.readFileSync(trace, "utf8")).not.toContain("executeCommand");
 	});
