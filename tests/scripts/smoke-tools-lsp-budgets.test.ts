@@ -326,8 +326,8 @@ describe("runLspBudgets with stubbed touches", () => {
 		const text = logs.join("\n");
 		// (a) marksman burn had a known-red row (#6161) until #6169 fixed its
 		// warm-clean path and run 49611490718 passed it. With no row left, the
-		// burn is a new red and fails the gate. (b) #6178 fixed the sweep loss
-		// (#6162), so a marksman sweep that loses the finding is a new red.
+		// burn is a new red and fails the gate. (b) #6178 fixed the sweep half
+		// of #6162, so a marksman sweep that loses the finding is a new red.
 		expect(teardown).toEqual(["shutdown", "remove"]);
 		expect(failures).toBe(2);
 		expect(text).toContain("budget-burn");
@@ -404,7 +404,7 @@ describe("seededDiagnosticFound", () => {
 
 describe("applyBudgetBaseline", () => {
 	// Recurrence: #6475, an excuse that outlives its cause hides a new loss
-	// (#6162 was fixed by #6178; the fallow cell is exempt as opt-in).
+	// (#6178 fixed the sweep half of #6162; the fallow cell is exempt as opt-in).
 	it("admits no sweep row", () => {
 		expect(
 			Object.keys(LSP_BUDGET_KNOWN_RED).filter((k) => k.endsWith("|sweep")),
