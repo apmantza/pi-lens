@@ -1399,4 +1399,51 @@ describe("a stored clean answer after the project changed (#6547)", () => {
 		},
 		60_000,
 	);
+
+	// The project is read before the first answer. Read after the last one, it
+	// would hold a change made between two answers, and the answer that change
+	// made wrong would replay as current.
+	it.each(["paths", "mode=full"] as const)(
+		"%s asks again after a change that landed while the check ran",
+		async (route) => {
+			const at = project(`disk-during-${route.replace("=", "-")}`, {
+				...barrel("during"),
+				"later.ts": "export const later = 1;\n",
+			});
+			const ask = () => check(route, at(""), [at("during.ts"), at("later.ts")]);
+			// The Created events of the first calls can each refuse an entry once.
+			for (let i = 0; i < 3; i++) await ask();
+			// Refuses the stored answers, so the next check asks.
+			write(at("noise.ts"), "export const noise = 1;\n");
+			const touchFile = service.touchFile.bind(service);
+			let asked = 0;
+			const spy = vi
+				.spyOn(service, "touchFile")
+				.mockImplementation(async (...args) => {
+					const answer = await touchFile(...args);
+					// Not after the warm-up of a full check, whose answer is not kept.
+					if (
+						path.basename(String(args[0])) === "during.ts" &&
+						args[2]?.collectDiagnostics === true &&
+						++asked === 1
+					)
+						write(at("during-dep.ts"), NEW);
+					return answer;
+				});
+			try {
+				await ask();
+				expect(asked).toBe(1);
+
+				// The text alone is no proof: a full check asks about the edited
+				// module too, and the server then corrects a replayed answer.
+				expect(await ask()).toContain(
+					`Module '"./during-mid"' has no exported member 'OLD'`,
+				);
+				expect(asked).toBe(2);
+			} finally {
+				spy.mockRestore();
+			}
+		},
+		60_000,
+	);
 });
