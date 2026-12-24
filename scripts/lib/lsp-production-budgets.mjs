@@ -372,13 +372,6 @@ export function describeFindings(diags) {
 export const LSP_BUDGET_KNOWN_RED = {
 	// marksman warm-clean (#6161) has no row: #6169 fixed its path and run
 	// 49611490718 passed it. A new red there now fails the gate.
-	// Run 49611490718 passed marksman sweep once; it was red in the four earlier
-	// completed runs and no merged fix cites it, so it stays intermittent.
-	"marksman|sweep": {
-		verdict: "lost-path",
-		issue: "#6162 marksman sweep lost-path",
-		intermittent: true,
-	},
 	// #6164 triage (run 49384701349): the two rows whose measured shape matches
 	// a precise open issue exactly. Every other red from that run is either a
 	// harness fix in the same PR, an ENV skip, or a TBD shape named in
@@ -406,37 +399,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// Run 49394921505 triage (round 4): issues now exist for the shapes the
 	// r3 triage left as TBD placeholders. The RUNNER-MARGIN rows stay OUT
 	// until a completed run shows whether they repeat (TRIAGE.md).
-	// Sweep rows red in the four earlier completed runs and passed once in
-	// run 49611490718 with no merged fix: intermittent by the standing rule.
-	"clangd|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
-	"docker-langserver|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
-	"fallow-lsp (auxiliary)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-	},
-	"lua-language-server|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
-	"tinymist|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
 	// Run 49412838944 triage (round 5): the same servers waited out their
 	// budget in both completed runs (49384701349, 49412838944), so the
 	// RUNNER-MARGIN rows are settled under #6175 — every warm-clean cell
