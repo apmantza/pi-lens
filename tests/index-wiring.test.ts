@@ -150,8 +150,8 @@ import {
 	recordDiagnostics,
 	recordRunner,
 	setRenderCallback,
+	scheduleStaleReconcile,
 	setSessionLanguages,
-	STALE_RECONCILE_DEBOUNCE_MS,
 } from "../clients/widget-state.js";
 import extension from "../index.js";
 import {
@@ -1665,38 +1665,47 @@ describe("ui.compactWidget mount seam (#3959)", () => {
 			fs.writeFileSync(file, "export const value = 1;\n");
 			const later = new Date(Date.now() + 60_000);
 			fs.utimesSync(file, later, later);
-			const component = await mountWidget({}, { "no-opengrep": true });
+			const row = {
+				severity: "error",
+				message: "sqli",
+				line: 1,
+				serverId: "opengrep",
+			};
+			// Resolves on the store write of the sweep `act` leaves pending.
+			const swept = (act: () => void) =>
+				new Promise<void>((resolve) => {
+					act();
+					setRenderCallback(resolve);
+				});
+			// A sweep pending from an earlier mount carries that mount's flags.
+			const spendPending = () =>
+				swept(() => {
+					setRenderCallback(() => {});
+					recordDiagnostics(path.join(tmpDir, "gone.ts"), [row]);
+					scheduleStaleReconcile();
+				});
+			const mount = () => mountWidget({}, { "no-opengrep": true });
 			try {
-				// Without the store's callback only a draw can ask for the sweep.
-				const drawn = trigger === "a drawn frame";
-				if (drawn) setRenderCallback(() => {});
-				const swept = (files: object[]) =>
-					vi.waitFor(
-						() => {
-							if (drawn) component.render(120);
-							expect(getFileDiagnosticSummaries()).toMatchObject(files);
-						},
-						{ timeout: 4 * STALE_RECONCILE_DEBOUNCE_MS },
-					);
-				const row = {
-					severity: "error",
-					message: "sqli",
-					line: 1,
-					serverId: "opengrep",
-				};
-				// A sweep already pending from an earlier mount carries that mount's
-				// flags: a deleted file's record shows when it has run.
-				recordDiagnostics(path.join(tmpDir, "gone.ts"), [row]);
-				await swept([]);
-				recordDiagnostics(file, [row]);
-				await swept([{ hasFinalSnapshot: false, diagnostics: [] }]);
+				if (trigger === "a store change") {
+					await spendPending();
+					await mount();
+					await swept(() => recordDiagnostics(file, [row]));
+				} else {
+					const component = await mount();
+					// Only the draw can ask: the store's own callback is replaced.
+					await spendPending();
+					setRenderCallback(() => {});
+					recordDiagnostics(file, [row]);
+					await swept(() => component.render(120));
+				}
+				expect(getFileDiagnosticSummaries()).toMatchObject([
+					{ hasFinalSnapshot: false, diagnostics: [] },
+				]);
 			} finally {
 				clearWidgetState();
 				cleanup();
 			}
 		},
-		// Up to two debounced sweeps, each with its own bound above.
-		10 * STALE_RECONCILE_DEBOUNCE_MS,
 	);
 
 	it("keeps the multi-line widget when the flag is not set", async () => {
