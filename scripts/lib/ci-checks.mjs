@@ -17,9 +17,8 @@
 export const BRANCH_PROTECTION_CONTEXTS = Object.freeze(["CI gate"]);
 
 export const CI_JOB_NAMES = Object.freeze({
-	CHANGELOG_FRAGMENT: "Changelog fragment (fast-fail)",
+	CHANGED_FILES: "Changed files",
 	LINT_AND_TYPECHECK: "Lint & type-check",
-	KNIP: "knip",
 	UNIT_TESTS: "Unit tests",
 	TLA_CHECKS: "TLA+ checks",
 });

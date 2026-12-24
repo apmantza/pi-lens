@@ -11,16 +11,22 @@ a test, that test is its enforcer. Bot-opened pull requests are in
 The seven advisory lint tools are steps of one `Lint (advisory)` job, and the PR
 title and close-keyword checks are steps of one gating `PR metadata` job.
 `actionlint` and `markdownlint` share one gating `actionlint & markdownlint` job,
-and `Lint & type-check` also runs `depcruise:check`. Both feed `CI gate`.
+and `Lint & type-check` also runs the format check, knip and
+`depcruise:check`. Both feed `CI gate`. The changelog check is a step of
+`Changed files`.
 `ci-infra-kill-rerun.yml` has no `pull_request` trigger, so its jobs post no
 skipped rows on a PR. `ci-verdict-labels.yml` clears stale labels when GitHub
 requests a CI run for a same-repository PR; like `ci-infra-kill-rerun.yml`,
 it runs on `workflow_run`, so it posts no skipped check on a fork PR.
 
-CI cost gates (#3801). ci.yml has no heavy-advisory gate: its `heavy-gate` job
-and ci-verdict's deferred-row list are retired (an older head's
-`Heavy advisory gate (advisory)` row still classifies as advisory by its
-suffix and never gates). CodeQL runs only in `codeql.yml`, once a day on a
+CI cost gates (#3801). `Prove diff`, `Changed tests shuffled` and `Diff
+coverage`, all advisory, start only after a green `CI gate` (#5182), so they
+hold no runner that a gating job waits for. On a red gate they do not run; fix
+the gate, and they report on the next head. Read them before a merge: a green
+gate no longer means they have reported. They wait through plain `needs`. The
+old `heavy-gate` job, which polled for the gate, is retired (an older head's
+`Heavy advisory gate (advisory)` row still classifies as advisory by its suffix
+and never gates). CodeQL runs only in `codeql.yml`, once a day on a
 schedule and on dispatch, with no master-push or pull-request run, so a new
 alert surfaces on master up to a day after its change, not on its PR. A
 docs-only pull request (root `*.md`, `docs/**`, `.changelog/**` and
@@ -68,8 +74,7 @@ reads as advisory unless the PR author is a bot (#4090, #5062).
 On a pull request, `TLA+ models`
 model-checks only when `formal/` (or its checker or ci.yml) changed, but not for
 `formal/coverage-map.json` or `formal/switch-pins.json`, which it never reads:
-its shards skip at job level as `TLA+ checks` and the aggregate still reports. A
-master push model-checks only when its own range changes `formal/` or what runs
+its shards skip at job level as `TLA+ checks`. A master push model-checks only when its own range changes `formal/` or what runs
 it (`changes` passes `--before` and `--after`, #3878); `tla-nightly.yml` runs
 every model nightly and reports note-only drift. Every other event, and a push
 whose range cannot be read, model-checks (`changes` sets `formal=true`). A
@@ -77,15 +82,21 @@ REQUIRED job never skips at job level: ci-verdict and the merge train demand a
 literal `success`. Implicit `success()` reads every ancestor, so a job behind a
 skippable ancestor skips even when its direct needs are green.
 
+`Unit tests` and `TLA+ models` are the shard aggregates. Each starts only when
+its shards are not all green, and then its verdict decides (#5182). On green
+shards it skips and `CI gate` reads the shards itself. Neither is a required
+check.
+
 ## One required check (#5505)
 
 `CI gate` in `ci.yml` always runs, even after a failed or skipped dependency.
 It checks the classifier, changelog, linters, format, knip, latency, production
-build, install matrix, Windows tests, and Unit and TLA+ aggregates. The only
-skip it accepts is `TLA+ models` when classification succeeds with `formal=false`.
-The aggregates judge their own shards. The nightly p90 report follows the same
+build, install matrix, Windows tests, and the Unit and TLA+ shards. A shard set
+passes when it is green or its aggregate is green. The only shard set that may
+be missing is TLA+, when classification succeeds with `formal=false`. The nightly p90 report follows the same
 `needs` graph to measure each job against its own timeout. It names each job,
-matrix leg, or shard that had no timing sample.
+matrix leg, or shard that had no timing sample, except an aggregate that
+skipped on measured shards.
 
 `Hot-path latency` replaces `Hot-path latency (advisory)`. It reports success
 without timing only when `changes` reports `hotpath=false` for a PR or push.
@@ -101,7 +112,8 @@ non-advisory rows outside CI, including PR metadata and install smoke.
 
 ## The 15-minute limit
 
-A PR run ends within 15 minutes when runners are free (#5182). Each job has a
+A PR run reaches `CI gate` within 15 minutes when runners are free (#5182). The
+three advisory jobs that wait for the gate end up to 14 minutes later. Each job has a
 cap of 14 minutes, or 13 when `CI gate` waits for it. A job that reaches its cap
 is cancelled, and `CI gate` reads that as a failure, not as a pass, unless every
 gating step of that Unit or TLA+ shard had already succeeded (#4672).
@@ -109,8 +121,13 @@ gating step of that Unit or TLA+ shard had already succeeded (#4672).
 request starts. When a job comes near its cap, split it or cut its work.
 
 The limit does not cover time in the runner queue, and it adds up only while the
-short jobs before and after the shards (`changes`, the aggregates, `CI gate`)
-take seconds, as they do now.
+short jobs before and after the shards (`changes`, `CI gate`) take seconds, as
+they do now. The account runs 20 jobs at once, and `ci.yml` asks for 13 at the
+start. The queue model of #5182 puts two simultaneous runs at a median of 12
+minutes and three at 13, with one in three of those over 15. The Unit shards are
+about four fifths of the gating work, so only a shorter suite moves that.
+`prod-install-build` and the `install-test` legs wait for `changes` for this
+reason alone: the shards then ask for runners first.
 
 ## The Windows unit leg
 

@@ -2,14 +2,15 @@
 // no `pull_request` run, so every required check stays absent until a
 // maintainer closes and reopens it (PR #4945, BLOCKED from 2026-10-28; #4338
 // and #2801 before it). `workflow_dispatch` is the one event a GITHUB_TOKEN can
-// start, so each job that opens a PR dispatches every workflow that produces a
-// required check on the branch it pushed. This census fails closed on that
+// start, so each job that opens a PR dispatches the advisory lint on the branch
+// it pushed. It must not dispatch the gate's workflow (#5182): a dispatched run
+// is outside the PR's statusCheckRollup, so 15 runs in one week cost about 2,000
+// runner minutes and satisfied no required check (#5623, #5629). Closing and
+// reopening the PR starts the real run. This census fails closed on that
 // mechanism: a job that shows ANY sign of opening a PR must carry it, or be
 // registered below as a non-opener with its reason. A new opener cannot slip
 // through by spelling its PR creation in a form this file does not know,
 // because the signals include the permission an opener needs.
-//
-// Start the gate's workflow and keep the advisory lint coverage on bot PRs.
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -66,14 +67,18 @@ function workflowFiles(): { file: string; source: string }[] {
 	return files;
 }
 
-function dispatchTargets(files: { file: string; source: string }[]): string[] {
+const DISPATCH_TARGETS = ["lint.yml"];
+
+// The workflows a dispatch pays for and gets nothing from: each produces a
+// required check, and branch protection ignores a dispatched row.
+function requiredProducers(
+	files: { file: string; source: string }[],
+): string[] {
 	return files
-		.filter(
-			({ file, source }) =>
-				file === "lint.yml" ||
-				Object.entries(load(source).jobs ?? {}).some(([id, job]) =>
-					BRANCH_PROTECTION_CONTEXTS.includes(job.name ?? id),
-				),
+		.filter(({ source }) =>
+			Object.entries(load(source).jobs ?? {}).some(([id, job]) =>
+				BRANCH_PROTECTION_CONTEXTS.includes(job.name ?? id),
+			),
 		)
 		.map(({ file }) => file);
 }
@@ -198,9 +203,17 @@ function dispatchProblems(
 	job: Job,
 	targets: string[],
 	targetsDispatchable: Record<string, boolean>,
+	producers: string[],
 ): string[] {
 	const problems: string[] = [];
 	const steps = job.steps ?? [];
+	for (const producer of producers)
+		if (
+			steps.some((step) =>
+				stepStrings(step).some((line) => line.includes(producer)),
+			)
+		)
+			problems.push(`names ${producer}, whose dispatched run no PR reads`);
 	const openers = steps.filter((step) =>
 		text(step.uses).toLowerCase().includes("/create-pull-request@"),
 	);
@@ -276,7 +289,8 @@ type Finding = { key: string; detail: string };
 export function botPrFindings(
 	files: { file: string; source: string }[],
 ): Finding[] {
-	const targets = dispatchTargets(files);
+	const targets = DISPATCH_TARGETS;
+	const producers = requiredProducers(files);
 	const targetsDispatchable = Object.fromEntries(
 		files
 			.filter(({ file }) => targets.includes(file))
@@ -296,6 +310,7 @@ export function botPrFindings(
 				job ?? {},
 				targets,
 				targetsDispatchable,
+				producers,
 			);
 			if (problems.length > 0)
 				findings.push({
@@ -330,9 +345,9 @@ const NON_OPENERS: Record<string, string> = {
 		"labels and closes stale PRs and issues through actions/stale; opens none",
 };
 
-describe("bot-opened PRs start the required CI (#5062)", () => {
+describe("bot-opened PRs start the advisory lint and no unread full suite (#5062, #5182)", () => {
 	it(
-		"every PR-opening job dispatches each required-check workflow on its branch",
+		"every PR-opening job dispatches lint.yml, and only that, on its branch",
 		() => {
 			const files = workflowFiles();
 			const findings = botPrFindings(files);
@@ -352,16 +367,16 @@ describe("bot-opened PRs start the required CI (#5062)", () => {
 				scannedCount: signalled.length,
 				minScanned: 5,
 				remediation:
-					"dispatch ci.yml and lint.yml on the branch (docs/ci-bot-pr-checks.md) or register the job as a non-opener with its reason",
+					"dispatch lint.yml on the branch (docs/ci-bot-pr-checks.md) or register the job as a non-opener with its reason",
 			});
 			expect(audit.problems).toEqual([]);
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
 
-	it("finds the gate by check name and keeps the advisory lint dispatch", () => {
-		expect(dispatchTargets(workflowFiles())).toEqual(["ci.yml", "lint.yml"]);
-		expect(dispatchTargets([{ file: "other.yml", source: CI }])).toEqual([
+	it("finds the gate's workflow by check name, not by file name", () => {
+		expect(requiredProducers(workflowFiles())).toEqual(["ci.yml"]);
+		expect(requiredProducers([{ file: "other.yml", source: CI }])).toEqual([
 			"other.yml",
 		]);
 	});
@@ -398,9 +413,7 @@ describe("bot-opened PRs start the required CI (#5062)", () => {
 	const dispatchStep = (
 		branch = "bot/x",
 		ifExpr = CANCEL_IF,
-		lines = ["ci.yml", "lint.yml"].map(
-			(target) => `gh workflow run ${target} --ref ${branch}`,
-		),
+		lines = [`gh workflow run lint.yml --ref ${branch}`],
 	) =>
 		[
 			"      - name: Start CI",
@@ -412,10 +425,8 @@ describe("bot-opened PRs start the required CI (#5062)", () => {
 			...lines.map((line) => `          ${line}`),
 		].join("\n");
 	const DISARM = "      - name: Disarm\n        run: echo disarm";
-	const TARGET_LINES = [
-		"gh workflow run ci.yml --ref bot/x",
-		"gh workflow run lint.yml --ref bot/x",
-	];
+	const TARGET_LINES = ["gh workflow run lint.yml --ref bot/x"];
+	const FULL_SUITE = "gh workflow run ci.yml --ref bot/x";
 	const opener = (steps: string, permissions = "actions: write") =>
 		[
 			"on:\n  schedule:\n    - cron: '0 6 * * *'\njobs:",
@@ -502,9 +513,14 @@ describe("bot-opened PRs start the required CI (#5062)", () => {
 
 	it.each([
 		["no dispatch at all", opener("      - run: echo hi")],
+		// Recurrence: #5182, the full suite on a bot branch that no PR reads.
 		[
-			"only one target",
-			opener(dispatchStep("bot/x", CANCEL_IF, TARGET_LINES.slice(0, 1))),
+			"the full suite beside lint",
+			opener(dispatchStep("bot/x", CANCEL_IF, [FULL_SUITE, ...TARGET_LINES])),
+		],
+		[
+			"the full suite in place of lint",
+			opener(dispatchStep("bot/x", CANCEL_IF, [FULL_SUITE])),
 		],
 		["another branch", opener(dispatchStep("bot/y"))],
 		["no actions: write", opener(both, "contents: write")],
@@ -741,16 +757,25 @@ describe("bot-opened PRs start the required CI (#5062)", () => {
 		).toEqual([]);
 	});
 
-	it("flags a required-check workflow with no workflow_dispatch trigger", () => {
+	it("refuses a full-suite dispatch in a step of its own before lint", () => {
+		// The failsafe position admits any step between the opener and the lint
+		// dispatch, so only the producer rule sees this one.
+		const hidden = `      - run: ${FULL_SUITE}\n${dispatchStep("bot/x", PLAIN_IF)}`;
+		expect(run(opener(hidden))).toEqual([
+			expect.stringContaining("names ci.yml, whose dispatched run no PR reads"),
+		]);
+	});
+
+	it("flags a dispatched workflow with no workflow_dispatch trigger", () => {
 		// Recurrence: a target without the trigger makes `gh workflow run` fail
 		// at 06:00 UTC with the PR already open and no checks.
 		const findings = botPrFindings([
-			{ file: "ci.yml", source: CI.replace("workflow_dispatch", "push") },
-			{ file: "lint.yml", source: LINT },
+			{ file: "ci.yml", source: CI },
+			{ file: "lint.yml", source: LINT.replace("workflow_dispatch", "push") },
 			{ file: "open.yml", source: opener(both) },
 		]).map(({ detail }) => detail);
 		expect(findings).toEqual([
-			expect.stringContaining("ci.yml has no workflow_dispatch trigger"),
+			expect.stringContaining("lint.yml has no workflow_dispatch trigger"),
 		]);
 	});
 });
