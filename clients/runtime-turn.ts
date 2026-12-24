@@ -6469,7 +6469,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		);
 		const policy =
 			held && rest?.length !== 0
-				? applyInlineBlockerPolicy({ ...held, diagnostics: rest }, cwd)
+				? applyInlineBlockerPolicy(
+						{ ...held, ...(rest && { diagnostics: rest }) },
+						cwd,
+					)
 				: undefined;
 		if (held && policy?.body !== undefined) {
 			pushLiveReplayPart(
