@@ -627,6 +627,13 @@ export interface LSPClientInfo {
 			 * for itself, so this is never a claim the client has to trust blindly.
 			 */
 			contentHash?: string,
+			/**
+			 * #6508: asked when this entry runs and the server already holds these
+			 * bytes: does that send, made at `sentAtMs`, stand for this one? If so
+			 * nothing is re-sent, only a save still owed, and the call resolves
+			 * `true`. Omitted: always send.
+			 */
+			heldSendStands?: (sentAtMs: number) => boolean,
 		): Promise<boolean | void>;
 		change(
 			filePath: string,
@@ -797,6 +804,10 @@ export interface LSPClientInfo {
 			 *  the wait reads the ambient slot at this call. #5940 F12: present as
 			 *  undefined, the caller captured none and the wait has no abort. */
 			abortSignal?: AbortSignal | undefined;
+			/** #6508: brings the server up to date with every document it holds and
+			 *  answers whether that worked. Only an ask that sent nothing passes it;
+			 *  without it a stored clean answer never shortens the wait. */
+			syncHeldDocuments?: () => Promise<boolean>;
 		},
 		/** #5895 r9: "cancelled" means another answer won the race (the caller
 		 *  aborted the loser); "client-died" means nobody can answer (the client
@@ -5912,6 +5923,41 @@ export type PushWaitOutcome =
 
 type PushWaitSettle = PushWaitOutcome | typeof PULL_REGISTERED;
 
+/** #6508: `Date.now()` of the last thing the server was told on a connection;
+ *  `Infinity` while a write to it has not landed. */
+const lastToldAtMs = new WeakMap<MessageConnection, number>();
+
+/**
+ * #6508: what is left of `timeoutMs` for a wait that already holds a clean
+ * answer. The budget counts from the last thing the server was told, not from
+ * the ask: any file's text, a save or a watched change may still change the
+ * answer. That is #6495's rule, for every server and event.
+ *
+ * It never settles on the empty answer alone. gopls 0.23 and clangd publish an
+ * empty set about 50 ms after a send and the findings for the same version 250
+ * to 1000 ms later.
+ */
+function budgetLeftForStoredAnswer(
+	state: LSPClientState,
+	normalizedPath: string,
+	timeoutMs: number,
+	minVersion: number | undefined,
+): number {
+	if (
+		// Something is still to be sent, or a received answer still to be stored.
+		state.notifyChangeQueues.size > 0 ||
+		state.watchQueue.size > 0 ||
+		state.evidence.pendingDiagnostics.has(normalizedPath) ||
+		// #6524: a clear no send explains arrived, so the answer is unproven.
+		recheckOwedForPath(state, normalizedPath) ||
+		readStoredAnswer(state, normalizedPath, { minVersion }).kind !== "clean"
+	)
+		return timeoutMs;
+	const now = Date.now();
+	const toldAt = lastToldAtMs.get(state.connection) ?? now;
+	return Math.min(timeoutMs, Math.max(0, toldAt + timeoutMs - now));
+}
+
 export async function clientWaitForDiagnostics(
 	state: LSPClientState,
 	filePath: string,
@@ -5924,6 +5970,8 @@ export async function clientWaitForDiagnostics(
 		cancelSignal?: AbortSignal;
 		/** See the client interface's `abortSignal` (#5911). */
 		abortSignal?: AbortSignal | undefined;
+		/** See the client interface's `syncHeldDocuments` (#6508). */
+		syncHeldDocuments?: () => Promise<boolean>;
 		/** #6073: the deadline this call continues; only `enterAgain` sets it. */
 		pushDeadlineAt?: number;
 	} = {},
@@ -6153,7 +6201,8 @@ export async function clientWaitForDiagnostics(
 	// unversioned empty publish proves no version, so it still waits. Only a
 	// wait that sent a version (`minVersion`) can settle on it: a dependent's
 	// version does not move when its dependency changes, so a wait with no
-	// baseline would read an empty answer the dependency change made stale.
+	// baseline would read an empty answer the dependency change made stale. It
+	// settles on that answer by `budgetLeftForStoredAnswer` instead (#6508).
 	const readyAtArm =
 		deferredPull !== undefined ||
 		(versionsMatch() &&
@@ -6227,6 +6276,7 @@ export async function clientWaitForDiagnostics(
 			state.diagnosticEmitter.off(PULL_REGISTERED, onPullRegistered);
 			state.diagnosticEmitter.off(SERVER_STATUS_CHANGED, finishAfterFailedLoad);
 			clearTimeout(timeout);
+			clearTimeout(storedAnswerTimer);
 			cancelSignal?.removeEventListener("abort", onAborted);
 			state.pendingPushWaits.delete(shutdownCancel);
 			resolve(outcome);
@@ -6320,7 +6370,7 @@ export async function clientWaitForDiagnostics(
 		state.diagnosticEmitter.on(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 		state.diagnosticEmitter.on(PULL_REGISTERED, onPullRegistered);
 
-		const timeout = setTimeout(() => {
+		const settleOnStored = (): void => {
 			const answered = answerCanSettle();
 			const unanswered = answered
 				? undefined
@@ -6338,7 +6388,26 @@ export async function clientWaitForDiagnostics(
 					metadata: { filePath: normalizedPath },
 				});
 			finish(answered ? "answered" : "deadline-expired");
-		}, pushBudgetMs);
+		};
+		const timeout = setTimeout(settleOnStored, pushBudgetMs);
+
+		// #6508: the stored clean answer ends the wait early, but only after the
+		// held documents were checked against disk: another program may have
+		// changed one since. A send by that check, or by anyone during the wait,
+		// starts the budget again; `timeout` stays the cap.
+		let storedAnswerTimer: ReturnType<typeof setTimeout> | undefined;
+		const budgetLeft = () =>
+			budgetLeftForStoredAnswer(state, normalizedPath, timeoutMs, minVersion);
+		const settleWhenSpent = (): void => {
+			if (!state.pendingPushWaits.has(shutdownCancel)) return;
+			const left = budgetLeft();
+			if (left === 0) settleOnStored();
+			else storedAnswerTimer = setTimeout(settleWhenSpent, left);
+		};
+		if (budgetLeft() < timeoutMs)
+			void options.syncHeldDocuments?.().then((synced) => {
+				if (synced) settleWhenSpent();
+			});
 
 		if (cancelSignal) {
 			if (cancelSignal.aborted) onAborted();
@@ -7082,10 +7151,23 @@ async function handleNotifyOpenOnce(
 	coalescedCount = 0,
 	saved = false,
 	contentHash?: string,
+	heldSendStands?: (sentAtMs: number) => boolean,
 ): Promise<boolean> {
 	if (!isClientAlive(state)) return false;
 	const normalizedPath = normalizeMapKey(filePath);
 	const uri = documentUri(state, filePath, normalizedPath);
+
+	// #6508: another writer sent these bytes after this one decided to. CUE
+	// publishes only for the first of two versions with the same text.
+	const held = state.documentContentHashes.get(normalizedPath);
+	if (
+		held?.sentAtMs !== undefined &&
+		held.hash === contentHash &&
+		heldSendStands?.(held.sentAtMs)
+	) {
+		if (saved) await sendDidSave(state, normalizedPath, uri, content, true);
+		return true;
+	}
 
 	if (
 		state.openDocuments.has(normalizedPath) ||
@@ -7555,6 +7637,8 @@ export function handleNotifyOpen(
 	readStamp?: number,
 	/** #2066: the caller's #1095 fingerprint of these same bytes, if it has one. */
 	contentHash?: string,
+	/** See `notify.open`. */
+	heldSendStands?: (sentAtMs: number) => boolean,
 ): Promise<boolean> {
 	// #3543: no dead-client check here. The queued run makes it and resolves
 	// false; an early return only duplicated that answer.
@@ -7574,6 +7658,7 @@ export function handleNotifyOpen(
 				coalescedCount,
 				queuedSaved,
 				wire.contentHash,
+				heldSendStands,
 			),
 		saved,
 		readStamp,
@@ -9480,6 +9565,7 @@ export async function createLSPClient(options: {
 				saved,
 				readStamp,
 				contentHash,
+				heldSendStands,
 			) {
 				return handleNotifyOpen(
 					state,
@@ -9491,6 +9577,7 @@ export async function createLSPClient(options: {
 					saved,
 					readStamp,
 					contentHash,
+					heldSendStands,
 				);
 			},
 			async change(filePath, content, contentHash) {
@@ -10191,6 +10278,8 @@ async function safeSendNotification(
 	method: string,
 	params: unknown,
 ): Promise<boolean> {
+	// #6508: backpressure can hold the write for longer than a wait's budget.
+	lastToldAtMs.set(connection, Number.POSITIVE_INFINITY);
 	try {
 		await connection.sendNotification(method as never, ...paramsArgs(params));
 		return true;
@@ -10200,6 +10289,8 @@ async function safeSendNotification(
 			return false;
 		}
 		throw err;
+	} finally {
+		lastToldAtMs.set(connection, Date.now());
 	}
 }
 

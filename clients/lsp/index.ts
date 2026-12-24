@@ -1369,30 +1369,7 @@ export class LSPService {
 		// #6524: the server cleared this file without being sent it, so the
 		// stored answer is unproven either way. Ask again.
 		if (client.owesRecheck?.(filePath)) return false;
-		// #4320: a Created this client sent since that push can change the answer
-		// for the same bytes (an import that failed now resolves), and the stored
-		// diagnostics predate it. Push again so the server re-checks the file.
-		// Two records are not such a change. A holders record (`FileCreation.
-		// sentTo`): its sender told this client (a drift heal's, #4535 r3 F1:
-		// counting it re-sent every held file in the root and cleared each
-		// client's answer; or a landed save's). And a record of a path whose
-		// last push to this client carried a save: clangd and Pyrefly re-check
-		// the dependents on that save, so the identical re-send only cleared
-		// the answer, and clangd never publishes for it (#4535, a gap-13 record
-		// after an announced edit; #6289 r2, a HEAD move's record after its
-		// saved push). An unsaved push re-checks no dependent, so the record
-		// counts for it (CR1/CR2).
-		if (
-			workspaceFileCreatedAtFor(
-				(id) => id === client.serverId,
-				(root) => root === client.root,
-				(creation) =>
-					creation.sentTo !== "holders" &&
-					!lastPushSavedOn(client, creation.path),
-			) >= previous.touchedAt
-		) {
-			return false;
-		}
+		if (this.createdSince(client, previous.touchedAt)) return false;
 		// F3: `getSentContent` is optional only so a client shape that cannot
 		// report a record can exist at all. Such a client, and one that reports
 		// no record for this document, are both "not known to hold these bytes".
@@ -1405,6 +1382,33 @@ export class LSPService {
 		// Round 4: that answer counts content sends only; a running save leaves
 		// the record final, so it still skips here.
 		return client.hasNotifyInFlight?.(filePath) === false;
+	}
+
+	/**
+	 * #4320: a Created this client sent since `at` can change the answer
+	 * for the same bytes (an import that failed now resolves), and the stored
+	 * diagnostics predate it. Push again so the server re-checks the file.
+	 * Two records are not such a change. A holders record (`FileCreation.
+	 * sentTo`): its sender told this client (a drift heal's, #4535 r3 F1:
+	 * counting it re-sent every held file in the root and cleared each
+	 * client's answer; or a landed save's). And a record of a path whose
+	 * last push to this client carried a save: clangd and Pyrefly re-check
+	 * the dependents on that save, so the identical re-send only cleared
+	 * the answer, and clangd never publishes for it (#4535, a gap-13 record
+	 * after an announced edit; #6289 r2, a HEAD move's record after its
+	 * saved push). An unsaved push re-checks no dependent, so the record
+	 * counts for it (CR1/CR2).
+	 */
+	private createdSince(client: LSPClientInfo, at: number): boolean {
+		return (
+			workspaceFileCreatedAtFor(
+				(id) => id === client.serverId,
+				(root) => root === client.root,
+				(creation) =>
+					creation.sentTo !== "holders" &&
+					!lastPushSavedOn(client, creation.path),
+			) >= at
+		);
 	}
 
 	/**
@@ -4083,14 +4087,15 @@ export class LSPService {
 			// stalled server (which has no entry) gets re-pushed. `notifySkipped` stays
 			// as the file-level "every server was skipped" summary for the logs and the
 			// no-new-version baseline below.
+			const sendDecidedAt = Date.now();
+			const wantsResend = (entry: (typeof spawned)[number]): boolean =>
+				options.resendUnchanged === true &&
+				serverTraits(entry.info).resendRecheck === "rechecks";
 			const notifySkippedServerIds = new Set(
 				spawned
 					.filter(
 						(entry) =>
-							!(
-								options.resendUnchanged === true &&
-								serverTraits(entry.info).resendRecheck === "rechecks"
-							) &&
+							!wantsResend(entry) &&
 							this.shouldSkipNotify(
 								filePath,
 								contentHash,
@@ -4398,6 +4403,14 @@ export class LSPService {
 										// these exact bytes (`contentHash` above). Without it the send
 										// walks the document again for the same sha256.
 										contentHash,
+										// #6508: a drift sweep or another touch may land the same
+										// bytes first; its send stands unless a file was created since
+										// or the caller wants these bytes sent again.
+										(sentAtMs) =>
+											!wantsResend(entry) &&
+											sentAtMs >= sendDecidedAt &&
+											!entry.client.owesRecheck?.(filePath) &&
+											!this.createdSince(entry.client, sentAtMs),
 									)
 									.then((sent) => sent !== false),
 						);
@@ -5143,6 +5156,19 @@ export class LSPService {
 				}
 				// Primary confirmation deadlines start when the waits arm.
 				const waitArmedAt = Date.now();
+				// #6508: one look at the held documents for all of this touch's waits.
+				// The full pass, not the one this touch started: that one reads 64
+				// documents, sends 4 changes, and runs at most every 10 s.
+				let heldDocumentsSynced: Promise<boolean> | undefined;
+				const syncHeldDocuments = (): Promise<boolean> =>
+					(heldDocumentsSynced ??= this.sweepDocumentDrift({
+						force: true,
+						full: true,
+					}).then(
+						(pass) => pass?.failed === 0,
+						// none: the wait keeps its whole budget, as before #6508.
+						() => false,
+					));
 				const perServerWaits = spawned.map((entry, entryIndex) => {
 					if (
 						this.state.diagnosticsUnsupported.has(entry.info.id) ||
@@ -5206,6 +5232,9 @@ export class LSPService {
 						// own `abortSignal` in `cancelOptions` still wins.
 						const signalOptions = {
 							abortSignal: touchAbortSignal,
+							...(notifySkippedServerIds.has(entry.info.id) && {
+								syncHeldDocuments,
+							}),
 							...cancelOptions,
 						};
 						const answerDueMs =
