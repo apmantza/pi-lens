@@ -149,7 +149,9 @@ function makeClient(overrides: Record<string, unknown> = {}) {
 			mode: "push-only" as const,
 			diagnosticProviderKind: "none",
 		}),
-		getOperationSupport: () => ({}),
+		getOperationSupport: () => ({ documentSymbol: true }),
+		hasUnwithdrawnPushFindings: () => false,
+		pingLiveness: async () => true,
 		getAdvertisedCommands: () => ["typescript.tsserverRequest"],
 		getLaunchVariant: () => undefined, // classic (not native-ts7)
 		getRawCapabilityKeys: () => [],
@@ -1640,14 +1642,8 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 					"lsp_tsserver_sync_confirm",
 					"lsp_silent_clean_confirm",
 				]);
-				const primary = makeClient({
-					executeReadOnlyCommand,
-					getAdvertisedCommands: () => advertised,
-					waitForDiagnostics: lapsingWait([]),
-					hasUnwithdrawnPushFindings: () => false,
-					getOperationSupport: () => ({ documentSymbol: true }),
-					pingLiveness: vi.fn(async () => true),
-				});
+				const primary = tsPrimary(lapsingWait([]), executeReadOnlyCommand);
+				vi.spyOn(primary, "getAdvertisedCommands").mockReturnValue(advertised);
 				createLSPClient.mockResolvedValue(primary);
 				getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
 				const { LSPService } = await import("../../../clients/lsp/index.js");
