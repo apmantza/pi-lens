@@ -25,6 +25,25 @@ function makeCacheManager() {
 	return { readCache: vi.fn(() => undefined) } as any;
 }
 
+function makeService() {
+	return {
+		announceCreatedFiles: vi.fn(),
+		sweepDocumentDrift: vi.fn(async () => undefined),
+		touchFile: vi.fn(async () => undefined),
+		getDiagnostics: vi.fn(async () => [
+			{
+				severity: 1,
+				message: "probe finding",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+			},
+		]),
+		getCapabilitySnapshots: vi.fn(async () => []),
+	};
+}
+
 function findRoutePhase() {
 	return logLatency.mock.calls
 		.map(([entry]) => entry as Record<string, unknown>)
@@ -40,22 +59,7 @@ describe("lens_diagnostics source=lsp observability (#2860 F11)", () => {
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-f11-"));
 		const file = path.join(cwd, "bad.ts");
 		fs.writeFileSync(file, "const value: number = 'bad';\n");
-		const service = {
-			announceCreatedFiles: vi.fn(),
-			sweepDocumentDrift: vi.fn(async () => undefined),
-			touchFile: vi.fn(async () => undefined),
-			getDiagnostics: vi.fn(async () => [
-				{
-					severity: 1,
-					message: "probe finding",
-					range: {
-						start: { line: 0, character: 0 },
-						end: { line: 0, character: 1 },
-					},
-				},
-			]),
-			getCapabilitySnapshots: vi.fn(async () => []),
-		};
+		const service = makeService();
 		const tool = createLensDiagnosticsTool(
 			makeCacheManager(),
 			() => cwd,
@@ -92,18 +96,11 @@ describe("lens_diagnostics source=lsp observability (#2860 F11)", () => {
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-who-"));
 		const file = path.join(cwd, "good.ts");
 		fs.writeFileSync(file, "const value = 1;\n");
-		const touchFile = vi.fn(async () => undefined);
+		const service = makeService();
 		const tool = createLensDiagnosticsTool(
 			makeCacheManager(),
 			() => cwd,
-			() =>
-				({
-					announceCreatedFiles: vi.fn(),
-					sweepDocumentDrift: vi.fn(async () => undefined),
-					touchFile,
-					getDiagnostics: vi.fn(async () => []),
-					getCapabilitySnapshots: vi.fn(async () => []),
-				}) as any,
+			() => service as any,
 		);
 		try {
 			await tool.execute(
@@ -113,7 +110,7 @@ describe("lens_diagnostics source=lsp observability (#2860 F11)", () => {
 				null,
 				{ cwd, sessionManager: { getSessionId: () => "session-a" } },
 			);
-			expect(touchFile).toHaveBeenCalledWith(
+			expect(service.touchFile).toHaveBeenCalledWith(
 				file,
 				expect.any(String),
 				expect.objectContaining({ sessionId: "session-a" }),
