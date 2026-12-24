@@ -344,6 +344,7 @@ describe("grammar download stall bound (#4342)", () => {
 		// Recurrence: unpkg answered one 503 for javascript on 2026-12-24 and
 		// the install ended without the parser (#4909, PR #6535's lint job).
 		it.each([
+			["HTTP 500", answer(500)],
 			["HTTP 503", answer(503)],
 			["HTTP 429", answer(429)],
 			["a dropped connection", (res: http.ServerResponse) => res.destroy()],
