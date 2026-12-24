@@ -1708,7 +1708,7 @@
    "`turn state tracking error stack: ${(err as Error).stack}`",
    "`\\n\\n${formatBehaviorWarnings(behaviorWarnings)}`",
    "\"complexity-delta-failed\"",
-   "`the complexity delta threw ${err instanceof Error ? err.name : typeof err}`"
+   "`the complexity delta threw ${errorClassName(err)}`"
   ],
   "neutral": [
    "\"merge\"",
