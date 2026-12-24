@@ -50,9 +50,12 @@ beforeEach(() => {
 		".venv/lib/python3.12/site-packages/a.py",
 	])
 		write(file, "one");
+	// A whole second, which the "put back" row can restore exactly.
+	fs.utimesSync(at("packages/lib/dep.ts"), 1_000, 1_000);
 	resetDegradationLedger();
 	logLatency.mockClear();
 });
+afterEach(() => vi.unstubAllEnvs());
 afterEach(() => cleanupTestEnvironmentsDrained(PREFIX));
 
 describe("the project disk stamp (#6547)", () => {
@@ -73,9 +76,8 @@ describe("the project disk stamp (#6547)", () => {
 		[
 			"an edit of equal size with its old mtime put back",
 			() => {
-				const { atime, mtime } = fs.statSync(at("packages/lib/dep.ts"));
 				write("packages/lib/dep.ts", "two");
-				fs.utimesSync(at("packages/lib/dep.ts"), atime, mtime);
+				fs.utimesSync(at("packages/lib/dep.ts"), 1_000, 1_000);
 			},
 		],
 	])("changes on %s, seen from one package", async (_change, apply) => {
@@ -107,6 +109,16 @@ describe("the project disk stamp (#6547)", () => {
 				(entry) => entry.kind === "lsp-project-stamp-unknown",
 			),
 		).toHaveLength(1);
+	});
+
+	it("walks a link to a parent folder once", async () => {
+		fs.symlinkSync(root, at("packages/app/up"), "junction");
+		expect(await digest()).toBeDefined();
+	});
+
+	it("is unknown for the home folder", async () => {
+		for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, root);
+		expect(await digest()).toBeUndefined();
 	});
 
 	it("is unknown past its directory cap", async () => {
