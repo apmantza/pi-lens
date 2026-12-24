@@ -2508,6 +2508,7 @@ async function analysePipeline(
 	let formatChanged = false;
 	let formattersUsed: string[] = [];
 	let formatFailures: string[] = [];
+	let formattersRefused: string[] = [];
 	// #4689: keyed by the path identity. The target arrives in the agent's
 	// spelling, while a whole-package fixer reports from a walk that starts at
 	// the crate's identity directory; the ownership probe below must see both
@@ -2546,6 +2547,10 @@ async function analysePipeline(
 		formatChanged = formatResult.formatChanged;
 		formattersUsed = formatResult.formattersUsed;
 		formatFailures = formatResult.formatFailures;
+		// Named in this reply; the deferred drain counts them at agent end.
+		formattersRefused = formatResult.formatUnavailable
+			.filter(({ reason }) => reason === PROJECT_CODE_REFUSED)
+			.map(({ formatter }) => formatter);
 		fileContent = formatResult.fileContent;
 		fileBytes = formatResult.fileBytes;
 		fileReadStamp = formatResult.fileReadStamp;
@@ -3090,6 +3095,8 @@ async function analysePipeline(
 				: "";
 		output += `\n\n⚠️ Auto-format failed: ${details}${suffix}`;
 	}
+	if (formattersRefused.length > 0)
+		output += `\n\n⚠️ Auto-format not run: ${formattersRefused.join(", ")} (${PROJECT_CODE_REFUSED})`;
 	// #1590: the notice sentence itself is NOT rendered here. This layer cannot
 	// see the attachment cap or the aggregate budget, so it hands the display
 	// paths to `handleToolResult`, which owns the decision and renders the one

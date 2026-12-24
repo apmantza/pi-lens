@@ -38,7 +38,7 @@ import {
 	type FormatterInfo,
 } from "../../clients/formatters.js";
 import { FormatService } from "../../clients/format-service.js";
-import { runFormatPhase } from "../../clients/pipeline.js";
+import { runFormatPhase, runPipeline } from "../../clients/pipeline.js";
 import { analyzeFile } from "../../clients/mcp/analyze.js";
 import {
 	PROJECT_CODE_REFUSED,
@@ -326,6 +326,47 @@ describePosix("a formatter", () => {
 		});
 		expect(starts()).toEqual([]);
 	});
+
+	// Recurrence: with --immediate-format the reply said nothing, so a file the
+	// formatter never saw read as formatted.
+	it.each([
+		["untrusted", true],
+		["trusted", false],
+	] as const)(
+		"that runs at once is named in the reply of a %s project: %s",
+		async (trust, named) => {
+			const root = project("app");
+			const file = path.join(root, "a.sql");
+			fs.writeFileSync(
+				path.join(root, ".sqlfluff"),
+				"[sqlfluff]\ndialect = ansi\n",
+			);
+			fs.writeFileSync(file, "select 1;\n");
+			setProjectTrustState(trust);
+			const { output } = await runPipeline(
+				{
+					filePath: file,
+					cwd: root,
+					projectRoot: root,
+					toolName: "write",
+					getFlag: (name) => name === "immediate-format" || name === "no-lsp",
+					dbg: () => {},
+				},
+				{
+					getFormatService: () => new FormatService("per-edit-admission"),
+					fixedThisTurn: new Set(),
+				} as unknown as Parameters<typeof runPipeline>[1],
+			);
+			expect(
+				output.includes(
+					"Auto-format not run: sqlfluff (" + PROJECT_CODE_REFUSED + ")",
+				),
+			).toBe(named);
+			expect(starts(root).some((line) => line.includes("|sqlfluff|"))).toBe(
+				!named,
+			);
+		},
+	);
 
 	it("adds one record to the session, not one per file", async () => {
 		const root = project("app");
