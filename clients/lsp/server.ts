@@ -254,9 +254,9 @@ export interface LSPServerInfo {
 	/**
 	 * True when the server recompiles an open document from disk on the client's
 	 * own first-open `workspace/didChangeWatchedFiles` and publishes an empty set
-	 * that erases the error it published first (#5131). The client then holds
-	 * that one empty echo. A config-declared server gets the same hold through
-	 * `custom`; a built-in row that shares the behaviour declares it here.
+	 * that erases the error it published first (#5131). The client then does not
+	 * send that notice (#6524). A config-declared server is unmeasured: it gets
+	 * the notice, and the client holds the one empty echo.
 	 */
 	echoesOwnNotice?: boolean;
 	/** True when startup/indexing can execute project-owned build or plugin code. */

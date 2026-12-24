@@ -350,4 +350,26 @@ describe("#6230 L2 send ledger", () => {
 			basis: "versioned-current",
 		});
 	});
+
+	// Recurrence (#6524): groovy-language-server clears files nobody sent. A
+	// clear that names its version says which text it read; one for a file never
+	// sent answers nothing.
+	it("takes a clear that names the current version from a server that clears unsent files", async () => {
+		const { state, publish } = harness();
+		state.answerRules = { ...state.answerRules!, clearsUnsentFiles: true };
+		await open(state, "b0");
+		publish({ uri: URI, version: 0, diagnostics: [FINDING] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		publish({ uri: URI, version: 0, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({ kind: "clean" });
+	});
+
+	it("stores no clear of a file that was never sent from such a server", async () => {
+		const { state, publish } = harness();
+		state.answerRules = { ...state.answerRules!, clearsUnsentFiles: true };
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
+	});
 });

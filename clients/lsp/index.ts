@@ -1366,6 +1366,9 @@ export class LSPService {
 		// #3501: another client instance (a respawn, a replacement after an
 		// eviction) was never sent this content, whatever its predecessor held.
 		if (previous.client.deref() !== client) return false;
+		// #6524: the server cleared this file without being sent it, so the
+		// stored answer is unproven either way. Ask again.
+		if (client.owesRecheck?.(filePath)) return false;
 		// #4320: a Created this client sent since that push can change the answer
 		// for the same bytes (an import that failed now resolves), and the stored
 		// diagnostics predate it. Push again so the server re-checks the file.

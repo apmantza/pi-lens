@@ -57,6 +57,12 @@ export interface LateAnswerDriver {
 	publishOld(): Promise<void>;
 	/** A touch that names no session, on the same text or on a changed one. */
 	sessionless(change: boolean, reply: Reply): Promise<void>;
+	/**
+	 * #6524: the server checked some other file and clears this one, though its
+	 * error stands; then the unchanged file is checked again. Does nothing when
+	 * no finding stands.
+	 */
+	siblingClear(): Promise<{ readClean: boolean }>;
 	crash(): Promise<void>;
 	turnEnd(): Promise<string>;
 	settle(): Promise<string>;
@@ -182,6 +188,15 @@ export const sessionless = (
 	command(`sessionless(${change},${reply})`, async (model, driver) => {
 		if (change) model.edited(driver);
 		await driver.sessionless(change, reply);
+	});
+
+/** Only for a server that clears files nobody sent (#6524). */
+export const siblingClear = (): LateAnswerCommand =>
+	command("siblingClear", async (_model, driver) => {
+		const error = standingError(driver);
+		const { readClean } = await driver.siblingClear();
+		if (readClean && driver.alive() && error)
+			throw new Error("rule 1: a sibling's check cleared " + error.message);
 	});
 
 export const crash = (): LateAnswerCommand =>
