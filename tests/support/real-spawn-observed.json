@@ -1389,13 +1389,6 @@
       "execFile:getconf via tests/support/turn-harness.ts:385"
     ]
   },
-  "clients/untrusted-git-programs.test.ts": {
-    "reason": "starts real `git` child processes: the claim is which programs git starts from a repository's own settings (#6550), and a stub starts none.",
-    "routes": [
-      "execFileSync:git via tests/support/git-fixture-env.ts:118",
-      "spawn:git via tests/support/git-fixture-env.ts:159"
-    ]
-  },
   "clients/walk-identity-4689.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/walk-identity-4689.test.ts:86), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
