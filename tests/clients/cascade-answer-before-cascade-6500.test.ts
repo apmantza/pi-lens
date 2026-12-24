@@ -32,6 +32,7 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
+import { absorbLatePrimaryBlockers } from "../../clients/late-answer-drain.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
@@ -304,7 +305,7 @@ it("keeps the importer error pending after an outside write the cascade read", a
 it.each(["late answer", "own checks"])(
 	"a replayed blocker stays ahead of a cascade that reaches the cap (%s)",
 	async (origin) => {
-		const { exporter, importer, control, answered } = await setup();
+		const { exporter, importer, control, client } = await setup();
 		const other = path.join(env.tmpDir, "another.go");
 		fs.writeFileSync(other, IMPORTER);
 		await service.touchFile(other, IMPORTER, {
@@ -314,18 +315,15 @@ it.each(["late answer", "own checks"])(
 			source: "test-6528",
 		});
 		const script = JSON.parse(fs.readFileSync(control, "utf8"));
-		fs.writeFileSync(
-			control,
-			JSON.stringify({
-				...script,
-				importers: [pathToFileURL(other).href, ...script.importers],
-				items: Array.from({ length: 12 }, (_, line) => ({
-					severity: 1,
-					message: `${ERROR} ${line} ${"in assignment ".repeat(6)}`,
-					line,
-				})),
-			}),
-		);
+		Object.assign(script, {
+			importers: [pathToFileURL(other).href, ...script.importers],
+			items: Array.from({ length: 12 }, (_, n) => ({
+				severity: 1,
+				message: `${ERROR} ${n} ${"in assignment ".repeat(6)}`,
+				line: 0,
+			})),
+		});
+		fs.writeFileSync(control, JSON.stringify(script));
 		const session = "session-6528";
 		const runtime = new RuntimeCoordinator();
 		runtime.setTelemetryIdentity({ sessionId: session });
@@ -370,9 +368,27 @@ it.each(["late answer", "own checks"])(
 			env.tmpDir,
 			session,
 		);
-		const run = await edit(exporter, AFTER, answered);
+		const sent = [importer, other].map(
+			(file) => [file, client.getDiagnosticsVersionForPath?.(file)] as const,
+		);
+		const run = await edit(exporter, AFTER, async () => {
+			// Not `answered`: the clean answer to the touch above is newer too.
+			for (const [file, minVersion] of sent)
+				await client.waitForDiagnostics(file, 10_000, { minVersion });
+			// Under load the cascade sends the importers again; they are broken
+			// now whatever their own text says.
+			fs.writeFileSync(
+				control,
+				JSON.stringify({ ...script, whenText: undefined }),
+			);
+		});
 		expect(run?.result?.formatted?.length).toBeGreaterThan(1_000);
 		runtime.appendCascadeRun(run!);
+		// The commit gate's read, so the blocker stands when the turn ends.
+		await absorbLatePrimaryBlockers(runtime, env.tmpDir, session);
+		expect(
+			runtime.blockers.getInlineBlockerDiagnostics(importer)?.length,
+		).toBeGreaterThan(0);
 
 		const told = await turnEnd(runtime, cacheManager, session);
 		expect(told).toContain("truncated");
