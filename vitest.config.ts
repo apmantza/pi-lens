@@ -1371,7 +1371,6 @@ export const waitingInclude = [
 	"tests/clients/lsp/watched-clear-5131.test.ts",
 	"tests/clients/runtime-turn-test-runner-bounds.test.ts",
 	"tests/clients/safe-spawn-group-ledger-5985.test.ts",
-	"tests/index-3917-orphan-sweep-scope.test.ts",
 	"tests/index-5108-opaque-blocker-disclosure-witness.test.ts",
 	"tests/mcp/lsp-host-exit-5699.test.ts",
 	"tests/mcp/lsp-resident-budget-5700.smoke.test.ts",
