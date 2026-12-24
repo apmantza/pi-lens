@@ -3170,6 +3170,21 @@ function firstExpiredSuppressionVerdict(
 	return undefined;
 }
 
+/**
+ * #6541: whether every change since `seq` left its file missing from disk. A
+ * step this session has no receipt of (a sibling process's) is not known to be a
+ * delete.
+ */
+function onlyDeletesSince(runtime: RuntimeCoordinator, seq: number): boolean {
+	const steps = runtime.getMutationsSince(seq);
+	return (
+		steps.length === runtime.projectSeq - seq &&
+		steps.every(
+			({ filePath }) => currentFileFingerprint(filePath) === "missing",
+		)
+	);
+}
+
 export function evaluateGitGuard(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
@@ -3303,7 +3318,7 @@ export function evaluateGitGuard(
 					`${shownLatchFile(filePath, cwd)} ${
 						goneImport === undefined
 							? "changed outside pi-lens"
-							: `imports ${goneImport}, which was deleted`
+							: `imports ${shownLatchFile(goneImport, cwd)}, which was deleted`
 					}`,
 			)
 			.join(", ");
@@ -3420,9 +3435,12 @@ export function evaluateGitGuard(
 		return unknown(cwd, "session_mismatch", {}, recordRemedy());
 	}
 	// #6541: asked before the sequence, which the delete itself moves: a refusal
-	// for it told the agent to write a deleted file again.
+	// for it told the agent to write a deleted file again. Only a delete is let
+	// past the sequence: after a rename the blocked bytes are at a path the
+	// record does not name.
 	if (
 		record.affectedFiles.length > 0 &&
+		onlyDeletesSince(runtime, record.projectSeqEnd) &&
 		record.affectedFiles.every(
 			(file) =>
 				currentFileFingerprint(resolveGuardPath(file, cwd)) === "missing",

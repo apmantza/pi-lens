@@ -21,12 +21,6 @@ import { withTreeSitterRoot } from "../tree-sitter-shared.js";
 /** Files that may declare one module; past it the answer stays unconfirmed. */
 const MAX_DECLARING_FILES = 64;
 
-/** Whether a deleted path can be a Rust module: its file, or a folder. */
-export function mayBeRustModule(filePath: string): boolean {
-	const extension = path.extname(filePath).toLowerCase();
-	return extension === ".rs" || extension === "";
-}
-
 /** The module a gone path held, and the folder its `mod` line sits beside. */
 function moduleOf(gone: string): { name: string; dir: string } {
 	const stem = path.parse(gone).name;

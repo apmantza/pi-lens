@@ -728,8 +728,8 @@ const TS_CREATED_MODULE = {
 
 /**
  * #6541: the deleted-module kits: a module, a file that uses it, and the text
- * the server reports in that file once the module is gone. Both sit beside the
- * row's own file.
+ * the server reports in that file once the module is gone. Paths
+ * are relative to the row's own file.
  */
 const TS_DELETED_MODULE = {
 	module: { file: "gate_gone.ts", text: TS_CREATED_MODULE.moduleText },
@@ -741,15 +741,16 @@ const TS_DELETED_MODULE = {
 };
 // The Go and Swift files are in their fixtures too, so the server knows them
 // from its start: gopls answers "No packages found" for one written later, and
-// SwiftPM compiles only the sources its manifest lists.
+// SwiftPM compiles only the sources its manifest lists. The Go pair is a package
+// of its own: every file of the row's package is work for each check of it.
 const GO_DELETED_MODULE = {
 	module: {
-		file: "gate_gone.go",
-		text: "package main\n\nfunc gateGone() int { return 1 }\n",
+		file: "gate/gone.go",
+		text: "package gate\n\nfunc gateGone() int { return 1 }\n",
 	},
 	importer: {
-		file: "gate_user.go",
-		text: "package main\n\nfunc init() { println(gateGone()) }\n",
+		file: "gate/user.go",
+		text: "package gate\n\nfunc init() { println(gateGone()) }\n",
 	},
 	reportsMissing: (text) => text.includes("undefined: gateGone"),
 };
@@ -5589,7 +5590,6 @@ async function gridPhaseContext(
 		).getLSPService;
 	const driveEdit =
 		deps?.driveEdit ?? (await loadEditDriver(repoRoot, service()));
-	const driveDelete = deps?.driveDelete ?? (await loadDeleteDriver(repoRoot));
 	let budgets;
 	return {
 		workspace,
@@ -5608,7 +5608,11 @@ async function gridPhaseContext(
 		/** A write as the agent's tool makes it (#6475). */
 		edit: (file, content) => driveEdit(file, content, { cwd: workspace }),
 		/** A delete as the agent's bash call makes it (#6541). */
-		remove: (file) => driveDelete(file, workspace),
+		remove: async (file) =>
+			(deps?.driveDelete ?? (await loadDeleteDriver(repoRoot)))(
+				file,
+				workspace,
+			),
 		retired,
 		poll,
 		getLSPService: service,

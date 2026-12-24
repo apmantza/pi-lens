@@ -4,14 +4,15 @@
  * read an importer's bytes and the mtimes of what it imports see nothing, and
  * its old answer stayed: a clean row read as clean, a finding as current.
  *
- * Each importer reads "needs a new check" after this, never clean and never a
- * current blocker. The rule is `judgeDependencyScope`; what `unknown` costs is
- * decided here per store:
+ * The two stores pay differently for a mistake, so they ask for different
+ * evidence:
  *
- * - a widget row is no longer final (its next check replaces it);
- * - a blocker stays as it is. The commit gate must not open on a doubt, or
- *   deleting any file would release the finding of a file pi-lens cannot read
- *   the imports of.
+ * - a widget row is no longer final when the file may depend on what is gone
+ *   (`judgeDependencyScope`: a shared name is enough). Its next check
+ *   replaces it.
+ * - a blocker is marked only when an import of its file resolves to the deleted
+ *   path itself (`importWouldResolveTo`). The commit gate releases on that
+ *   mark, and a guess may not release a finding.
  *
  * Only language-server findings are demoted: a secret an ast-grep rule found
  * does not stop being one because an import went away (#1631 F4).
@@ -25,10 +26,7 @@ import {
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { detectFileKind } from "./file-kinds.js";
 import { reexportsFrom } from "./lsp/created-import-targets.js";
-import {
-	judgeDependencyScope,
-	type ScopeVerdict,
-} from "./lsp/dependency-scope.js";
+import { judgeDependencyScope } from "./lsp/dependency-scope.js";
 import {
 	globalScopeRoleByName,
 	implicitScopeOf,
@@ -40,7 +38,9 @@ import { isWithinForm, normalizeMapKey } from "./path-utils.js";
 import {
 	fileAnswerNames,
 	importSourceNameParts,
+	importWouldResolveTo,
 } from "./review-graph/import-resolvers.js";
+import { resolveTreeSitterLanguage } from "./tree-sitter-shared.js";
 import {
 	listWidgetCheckedFiles,
 	markWidgetFileDependencyGone,
@@ -120,26 +120,57 @@ function goPeerGone(key: string, gone: GoneSet): boolean {
 
 type ImportsOf = (file: string) => Promise<ForwardImports>;
 
+/** What a delete costs one importer: the deleted path it imports, or a doubt. */
+type ImporterVerdict = { imports: string } | "unknown" | "out";
+
+/** The deleted file an unresolved import of `file` names. */
+function goneImportOf(
+	root: string,
+	file: string,
+	unresolved: readonly string[],
+	gone: GoneSet,
+): string | undefined {
+	const language = resolveTreeSitterLanguage(file);
+	if (language === undefined) return undefined;
+	for (const source of unresolved) {
+		const path = importWouldResolveTo(root, file, language, source, gone.files);
+		if (path !== undefined) return path;
+	}
+	return undefined;
+}
+
 /**
  * Judge one importer, through the modules it imports that re-export: an
  * `index.ts` left behind by a deleted module breaks the files that import the
  * index too. `past` is the reconcile's deadline.
  */
 async function judgeImporter(
+	root: string,
 	importer: string,
 	gone: GoneSet,
 	importsOf: ImportsOf,
 	past: () => boolean,
 	reexports: Map<string, boolean>,
-): Promise<ScopeVerdict> {
+): Promise<ImporterVerdict> {
 	const queue = [importer];
 	const seen = new Set(queue.map(normalizeMapKey));
-	let answer: ScopeVerdict = "out";
+	// A doubt about a file of another language is none: a deleted `.md` is no
+	// dependency of a Swift file. A folder pi-lens knew nothing under may hold
+	// any language.
+	const doubt =
+		gone.files.length > 0 && !gone.kinds.has(detectFileKind(importer))
+			? "out"
+			: "unknown";
+	let answer: "unknown" | "out" = "out";
 	for (let at = 0; at < queue.length; at += 1) {
-		if (at >= MAX_REEXPORT_WALK || past()) return "unknown";
+		if (at >= MAX_REEXPORT_WALK || past()) return doubt;
 		const file = queue[at]!;
 		const key = normalizeMapKey(file);
 		const imports = await importsOf(file);
+		const imported = goneImportOf(root, file, imports.unresolved, gone);
+		// Through a re-exporting module the import still resolves, to that module.
+		if (imported !== undefined)
+			return file === importer ? { imports: imported } : "unknown";
 		const verdict = judgeDependencyScope(
 			{
 				self: key,
@@ -158,8 +189,8 @@ async function judgeImporter(
 			gone.label,
 			() => gone.names,
 		);
-		if (verdict === "in") return "in";
-		if (verdict === "unknown") answer = "unknown";
+		if (verdict === "in") return "unknown";
+		if (verdict === "unknown") answer = doubt;
 		for (const target of imports.targets) {
 			const targetKey = normalizeMapKey(target);
 			if (seen.has(targetKey)) continue;
@@ -172,14 +203,7 @@ async function judgeImporter(
 			queue.push(target);
 		}
 	}
-	// A doubt about a file of another language is none: a deleted `.md` is no
-	// dependency of a Swift file. A folder pi-lens knew nothing under may hold
-	// any language.
-	return answer === "unknown" &&
-		gone.files.length > 0 &&
-		!gone.kinds.has(detectFileKind(importer))
-		? "out"
-		: answer;
+	return answer;
 }
 
 /** The gone files `key` depended on with no import naming them. */
@@ -242,10 +266,10 @@ export async function markImportersOfGone(
 		...listWidgetCheckedFiles().filter(candidate),
 	])
 		files.set(normalizeMapKey(filePath), filePath);
-	const named = gone[0] ? path.basename(gone[0].filePath) : "";
 	let marked = 0;
 	for (const [key, filePath] of files) {
 		const verdict = await judgeImporter(
+			root,
 			filePath,
 			set,
 			importsOf,
@@ -253,12 +277,12 @@ export async function markImportersOfGone(
 			reexports,
 		);
 		if (verdict === "out") continue;
-		const inScope = verdict === "in";
+		const imported = verdict === "unknown" ? undefined : verdict.imports;
 		const blocker =
-			inScope &&
+			imported !== undefined &&
 			lspBlocked.has(key) &&
-			blockers?.markImportGone(filePath, named);
-		const row = markWidgetFileDependencyGone(filePath, inScope);
+			blockers?.markImportGone(filePath, imported);
+		const row = markWidgetFileDependencyGone(filePath, imported !== undefined);
 		if (blocker || row) marked += 1;
 	}
 	if (past())

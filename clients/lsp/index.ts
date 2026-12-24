@@ -127,11 +127,6 @@ import {
 // files, so every new symbol taken from there breaks all of them.
 import { isFileKind } from "../file-kinds.js";
 import {
-	findMissingRustModule,
-	goneUnder,
-	mayBeRustModule,
-} from "./missing-modules.js";
-import {
 	disabledPrimaries,
 	getSessionRootsForTelemetry,
 } from "./session-roots.js";
@@ -2803,7 +2798,9 @@ export class LSPService {
 
 	private stampGone(key: string): void {
 		this.unheldStamps.set(key, GONE_STAMP);
-		if (mayBeRustModule(key)) this.goneRustModules.set(key, true);
+		// A Rust module is a file or a folder.
+		if ([".rs", ""].includes(path.extname(key).toLowerCase()))
+			this.goneRustModules.set(key, true);
 	}
 
 	/**
@@ -2816,6 +2813,9 @@ export class LSPService {
 	): Promise<{ ids: string[]; path?: string }> {
 		if (this.goneRustModules.size === 0 || !isFileKind(filePath, "rust"))
 			return { ids: [] };
+		// Loaded when a Rust file is judged: it brings the tree-sitter runtime.
+		const { findMissingRustModule, goneUnder } =
+			await import("./missing-modules.js");
 		const silent: { ids: string[]; path?: string } = { ids: [] };
 		for (const { client, info } of spawned) {
 			if (isAuxiliary(info)) continue;

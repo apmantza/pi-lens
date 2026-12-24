@@ -36,7 +36,8 @@ import {
 } from "./disk-changes.js";
 import type { DriftDisposition } from "./lsp/document-drift.js";
 import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
-import { peekLSPService } from "./lsp/capabilities.js";
+import type { LspCapabilities } from "./lsp/capabilities.js";
+import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import {
 	noteWorkspaceDependenciesChanged,
 	noteWorkspaceFilesChangedOnDisk,
@@ -217,7 +218,7 @@ async function sendToHeldPrimaries(
 	failed: boolean;
 	drained: boolean;
 }> {
-	const service = peekLSPService();
+	const service = peekOwnedLspService<LspCapabilities>();
 	if (!service || candidates.length === 0)
 		return { targets: [], primary: 0, failed: false, drained: true };
 	const held = new Set(service.getOpenDocumentPaths(root));
@@ -278,7 +279,7 @@ async function sendToHeldPrimaries(
  * recorded once per root and the phase goes on.
  */
 function notifyUnheldPaths(
-	service: NonNullable<ReturnType<typeof peekLSPService>>,
+	service: LspCapabilities,
 	change: DiskChange,
 	held: ReadonlySet<string>,
 ): number {
@@ -333,7 +334,7 @@ async function resyncHeldDocuments(
 	change: DiskChange,
 	options: { drift: boolean; maxPasses?: number; drainMs: number },
 ): Promise<HeldDocumentsAnswer> {
-	const service = peekLSPService();
+	const service = peekOwnedLspService<LspCapabilities>();
 	if (!service) return NO_HELD_DOCUMENTS;
 	const held = new Set(service.getOpenDocumentPaths(change.root));
 	const candidates =
@@ -383,7 +384,7 @@ async function resyncHeldDocuments(
  * 2 filed as F2.
  */
 function driftRecoveredFiles(change: DiskChange): HeldDocumentsAnswer {
-	const service = peekLSPService();
+	const service = peekOwnedLspService<LspCapabilities>();
 	if (!service) return NO_HELD_DOCUMENTS;
 	const population =
 		change.paths === "unknown"
@@ -412,7 +413,7 @@ function driftRecoveredFiles(change: DiskChange): HeldDocumentsAnswer {
 async function outOfBandLsp(
 	change: DiskChange,
 ): Promise<{ restarted: number }> {
-	const service = peekLSPService();
+	const service = peekOwnedLspService<LspCapabilities>();
 	if (!service) return { restarted: 0 };
 	let restarted = 0;
 	if (change.sources.includes("install"))
@@ -433,7 +434,7 @@ async function outOfBandLsp(
  * not, which closes an open document (#6538).
  */
 async function deletedLsp(change: DiskChange): Promise<void> {
-	peekLSPService()?.sendDeletedFiles(
+	peekOwnedLspService<LspCapabilities>()?.sendDeletedFiles(
 		(change.pathChanges ?? []).map(({ filePath }) => filePath),
 	);
 }

@@ -9,10 +9,12 @@
  * because no server is asked about a path with no extension.
  */
 import * as nodeFs from "node:fs";
+import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
-import type { BlockerLedger } from "./blocker-ledger.js";
+import type { BlockerLedger, InlineBlockerRecord } from "./blocker-ledger.js";
 import { extractDeletedPathsFromCommand } from "./bash-file-access.js";
 import { judgeConfirmedDelete } from "./confirmed-delete.js";
+import { hashContentBytes } from "./content-stamp.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { ensureDiskChangeSubscribers } from "./disk-change-subscribers.js";
 import {
@@ -23,8 +25,14 @@ import {
 import { isReadableSourceFile } from "./file-kinds.js";
 import { type GonePath, markImportersOfGone } from "./gone-importers.js";
 import { logLatency } from "./latency-logger.js";
-import { peekLSPService } from "./lsp/capabilities.js";
-import { isWithinForm, normalizeMapKey } from "./path-utils.js";
+import type { LspCapabilities } from "./lsp/capabilities.js";
+import { peekOwnedLspService } from "./lsp/service-singleton.js";
+import {
+	isWithinForm,
+	normalizeEphemeralMapKey,
+	normalizeMapKey,
+	relativeInside,
+} from "./path-utils.js";
 
 /** What a delete needs of the session runtime. */
 export interface AgentDeleteRuntime extends DiskChangeRuntime {
@@ -42,6 +50,11 @@ export interface AgentDeletes {
 	root: string;
 	/** Absolute paths, each a file or a folder that is gone from disk. */
 	gone: readonly string[];
+	/**
+	 * Absolute paths the same change created or wrote. A blocked file whose
+	 * bytes are at one of them was renamed, not deleted.
+	 */
+	arrived?: readonly string[];
 	/** The route, for the publish's `sources`. */
 	source: string;
 	runtime?: AgentDeleteRuntime | undefined;
@@ -65,13 +78,27 @@ function knownFilesUnder(
 		key: normalizeMapKey(filePath),
 		files: new Map<string, string>(),
 	}));
-	const service = peekLSPService();
+	// A folder's files share their folder's real path. Asked per file, a folder
+	// of 5000 blocked the event loop for 400 ms (#6541).
+	const folders = new Map<string, string>();
+	const keyOf = (file: string): string => {
+		const dir = path.dirname(file);
+		let folder = folders.get(dir);
+		if (folder === undefined) {
+			folder = normalizeMapKey(dir);
+			folders.set(dir, folder);
+		}
+		return normalizeEphemeralMapKey(
+			path.posix.join(folder, path.basename(file)),
+		);
+	};
+	const service = peekOwnedLspService<LspCapabilities>();
 	for (const known of [
 		...(service?.getOpenDocumentPaths(root) ?? []),
 		...(readGuard?.getTrackedPaths?.() ?? []),
 		...(service?.getStampedPaths?.() ?? []),
 	]) {
-		const key = normalizeMapKey(known);
+		const key = keyOf(known);
 		for (const target of targets)
 			if (isWithinForm(key, target.key) && !target.files.has(key))
 				target.files.set(key, known);
@@ -85,6 +112,39 @@ function knownFilesUnder(
 }
 
 /**
+ * Where the bytes a finding is about are now: the arrived file, or the file at
+ * the same place under an arrived folder, that holds them. The recorded hash
+ * decides, so `cp` then `rm` is found as `mv` is.
+ */
+function movedToAmong(
+	arrived: readonly string[],
+	gone: readonly string[],
+): (record: InlineBlockerRecord) => string | undefined {
+	return ({ filePath, recordedHash, recordedSize }) => {
+		if (recordedHash === undefined) return undefined;
+		const key = normalizeMapKey(filePath);
+		const inside =
+			gone
+				.map((dir) => relativeInside(normalizeMapKey(dir), key))
+				.find((relative) => relative !== undefined) ?? "";
+		for (const place of arrived)
+			for (const candidate of [place, path.join(place, inside)])
+				try {
+					const stat = nodeFs.statSync(candidate);
+					if (
+						stat.isFile() &&
+						stat.size === recordedSize &&
+						hashContentBytes(nodeFs.readFileSync(candidate)) === recordedHash
+					)
+						return candidate;
+				} catch {
+					// Not this one: gone again, or not readable.
+				}
+		return undefined;
+	};
+}
+
+/**
  * Publish deletes the caller confirmed. Awaited by every route: the footer
  * draws synchronously and the next command may be a commit, so the importers
  * are marked before this returns. Never throws.
@@ -94,6 +154,11 @@ export async function publishAgentDeletes(args: AgentDeletes): Promise<void> {
 	const started = Date.now();
 	try {
 		ensureDiskChangeSubscribers();
+		// First: any read of the ledger drops the record of a missing file.
+		if (args.arrived?.length)
+			args.runtime?.blockers?.carryMovedBlockers(
+				movedToAmong(args.arrived, args.gone),
+			);
 		const paths = knownFilesUnder(args.gone, args.root, args.readGuard);
 		for (const { filePath, files } of paths) {
 			for (const file of files) args.readGuard?.forgetPath(file);
@@ -175,11 +240,16 @@ export function noteDeleteOperands(
 	if (callId === undefined) return;
 	const present = extractDeletedPathsFromCommand(command, cwd).filter(
 		(operand) => {
-			const stat = nodeFs.lstatSync(operand, { throwIfNoEntry: false });
-			return (
-				stat !== undefined &&
-				(stat.isDirectory() || isReadableSourceFile(operand))
-			);
+			try {
+				return (
+					nodeFs.lstatSync(operand).isDirectory() ||
+					isReadableSourceFile(operand)
+				);
+			} catch {
+				// Not there, or not known (`package.json/x` is ENOTDIR). A throw
+				// from here let the whole command past every guard of the hook.
+				return false;
+			}
 		},
 	);
 	if (present.length > 0) operandsBefore.set(callId, present);

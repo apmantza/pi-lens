@@ -98,8 +98,9 @@ afterEach(() => {
 /** One bash call as the host drives it: both hooks around the real command. */
 async function bash(
 	command: string,
-	opts: { isError?: boolean; flags?: string[] } = {},
+	opts: { isError?: boolean; flags?: string[]; cwd?: string } = {},
 ): Promise<void> {
+	const cwd = opts.cwd ?? root;
 	const toolCallId = `c${++calls}`;
 	const shared = {
 		getFlag: (name: string) => opts.flags?.includes(name) === true,
@@ -114,19 +115,20 @@ async function bash(
 		handleToolCall({
 			...shared,
 			event: { toolName: "bash", toolCallId, input: { command } },
-			ctx: { cwd: root },
+			ctx: { cwd },
 			lensEnabled: true,
 			ensureLSPConfigInitialized: async () => {},
 			updateLspStatus: () => {},
 		} as unknown as Parameters<typeof handleToolCall>[0]),
 	);
 	try {
-		execFileSync("sh", ["-c", command], { cwd: root, stdio: "ignore" });
+		execFileSync("sh", ["-c", command], { cwd, stdio: "ignore" });
 	} catch {
 		expect(opts.isError).toBe(true);
 	}
 	await handleToolResult({
 		...shared,
+		cwd,
 		event: {
 			toolName: "bash",
 			toolCallId,
@@ -232,7 +234,7 @@ function clean(name: string, text: string): string {
 function blocked(
 	name: string,
 	text: string,
-	source: "lsp" | "ast-grep" = "lsp",
+	source: "lsp" | "ast-grep" | "tree-sitter" = "lsp",
 ): string {
 	const file = write(name, text);
 	const found = {
@@ -356,12 +358,10 @@ describe("where a deleted folder's files are known from", () => {
 });
 
 describe("what publishes nothing", () => {
-	it("a command that fails, deletes nothing, or names a path that never was", async () => {
-		write("src/gone.ts");
+	it("a command that deletes nothing, or names a path that never was", async () => {
 		write("kept.ts");
-		held = [at("src/gone.ts")];
 		gitInit();
-		await bash("rm nope/gone.ts; rm src/gone.ts; false", { isError: true });
+		await bash("rm nope/gone.ts", { isError: true });
 		await bash("rm -f ghost.ts");
 		await bash("git rm -q --cached kept.ts");
 		expect(publishes).toEqual([]);
@@ -374,6 +374,24 @@ describe("what publishes nothing", () => {
 		await bash("rm src/gone.ts", { flags: ["no-lsp"] });
 		expect(notified).not.toHaveBeenCalled();
 		expect(publishes).toHaveLength(1);
+		expect(reads(importer)).toBe("not checked");
+	});
+});
+
+describe("a delete the hooks could miss", () => {
+	it("a command that failed after its rm", async () => {
+		const gone = write("src/gone.ts");
+		const importer = clean("app.ts", 'import "./src/gone";\n');
+		await bash("rm src/gone.ts; false", { isError: true });
+		expect(publishes.map(({ paths }) => paths)).toEqual([[gone]]);
+		expect(reads(importer)).toBe("not checked");
+	});
+
+	it("a command run from a folder below the project root", async () => {
+		const gone = write("pkg/gone.ts");
+		const importer = clean("pkg/app.ts", 'import "./gone";\n');
+		await bash("rm gone.ts", { cwd: at("pkg") });
+		expect(publishes.map(({ paths }) => paths)).toEqual([[gone]]);
 		expect(reads(importer)).toBe("not checked");
 	});
 });
@@ -537,11 +555,14 @@ describe("what a delete leaves in the records", () => {
 	it("importers past the time budget are not checked, and it is recorded", async () => {
 		write("gone.ts");
 		const unread = clean("app.ts", 'import "node:fs";\n');
+		// A TypeScript file is no dependency of it, judged or not.
+		const foreign = clean("Main.swift", "main()\n");
 		let now = 0;
 		vi.spyOn(performance, "now").mockImplementation(() => (now += 1_000));
 		await bash("rm gone.ts");
 		vi.mocked(performance.now).mockRestore();
 		expect(reads(unread)).toBe("not checked");
+		expect(reads(foreign)).toBe("checked");
 		expect(recorded("gone-importers-incomplete")).toHaveLength(1);
 	});
 
@@ -588,49 +609,225 @@ describe("the commit gate after a delete", () => {
 		);
 	});
 
+	/** The turn end's stored record: a blocker in each of `files`. */
+	const blockOn = (...files: string[]): void => {
+		const text = files.map((file) => `${file}: bad call`).join("\n");
+		writeGitGuardRecord(new CacheManager(false), runtime, root, {
+			content: text,
+			blockerContent: text,
+			blockingFiles: files,
+			hasBlockers: true,
+			affectedFiles: files,
+			sessionId: runtime.telemetrySessionId,
+			projectSeqStart: runtime.projectSeq,
+			projectSeqEnd: runtime.projectSeq,
+			fileSeqByPath: {},
+			fileContentHashes: {},
+			consumed: false,
+		});
+	};
+
+	const DELETES: Array<[string, () => Promise<unknown>]> = [
+		["rm", () => bash("rm src/bad.ts")],
+		["rm -r", () => bash("rm -r src")],
+		["git rm", () => bash("git rm -q src/bad.ts")],
+		["find -delete", () => bash("find src -name bad.ts -delete")],
+		["a workspace edit", () => edit("src/bad.ts")],
+		["a move out of the project", () => bash(`mv src/bad.ts '${away()}'`)],
+	];
+	const away = () =>
+		fs.mkdtempSync(path.join(path.dirname(root), "pi-lens-6541-away-"));
+	const RENAMES: Array<[string, string, () => Promise<unknown>]> = [
+		["mv", "new.ts", () => bash("mv src/bad.ts new.ts")],
+		["git mv", "new.ts", () => bash("git mv src/bad.ts new.ts")],
+		["rename_file", "new.ts", () => renameFile("src/bad.ts", "new.ts")],
+		["mv of its folder", "lib/bad.ts", () => bash("mv src lib")],
+		["git mv of its folder", "lib/bad.ts", () => bash("git mv src lib")],
+		[
+			"cp, then rm",
+			"keep.ts",
+			() => bash("cp src/bad.ts keep.ts && rm src/bad.ts"),
+		],
+	];
+
 	// Recurrence: the delete moves the project sequence, so the turn end's own
 	// record read as another state's, and the refusal said to write the deleted
 	// file again.
-	for (const [name, run] of FILE_ROUTES)
-		it(`${name}: the turn end's record of the deleted file holds no commit, and one of another file still does`, async () => {
-			const cache = new CacheManager(false);
-			const blockOn = (file: string): void => {
-				const text = `${file}: bad call`;
-				writeGitGuardRecord(cache, runtime, root, {
-					content: text,
-					blockerContent: text,
-					blockingFiles: [file],
-					hasBlockers: true,
-					affectedFiles: [file],
-					sessionId: runtime.telemetrySessionId,
-					projectSeqStart: runtime.projectSeq,
-					projectSeqEnd: runtime.projectSeq,
-					fileSeqByPath: {},
-					fileContentHashes: {},
-					consumed: false,
-				});
-			};
-			const gone = write("src/gone.ts");
-			const other = write("other.ts");
+	for (const [name, run] of DELETES)
+		it(`${name} of the blocked file: neither its finding nor the stored record holds a commit`, async () => {
+			const bad = blocked("src/bad.ts", "bad();\n");
+			blockOn(bad);
 			gitInit();
-			blockOn(gone);
 			expect(commit().block).toBe(true);
 			await run();
 			expect(commit()).toEqual({ block: false });
+		});
 
-			write("src/gone.ts");
-			blockOn(other);
-			await bash("rm src/gone.ts");
+	// Recurrence: the old path was gone, so the rename read as a delete and the
+	// same bytes were committed unchecked at the new one.
+	for (const [name, to, run] of RENAMES) {
+		it(`${name}: the finding holds at the new path while no check answered`, async () => {
+			blocked("src/bad.ts", "bad();\n");
+			gitInit();
+			await run();
+			expect(commit().block).toBe(true);
+			expect(commit().block).toBe(true);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toMatchObject([
+				{ filePath: at(to), diagnostics: [{ filePath: at(to) }] },
+			]);
+		});
+
+		it(`${name}: the stored record alone still holds a commit`, async () => {
+			blockOn(write("src/bad.ts", "bad();\n"));
+			gitInit();
+			await run();
 			expect(commit()).toMatchObject({
 				block: true,
 				reason: expect.stringContaining("Write the affected files again"),
 			});
 		});
+	}
 
-	it("lets a commit through when the blocked file itself was deleted", async () => {
-		blocked("app.ts", "bad();\n");
+	it("a renamed file is released once the runner that raised its finding answers clean", async () => {
+		blocked("bad.ts", "bad();\n", "tree-sitter");
+		await bash("mv bad.ts new.ts");
+		expect(commit()).toEqual({ block: false });
+	});
+
+	it("an edit of a renamed file settles it as any edit does", async () => {
+		blocked("bad.ts", "bad();\n");
+		await bash("mv bad.ts new.ts");
 		expect(commit().block).toBe(true);
-		await bash("rm app.ts");
+		await bash("echo 'export const ok = 1;' > new.ts");
+		expect(commit()).toEqual({ block: false });
+	});
+
+	it("a blocked file that is deleted, then written again, is held for what it holds now", async () => {
+		const bad = blocked("bad.ts", "bad();\n");
+		blockOn(bad);
+		await bash("rm bad.ts");
 		expect(commit().block).toBe(false);
+		await bash("echo 'export const ok = 1;' > bad.ts");
+		expect(commit().block).toBe(true);
+	});
+
+	it("a step of another process beside the delete: the stored record holds", async () => {
+		blockOn(write("bad.ts", "bad();\n"));
+		await bash("rm bad.ts");
+		runtime.mergeProjectSequence(runtime.projectSeq + 1, new Map());
+		expect(commit().block).toBe(true);
+	});
+
+	it("a stored record of another file still holds after a delete", async () => {
+		write("gone.ts");
+		blockOn(write("other.ts"));
+		await bash("rm gone.ts");
+		expect(commit()).toMatchObject({
+			block: true,
+			reason: expect.stringContaining("Write the affected files again"),
+		});
+	});
+
+	/** `app.ts` has a type error; each case deletes something else. */
+	const TYPE_ERROR = "export const n: number = 's';\n";
+	const ALIAS =
+		'{"compilerOptions":{"baseUrl":".","paths":{"@api":["lib/impl.ts"]}}}\n';
+
+	it("an alias that resolved to the deleted file is an import of it", async () => {
+		write("tsconfig.json", ALIAS);
+		write("lib/impl.ts");
+		blocked("app.ts", `import "@api";\n${TYPE_ERROR}`);
+		const importer = clean("clean.ts", 'import "@api";\n');
+		await bash("rm lib/impl.ts");
+		expect(reads(importer)).toBe("not checked");
+		expect(commit().reason).toContain("app.ts imports lib/impl.ts,");
+		expect(commit().block).toBe(false);
+	});
+
+	it("names the import that is gone, not the first path of the command", async () => {
+		write("d/aaa.ts");
+		write("d/used.ts");
+		blocked("app.ts", `import "./d/used";\n${TYPE_ERROR}`);
+		await bash("rm d/aaa.ts d/used.ts");
+		expect(commit().reason).toContain("app.ts imports d/used.ts,");
+	});
+
+	// Recurrence: a shared name counted as an import, and the gate let the type
+	// error through at the second try.
+	const GUESSES: Array<[string, string, string]> = [
+		[
+			"a file with the name of a broken import",
+			"tools/utils.ts",
+			"./gen/utils",
+		],
+		[
+			"a file with the name of a package entry",
+			"tools/utils.ts",
+			"lodash/utils",
+		],
+		["a declaration script", "globals.d.ts", "node:fs"],
+	];
+	for (const [name, gone, source] of GUESSES)
+		it(`${name} deleted: the finding holds every commit`, async () => {
+			write(gone, "declare const G: number;\n");
+			const app = blocked("src/app.ts", `import "${source}";\n${TYPE_ERROR}`);
+			await bash(`rm ${gone}`);
+			for (let i = 0; i < 3; i += 1)
+				expect(commit()).toMatchObject({
+					block: true,
+					reason: expect.stringContaining("bad call"),
+				});
+			expect(reads(app)).toBe("not checked");
+		});
+
+	it("a barrel whose module was deleted: the finding of its importer holds", async () => {
+		write("lib/a.ts");
+		write("lib/index.ts", 'export * from "./a";\n');
+		blocked("app.ts", `import "./lib";\n${TYPE_ERROR}`);
+		await bash("rm lib/a.ts");
+		expect(commit().block).toBe(true);
+		expect(commit().block).toBe(true);
+	});
+
+	it("an import that is back on disk: the finding holds again", async () => {
+		write("x.ts");
+		blocked("app.ts", `import "./x";\n${TYPE_ERROR}`);
+		gitInit();
+		await bash("rm x.ts");
+		await bash("git checkout -- x.ts");
+		expect(commit()).toMatchObject({
+			block: true,
+			reason: expect.stringContaining("bad call"),
+		});
+		expect(commit().block).toBe(true);
+
+		await bash("rm x.ts");
+		expect(commit().reason).toContain("app.ts imports x.ts,");
+		await bash("git checkout -- x.ts");
+		expect(commit().block).toBe(true);
+	});
+
+	// Recurrence: the probe of one operand threw, the hook's outer catch took it,
+	// and the commit beside it was never judged.
+	it("an operand that cannot be probed does not open the gate for a chained commit", async () => {
+		write("package.json", "{}\n");
+		blocked("bad.ts", "bad();\n");
+		const verdict = await handleToolCall({
+			event: {
+				toolName: "bash",
+				toolCallId: `c${++calls}`,
+				input: { command: "rm package.json/child.ts; git commit -m x" },
+			},
+			getFlag: (name: string) => name === "lens-guard",
+			dbg: () => {},
+			runtime,
+			cacheManager: new CacheManager(false),
+			readGuard: runtime.readGuard,
+			ctx: { cwd: root },
+			lensEnabled: true,
+			ensureLSPConfigInitialized: async () => {},
+			updateLspStatus: () => {},
+		} as unknown as Parameters<typeof handleToolCall>[0]);
+		expect(verdict).toMatchObject({ block: true });
 	});
 });

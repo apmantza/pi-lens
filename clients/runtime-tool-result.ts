@@ -1630,6 +1630,7 @@ function publishInlineVerdict(args: {
 							// still holds a blocker.
 							{
 								authored,
+								answered: result.verdictRunnerIds,
 								sha256: result.inlineBlockerFileContent?.sha256,
 								size: result.inlineBlockerFileContent?.size,
 								blocking: result.currentBlockerCount ?? 0,
@@ -3684,6 +3685,44 @@ export async function handleToolResult(
 			// lapsed names no file, so it withholds nothing.
 			for (const wp of unseeded ?? []) scriptCredited.delete(wp);
 		}
+		// #1668, #6541: bash-deleted files never go through the edit tool, so the
+		// delete is published here, for every store that holds something about the
+		// path or about a file that imported it. Only a path the command named is
+		// asked about, and only one that is gone now and was on disk before the
+		// command, or was read or written this session. A command that failed
+		// after its `rm` deleted the file all the same. Before the dispatches below,
+		// so a blocker carried to its file's new path is settled by that check.
+		const deleted = takeDeletedOperands(
+			toolCallId,
+			command,
+			scanRoot,
+			{
+				isExternalOrVendorFile: (p) => isExternalOrVendorFile(p, workspaceRoot),
+				isPathIgnoredByProject: (p) =>
+					isPathIgnoredByProject(p, workspaceRoot, false),
+			},
+			getFlag("no-read-guard") ? undefined : deps.readGuard,
+		);
+		if (deleted.length > 0) {
+			const deleteSignal = deps.signal ?? undefined;
+			await bounded(
+				publishAgentDeletes({
+					root: workspaceRoot,
+					gone: deleted,
+					arrived: written,
+					source: "bash-delete",
+					runtime,
+					readGuard: deps.readGuard,
+					lsp: !getFlag("no-lsp"),
+				}),
+				{
+					ms: HOOK_WALL_BUDGET_MS.tool_result_edit,
+					signal: deleteSignal,
+					hook: "tool_result_edit",
+					label: "agent-delete-publish",
+				},
+			);
+		}
 		for (const wp of written) {
 			// #3525: a parser-recognized bash write is whole-file authorship only
 			// after the tool_call preflight proved no foreign writer intervened.
@@ -3867,42 +3906,6 @@ export async function handleToolResult(
 					}),
 				});
 			}
-		}
-
-		// #1668, #6541: bash-deleted files never go through the edit tool, so the
-		// delete is published here, for every store that holds something about the
-		// path or about a file that imported it. Only a path the command named is
-		// asked about, and only one that is gone now and was on disk before the
-		// command, or was read or written this session.
-		const deleted = takeDeletedOperands(
-			toolCallId,
-			command,
-			workspaceRoot,
-			{
-				isExternalOrVendorFile: (p) => isExternalOrVendorFile(p, workspaceRoot),
-				isPathIgnoredByProject: (p) =>
-					isPathIgnoredByProject(p, workspaceRoot, false),
-			},
-			getFlag("no-read-guard") ? undefined : deps.readGuard,
-		);
-		if (event.isError !== true && deleted.length > 0) {
-			const deleteSignal = deps.signal ?? undefined;
-			await bounded(
-				publishAgentDeletes({
-					root: workspaceRoot,
-					gone: deleted,
-					source: "bash-delete",
-					runtime,
-					readGuard: deps.readGuard,
-					lsp: !getFlag("no-lsp"),
-				}),
-				{
-					ms: HOOK_WALL_BUDGET_MS.tool_result_edit,
-					signal: deleteSignal,
-					hook: "tool_result_edit",
-					label: "agent-delete-publish",
-				},
-			);
 		}
 	}
 

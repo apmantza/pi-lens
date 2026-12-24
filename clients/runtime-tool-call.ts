@@ -742,7 +742,8 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 			noteDeleteOperands(
 				resolveToolCallCorrelationId(event),
 				commandInput.command,
-				runtime.projectRoot || process.cwd(),
+				// The folder the command runs in, as its result resolves it.
+				headRoot || process.cwd(),
 			);
 	}
 	// #4504: the record and the take resolve their root through one owner, so a

@@ -1,3 +1,3 @@
-package main
+package gate
 
 func init() { println(gateGone()) }

@@ -2017,6 +2017,9 @@ async function announceResourceOperations(
 		await publishAgentDeletes({
 			root: scope.root,
 			gone: [...gone],
+			arrived: changes.flatMap(({ filePath }) =>
+				gone.has(filePath) ? [] : [filePath],
+			),
 			source: "workspace-edit",
 			runtime: scope.context?.runtime,
 		});
