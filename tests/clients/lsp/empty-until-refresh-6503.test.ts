@@ -135,8 +135,8 @@ describe("an empty pull before the server's refresh is not a clean file (#6503)"
 				return { filePath, stat: fs.statSync(filePath) };
 			}),
 		);
-		// The announcement is queued asynchronously; let it reach the server.
-		await new Promise((resolve) => setTimeout(resolve, 500));
+		// The announcement is queued in microtasks (no server file filter).
+		await new Promise((resolve) => setImmediate(resolve));
 		client?.notify.flushWatched?.();
 	};
 
