@@ -3086,25 +3086,20 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	// Recurrence (#6534 review 1): the file broke again before the clean answer
 	// for the fixed bytes landed, and that answer opened the commit gate. The
 	// server names no version, as typescript-language-server.
-	describe.each([
-		["the commit gate", commitBlocked],
-		["turn end", turnEnd],
-		["settle", settle],
-	])("a clean answer about older bytes, read by %s", (_reader, read) => {
-		it("keeps the row of a file that broke again", async () => {
-			const AGAIN = "export const a: number = 'yy';\n";
-			await errorThenLateAnswer([], true, [
-				{ when: "'yy'", atMs: 60_000, messages: ["ERR-TWO"] },
-			]);
-			await edit(AGAIN);
-			await published();
+	it("a clean answer about older bytes keeps the row of a file that broke again, for every reader", async () => {
+		await errorThenLateAnswer([], true, [
+			{ when: "'yy'", atMs: 60_000, messages: ["ERR-TWO"] },
+		]);
+		await edit("export const a: number = 'yy';\n");
+		await published();
+		for (const read of [commitBlocked, turnEnd, settle]) {
 			await read();
-			expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
-			expect(await commitBlocked()).toBe(true);
+			expect(rows(), read.name).toEqual(["lsp/typescript: ERR-ONE"]);
+			expect(await commitBlocked(), read.name).toBe(true);
 			// The pair stays, so the answer about these bytes can still settle it.
 			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
-		}, 40_000);
-	});
+		}
+	}, 40_000);
 
 	it("a server with no version: one late clean answer drops the row", async () => {
 		await errorThenLateAnswer([], true);

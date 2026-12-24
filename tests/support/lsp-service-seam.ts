@@ -117,7 +117,8 @@ function withAnswersAboutDisk(
 			...rest: unknown[]
 		) => {
 			const cached: unknown = await read(filePath, ...rest);
-			if (!(cached instanceof Map) || !fs.existsSync(filePath)) return cached;
+			const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+			if (!(cached instanceof Map) || !stat?.isFile()) return cached;
 			const about = {
 				hash: hashContentBytes(fs.readFileSync(filePath)),
 				named: true,

@@ -2832,7 +2832,7 @@ function recordSentContent(
 	const previous = state.documentContentHashes.get(normalizedPath);
 	const hash = contentHash ?? hashDiagnosticContent(content);
 	// #6041: the send left, so its answer may land, recorded or not below.
-	noteAnswerableSend(state, normalizedPath);
+	noteAnswerableSend(state, normalizedPath, previous?.hash === hash);
 	if (previous && previous.version > version) {
 		incrementDegradationCount({
 			kind: "lsp-document-send-order",

@@ -469,9 +469,9 @@ export function holdsRecordedRow(
 	return runtime.blockers
 		.getInlineBlockersSnapshot({ sessionId: pair.sessionId ?? sessionId })
 		.some(
-			(record) =>
-				pathsEqual(record.filePath, pair.filePath) &&
-				record.diagnostics?.some((row) => ownsRow(pair.serverId, row)),
+			(entry) =>
+				pathsEqual(entry.filePath, pair.filePath) &&
+				entry.diagnostics?.some((row) => ownsRow(pair.serverId, row)),
 		);
 }
 

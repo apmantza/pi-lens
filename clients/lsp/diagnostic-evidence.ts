@@ -569,12 +569,12 @@ export interface PathSendLedger {
 	/** #6495: owed sends were written off as lost since the last send made with
 	 *  nothing owed, so a later receipt may be an older send's answer. */
 	presumedLost?: boolean;
-	/** #6417: whether an answer to the latest send, or to an earlier one, may
-	 *  still arrive. Kept apart from `answered`, which counts: a server that
+	/** #6417: how many sends of the current bytes may still be answered, and
+	 *  whether one of other bytes may. Kept apart from `answered`, which counts: a server that
 	 *  publishes once for two sends, twice for one, or not at all for a clean
 	 *  one (typescript-language-server does all three) moves a count either
 	 *  way, so a count cannot say which bytes an answer is about. */
-	latestOwed?: boolean;
+	latestOwed?: number;
 	earlierOwed?: boolean;
 	/** When the latest send went out (declared skip quiet gap). */
 	lastSentAt: number;
@@ -615,7 +615,7 @@ export interface PublicationReceipt {
 
 /** #6417: the server owes this path no answer older than now. */
 function settleOwedAnswers(ledger: PathSendLedger): void {
-	ledger.latestOwed = false;
+	ledger.latestOwed = 0;
 	ledger.earlierOwed = false;
 }
 
@@ -672,7 +672,8 @@ export function recordPublicationReceipt(
 			settleOwedAnswers(ledger);
 		return { versionless, unattributed: false };
 	}
-	if (!ledger.earlierOwed) ledger.latestOwed = false;
+	if (!ledger.earlierOwed)
+		ledger.latestOwed = Math.max(0, (ledger.latestOwed ?? 0) - 1);
 	// A state seeded without any recorded send transition (tests) pairs to
 	// the latest derived send; a live receipt at sent 0 created its ledger above.
 	if (!hadLedger) return { versionless, pairedSend: cap, unattributed: false };
@@ -698,8 +699,7 @@ export function rebaselineForRulesRefresh(state: LSPClientState): void {
 	for (const [normalizedPath, ledger] of ledgers) {
 		if (!ledger.credited) continue;
 		ledger.answered -= 1;
-		ledger.earlierOwed = ledger.earlierOwed || ledger.latestOwed;
-		ledger.latestOwed = true;
+		ledger.latestOwed = (ledger.latestOwed ?? 0) + 1;
 		rebaselined += 1;
 		void normalizedPath;
 	}
@@ -804,6 +804,7 @@ function owedSendsForPath(
 export function noteAnswerableSend(
 	state: LSPClientState,
 	normalizedPath: string,
+	sameBytes = false,
 ): void {
 	const ledger = ledgerFor(state, normalizedPath);
 	const now = Date.now();
@@ -812,10 +813,12 @@ export function noteAnswerableSend(
 	const rules = answerRulesOf(state);
 	ledger.readThrough = false;
 	// #6417: past the late-answer bound an older answer is presumed lost.
+	const mayAnswer = now - ledger.lastSentAt <= readLateAuxRearmTtlMs();
+	const latestOwed = mayAnswer ? (ledger.latestOwed ?? 0) : 0;
 	ledger.earlierOwed =
-		(ledger.earlierOwed === true || ledger.latestOwed === true) &&
-		now - ledger.lastSentAt <= readLateAuxRearmTtlMs();
-	ledger.latestOwed = true;
+		mayAnswer &&
+		(ledger.earlierOwed === true || (!sameBytes && latestOwed > 0));
+	ledger.latestOwed = sameBytes ? latestOwed + 1 : 1;
 	if (priorOwed === 0) {
 		ledger.lapsed = false;
 		ledger.ambiguous = false;
