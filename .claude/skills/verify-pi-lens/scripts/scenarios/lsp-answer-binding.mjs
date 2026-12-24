@@ -4,8 +4,7 @@
 // write's send.
 //   slow-answer      tinymist (version-less): a clean write whose compile
 //                    outlasts its wait, then a slow dirty write; the late
-//                    clean answer may pair with the dirty send and confirm it
-//                    clean (the BacklogBurst residual).
+//                    clean answer must not confirm the dirty write (#6549).
 //   burst-finding    tinymist (version-less): a dirty write and a clean write
 //                    checked at once; the dirty finding arriving after the
 //                    clean send may pair with it and settle the clean check as
@@ -18,8 +17,7 @@
 //   silence-refused  marksman (silentOnClean, version-less): a clean write
 //                    answered only after the next, dirty, write was sent, and
 //                    the dirty write's own answer past its wait; the late
-//                    clean answer may pair with the dirty send and confirm it
-//                    clean.
+//                    clean answer must not confirm the dirty write (#6549).
 // The servers come from PATH: set VERIFY_SERVER_PATH to the directories that
 // hold them (with PI_LENS_DISABLE_TOOL_INSTALL=1 so nothing is downloaded).
 import fs from "node:fs";
@@ -160,21 +158,14 @@ export async function setup(ctx, variant) {
 }
 
 // A versioned server's publication names the bytes it covers, so a dirty
-// check must never read confirmed clean. A version-less server's late clean
-// answer pairs to the send ordinal current at arrival (the BacklogBurst
-// residual), so B may read confirmed clean only when A read skipped (its
-// clean answer was still owed at B's send); when A already read confirmed
-// clean before B was sent, B's confirmed clean is a stale pre-send clean and
-// fails. B's reported finding must be B's own.
-function expectSlowAnswer(ctx, spec, a, b, versioned) {
+// check must never read confirmed clean. A version-less server's clean answer
+// counts only for the write it belongs to (#6549), so the same holds there.
+// B's reported finding must be B's own.
+function expectSlowAnswer(ctx, spec, a, b) {
 	const reported = spec.ownFinding.test(b.out.text);
-	const staleClean =
-		b.status === "succeeded" && (versioned || a.status !== "skipped");
 	ctx.expect(
-		versioned
-			? "B (dirty) does not read confirmed clean against a versioned server"
-			: "B (dirty) does not read confirmed clean unless A read skipped",
-		!staleClean,
+		"B (dirty) does not read confirmed clean",
+		b.status !== "succeeded",
 		`A status ${a.status}, B finding ${reported}, lsp status ${b.status}, ${b.out.ms} ms`,
 	);
 	ctx.expect(
@@ -204,10 +195,8 @@ function expectBurstFinding(ctx, spec, a, b, versioned) {
 	);
 }
 
-// The dirty B may read confirmed clean only when A read skipped (the late
-// clean answer was still owed at B's send and pairs with it); when A already
-// read confirmed clean before B's send, B's confirmed clean is a stale
-// pre-send clean. When A read confirmed clean, a preserved older answer leaves
+// The dirty B never reads confirmed clean, whether A's clean answer came before
+// B's send or after it (#6549). When A read confirmed clean, a preserved older answer leaves
 // B timed out or reporting its own dirty finding. A timed-out B after A's
 // confirmed clean is the unconfirmed stored answer case: it must leave the
 // `lsp-empty-publish-unattributed` evidence record, so a silence fallback
@@ -215,8 +204,8 @@ function expectBurstFinding(ctx, spec, a, b, versioned) {
 async function expectSilenceRefused(ctx, spec, a, b) {
 	const reported = spec.ownFinding.test(b.out.text);
 	ctx.expect(
-		"B (dirty) does not read confirmed clean when A read clean before its send",
-		!(b.status === "succeeded" && a.status !== "skipped"),
+		"B (dirty) does not read confirmed clean",
+		b.status !== "succeeded",
 		`A status ${a.status}, B finding ${reported}, lsp status ${b.status}, ${b.out.ms} ms`,
 	);
 	ctx.expect(
@@ -300,7 +289,7 @@ export async function run(ctx, variant) {
 		ctx.write(spec.file, spec.dirty(2, HEAVY));
 		const b = await check(ctx, spec, "B: heavy dirty");
 		ctx.answerBindingB = b;
-		expectSlowAnswer(ctx, spec, a, b, versioned);
+		expectSlowAnswer(ctx, spec, a, b);
 		return;
 	}
 	if (variant === "burst-finding" || variant === "burst-finding-versioned") {

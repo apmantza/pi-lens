@@ -10,13 +10,12 @@ Scenario: `scripts/scenarios/lsp-answer-binding.mjs`.
 - A receipt answers no send made after it arrived (tinymist publishes a
   didOpen up to three times, the last about 380 ms later).
 - An in-order send is never credited as lost at the wait budget. A
-  version-less receipt pairs to the send ordinal current when it arrives; an
-  older owed send stays unanswered without making the receipt unattributed.
-  A late answer arriving after a later send therefore pairs to that later send
-  and can settle it: the `BacklogBurst` residual, an earlier edit's answer
-  arriving after the touch send settling the touch.
-- Only a receipt stored before a later send (a preserved older pairing) or a
-  declared out-of-order or republish mark reads unattributed.
+  version-less receipt pairs to the send ordinal current when it arrives. A
+  late finding can therefore settle a later send: the `BacklogBurst` residual.
+- An empty answer that arrives while an older send may still be owed one reads
+  unattributed (#6549), until each send has its answer or the server was quiet
+  long enough (`owedAnswerQuietMs`). So does a receipt stored before a later
+  send, or one under a declared out-of-order or republish mark.
 - A finding whose send binding is unattributed is listed but settles no wait,
   and a refused empty answer does not clear the silence check.
 
@@ -27,9 +26,8 @@ or markdown document), then writes it again. On the current-answer paths no
 check reads "confirmed clean" for dirty bytes, and an unattributed earlier
 write's finding never settles a later check's wait; it may stay listed while
 that check reads "check timed out", the safe verdict (I1). A version-less
-answer arriving after the later send pairs to that send (the `BacklogBurst`
-residual), so an earlier edit's late answer can settle the later check; only a
-preserved older receipt or a declared mark reads unattributed.
+finding arriving after the later send pairs to that send, so an earlier edit's
+late finding can settle the later check. Its late clean answer cannot (#6549).
 
 ## Driving it with the MCP layer
 
@@ -42,8 +40,8 @@ no typst runner, and `pilens_analyze` skips LSP on a document this large.
 `node $S/verify.mjs drive lsp-answer-binding <variant>`, with `$S` the scripts
 directory from SKILL.md's Launch.
 
-- **Goal, `slow-answer`:** tinymist refuses a dirty B confirmed clean when A
-  already read clean. A reported B must name `undefinedfn2`, never warm's
+- **Goal, `slow-answer`:** tinymist refuses a dirty B confirmed clean,
+  whether or not A had read clean (#6549). A reported B must name `undefinedfn2`, never warm's
   `undefinedfn0`. Arrival pairing evidence is unavailable, so the variant
   reports INCONCLUSIVE even when these refusal checks pass.
 - **Goal, `slow-answer-versioned`:** jedi refuses a dirty B confirmed clean.

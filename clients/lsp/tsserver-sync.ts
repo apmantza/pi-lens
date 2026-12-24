@@ -85,6 +85,21 @@ export interface TsserverSyncCapableService {
 		| Readonly<Record<string, unknown>>
 		| undefined
 		| Promise<Readonly<Record<string, unknown>> | undefined>;
+	/**
+	 * #6549: the send whose text the server holds for `file` (`heldSendOn`).
+	 * A sync reply names no text, so an ask without this answers nothing.
+	 */
+	getHeldSend?: (
+		file: string,
+	) => TsserverHeldSend | undefined | Promise<TsserverHeldSend | undefined>;
+}
+
+/** #6549: one send of a document: its text's hash, and its place among the
+ *  file's sends. The same text may be sent again, so the hash alone does not
+ *  say that nothing was sent in between. */
+export interface TsserverHeldSend {
+	readonly hash: string;
+	readonly ordinal: number;
 }
 
 /**
@@ -465,9 +480,14 @@ function tsserverIgnoredDiagnosticCodes(
  * server and its settings. Any one of the three requests failing is
  * `undefined`: a partial answer does not certify the file.
  *
+ * #6549: the reply names no text, so it counts only when the server held the
+ * same send before and after the three requests, and, when the caller names the
+ * bytes it asks about (`aboutHash`), when that send carried them.
+ *
  * Returns `undefined` (never throws, never hangs beyond the existing
  * `executeCommand` anti-deadlock backstop) when: the command isn't advertised
- * by this server (older/different server/config), `executeCommand` throws
+ * by this server (older/different server/config), the held text is unknown or
+ * changed around the ask, `executeCommand` throws
  * (live-verified case: tsserver rejects with a `ResponseError` — "No
  * Project." — for a file outside any tsconfig project) or times out, or the
  * response shape isn't the expected `{success:true, body:[...]}` envelope.
@@ -495,10 +515,14 @@ export async function attemptTsserverSyncDiagnostics(
 	file: string,
 	svc: TsserverSyncCapableService &
 		Required<Pick<TsserverSyncCapableService, "getAdvertisedCommands">>,
+	aboutHash?: string,
 ): Promise<LSPDiagnostic[] | undefined> {
 	try {
 		const advertised = await svc.getAdvertisedCommands(file);
 		if (!advertised.includes(TSSERVER_REQUEST_COMMAND)) return undefined;
+		const asked = await svc.getHeldSend?.(file);
+		if (!asked || (aboutHash !== undefined && asked.hash !== aboutHash))
+			return undefined;
 
 		const [semantic, syntactic, suggestion] = await Promise.all([
 			runTsserverSyncCommand(svc, file, "semanticDiagnosticsSync"),
@@ -512,6 +536,8 @@ export async function attemptTsserverSyncDiagnostics(
 		) {
 			return undefined;
 		}
+		const held = await svc.getHeldSend?.(file);
+		if (held?.ordinal !== asked.ordinal) return undefined;
 
 		const ignored = tsserverIgnoredDiagnosticCodes(
 			await svc.getSentSettings?.(file),
