@@ -264,11 +264,11 @@ describe.skipIf(process.platform === "win32")(
 			"gate: reds a server that dies mid-run",
 			async () => {
 				const run = await harness("--lsp-gate", ["lua"], {
-					lua: { ...honest("lua"), diesOnPull: 4 },
+					lua: { ...honest("lua"), diesOnPull: 2 },
 				});
 				expect(run.cell("lua")).toMatch(/^✓ /);
-				expect(run.cell("lua", " fixToClean")).toMatch(/^✓ /);
-				expect(run.cell("lua", " confirmedClean")).toMatch(/^✗ /);
+				for (const phase of ["fixToClean", "secondProject", "confirmedClean"])
+					expect(run.cell("lua", ` ${phase}`)).toMatch(/^✗ /);
 				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
@@ -527,6 +527,22 @@ describe.skipIf(process.platform === "win32")(
 				const row = run.cell("typescript", " [warm-clean]");
 				expect(row).toMatch(/^✓ .*helper-unconfirmed=typos/);
 				expect(row).toMatch(/warm-up-readiness=\d+ms\([^)]*not-ready=typos/);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		it(
+			"budgets: reds a server reporting a different finding from the seeded one",
+			async () => {
+				const run = await harness("--lsp-budgets", ["cue"], {
+					cue: {
+						whenText: SERVERS.cue.marker,
+						items: [{ severity: 1, message: "unrelated finding" }],
+					},
+				});
+				for (const c of ["edit", "sweep", "turn-end"])
+					expect(run.cell("cue", ` [${c}]`)).toMatch(/^✗ .*\(lost-path\)/);
+				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
 		);
