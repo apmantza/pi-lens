@@ -30,7 +30,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
-import { skipPullHold } from "../support/skip-pull-hold.js";
+import { skipAnswerHolds } from "../support/skip-answer-holds.js";
 
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
@@ -78,7 +78,7 @@ async function openWorkspace(): Promise<string> {
 		}),
 	);
 	const config = await import("../../clients/lsp/config.js");
-	skipPullHold("fake-ts");
+	skipAnswerHolds("fake-ts");
 	await config.initLSPConfig(dir);
 	return dir;
 }

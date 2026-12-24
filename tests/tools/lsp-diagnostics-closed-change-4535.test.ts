@@ -38,7 +38,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
-import { skipPullHold } from "../support/skip-pull-hold.js";
+import { skipAnswerHolds } from "../support/skip-answer-holds.js";
 
 const PREFIX = "pi-lens-4535-closed-change-";
 const fakeServer = fileURLToPath(
@@ -189,7 +189,7 @@ beforeAll(async () => {
 		}),
 	);
 	const config = await import("../../clients/lsp/config.js");
-	skipPullHold("watching");
+	skipAnswerHolds("watching");
 	await config.initLSPConfig(workspace);
 	const lsp = await import("../../clients/lsp/index.js");
 	service = lsp.getLSPService();

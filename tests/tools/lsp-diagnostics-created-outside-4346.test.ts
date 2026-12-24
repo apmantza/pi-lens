@@ -15,7 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -24,6 +24,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { skipAnswerHolds } from "../support/skip-answer-holds.js";
 
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
@@ -178,6 +179,8 @@ beforeAll(async () => {
 	);
 	// Older than the client, which starts at the first diagnostics call.
 	const config = await import("../../clients/lsp/config.js");
+	skipAnswerHolds("stale-ts");
+	skipAnswerHolds("stale-go");
 	await config.initLSPConfig(workspace);
 	const lsp = await import("../../clients/lsp/index.js");
 	service = lsp.getLSPService();
@@ -354,17 +357,21 @@ describe("cache entries past a creation: the dependency scope (#4346)", () => {
 	/** Diagnose `file` until its answer is served from the cache. */
 	async function cached(file: string): Promise<number | undefined> {
 		await diagnose({ paths: [file] });
-		// The first call's Created (the file itself, its Go package peers) may
-		// be flushed after its scan began, which refuses that entry once; the
-		// second call records one past every creation.
-		await diagnose({ paths: [file] });
-		const touches = touchesOf(file);
-		const scannedAt = await scannedAtOf(file);
-		await diagnose({ paths: [file] });
-		// Precondition: the second call replayed the entry.
-		expect(touchesOf(file)).toBe(touches);
-		expect(scannedAt).toBeGreaterThan(0);
-		expect(await scannedAtOf(file)).toBe(scannedAt);
+		// The file's own events, and its Go package peers', are flushed after the
+		// call's scan began, which refuses that entry; a call after the last
+		// flush records one past them all, and the next call replays it.
+		const told = `watched ${pathToFileURL(file).href} `;
+		let scannedAt: number | undefined;
+		await vi.waitFor(async () => {
+			expect(watchedLines().some((line) => line.startsWith(told))).toBe(true);
+			const touches = touchesOf(file);
+			scannedAt = await scannedAtOf(file);
+			await diagnose({ paths: [file] });
+			// Precondition: the call replayed the entry.
+			expect(touchesOf(file)).toBe(touches);
+			expect(scannedAt).toBeGreaterThan(0);
+			expect(await scannedAtOf(file)).toBe(scannedAt);
+		}, 5_000);
 		return scannedAt;
 	}
 
