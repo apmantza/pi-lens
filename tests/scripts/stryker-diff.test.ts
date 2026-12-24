@@ -1686,13 +1686,15 @@ describe.concurrent(
 				mkdirSync(join(fixture.root, ".fake-stryker"), { recursive: true });
 				writeFileSync(
 					join(fixture.root, ".fake-stryker", "control.json"),
-					JSON.stringify({ dryRunHangMs: 20_000 }),
+					JSON.stringify({ dryRunHangMs: 60_000 }),
 				);
-				// A 0-minute budget is spent before the first Stryker child.
+				// A 0-minute budget is spent before the first Stryker child. The 40 s
+				// covers the driver's own start beside the sibling cases (10 s did not)
+				// and stays below the hang, so an unbounded child still fails the case.
 				const result = await runDriverResult(
 					fixture.root,
 					["--base", "main", "--budget-minutes", "0"],
-					10_000,
+					40_000,
 				);
 				expect(result.signal).toBeNull();
 				expect(result.status).toBe(1);
