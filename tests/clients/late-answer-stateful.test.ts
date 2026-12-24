@@ -1,3 +1,4 @@
+// flake-shape: raw-timer-wait — an edit must leave the file time a real write leaves, past the last touch; the kernel sets it, so no fake clock can.
 /**
  * #6094 slice 3: random sequences of edits, server answers, turn ends,
  * settles and commits over the real late-answer code. Only the language
