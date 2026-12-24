@@ -16,13 +16,13 @@
         {
           "name": "Unit tests (shard 1/2)",
           "started_at": "2026-10-18T10:00:00Z",
-          "completed_at": "2026-10-18T10:15:00Z",
+          "completed_at": "2026-10-18T10:06:30Z",
           "conclusion": "success"
         },
         {
           "name": "Unit tests (shard 2/2)",
           "started_at": "2026-10-18T10:00:00Z",
-          "completed_at": "2026-10-18T10:16:40Z",
+          "completed_at": "2026-10-18T10:07:13Z",
           "conclusion": "success"
         },
         {
@@ -34,7 +34,7 @@
         {
           "name": "Unit tests Windows",
           "started_at": "2026-10-18T10:00:00Z",
-          "completed_at": "2026-10-18T10:25:00Z",
+          "completed_at": "2026-10-18T10:13:00Z",
           "conclusion": "success"
         },
         {
@@ -90,13 +90,13 @@
         {
           "name": "Unit tests (shard 1/2)",
           "started_at": "2026-10-19T10:00:00Z",
-          "completed_at": "2026-10-19T10:16:40Z",
+          "completed_at": "2026-10-19T10:07:13Z",
           "conclusion": "success"
         },
         {
           "name": "Unit tests (shard 2/2)",
           "started_at": "2026-10-19T10:00:00Z",
-          "completed_at": "2026-10-19T10:17:30Z",
+          "completed_at": "2026-10-19T10:07:35Z",
           "conclusion": "success"
         },
         {
@@ -108,7 +108,7 @@
         {
           "name": "Unit tests Windows",
           "started_at": "2026-10-19T10:00:00Z",
-          "completed_at": "2026-10-19T10:25:00Z",
+          "completed_at": "2026-10-19T10:13:00Z",
           "conclusion": "success"
         },
         {
@@ -164,13 +164,13 @@
         {
           "name": "Unit tests (shard 1/2)",
           "started_at": "2026-10-20T10:00:00Z",
-          "completed_at": "2026-10-20T10:18:00Z",
+          "completed_at": "2026-10-20T10:07:48Z",
           "conclusion": "success"
         },
         {
           "name": "Unit tests (shard 2/2)",
           "started_at": "2026-10-20T10:00:00Z",
-          "completed_at": "2026-10-20T10:18:00Z",
+          "completed_at": "2026-10-20T10:07:48Z",
           "conclusion": "success"
         },
         {
@@ -182,7 +182,7 @@
         {
           "name": "Unit tests Windows",
           "started_at": "2026-10-20T10:00:00Z",
-          "completed_at": "2026-10-20T10:25:00Z",
+          "completed_at": "2026-10-20T10:13:00Z",
           "conclusion": "success"
         },
         {
@@ -238,13 +238,13 @@
         {
           "name": "Unit tests (shard 1/2)",
           "started_at": "2026-10-21T10:00:00Z",
-          "completed_at": "2026-10-21T10:18:00Z",
+          "completed_at": "2026-10-21T10:07:48Z",
           "conclusion": "success"
         },
         {
           "name": "Unit tests (shard 2/2)",
           "started_at": "2026-10-21T10:00:00Z",
-          "completed_at": "2026-10-21T10:18:00Z",
+          "completed_at": "2026-10-21T10:07:48Z",
           "conclusion": "success"
         },
         {
@@ -256,7 +256,7 @@
         {
           "name": "Unit tests Windows",
           "started_at": "2026-10-21T10:00:00Z",
-          "completed_at": "2026-10-21T10:25:00Z",
+          "completed_at": "2026-10-21T10:13:00Z",
           "conclusion": "success"
         },
         {
@@ -312,13 +312,13 @@
         {
           "name": "Unit tests (shard 1/2)",
           "started_at": "2026-10-22T10:00:00Z",
-          "completed_at": "2026-10-22T10:18:00Z",
+          "completed_at": "2026-10-22T10:07:48Z",
           "conclusion": "success"
         },
         {
           "name": "Unit tests (shard 2/2)",
           "started_at": "2026-10-22T10:00:00Z",
-          "completed_at": "2026-10-22T10:18:00Z",
+          "completed_at": "2026-10-22T10:07:48Z",
           "conclusion": "success"
         },
         {
@@ -330,7 +330,7 @@
         {
           "name": "Unit tests Windows",
           "started_at": "2026-10-22T10:00:00Z",
-          "completed_at": "2026-10-22T10:25:00Z",
+          "completed_at": "2026-10-22T10:13:00Z",
           "conclusion": "success"
         },
         {

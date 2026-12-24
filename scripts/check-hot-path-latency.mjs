@@ -3,7 +3,7 @@
  * Hot-path latency regression gate (#4363).
  *
  *   node scripts/check-hot-path-latency.mjs --base <built-tree> --head <built-tree>
- *     [--runs 15] [--budget-ms 600000] [--scratch <dir>] [--json <file>]
+ *     [--runs 15] [--budget-ms 360000] [--scratch <dir>] [--json <file>]
  *
  * Times the hot paths of `scripts/hot-path-sample.mjs` N times on each of two
  * built checkouts (`npm run build` in each) and decides with a bootstrapped
@@ -34,10 +34,10 @@ const SAMPLER = path.join(
 	path.dirname(fileURLToPath(import.meta.url)),
 	"hot-path-sample.mjs",
 );
-// A sample takes about 2.5 s. 60 s per sample and 10 min for the whole lane keep
-// a hung checkout well under the workflow's 20 min `timeout-minutes`.
+// A sample takes about 2.5 s. 60 s per sample and 6 min for the whole lane keep
+// a hung checkout well under the workflow's 13 min `timeout-minutes`.
 const SAMPLE_TIMEOUT_MS = 60_000;
-export const DEFAULT_BUDGET_MS = 600_000;
+export const DEFAULT_BUDGET_MS = 360_000;
 export const DEFAULT_RUNS = 15;
 
 /** Take one sample of `tree` in a fresh process. Throws on any failure. */

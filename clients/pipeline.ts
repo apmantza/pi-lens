@@ -3186,7 +3186,9 @@ async function analysePipeline(
 		// answered, and the run recorded nothing for the file: no delta finding
 		// (a warning renders no text) and no blocker it keeps (a held-back one
 		// renders none in a run without authorship).
+		// A refused formatter leaves the run incomplete.
 		checkedClean =
+			formattersRefused.length === 0 &&
 			dispatchResult.verdict.checked &&
 			dispatchResult.verdict.runnerIds.includes("lsp") &&
 			storedDiagnostics.length === 0;

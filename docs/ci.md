@@ -66,15 +66,16 @@ non-advisory row: absent on a pull request, and a manual dispatch on a branch
 reads as advisory unless the PR author is a bot (#4090, #5062).
 
 On a pull request, `TLA+ models`
-model-checks only when `formal/` (or its checker or ci.yml) changed: its shards
-skip at job level as `TLA+ checks` and the aggregate still reports. A master
-push model-checks only when its own range changes `formal/` or what runs it (`changes` passes
-`--before` and `--after`, #3878); `tla-nightly.yml` runs every model nightly
-and reports note-only drift. Every other event, and a push whose range cannot be
-read, model-checks (`changes` sets `formal=true`). A REQUIRED job never skips at
-job level: ci-verdict and the merge train demand a literal `success`. Implicit
-`success()` reads every ancestor, so a job behind a skippable ancestor skips even
-when its direct needs are green.
+model-checks only when `formal/` (or its checker or ci.yml) changed, but not for
+`formal/coverage-map.json` or `formal/switch-pins.json`, which it never reads:
+its shards skip at job level as `TLA+ checks` and the aggregate still reports. A
+master push model-checks only when its own range changes `formal/` or what runs
+it (`changes` passes `--before` and `--after`, #3878); `tla-nightly.yml` runs
+every model nightly and reports note-only drift. Every other event, and a push
+whose range cannot be read, model-checks (`changes` sets `formal=true`). A
+REQUIRED job never skips at job level: ci-verdict and the merge train demand a
+literal `success`. Implicit `success()` reads every ancestor, so a job behind a
+skippable ancestor skips even when its direct needs are green.
 
 ## One required check (#5505)
 
@@ -97,6 +98,19 @@ PRs against the new workflow before merging. `BRANCH_PROTECTION_CONTEXTS`
 (`scripts/lib/ci-checks.mjs`) names the target and fallback, not a settings
 change. `ci-verdict` checks live protection and the PR rollup. It also checks
 non-advisory rows outside CI, including PR metadata and install smoke.
+
+## The 15-minute limit
+
+A PR run ends within 15 minutes when runners are free (#5182). Each job has a
+cap of 14 minutes, or 13 when `CI gate` waits for it. A job that reaches its cap
+is cancelled, and `CI gate` reads that as a failure, not as a pass, unless every
+gating step of that Unit or TLA+ shard had already succeeded (#4672).
+`tests/config/pr-ci-time-cap.test.ts` checks the caps in every workflow a pull
+request starts. When a job comes near its cap, split it or cut its work.
+
+The limit does not cover time in the runner queue, and it adds up only while the
+short jobs before and after the shards (`changes`, the aggregates, `CI gate`)
+take seconds, as they do now.
 
 ## The Windows unit leg
 
@@ -158,13 +172,13 @@ files unknown, with `node scripts/gen-test-shard-weights.mjs` from either the
 shards' uploaded `vitest-results.json` (`--run <dir>`) or the nightly journal
 (`--journal <file> [--days 5]`, no GitHub API: `git fetch <remote>
 data/test-history`, then `git show FETCH_HEAD:history/test-daily.ndjson`).
+A file the snapshot does not know costs the median of its own Vitest project.
+Files that mostly wait run three at a time in the `waiting` project; the rule for
+adding one is at `waitingInclude` in `vitest.config.ts`.
 Prefer `--run` over the journal, on the newest 10 or more green master pushes.
 The journal's five-day median held a regressed file (`tool-state-matrix`, 302 s
-against 60 s once fixed) for days after its fix. With the previous weights,
-shard max-minus-mean was 62 s p50 over 15 runs of 2026-11-13 (measured, #3801).
-The refreshed weights model 16 s with no run noise. With run noise added, the
-model gives about 32 s p50 and 68 s p90, so the #3801 bar of a gap under 30 s
-is probably not met (modelled).
+against 60 s once fixed) for days after its fix. The shard count
+and the figures behind it are in the comment above the `test` job in `ci.yml`.
 
 ## Actions cache
 

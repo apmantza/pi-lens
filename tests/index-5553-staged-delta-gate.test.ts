@@ -920,6 +920,39 @@ describe("a content filter pi-lens does not run", () => {
 		},
 	);
 
+	// Recurrence: #6535, a cut listing of the whole index asked for a smaller
+	// commit, which lists the same files.
+	it.skipIf(process.platform === "win32").each(["ls-files -z", "check-attr"])(
+		"does not ask for a smaller commit when `git %s` is cut",
+		{ timeout: 120_000 },
+		async (cut) => {
+			const proj = filtered();
+			write(proj, A, B_EDITED);
+			const bin = path.join(fixture.root, `cut-git-${seeded++}`);
+			fs.mkdirSync(bin);
+			fs.writeFileSync(
+				path.join(bin, "git"),
+				`#!/bin/sh\ncase "$*" in *"${cut}"*) exec head -c 17000000 /dev/zero ;; esac\nPATH='${process.env.PATH}' exec git "$@"\n`,
+				{ mode: 0o755 },
+			);
+			vi.stubEnv("PATH", [bin, process.env.PATH].join(path.delimiter));
+			setProjectTrustState("untrusted");
+			try {
+				const decision = await decide(
+					proj,
+					`git add ${A} && git commit -m "x"`,
+				);
+				expectOutcome(decision, "unknown index_listing_cut");
+				expect(decision.reason).toContain(
+					"committing fewer files does not change that",
+				);
+				expect(decision.reason).not.toContain("Commit fewer files at once");
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		},
+	);
+
 	// git's dry run lists nothing for a file whose raw bytes HEAD holds, while
 	// the filter would still change them.
 	it(

@@ -21,12 +21,12 @@ jobs:
   tla-shards:
     name: TLA+ nightly (shard ${{ matrix.shard }}/${{ strategy.job-total }}) (advisory)
     runs-on: ubuntu-latest
-    # Same 20-minute cap and cost-weighted partition as ci.yml.
-    timeout-minutes: 20
+    # Same cap and cost-weighted partition as ci.yml.
+    timeout-minutes: 13
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

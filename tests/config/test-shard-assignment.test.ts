@@ -231,6 +231,48 @@ describe("#3771 duration-balanced Unit tests shards", () => {
 		}
 	});
 
+	// Recurrence (#5182): 304 files came in over six weeks, the serialized-lane
+	// ones among them planned at the 0.3 s of a typical unit file, so the shard
+	// that drew them ran minutes past its plan. A new file costs what its own
+	// project's files typically cost.
+	it("costs an unknown file at its own project's median, not the whole snapshot's", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-shard-root-"));
+		try {
+			fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+			fs.writeFileSync(
+				path.join(root, SHARD_WEIGHTS_FILE),
+				JSON.stringify({
+					files: {
+						"tests/u1.test.ts": 1,
+						"tests/u2.test.ts": 1,
+						"tests/u3.test.ts": 1,
+						"tests/heavy.test.ts": 30,
+					},
+				}),
+			);
+			const spec = (name: string, project: string) => ({
+				moduleId: path.join(root, `tests/${name}.test.ts`),
+				project: { name: project, config: { maxWorkers: 1 } },
+			});
+			const log: string[] = [];
+			const ctx = {
+				config: { root, shard: { index: 1, count: 2 } },
+				logger: { log: (line: string) => log.push(line) },
+			};
+			await new BalancedShardSequencer(ctx as never).shard([
+				spec("u1", "grammar-heavy"),
+				spec("u2", "grammar-heavy"),
+				spec("u3", "grammar-heavy"),
+				spec("heavy", "wall-clock-budget"),
+				spec("planted", "wall-clock-budget"),
+			] as never[]);
+			// 30 + 30 + 3 over two shards; the snapshot median would plan 17.
+			expect(log[0]).toContain("against a 32s mean");
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	// Recurrence: a serialized project's file costs its full seconds, a
 	// maxWorkers:3 file a third, so the same seconds weigh differently.
 	it("costs a serialized file at full seconds and a parallel file at seconds over workers", () => {
@@ -310,8 +352,9 @@ describe("#3771 duration-balanced Unit tests shards", () => {
 			}
 		).test?.projects;
 		// `default` and `grammar-heavy` take their `maxWorkers` from the host-derived
-		// budget (compared above); these five are literals in the config.
+		// budget (compared above); the rest are literals in the config.
 		const literal = [
+			"waiting",
 			"timing-sensitive",
 			"lsp-spawn-heavy",
 			"real-harness",
