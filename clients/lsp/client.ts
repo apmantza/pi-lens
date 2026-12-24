@@ -166,7 +166,6 @@ import {
 	isNewestPullRequest,
 	noteAnalyzedVersion,
 	noteAnswerableSend,
-	noteSendJudged,
 	noteOwnNoticeFlushed,
 	noteOwnNoticeQueued,
 	notePullAnswered,
@@ -727,8 +726,6 @@ export interface LSPClientInfo {
 	/** #6041: see {@link answerBacklogForPath}. Optional so a client double
 	 *  that predates it keeps the stamp rule. */
 	getAnswerBacklogForPath?(filePath: string): AnswerBacklog;
-	/** #6417: see {@link noteSendJudged}. Optional as above. */
-	noteSendJudged?(filePath: string, contentHash: string): void;
 	/** #5775: whether this server pushed findings for the path that it has not
 	 *  withdrawn with an empty push since (see
 	 *  {@link DiagnosticEvidence.unwithdrawnPushFindings}). Optional; a caller that
@@ -2832,7 +2829,7 @@ function recordSentContent(
 	const previous = state.documentContentHashes.get(normalizedPath);
 	const hash = contentHash ?? hashDiagnosticContent(content);
 	// #6041: the send left, so its answer may land, recorded or not below.
-	noteAnswerableSend(state, normalizedPath, previous?.hash === hash);
+	noteAnswerableSend(state, normalizedPath);
 	if (previous && previous.version > version) {
 		incrementDegradationCount({
 			kind: "lsp-document-send-order",
@@ -9301,10 +9298,6 @@ export async function createLSPClient(options: {
 
 		getAnswerBacklogForPath(filePath) {
 			return answerBacklogForPath(state, normalizeMapKey(filePath));
-		},
-
-		noteSendJudged(filePath, contentHash) {
-			noteSendJudged(state, normalizeMapKey(filePath), contentHash);
 		},
 
 		hasActiveProgress() {

@@ -550,8 +550,6 @@ export interface StoredAnswerStamp {
 	readonly kind: "versionless" | "versioned";
 	readonly pairedSend?: number;
 	readonly unattributed: boolean;
-	/** {@link PublicationReceipt.aboutHash}, kept with the answer. */
-	readonly aboutHash?: string | undefined;
 }
 
 export interface PathSendLedger {
@@ -569,13 +567,6 @@ export interface PathSendLedger {
 	/** #6495: owed sends were written off as lost since the last send made with
 	 *  nothing owed, so a later receipt may be an older send's answer. */
 	presumedLost?: boolean;
-	/** #6417: how many sends of the current bytes may still be answered, and
-	 *  whether one of other bytes may. Kept apart from `answered`, which counts: a server that
-	 *  publishes once for two sends, twice for one, or not at all for a clean
-	 *  one (typescript-language-server does all three) moves a count either
-	 *  way, so a count cannot say which bytes an answer is about. */
-	latestOwed?: number;
-	earlierOwed?: boolean;
 	/** When the latest send went out (declared skip quiet gap). */
 	lastSentAt: number;
 	/** The stored push answer's ledger stamp (version-less pairing). */
@@ -608,15 +599,6 @@ export interface PublicationReceipt {
 	readonly versionless: boolean;
 	readonly pairedSend?: number;
 	readonly unattributed: boolean;
-	/** #6417: the hash of the bytes a version-less publication can only be
-	 *  about; absent while an earlier send may still be answered. */
-	readonly aboutHash?: string | undefined;
-}
-
-/** #6417: the server owes this path no answer older than now. */
-function settleOwedAnswers(ledger: PathSendLedger): void {
-	ledger.latestOwed = 0;
-	ledger.earlierOwed = false;
 }
 
 /** #6230 L2: the one publication-receipt writer. Credits at most one send,
@@ -657,23 +639,11 @@ export function recordPublicationReceipt(
 		ledger.answered = Math.max(answeredBefore, cap);
 		ledger.credited = true;
 		ledger.readThrough = false;
-		settleOwedAnswers(ledger);
-		return {
-			versionless,
-			pairedSend: cap,
-			unattributed: false,
-			aboutHash: state.documentContentHashes.get(normalizedPath)?.hash,
-		};
+		return { versionless, pairedSend: cap, unattributed: false };
 	}
 	ledger.answered = Math.max(answeredBefore, Math.min(answeredBefore + 1, cap));
 	ledger.credited = true;
-	if (!versionless) {
-		if (docVersion === state.documentVersions.get(normalizedPath))
-			settleOwedAnswers(ledger);
-		return { versionless, unattributed: false };
-	}
-	if (!ledger.earlierOwed)
-		ledger.latestOwed = Math.max(0, (ledger.latestOwed ?? 0) - 1);
+	if (!versionless) return { versionless, unattributed: false };
 	// A state seeded without any recorded send transition (tests) pairs to
 	// the latest derived send; a live receipt at sent 0 created its ledger above.
 	if (!hadLedger) return { versionless, pairedSend: cap, unattributed: false };
@@ -681,10 +651,6 @@ export function recordPublicationReceipt(
 		versionless,
 		pairedSend: cap,
 		unattributed: ledger.ambiguous || ledger.lapsed,
-		// Read at receipt: a send that leaves before the store has other bytes.
-		...(!ledger.earlierOwed && {
-			aboutHash: state.documentContentHashes.get(normalizedPath)?.hash,
-		}),
 	};
 }
 
@@ -699,7 +665,6 @@ export function rebaselineForRulesRefresh(state: LSPClientState): void {
 	for (const [normalizedPath, ledger] of ledgers) {
 		if (!ledger.credited) continue;
 		ledger.answered -= 1;
-		ledger.latestOwed = (ledger.latestOwed ?? 0) + 1;
 		rebaselined += 1;
 		void normalizedPath;
 	}
@@ -772,18 +737,6 @@ export interface AnswerBacklog {
 	/** #6495: the stored publication reads as an answer for the latest send
 	 *  (clean, or findings bound to it), and no send was written off as lost. */
 	currentAnswer?: true;
-	/** #6417: which bytes the stored answer is about; absent when that is not
-	 *  known. */
-	about?: AnswerAbout;
-}
-
-/** #6417: the bytes one answer is about. `named`: the server said so (a
- *  version, a pull). Otherwise no other send can be its source, and one more
- *  publication for the same bytes may follow (tsserver publishes its syntax
- *  verdict before its semantic one). */
-export interface AnswerAbout {
-	hash: string;
-	named: boolean;
 }
 
 function owedSendsForPath(
@@ -804,7 +757,6 @@ function owedSendsForPath(
 export function noteAnswerableSend(
 	state: LSPClientState,
 	normalizedPath: string,
-	sameBytes = false,
 ): void {
 	const ledger = ledgerFor(state, normalizedPath);
 	const now = Date.now();
@@ -812,13 +764,6 @@ export function noteAnswerableSend(
 	const priorOwed = Math.max(0, sent - 1 - ledger.answered);
 	const rules = answerRulesOf(state);
 	ledger.readThrough = false;
-	// #6417: past the late-answer bound an older answer is presumed lost.
-	const mayAnswer = now - ledger.lastSentAt <= readLateAuxRearmTtlMs();
-	const latestOwed = mayAnswer ? (ledger.latestOwed ?? 0) : 0;
-	ledger.earlierOwed =
-		mayAnswer &&
-		(ledger.earlierOwed === true || (!sameBytes && latestOwed > 0));
-	ledger.latestOwed = sameBytes ? latestOwed + 1 : 1;
 	if (priorOwed === 0) {
 		ledger.lapsed = false;
 		ledger.ambiguous = false;
@@ -852,30 +797,6 @@ export function noteSendsRead(
 	ledgerFor(state, normalizedPath).readThrough = true;
 }
 
-/** #6417: a touch read the server's verdict on these bytes another way (the
- *  tsserver sync command, or a silence that means clean), so no answer to them
- *  or to an earlier send is owed. A newer send of other bytes still is. */
-export function noteSendJudged(
-	state: LSPClientState,
-	normalizedPath: string,
-	contentHash: string,
-): void {
-	if (state.documentContentHashes.get(normalizedPath)?.hash !== contentHash)
-		return;
-	settleOwedAnswers(ledgerFor(state, normalizedPath));
-}
-
-function answerAbout(
-	state: LSPClientState,
-	normalizedPath: string,
-	namedHash: string | undefined,
-): AnswerAbout | undefined {
-	if (namedHash !== undefined) return { hash: namedHash, named: true };
-	const hash =
-		dataOf(state).sendLedgers?.get(normalizedPath)?.storedAnswer?.aboutHash;
-	return hash === undefined ? undefined : { hash, named: false };
-}
-
 /** #6041: the backlog a touch reads. `unattributed` is derived from
  *  {@link readStoredAnswer} (#6230 I3), so it says what every other reader
  *  hears. */
@@ -896,14 +817,10 @@ export function answerBacklogForPath(
 		(reading.kind === "clean" ||
 			(reading.kind === "finding" && reading.pushBinding === "current")) &&
 		dataOf(state).sendLedgers?.get(normalizedPath)?.presumedLost !== true;
-	const about = currentAnswer
-		? answerAbout(state, normalizedPath, reading.binding?.contentHash)
-		: undefined;
 	return {
 		owedSends,
 		unattributed,
 		...(currentAnswer && { currentAnswer }),
-		...(about && { about }),
 		// #6230: the terminal burst state. A fresh send has zero prior debt
 		// (`noteAnswerableSend` clears `ambiguous`), so the send itself is the
 		// transition waiting can never make.
@@ -1438,7 +1355,6 @@ export function storePushAnswer(
 				kind: "versionless",
 				pairedSend,
 				unattributed: receipt?.unattributed ?? false,
-				aboutHash: receipt?.aboutHash,
 			};
 		} else {
 			ledger.storedAnswer = {

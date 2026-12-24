@@ -110,7 +110,6 @@ import {
 	type StoredDiagnosticBinding,
 	type TouchFileResult,
 } from "./diagnostic-binding.js";
-import type { AnswerAbout } from "./diagnostic-evidence.js";
 import { getServersForFileWithConfig } from "./config.js";
 import { lspLanguageIdForFile } from "./language-id.js";
 import { serverIdsForConfigFile } from "./server-config-files.js";
@@ -2380,8 +2379,10 @@ export class LSPService {
 				 *  so one fresh send of the latest content is owed. */
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
-				/** #6417: which bytes the answer is about, when that is known. */
-				about?: AnswerAbout;
+				/** #6417: the hash of the bytes the answer is proven to be about. */
+				aboutHash?: string | undefined;
+				/** #6417: {@link confirmCachedAnswer} can prove it. */
+				confirmable?: boolean;
 				/** #6369: when the content the server holds was sent; absent while
 				 *  a send is queued or running, or with no record. */
 				sentAtMs?: number | undefined;
@@ -2405,7 +2406,8 @@ export class LSPService {
 				notCovered?: boolean;
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
-				about?: AnswerAbout;
+				aboutHash?: string | undefined;
+				confirmable?: boolean;
 				sentAtMs?: number | undefined;
 				hasSpoken?: boolean;
 				notifyStallDemoted?: boolean;
@@ -2417,13 +2419,7 @@ export class LSPService {
 			if (!serverIds.has(server.id) || out.has(server.id)) continue;
 			// The one client that holds the document is the one that was sent it.
 			// Resolving the root reads the disk for each file, on every pass (#6094).
-			const holding = [...this.state.clients].filter(
-				([, held]) =>
-					held.serverId === server.id &&
-					held.isAlive() &&
-					documentIsOpenOn(held, filePath),
-			);
-			let key = holding.length === 1 ? holding[0]![0] : undefined;
+			let key = this.clientHolding(filePath, server.id)?.[0];
 			if (key === undefined) {
 				const root = await this.clientRegistry.resolveServerRoot(
 					server,
@@ -2455,6 +2451,14 @@ export class LSPService {
 			// pair reads as still waiting (#6060 review F9).
 			const backlog = client.getAnswerBacklogForPath?.(filePath);
 			const unattributed = backlog?.unattributed === true;
+			const sent = client.hasNotifyInFlight?.(filePath)
+				? undefined
+				: client.getSentContent?.(filePath);
+			// #6417: the server named the bytes (a version, a pull), or it left no
+			// send unanswered. tsserver publishes its syntax verdict before its
+			// semantic one and names neither, so a count proves nothing there.
+			const namedHash = client.getDiagnosticBinding?.(filePath)?.contentHash;
+			const confirmable = namedHash === undefined && server.id === "typescript";
 			out.set(server.id, {
 				diags: unattributed ? [] : (entry?.diags ?? []),
 				publishedAt: unattributed ? undefined : entry?.ts,
@@ -2473,14 +2477,60 @@ export class LSPService {
 				// this read only carries it to the drain.
 				answerRecoveryOwed: backlog?.recoveryOwed === true,
 				unattributed,
-				...(backlog?.about && { about: backlog.about }),
-				sentAtMs: client.hasNotifyInFlight?.(filePath)
-					? undefined
-					: client.getSentContent?.(filePath)?.sentAtMs,
+				confirmable,
+				aboutHash:
+					backlog?.currentAnswer !== true || confirmable
+						? undefined
+						: (namedHash ?? (backlog.owedSends === 0 ? sent?.hash : undefined)),
+				sentAtMs: sent?.sentAtMs,
 				hasSpoken: client.hasSpoken?.(),
 			});
 		}
 		return out;
+	}
+
+	/** The one live client of a server that holds the document open. */
+	private clientHolding(
+		filePath: string,
+		serverId: string,
+	): [string, LSPClientInfo] | undefined {
+		const holding = [...this.state.clients].filter(
+			([, held]) =>
+				held.serverId === serverId &&
+				held.isAlive() &&
+				documentIsOpenOn(held, filePath),
+		);
+		return holding.length === 1 ? holding[0] : undefined;
+	}
+
+	/**
+	 * #6417: ask tsserver for its whole verdict on the bytes it was last sent,
+	 * where its publication names neither the bytes nor what was checked.
+	 * `undefined` when it did not answer. The caller compares `aboutHash` with
+	 * the disk after this returns, so a file that changed meanwhile keeps its
+	 * rows. Never spawns, never sends the document.
+	 */
+	async confirmCachedAnswer(
+		filePath: string,
+		serverId: string,
+		deadlineAt: number,
+		abortSignal?: AbortSignal,
+	): Promise<
+		| {
+				diags: import("./client.js").LSPDiagnostic[];
+				aboutHash: string;
+		  }
+		| undefined
+	> {
+		if (this.checkDestroyed()) return undefined;
+		const client = this.clientHolding(filePath, serverId)?.[1];
+		const sent = client?.getSentContent?.(filePath);
+		if (!client || !sent) return undefined;
+		const diags = await attemptTsserverSyncDiagnostics(
+			filePath,
+			tsserverSyncChannel(client, deadlineAt, abortSignal),
+		);
+		return diags && { diags, aboutHash: sent.hash };
 	}
 
 	/**
@@ -6329,12 +6379,6 @@ export class LSPService {
 						options.sessionId,
 					);
 					if (marked && supersededServerIds.includes(serverId)) continue;
-					if (
-						(syncConfirmed && entry === primaryEntries[0]) ||
-						(missedWaitPrimaryIds.includes(serverId) &&
-							!diagnosticsUnansweredPrimaryServerIds.includes(serverId))
-					)
-						entry.client.noteSendJudged?.(filePath, contentHash);
 					const inline = answerAtMerge.get(entry.client)!;
 					const strategy = getStrategy(
 						serverId,

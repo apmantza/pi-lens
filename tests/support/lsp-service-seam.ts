@@ -102,7 +102,7 @@ export async function installLspServiceDouble(
  * #6417: a cached answer names the bytes it is about, and only one about the
  * bytes on disk retires a recorded blocker. A double's published answer that
  * says nothing about it is about the file as it is; a test of another case
- * states `about` itself, `undefined` included.
+ * states `aboutHash` itself, `undefined` included.
  */
 function withAnswersAboutDisk(
 	overrides: LspServiceOverrides,
@@ -119,14 +119,11 @@ function withAnswersAboutDisk(
 			const cached: unknown = await read(filePath, ...rest);
 			const stat = fs.statSync(filePath, { throwIfNoEntry: false });
 			if (!(cached instanceof Map) || !stat?.isFile()) return cached;
-			const about = {
-				hash: hashContentBytes(fs.readFileSync(filePath)),
-				named: true,
-			};
+			const aboutHash = hashContentBytes(fs.readFileSync(filePath));
 			return new Map(
 				[...cached].map(([serverId, entry]) => [
 					serverId,
-					entry.publishedAt === undefined ? entry : { about, ...entry },
+					entry.publishedAt === undefined ? entry : { aboutHash, ...entry },
 				]),
 			);
 		},

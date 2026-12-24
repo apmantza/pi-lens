@@ -42,6 +42,7 @@ import { CacheManager } from "../../../clients/cache-manager.js";
 import {
 	absorbLatePrimaryBlockers,
 	collectSettledLateAnswers,
+	LATE_CONFIRM_BUDGET_MS,
 	reconcileLateAnswer,
 	recordLatePrimaryBlockers,
 } from "../../../clients/late-answer-drain.js";
@@ -81,6 +82,7 @@ import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
 import { handleToolResult } from "../../../clients/runtime-tool-result.js";
+import { HOOK_WALL_BUDGET_MS } from "../../../clients/hook-budgets.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -2857,8 +2859,11 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	let runtime: RuntimeCoordinator;
 	let cacheManager: CacheManager;
 	let file: string;
+	/** `typescript` can be asked again; any other id only publishes. */
+	let serverId: string;
 
 	beforeEach(() => {
+		serverId = "typescript";
 		_setServersForFileForTests(getServersForFileWithConfig);
 		env = setupTestEnvironment("pi-lens-6417-");
 		service = new LSPService();
@@ -2878,11 +2883,19 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		env.cleanup();
 	});
 
-	/** What the server publishes for a document holding `when`. */
+	/**
+	 * What the server publishes for a document holding `when`, and what its sync
+	 * command says of it (the same by default). A TypeScript server with no version
+	 * has that command, as typescript-language-server does.
+	 */
 	function serve(
-		steps: { when: string; atMs: number; messages: string[] }[],
+		steps: {
+			when: string;
+			atMs: number;
+			messages: string[];
+			sync?: { messages?: string[]; refused?: boolean; atMs?: number };
+		}[],
 		versionless = false,
-		fakeEnv: Record<string, string> = {},
 	) {
 		const trace = path.join(env.tmpDir, "trace.json");
 		fs.writeFileSync(
@@ -2890,8 +2903,8 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			JSON.stringify(steps.map((step) => [{ ...step, versionless }])),
 		);
 		const server = {
-			id: "typescript",
-			name: "fake-typescript",
+			id: serverId,
+			name: "fake-" + serverId,
 			extensions: [".ts"],
 			idleEviction: "resident" as const,
 			root: async () => env.tmpDir,
@@ -2899,7 +2912,8 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				process: await fakeLsp(env.tmpDir, {
 					FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
 					FAKE_LSP_REPLAY_TRACE: trace,
-					...fakeEnv,
+					...(versionless &&
+						serverId === "typescript" && { FAKE_LSP_TSSERVER_SYNC: "1" }),
 				}),
 				source: "test",
 			}),
@@ -2983,11 +2997,12 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		late: string[],
 		versionless = false,
 		more: Parameters<typeof serve>[0] = [],
+		sync?: Parameters<typeof serve>[0][number]["sync"],
 	) {
 		serve(
 			[
 				{ when: "'x'", atMs: 50, messages: ["ERR-ONE"] },
-				{ when: "= 2", atMs: LATE_MS, messages: late },
+				{ when: "= 2", atMs: LATE_MS, messages: late, ...(sync && { sync }) },
 				...more,
 			],
 			versionless,
@@ -2998,10 +3013,10 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15000");
 		expect(await edit(BROKEN)).toContain("ERR-ONE");
 		vi.unstubAllEnvs();
-		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+		expect(rows()).toEqual([`lsp/${serverId}: ERR-ONE`]);
 		await edit(FIXED);
 		// The answer is late: the row is carried and the pair owes it.
-		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+		expect(rows()).toEqual([`lsp/${serverId}: ERR-ONE`]);
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
 	}
 	/** Until the client holds the answer the pair is still owed. */
@@ -3011,9 +3026,9 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		const read = async () => {
 			const cached = await service.readCachedDiagnosticsForServers(
 				file,
-				new Set(["typescript"]),
+				new Set([serverId]),
 			);
-			publishedAt = cached.get("typescript")?.publishedAt ?? 0;
+			publishedAt = cached.get(serverId)?.publishedAt ?? 0;
 		};
 		expect(
 			await until(() => {
@@ -3033,10 +3048,34 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		expect(await commitBlocked()).toBe(false);
 	}, 30_000);
 
-	it("fix, clean answer late: the commit gate opens", async () => {
+	it("fix, clean answer late: the commit gate opens, in the stored record too", async () => {
+		const stored = () =>
+			cacheManager.readCache<{ hasBlockers?: boolean }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data?.hasBlockers;
 		await errorThenLateAnswer([]);
+		await turnEnd();
+		expect(stored()).toBe(true);
 		await published();
-		expect(await commitBlocked()).toBe(false);
+		const result = await handleToolCall({
+			event: {
+				toolName: "bash",
+				input: { command: "git commit -m probe" },
+			},
+			ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
+			lensEnabled: true,
+			getFlag: (name: string) => name === "lens-guard",
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			sessionId: "s6417",
+			ensureLSPConfigInitialized: async () => {},
+			updateLspStatus: () => {},
+		} as any);
+		expect((result as any)?.block).not.toBe(true);
+		// A process started after this reads the record, not this session's map.
+		expect(stored()).not.toBe(true);
 		expect(rows()).toEqual([]);
 		expect(await turnEnd()).not.toContain("ERR-ONE");
 	}, 30_000);
@@ -3089,8 +3128,9 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 
 	// Recurrence (#6534 review 1): the file broke again before the clean answer
 	// for the fixed bytes landed, and that answer opened the commit gate. The
-	// server names no version, as typescript-language-server.
+	// server names no version and cannot be asked.
 	it("a clean answer about older bytes keeps the row of a file that broke again, for every reader", async () => {
+		serverId = "push-only";
 		await errorThenLateAnswer([], true, [
 			{ when: "'yy'", atMs: 60_000, messages: ["ERR-TWO"] },
 		]);
@@ -3098,53 +3138,113 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		await published();
 		for (const read of [commitBlocked, turnEnd, settle]) {
 			await read();
-			expect(rows(), read.name).toEqual(["lsp/typescript: ERR-ONE"]);
+			expect(rows(), read.name).toEqual(["lsp/push-only: ERR-ONE"]);
 			expect(await commitBlocked(), read.name).toBe(true);
 			// The pair stays, so the answer about these bytes can still settle it.
 			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
 		}
 	}, 40_000);
 
-	it("a server with no version: one late clean answer drops the row", async () => {
-		await errorThenLateAnswer([], true);
+	it.each(["typescript", "push-only"])(
+		"%s with no version: one late clean answer drops the row",
+		async (id) => {
+			serverId = id;
+			await errorThenLateAnswer([], true);
+			await published();
+			expect(await commitBlocked()).toBe(false);
+			expect(rows()).toEqual([]);
+			// Its next publication for the same bytes may still bring an error.
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+		},
+		30_000,
+	);
+
+	// Recurrence (#6534 review 2, F6): typescript-language-server publishes its
+	// syntax verdict alone first, empty and with no version. Read as the answer,
+	// it opened the commit gate on a type error the fix had left.
+	it.each([
+		["the commit gate", commitBlocked],
+		["turn end", turnEnd],
+		["settle", () => settle()],
+	])(
+		"the syntax verdict of a file that still has a type error, read by %s",
+		async (_reader, read) => {
+			await errorThenLateAnswer([], true, [], { messages: ["ERR-TYPE"] });
+			await published();
+			const text = String(await read());
+			expect(text).not.toContain("Resolved");
+			expect(rows()).toEqual(["typescript/typescript: ERR-TYPE"]);
+			expect(await commitBlocked()).toBe(true);
+		},
+		30_000,
+	);
+
+	it("a sync ask the server refuses keeps the row, and the next reader asks again", async () => {
+		await errorThenLateAnswer([], true, [], { refused: true });
 		await published();
+		const ask = vi.spyOn(service, "confirmCachedAnswer");
+		resetDegradationLedger();
+		expect(await commitBlocked()).toBe(true);
+		expect(await commitBlocked()).toBe(true);
+		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+		expect(ask).toHaveBeenCalledTimes(2);
+		expect(
+			getDegradationSummary().filter(
+				(group) => group.kind === "late-answer-unconfirmed",
+			),
+		).toMatchObject([{ count: 1 }]);
+		ask.mockRestore();
+		vi.spyOn(service, "confirmCachedAnswer").mockResolvedValueOnce({
+			diags: [],
+			aboutHash: createHash("sha256").update(FIXED).digest("hex"),
+		});
 		expect(await commitBlocked()).toBe(false);
-		expect(rows()).toEqual([]);
-		// Its next publication for the same bytes may still bring an error.
-		expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+	}, 30_000);
+
+	it("a server too busy to confirm keeps the row, inside the gate's second", async () => {
+		await errorThenLateAnswer([], true, [], { atMs: 600_000 });
+		await published();
+		expect(LATE_CONFIRM_BUDGET_MS).toBeLessThan(HOOK_WALL_BUDGET_MS.agent_end);
+		// Returns at all: the ask itself would take ten minutes.
+		expect(await commitBlocked()).toBe(true);
+		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+	}, 30_000);
+
+	it("a file with no recorded row costs no ask", async () => {
+		serve([{ when: "= 2", atMs: LATE_MS, messages: [] }], true);
+		await service.getClientForFile(file);
+		await edit(FIXED);
+		await published();
+		const ask = vi.spyOn(service, "confirmCachedAnswer");
+		expect(await turnEnd()).not.toContain("ERR");
+		expect(ask).not.toHaveBeenCalled();
 	}, 30_000);
 
 	// typescript-language-server publishes nothing for a clean edit after a clean
-	// one; the touch reads that verdict over the tsserver sync command.
-	it("a clean edit judged by the sync command leaves the next answer with one source", async () => {
-		serve([{ when: "'x'", atMs: 50, messages: ["ERR-ONE"] }], true, {
-			FAKE_LSP_TSSERVER_SYNC: "1",
-		});
+	// one, so the count of its answers never closes again.
+	it("a clean edit the server stayed silent on does not keep the next fixed error", async () => {
+		serve(
+			[
+				{ when: "'x'", atMs: 50, messages: ["ERR-ONE"] },
+				{ when: "= 2", atMs: LATE_MS, messages: [] },
+			],
+			true,
+		);
 		await service.getClientForFile(file);
 		await edit("export const a: number = 1;\n");
-		await edit(BROKEN);
-		let about: unknown;
-		const read = async () => {
-			const cached = await service.readCachedDiagnosticsForServers(
-				file,
-				new Set(["typescript"]),
-			);
-			const entry = cached.get("typescript");
-			if (entry?.diags.length) about = entry.about ?? "unknown";
-		};
-		await until(() => {
-			void read();
-			return about !== undefined;
-		}, 5_000);
-		expect(about).toEqual({
-			hash: createHash("sha256").update(BROKEN).digest("hex"),
-			named: false,
-		});
-	}, 30_000);
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15000");
+		expect(await edit(BROKEN)).toContain("ERR-ONE");
+		vi.unstubAllEnvs();
+		await edit(FIXED);
+		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+		await published();
+		expect(await commitBlocked()).toBe(false);
+	}, 40_000);
 
 	it("one answer for two edits: the row stays, and the next edit drops it", async () => {
+		serverId = "push-only";
 		await errorThenLateAnswer([], true, [
-			{ when: "= 3", atMs: LATE_MS, messages: [] },
+			{ when: "= 3", atMs: 600_000, messages: [] },
 			{ when: "= 4", atMs: 50, messages: [] },
 		]);
 		await edit("export const a: number = 3;\n");
@@ -3155,6 +3255,18 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		vi.unstubAllEnvs();
 		expect(rows()).toEqual([]);
 		expect(await commitBlocked()).toBe(false);
+	}, 40_000);
+
+	it("one answer for two edits of a server that can be asked: the row leaves", async () => {
+		await errorThenLateAnswer([], true, [
+			{ when: "= 3", atMs: 600_000, messages: [], sync: { atMs: LATE_MS } },
+		]);
+		// End this edit's wait before the older answer lands in it.
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "500");
+		await edit("export const a: number = 3;\n");
+		await published();
+		while (await commitBlocked());
+		expect(rows()).toEqual([]);
 	}, 40_000);
 
 	it("a pair past its re-arm bound still drops the row on its answer", async () => {
@@ -3202,7 +3314,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 
 	it("a server that went away keeps the row, and its replacement's clean verdict drops it", async () => {
 		await errorThenLateAnswer([], true, [
-			{ when: "= 5", atMs: LATE_MS, messages: [] },
+			{ when: "= 5", atMs: 50, messages: [] },
 		]);
 		await service.shutdown();
 		service = new LSPService();
@@ -3290,15 +3402,45 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			expect(await commitBlocked()).toBe(false);
 		});
 
+		it("drops its fixed error when only a warning is left", async () => {
+			const warning = {
+				severity: 2,
+				message: "AUX-WARN",
+				code: "no-eval",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+			};
+			expect(await answered({ diags: [warning] })).toEqual([]);
+		});
+
 		// Turn end reads the server twice: the gate's absorb, then its drain.
 		if (read === turnEnd)
 			it("drops its fixed error when the answer lands between the two reads", async () => {
 				expect(await answered({}, 1)).toEqual([]);
 			});
+		if (read === turnEnd)
+			it("drops it on a warning-only answer that lands between the two reads", async () => {
+				const range = {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				};
+				expect(
+					await answered(
+						{
+							diags: [
+								{ severity: 2, message: "AUX-WARN", code: "no-eval", range },
+							],
+						},
+						1,
+					),
+				).toEqual([]);
+			});
 
 		it.each([
 			["it did not cover the file", { notCovered: true }],
-			["its bytes are not known", { about: undefined }],
+			["its bytes are not known", { aboutHash: undefined }],
 			[
 				"it still reports a blocking error",
 				{
@@ -3331,7 +3473,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				partial?: boolean;
 				bytes?: string;
 				markedAtMs?: number;
-				about?: { hash: string; named: boolean } | undefined;
+				aboutHash?: string | undefined;
 			} = {},
 		) {
 			fs.writeFileSync(file, FIXED);
@@ -3364,10 +3506,10 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				{
 					kept: [],
 					partial: answer.partial ?? false,
-					about:
-						"about" in answer
-							? answer.about
-							: { hash: hash(answer.bytes ?? FIXED), named: true },
+					aboutHash:
+						"aboutHash" in answer
+							? answer.aboutHash
+							: hash(answer.bytes ?? FIXED),
 				},
 				bytes,
 			);
@@ -3400,9 +3542,9 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			["an answer older than the row", { markedAtMs: 999 }],
 			[
 				"an answer about other bytes than the disk holds",
-				{ about: { hash: hash(BROKEN), named: true } },
+				{ aboutHash: hash(BROKEN) },
 			],
-			["an answer whose bytes are not known", { about: undefined }],
+			["an answer whose bytes are not known", { aboutHash: undefined }],
 		])("keeps the row on %s", (_name, answer) => {
 			expect(retireAfter([own], answer)).toEqual(["lsp/typescript: ROW-0"]);
 		});

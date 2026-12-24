@@ -15,7 +15,6 @@ import {
 } from "./dispatch/utils/lsp-diagnostics.js";
 import { detectFileRole } from "./file-role.js";
 import type { LSPDiagnostic } from "./lsp/client.js";
-import type { AnswerAbout } from "./lsp/diagnostic-evidence.js";
 import {
 	type DeliveredLateAnswer,
 	type PendingAuxCoverageEntry,
@@ -72,8 +71,10 @@ export interface LateAnswerEntry {
 	notCovered?: boolean;
 	answerRecoveryOwed?: boolean;
 	unattributed?: boolean;
-	/** #6417: which bytes the answer is about, when that is known. */
-	about?: AnswerAbout;
+	/** #6417: the hash of the bytes the answer is proven to be about. */
+	aboutHash?: string | undefined;
+	/** #6417: the server can be asked for that proof. */
+	confirmable?: boolean;
 	sentAtMs?: number | undefined;
 	/** #6094: false until the server first publishes, answers a pull or reports progress. */
 	hasSpoken?: boolean;
@@ -98,7 +99,7 @@ export type LateAnswerVerdict =
 	| { kind: "demoted" }
 	| { kind: "recover" }
 	| { kind: "waiting"; partial: boolean }
-	| { kind: "clean"; about?: AnswerAbout | undefined }
+	| { kind: "clean"; aboutHash?: string | undefined }
 	| LateAnswerJudged;
 
 type LateAnswerJudged = { kind: "stale" | "answered" } & LateAnswerFindings;
@@ -113,7 +114,7 @@ interface LateAnswerFindings {
 	stale: number;
 	content: string | undefined;
 	partial: boolean;
-	about?: AnswerAbout | undefined;
+	aboutHash?: string | undefined;
 	/** #6094: found before the last edit, with nothing published since. */
 	carried?: boolean;
 }
@@ -159,10 +160,11 @@ export function judgeLateAnswer(args: {
 		entry.publishPending !== true &&
 		(args.quiet === true || args.final === true);
 	if (unsettled && !takesPart) return { kind: "waiting", partial };
-	if (entry.diags.length === 0) return { kind: "clean", about: entry.about };
+	if (entry.diags.length === 0)
+		return { kind: "clean", aboutHash: entry.aboutHash };
 	return {
 		...judgeLateFindings({ ...args, diags: entry.diags, partial }),
-		about: entry.about,
+		aboutHash: entry.aboutHash,
 	};
 }
 
@@ -513,11 +515,11 @@ export function holdsRecordedRow(
  * readers (commit gate, turn end, settle) all ask here.
  */
 function mayRetireRecorded(
-	answer: Pick<LateAnswerFindings, "partial" | "about">,
+	answer: Pick<LateAnswerFindings, "partial" | "aboutHash">,
 	diskHash: string | undefined,
 ): boolean {
 	return (
-		!answer.partial && diskHash !== undefined && answer.about?.hash === diskHash
+		!answer.partial && diskHash !== undefined && answer.aboutHash === diskHash
 	);
 }
 
@@ -533,7 +535,7 @@ function mayRetireRecorded(
 export function reconcileLateAnswer(
 	runtime: RuntimeCoordinator,
 	pair: PendingAuxCoverageEntry,
-	answer: Pick<LateAnswerFindings, "kept" | "partial" | "about">,
+	answer: Pick<LateAnswerFindings, "kept" | "partial" | "aboutHash">,
 	bytes: Buffer | undefined,
 	sessionId?: string,
 ): { recorded: number; retired: number } {
@@ -594,11 +596,70 @@ export function reconcileLateAnswer(
 	return { recorded, retired };
 }
 
-interface LatePrimaryProbeService {
+interface LateAnswerService {
 	readCachedDiagnosticsForServers(
 		filePath: string,
 		serverIds: ReadonlySet<string>,
 	): Promise<Map<string, LateAnswerEntry>>;
+	confirmCachedAnswer(
+		filePath: string,
+		serverId: string,
+		deadlineAt: number,
+		abortSignal?: AbortSignal,
+	): Promise<{ diags: LSPDiagnostic[]; aboutHash: string } | undefined>;
+}
+
+/** What one reader's pass may spend asking servers for a proof. The commit
+ *  gate gives its whole absorb 1 s, so the ask ends inside it. */
+export const LATE_CONFIRM_BUDGET_MS = 750;
+
+/**
+ * The one read of a file's late answers. #6417: a new answer that proves
+ * nothing about a recorded row is confirmed by its server where it can be, and
+ * the reply takes its place. An empty one left unconfirmed reads as no answer
+ * yet, so the row stays and the next reader asks again.
+ */
+export async function readLateAnswers(args: {
+	service: LateAnswerService;
+	runtime: RuntimeCoordinator;
+	filePath: string;
+	pairs: readonly PendingAuxCoverageEntry[];
+	sessionId: string | undefined;
+	confirmBy: number;
+	signal?: AbortSignal | undefined;
+}): Promise<Map<string, LateAnswerEntry>> {
+	const { service, filePath, pairs } = args;
+	const answers = await service.readCachedDiagnosticsForServers(
+		filePath,
+		new Set(pairs.map((pair) => pair.serverId)),
+	);
+	for (const pair of pairs) {
+		const entry = answers.get(pair.serverId);
+		if (
+			entry?.confirmable !== true ||
+			entry.aboutHash !== undefined ||
+			!hasNewerLatePublication(pair, entry.publishedAt) ||
+			!holdsRecordedRow(args.runtime, pair, args.sessionId)
+		)
+			continue;
+		const confirmed = await service.confirmCachedAnswer(
+			filePath,
+			pair.serverId,
+			args.confirmBy,
+			args.signal,
+		);
+		if (!confirmed)
+			recordDegradationOnce({
+				kind: "late-answer-unconfirmed",
+				subject: `${pair.serverId}:${normalizeMapKey(filePath)}`,
+				reason:
+					"the server did not confirm its late answer in time, so the recorded error stays",
+			});
+		if (confirmed) answers.set(pair.serverId, { ...entry, ...confirmed });
+		else if (entry.diags.length === 0)
+			answers.set(pair.serverId, { ...entry, publishedAt: undefined });
+	}
+	return answers;
 }
 
 /**
@@ -629,7 +690,7 @@ export async function absorbLatePrimaryBlockers(
 		holdsRecordedRow(runtime, pair, sessionId),
 	);
 	if (pairs.length === 0) return { recorded: 0, retired: 0, retiredFiles: [] };
-	const service = peekOwnedLspService<LatePrimaryProbeService>();
+	const service = peekOwnedLspService<LateAnswerService>();
 	if (!service) return { recorded: 0, retired: 0, retiredFiles: [] };
 	const sessionGeneration = runtime.sessionGeneration;
 	let recorded = 0;
@@ -640,6 +701,7 @@ export async function absorbLatePrimaryBlockers(
 		retired += count;
 		if (!retiredFiles.includes(filePath)) retiredFiles.push(filePath);
 	};
+	const confirmBy = deadlineAfter(LATE_CONFIRM_BUDGET_MS);
 	const byFile = new Map<string, typeof pairs>();
 	for (const pair of pairs) {
 		const list = byFile.get(pair.filePath);
@@ -649,10 +711,14 @@ export async function absorbLatePrimaryBlockers(
 	for (const [filePath, filePairs] of byFile) {
 		let cached: Map<string, LateAnswerEntry>;
 		try {
-			cached = await service.readCachedDiagnosticsForServers(
+			cached = await readLateAnswers({
+				service,
+				runtime,
 				filePath,
-				new Set(filePairs.map((p) => p.serverId)),
-			);
+				pairs: filePairs,
+				sessionId,
+				confirmBy,
+			});
 		} catch (failure) {
 			// #6174 r14 (R14-F4): the pair stays pending (this probe answered
 			// nothing), and the failure is recorded once per file and session,
@@ -695,7 +761,7 @@ export async function absorbLatePrimaryBlockers(
 				pair,
 				verdict.kind === "answered"
 					? verdict
-					: { kept: [], partial: false, about: verdict.about },
+					: { kept: [], partial: false, aboutHash: verdict.aboutHash },
 				fileBytes(),
 				sessionId,
 			);
@@ -902,10 +968,18 @@ export async function collectSettledLateAnswers(args: {
 				let probe: ReadonlyMap<string, LateAnswerEntry> | undefined;
 				try {
 					probe = await bounded(
-						service.readCachedDiagnosticsForServers(
-							pair.filePath,
-							new Set([pair.serverId]),
-						),
+						readLateAnswers({
+							service,
+							runtime: args.runtime,
+							filePath: pair.filePath,
+							pairs: [pair],
+							sessionId: args.sessionId,
+							confirmBy: Math.min(
+								passEnd,
+								deadlineAfter(LATE_CONFIRM_BUDGET_MS),
+							),
+							signal: args.signal,
+						}),
 						{
 							ms: readsAtWall
 								? passEnd - Date.now()
@@ -1032,7 +1106,7 @@ export async function collectSettledLateAnswers(args: {
 						pair,
 						answer.kind === "answered"
 							? answer
-							: { kept, partial: false, about: answer.about },
+							: { kept, partial: false, aboutHash: answer.aboutHash },
 						bytes,
 						args.sessionId,
 					);

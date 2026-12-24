@@ -17,14 +17,9 @@ import {
 import {
 	answerBacklogForPath,
 	hasUnwithdrawnPushFinding,
-	noteSendJudged,
-	noteSendsRead,
-	rebaselineForRulesRefresh,
 	recordPublicationReceipt,
 	readStoredAnswer,
 } from "../../../clients/lsp/diagnostic-evidence.js";
-import { readLateAuxRearmTtlMs } from "../../../clients/lsp/pending-aux-coverage.js";
-import { hashContentBytes } from "../../../clients/content-stamp.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
 
@@ -59,8 +54,6 @@ function harness(serverId?: string): {
 	)?.[1] as Publish;
 	return { state, publish };
 }
-
-const bytesHash = (text: string) => hashContentBytes(Buffer.from(text));
 
 async function open(state: LSPClientState, content: string): Promise<void> {
 	await handleNotifyOpen(state, FILE, content, "plaintext");
@@ -306,7 +299,6 @@ describe("#6230 L2 send ledger", () => {
 			unattributed: false,
 			recoveryOwed: false,
 			currentAnswer: true,
-			about: { hash: bytesHash("b0"), named: false },
 		});
 		expect(readStoredAnswer(state, KEY)).toMatchObject({
 			kind: "clean",
@@ -352,179 +344,10 @@ describe("#6230 L2 send ledger", () => {
 			unattributed: false,
 			recoveryOwed: false,
 			currentAnswer: true,
-			about: { hash: bytesHash("b0"), named: true },
 		});
 		expect(readStoredAnswer(state, KEY)).toMatchObject({
 			kind: "clean",
 			basis: "versioned-current",
-		});
-	});
-
-	// Recurrence (#6534 review 1): a clean answer to an older send was read as
-	// one about the file on disk, and it opened the commit gate on a broken file.
-	describe("which bytes a version-less answer is about (#6417)", () => {
-		type Harness = ReturnType<typeof harness>;
-		const change = (h: Harness, text: string) =>
-			handleNotifyChange(h.state, FILE, text);
-		const answer = async (h: Harness, version?: number) => {
-			h.publish({
-				uri: URI,
-				diagnostics: [],
-				...(version === undefined ? {} : { version }),
-			});
-			await vi.advanceTimersByTimeAsync(OPENGREP_QUIET_MS);
-		};
-		const about = (h: Harness) => answerBacklogForPath(h.state, KEY).about;
-		const only = (text: string) => ({ hash: bytesHash(text), named: false });
-
-		it.each<[string, (h: Harness) => Promise<unknown>, string | undefined]>([
-			["one send, one answer", (h) => answer(h), "b0"],
-			[
-				"an answer before each send",
-				async (h) => {
-					await answer(h);
-					await change(h, "b1");
-					await answer(h);
-				},
-				"b1",
-			],
-			[
-				"one answer while two sends are out",
-				async (h) => {
-					await change(h, "b1");
-					await answer(h);
-				},
-				undefined,
-			],
-			[
-				"two answers for two sends: both can be about the first",
-				async (h) => {
-					await change(h, "b1");
-					await answer(h);
-					await answer(h);
-				},
-				undefined,
-			],
-			[
-				"an older send past the late-answer bound",
-				async (h) => {
-					await vi.advanceTimersByTimeAsync(readLateAuxRearmTtlMs() + 1);
-					await change(h, "b1");
-					await answer(h);
-				},
-				"b1",
-			],
-			[
-				"an older send the touch already judged",
-				async (h) => {
-					noteSendJudged(h.state, KEY, bytesHash("b0"));
-					await change(h, "b1");
-					await answer(h);
-				},
-				"b1",
-			],
-			[
-				"a touch that judged an older send than the latest",
-				async (h) => {
-					await change(h, "b1");
-					noteSendJudged(h.state, KEY, bytesHash("b0"));
-					await change(h, "b2");
-					await answer(h);
-				},
-				undefined,
-			],
-			[
-				"the same bytes sent again while an older send is out",
-				async (h) => {
-					await change(h, "b1");
-					await change(h, "b1");
-					await answer(h);
-				},
-				undefined,
-			],
-			[
-				"an older send whose version was named",
-				async (h) => {
-					await answer(h, 0);
-					await change(h, "b1");
-					await answer(h);
-				},
-				"b1",
-			],
-			[
-				"a named older version while the latest send is out",
-				async (h) => {
-					await change(h, "b1");
-					await answer(h, 0);
-					await change(h, "b2");
-					await answer(h);
-				},
-				undefined,
-			],
-			[
-				"the same bytes sent twice, one answer",
-				async (h) => {
-					await change(h, "b0");
-					await answer(h);
-				},
-				"b0",
-			],
-			[
-				"the same bytes sent twice, both answered before the next send",
-				async (h) => {
-					await change(h, "b0");
-					await answer(h);
-					await answer(h);
-					await change(h, "b1");
-					await answer(h);
-				},
-				"b1",
-			],
-			[
-				"the same bytes sent twice, one answer still out at the next send",
-				async (h) => {
-					await change(h, "b0");
-					await answer(h);
-					await change(h, "b1");
-					await answer(h);
-				},
-				undefined,
-			],
-			[
-				"a rules refresh, which republishes an answered send",
-				async (h) => {
-					await answer(h);
-					rebaselineForRulesRefresh(h.state);
-					await change(h, "b1");
-					await answer(h);
-				},
-				undefined,
-			],
-		])("%s", async (_case, steps, text) => {
-			const h = harness();
-			await open(h.state, "b0");
-			await steps(h);
-			expect(about(h)).toEqual(text === undefined ? undefined : only(text));
-		});
-
-		it("a reply that proves the server read every send", async () => {
-			const h = harness("yaml");
-			await open(h.state, "b0");
-			await change(h, "b1");
-			noteSendsRead(h.state, KEY);
-			await answer(h);
-			expect(about(h)).toEqual(only("b1"));
-			await change(h, "b2");
-			await answer(h);
-			expect(about(h)).toEqual(only("b2"));
-		});
-
-		it("a version names the bytes", async () => {
-			const h = harness();
-			await open(h.state, "b0");
-			await change(h, "b1");
-			await answer(h, 1);
-			expect(about(h)).toEqual({ hash: bytesHash("b1"), named: true });
 		});
 	});
 });

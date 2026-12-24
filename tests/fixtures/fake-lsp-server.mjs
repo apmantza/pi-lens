@@ -1117,6 +1117,20 @@ function publishSequenceFor(uri) {
 const REPLAY_STEPS = process.env.FAKE_LSP_REPLAY_TRACE
 	? JSON.parse(fs.readFileSync(process.env.FAKE_LSP_REPLAY_TRACE, "utf8"))
 	: [];
+/** #6417: what tsserver's sync command says of the open document: what
+ *  the keyed trace step whose text it holds publishes, unless `sync` differs. A server
+ *  that is still busy with the text answers no earlier than it publishes, or
+ *  than `sync.atMs`. */
+const replayTextAt = new Map();
+function syncVerdictFor(uri) {
+	const text = openDocuments.get(uri) ?? "";
+	const event = REPLAY_STEPS.find(
+		(s) => s[0]?.when && text.includes(s[0].when),
+	)?.[0];
+	const readyAt = (replayTextAt.get(uri) ?? 0) + (event?.sync?.atMs ?? event?.atMs ?? 0);
+	const messages = event?.sync?.messages ?? event?.messages;
+	return { ...event?.sync, messages, waitMs: Math.max(0, readyAt - Date.now()) };
+}
 let replayStep = 0;
 function replayTraceFor(uri, version) {
 	// #6417: a step whose first event has `when` plays for every notification
@@ -1124,6 +1138,7 @@ function replayTraceFor(uri, version) {
 	// does not consume the next step. In such a trace a document no step names
 	// gets no publication, as from a server silent on a clean file.
 	const text = openDocuments.get(uri) ?? "";
+	replayTextAt.set(uri, Date.now());
 	const keyed = REPLAY_STEPS.find((s) => s[0]?.when && text.includes(s[0].when));
 	const inOrder = REPLAY_STEPS.some((s) => s[0]?.when)
 		? undefined
@@ -3078,18 +3093,29 @@ function handle(raw) {
 					sub === "syntacticDiagnosticsSync" ||
 					sub === "suggestionDiagnosticsSync"
 				) {
-					send({
-						jsonrpc: "2.0",
-						id: data.id,
-						result: {
-							seq: 0,
-							type: "response",
-							command: sub,
-							request_seq: 1,
-							success: true,
-							body: [],
-						},
-					});
+					const verdict =
+						sub === "semanticDiagnosticsSync" ? syncVerdictFor(openUri) : {};
+					const reply = () =>
+						send({
+							jsonrpc: "2.0",
+							id: data.id,
+							result: {
+								seq: 0,
+								type: "response",
+								command: sub,
+								request_seq: 1,
+								success: verdict.refused !== true,
+								body: (verdict.messages ?? []).map((message) => ({
+									message,
+									category: "error",
+									code: 1,
+									startLocation: { line: 1, offset: 1 },
+									endLocation: { line: 1, offset: 2 },
+								})),
+							},
+						});
+					if (verdict.waitMs) setTimeout(reply, verdict.waitMs).unref?.();
+					else reply();
 					return;
 				}
 				if (sub === "projectInfo") {

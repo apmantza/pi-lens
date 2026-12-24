@@ -181,6 +181,8 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import {
 	absorbLatePrimaryBlockers,
+	LATE_CONFIRM_BUDGET_MS,
+	readLateAnswers,
 	deliveredLateAnswer,
 	judgeLateAnswer,
 	untoldLateFindings,
@@ -6525,6 +6527,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const lateAuxStuckPairs: Array<{ filePath: string; serverId: string }> = [];
 	if (drainedPairs.length > 0) {
 		const lateObserverDeadline = Date.now() + HOOK_WALL_BUDGET_MS.turn_end;
+		const lateConfirmBy = Date.now() + LATE_CONFIRM_BUDGET_MS;
 		const byFile = new Map<string, typeof drainedPairs>();
 		for (const pair of drainedPairs) {
 			const list = byFile.get(pair.filePath);
@@ -6536,10 +6539,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			for (const [lateAuxPath, pairs] of byFile) {
 				let cached: Map<string, LateAnswerEntry>;
 				try {
-					cached = await service.readCachedDiagnosticsForServers(
-						lateAuxPath,
-						new Set(pairs.map((p) => p.serverId)),
-					);
+					cached = await readLateAnswers({
+						service,
+						runtime,
+						filePath: lateAuxPath,
+						pairs,
+						sessionId: drainSessionId,
+						confirmBy: lateConfirmBy,
+						signal: deps.signal,
+					});
 				} catch {
 					// #2027 round-1 P3-2 / #2167 R2-2: a transient probe rejection
 					// tells us nothing about the pair's content, so treat it like the
@@ -6732,7 +6740,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							const outcome = reconcileLateAnswer(
 								runtime,
 								pair,
-								{ kept: [], partial: false, about: lateVerdict.about },
+								{ kept: [], partial: false, aboutHash: lateVerdict.aboutHash },
 								lateAuxContent !== undefined
 									? Buffer.from(lateAuxContent)
 									: undefined,

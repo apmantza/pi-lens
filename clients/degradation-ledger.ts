@@ -1060,6 +1060,12 @@ export type DegradationKind =
 	 */
 	| "late-auxiliary-held-dropped"
 	/**
+	 * `late-answer-unconfirmed`: #6417: tsserver did not confirm a late answer
+	 * (timeout, refusal, or a newer send), so a recorded error stays. Once per
+	 * file per session; subject is `<serverId>:<normalized path>`.
+	 */
+	| "late-answer-unconfirmed"
+	/**
 	 * `late-auxiliary-recovery-failed`: #6230: the recovery notify send for an
 	 * ambiguous version-less burst rejected. The pair is settled on its re-arm
 	 * path and remaining pairs continue; counted with subject
