@@ -113,7 +113,7 @@
     "clients/safe-spawn-kill-ownership.test.ts": 1,
     "clients/safe-spawn-resource-usage.test.ts": 8,
     "clients/safe-spawn-timeout-teardown.test.ts": 3,
-    "clients/safe-spawn-windows-command.test.ts": 13,
+    "clients/safe-spawn-windows-command.test.ts": 14,
     "clients/scanner-linked-worktree-exclusion.test.ts": 1,
     "clients/session-repository-trust-4530.test.ts": 19,
     "clients/shared-checkout-guard.test.ts": 3,

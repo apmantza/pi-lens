@@ -17,6 +17,10 @@ import {
 	safeSpawn,
 	safeSpawnAsync,
 } from "../../clients/safe-spawn.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 
 describe("buildWindowsShellCommand (Windows cmd.exe quoting — #214)", () => {
 	it("quotes a command path containing spaces", () => {
@@ -99,6 +103,22 @@ describe("safeSpawnAsync command-line injection regression (#17)", () => {
 // cmd.exe wrapper). This machine (Windows 11) runs them for real.
 // ============================================================================
 // lane: windows-vitest
+// Recurrence: the trust suites start stub tools and skip on Windows, so no test
+// showed there that the spawn seam refuses. A refused start needs no stub.
+describe("a start in a project pi has not trusted", () => {
+	it("is refused when the caller states nothing about project code", async () => {
+		setProjectTrustState("untrusted");
+		try {
+			const started = await safeSpawnAsync(process.execPath, ["-e", "0"]);
+			expect(started.spawnFailure?.kind).toBe("trust-refused");
+			const sync = safeSpawn(process.execPath, ["-e", "0"]);
+			expect(sync.spawnFailure?.kind).toBe("trust-refused");
+		} finally {
+			resetProjectTrust();
+		}
+	});
+});
+
 describe.runIf(process.platform === "win32")(
 	"Windows command resolution + direct spawn (#817)",
 	() => {
