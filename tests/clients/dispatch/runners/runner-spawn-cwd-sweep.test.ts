@@ -274,7 +274,11 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"spawnSync runs a Windows console-code-page probe and does not resolve project configuration",
 	],
 	[
-		"clients/safe-spawn.ts#safeSpawn:b6046d06",
+		"clients/safe-spawn.ts#untrustedGitRead:aec5a679",
+		"spreads the caller's own SafeSpawnOptions, cwd included, so the read answers for the repository the caller's git runs in (#6550)",
+	],
+	[
+		"clients/safe-spawn.ts#safeSpawn:7baf0ad6",
 		"forwards the caller's SafeSpawnOptions object unchanged before adding safe-spawn defaults; the sole test-runner caller supplies no cwd",
 	],
 	[
@@ -412,7 +416,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"#5621: cwd is ensureSeedCopyExcluded's own `dir` parameter, the directory the seed copy goes in; `git rev-parse --git-common-dir` reports on the repository that holds it, so a marker root would answer about a different repository. Its one caller is the checked site (the no-cwd row for prepareSeedLaneRun)",
 	],
 	[
-		"clients/safe-spawn.ts#safeSpawn:ad6fe3ed~86b4fe38",
+		"clients/safe-spawn.ts#safeSpawn:ad6fe3ed~39d30515",
 		"the synchronous safe-spawn path derives its cwd from its own compatibility options, not the dispatch resolveToolCwd seam",
 	],
 	[
@@ -596,8 +600,8 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"cwd is `repoRoot`, the repository the rebuild script belongs to",
 	],
 	[
-		"clients/metrics/complexity-baseline.ts#readFileAtRef:96a14d2d~d9394988",
-		"cwd is the nearest existing directory of the file's own identity, and `git show <ref>:./<path>` names the path relative to it, so the blob resolves in the repository that holds the file (#4966); a dispatch tool-cwd would answer for another checkout (#5087). Moved out of readAtDefaultBranch (#5616), which reads the default branch through it",
+		"clients/metrics/complexity-baseline.ts#readFileAtRef:29a8a1c6~d9394988",
+		"cwd is the nearest existing directory of the file's own identity, and `git cat-file blob <ref>:./<path>` names the path relative to it, so the blob resolves in the repository that holds the file (#4966); a dispatch tool-cwd would answer for another checkout (#5087). Moved out of readAtDefaultBranch (#5616), which reads the default branch through it",
 	],
 	[
 		"clients/metrics/complexity-baseline.ts#resolveDefaultBranch:e0d96155~dbf27697",
@@ -679,7 +683,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"analysePipeline forwards its language `cwd` into runAutofix and separately passes the authoritative session root for adopted-writer admission (#4309)",
 	],
 	[
-		"clients/safe-spawn.ts#safeSpawnAsync:f7eca8ca~de6cec9b",
+		"clients/safe-spawn.ts#safeSpawnAsync:f7eca8ca~2bb1bb64",
 		"this IS the spawn seam: `spawnCwd` is the cwd its own caller passed in options, so the origin rule applies to the callers, not here",
 	],
 	[

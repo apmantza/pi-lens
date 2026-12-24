@@ -246,7 +246,7 @@ export async function readAtDefaultBranch(
 }
 
 /**
- * `filePath` as git's `ref` holds it: one `git show <ref>:./<path>` from the
+ * `filePath` as git's `ref` holds it: one `git cat-file` from the
  * file's own directory (its nearest existing one), so a file link answers its
  * target's repository (#4966). `absent`: the ref holds no such path. A blob
  * over {@link MAX_BLOB_BYTES} is `unavailable`.
@@ -266,15 +266,21 @@ export async function readFileAtRef(
 	if (!cwd) return { kind: "unavailable", reason: "no-directory" };
 	const relative = nodePath.relative(cwd, target).split(nodePath.sep).join("/");
 	// `LC_ALL=C`: the absent-path check below reads git's English message, and
-	// a translated git would turn "absent" into `git-show-failed`.
-	const shown = await safeSpawnAsync("git", ["show", `${ref}:./${relative}`], {
-		cwd,
-		timeout: GIT_TIMEOUT_MS,
-		...(signal && { signal }),
-		maxOutputBytes: MAX_BLOB_BYTES,
-		env: { LC_ALL: "C" },
-		resourceLabel,
-	});
+	// a translated git would turn "absent" into `git-cat-file-failed`.
+	// `cat-file` and not `show`, which can start a program of a repository's
+	// settings and so does not run in an untrusted project.
+	const shown = await safeSpawnAsync(
+		"git",
+		["cat-file", "blob", `${ref}:./${relative}`],
+		{
+			cwd,
+			timeout: GIT_TIMEOUT_MS,
+			...(signal && { signal }),
+			maxOutputBytes: MAX_BLOB_BYTES,
+			env: { LC_ALL: "C" },
+			resourceLabel,
+		},
+	);
 	if (shown.status === 0) {
 		if (shown.outputTruncated)
 			return { kind: "unavailable", reason: "blob-too-large" };
@@ -286,7 +292,7 @@ export async function readFileAtRef(
 	// disk but not in the ref.
 	if (/does not exist|exists on disk, but not in/.test(shown.stderr))
 		return { kind: "absent" };
-	return { kind: "unavailable", reason: "git-show-failed" };
+	return { kind: "unavailable", reason: "git-cat-file-failed" };
 }
 
 /**

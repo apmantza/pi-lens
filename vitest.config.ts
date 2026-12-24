@@ -841,11 +841,12 @@ export const wallClockBudgetInclude = [
 	// (flake-shape admission).
 	"tests/clients/opaque-mutation-index-key.test.ts",
 	"tests/clients/opaque-mutation-scan.test.ts",
+	// #6550: real children that record their own start (flake-shape admission).
+	"tests/clients/per-edit-project-code-admission.test.ts",
 	// #2886 round 2: the /lens-perf occupancy row keeps its real-clock
 	// sampler assertion (a yield count is O(input) and cannot see per-chunk
 	// block growth), so the file runs here, fully serialized (flake-shape
 	// admission).
-	"tests/clients/per-edit-project-code-admission.test.ts",
 	"tests/clients/performance-report-occupancy.test.ts",
 	"tests/clients/persistent-reverify.test.ts",
 	"tests/clients/pipeline-lsp-sync.test.ts",
@@ -918,6 +919,9 @@ export const wallClockBudgetInclude = [
 	// package-manager lookup against executable stand-in managers (flake-shape
 	// admission).
 	"tests/clients/test-runner-resolve-exec.test.ts",
+	// #6550: real git is the observer of which programs a repository's settings
+	// start (flake-shape admission).
+	"tests/clients/untrusted-git-programs.test.ts",
 	// #3511 review round 3: the quick-mode warmup witness joins session_start's
 	// background save with vi.waitFor (flake-shape admission).
 	"tests/clients/word-index-lifecycle.test.ts",

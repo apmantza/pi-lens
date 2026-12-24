@@ -1609,6 +1609,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	},
 	// 2026-10-23 (#4789): a child process is the only observer of the HOME and
 	// XDG directories a spawned tool inherits from the worker.
+	"real-process-spawn:clients/untrusted-git-programs.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"which programs git starts from a repository's own settings is git's behaviour; a stub starts none",
+	},
 	"real-process-spawn:clients/worker-home-pin-hermeticity.test.ts": {
 		detector: "real-process-spawn",
 		reason:

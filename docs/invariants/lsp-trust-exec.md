@@ -45,8 +45,13 @@
     `untrustedProbeOptions()`: it starts in the pi-lens tools folder, so an
     installed tool reads as present and only its real start is refused. `npx`
     always probes there and never carries the statement.
-  - git needs no statement: the seam keeps a git start from running anything
-    the project configures as a hook or file monitor.
+  - git needs no statement: `clients/git-own-programs.ts` lists the git commands
+    pi-lens runs and the seam refuses any other. For a command that can start a
+    program from the settings, the seam reads the names of the repository's own
+    settings (one more git start, two for a command that writes the index) and
+    turns each named program off. Unread or unwritable names refuse the start.
+    A new git command needs a row there and one in
+    `tests/clients/untrusted-git-programs.test.ts`.
     The ast-grep CLI gets the shipped config, never the project's
     `sgconfig.yml`.
   - A refusal is not a clean file and not a fault. The seam writes one

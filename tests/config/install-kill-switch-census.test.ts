@@ -873,7 +873,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 			sites: 2,
 			pins: [
 				`"git" ["for-each-ref", "--format=%(refname)%09%(symref)", "refs/remotes/origin/HEAD", ...DEFAULT_BRANCH_REFS] {cwd, timeout: GIT_TIMEOUT_MS, ...(signal && {signal}), resourceLabel: "complexity-main"}`,
-				'"git" ["show", `${ref}:./${relative}`] {cwd, timeout: GIT_TIMEOUT_MS, ...(signal && {signal}), maxOutputBytes: MAX_BLOB_BYTES, env: {LC_ALL: "C"}, resourceLabel}',
+				'"git" ["cat-file", "blob", `${ref}:./${relative}`] {cwd, timeout: GIT_TIMEOUT_MS, ...(signal && {signal}), maxOutputBytes: MAX_BLOB_BYTES, env: {LC_ALL: "C"}, resourceLabel}',
 			],
 		},
 		"clients/opaque-mutation-scan.ts#safeSpawnAsync": {
@@ -918,7 +918,13 @@ const ROWS: Readonly<Record<string, Row>> = {
 		// each held one computed-command site.
 		// #5410 S5: the sync `findCommand` (deleted) held the one `safeSpawn` site
 		// left here, so its row goes with it.
-		"clients/safe-spawn.ts#safeSpawnAsync": 2,
+		// #6550: `git config --list` and `git ls-files`, before an untrusted git.
+		"clients/safe-spawn.ts#safeSpawnAsync": {
+			sites: 3,
+			pins: [
+				`"git" args {...options, input: "", cooldown: false, timeout: Math.min(OWN_GIT_READ_MS, options?.timeout ?? OWN_GIT_READ_MS), maxOutputBytes: DEFAULT_MAX_OUTPUT_BYTES}`,
+			],
+		},
 		"clients/tool-probe.ts#safeSpawnAsync": 1,
 	}),
 	...because(TOOL, {

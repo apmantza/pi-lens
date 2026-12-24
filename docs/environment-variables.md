@@ -311,7 +311,13 @@ pi-lens adds one entry to the git settings it passes to those children, with
 `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`:
 `core.fsmonitor=false`. git then starts no monitor program for a read by
 pi-lens. Entries you already export stay in place, and your own git commands
-are unaffected.
+are unaffected. A value that git inherits through `GIT_CONFIG_PARAMETERS`, as it
+does when pi runs inside a `git -c` command, still wins over this entry.
+
+In a project pi has not trusted, pi-lens adds more entries: they turn off git
+hooks and every filter, diff driver and other program that the repository's own
+settings name. It also sets `GIT_ALLOW_PROTOCOL=none`, so git fetches nothing.
+Filters from your own git settings, such as git-lfs, keep working.
 
 ## Language-specific
 

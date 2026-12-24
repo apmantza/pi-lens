@@ -36,6 +36,12 @@ import {
 } from "./degradation-ledger.js";
 import { logExtension } from "./extension-log.js";
 import {
+	NO_GIT_HOOKS,
+	NO_GIT_TRANSPORT,
+	planUntrustedGit,
+	readOwnGitKeys,
+} from "./git-own-programs.js";
+import {
 	basenameForShape,
 	isFullyQualifiedWin32,
 	realpathOrResolve,
@@ -1955,7 +1961,12 @@ export function resolveSearchPathCommand(
 }
 
 type SpawnAdmission =
-	| { readonly admitted: true; readonly env: NodeJS.ProcessEnv }
+	| {
+			readonly admitted: true;
+			readonly env: NodeJS.ProcessEnv;
+			/** Arguments to start with instead of the caller's. */
+			readonly args?: string[];
+	  }
 	| {
 			readonly admitted: false;
 			readonly executable: string;
@@ -1965,16 +1976,11 @@ type SpawnAdmission =
 
 /**
  * The bare names that start in an untrusted project without their callers
- * saying so. git runs the project's `core.fsmonitor` and its hooks
- * (`post-index-change` on the `add` and `diff` of the staged-delta replay);
- * this seam turns both off. `which` and `where` read the search path only.
- * Exact names: any other spelling is refused.
+ * saying so: they read the search path only. A bare `git` is the other start
+ * that needs no statement ({@link planUntrustedGit}). Exact names: any other
+ * spelling is refused.
  */
-const RUNS_NO_PROJECT_CODE: ReadonlySet<string> = new Set([
-	"git",
-	"which",
-	"where",
-]);
+const RUNS_NO_PROJECT_CODE: ReadonlySet<string> = new Set(["which", "where"]);
 
 /** A refusal for a file that lies in a project whose code may not run. */
 function refuseProjectFile(executable: string): SpawnAdmission {
@@ -2006,10 +2012,12 @@ function refuseProjectFile(executable: string): SpawnAdmission {
  */
 function admitSpawn(
 	command: string,
+	args: string[],
 	options: SafeSpawnOptions | undefined,
 	env: NodeJS.ProcessEnv,
+	ownGitKeys?: readonly string[],
 ): SpawnAdmission {
-	const admission = judgeSpawn(command, options, env);
+	const admission = judgeSpawn(command, args, options, env, ownGitKeys);
 	if (admission.admitted) return admission;
 	const runner = spawnCooldownScope.getStore();
 	if (runner) runner.startRefused = true;
@@ -2018,8 +2026,10 @@ function admitSpawn(
 
 function judgeSpawn(
 	command: string,
+	args: string[],
 	options: SafeSpawnOptions | undefined,
 	env: NodeJS.ProcessEnv,
+	ownGitKeys: readonly string[] | undefined,
 ): SpawnAdmission {
 	const admission = admitLookup(command, options?.cwd, env);
 	if (!admission.admitted) return admission;
@@ -2034,13 +2044,18 @@ function judgeSpawn(
 			return refuseProjectFile(named);
 	}
 	if (!untrusted) return admission;
+	const isGit = command === "git";
+	const git = isGit ? planUntrustedGit(args, ownGitKeys) : undefined;
 	if (
-		options?.runsProjectCode === false ||
-		(lookup && RUNS_NO_PROJECT_CODE.has(command))
+		isGit
+			? git
+			: options?.runsProjectCode === false ||
+				(lookup && RUNS_NO_PROJECT_CODE.has(command))
 	) {
-		const own = { ...admission.env };
-		addGitConfig(own, "core.hooksPath", "/dev/null");
-		return { admitted: true, env: own };
+		const own = { ...admission.env, ...NO_GIT_TRANSPORT };
+		for (const [key, value] of [NO_GIT_HOOKS, ...(git?.settings ?? [])])
+			addGitConfig(own, key, value);
+		return { admitted: true, env: own, args: git?.args ?? args };
 	}
 	const identity = options?.cooldown || spawnCooldownScope.getStore();
 	recordDegradationOnce({
@@ -2097,6 +2112,26 @@ function admitLookup(
 	)
 		return { admitted: true, env: scoped };
 	return refuseProjectFile(executable);
+}
+
+/** How long one read of a repository's setting names or index may take. */
+const OWN_GIT_READ_MS = 5000;
+
+/** One read for {@link readOwnGitKeys}, in the folder and repository of `options`. */
+async function untrustedGitRead(
+	args: string[],
+	options: SafeSpawnOptions | undefined,
+): Promise<string | undefined> {
+	const result = await safeSpawnAsync("git", args, {
+		...options,
+		input: "",
+		cooldown: false,
+		timeout: Math.min(OWN_GIT_READ_MS, options?.timeout ?? OWN_GIT_READ_MS),
+		maxOutputBytes: DEFAULT_MAX_OUTPUT_BYTES,
+	});
+	return result.status === 0 && !result.error && !result.outputTruncated
+		? result.stdout
+		: undefined;
 }
 
 /** The `SpawnResult` a refused start settles with: typed, never thrown. */
@@ -2320,6 +2355,12 @@ export async function safeSpawnAsync(
 	// #5413: whether the child gets its own budget is judged before the wait
 	// below, which is charged to `timeout`.
 	const ownBudget = timeout === configuredTimeout;
+	const ownGitKeys =
+		command === "git" &&
+		!abortSignal?.aborted &&
+		getProjectTrustState() === "untrusted"
+			? await readOwnGitKeys(args, (read) => untrustedGitRead(read, options))
+			: undefined;
 	// Only here is there an await before the spawn: Linux reads its start
 	// synchronously, Windows has no tag, and a known start answers above.
 	if (
@@ -2332,8 +2373,10 @@ export async function safeSpawnAsync(
 		// A command the chokepoint below will refuse leaves the one wait unspent.
 		admitSpawn(
 			command,
+			args,
 			options,
 			getSpawnEnvironment(command, options?.env, options?.stripNpmConfig),
+			ownGitKeys,
 		).admitted
 	) {
 		const waitStartedAt = Date.now();
@@ -2597,8 +2640,10 @@ export async function safeSpawnAsync(
 		const isWindows = process.platform === "win32";
 		const admission = admitSpawn(
 			command,
+			args,
 			options,
 			getSpawnEnvironment(command, options?.env, options?.stripNpmConfig),
+			ownGitKeys,
 		);
 		// #4530: the chokepoint runs once the environment is effective and
 		// before anything resolves or starts, so no later branch can reach
@@ -2608,6 +2653,7 @@ export async function safeSpawnAsync(
 			resolve(trustRefusalResult(command, admission));
 			return;
 		}
+		const childArgs = admission.args ?? args;
 		const spawnEnv = withOwnerTag(admission.env, ownerTag);
 		// The cwd handed to the CHILD process doesn't need OUR validation —
 		// Windows resolves it natively, exactly as it did before #817 ever
@@ -2628,7 +2674,7 @@ export async function safeSpawnAsync(
 			? (resolveEffectiveWindowsCwd(options?.cwd, spawnEnv) ?? options?.cwd)
 			: options?.cwd;
 		let spawnCmd = command;
-		let spawnArgs = args;
+		let spawnArgs = childArgs;
 		let windowsVerbatimArguments = false;
 		let resolutionError: Error | undefined;
 
@@ -2646,7 +2692,10 @@ export async function safeSpawnAsync(
 				// into the /c line via buildWindowsShellCommand below), not the
 				// caller's original `command` string — a resolved path
 				// containing `%`/`!` would otherwise reach the shell unvalidated.
-				const unsafeValue = findCmdUnsafeValue(resolved.resolvedPath, args);
+				const unsafeValue = findCmdUnsafeValue(
+					resolved.resolvedPath,
+					childArgs,
+				);
 				if (unsafeValue !== undefined) {
 					resolutionError = new Error(
 						`Refusing to spawn "${resolved.resolvedPath}" via cmd.exe: ` +
@@ -2663,7 +2712,7 @@ export async function safeSpawnAsync(
 						"/d",
 						"/s",
 						"/c",
-						buildWindowsShellCommand(resolved.resolvedPath, args),
+						buildWindowsShellCommand(resolved.resolvedPath, childArgs),
 					];
 					// The `/c` payload is already quoted by buildWindowsShellCommand.
 					// Prevent Node from escaping those quotes a second time when it
@@ -2674,7 +2723,7 @@ export async function safeSpawnAsync(
 				// .exe / .com: direct spawn, no cmd.exe anywhere in the picture.
 				ensureUtf8ConsoleCodePageOnce();
 				spawnCmd = resolved.resolvedPath;
-				spawnArgs = args;
+				spawnArgs = childArgs;
 			}
 		}
 
@@ -3587,10 +3636,12 @@ export function safeSpawn(
 	// branch, so the sync path cannot be the one that skips it.
 	const admission = admitSpawn(
 		command,
+		args,
 		options,
 		getSpawnEnvironment(command, options?.env, options?.stripNpmConfig),
 	);
 	if (!admission.admitted) return trustRefusalResult(command, admission);
+	const childArgs = admission.args ?? args;
 	// #5703: the synchronous path never waits; it tags from what is known.
 	const owner = process.platform === "win32" ? undefined : ownOwnerTag();
 	const ownerTag = owner === undefined ? undefined : formatOwnerTag(owner);
@@ -3629,7 +3680,7 @@ export function safeSpawn(
 			// Validate the value that actually gets interpolated into the /c
 			// line — the RESOLVED path, not the caller's original (possibly
 			// extensionless) `command` string — plus every arg.
-			const unsafeValue = findCmdUnsafeValue(resolved.resolvedPath, args);
+			const unsafeValue = findCmdUnsafeValue(resolved.resolvedPath, childArgs);
 			if (unsafeValue !== undefined) {
 				const error = new Error(
 					`Refusing to spawn "${resolved.resolvedPath}" via cmd.exe: ` +
@@ -3655,13 +3706,13 @@ export function safeSpawn(
 				"/d",
 				"/s",
 				"/c",
-				buildWindowsShellCommand(resolved.resolvedPath, args),
+				buildWindowsShellCommand(resolved.resolvedPath, childArgs),
 			];
 			windowsVerbatimArguments = true;
 		} else {
 			ensureUtf8ConsoleCodePageOnce();
 			spawnCmd = resolved.resolvedPath;
-			spawnArgs = args;
+			spawnArgs = childArgs;
 		}
 
 		const result = spawnSync(spawnCmd, spawnArgs, {
@@ -3686,7 +3737,7 @@ export function safeSpawn(
 		};
 	}
 
-	const result = spawnSync(command, args, {
+	const result = spawnSync(command, childArgs, {
 		...(options as SpawnOptions),
 		// Explicit override, not just the spread above: `options.env` alone
 		// would otherwise reach the child as a full replacement (no

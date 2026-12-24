@@ -121,6 +121,7 @@
     "clients/test-runner-resolve-exec.test.ts": 1,
     "clients/tracked-aware-ignore-matcher.test.ts": 5,
     "clients/turn-scenarios.test.ts": 2,
+    "clients/untrusted-git-programs.test.ts": 3,
     "clients/worker-home-pin-hermeticity.test.ts": 2,
     "config/agents-governance.test.ts": 1,
     "config/baseline-owner-governance.test.ts": 1,
