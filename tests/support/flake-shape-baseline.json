@@ -1429,6 +1429,7 @@
     "clients/widget-mark-retention.test.ts::LSPService": 1,
     "clients/widget-suppressed-retention.test.ts::LSPService": 1,
     "scripts/clean-signal.test.ts::LSPService": 1,
+    "scripts/smoke-tools-phase-grid.test.ts::LSPClientInfo": 1,
     "tools/lens-diagnostics-lsp-dispositions.test.ts::LSPService": 3,
     "tools/lens-diagnostics-lsp-observability.test.ts::LSPService": 1,
     "tools/lens-diagnostics-lsp-policy-fail-open.test.ts::LSPService": 1,

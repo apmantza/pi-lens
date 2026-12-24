@@ -2533,6 +2533,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 				"a language-server client is a spawned process; the straddle needs it silent through the cascade's bounded wait so the touch is recorded outstanding",
 		},
 	// 2026-11-05 (#5306): see the in-process-mock entry for this file.
+	"service-double:scripts/smoke-tools-phase-grid.test.ts::LSPClientInfo": {
+		detector: "service-double",
+		reason:
+			"a language-server client is a spawned process; the verdict is driven by what it received and published and whether it is alive, which a real server cannot be told to do on demand",
+	},
 	"service-double:tools/lsp-diagnostics-explicit-query-limit-5306.test.ts::LSPClientInfo":
 		{
 			detector: "service-double",

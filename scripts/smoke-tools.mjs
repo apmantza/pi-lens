@@ -74,6 +74,8 @@ import {
 import {
 	adoptFixtureProjectTrust,
 	bootstrapFixtureWorkspace,
+	heldWorkspaces,
+	unexpectedServerExits,
 	FIXTURE_COPY,
 	launchVariantMismatch,
 	withScratchHome,
@@ -1710,10 +1712,19 @@ const LSP_FIXTURES = [
 		handshakeJudgesFinding: true,
 		phases: {
 			appears: RUN,
-			fixToClean: RUN,
-			repeatWriteSilent: RUN,
+			fixToClean: {
+				knownRed:
+					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
+			},
+			repeatWriteSilent: {
+				knownRed:
+					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
+			},
 			createdModule: NOT_BUILT,
-			secondProject: RUN,
+			secondProject: {
+				knownRed:
+					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
+			},
 			confirmedClean: RUN,
 		},
 		kit: {
@@ -1721,6 +1732,8 @@ const LSP_FIXTURES = [
 				"class Greeter {\n    String greet(String name) {\n        return 'Hello, ' + name\n    }\n}\n",
 		},
 		lspGateMarker: "MissingTemplate template",
+		noCleanAnswer:
+			"groovy-language-server publishes nothing for a clean file (INV 2026-12-23, #6475)",
 		dir: "tests/fixtures/tool-smoke/groovy",
 		file: "src/main/groovy/Greeter.groovy",
 		serverHint: "groovy-language-server",
@@ -2087,9 +2100,13 @@ const LSP_FIXTURES = [
 			confirmedClean: RUN,
 		},
 		kit: {
-			cleanText: "module Main where\nmain :: IO ()\nmain = return ()\n",
+			// `main` leads the file: the liveness hover reads line 1, and HLS
+			// answers none on the `module` keyword.
+			cleanText: "main :: IO ()\nmain = return ()\n",
 		},
 		lspGateMarker: 'gateSeed = "not a number"',
+		noCleanAnswer:
+			"haskell-language-server publishes nothing while the set stays empty (INV 2026-12-23, #6475)",
 		// HLS refuses a module the enclosing package's cabal file does not list.
 		confirmedCleanProjectBoundary: true,
 		dir: "tests/fixtures/tool-smoke/haskell",
@@ -4447,6 +4464,8 @@ function phaseAnswer(result) {
 		isError,
 		confirmedClean:
 			!isError && primary === 0 && CONFIRMED_CLEAN_ANSWER.test(text),
+		// The tool's own record of a check no server answered in time.
+		noAnswer: primary === 0 && result?.details?.timedOut === true,
 		summary: isError
 			? "an error result"
 			: primary > 0
@@ -4677,7 +4696,7 @@ const GRID_PHASE_RUNNERS = {
 			ctx.initRepo,
 		);
 		fs.writeFileSync(file, fx.kit.cleanText);
-		return ctx.untilClean(file);
+		return { file, ...(await ctx.untilClean(file)) };
 	},
 };
 
@@ -4754,11 +4773,38 @@ export async function runGridPhases(
 		rows.push({
 			lang: fx.lang,
 			runner,
-			...cellVerdict(cell, result.ok, result.detail),
+			...(phase === "confirmedClean" && fx.noCleanAnswer
+				? await noCleanAnswerVerdict(fx, result, ctx)
+				: cellVerdict(cell, result.ok, result.detail)),
 			diags: 0,
 		});
 	}
 	return rows;
+}
+
+/**
+ * A row declared `noCleanAnswer` (#6475) has one good outcome for its never
+ * dirty file: the server got it, still answers a hover, published nothing, and
+ * pi-lens says it got no answer. Anything else fails.
+ */
+async function noCleanAnswerVerdict(fx, result, ctx) {
+	const fail = (why) => ({
+		state: "fail",
+		detail: `${why} (${fx.noCleanAnswer}): ${result.detail}`,
+	});
+	if (!result.noAnswer) return fail("pi-lens did not report a missing answer");
+	const lsp = ctx.getLSPService();
+	const fault = await silentServerFault(lsp, result.file, [], ctx.wait);
+	if (fault) return fail(fault);
+	const active = await lsp.getWarmClientForFile(result.file);
+	const counts = active?.client.getPublicationCountsForPath?.(result.file);
+	if (!(counts?.sent > 0)) return fail("the server was never sent the file");
+	if (counts.published !== 0)
+		return fail(`the server published for a clean file (${counts.published})`);
+	return {
+		state: "no-diagnostics",
+		detail: `${fx.noCleanAnswer}: ${result.detail}`,
+	};
 }
 
 /**
@@ -4888,10 +4934,11 @@ export async function runOpengrepEditWitness({ install, deps } = {}) {
 			skipped,
 		);
 	} finally {
-		await (deps ?? (await load("clients", "lsp", "index.js")))
-			.getLSPService()
-			.shutdown();
-		fs.rmSync(workspace, { recursive: true, force: true });
+		const owned = heldWorkspaces();
+		owned.hold(() => fs.rmSync(workspace, { recursive: true, force: true }));
+		await owned.release(
+			(deps ?? (await load("clients", "lsp", "index.js"))).getLSPService(),
+		);
 	}
 	return failed;
 }
@@ -4969,6 +5016,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 		console.log(`No opted-in LSP gate fixtures matched: ${langs.join(", ")}`);
 		return 1;
 	}
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	const witnessRows = liveRows();
 	const gridRows = [];
@@ -5199,9 +5247,10 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 				diags: 0,
 			});
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
+	await workspaces.release(await layerLspService(deps));
 	const failures = report(
 		rows,
 		"LSP clean-gate (lsp_diagnostics primary findings)",
@@ -5241,6 +5290,13 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 	return (
 		total + report(witnessRows, "LSP created-module witness (#4320/#4346)")
 	);
+}
+
+/** The service a layer's end shuts down; a test's `deps` names its own. */
+async function layerLspService(deps) {
+	if (deps) return deps.getLSPService?.();
+	const entry = path.join(repoRoot, "dist", "clients", "lsp", "index.js");
+	return (await import(pathToFileURL(entry).href)).getLSPService();
 }
 
 /**
@@ -5298,6 +5354,7 @@ async function gridPhaseContext(
 		absFile,
 		execute,
 		check,
+		wait: deps?.sleep ?? sleep,
 		/** A write as the agent's tool makes it (#6475). */
 		edit: (file, content) => driveEdit(file, content, { cwd: workspace }),
 		retired,
@@ -5330,6 +5387,7 @@ async function gridPhaseContext(
 				// recorded baseline instead of reading the rendered string.
 				elapsedMs: result.elapsedMs,
 				polls: result.polls,
+				noAnswer: last?.noAnswer === true,
 				detail: result.ok
 					? `confirmed clean on call ${result.polls} (${result.elapsedMs} ms)`
 					: `never confirmed clean: ${last?.summary} after ${result.polls} calls over ${result.elapsedMs} ms`,
@@ -5569,6 +5627,7 @@ export async function runLspCascade({
 		maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
 		source: "smoke-lsp-cascade",
 	};
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	const measurements = {};
 	let seq = 0;
@@ -5759,14 +5818,10 @@ export async function runLspCascade({
 		} catch (err) {
 			push("fail", `cascade error: ${err?.message ?? err}`);
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
-	try {
-		await lsp.shutdown();
-	} catch {
-		// best-effort teardown
-	}
+	await workspaces.release(lsp);
 	const failures = report(
 		rows,
 		"LSP cascade (edit the exporter → importers conclude)",
@@ -5885,6 +5940,7 @@ export async function runLensFull({ langs = [], install, verbose, deps } = {}) {
 		);
 		return 1;
 	}
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	let handshakeCensus = {};
 	const censusPath = process.env.PI_LENS_HOME
@@ -5972,9 +6028,10 @@ export async function runLensFull({ langs = [], install, verbose, deps } = {}) {
 				diags: 0,
 			});
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
+	await workspaces.release(await layerLspService(deps));
 	const failures = report(
 		rows,
 		"lens_diagnostics mode=full (LSP primary findings)",
@@ -6137,6 +6194,8 @@ export async function runLspBudgets({
 		pipCandidates: [],
 	};
 	let budgets;
+	let collectSettled = deps?.collectSettledLateAnswers;
+	let settleRuntime;
 	let latency = deps?.latency;
 	let setLspWireTap = deps?.setLspWireTap;
 	let onWire;
@@ -6199,6 +6258,17 @@ export async function runLspBudgets({
 			).href
 		));
 		budgets = await loadProductionBudgets();
+		({ collectSettledLateAnswers: collectSettled } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "late-answer-drain.js"),
+			).href
+		));
+		const { RuntimeCoordinator } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "runtime-coordinator.js"),
+			).href
+		);
+		settleRuntime = new RuntimeCoordinator();
 		const logger = await import(
 			pathToFileURL(path.join(repoRoot, "dist", "clients", "latency-logger.js"))
 				.href
@@ -6281,6 +6351,8 @@ export async function runLspBudgets({
 	const doSleep = deps?.sleep ?? sleep;
 	// #6475: what the current fixture's warm-up waited for, on its warm row.
 	let warmReadiness;
+	let warmUpMs;
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
 	// #6475: the auxiliary that owns the current fixture's finding is not
@@ -6328,7 +6400,7 @@ export async function runLspBudgets({
 				cell === "warm-clean" && warmReadiness
 					? ` warm-up-readiness=${describeReadiness(warmReadiness)}`
 					: ""
-			}${evidence}`,
+			}${cell === "edit" ? ` warm-up=${warmUpMs}ms` : ""}${evidence}`,
 			diags,
 		});
 	};
@@ -6368,7 +6440,30 @@ export async function runLspBudgets({
 		const sentVersions = new Map();
 		const pendingPulls = new Map();
 		const pullFailures = [];
+		// The last messages of the servers on the judged file, for a landing
+		// that fails only on a runner (CUE).
+		const wireTail = [];
+		const keepWire = (client, record) => {
+			const message = record?.message;
+			const params = message?.params;
+			const uri = params?.textDocument?.uri ?? params?.uri;
+			if (uri && !judgedUris.includes(uri)) return;
+			const text =
+				message?.error?.message ?? params?.message ?? params?.value?.kind;
+			wireTail.push({
+				at: Date.now(),
+				server: client.serverId,
+				type: record?.type,
+				method: message?.method,
+				id: message?.id,
+				version: params?.textDocument?.version ?? params?.version,
+				diagnostics: params?.diagnostics?.length,
+				...(text && { text: String(text).slice(0, 200) }),
+			});
+			if (wireTail.length > 40) wireTail.shift();
+		};
 		const openJudgedWindow = () => {
+			wireTail.length = 0;
 			pendingPulls.clear();
 			pullFailures.length = 0;
 		};
@@ -6421,6 +6516,7 @@ export async function runLspBudgets({
 		};
 		onWireServerInfo = (client, record) => {
 			recordEditWire(client, record);
+			keepWire(client, record);
 			const message = record?.message;
 			const doc = message?.params?.textDocument;
 			const key = JSON.stringify([client.serverId, client.root, message?.id]);
@@ -6734,7 +6830,7 @@ export async function runLspBudgets({
 			// server-ceiling instead of spending more of the step.
 			const landingCeilingMs = deps?.landingCeilingMs ?? LANDING_CEILING_MS;
 			const serverCeilingMs = deps?.serverCeilingMs ?? SERVER_TOTAL_CEILING_MS;
-			const serverStartedAt = Date.now();
+			let serverStartedAt = Date.now();
 			let countedSettleMs = 0;
 			const countedSleep = async (ms) => {
 				countedSettleMs += ms;
@@ -6742,12 +6838,13 @@ export async function runLspBudgets({
 			};
 			const serverWallMs = () => Date.now() - serverStartedAt + countedSettleMs;
 			const serverExhausted = () => serverWallMs() >= serverCeilingMs;
-			const pushCeiling = (cell) =>
+			const pushCeiling = (cell, started = false) =>
 				pushCell(
 					fx,
 					cell,
 					classifyServerCeiling({
 						cell,
+						started,
 						elapsedMs: serverWallMs(),
 						ceilingMs: serverCeilingMs,
 					}),
@@ -6869,6 +6966,28 @@ export async function runLspBudgets({
 					}
 				}
 			}
+			// The ceiling times measurement: a warm-up installs and cold-starts
+			// the server (gopls took about 55 s of 90, run 51373132456), so it
+			// is bounded on its own, by the same ceiling.
+			warmUpMs = serverWallMs();
+			if (warmUpMs > serverCeilingMs) {
+				rows.push({
+					lang: fx.lang,
+					runner: `${fx.serverHint} [warm-up]`,
+					state: "fail",
+					detail: `warm-up: took ${warmUpMs}ms, over its ${serverCeilingMs}ms bound`,
+					diags: 0,
+				});
+			}
+			serverStartedAt = Date.now();
+			countedSettleMs = 0;
+			// A server's own arrival, from its write: the earlier attempts in
+			// full, then the last one up to its answer.
+			const ownArrivalMs = (sum, serverId) =>
+				sum.primaryMs +
+				sum.auxMs -
+				(lastTiming.auxMs ?? 0) +
+				(lastTiming.auxArrivalMs[serverId] - lastTiming.primaryMs);
 			const helperNote = (touched) => {
 				const ids = unconfirmedHelpers(touched, helperIds);
 				return ids.length ? ` helper-unconfirmed=${ids.join("+")}` : "";
@@ -6955,6 +7074,9 @@ export async function runLspBudgets({
 					if (landingWallMs >= landingCeilingMs) break;
 				}
 				if (!landedClean) {
+					console.log(
+						`LSP_LANDING_WIRE ${fx.lang} ${JSON.stringify(wireTail)}`,
+					);
 					const verdict = classifyLandingUnconfirmed({
 						elapsedMs: landingWallMs,
 						ceilingMs: landingCeilingMs,
@@ -6985,9 +7107,18 @@ export async function runLspBudgets({
 						(answer, found) =>
 							primaryConfirmed(answer, helperIds) && (found?.length ?? 0) === 0,
 					);
+					// A fixture that tests an auxiliary is judged on that server's
+					// answer, not on the primary's wait (typos under marksman).
+					const own = auxList.find(
+						(aux) =>
+							aux.id === fx.finding?.server &&
+							lastTiming.auxArrivalMs?.[aux.id] !== undefined,
+					);
 					const verdict = classifyWarmClean({
-						elapsedMs: timing.sum.primaryMs,
-						budgetMs: spec.primaryMs,
+						elapsedMs: own
+							? ownArrivalMs(timing.sum, own.id)
+							: timing.sum.primaryMs,
+						budgetMs: own ? own.budgetMs : spec.primaryMs,
 						confirmed: primaryConfirmed(touched, helperIds),
 						diagCount: diags?.length ?? 0,
 					});
@@ -6998,7 +7129,7 @@ export async function runLspBudgets({
 						verdict,
 						diags?.length ?? 0,
 						timing.sum,
-						helperNote(touched) + leftoverEvidence(verdict, touched, diags),
+						`${own ? ` own=${own.id}` : ""}${helperNote(touched)}${leftoverEvidence(verdict, touched, diags)}`,
 					);
 				}
 			}
@@ -7033,13 +7164,11 @@ export async function runLspBudgets({
 						pathCell: "edit",
 						found: editFound,
 						// Earlier attempts in full, then this one up to the answer.
-						elapsedMs:
-							timing.sum.primaryMs +
-							timing.sum.auxMs -
-							(lastTiming.auxMs ?? 0) +
-							(arrived
-								? lastTiming.auxArrivalMs[arrived] - lastTiming.primaryMs
-								: 0),
+						elapsedMs: arrived
+							? ownArrivalMs(timing.sum, arrived)
+							: timing.sum.primaryMs +
+								timing.sum.auxMs -
+								(lastTiming.auxMs ?? 0),
 						budgetMs: spec.primaryMs,
 						from: arrived,
 					}),
@@ -7091,7 +7220,7 @@ export async function runLspBudgets({
 				} finally {
 					clearTimeout(sweepTimer);
 				}
-				if (sweepTimedOut) pushCeiling("sweep");
+				if (sweepTimedOut) pushCeiling("sweep", true);
 			}
 			if (!sweepTimedOut) {
 				const sDetails = sweep.value?.details ?? {};
@@ -7117,9 +7246,38 @@ export async function runLspBudgets({
 			// with no outstanding backlog. No second touch: a new scan's
 			// finding is not evidence the drained entry was collectable.
 			let pendingCollected = false;
+			let settleNote = "";
+			let collectionStarted = false;
+			// Production's own wait for a late answer (`agent_before_settle`),
+			// before the drain that would empty its pairs.
+			if (!editFound && collectSettled && !serverExhausted()) {
+				try {
+					collectionStarted = true;
+					const late = await collectSettled({
+						cwd: workspace,
+						sessionId: "smoke-lsp-budgets",
+						signal: undefined,
+						isCurrent: () => true,
+						runtime: settleRuntime,
+						cacheManager: new CacheManager(false),
+						lensGuardEnabled: false,
+					});
+					pendingCollected = sweepTextHasFinding(late, fx, {
+						lineShift: shiftOf(heldText),
+						at: (line) => `${path.basename(absFile)}:${line}:`,
+					});
+				} catch (err) {
+					settleNote = ` settle-failed=${err?.message ?? err}`;
+				}
+			}
 			const drained = drainPending?.() ?? [];
 			const drainedPairs = drained.filter((e) => e.filePath === absFile);
-			if (!editFound && drainedPairs.length && !serverExhausted()) {
+			if (
+				!editFound &&
+				!pendingCollected &&
+				drainedPairs.length &&
+				!serverExhausted()
+			) {
 				try {
 					const cached = await lsp.readCachedDiagnosticsForServers?.(
 						absFile,
@@ -7144,7 +7302,7 @@ export async function runLspBudgets({
 				}
 			}
 			if (!editFound && serverExhausted()) {
-				pushCeiling("turn-end");
+				pushCeiling("turn-end", collectionStarted);
 			} else {
 				pushCell(
 					fx,
@@ -7154,6 +7312,8 @@ export async function runLspBudgets({
 						pendingCollected,
 					}),
 					editDiags?.length ?? 0,
+					undefined,
+					settleNote,
 				);
 			}
 			// (c) Auxiliary: ONE production touch, no retries. An auxiliary
@@ -7201,8 +7361,10 @@ export async function runLspBudgets({
 				timing.add(auxTouch, lastTiming, wireAttempt(auxTouch.value));
 				const verdict = classifyAuxiliaryPublish({
 					found: seededIn(auxDiags),
-					// The whole edit: this budget is the auxiliary's own.
-					elapsedMs: auxTouch.elapsedMs,
+					// This server's own answer: another auxiliary's wait is in the
+					// whole edit (opengrep on fallow's row, run 51373132456). With
+					// no arrival read, the whole edit, the longer time.
+					elapsedMs: lastTiming.auxArrivalMs?.[aux.id] ?? auxTouch.elapsedMs,
 					budgetMs: aux.budgetMs,
 				});
 				const sent = sentTexts.filter((s) => s.server === aux.id);
@@ -7291,13 +7453,11 @@ export async function runLspBudgets({
 				emitDirtyTail([], dirtyTailSkipReason ?? "not-measured");
 			onWire = undefined;
 			onWireServerInfo = undefined;
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
 	setLspWireTap?.(undefined);
-	try {
-		await lsp.shutdown?.();
-	} catch {}
+	await workspaces.release(lsp);
 	return report(rows, "LSP production budgets (#6163)", {
 		expected: asked(langs, selected, population),
 	});
@@ -7373,6 +7533,7 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 	}
 
 	const lsp = getLSPService();
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	for (const fx of tracked(selected)) {
 		// #6117: a fixture's `serverOverrides` may name a binary this row's
@@ -7763,15 +7924,11 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 		} catch (err) {
 			push("fail", `error: ${err?.message ?? err}`);
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
 
-	try {
-		await lsp.shutdown();
-	} catch {
-		// best-effort teardown
-	}
+	await workspaces.release(lsp);
 	if (process.env.PI_LENS_HOME) {
 		fs.writeFileSync(
 			path.join(process.env.PI_LENS_HOME, "lsp-handshake-census.json"),
@@ -8767,7 +8924,39 @@ async function main() {
 // smoke-fixture-coverage guard imports the fixture arrays below).
 const invokedDirectly = isMainModule(import.meta.url);
 if (invokedDirectly) {
-	runUntilSettled("smoke-tools", main);
+	const startedMs = Date.now();
+	runUntilSettled("smoke-tools", async () => {
+		const code = await main();
+		// Registered after `dist/` loaded, so the latency log's own exit flush
+		// runs before this reads it.
+		process.on("exit", () => printUnexpectedExits(startedMs));
+		return code;
+	});
+}
+
+/** #6475: name each server that died on its own, beside the layer's rows. */
+function printUnexpectedExits(sinceMs) {
+	const home = process.env.PI_LENS_HOME;
+	if (!home) return;
+	const layer =
+		process.argv.slice(2).find((a) => a.startsWith("--")) ?? "tools";
+	const exits = unexpectedServerExits(path.join(home, "latency.log"), sinceMs);
+	if (exits.length === 0) return;
+	const lines = exits.map(
+		(e) =>
+			`UNEXPECTED EXIT ${layer} ${e.serverId} code=${e.exitCode} signal=${e.exitSignal} root=${e.root}`,
+	);
+	console.log(lines.join("\n"));
+	if (process.env.PI_LENS_SMOKE_ROWS)
+		fs.appendFileSync(
+			process.env.PI_LENS_SMOKE_ROWS,
+			`${JSON.stringify({ title: "", rows: [], unexpectedExits: lines })}\n`,
+		);
+	if (process.env.GITHUB_STEP_SUMMARY)
+		fs.appendFileSync(
+			process.env.GITHUB_STEP_SUMMARY,
+			`${lines.map((l) => `- ${l}`).join("\n")}\n`,
+		);
 }
 
 export {
