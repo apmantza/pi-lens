@@ -19,14 +19,12 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { isDeepStrictEqual } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import type { LSPService } from "../../clients/lsp/index.js";
-import { waitFor } from "../clients/interleaving-kit.js";
 import {
 	lookBeforeAnswer,
 	lookForOutOfBandChanges,
@@ -157,10 +155,8 @@ beforeAll(async () => {
 		shim,
 		[
 			'process.env.FAKE_LSP_CLOSED_FILE_CACHE = "1";',
-			// A project named `unwatched-*` has a server that registers nothing, and
-			// `disk-*` one that reads the disk itself (typescript-language-server).
-			'if (process.cwd().includes("disk-")) process.env.FAKE_LSP_READS_DISK = "1";',
-			'else if (!process.cwd().includes("unwatched-"))',
+			// A project named `unwatched-*` has a server that registers nothing.
+			'if (!process.cwd().includes("unwatched-"))',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = "**/*.ts,**/*.md";',
 			`process.env.FAKE_LSP_TRACE_FILE = ${JSON.stringify(traces + path.sep)} + process.cwd().split(${JSON.stringify(path.sep)}).at(-1);`,
 			`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
@@ -1283,167 +1279,4 @@ describe("a write that lands during the look (#4535)", () => {
 
 		expect(eventsFor(at("dep.ts"), mark)).toEqual(["2"]);
 	}, 30_000);
-});
-
-// Recurrence: #6547. A stored clean answer was checked against the direct
-// imports of its file, so an error behind a re-export stayed hidden, also in
-// the next process. Last in this file: `restart` leaves a new module graph.
-describe("a stored clean answer after the project changed (#6547)", () => {
-	type Route = "paths" | "directory" | "mode=full";
-
-	/** A new process: no server, no memory, only the cache file. */
-	async function restart(): Promise<void> {
-		await service.shutdown();
-		vi.resetModules();
-		const trust = await import("../../clients/project-trust.js");
-		trust.setProjectTrustState("trusted");
-		const config = await import("../../clients/lsp/config.js");
-		await config.initLSPConfig(workspace);
-		const lsp = await import("../../clients/lsp/index.js");
-		lsp.resetLSPService();
-		service = lsp.getLSPService();
-	}
-
-	beforeAll(async () => {
-		// Its finding on every file would leave no clean entry in `mode=full`.
-		const config = path.join(workspace, ".pi-lens", "lsp.json");
-		const parsed = JSON.parse(fs.readFileSync(config, "utf8"));
-		parsed.disabledServers.push("typos");
-		fs.writeFileSync(config, JSON.stringify(parsed));
-		await restart();
-	});
-
-	async function check(route: Route, cwd: string, files: string[]) {
-		if (route === "paths") return diagnose({ paths: files }, cwd);
-		if (route === "directory") return diagnose({ path: cwd }, cwd);
-		const { createLensDiagnosticsTool } =
-			await import("../../tools/lens-diagnostics.js");
-		const { CacheManager } = await import("../../clients/cache-manager.js");
-		const result = (await createLensDiagnosticsTool(
-			new CacheManager(false),
-			() => cwd,
-		).execute("probe-6547", { mode: "full" }, undefined as never, null, {
-			cwd,
-		} as never)) as { content: Array<{ text?: string }> };
-		return String(result.content[0]?.text);
-	}
-
-	const barrel = (name: string) => ({
-		[`${name}.ts`]: `import { OLD } from "./${name}-mid";\n`,
-		[`${name}-mid.ts`]: `export * from "./${name}-dep";\n`,
-		[`${name}-dep.ts`]: OLD,
-	});
-	const changes: Record<string, (at: (file: string) => string) => void> = {
-		deleted: (at) => fs.unlinkSync(at("deleted-dep.ts")),
-		renamed: (at) => fs.renameSync(at("renamed-dep.ts"), at("renamed-to.ts")),
-		removed: (at) => write(at("removed-dep.ts"), NEW),
-	};
-
-	it.each([
-		["paths", false],
-		["paths", true],
-		["directory", false],
-		["directory", true],
-		["mode=full", false],
-		["mode=full", true],
-	] as const)(
-		"%s reads the error, and replays an unchanged project (restart: %s)",
-		async (route, restarts) => {
-			const names = Object.keys(changes);
-			const at = project(
-				`disk-${route.replace("=", "-")}-${String(restarts)}`,
-				{
-					...Object.assign({}, ...names.map(barrel)),
-				},
-			);
-			const ask = async () => {
-				if (restarts) await restart();
-				return check(
-					route,
-					at(""),
-					names.map((name) => at(`${name}.ts`)),
-				);
-			};
-			const missing = (name: string) =>
-				`Module '"./${name}-mid"' has no exported member 'OLD'`;
-			// A replayed entry keeps its scan time; an asked file gets a new one.
-			const scans = async () => {
-				const cache =
-					await import("../../clients/lsp/workspace-diagnostics-cache.js");
-				const entries = cache.loadWorkspaceDiagnosticsCache(at(""))?.entries;
-				return names.map(
-					(name) => entries?.[cache.cacheKeyFor(at(`${name}.ts`))]?.scannedAt,
-				);
-			};
-			await ask();
-			// The Created events of the first calls can each refuse an entry once.
-			let replayed = false;
-			await waitFor(
-				() => replayed,
-				(done) => done,
-				{
-					timeoutMs: 20_000,
-					yieldControl: async () => {
-						const before = await scans();
-						await ask();
-						replayed =
-							!before.includes(undefined) &&
-							isDeepStrictEqual(await scans(), before);
-					},
-				},
-			);
-			for (const name of names) {
-				changes[name]?.(at);
-				expect(await ask()).toContain(missing(name));
-			}
-		},
-		60_000,
-	);
-
-	// The project is read before the first answer. Read after the last one, it
-	// would hold a change made between two answers, and the answer that change
-	// made wrong would replay as current.
-	it.each(["paths", "mode=full"] as const)(
-		"%s asks again after a change that landed while the check ran",
-		async (route) => {
-			const at = project(`disk-during-${route.replace("=", "-")}`, {
-				...barrel("during"),
-				"later.ts": "export const later = 1;\n",
-			});
-			const ask = () => check(route, at(""), [at("during.ts"), at("later.ts")]);
-			// The Created events of the first calls can each refuse an entry once.
-			for (let i = 0; i < 3; i++) await ask();
-			// Refuses the stored answers, so the next check asks.
-			write(at("noise.ts"), "export const noise = 1;\n");
-			const touchFile = service.touchFile.bind(service);
-			let asked = 0;
-			const spy = vi
-				.spyOn(service, "touchFile")
-				.mockImplementation(async (...args) => {
-					const answer = await touchFile(...args);
-					// Not after the warm-up of a full check, whose answer is not kept.
-					if (
-						path.basename(String(args[0])) === "during.ts" &&
-						args[2]?.collectDiagnostics === true &&
-						++asked === 1
-					)
-						write(at("during-dep.ts"), NEW);
-					return answer;
-				});
-			try {
-				await ask();
-				expect(asked).toBe(1);
-
-				// The text alone is no proof: a full check asks about the edited
-				// module too, and the server then corrects a replayed answer.
-				expect(await ask()).toContain(
-					`Module '"./during-mid"' has no exported member 'OLD'`,
-				);
-				expect(asked).toBe(2);
-			} finally {
-				spy.mockRestore();
-			}
-		},
-		60_000,
-	);
 });

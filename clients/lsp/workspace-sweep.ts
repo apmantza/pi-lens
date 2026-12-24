@@ -437,6 +437,7 @@ export interface WorkspaceSweepTouchOptions {
 	source?: string;
 	maxClientWaitMs?: number;
 	maxDiagnosticsWaitMs?: number;
+	replyDeadlineAt?: number;
 	excludeServerIds?: ReadonlySet<string>;
 	sweepIndexGate?: SweepIndexGate;
 	warmupOverride?: boolean;
@@ -1517,6 +1518,10 @@ export class WorkspaceSweep {
 								collectDiagnostics: true,
 								clientScope: "all",
 								source: "lens_diagnostics_full",
+								// #6547: a slow file's answer is worth this file's whole
+								// budget. Cut short, the same check starts over on every
+								// sweep and the file is never confirmed.
+								replyDeadlineAt: Date.now() + perFileMs,
 								// #584: opengrep's findings for a full sweep come from the
 								// `opengrep-client.ts` CLI extractor (one project-wide scan,
 								// cached, read via extractors.ts) instead — see the

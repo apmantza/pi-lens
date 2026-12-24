@@ -251,7 +251,12 @@ import {
 	validateWorkspaceEdit,
 } from "./edits.js";
 import {
+	publicationLeavesErrorsOpen,
+	publishesInParts,
+} from "./diagnostic-evidence.js";
+import {
 	attemptTsserverSyncDiagnostics,
+	TSSERVER_REQUEST_COMMAND,
 	type TsserverHeldSend,
 } from "./tsserver-sync.js";
 import { getSuccessfulLspSpawnDurationMs } from "./spawn-history.js";
@@ -762,8 +767,8 @@ export interface LSPTouchFileOptions {
 	/**
 	 * #6015 r3 (CodeRabbit CMzPf): the `Date.now()` instant after which the
 	 * caller no longer reads this touch's answer, for a caller with a clock of
-	 * its own (the warm-attach incumbent's IPC reply window). It bounds the
-	 * tsserver sync requests the way a hook's wall budget does; the waits keep
+	 * its own (the warm-attach incumbent's IPC reply window, the full sweep's
+	 * per-file budget). It bounds the tsserver sync requests the way a hook's wall budget does; the waits keep
 	 * the caller's relative caps.
 	 */
 	replyDeadlineAt?: number;
@@ -2533,10 +2538,11 @@ export class LSPService {
 				? undefined
 				: client.getSentContent?.(filePath);
 			// #6417: the server named the bytes (a version, a pull), or it left no
-			// send unanswered. tsserver publishes its syntax verdict before its
-			// semantic one and names neither, so a count proves nothing there.
+			// send unanswered. A count proves nothing for a server that publishes
+			// one answer in parts.
 			const namedHash = client.getDiagnosticBinding?.(filePath)?.contentHash;
-			const confirmable = namedHash === undefined && server.id === "typescript";
+			const confirmable =
+				namedHash === undefined && publishesInParts(server.id);
 			// #6549: a server that can be asked settles an unattributed answer by
 			// the ask, so its reader has to see there is one to ask about.
 			const unattributed = backlog?.unattributed === true && !confirmable;
@@ -4643,6 +4649,9 @@ export class LSPService {
 			// read the same fact, so it is derived once, here.
 			const isWarmupTouch = source === "lsp_sweep_warmup";
 			let tsserverSyncConfirmed: AnswerAtMerge | undefined;
+			// #6547: the race asked the primary and got no answer. What the server
+			// published, or did not, is then no proof of a clean file.
+			let askUnanswered = false;
 			let diagnosticsUnsupportedServerIds: string[] = [];
 			if (diagnosticsMode !== "none") {
 				// Resolution: env wins so users can tune the cap without rebuilding.
@@ -5055,9 +5064,18 @@ export class LSPService {
 				// ends, so that auxiliary is still latched as on master (#5911 state
 				// table row 9, R-auxlatch).
 				const firstContactUnmeasuredServerIds = new Set<string>();
+				/** #6547: the primary was asked, did not answer, and published no error. */
+				const onlyAskSettles = (entry: (typeof spawned)[number]): boolean =>
+					askUnanswered &&
+					entry === primaryEntries[0] &&
+					publicationLeavesErrorsOpen(
+						entry.client.serverId,
+						entry.client.getDiagnostics(filePath),
+					);
 				const answeredForThisTouch = (
 					entry: (typeof spawned)[number],
 				): boolean => {
+					if (onlyAskSettles(entry)) return false;
 					// #6015: the sync confirm answered for the primary it raced, which
 					// published nothing.
 					if (
@@ -5601,9 +5619,16 @@ export class LSPService {
 												contentHash,
 											);
 								if (answer === undefined) {
-									// Unavailable, failed, cut at the deadline or aborted: the push
-									// wait decides on its own budget, and the end-of-wait fallback
-									// below still gets its shot on a timed-out empty result.
+									// Unavailable, failed, cut at the deadline or aborted. A server
+									// that cannot be asked is decided by the push wait on its own
+									// budget. For one that can (#6547), the push wait ends, and
+									// without a published error the end-of-wait fallback below asks
+									// once more.
+									askUnanswered =
+										options.collectDiagnostics === true &&
+										primaryClient
+											.getAdvertisedCommands()
+											.includes(TSSERVER_REQUEST_COMMAND);
 									await primaryPhase;
 									return;
 								}
@@ -5978,7 +6003,8 @@ export class LSPService {
 				if (
 					waitedMs + 20 >= timeoutMs ||
 					firstContactErroredServerIds.size > 0 ||
-					expiredWaitServerIds.size > 0
+					expiredWaitServerIds.size > 0 ||
+					primaryEntries.some(onlyAskSettles)
 				) {
 					// #5895 r9: something lapsed besides a dead client's wait. Only
 					// then are the timeout records below true.
@@ -6162,14 +6188,6 @@ export class LSPService {
 						);
 						if (outstanding.length > 0) {
 							const snapshots = await this.getCapabilitySnapshots(filePath);
-							// #6547: a primary that can be asked is never read from its
-							// silence. The race asked it and got no answer in the budget (a
-							// large file), so the end-of-wait request below asks once more,
-							// and without an answer the touch stays inconclusive.
-							const canBeAsked =
-								tsserverSyncEligible &&
-								classifyCascadeLaneTier(this, filePath, snapshots) ===
-									"command-pull";
 							// Each outstanding server is classified on its own capabilities;
 							// `judgeSilence` (#6055) decides whether the silence is clean.
 							const silent = outstanding.map((entry) => {
@@ -6178,7 +6196,9 @@ export class LSPService {
 								);
 								return silentServerOf(
 									entry,
-									!canBeAsked &&
+									// #6547: a primary that can be asked is never read from its
+									// silence; the end-of-wait request below asks once more.
+									!onlyAskSettles(entry) &&
 										classifyServerWaitTier(
 											entry.client.serverId,
 											capabilities,
@@ -6531,9 +6551,12 @@ export class LSPService {
 				touchAbortSignal?.aborted !== true &&
 				syncClient !== undefined &&
 				collected !== undefined &&
-				// #6015: the primary contributed nothing; an auxiliary's findings
+				// #6015: the primary said nothing of an error; an auxiliary's findings
 				// beside it do not answer for the primary.
-				syncClient.getDiagnostics(filePath).length === 0
+				publicationLeavesErrorsOpen(
+					syncClient.serverId,
+					syncClient.getDiagnostics(filePath),
+				)
 			) {
 				try {
 					// #6015 (WQ): ends at the hook's deadline or the caller's reply

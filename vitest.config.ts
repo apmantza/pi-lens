@@ -465,6 +465,9 @@ const lspSpawnHeavyInclude = [
 	// #4535: the production lsp_diagnostics handler and LSPService over a real
 	// stdio fake-server child that caches closed files.
 	"tests/tools/lsp-diagnostics-closed-change-4535.test.ts",
+	// #6547: both production diagnostics tools and LSPService over real stdio
+	// fake-server children, restarted between checks.
+	"tests/tools/stored-clean-replay-6547.test.ts",
 	// #6418: the denied-auxiliary witness over real stdio fake-server children
 	// (JSON primary and Opengrep shim), the same #1022/#2332 contention class
 	// as its lane siblings.

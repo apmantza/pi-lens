@@ -1650,7 +1650,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 					"lsp_silent_clean_confirm",
 				]);
 				const primary = tsPrimary(lapsingWait([]), executeReadOnlyCommand);
-				vi.spyOn(primary, "getAdvertisedCommands").mockReturnValue(advertised);
+				primary.getAdvertisedCommands = () => advertised;
 				createLSPClient.mockResolvedValue(primary);
 				getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
 				const { LSPService } = await import("../../../clients/lsp/index.js");
@@ -1714,6 +1714,78 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				expect(result?.inconclusive).toBeFalsy();
 				expect(result?.diags).toEqual([]);
 			});
+
+			// Recurrence: #6566 review F1. tsserver publishes its syntax verdict
+			// first. That empty set settled the wait inside the budget, so a file
+			// `tsc` rejects read clean and was stored.
+			const HINT = 4;
+			const ERROR = 1;
+			it.each([
+				["empty, no answer", [], "none", "all", { inconclusive: true }],
+				["empty, no answer", [], "none", "primary", { inconclusive: true }],
+				["hints, no answer", [HINT], "none", "all", { inconclusive: true }],
+				["an error, no answer", [ERROR], "none", "all", { confirmed: true }],
+				["empty, a late answer", [], "late", "all", { asked: true }],
+				["hints, a late answer", [HINT], "late", "all", { asked: true }],
+				["empty, no command", [], "no-command", "all", { confirmed: true }],
+			] as const)(
+				"a server that published at once: %s (%s, %s, scope %s)",
+				async (_name, severities, ask, clientScope, expected) => {
+					const published = severities.map((severity) => ({
+						severity,
+						message: `published ${severity}`,
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 1 },
+						},
+					}));
+					const answer = makeSyncResponse({
+						semanticDiagnosticsSync: [SYNC_FINDING],
+					});
+					let asked = 0;
+					let version = 0;
+					const primary = makeClient({
+						executeReadOnlyCommand: vi.fn(
+							async (command: string, args: unknown[]) => {
+								if (ask !== "late" || ++asked <= 3)
+									throw new Error("tsserver busy");
+								return answer(command, args);
+							},
+						),
+						getAdvertisedCommands: () =>
+							ask === "no-command" ? [] : ["typescript.tsserverRequest"],
+						getDiagnosticsVersionForPath: () => version,
+						getDiagnostics: () => published,
+						waitForDiagnostics: vi.fn(async () => {
+							version += 1;
+							return "answered";
+						}),
+					});
+					createLSPClient.mockResolvedValue(primary);
+					getServersForFileWithConfig.mockReturnValue([
+						makeServer("typescript"),
+					]);
+					const { LSPService } = await import("../../../clients/lsp/index.js");
+					const done = new LSPService().touchFile(FILE, "const a = 1;\n", {
+						clientScope,
+						collectDiagnostics: true,
+						diagnostics: "document",
+						maxDiagnosticsWaitMs: 5_000,
+						source: "test-6547-first-publish",
+					});
+					await vi.advanceTimersByTimeAsync(20_000);
+					const result = await done;
+
+					expect(result?.inconclusive === true).toBe(
+						"inconclusive" in expected,
+					);
+					expect(result?.diags.map((d) => d.message)).toEqual(
+						"asked" in expected
+							? [SYNC_FINDING.message]
+							: published.map((d) => d.message),
+					);
+				},
+			);
 		});
 
 		// #1095 (P3-b) on the new scope: the confirm answers for the buffer, not
