@@ -2503,6 +2503,14 @@ function handle(raw) {
 		}
 		return;
 	}
+	// #4535: a closed module is read from disk again, by its importers too.
+	if (data.method === "textDocument/didClose" && CLOSED_FILE_CACHE) {
+		const uri = data.params?.textDocument?.uri;
+		openDocuments.delete(uri);
+		closedViews.delete(fileURLToPath(uri));
+		if (!DEPENDENTS_ON_SAVE) checkEveryOpenDocument();
+		return;
+	}
 	if (data.method === "workspace/didChangeConfiguration") return;
 	if (data.method === "workspace/didChangeWatchedFiles") {
 		for (const change of data.params?.changes ?? []) {

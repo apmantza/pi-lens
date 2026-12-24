@@ -43,7 +43,14 @@
  * hand over the live clients instead, whose epoch judges config files only
  * (#5501), so those first looks still restart no client for an install.
  */
-import { type Dirent, promises as fsp, type Stats, statSync } from "node:fs";
+import {
+	accessSync,
+	constants,
+	type Dirent,
+	promises as fsp,
+	type Stats,
+	statSync,
+} from "node:fs";
 import * as os from "node:os";
 import { basename, join, relative } from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
@@ -267,6 +274,21 @@ const fingerprint = (stat: {
 const isAbsence = (err: unknown): boolean => {
 	const code = (err as NodeJS.ErrnoException | undefined)?.code;
 	return code === "ENOENT" || code === "ENOTDIR";
+};
+
+/**
+ * #4535: a folder this user can neither list nor enter: no server run as the
+ * same user reads a file in it.
+ */
+const isSealed = (dir: string, err: unknown): boolean => {
+	if ((err as NodeJS.ErrnoException).code !== "EACCES") return false;
+	try {
+		accessSync(dir, constants.X_OK);
+		return false;
+	} catch (denied) {
+		// none: the answer itself, the folder cannot be entered.
+		return (denied as NodeJS.ErrnoException).code === "EACCES";
+	}
 };
 
 /** The mtime a {@link fingerprint} carries (its last field). */
@@ -609,7 +631,7 @@ async function walkDeclarations(
 				entries = await fsp.readdir(dir, { withFileTypes: true });
 			} catch (err) {
 				unreadable.push(dir);
-				if (!isAbsence(err)) sourcesUnreadable = true;
+				if (!isAbsence(err) && !isSealed(dir, err)) sourcesUnreadable = true;
 				continue;
 			}
 			addSources(dir, entries);
@@ -921,8 +943,9 @@ interface AnsweringService {
  *
  * Answers whether a file's server may hold older bytes of a file another
  * program changed: it watches closed files, and no complete look at its root
- * could tell it of one (past a cap, over a folder it cannot list, or failed). Such a file must not
- * read clean. A server that starts after the look reads the disk itself.
+ * could tell it of one (past a cap, over a folder it can enter but not list, or
+ * failed). Such a file must not read clean. A server that starts after the look
+ * reads the disk itself.
  */
 export async function lookBeforeAnswer(
 	cwd: string,
@@ -1156,6 +1179,7 @@ async function lookOnce(
 	// After this look's own publish: an install restarts servers, and the events
 	// a declaration change sends bring its files' records up to date.
 	const syncSources = async () => {
+		service?.sendGoneDocuments?.(key);
 		if (service && walked?.sources && watchers.length > 0)
 			await service.syncClosedFiles(key, walked.sources, watchers);
 	};

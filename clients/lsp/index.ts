@@ -84,6 +84,7 @@ import {
 	napiFallbackCoveredSince,
 } from "./pending-aux-coverage.js";
 import {
+	isUnderDir,
 	normalizeMapKey,
 	pathToUri,
 	rootsOverlap,
@@ -2578,6 +2579,57 @@ export class LSPService {
 				true,
 			);
 		}
+		// #4535: this event is the one its servers get, so the next look has
+		// nothing left to send.
+		if (type === FILE_DELETED) {
+			this.refuseAnswersOver(filePath, Date.now());
+			this.noteUnheldSent(filePath);
+		}
+	}
+
+	/**
+	 * #4535: refuse every stored answer of the servers that may have read
+	 * `filePath`. Its importers are not known, so the whole root is named.
+	 */
+	private refuseAnswersOver(filePath: string, at: number): void {
+		const servers = getServersForFileWithConfig(filePath);
+		for (const { root } of this.liveClientsOf(servers, filePath))
+			if (isUnderDir(filePath, root))
+				noteWorkspaceFilesChangedOnDisk(root, [root], at);
+	}
+
+	/**
+	 * #4535: tell the live servers of each open document under `root` whose file
+	 * is gone from disk, which closes it there (#6538). An open document wins
+	 * over the disk, so a server that watches the disk itself needs this too. A
+	 * document with a send or a close still on its way waits for the next look.
+	 */
+	sendGoneDocuments(root: string): void {
+		const at = Date.now();
+		const gone = new Set<string>();
+		for (const { client } of this.activeClientsForCwd(root))
+			for (const filePath of client.openDocumentPaths?.() ?? [])
+				if (!client.hasNotifyInFlight?.(filePath) && isGone(filePath))
+					gone.add(filePath);
+		if (gone.size === 0) return;
+		for (const filePath of gone) this.refuseAnswersOver(filePath, at);
+		this.notifyOutOfBandFileChanges(
+			[...gone].map((filePath) => ({ filePath, type: FILE_DELETED })),
+		);
+		logLatency({
+			type: "phase",
+			phase: "lsp_unheld_dependency_changed",
+			filePath: root,
+			durationMs: Date.now() - at,
+			result: `changed:${gone.size}`,
+			metadata: {
+				root,
+				changed: gone.size,
+				deleted: gone.size,
+				open: true,
+				paths: [...gone].slice(0, 5),
+			},
+		});
 	}
 
 	/**

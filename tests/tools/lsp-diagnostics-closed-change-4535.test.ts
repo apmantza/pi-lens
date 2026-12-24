@@ -730,6 +730,25 @@ describe("the bounds of the look (#4535)", () => {
 		expect(await ask()).toContain(GONE);
 	}, 30_000);
 
+	// Recurrence: #6540 review F10. One unrelated folder nobody can enter (a
+	// database volume, mode 000) made every answer of the project unconfirmed.
+	it("reads past a folder it can neither list nor enter", async (ctx) => {
+		if (process.platform === "win32" || process.getuid?.() === 0)
+			ctx.skip("chmod 000 leaves the folder readable here");
+		const at = unresolved("sealed");
+		fs.mkdirSync(at("data"));
+		const ask = () => diagnose({ path: at("main.zed") }, at(""));
+		await ask();
+		fs.chmodSync(at("data"), 0o000);
+		try {
+			expect(await ask()).toContain(CLEAN);
+			write(at("dep.ts"), NEW);
+			expect(await ask()).toContain(GONE);
+		} finally {
+			fs.chmodSync(at("data"), 0o755);
+		}
+	}, 30_000);
+
 	it.each([
 		["EACCES", "or the check failed"],
 		["ENOENT", CLEAN],
@@ -908,6 +927,129 @@ describe("the bounds of the look (#4535)", () => {
 				.map((entry) => entry.count),
 		).toEqual([1]);
 	});
+});
+
+describe("a file its server holds open that is gone (#4535)", () => {
+	const MISSING = "Cannot find module './dep'";
+	/** An importer and its module, both open on the server and read clean. */
+	async function held(name: string, dep = "dep.ts") {
+		const at = project(name, {
+			"main.zed": `import { OLD } from "./${dep.replace(/\.ts$/, "")}";\n`,
+			[dep]: OLD,
+		});
+		const ask = (cwd = at("")) => diagnose({ path: at("main.zed") }, cwd);
+		await ask();
+		// A look records the module while it is still closed.
+		await ask();
+		await service.touchFile(at(dep), OLD, {
+			diagnostics: "document",
+			source: "hold-4535",
+		});
+		expect(await ask()).toContain(CLEAN);
+		const from = traceLines(at("")).length;
+		const uri = pathToFileURL(at(dep)).href;
+		return {
+			at,
+			ask,
+			events: () =>
+				traceLines(at(""))
+					.slice(from)
+					.flatMap((line) =>
+						line.startsWith(`watched ${uri} `) ? [line.slice(-1)] : [],
+					),
+			closes: () =>
+				traceLines(at(""))
+					.slice(from)
+					.filter((line) => line === `recv textDocument/didClose ${uri}`)
+					.length,
+		};
+	}
+
+	// Recurrence: #6540 review F11. The look skipped open documents, so the
+	// server answered the importer from the text of a file that was gone.
+	// `unwatched-*` is typescript-language-server's shape: no registered watcher.
+	it.each(["single", "batch", "unwatched-single", "unwatched-batch"])(
+		"reads the missing module, told once, %s",
+		async (route) => {
+			const { at, ask, events, closes } = await held(`${route}-gone`);
+			const answer = () =>
+				diagnose(
+					route.endsWith("single")
+						? { path: at("main.zed") }
+						: { paths: [at("main.zed")] },
+					at(""),
+				);
+			await answer();
+			fs.unlinkSync(at("dep.ts"));
+
+			expect(await answer()).toContain(MISSING);
+			expect(await answer()).toContain(MISSING);
+			expect(events()).toEqual(["3"]);
+			expect(closes()).toBe(1);
+
+			write(at("dep.ts"), OLD);
+			await service.touchFile(at("dep.ts"), OLD, {
+				diagnostics: "document",
+				source: "reopen-4535",
+			});
+			expect(await ask()).toContain(CLEAN);
+		},
+		30_000,
+	);
+
+	it("is told once when two roots are looked at", async () => {
+		const { at, ask, events, closes } = await held("gone-roots", "in/dep.ts");
+		fs.unlinkSync(at("in/dep.ts"));
+
+		expect(await ask(at("in"))).toContain("Cannot find module './in/dep'");
+		expect(events()).toEqual(["3"]);
+		expect(closes()).toBe(1);
+	}, 30_000);
+
+	it("is no deletion once the file is written again", async () => {
+		const { at, ask, events, closes } = await held("gone-back");
+		fs.unlinkSync(at("dep.ts"));
+		write(at("dep.ts"), OLD);
+
+		expect(await ask()).toContain(CLEAN);
+		expect(events()).not.toContain("3");
+		expect(closes()).toBe(0);
+	}, 30_000);
+
+	// The agent's own `rm` announces the file itself (#1668). Recurrence: the
+	// record of the closed module outlived that event, so the next look sent a
+	// second one.
+	it("is told once when the agent deleted it", async () => {
+		const { at, ask, events, closes } = await held("gone-agent");
+		const batch = () => diagnose({ paths: [at("main.zed")] }, at(""));
+		await batch();
+		fs.unlinkSync(at("dep.ts"));
+		await service.notifyExternalFileChange(at("dep.ts"), 3);
+		// Any batch sends what waits for the debounce window.
+		service.notifyOutOfBandFileChanges([{ filePath: at("a.ts"), type: 2 }]);
+
+		expect(await batch()).toContain(MISSING);
+		expect(await ask()).toContain(MISSING);
+		expect(events()).toEqual(["3"]);
+		expect(closes()).toBe(1);
+	}, 30_000);
+
+	// Not readable is not gone.
+	it("gets nothing when its folder is sealed", async (ctx) => {
+		if (process.platform === "win32" || process.getuid?.() === 0)
+			ctx.skip("chmod 000 leaves the folder readable here");
+		const { at, ask, events, closes } = await held("gone-sealed", "in/dep.ts");
+		fs.unlinkSync(at("in/dep.ts"));
+		fs.chmodSync(at("in"), 0o000);
+		try {
+			await ask();
+			expect(events()).toEqual([]);
+			expect(closes()).toBe(0);
+		} finally {
+			fs.chmodSync(at("in"), 0o755);
+		}
+		expect(await ask()).toContain("Cannot find module './in/dep'");
+	}, 30_000);
 });
 
 describe("two looked-at roots over one tree (#4535)", () => {
