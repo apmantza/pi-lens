@@ -6372,6 +6372,7 @@ export class LSPService {
 										lateFindingKey,
 									),
 								},
+						entry.client.getDocumentChangedAtMs?.(filePath),
 					);
 				}
 			}

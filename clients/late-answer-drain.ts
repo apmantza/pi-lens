@@ -173,13 +173,13 @@ function judgeCarriedFindings(
 	if (!pair.noAnswerDue && args.final !== true) return undefined;
 	const verdict = judgeLateFindings({
 		...args,
-		diags: [...carried.diags],
+		diags: [...carried],
 		partial: true,
 	});
 	if (verdict.kind !== "answered") return undefined;
 	const recorded = new Set(args.recordedBlockers?.()?.map(lateFindingKey));
 	const kept = verdict.kept.flatMap((d) =>
-		carried.toldKeys?.has(lateFindingKey(d)) || recorded.has(lateFindingKey(d))
+		recorded.has(lateFindingKey(d))
 			? []
 			: [{ ...d, semantic: "warning" as const }],
 	);

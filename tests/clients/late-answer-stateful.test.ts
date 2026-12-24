@@ -66,8 +66,10 @@ import {
 	LateAnswerModel,
 	lateAnswerCommands,
 	publish,
+	publishOld,
 	republish,
 	type Reply,
+	sessionless,
 	settle,
 	turnEnd,
 } from "../support/late-answer-model.js";
@@ -239,6 +241,7 @@ function simulatedDriver(profile: Profile) {
 	let version: number | undefined;
 	const versioned = getStrategy(profile).publishesOnClose === true;
 	let openOn: typeof sentTo;
+	let sentVersion = 0;
 	let findings = 0;
 	let lastKey = "";
 	/** The set a publish-on-change server left unsaid for the current text. */
@@ -316,6 +319,7 @@ function simulatedDriver(profile: Profile) {
 
 	const onText = (peer: Peer, uri: string, text: string, sent: number) => {
 		if (path.resolve(fileURLToPath(uri)) !== path.resolve(file)) return;
+		sentVersion = sent;
 		// The same bytes again are no new work for a push server.
 		if (text === serverHolds) return;
 		serverHolds = text;
@@ -535,6 +539,41 @@ function simulatedDriver(profile: Profile) {
 			await answer(sentTo.peer, sentTo.uri, [...standing, ...added]);
 			await delivered(before);
 		},
+		async publishOld() {
+			if (dead || !openOn) return;
+			const { peer, uri } = openOn;
+			await peer.sendNotification("textDocument/publishDiagnostics", {
+				uri,
+				version: sentVersion - 1,
+				diagnostics: [
+					{ ...diagnosticOf({ message: "old text", severity: "warning" }, 0) },
+				],
+			});
+			// Answered in order, so the client has the publication before this.
+			await peer.sendRequest("workspace/configuration", { items: [] });
+		},
+		async sessionless(change, nextReply) {
+			if (!fs.existsSync(file)) return;
+			let content = fs.readFileSync(file, "utf8");
+			if (change) {
+				revision += 1;
+				reply = nextReply;
+				standing = [];
+				unsaid = [];
+				sentTo = undefined;
+				answered = false;
+				content = `revision ${revision}\n`.repeat(10);
+				fs.writeFileSync(file, content);
+				const past = new Date(Date.now() - 2_000 + revision);
+				fs.utimesSync(file, past, past);
+			}
+			await service.touchFile(file, content, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "cascade",
+			});
+		},
 		async crash() {
 			if (dead || serverHolds === undefined) return;
 			dead = true;
@@ -616,7 +655,7 @@ function simulatedDriver(profile: Profile) {
 				readStamp: 1,
 			}),
 		/** `lsp_diagnostics` on this one file: no edit. */
-		query: (sessionId: string | undefined = SESSION) =>
+		query: (sessionId: string | null = SESSION) =>
 			service.touchFile(file, fs.readFileSync(file, "utf8"), {
 				diagnostics: "document",
 				collectDiagnostics: true,
@@ -624,15 +663,7 @@ function simulatedDriver(profile: Profile) {
 				source: "lsp_diagnostics",
 				explicitQuery: true,
 				saved: true,
-				sessionId,
-			}),
-		/** A touch that names no conversation, as a cascade neighbour's does. */
-		namelessTouch: () =>
-			service.touchFile(file, fs.readFileSync(file, "utf8"), {
-				diagnostics: "document",
-				collectDiagnostics: true,
-				clientScope: "primary",
-				source: "cascade",
+				sessionId: sessionId ?? undefined,
 			}),
 		/** The cascade of an edit elsewhere re-checks this file and shows it. */
 		cascade: async () => {
@@ -725,7 +756,7 @@ async function withDriver(
 		touchTurn: () => void,
 		staleTouch: (sessionId?: string | null) => Promise<unknown>,
 		beginProgress: () => Promise<void>,
-		query: (sessionId?: string) => Promise<unknown>,
+		query: (sessionId?: string | null) => Promise<unknown>,
 		sim: ReturnType<typeof simulatedDriver>,
 	) => Promise<void>,
 ): Promise<void> {
@@ -977,6 +1008,51 @@ const PINNED: Record<string, ReturnType<typeof edit>[]> = {
 		publish(),
 		turnEnd(),
 		edit("keep", "never"),
+		turnEnd(),
+	],
+	// Recurrence (#6528, CodeRabbit): an answer for older text, which the client
+	// never stores, read as the server taking the carried finding back.
+	"a carried finding outlives a late answer for older text": [
+		edit("warning", "late"),
+		publish(),
+		edit("keep", "never"),
+		publishOld(),
+		edit("keep", "never"),
+		turnEnd(),
+	],
+	// Recurrence (#6528, CodeRabbit): told for the old text, so never told again.
+	"a told finding that stands in a text changed outside the session": [
+		edit("warning", "late"),
+		publish(),
+		turnEnd(),
+		sessionless(true, "late"),
+		publish(),
+		settle(),
+	],
+	"a told finding that stands in a changed text and answers that touch": [
+		edit("warning", "late"),
+		publish(),
+		turnEnd(),
+		sessionless(true, "now"),
+		settle(),
+	],
+	"a told finding that stands in a text changed after two such touches": [
+		edit("warning", "late"),
+		publish(),
+		turnEnd(),
+		sessionless(false),
+		sessionless(true, "late"),
+		publish(),
+		settle(),
+	],
+	// The other direction: the same text again tells nothing twice.
+	"a told finding published again after a touch with no session": [
+		edit("warning", "late"),
+		publish(),
+		turnEnd(),
+		sessionless(false),
+		republish("none"),
+		settle(),
 		turnEnd(),
 	],
 	"a settle, then a turn end, tell a warning once": [
@@ -1475,8 +1551,8 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			await withDriver("python", async (driver, ...rest) => {
 				const sim = rest[7];
 				await driver.edit("none", "now");
-				await sim.query(undefined);
-				await sim.namelessTouch();
+				await sim.query(null);
+				await driver.sessionless(false, "never");
 				expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
 				await driver.republish("warning");
 				expect(timesTold(await read(driver), "finding-1")).toBe(1);
@@ -1500,10 +1576,10 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 
 	// A touch that names no conversation told nobody anything.
 	it("a touch with no session records nothing as told", async () => {
-		await withDriver("python", async (driver, ...rest) => {
+		await withDriver("python", async (driver) => {
 			await driver.edit("none", "now");
 			await driver.republish("warning");
-			await rest[7].namelessTouch();
+			await driver.sessionless(false, "never");
 			expect(await driver.settle()).toContain("finding-1");
 		});
 	});
@@ -1547,6 +1623,20 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			const told = await driver.settle();
 			expect(told).toContain("finding-2");
 			expect(told).not.toContain("finding-1");
+		});
+	});
+
+	// Recurrence (#6528, CodeRabbit): the pair had told all it carried, and
+	// settle polled it to its 3 s wall for nothing.
+	it("an edit after a told answer was published again leaves settle no wait", async () => {
+		await withDriver("python", async (driver, ...rest) => {
+			await driver.edit("warning", "late");
+			await driver.publish();
+			expect(await driver.settle()).toContain("finding-1");
+			await driver.republish("none");
+			await rest[7].syncOnly();
+			expect(await driver.settle()).toBe("");
+			expect(rest[1]()).toBeLessThan(1_000);
 		});
 	});
 

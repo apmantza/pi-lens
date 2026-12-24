@@ -61,6 +61,10 @@ import { BoundedFifoMap } from "../bounded-cache.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import { nonNegativeIntEnv } from "../env-utils.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
+import {
+	convertLspDiagnostics,
+	lateFindingKey,
+} from "../dispatch/utils/lsp-diagnostics.js";
 import type { LSPDiagnostic } from "./client.js";
 
 /** Maximum pending (filePath, serverId) pairs; oldest evicted beyond this. */
@@ -123,7 +127,7 @@ export interface PendingAuxCoverageEntry {
 	 * ({@link carryUntoldFindings}). They stand until the server publishes
 	 * anything newer, and are told once, never as a blocker.
 	 */
-	readonly carried?: CarriedFindings;
+	readonly carried?: readonly LSPDiagnostic[];
 	/**
 	 * #6094 CR, #6427 C3.1: the producing session (pi session id, the form
 	 * turn-end snapshots filter by). A primary or auxiliary pair is delivered
@@ -179,13 +183,6 @@ export interface PendingAuxCoverageEntry {
 	 * starts with what its touch returned inline, empty for a clean (#6094).
 	 */
 	readonly toldKeys?: ReadonlySet<string>;
-}
-
-/** See {@link PendingAuxCoverageEntry.carried}. */
-export interface CarriedFindings {
-	readonly diags: readonly LSPDiagnostic[];
-	/** What the pair had told when the edit went out. */
-	readonly toldKeys?: ReadonlySet<string> | undefined;
 }
 
 /** One delivered answer: the findings it held, and its publication time. */
@@ -455,15 +452,21 @@ export function markPendingAuxiliaryCoverage(
 	sessionId?: string,
 	noAnswerDue?: boolean,
 	told?: DeliveredLateAnswer,
+	/** When the text the server holds last changed. */
+	textChangedAtMs?: number,
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId, sessionId);
 		const held = sessionId ? [] : heldBySessions(filePath, serverId);
 		if (held.length > 0) {
-			// An answer it received changes nothing for them: the server's
-			// publication is still untold there.
-			if (told) continue;
 			for (const [heldKey, pair] of held) {
+				// What was told before the text changed is not told for this text.
+				const textChanged =
+					textChangedAtMs !== undefined &&
+					textChangedAtMs > (pair.deliveredAnswerAtMs ?? pair.markedAtMs);
+				// An answer it received changes nothing for them: the server's
+				// publication is still untold there.
+				if (told && !textChanged) continue;
 				// An older send than the one that session marked moves nothing.
 				if (markedAtMs <= pair.markedAtMs) continue;
 				const {
@@ -472,10 +475,12 @@ export function markPendingAuxiliaryCoverage(
 					lastRearmedAtMs: _rearmed,
 					rearmCount: _count,
 					deliveredAnswerAtMs: _delivered,
+					toldKeys,
 					...rest
 				} = pair;
 				storeEntry(heldKey, {
 					...rest,
+					...(toldKeys && !textChanged && { toldKeys }),
 					markedAtMs,
 					...(backlog && { backlog }),
 					...(noAnswerDue && { noAnswerDue }),
@@ -631,6 +636,7 @@ export function markPendingLatePrimaryCoverage(
 	sessionId?: string,
 	noAnswerDue?: boolean,
 	told?: DeliveredLateAnswer,
+	textChangedAtMs?: number,
 ): void {
 	markPendingAuxiliaryCoverage(
 		filePath,
@@ -643,6 +649,7 @@ export function markPendingLatePrimaryCoverage(
 		sessionId,
 		noAnswerDue,
 		told,
+		textChangedAtMs,
 	);
 }
 
@@ -669,9 +676,14 @@ export function carryUntoldFindings(
 	);
 	for (const [key, pair] of pairs) {
 		const { carried: _older, ...rest } = pair;
+		const untold = diags.filter((d) =>
+			convertLspDiagnostics([d], filePath).some(
+				(finding) => !pair.toldKeys?.has(lateFindingKey(finding)),
+			),
+		);
 		storeEntry(key, {
 			...rest,
-			...(diags.length > 0 && { carried: { diags, toldKeys: pair.toldKeys } }),
+			...(untold.length > 0 && { carried: untold }),
 		});
 	}
 }

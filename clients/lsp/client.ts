@@ -3816,7 +3816,8 @@ export function setupIncomingHandlers(
 
 			armPendingReceipt(state, normalizedPath, {
 				timer,
-				hasEligibleFinding: () => newDiags.length > 0 && !isSupersededPush(),
+				hasEligibleFinding: () =>
+					isSupersededPush() ? undefined : newDiags.length > 0,
 				receipt,
 			});
 		},
@@ -6988,7 +6989,8 @@ async function handleNotifyOpenOnce(
 		state.pendingOpens.has(normalizedPath)
 	) {
 		// #6094: an empty answer still in its quiet window withdraws the pushed
-		// findings. Read before the version moves: afterwards it reads superseded.
+		// findings; one for an older text does not (`undefined`). Read before the
+		// version moves: afterwards every versioned one reads superseded.
 		const withdrawn =
 			state.evidence.pendingDiagnostics
 				.get(normalizedPath)
