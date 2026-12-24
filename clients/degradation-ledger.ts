@@ -1227,6 +1227,8 @@ export type DegradationKind =
 	 * fingerprints were kept so no consumer is told the file went away.
 	 */
 	| "lsp-declaration-walk-unreadable"
+	/** `lsp-deleted-document-close-failed`: #6538: the `didClose` of a deleted file failed, so the server may keep its old text. */
+	| "lsp-deleted-document-close-failed"
 	/** `lsp-diagnostics-compatibility`: A retired LSP diagnostics call was redirected to lens_diagnostics. */
 	| "lsp-diagnostics-compatibility"
 	| "lsp-diagnostics-file-too-large"
