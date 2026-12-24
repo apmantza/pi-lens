@@ -215,9 +215,11 @@ function leftoverCandidates(): string[] {
 		: [];
 }
 
+// Ended lines only: the shell creates the file before it writes the call line,
+// and an empty log read as one call (#4909).
 const shimCalls = (): number =>
 	fs.existsSync(SHIM_LOG)
-		? fs.readFileSync(SHIM_LOG, "utf-8").trim().split("\n").length
+		? fs.readFileSync(SHIM_LOG, "utf-8").split("\n").length - 1
 		: 0;
 
 function packDegradations(): Array<{ subject: string; reason: string }> {

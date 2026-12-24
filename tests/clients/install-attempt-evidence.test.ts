@@ -20,6 +20,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeInstallAttempt } from "../../clients/dispatch/runners/utils/availability-policy.js";
+import { drainRegisteredBackgroundWritesForTests } from "../support/background-write-drains.js";
 import { withEnv } from "../support/with-env.js";
 
 const { safeSpawnAsync, logLatencySpy } = vi.hoisted(() => ({
@@ -97,6 +98,9 @@ afterEach(async () => {
 	// The trust state is process-wide; reset it in teardown so a failed
 	// assertion cannot leak "untrusted" into the next file's case.
 	(await import("../../clients/project-trust.js")).resetProjectTrust();
+	// An attempt arms the installer's probe-cache write, which took its lock in
+	// the home after the removal below and left it behind (#4909).
+	await drainRegisteredBackgroundWritesForTests();
 	restoreEnv();
 	fs.rmSync(piLensHome, { recursive: true, force: true });
 });
