@@ -344,7 +344,8 @@
   sent every change it found in the held documents (`syncHeldDocuments`). The
   budget is read again after that pass and when the shorter time is up, so a
   send in between counts. A pass that did not finish, or could not send a
-  change, leaves the whole budget.
+  change, leaves the whole budget; so does a clear that no send explains
+  (`owesRecheck`, #6524), which also voids a rival's send for `heldSendStands`.
 
 - Every server-produced `WorkspaceEdit` a path applies is bound to the bytes the
   server computed it from. Both rename flows take the request instant before
