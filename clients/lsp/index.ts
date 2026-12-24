@@ -2830,7 +2830,7 @@ export class LSPService {
 			const served = new Map<string, boolean>();
 			const serves = (filePath: string) => {
 				const name = path.basename(filePath);
-				const type = path.extname(name) || name;
+				const type = path.extname(name).toLowerCase() || name;
 				let known = served.get(type);
 				if (known === undefined) {
 					known = getServersForFileWithConfig(filePath).some(

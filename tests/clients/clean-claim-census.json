@@ -394,8 +394,6 @@
    "`Unknown severity \"${severity}\". Accepted tiers: ${LSP_SEVERITY_FILTERS.join(\", \")}.`",
    "\"primary\"",
    "\"LSP service not available.\"",
-   "\"tool_call\"",
-   "\"always\"",
    "`paths accepts at most ${MAX_BATCH_FILES} files; received ${typedParams.paths.length}.`",
    "\"batch\"",
    "\"paths must contain non-empty file paths.\"",
@@ -471,7 +469,9 @@
    "\"aggregate\"",
    "\"the next edit.\"",
    "\"PI_LENS_LSP_BATCH_FILE_MS\"",
-   "\"max\""
+   "\"max\"",
+   "\"a file it reads may have been changed by another program, and the project is too large to check for that (or the check failed)\"",
+   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`"
   ]
  },
  "index.ts": {

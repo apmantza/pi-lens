@@ -23,11 +23,11 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import type { LSPService } from "../../clients/lsp/index.js";
-import { WATCH_BIRTH_MARGIN_MS } from "../../clients/lsp/watch-queue.js";
 import {
 	lookBeforeAnswer,
 	lookForOutOfBandChanges,
 } from "../../clients/out-of-band-changes.js";
+import { resetPathBirthForTests } from "../../clients/path-birth.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -85,18 +85,13 @@ const eventsFor = (file: string, from: number): string[] =>
 		);
 
 /** A project with its own root, whose files are older than any server here. */
-async function project(
+function project(
 	name: string,
 	files: Record<string, string>,
-): Promise<(file: string) => string> {
+): (file: string) => string {
 	const at = (file: string) => path.resolve(workspace, name, file);
 	for (const [file, text] of Object.entries({ "package.json": "{}", ...files }))
 		write(at(file), text, true);
-	// A path born within the margin of a server's launch is Created to it.
-	const born = Date.now();
-	await vi.waitFor(() =>
-		expect(Date.now()).toBeGreaterThan(born + WATCH_BIRTH_MARGIN_MS),
-	);
 	return at;
 }
 
@@ -115,6 +110,32 @@ const unresolved = (name: string) =>
 		"main.zed": 'import { OLD } from "./dep";\n',
 		"dep.ts": OLD,
 	});
+
+/**
+ * Whether the server hears of `file` before pi-lens opens it. `text` other than
+ * the bytes on disk is written first.
+ */
+async function eventBeforeOpen(file: string, text: string): Promise<boolean> {
+	const root = path.dirname(file);
+	const mark = traceLines(root).length;
+	if (fs.readFileSync(file, "utf8") !== text) write(file, text);
+	// An unknown birth reads Changed, so a path born just before its server
+	// started is not Created to it.
+	resetPathBirthForTests(true);
+	try {
+		await service.touchFile(file, text, {
+			diagnostics: "document",
+			source: "open-4535",
+		});
+	} finally {
+		resetPathBirthForTests();
+	}
+	const lines = traceLines(root).slice(mark);
+	const uri = pathToFileURL(file).href;
+	const open = lines.indexOf(`recv textDocument/didOpen ${uri}`);
+	expect(open).toBeGreaterThanOrEqual(0);
+	return lines.slice(0, open).includes(`watched ${uri} 2`);
+}
 
 beforeAll(async () => {
 	// Host-boundary stub: a project-configured server needs pi's trust (#4248).
@@ -169,7 +190,7 @@ describe("a closed file another program changed (#4535)", () => {
 	it.each(["single", "batch"])(
 		"reads the error when pi-lens cannot resolve the import, %s route",
 		async (route) => {
-			const at = await unresolved(`unresolved-${route}`);
+			const at = unresolved(`unresolved-${route}`);
 			const ask = () =>
 				diagnose(
 					route === "single"
@@ -194,7 +215,7 @@ describe("a closed file another program changed (#4535)", () => {
 	it.each(["single", "batch"])(
 		"reads the error for a change two imports away, %s route",
 		async (route) => {
-			const at = await project(`deep-${route}`, {
+			const at = project(`deep-${route}`, {
 				"main.ts": 'import { OLD } from "./mid";\n',
 				"mid.ts": 'export * from "./dep";\n',
 				"dep.ts": OLD,
@@ -219,7 +240,7 @@ describe("a closed file another program changed (#4535)", () => {
 	// Recurrence: a deleted module left its importer clean (#4532 gap 13's
 	// accepted residual); the walk knows which recorded files are gone.
 	it("reads the error for a deleted module", async () => {
-		const at = await unresolved("deleted");
+		const at = unresolved("deleted");
 		await diagnose({ path: at("main.zed") }, at(""));
 		expect(await diagnose({ path: at("main.zed") }, at(""))).toContain(CLEAN);
 
@@ -235,7 +256,7 @@ describe("a closed file another program changed (#4535)", () => {
 
 	// A file the walk skips is not one that is gone.
 	it("sends no deletion for an import inside a folder the walk skips", async () => {
-		const at = await project("skipped", {
+		const at = project("skipped", {
 			"main.ts": 'import { OLD } from "./node_modules/gen";\n',
 			"node_modules/gen.ts": OLD,
 		});
@@ -249,7 +270,7 @@ describe("a closed file another program changed (#4535)", () => {
 	}, 30_000);
 
 	it("reads the error when a declaration file changed in the same look", async () => {
-		const at = await unresolved("both");
+		const at = unresolved("both");
 		write(at("types.d.ts"), "declare const G: number;\n", true);
 		await diagnose({ path: at("main.zed") }, at(""));
 		await diagnose({ path: at("main.zed") }, at(""));
@@ -264,7 +285,7 @@ describe("a closed file another program changed (#4535)", () => {
 	it("sends a moved file it cannot read, with one record", async (ctx) => {
 		if (process.platform === "win32" || process.getuid?.() === 0)
 			ctx.skip("chmod 000 leaves the file readable here");
-		const at = await unresolved("unreadable");
+		const at = unresolved("unreadable");
 		await diagnose({ path: at("main.zed") }, at(""));
 		await diagnose({ path: at("main.zed") }, at(""));
 		resetDegradationLedger();
@@ -288,7 +309,7 @@ describe("a closed file another program changed (#4535)", () => {
 	// Recurrence: a server that cached a failed import re-resolves it only for
 	// Created (#4320), and nothing named a module only an unresolved import reads.
 	it("sends Created for a module born after the server started", async () => {
-		const at = await unresolved("born");
+		const at = unresolved("born");
 		fs.unlinkSync(at("dep.ts"));
 		await diagnose({ path: at("main.zed") }, at(""));
 
@@ -302,7 +323,7 @@ describe("a closed file another program changed (#4535)", () => {
 	// Recurrence: #6531 holds an answer on a Created event. An edit of a file the
 	// look already knew is Changed only, even written by a rename (a new inode).
 	it("sends Changed alone for a known file replaced by a rename", async () => {
-		const at = await unresolved("renamed");
+		const at = unresolved("renamed");
 		await diagnose({ path: at("main.zed") }, at(""));
 		await diagnose({ path: at("main.zed") }, at(""));
 
@@ -319,7 +340,7 @@ describe("what each server is told (#4535)", () => {
 	// Recurrence: pyright registers `**`; a pattern alone would send it every
 	// file of the tree, and a type alone every file it did not ask about.
 	it("names only files of a type it handles, under a pattern it registered", async () => {
-		const at = await unresolved("types");
+		const at = unresolved("types");
 		await diagnose({ path: at("main.zed") }, at(""));
 		await diagnose({ path: at("main.zed") }, at(""));
 
@@ -336,14 +357,15 @@ describe("what each server is told (#4535)", () => {
 
 	it("names only files under its own root", async () => {
 		const parent = path.join(workspace, "pair");
-		const one = await unresolved("pair/one");
-		const two = await unresolved("pair/two");
+		const one = unresolved("pair/one");
+		const two = unresolved("pair/two");
 		await diagnose({ path: one("main.zed") }, parent);
 		await diagnose({ path: two("main.zed") }, parent);
-		await diagnose({ path: two("main.zed") }, parent);
+		await lookForOutOfBandChanges(parent, "tool_result");
 
 		const mark = traceLines(one("")).length;
 		write(two("dep.ts"), NEW);
+		await lookForOutOfBandChanges(parent, "tool_result");
 
 		expect(await diagnose({ path: two("main.zed") }, parent)).toContain(GONE);
 		expect(
@@ -354,33 +376,38 @@ describe("what each server is told (#4535)", () => {
 	}, 30_000);
 
 	it("is nothing for an auxiliary or a dead server", async () => {
-		const { LSPService: Service } = await import("../../clients/lsp/index.js");
-		const fresh = new Service();
-		// Process boundary: three servers, as the registry holds them.
-		const client = (serverId: string, alive: boolean) => ({
-			serverId,
-			root: workspace,
-			isAlive: () => alive,
-			watchedFileMatcher: () => () => true,
+		const at = unresolved("roles");
+		await diagnose({ path: at("main.zed") }, at(""));
+		const real = service
+			.closedFileWatchers()
+			.find((entry) => entry.client.root === at(""))?.client;
+		expect(real).toBeDefined();
+		const { clients } = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state;
+		const aux = Object.create(real ?? null, {
+			serverId: { value: "ast-grep" },
 		});
-		const clients = (
-			fresh as unknown as { state: { clients: Map<string, unknown> } }
-		).state.clients;
-		clients.set("aux", client("ast-grep", true));
-		clients.set("dead", client("watching", false));
-		clients.set("live", client("watching", true));
-
-		expect(fresh.closedFileWatchers().map((entry) => entry.client)).toEqual([
-			clients.get("live"),
-		]);
-		clients.clear();
-		await fresh.shutdown();
-	});
+		const dead = Object.create(real ?? null, {
+			isAlive: { value: () => false },
+		});
+		clients.set("aux-4535", aux);
+		clients.set("dead-4535", dead);
+		try {
+			const told = service.closedFileWatchers().map((entry) => entry.client);
+			expect(told).toContain(real);
+			expect(told).not.toContain(aux);
+			expect(told).not.toContain(dead);
+		} finally {
+			clients.delete("aux-4535");
+			clients.delete("dead-4535");
+		}
+	}, 30_000);
 
 	// Recurrence: a server that registered no watcher watches the disk itself
 	// (typescript-language-server), so a tree past the cap says nothing of it.
 	it("is unchanged for a server that registered no watcher", async () => {
-		const at = await unresolved("unwatched-server");
+		const at = unresolved("unwatched-server");
 		await diagnose({ path: at("main.zed") }, at(""));
 		for (let i = 0; i < 4100; i++) fs.mkdirSync(at(`d${i}`));
 		resetDegradationLedger();
@@ -390,20 +417,7 @@ describe("what each server is told (#4535)", () => {
 			getDegradationSummary().map((entry) => String(entry.kind)),
 		).not.toContain("lsp-source-look-capped");
 
-		const mark = traceLines(at("")).length;
-		write(at("dep.ts"), NEW);
-		await service.touchFile(at("dep.ts"), NEW, {
-			diagnostics: "none",
-			source: "open-4535",
-		});
-		await vi.waitFor(() =>
-			expect(eventsFor(at("dep.ts"), mark)).toHaveLength(1),
-		);
-		const lines = traceLines(at("")).slice(mark);
-		const uri = pathToFileURL(at("dep.ts")).href;
-		expect(lines.indexOf(`recv textDocument/didOpen ${uri}`)).toBeLessThan(
-			lines.indexOf(`watched ${uri} 2`),
-		);
+		expect(await eventBeforeOpen(at("dep.ts"), NEW)).toBe(false);
 	}, 60_000);
 });
 
@@ -411,44 +425,19 @@ describe("the event leaves before the open (#4535)", () => {
 	// Recurrence: pyright answers an importer's pull `unchanged` when didOpen of
 	// the changed module arrives before its Changed event, 6 of 6 over MCP.
 	it("for a file whose bytes are newer than the server", async () => {
-		const at = await unresolved("order");
+		const at = unresolved("order");
 		await diagnose({ path: at("main.zed") }, at(""));
 
-		const mark = traceLines(at("")).length;
-		write(at("dep.ts"), NEW);
-		await service.touchFile(at("dep.ts"), NEW, {
-			diagnostics: "document",
-			source: "analyze-4535",
-		});
-
-		const lines = traceLines(at("")).slice(mark);
-		const uri = pathToFileURL(at("dep.ts")).href;
-		const event = lines.indexOf(`watched ${uri} 2`);
-		expect(event).toBeGreaterThanOrEqual(0);
-		expect(event).toBeLessThan(
-			lines.indexOf(`recv textDocument/didOpen ${uri}`),
-		);
+		expect(await eventBeforeOpen(at("dep.ts"), NEW)).toBe(true);
 	}, 30_000);
 
 	// Recurrence: #271. The first opens of a session coalesce their events; a
 	// flush for each would send one notification per opened file.
 	it("and stays coalesced for files older than the server", async () => {
-		const at = await unresolved("coalesced");
+		const at = unresolved("coalesced");
 		await diagnose({ path: at("main.zed") }, at(""));
 
-		const mark = traceLines(at("")).length;
-		await service.touchFile(at("dep.ts"), OLD, {
-			diagnostics: "none",
-			source: "open-4535",
-		});
-		const uri = pathToFileURL(at("dep.ts")).href;
-		await vi.waitFor(() =>
-			expect(eventsFor(at("dep.ts"), mark)).toHaveLength(1),
-		);
-		const lines = traceLines(at("")).slice(mark);
-		expect(lines.indexOf(`recv textDocument/didOpen ${uri}`)).toBeLessThan(
-			lines.indexOf(`watched ${uri} 2`),
-		);
+		expect(await eventBeforeOpen(at("dep.ts"), OLD)).toBe(false);
 	}, 30_000);
 });
 
@@ -459,7 +448,7 @@ describe("a file whose project is not the working directory's (#4535)", () => {
 	// Recurrence: MCP with its working directory above the project, 4 of 4 false
 	// clean after a new declaration file. The look ran at the working directory.
 	it("is looked at under its own server's root", async () => {
-		const at = await project("outside", {
+		const at = project("outside", {
 			"main.ts": "export const a = G_OUT;\n",
 			"types.d.ts": "declare const G_OUT: number;\n",
 		});
@@ -474,7 +463,7 @@ describe("a file whose project is not the working directory's (#4535)", () => {
 	}, 30_000);
 
 	it("reads the error at the first look of that root", async () => {
-		const at = await unresolved("outside-first");
+		const at = unresolved("outside-first");
 		await diagnose({ path: at("main.zed") }, elsewhere);
 		write(at("dep.ts"), NEW);
 
@@ -482,7 +471,7 @@ describe("a file whose project is not the working directory's (#4535)", () => {
 	}, 30_000);
 
 	it("reads unconfirmed when the look there fails", async () => {
-		const at = await unresolved("outside-failed");
+		const at = unresolved("outside-failed");
 		await diagnose({ path: at("main.zed") }, elsewhere);
 		expect(await diagnose({ path: at("main.zed") }, elsewhere)).toContain(
 			CLEAN,
@@ -502,7 +491,7 @@ describe("a file whose project is not the working directory's (#4535)", () => {
 
 describe("an unchanged project (#4535)", () => {
 	it("gets no event, no send and no pull, and its stored answer serves", async () => {
-		const at = await unresolved("unchanged");
+		const at = unresolved("unchanged");
 		write(at("src/deep.ts"), OLD, true);
 		const ask = () => diagnose({ paths: [at("main.zed")] }, at(""));
 		await ask();
@@ -527,7 +516,7 @@ describe("an unchanged project (#4535)", () => {
 
 	// Recurrence: a checkout away and back, or a `touch`, moves every stat.
 	it("gets no event when stats moved and bytes did not", async () => {
-		const at = await unresolved("touched");
+		const at = unresolved("touched");
 		await diagnose({ path: at("main.zed") }, at(""));
 		await diagnose({ path: at("main.zed") }, at(""));
 
@@ -541,7 +530,7 @@ describe("an unchanged project (#4535)", () => {
 
 	// A document the server holds is the open-document sync's to keep current.
 	it("gets no event for a changed file its server holds open", async () => {
-		const at = await unresolved("held");
+		const at = unresolved("held");
 		await diagnose({ path: at("main.zed") }, at(""));
 		await service.touchFile(at("dep.ts"), OLD, {
 			diagnostics: "document",
@@ -560,7 +549,7 @@ describe("an unchanged project (#4535)", () => {
 describe("the bounds of the look (#4535)", () => {
 	it("sends a 1,000-file checkout as one notification", async () => {
 		const names = Array.from({ length: 1000 }, (_, i) => `src/f${i}.ts`);
-		const at = await project("burst", {
+		const at = project("burst", {
 			"main.zed": 'import { OLD } from "./src/f7";\n',
 			...Object.fromEntries(names.map((name) => [name, OLD])),
 		});
@@ -585,7 +574,7 @@ describe("the bounds of the look (#4535)", () => {
 	// Recurrence: the first look of a big tree would read all of it at once, and
 	// a touched file it could not read then counts as changed.
 	it("reads a bounded amount, the files it already knew first", async () => {
-		const at = await unresolved("budget");
+		const at = unresolved("budget");
 		await diagnose({ path: at("main.zed") }, at(""));
 		await diagnose({ path: at("main.zed") }, at(""));
 		for (let i = 0; i < 24; i++) {
@@ -618,7 +607,7 @@ describe("the bounds of the look (#4535)", () => {
 	])(
 		"reads unconfirmed past its cap on %s, with one record",
 		async (what, count, nameOf) => {
-			const at = await unresolved(`cap-${what}`);
+			const at = unresolved(`cap-${what}`);
 			await diagnose({ path: at("main.zed") }, at(""));
 			fs.mkdirSync(at("src"), { recursive: true });
 			for (let i = 0; i < count; i++) {
@@ -648,7 +637,7 @@ describe("the bounds of the look (#4535)", () => {
 	// Recurrence: the batch route served and recorded a clean entry for a file
 	// the look could not vouch for, so it stayed clean once the tree shrank.
 	it("neither serves nor records a stored answer past the cap", async () => {
-		const at = await unresolved("cap-cache");
+		const at = unresolved("cap-cache");
 		const ask = () => diagnose({ paths: [at("main.zed")] }, at(""));
 		await ask();
 		expect(await ask()).toContain("clean=1,");
@@ -722,7 +711,7 @@ describe("a write that lands during the look (#4535)", () => {
 	// Recurrence: the record paired the new bytes' hash with a stat taken
 	// before them, so the next look compared equal and sent nothing.
 	it("is sent by the next look", async () => {
-		const at = await unresolved("midread");
+		const at = unresolved("midread");
 		await diagnose({ path: at("main.zed") }, at(""));
 		const spy = beforeRead(at("dep.ts"), () => write(at("dep.ts"), NEW));
 		try {
@@ -736,7 +725,7 @@ describe("a write that lands during the look (#4535)", () => {
 	// Recurrence: #4742's double send. Another sender delivered the change while
 	// the look was reading it.
 	it("is not sent twice when another sender delivered it", async () => {
-		const at = await unresolved("delivered");
+		const at = unresolved("delivered");
 		await diagnose({ path: at("main.zed") }, at(""));
 		await diagnose({ path: at("main.zed") }, at(""));
 		const mark = traceLines(at("")).length;

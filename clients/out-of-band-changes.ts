@@ -76,11 +76,7 @@ import {
 	BELOW_ROOT_CONFIG_FILE_NAMES,
 	SERVER_CONFIG_FILE_NAMES,
 } from "./lsp/server-config-files.js";
-import {
-	type ClosedFile,
-	type ClosedFileWatcher,
-	peekLSPService,
-} from "./lsp/capabilities.js";
+import { type LSPService, peekLSPService } from "./lsp/capabilities.js";
 import { PROJECT_VENV_DIR_NAMES } from "./python-environment.js";
 import { createSingleFlight } from "./single-flight.js";
 import { compareOrdinal } from "./string-utils.js";
@@ -154,6 +150,9 @@ const MAX_ROOTS = 64;
 export function declarationLookIntervalMs(): number {
 	return nonNegativeIntEnv("PI_LENS_DECLARATION_LOOK_MS", 2000);
 }
+
+type ClosedFileWatcher = ReturnType<LSPService["closedFileWatchers"]>[number];
+type ClosedFile = Parameters<LSPService["syncClosedFiles"]>[1][number];
 
 interface RootRecord {
 	stamp: string;

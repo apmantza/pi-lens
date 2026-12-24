@@ -462,6 +462,9 @@ const lspSpawnHeavyInclude = [
 	// #5258: the production lsp_diagnostics handler and LSPService over a real
 	// stdio fake-server child whose warning the severity filter drops.
 	"tests/tools/lsp-diagnostics-classify-5258.test.ts",
+	// #4535: the production lsp_diagnostics handler and LSPService over a real
+	// stdio fake-server child that caches closed files.
+	"tests/tools/lsp-diagnostics-closed-change-4535.test.ts",
 	// #6418: the denied-auxiliary witness over real stdio fake-server children
 	// (JSON primary and Opengrep shim), the same #1022/#2332 contention class
 	// as its lane siblings.
@@ -529,7 +532,6 @@ const lspSpawnHeavyInclude = [
 	// #4532 gap 13: the production lsp_diagnostics handler and LSPService over
 	// a real stdio fake-server child in its closed-file cache profile; waits on
 	// a real handshake and a push round per call, like #4346's.
-	"tests/tools/lsp-diagnostics-closed-change-4535.test.ts",
 	"tests/tools/lsp-diagnostics-unheld-import-4532.test.ts",
 ];
 
