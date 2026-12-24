@@ -85,6 +85,7 @@ import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { runHandlerExpectingNoThrow } from "../../support/handler-verdict.js";
+import { until } from "../../support/marker-lsp-project.js";
 import {
 	installLspService,
 	installLspServiceDouble,
@@ -94,6 +95,10 @@ import { removeTempDirSync, setupTestEnvironment } from "../test-utils.js";
 const { getServersForFileWithConfig } = vi.hoisted(() => ({
 	getServersForFileWithConfig: vi.fn(),
 }));
+
+/** A fixture server with `env` on top of this process's own. */
+const fakeLsp = (cwd: string, env: Record<string, string>) =>
+	spawnFakeLspServer({ cwd, env: { ...process.env, ...env } });
 
 const DIRTY =
 	"let v = Vec::new();\nlet w = v;\nuse(v);\nfn use(_: Vec<i32>) {}\n";
@@ -136,15 +141,11 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 			idleEviction: "resident" as const,
 			root: async () => tmp,
 			spawn: async () => {
-				const proc = await spawnFakeLspServer({
-					cwd: tmp,
-					env: {
-						...process.env,
-						FAKE_LSP_PROGRESS_CHECK: "1",
-						FAKE_LSP_PROGRESS_PUBLISH_MS: "1200",
-						FAKE_LSP_RESPOND_PULL_WITH: "empty",
-						...extraEnv,
-					},
+				const proc = await fakeLsp(tmp, {
+					FAKE_LSP_PROGRESS_CHECK: "1",
+					FAKE_LSP_PROGRESS_PUBLISH_MS: "1200",
+					FAKE_LSP_RESPOND_PULL_WITH: "empty",
+					...extraEnv,
 				});
 				procs.push(proc);
 				return { process: proc, source: "test" };
@@ -2885,13 +2886,9 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			idleEviction: "resident" as const,
 			root: async () => env.tmpDir,
 			spawn: async () => ({
-				process: await spawnFakeLspServer({
-					cwd: env.tmpDir,
-					env: {
-						...process.env,
-						FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
-						FAKE_LSP_REPLAY_TRACE: trace,
-					},
+				process: await fakeLsp(env.tmpDir, {
+					FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+					FAKE_LSP_REPLAY_TRACE: trace,
 				}),
 				source: "test",
 			}),
@@ -2979,14 +2976,33 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		// Spawn before the first wait, so the first answer is in time under load.
 		fs.writeFileSync(file, BROKEN);
 		expect(await service.getClientForFile(file)).toBeDefined();
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15000");
 		expect(await edit(BROKEN)).toContain("ERR-ONE");
+		vi.unstubAllEnvs();
 		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
 		await edit(FIXED);
 		// The answer is late: the row is carried and the pair owes it.
 		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
 	}
-	const published = () => new Promise((r) => setTimeout(r, LATE_MS));
+	/** Until the client holds the answer the pair is still owed. */
+	async function published() {
+		const [pair] = peekPendingLatePrimaryCoverage();
+		let publishedAt = 0;
+		const read = async () => {
+			const cached = await service.readCachedDiagnosticsForServers(
+				file,
+				new Set(["typescript"]),
+			);
+			publishedAt = cached.get("typescript")?.publishedAt ?? 0;
+		};
+		expect(
+			await until(() => {
+				void read();
+				return publishedAt > pair!.markedAtMs;
+			}, 15_000),
+		).toBe(true);
+	}
 
 	it("fix, clean answer late: turn end drops it and says Resolved once", async () => {
 		await errorThenLateAnswer([]);
