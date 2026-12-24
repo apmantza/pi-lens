@@ -1725,9 +1725,19 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				["empty, no answer", [], "none", "primary", { inconclusive: true }],
 				["hints, no answer", [HINT], "none", "all", { inconclusive: true }],
 				["an error, no answer", [ERROR], "none", "all", { confirmed: true }],
+				// The protocol leaves a missing severity to the client: it is an error.
+				[
+					"no severity, no answer",
+					[undefined],
+					"none",
+					"all",
+					{ confirmed: true },
+				],
 				["empty, a late answer", [], "late", "all", { asked: true }],
 				["hints, a late answer", [HINT], "late", "all", { asked: true }],
 				["empty, no command", [], "no-command", "all", { confirmed: true }],
+				// A warm-up asks no second time; a server that published is not cold.
+				["empty, a warm-up", [], "none", "primary", { warmUp: true }],
 			] as const)(
 				"a server that published at once: %s (%s, %s, scope %s)",
 				async (_name, severities, ask, clientScope, expected) => {
@@ -1739,6 +1749,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 							end: { line: 0, character: 1 },
 						},
 					}));
+					const rows = captureRows(["lsp_touch_file"]);
 					const answer = makeSyncResponse({
 						semanticDiagnosticsSync: [SYNC_FINDING],
 					});
@@ -1768,14 +1779,20 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 					const { LSPService } = await import("../../../clients/lsp/index.js");
 					const done = new LSPService().touchFile(FILE, "const a = 1;\n", {
 						clientScope,
-						collectDiagnostics: true,
+						collectDiagnostics: !("warmUp" in expected),
 						diagnostics: "document",
 						maxDiagnosticsWaitMs: 5_000,
-						source: "test-6547-first-publish",
+						source:
+							"warmUp" in expected
+								? "lsp_sweep_warmup"
+								: "test-6547-first-publish",
 					});
 					await vi.advanceTimersByTimeAsync(20_000);
 					const result = await done;
 
+					expect(rows.map((row) => row.metadata.inconclusive)).toEqual([
+						"inconclusive" in expected,
+					]);
 					expect(result?.inconclusive === true).toBe(
 						"inconclusive" in expected,
 					);

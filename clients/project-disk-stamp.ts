@@ -126,9 +126,6 @@ const TOOL_ONLY_MODULE_DIRS: ReadonlySet<string> = new Set([
 	".ignored",
 ]);
 
-/** Where pnpm keeps each package, in a `node_modules` of its own. */
-const PNPM_STORE = ".pnpm";
-
 /** The files a package manager rewrites under `node_modules` when it installs. */
 export const INSTALL_MARKERS = [
 	".package-lock.json",
@@ -194,7 +191,6 @@ export async function readProjectDiskStamp(
 	const linked = new Set<string>();
 	// Directories whose packages an install marker covers.
 	const moduleDirs = new Set<string>();
-	const stores = new Set<string>();
 	let next = 0;
 	let failure: string | undefined;
 	const add = (at: string, print: string) => void parts.push(`${at}\0${print}`);
@@ -235,17 +231,13 @@ export async function readProjectDiskStamp(
 		const { name } = entry;
 		const at = dir.endsWith(path.sep) ? dir + name : dir + path.sep + name;
 		if (at === ownData) return;
-		if (stores.has(dir)) {
-			// Its packages are the install's; a generator writes beside them.
-			const modules = path.join(at, "node_modules");
-			moduleDirs.add(modules);
-			queue.push(modules);
+		// pnpm's `.pnpm` is walked like any other: a package in it sits in a
+		// `node_modules` of its own, which lands here again.
+		if (
+			moduleDirs.has(dir) &&
+			(!name.startsWith(".") || TOOL_ONLY_MODULE_DIRS.has(name))
+		)
 			return;
-		}
-		if (moduleDirs.has(dir)) {
-			if (!name.startsWith(".") || TOOL_ONLY_MODULE_DIRS.has(name)) return;
-			if (name === PNPM_STORE) stores.add(at);
-		}
 		if (entry.isFile()) {
 			add(at, printOf(at));
 			return;

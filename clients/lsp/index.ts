@@ -5068,10 +5068,7 @@ export class LSPService {
 				const onlyAskSettles = (entry: (typeof spawned)[number]): boolean =>
 					askUnanswered &&
 					entry === primaryEntries[0] &&
-					publicationLeavesErrorsOpen(
-						entry.client.serverId,
-						entry.client.getDiagnostics(filePath),
-					);
+					publicationLeavesErrorsOpen(entry.client.getDiagnostics(filePath));
 				const answeredForThisTouch = (
 					entry: (typeof spawned)[number],
 				): boolean => {
@@ -5624,11 +5621,9 @@ export class LSPService {
 									// budget. For one that can (#6547), the push wait ends, and
 									// without a published error the end-of-wait fallback below asks
 									// once more.
-									askUnanswered =
-										options.collectDiagnostics === true &&
-										primaryClient
-											.getAdvertisedCommands()
-											.includes(TSSERVER_REQUEST_COMMAND);
+									askUnanswered = primaryClient
+										.getAdvertisedCommands()
+										.includes(TSSERVER_REQUEST_COMMAND);
 									await primaryPhase;
 									return;
 								}
@@ -6553,10 +6548,7 @@ export class LSPService {
 				collected !== undefined &&
 				// #6015: the primary said nothing of an error; an auxiliary's findings
 				// beside it do not answer for the primary.
-				publicationLeavesErrorsOpen(
-					syncClient.serverId,
-					syncClient.getDiagnostics(filePath),
-				)
+				publicationLeavesErrorsOpen(syncClient.getDiagnostics(filePath))
 			) {
 				try {
 					// #6015 (WQ): ends at the hook's deadline or the caller's reply

@@ -837,13 +837,9 @@ export function publishesInParts(serverId: string): boolean {
  *  server has not published? An error it did publish stands; an empty set or
  *  hints alone do not rule one out. */
 export function publicationLeavesErrorsOpen(
-	serverId: string,
 	published: readonly LSPDiagnostic[],
 ): boolean {
-	return (
-		publishesInParts(serverId) &&
-		!published.some(({ severity }) => (severity ?? 1) === 1)
-	);
+	return !published.some(({ severity }) => (severity ?? 1) === 1);
 }
 
 /** #6041: what a touch reads from {@link answerBacklogForPath}. */

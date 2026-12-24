@@ -113,7 +113,7 @@ describe("the project disk stamp (#6547)", () => {
 	});
 
 	// The control for the rows above. A check writes these itself, so a stamp
-	// that counted them would never replay an answer; the last two are residuals.
+	// that counted them would never replay an answer; the last three are residuals.
 	it.each([
 		".git/index",
 		".pi-lens/x.json",
@@ -122,6 +122,7 @@ describe("the project disk stamp (#6547)", () => {
 		"node_modules/.bin/x",
 		"target/debug/build/x/out/gen.rs",
 		"node_modules/pkg/index.d.ts",
+		"node_modules/.pnpm/pkg@1/node_modules/pkg/index.d.ts",
 		"../outside.d.ts",
 	])("does not change on %s", async (file) => {
 		write(file, "one");
