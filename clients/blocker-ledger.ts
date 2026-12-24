@@ -792,6 +792,9 @@ export class BlockerLedger {
 				...(existing?.lines ?? []),
 				...inlineBlockerLines(added, filePath),
 			],
+			// #6541: the added findings are no result of the deleted import, so the
+			// gate no longer releases the file for it.
+			goneImport: undefined,
 			// The turn-end policy verdict was about the OLD set; the added findings
 			// passed the policy already and the next turn end re-derives the rest.
 			policySuppressed: false,

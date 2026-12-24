@@ -814,6 +814,33 @@ describe("the commit gate after a delete", () => {
 			expect(reads(app)).toBe("not checked");
 		});
 
+	// Recurrence: a slower runner's finding joined the blocker after the delete
+	// and was released with it.
+	it("a finding another runner adds after the delete holds every commit", async () => {
+		write("gone.ts");
+		const app = blocked("app.ts", `import "./gone.js";\n${TYPE_ERROR}`);
+		await bash("rm gone.ts");
+		expect(
+			runtime.blockers.recordDeferredInlineBlockers(
+				app,
+				[
+					{
+						id: "late",
+						message: "late",
+						filePath: app,
+						line: 2,
+						severity: "error",
+						semantic: "blocking",
+						tool: "tree-sitter",
+					},
+				],
+				{ recordedAtMs: Date.now() },
+			),
+		).toBe(1);
+		for (let commits = 0; commits < 3; commits += 1)
+			expect(commit().block).toBe(true);
+	});
+
 	it("a barrel whose module was deleted: the finding of its importer holds", async () => {
 		write("lib/a.ts");
 		write("lib/index.ts", 'export * from "./a";\n');
