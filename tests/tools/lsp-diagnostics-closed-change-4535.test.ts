@@ -15,6 +15,8 @@
  */
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -53,12 +55,13 @@ const NEW = "export const NEW = 1;\n";
 async function diagnose(
 	args: { paths: string[] } | { path: string },
 	cwd: string,
+	serverScope: "primary" | "all" = "primary",
 ): Promise<string> {
 	const { createLspDiagnosticsTool } =
 		await import("../../tools/lsp-diagnostics.js");
 	const result = (await createLspDiagnosticsTool().execute(
 		"probe-4535",
-		{ ...args, serverScope: "primary", waitMs: 3000, concurrency: 1 },
+		{ ...args, serverScope, waitMs: 3000, concurrency: 1 },
 		undefined,
 		null,
 		{ cwd },
@@ -154,6 +157,21 @@ beforeAll(async () => {
 			"",
 		].join("\n"),
 	);
+	// The auxiliary of `serverScope: "all"`: typos, launched from PATH, whose
+	// every answer is one finding.
+	const bin = path.join(workspace, "bin");
+	const typos = path.join(bin, "typos-lsp");
+	write(
+		typos,
+		[
+			`#!${process.execPath}`,
+			'process.env.FAKE_LSP_PUSH_DIAGNOSTIC = "1";',
+			`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
+			"",
+		].join("\n"),
+	);
+	fs.chmodSync(typos, 0o755);
+	vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
 	write(
 		path.join(workspace, ".pi-lens", "lsp.json"),
 		JSON.stringify({
@@ -166,7 +184,7 @@ beforeAll(async () => {
 					rootMarkers: ["package.json"],
 				},
 			},
-			disabledServers: ["typescript", "deno", "opengrep", "ast-grep", "typos"],
+			disabledServers: ["typescript", "deno", "opengrep", "ast-grep"],
 		}),
 	);
 	const config = await import("../../clients/lsp/config.js");
@@ -181,6 +199,7 @@ afterAll(async () => {
 			await service?.shutdown();
 		},
 	});
+	vi.unstubAllEnvs();
 	resetProjectTrust();
 });
 
@@ -650,6 +669,172 @@ describe("the bounds of the look (#4535)", () => {
 		120_000,
 	);
 
+	// Recurrence: #6540 review F1. An auxiliary's finding made the answer
+	// "not clean", so the mark was not applied and the primary's own line read
+	// confirmed clean (real rust-analyzer and typos).
+	it("reads unconfirmed past the cap when only an auxiliary has a finding", async (ctx) => {
+		if (process.platform === "win32")
+			ctx.skip("the auxiliary is a script launched by its shebang");
+		const at = project("cap-aux", { "main.ts": "export const a = 1;\n" });
+		const single = () => diagnose({ path: at("main.ts") }, at(""), "all");
+		const batch = () => diagnose({ paths: [at("main.ts")] }, at(""), "all");
+		await single();
+		const before = await single();
+		expect(before).toContain(CLEAN);
+		expect(before).toContain("Auxiliary findings (1)");
+		for (let i = 0; i < 4100; i++) fs.mkdirSync(at(`d${i}`));
+
+		const after = await single();
+		expect(after).not.toContain(CLEAN);
+		expect(after).toContain("too large to check");
+		expect(after).toContain("Auxiliary findings (1)");
+		expect(await batch()).toContain("too large to check");
+	}, 60_000);
+
+	// Recurrence: the same mark must not hide what the primary did find.
+	it("keeps the count of the primary's own findings past the cap", async () => {
+		const at = project("cap-own", {
+			"main.ts": 'import { NEW } from "./dep";\n',
+			"dep.ts": OLD,
+		});
+		await diagnose({ path: at("main.ts") }, at(""));
+		for (let i = 0; i < 4100; i++) fs.mkdirSync(at(`d${i}`));
+
+		const after = await diagnose({ path: at("main.ts") }, at(""));
+		expect(after).toMatch(/: 1 diagnostic, unconfirmed .*too large to check/);
+		expect(after).toContain("has no exported member 'NEW'");
+	}, 60_000);
+
+	// Recurrence: #6540 review F4. A folder that lists no names hid a changed
+	// module, and the look counted as complete (`chmod 111`, real rust-analyzer).
+	it("reads unconfirmed while a folder cannot be listed", async (ctx) => {
+		if (process.platform === "win32" || process.getuid?.() === 0)
+			ctx.skip("chmod 111 leaves the folder listable here");
+		const at = project("unlistable", {
+			"main.zed": 'import { OLD } from "./sub/dep";\n',
+			"sub/dep.ts": OLD,
+		});
+		const ask = () => diagnose({ path: at("main.zed") }, at(""));
+		await ask();
+		expect(await ask()).toContain(CLEAN);
+		const mark = traceLines(at("")).length;
+		fs.chmodSync(at("sub"), 0o111);
+		try {
+			write(at("sub/dep.ts"), NEW);
+			expect(await ask()).toContain("or the check failed");
+			// Not read is not deleted.
+			expect(traceLines(at("")).slice(mark).join()).not.toMatch(/dep\.ts 3/);
+		} finally {
+			fs.chmodSync(at("sub"), 0o755);
+		}
+		expect(await ask()).toContain(GONE);
+	}, 30_000);
+
+	it.each([
+		["EACCES", "or the check failed"],
+		["ENOENT", CLEAN],
+	])(
+		"tells a folder it cannot list from one that is gone, %s",
+		async (code, wanted) => {
+			const at = unresolved(`listing-${code}`);
+			fs.mkdirSync(at("sub"));
+			await diagnose({ path: at("main.zed") }, at(""));
+			const real = fsp.readdir.bind(fsp);
+			// Host boundary: the file system's answer for one folder.
+			const spy = vi.spyOn(fsp, "readdir").mockImplementation((async (
+				target: string,
+				...rest: never[]
+			) => {
+				if (target === at("sub"))
+					throw Object.assign(new Error(code), { code });
+				return real(target, ...rest);
+			}) as never);
+			try {
+				expect(await diagnose({ path: at("main.zed") }, at(""))).toContain(
+					wanted,
+				);
+			} finally {
+				spy.mockRestore();
+			}
+		},
+		30_000,
+	);
+
+	it("reads unconfirmed when a listed file cannot be statted", async () => {
+		const at = unresolved("unstattable");
+		await diagnose({ path: at("main.zed") }, at(""));
+		const real = fs.statSync.bind(fs);
+		// Host boundary: the file system's answer for one file.
+		const spy = vi.spyOn(fs, "statSync").mockImplementation(((
+			target: string,
+			...rest: never[]
+		) => {
+			if (target === at("dep.ts"))
+				throw Object.assign(new Error("EIO"), { code: "EIO" });
+			return real(target, ...rest);
+		}) as never);
+		syncBuiltinESMExports();
+		try {
+			expect(await diagnose({ path: at("main.zed") }, at(""))).toContain(
+				"or the check failed",
+			);
+		} finally {
+			spy.mockRestore();
+			syncBuiltinESMExports();
+		}
+	}, 30_000);
+
+	// Recurrence: a look that does not walk (pi's, on a tool call) runs while the
+	// answer still waits for another root's walk. It must neither undo what the
+	// walk saw nor vouch for a root nothing walked.
+	it.each([
+		["keeps the walk's verdict", true, false],
+		["vouches for nothing unwalked", false, true],
+	])("%s across a look that does not walk", async (name, walked, stale) => {
+		const root = path.join(workspace, `carry-${String(walked)}`);
+		const slow = path.join(workspace, `slow-${String(walked)}`);
+		for (const dir of [root, slow]) fs.mkdirSync(dir, { recursive: true });
+		const home = vi
+			.spyOn(os, "homedir")
+			.mockReturnValue(walked ? "/nowhere" : root);
+		syncBuiltinESMExports();
+		const real = fsp.readdir.bind(fsp);
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const spy = vi.spyOn(fsp, "readdir").mockImplementation((async (
+			target: string,
+			...rest: never[]
+		) => {
+			if (target === slow) await held;
+			return real(target, ...rest);
+		}) as never);
+		try {
+			const answer = lookBeforeAnswer(slow, [root], {
+				livePrimaryClientRoots: () => [{ root, spawnedAt: Date.now() }],
+				closedFileWatchers: () => [
+					{
+						client: undefined as never,
+						root,
+						launchedAt: 0,
+						serves: () => true,
+						wants: () => true,
+					},
+				],
+			});
+			await lookForOutOfBandChanges(root, "tool_call");
+			await lookForOutOfBandChanges(root, "tool_call");
+			release();
+			expect((await answer)(path.join(root, "a.ts")), name).toBe(stale);
+		} finally {
+			release();
+			spy.mockRestore();
+			home.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
+
 	// Recurrence: the batch route served and recorded a clean entry for a file
 	// the look could not vouch for, so it stayed clean once the tree shrank.
 	it("neither serves nor records a stored answer past the cap", async () => {
@@ -704,6 +889,86 @@ describe("the bounds of the look (#4535)", () => {
 				.map((entry) => entry.count),
 		).toEqual([1]);
 	});
+});
+
+describe("two looked-at roots over one tree (#4535)", () => {
+	const nested = (name: string) =>
+		project(name, {
+			"main.ts": "export const a = G_NEST;\n",
+			"in/types.d.ts": "declare const G_NEST: number;\n",
+		});
+	const events = (at: (file: string) => string, from: number) =>
+		traceLines(at(""))
+			.slice(from)
+			.flatMap((line) =>
+				line.startsWith(`watched ${pathToFileURL(at("in/types.d.ts")).href} `)
+					? [line.slice(-1)]
+					: [],
+			);
+
+	// Recurrence: #6540 review F2, a working directory inside the server's root.
+	// The look at each root sent the change to the same server.
+	it("send each change once, whichever root's look finds it first", async () => {
+		const at = nested("nested");
+		const ask = () => diagnose({ path: at("main.ts") }, at("in"));
+		await ask();
+		expect(await ask()).toContain(CLEAN);
+
+		let mark = traceLines(at("")).length;
+		write(at("in/types.d.ts"), "declare const G_NEW: number;\n");
+		expect(await ask()).toContain("Cannot find name 'G_NEST'");
+		expect(events(at, mark)).toEqual(["2"]);
+
+		// pi's look on the tool call finds it before the tool's own two do.
+		mark = traceLines(at("")).length;
+		write(at("in/types.d.ts"), "declare const G_NEST: 1;\n");
+		await lookForOutOfBandChanges(at("in"), "tool_result");
+		expect(await ask()).toContain(CLEAN);
+		expect(events(at, mark)).toEqual(["2"]);
+
+		mark = traceLines(at("")).length;
+		fs.rmSync(at("in/types.d.ts"));
+		expect(await ask()).toContain("Cannot find name 'G_NEST'");
+		expect(events(at, mark)).toEqual(["3"]);
+	}, 60_000);
+
+	// Recurrence: #5501. A server still starting when the change went out read
+	// the old bytes; the second root's look is what reaches it.
+	it("send it again to a server that joined after the first send", async () => {
+		const at = nested("nested-late");
+		const ask = () => diagnose({ path: at("main.ts") }, at("in"));
+		await ask();
+		await ask();
+		const { clients } = (
+			service as unknown as { state: { clients: Map<string, object> } }
+		).state;
+		const live = [...clients.entries()].find(
+			([, client]) => (client as { root?: string }).root === at(""),
+		);
+		expect(live).toBeDefined();
+		const [key, client] = live as [string, object];
+		write(at("in/types.d.ts"), "declare const G_NEW: number;\n");
+		clients.delete(key);
+		try {
+			await lookForOutOfBandChanges(at("in"), "tool_result");
+		} finally {
+			clients.set(key, client);
+		}
+
+		expect(await ask()).toContain("Cannot find name 'G_NEST'");
+	}, 60_000);
+
+	// Recurrence: the second look's own cache refusal went with its event, so a
+	// stored answer outside the first root stayed clean.
+	it("refuse the stored answers under both roots", async () => {
+		const at = nested("nested-cache");
+		const ask = () => diagnose({ paths: [at("main.ts")] }, at("in"));
+		await ask();
+		expect(await ask()).toContain("clean=1,");
+		write(at("in/types.d.ts"), "declare const G_NEW: number;\n");
+
+		expect(await ask()).toContain("Cannot find name 'G_NEST'");
+	}, 60_000);
 });
 
 describe("a write that lands during the look (#4535)", () => {

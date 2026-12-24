@@ -132,6 +132,7 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	notifyOutOfBandFileChanges: SYNC,
 	announceCreatedFiles: SYNC,
 	closedFileWatchers: STATUS,
+	liveClients: STATUS,
 	syncClosedFiles: SYNC,
 	resyncGitChangedFiles: SYNC,
 	resyncHeldPrimaries: SYNC,

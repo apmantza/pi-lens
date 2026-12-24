@@ -644,12 +644,7 @@ describe("the session root's and the MCP cwd's first look (#5501)", () => {
 
 		await diagnoseAt(cwd);
 
-		// #4535: the cwd's look and the client root's own each find it; a client's
-		// watched-files queue holds one entry per path, so its server hears once.
-		expect(forwarded).toEqual([
-			{ filePath: manifest, type: 2 },
-			{ filePath: manifest, type: 2 },
-		]);
+		expect(forwarded).toEqual([{ filePath: manifest, type: 2 }]);
 	});
 
 	// A client that spawned after the fix read it; one that spawned before did

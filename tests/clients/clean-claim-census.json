@@ -315,6 +315,7 @@
    }
   },
   "finding": [
+    "`${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}, `",
    "\"error\"",
    "\"warning\"",
    "`${withheld.count} python-jedi compile finding${withheld.count === 1 ? \"\" : \"s\"} withheld across ${groups.length} declarations: ${groups.join(\"; \")}`",
@@ -471,7 +472,7 @@
    "\"PI_LENS_LSP_BATCH_FILE_MS\"",
    "\"max\"",
    "\"a file it reads may have been changed by another program, and the project is too large to check for that (or the check failed)\"",
-   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`"
+   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`"
   ]
  },
  "index.ts": {

@@ -2658,6 +2658,13 @@ export class LSPService {
 		return this.clientRegistry.livePrimaryClientRoots();
 	}
 
+	/** #4535: the clients a watched-files event sent now can reach. */
+	liveClients(): readonly object[] {
+		return [...this.state.clients.values()].filter((client) =>
+			client.isAlive(),
+		);
+	}
+
 	/**
 	 * #4320: before a batch serves any cached answer, tell every live client the
 	 * batch's files that are new to its server and not yet announced to it, and

@@ -163,7 +163,8 @@ interface RootRecord {
 	walkedAt: number;
 	/**
 	 * #4535: the last walk found every source file its live servers watch.
-	 * False past a cap and where the walk is skipped (the home folder).
+	 * False past a cap, where a folder or file could not be read, and where the
+	 * walk is skipped (the home folder).
 	 */
 	sourcesSeen: boolean;
 }
@@ -177,6 +178,37 @@ const records = new BoundedFifoMap<string, RootRecord>(MAX_ROOTS);
  * {@link owedWalks}, not the closure.
  */
 const looks = createSingleFlight<void>({ coalesceTrailing: true });
+
+/**
+ * #4535: the last watched-files event a look forwarded for each path, and the
+ * live clients it went to. An event goes to every live client of the file's
+ * servers whatever root found it, so where two looked-at roots share a tree (a
+ * working directory inside a server's root) the second root's look does not
+ * send it again. A client that was not live then (still starting, #5501) makes
+ * the entry void. An evicted entry costs one repeated event.
+ */
+const forwardedEvents = new BoundedFifoMap<
+	string,
+	{ event: string; clients: WeakSet<object> }
+>(DECLARATION_WALK_MAX_FILES);
+
+/** The `changes` some live client has not been sent, now recorded as sent. */
+function takeUnsent(
+	changes: ReadonlyArray<{ filePath: string; type: number }>,
+	printOf: (filePath: string) => string | undefined,
+	live: readonly object[],
+): Array<{ filePath: string; type: number }> {
+	const clients = new WeakSet(live);
+	return changes.filter(({ filePath, type }) => {
+		const key = normalizeMapKey(filePath);
+		const event = `${type}:${printOf(filePath) ?? ""}`;
+		const sent = forwardedEvents.get(key);
+		if (sent?.event === event && live.every((one) => sent.clients.has(one)))
+			return false;
+		forwardedEvents.set(key, { event, clients });
+		return true;
+	});
+}
 
 /**
  * #4532 gap 6: roots owed a declaration walk by a caller whose trigger demands
@@ -230,6 +262,12 @@ const fingerprint = (stat: {
 	size: number;
 	mtimeMs: number;
 }): string => `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+
+/** The path went away, as against "this process cannot tell". */
+const isAbsence = (err: unknown): boolean => {
+	const code = (err as NodeJS.ErrnoException | undefined)?.code;
+	return code === "ENOENT" || code === "ENOTDIR";
+};
 
 /** The mtime a {@link fingerprint} carries (its last field). */
 const fingerprintChangedAt = (print: string): number =>
@@ -480,6 +518,11 @@ interface DeclarationWalk {
 	unreadableFiles: string[];
 	/** #4535: the files a live server watches; undefined past the cap. */
 	sources: ClosedFile[] | undefined;
+	/**
+	 * #4535: a folder or file a live server watches could not be read, for a
+	 * reason other than absence: `sources` may lack a change there.
+	 */
+	sourcesUnreadable: boolean;
 }
 
 /**
@@ -512,14 +555,20 @@ async function walkDeclarations(
 ): Promise<DeclarationWalk | undefined> {
 	const rootKey = normalizeMapKey(root);
 	let sources: ClosedFile[] | undefined = [];
+	let sourcesUnreadable = false;
+	const unreadableFiles: string[] = [];
+	/** The path-map key of a directory under `root`. */
+	const keyOf = (dir: string) => {
+		const below = toPosix(relative(root, dir));
+		return below ? `${rootKey}/${below}` : rootKey;
+	};
 	/**
 	 * #4535: stat the files of `dir` a live server watches. Synchronous per
 	 * directory: a fifth of the cost of one promise per file (measured), with the
 	 * listing's own await between two directories.
 	 */
 	const addSources = (dir: string, entries: readonly Dirent[]) => {
-		const below = toPosix(relative(root, dir));
-		const dirKey = below ? `${rootKey}/${below}` : rootKey;
+		const dirKey = keyOf(dir);
 		const reading = watchers.filter((watcher) =>
 			`${dirKey}/`.startsWith(`${watcher.root}/`),
 		);
@@ -532,7 +581,10 @@ async function walkDeclarations(
 			try {
 				stat = statSync(filePath, { throwIfNoEntry: false });
 			} catch {
-				// none: a file this process cannot stat is left as it was last seen.
+				// none: not absence (`throwIfNoEntry`), so the file is left as it was
+				// last seen, and the walk's unreadable record names it.
+				sourcesUnreadable = true;
+				unreadableFiles.push(filePath);
 			}
 			if (!stat) continue;
 			sources.push({
@@ -546,7 +598,6 @@ async function walkDeclarations(
 	};
 	const found: string[] = [];
 	const unreadable: string[] = [];
-	const unreadableFiles: string[] = [];
 	const queue = [root];
 	let next = 0;
 	let capped = false;
@@ -560,8 +611,14 @@ async function walkDeclarations(
 			let entries: import("node:fs").Dirent[];
 			try {
 				entries = await fsp.readdir(dir, { withFileTypes: true });
-			} catch {
+			} catch (err) {
 				unreadable.push(dir);
+				const dirKey = keyOf(dir);
+				if (
+					!isAbsence(err) &&
+					watchers.some((watcher) => rootsOverlap(watcher.root, dirKey))
+				)
+					sourcesUnreadable = true;
 				continue;
 			}
 			addSources(dir, entries);
@@ -609,8 +666,7 @@ async function walkDeclarations(
 				try {
 					return [filePath, fingerprint(await fsp.stat(filePath))];
 				} catch (err) {
-					const code = (err as NodeJS.ErrnoException | undefined)?.code;
-					if (code === "ENOENT" || code === "ENOTDIR") {
+					if (isAbsence(err)) {
 						// none: gone between the listing and the stat, which is absence,
 						// not a failure reading the subtree (the walk's own listing above
 						// is what reports an unreadable directory).
@@ -628,7 +684,14 @@ async function walkDeclarations(
 		if (print[1] === undefined) unreadableFiles.push(print[0]);
 		else declarations.set(print[0], print[1]);
 	}
-	return { declarations, unreadable, unreadableFiles, sources };
+	return {
+		declarations,
+		unreadable,
+		// A file both checks could not stat is one file.
+		unreadableFiles: [...new Set(unreadableFiles)],
+		sources,
+		sourcesUnreadable,
+	};
 }
 
 /**
@@ -867,7 +930,7 @@ interface AnsweringService {
  *
  * Answers whether a file's server may hold older bytes of a file another
  * program changed: it watches closed files, and no complete look at its root
- * could tell it of one (past a cap, or the look failed). Such a file must not
+ * could tell it of one (past a cap, over a folder it cannot list, or failed). Such a file must not
  * read clean. A server that starts after the look reads the disk itself.
  */
 export async function lookBeforeAnswer(
@@ -948,6 +1011,8 @@ function outOfBandChange(
 	installed: boolean,
 	changes: ReadonlyArray<{ filePath: string; type: number }>,
 	configChanges: ReadonlyArray<{ filePath: string; type: number }>,
+	/** The changes above no other root's look has sent yet (#4535). */
+	unsent: ReadonlyArray<{ filePath: string; type: number }>,
 	at: number,
 ): DiskChangeInput {
 	const sources = [
@@ -955,7 +1020,7 @@ function outOfBandChange(
 		...(changes.length > 0 ? ["declarations"] : []),
 		...(configChanges.length > 0 ? [CONFIG_SOURCE] : []),
 	];
-	const pathChanges = [...changes, ...configChanges].map((change) => ({
+	const pathChanges = unsent.map((change) => ({
 		filePath: change.filePath,
 		type: CHANGE_TYPE[change.type as 1 | 2 | 3],
 	}));
@@ -1038,8 +1103,8 @@ async function lookOnce(
 		declarations,
 		walkedAt: walkDue && !incomplete ? started : (prior?.walkedAt ?? started),
 		sourcesSeen: walkDue
-			? walked?.sources !== undefined
-			: !skipWalk && (prior?.sourcesSeen ?? false),
+			? walked?.sources !== undefined && !walked.sourcesUnreadable
+			: (prior?.sourcesSeen ?? false),
 	});
 	if (walkDue && watchers.length > 0 && !walked?.sources)
 		recordDegradationOnce({
@@ -1127,8 +1192,15 @@ async function lookOnce(
 	const at = Date.now();
 	// I1: the per-root record is committed above, before any consumer runs.
 	ensureDiskChangeSubscribers();
+	const found = [...changes, ...configChanges];
+	const unsent = takeUnsent(
+		found,
+		(filePath) =>
+			declarations?.get(filePath) ?? install.configs?.get(basename(filePath)),
+		service?.liveClients?.() ?? [],
+	);
 	const { results, failedSubscribers } = await publishDiskChange(
-		outOfBandChange(root, installed, changes, configChanges, at),
+		outOfBandChange(root, installed, changes, configChanges, unsent, at),
 		runtime,
 	);
 	await syncSources();
@@ -1171,6 +1243,8 @@ async function lookOnce(
 			created: count(1),
 			changed: count(2),
 			deleted: count(3),
+			// #4535: found here, and already sent by the look at another root.
+			sentByOtherRoot: found.length - unsent.length,
 			// The server config files this look forwarded (#4532), by path from the
 			// root: a member manifest below it (#5501 r3) is told apart by its
 			// directory.

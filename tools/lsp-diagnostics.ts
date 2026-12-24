@@ -1537,6 +1537,46 @@ async function resolvePrimaryVerdict(
 }
 
 /**
+ * The verdict both routes report: {@link resolvePrimaryVerdict}, lowered by
+ * what makes an answer unfit to rest on. One place, so neither route can read a
+ * lowered answer as proven.
+ */
+async function settlePrimaryVerdict(
+	file: string,
+	severity: string,
+	cwd: string,
+	collected: DiagnosticsCollectionResult,
+	lspService: NonNullable<ReturnType<typeof getLSPService>>,
+	/** #4535: see `lookBeforeAnswer`. */
+	mayBeStale: boolean,
+) {
+	const verdict = await resolvePrimaryVerdict(
+		file,
+		severity,
+		collected,
+		lspService,
+	);
+	let confirmation = verdict.confirmation;
+	// #1095: a result whose content binding demonstrably mismatches disk is
+	// demoted to "unconfirmed": it must neither confirm the footer nor be cached
+	// as clean, regardless of how many diagnostics it carries (the #1092
+	// re-cementing path). "unknown"/true bindings leave the verdict untouched.
+	const boundMismatch = collected.binding?.boundToCurrentDisk === false;
+	if (boundMismatch) confirmation = "unconfirmed";
+	// #3750: a clean verdict from a server whose root fell back is unconfirmed.
+	const rootFallback =
+		confirmation === "clean" || collected.primaryUnavailable !== undefined
+			? await primaryRootFallback(file, cwd)
+			: undefined;
+	if (rootFallback) confirmation = "unconfirmed";
+	// #4535: findings do not prove the answer either: with an auxiliary's alone
+	// the primary still read clean, and the primary's own may lack the new one.
+	const staleRisk = mayBeStale && confirmation !== "unconfirmed";
+	if (staleRisk) confirmation = "unconfirmed";
+	return { ...verdict, confirmation, boundMismatch, rootFallback, staleRisk };
+}
+
+/**
  * #3750: did the primary server's project root fall back for this file? The
  * answer comes from `resolveLspServerCwd`, the seam that records the
  * `lsp:server-root-fallback` degradation, not from a second marker check. A
@@ -2035,7 +2075,6 @@ async function collectFileDiagnosticResult(
 		primaryAnswered,
 		primaryDiagnosticsUnsupported,
 		content: collectedContent,
-		binding,
 		tooLargeReason,
 		skipReason,
 		primaryUnavailable,
@@ -2051,29 +2090,17 @@ async function collectFileDiagnosticResult(
 		| undefined;
 	// #5258: one predicate decides whether a server answered for this
 	// content (`resolvePrimaryVerdict`); the demotions below only lower it.
-	const primaryVerdict = await resolvePrimaryVerdict(
+	const primaryVerdict = await settlePrimaryVerdict(
 		file,
 		severity,
+		cwd,
 		collected,
 		lspService,
+		mayBeStale,
 	);
+	const { boundMismatch, rootFallback, staleRisk } = primaryVerdict;
 	let effectiveRawDiags = primaryVerdict.diagnostics;
 	let confirmation = primaryVerdict.confirmation;
-	// #1095: a result whose content binding demonstrably mismatches disk is
-	// demoted to "unconfirmed" — it must neither confirm the footer nor be cached
-	// as clean, regardless of how many diagnostics it carries (the #1092
-	// re-cementing path). "unknown"/true bindings leave the verdict untouched.
-	const boundMismatch = binding?.boundToCurrentDisk === false;
-	if (boundMismatch) confirmation = "unconfirmed";
-	// #3750: a clean verdict from a server whose root fell back is unconfirmed.
-	// Before the aux-gap demotion below so the primary's reason is the one named.
-	const rootFallback =
-		confirmation === "clean" || primaryUnavailable !== undefined
-			? await primaryRootFallback(file, cwd)
-			: undefined;
-	if (rootFallback) confirmation = "unconfirmed";
-	const staleRisk = mayBeStale && confirmation === "clean";
-	if (staleRisk) confirmation = "unconfirmed";
 	// #1470/#1493: an auxiliary that never reported — cut off by the aux grace timer,
 	// or silent with nothing published for this content — contributed no evidence
 	// about this file, so a "clean" verdict computed from the merged result would
@@ -2274,7 +2301,6 @@ async function runFileDiagnostics(
 		unconfirmedServerIds,
 		primaryDiagnosticsUnsupported,
 		content: collectedContent,
-		binding,
 		tooLargeReason,
 		skipReason,
 		primaryUnavailable,
@@ -2302,28 +2328,17 @@ async function runFileDiagnostics(
 	// #533/#570/#611/#5258: one predicate decides whether a server answered
 	// for this content (`resolvePrimaryVerdict`); the demotions below only
 	// lower it.
-	const primaryVerdict = await resolvePrimaryVerdict(
+	const primaryVerdict = await settlePrimaryVerdict(
 		absPath,
 		severity,
+		cwd,
 		collected,
 		lspService,
+		mayBeStale,
 	);
+	const { boundMismatch, rootFallback, staleRisk } = primaryVerdict;
 	let effectiveRawDiags = primaryVerdict.diagnostics;
 	let confirmation = primaryVerdict.confirmation;
-	// #1095: demote a result whose content binding mismatches disk to
-	// "unconfirmed" (the #1092 re-cementing path) — a non-empty stale result is no
-	// longer "definitionally confirmed". "unknown"/true bindings are unchanged.
-	const boundMismatch = binding?.boundToCurrentDisk === false;
-	if (boundMismatch) confirmation = "unconfirmed";
-	// #3750: a clean verdict from a server whose root fell back is unconfirmed.
-	// Before the aux-gap narrowing below so the primary's reason is the one named.
-	const rootFallback =
-		confirmation === "clean" || primaryUnavailable !== undefined
-			? await primaryRootFallback(absPath, cwd)
-			: undefined;
-	if (rootFallback) confirmation = "unconfirmed";
-	const staleRisk = mayBeStale && confirmation === "clean";
-	if (staleRisk) confirmation = "unconfirmed";
 	// #1470/#1493: NARROWED, not collapsed. An auxiliary that never reported — the aux
 	// grace timer cut it off, or it stayed silent with nothing published for this
 	// content — makes the FILE-level verdict unconfirmed. The merged result is missing
@@ -2450,7 +2465,11 @@ async function runFileDiagnostics(
 		// cause this file does not have.
 		if (primaryVerdict.unanswered) return noAnswerLine;
 		if (staleRisk) {
-			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`;
+			const listed =
+				primaryRows.length > 0
+					? `${primaryRows.length} diagnostic${primaryRows.length === 1 ? "" : "s"}, `
+					: "";
+			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`;
 		}
 		// #5258: the clean line reads the predicate's proof, never the absence
 		// of an unconfirmed marker. #1470: a file demoted ONLY because an
