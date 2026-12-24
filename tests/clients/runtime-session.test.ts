@@ -919,43 +919,75 @@ describe("fixture-loaded startup precedence", () => {
 	// Recurrence (#6568): project data moved out of a project's own `.pi-lens`
 	// folder; a user whose marks were saved there must hear it once, not never
 	// and not at every start.
-	it("tells once per project that the old .pi-lens folder no longer holds data", async () => {
-		const result = await runSessionStart("quick", (tmpDir) => {
-			const old = path.join(tmpDir, ".pi-lens");
-			fs.mkdirSync(old, { recursive: true });
-			fs.writeFileSync(path.join(old, "diagnostic-dispositions.json"), "{}");
+	describe("the old project folder notice (#6568)", () => {
+		// The default location is the subject; a runner may pin its own.
+		beforeEach(() => {
+			vi.stubEnv("PILENS_DATA_DIR", "");
 		});
-		try {
-			const told = () =>
-				result.notify.mock.calls.filter(([msg]) =>
-					String(msg).includes("no longer uses the project's .pi-lens folder"),
-				);
-			expect(told()).toHaveLength(1);
-			expect(String(told()[0]?.[0])).toContain("no longer apply");
-			expect(String(told()[0]?.[0])).toContain("projects/");
-			const rows = getDegradationSummary().filter(
-				(entry) => entry.kind === "legacy-data-dir-ignored",
-			);
-			expect(rows).toHaveLength(1);
-			expect(rows[0]?.latestReasons[0]?.subject).toMatch(/^[0-9a-f]{8}$/);
-			await result.repeatSessionStart();
-			expect(told()).toHaveLength(1);
-		} finally {
-			await result.env.cleanup();
-		}
-	});
+		afterEach(() => {
+			vi.unstubAllEnvs();
+		});
 
-	for (const [label, seed, subagent] of [
-		["holds only configuration", "lsp.json", false],
-		["is read by a subagent session", "worklog.jsonl", true],
-	] as const) {
-		it(`says nothing when the old folder ${label}`, async () => {
-			if (subagent) vi.stubEnv("PI_SUBAGENT_CHILD", "1");
-			_resetSubagentModeForTests();
+		it("tells once per project that the old .pi-lens folder no longer holds data", async () => {
 			const result = await runSessionStart("quick", (tmpDir) => {
 				const old = path.join(tmpDir, ".pi-lens");
 				fs.mkdirSync(old, { recursive: true });
-				fs.writeFileSync(path.join(old, seed), "{}");
+				fs.writeFileSync(path.join(old, "diagnostic-dispositions.json"), "{}");
+			});
+			try {
+				const told = () =>
+					result.notify.mock.calls.filter(([msg]) =>
+						String(msg).includes(
+							"no longer uses the project's .pi-lens folder",
+						),
+					);
+				expect(told()).toHaveLength(1);
+				expect(String(told()[0]?.[0])).toContain("no longer apply");
+				expect(String(told()[0]?.[0])).toContain("projects/");
+				const rows = getDegradationSummary().filter(
+					(entry) => entry.kind === "legacy-data-dir-ignored",
+				);
+				expect(rows).toHaveLength(1);
+				expect(rows[0]?.latestReasons[0]?.subject).toMatch(/^[0-9a-f]{8}$/);
+				await result.repeatSessionStart();
+				expect(told()).toHaveLength(1);
+			} finally {
+				await result.env.cleanup();
+			}
+		});
+
+		for (const [label, seed, subagent] of [
+			["holds only configuration", "lsp.json", false],
+			["is read by a subagent session", "worklog.jsonl", true],
+		] as const) {
+			it(`says nothing when the old folder ${label}`, async () => {
+				if (subagent) vi.stubEnv("PI_SUBAGENT_CHILD", "1");
+				_resetSubagentModeForTests();
+				const result = await runSessionStart("quick", (tmpDir) => {
+					const old = path.join(tmpDir, ".pi-lens");
+					fs.mkdirSync(old, { recursive: true });
+					fs.writeFileSync(path.join(old, seed), "{}");
+				});
+				try {
+					expect(
+						result.notify.mock.calls.filter(([msg]) =>
+							String(msg).includes(".pi-lens folder"),
+						),
+					).toHaveLength(0);
+				} finally {
+					vi.unstubAllEnvs();
+					_resetSubagentModeForTests();
+					await result.env.cleanup();
+				}
+			});
+		}
+
+		it("says nothing at the home folder, whose .pi-lens is pi-lens's own", async () => {
+			let restore = () => {};
+			const result = await runSessionStart("quick", (tmpDir) => {
+				const machine = path.join(tmpDir, ".pi-lens");
+				fs.mkdirSync(path.join(machine, "cache"), { recursive: true });
+				restore = withEnv({ PI_LENS_HOME: machine });
 			});
 			try {
 				expect(
@@ -963,34 +995,14 @@ describe("fixture-loaded startup precedence", () => {
 						String(msg).includes(".pi-lens folder"),
 					),
 				).toHaveLength(0);
+				expect(path.dirname(getProjectDataDir(result.env.tmpDir))).toBe(
+					path.join(result.env.tmpDir, ".pi-lens", "projects"),
+				);
 			} finally {
-				vi.unstubAllEnvs();
-				_resetSubagentModeForTests();
+				restore();
 				await result.env.cleanup();
 			}
 		});
-	}
-
-	it("says nothing at the home folder, whose .pi-lens is pi-lens's own", async () => {
-		let restore = () => {};
-		const result = await runSessionStart("quick", (tmpDir) => {
-			const machine = path.join(tmpDir, ".pi-lens");
-			fs.mkdirSync(path.join(machine, "cache"), { recursive: true });
-			restore = withEnv({ PI_LENS_HOME: machine });
-		});
-		try {
-			expect(
-				result.notify.mock.calls.filter(([msg]) =>
-					String(msg).includes(".pi-lens folder"),
-				),
-			).toHaveLength(0);
-			expect(path.dirname(getProjectDataDir(result.env.tmpDir))).toBe(
-				path.join(result.env.tmpDir, ".pi-lens", "projects"),
-			);
-		} finally {
-			restore();
-			await result.env.cleanup();
-		}
 	});
 
 	// RECURRENCE GUARDED: #4689 round 4. The data dir moved from a link

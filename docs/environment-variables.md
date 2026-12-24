@@ -131,11 +131,8 @@ data. pi-lens before 4.9.0 kept data there when the folder already existed. That
 data is no longer read, copied or deleted, and pi-lens says so once per project.
 Marks saved there (dismissed or suppressed findings) no longer apply.
 
-**When to set it:** running pi with a local model server (llama.cpp,
-Ollama, etc.) that monitors the project directory — cache-file churn
-inside the workspace can disrupt the model's context scoring. Point
-`PILENS_DATA_DIR` at e.g. `~/.cache/pi-lens` to keep all per-project state
-out of the workspace.
+**When to set it:** keeping per-project state on another disk, or somewhere
+other than the default, for example `~/.cache/pi-lens`.
 
 **What is NOT moved by this variable:** tool binaries always live in
 `~/.pi-lens/bin/` regardless (and are reused across projects); the

@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
 	_resetProjectDataDirMemoForTests,
@@ -14,6 +14,10 @@ import { setupTestEnvironment } from "./test-utils.js";
 // pi-lens data in it, so one project followed a different rule from the rest.
 describe("project data lives outside the project (#6568)", () => {
 	const cleanups: Array<() => Promise<void> | void> = [];
+	// The default location is the subject; a runner may pin its own.
+	beforeEach(() => {
+		vi.stubEnv("PILENS_DATA_DIR", "");
+	});
 	afterEach(async () => {
 		for (const cleanup of cleanups.splice(0)) await cleanup();
 		vi.unstubAllEnvs();
