@@ -379,12 +379,6 @@
       "spawn:ast-grep via async tests/clients/lsp/crossfile-classic-ts-live.test.ts:240"
     ]
   },
-  "clients/lsp/deleted-document-close-6538.test.ts": {
-    "reason": "#6538: the order of didClose against the next didOpen is read off the real stdio wire of the fake server; a client double would restate the implementation.",
-    "routes": [
-      "spawn:node via tests/support/fake-lsp-server.ts:69"
-    ]
-  },
   "clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts": {
     "reason": "starts real `node` child process(es) (spawn), called from the file itself (tests/clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts:105), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
