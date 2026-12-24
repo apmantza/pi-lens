@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
 	abortAfter: Number.POSITIVE_INFINITY,
 	parseCalls: 0,
 	log: vi.fn(),
+	checkedRun: { parsed: true, value: { matches: [], complete: true } },
 }));
 
 vi.mock("../../../clients/tree-sitter-shared.js", async (importOriginal) => {
@@ -18,10 +19,10 @@ vi.mock("../../../clients/tree-sitter-shared.js", async (importOriginal) => {
 	const client = {
 		isAvailable: () => true,
 		init: async () => true,
-		runQueriesOnFile: async () => {
+		runQueriesChecked: async () => {
 			state.parseCalls++;
 			if (state.parseCalls === state.abortAfter) state.aborted = true;
-			return [];
+			return state.checkedRun;
 		},
 		withParseCacheMeasurement: async (scan: () => Promise<void>) => scan(),
 		// #1715: scanFileMajorRules calls this unconditionally on every real
