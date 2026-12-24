@@ -46,7 +46,7 @@ export function seededDiagnosticFound(
 export function sweepTextHasFinding(
 	text: string | undefined,
 	fx?: SeededDiagnosticExpectation,
-	options?: { lineShift?: number },
+	options?: { lineShift?: number; at?: (line: number) => string },
 ): boolean;
 
 export function describeFindings(
@@ -91,6 +91,7 @@ export function classifyLandingUnconfirmed(obs: {
 
 export function classifyServerCeiling(obs: {
 	cell: string;
+	started?: boolean;
 	elapsedMs: number;
 	ceilingMs: number;
 }): BudgetRowVerdict;
