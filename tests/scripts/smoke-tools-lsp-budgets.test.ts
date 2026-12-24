@@ -451,7 +451,7 @@ describe("applyBudgetBaseline", () => {
 	// each entry must red once the server answers or the product claims clean.
 	it("declares the groovy and haskell warm rows strict, so an answer reds them", () => {
 		for (const [hint, verdict] of [
-			["groovy-language-server", "landing-unconfirmed"],
+			["groovy-language-server", "unconfirmed"],
 			["haskell-language-server", "unconfirmed"],
 		]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];

@@ -1408,7 +1408,7 @@ export const OVERRIDE_COPY_TRAITS: {
 	},
 	echoesOwnNotice: {
 		keep: false,
-		why: "Reset: the hold drops an empty publish on the catalog binary's measured recompile echo; on another binary it could keep an error the server really cleared.",
+		why: "Reset: it withholds the first-open notice on the catalog binary's measured recompile echo; another binary may need the notice.",
 	},
 	command: {
 		keep: false,

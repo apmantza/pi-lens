@@ -1658,6 +1658,13 @@ export type DegradationKind =
 	 */
 	| "lsp-unheld-dependency-unreadable"
 	/**
+	 * `lsp-unsent-clear-held`: #6524: a server that clears files nobody sent
+	 * (a declared deviation, groovy) published an empty version-less set no send
+	 * of the file explains. It was not taken as clean; the file's next check
+	 * sends it again. Subject is the server id; counted per publish.
+	 */
+	| "lsp-unsent-clear-held"
+	/**
 	 * `lsp-warm-client-missing`: A warm-only client lookup (`getWarmClientForFile`) found no live client
 	 * for a file that HAS a language server with a resolvable root (#1934).
 	 * Subject is the candidate `serverId:root` set, so the ledger still answers

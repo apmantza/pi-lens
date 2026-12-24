@@ -162,6 +162,9 @@ import {
 	getMergedDiagnosticsForPath,
 	giveBackSaveRescan,
 	hasUnwithdrawnPushFinding,
+	noteUnsentClear,
+	recheckOwedForPath,
+	unsentClearVerdict,
 	holdEmptyEchoOfOwnNotice,
 	isNewestPullRequest,
 	noteAnalyzedVersion,
@@ -753,6 +756,9 @@ export interface LSPClientInfo {
 	 * reads as none pending.
 	 */
 	hasPendingPublication?(filePath: string): boolean;
+	/** #6524: see {@link recheckOwedForPath}. Optional: a double without it owes
+	 *  no re-check. */
+	owesRecheck?(filePath: string): boolean;
 	/** #6506: the server scanned the text it holds and published nothing. */
 	isNotCovered?(filePath: string): boolean;
 	/**
@@ -1740,11 +1746,15 @@ export interface LSPClientState {
 	 * ({@link answerPhase}). A respawn is a new client and starts at 0.
 	 */
 	rulesGeneration?: number;
-	/** #5131 round 2: the server is a config-declared (`lsp.servers`) entry or a
-	 *  built-in row that declares `echoesOwnNotice` (groovy, #5123): the only
-	 *  kinds whose first-open notice gets an {@link DiagnosticEvidence.ownNoticeEchoes} entry.
-	 *  Any other built-in server never holds an echo: its clear is its answer. */
+	/** #5131 round 2: the server is a config-declared (`lsp.servers`) entry: the
+	 *  only kind whose first-open notice gets an
+	 *  {@link DiagnosticEvidence.ownNoticeEchoes} entry. Any other server never
+	 *  holds an echo: its clear is its answer. */
 	holdsOwnNoticeEcho?: boolean;
+	/** #6524: a built-in row that declares `echoesOwnNotice` (groovy) is not
+	 *  told of a first open: didOpen carries the text, and the notice only
+	 *  makes it recompile and clear the error it just published. */
+	skipsOwnOpenNotice?: boolean;
 	/** #6230: the server's departures the evidence reading applies, resolved
 	 *  once from its strategy row and declared deviations (`answerRulesFor`).
 	 *  Absent reads the conformant rules. */
@@ -3474,7 +3484,7 @@ export function setupIncomingHandlers(
 			}
 			// #6230 L2: count every real publication once, at receipt, after the
 			// noise filter. Its pairing result rides to the store that follows.
-			const receipt = recordPublicationReceipt(
+			const received = recordPublicationReceipt(
 				state,
 				normalizedPath,
 				docVersion,
@@ -3584,6 +3594,16 @@ export function setupIncomingHandlers(
 			) {
 				return;
 			}
+			// #6524: a clear no send of this file explains. Decided at receipt,
+			// like the hold above, so a finding in its quiet window still lands.
+			const unsentClear = unsentClearVerdict(state, newDiags.length, received);
+			if (unsentClear !== "answer")
+				noteUnsentClear(state, normalizedPath, unsentClear);
+			if (unsentClear === "held") return;
+			const receipt =
+				unsentClear === "unconfirmed"
+					? { ...received, unattributed: true }
+					: received;
 			if (PUB_DEBUG) {
 				// #1333: PUB_DEBUG gate preserved; sink is extension.log.
 				// #4615: the row names the DOCUMENT it is about. Several live clients
@@ -6457,6 +6477,8 @@ function enqueueWatchedChange(
 	 * could already see on disk (`serverCouldAlreadySee`).
 	 */
 	own = false,
+	/** #6524: do the bookkeeping, but send the server nothing. */
+	unsent = false,
 ): void {
 	if (type === FILE_CREATED && onDisk) {
 		const id = (state.nextCreationId ?? 0) + 1;
@@ -6478,10 +6500,13 @@ function enqueueWatchedChange(
 		state.unrefreshedCreations?.delete(normalizedPath);
 		state.reportedMissingModules?.delete(normalizedPath);
 	}
+	if (unsent && type !== FILE_CREATED) return;
 	if (
 		type === FILE_CREATED &&
-		!state.openDocuments.has(normalizedPath) &&
-		getStrategy(state.serverId, state.launchVariant).skipUnopenedCreatedWatch
+		(unsent ||
+			(!state.openDocuments.has(normalizedPath) &&
+				getStrategy(state.serverId, state.launchVariant)
+					.skipUnopenedCreatedWatch))
 	) {
 		// #6046 CR1: preserve watchQueue's onCreated bookkeeping when the wire
 		// notification is omitted so stale workspace-diagnostics-cache entries
@@ -7199,9 +7224,9 @@ async function handleNotifyOpenOnce(
 			onDisk,
 			birthMs,
 			serverCouldAlreadySee(watchedType, birthMs, state.startedAtMs),
+			state.skipsOwnOpenNotice,
 		);
-		// #5131 round 2: only a config-declared or `echoesOwnNotice` server's
-		// notice can be its echo.
+		// #5131 round 2: only a config-declared server's notice can be its echo.
 		if (state.holdsOwnNoticeEcho)
 			noteOwnNoticeQueued(state, normalizedPath, uri, 0);
 	}
@@ -8855,8 +8880,8 @@ export async function createLSPClient(options: {
 	/** #5131 round 2: `LSPServerInfo.custom`, a config-declared server. Its
 	 *  first-open notice can be its own echo ({@link LSPClientState.holdsOwnNoticeEcho}). */
 	custom?: boolean;
-	/** #5123: `LSPServerInfo.echoesOwnNotice`, a built-in row whose first-open
-	 *  notice can be its own echo, as a config-declared server's can. */
+	/** #6524: `LSPServerInfo.echoesOwnNotice`, a built-in row that gets no
+	 *  first-open notice ({@link LSPClientState.skipsOwnOpenNotice}). */
 	echoesOwnNotice?: boolean;
 	/** #6230: `LSPServerInfo.deviations`, the measured departures from LSP
 	 *  rules that the evidence reading applies. */
@@ -9121,9 +9146,9 @@ export async function createLSPClient(options: {
 		// #4764: the declared role, so a config-load failure gates only an
 		// auxiliary scanner's empty publications.
 		...(role !== undefined && { serverRole: role }),
-		// #5131 round 2: the echo hold reads a config-declared server, or a
-		// built-in row that declares `echoesOwnNotice`.
-		holdsOwnNoticeEcho: custom === true || echoesOwnNotice === true,
+		// #5131 round 2: the echo hold reads a config-declared server.
+		holdsOwnNoticeEcho: custom === true,
+		skipsOwnOpenNotice: echoesOwnNotice === true,
 		answerRules: answerRulesFor(
 			serverId,
 			launchVariant,
@@ -9510,6 +9535,10 @@ export async function createLSPClient(options: {
 		},
 		hasPendingPublication(filePath) {
 			return state.evidence.pendingDiagnostics.has(normalizeMapKey(filePath));
+		},
+
+		owesRecheck(filePath) {
+			return recheckOwedForPath(state, normalizeMapKey(filePath));
 		},
 
 		waitForStoredFindings(filePath, deadlineAt) {
