@@ -324,6 +324,37 @@ describe("a deleted folder reaches every file pi-lens held under it", () => {
 		});
 });
 
+describe("where a deleted folder's files are known from", () => {
+	it("an open document, a file the agent read, and one a look has stamped", async () => {
+		const [open, read, stamped] = ["o.ts", "r.ts", "s.ts"].map((name) =>
+			write(path.posix.join("src", name)),
+		) as [string, string, string];
+		held = [open];
+		await installLspServiceDouble({
+			sendDeletedFiles: (files: string[]) => {
+				for (const file of files) void notified(file, 3);
+			},
+			getOpenDocumentPaths: () => held,
+			getStampedPaths: () => [stamped],
+		});
+		getLSPService();
+		fs.renameSync(at("src"), at("moved"));
+		await publishAgentDeletes({
+			root,
+			gone: [at("src")],
+			source: "bash-delete",
+			readGuard: {
+				hasKnownPath: () => true,
+				getTrackedPaths: () => [read],
+				forgetPath: () => {},
+			},
+		});
+		expect(notified.mock.calls.map(([file]) => file).sort()).toEqual(
+			[open, read, stamped].sort(),
+		);
+	});
+});
+
 describe("what publishes nothing", () => {
 	it("a command that fails, deletes nothing, or names a path that never was", async () => {
 		write("src/gone.ts");
@@ -440,6 +471,14 @@ describe("which files imported what is gone", () => {
 			'package main\n\nimport "example.com/m/lib"\n\nfunc main() { lib.A() }\n',
 		);
 		const alone = clean("cmd/x.go", "package main\n\nfunc main() {}\n");
+		// Compiled only into the test variant, so no other file needs it.
+		write("lib/a_test.go", "package lib\n");
+		await bash("rm lib/a_test.go");
+		expect([peer, user, alone].map(reads)).toEqual([
+			"checked",
+			"checked",
+			"checked",
+		]);
 		await bash("rm lib/a.go");
 		expect([peer, user, alone].map(reads)).toEqual([
 			"not checked",
@@ -452,8 +491,13 @@ describe("which files imported what is gone", () => {
 		write("Lib.swift", "func lib() {}\n");
 		const quiet = clean("Main.swift", "lib()\n");
 		const found = blocked("Other.swift", "lib()\n");
+		write("notes.py");
+		await bash("rm notes.py");
+		expect(reads(quiet)).toBe("checked");
 		await bash("rm Lib.swift");
 		expect(reads(quiet)).toBe("not checked");
+		// Not known to depend on it, so the finding is not called out of date.
+		expect(reads(found)).toBe("not checked");
 		expect(commit()).toMatchObject({ block: true });
 		expect(commit()).toMatchObject({ block: true });
 		expect(runtime.blockers.hasInlineBlocker(found)).toBe(true);
@@ -471,7 +515,9 @@ describe("what a delete leaves in the records", () => {
 		getDegradationSummary().filter((group) => group.kind === kind);
 
 	it("one row per command, with what it took and what it marked", async () => {
-		write("src/a.ts");
+		// Checked too, and not judged: it is gone, and reading it for its imports
+		// would spend the budget of the files that are left.
+		clean("src/a.ts", "export const x = 1;\n");
 		write("src/b.ts");
 		held = [at("src/a.ts"), at("src/b.ts")];
 		clean("app.ts", 'import "./src/a";\n');

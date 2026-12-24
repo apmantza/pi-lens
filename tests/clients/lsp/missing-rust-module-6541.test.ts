@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { findMissingRustModule } from "../../../clients/lsp/missing-modules.js";
+import { getSharedTreeSitterClient } from "../../../clients/tree-sitter-shared.js";
 import { simSpawn } from "../../support/sim-lsp-server.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
@@ -67,6 +68,20 @@ describe("a deleted Rust module that is still declared", () => {
 	it.each(settled)("is not found once %s", async (_name, files) => {
 		for (const [name, text] of Object.entries(files)) write(name, text);
 		expect(await findMissingRustModule([at("src/live.rs")])).toBeUndefined();
+	});
+
+	it("reads as declared when the files that could hold the line cannot be read", async () => {
+		write("src/main.rs", "live();\n");
+		vi.spyOn(getSharedTreeSitterClient()!, "init").mockResolvedValue(false);
+		const unparsed = await findMissingRustModule([at("src/live.rs")]);
+		vi.restoreAllMocks();
+		expect(unparsed).toBe(at("src/live.rs"));
+
+		// Its folder is a file now, so listing it throws.
+		write("lib", "");
+		expect(await findMissingRustModule([at("lib/live.rs")])).toBe(
+			at("lib/live.rs"),
+		);
 	});
 
 	it("reads as declared when too many files could hold the line", async () => {

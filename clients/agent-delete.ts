@@ -9,7 +9,6 @@
  * because no server is asked about a path with no extension.
  */
 import * as nodeFs from "node:fs";
-import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import type { BlockerLedger } from "./blocker-ledger.js";
 import { extractDeletedPathsFromCommand } from "./bash-file-access.js";
@@ -198,21 +197,12 @@ export function takeDeletedOperands(
 		callId === undefined ? [] : (operandsBefore.get(callId) ?? []),
 	);
 	if (callId !== undefined) operandsBefore.delete(callId);
-	const operands = extractDeletedPathsFromCommand(command, cwd);
-	if (operands.length === 0) return [];
-	const tracked = readGuard?.getTrackedPaths?.() ?? [];
-	const known = (operand: string): boolean => {
-		if (before.has(operand) || readGuard?.hasKnownPath(operand) === true)
-			return true;
-		const key = normalizeMapKey(operand);
-		return tracked.some((file) => isWithinForm(file, key));
-	};
-	return operands.filter(
+	return extractDeletedPathsFromCommand(command, cwd).filter(
 		(operand) =>
-			!isWithinForm(path.resolve(cwd), operand) &&
 			judgeConfirmedDelete(operand, {
 				...gates,
-				hasKnownPath: known,
+				hasKnownPath: (p) =>
+					before.has(p) || readGuard?.hasKnownPath(p) === true,
 				existsSync: (p) => nodeFs.existsSync(p),
 			}) === "confirmed",
 	);
