@@ -1634,6 +1634,14 @@ export type DegradationKind =
 	 */
 	| "lsp-silence-refused"
 	/**
+	 * `lsp-source-look-capped`: #4535: the look for source files another
+	 * program changed passed its directory or file cap under a root whose server
+	 * watches them, or one diagnostics call covered more live server roots than
+	 * it looks at (subject `roots`). A change there may reach no server, so the
+	 * files read unconfirmed. Once per root.
+	 */
+	| "lsp-source-look-capped"
+	/**
 	 * `lsp-stale-launch-kill-failed`: #5985 F4: a launch the service retired
 	 * mid-spawn could not load its shutdown ladder (`staleLaunch` in
 	 * clients/lsp/server-launch.ts). Its leader is SIGKILLed through its own

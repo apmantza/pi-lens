@@ -10,6 +10,8 @@
 import "./index.js";
 import type {
 	LSPService,
+	ClosedFile,
+	ClosedFileWatcher,
 	LSPWorkspaceScopeAttribution,
 	LSPWorkspaceUnconfirmedReason,
 } from "./index.js";
@@ -195,6 +197,8 @@ export async function hasAuxiliaryLspPublishedForRoot(
 }
 
 export type {
+	ClosedFile,
+	ClosedFileWatcher,
 	LSPService,
 	LSPWorkspaceScopeAttribution,
 	LSPWorkspaceUnconfirmedReason,

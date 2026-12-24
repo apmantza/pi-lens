@@ -983,6 +983,13 @@ export interface LSPClientInfo {
 	 * `shouldSkipNotify`).
 	 */
 	hasNotifyInFlight?(filePath: string): boolean;
+	/**
+	 * #4535: whether the server registered a watched-files pattern that could
+	 * cover a file name, so pi-lens owes it the event for a closed file another
+	 * program changed; undefined when it registered none. Optional: a double
+	 * that predates it watches none.
+	 */
+	watchedFileMatcher?(): ((fileName: string) => boolean) | undefined;
 	/** Whether this client currently has an LSP request in flight. */
 	isBusy?(): boolean;
 	/** URI spelling used when this document was opened. */
@@ -6482,6 +6489,20 @@ function refreshProjectForFirstOpen(
 	takeAndSendProjectRefresh(state, pending, files);
 }
 
+/**
+ * Whether a file name could be covered by a `workspace/didChangeWatchedFiles`
+ * watcher the server registered; undefined when it registered none.
+ */
+function watchedFileMatcher(
+	state: LSPClientState,
+): ((fileName: string) => boolean) | undefined {
+	const watchers = [...state.dynamicRegistrations.values()].flatMap(
+		(registration) => registration.watchers ?? [],
+	);
+	if (watchers.length === 0) return undefined;
+	return (fileName) => watchers.some((covers) => covers(fileName));
+}
+
 /** One `lsp_project_refresh` row per reload, naming the creations it answers. */
 async function sendProjectRefresh(
 	state: LSPClientState,
@@ -7019,6 +7040,18 @@ async function handleNotifyOpenOnce(
 			birthMs,
 			serverCouldAlreadySee(watchedType, birthMs, state.startedAtMs),
 		);
+		// #4535: a server that watches this file may have read its older bytes for
+		// an importer. pyright compares a didOpen with nothing: told of the change
+		// only after it, it answers the importer's pull `unchanged` (measured, 3 of
+		// 3; 0 of 3 with the event first). So the event leaves before the open when
+		// the bytes are newer than the server's start.
+		if (
+			info &&
+			watchedType === FILE_CHANGED &&
+			watchedTypeForOpen(info.mtimeMs, state.startedAtMs) === FILE_CREATED &&
+			watchedFileMatcher(state)?.(basename(filePath))
+		)
+			state.watchQueue.flush();
 		// #5131 round 2: only a config-declared or `echoesOwnNotice` server's
 		// notice can be its echo.
 		if (state.holdsOwnNoticeEcho)
@@ -9562,6 +9595,10 @@ export async function createLSPClient(options: {
 
 		getSentContent(filePath) {
 			return sentContentFor(state, filePath);
+		},
+
+		watchedFileMatcher() {
+			return watchedFileMatcher(state);
 		},
 
 		hasNotifyInFlight(filePath) {

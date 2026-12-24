@@ -127,8 +127,8 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 		},
 		kind: "refresher",
 		cells: {
-			"out-of-band": pending(
-				`${REMAINDER}: only declaration files are forwarded to a server; a closed module changed on disk keeps its old bytes in a live primary (#4742)`,
+			"out-of-band": fed(
+				"the look compares the closed files a live server watches and sends each moved one (`LSPService.syncClosedFiles`, #4535)",
 			),
 			"bash-recovery": fed(UNHELD_BY_LSP_CONSUMER),
 			"head-move": fed(UNHELD_BY_LSP_CONSUMER),

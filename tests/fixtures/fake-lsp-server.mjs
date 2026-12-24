@@ -739,6 +739,18 @@ function importsFile(uri, savedUri) {
 	);
 }
 
+/** The names a module's text exports, `export * from "./x"` followed. */
+function exportsOf(text, dir) {
+	const names = [
+		...text.matchAll(
+			/export\s+(?:declare\s+)?(?:function|const|let|type|interface|class)\s+(\w+)/g,
+		),
+	].map((m) => m[1]);
+	for (const [, spec] of text.matchAll(/export\s*\*\s*from\s*"(\.[^"]+)"/g))
+		names.push(...exportsOf(viewOf(path.join(dir, `${spec}.ts`)) ?? "", dir));
+	return new Set(names);
+}
+
 function checkerDiagnostics(uri) {
 	const text = openDocuments.get(uri) ?? "";
 	const dir = path.dirname(fileURLToPath(uri));
@@ -758,13 +770,7 @@ function checkerDiagnostics(uri) {
 			report(2307, `Cannot find module '${spec}'.`);
 			continue;
 		}
-		const exported = new Set(
-			[
-				...view.matchAll(
-					/export\s+(?:declare\s+)?(?:function|const|let|type|interface|class)\s+(\w+)/g,
-				),
-			].map((m) => m[1]),
-		);
+		const exported = exportsOf(view, dir);
 		for (const name of match[1]
 			.split(",")
 			.map((part) => part.trim())
@@ -1527,6 +1533,7 @@ const WORKSPACE_FOLDERS_ID = "fake-workspace-folders";
 // registers `textDocument/diagnostic` after `initialized` only when the client
 // declared `dynamicRegistration` (pyright 1.1.414). Off by default.
 const REGISTER_PULL_ID = "fake-register-pull";
+const REGISTER_WATCH_ID = "fake-register-watch";
 let clientDeclaresPull = false;
 let clientRegistersPullDynamically = false;
 // #6073: csharp-ls registers its pull about 50 ms after `initialize`, while the
@@ -1991,6 +1998,28 @@ function handle(raw) {
 			clientRegistersPullDynamically
 		) {
 			registerPull();
+		}
+		// #4535: comma-separated globs the server asks to be told of, as pyright
+		// (`**`), gopls and rust-analyzer do.
+		if (process.env.FAKE_LSP_WATCH_GLOBS) {
+			send({
+				jsonrpc: "2.0",
+				id: REGISTER_WATCH_ID,
+				method: "client/registerCapability",
+				params: {
+					registrations: [
+						{
+							id: "fake-watch-registration",
+							method: "workspace/didChangeWatchedFiles",
+							registerOptions: {
+								watchers: process.env.FAKE_LSP_WATCH_GLOBS.split(",").map(
+									(globPattern) => ({ globPattern }),
+								),
+							},
+						},
+					],
+				},
+			});
 		}
 		if (process.env.FAKE_LSP_ASK_WORKSPACE_FOLDERS === "1") {
 			send({

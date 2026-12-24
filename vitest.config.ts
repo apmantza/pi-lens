@@ -529,6 +529,7 @@ const lspSpawnHeavyInclude = [
 	// #4532 gap 13: the production lsp_diagnostics handler and LSPService over
 	// a real stdio fake-server child in its closed-file cache profile; waits on
 	// a real handshake and a push round per call, like #4346's.
+	"tests/tools/lsp-diagnostics-closed-change-4535.test.ts",
 	"tests/tools/lsp-diagnostics-unheld-import-4532.test.ts",
 ];
 
