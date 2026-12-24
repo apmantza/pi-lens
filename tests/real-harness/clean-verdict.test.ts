@@ -187,7 +187,7 @@ describe("real pi: a skip names the true cause of an unusable tool (#5258)", () 
 			},
 			["--no-lsp", "--no-approve"],
 		);
-		expect(text).toContain("htmlhint: the project's own binary was refused");
+		expect(text).toContain("htmlhint: it can run the project's own code");
 		expect(text).not.toContain("htmlhint: not installed");
 		expect(JSON.stringify(causes)).toContain("htmlhint:trust-refused");
 	}, 60_000);

@@ -380,6 +380,20 @@ describe("#3871 cell table: session checkout x edit location", () => {
 		]);
 	});
 
+	it("a project pi does not trust: nothing runs, and the record says why", async () => {
+		// Recurrence: an edited test ran at turn end while pi read the project as
+		// untrusted, whenever its runner was not one of the project's own files.
+		setProjectTrustState("untrusted");
+		edit(path.join(main, "tests", "unit", "self.test.ts"));
+
+		await turnEnd();
+
+		expect(runCalls.mock.results).toEqual([]);
+		expect(runner.spawns).toEqual([]);
+		const [record] = await selectionRecords();
+		expect(record.metadata).toMatchObject({ selected: 0, untrusted: 1 });
+	});
+
 	// Rows 2-4 are NOT a test-selection decision: the worklist is the session's
 	// PROJECT worklist (#2504, `CacheManager.addModifiedRange`), so an edit
 	// outside the session cwd never reaches turn_end. The cells pin that the

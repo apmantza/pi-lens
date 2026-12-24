@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../support/trusted-project.js";
 
 import { snapshotAdvisoryProvenance } from "../../clients/advisory-provenance.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";

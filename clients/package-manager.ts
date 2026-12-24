@@ -517,6 +517,7 @@ async function probeGlobalBinDirs(
 	const res = await safeSpawnAsync(pmBinary(pm), query, {
 		timeout: 5000,
 		cwd: os.homedir(),
+		runsProjectCode: false,
 		env,
 	});
 	if (res.status !== 0 || res.error) return [];

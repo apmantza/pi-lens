@@ -44,7 +44,10 @@ import {
 } from "../path-utils.js";
 import { loadPiLensProjectConfig } from "../project-lens-config.js";
 import { withBudget } from "../deadline-utils.js";
-import { spawnCooldownScope } from "../spawn-abort-scope.js";
+import {
+	type SpawnCooldownIdentity,
+	spawnCooldownScope,
+} from "../spawn-abort-scope.js";
 import { isInSpawnTimeoutCooldown } from "../spawn-timeout-cooldown.js";
 import { RUNTIME_CONFIG, getRunnerTimeoutFloorMs } from "../runtime-config.js";
 import { classifyDiagnostic } from "./diagnostic-taxonomy.js";
@@ -113,6 +116,7 @@ import {
 	noPrimaryCheckerReason,
 	reachedNoVerdict,
 	SKIP_REASON_PHRASE,
+	skipped,
 	spanOverlapsModifiedRanges,
 	TOOL_UNUSABLE_SKIP_REASONS,
 	unchecked,
@@ -729,6 +733,12 @@ export interface DispatchLatencyReport {
 	warnings: number;
 }
 
+type CoverageNotice = Pick<DispatchResult, "verdict" | "coverage"> & {
+	notice?: Diagnostic;
+	/** The answer is about silent scanners and names no refused primary check. */
+	scannersOnly?: true;
+};
+
 /**
  * Build the synthetic coverage notice for this dispatch, or `undefined` when
  * the runners covered the file. #4403: with it, the verdict, `unchecked`
@@ -745,19 +755,19 @@ export interface DispatchLatencyReport {
  * is left untouched so a later push still gets its once-per-session notice
  * (refs #3791).
  */
-function buildCoverageNotice(
+function primaryCoverageNotice(
 	ctx: DispatchContext,
 	runnerLatencies: RunnerLatency[],
 	dedupe: boolean,
-): Pick<DispatchResult, "verdict" | "coverage"> & {
-	notice?: Diagnostic;
-} {
+	refusedKey: string,
+): CoverageNotice {
 	if (!ctx.kind)
 		return { verdict: unchecked(NO_ANALYZER_REASON, { inapplicable: true }) };
 	// #6368 round 2 (C1): coverage dedupe is per dispatch session. A stable
 	// session id keeps a concurrent secondary's first explanation its own, while
 	// a dispatch without one keeps the process bucket it always had.
-	const sessionKey = `${ctx.sessionId ?? ""}\0`;
+	// A refused check is part of the cause, so a new set of them is told once.
+	const sessionKey = `${ctx.sessionId ?? ""}\0${refusedKey}`;
 	const lspEnabled = !ctx.pi.getFlag("no-lsp");
 	const primary = getPrimaryDispatchGroup(ctx.kind, lspEnabled);
 	if (!primary || primary.runnerIds.length === 0)
@@ -862,7 +872,8 @@ function buildCoverageNotice(
 			`${statusParts.join(", ")} (diagnostics are incomplete)`,
 		);
 		if (dedupe) {
-			if (coverageNoticeSeen.has(onceKey)) return { verdict };
+			if (coverageNoticeSeen.has(onceKey))
+				return { verdict, scannersOnly: true };
 			coverageNoticeSeen.add(onceKey);
 		}
 		const coverageParts: string[] = [];
@@ -889,6 +900,7 @@ function buildCoverageNotice(
 				tool: "pi-lens",
 			},
 			verdict,
+			scannersOnly: true,
 		};
 	}
 
@@ -1025,6 +1037,16 @@ function buildCoverageNotice(
 		),
 	];
 	const statedCauses = causesOf(statedRows);
+	// The status line says the trust reason once, then the names.
+	const lineCauses = (rows: typeof relevant): string[] => {
+		const refused = rows.filter((r) => r.skipReason === "trust-refused");
+		const names = [...new Set(refused.map((r) => r.runnerId))];
+		if (names.length < 2) return causesOf(rows);
+		return [
+			...causesOf(rows.filter((r) => r.skipReason !== "trust-refused")),
+			`not run for trust: ${names.join(", ")}`,
+		];
+	};
 	const everyRowStated = statedRows.length === relevant.length;
 	// Beside a bare skip the notice adds only the causes that explain the gap: a
 	// runner that had nothing to check (an opt-in left off, no config) is not
@@ -1041,8 +1063,8 @@ function buildCoverageNotice(
 				? `not checked (${deniedNote})`
 				: `not fully checked (a language tool is missing, timed out, or failed to run; ${deniedNote})`
 			: everyRowStated
-				? `not checked (${statedCauses.join("; ")})`
-				: `not fully checked (a language tool is missing, timed out, or failed to run${unexplainedCauses.length > 0 ? `; ${unexplainedCauses.join("; ")}` : ""}${carriedInconclusiveReason})`;
+				? `not checked (${lineCauses(statedRows).join("; ")})`
+				: `not fully checked (a language tool is missing, timed out, or failed to run${unexplainedCauses.length > 0 ? `; ${lineCauses(statedRows.filter((r) => !isNotApplicableSkipReason(r.skipReason))).join("; ")}` : ""}${carriedInconclusiveReason})`;
 
 	const verdict = unchecked(unavailableReason);
 	// #5469: no checker answered this adopted edit; keep its unanswered status
@@ -1135,6 +1157,79 @@ function buildCoverageNotice(
 			tool: "pi-lens",
 		},
 		verdict,
+	};
+}
+
+/**
+ * A check pi-lens did not start because the project is not trusted leaves the
+ * file unconfirmed, whichever other checker answered it, and the notice names
+ * that check. A tool that is only missing is not one.
+ */
+function buildCoverageNotice(
+	ctx: DispatchContext,
+	runnerLatencies: RunnerLatency[],
+	dedupe: boolean,
+): CoverageNotice {
+	const refused = runnerLatencies.filter(
+		(r) => r.skipReason === "trust-refused",
+	);
+	const primaryIds = ctx.kind
+		? (getPrimaryDispatchGroup(ctx.kind, !ctx.pi.getFlag("no-lsp"))
+				?.runnerIds ?? [])
+		: [];
+	const namesOf = (rows: RunnerLatency[]) =>
+		[...new Set(rows.map((r) => r.runnerId))]
+			.map((id) => `${id}: ${SKIP_REASON_PHRASE["trust-refused"]}`)
+			.join("; ");
+	const lineFor = (rows: RunnerLatency[]) =>
+		`not run for trust: ${[...new Set(rows.map((r) => r.runnerId))].join(", ")}`;
+	const result = primaryCoverageNotice(
+		ctx,
+		runnerLatencies,
+		dedupe,
+		namesOf(refused),
+	);
+	if (refused.length === 0) return result;
+	const { verdict } = result;
+	// widget-state reads the in-flight reason whole, so it takes the notice.
+	if (!verdict.checked && verdict.reason !== IN_FLIGHT_REASON) {
+		// A refused primary runner is already among the primary group's causes,
+		// unless the answer names only the scanners that were silent.
+		const rest = refused.filter(
+			(r) => result.scannersOnly || !primaryIds.includes(r.runnerId),
+		);
+		const others = namesOf(rest);
+		if (!others) return result;
+		return {
+			...result,
+			verdict: { ...verdict, reason: `${verdict.reason}; ${lineFor(rest)}` },
+			...(result.notice && {
+				notice: {
+					...result.notice,
+					message: `${result.notice.message} Not run: ${others}.`,
+				},
+			}),
+		};
+	}
+	const names = namesOf(refused);
+	const partial = verdict.checked
+		? { ...result, verdict: unchecked(lineFor(refused)) }
+		: result;
+	const onceKey = `${ctx.sessionId ?? ""}\0${ctx.kind}:refused:${names}`;
+	if (dedupe) {
+		if (coverageNoticeSeen.has(onceKey)) return partial;
+		coverageNoticeSeen.add(onceKey);
+	}
+	return {
+		...partial,
+		notice: {
+			id: `coverage-refused:${ctx.kind}:${path.basename(ctx.filePath)}`,
+			message: `Pi-lens ${ctx.kind} analysis unconfirmed — ${names}, so this file was not fully checked (not a clean result).`,
+			filePath: ctx.filePath,
+			severity: "warning",
+			semantic: "warning",
+			tool: "pi-lens",
+		},
 	};
 }
 
@@ -2663,10 +2758,13 @@ async function runRunner(
 		// runner's value tells that apart from a runner that resolved nothing.
 		// The message keeps the words `failureKind` is classified from below.
 		// #5413: every spawn the runner reaches arms ITS cooldown on a timeout.
+		const identity: SpawnCooldownIdentity = {
+			tool: runner.id,
+			subject: runner.id,
+			phase: "lint",
+		};
 		const runnerPromise = spawnCooldownScope
-			.run({ tool: runner.id, subject: runner.id, phase: "lint" }, () =>
-				runner.run(ctx),
-			)
+			.run(identity, () => runner.run(ctx))
 			.then((value) => ({ value }));
 		// Claim before the first await: concurrent first writes must see this run,
 		// even before its budget observation promotes it to collect-later (#5547).
@@ -2689,6 +2787,12 @@ async function runRunner(
 			throw new Error(`Runner ${runner.id} timed out after ${timeoutMs}ms`);
 		}
 		const result = outcome.value;
+		// The spawn seam refused this runner's tool. Each runner reads a failed
+		// start its own way (a fault, a "could not run" finding, an empty list),
+		// so the reason is stated here once. Findings it reached without the tool
+		// are kept.
+		if (identity.startRefused && result.diagnostics.length === 0)
+			return skipped("trust-refused");
 
 		const diagnostics = result.diagnostics.map((d) => ({
 			...d,
