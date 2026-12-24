@@ -15,22 +15,23 @@
  *
  * Recurrences each case guards are named on the case.
  */
-import { truncateForLedger } from "../../clients/ledger-bounds.js";
+
 import * as fs from "node:fs";
 import * as os from "node:os";
-import { monitorEventLoopDelay } from "node:perf_hooks";
 import * as path from "node:path";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
-import { setProjectTrustState } from "../../clients/project-trust.js";
 import markdownlintRunner from "../../clients/dispatch/runners/markdownlint.js";
 import {
 	locateCli2Entry,
 	markdownlintNoFixInvocation,
 } from "../../clients/dispatch/runners/utils/markdownlint-api.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
+import { setProjectTrustState } from "../../clients/project-trust.js";
 import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { makeRunnerCtx } from "../support/runner-ctx.js";
 import { removeTempDirSync } from "./test-utils.js";
@@ -50,6 +51,13 @@ export async function main(params) {
 		}) + "\\n",
 	);
 	const file = params.argv.at(-1);
+	const clean = path.join(params.directory, "linted.txt");
+	if (fs.existsSync(clean)) {
+		// cli2's own lines for a run with no finding.
+		params.logMessage("Linting: " + fs.readFileSync(clean, "utf8") + " file(s)");
+		params.logMessage("Summary: 0 error(s)");
+		return file.endsWith("faults.md") ? 1 : 0;
+	}
 	if (file.endsWith("throws.md")) throw new Error("boom: unreadable config");
 	if (file.endsWith("hangs.md")) {
 		// A live handle, as a rule awaiting a socket or a timer would hold.
@@ -500,6 +508,17 @@ describe.skipIf(process.platform === "win32")(
 				'{ "globs": ["!old.md", "**/*.md"] }\n',
 				["doc.md"],
 			],
+			[
+				".markdownlint-cli2.jsonc",
+				'{ "globs": ["*.md", "!old.md", "**/*.md"] }\n',
+				["doc.md"],
+			],
+			// cli2 turns a backslash in argv into `/`, so the exclude would stop.
+			[
+				".markdownlint-cli2.jsonc",
+				'{ "globs": ["*.md", "!doc\\\\.md"] }\n',
+				["doc.md"],
+			],
 			[".markdownlint-cli2.jsonc", '{ "globs": ["*.md", 1] }\n', ["doc.md"]],
 			[".markdownlint-cli2.jsonc", '{ "globs": "**/*.md" }\n', ["doc.md"]],
 			[".markdownlint-cli2.jsonc", "{ not json\n", ["doc.md"]],
@@ -524,6 +543,58 @@ describe.skipIf(process.platform === "win32")(
 
 			expect(recordedCalls().map((call) => call.argv)).toEqual([argv]);
 		});
+
+		// #1884: cli2 reads the target as a glob, so under `--no-globs` a path
+		// such as a Next.js route group matched nothing and read clean.
+		it("keeps the config globs for a target that is not a plain name", async () => {
+			writePackage(path.join(root, "node_modules", "markdownlint-cli2"));
+			useStandInOnPath();
+			fs.writeFileSync(
+				path.join(root, ".markdownlint-cli2.jsonc"),
+				'{ "globs": ["**/*.md"] }\n',
+			);
+			const filePath = path.join(root, "app", "(m)", "page.md");
+			fs.mkdirSync(path.dirname(filePath), { recursive: true });
+			fs.writeFileSync(filePath, "# Title\n");
+
+			await markdownlintRunner.run(
+				makeRunnerCtx(filePath, root, { kind: "markdown" }) as never,
+			);
+
+			expect(recordedCalls().map((call) => call.argv)).toEqual([
+				["app/(m)/page.md"],
+			]);
+		});
+
+		// #1884: a run that linted no file (an excluded one), or may have linted
+		// another (`{a,b}.md` lints `a.md`), read as a clean file.
+		it.each([
+			["doc.md", "1", "succeeded", undefined],
+			["ελληνικά हिन्दी.md", "1", "succeeded", undefined],
+			["doc.md", "0", "skipped", "no-files-matched"],
+			["{a,b}.md", "1", "skipped", "no-files-matched"],
+			// Exit 1 with no finding stays the fault it was, never a skip.
+			["faults.md", "0", "failed", undefined],
+		])(
+			"reads %s with cli2 linting %s file(s) as %s",
+			async (name, count, status, skipReason) => {
+				writePackage(path.join(root, "node_modules", "markdownlint-cli2"));
+				useStandInOnPath();
+				fs.writeFileSync(path.join(root, "linted.txt"), count);
+				const filePath = path.join(root, name);
+				fs.writeFileSync(filePath, "# Title\n");
+
+				const result = await markdownlintRunner.run(
+					makeRunnerCtx(filePath, root, { kind: "markdown" }) as never,
+				);
+
+				expect(recordedCalls()).toHaveLength(1);
+				expect([result.status, result.skipReason]).toEqual([
+					status,
+					skipReason,
+				]);
+			},
+		);
 
 		// Recurrence: exit 2 from the API (a rejected config) must read as "the
 		// tool never analysed the file", like the spawn path, not as a clean file.

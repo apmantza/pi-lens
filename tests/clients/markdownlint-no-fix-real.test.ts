@@ -15,10 +15,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setProjectTrustState } from "../../clients/project-trust.js";
 import markdownlintRunner from "../../clients/dispatch/runners/markdownlint.js";
 import { markdownlintNoFixInvocation } from "../../clients/dispatch/runners/utils/markdownlint-api.js";
 import { runAutofix } from "../../clients/pipeline.js";
+import { setProjectTrustState } from "../../clients/project-trust.js";
 import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { makeRunnerCtx } from "../support/runner-ctx.js";
 import { removeTempDirSync } from "./test-utils.js";
@@ -184,6 +184,58 @@ describe.skipIf(!hasCli2)(
 			expect(result.status).toBe("succeeded");
 		});
 
+		// #1884: cli2 reads its target as a glob; under `--no-globs` these
+		// linted no file.
+		it.each([
+			"app/(m)/page.md",
+			"notes (1).md",
+			"a{b,c}/doc.md",
+			"pages/[[...slug]].md",
+			"a+(b)/doc.md",
+			"it's.md",
+			"a,b.md",
+			"ex!cl.md",
+			"#h.md",
+			"ελληνικά/σ.md",
+		])("runner reports the finding in %s under config globs", async (name) => {
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ globs: ["**/*.md"] }),
+			);
+			const target = path.join(cwd, name);
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			fs.writeFileSync(target, SOURCE);
+
+			const result = await markdownlintRunner.run(
+				makeRunnerCtx(target, cwd, { kind: "markdown" }) as never,
+			);
+
+			expect(result.diagnostics.map((d) => d.rule)).toEqual(["MD009"]);
+		});
+
+		// #1884: real cli2's answers for a file it did not lint.
+		it.each([
+			["doc.md", { ignores: ["doc.md"] }],
+			["app/(m)/page.md", {}],
+			["{a,b}.md", {}],
+		])("runner reads %s under %j as not linted", async (name, config) => {
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify(config),
+			);
+			const target = path.join(cwd, name);
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			fs.writeFileSync(target, SOURCE);
+			// A clean neighbour: cli2 reads `{a,b}.md` as this file.
+			fs.writeFileSync(path.join(cwd, "a.md"), FIXED);
+
+			const result = await markdownlintRunner.run(
+				makeRunnerCtx(target, cwd, { kind: "markdown" }) as never,
+			);
+
+			expect(result.skipReason).toBe("no-files-matched");
+		});
+
 		it("runner keeps a file the config globs exclude out of the lint", async () => {
 			fs.writeFileSync(
 				path.join(cwd, ".markdownlint-cli2.jsonc"),
@@ -196,6 +248,7 @@ describe.skipIf(!hasCli2)(
 			);
 
 			expect(result.diagnostics).toEqual([]);
+			expect(result.skipReason).toBe("no-files-matched");
 		});
 
 		it("autofix stage still fixes the same file", async () => {

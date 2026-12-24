@@ -41,6 +41,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { hasTomlTable, normalizeToml } from "./cargo-manifest.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { load as loadYaml } from "./deps/js-yaml.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
 import {
 	ProjectJsonEncodingError,
@@ -52,11 +53,11 @@ import {
 	isAtOrAboveHomeDir,
 	pathsEqual,
 	realpathOrResolve,
+	toPosix,
 	walkUpDirs,
 } from "./path-utils.js";
 import { PROJECT_ROOT_MARKERS } from "./project-root-markers.js";
 import { parseJsonc } from "./review-graph/tsconfig-paths.js";
-import { load as loadYaml } from "./deps/js-yaml.js";
 
 export type ToolConfigId =
 	| "detekt"
@@ -924,19 +925,34 @@ export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
 }
 
 /**
+ * Whether cli2, which reads its target argument as a glob, can only read this
+ * one as the file of that name (#1884). Letters, marks, digits and `_./ @-`
+ * are admitted; anything else is not known to be literal.
+ */
+export function isPlainCli2Target(target: string): boolean {
+	return /^[\p{L}\p{M}\p{N}_./ @-]+$/u.test(toPosix(target));
+}
+
+/**
  * The argv that keeps a markdownlint-cli2 run in `cwd` on the one file it
  * names (#1884). cli2 appends its options file's `globs` to the target, so a
  * positive one lints every file it matches. `flags` drops them all and
  * `excludes`, passed after the target, restores the `!` ones. Both are empty,
  * and the run unchanged, when no positive glob is there to drop, when one
- * follows a `!` entry (it can bring an excluded file back), or when the file
- * cannot be read as data.
+ * follows a `!` entry (it can bring an excluded file back), when an exclude
+ * holds a backslash (cli2 turns it into `/` in argv), when the file cannot be
+ * read as data, or when `target` is not a plain name: cli2 reads it as a glob,
+ * and only the config globs then match it.
  */
-export function markdownlintTargetScope(cwd: string): {
+export function markdownlintTargetScope(
+	cwd: string,
+	target: string,
+): {
 	flags: string[];
 	excludes: string[];
 } {
 	const unchanged = { flags: [], excludes: [] };
+	if (!isPlainCli2Target(target)) return unchanged;
 	const name = MARKDOWNLINT_CONFIG_FAMILIES[0].find((file) =>
 		fs.existsSync(path.join(cwd, file)),
 	);
@@ -955,7 +971,11 @@ export function markdownlintTargetScope(cwd: string): {
 	const isExclude = (glob: string) => glob.startsWith("!");
 	const excludes = globs.filter(isExclude);
 	const positives = globs.length - excludes.length;
-	if (positives === 0 || globs.slice(0, positives).some(isExclude)) {
+	if (
+		positives === 0 ||
+		globs.slice(0, positives).some(isExclude) ||
+		excludes.some((glob) => toPosix(glob) !== glob)
+	) {
 		return unchanged;
 	}
 	return { flags: ["--no-globs"], excludes };
