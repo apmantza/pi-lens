@@ -836,13 +836,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the real child must remain alive while concurrent format calls are admitted or skipped; a fake clock cannot reproduce the live-child flight recurrence",
 	},
-	// #6528 V1: with file times set back by hand, the file passed while a late
-	// error was lost.
-	"raw-timer-wait:clients/late-answer-stateful.test.ts": {
-		detector: "raw-timer-wait",
-		reason:
-			"each edit waits 60 ms so the file's own time passes the last touch by more than the freshness gate forgives; the kernel sets that time, so a fake clock cannot, and no assertion reads elapsed real time",
-	},
 	// #5746 r4: the late reader of a full stderr pipe starts after the crash
 	// writer met EAGAIN and inside its 1 s deadline; the writer exposes no
 	// event for that moment.

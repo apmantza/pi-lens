@@ -680,8 +680,6 @@ export const wallClockBudgetInclude = [
 	"tests/clients/instance-registry-race.test.ts",
 	// #6369: a real touchFile send to the fake LSP child (flake-shape admission).
 	"tests/clients/late-answer-drain-real-child.test.ts",
-	// #6528: each edit waits for the time a real write leaves (flake-shape admission).
-	"tests/clients/late-answer-stateful.test.ts",
 	"tests/clients/lsp/client-crash-logging.test.ts",
 	"tests/clients/lsp/client-exit-cause-ledger.test.ts",
 	"tests/clients/lsp/client-retention-process-scope.test.ts",

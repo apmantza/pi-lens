@@ -333,7 +333,6 @@
     "clients/instance-reaper-backstop.test.ts": 1,
     "clients/instance-registry-multi-root.test.ts": 2,
     "clients/instance-registry.test.ts": 4,
-    "clients/late-answer-stateful.test.ts": 1,
     "clients/latency-logger.test.ts": 1,
     "clients/loop-block-stall-discrimination.test.ts": 1,
     "clients/lsp/aggregation.test.ts": 13,

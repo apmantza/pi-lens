@@ -1,4 +1,3 @@
-// flake-shape: raw-timer-wait — an edit must leave the file time a real write leaves, past the last touch; the kernel sets it, so no fake clock can.
 /**
  * #6094 slice 3: random sequences of edits, server answers, turn ends,
  * settles and commits over the real late-answer code. Only the language
@@ -90,6 +89,59 @@ const WAIT_MS = "250";
  * publishes.
  */
 type Profile = string;
+
+const fakeClock = () =>
+	vi.useFakeTimers({
+		toFake: ["Date", "performance", "setTimeout", "clearTimeout"],
+	});
+
+/** File and child process work, which the clock must not overtake. */
+const REAL_WORK = /^(FSReq|ProcessWrap)/;
+/** Event loop turns with no real work, after which only a timer can go on. */
+const QUIET_TURNS = 25;
+/** Turns of a step that take a millisecond each; far below any wait. */
+const TIMED_TURNS = 20;
+
+/**
+ * Run one step on the faked clock. Its first turns take time, as work does:
+ * with no time between a touch's start and its send, the text reads unchanged
+ * and #6528 V1 passes. After them the clock moves, to the next timer, only when
+ * nothing else is left to happen, so a loaded machine uses up no wait.
+ */
+async function onFakedClock<T>(step: Promise<T>): Promise<T> {
+	let done = false;
+	const end = step.finally(() => {
+		done = true;
+	});
+	end.catch(() => {});
+	let timed = 0;
+	while (!done) {
+		for (let quiet = 0; quiet < QUIET_TURNS && !done; quiet += 1) {
+			await new Promise((resolve) => setImmediate(resolve));
+			if (!done && timed++ < TIMED_TURNS) vi.advanceTimersByTime(1);
+			if (process.getActiveResourcesInfo().some((name) => REAL_WORK.test(name)))
+				quiet = -1;
+		}
+		if (done) break;
+		if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+		else vi.advanceTimersByTime(1);
+	}
+	return end;
+}
+
+/** The same steps, each async one run by {@link onFakedClock}. */
+const clocked = <T extends object>(steps: T): T =>
+	Object.fromEntries(
+		Object.entries(steps).map(([name, step]) => [
+			name,
+			typeof step !== "function"
+				? step
+				: (...args: unknown[]) => {
+						const result: unknown = step(...args);
+						return result instanceof Promise ? onFakedClock(result) : result;
+					},
+		]),
+	) as T;
 
 type Peer = ReturnType<typeof createMessageConnection>;
 
@@ -303,6 +355,8 @@ function simulatedDriver(profile: Profile) {
 		message: item.message,
 	});
 	const answer = async (peer: Peer, uri: string, found: CurrentFinding[]) => {
+		// An answer takes a server time; no stamp ties with what it answers.
+		vi.advanceTimersByTime(1);
 		lastKey = keyOf(found);
 		standing = found;
 		sentTo = { peer, uri };
@@ -438,21 +492,21 @@ function simulatedDriver(profile: Profile) {
 		);
 
 	/**
-	 * With the time a real write leaves, and later than the last touch by more
-	 * than the freshness gate forgives: a pair marked before it reads stale.
+	 * The file gets the time of the write, as a real write leaves it, and it is
+	 * later than the last touch by more than the freshness gate forgives: a pair
+	 * marked before it reads stale.
 	 */
 	const write = async (content: string): Promise<void> => {
-		await new Promise((resolve) =>
-			setTimeout(resolve, MTIME_DRIFT_TOLERANCE_MS + 10),
-		);
+		await vi.advanceTimersByTimeAsync(MTIME_DRIFT_TOLERANCE_MS + 10);
 		fs.writeFileSync(file, content);
+		fs.utimesSync(file, new Date(), new Date());
 	};
 
 	/** Aborted: the next settle is cut before its first probe. */
 	let signal: AbortSignal | undefined;
 	/** The settle's own wall time, on the faked clock. */
 	let settleMs = 0;
-	const driver: LateAnswerDriver = {
+	const driver: LateAnswerDriver = clocked({
 		async edit(nextFinding, nextReply) {
 			revision += 1;
 			reply = nextReply;
@@ -544,8 +598,7 @@ function simulatedDriver(profile: Profile) {
 					: [{ message: `finding-${++findings}`, severity: more }];
 			const before = await publishedAt();
 			// The stamp is in milliseconds; a republish must read as newer.
-			while (Date.now() <= before)
-				await new Promise((resolve) => setImmediate(resolve));
+			while (Date.now() <= before) vi.advanceTimersByTime(1);
 			await answer(sentTo.peer, sentTo.uri, [...standing, ...added]);
 			await delivered(before);
 		},
@@ -600,33 +653,18 @@ function simulatedDriver(profile: Profile) {
 			);
 		},
 		async settle() {
-			// The settle wall is 3 s; move the clock instead of waiting it out,
-			// after the real file reads of a pass had time to finish.
-			const realSetTimeout = setTimeout;
-			vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 			const started = Date.now();
-			try {
-				let done = false;
-				const run = collectSettledLateAnswers({
-					cwd: env.tmpDir,
-					sessionId: SESSION,
-					signal,
-					isCurrent: () => true,
-					runtime,
-					cacheManager,
-					lensGuardEnabled: true,
-				}).finally(() => {
-					done = true;
-				});
-				while (!done) {
-					await new Promise((resolve) => realSetTimeout(resolve, 10));
-					if (!done) await vi.advanceTimersToNextTimerAsync();
-				}
-				settleMs = Date.now() - started;
-				return (await run) ?? "";
-			} finally {
-				vi.useRealTimers();
-			}
+			const told = await collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: SESSION,
+				signal,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: true,
+			});
+			settleMs = Date.now() - started;
+			return told ?? "";
 		},
 		async commit() {
 			await absorbLatePrimaryBlockers(runtime, env.tmpDir, SESSION);
@@ -638,9 +676,9 @@ function simulatedDriver(profile: Profile) {
 		answered: () => answered,
 		stillFound: () => [...standing, ...unsaid],
 		alive: () => !dead,
-	};
+	});
 
-	return {
+	return clocked({
 		driver,
 		settleMs: () => settleMs,
 		/** Record an edit, as each turn of a working session does. */
@@ -750,7 +788,7 @@ function simulatedDriver(profile: Profile) {
 			server.dispose();
 			env.cleanup();
 		},
-	};
+	});
 }
 
 async function withDriver(
@@ -771,6 +809,7 @@ async function withDriver(
 	resetBoundedTelemetry();
 	resetOncePerSessionPhases();
 	resetDegradationLedger();
+	fakeClock();
 	const sim = simulatedDriver(profile);
 	try {
 		await body(
@@ -786,6 +825,7 @@ async function withDriver(
 		);
 	} finally {
 		await sim.close();
+		vi.useRealTimers();
 		_setServersForFileForTests(undefined);
 	}
 }
@@ -1161,6 +1201,7 @@ describe("every registry primary that misses its wait (#6094)", () => {
 					spawn: silent.spawn,
 				})),
 		);
+		fakeClock();
 		resetLSPService();
 		const service = getLSPService();
 		try {
@@ -1168,13 +1209,15 @@ describe("every registry primary that misses its wait (#6094)", () => {
 			for (const { id } of primaries) {
 				const file = path.join(env.tmpDir, `code.${id}`);
 				fs.writeFileSync(file, "text\n");
-				await service.touchFile(file, "text\n", {
-					diagnostics: "document",
-					collectDiagnostics: true,
-					clientScope: "primary",
-					source: "dispatch",
-					sessionId: SESSION,
-				});
+				await onFakedClock(
+					service.touchFile(file, "text\n", {
+						diagnostics: "document",
+						collectDiagnostics: true,
+						clientScope: "primary",
+						source: "dispatch",
+						sessionId: SESSION,
+					}),
+				);
 			}
 			const marked = new Set(
 				peekLatePrimaryPairsToSettle().map((pair) => pair.serverId),
@@ -1183,7 +1226,11 @@ describe("every registry primary that misses its wait (#6094)", () => {
 				primaries.map((s) => s.id).filter((id) => !marked.has(id)),
 			).toEqual([]);
 		} finally {
+			// The next service's first spawn waits for this teardown (#850), so it
+			// ends here: left on another clock, it failed one run in forty.
+			await onFakedClock(service.shutdown());
 			resetLSPService();
+			vi.useRealTimers();
 			silent.dispose();
 			_setServersForFileForTests(undefined);
 			env.cleanup();
