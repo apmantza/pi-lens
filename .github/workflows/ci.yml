@@ -725,7 +725,7 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     # Bounds the job so a reader that is alive but never drains (e.g. an
     # unbounded stdout stall in the mem-watch wrapper, #3106) cannot hold the
-    # runner for GitHub's 360-minute default. 13 min plus the two short aggregates
+    # runner for GitHub's 360-minute default. 13 min plus the short jobs around it
     # keeps a run inside 15 (#5182). A shard cut here is red, not proven.
     timeout-minutes: 13
     permissions:
