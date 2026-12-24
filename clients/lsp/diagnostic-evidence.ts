@@ -1196,7 +1196,8 @@ export function giveBackSaveRescan(
  *  {@link DiagnosticEvidence.pendingDiagnostics}. */
 export interface PendingReceipt {
 	timer: ReturnType<typeof setTimeout>;
-	hasEligibleFinding: () => boolean;
+	/** `undefined`: a newer send superseded the receipt, so it is never stored. */
+	hasEligibleFinding: () => boolean | undefined;
 	/** #6230 L2: the receipt's pairing result, carried to its store. */
 	receipt?: PublicationReceipt;
 }

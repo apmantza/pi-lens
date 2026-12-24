@@ -13,7 +13,9 @@
  *  3. a commit is blocked while an error published after the touch stands;
  *  4. each missed wait leaves a pair or a gap record;
  *  5. once the server answered for the current text, no finding it does not
- *     hold is told, and none blocks.
+ *     hold is told, and none blocks;
+ *  6. a finding nobody was told about when the next edit went out reaches the
+ *     agent, once, unless the server publishes something newer.
  */
 import * as fc from "fast-check";
 
@@ -51,6 +53,10 @@ export interface LateAnswerDriver {
 	publish(): Promise<void>;
 	/** Publish what stands again, adding one new finding when asked. */
 	republish(more: Finding): Promise<void>;
+	/** A finding for the text before the last one arrives, versioned so. */
+	publishOld(): Promise<void>;
+	/** A touch that names no session, on the same text or on a changed one. */
+	sessionless(change: boolean, reply: Reply): Promise<void>;
 	crash(): Promise<void>;
 	turnEnd(): Promise<string>;
 	settle(): Promise<string>;
@@ -65,8 +71,6 @@ export interface LateAnswerDriver {
 	 */
 	stillFound(): readonly CurrentFinding[];
 	alive(): boolean;
-	/** The standing answer arrived after its touch returned. */
-	answeredLate(): boolean;
 }
 
 /** What the agent has been told, over one sequence. */
@@ -77,11 +81,26 @@ export class LateAnswerModel {
 	readonly late = new Map<string, number>();
 	/** The message reached the agent by any channel. */
 	readonly reached = new Set<string>();
+	/** The message reached the agent for the current text. */
+	readonly current = new Set<string>();
+	/** Published for an earlier text and told to nobody. */
+	private readonly untold = new Set<string>();
 
 	/** A new text: what it holds may be told once more. */
-	edited(): void {
+	edited(driver: LateAnswerDriver): void {
+		// An answer for this text replaces what was owed from an earlier one.
+		if (driver.answered()) this.untold.clear();
+		for (const { message } of driver.published())
+			if (!this.reached.has(message)) this.untold.add(message);
 		this.inline.clear();
+		this.current.clear();
 		this.late.clear();
+	}
+
+	/** Rule 6: an untold finding of an earlier text that nothing replaced. */
+	stillUntold(driver: LateAnswerDriver): string | undefined {
+		if (driver.answered()) return undefined;
+		return [...this.untold].find((message) => !this.reached.has(message));
 	}
 
 	told(output: string, driver: LateAnswerDriver): void {
@@ -89,7 +108,10 @@ export class LateAnswerModel {
 		for (const part of output.split("\n\n")) {
 			const late = part.includes("Late primary diagnostics");
 			for (const message of new Set(part.match(/finding-\d+/g))) {
+				if (part.includes("before your last edit") && this.reached.has(message))
+					throw new Error(`rule 6: ${message} told again after an edit`);
 				this.reached.add(message);
+				this.current.add(message);
 				if (driver.alive() && driver.answered() && !held.has(message))
 					throw new Error(`rule 5: ${message} told after it was fixed`);
 				if (late && this.inline.has(message))
@@ -128,11 +150,12 @@ export const edit = (
 	reply: Reply,
 ): LateAnswerCommand =>
 	command(`edit(${finding},${reply})`, async (model, driver) => {
-		model.edited();
+		model.edited(driver);
 		const seen = await driver.edit(finding, reply);
 		for (const message of seen.inline) {
 			model.inline.add(message);
 			model.reached.add(message);
+			model.current.add(message);
 		}
 		const error = driver.stillFound().find((f) => f.severity === "error");
 		if (seen.readClean && error)
@@ -146,11 +169,19 @@ export const publish = (): LateAnswerCommand =>
 
 export const republish = (more: Finding): LateAnswerCommand =>
 	command(`republish(${more})`, async (_model, driver) => {
-		// A finding added to an answer the touch already took, or to one with
-		// no blocker to keep its pair, is #6094 slice 2 (an early answer
-		// replaced later), an expected failure in the CI driver's file.
-		const owed = driver.answeredLate() && standingError(driver) !== undefined;
-		await driver.republish(owed ? more : "none");
+		await driver.republish(more);
+	});
+
+export const publishOld = (): LateAnswerCommand =>
+	command("publishOld", async (_model, driver) => driver.publishOld());
+
+export const sessionless = (
+	change: boolean,
+	reply: Reply = "never",
+): LateAnswerCommand =>
+	command(`sessionless(${change},${reply})`, async (model, driver) => {
+		if (change) model.edited(driver);
+		await driver.sessionless(change, reply);
 	});
 
 export const crash = (): LateAnswerCommand =>
@@ -188,9 +219,12 @@ export async function assertDelivered(
 	const published = driver.published();
 	model.told(await driver.turnEnd(), driver);
 	model.told(await driver.settle(), driver);
-	const missing = published.find((f) => !model.reached.has(f.message));
+	const missing = published.find((f) => !model.current.has(f.message));
 	if (driver.alive() && missing)
 		throw new Error(`rule 2: ${missing.message} never reached the agent`);
+	const lost = model.stillUntold(driver);
+	if (driver.alive() && lost)
+		throw new Error(`rule 6: ${lost} was lost when the next edit went out`);
 }
 
 const findingArb = fc.constantFrom<Finding>("none", "warning", "error");
@@ -202,6 +236,11 @@ const replyArb = fc.constantFrom<Reply>(
 	"command",
 );
 
+const inOrder = (...steps: readonly LateAnswerCommand[]): LateAnswerCommand =>
+	command(steps.join("+"), async (model, driver) => {
+		for (const step of steps) await step.run(model, driver);
+	});
+
 export const lateAnswerCommands = [
 	fc.tuple(findingArb, replyArb).map(([f, r]) => edit(f, r)),
 	fc.tuple(findingArb, fc.constant<Reply>("late")).map(([f, r]) => edit(f, r)),
@@ -212,4 +251,25 @@ export const lateAnswerCommands = [
 	fc.constant(settle()),
 	fc.constant(commit()),
 	fc.constant(crash()),
+	fc.constant(publishOld()),
+	// Weighted (#6528 V1): 300 free runs never drew touches with no session on
+	// both sides of a publication nobody was told.
+	fc
+		.tuple(
+			fc.constantFrom<Finding>("warning", "error"),
+			fc.constantFrom<Reply>("now", "late"),
+		)
+		.map(([f, r]) =>
+			inOrder(
+				edit(f, "late"),
+				sessionless(true, r),
+				publish(),
+				sessionless(false),
+			),
+		),
+	fc.constantFrom(
+		sessionless(false),
+		sessionless(true, "now"),
+		sessionless(true, "late"),
+	),
 ];

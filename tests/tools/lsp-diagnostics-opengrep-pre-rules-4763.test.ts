@@ -351,15 +351,17 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		expect(touched?.deferredServerIds).toBeUndefined();
 		expect(touched?.confirmation).toBe("confirmed");
 		// One read answers: settle does not poll for a publish that never comes.
-		const reads = vi.spyOn(getLSPService(), "readCachedDiagnosticsForServers");
+		const spy = vi.spyOn(getLSPService(), "readCachedDiagnosticsForServers");
+		const reads = () =>
+			spy.mock.calls.filter(([, servers]) => servers.has("opengrep")).length;
 		expect(await settle(workspace)).toBeUndefined();
-		expect(reads).toHaveBeenCalledTimes(1);
+		expect(reads()).toBe(1);
 		// #6512 V5: the pair settle kept leaves at turn end, which adds no read
 		// wait, gap, notice or finding for the file.
 		expect(hasPendingAuxiliaryCoverage(file, "opengrep", SESSION)).toBe(true);
 		const { cacheManager, runtime } = await turnEnd(workspace);
-		expect(reads).toHaveBeenCalledTimes(2);
-		reads.mockRestore();
+		expect(reads()).toBe(2);
+		spy.mockRestore();
 		expect(hasPendingAuxiliaryCoverage(file, "opengrep", SESSION)).toBe(false);
 		expect(cacheManager.readCache("turn-end-findings", workspace)).toBeFalsy();
 		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
