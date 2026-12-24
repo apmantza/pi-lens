@@ -37,6 +37,8 @@ export function answerRulesFor(
 			deviationFor({ deviations }, "SERVER_CANCELLED_RETRIGGER") === undefined,
 		progressAnnouncesLoading:
 			deviationFor({ deviations }, "WORKDONE_PROGRESS_READY") !== undefined,
+		clearsUnsentFiles:
+			deviationFor({ deviations }, "MIDWRITE_RECOVERY") !== undefined,
 		firstPushComplete: strategy.seedFirstPush,
 		emptyUntilAnalyzed: strategy.emptyUntilAnalyzed !== undefined,
 		// A declared skipper's owed sends lapse after the wait budget a touch

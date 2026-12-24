@@ -168,12 +168,13 @@ describe("#5123 the built-in Groovy row through lens_diagnostics source=lsp", ()
 		expect(result.content.map((part) => part.text).join("\n")).toContain(
 			ERROR_CODE,
 		);
-		// Bounded observability: the held empty publish is one counted row.
+		// #6524: the built-in row is not told of its own open, so there is no
+		// echo to hold.
 		expect(
-			getDegradationSummary().find(
+			getDegradationSummary().filter(
 				(group) => group.kind === "lsp-watched-echo-held",
-			)?.count,
-		).toBe(1);
+			),
+		).toEqual([]);
 	}, 30_000);
 
 	it("reads a file the server never published for as inconclusive, never clean or unsupported", async () => {

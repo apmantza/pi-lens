@@ -1366,6 +1366,9 @@ export class LSPService {
 		// #3501: another client instance (a respawn, a replacement after an
 		// eviction) was never sent this content, whatever its predecessor held.
 		if (previous.client.deref() !== client) return false;
+		// #6524: the server cleared this file without being sent it, so the
+		// stored answer is unproven either way. Ask again.
+		if (client.owesRecheck?.(filePath)) return false;
 		if (this.createdSince(client, previous.touchedAt)) return false;
 		// F3: `getSentContent` is optional only so a client shape that cannot
 		// report a record can exist at all. Such a client, and one that reports
@@ -4337,6 +4340,7 @@ export class LSPService {
 										(sentAtMs) =>
 											!wantsResend(entry) &&
 											sentAtMs >= sendDecidedAt &&
+											!entry.client.owesRecheck?.(filePath) &&
 											!this.createdSince(entry.client, sentAtMs),
 									)
 									.then((sent) => sent !== false),

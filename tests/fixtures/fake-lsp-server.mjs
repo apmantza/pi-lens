@@ -924,6 +924,13 @@ let sequenceRefreshed = false;
 // read; `FAKE_LSP_RECOMPILE_NO_WATCHED_CLEAR=1` leaves the notice unanswered;
 // `FAKE_LSP_RECOMPILE_MARK_PUBLISHES=1` follows each publish with a
 // `$/test/publishSent` notification (a `FAKE_LSP_PUBLISH_SEQUENCE` publish too).
+// #6524: `FAKE_LSP_RECOMPILE_SIBLINGS=1` adds what the same server does to the
+// OTHER files. Each compile publishes `[]` for every file that had an error in
+// the last publish and is not the file just sent, whether or not that error is
+// fixed (measured: A broken, then a didOpen or didChange of B, gives `[]` for
+// A; a re-send of A gives the error again). A clean file that had no error
+// gets no publish at all. `Foo` resolves once an open document holds
+// `class Foo`.
 const RECOMPILE_CLEARS_MS = Number(
 	process.env.FAKE_LSP_RECOMPILE_CLEARS_MS ?? "-1",
 );
@@ -932,6 +939,9 @@ const RECOMPILE_NO_WATCHED_CLEAR =
 	process.env.FAKE_LSP_RECOMPILE_NO_WATCHED_CLEAR === "1";
 const RECOMPILE_MARK_PUBLISHES =
 	process.env.FAKE_LSP_RECOMPILE_MARK_PUBLISHES === "1";
+const RECOMPILE_SIBLINGS = process.env.FAKE_LSP_RECOMPILE_SIBLINGS === "1";
+const recompileTexts = new Map();
+const recompileDirty = new Set();
 const recompileVersions = new Map();
 let recompileBusyUntil = 0;
 function recompilePublish(uri, diagnostics, compileMs = 0) {
@@ -959,10 +969,29 @@ function recompilePublish(uri, diagnostics, compileMs = 0) {
 	}, at - Date.now());
 	timer.unref?.();
 }
+function recompileClearDirty(uris, compileMs = 0) {
+	for (const uri of uris)
+		if (recompileDirty.delete(uri)) recompilePublish(uri, [], compileMs);
+}
 function recompileCompile(uri, text, compileMs) {
+	let broken = text.includes("Foo");
+	if (RECOMPILE_SIBLINGS) {
+		recompileTexts.set(uri, text);
+		if ([...recompileTexts.values()].some((t) => t.includes("class Foo")))
+			broken = false;
+		recompileClearDirty(
+			[...recompileDirty].filter((other) => other !== uri),
+			compileMs,
+		);
+		if (!broken) {
+			recompileClearDirty([uri], compileMs);
+			return;
+		}
+		recompileDirty.add(uri);
+	}
 	recompilePublish(
 		uri,
-		text.includes("Foo")
+		broken
 			? [
 					{
 						severity: 1,
@@ -2553,7 +2582,9 @@ function handle(raw) {
 		}
 		if (RECOMPILE_CLEARS_MS >= 0 && !RECOMPILE_NO_WATCHED_CLEAR) {
 			for (const change of data.params?.changes ?? [])
-				if (openDocuments.has(change.uri)) recompilePublish(change.uri, []);
+				if (RECOMPILE_SIBLINGS) recompileClearDirty([change.uri]);
+				else if (openDocuments.has(change.uri))
+					recompilePublish(change.uri, []);
 		}
 		if (process.env.FAKE_LSP_ECHO_WATCHED_FILES) {
 			send({

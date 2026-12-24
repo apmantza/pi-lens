@@ -37,6 +37,7 @@ import {
 } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPServerInfo } from "../../../clients/lsp/server.js";
+import { GroovyServer } from "../../../clients/lsp/servers/jvm.js";
 import { noteWorkspaceFileCreated } from "../../../clients/lsp/workspace-diagnostics-session.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { setupTestEnvironment } from "../test-utils.js";
@@ -49,6 +50,9 @@ const FINDING = {
 	severity: 1 as const,
 	message: "late finding",
 };
+
+/** The production Groovy row's declaration (#6524). */
+const CLEARS_UNSENT = { deviations: GroovyServer.deviations };
 
 let env: ReturnType<typeof setupTestEnvironment>;
 let service: LSPService;
@@ -72,7 +76,9 @@ afterAll(() => {
 	delete process.env.PI_LENS_LSP_TOUCH_DEBOUNCE_MS;
 });
 
-async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
+async function arm(
+	traits: Pick<LSPServerInfo, "resendRecheck" | "deviations"> = {},
+) {
 	const root = env.tmpDir;
 	const server = {
 		id: "stub-6508",
@@ -124,6 +130,7 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 	peers.push(() => peer.dispose());
 	const client = await createLSPClient({
 		serverId: server.id,
+		...(traits.deviations && { deviations: traits.deviations }),
 		root,
 		process: {
 			process: child,
@@ -191,6 +198,12 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 	};
 }
 
+/** Work that ends only with the test. */
+const unfinished = () =>
+	new Promise<never>((resolve) => {
+		peers.push(resolve as () => void);
+	});
+
 /** File work and messages on their way: not a timer. */
 const REAL_WORK = /^(FSReq|CloseReq|Immediate)/;
 /** Move the clock a millisecond whenever no real work is left to do. */
@@ -250,10 +263,10 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		await advance(BUDGET_MS);
 
 		const touch = server.ask();
-		const askedAt = Date.now();
-		await runClock(() => touch.settled);
 		// No timer: a step of the clock is a disk read `runClock` did not see.
-		expect(Date.now() - askedAt).toBeLessThan(10);
+		const soon = Date.now() + 10;
+		await runClock(() => touch.settled || Date.now() >= soon);
+		expect(touch.settled).toBe(true);
 		expect(await touch.result).toMatchObject({
 			confirmation: "confirmed",
 			diags: [],
@@ -497,7 +510,7 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 
 		// Recurrence: a look that hangs must not hold the ask past its budget.
 		it.each([
-			["does not finish", () => new Promise<never>(() => {})],
+			["does not finish", () => unfinished()],
 			["fails", () => Promise.reject(new Error("EMFILE"))],
 		])("ends at the budget when the look %s", async (_name, look) => {
 			const server = await settledWith([]);
@@ -533,7 +546,7 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		const touch = server.ask();
 		await advance(100);
 		vi.spyOn(server.client.connection, "sendNotification").mockReturnValueOnce(
-			new Promise<void>(() => {}),
+			unfinished(),
 		);
 		server.client.notify.watchedFileChange(server.other, 2);
 		server.client.notify.flushWatched?.();
@@ -580,6 +593,19 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		vi.setSystemTime(Date.now() - 60_000);
 
 		await expectSettlesAfter(server.ask(), BUDGET_MS);
+	});
+
+	// Recurrence #6524: a clear for a file nobody sent says nothing about it, so
+	// the clean answer stored before it is unproven too.
+	it("waits in full after a clear that no send explains", async () => {
+		const server = await arm(CLEARS_UNSENT);
+		await server.sync(server.file, CLEAN);
+		await server.publish([]);
+		await advance(1000);
+		const touch = server.ask();
+		await advance(100);
+		await server.publish([]);
+		await expectSettlesAfter(touch, BUDGET_MS - 300);
 	});
 
 	// Recurrence: silence is not an answer (#1493).
@@ -636,8 +662,8 @@ describe("#6508 two writers with the same text send it once", () => {
 		return touch;
 	}
 
-	async function openedClean() {
-		const server = await arm();
+	async function openedClean(traits: Parameters<typeof arm>[0] = {}) {
+		const server = await arm(traits);
 		await server.sync(server.file, CLEAN);
 		await server.publish([], 0);
 		await advance(5000);
@@ -692,10 +718,23 @@ describe("#6508 two writers with the same text send it once", () => {
 		expect(sends(server.received, "didChange")).toHaveLength(2);
 	});
 
+	// Recurrence #6524: groovy clears a file nobody sent; a clear after the
+	// rival's send leaves the file owed a send of its own.
+	it("sends again when an unexplained clear followed the rival's send", async () => {
+		const server = await openedClean(CLEARS_UNSENT);
+		await touchOvertakenBy(server, async () => {
+			await server.sync(server.file, NEXT);
+			await server.publish([FINDING]);
+			await server.publish([]);
+		});
+		expect(sends(server.received, "didChange")).toHaveLength(2);
+	});
+
 	// Recurrence: a touch that did not send these bytes before sends them for an
 	// answer of its own; an older send of theirs brings none.
 	it("sends text another path had opened earlier", async () => {
 		const server = await openedClean();
+		fs.writeFileSync(server.file, NEXT);
 		await service.openFile(server.file, NEXT);
 		await advance(5000);
 		server.received.length = 0;
