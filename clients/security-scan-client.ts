@@ -161,7 +161,10 @@ export abstract class SecurityScanClient<TResult> {
 	 * must not re-mark a probe transient (a second noteUnavailable would
 	 * double-escalate the cooldown).
 	 */
-	protected async probeVersion(versionArgs: string[]): Promise<boolean> {
+	protected async probeVersion(
+		versionArgs: string[],
+		goBinPath?: string,
+	): Promise<boolean> {
 		const sampler = startHostStallSampler();
 		const startedAt = Date.now();
 		let probe: Awaited<ReturnType<typeof probeToolAsync>>;
@@ -170,15 +173,15 @@ export abstract class SecurityScanClient<TResult> {
 		let probeJoined = false;
 		try {
 			const shared = securityProbeFlights.run(
-				`security:${this.toolName}|${versionArgs.join("|")}`,
+				`security:${this.toolName}|${versionArgs.join("|")}|${goBinPath ?? ""}`,
 				async () => {
 					// The verified managed rung the runners' ladder uses: a managed
 					// binary that fails its version check falls through to PATH
 					// instead of shadowing it (#1657, #5410).
-					const managed = await findManagedReleaseBinary(
-						this.toolName,
-						versionArgs,
-					);
+					// A caller that already located a copy (#6533) probes that file.
+					const managed =
+						goBinPath ??
+						(await findManagedReleaseBinary(this.toolName, versionArgs));
 					return {
 						probe: await probeToolAsync(managed ?? this.toolName, versionArgs, {
 							timeout: 5000,
@@ -216,7 +219,7 @@ export abstract class SecurityScanClient<TResult> {
 					...describeProbeEvidence(probe),
 					...(resolvedBinaryPath && {
 						binary: path.basename(resolvedBinaryPath),
-						source: "managed-dir",
+						source: goBinPath ? "go-install" : "managed-dir",
 					}),
 				},
 			});
@@ -250,7 +253,7 @@ export abstract class SecurityScanClient<TResult> {
 				...evidence,
 				...(resolvedBinaryPath && {
 					binary: path.basename(resolvedBinaryPath),
-					source: "managed-dir",
+					source: goBinPath ? "go-install" : "managed-dir",
 				}),
 			},
 		});
