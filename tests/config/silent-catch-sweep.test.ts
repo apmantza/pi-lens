@@ -546,10 +546,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :164, :274, :303, :325, :506
 	"clients/govulncheck-client.ts": {
-		silent: 5,
-		sites: "2e6899d472f2c0e8",
+		silent: 4,
+		sites: "c77d04675e7b8bc9",
 		reason: PRE_RULE,
-	}, // :124, :382, :535, :663, :706
+	}, // :132, :535, :663, :706
 	"clients/grammar-source.ts": {
 		silent: 5,
 		sites: "e0661a6c65e4f11e",

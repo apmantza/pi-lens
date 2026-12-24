@@ -1111,6 +1111,72 @@
 			"title": "SubagentStop hook, end to end (#2486) > still reaps the stopped agent's own tree, and its leftover process, on SubagentStop (#3694 F5)",
 			"lane": "win32",
 			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "toolchain-dir candidates in an adopted root > GOBIN never starts the adopted root's gopls without permission",
+			"lane": "win32",
+			"reason": "POSIX-only: the planted toolchain stand-ins are sh scripts (#6533)"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "toolchain-dir candidates in an adopted root > ~/go/bin link never starts the adopted root's gopls without permission",
+			"lane": "win32",
+			"reason": "POSIX-only: the planted toolchain stand-ins are sh scripts (#6533)"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "toolchain-dir candidates in an adopted root > GOPATH never starts the adopted root's gopls without permission",
+			"lane": "win32",
+			"reason": "POSIX-only: the planted toolchain stand-ins are sh scripts (#6533)"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "toolchain-dir candidates in an adopted root > CARGO_HOME never starts the adopted root's rust-analyzer without permission",
+			"lane": "win32",
+			"reason": "POSIX-only: the planted toolchain stand-ins are sh scripts (#6533)"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "toolchain-dir candidates in an adopted root > a refused toolchain candidate skips the go install that would overwrite it",
+			"lane": "win32",
+			"reason": "POSIX-only: the planted toolchain stand-ins are sh scripts (#6533)"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "toolchain-dir candidates in an adopted root > a command the user configured by path still starts inside the adopted root",
+			"lane": "win32",
+			"reason": "POSIX-only: the planted toolchain stand-ins are sh scripts (#6533)"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "govulncheck copies in a refused folder > under trusted trust never starts a copy that lies in the folder",
+			"lane": "win32",
+			"reason": "POSIX-only: the planted toolchain stand-ins are sh scripts (#6533)"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "govulncheck copies in a refused folder > under untrusted trust never starts a copy that lies in the folder",
+			"lane": "win32",
+			"reason": "POSIX-only: the planted toolchain stand-ins are sh scripts (#6533)"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "govulncheck copies in a refused folder > under trusted trust never starts a copy that links into the folder",
+			"lane": "win32",
+			"reason": "POSIX-only: the planted toolchain stand-ins are sh scripts (#6533)"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "govulncheck copies in a refused folder > an untrusted session still starts the copy in the user's own Go folder",
+			"lane": "win32",
+			"reason": "POSIX-only: the planted toolchain stand-ins are sh scripts (#6533)"
+		},
+		{
+			"file": "tests/clients/session-repository-trust-4530.test.ts",
+			"title": "govulncheck copies in a refused folder > does not take up a refused copy after go install",
+			"lane": "win32",
+			"reason": "POSIX-only: the planted toolchain stand-ins are sh scripts (#6533)"
 		}
 	]
 }

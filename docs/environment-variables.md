@@ -241,7 +241,8 @@ Set to `1` to skip auto-installing managed tools (formatters, linters,
 scanners). Off by default. It stops three things: the managed installer,
 govulncheck's `go install`, and any `npx` package-runner spawn, which runs
 offline (`npm_config_offline=true`): it uses npm's cache or fails, and never
-downloads. A refused govulncheck install records one `install-disabled`
+downloads. A govulncheck already on `PATH`, in `$GOBIN`, `$GOPATH/bin`
+or `~/go/bin` still runs. A refused govulncheck install records one `install-disabled`
 degradation row per session. It does not cover `bunx` (which ignores
 that variable; pi-lens never spawns it) or language-server installs (see
 `PI_LENS_DISABLE_LSP_INSTALL`).

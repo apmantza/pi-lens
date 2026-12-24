@@ -153,7 +153,8 @@ export const RustServer: LSPServerInfo = launchedServer({
 	// cargo/rustup-managed rust-analyzer resolves before paying for a download
 	// even when ~/.cargo/bin isn't on PATH.
 	launch: {
-		candidates: () => cargoBinCandidates("rust-analyzer"),
+		candidates: (_root, refusals) =>
+			cargoBinCandidates("rust-analyzer", refusals),
 		args: [],
 		managedToolId: "rust-analyzer",
 		initialization: () => ({

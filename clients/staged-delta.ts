@@ -64,6 +64,7 @@ export type StagedDeltaDegraded =
 	| "unresolved_command"
 	| "git_failed"
 	| "git_output_cut"
+	| "index_listing_cut"
 	| "file_unreadable"
 	| "filter_not_run"
 	| "lane_incomplete";
@@ -177,7 +178,13 @@ async function filterNotRun(
 					signal,
 				)
 			: files;
-	if (named.status !== 0 || named.cut)
+	// These reads list the whole index, so a smaller commit would not shorten them.
+	if (named.cut)
+		return degraded(
+			"index_listing_cut",
+			"reading which files a git filter applies to",
+		);
+	if (named.status !== 0)
 		return gitFailure(named, "reading which files a git filter applies to");
 	// `<file> NUL filter NUL <name> NUL` for each file.
 	const fields = named.stdout.split("\0");
@@ -780,6 +787,8 @@ const DEGRADED_REMEDY: Readonly<Record<StagedDeltaDegraded, string>> = {
 		"git refused the commit's dry run or a read of the staged files, for the reason above. Fix what it names, then commit again.",
 	git_output_cut:
 		"The staged set is too large for pi-lens to read in one commit. Commit fewer files at once.",
+	index_listing_cut:
+		"The repository has too many files for pi-lens to list which of them a git filter applies to, and committing fewer files does not change that. Run /trust in pi and restart it, then commit again.",
 };
 
 /** The gate's answer to the staged-delta read of one commit command. */
