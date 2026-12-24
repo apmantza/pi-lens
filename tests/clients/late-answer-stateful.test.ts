@@ -271,14 +271,18 @@ function simulatedDriver(profile: Profile) {
 		if (sub === "projectInfo") throw new Error("No Project.");
 		commands += 1;
 		if (commands > 3) await publishInGap();
-		if (reply !== "command") throw new Error("No Project.");
-		if (pushesFirst) await held?.();
-		standing = current;
-		sentTo = openOn;
-		sentThisEdit = true;
-		answered = true;
+		// Once it published its answer, tsserver gives the same one when asked.
+		const published = answered && (reply === "late" || reply === "now");
+		if (reply !== "command" && !published) throw new Error("No Project.");
+		if (!published) {
+			if (pushesFirst) await held?.();
+			standing = current;
+			sentTo = openOn;
+			sentThisEdit = true;
+			answered = true;
+		}
 		if (sub !== "semanticDiagnosticsSync") return [];
-		return current.map((item, line) => ({
+		return standing.map((item, line) => ({
 			message: item.message,
 			category: item.severity,
 			code: codeOf(item),

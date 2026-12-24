@@ -2477,7 +2477,7 @@ export class LSPService {
 				// this read only carries it to the drain.
 				answerRecoveryOwed: backlog?.recoveryOwed === true,
 				unattributed,
-				confirmable,
+				...(confirmable && { confirmable }),
 				aboutHash:
 					backlog?.currentAnswer !== true || confirmable
 						? undefined
@@ -6390,6 +6390,12 @@ export class LSPService {
 					const owed =
 						inline.diags.length === 0 &&
 						(missed || strategy.workDoneProgress === true);
+					const silentClean =
+						owed &&
+						missed &&
+						!diagnosticsUnansweredPrimaryServerIds.includes(serverId);
+					if (silentClean && !supersededServerIds.includes(serverId))
+						entry.client.noteSilenceReadClean?.(filePath);
 					// Only an edit or a one-file query pairs an answer it received: a
 					// sweep would fill the store.
 					if (
@@ -6405,7 +6411,7 @@ export class LSPService {
 					const noAnswerDue =
 						owed &&
 						missed &&
-						(!diagnosticsUnansweredPrimaryServerIds.includes(serverId) ||
+						(silentClean ||
 							(measuredQuietWindowMs(strategy) !== undefined &&
 								entry.client.hasPendingPublication?.(filePath) !== true &&
 								entry.client.hasUnwithdrawnPushFindings?.(filePath) === true));

@@ -797,6 +797,17 @@ export function noteSendsRead(
 	ledgerFor(state, normalizedPath).readThrough = true;
 }
 
+/** #6417: a touch read the server's silence as a clean answer to every send so
+ *  far, so none of them is owed one. */
+export function noteSilenceReadClean(
+	state: LSPClientState,
+	normalizedPath: string,
+): void {
+	const ledger = ledgerFor(state, normalizedPath);
+	const { sent } = publicationCountsForPath(state, normalizedPath);
+	ledger.answered = Math.max(ledger.answered, sent);
+}
+
 /** #6041: the backlog a touch reads. `unattributed` is derived from
  *  {@link readStoredAnswer} (#6230 I3), so it says what every other reader
  *  hears. */

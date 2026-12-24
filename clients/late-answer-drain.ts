@@ -637,7 +637,6 @@ export async function readLateAnswers(args: {
 		const entry = answers.get(pair.serverId);
 		if (
 			entry?.confirmable !== true ||
-			entry.aboutHash !== undefined ||
 			!hasNewerLatePublication(pair, entry.publishedAt) ||
 			!holdsRecordedRow(args.runtime, pair, args.sessionId)
 		)

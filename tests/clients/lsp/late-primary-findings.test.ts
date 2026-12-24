@@ -3210,6 +3210,13 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
 	}, 30_000);
 
+	it("an answer that did not come yet costs no ask", async () => {
+		await errorThenLateAnswer([], true);
+		const ask = vi.spyOn(service, "confirmCachedAnswer");
+		expect(await commitBlocked()).toBe(true);
+		expect(ask).not.toHaveBeenCalled();
+	}, 30_000);
+
 	it("a file with no recorded row costs no ask", async () => {
 		serve([{ when: "= 2", atMs: LATE_MS, messages: [] }], true);
 		await service.getClientForFile(file);
@@ -3265,7 +3272,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "500");
 		await edit("export const a: number = 3;\n");
 		await published();
-		while (await commitBlocked());
+		await expect.poll(commitBlocked, { timeout: 10_000 }).toBe(false);
 		expect(rows()).toEqual([]);
 	}, 40_000);
 

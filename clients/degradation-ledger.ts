@@ -1053,18 +1053,18 @@ export type DegradationKind =
 	 */
 	| "kill-ownership-unverifiable"
 	/**
+	 * `late-answer-unconfirmed`: #6417: tsserver did not confirm a late answer
+	 * (timeout, refusal, or a newer send), so a recorded error stays. Once per
+	 * file per session; subject is `<serverId>:<normalized path>`.
+	 */
+	| "late-answer-unconfirmed"
+	/**
 	 * `late-auxiliary-held-dropped`: #3813: a late auxiliary pair whose findings the turn-end cap cut was past
 	 * its re-arm TTL or ceiling, so it was NOT put back for the next turn (a pair
 	 * within its bound is re-armed and counted under `turn-end-sections-held`).
 	 * Counted; subject is `late-auxiliary:<serverId>`, a small fixed set.
 	 */
 	| "late-auxiliary-held-dropped"
-	/**
-	 * `late-answer-unconfirmed`: #6417: tsserver did not confirm a late answer
-	 * (timeout, refusal, or a newer send), so a recorded error stays. Once per
-	 * file per session; subject is `<serverId>:<normalized path>`.
-	 */
-	| "late-answer-unconfirmed"
 	/**
 	 * `late-auxiliary-recovery-failed`: #6230: the recovery notify send for an
 	 * ambiguous version-less burst rejected. The pair is settled on its re-arm
