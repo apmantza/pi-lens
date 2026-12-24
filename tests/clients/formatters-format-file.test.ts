@@ -674,3 +674,57 @@ describe("formatFile honors SKIP_FORMATTING (#1144)", () => {
 		}
 	});
 });
+
+// Recurrence: project-derived paths were written into the PowerShell program
+// text of psscriptanalyzer-format (both the resolver and the static command).
+describe("psscriptanalyzer-format hands paths to PowerShell as data", () => {
+	const NAME = "it\u2019s a $b `c [d] 'e';f.ps1";
+	afterEach(async () => {
+		(await import("../../clients/project-trust.js")).resetProjectTrust();
+	});
+
+	it.each([
+		["the resolver", "/usr/bin/pwsh"],
+		["the static command", null],
+	])("keeps both paths out of the program from %s", async (_label, found) => {
+		vi.resetModules();
+		(await import("../../clients/project-trust.js")).setProjectTrustState(
+			"trusted",
+		);
+		safeSpawnAsync.mockReset();
+		// The PATH lookup goes through the same spawn: `null` makes it fail, so
+		// the static command is the one that runs.
+		safeSpawnAsync.mockImplementation(async (_command, args: string[]) =>
+			args.includes("-Command")
+				? { stdout: "", stderr: "", status: 0 }
+				: { stdout: found ?? "", stderr: "", status: found ? 0 : 1 },
+		);
+		const env = setupTestEnvironment("pi-lens-psa-\u2019-");
+		try {
+			const settings = path.join(env.tmpDir, "PSScriptAnalyzerSettings.psd1");
+			fs.writeFileSync(settings, "@{}\n");
+			const file = path.join(env.tmpDir, NAME);
+			fs.writeFileSync(file, "$a=1\n");
+			const { formatFile } = await loadFormatFile();
+			const { psscriptanalyzerFormatFormatter } =
+				await import("../../clients/formatters.js");
+			await formatFile(file, psscriptanalyzerFormatFormatter);
+
+			const call = safeSpawnAsync.mock.calls.find((c) =>
+				(c[1] as string[]).includes("-Command"),
+			);
+			const [command, args, options] = call ?? [];
+			expect(command).toBe(found ?? "pwsh");
+			const program = args.at(-1) as string;
+			expect(program).not.toContain("pi-lens-psa-");
+			expect(program).not.toContain("a $b");
+			expect(program).toBe(psscriptanalyzerFormatFormatter.command.at(-1));
+			expect(options.env).toMatchObject({
+				PI_LENS_FORMAT_PATH: file,
+				PI_LENS_FORMAT_SETTINGS: settings,
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+});
