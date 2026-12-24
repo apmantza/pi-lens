@@ -18,7 +18,6 @@ import type { LSPClientState, LSPDiagnostic } from "./client.js";
 import type { StoredDiagnosticBinding } from "./diagnostic-binding.js";
 import { readLateAuxRearmTtlMs } from "./pending-aux-coverage.js";
 import type { RuleId } from "./spec-contract.js";
-import { TSSERVER_REQUEST_COMMAND } from "./tsserver-sync.js";
 
 /**
  * #6234 (scope update): one client's diagnostic evidence, exposed at
@@ -868,6 +867,7 @@ function owedSendsForPath(
 export function noteAnswerableSend(
 	state: LSPClientState,
 	normalizedPath: string,
+	answersOnRequest: boolean,
 ): void {
 	const ledger = ledgerFor(state, normalizedPath);
 	const now = Date.now();
@@ -879,7 +879,11 @@ export function noteAnswerableSend(
 		: undefined;
 	const notComing =
 		now - (quietSince ?? ledger.lastSentAt) >=
-		owedAnswerQuietMs(state, ledger, quietSince);
+		owedAnswerQuietMs(
+			ledger,
+			quietSince,
+			answersOnRequest ? readLateAuxRearmTtlMs() : OWED_ANSWER_QUIET_MS,
+		);
 	ledger.readThrough = false;
 	ledger.publishedSinceSend = false;
 	ledger.recheckOwed = false;
@@ -925,16 +929,13 @@ const OWED_ANSWER_QUIET_MS = 10_000;
  *  are taken as not coming. Answers come in the order of the sends, so once one
  *  arrived (`publishedAt`), the next follows after about one more check: no
  *  longer than the oldest owed answer took, and twice that leaves room. With no
- *  answer since the latest send, the limit. tsserver can be asked for its
- *  verdict, so its answers are owed for longer. */
+ *  answer since the latest send, the limit. A server that also gives its
+ *  verdict on request (tsserver) loses nothing by a longer limit. */
 function owedAnswerQuietMs(
-	state: LSPClientState,
 	ledger: PathSendLedger,
 	publishedAt: number | undefined,
+	limitMs: number = OWED_ANSWER_QUIET_MS,
 ): number {
-	const limitMs = state.advertisedCommands?.has(TSSERVER_REQUEST_COMMAND)
-		? readLateAuxRearmTtlMs()
-		: OWED_ANSWER_QUIET_MS;
 	return publishedAt === undefined
 		? limitMs
 		: Math.min(2 * (publishedAt - (ledger.owedSince ?? 0)), limitMs);
@@ -1551,7 +1552,7 @@ export function storePushAnswer(
 					repeats && {
 						countsFrom:
 							(ledger.lastPublishedAt ?? 0) +
-							owedAnswerQuietMs(state, ledger, ledger.lastPublishedAt),
+							owedAnswerQuietMs(ledger, ledger.lastPublishedAt),
 					}),
 			};
 		} else {

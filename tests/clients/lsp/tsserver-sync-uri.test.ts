@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { HELD_SEND } from "../../support/lsp-service-double.js";
 import { describe, expect, it, vi } from "vitest";
 import {
 	attemptTsserverSyncDiagnostics,
@@ -30,7 +31,7 @@ describe("tsserver-sync file URI encoding (#5943)", () => {
 		}> = [];
 		const svc = {
 			getAdvertisedCommands: vi.fn(async () => [TSSERVER_REQUEST_COMMAND]),
-			getHeldSend: () => ({ hash: "held", ordinal: 1 }),
+			...HELD_SEND,
 			executeCommand: vi.fn(async (file, cmd, args) => {
 				calls.push({ file, cmd, args });
 				return { executed: true, result: { success: true, body: [] } };
@@ -150,7 +151,7 @@ describe("tsserverRequest file arguments for every Windows path shape (#5970)", 
 			};
 			await attemptTsserverSyncDiagnostics(file, {
 				getAdvertisedCommands: async () => [TSSERVER_REQUEST_COMMAND],
-				getHeldSend: () => ({ hash: "held", ordinal: 1 }),
+				...HELD_SEND,
 				executeCommand: answer,
 			});
 			await fetchTsserverProjectIdentity(

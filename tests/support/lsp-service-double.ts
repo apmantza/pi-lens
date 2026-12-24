@@ -22,6 +22,12 @@ import type { LSPService } from "../../clients/lsp/capabilities.js";
  */
 export type LspServiceOverrides = Partial<Record<keyof LSPService, unknown>>;
 
+/** #6549: a server that holds one send throughout, for a sync ask whose test is
+ *  not about sends. */
+export const HELD_SEND = {
+	getHeldSend: async () => ({ hash: "held", ordinal: 1 }),
+};
+
 export interface LspServiceDoubleOptions {
 	/**
 	 * Methods to leave ABSENT on the double. A test that exercises production's
@@ -56,7 +62,7 @@ export function makeLspServiceDouble(
 		getAliveServerIds: vi.fn(() => []),
 		getStatus: vi.fn(() => []),
 		getAdvertisedCommands: vi.fn(async () => []),
-		getHeldSend: vi.fn(async () => ({ hash: "held", ordinal: 1 })),
+		getHeldSend: vi.fn(HELD_SEND.getHeldSend),
 		getCapabilitySnapshots: vi.fn(async () => []),
 		getClientForFile: vi.fn(async () => undefined),
 		references: vi.fn(async () => []),
