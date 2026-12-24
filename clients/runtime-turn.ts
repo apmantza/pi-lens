@@ -4964,6 +4964,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		let foreignDeferred = 0;
 		let redispatchedDeferred = 0;
 		let retiredThisTurn = 0;
+		// A test run is project code. A target in a refused root is left out before
+		// the cap, so it takes no place from one that may run.
+		let untrustedTargets = 0;
 		for (const carried of carriedDeferred) {
 			const testFile = path.resolve(cwd, carried.testFile);
 			const carriedKey = normalizeMapKey(testFile);
@@ -5015,6 +5018,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			) {
 				resolvedDeferralKeys.add(carriedKey);
 				deadDeferred++;
+				continue;
+			}
+			if (await admission.refusal("tests", carriedRoot)) {
+				resolvedDeferralKeys.add(carriedKey);
+				seen.add(carriedKey);
+				untrustedTargets++;
 				continue;
 			}
 			if (targets.length >= TEST_RUNNER_MAX_TARGETS) {
@@ -5144,6 +5153,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					);
 					continue;
 				}
+				if (await admission.refusal("tests", testRoot)) {
+					untrustedTargets++;
+					continue;
+				}
 				if (targets.length >= TEST_RUNNER_MAX_TARGETS) {
 					overCapTargets++;
 					continue;
@@ -5186,13 +5199,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			dbg(
 				`turn_end: test target count capped at ${TEST_RUNNER_MAX_TARGETS}, ${overCapTargets} skipped`,
 			);
-		}
-		// A test run is project code, so a target in a refused root is taken out
-		// before anything counts it as selected.
-		let untrustedTargets = 0;
-		for (const target of targets.splice(0)) {
-			if (await admission.refusal("tests", target.testRoot)) untrustedTargets++;
-			else targets.push(target);
 		}
 		if (candidates.length > 0) {
 			// #3871: ONE record per turn, pushed (the MCP / Stop-hook route's dbg

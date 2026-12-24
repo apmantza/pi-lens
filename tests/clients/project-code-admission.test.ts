@@ -22,7 +22,10 @@ import {
 } from "../../clients/project-trust.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
-import { handleTurnEnd } from "../../clients/runtime-turn.js";
+import {
+	handleTurnEnd,
+	TEST_RUNNER_MAX_TARGETS,
+} from "../../clients/runtime-turn.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 let env: ReturnType<typeof setupTestEnvironment>;
@@ -40,6 +43,23 @@ const withPiResources = (...parts: string[]): string => {
 	fs.mkdirSync(path.join(root, ".pi"), { recursive: true });
 	fs.writeFileSync(path.join(root, ".pi", "settings.json"), "{}\n");
 	return root;
+};
+
+/** The files `git worktree add` leaves; the repository rule reads them. */
+const linkedWorktree = (...parts: string[]): string => {
+	const record = dir("around", "session", ".git", "worktrees", "linked");
+	const linked = dir(...parts);
+	fs.writeFileSync(
+		path.join(session, ".git", "HEAD"),
+		"ref: refs/heads/main\n",
+	);
+	fs.writeFileSync(path.join(linked, ".git"), "gitdir: " + record + "\n");
+	fs.writeFileSync(path.join(record, "commondir"), "../..\n");
+	fs.writeFileSync(
+		path.join(record, "gitdir"),
+		path.join(linked, ".git") + "\n",
+	);
+	return linked;
 };
 
 const save = (answers: Record<string, boolean>): void =>
@@ -115,19 +135,7 @@ describe("a root that is asked about", () => {
 	});
 
 	it("refuses a linked worktree of a refused project", async () => {
-		// The files `git worktree add` leaves; the repository rule reads them.
-		const record = dir("around", "session", ".git", "worktrees", "linked");
-		const linked = dir("linked");
-		fs.writeFileSync(
-			path.join(session, ".git", "HEAD"),
-			"ref: refs/heads/main\n",
-		);
-		fs.writeFileSync(path.join(linked, ".git"), "gitdir: " + record + "\n");
-		fs.writeFileSync(path.join(record, "commondir"), "../..\n");
-		fs.writeFileSync(
-			path.join(record, "gitdir"),
-			path.join(linked, ".git") + "\n",
-		);
+		const linked = linkedWorktree("linked");
 		expect(await ask("untrusted", linked)).toBe(false);
 	});
 
@@ -183,6 +191,94 @@ describe("refusal", () => {
 		save({ [parent]: true });
 		expect(await ask()).toBeUndefined();
 	});
+});
+
+describe("turn end leaves out the tests of a refused checkout", () => {
+	// Recurrence: refused targets were removed after the cap, so they took the
+	// places of the trusted project's tests, and none ran.
+	it.each(["edited", "carried from the last turn"])(
+		"before the target cap: %s",
+		async (source) => {
+			const refused = linkedWorktree("around", "session", "linked");
+			save({ [refused]: false });
+			setProjectTrustState("trusted");
+			const cacheManager = new CacheManager(false);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = session;
+			const withTest = (root: string, name: string) => {
+				const file = path.join(root, name + ".ts");
+				fs.writeFileSync(file, "export {};\n");
+				fs.writeFileSync(path.join(root, name + ".test.ts"), "export {};\n");
+				return file;
+			};
+			const refusedFiles = Array.from(
+				{ length: TEST_RUNNER_MAX_TARGETS },
+				(_, i) => withTest(refused, "a" + i),
+			);
+			const own = withTest(session, "own");
+			const testOf = (file: string) => file.replace(/\.ts$/, ".test.ts");
+			const edited = source === "edited" ? [...refusedFiles, own] : [own];
+			for (const file of edited)
+				cacheManager.addModifiedRange(
+					file,
+					{ start: 1, end: 1 },
+					false,
+					session,
+				);
+			if (source !== "edited")
+				cacheManager.writeCache(
+					"test-runner-findings",
+					{
+						content: "",
+						deferredTargets: refusedFiles.map((file) => ({
+							testFile: testOf(file),
+							runner: "vitest",
+							attempts: 1,
+							sessionId: runtime.telemetrySessionId,
+						})),
+					},
+					session,
+				);
+			const ran: string[] = [];
+			await handleTurnEnd({
+				ctxCwd: session,
+				getFlag: () => false,
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				knipClient: {
+					ensureAvailable: async () => false,
+					analyze: async () => ({ success: true, issues: [] }),
+				},
+				deadCodeClients: [],
+				depChecker: { ensureAvailable: async () => false },
+				testRunnerClient: {
+					getTestRunTarget: (file: string) => ({
+						testFile: testOf(file),
+						runner: "vitest",
+						config: undefined,
+						strategy: "self",
+					}),
+					runTestFileAsync: async (file: string) => {
+						ran.push(file);
+						return {
+							file,
+							runner: "vitest",
+							passed: 1,
+							failed: 0,
+							duration: 1,
+						};
+					},
+					formatResult: () => "",
+				},
+				resetLSPService: () => {},
+				resetFormatService: () => {},
+			} as unknown as Parameters<typeof handleTurnEnd>[0]);
+			expect(ran).toEqual([testOf(own)]);
+			const records = JSON.stringify(getDegradationSummary());
+			expect(records.split(JSON.stringify("tests:" + refused))).toHaveLength(2);
+		},
+	);
 });
 
 describe("turn end asks before the import-cycle check", () => {
