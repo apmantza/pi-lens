@@ -176,6 +176,8 @@ describe("escapeRegExp single-source-of-truth (#2558)", () => {
 				if (rel === CANONICAL_FILE) continue;
 				const raw = readWalkedFile(file);
 				if (raw === undefined) continue;
+				// Both shapes end in this replacement; skip the strip without it.
+				if (!raw.includes("$&")) continue;
 				const stripped = stripSource(raw, { strings: "keep" });
 				if (FUNCTION_SHAPE.test(stripped) || ARROW_SHAPE.test(stripped)) {
 					offenders.push(rel);

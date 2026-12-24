@@ -21,6 +21,7 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
 import { withEnv } from "../support/with-env.js";
 import {
 	cleanupTestEnvironmentsDrained,
@@ -296,9 +297,12 @@ describe("a dependency changes under an open dependent (#4535)", () => {
 		for (const filler of fillers)
 			fs.writeFileSync(filler, "export const A = 1;\n");
 		const { user, dep } = pair("swept");
-		expect(await diagnose({ paths: [...fillers, dep, user] })).not.toContain(
-			MISSING,
+		// Only the 66 opens run fast; the push under test keeps the real clock.
+		const stopFastClock = startFastClock(REAL_CHILD_SPEED);
+		const opened = await diagnose({ paths: [...fillers, dep, user] }).finally(
+			stopFastClock,
 		);
+		expect(opened).not.toContain(MISSING);
 
 		for (const filler of fillers)
 			fs.writeFileSync(filler, "export const B = 1;\n");
