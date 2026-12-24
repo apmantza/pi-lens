@@ -46,6 +46,13 @@
 			"durationMs": 3551
 		},
 		{
+			"file": "tests/config/env-path-key-composition-sweep.test.ts",
+			"test": "#4590 env PATH composition > keeps the seeded baseline exact in both directions",
+			"capStatus": "resolved",
+			"capMs": 30000,
+			"durationMs": 21026.226131
+		},
+		{
 			"file": "tests/scripts/bot-refresh-pr-body-lint.test.ts",
 			"test": "the idle-eviction promotion PR body passes the body lint (#5062) > many servers, a skipped list and a run link",
 			"capStatus": "resolved",

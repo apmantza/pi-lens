@@ -1277,6 +1277,8 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/clients/availability-classifiedby-ok-sweep.test.ts",
 			"tests/clients/availability-policy-coverage.test.ts",
 			"tests/clients/bounded-telemetry-sweep.test.ts",
+			// Shape 4: walks the production trees for abort listeners.
+			"tests/clients/abort-listener-release-sweep.test.ts",
 			"tests/clients/single-flight-ratchet.test.ts",
 			"tests/config/bounded-container-guard.test.ts",
 			"tests/scripts/dist-freshness.test.ts",
@@ -1299,6 +1301,8 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			// #2556: walks the production trees and tests/support, so both change kinds
 			// arm it.
 			"tests/config/path-containment-sweep.test.ts",
+			// #4590: walks both trees, so both change kinds must arm it.
+			"tests/config/env-path-key-composition-sweep.test.ts",
 			"tests/config/git-fixture-governance.test.ts",
 			// #5072: takes every tracked path for baseline ledgers and their cells.
 			"tests/config/baseline-owner-governance.test.ts",
@@ -1306,6 +1310,7 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			// #5753: takes every tracked path to validate each catalog trigger glob,
 			// so both change kinds arm it.
 			"tests/config/agents-governance.test.ts",
+			"tests/config/flag-read-registry-sweep.test.ts",
 			// #5273 r1 F1: walks clients/, tools/ and mcp/ for `includeNamedFiles` callers.
 			"tests/clients/source-filter-named-files.test.ts",
 			// #5308: walks scripts/ and clients/lsp/ for child-process spawn sites.
@@ -1364,6 +1369,7 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/config/pi-mock-importer-sweep.test.ts",
 			"tests/config/sink-read-drain-sweep.test.ts",
 			"tests/config/path-containment-sweep.test.ts",
+			"tests/config/env-path-key-composition-sweep.test.ts",
 			"tests/config/git-fixture-governance.test.ts",
 			"tests/config/baseline-owner-governance.test.ts",
 			"tests/config/agents-governance.test.ts",

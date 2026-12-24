@@ -582,6 +582,7 @@ describe("targeted advisory workflow contract (#3215)", () => {
 				"tests/clients/socket-error-listener-sweep.test.ts",
 				"tests/config/agents-governance.test.ts",
 				"tests/config/baseline-owner-governance.test.ts",
+				"tests/config/env-path-key-composition-sweep.test.ts",
 				"tests/config/git-fixture-governance.test.ts",
 				"tests/config/gitignore-tracked-shadow.test.ts",
 				"tests/config/path-containment-sweep.test.ts",
