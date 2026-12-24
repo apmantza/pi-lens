@@ -113,6 +113,7 @@ import {
 import type { CacheManager } from "../clients/cache-manager.js";
 import {
 	loadProjectDiagnosticsDeltaReport,
+	hasOutdatedProjectDiagnosticsSnapshot,
 	loadProjectDiagnosticsSnapshot,
 	PROJECT_DIAGNOSTICS_CACHE_VERSION,
 	reconcileProjectDiagnosticsSnapshot,
@@ -2665,7 +2666,16 @@ async function getProjectDiagnosticsSnapshotForFullMode(
 	},
 ): Promise<ProjectDiagnosticsSnapshot | undefined> {
 	let loaded: ProjectDiagnosticsSnapshot | undefined;
-	if (shouldRefreshProjectDiagnostics(options.refreshRunners)) {
+	let rescan = shouldRefreshProjectDiagnostics(options.refreshRunners);
+	if (!rescan && shouldUseCachedProjectDiagnostics(options.refreshRunners)) {
+		// The cached snapshot is a cross-session cache; drop diagnostics for files
+		// edited/deleted since the scan so a stale entry isn't replayed (#298).
+		loaded = loadProjectDiagnosticsSnapshot(cwd);
+		// #5258: a scan stored by an older version is scanned again, once: the
+		// new scan is saved in the current version.
+		rescan = !loaded && hasOutdatedProjectDiagnosticsSnapshot(cwd);
+	}
+	if (rescan) {
 		loaded = await scanProjectDiagnostics({
 			cwd,
 			tier: "cheap",
@@ -2674,10 +2684,6 @@ async function getProjectDiagnosticsSnapshotForFullMode(
 			files: options.files,
 			includeGenerated: options.includeGenerated,
 		});
-	} else if (shouldUseCachedProjectDiagnostics(options.refreshRunners)) {
-		// The cached snapshot is a cross-session cache; drop diagnostics for files
-		// edited/deleted since the scan so a stale entry isn't replayed (#298).
-		loaded = loadProjectDiagnosticsSnapshot(cwd);
 	}
 	if (!loaded) return undefined;
 	// #3573: a fresh scan is reconciled too. Its `scannedAt` is taken after the

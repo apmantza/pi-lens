@@ -159,9 +159,10 @@ async function scanFileMajorRules(
 		!!client && client.isAvailable() && (await client.init());
 	// Same singleton the dispatch runner uses (tree-sitter.ts:444) — memoized
 	// per root, so repeated scans stop re-reading the ~180 query YAMLs.
-	const queryMap = treeSitterReady
-		? await queryLoader.loadQueries(cwd)
-		: undefined;
+	// Read whether or not the parser loaded: the rules decide which files are
+	// eligible, so a missing parser marks them partial instead of dropping them
+	// (#5258).
+	const queryMap = await queryLoader.loadQueries(cwd);
 
 	// Subject labels this store's capacity-eviction telemetry distinctly from
 	// the other five production FactStore instances (#2243 review round 3, F1).
@@ -194,7 +195,6 @@ async function scanFileMajorRules(
 	 */
 	const ruleCoverage = new Map<string, boolean>();
 	const hasTreeSitterRules = (langId: string): boolean => {
-		if (!queryMap || !client) return false;
 		const memo = ruleCoverage.get(langId);
 		if (memo !== undefined) return memo;
 		const covered = queriesForLanguage(queryMap, langId).length > 0;
@@ -214,8 +214,10 @@ async function scanFileMajorRules(
 		langId: string | undefined,
 		content: string | null,
 	): Promise<void> => {
-		if (!queryMap || !langId || !client) return;
-		if (content === null) return markPartial("tree-sitter");
+		if (!langId) return;
+		if (!client || !treeSitterReady || content === null) {
+			return markPartial("tree-sitter");
+		}
 		const queries = queriesForLanguage(queryMap, langId);
 		try {
 			const run = await client.runQueriesChecked(
@@ -259,6 +261,7 @@ async function scanFileMajorRules(
 		// provider is skipped by runProviders.
 		facts.setFileFact(filePath, "file.content", content);
 		const ctx = createDispatchContext(filePath, cwd, pi, facts, false);
+		if (content === null) return markPartial("fact-rules");
 		try {
 			await runProviders(ctx);
 			const run = runRules(ctx);
@@ -323,17 +326,22 @@ async function scanFileMajorRules(
 			const langId =
 				grammarId && hasTreeSitterRules(grammarId) ? grammarId : undefined;
 			const factEligible = isJstsFactFile(filePath);
-			let astGrepLang: ReturnType<typeof astGrepGetLang> | undefined;
-			if (sgModule && astGrepCanHandle(filePath)) {
+			// Eligibility is the file's own (extension and size), never the
+			// parser's: an eligible file the parser cannot check is partial.
+			let astGrepEligible = astGrepCanHandle(filePath);
+			if (astGrepEligible) {
 				try {
-					if (fs.statSync(filePath).size <= AST_GREP_MAX_FILE_BYTES) {
-						astGrepLang = astGrepGetLang(filePath, sgModule);
-					}
+					astGrepEligible =
+						fs.statSync(filePath).size <= AST_GREP_MAX_FILE_BYTES;
 				} catch {
-					// A missing file is ineligible for every content consumer below.
+					// Unreadable stays eligible, so it is marked below.
 				}
 			}
-			if (!langId && !factEligible && !astGrepLang) continue;
+			const astGrepLang =
+				astGrepEligible && sgModule
+					? astGrepGetLang(filePath, sgModule)
+					: undefined;
+			if (!langId && !factEligible && !astGrepEligible) continue;
 			if (langId || factEligible) phaseOneFilesScanned++;
 
 			// #2154 (#3060 round 2 F1): read the BYTES once, then decode. The
@@ -408,8 +416,10 @@ async function scanFileMajorRules(
 					astGrep.length = 0;
 					break;
 				}
-				if (astGrepLang && content !== null) {
-					scanAstGrepFile(filePath, content, astGrepLang);
+				if (astGrepEligible) {
+					if (astGrepLang && content !== null) {
+						scanAstGrepFile(filePath, content, astGrepLang);
+					} else markPartial("ast-grep-napi");
 				}
 				if (signal?.aborted) break;
 				if (content !== null && graphIr?.complete && graphIr.structural) {

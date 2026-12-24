@@ -19,7 +19,9 @@ import type {
 // same clean break `WORKSPACE_DIAGNOSTICS_CACHE_VERSION` v3 (#2776) made.
 // v2: cheap-tier scan now also runs ast-grep-napi (#308); invalidate older
 // snapshots so a pre-ast-grep cache isn't served as complete via refreshRunners=cached.
-export const PROJECT_DIAGNOSTICS_CACHE_VERSION = 3;
+// v4 (#5258): a v3 snapshot cannot say which files its runners did not fully
+// check, so it is scanned again rather than read as complete.
+export const PROJECT_DIAGNOSTICS_CACHE_VERSION = 4;
 const SNAPSHOT_CACHE_FILE = "project-diagnostics.json";
 const DELTA_CACHE_FILE = "project-diagnostics-delta.json";
 
@@ -41,6 +43,17 @@ export function loadProjectDiagnosticsSnapshot(
 			return snapshot;
 		},
 	);
+}
+
+/** A stored scan from another snapshot version, which the loader refuses. */
+export function hasOutdatedProjectDiagnosticsSnapshot(cwd: string): boolean {
+	const outdated = readJsonCache<boolean>(
+		cachePath(cwd, SNAPSHOT_CACHE_FILE),
+		(parsed) =>
+			(parsed as ProjectDiagnosticsSnapshot | null)?.version !==
+			PROJECT_DIAGNOSTICS_CACHE_VERSION,
+	);
+	return outdated === true;
 }
 
 export function saveProjectDiagnosticsSnapshot(

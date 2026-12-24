@@ -621,7 +621,9 @@ export async function fetchFreshProjectDiagnostics(
 				cacheManager.writeCache("madge", result, analysisRoot, {
 					scanDurationMs: Date.now() - startMs,
 				});
-			} else markCold("madge", "madge did not analyse this root");
+			} else if (!result.notApplicable) {
+				markCold("madge", "madge did not analyse this root");
+			}
 			record(
 				"madge",
 				circularDepsToProjectDiagnostics(analysisRoot, result.circular ?? []),
@@ -890,7 +892,9 @@ export async function fetchFreshProjectDiagnostics(
 							scanDurationMs: Date.now() - startMs,
 						});
 					} else {
-						markPartial(
+						// A successful run that analysed nothing is a skip (tool not
+						// installed), reported as any other absent tool is.
+						markCold(
 							"dead-code",
 							result.summary || "dead-code did not analyse this root",
 						);

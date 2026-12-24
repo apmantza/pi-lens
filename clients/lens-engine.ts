@@ -182,16 +182,19 @@ export function scanTruncationNotice(
 			? `⚠ Partial check: ${partial.join(", ")} not fully checked; absence of findings is NOT a clean verdict.`
 			: undefined;
 	if (!snapshot.scanTruncated) return partialLine;
+	const also = partialLine ? `\n${partialLine}` : "";
 	if (snapshot.treeSitterStatus === "wasm_aborted_restart_required") {
 		return (
 			`⚠ Scan stopped after ${snapshot.filesScanned} complete file(s): the ` +
 			"tree-sitter WASM runtime aborted. Results are partial and were not cached; " +
-			"restart the pi-lens extension/MCP server to restore structural analysis."
+			"restart the pi-lens extension/MCP server to restore structural analysis." +
+			also
 		);
 	}
 	return (
 		`⚠ Scan truncated at ${snapshot.filesScanned} file(s) — results are partial; ` +
-		"raise maxProjectFiles in .pi-lens.json to scan fully."
+		"raise maxProjectFiles in .pi-lens.json to scan fully." +
+		also
 	);
 }
 

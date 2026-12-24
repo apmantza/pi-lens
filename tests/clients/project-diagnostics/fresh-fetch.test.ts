@@ -509,7 +509,25 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		},
 	);
 
-	it("dead-code that did not analyse the root is partial, not clean", async () => {
+	// Recurrence: #6530 F2, madge on a project it does not read was named as
+	// a run that did not analyse.
+	it("madge that does not apply to the project says nothing", async () => {
+		const { clients, cacheManager } = arrangeHeavyweightLane("madge");
+		const bag: unknown = clients;
+		const fn = (
+			bag as { depChecker: { scanProject: ReturnType<typeof vi.fn> } }
+		).depChecker.scanProject;
+		fn.mockResolvedValue({ circular: [], count: 0, notApplicable: true });
+		const result = await fetchFreshProjectDiagnostics(
+			cacheManager as never,
+			tmp,
+			clients,
+		);
+		expect(result.cold).not.toContain("madge");
+		expect(result.partial).not.toContain("madge");
+	});
+
+	it("dead-code with its tool not installed is cold, never partial", async () => {
 		const { clients, cacheManager } = arrangeHeavyweightLane("dead-code");
 		const bag: unknown = clients;
 		const [client] = (bag as { deadCodeClients: { analyze: unknown }[] })
@@ -528,7 +546,8 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			tmp,
 			clients,
 		);
-		expect(result.partial).toContain("dead-code");
+		expect(result.cold).toContain("dead-code");
+		expect(result.partial).not.toContain("dead-code");
 	});
 
 	// #3600 F2/F3: one parametrised test over all nine heavyweight lanes. Date

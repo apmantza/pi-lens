@@ -97,6 +97,8 @@ async function dispatchLane(
 		/** Fact values overwritten after the providers ran. */
 		spoil?: Record<string, unknown>;
 		vanish?: "before-providers" | "before-dispatch";
+		/** A blocking pass over these edited lines only. */
+		editedLines?: { start: number; end: number };
 	} = {},
 ): Promise<Cell> {
 	const filePath = path.join(env.tmpDir, file);
@@ -110,8 +112,8 @@ async function dispatchLane(
 		// The ast-grep server is retired, so napi is the only ast-grep surface.
 		{ getFlag: (flag) => (flag === "no-ast-grep" ? true : undefined) },
 		new FactStore(),
-		false,
-		undefined,
+		options.editedLines !== undefined,
+		options.editedLines ? [options.editedLines] : undefined,
 		env.tmpDir,
 	);
 	if (options.vanish === "before-providers") fs.rmSync(filePath);
@@ -535,6 +537,23 @@ describe("ast-grep-napi lane", () => {
 		);
 		expect(cell.outcome?.inconclusive).toBe(true);
 		expect(cell.noVerdict).toBe(true);
+	});
+
+	// Recurrence: #6530 C1, the unchecked result dropped the blocker the edit
+	// gate withheld, so a recorded blocker read as no longer observed.
+	it("error: an unchecked run still carries the blocker outside the edit", async () => {
+		projectRule("probe-bad", "no_such_kind");
+		projectRule("probe-good", "debugger_statement");
+		const cell = await dispatchLane(
+			"ast-grep-napi",
+			"a.ts",
+			`const a = 1;\n\n\n\n${DEBUGGER_TS}`,
+			{ editedLines: { start: 1, end: 1 } },
+		);
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.outOfEditScope?.map((d) => d.rule)).toContain(
+			"probe-good",
+		);
 	});
 
 	// Recurrence: a duplicated rule id ends the pass early, so later rules

@@ -38,6 +38,7 @@ const projectDiagnosticsMocks = vi.hoisted(() => ({
 	scanProjectDiagnostics: vi.fn(),
 	loadProjectDiagnosticsSnapshot: vi.fn(),
 	loadProjectDiagnosticsDeltaReport: vi.fn(),
+	hasOutdatedProjectDiagnosticsSnapshot: vi.fn(),
 }));
 
 // #585: mode=full now fetches the heavyweight analyzers (knip/jscpd/madge/
@@ -95,6 +96,8 @@ vi.mock(
 			projectDiagnosticsMocks.loadProjectDiagnosticsSnapshot,
 		loadProjectDiagnosticsDeltaReport:
 			projectDiagnosticsMocks.loadProjectDiagnosticsDeltaReport,
+		hasOutdatedProjectDiagnosticsSnapshot:
+			projectDiagnosticsMocks.hasOutdatedProjectDiagnosticsSnapshot,
 		// Identity passthrough — these tests exercise ignore-filtering, not on-disk
 		// staleness (covered in project-diagnostics.test.ts).
 		reconcileProjectDiagnosticsSnapshot: (
@@ -156,6 +159,7 @@ beforeEach(() => {
 	projectDiagnosticsMocks.scanProjectDiagnostics.mockReset();
 	projectDiagnosticsMocks.loadProjectDiagnosticsSnapshot.mockReset();
 	projectDiagnosticsMocks.loadProjectDiagnosticsDeltaReport.mockReset();
+	projectDiagnosticsMocks.hasOutdatedProjectDiagnosticsSnapshot.mockReset();
 	freshFetchMocks.fetchFreshProjectDiagnostics.mockReset();
 	freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 		diagnostics: [],
@@ -3463,6 +3467,32 @@ describe("lens_diagnostics mode=full", () => {
 			clean: false,
 			partialRunners: ["tree-sitter"],
 		});
+	});
+
+	// #5258: a scan stored before snapshots said what was partial read as
+	// complete under refreshRunners=cached.
+	it("refreshRunners=cached scans again when the stored scan is outdated", async () => {
+		projectDiagnosticsMocks.hasOutdatedProjectDiagnosticsSnapshot.mockReturnValue(
+			true,
+		);
+		projectDiagnosticsMocks.scanProjectDiagnostics.mockResolvedValue({
+			version: 1,
+			cwd: "/proj",
+			tier: "cheap",
+			scannedAt: new Date().toISOString(),
+			diagnostics: [],
+			filesScanned: 1,
+			runners: ["tree-sitter"],
+			partialRunners: { "tree-sitter": 1 },
+		});
+		const result = await run(
+			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
+			{ mode: "full", refreshRunners: "cached" },
+		);
+		expect(
+			projectDiagnosticsMocks.scanProjectDiagnostics,
+		).toHaveBeenCalledTimes(1);
+		expect(result.details).toMatchObject({ partialRunners: ["tree-sitter"] });
 	});
 
 	// #1004 review follow-up (honesty gap, #533): unlike every other

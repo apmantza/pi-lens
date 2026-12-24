@@ -736,7 +736,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// family's shape version, not a monotonic generation.
 		"clients/process-bridge.ts": 6,
 		"clients/process-singletons.ts": 10,
-		"clients/project-diagnostics/cache.ts": 2,
+		// #5258: the stored snapshot field is named `version`.
+		"clients/project-diagnostics/cache.ts": 3,
 		"clients/project-diagnostics/runner-adapters/trivy.ts": 2,
 		"clients/project-diagnostics/scanner.ts": 2,
 		"clients/project-diagnostics/types.ts": 2,
