@@ -711,6 +711,8 @@ export const wallClockBudgetInclude = [
 	"tests/clients/lsp/docker-official-reopen-5961.test.ts",
 	// #5504: real effect-tsgo stub + fake-LSP native child through ClientRegistry.spawnClient (real-process-spawn admission); waits on two initialize handshakes.
 	"tests/clients/lsp/effect-tsgo-initialize-fallback-5504.test.ts",
+	// #6503: the empty pull and the refresh request come from a real fixture-server child over stdio (flake-shape admission).
+	"tests/clients/lsp/empty-until-refresh-6503.test.ts",
 	"tests/clients/lsp/fake-lsp-server-parent-watchdog.test.ts",
 	// #6104: a real client stores a real fixture server's publish, and the prune reads the keys it stored (flake-shape admission).
 	"tests/clients/lsp/get-all-diagnostics-prune.test.ts",

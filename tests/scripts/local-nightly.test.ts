@@ -99,6 +99,31 @@ describe("local nightly verdict", () => {
 		expect(rateOf(counted)).toBe("0/1 passed, 1 no-diagnostics");
 	});
 
+	// #6475 slice 5b: a late row is neither a pass nor a row that did not run.
+	it("counts a late row as its own outcome", () => {
+		expect(outcomeOf(row("go", "late"))).toBe("late");
+		const tallied = tally({ layers: { lsp: ["go"] } }, [
+			pass([row("go", "late")]),
+		]);
+		expect(exitCodeOf(tallied)).toBe(EXIT.ok);
+		const [counted] = tallied.rows;
+		expect(counted).toMatchObject({ passed: 0, notRun: 0, late: 1 });
+		expect(rateOf(counted)).toBe("0/1 passed, 1 late");
+	});
+
+	// CodeRabbit on #6532: with --repeat a late row printed a passing run's
+	// detail, so the report named no time and no budget for it.
+	it("prints the late run's detail and the median time of a repeated row", () => {
+		const took = (state: string, tookMs: number) =>
+			pass([row("go", state, { tookMs, detail: `${state} ${tookMs}` })]);
+		const [counted] = tally({ layers: { lsp: ["go"] } }, [
+			took("pass", 100),
+			took("late", 9000),
+			took("pass", 200),
+		]).rows;
+		expect(counted).toMatchObject({ detail: "late 9000", tookMs: 200 });
+	});
+
 	it("reports a red over a row that did not run", () => {
 		expect(verdict(pass([row("go", "fail"), row("rust", "skip")], 1))).toBe(
 			EXIT.red,
@@ -121,6 +146,35 @@ describe("local nightly verdict", () => {
 			pass([row("go", "fail"), row("go", "pass")], 1),
 		]);
 		expect(rows.map(rateOf)).toEqual(["0/1 passed, 1 failed", "1/1 passed"]);
+	});
+
+	const timed = (state: string, tookMs: number) =>
+		tally({ layers: { lsp: ["go"] } }, [pass([row("go", state, { tookMs })])]);
+	const kinds = (a: ReturnType<typeof tally>, b: ReturnType<typeof tally>) =>
+		compare(a, b).map((r) => r.kind);
+
+	// #6475: speed is judged against master on one machine, not a fixed table.
+	it.each([
+		[
+			"a row that passed and is now late",
+			"pass",
+			100,
+			"late",
+			100,
+			"pass-to-late",
+		],
+		["a row that takes much longer", "pass", 1000, "pass", 2000, "slower"],
+		["a late row that takes much longer", "late", 1000, "late", 2000, "slower"],
+	])("names %s", (_name, a, aMs, b, bMs, kind) => {
+		expect(kinds(timed(b, bMs), timed(a, aMs))).toEqual([kind]);
+	});
+
+	it.each([
+		["under the ratio", 4000, 5000],
+		["under the floor", 100, 500],
+		["faster", 2000, 1000],
+	])("says nothing about a time %s", (_name, aMs, bMs) => {
+		expect(kinds(timed("pass", bMs), timed("pass", aMs))).toEqual([]);
 	});
 
 	it("names each row whose counts differ between two commits", () => {

@@ -59,6 +59,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
 	buildLayer,
+	buildToolSmokeCloseComment,
+	countLateRows,
 	buildToolSmokeDriftBody,
 	buildToolSmokeDriftComment,
 	decideToolSmokeAction,
@@ -319,7 +321,12 @@ function main(env) {
 				"close",
 				String(existing.number),
 				"--comment",
-				"Nightly `tool-smoke` ran fully green — self-resolved, closing (#2723).",
+				buildToolSmokeCloseComment(
+					LAYERS.reduce(
+						(sum, [, logVar]) => sum + countLateRows(readLogFile(env[logVar])),
+						0,
+					),
+				),
 			]);
 			console.log(
 				`[notify-tool-smoke-red] closed tracking issue #${existing.number} (drift resolved).`,
