@@ -6394,8 +6394,7 @@ export class LSPService {
 						owed &&
 						missed &&
 						!diagnosticsUnansweredPrimaryServerIds.includes(serverId);
-					if (silentClean && !supersededServerIds.includes(serverId))
-						entry.client.noteSilenceReadClean?.(filePath);
+					if (silentClean) entry.client.noteSilenceReadClean?.(filePath);
 					// Only an edit or a one-file query pairs an answer it received: a
 					// sweep would fill the store.
 					if (

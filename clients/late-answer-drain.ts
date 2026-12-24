@@ -511,16 +511,15 @@ export function holdsRecordedRow(
 /**
  * #6417: may this late answer retire a recorded blocker? Only a whole answer
  * about the bytes on disk now. An answer about older bytes, or about bytes the
- * client cannot name, keeps the row: the file may be broken again. The three
- * readers (commit gate, turn end, settle) all ask here.
+ * client cannot name, keeps the row: the file may be broken again. The ledger
+ * keeps the rows of a file nobody could read. The three readers (commit gate,
+ * turn end, settle) all ask here.
  */
 function mayRetireRecorded(
 	answer: Pick<LateAnswerFindings, "partial" | "aboutHash">,
 	diskHash: string | undefined,
 ): boolean {
-	return (
-		!answer.partial && diskHash !== undefined && answer.aboutHash === diskHash
-	);
+	return !answer.partial && answer.aboutHash === diskHash;
 }
 
 /**

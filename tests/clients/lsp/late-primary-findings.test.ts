@@ -3201,6 +3201,16 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		expect(await commitBlocked()).toBe(false);
 	}, 30_000);
 
+	it("a finding the server did not confirm is still told, and drops nothing", async () => {
+		await errorThenLateAnswer(["ERR-TWO"], true, [], { refused: true });
+		await published();
+		expect(await commitBlocked()).toBe(true);
+		expect(rows()).toEqual([
+			"lsp/typescript: ERR-ONE",
+			"typescript/typescript: ERR-TWO",
+		]);
+	}, 30_000);
+
 	it("a server too busy to confirm keeps the row, inside the gate's second", async () => {
 		await errorThenLateAnswer([], true, [], { atMs: 600_000 });
 		await published();
@@ -3481,6 +3491,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				bytes?: string;
 				markedAtMs?: number;
 				aboutHash?: string | undefined;
+				unread?: boolean;
 			} = {},
 		) {
 			fs.writeFileSync(file, FIXED);
@@ -3501,7 +3512,9 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 					contentBaseline: { size: FIXED.length, sha256: hash(FIXED) },
 				},
 			);
-			const bytes = Buffer.from(answer.bytes ?? FIXED);
+			const bytes = answer.unread
+				? undefined
+				: Buffer.from(answer.bytes ?? FIXED);
 			reconcileLateAnswer(
 				runtime,
 				{
@@ -3552,6 +3565,10 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				{ aboutHash: hash(BROKEN) },
 			],
 			["an answer whose bytes are not known", { aboutHash: undefined }],
+			[
+				"an unnamed answer about a file nobody could read",
+				{ aboutHash: undefined, unread: true },
+			],
 		])("keeps the row on %s", (_name, answer) => {
 			expect(retireAfter([own], answer)).toEqual(["lsp/typescript: ROW-0"]);
 		});

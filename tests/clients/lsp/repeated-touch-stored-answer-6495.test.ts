@@ -164,6 +164,7 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 		wait,
 		file,
 		client,
+		service,
 		/** opengrep reloaded its rules: it republishes, so an answer is owed. */
 		async rulesRefreshed() {
 			await peer.sendNotification("semgrep/rulesRefreshed");
@@ -318,6 +319,13 @@ describe("#6495 a repeated touch of the same text", () => {
 		await scanner.publish([]);
 		scanner.wait.mockClear();
 
+		// Recurrence (#6417): it names no bytes either, so it drops no recorded row.
+		const late = await scanner.service.readCachedDiagnosticsForServers(
+			scanner.file,
+			new Set(["opengrep"]),
+		);
+		expect(late.get("opengrep")).toMatchObject({ diags: [] });
+		expect(late.get("opengrep")?.aboutHash).toBeUndefined();
 		expect((await scanner.touch(V2)).confirmation).toBe("partial");
 		// A send made while nothing is owed pairs soundly again.
 		await scanner.touch(V1);

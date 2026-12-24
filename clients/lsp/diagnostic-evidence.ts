@@ -798,7 +798,8 @@ export function noteSendsRead(
 }
 
 /** #6417: a touch read the server's silence as a clean answer to every send so
- *  far, so none of them is owed one. */
+ *  far, so none of them is owed one. Silence reads clean only while the server
+ *  has no finding standing (`judgeSilence`), so no recorded row hangs on it. */
 export function noteSilenceReadClean(
 	state: LSPClientState,
 	normalizedPath: string,
