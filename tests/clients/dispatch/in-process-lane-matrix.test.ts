@@ -89,7 +89,7 @@ interface Cell {
  * providers read it, or after them and before the lane does.
  */
 async function dispatchLane(
-	lane: "tree-sitter" | "fact-rules" | "lsp",
+	lane: "tree-sitter" | "fact-rules" | "lsp" | "ast-grep-napi",
 	file: string,
 	content: string,
 	options: {
@@ -107,7 +107,8 @@ async function dispatchLane(
 	const ctx = createDispatchContext(
 		filePath,
 		env.tmpDir,
-		{ getFlag: () => undefined },
+		// The ast-grep server is retired, so napi is the only ast-grep surface.
+		{ getFlag: (flag) => (flag === "no-ast-grep" ? true : undefined) },
 		new FactStore(),
 		false,
 		undefined,
@@ -496,5 +497,69 @@ describe("language server lane", () => {
 		expect(cell.outcome?.unconfirmedServerIds).toEqual(["opengrep"]);
 		expect(cell.noVerdict).toBe(false);
 		expect(cell.result.verdict.checked).toBe(false);
+	});
+});
+
+describe("ast-grep-napi lane", () => {
+	const projectRule = (id: string, kind: string) => {
+		const dir = path.join(env.tmpDir, "rules", "ast-grep-rules", "rules");
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(
+			path.join(dir, `${id}.yml`),
+			`id: ${id}\nlanguage: TypeScript\nseverity: error\nmessage: probe\nrule:\n  kind: ${kind}\n`,
+		);
+	};
+
+	it("completed clean: succeeded with no finding", async () => {
+		const cell = await dispatchLane("ast-grep-napi", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("succeeded");
+		expect(cell.noVerdict).toBe(false);
+	});
+
+	// Recurrence: the lane swallowed a rule the engine rejected and answered
+	// through `cleanResult`, so a file that rule never checked read clean.
+	it("error: a rule the engine rejected is not a clean file", async () => {
+		projectRule("probe-bad", "no_such_kind");
+		const cell = await dispatchLane("ast-grep-napi", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.skipFault).toBe("did-not-run");
+		expect(cell.noVerdict).toBe(true);
+	});
+
+	it("partial: a finding beside a rejected rule is kept and inconclusive", async () => {
+		projectRule("probe-bad", "no_such_kind");
+		projectRule("probe-good", "function_declaration");
+		const cell = await dispatchLane("ast-grep-napi", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.diagnostics.map((d) => d.rule)).toContain(
+			"probe-good",
+		);
+		expect(cell.outcome?.inconclusive).toBe(true);
+		expect(cell.noVerdict).toBe(true);
+	});
+
+	// Recurrence: a duplicated rule id ends the pass early, so later rules
+	// never ran while the duplicate report read as the whole answer.
+	it("partial: duplicated rule ids leave the run inconclusive", async () => {
+		const dir = path.join(env.tmpDir, "rules", "ast-grep-rules", "rules");
+		fs.mkdirSync(dir, { recursive: true });
+		const rule =
+			"id: probe-dup\nlanguage: TypeScript\nseverity: error\nmessage: probe\nrule:\n  kind: function_declaration\n";
+		fs.writeFileSync(path.join(dir, "one.yml"), rule);
+		fs.writeFileSync(path.join(dir, "two.yml"), rule);
+		const cell = await dispatchLane("ast-grep-napi", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.diagnostics.length).toBeGreaterThan(0);
+		expect(cell.noVerdict).toBe(true);
+	});
+
+	// Recurrence: script bodies past the evaluation budget were never checked
+	// and the HTML file read clean.
+	it("partial: HTML script bodies past the budget are not a clean file", async () => {
+		const html = [
+			"<html>",
+			...Array(65).fill("<script>var a = 1;</script>"),
+			"</html>",
+		].join("\n");
+		const cell = await dispatchLane("ast-grep-napi", "a.html", html);
+		expect(cell.noVerdict).toBe(true);
 	});
 });

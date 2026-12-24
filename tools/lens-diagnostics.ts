@@ -3304,6 +3304,7 @@ async function formatFullMode(
 			incompleteLanes: [
 				...(extracted.failed ?? []).map((item) => item.id),
 				...(extracted.partial ?? []),
+				...Object.keys(projectSnapshot?.partialRunners ?? {}),
 				...(extracted.abortedIds ?? []),
 				...(extracted.aborted ? ["aborted"] : []),
 			],
@@ -3643,7 +3644,12 @@ async function formatFullMode(
 		details: {
 			...result.details,
 			coldRunners: extracted.cold,
-			partialRunners: partialIds,
+			partialRunners: [
+				...new Set([
+					...partialIds,
+					...Object.keys(projectSnapshot?.partialRunners ?? {}),
+				]),
+			],
 			// #1623: the specific reason each cold id was skipped (single source
 			// of truth: extractors.ts's `formatNotRunEntry` renders the same map
 			// into the text note above) — lets a caller check WHY without parsing

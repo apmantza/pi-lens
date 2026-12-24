@@ -3433,6 +3433,38 @@ describe("lens_diagnostics mode=full", () => {
 		},
 	);
 
+	// #5258: a project scan that lost a rule published its rows unmarked, so
+	// the full report gave the ✓ over files nobody fully checked.
+	it("mode=full withholds the clean claim for a partly checked project scan (#5258)", async () => {
+		const widget = await vi.importActual<
+			typeof import("../../clients/widget-state.js")
+		>("../../clients/widget-state.js");
+		widget.clearWidgetState();
+		widget.recordDiagnostics("/proj/src/a.ts", []);
+		mockSummaries.push(...widget.getFileDiagnosticSummaries());
+		projectDiagnosticsMocks.loadProjectDiagnosticsSnapshot.mockReturnValue({
+			version: 1,
+			cwd: "/proj",
+			tier: "cheap",
+			scannedAt: new Date().toISOString(),
+			diagnostics: [],
+			filesScanned: 1,
+			runners: ["tree-sitter"],
+			partialRunners: { "tree-sitter": 1 },
+		});
+		const result = await run(
+			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
+			{ mode: "full", refreshRunners: "cached" },
+		);
+		const text = String(result.content[0].text);
+		expect(text).toContain("tree-sitter (1 file(s)) not fully checked");
+		expect(text).not.toContain("✓");
+		expect(result.details).toMatchObject({
+			clean: false,
+			partialRunners: ["tree-sitter"],
+		});
+	});
+
 	// #1004 review follow-up (honesty gap, #533): unlike every other
 	// fresh-fetch analyzer (a FRESH whole-project scan each call), test-runner
 	// is cache-read only — its findings only ever reflect the (targeted,

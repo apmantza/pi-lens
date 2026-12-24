@@ -614,7 +614,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/agent-nudge.ts": 2,
 		"clients/dispatch/runners/tree-sitter.ts": 5,
 		"clients/file-utils.ts": 3,
-		"clients/lens-engine.ts": 11,
+		"clients/lens-engine.ts": 12,
 		// 2 -> 3 (#4485): the command-pull tier reads the primary's capability
 		// `snapshot` for the tsserver request command.
 		"clients/lsp/cascade-tier.ts": 3,
@@ -626,7 +626,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/opaque-mutation-scan.ts": 8,
 		"clients/pipeline.ts": 6,
 		"clients/project-diagnostics/cache.ts": 16,
-		"clients/project-diagnostics/scanner.ts": 10,
+		"clients/project-diagnostics/scanner.ts": 11,
 		"clients/project-report.ts": 3,
 		// #4129 adds the word-index splice and worker heap slot's snapshot uses.
 		"clients/project-snapshot.ts": 130,

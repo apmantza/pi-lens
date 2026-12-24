@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createDispatchContext } from "../dispatch/dispatcher.js";
-import { evaluateRules } from "../dispatch/fact-rule-runner.js";
+import { runRules } from "../dispatch/fact-rule-runner.js";
 import { runProviders } from "../dispatch/fact-runner.js";
 import { FactStore } from "../dispatch/fact-store.js";
 import {
@@ -135,6 +135,7 @@ interface FileMajorScan {
 	 * as if the rules had seen it, which is the very defect this closes.
 	 */
 	fingerprints: Record<string, ProjectScanFileFingerprint>;
+	partialRunners?: Record<string, number>;
 }
 
 /**
@@ -201,21 +202,31 @@ async function scanFileMajorRules(
 		return covered;
 	};
 
+	// #5258: files each runner did not fully check, so its rows (or none) are
+	// not published as a complete answer.
+	const partialRunners: Record<string, number> = {};
+	const markPartial = (runner: string): void => {
+		partialRunners[runner] = (partialRunners[runner] ?? 0) + 1;
+	};
+
 	const scanTreeSitterFile = async (
 		filePath: string,
 		langId: string | undefined,
 		content: string | null,
 	): Promise<void> => {
-		if (!queryMap || !langId || !client || content === null) return;
+		if (!queryMap || !langId || !client) return;
+		if (content === null) return markPartial("tree-sitter");
 		const queries = queriesForLanguage(queryMap, langId);
 		try {
-			const found = await client.runQueriesOnFile(
+			const run = await client.runQueriesChecked(
 				queries,
 				filePath,
 				langId,
 				{ maxResults: 50 },
 				content,
 			);
+			if (!run.parsed || !run.value.complete) markPartial("tree-sitter");
+			const found = run.parsed ? run.value.matches : [];
 			for (const { queryDef: query, match } of found) {
 				treeSitter.push({
 					filePath,
@@ -235,6 +246,7 @@ async function scanFileMajorRules(
 			}
 		} catch {
 			// Continue scanning other rules/files.
+			markPartial("tree-sitter");
 		}
 	};
 
@@ -249,10 +261,13 @@ async function scanFileMajorRules(
 		const ctx = createDispatchContext(filePath, cwd, pi, facts, false);
 		try {
 			await runProviders(ctx);
-			for (const diagnostic of evaluateRules(ctx)) {
+			const run = runRules(ctx);
+			if (run.unevaluated.length > 0) markPartial("fact-rules");
+			for (const diagnostic of run.diagnostics) {
 				factRules.push(fromDispatchDiagnostic(diagnostic, "fact-rules"));
 			}
 		} catch {
+			markPartial("fact-rules");
 			// Project scans are best-effort; one unparsable file should not abort the tool.
 		}
 	};
@@ -265,6 +280,7 @@ async function scanFileMajorRules(
 		const startedAt = Date.now();
 		try {
 			const rootNode = lang.parse(content).root();
+			const unevaluated: string[] = [];
 			const fileDiagnostics = evaluateAstGrepRules(
 				filePath,
 				rootNode,
@@ -275,13 +291,16 @@ async function scanFileMajorRules(
 					maxTotalDiagnostics: AST_GREP_SCAN_MAX_DIAGNOSTICS_PER_FILE,
 					content,
 					sgModule,
+					unevaluated,
 				},
 			);
+			if (unevaluated.length > 0) markPartial("ast-grep-napi");
 			for (const diagnostic of fileDiagnostics) {
 				astGrep.push(fromDispatchDiagnostic(diagnostic, "ast-grep-napi"));
 			}
 		} catch {
 			// Project scans are best-effort; one unparsable file must not abort the tool.
+			markPartial("ast-grep-napi");
 		} finally {
 			astGrepFilesScanned++;
 			astGrepDurationMs += Date.now() - startedAt;
@@ -447,6 +466,7 @@ async function scanFileMajorRules(
 			filesScanned,
 			wasmAborted,
 			fingerprints,
+			partialRunners,
 		};
 	}
 
@@ -491,6 +511,7 @@ async function scanFileMajorRules(
 		filesScanned,
 		wasmAborted,
 		fingerprints,
+		partialRunners,
 	};
 }
 
@@ -554,12 +575,14 @@ export async function scanProjectDiagnostics(
 	let fileFingerprints: Record<string, ProjectScanFileFingerprint> = {};
 	let wasmAborted = false;
 	let filesScanned = files.length;
+	let partialRunners: Record<string, number> = {};
 	if (!signal?.aborted) {
 		// All in-process syntax consumers share one file-major pass (#675/#896).
 		const scanned = await scanFileMajorRules(cwd, files, signal);
 		diagnostics.push(...scanned.treeSitter, ...scanned.factRules);
 		runners.push("tree-sitter", "fact-rules");
 		wasmAborted = scanned.wasmAborted;
+		partialRunners = scanned.partialRunners ?? {};
 		if (wasmAborted) filesScanned = scanned.filesScanned;
 		if (!signal?.aborted && !wasmAborted) {
 			diagnostics.push(...scanned.astGrep);
@@ -588,6 +611,9 @@ export async function scanProjectDiagnostics(
 	// #760: only present when true — keeps existing snapshots/serializations
 	// byte-identical for the untruncated (normal) case.
 	if (collected.entryBudgetExceeded) snapshot.scanTruncated = true;
+	if (Object.keys(partialRunners).length > 0) {
+		snapshot.partialRunners = partialRunners;
+	}
 	// #1107 phase 2: only present when nonzero, same convention as the
 	// truncation flag above — a healthy scan with no generated-name skips
 	// produces a byte-identical snapshot to before this change.

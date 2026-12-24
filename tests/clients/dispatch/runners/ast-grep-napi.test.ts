@@ -43,7 +43,13 @@ vi.mock("node:fs", async () => {
 // Mock heavy dependencies before importing the runner
 
 vi.mock("../../../../clients/dispatch/runners/yaml-rule-parser.js", () => ({
-	loadYamlRules: vi.fn().mockReturnValue([]),
+	// #5258: an empty catalog checked nothing, so a run that is to read as
+	// checked needs one loaded rule.
+	loadYamlRules: vi
+		.fn()
+		.mockReturnValue([
+			{ id: "noop", language: "TypeScript", rule: { kind: "program" } },
+		]),
 	// #3053 round 2 F3: the fold's shared `ast-grep-catalog.ts` calls this for
 	// every "project"-origin source (`buildEffectiveAstGrepCatalog`), which
 	// `evaluateAstGrepRules` now reaches transitively — no case in this file
@@ -58,7 +64,7 @@ vi.mock("../../../../clients/dispatch/runners/yaml-rule-parser.js", () => ({
 }));
 
 vi.mock("../../../../clients/package-root.js", () => ({
-	resolvePackagePath: vi.fn().mockReturnValue("/nonexistent/path"),
+	resolvePackagePath: vi.fn().mockReturnValue(process.cwd()),
 }));
 
 function createCtx(filePath: string, overrides: RunnerCtxOverrides = {}) {

@@ -165,15 +165,23 @@ export async function projectScan(
  * caller rendered it — a capped scan read as a complete clean sweep to the
  * agent/user. One shared, unit-testable line adapters can append to their
  * rendered summary, matching the #777 warm-skip notify's override-hint style.
- * Returns `undefined` when the scan was not truncated (no line to append).
+ * Also names the runners that did not fully check some files (#5258).
+ * Returns `undefined` when the scan was complete (no line to append).
  */
 export function scanTruncationNotice(
 	snapshot: Pick<
 		ProjectDiagnosticsSnapshot,
-		"scanTruncated" | "filesScanned" | "treeSitterStatus"
+		"scanTruncated" | "filesScanned" | "treeSitterStatus" | "partialRunners"
 	>,
 ): string | undefined {
-	if (!snapshot.scanTruncated) return undefined;
+	const partial = Object.entries(snapshot.partialRunners ?? {}).map(
+		([runner, files]) => `${runner} (${files} file(s))`,
+	);
+	const partialLine =
+		partial.length > 0
+			? `⚠ Partial check: ${partial.join(", ")} not fully checked; absence of findings is NOT a clean verdict.`
+			: undefined;
+	if (!snapshot.scanTruncated) return partialLine;
 	if (snapshot.treeSitterStatus === "wasm_aborted_restart_required") {
 		return (
 			`⚠ Scan stopped after ${snapshot.filesScanned} complete file(s): the ` +

@@ -479,6 +479,58 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		}
 	});
 
+	// #5258: exit 0 with no report answers `success: true` without `analyzed`.
+	// The lane published no rows and no mark, so it read as a clean scan.
+	it.each([
+		["madge", "scanProject", "depChecker"],
+		["gitleaks", "scan", "gitleaksClient"],
+		["govulncheck", "analyze", "govulncheckClient"],
+		["trivy", "scan", "trivyClient"],
+	] as const)(
+		"%s that did not analyse the root is named, not clean",
+		async (lane, method, key) => {
+			const { clients, cacheManager } = arrangeHeavyweightLane(lane);
+			const bag: unknown = clients;
+			const fn = (bag as Record<string, Record<string, unknown>>)[key][
+				method
+			] as ReturnType<typeof vi.fn>;
+			fn.mockResolvedValue({
+				success: true,
+				findings: [],
+				circular: [],
+				count: 0,
+			});
+			const result = await fetchFreshProjectDiagnostics(
+				cacheManager,
+				tmp,
+				clients,
+			);
+			expect(result.cold).toContain(lane);
+		},
+	);
+
+	it("dead-code that did not analyse the root is partial, not clean", async () => {
+		const { clients, cacheManager } = arrangeHeavyweightLane("dead-code");
+		const bag: unknown = clients;
+		const [client] = (bag as { deadCodeClients: { analyze: unknown }[] })
+			.deadCodeClients;
+		(client.analyze as ReturnType<typeof vi.fn>).mockResolvedValue({
+			success: true,
+			language: "Python",
+			summary: "",
+			unusedExports: [],
+			unusedFiles: [],
+			unusedDeps: [],
+			unlistedDeps: [],
+		});
+		const result = await fetchFreshProjectDiagnostics(
+			cacheManager,
+			tmp,
+			clients,
+		);
+		expect(result.partial).toContain("dead-code");
+	});
+
 	// #3600 F2/F3: one parametrised test over all nine heavyweight lanes. Date
 	// is frozen to LANE_RECORD_NOW while every lane's result carries its own
 	// source stamp 5 s EARLIER, so a lane that stamps the record-site clock
@@ -1187,6 +1239,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		(clients.gitleaksClient.scan as ReturnType<typeof vi.fn>).mockResolvedValue(
 			{
 				success: true,
+				analyzed: true,
 				findings: [{ ruleId: "aws-key", file: "a.ts", startLine: 1 }],
 				scannedAt: "now",
 			},
@@ -1220,6 +1273,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		(clients.gitleaksClient.scan as ReturnType<typeof vi.fn>).mockResolvedValue(
 			{
 				success: true,
+				analyzed: true,
 				findings: [],
 				scannedAt: "now",
 			},
@@ -1260,6 +1314,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 				clients.gitleaksClient.scan as ReturnType<typeof vi.fn>
 			).mockResolvedValue({
 				success: true,
+				analyzed: true,
 				findings: [{ ruleId: "generic-api-key", file: "a.ts", startLine: 1 }],
 				scannedAt: "now",
 			});
@@ -1312,6 +1367,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 				clients.gitleaksClient.scan as ReturnType<typeof vi.fn>
 			).mockResolvedValue({
 				success: true,
+				analyzed: true,
 				findings: [{ ruleId: "generic-api-key", file: "a.ts", startLine: 1 }],
 				scannedAt: "now",
 			});
@@ -1359,6 +1415,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 				clients.govulncheckClient.analyze as ReturnType<typeof vi.fn>
 			).mockResolvedValue({
 				success: true,
+				analyzed: true,
 				findings: [
 					{
 						osv: "GO-2024-0001",
@@ -1453,6 +1510,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		const clients = makeClients();
 		(clients.trivyClient.scan as ReturnType<typeof vi.fn>).mockResolvedValue({
 			success: true,
+			analyzed: true,
 			scannedAt: "now",
 			findings: [],
 			licenses: [],
