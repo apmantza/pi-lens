@@ -214,7 +214,7 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 			Array.from({ length: shards.length }, (_, index) => index + 1),
 		);
 		expect(shards.length).toBeGreaterThan(1);
-		expect(shards.length).toBe(7);
+		expect(shards.length).toBe(8);
 		expect(shard.strategy?.["fail-fast"]).toBe(false);
 		expect(shard.name).toBe(
 			"Unit tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})",

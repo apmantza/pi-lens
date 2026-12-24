@@ -762,21 +762,21 @@ jobs:
   # files by recorded per-file seconds (scripts/test-shard-weights.json,
   # scripts/lib/test-shard-assignment.mjs).
   #
-  # Why seven (#5182): a shard job costs about 41 s of setup plus 25 s plus 1.21 x
+  # Why eight (#5182): a shard job costs about 41 s of setup plus 25 s plus 1.21 x
   # its planned load (the #3801 fit over 75 shard jobs, r = 0.94). At five shards
   # the plan had grown to 772 s and the job to 15.4 min at the median, 20.5 at the
   # worst (41 PR runs, 2026-12). Running the waiting files three at a time
   # (`waitingInclude` in vitest.config.ts) took the planned total from 3861 s to
-  # 3030 s. The slowest shard of that plan, and the job time the fit gives:
+  # 3030 s. The slowest shard of that plan, the job time the fit gives, and that
+  # time on a slow runner (1.33 x, the worst over the median above):
   #
-  #   N=5  606 s  13.3 min
-  #   N=6  505 s  11.3 min
-  #   N=7  433 s   9.8 min
-  #   N=8  379 s   8.7 min
+  #   N=6  505 s  11.3 min  15.0 min
+  #   N=7  433 s   9.8 min  13.0 min   (measured 8.8 to 11.4, run 51609478666)
+  #   N=8  379 s   8.7 min  11.6 min
   #
-  # Seven is the fewest that lands under ten minutes. Each shard past the fifth
-  # costs about 1.1 runner-min and one of the 20 concurrent-job slots, so take
-  # shards away again when the suite gets faster: the plan is one
+  # Eight is the fewest that a slow runner finishes under the 13-minute cap. Each
+  # shard costs about 1.1 runner-min and one of the 20 concurrent-job slots, so
+  # take shards away again when the suite gets faster: the plan is one
   # `[shard-balance]` line in every shard's log.
   test:
     name: Unit tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
@@ -786,7 +786,7 @@ jobs:
       # failing tests of every red shard, not just the first to finish.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     # Bounds the job so a reader that is alive but never drains (e.g. an
     # unbounded stdout stall in the mem-watch wrapper, #3106) cannot hold the
     # runner for GitHub's 360-minute default. 13 min plus the two short aggregates

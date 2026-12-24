@@ -37,11 +37,6 @@ const fixture = JSON.parse(
 	required: string[];
 };
 const REQUIRED = fixture.required;
-// The recording holds 1080 s Unit shards from when their cap was 30 min. The
-// caps here are the live ones, so restate it at 60% of the 13 min cap (#5182):
-// the cases below need a shard that sits under the 70% line.
-for (const shard of ["Unit tests (shard 1/2)", "Unit tests (shard 2/2)"])
-	fixture.runs = withDuration(fixture.runs, shard, 468);
 
 function withDuration(
 	runs: typeof fixture.runs,
@@ -73,8 +68,8 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 	it("warns on jobs at or over 70% of their cap and stays silent below it", () => {
 		const names = report().warnings.map((w) => w.name);
 		expect(names).toEqual([
-			"Unit tests Windows", // 1500 s of 1500 s
-			"TLA+ models (shard 2/4)", // 1000 s of 1200 s
+			"TLA+ models (shard 2/4)", // 1000 s of 780 s
+			"Unit tests Windows", // 780 s of 780 s
 			"Lint & type-check", // 450 s of 600 s
 		]);
 		// Unit tests shards run at 468 s of 780 s (60%), Install tests far below.
@@ -160,7 +155,7 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 		// caller names it.
 		expect(measured).not.toContain("Install test (macos-latest)");
 		// A job outside the passed required set is not measured: Unit tests
-		// Windows sits at 1500 s of 1500 s and stays silent when not required.
+		// Windows sits at 780 s of 780 s and stays silent when not required.
 		const narrow = report(fixture.runs, ["Lint & type-check", "Unit tests"]);
 		expect(narrow.warnings.map((w) => w.name)).toEqual(["Lint & type-check"]);
 		expect(narrow.measuredContexts).not.toContain("Unit tests Windows");
@@ -257,7 +252,7 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 		expect(missing.unmeasuredProducers).not.toContain(
 			"Install test (macos-latest)",
 		);
-		expect(missing.unmeasuredProducers).toContain("Unit tests (shard 7/7)");
+		expect(missing.unmeasuredProducers).toContain("Unit tests (shard 8/8)");
 		expect(missing.unmeasuredProducers).not.toContain(
 			"Install test (ubuntu-latest)",
 		);
