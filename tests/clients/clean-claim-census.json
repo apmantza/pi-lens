@@ -102,6 +102,7 @@
    "`\\n\\nproject file walk skipped: the working directory resolves at or above the home directory, so the cheap project scan and the LSP workspace sweep would each enumerate every unrelated tree under it. Re-run from inside a project directory. Absence of their findings is NOT a clean verdict.`",
    "`\\n\\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run this call (${notRequestedReason(host)}).`",
    "`\\n\\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run (no cached scan; refresh with refreshRunners=cheap/all to populate).`",
+   "\"\\n\\ncheap project scan (tree-sitter/fact-rules/ast-grep): run this call — the stored scan came from another pi-lens version.\"",
    "`\\n\\nstopped mid-scan (still running in the background, not reflected in this result): ${[ ...abortedIds, ].join( \", \", )}. Not a clean verdict for these — re-run mode=full to pick up their result once it's cached.`",
    "`\\n\\n⚠ Scan exceeded its ${Math.round((options.wallClockMs ?? 0) / 1000)}s time budget and was stopped — results are partial. `",
    "\"\\n\\n⚠ Scan cancelled before completion — results are partial. \"",

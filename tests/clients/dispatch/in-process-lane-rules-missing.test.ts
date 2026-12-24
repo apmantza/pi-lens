@@ -20,7 +20,10 @@ const real = vi.hoisted(() => ({
 	readdirSync: undefined as unknown as typeof import("node:fs").readdirSync,
 	existsSync: undefined as unknown as typeof import("node:fs").existsSync,
 }));
-const rootGone = vi.hoisted(() => ({ on: false }));
+const rootGone = vi.hoisted(() => ({
+	on: false,
+	match: "tree-sitter-queries",
+}));
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
 	real.readdirSync = actual.readdirSync;
@@ -28,12 +31,12 @@ vi.mock("node:fs", async (importOriginal) => {
 	return {
 		...actual,
 		existsSync: ((...args: Parameters<typeof actual.existsSync>) =>
-			rootGone.on && String(args[0]).includes("tree-sitter-queries")
+			rootGone.on && String(args[0]).includes(rootGone.match)
 				? false
 				: real.existsSync(...args)) as typeof actual.existsSync,
 		readdirSync: ((...args: Parameters<typeof actual.readdirSync>) => {
 			const target = String(args[0]);
-			if (rootGone.on && target.includes("tree-sitter-queries")) {
+			if (rootGone.on && target.includes(rootGone.match)) {
 				throw Object.assign(new Error("ENOENT: rules moved aside"), {
 					code: "ENOENT",
 				});
@@ -71,11 +74,14 @@ beforeEach(() => {
 });
 afterEach(() => {
 	rootGone.on = false;
+	rootGone.match = "tree-sitter-queries";
 	_resetBundledQueriesRootHealthForTests();
 	env.cleanup();
 });
 
-async function treeSitterOutcome(): Promise<RunnerResult | undefined> {
+async function treeSitterOutcome(
+	lane = "tree-sitter",
+): Promise<RunnerResult | undefined> {
 	const filePath = path.join(env.tmpDir, "a.ts");
 	fs.writeFileSync(filePath, "export function f() {\n\tdebugger;\n}\n");
 	const registry = new RunnerRegistry();
@@ -92,12 +98,12 @@ async function treeSitterOutcome(): Promise<RunnerResult | undefined> {
 	const outcomes = new Map<string, RunnerResult>();
 	await dispatchForFile(
 		ctx,
-		[{ mode: "all", runnerIds: ["tree-sitter"] }],
+		[{ mode: "all", runnerIds: [lane] }],
 		registry,
 		(id, r) => outcomes.set(id, r),
 		{ dedupeCoverageNotice: false },
 	);
-	return outcomes.get("tree-sitter");
+	return outcomes.get(lane);
 }
 
 describe("tree-sitter lane when its bundled rules never loaded", () => {
@@ -116,5 +122,16 @@ describe("tree-sitter lane when its bundled rules never loaded", () => {
 		expect(outcome?.status).toBe("skipped");
 		expect(outcome?.skipFault).toBe("did-not-run");
 		expect(outcome && reachedNoVerdict(outcome)).toBe(true);
+	});
+});
+
+describe("ast-grep-napi lane when no rules loaded", () => {
+	// Recurrence: an empty catalog ran nothing and answered `succeeded`.
+	it("an empty catalog is a fault that reaches no verdict", async () => {
+		rootGone.match = "ast-grep-rules";
+		rootGone.on = true;
+		const outcome = await treeSitterOutcome("ast-grep-napi");
+		expect(outcome?.status).toBe("skipped");
+		expect(outcome?.skipFault).toBe("did-not-run");
 	});
 });

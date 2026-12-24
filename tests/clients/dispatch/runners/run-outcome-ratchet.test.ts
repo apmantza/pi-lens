@@ -39,7 +39,6 @@ const NOT_YET_ON_PRIMITIVE: Record<string, string> = {
 	// No child process at all — there is no spawn outcome to classify.
 	"ast-grep-literal-anchors.ts":
 		"in-process rule-text prefilter, no child process",
-	"ast-grep-napi.ts": "in-process NAPI analysis, no child process",
 	"yaml-rule-parser.ts": "in-process YAML rule evaluation, no child process",
 };
 

@@ -621,6 +621,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Native path semantics are the tested host boundary: `path.relative` answers the Windows backslash spelling on every host, so a Linux cell reproduces the git-index key defect (#5973, shape 35).",
 	},
+	// 2026-12-24 (#5258): a parser that does not load, or throws, is only
+	// reachable by replacing the native addon's loader.
+	"in-process-mock:clients/project-diagnostics/scanner-partial-run.test.ts::clients/deps/ast-grep-napi":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the @ast-grep/napi loader is the native-addon boundary: no real input makes the shipped addon fail to load or its parser throw; the scanner, the other lanes and the store are real",
+		},
 	// 2026-10-20 (#4638): tool availability is resolved so the spawn seam records the
 	// real argv (cwd + config args) without probing or installing ruff; only that
 	// resolver is doubled, and resolveToolCwd, ruffConfigArgs, safe-spawn stay real.
