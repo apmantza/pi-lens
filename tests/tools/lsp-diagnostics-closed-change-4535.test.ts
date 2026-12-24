@@ -1061,8 +1061,18 @@ describe("a file its server holds open that is gone (#4535)", () => {
 			const mark = traceLines(two.at("")).length;
 			if (edit) await service.notifyExternalFileChange(two.at("dep.ts"), 2);
 			else {
+				// An earlier case may have left a server at the folder above both,
+				// whose answers a deletion here does concern.
+				const { clients } = (
+					service as unknown as {
+						state: { clients: Map<string, { root: string }> };
+					}
+				).state;
+				const above = [...clients].filter(([, { root }]) => root === workspace);
+				for (const [key] of above) clients.delete(key);
 				fs.unlinkSync(one.at("dep.ts"));
 				service.sendGoneDocuments(one.at(""));
+				for (const [key, client] of above) clients.set(key, client);
 			}
 
 			expect(await batch()).toContain("clean=1,");
