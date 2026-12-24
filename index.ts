@@ -1482,17 +1482,17 @@ function activateExtension(
 		isPathIgnoredByProject: (filePath: string) =>
 			isPathIgnoredByProject(filePath, runtime.projectRoot, false),
 		// #6541: the bridge's delete is the agent's, as `rm` is.
-		publishDelete: async (filePath: string, lsp: boolean) => {
-			const { publishAgentDeletes } = await import("./clients/agent-delete.js");
-			await publishAgentDeletes({
-				root: runtime.projectRoot,
-				gone: [filePath],
-				source: "bridge-delete",
-				runtime,
-				readGuard: runtime.readGuard,
-				lsp,
-			});
-		},
+		publishDelete: (filePath: string, lsp: boolean) =>
+			import("./clients/agent-delete.js").then(({ publishAgentDeletes }) =>
+				publishAgentDeletes({
+					root: runtime.projectRoot,
+					gone: [filePath],
+					source: "bridge-delete",
+					runtime,
+					readGuard: runtime.readGuard,
+					lsp,
+				}),
+			),
 		nodeFs: { existsSync: nodeFs.existsSync, statSync: nodeFs.statSync },
 	};
 

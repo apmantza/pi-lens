@@ -512,10 +512,18 @@ function recordDeleteFacet(
 			`delete confirmed for a file still on disk: ${filePath}`,
 		);
 	}
-	// #6541: the record is synchronous, the fan-out is not; the publish never
-	// rejects. The guard forgets here, so a caller's next record sees it.
+	// #6541: the record is synchronous, the fan-out is not. The guard forgets
+	// here, so a caller's next record sees it.
 	guard.forgetPath(filePath);
-	void deps.publishDelete(filePath, !deps.getFlag("no-lsp", "mutation"));
+	void deps
+		.publishDelete(filePath, !deps.getFlag("no-lsp", "mutation"))
+		.catch((err: unknown) => {
+			recordDegradationOnce({
+				kind: "agent-delete-publish-failed",
+				subject: "bridge-delete",
+				reason: `a delete reached no store, so a file that imported it may keep its old answer: ${err}`,
+			});
+		});
 	return { accepted: true };
 }
 

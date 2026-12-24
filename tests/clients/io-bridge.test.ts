@@ -859,6 +859,27 @@ describe("io-bridge v2", () => {
 		expect(recordProjectMutation).not.toHaveBeenCalled();
 	});
 
+	it("records a delete whose publish failed, and still accepts it", async () => {
+		const filePath = writeFile();
+		currentReadGuard.recordRead(readRecordFor(filePath), {
+			captureLineHashes: false,
+		});
+		fs.rmSync(filePath);
+		notifySpy.mockImplementationOnce(() => {
+			throw new Error("no module");
+		});
+		expect(record({ filePath, mutate: { kind: "delete" } }).mutate).toEqual({
+			accepted: true,
+		});
+		await vi.waitFor(async () =>
+			expect(
+				(await ledgerRows()).filter(
+					(entry) => entry.kind === "agent-delete-publish-failed",
+				),
+			).toHaveLength(1),
+		);
+	});
+
 	// ── 5. F5 ledger ────────────────────────────────────────────────────────
 
 	it("writes io-bridge-read-dropped and io-bridge-mutate-dropped to the real sink", async () => {

@@ -3488,16 +3488,12 @@ export function evaluateGitGuard(
 			return unknown(cwd, "file_unreadable", { file: resolved });
 		}
 	}
-	if (record.hasBlockers && record.affectedFiles.length === 0) {
+	if (record.affectedFiles.length === 0) {
 		return unknown(cwd, "blocker_without_affected_file");
 	}
 	// A deleted/ignored affected file has been resolved; no stale blocker is
 	// allowed to survive solely because its old path remains in the record.
-	if (
-		record.hasBlockers &&
-		liveFiles.length === 0 &&
-		record.affectedFiles.length > 0
-	) {
+	if (liveFiles.length === 0) {
 		logDecision(cwd, "allowed", "affected_files_resolved", {
 			projectSeq: record.projectSeqEnd,
 		});
