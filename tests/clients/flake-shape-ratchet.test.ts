@@ -746,6 +746,27 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the wrapper spreads the actual module and only counts calls to the declaration resolver, which is the behaviour under test (zero I/O for a file without jedi's row)",
 		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/bootstrap":
+		{
+			detector: "in-process-mock",
+			reason:
+				"constructs the real analyzer clients that only the stubbed fetch would use",
+		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/project-diagnostics/fresh-fetch":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the heavyweight analyzers are spawned tools; the stub returns an empty fetch and the store, scanner and report stay real",
+		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/project-diagnostics/scanner":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the wrapper spreads the real module and only lowers the entry cap of the real walk, so a truncated scan is produced by the real scanner over a few files",
+		},
 	// 2026-11-05 (#5306): the explicit single-file query's wait is resolved per
 	// server inside the real touchFile, and the subject is that a server needing
 	// ~3 s to publish is waited for. The fake clock makes the 30 s cap measurable.

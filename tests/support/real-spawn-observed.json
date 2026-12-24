@@ -2150,7 +2150,7 @@
   "tools/lens-diagnostics-unasked-server-rows-6536.test.ts": {
     "reason": "the truncated-scan cells drive the real project scanner over a small tree, which asks real `git` for ignored paths; a double for the scanner would not prove that its truncation flag reaches the report.",
     "routes": [
-      "spawn:git via tests/tools/lens-diagnostics-unasked-server-rows-6536.test.ts:44"
+      "spawn:git via tests/tools/lens-diagnostics-unasked-server-rows-6536.test.ts:45"
     ]
   },
   "tools/lsp-diagnostics-2776.test.ts": {

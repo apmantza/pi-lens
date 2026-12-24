@@ -1,3 +1,4 @@
+// flake-shape: in-process-mock — analyzer spawns are doubled and the real scanner only gets a lower cap
 /**
  * #6536: `lens_diagnostics mode=full` replaces only the stored rows of the
  * servers its sweep asked, and never reads clean over a truncated project scan.
