@@ -498,12 +498,12 @@ export interface BlockerLedgerOwner {
 	retireWidgetCitedRows(filePath: string, rows: readonly Diagnostic[]): void;
 }
 
-/** Whether every runner that raised a finding of `record` is in `answered`. */
+/** Whether every runner that raised a finding of `blocked` is in `answered`. */
 function raisersAnswered(
-	record: InlineBlockerRecord,
+	blocked: InlineBlockerRecord,
 	answered: readonly string[] | undefined,
 ): boolean {
-	const rows = record.diagnostics ?? [];
+	const rows = blocked.diagnostics ?? [];
 	return (
 		rows.length > 0 &&
 		rows.every((row) => answered?.includes(row.runnerId ?? row.tool) === true)
@@ -1119,19 +1119,19 @@ export class BlockerLedger {
 	 * next check of the new path settles the record as it settles any other.
 	 */
 	carryMovedBlockers(
-		movedTo: (record: InlineBlockerRecord) => string | undefined,
+		movedTo: (blocked: InlineBlockerRecord) => string | undefined,
 	): void {
-		for (const [from, record] of this._pendingInlineBlockers.entries()) {
+		for (const [from, blocked] of this._pendingInlineBlockers.entries()) {
 			if (statFindingPath(from).state !== "missing") continue;
-			const to = movedTo(record);
+			const to = movedTo(blocked);
 			if (to === undefined) continue;
 			const fromKey = normalizeMapKey(from);
 			this._pendingInlineBlockers.set(to, {
-				...record,
+				...blocked,
 				filePath: to,
 				moved: true,
-				...(record.diagnostics && {
-					diagnostics: record.diagnostics.map((d) =>
+				...(blocked.diagnostics && {
+					diagnostics: blocked.diagnostics.map((d) =>
 						d.filePath && normalizeMapKey(d.filePath) === fromKey
 							? { ...d, filePath: to }
 							: d,

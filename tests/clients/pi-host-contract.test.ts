@@ -1036,11 +1036,15 @@ describe("#1655 review F3 — the bash-side path source, pinned by use", () => {
 		expect(source).toMatch(
 			/scanRoot = opaquePrescanRoot\(deps.cwd, workspaceRoot\)/,
 		);
+		// A delete's operands resolve from the folder the command ran in, as its
+		// tool_call half resolved them (#6541).
+		expect(source).toMatch(
+			/takeDeletedOperands\(\s*toolCallId,\s*command,\s*scanRoot,/,
+		);
 		// The remaining read extractors retain their workspace-root contract.
 		for (const extractor of [
 			"extractReadPathsFromCommand",
 			"extractGrepSearchReadsFromOutput",
-			"takeDeletedOperands",
 		]) {
 			expect(source).toMatch(
 				new RegExp(`${extractor}\\([\\s\\S]{0,80}?workspaceRoot`),

@@ -2874,25 +2874,29 @@ describe("bash external-delete detection (#1668)", () => {
 		}
 	});
 
-	it("a failed bash tool result is NOT treated as a real delete", async () => {
+	it("a failed bash command that deleted nothing tells no server, and one that deleted a file does (#6541)", async () => {
 		const env = setupTestEnvironment("pi-lens-bash-rm-failed-");
 		try {
 			const filePath = path.join(env.tmpDir, "gone.ts");
 			fs.writeFileSync(filePath, "export const x = 1;\n");
-			fs.rmSync(filePath);
 			const base = makeBase(env);
+			const failed = () =>
+				handleToolResult({
+					...base,
+					event: {
+						toolName: "bash",
+						isError: true,
+						input: { command: `rm ${filePath} && false` },
+						content: [{ type: "text", text: "exit 1" }],
+					},
+				});
 
-			await handleToolResult({
-				...base,
-				event: {
-					toolName: "bash",
-					isError: true,
-					input: { command: `rm ${filePath}` },
-					content: [{ type: "text", text: "rm: permission denied" }],
-				},
-			});
-
+			await failed();
 			expect(notifyExternalFileChange).not.toHaveBeenCalled();
+
+			fs.rmSync(filePath);
+			await failed();
+			expect(notifyExternalFileChange).toHaveBeenCalledTimes(1);
 		} finally {
 			env.cleanup();
 		}

@@ -2808,7 +2808,7 @@ export class LSPService {
 			!this.goneRustModules.has(key) &&
 			this.goneRustModules.size >= LSPService.MAX_GONE_RUST_MODULES
 		) {
-			const known = this.forgottenRustModules ?? path.posix.dirname(oldest);
+			const known = this.forgottenRustModules ?? path.dirname(oldest);
 			const parts = oldest.split("/");
 			const from = known.split("/").findIndex((part, i) => part !== parts[i]);
 			this.forgottenRustModules =

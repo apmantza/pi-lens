@@ -633,10 +633,18 @@ describe("the commit gate after a delete", () => {
 		["git rm", () => bash("git rm -q src/bad.ts")],
 		["find -delete", () => bash("find src -name bad.ts -delete")],
 		["a workspace edit", () => edit("src/bad.ts")],
-		["a move out of the project", () => bash(`mv src/bad.ts '${away()}'`)],
+		[
+			"a move out of the project",
+			async () => {
+				const away = setupTestEnvironment("pi-lens-6541-away-");
+				try {
+					await bash(`mv src/bad.ts '${away.tmpDir}'`);
+				} finally {
+					away.cleanup();
+				}
+			},
+		],
 	];
-	const away = () =>
-		fs.mkdtempSync(path.join(path.dirname(root), "pi-lens-6541-away-"));
 	const RENAMES: Array<[string, string, () => Promise<unknown>]> = [
 		["mv", "new.ts", () => bash("mv src/bad.ts new.ts")],
 		["git mv", "new.ts", () => bash("git mv src/bad.ts new.ts")],
@@ -838,22 +846,24 @@ describe("the commit gate after a delete", () => {
 	it("an operand that cannot be probed does not open the gate for a chained commit", async () => {
 		write("package.json", "{}\n");
 		blocked("bad.ts", "bad();\n");
-		const verdict = await handleToolCall({
-			event: {
-				toolName: "bash",
-				toolCallId: `c${++calls}`,
-				input: { command: "rm package.json/child.ts; git commit -m x" },
-			},
-			getFlag: (name: string) => name === "lens-guard",
-			dbg: () => {},
-			runtime,
-			cacheManager: new CacheManager(false),
-			readGuard: runtime.readGuard,
-			ctx: { cwd: root },
-			lensEnabled: true,
-			ensureLSPConfigInitialized: async () => {},
-			updateLspStatus: () => {},
-		} as unknown as Parameters<typeof handleToolCall>[0]);
+		const verdict = await runHandlerExpectingNoThrow(() =>
+			handleToolCall({
+				event: {
+					toolName: "bash",
+					toolCallId: `c${++calls}`,
+					input: { command: "rm package.json/child.ts; git commit -m x" },
+				},
+				getFlag: (name: string) => name === "lens-guard",
+				dbg: () => {},
+				runtime,
+				cacheManager: new CacheManager(false),
+				readGuard: runtime.readGuard,
+				ctx: { cwd: root },
+				lensEnabled: true,
+				ensureLSPConfigInitialized: async () => {},
+				updateLspStatus: () => {},
+			} as unknown as Parameters<typeof handleToolCall>[0]),
+		);
 		expect(verdict).toMatchObject({ block: true });
 	});
 });

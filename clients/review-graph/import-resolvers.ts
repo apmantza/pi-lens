@@ -25,12 +25,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readProjectJson } from "../json-cache-read.js";
-import {
-	isUnderDir,
-	normalizeMapKey,
-	walkUpDirs,
-	normalizeEphemeralMapKey,
-} from "../path-utils.js";
+import { isUnderDir, normalizeMapKey, walkUpDirs } from "../path-utils.js";
 import {
 	aliasedImportTargets,
 	referencedProjectImportTarget,
@@ -60,7 +55,7 @@ let assumed: { names: Set<string>; keys: Set<string> } | undefined;
 function isFile(p: string): boolean {
 	// The name first: the key costs a realpath.
 	if (
-		assumed?.names.has(normalizeEphemeralMapKey(path.basename(p))) &&
+		assumed?.names.has(path.basename(p).toLowerCase()) &&
 		assumed.keys.has(normalizeMapKey(p))
 	)
 		return true;
@@ -864,9 +859,7 @@ export function importWouldResolveTo(
 	gone: readonly string[],
 ): string | undefined {
 	assumed = {
-		names: new Set(
-			gone.map((file) => normalizeEphemeralMapKey(path.basename(file))),
-		),
+		names: new Set(gone.map((file) => path.basename(file).toLowerCase())),
 		keys: new Set(gone.map(normalizeMapKey)),
 	};
 	try {

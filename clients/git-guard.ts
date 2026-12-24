@@ -3438,16 +3438,17 @@ export function evaluateGitGuard(
 	// for it told the agent to write a deleted file again. Only a delete is let
 	// past the sequence: after a rename the blocked bytes are at a path the
 	// record does not name.
+	const { affectedFiles, projectSeqEnd } = record;
 	if (
-		record.affectedFiles.length > 0 &&
-		onlyDeletesSince(runtime, record.projectSeqEnd) &&
-		record.affectedFiles.every(
+		affectedFiles.length > 0 &&
+		onlyDeletesSince(runtime, projectSeqEnd) &&
+		affectedFiles.every(
 			(file) =>
 				currentFileFingerprint(resolveGuardPath(file, cwd)) === "missing",
 		)
 	) {
 		logDecision(cwd, "allowed", "affected_files_resolved", {
-			projectSeq: record.projectSeqEnd,
+			projectSeq: projectSeqEnd,
 		});
 		return { block: false };
 	}

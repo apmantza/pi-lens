@@ -88,9 +88,7 @@ function knownFilesUnder(
 			folder = normalizeMapKey(dir);
 			folders.set(dir, folder);
 		}
-		return normalizeEphemeralMapKey(
-			path.posix.join(folder, path.basename(file)),
-		);
+		return normalizeEphemeralMapKey(path.join(folder, path.basename(file)));
 	};
 	const service = peekOwnedLspService<LspCapabilities>();
 	for (const known of [
@@ -119,7 +117,7 @@ function knownFilesUnder(
 function movedToAmong(
 	arrived: readonly string[],
 	gone: readonly string[],
-): (record: InlineBlockerRecord) => string | undefined {
+): (blocked: InlineBlockerRecord) => string | undefined {
 	return ({ filePath, recordedHash, recordedSize }) => {
 		if (recordedHash === undefined) return undefined;
 		const key = normalizeMapKey(filePath);
@@ -138,7 +136,7 @@ function movedToAmong(
 					)
 						return candidate;
 				} catch {
-					// Not this one: gone again, or not readable.
+					// none: not this one, it is gone again or not readable.
 				}
 		return undefined;
 	};
@@ -246,7 +244,7 @@ export function noteDeleteOperands(
 					isReadableSourceFile(operand)
 				);
 			} catch {
-				// Not there, or not known (`package.json/x` is ENOTDIR). A throw
+				// none: not there, or not known (`package.json/x` is ENOTDIR). A throw
 				// from here let the whole command past every guard of the hook.
 				return false;
 			}
