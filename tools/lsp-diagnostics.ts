@@ -2150,7 +2150,6 @@ async function collectFileDiagnosticResult(
 	if (
 		cacheCtx &&
 		scopeKey !== undefined &&
-		!mayBeStale &&
 		confirmation !== "unconfirmed" &&
 		primaryAnswered &&
 		!primaryDiagnosticsUnsupported &&
