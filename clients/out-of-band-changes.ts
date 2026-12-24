@@ -43,7 +43,14 @@
  * hand over the live clients instead, whose epoch judges config files only
  * (#5501), so those first looks still restart no client for an install.
  */
-import { promises as fsp } from "node:fs";
+import {
+	accessSync,
+	constants,
+	type Dirent,
+	promises as fsp,
+	type Stats,
+	statSync,
+} from "node:fs";
 import * as os from "node:os";
 import { basename, join, relative } from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
@@ -76,6 +83,7 @@ import {
 	BELOW_ROOT_CONFIG_FILE_NAMES,
 	SERVER_CONFIG_FILE_NAMES,
 } from "./lsp/server-config-files.js";
+import { type LSPService, peekLSPService } from "./lsp/capabilities.js";
 import { PROJECT_VENV_DIR_NAMES } from "./python-environment.js";
 import { createSingleFlight } from "./single-flight.js";
 import { compareOrdinal } from "./string-utils.js";
@@ -127,6 +135,13 @@ const VENV_INTERPRETER_DIRS_MAX = 4;
 const DECLARATION_WALK_MAX_DIRS = 4096;
 /** Declaration files one walk records before it stops (degraded). */
 const DECLARATION_WALK_MAX_FILES = 2048;
+/**
+ * Source files one walk hands to the closed-file check before it stops
+ * (degraded): 5,000 cost about 10 ms of stats, so this is about 40 ms.
+ */
+const SOURCE_WALK_MAX_FILES = 20_000;
+/** Live client roots one answer looks at, beside its working directory. */
+const ANSWER_LOOK_MAX_ROOTS = 8;
 /** Directory reads in flight during one walk. */
 const DECLARATION_WALK_CONCURRENCY = 16;
 /**
@@ -143,6 +158,9 @@ export function declarationLookIntervalMs(): number {
 	return nonNegativeIntEnv("PI_LENS_DECLARATION_LOOK_MS", 2000);
 }
 
+type ClosedFileWatcher = ReturnType<LSPService["closedFileWatchers"]>[number];
+type ClosedFile = Parameters<LSPService["syncClosedFiles"]>[1][number];
+
 interface RootRecord {
 	stamp: string;
 	/** name -> `ino:size:mtimeMs` of each listed server config file (#4532). */
@@ -150,6 +168,12 @@ interface RootRecord {
 	/** path -> `ino:size:mtimeMs`; undefined until a walk completes uncapped. */
 	declarations: Map<string, string> | undefined;
 	walkedAt: number;
+	/**
+	 * #4535: the last walk found every source file its live servers watch.
+	 * False past a cap, where a folder or file could not be read, and where the
+	 * walk is skipped (the home folder).
+	 */
+	sourcesSeen: boolean;
 }
 
 const records = new BoundedFifoMap<string, RootRecord>(MAX_ROOTS);
@@ -161,6 +185,37 @@ const records = new BoundedFifoMap<string, RootRecord>(MAX_ROOTS);
  * {@link owedWalks}, not the closure.
  */
 const looks = createSingleFlight<void>({ coalesceTrailing: true });
+
+/**
+ * #4535: the last watched-files event a look forwarded for each path, and the
+ * live clients it went to. An event goes to every live client of the file's
+ * servers whatever root found it, so where two looked-at roots share a tree (a
+ * working directory inside a server's root) the second root's look does not
+ * send it again. A client that was not live then (still starting, #5501) makes
+ * the entry void. An evicted entry costs one repeated event.
+ */
+const forwardedEvents = new BoundedFifoMap<
+	string,
+	{ event: string; clients: WeakSet<object> }
+>(DECLARATION_WALK_MAX_FILES);
+
+/** The `changes` some live client has not been sent, now recorded as sent. */
+function takeUnsent(
+	changes: ReadonlyArray<{ filePath: string; type: number }>,
+	printOf: (filePath: string) => string | undefined,
+	live: readonly object[],
+): Array<{ filePath: string; type: number }> {
+	const clients = new WeakSet(live);
+	return changes.filter(({ filePath, type }) => {
+		const key = normalizeMapKey(filePath);
+		const event = `${type}:${printOf(filePath) ?? ""}`;
+		const sent = forwardedEvents.get(key);
+		if (sent?.event === event && live.every((one) => sent.clients.has(one)))
+			return false;
+		forwardedEvents.set(key, { event, clients });
+		return true;
+	});
+}
 
 /**
  * #4532 gap 6: roots owed a declaration walk by a caller whose trigger demands
@@ -214,6 +269,27 @@ const fingerprint = (stat: {
 	size: number;
 	mtimeMs: number;
 }): string => `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+
+/** The path went away, as against "this process cannot tell". */
+const isAbsence = (err: unknown): boolean => {
+	const code = (err as NodeJS.ErrnoException | undefined)?.code;
+	return code === "ENOENT" || code === "ENOTDIR";
+};
+
+/**
+ * #4535: a folder this user can neither list nor enter: no server run as the
+ * same user reads a file in it.
+ */
+const isSealed = (dir: string, err: unknown): boolean => {
+	if ((err as NodeJS.ErrnoException).code !== "EACCES") return false;
+	try {
+		accessSync(dir, constants.X_OK);
+		return false;
+	} catch (denied) {
+		// none: the answer itself, the folder cannot be entered.
+		return (denied as NodeJS.ErrnoException).code === "EACCES";
+	}
+};
 
 /** The mtime a {@link fingerprint} carries (its last field). */
 const fingerprintChangedAt = (print: string): number =>
@@ -462,6 +538,13 @@ interface DeclarationWalk {
 	unreadable: string[];
 	/** Files whose `stat` failed with an error that is not absence (#4603 F2). */
 	unreadableFiles: string[];
+	/** #4535: the files a live server watches; undefined past the cap. */
+	sources: ClosedFile[] | undefined;
+	/**
+	 * #4535: a folder, or a file a live server watches, could not be read for a
+	 * reason other than absence: `sources` may lack a change there.
+	 */
+	sourcesUnreadable: boolean;
 }
 
 /**
@@ -490,10 +573,49 @@ interface DeclarationWalk {
  */
 async function walkDeclarations(
 	root: string,
+	watchers: readonly ClosedFileWatcher[],
 ): Promise<DeclarationWalk | undefined> {
+	const rootKey = normalizeMapKey(root);
+	let sources: ClosedFile[] | undefined = [];
+	let sourcesUnreadable = false;
+	const unreadableFiles: string[] = [];
+	/**
+	 * #4535: stat the files of `dir` a live server watches. Synchronous per
+	 * directory: a fifth of the cost of one promise per file (measured), with the
+	 * listing's own await between two directories.
+	 */
+	const addSources = (dir: string, entries: readonly Dirent[]) => {
+		const below = toPosix(relative(root, dir));
+		const dirKey = below ? `${rootKey}/${below}` : rootKey;
+		const reading = watchers.filter((watcher) =>
+			`${dirKey}/`.startsWith(`${watcher.root}/`),
+		);
+		if (reading.length === 0) return;
+		for (const entry of entries) {
+			if (!sources) return;
+			const filePath = join(dir, entry.name);
+			if (!entry.isFile() || !reading.some((w) => w.wants(filePath))) continue;
+			let stat: Stats | undefined;
+			try {
+				stat = statSync(filePath, { throwIfNoEntry: false });
+			} catch {
+				// none: not absence (`throwIfNoEntry`), so the file is left as it was
+				// last seen, and the walk's unreadable record names it.
+				sourcesUnreadable = true;
+				unreadableFiles.push(filePath);
+			}
+			if (!stat) continue;
+			sources.push({
+				filePath,
+				key: `${dirKey}/${entry.name}`,
+				size: stat.size,
+				mtimeMs: stat.mtimeMs,
+			});
+			if (sources.length > SOURCE_WALK_MAX_FILES) sources = undefined;
+		}
+	};
 	const found: string[] = [];
 	const unreadable: string[] = [];
-	const unreadableFiles: string[] = [];
 	const queue = [root];
 	let next = 0;
 	let capped = false;
@@ -507,10 +629,12 @@ async function walkDeclarations(
 			let entries: import("node:fs").Dirent[];
 			try {
 				entries = await fsp.readdir(dir, { withFileTypes: true });
-			} catch {
+			} catch (err) {
 				unreadable.push(dir);
+				if (!isAbsence(err) && !isSealed(dir, err)) sourcesUnreadable = true;
 				continue;
 			}
+			addSources(dir, entries);
 			for (const entry of entries) {
 				if (entry.isDirectory()) {
 					if (!isExcludedDirName(entry.name)) queue.push(join(dir, entry.name));
@@ -555,8 +679,7 @@ async function walkDeclarations(
 				try {
 					return [filePath, fingerprint(await fsp.stat(filePath))];
 				} catch (err) {
-					const code = (err as NodeJS.ErrnoException | undefined)?.code;
-					if (code === "ENOENT" || code === "ENOTDIR") {
+					if (isAbsence(err)) {
 						// none: gone between the listing and the stat, which is absence,
 						// not a failure reading the subtree (the walk's own listing above
 						// is what reports an unreadable directory).
@@ -574,7 +697,14 @@ async function walkDeclarations(
 		if (print[1] === undefined) unreadableFiles.push(print[0]);
 		else declarations.set(print[0], print[1]);
 	}
-	return { declarations, unreadable, unreadableFiles };
+	return {
+		declarations,
+		unreadable,
+		// A file both checks could not stat is one file.
+		unreadableFiles: [...new Set(unreadableFiles)],
+		sources,
+		sourcesUnreadable,
+	};
 }
 
 /**
@@ -799,6 +929,81 @@ export function lookForOutOfBandChanges(
 	return untilAborted(look, options.signal);
 }
 
+/** What {@link lookBeforeAnswer} asks of the LSP service. */
+interface AnsweringService {
+	livePrimaryClientRoots?(): Array<{ root: string; spawnedAt: number }>;
+	closedFileWatchers?(): ClosedFileWatcher[];
+}
+
+/**
+ * #4535: the look a diagnostics answer about `targets` (files or directories)
+ * rests on: at `cwd`, and at the root of each live primary client that overlaps
+ * a target, since a server's project need not be under the working directory.
+ * Both hosts' diagnostics tools go through it.
+ *
+ * Answers whether a file's server may hold older bytes of a file another
+ * program changed: it watches closed files, and no complete look at its root
+ * could tell it of one (past a cap, over a folder it can enter but not list, or
+ * failed). Such a file must not read clean. A server that starts after the look
+ * reads the disk itself.
+ */
+export async function lookBeforeAnswer(
+	cwd: string,
+	targets: readonly string[],
+	service: AnsweringService,
+	signal?: AbortSignal,
+): Promise<(filePath: string) => boolean> {
+	const cwdKey = normalizeMapKey(cwd);
+	const targetKeys = targets.map(normalizeMapKey);
+	const asked = (service.livePrimaryClientRoots?.() ?? []).filter(
+		({ root }) =>
+			root !== cwdKey &&
+			targetKeys.some((target) => rootsOverlap(target, root)),
+	);
+	const watchers = service.closedFileWatchers?.() ?? [];
+	const unlooked = new Set(
+		asked.slice(ANSWER_LOOK_MAX_ROOTS).map(({ root }) => root),
+	);
+	const beyond = unlooked.size;
+	const options: OutOfBandLookOptions = {
+		walk: "always",
+		signal,
+		// #5501: a server may have started before a root's first look. Never
+		// `since`: a server that writes its own lockfile as it starts
+		// (rust-analyzer) would read as an install and be started again.
+		liveClients: () => service.livePrimaryClientRoots?.() ?? [],
+	};
+	await Promise.all([
+		lookForOutOfBandChanges(cwd, "tool_call", undefined, options),
+		...asked.slice(0, ANSWER_LOOK_MAX_ROOTS).map(({ root }) =>
+			lookForOutOfBandChanges(root, "tool_call", undefined, options).catch(
+				(cause: unknown) => {
+					unlooked.add(root);
+					recordDegradationOnce({
+						kind: "lsp-client-root-look-failed",
+						subject: root,
+						reason: `the look at a live client root failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+					});
+				},
+			),
+		),
+	]);
+	if (beyond > 0)
+		recordDegradationOnce({
+			kind: "lsp-source-look-capped",
+			subject: "roots",
+			reason: `one diagnostics call covered ${asked.length} live server roots and looked at ${ANSWER_LOOK_MAX_ROOTS}; files under the others read unconfirmed, not clean`,
+		});
+	const unseen = watchers.filter(
+		({ root }) => unlooked.has(root) || !records.get(root)?.sourcesSeen,
+	);
+	return (filePath) =>
+		unseen.some(
+			(watcher) =>
+				isUnderDir(filePath, watcher.root) && watcher.serves(filePath),
+		);
+}
+
 /** The `DiskChange.sources` entry of a server config file change (#4532). */
 export const CONFIG_SOURCE = "config";
 
@@ -820,6 +1025,8 @@ function outOfBandChange(
 	installed: boolean,
 	changes: ReadonlyArray<{ filePath: string; type: number }>,
 	configChanges: ReadonlyArray<{ filePath: string; type: number }>,
+	/** The changes above no other root's look has sent yet (#4535). */
+	unsent: ReadonlyArray<{ filePath: string; type: number }>,
 	at: number,
 ): DiskChangeInput {
 	const sources = [
@@ -827,7 +1034,7 @@ function outOfBandChange(
 		...(changes.length > 0 ? ["declarations"] : []),
 		...(configChanges.length > 0 ? [CONFIG_SOURCE] : []),
 	];
-	const pathChanges = [...changes, ...configChanges].map((change) => ({
+	const pathChanges = unsent.map((change) => ({
 		filePath: change.filePath,
 		type: CHANGE_TYPE[change.type as 1 | 2 | 3],
 	}));
@@ -875,9 +1082,13 @@ async function lookOnce(
 		(walkOwed ||
 			prior === undefined ||
 			started - prior.walkedAt >= declarationLookIntervalMs());
+	const service = peekLSPService();
+	const watchers = (service?.closedFileWatchers?.() ?? []).filter((watcher) =>
+		rootsOverlap(watcher.root, key),
+	);
 	const [install, walked] = await Promise.all([
 		readInstallStamp(root),
-		walkDue ? walkDeclarations(root) : Promise.resolve(undefined),
+		walkDue ? walkDeclarations(root, watchers) : Promise.resolve(undefined),
 	]);
 	const observed = walkDue ? walked : undefined;
 	// #4596: a file under a directory this walk could not read — or one it
@@ -905,7 +1116,16 @@ async function lookOnce(
 		configs: install.configs ?? prior?.configs,
 		declarations,
 		walkedAt: walkDue && !incomplete ? started : (prior?.walkedAt ?? started),
+		sourcesSeen: walkDue
+			? walked?.sources !== undefined && !walked.sourcesUnreadable
+			: (prior?.sourcesSeen ?? false),
 	});
+	if (walkDue && watchers.length > 0 && !walked?.sources)
+		recordDegradationOnce({
+			kind: "lsp-source-look-capped",
+			subject: key,
+			reason: `the look for source files another program changed passed ${DECLARATION_WALK_MAX_DIRS} directories or ${SOURCE_WALK_MAX_FILES} files; such a change under this root may reach no language server, so its files read unconfirmed, not clean`,
+		});
 	if (walkDue && walked === undefined)
 		recordDegradationOnce({
 			kind: "lsp-declaration-look-capped",
@@ -956,8 +1176,15 @@ async function lookOnce(
 							: undefined),
 				)
 			: [];
+	// After this look's own publish: an install restarts servers, and the events
+	// a declaration change sends bring its files' records up to date.
+	const syncSources = async () => {
+		service?.sendGoneDocuments?.(key);
+		if (service && walked?.sources && watchers.length > 0)
+			await service.syncClosedFiles(key, walked.sources, watchers);
+	};
 	if (prior === undefined && !installed && firstLookConfigs.length === 0)
-		return;
+		return syncSources();
 	// An incomplete walk (`incomplete`) leaves the record's own map in place, so
 	// there is nothing to diff this round.
 	const walkChanges =
@@ -975,14 +1202,23 @@ async function lookOnce(
 	];
 	for (const change of walkChanges)
 		(isBelowRootConfig(change.filePath) ? configChanges : changes).push(change);
-	if (!installed && changes.length === 0 && configChanges.length === 0) return;
+	if (!installed && changes.length === 0 && configChanges.length === 0)
+		return syncSources();
 	const at = Date.now();
 	// I1: the per-root record is committed above, before any consumer runs.
 	ensureDiskChangeSubscribers();
+	const found = [...changes, ...configChanges];
+	const unsent = takeUnsent(
+		found,
+		(filePath) =>
+			declarations?.get(filePath) ?? install.configs?.get(basename(filePath)),
+		service?.liveClients?.() ?? [],
+	);
 	const { results, failedSubscribers } = await publishDiskChange(
-		outOfBandChange(root, installed, changes, configChanges, at),
+		outOfBandChange(root, installed, changes, configChanges, unsent, at),
 		runtime,
 	);
+	await syncSources();
 	// The restart count belongs to the LSP subscriber's own answer; the row
 	// keeps reporting it rather than the publisher growing a special case.
 	//
@@ -1022,6 +1258,8 @@ async function lookOnce(
 			created: count(1),
 			changed: count(2),
 			deleted: count(3),
+			// #4535: found here, and already sent by the look at another root.
+			sentByOtherRoot: found.length - unsent.length,
 			// The server config files this look forwarded (#4532), by path from the
 			// root: a member manifest below it (#5501 r3) is told apart by its
 			// directory.

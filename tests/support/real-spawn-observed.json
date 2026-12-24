@@ -2165,6 +2165,12 @@
       "spawn:node via tests/tools/lsp-diagnostics-classify-5258.test.ts:57"
     ]
   },
+  "tools/lsp-diagnostics-closed-change-4535.test.ts": {
+    "reason": "a server's view of a closed file, the order of its event and the didOpen, and the number of notifications exist only on a real stdio wire between the production client and a server that caches files; a mock client would restate them. The child is the shared fake server behind a shim; lsp-spawn-heavy serializes the file.",
+    "routes": [
+      "spawn:node via tests/tools/lsp-diagnostics-closed-change-4535.test.ts:59"
+    ]
+  },
   "tools/lsp-diagnostics-config-disabled-6418.test.ts": {
     "reason": "drives the real lsp_diagnostics tool and real LSPService over stdio shims to prove a lsp.disabledServers-denied auxiliary is named switched off and never spawned; a mock cannot observe the real spawn and sentence path",
     "routes": [
