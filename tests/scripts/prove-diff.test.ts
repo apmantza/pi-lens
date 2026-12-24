@@ -2213,11 +2213,11 @@ describe.concurrent("prove-diff mutate half on a fixture repo", () => {
 	// named, never read as proved.
 	it.skipIf(process.platform === "win32")(
 		"D1: --deadline-minutes hands the driver what is left, less its slack, and never more than its own budget",
-		() => {
+		async () => {
 			const repo = makeRepo(driver({ report: report([mutant("Killed", 3)]) }));
 			const argvOut = path.join(path.dirname(repo.marker), "driver-argv.json");
-			const budgetWith = (...extra: string[]) => {
-				const result = run(
+			const budgetWith = async (...extra: string[]) => {
+				const result = await run(
 					repo,
 					["--base", "HEAD~1", "--mutate-only", ...extra],
 					{ PROVE_ARGV_OUT: argvOut },
@@ -2226,7 +2226,7 @@ describe.concurrent("prove-diff mutate half on a fixture repo", () => {
 				const argv = JSON.parse(fs.readFileSync(argvOut, "utf8")) as string[];
 				return Number(argv[argv.indexOf("--budget-minutes") + 1]);
 			};
-			const cut = budgetWith(
+			const cut = await budgetWith(
 				"--deadline-minutes",
 				"12",
 				"--mutate-slack-minutes",
@@ -2235,7 +2235,7 @@ describe.concurrent("prove-diff mutate half on a fixture repo", () => {
 			expect(cut).toBeLessThan(10);
 			expect(cut).toBeGreaterThan(5);
 			expect(
-				budgetWith("--deadline-minutes", "300", "--budget-minutes", "7"),
+				await budgetWith("--deadline-minutes", "300", "--budget-minutes", "7"),
 			).toBe(7);
 		},
 		60_000,
@@ -2243,11 +2243,11 @@ describe.concurrent("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"D2: a deadline with no room for the driver reports `not_run` and not clean, with the red-first half intact",
-		() => {
+		async () => {
 			const head = driver({ report: report([mutant("Killed", 3)]) });
 			const repo = makeRepo({ ...head, tests: [T.failed] });
 			const argvOut = path.join(path.dirname(repo.marker), "driver-argv.json");
-			const result = run(
+			const result = await run(
 				repo,
 				[
 					"--base",
@@ -2279,9 +2279,9 @@ describe.concurrent("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"D3: a deadline that ends the red-first tests is a tool failure naming it, never a pass",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.hang] });
-			const result = run(repo, [
+			const result = await run(repo, [
 				"--base",
 				"HEAD~1",
 				"--revert-only",
@@ -2307,7 +2307,7 @@ describe.concurrent("prove-diff mutate half on a fixture repo", () => {
 				lockPath: path.join(repo.ambientHome, "test-suite.lock"),
 			});
 			try {
-				const result = run(
+				const result = await run(
 					repo,
 					["--base", "HEAD~1", "--revert-only", "--deadline-minutes", "0.05"],
 					// Without the deadline the run would wait all of this.
@@ -2329,14 +2329,14 @@ describe.concurrent("prove-diff mutate half on a fixture repo", () => {
 	// so it could outlive the deadline by all that `build` took.
 	it.skipIf(process.platform === "win32")(
 		"D5: build:dist gets only the time `build` left before the deadline",
-		() => {
+		async () => {
 			const sleep = (ms: number) =>
 				`Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms});\n`;
 			const repo = makeRepo(
 				{ tests: [T.failed] },
 				withDist(sleep(8_000) + DIST_WRITE, sleep(6_000)),
 			);
-			const result = run(repo, [
+			const result = await run(repo, [
 				"--base",
 				"HEAD~1",
 				"--revert-only",
