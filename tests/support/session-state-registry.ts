@@ -2746,7 +2746,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// container here. The state did not disappear — it moved UP, from one copy
 	// per module evaluation to one per process — and it stays exempt from a
 	// session_start reset for exactly the reason recorded above.
-	"lsp/client.ts": 1,
+	// #6508: 1 -> 2 for `lastToldAtMs`, one number per live connection; it
+	// describes the shared connection, so a session_start keeps it.
+	"lsp/client.ts": 2,
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
 	// #2427 review round 2 took this to 3 for a `silentInFlight` set; round 3

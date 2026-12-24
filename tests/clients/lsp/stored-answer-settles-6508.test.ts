@@ -191,26 +191,38 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 	};
 }
 
-/** Move the clock, then give real I/O turns: the touch reads the disk. */
-async function advance(ms: number, until?: () => boolean) {
-	await vi.advanceTimersByTimeAsync(ms);
-	for (let turn = 0; turn < 400 && !until?.(); turn += 1) {
+/** File work and messages on their way: not a timer. */
+const REAL_WORK = /^(FSReq|Immediate)/;
+/** Move the clock to the next timer whenever no real work is left to do. */
+async function runClock(until: () => boolean) {
+	while (!until()) {
 		await new Promise((resolve) => setImmediate(resolve));
-		// A zero-length timer armed by those turns is due now.
-		await vi.advanceTimersByTimeAsync(0);
+		const working = process
+			.getActiveResourcesInfo()
+			.some((name) => REAL_WORK.test(name));
+		if (working || until()) continue;
+		if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+		else vi.advanceTimersByTime(1);
 	}
 }
 
-/** The touch must still wait at `ms - 1` and be done at `ms`. */
+/** Let `ms` of the faked clock pass. */
+async function advance(ms: number) {
+	let over = false;
+	setTimeout(() => {
+		over = true;
+	}, ms);
+	await runClock(() => over);
+}
+
+/** The touch ends after `ms` of the faked clock, not earlier and not later. */
 async function expectSettlesAfter(
 	touch: { settled: boolean; result: Promise<unknown> },
 	ms: number,
 ) {
-	await advance(0);
-	await advance(ms - 100);
-	expect(touch.settled).toBe(false);
-	await advance(100, () => touch.settled);
-	expect(touch.settled).toBe(true);
+	const askedAt = Date.now();
+	await runClock(() => touch.settled);
+	expect(Date.now() - askedAt).toBe(ms);
 	return touch.result as ReturnType<LSPService["touchFile"]>;
 }
 
@@ -243,8 +255,7 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		await advance(BUDGET_MS);
 
 		const touch = server.ask();
-		await advance(0, () => touch.settled);
-		expect(touch.settled).toBe(true);
+		await expectSettlesAfter(touch, 0);
 		expect(await touch.result).toMatchObject({
 			confirmation: "confirmed",
 			diags: [],
@@ -267,7 +278,7 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		await advance(600);
 		expect(touch.settled).toBe(false);
 		await server.publish([FINDING], 0);
-		await advance(200, () => touch.settled);
+		await runClock(() => touch.settled);
 		expect((await touch.result)?.diags.map((d) => d.message)).toEqual([
 			"late finding",
 		]);
@@ -393,7 +404,7 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		await server.publishUnsettled([FINDING], 0);
 
 		const touch = server.ask();
-		await advance(500, () => touch.settled);
+		await runClock(() => touch.settled);
 		expect((await touch.result)?.diags.map((d) => d.message)).toEqual([
 			"late finding",
 		]);
@@ -441,7 +452,7 @@ describe("#6508 two writers with the same text send it once", () => {
 		server.received.length = 0;
 		fs.writeFileSync(server.file, NEXT);
 		const touch = server.ask(NEXT);
-		await advance(0, () => held);
+		await runClock(() => held);
 		expect(held).toBe(true);
 		await rival();
 		release();
@@ -472,7 +483,7 @@ describe("#6508 two writers with the same text send it once", () => {
 		]);
 
 		await server.publish([], 1);
-		await advance(200, () => touch.settled);
+		await runClock(() => touch.settled);
 		expect((await touch.result)?.confirmation).toBe("confirmed");
 	});
 
