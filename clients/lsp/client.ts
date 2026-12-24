@@ -7359,12 +7359,14 @@ function enqueueDocumentNotify(
 					if (!next) break;
 					queue!.pending = undefined;
 					queue!.active = next;
+					// Read before the close, which drops the stamp: a read older than
+					// the last send stays stale after it (#6538).
+					const lastSent = state.sentReadStamps.get(normalizedPath);
 					// #6538: first, so no drop or send below can skip the close.
 					if (next.closeFirst) await next.closeFirst();
 					// #3481: an entry read before the content this path last sent
 					// would replace newer bytes with older ones. Drop it; its
 					// callers resolve without claiming a send.
-					const lastSent = state.sentReadStamps.get(normalizedPath);
 					if (
 						next.readStamp !== undefined &&
 						lastSent !== undefined &&
@@ -8810,15 +8812,18 @@ export function sentContentFor(
  * harm this gate exists to prevent: a slow `didSave` made the next identical
  * touch look uncovered, and its redundant `didChange` cleared the cached
  * diagnostics. A didClose is NOT save-only: removing the document is the
- * strongest change to it, so it always answers true.
+ * strongest change to it, so it always answers true, as does the close of a
+ * deleted file that a save-only entry carries (#6538).
  */
 export function hasNotifyInFlightFor(
 	state: LSPClientState,
 	filePath: string,
 ): boolean {
 	const queue = state.notifyChangeQueues.get(normalizeMapKey(filePath));
-	return (
-		queue?.active?.saveOnly === false || queue?.pending?.saveOnly === false
+	return [queue?.active, queue?.pending].some(
+		(entry) =>
+			entry !== undefined &&
+			(!entry.saveOnly || entry.closeFirst !== undefined),
 	);
 }
 

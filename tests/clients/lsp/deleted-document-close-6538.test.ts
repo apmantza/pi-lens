@@ -9,6 +9,8 @@
  *   open, then Deleted               -> didClose, findings cleared
  *   Deleted, then written again      -> didClose, then didOpen (never didChange)
  *   touches around the Deleted       -> the close is not replaced by a later send
+ *   touch while the close is queued  -> not skipped as already covered
+ *   older read queued before it      -> not sent after the close
  *   Deleted, path never opened       -> no didClose, later publications kept
  *   a recreated module reported gone -> no reloadProjects (a reload sent within
  *                                       about a second of the delete kept
@@ -26,6 +28,8 @@ import {
 	createLSPClient,
 	killProcessTree,
 } from "../../../clients/lsp/client.js";
+import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { LSPService } from "../../../clients/lsp/index.js";
 import type { launchLSP } from "../../../clients/lsp/launch.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { setupTestEnvironment, useTrackedTempDirs } from "../test-utils.js";
@@ -91,7 +95,7 @@ describe("a deleted file's open document is closed (#6538)", () => {
 			.filter((method) => method.startsWith("did"));
 
 	const waitForWire = (file: string, expected: string[]) =>
-		vi.waitFor(() => expect(wire(file)).toEqual(expected), { timeout: 5_000 });
+		vi.waitFor(() => expect(wire(file)).toEqual(expected), { timeout: 3_000 });
 
 	const open = (file: string, text = TEXT) =>
 		client!.notify.open(file, text, "typescript");
@@ -170,6 +174,84 @@ describe("a deleted file's open document is closed (#6538)", () => {
 		await sending;
 
 		await waitForWire(file, ["didOpen"]);
+	});
+
+	it("opens a file written again while its close is still queued", async () => {
+		const server = {
+			id: "fake-6538",
+			name: "fake-6538",
+			extensions: [".ts"],
+			idleEviction: "resident" as const,
+			root: async () => dir,
+			spawn: async () => ({
+				process: await spawnFakeLspServer({
+					cwd: dir,
+					env: { ...process.env, FAKE_LSP_TRACE_FILE: trace },
+				}),
+				source: "test",
+			}),
+		};
+		_setServersForFileForTests((filePath) =>
+			filePath.endsWith(".ts") ? [server as never] : [],
+		);
+		const service = new LSPService();
+		try {
+			const file = write("a.ts");
+			const touch = () =>
+				service.touchFile(file, TEXT, {
+					diagnostics: "none",
+					clientScope: "primary",
+					source: "dispatch",
+				});
+			await touch();
+			await waitForWire(file, ["didOpen"]);
+
+			fs.rmSync(file);
+			await service.notifyExternalFileChange(file, DELETED);
+			write("a.ts");
+			await touch();
+
+			await waitForWire(file, ["didOpen", "didClose", "didOpen"]);
+		} finally {
+			await service.shutdown();
+			_setServersForFileForTests(undefined);
+		}
+	});
+
+	it("counts a queued and a running close as a notify in flight", async () => {
+		await startClient();
+		const file = write("a.ts");
+		await open(file);
+
+		remove(file);
+		const queued = client!.hasNotifyInFlight?.(file);
+		await Promise.resolve();
+		const running = client!.hasNotifyInFlight?.(file);
+
+		expect([queued, running]).toEqual([true, true]);
+	});
+
+	it("does not send an older queued read after the close", async () => {
+		await startClient();
+		const file = write("a.ts");
+		const openRead = (text: string, readStamp: number) =>
+			client!.notify.open(
+				file,
+				text,
+				"typescript",
+				undefined,
+				undefined,
+				undefined,
+				readStamp,
+			);
+		const newer = openRead("export const value = 2;\n", 200);
+		await Promise.resolve();
+		await Promise.resolve();
+		const older = openRead(TEXT, 100);
+		remove(file);
+		write("a.ts");
+
+		expect(await Promise.all([newer, older])).toEqual([true, false]);
 	});
 
 	it("sends no didClose for a path it never opened", async () => {
