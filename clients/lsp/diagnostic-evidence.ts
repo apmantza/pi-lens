@@ -555,6 +555,10 @@ export interface StoredAnswerStamp {
 	readonly kind: "versionless" | "versioned";
 	readonly pairedSend?: number;
 	readonly unattributed: boolean;
+	/** #6549: an empty set that may answer an older send, from a server that
+	 *  says one answer several times. It counts for the latest send from this
+	 *  time on ({@link owedAnswerQuietMs}). */
+	readonly countsFrom?: number;
 }
 
 export interface PathSendLedger {
@@ -631,9 +635,10 @@ export interface PublicationReceipt {
  *  receipt can never answer a send made after it. A version-less receipt pairs
  *  to the send ordinal current at arrival. While an older send is owed too
  *  ({@link PathSendLedger.overtaken}), an empty set is unattributed until the
- *  receipts have caught up with the sends, from a server that publishes once
- *  for each. A declared out-of-order burst or declared skip mark keeps every
- *  receipt unattributed. */
+ *  receipts have caught up with the sends. The count proves nothing on a server
+ *  that says one answer several times, so its last empty set counts once it was
+ *  quiet ({@link owedAnswerQuietMs}). A declared out-of-order burst or declared
+ *  skip mark keeps every receipt unattributed. */
 export function recordPublicationReceipt(
 	state: LSPClientState,
 	normalizedPath: string,
@@ -858,7 +863,7 @@ function owedSendsForPath(
  * #6549: with an older send still owed, this one overtakes it. A server that
  * merges two sends into one answer, or says nothing for an unchanged one, would
  * owe that debt for ever, so it is written off after a quiet spell
- * ({@link owedAnswerNotComing}).
+ * ({@link owedAnswerQuietMs}).
  */
 export function noteAnswerableSend(
 	state: LSPClientState,
@@ -869,7 +874,12 @@ export function noteAnswerableSend(
 	const { sent } = publicationCountsForPath(state, normalizedPath);
 	const priorOwed = Math.max(0, sent - 1 - ledger.answered);
 	const rules = answerRulesOf(state);
-	const notComing = owedAnswerNotComing(state, ledger, now);
+	const quietSince = ledger.publishedSinceSend
+		? ledger.lastPublishedAt
+		: undefined;
+	const notComing =
+		now - (quietSince ?? ledger.lastSentAt) >=
+		owedAnswerQuietMs(state, ledger, quietSince);
 	ledger.readThrough = false;
 	ledger.publishedSinceSend = false;
 	ledger.recheckOwed = false;
@@ -911,23 +921,37 @@ export function noteAnswerableSend(
  *  that skipped one answer would read unconfirmed at every later edit. */
 const OWED_ANSWER_QUIET_MS = 10_000;
 
-/** #6549: may the answers owed before this send be written off? Answers come in
- *  the order of the sends, so once the server has published for the latest one,
- *  the rest should follow within the time the oldest owed answer had taken.
- *  tsserver can be asked for its verdict, so its answers are owed for longer. */
-function owedAnswerNotComing(
+/** #6549: how long the server must stay quiet before the older answers it owes
+ *  are taken as not coming. Answers come in the order of the sends, so once one
+ *  arrived (`publishedAt`), the next follows after about one more check: no
+ *  longer than the oldest owed answer took, and twice that leaves room. With no
+ *  answer since the latest send, the limit. tsserver can be asked for its
+ *  verdict, so its answers are owed for longer. */
+function owedAnswerQuietMs(
 	state: LSPClientState,
 	ledger: PathSendLedger,
-	now: number,
-): boolean {
+	publishedAt: number | undefined,
+): number {
 	const limitMs = state.advertisedCommands?.has(TSSERVER_REQUEST_COMMAND)
 		? readLateAuxRearmTtlMs()
 		: OWED_ANSWER_QUIET_MS;
-	const { publishedSinceSend, lastPublishedAt, lastSentAt, owedSince } = ledger;
-	if (!publishedSinceSend || lastPublishedAt === undefined)
-		return now - lastSentAt >= limitMs;
-	const tookMs = lastPublishedAt - (owedSince ?? lastSentAt);
-	return now - lastPublishedAt >= Math.min(tookMs, limitMs);
+	return publishedAt === undefined
+		? limitMs
+		: Math.min(2 * (publishedAt - (ledger.owedSince ?? 0)), limitMs);
+}
+
+/** #6549: how long until the stored empty set counts for the latest send, if the
+ *  server says nothing more. `undefined`: time does not make it count. */
+export function msUntilEmptyAnswerCounts(
+	state: LSPClientState,
+	normalizedPath: string,
+): number | undefined {
+	const stamp = dataOf(state).sendLedgers?.get(normalizedPath)?.storedAnswer;
+	return stamp?.countsFrom === undefined ||
+		stamp.unattributed ||
+		stamp.pairedSend !== publicationCountsForPath(state, normalizedPath).sent
+		? undefined
+		: Math.max(0, stamp.countsFrom - Date.now());
 }
 
 /** #6230: the server answered a request sent after the path's latest send
@@ -982,7 +1006,11 @@ export function answerBacklogForPath(
 		// #6230: the terminal burst state. A fresh send has zero prior debt
 		// (`noteAnswerableSend` clears `ambiguous`), so the send itself is the
 		// transition waiting can never make.
-		recoveryOwed: unattributed && owedSends === 0,
+		// #6549: an empty set that waiting makes count needs no send.
+		recoveryOwed:
+			unattributed &&
+			owedSends === 0 &&
+			msUntilEmptyAnswerCounts(state, normalizedPath) === undefined,
 	};
 }
 
@@ -1511,12 +1539,20 @@ export function storePushAnswer(
 			const pairedSend =
 				receipt?.pairedSend ??
 				publicationCountsForPath(state, normalizedPath).sent;
+			const mayAnswerOlder =
+				receipt?.overtaken === true && diagnostics.length === 0;
+			const repeats = evidence.publishesBeyondSends === true;
 			ledger.storedAnswer = {
 				kind: "versionless",
 				pairedSend,
 				unattributed:
-					receipt?.unattributed === true ||
-					(receipt?.overtaken === true && diagnostics.length === 0),
+					receipt?.unattributed === true || (mayAnswerOlder && !repeats),
+				...(mayAnswerOlder &&
+					repeats && {
+						countsFrom:
+							(ledger.lastPublishedAt ?? 0) +
+							owedAnswerQuietMs(state, ledger, ledger.lastPublishedAt),
+					}),
 			};
 		} else {
 			ledger.storedAnswer = {
@@ -1947,7 +1983,9 @@ function pushBindingOf(
 	const stamp = dataOf(state).sendLedgers?.get(normalizedPath)?.storedAnswer;
 	if (!stamp || stamp.kind !== "versionless") return "current";
 	const sent = publicationCountsForPath(state, normalizedPath).sent;
-	return !stamp.unattributed && stamp.pairedSend === sent
+	return !stamp.unattributed &&
+		stamp.pairedSend === sent &&
+		Date.now() >= (stamp.countsFrom ?? 0)
 		? "current"
 		: "unattributed";
 }

@@ -3549,7 +3549,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		await edit("export const a: number = 3;\n");
 		await published();
 		expect(await commitBlocked()).toBe(true);
-		await vi.advanceTimersByTimeAsync(LATE_MS + 1_000);
+		await vi.advanceTimersByTimeAsync(10_000);
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15000");
 		await edit("export const a: number = 4;\n");
 		vi.unstubAllEnvs();

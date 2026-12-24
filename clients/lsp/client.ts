@@ -162,6 +162,7 @@ import {
 	getMergedDiagnosticsForPath,
 	giveBackSaveRescan,
 	hasUnwithdrawnPushFinding,
+	msUntilEmptyAnswerCounts,
 	noteUnsentClear,
 	recheckOwedForPath,
 	unsentClearVerdict,
@@ -6328,7 +6329,10 @@ export async function clientWaitForDiagnostics(
 
 		const onDiagnostics = (fp: string) => {
 			if (normalizeMapKey(fp) !== normalizedPath) return;
-			if (!versionsMatch()) return;
+			// #6549: an empty set that may answer an older send is read again once
+			// the server was quiet long enough for the rest to have come.
+			const countsInMs = msUntilEmptyAnswerCounts(state, normalizedPath);
+			if (countsInMs === undefined && !versionsMatch()) return;
 			if (debounceTimer) clearTimeout(debounceTimer);
 
 			// Adaptive debounce: use time since last push to compute remaining
@@ -6336,7 +6340,10 @@ export async function clientWaitForDiagnostics(
 			const strategy = getStrategy(state.serverId, state.launchVariant);
 			const hit = state.evidence.pushDiagnosticTimestamps.get(normalizedPath);
 			const timeSincePush = hit ? Date.now() - hit : Infinity;
-			const remaining = Math.max(0, strategy.debounceMs - timeSincePush);
+			const remaining = Math.max(
+				countsInMs ?? 0,
+				strategy.debounceMs - timeSincePush,
+			);
 
 			debounceTimer = setTimeout(() => {
 				debounceTimer = undefined;

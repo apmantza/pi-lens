@@ -181,19 +181,31 @@ describe("#6230 L2 send ledger", () => {
 			expect(await empty()).toBe("clean");
 		});
 
-		it("stays no answer from a server that says one answer several times", async () => {
+		// Measured: taplo publishes three empty sets for each clean change, so
+		// their count says nothing about which change the last one answers.
+		it("from a server that says one answer several times is one after a quiet spell", async () => {
 			const { state, publish, empty } = await oneOwed();
 			publish({ uri: URI, diagnostics: [] });
 			publish({ uri: URI, diagnostics: [] });
 			await send(state, "b2");
 			await send(state, "b3");
+			await vi.advanceTimersByTimeAsync(600);
 			expect(await empty()).toBe("unconfirmed");
+			const wait = clientWaitForDiagnostics(state, FILE, 5_000, {
+				minVersion: diagnosticsVersionForPath(state, KEY),
+			});
+			const startedAt = Date.now();
+			const settledAt = wait.then(() => Date.now() - startedAt);
 			expect(await empty()).toBe("unconfirmed");
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(await wait).toBe("answered");
+			expect(await settledAt).toBeLessThan(2_000);
+			expect(readStoredAnswer(state, KEY).kind).toBe("clean");
 		});
 
 		it.each([
-			["as long as the answer took", 700, "clean"],
-			["for less", 500, "unconfirmed"],
+			["twice as long as the answer took", 1_200, "clean"],
+			["for less", 1_100, "unconfirmed"],
 		])(
 			"a server quiet since its last answer, %s: the next empty set reads %s",
 			async (_case, quietMs, kind) => {
