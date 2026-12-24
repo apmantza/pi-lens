@@ -57,11 +57,13 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
+import { ownsRow } from "./blocker-ledger.js";
+import { recordDeferredRunnerOutcome } from "./widget-state.js";
 
 /** What one reader's probe of a pair's client cache returned. */
 export interface LateAnswerEntry {
 	diags: LSPDiagnostic[];
-	publishedAt?: number;
+	publishedAt?: number | undefined;
 	/** Answered while the server's deferred check was still running. */
 	progressActive?: boolean;
 	/** #6094 r13 (Db3): a newer publish waits in the client's quiet window. */
@@ -70,6 +72,12 @@ export interface LateAnswerEntry {
 	notCovered?: boolean;
 	answerRecoveryOwed?: boolean;
 	unattributed?: boolean;
+	/** #6417: the hash of the bytes the answer is proven to be about. */
+	aboutHash?: string | undefined;
+	/** #6417: the server can be asked for that proof. */
+	confirmable?: boolean;
+	/** #6417: it was asked and gave none, so its findings conclude nothing. */
+	unconfirmed?: boolean;
 	sentAtMs?: number | undefined;
 	/** #6094: false until the server first publishes, answers a pull or reports progress. */
 	hasSpoken?: boolean;
@@ -85,7 +93,8 @@ export interface LateAnswerEntry {
  * No reader drops a primary pair on it: the server may replace it (#6094).
  * `stale`: the file changed since the mark. `answered`: see the counts;
  * `live` is the current findings on a line, before the finding policy.
- * `partial` (#6471): findings of a primary whose check still owes the rest. A
+ * `partial` (#6471): findings of a primary whose check still owes the rest, or
+ * whose proof for a recorded blocker is still to be asked for (#6417). A
  * partial answer tells its findings and concludes nothing: it retires no
  * blocker, sets no delivered watermark, and is no missing answer.
  */
@@ -94,8 +103,10 @@ export type LateAnswerVerdict =
 	| { kind: "demoted" }
 	| { kind: "recover" }
 	| { kind: "waiting"; partial: boolean }
-	| { kind: "clean" }
-	| ({ kind: "stale" | "answered" } & LateAnswerFindings);
+	| { kind: "clean"; aboutHash?: string | undefined }
+	| LateAnswerJudged;
+
+type LateAnswerJudged = { kind: "stale" | "answered" } & LateAnswerFindings;
 
 interface LateAnswerFindings {
 	live: number;
@@ -105,8 +116,8 @@ interface LateAnswerFindings {
 	/** Entries no reader can deliver: without a line, or on a deleted file. */
 	missing: number;
 	stale: number;
-	content: string | undefined;
 	partial: boolean;
+	aboutHash?: string | undefined;
 	/** #6094: found before the last edit, with nothing published since. */
 	carried?: boolean;
 }
@@ -152,8 +163,16 @@ export function judgeLateAnswer(args: {
 		entry.publishPending !== true &&
 		(args.quiet === true || args.final === true);
 	if (unsettled && !takesPart) return { kind: "waiting", partial };
-	if (entry.diags.length === 0) return { kind: "clean" };
-	return judgeLateFindings({ ...args, diags: entry.diags, partial });
+	if (entry.diags.length === 0)
+		return { kind: "clean", aboutHash: entry.aboutHash };
+	return {
+		...judgeLateFindings({
+			...args,
+			diags: entry.diags,
+			partial: partial || entry.unconfirmed === true,
+		}),
+		aboutHash: entry.aboutHash,
+	};
 }
 
 /**
@@ -229,7 +248,7 @@ function judgeLateFindings(args: {
 	readContent: () => string | undefined;
 	quiet?: boolean;
 	partial: boolean;
-}): LateAnswerVerdict {
+}): LateAnswerJudged {
 	const { pair, diags: rawDiags, cwd, readContent, partial } = args;
 	const isPrimaryPair = pair.role === "primary";
 	const nothing = (missing: number, stale: number, auxSuppressed: number) => ({
@@ -240,7 +259,6 @@ function judgeLateFindings(args: {
 		auxSuppressed,
 		missing,
 		stale,
-		content: readContent(),
 		partial,
 	});
 	// Conversion drops entries without a line, so partition before native retagging.
@@ -290,7 +308,6 @@ function judgeLateFindings(args: {
 		auxSuppressed,
 		missing,
 		stale: gate.stale.length,
-		content,
 		partial,
 	};
 }
@@ -484,37 +501,83 @@ export function recordLatePrimaryBlockers(
 	return recorded;
 }
 
-/**
- * #6094 r13 (Ez): reconcile one settled late primary answer with the
- * blocker map: record its blocking survivors and retire every row this
- * server recorded that the answer no longer reports. An empty `kept`
- * retires them all (a clean settle), and a partial answer none. The one write the absorb and the drain
- * both make, so a warning-only answer retires the error in either reader.
- */
-export function reconcileLatePrimaryAnswer(
+/** Does the ledger hold a blocker this pair's server recorded on the file? */
+export function holdsRecordedRow(
 	runtime: RuntimeCoordinator,
-	filePath: string,
-	serverId: string,
-	{ kept, partial }: Pick<LateAnswerFindings, "kept" | "partial">,
-	markedAtMs: number,
-	bytes: Buffer | undefined,
+	pair: PendingAuxCoverageEntry,
+	sessionId: string | undefined,
+): boolean {
+	return runtime.blockers
+		.getInlineBlockersSnapshot({ sessionId: pair.sessionId ?? sessionId })
+		.some(
+			(entry) =>
+				pathsEqual(entry.filePath, pair.filePath) &&
+				entry.diagnostics?.some((row) =>
+					ownsRow({ serverId: pair.serverId }, row),
+				),
+		);
+}
+
+/**
+ * #6417: may this late answer retire a recorded blocker? Only a whole answer
+ * about the bytes on disk now. An answer about older bytes, or about bytes the
+ * client cannot name, keeps the row: the file may be broken again. The ledger
+ * keeps the rows of a file nobody could read. The three readers (commit gate,
+ * turn end, settle) all ask here.
+ */
+function mayRetireRecorded(
+	answer: Pick<LateAnswerFindings, "partial" | "aboutHash">,
+	diskHash: string | undefined,
+): boolean {
+	return !answer.partial && answer.aboutHash === diskHash;
+}
+
+/**
+ * #6094 r13 (Ez): reconcile one settled late answer with the blocker map:
+ * record a primary's blocking survivors and, when {@link mayRetireRecorded}
+ * allows, retire every row this server recorded that the answer no longer
+ * reports. An empty `kept` retires them all (a clean settle). The one write
+ * every reader makes, so a warning-only answer retires the error in each.
+ * #6417: an auxiliary's late findings are advisories, never recorded, so one
+ * that still blocks keeps the server's rows: nothing would replace them.
+ * It reads the disk itself, so no caller can judge the proof by bytes it read
+ * before an await.
+ */
+export function reconcileLateAnswer(
+	runtime: RuntimeCoordinator,
+	pair: PendingAuxCoverageEntry,
+	answer: Pick<LateAnswerFindings, "kept" | "partial" | "aboutHash">,
 	sessionId?: string,
 ): { recorded: number; retired: number } {
-	const recorded = recordLatePrimaryBlockers(
-		runtime,
-		filePath,
-		serverId,
-		kept,
-		markedAtMs,
-		bytes,
-		sessionId,
-	);
-	if (partial) return { recorded, retired: 0 };
+	const { filePath, serverId, markedAtMs } = pair;
+	const { kept } = answer;
+	const isPrimaryPair = pair.role === "primary";
+	const bytes = readBytes(filePath);
+	const recorded = isPrimaryPair
+		? recordLatePrimaryBlockers(
+				runtime,
+				filePath,
+				serverId,
+				kept,
+				markedAtMs,
+				bytes,
+				pair.sessionId ?? sessionId,
+			)
+		: 0;
+	const diskHash = bytes ? hashContentBytes(bytes) : undefined;
+	if (
+		!mayRetireRecorded(answer, diskHash) ||
+		(!isPrimaryPair && kept.some((d) => d.semantic === "blocking"))
+	)
+		return { recorded, retired: 0 };
 	// CR: a conclusive current answer reconciles every row this server
 	// recorded — a warning-only repair retires errors it no longer reports
 	// instead of leaving them latched forever.
+	const writeOrder = runtime.blockers
+		.getInlineBlockersSnapshot()
+		.find((entry) => pathsEqual(entry.filePath, filePath))?.writeOrder;
 	const retired = runtime.blockers.retireUnobservedRunnerBlockers(filePath, {
-		runnerId: serverId,
+		serverId,
 		observed: kept.flatMap((d) =>
 			d.semantic === "blocking"
 				? [
@@ -527,27 +590,110 @@ export function reconcileLatePrimaryAnswer(
 				: [],
 		),
 		markedAtMs,
-		sha256: bytes ? hashContentBytes(bytes) : undefined,
+		sha256: diskHash,
 	});
+	// #6417: `lens_diagnostics mode=all` lists the widget's rows, so the same
+	// answer replaces this server's rows there, as a write of the edit whose
+	// record it narrowed: a later scan or neighbor check stands. A record a late
+	// answer started has no order, and never reached the widget.
+	if (retired > 0 && writeOrder !== undefined)
+		recordDeferredRunnerOutcome(
+			filePath,
+			"lsp",
+			kept.map((d) => ({ ...d, runnerId: "lsp", serverId })),
+			writeOrder,
+			"keep",
+			{
+				replaceRunnerRows: false,
+				answeredServerIds: [serverId],
+				finishSnapshot: false,
+			},
+		);
 	return { recorded, retired };
 }
 
-interface LatePrimaryProbeService {
+interface LateAnswerService {
 	readCachedDiagnosticsForServers(
 		filePath: string,
 		serverIds: ReadonlySet<string>,
 	): Promise<Map<string, LateAnswerEntry>>;
+	confirmCachedAnswer(
+		filePath: string,
+		serverId: string,
+		deadlineAt: number,
+		abortSignal?: AbortSignal,
+	): Promise<{ diags: LSPDiagnostic[]; aboutHash: string } | undefined>;
+}
+
+/** What one reader's pass may spend asking servers for a proof. The commit
+ *  gate gives its whole absorb 1 s, so the ask ends inside it. */
+export const LATE_CONFIRM_BUDGET_MS = 750;
+
+/**
+ * The one read of a file's late answers. #6417: a new answer that proves
+ * nothing about a recorded row is confirmed by its server where it can be, and
+ * the reply takes its place. One left unconfirmed keeps the row, and the next
+ * reader asks again: an empty one reads as no answer yet, and one with findings
+ * tells them as a partial answer, which moves no delivered mark.
+ */
+export async function readLateAnswers(args: {
+	service: LateAnswerService;
+	runtime: RuntimeCoordinator;
+	filePath: string;
+	pairs: readonly PendingAuxCoverageEntry[];
+	sessionId: string | undefined;
+	confirmBy: number;
+	signal?: AbortSignal | undefined;
+}): Promise<Map<string, LateAnswerEntry>> {
+	const { service, filePath, pairs } = args;
+	const answers = await service.readCachedDiagnosticsForServers(
+		filePath,
+		new Set(pairs.map((pair) => pair.serverId)),
+	);
+	for (const pair of pairs) {
+		const entry = answers.get(pair.serverId);
+		if (
+			entry?.confirmable !== true ||
+			!hasNewerLatePublication(pair, entry.publishedAt) ||
+			!holdsRecordedRow(args.runtime, pair, args.sessionId)
+		)
+			continue;
+		const confirmed = await service.confirmCachedAnswer(
+			filePath,
+			pair.serverId,
+			args.confirmBy,
+			args.signal,
+		);
+		if (!confirmed)
+			recordDegradationOnce({
+				kind: "late-answer-unconfirmed",
+				subject: `${pair.serverId}:${normalizeMapKey(filePath)}`,
+				reason:
+					"the server gave no proof in time for the text it holds, so the recorded error stays",
+			});
+		if (confirmed) answers.set(pair.serverId, { ...entry, ...confirmed });
+		else
+			answers.set(pair.serverId, {
+				...entry,
+				...(entry.diags.length === 0
+					? { publishedAt: undefined }
+					: { unconfirmed: true }),
+			});
+	}
+	return answers;
 }
 
 /**
  * #6094: the commit gate's absorb for late primary answers. Peeks (never
  * drains — turn end still owns delivery) every primary pair a newer answer
- * can settle, including (#6206) a delivered blocker's kept pair, probes its
+ * can settle, including (#6206) a delivered blocker's kept pair, and (#6417)
+ * every auxiliary pair whose server recorded a blocker, probes its
  * client cache, and records the blocking survivors of a publication newer
  * than the pair's mark and its delivered answer, under the same freshness-then-
  * policy verdict the turn-end drain applies (`quiet`: this peek writes no
- * delivery record). A newer EMPTY publication means the error was fixed:
- * its recorded blockers retire, and the pair stays, watermarked. A pair with
+ * delivery record). A newer EMPTY publication about the bytes on disk means
+ * the error was fixed: its recorded blockers retire (#6417), and the pair
+ * stays, watermarked. A pair with
  * no newer publication has answered nothing yet and gates nothing — the
  * same rule as a still-running deferred runner.
  */
@@ -561,9 +707,11 @@ export async function absorbLatePrimaryBlockers(
 		retiredFiles: string[];
 	}
 > {
-	const pairs = peekLatePrimaryPairsToSettle();
+	const pairs = peekLatePrimaryPairsToSettle((pair) =>
+		holdsRecordedRow(runtime, pair, sessionId),
+	);
 	if (pairs.length === 0) return { recorded: 0, retired: 0, retiredFiles: [] };
-	const service = peekOwnedLspService<LatePrimaryProbeService>();
+	const service = peekOwnedLspService<LateAnswerService>();
 	if (!service) return { recorded: 0, retired: 0, retiredFiles: [] };
 	const sessionGeneration = runtime.sessionGeneration;
 	let recorded = 0;
@@ -574,6 +722,7 @@ export async function absorbLatePrimaryBlockers(
 		retired += count;
 		if (!retiredFiles.includes(filePath)) retiredFiles.push(filePath);
 	};
+	const confirmBy = deadlineAfter(LATE_CONFIRM_BUDGET_MS);
 	const byFile = new Map<string, typeof pairs>();
 	for (const pair of pairs) {
 		const list = byFile.get(pair.filePath);
@@ -583,10 +732,14 @@ export async function absorbLatePrimaryBlockers(
 	for (const [filePath, filePairs] of byFile) {
 		let cached: Map<string, LateAnswerEntry>;
 		try {
-			cached = await service.readCachedDiagnosticsForServers(
+			cached = await readLateAnswers({
+				service,
+				runtime,
 				filePath,
-				new Set(filePairs.map((p) => p.serverId)),
-			);
+				pairs: filePairs,
+				sessionId,
+				confirmBy,
+			});
 		} catch (failure) {
 			// #6174 r14 (R14-F4): the pair stays pending (this probe answered
 			// nothing), and the failure is recorded once per file and session,
@@ -608,14 +761,11 @@ export async function absorbLatePrimaryBlockers(
 		// session.
 		if (!runtime.isCurrentSession(sessionGeneration)) break;
 		for (const pair of filePairs) {
-			// Read on first need: a pair that keeps waiting costs no file read.
-			let read: { bytes: Buffer | undefined } | undefined;
-			const fileBytes = () => (read ??= { bytes: readBytes(filePath) }).bytes;
 			const verdict = judgeLateAnswer({
 				pair,
 				entry: cached.get(pair.serverId),
 				cwd,
-				readContent: () => fileBytes()?.toString("utf-8"),
+				readContent: () => readBytes(filePath)?.toString("utf-8"),
 				quiet: true,
 			});
 			// Only a settling answer writes: gone, demoted, recover, waiting and
@@ -624,14 +774,13 @@ export async function absorbLatePrimaryBlockers(
 			// can locate, so it neither blocks a commit nor retires a blocker.
 			if (verdict.kind !== "clean" && verdict.kind !== "answered") continue;
 			if (verdict.kind === "answered" && verdict.live === 0) continue;
-			const outcome = reconcileLatePrimaryAnswer(
+			const outcome = reconcileLateAnswer(
 				runtime,
-				filePath,
-				pair.serverId,
-				verdict.kind === "answered" ? verdict : { kept: [], partial: false },
-				pair.markedAtMs,
-				fileBytes(),
-				pair.sessionId ?? sessionId,
+				pair,
+				verdict.kind === "answered"
+					? verdict
+					: { kept: [], partial: false, aboutHash: verdict.aboutHash },
+				sessionId,
 			);
 			recorded += outcome.recorded;
 			noteRetired(filePath, outcome.retired);
@@ -639,8 +788,9 @@ export async function absorbLatePrimaryBlockers(
 			// replace it. CR ETUrL: only the exact snapshot object judged; a pair
 			// re-marked during the probe await keeps its newer object even within
 			// the same millisecond. A pair with findings stays as it is for the
-			// turn-end drain, which delivers them.
-			if (verdict.kind === "clean")
+			// turn-end drain, which delivers them, and an auxiliary pair is turn
+			// end's to consume.
+			if (pair.role === "primary" && verdict.kind === "clean")
 				keepSettledPrimaryPair(pair, {
 					publishedAtMs: cached.get(pair.serverId)?.publishedAt,
 					keys: [],
@@ -835,10 +985,18 @@ export async function collectSettledLateAnswers(args: {
 				let probe: ReadonlyMap<string, LateAnswerEntry> | undefined;
 				try {
 					probe = await bounded(
-						service.readCachedDiagnosticsForServers(
-							pair.filePath,
-							new Set([pair.serverId]),
-						),
+						readLateAnswers({
+							service,
+							runtime: args.runtime,
+							filePath: pair.filePath,
+							pairs: [pair],
+							sessionId: args.sessionId,
+							confirmBy: Math.min(
+								passEnd,
+								deadlineAfter(LATE_CONFIRM_BUDGET_MS),
+							),
+							signal: args.signal,
+						}),
 						{
 							ms: readsAtWall
 								? passEnd - Date.now()
@@ -943,31 +1101,21 @@ export async function collectSettledLateAnswers(args: {
 					continue;
 				}
 				const answer = verdict;
-				const bytes =
-					answer.kind === "answered"
-						? answer.content !== undefined
-							? Buffer.from(answer.content)
-							: undefined
-						: (() => {
-								const latest = readContent();
-								return latest !== undefined ? Buffer.from(latest) : undefined;
-							})();
 				const kept = answer.kind === "answered" ? answer.kept : [];
 				// Reconcile before another await can absorb a newer clean answer. An
 				// answer with no live finding on a line retires nothing, as at turn
 				// end and the commit gate.
-				if (isPrimaryPair && (answer.kind === "clean" || answer.live > 0)) {
+				if (answer.kind === "clean" || answer.live > 0) {
 					const ownerBefore = args.runtime.blockers.inlineBlockerOwner(
 						pair.filePath,
 					);
-					const outcome = reconcileLatePrimaryAnswer(
+					const outcome = reconcileLateAnswer(
 						args.runtime,
-						pair.filePath,
-						pair.serverId,
-						answer.kind === "answered" ? answer : { kept, partial: false },
-						pair.markedAtMs,
-						bytes,
-						pair.sessionId ?? args.sessionId,
+						pair,
+						answer.kind === "answered"
+							? answer
+							: { kept, partial: false, aboutHash: answer.aboutHash },
+						args.sessionId,
 					);
 
 					// #6430 r9 G2: a settle-recorded blocker must reach the persisted

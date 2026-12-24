@@ -346,7 +346,7 @@
     "clients/lsp/fake-lsp-server-parent-watchdog.test.ts": 2,
     "clients/lsp/initialize-timeout-backstop.test.ts": 1,
     "clients/lsp/integration.test.ts": 5,
-    "clients/lsp/late-primary-findings.test.ts": 9,
+    "clients/lsp/late-primary-findings.test.ts": 11,
     "clients/lsp/nav-request-timeout-telemetry.test.ts": 1,
     "clients/lsp/pull-diagnostic-budget-exhausted.test.ts": 1,
     "clients/lsp/pull-diagnostic-identifiers.test.ts": 10,
