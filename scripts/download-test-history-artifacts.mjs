@@ -53,6 +53,8 @@ export const ARTIFACT_NAMES = [
 	"unit-test-results-linux-shard-3",
 	"unit-test-results-linux-shard-4",
 	"unit-test-results-linux-shard-5",
+	"unit-test-results-linux-shard-6",
+	"unit-test-results-linux-shard-7",
 ];
 
 function options(argv) {
