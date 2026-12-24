@@ -1118,7 +1118,12 @@ const REPLAY_STEPS = process.env.FAKE_LSP_REPLAY_TRACE
 	: [];
 let replayStep = 0;
 function replayTraceFor(uri, version) {
-	for (const event of REPLAY_STEPS[replayStep++] ?? []) {
+	// #6417: a step whose first event has `when` plays for every notification
+	// whose document holds that text, so a repeated notification under load
+	// does not consume the next step.
+	const text = openDocuments.get(uri) ?? "";
+	const keyed = REPLAY_STEPS.find((s) => s[0]?.when && text.includes(s[0].when));
+	for (const event of keyed ?? REPLAY_STEPS[replayStep++] ?? []) {
 		const target = { uri: event.uri ?? uri, version: event.version ?? version };
 		setTimeout(() => {
 			if (event.analyzed) {

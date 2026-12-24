@@ -2875,8 +2875,8 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		env.cleanup();
 	});
 
-	/** One publish per didOpen/didChange, in order. */
-	function serve(steps: { atMs: number; messages: string[] }[]) {
+	/** What the server publishes for a document holding `when`. */
+	function serve(steps: { when: string; atMs: number; messages: string[] }[]) {
 		const trace = path.join(env.tmpDir, "trace.json");
 		fs.writeFileSync(trace, JSON.stringify(steps.map((step) => [step])));
 		const server = {
@@ -2970,8 +2970,8 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	/** An in-time error, then a write whose answer lands after its wait. */
 	async function errorThenLateAnswer(late: string[]) {
 		serve([
-			{ atMs: 50, messages: ["ERR-ONE"] },
-			{ atMs: LATE_MS, messages: late },
+			{ when: "'x'", atMs: 50, messages: ["ERR-ONE"] },
+			{ when: "= 2", atMs: LATE_MS, messages: late },
 		]);
 		// Spawn before the first wait, so the first answer is in time under load.
 		fs.writeFileSync(file, BROKEN);
