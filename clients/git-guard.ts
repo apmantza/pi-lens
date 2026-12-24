@@ -3471,6 +3471,20 @@ export function evaluateGitGuard(
 	if (record.sessionId !== me || record.carriedBlockers !== undefined) {
 		return unknown(cwd, "session_mismatch", {}, recordRemedy());
 	}
+	// #6541: asked before the sequence, which the delete itself moves: a refusal
+	// for it told the agent to write a deleted file again.
+	if (
+		record.affectedFiles.length > 0 &&
+		record.affectedFiles.every(
+			(file) =>
+				currentFileFingerprint(resolveGuardPath(file, cwd)) === "missing",
+		)
+	) {
+		logDecision(cwd, "allowed", "affected_files_resolved", {
+			projectSeq: record.projectSeqEnd,
+		});
+		return { block: false };
+	}
 	if (record.projectSeqEnd !== runtime.projectSeq) {
 		// #5790 review F1: these record checks name the record's own steps too.
 		return unknown(

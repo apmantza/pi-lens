@@ -23,7 +23,10 @@ import {
 } from "../../clients/degradation-ledger.js";
 import type { DiskChange } from "../../clients/disk-changes.js";
 import { subscribeDiskChange } from "../../clients/disk-changes.js";
-import { evaluateGitGuard } from "../../clients/git-guard.js";
+import {
+	evaluateGitGuard,
+	writeGitGuardRecord,
+} from "../../clients/git-guard.js";
 import { applyWorkspaceEdit } from "../../clients/lsp/edits.js";
 import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
 import type { LspMutationContext } from "../../clients/lsp-mutation.js";
@@ -538,6 +541,45 @@ describe("the commit gate after a delete", () => {
 			true,
 		);
 	});
+
+	// Recurrence: the delete moves the project sequence, so the turn end's own
+	// record read as another state's, and the refusal said to write the deleted
+	// file again.
+	for (const [name, run] of FILE_ROUTES)
+		it(`${name}: the turn end's record of the deleted file holds no commit, and one of another file still does`, async () => {
+			const cache = new CacheManager(false);
+			const blockOn = (file: string): void => {
+				const text = `${file}: bad call`;
+				writeGitGuardRecord(cache, runtime, root, {
+					content: text,
+					blockerContent: text,
+					blockingFiles: [file],
+					hasBlockers: true,
+					affectedFiles: [file],
+					sessionId: runtime.telemetrySessionId,
+					projectSeqStart: runtime.projectSeq,
+					projectSeqEnd: runtime.projectSeq,
+					fileSeqByPath: {},
+					fileContentHashes: {},
+					consumed: false,
+				});
+			};
+			const gone = write("src/gone.ts");
+			const other = write("other.ts");
+			gitInit();
+			blockOn(gone);
+			expect(commit().block).toBe(true);
+			await run();
+			expect(commit()).toEqual({ block: false });
+
+			write("src/gone.ts");
+			blockOn(other);
+			await bash("rm src/gone.ts");
+			expect(commit()).toMatchObject({
+				block: true,
+				reason: expect.stringContaining("Write the affected files again"),
+			});
+		});
 
 	it("lets a commit through when the blocked file itself was deleted", async () => {
 		blocked("app.ts", "bad();\n");
