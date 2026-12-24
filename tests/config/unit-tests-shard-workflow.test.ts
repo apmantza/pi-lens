@@ -1,3 +1,4 @@
+import { classifyShardJob } from "../../scripts/check-shard-verdict.mjs";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -152,6 +153,8 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 		);
 		expect(run).toContain('--check-step "${SHARD_CHECK_STEP}"');
 		expect(run).toContain('--check-step "${SHARD_TRAILING_CHECK_STEP}"');
+		expect(verdictStep.env?.SHARD_CENSUS_CHECK_STEP).toBe("Skip census");
+		expect(run).toContain('--check-step "${SHARD_CENSUS_CHECK_STEP}"');
 		expect(run).not.toMatch(/exit 0/);
 		// The shard count is not baked into the pattern's semantics: it matches
 		// `shard k/N` for any N, so the #3753 re-shard moves the matrix alone.
@@ -197,10 +200,38 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 			...run.matchAll(/--check-step "\$\{(SHARD_[A-Z_]+)\}"/g),
 		].map((match) => String(verdictStep.env?.[match[1]]));
 		expect(required[0]).toBe("Run tests");
-		expect(required).toEqual(["Run tests", ...gatingAfter]);
+		// `Skip census` runs under `always()` and still gates.
+		expect(required).toEqual(["Run tests", ...gatingAfter, "Skip census"]);
 		// The names are real steps of the shard job, not typos: a renamed step
 		// would otherwise leave the seam requiring a name nothing can report.
 		for (const name of required) expect(names).toContain(name);
+	});
+
+	// Recurrence (#5182): a shard cancelled between the hygiene gate and `Skip
+	// census` read as a warning, so a skipped-test gate that never ran passed.
+	it("stays red for a shard cancelled before `Skip census` finished", () => {
+		const verdictStep = step(
+			CI()["unit-tests"],
+			"Require every Unit tests shard to succeed",
+		);
+		const required = [
+			...String(verdictStep.run).matchAll(
+				/--check-step "\$\{(SHARD_[A-Z_]+)\}"/g,
+			),
+		].map((match) => String(verdictStep.env?.[match[1]]));
+		const verdict = classifyShardJob(
+			{
+				name: "Unit tests (shard 3/8)",
+				conclusion: "cancelled",
+				steps: [
+					{ name: "Run tests", conclusion: "success" },
+					{ name: "Tmp-fixture hygiene owner", conclusion: "success" },
+					{ name: "Skip census", conclusion: "cancelled" },
+				],
+			},
+			required,
+		);
+		expect(verdict.outcome).toBe("fail");
 	});
 
 	// Recurrence: a literal shard count beside a matrix edit (`--shard=k/3` with

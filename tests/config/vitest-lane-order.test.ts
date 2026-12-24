@@ -67,6 +67,11 @@ describe("Vitest lane registries (#2671)", () => {
 		const waiting = laneEntries("waitingInclude");
 		expect(waiting.length).toBeGreaterThan(0);
 		const serialized = ["lsp-spawn-heavy", "wall-clock-budget"];
+		// `npm run test:unit` leaves the integration files out of every project.
+		const unitOnly =
+			process.env.npm_lifecycle_event === "test:unit"
+				? laneEntries("integrationInclude")
+				: [];
 		const projects = (
 			vitestConfig as {
 				test: {
@@ -91,7 +96,7 @@ describe("Vitest lane registries (#2671)", () => {
 					.filter((project) => !project.include || listed.includes(project))
 					.map((project) => project.name),
 				file,
-			).toEqual(["waiting"]);
+			).toEqual(unitOnly.includes(file) ? [] : ["waiting"]);
 			expect(fs.existsSync(file), file).toBe(true);
 		}
 	});

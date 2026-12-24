@@ -877,7 +877,7 @@ Test authoring screens:
 - Restore env, timers, cwd, and module state; run the case in isolation.
 - A case never reads state a sibling case or file wrote (a file, a latch, a
   once-per-session claim). `Changed tests shuffled (advisory)` runs a PR's added
-  or changed test files alone and under two fixed shuffle seeds
+  or changed test files alone and under one fixed shuffle seed
   (`scripts/ci-shuffle-changed-tests.mjs`); the untouched tree is measured
   nightly by `scripts/ci-shuffle-census.mjs` (`shuffle-census-nightly.yml`;
   needs `npm run build` and `npm run build:dist` first). Its known members sit
