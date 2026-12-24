@@ -766,8 +766,6 @@ const SILENT =
 	"silentWhenClean: the tool prints nothing on a clean run (fixture tests/fixtures/runner-output/<runner>/real.captured.json, `clean`: exit 0, empty stdout and stderr)";
 const GO_VET_SILENT =
 	"silentWhenClean: `go vet` prints nothing when it finds nothing (documented: it reports only suspicious constructs); no captured fixture";
-const NOT_CLI =
-	"not a CLI runner: it spawns no tool and reads no exit status or report; its clean verdict is its own in-process evaluation (rules, LSP answers, queries)";
 // The three in-process lanes (#5258): `checkCompleted` is the one claim that a
 // lane's check ran to its end on this file; `finishLaneRun` turns no finding
 // into a clean verdict only with it, and answers the lane's own unchecked
@@ -778,6 +776,8 @@ const LANE_LSP =
 	"lsp: reached only when the touch's primary answered these bytes (`touchPrimaryAnswered`, bound to the current disk, no row past the end of the file): a server that did not answer, a stale-bound answer and a timed-out wait answer the lane's deferred or skipped verdict instead, and an answer whose rows carry no range is a `report-unreadable` fault";
 const LANE_TREE_SITTER =
 	"tree-sitter: reached only when `runQueriesChecked` parsed the file and ran the batch (`parsed: true`); no parse, a failed match or a thrown run answers the `did-not-run` fault, and no rule for the language or file answers the stated `no-files-matched` skip";
+const LANE_ASTGREP =
+	"ast-grep-napi: reached only when the catalog holds a rule and none was rejected or threw and no embedded `<script>` body was lost (`unevaluated` empty); otherwise the lane answers the `did-not-run` fault";
 const SIBLING =
 	"cue vet reported real errors, none in the touched file: a verdict about this file read from a report that WAS parsed (the F1 tradeoff)";
 const PARSED_RUN =
@@ -865,8 +865,8 @@ const CLAIMS: Record<string, string> = {
 	"clients/dispatch/runners/terragrunt.ts#terragruntRunner:38eb8f9f": SILENT,
 	"clients/dispatch/runners/yamllint.ts#yamllintRunner:62a0819d": SILENT,
 	"clients/dispatch/runners/go-vet.ts#goVetRunner:38eb8f9f": GO_VET_SILENT,
-	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:308621c4":
-		NOT_CLI,
+	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:1fac9fb5":
+		LANE_ASTGREP,
 	"clients/dispatch/runners/fact-rules.ts#factRulesRunner:1fac9fb5":
 		LANE_FACT_RULES,
 	"clients/dispatch/runners/lsp.ts#lspRunner:6d172858": LANE_LSP,

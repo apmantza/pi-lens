@@ -30,6 +30,7 @@ import {
 } from "vscode-jsonrpc/node";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { formatCascadeNeighborDiagnostics } from "../../clients/cascade-format.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -42,11 +43,14 @@ import {
 	type LateAnswerEntry,
 	recordLatePrimaryBlockers,
 } from "../../clients/late-answer-drain.js";
+import { resetOncePerSessionPhases } from "../../clients/latency-logger.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import { getStrategy } from "../../clients/lsp/wait-policy/strategies.js";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
 import {
 	MAX_LATE_AUX_REARMS,
+	owesAnswer,
 	peekLatePrimaryPairsToSettle,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
@@ -97,7 +101,7 @@ interface PeerRequests {
 
 /** The only simulated part: a language server process, over two pipes. */
 function simSpawn(
-	onText: (peer: Peer, uri: string, text: string) => void,
+	onText: (peer: Peer, uri: string, text: string, version: number) => void,
 	{ onProbe, onCommand, onPull }: PeerRequests = {},
 ) {
 	const peers: Peer[] = [];
@@ -165,10 +169,20 @@ function simSpawn(
 		peer.onRequest("shutdown", () => null);
 		peer.onNotification("exit", exit);
 		peer.onNotification("textDocument/didOpen", (p: any) => {
-			onText(peer, p.textDocument.uri, p.textDocument.text);
+			onText(
+				peer,
+				p.textDocument.uri,
+				p.textDocument.text,
+				p.textDocument.version,
+			);
 		});
 		peer.onNotification("textDocument/didChange", (p: any) => {
-			onText(peer, p.textDocument.uri, p.contentChanges.at(-1).text);
+			onText(
+				peer,
+				p.textDocument.uri,
+				p.contentChanges.at(-1).text,
+				p.textDocument.version,
+			);
 		});
 		peer.listen();
 		peers.push(peer);
@@ -221,12 +235,14 @@ function simulatedDriver(profile: Profile) {
 	let current: CurrentFinding[] = [];
 	let standing: CurrentFinding[] = [];
 	let sentTo: { peer: Peer; uri: string } | undefined;
+	/** Named by a server whose version-less publishes are only its closes. */
+	let version: number | undefined;
+	const versioned = getStrategy(profile).publishesOnClose === true;
 	let openOn: typeof sentTo;
 	let findings = 0;
 	let lastKey = "";
 	/** The set a publish-on-change server left unsaid for the current text. */
 	let unsaid: CurrentFinding[] = [];
-	let late = false;
 	const keyOf = (found: CurrentFinding[]) =>
 		found.map((item) => item.message).join();
 	const codeOf = (item: CurrentFinding) => Number(item.message.split("-")[1]);
@@ -238,6 +254,9 @@ function simulatedDriver(profile: Profile) {
 	let dead = false;
 	/** Commands asked since the edit; the wait's own confirm asks the first 3. */
 	let commands = 0;
+
+	/** The held publication goes out just ahead of the command's reply. */
+	let pushesFirst = false;
 
 	/** The held answer lands now, before any request that found it is answered. */
 	let gap: Promise<void> | undefined;
@@ -253,6 +272,7 @@ function simulatedDriver(profile: Profile) {
 		commands += 1;
 		if (commands > 3) await publishInGap();
 		if (reply !== "command") throw new Error("No Project.");
+		if (pushesFirst) await held?.();
 		standing = current;
 		sentTo = openOn;
 		sentThisEdit = true;
@@ -267,33 +287,40 @@ function simulatedDriver(profile: Profile) {
 		}));
 	};
 
+	const diagnosticOf = (item: CurrentFinding, line: number) => ({
+		range: {
+			start: { line, character: 0 },
+			end: { line, character: 4 },
+		},
+		severity: item.severity === "error" ? 1 : 2,
+		source: "typescript",
+		code: codeOf(item),
+		message: item.message,
+	});
 	const answer = async (peer: Peer, uri: string, found: CurrentFinding[]) => {
 		lastKey = keyOf(found);
 		standing = found;
 		sentTo = { peer, uri };
 		sentThisEdit = true;
 		answered = true;
-		await peer.sendNotification("textDocument/publishDiagnostics", {
-			uri,
-			diagnostics: found.map((item, line) => ({
-				range: {
-					start: { line, character: 0 },
-					end: { line, character: 4 },
-				},
-				severity: item.severity === "error" ? 1 : 2,
-				source: "typescript",
-				code: codeOf(item),
-				message: item.message,
-			})),
-		});
+		// A pull server cannot send a set; it asks to be pulled again.
+		if (profile === "pull")
+			await peer.sendRequest("workspace/diagnostic/refresh");
+		else
+			await peer.sendNotification("textDocument/publishDiagnostics", {
+				uri,
+				...(version !== undefined && { version }),
+				diagnostics: found.map(diagnosticOf),
+			});
 	};
 
-	const onText = (peer: Peer, uri: string, text: string) => {
+	const onText = (peer: Peer, uri: string, text: string, sent: number) => {
 		if (path.resolve(fileURLToPath(uri)) !== path.resolve(file)) return;
 		// The same bytes again are no new work for a push server.
 		if (text === serverHolds) return;
 		serverHolds = text;
 		openOn = { peer, uri };
+		if (versioned) version = sent;
 		const found = current;
 		// Publish-on-change servers say nothing for an unchanged set; an
 		// answer they still owe stays owed.
@@ -309,24 +336,26 @@ function simulatedDriver(profile: Profile) {
 		if (byCommand && found.length === 0 && lastKey === "") return;
 		if (reply === "now" || (reply === "command" && !byCommand))
 			void answer(peer, uri, found);
-		else if (reply !== "never")
-			held = () => {
-				late = !byCommand;
-				return answer(peer, uri, found);
-			};
+		else if (reply !== "never") held = () => answer(peer, uri, found);
 	};
 	/** A pull the server does not answer is held until the driver closes. */
 	let releasePulls = () => {};
 	const closed = new Promise<void>((resolve) => {
 		releasePulls = resolve;
 	});
+	let rootReads = 0;
 	const server = simSpawn(onText, {
 		onProbe: publishInGap,
 		...(profile === "typescript" && { onCommand }),
 		...(profile === "pull" && {
 			onPull: async () => {
 				if (reply !== "now") await closed;
-				return [];
+				// The first pull reads the edit's set; later ones a republished one.
+				if (!sentThisEdit) standing = current;
+				sentTo = openOn;
+				sentThisEdit = true;
+				answered = true;
+				return standing.map(diagnosticOf);
 			},
 		}),
 	});
@@ -338,7 +367,10 @@ function simulatedDriver(profile: Profile) {
 			extensions: [".sim"],
 			idleEviction: "resident" as const,
 			role: "language" as const,
-			root: async () => env.tmpDir,
+			root: async () => {
+				rootReads += 1;
+				return env.tmpDir;
+			},
 			spawn: server.spawn,
 		},
 	]);
@@ -415,7 +447,6 @@ function simulatedDriver(profile: Profile) {
 			}
 			standing = [];
 			unsaid = [];
-			late = false;
 			sentTo = undefined;
 			sentThisEdit = false;
 			answered = false;
@@ -522,7 +553,9 @@ function simulatedDriver(profile: Profile) {
 			);
 		},
 		async settle() {
-			// The settle wall is 3 s; move the clock instead of waiting it out.
+			// The settle wall is 3 s; move the clock instead of waiting it out,
+			// after the real file reads of a pass had time to finish.
+			const realSetTimeout = setTimeout;
 			vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 			const started = Date.now();
 			try {
@@ -539,8 +572,8 @@ function simulatedDriver(profile: Profile) {
 					done = true;
 				});
 				while (!done) {
-					await new Promise((resolve) => setImmediate(resolve));
-					await vi.advanceTimersToNextTimerAsync();
+					await new Promise((resolve) => realSetTimeout(resolve, 10));
+					if (!done) await vi.advanceTimersToNextTimerAsync();
 				}
 				settleMs = Date.now() - started;
 				return (await run) ?? "";
@@ -558,7 +591,6 @@ function simulatedDriver(profile: Profile) {
 		answered: () => answered,
 		stillFound: () => [...standing, ...unsaid],
 		alive: () => !dead,
-		answeredLate: () => late,
 	};
 
 	return {
@@ -574,15 +606,99 @@ function simulatedDriver(profile: Profile) {
 				SESSION,
 			),
 		/** A touch whose content was read before the one the server holds. */
-		staleTouch: () =>
+		staleTouch: (sessionId: string | null = SESSION) =>
 			service.touchFile(file, "stale\n", {
 				diagnostics: "document",
 				collectDiagnostics: true,
 				clientScope: "primary",
 				source: "dispatch",
-				sessionId: SESSION,
+				sessionId: sessionId ?? undefined,
 				readStamp: 1,
 			}),
+		/** `lsp_diagnostics` on this one file: no edit. */
+		query: (sessionId: string | undefined = SESSION) =>
+			service.touchFile(file, fs.readFileSync(file, "utf8"), {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "lsp_diagnostics",
+				explicitQuery: true,
+				saved: true,
+				sessionId,
+			}),
+		/** A touch that names no conversation, as a cascade neighbour's does. */
+		namelessTouch: () =>
+			service.touchFile(file, fs.readFileSync(file, "utf8"), {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "cascade",
+			}),
+		/** The cascade of an edit elsewhere re-checks this file and shows it. */
+		cascade: async () => {
+			const edited = path.join(env.tmpDir, "exporter.sim");
+			fs.writeFileSync(edited, "exporter\n");
+			const touched = await service.touchFile(
+				file,
+				fs.readFileSync(file, "utf8"),
+				{
+					diagnostics: "document",
+					collectDiagnostics: true,
+					clientScope: "primary",
+					source: "cascade",
+				},
+			);
+			const neighbors = [
+				{
+					filePath: file,
+					reason: "imports" as const,
+					diagnostics: convertLspDiagnostics(touched?.diags ?? [], file).filter(
+						(d) => d.severity === "error",
+					),
+					lspTouched: true,
+				},
+			];
+			runtime.appendCascadeRun({
+				filePath: edited,
+				observedNeighborPaths: [file],
+				result: {
+					filePath: edited,
+					neighbors,
+					formatted: formatCascadeNeighborDiagnostics(env.tmpDir, neighbors),
+				} as never,
+			} as never);
+		},
+		/** New text goes out and nobody asks for its diagnostics. */
+		syncOnly: async () => {
+			reply = "never";
+			const content = "synced\n".repeat(10);
+			const { atime, mtime } = fs.statSync(file);
+			fs.writeFileSync(file, content);
+			fs.utimesSync(file, atime, mtime);
+			await service.touchFile(file, content, {
+				diagnostics: "none",
+				clientScope: "primary",
+				source: "lsp_sync",
+				saved: true,
+			});
+		},
+		/** The server sends an empty set; the client has it and not stored it. */
+		withdrawPending: async () => {
+			const client = (await service.getWarmClientForFile(file))!.client;
+			await sentTo!.peer.sendNotification("textDocument/publishDiagnostics", {
+				uri: sentTo!.uri,
+				diagnostics: [],
+			});
+			while (!client.hasPendingPublication!(file))
+				await new Promise((resolve) => setImmediate(resolve));
+		},
+		pushFirst: () => {
+			pushesFirst = true;
+		},
+		rootReads: () => rootReads,
+		runtime,
+		file,
+		service,
 		beginProgress: async () => {
 			await server.beginProgress();
 			await untilEntry((entry) => entry?.hasSpoken === true);
@@ -607,12 +723,15 @@ async function withDriver(
 		settleMs: () => number,
 		abortSettle: () => void,
 		touchTurn: () => void,
-		staleTouch: () => Promise<unknown>,
+		staleTouch: (sessionId?: string | null) => Promise<unknown>,
 		beginProgress: () => Promise<void>,
+		query: (sessionId?: string) => Promise<unknown>,
+		sim: ReturnType<typeof simulatedDriver>,
 	) => Promise<void>,
 ): Promise<void> {
 	resetPendingAuxiliaryCoverage();
 	resetBoundedTelemetry();
+	resetOncePerSessionPhases();
 	resetDegradationLedger();
 	const sim = simulatedDriver(profile);
 	try {
@@ -624,6 +743,8 @@ async function withDriver(
 			sim.touchTurn,
 			sim.staleTouch,
 			sim.beginProgress,
+			sim.query,
+			sim,
 		);
 	} finally {
 		await sim.close();
@@ -769,6 +890,95 @@ const PINNED: Record<string, ReturnType<typeof edit>[]> = {
 		commit(),
 		turnEnd(),
 	],
+	// Recurrence (#6423): elixir-ls published an empty set, the touch read the
+	// file clean, and the errors that replaced the set reached nobody.
+	"a clean answer replaced by an error, at turn end": [
+		edit("none", "now"),
+		republish("error"),
+		turnEnd(),
+		commit(),
+	],
+	"a clean answer replaced by an error, at commit": [
+		edit("none", "now"),
+		republish("error"),
+		commit(),
+	],
+	"a clean answer replaced by a warning, at settle": [
+		edit("none", "now"),
+		republish("warning"),
+		settle(),
+		turnEnd(),
+	],
+	"a clean answer republished empty, read, then replaced": [
+		edit("none", "now"),
+		republish("none"),
+		commit(),
+		turnEnd(),
+		republish("error"),
+		turnEnd(),
+	],
+	"a late empty answer a commit read, then replaced": [
+		edit("none", "late"),
+		publish(),
+		commit(),
+		republish("error"),
+		commit(),
+	],
+	"a late empty answer a turn end read, then replaced": [
+		edit("none", "late"),
+		publish(),
+		turnEnd(),
+		republish("warning"),
+		turnEnd(),
+	],
+	"a finding added to an answer the touch returned": [
+		edit("warning", "now"),
+		republish("error"),
+		turnEnd(),
+	],
+	// Recurrence (#6514 r2): marksman does not publish an unchanged set again.
+	"an untold error the next edit keeps": [
+		edit("error", "late"),
+		publish(),
+		edit("keep", "never"),
+		turnEnd(),
+		settle(),
+	],
+	"an untold warning two edits keep": [
+		edit("warning", "late"),
+		publish(),
+		edit("keep", "never"),
+		edit("keep", "never"),
+		turnEnd(),
+	],
+	"an untold finding beside a told one the next edit keeps": [
+		edit("warning", "late"),
+		publish(),
+		turnEnd(),
+		republish("warning"),
+		edit("keep", "never"),
+		turnEnd(),
+	],
+	"an untold finding a newer answer replaces": [
+		edit("warning", "late"),
+		publish(),
+		edit("none", "now"),
+		turnEnd(),
+	],
+	"an untold finding a newer late answer replaces": [
+		edit("warning", "late"),
+		publish(),
+		edit("none", "late"),
+		publish(),
+		turnEnd(),
+	],
+	"a told finding the next edit keeps is not told again": [
+		edit("warning", "late"),
+		publish(),
+		turnEnd(),
+		edit("keep", "never"),
+		turnEnd(),
+	],
 	"a settle, then a turn end, tell a warning once": [
 		edit("warning", "late"),
 		publish(),
@@ -862,6 +1072,35 @@ describe("every registry primary that misses its wait (#6094)", () => {
 	}, 30_000);
 });
 
+describe("every registry primary, when its answer changes later (#6094)", () => {
+	// Recurrence (#6423, #6094): elixir-ls and F# replaced an empty answer that
+	// the touch had read as clean. The list is the registry's own, so a server
+	// that joins it is covered, whatever its wait policy.
+	it("delivers a replaced empty answer and an untold finding", async () => {
+		const primaries = LSP_SERVERS.filter((s) => s.role !== "auxiliary");
+		assertNonEmptyScan("registry primaries", primaries.length, 20);
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "100");
+		const commands = [
+			edit("none", "now"),
+			republish("error"),
+			turnEnd(),
+			edit("error", "late"),
+			publish(),
+			edit("keep", "never"),
+		];
+		const lost: string[] = [];
+		for (const { id } of primaries) {
+			await withDriver(id, async (driver, model) => {
+				for (const command of commands) await command.run(model, driver);
+				await assertDelivered(model, driver);
+			}).catch((error: unknown) => {
+				lost.push(`${id}: ${String(error)}`);
+			});
+		}
+		expect(lost).toEqual([]);
+	}, 120_000);
+});
+
 describe("a finding after a silent clean (#6094)", () => {
 	// Recurrence: marksman and lua read "clean" while they still owed the
 	// finding, and no reader looked again. The read must stay clean: the fix
@@ -929,18 +1168,29 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 		});
 	});
 
-	// Recurrence (#6514 F3): settle waited its whole 3 s for a server that never
-	// says anything, and a quit in that wait lost pi's shutdown.
-	it("settle waits only for a server that has said something", async () => {
+	// Recurrence (#6514 F3, #6528 review F1): settle waited its whole 3 s for a
+	// server that never says anything, and pi could not quit until it was over.
+	it("settle does not wait for a server that has said nothing", async () => {
 		await withDriver("python", async (driver, _model, settleMs) => {
-			await driver.edit("error", "never");
+			await driver.edit("error", "late");
 			await driver.settle();
 			expect(settleMs()).toBeLessThan(1_000);
-			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
-			await driver.edit("none", "now");
+			await driver.publish();
+			expect((await driver.commit()).blocked).toBe(true);
+			expect(await driver.turnEnd()).toContain("finding-1");
 			await driver.edit("error", "never");
 			await driver.settle();
 			expect(settleMs()).toBeGreaterThanOrEqual(2_900);
+		});
+	});
+
+	// Recurrence it prevents: a silence nobody could judge (this touch started
+	// the server) taken for an unchanged set, with no set published before.
+	it("a cold marksman's silence stays owed", async () => {
+		await withDriver("marksman", async (...sim) => {
+			await sim[5]();
+			const [pair] = peekLatePrimaryPairsToSettle();
+			expect(pair && owesAnswer(pair)).toBe(true);
 		});
 	});
 
@@ -957,6 +1207,38 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			expect(settleMs()).toBeLessThan(1_000);
 			await driver.republish("error");
 			expect(await driver.settle()).toContain("finding-2");
+		});
+	});
+
+	// Recurrence (#6094, measured 2026-12-23): sourcekit-lsp answered the pull
+	// empty while SwiftPM still read the manifest, then asked to be pulled again.
+	it.each([
+		["settle", (driver: LateAnswerDriver) => driver.settle()],
+		["turn end", (driver: LateAnswerDriver) => driver.turnEnd()],
+	] as const)(
+		"%s tells what a second pull found after an empty one",
+		async (_name, read) => {
+			await withDriver("pull", async (driver, _model, settleMs) => {
+				expect((await driver.edit("none", "now")).readClean).toBe(true);
+				await driver.settle();
+				expect(settleMs()).toBeLessThan(1_000);
+				await driver.republish("error");
+				expect((await driver.commit()).blocked).toBe(true);
+				expect(await read(driver)).toContain("finding-1");
+			});
+		},
+	);
+
+	// Recurrence (#6094, the nightly's Swift row): `lsp_diagnostics` read a file
+	// nobody had edited clean, and the answer that replaced it was never told.
+	it("settle tells what replaced an empty answer to lsp_diagnostics", async () => {
+		await withDriver("pull", async (driver, ...sim) => {
+			await driver.edit("none", "now");
+			resetPendingAuxiliaryCoverage();
+			await sim[6]();
+			await driver.republish("error");
+			expect(await driver.settle()).toContain("finding-1");
+			expect((await driver.commit()).blocked).toBe(true);
 		});
 	});
 
@@ -985,11 +1267,45 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 		);
 	});
 
-	// Accepted: a publish-on-change server says nothing for an unchanged set, so
-	// an edit made before the finding was told leaves it untold. The file must
-	// then not read clean, and the pair must stay owed.
-	it("a set left unsaid reads unconfirmed and stays owed", async () => {
-		await withDriver("marksman", async (driver) => {
+	// Recurrence (#6528 review): this file, edited a turn ago and clean, breaks
+	// when the agent edits a file it imports. The cascade shows the error, and
+	// the kept pair told it again in the same message.
+	it("an error the cascade shows is told once, and blocks the commit", async () => {
+		await withDriver("pull", async (driver, _model, ...rest) => {
+			const sim = rest.at(-1) as ReturnType<typeof simulatedDriver>;
+			await driver.edit("none", "now");
+			expect(await driver.turnEnd()).not.toContain("finding-");
+			sim.runtime.beginTurn();
+			await driver.republish("error");
+			await sim.cascade();
+			const told = await driver.turnEnd();
+			expect(told.split("finding-1")).toHaveLength(2);
+			expect((await driver.commit()).blocked).toBe(true);
+		});
+	});
+
+	// The cascade shows errors only, and only those it read.
+	it("what the cascade does not show is still told", async () => {
+		await withDriver("pull", async (driver, _model, ...rest) => {
+			const sim = rest.at(-1) as ReturnType<typeof simulatedDriver>;
+			await driver.edit("none", "now");
+			await driver.turnEnd();
+			sim.runtime.beginTurn();
+			await driver.republish("error");
+			await sim.cascade();
+			await driver.republish("error");
+			const told = await driver.turnEnd();
+			expect(told.split("finding-1")).toHaveLength(2);
+			expect(told.split("finding-2")).toHaveLength(2);
+			// In its place, ahead of the cascade section.
+			expect(told.indexOf("finding-2")).toBeLessThan(told.indexOf("Cascade"));
+		});
+	});
+
+	// Recurrence (#6514 r2): settle waited its whole 3 s for a set marksman does
+	// not publish again, and the finding was lost.
+	it("an untold finding is told as a warning, blocks nothing, and is not waited for", async () => {
+		await withDriver("marksman", async (driver, _model, settleMs) => {
 			await driver.edit("none", "now");
 			await driver.edit("error", "late");
 			await driver.publish();
@@ -997,16 +1313,298 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 				readClean: false,
 				pairOrGap: true,
 			});
-			expect(peekLatePrimaryPairsToSettle()[0]?.silentClean).toBeUndefined();
+			expect((await driver.commit()).blocked).toBe(false);
+			const told = await driver.settle();
+			expect(told).toContain("before your last edit");
+			expect(told).toContain("finding-1");
+			expect(settleMs()).toBeLessThan(1_000);
+			expect((await driver.commit()).blocked).toBe(false);
+			expect(await driver.settle()).toBe("");
+			expect(await driver.turnEnd()).not.toContain("finding-1");
 		});
 	});
-});
 
-// #6094 slice 2: an answer the touch took, replaced later, owes no pair.
-it.fails("#6094 slice 2: an empty answer replaced by an error is delivered", async () => {
-	await withDriver("python", async (driver, model) => {
-		await driver.edit("none", "now");
-		await driver.republish("error");
-		await assertDelivered(model, driver);
+	// Recurrence (measured on a cold marksman under load): its first answer was
+	// received and not stored yet when the wait ran out. It read as a set that
+	// stood before the edit, so settle did not wait for it.
+	it("settle waits for an answer the client received and has not stored", async () => {
+		await withDriver("marksman", async (driver) => {
+			await driver.edit("none", "now");
+			// Received inside the wait, and stored 150 ms later, after it.
+			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "100");
+			const { inline } = await driver.edit("error", "now");
+			const [pair] = peekLatePrimaryPairsToSettle();
+			expect(inline.length > 0 || (pair && owesAnswer(pair))).toBe(true);
+			expect(inline.join() + (await driver.settle())).toContain("finding-1");
+		});
+	});
+
+	// Recurrence it prevents: a turn end that holds a finding it already has,
+	// because the server's next set is on its way.
+	it("turn end tells a finding while a newer set is not stored yet", async () => {
+		await withDriver("marksman", async (driver) => {
+			await driver.edit("error", "late");
+			await driver.publish();
+			const [{ filePath }] = peekLatePrimaryPairsToSettle();
+			const client = (await getLSPService().getWarmClientForFile(filePath))!
+				.client;
+			const republishing = driver.republish("warning");
+			while (!client.hasPendingPublication!(filePath))
+				await new Promise((resolve) => setImmediate(resolve));
+			expect(await driver.turnEnd()).toContain("finding-1");
+			await republishing;
+		});
+	});
+
+	it("a told set that is not published again owes nothing", async () => {
+		await withDriver(
+			"marksman",
+			async (driver, _model, settleMs, _abort, touchTurn) => {
+				await driver.edit("warning", "now");
+				await driver.edit("keep", "now");
+				expect(await driver.settle()).toBe("");
+				expect(settleMs()).toBeLessThan(1_000);
+				for (let turn = 0; turn < MAX_LATE_AUX_REARMS + 2; turn += 1) {
+					touchTurn();
+					await driver.turnEnd();
+				}
+				expect(
+					getDegradationSummary().filter(
+						(group) => group.kind === "lsp-scanner-coverage-gap",
+					),
+				).toEqual([]);
+			},
+		);
+	}, 30_000);
+
+	// A server that still owes its answer may be about to withdraw the finding,
+	// so turn end waits for it and only the last read tells the old finding.
+	it("an untold finding waits for the answer a server still owes", async () => {
+		await withDriver("python", async (driver, _model, settleMs) => {
+			await driver.edit("error", "late");
+			await driver.publish();
+			await driver.edit("none", "late");
+			expect(await driver.turnEnd()).not.toContain("finding-1");
+			const told = await driver.settle();
+			expect(told).toContain("before your last edit");
+			expect(told).toContain("finding-1");
+			expect(settleMs()).toBeGreaterThanOrEqual(2_900);
+		});
+	});
+
+	// Recurrence (#6514 review): a superseded touch rebuilt rust's pair without
+	// its told set, so the finding the newer touch returned was told again.
+	it("a superseded send of a server that checks under progress keeps the told set", async () => {
+		await withDriver("rust", async (driver, _m, _s, _a, _t, staleTouch) => {
+			await driver.edit("none", "late");
+			await driver.publish();
+			const [pair] = peekLatePrimaryPairsToSettle();
+			expect(pair).toBeDefined();
+			await staleTouch();
+			expect(peekLatePrimaryPairsToSettle()[0]).toBe(pair);
+			// With no pair to leave as it is, its running check is still owed.
+			resetPendingAuxiliaryCoverage();
+			await staleTouch();
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+		});
+	});
+
+	// A sweep reads many files and tells what it reads; a pair for each clean
+	// one would push out the pairs of real edits at the cap.
+	it("a touch with no session leaves no pair for an answer it received", async () => {
+		await withDriver("python", async (driver, _m, _s, _a, _t, staleTouch) => {
+			await driver.edit("none", "now");
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			await staleTouch(null);
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+		});
+	});
+
+	// Recurrence (#6094): a finding an answer in between withdrew came back.
+	it("an empty answer withdraws an untold finding for every later edit", async () => {
+		await withDriver("marksman", async (driver) => {
+			await driver.edit("none", "now");
+			await driver.edit("error", "late");
+			await driver.publish();
+			await driver.edit("none", "late");
+			await driver.publish();
+			await driver.edit("none", "never");
+			expect(await driver.turnEnd()).not.toContain("finding-1");
+			expect(await driver.settle()).not.toContain("finding-1");
+		});
+	});
+
+	// The old findings say nothing about the new text, so they release nothing.
+	it("telling an untold finding keeps the blocker told beside it", async () => {
+		await withDriver("marksman", async (driver) => {
+			await driver.edit("none", "now");
+			await driver.edit("error", "late");
+			await driver.publish();
+			expect(await driver.turnEnd()).toContain("finding-1");
+			await driver.republish("error");
+			await driver.edit("keep", "never");
+			expect((await driver.commit()).blocked).toBe(true);
+			expect(await driver.turnEnd()).toContain("finding-2");
+			expect((await driver.commit()).blocked).toBe(true);
+		});
+	});
+
+	it("turn end says that an untold finding is from before the edit", async () => {
+		await withDriver("marksman", async (driver) => {
+			await driver.edit("none", "now");
+			await driver.edit("error", "late");
+			await driver.publish();
+			await driver.edit("keep", "never");
+			const told = await driver.turnEnd();
+			expect(told).toContain("before your last edit");
+			expect(told).toContain("finding-1");
+		});
+	});
+
+	const timesTold = (text: string, finding: string) =>
+		text.split(finding).length - 1;
+
+	// Recurrence (#6528 review F2): a one-file query with no session id made a
+	// second pair, and one warning stood twice in one message.
+	it.each([
+		["settle", (driver: LateAnswerDriver) => driver.settle()],
+		["turn end", (driver: LateAnswerDriver) => driver.turnEnd()],
+	] as const)(
+		"%s tells one finding once after a touch with no session",
+		async (_name, read) => {
+			await withDriver("python", async (driver, ...rest) => {
+				const sim = rest[7];
+				await driver.edit("none", "now");
+				await sim.query(undefined);
+				await sim.namelessTouch();
+				expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+				await driver.republish("warning");
+				expect(timesTold(await read(driver), "finding-1")).toBe(1);
+			});
+		},
+	);
+
+	// Recurrence (#6528 review F2): the query returned the warning, and turn end
+	// told it again.
+	it("a finding lsp_diagnostics returned is not told again", async () => {
+		await withDriver("pull", async (driver, ...rest) => {
+			await driver.edit("none", "now");
+			await driver.republish("warning");
+			expect(await rest[6]()).toMatchObject({
+				diags: [{ message: "finding-1" }],
+			});
+			expect(await driver.turnEnd()).not.toContain("finding-1");
+			expect(await driver.settle()).toBe("");
+		});
+	});
+
+	// A touch that names no conversation told nobody anything.
+	it("a touch with no session records nothing as told", async () => {
+		await withDriver("python", async (driver, ...rest) => {
+			await driver.edit("none", "now");
+			await driver.republish("warning");
+			await rest[7].namelessTouch();
+			expect(await driver.settle()).toContain("finding-1");
+		});
+	});
+
+	it("two sessions on one file are each told", async () => {
+		await withDriver("pull", async (driver, ...rest) => {
+			await driver.edit("none", "now");
+			await rest[6]("other-session");
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(2);
+			await driver.republish("warning");
+			expect(await driver.settle()).toContain("finding-1");
+			const other = peekLatePrimaryPairsToSettle().find(
+				(pair) => pair.sessionId === "other-session",
+			);
+			expect(other?.toldKeys?.size).toBe(0);
+		});
+	});
+
+	// Recurrence (#6528 review F3): the gate told the error, the agent fixed it,
+	// and settle told it again as "found before your last edit".
+	it("an error the commit gate told is not told again after its fix", async () => {
+		await withDriver("python", async (driver) => {
+			await driver.edit("none", "now");
+			await driver.republish("error");
+			expect((await driver.commit()).blocked).toBe(true);
+			await driver.edit("none", "late");
+			const told = (await driver.turnEnd()) + (await driver.settle());
+			expect(told).not.toContain("before your last edit");
+		});
+	});
+
+	// Recurrence (#6528, CodeRabbit): a finding carried onto a pair that settle
+	// had told before was skipped, because nothing newer was published.
+	it("settle tells a carried finding of a pair it told before", async () => {
+		await withDriver("marksman", async (driver, ...rest) => {
+			await driver.edit("warning", "late");
+			await driver.publish();
+			expect(await driver.settle()).toContain("finding-1");
+			await driver.republish("warning");
+			await rest[7].syncOnly();
+			const told = await driver.settle();
+			expect(told).toContain("finding-2");
+			expect(told).not.toContain("finding-1");
+		});
+	});
+
+	// Recurrence (#6528, CodeRabbit): the server took the finding back, and the
+	// next edit cleared that answer before it was stored.
+	it("an empty answer not stored yet withdraws the finding an edit would carry", async () => {
+		await withDriver("marksman", async (driver, ...rest) => {
+			await driver.edit("warning", "late");
+			await driver.publish();
+			await rest[7].withdrawPending();
+			await driver.edit("keep", "never");
+			expect(await driver.turnEnd()).not.toContain("finding-1");
+			expect(await driver.settle()).not.toContain("finding-1");
+		});
+	});
+
+	// Recurrence (#6528 review, 33 ms against 2 ms at 50 files): each pass
+	// resolved every file's root again, from the disk.
+	it("reading a file its server holds resolves no root", async () => {
+		await withDriver("python", async (driver, ...rest) => {
+			const sim = rest[7];
+			await driver.edit("error", "now");
+			const before = sim.rootReads();
+			const read = await sim.service.readCachedDiagnosticsForServers(
+				sim.file,
+				new Set(["python"]),
+			);
+			expect(read.get("python")?.diags).toHaveLength(1);
+			expect(sim.rootReads()).toBe(before);
+		});
+	});
+
+	// Recurrence it prevents: a clean the server itself confirmed read as
+	// inconclusive, because its own publication of that clean is not stored yet.
+	it("a confirmed clean stays clean while its publication is not stored", async () => {
+		await withDriver("typescript", async (driver, ...rest) => {
+			await driver.edit("error", "now");
+			rest[7].pushFirst();
+			expect(await driver.edit("none", "command")).toMatchObject({
+				readClean: true,
+			});
+			const client = (await rest[7].service.getWarmClientForFile(rest[7].file))!
+				.client;
+			expect(client.hasPendingPublication!(rest[7].file)).toBe(true);
+		});
+	});
+
+	// Recurrence (#6471): the touch returned a part of a running check, and
+	// settle took that part for the whole answer.
+	it("settle waits for the rest of a check whose first part was returned", async () => {
+		await withDriver("rust", async (driver, ...rest) => {
+			await driver.edit("warning", "now");
+			await rest[5]();
+			expect(await driver.edit("warning", "now")).toMatchObject({
+				inline: ["finding-2"],
+			});
+			await driver.settle();
+			expect(rest[1]()).toBeGreaterThanOrEqual(2_900);
+		});
 	});
 });

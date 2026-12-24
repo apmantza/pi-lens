@@ -12,6 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	DEFAULT_LATE_AUX_REARM_TTL_MS,
+	carryUntoldFindings,
 	MAX_PENDING_AUX_ENTRIES,
 	captureAuxPublicationBacklog,
 	clearPendingAuxiliaryCoverage,
@@ -84,7 +85,50 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		expect(drained.map((e) => e.serverId)).toEqual(["typos"]);
 	});
 
-	it("partitions has and clear by session and keeps legacy untagged marks in the empty partition (#6427 HKOGK)", () => {
+	// Recurrence (#6528 review F2): a mark with no session made a second pair
+	// beside the conversation's own, and one finding was told twice.
+	it("a mark with no session moves the held pairs and makes none", () => {
+		const mark = (at: number, sessionId?: string, keys?: string[]) =>
+			markPendingLatePrimaryCoverage(
+				"/w/a.ts",
+				["ts"],
+				at,
+				undefined,
+				sessionId,
+				false,
+				keys && { publishedAtMs: at, keys },
+			);
+		mark(1000, "session-x", ["told"]);
+		mark(1000, "session-y", []);
+		mark(2000);
+		const pairs = peekLatePrimaryPairsToSettle();
+		expect(pairs.map((pair) => [pair.sessionId, pair.markedAtMs])).toEqual([
+			["session-x", 2000],
+			["session-y", 2000],
+		]);
+		expect(pairs[0]!.toldKeys).toEqual(new Set(["told"]));
+		expect(pairs[0]!.deliveredAnswerAtMs).toBeUndefined();
+		// An answer it received, and an older send, leave them as they are.
+		mark(3000, undefined, ["other"]);
+		mark(1500);
+		expect(peekLatePrimaryPairsToSettle()).toEqual(pairs);
+	});
+
+	it("the first session that marks a file takes over the pair of no session", () => {
+		markPendingLatePrimaryCoverage("/w/a.ts", ["ts"], 1000);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			2000,
+			undefined,
+			"session-x",
+		);
+		expect(
+			peekLatePrimaryPairsToSettle().map((pair) => pair.sessionId),
+		).toEqual(["session-x"]);
+	});
+
+	it("partitions has and clear by session; a reader with no session sees any pair (#6427 HKOGK, #6094)", () => {
 		markPendingAuxiliaryCoverage(
 			"/w/a.ts",
 			["ast-grep"],
@@ -98,7 +142,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		expect(
 			hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-x"),
 		).toBe(true);
-		expect(hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep")).toBe(false);
+		expect(hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep")).toBe(true);
 		expect(
 			hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-y"),
 		).toBe(false);
@@ -507,6 +551,53 @@ describe("the pair cap with a mark for every primary (#6094)", () => {
 		expect(owed()).toBe(0);
 		markPendingLatePrimaryCoverage("/p/last.ts", ["python"], 100);
 		expect(held().some((f) => f.endsWith("owed.ts"))).toBe(false);
+		expect(owed()).toBe(1);
+	});
+
+	// Recurrence (#6094): every edit now leaves a pair, so clean files would
+	// push out a pair that holds a finding nobody was told.
+	it("evicts pairs that told an empty answer first, and counts a carried finding", () => {
+		resetDegradationLedger();
+		const mark = (file: string, at: number, told: boolean) =>
+			markPendingLatePrimaryCoverage(
+				file,
+				["marksman"],
+				at,
+				undefined,
+				undefined,
+				!told,
+				told ? { publishedAtMs: at, keys: [] } : undefined,
+			);
+		mark("/p/untold.md", 1, false);
+		carryUntoldFindings(
+			"/p/untold.md",
+			"marksman",
+			[
+				{
+					message: "untold",
+					severity: 1,
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+				},
+			],
+			2,
+		);
+		markPendingLatePrimaryCoverage("/p/owed.md", ["marksman"], 3);
+		mark("/p/clean.md", 4, true);
+		const held = () => peekLatePrimaryPairsToSettle().map((p) => p.filePath);
+		const fill = (from: number, to: number) => {
+			for (let i = from; i < to; i += 1)
+				markPendingLatePrimaryCoverage(`/p/f${i}.md`, ["marksman"], 10 + i);
+		};
+		fill(0, MAX_PENDING_AUX_ENTRIES - 2);
+		expect(held().some((f) => f.endsWith("clean.md"))).toBe(false);
+		expect(held().some((f) => f.endsWith("untold.md"))).toBe(true);
+		expect(held().some((f) => f.endsWith("owed.md"))).toBe(true);
+		expect(owed()).toBe(0);
+		fill(100, 101);
+		expect(held().some((f) => f.endsWith("untold.md"))).toBe(false);
 		expect(owed()).toBe(1);
 	});
 });

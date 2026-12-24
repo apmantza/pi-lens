@@ -2623,11 +2623,11 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			signal:
 				"`undefined` is intentional: pi quit has no caller abort signal. This join spends only the shared shutdown deadline; expiry retains recovery evidence and records the abandoned wait.",
 		},
-	"call:clients/late-answer-drain.ts#collectSettledLateAnswers:df18bffa~f0e22806":
+	"call:clients/late-answer-drain.ts#collectSettledLateAnswers:df18bffa~6296d202":
 		{
 			work: "pure-read",
 			signal:
-				"args.signal is the thunk signal of the agent_before_settle outer bounded call; it aborts on Escape or hook deadline. Standalone unit tests pass undefined and retain the measured inner deadline.",
+				"args.signal is the thunk signal of the agent_before_settle outer bounded call; it aborts at the hook deadline (pi 1.10.0 has no live ctx.signal there, so Escape and quit do not reach it). Standalone unit tests pass undefined and retain the measured inner deadline.",
 		},
 	"call:clients/late-answer-drain.ts#recoverLateAnswer:df18bffa~1c5be765": {
 		work: "outlives:client notify queue; the original pending pair remains bounded by its caller",
@@ -3078,7 +3078,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 	"call:index.ts#activateExtension:c06d5cf4~ef3dc985": {
 		work: "threaded",
 		signal:
-			"ctx.signal is the live pi agent_before_settle signal. The bounded thunk passes its child signal to the shared drain so deadline and Escape cancel polling and refuse later delivery.",
+			"pi 1.10.0 has cleared ctx.signal by agent_before_settle, so only the deadline aborts. The bounded thunk passes its child signal to the shared drain so the deadline cancels polling and refuses later delivery.",
 	},
 };
 

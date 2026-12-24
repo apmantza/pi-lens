@@ -429,12 +429,22 @@ export interface SmokeRow {
 		| "skip"
 		| "known-defect"
 		| "setup-failed"
-		| "no-diagnostics";
+		| "no-diagnostics"
+		| "late";
+	/** A timed row's whole wait and its budget (#6475). */
+	tookMs?: number;
+	budgetMs?: number;
+	phase?: string;
 	/** The harness asked for this row and nothing produced it (#6498). */
 	noRow?: boolean;
 	detail?: string;
 	diags?: number;
 }
+export function judgeLatency(input: {
+	tookMs: number | undefined;
+	budgetMs: number | undefined;
+}): { state: "pass" | "late" | "fail"; detail?: string };
+
 /** Render a smoke lane report and return its failure count. */
 export function report(
 	rows: SmokeRow[],

@@ -60,7 +60,7 @@ import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
 	canRearmPendingAuxiliary,
-	clearPendingAuxiliaryPairIfSame,
+	consumeSettledPendingPair,
 	drainPendingAuxiliaryCoverage,
 	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
@@ -1190,7 +1190,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			// clear and a clear that drops every session's pair both fail here.
 			const bPair = afterForeign.find((p) => p.sessionId === "session-b");
 			expect(bPair).toBeDefined();
-			expect(clearPendingAuxiliaryPairIfSame(bPair!)).toBe(true);
+			expect(consumeSettledPendingPair(bPair!)).toBe(true);
 			const afterClear = peekPendingLatePrimaryCoverage();
 			expect(afterClear.some((p) => p.sessionId === "session-b")).toBe(false);
 			expect(afterClear.find((p) => p.sessionId === "session-a")).toBe(aPair);
@@ -2094,7 +2094,8 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(
 				runtime.blockers.getInlineBlockerDiagnostics?.(file),
 			).toBeUndefined();
-			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			// #6094: the pair stays for a finding that may replace the clean.
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
 		} finally {
 			env.cleanup();
 		}
@@ -2142,7 +2143,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
 			);
-			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
 		} finally {
 			env.cleanup();
 		}
@@ -2478,7 +2479,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			try {
 				vi.stubEnv("PI_LENS_LATE_AUX_REARM_TTL_MS", "1000");
 				markOwnPair(t.env, t.cacheManager, t.file);
-				clearPendingAuxiliaryPairIfSame(t.pairs()[0]!);
+				consumeSettledPendingPair(t.pairs()[0]!);
 				markPendingAuxiliaryCoverage(t.file, ["rust"], Date.now() - 5000);
 				t.answer({ diags: [] });
 				await t.turnEnd();
@@ -2708,14 +2709,15 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			}
 		});
 
-		// An answer with nothing on a line names no finding: partial, it
-		// concludes nothing and the pair is kept; complete, the pair leaves.
+		// An answer with nothing on a line names no finding, so it concludes
+		// nothing. The pair stays either way: a complete answer may be replaced
+		// by one that has a line (#6094).
 		it.each([
-			["partial", true, 1],
-			["complete", false, 0],
+			["partial", true],
+			["complete", false],
 		])(
-			"a %s answer with no finding on a line, past the bound, leaves %s pairs",
-			async (_name, progressActive, left) => {
+			"a %s answer with no finding on a line, past the bound, keeps the pair",
+			async (_name, progressActive) => {
 				const t = await held("pi-lens-f6-lineless-");
 				try {
 					await t.recordError();
@@ -2728,7 +2730,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 					});
 					await t.turnEnd();
 					expect(t.blockers()).toBe(1);
-					expect(t.pairs()).toHaveLength(left as number);
+					expect(t.pairs()).toHaveLength(1);
 				} finally {
 					t.env.cleanup();
 				}
@@ -2771,7 +2773,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			const t = await held("pi-lens-f6-aux-");
 			try {
 				await t.recordError();
-				clearPendingAuxiliaryPairIfSame(t.pairs()[0]!);
+				consumeSettledPendingPair(t.pairs()[0]!);
 				markPendingAuxiliaryCoverage(
 					t.file,
 					["rust"],

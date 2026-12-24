@@ -2415,12 +2415,23 @@ export class LSPService {
 		if (this.checkDestroyed() || serverIds.size === 0) return out;
 		for (const server of getServersForFileWithConfig(filePath)) {
 			if (!serverIds.has(server.id) || out.has(server.id)) continue;
-			const root = await this.clientRegistry.resolveServerRoot(
-				server,
-				filePath,
+			// The one client that holds the document is the one that was sent it.
+			// Resolving the root reads the disk for each file, on every pass (#6094).
+			const holding = [...this.state.clients].filter(
+				([, held]) =>
+					held.serverId === server.id &&
+					held.isAlive() &&
+					documentIsOpenOn(held, filePath),
 			);
-			if (!root) continue;
-			const key = `${server.id}:${normalizeMapKey(root)}`;
+			let key = holding.length === 1 ? holding[0]![0] : undefined;
+			if (key === undefined) {
+				const root = await this.clientRegistry.resolveServerRoot(
+					server,
+					filePath,
+				);
+				if (!root) continue;
+				key = `${server.id}:${normalizeMapKey(root)}`;
+			}
 			const client = this.state.clients.get(key);
 			if (!client?.isAlive()) {
 				const demotedAt = this.notifyPacer.stallDemotedAt(key);
@@ -2437,7 +2448,8 @@ export class LSPService {
 			// A replacement is live again. The old generation's marker no longer
 			// describes this client and must not make a later absence look transient.
 			this.notifyPacer.clearStallDemotion(key);
-			const entry = client.getAllDiagnostics().get(normalizeMapKey(filePath));
+			const path = normalizeMapKey(filePath);
+			const entry = client.getAllDiagnostics(path).get(path);
 			// #6041: a publication the client could not attribute may be an
 			// earlier send's answer, so it is no answer for the marked bytes: the
 			// pair reads as still waiting (#6060 review F9).
@@ -2449,8 +2461,13 @@ export class LSPService {
 				// CR: an empty entry under active progress is the provisional
 				// native pull, not the deferred check's completion.
 				progressActive: client.hasActiveProgress?.() === true,
-				// #6094 r13 (Db3): the stored answer is about to be replaced.
-				publishPending: client.hasPendingPublication?.(filePath) === true,
+				// #6094 r13 (Db3): the stored answer is about to be replaced. Only
+				// under progress: that server's stored empty answer is the pull from
+				// before its check.
+				publishPending:
+					getStrategy(server.id, client.getLaunchVariant?.())
+						.workDoneProgress === true &&
+					client.hasPendingPublication?.(filePath) === true,
 				...(client.isNotCovered?.(filePath) && { notCovered: true }),
 				// #6230: the verdict is derived once by answerBacklogForPath;
 				// this read only carries it to the drain.
@@ -6273,8 +6290,15 @@ export class LSPService {
 					// #6094 r13 (state table P3): the check published and ended
 					// its progress, but the client has not stored the publish yet
 					// (rust: 150 ms quiet window); the empty answer read here is
-					// the earlier pull, not the check's. Trait-gated in the client.
-					if (entry.client.hasPendingPublication?.(filePath) === true)
+					// the earlier pull, not the check's.
+					const { progressBeginGraceMs: grace, workDoneProgress } = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					);
+					if (
+						workDoneProgress === true &&
+						entry.client.hasPendingPublication?.(filePath) === true
+					)
 						return true;
 					// #6094 r3: the warm order — the pull answered before the
 					// server's checking work even began. Inside the trait's
@@ -6282,10 +6306,6 @@ export class LSPService {
 					// changed on the server, an empty answer is unsettled
 					// (the work may still begin); a completed progress cycle
 					// whose answer is stamped at/after its begin settles it.
-					const grace = getStrategy(
-						entry.info.id,
-						entry.client.getLaunchVariant?.(),
-					).progressBeginGraceMs;
 					if (grace === undefined) return false;
 					const changedAtMs =
 						entry.client.getDocumentChangedAtMs?.(filePath) ??
@@ -6293,41 +6313,68 @@ export class LSPService {
 					return changedAtMs !== undefined && Date.now() - changedAtMs < grace;
 				})
 				.map((entry) => entry.info.id);
-			// #6094 slice 3: every primary that ends a touch without an answer
-			// marks its pair, whatever the server, and so does a progress-trait
-			// primary's empty answer. The mark changes no verdict here; turn end,
-			// settle and the commit gate collect what the server publishes later.
-			// A superseded send marks nothing: the newer touch owns the pair.
+			// #6094: every primary leaves a pair, whatever the server, because any
+			// answer may still be replaced, also an empty one the touch read as
+			// clean (#6423). The pair says what this touch returned, so turn end,
+			// settle and the commit gate tell only what comes later. The mark
+			// changes no verdict here and adds no wait. A superseded send leaves
+			// the newer touch's pair as it is.
 			if (options.collectDiagnostics === true) {
 				for (const entry of spawned) {
 					if (isAuxiliary(entry.info)) continue;
 					const serverId = entry.info.id;
-					const superseded = supersededServerIds.includes(serverId);
-					const inline = answerAtMerge.get(entry.client)!;
-					const missed = missedWaitPrimaryIds.includes(serverId) && !superseded;
-					const silentClean =
-						missed && !diagnosticsUnansweredPrimaryServerIds.includes(serverId);
-					const syncJudged = syncConfirmed && entry === primaryEntries[0];
-					// #6417: a publication for a later send must not read as one that
-					// may be about these bytes, which this touch already judged.
-					if (syncJudged || silentClean)
+					const marked = hasPendingAuxiliaryCoverage(
+						filePath,
+						serverId,
+						options.sessionId,
+					);
+					if (marked && supersededServerIds.includes(serverId)) continue;
+					if (
+						(syncConfirmed && entry === primaryEntries[0]) ||
+						(missedWaitPrimaryIds.includes(serverId) &&
+							!diagnosticsUnansweredPrimaryServerIds.includes(serverId))
+					)
 						entry.client.noteSendJudged?.(filePath, contentHash);
-					if (inline.diags.length > 0 || syncJudged) {
-						// #6094: this touch returns them, so an earlier edit's pair
-						// must not tell them again as late, nor stay owed an answer
-						// after the sync confirm read the file clean.
-						if (
-							!superseded &&
-							hasPendingAuxiliaryCoverage(filePath, serverId, options.sessionId)
-						)
-							markPendingLatePrimaryCoverage(
-								filePath,
-								[serverId],
-								startedAt,
-								captureAuxPublicationBacklog(entry.client, filePath),
-								options.sessionId,
-								false,
-								{
+					const inline = answerAtMerge.get(entry.client)!;
+					const strategy = getStrategy(
+						serverId,
+						entry.client.getLaunchVariant?.(),
+					);
+					const missed = missedWaitPrimaryIds.includes(serverId);
+					// A server that checks under progress answers empty first; its
+					// check still owes the answer.
+					const owed =
+						inline.diags.length === 0 &&
+						(missed || strategy.workDoneProgress === true);
+					// Only an edit or a one-file query pairs an answer it received: a
+					// sweep would fill the store.
+					if (
+						!owed &&
+						!marked &&
+						options.sessionId === undefined &&
+						options.explicitQuery !== true
+					)
+						continue;
+					// The silence read clean, or the server published findings before
+					// and would have published a change to them inside its measured
+					// window. One it did publish, not stored yet, is still due.
+					const noAnswerDue =
+						owed &&
+						missed &&
+						(!diagnosticsUnansweredPrimaryServerIds.includes(serverId) ||
+							(measuredQuietWindowMs(strategy) !== undefined &&
+								entry.client.hasPendingPublication?.(filePath) !== true &&
+								entry.client.hasUnwithdrawnPushFindings?.(filePath) === true));
+					markPendingLatePrimaryCoverage(
+						filePath,
+						[serverId],
+						startedAt,
+						captureAuxPublicationBacklog(entry.client, filePath),
+						options.sessionId,
+						noAnswerDue,
+						owed
+							? undefined
+							: {
 									publishedAtMs:
 										entry.client.hasActiveProgress?.() === true
 											? undefined
@@ -6336,22 +6383,6 @@ export class LSPService {
 										lateFindingKey,
 									),
 								},
-							);
-						continue;
-					}
-					if (
-						!missed &&
-						!getStrategy(serverId, entry.client.getLaunchVariant?.())
-							.workDoneProgress
-					)
-						continue;
-					markPendingLatePrimaryCoverage(
-						filePath,
-						[serverId],
-						startedAt,
-						captureAuxPublicationBacklog(entry.client, filePath),
-						options.sessionId,
-						silentClean,
 					);
 				}
 			}

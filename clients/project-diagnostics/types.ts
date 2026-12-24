@@ -88,6 +88,11 @@ export interface ProjectDiagnosticsSnapshot {
 	 * unreliable.
 	 */
 	fileFingerprints?: Record<string, ProjectScanFileFingerprint>;
+	/**
+	 * #5258: files per runner that it did not fully check. Absent means every
+	 * file it was given was checked.
+	 */
+	partialRunners?: Record<string, number>;
 	/** Visible degraded state after the process-wide WASM runtime aborts. */
 	treeSitterStatus?: "wasm_aborted_restart_required";
 	/**

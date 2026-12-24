@@ -68,6 +68,7 @@ import {
 	resolveRunnerPath,
 	toRunnerDisplayPath,
 } from "./dispatch/runner-context.js";
+import { displayedMessage } from "./finding-identity.js";
 import { getKnipIgnorePatterns } from "./file-utils.js";
 import {
 	admitBlockerReplay,
@@ -242,6 +243,7 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
+import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
 // see clients/stale-marker.ts's doc comment.
@@ -2424,6 +2426,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		bPath: string,
 		displayPath: string,
 		policy: ReturnType<typeof applyInlineBlockerPolicy> & { body: string },
+		at = blockerParts.length,
 	): void => {
 		// #5784: the gate's sentence for blockers carried without a verdict,
 		// indented so `clients/git-guard.ts` parses it as section body. Built
@@ -2436,7 +2439,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		});
 		const replayPart = `Unresolved from this turn — ${shownPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`;
 		// @delivery-surface: runtime-turn:unresolved-inline-blocker
-		blockerParts.push(replayPart);
+		blockerParts.splice(at, 0, replayPart);
 		// #4617: the replay is about this file, which a no-write turn did not
 		// edit; a late runner's blocking survivor is pending, not resolved.
 		citePart(replayPart, [bPath]);
@@ -6429,32 +6432,42 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * keeps the R7-T3 prune, and its resolution notice rides this message
 	 * (Ea6W7).
 	 */
-	const refreshLatePrimaryReplay = (filePath: string): void => {
-		let pruned = false;
-		for (let i = blockerParts.length - 1; i >= 0; i -= 1) {
-			const part = blockerParts[i];
-			if (
-				part !== undefined &&
-				replayedBlockers.get(part)?.filePath === filePath
-			) {
-				blockerParts.splice(i, 1);
-				replayedBlockers.delete(part);
-				cappedBlockerText.delete(part);
-				pruned = true;
-			}
+	const refreshLatePrimaryReplay = (
+		filePath: string,
+		shown = new Set<string>(),
+	): void => {
+		const at = blockerParts.findIndex(
+			(part) => replayedBlockers.get(part)?.filePath === filePath,
+		);
+		const [replaced] = at < 0 ? [] : blockerParts.splice(at, 1);
+		if (replaced !== undefined) {
+			replayedBlockers.delete(replaced);
+			cappedBlockerText.delete(replaced);
 		}
 		const held = runtime.blockers
 			.getInlineBlockersSnapshot({ sessionId })
 			.find((r) => !r.stale && pathsEqual(r.filePath, filePath));
-		const policy = held ? applyInlineBlockerPolicy(held, cwd) : undefined;
+		const rest = held?.diagnostics?.filter(
+			(d) => !shown.has(lateFindingKey(d)),
+		);
+		const policy =
+			held && rest?.length !== 0
+				? applyInlineBlockerPolicy(
+						{ ...held, ...(rest && { diagnostics: rest }) },
+						cwd,
+					)
+				: undefined;
 		if (held && policy?.body !== undefined) {
+			// The new part takes the old one's place: behind the cascade section
+			// the message cap would cut it.
 			pushLiveReplayPart(
 				held.filePath,
 				toRunnerDisplayPath(cwd, held.filePath),
 				{ ...policy, body: policy.body },
+				at < 0 ? undefined : at,
 			);
 		} else if (
-			pruned &&
+			replaced !== undefined &&
 			!runtime.blockers?.getInlineBlockerDiagnostics(filePath)
 		) {
 			prunedReplayPaths.add(filePath);
@@ -6594,6 +6607,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						readContent: readLateAuxContent,
 						// #6471: past its re-arm bound the pair leaves with this read.
 						final: !canRearmPendingAuxiliary(pair),
+						recordedBlockers: () =>
+							runtime.blockers.getInlineBlockerDiagnostics(pair.filePath),
 					});
 					if (cachedEntry === undefined || lateVerdict.kind === "gone") {
 						// No live client for this server any more, or none that this
@@ -6726,11 +6741,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
 						}
 						lateAuxCleanConfirmed += 1;
-						// #6094: an answer to a later send may still come. The file
-						// reads clean until then, so its absence is no gap.
-						if (isPrimaryPair && !lateVerdict.settled)
+						// #6094: the server may still replace an empty answer, so the
+						// pair stays for the finding, watermarked with this one.
+						if (isPrimaryPair)
 							countLateAuxSettlement(
-								settleLateAux({ ...pair, silentClean: true }),
+								settleLateAux(pair, {
+									publishedAtMs: cachedEntry.publishedAt,
+									keys: [],
+								}),
 							);
 						continue;
 					}
@@ -6743,7 +6761,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					}
 					if (lateVerdict.live === 0) {
 						// #6471: a partial answer concludes nothing, a held pair stays.
-						if (lateVerdict.partial && settleLateAux(pair) === "kept")
+						// #6094: a finished one of a primary may still be replaced.
+						const read =
+							isPrimaryPair && !lateVerdict.partial
+								? deliveredLateAnswer(cachedEntry.publishedAt, lateVerdict)
+								: undefined;
+						if (
+							(lateVerdict.partial || read) &&
+							settleLateAux(pair, read) === "kept"
+						)
 							lateAuxPairsKept += 1;
 						else lateAuxAnswered += 1;
 						continue;
@@ -6807,6 +6833,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						displayPath: displayLateAuxPath,
 						findings: advisoryKept,
 						suppressed: lateAuxSuppressedHere,
+						carried: lateAnswer.carried,
 					});
 					if (isPrimaryPair) {
 						// @delivery-surface: runtime-turn:late-primary-findings
@@ -7043,6 +7070,26 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			resolvedParts[0],
 			resolvedBlockerFileList.map((entry) => entry.filePath),
 		);
+
+	// #6094: the replay parts leave out what this message's cascade section
+	// shows too, in full (its line is `displayedMessage`'s cut); the records
+	// keep it. Not when the cap cuts the resolved lines or the blockers: the
+	// cut row could be the only one left.
+	const carried = [...resolvedParts, ...blockerParts].join("\n\n");
+	if (capTurnEndMessage(carried) === carried) {
+		for (const { filePath } of Array.from(replayedBlockers.values())) {
+			const cascade = lastObserver.get(normalizeMapKey(filePath))?.run.result;
+			if (!cascade?.formatted) continue;
+			const shown = new Set(
+				cascade.neighbors
+					.filter((n) => pathsEqual(n.filePath, filePath))
+					.flatMap((n) => n.diagnostics)
+					.filter((d) => displayedMessage(d.message) === d.message)
+					.map(lateFindingKey),
+			);
+			refreshLatePrimaryReplay(filePath, shown);
+		}
+	}
 
 	const asIs = (raw: string): ComposedPart => ({ raw, text: raw });
 	// Stale-secret parts sit between the two tiers and are NOT relabelled — they

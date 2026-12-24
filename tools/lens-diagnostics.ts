@@ -113,6 +113,7 @@ import {
 import type { CacheManager } from "../clients/cache-manager.js";
 import {
 	loadProjectDiagnosticsDeltaReport,
+	hasOutdatedProjectDiagnosticsSnapshot,
 	loadProjectDiagnosticsSnapshot,
 	PROJECT_DIAGNOSTICS_CACHE_VERSION,
 	reconcileProjectDiagnosticsSnapshot,
@@ -810,7 +811,11 @@ export function createLensDiagnosticsTool(
 					lspParams,
 					signal,
 					onUpdate,
-					ctx.signal ? { cwd, signal: ctx.signal } : { cwd },
+					{
+						cwd,
+						...(ctx.signal && { signal: ctx.signal }),
+						...(ctx.sessionManager && { sessionManager: ctx.sessionManager }),
+					},
 				)) as {
 					content: Array<{ type: "text"; text: string }>;
 					isError?: boolean;
@@ -2663,9 +2668,20 @@ async function getProjectDiagnosticsSnapshotForFullMode(
 		files?: string[];
 		includeGenerated?: boolean;
 	},
-): Promise<ProjectDiagnosticsSnapshot | undefined> {
+): Promise<
+	{ result: ProjectDiagnosticsSnapshot; scannedNow: boolean } | undefined
+> {
 	let loaded: ProjectDiagnosticsSnapshot | undefined;
-	if (shouldRefreshProjectDiagnostics(options.refreshRunners)) {
+	let rescan = shouldRefreshProjectDiagnostics(options.refreshRunners);
+	if (!rescan && shouldUseCachedProjectDiagnostics(options.refreshRunners)) {
+		// The cached snapshot is a cross-session cache; drop diagnostics for files
+		// edited/deleted since the scan so a stale entry isn't replayed (#298).
+		loaded = loadProjectDiagnosticsSnapshot(cwd);
+		// #5258: a scan stored by an older version is scanned again, once: the
+		// new scan is saved in the current version.
+		rescan = !loaded && hasOutdatedProjectDiagnosticsSnapshot(cwd);
+	}
+	if (rescan) {
 		loaded = await scanProjectDiagnostics({
 			cwd,
 			tier: "cheap",
@@ -2674,10 +2690,6 @@ async function getProjectDiagnosticsSnapshotForFullMode(
 			files: options.files,
 			includeGenerated: options.includeGenerated,
 		});
-	} else if (shouldUseCachedProjectDiagnostics(options.refreshRunners)) {
-		// The cached snapshot is a cross-session cache; drop diagnostics for files
-		// edited/deleted since the scan so a stale entry isn't replayed (#298).
-		loaded = loadProjectDiagnosticsSnapshot(cwd);
 	}
 	if (!loaded) return undefined;
 	// #3573: a fresh scan is reconciled too. Its `scannedAt` is taken after the
@@ -2705,13 +2717,11 @@ async function getProjectDiagnosticsSnapshotForFullMode(
 					loaded.diagnostics.length - reconciled.snapshot.diagnostics.length,
 				scannedAt: loaded.scannedAt,
 				// #3573: which arm retired them, now that both are reconciled.
-				arm: shouldRefreshProjectDiagnostics(options.refreshRunners)
-					? "fresh"
-					: "cached",
+				arm: rescan ? "fresh" : "cached",
 			},
 		});
 	}
-	return reconciled.snapshot;
+	return { result: reconciled.snapshot, scannedNow: rescan };
 }
 
 // @delivery-surface: lens-diagnostics:mode-full
@@ -2842,7 +2852,7 @@ async function formatFullMode(
 				return ids;
 			}
 		: undefined;
-	const [rawLspResults, rawProjectSnapshot, extracted] = await Promise.all([
+	const [rawLspResults, projectScan, extracted] = await Promise.all([
 		runWorkspaceDiagnostics.call(lspService, cwd, {
 			maxFiles: options.maxLspFiles,
 			signal,
@@ -2860,6 +2870,7 @@ async function formatFullMode(
 		}),
 		analyzersPromise,
 	]);
+	const rawProjectSnapshot = projectScan?.result;
 	if (extracted.analysisRootError) {
 		return {
 			content: [{ type: "text" as const, text: extracted.analysisRootError }],
@@ -3304,6 +3315,7 @@ async function formatFullMode(
 			incompleteLanes: [
 				...(extracted.failed ?? []).map((item) => item.id),
 				...(extracted.partial ?? []),
+				...Object.keys(projectSnapshot?.partialRunners ?? {}),
 				...(extracted.abortedIds ?? []),
 				...(extracted.aborted ? ["aborted"] : []),
 			],
@@ -3591,12 +3603,14 @@ async function formatFullMode(
 	const cheapScanStatusNote = !projectRunnersRequested
 		? `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run this call (${notRequestedReason(host)}).`
 		: options.refreshRunners === "cached"
-			? cheapScanScannedAtMs !== undefined &&
-				Number.isFinite(cheapScanScannedAtMs)
-				? `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): served from cache, ${formatCacheAgeOld(
-						Date.now() - cheapScanScannedAtMs,
-					)} — not re-run this call.`
-				: `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run (no cached scan; refresh with refreshRunners=cheap/all to populate).`
+			? projectScan?.scannedNow
+				? "\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): run this call — the stored scan came from another pi-lens version."
+				: cheapScanScannedAtMs !== undefined &&
+					  Number.isFinite(cheapScanScannedAtMs)
+					? `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): served from cache, ${formatCacheAgeOld(
+							Date.now() - cheapScanScannedAtMs,
+						)} — not re-run this call.`
+					: `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run (no cached scan; refresh with refreshRunners=cheap/all to populate).`
 			: "";
 	const abortedNote =
 		abortedIds.size > 0
@@ -3643,7 +3657,12 @@ async function formatFullMode(
 		details: {
 			...result.details,
 			coldRunners: extracted.cold,
-			partialRunners: partialIds,
+			partialRunners: [
+				...new Set([
+					...partialIds,
+					...Object.keys(projectSnapshot?.partialRunners ?? {}),
+				]),
+			],
 			// #1623: the specific reason each cold id was skipped (single source
 			// of truth: extractors.ts's `formatNotRunEntry` renders the same map
 			// into the text note above) — lets a caller check WHY without parsing
