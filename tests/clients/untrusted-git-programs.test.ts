@@ -331,16 +331,30 @@ describe("a filter the user installed for every repository", () => {
 
 	afterEach(() => vi.unstubAllEnvs());
 
-	// Turning every filter off would report each git-lfs file as changed.
-	it("still runs, beside the version `git lfs install` writes", async () => {
-		git("config", "lfs.repositoryformatversion", "0");
-		setProjectTrustState("untrusted");
-		expect(await started(scan)).toEqual(["user"]);
-	});
+	const url = "https://host.example/a.git/info/lfs";
 
-	// git-lfs starts the programs of `lfs.extension.<name>` itself.
-	it("does not run when the repository changes what it does", async () => {
-		git("config", "lfs.extension.x.clean", "any");
+	// Turning every filter off would report each git-lfs file as changed.
+	// Recurrence: the keys git-lfs writes by itself on a push or a login turned
+	// it off, so an ordinary git-lfs repository had every commit refused.
+	it.each(["repositoryformatversion", `${url}.locksverify`, `${url}.access`])(
+		"still runs beside lfs.%s, which git-lfs writes",
+		async (key) => {
+			git("config", `lfs.${key}`, "basic");
+			setProjectTrustState("untrusted");
+			expect(await started(scan)).toEqual(["user"]);
+		},
+	);
+
+	// git-lfs starts extensions and transfer agents itself. A key nobody
+	// classified counts as one of those.
+	it.each([
+		"extension.x.clean",
+		"customtransfer.x.path",
+		"notyetknown",
+		`${url}.notyetknown`,
+		"x.repositoryformatversion",
+	])("does not run when the repository sets lfs.%s", async (key) => {
+		git("config", `lfs.${key}`, "any");
 		setProjectTrustState("untrusted");
 		expect(await started(scan)).toEqual([]);
 	});

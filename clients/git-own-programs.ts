@@ -142,6 +142,19 @@ function nameIn(key: string, section: string): string | undefined {
 		: undefined;
 }
 
+/**
+ * The settings git-lfs writes into a repository by itself: its format version,
+ * and per server whether it checks locks and how it logs in. Read in the source
+ * of git-lfs 3.8.1: none of them names a program. Any other `lfs.` key may.
+ */
+function isLfsRecord(key: string): boolean {
+	return (
+		key === "lfs.repositoryformatversion" ||
+		key.endsWith(".locksverify") ||
+		key.endsWith(".access")
+	);
+}
+
 /** What turns off the programs `keys` can name. */
 function settingsAgainst(
 	keys: readonly string[],
@@ -152,8 +165,7 @@ function settingsAgainst(
 		const filter = nameIn(key, "filter");
 		if (filter !== undefined) filters.add(filter);
 		// The user's own git-lfs starts the extensions a repository names.
-		if (key.startsWith("lfs.") && key !== "lfs.repositoryformatversion")
-			filters.add("lfs");
+		if (key.startsWith("lfs.") && !isLfsRecord(key)) filters.add("lfs");
 		// The user's arguments of a replayed `git add` or `git commit` reach these:
 		// `-p`, `--trailer`, and `-v`, which has no option against a diff driver.
 		// An empty command cannot start, so git reports an error instead.

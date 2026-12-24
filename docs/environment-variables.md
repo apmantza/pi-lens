@@ -317,7 +317,10 @@ does when pi runs inside a `git -c` command, still wins over this entry.
 In a project pi has not trusted, pi-lens adds more entries: they turn off git
 hooks and every filter, diff driver and other program that the repository's own
 settings name. It also sets `GIT_ALLOW_PROTOCOL=none`, so git fetches nothing.
-Filters from your own git settings, such as git-lfs, keep working.
+Filters from your own git settings, such as git-lfs, keep working. git-lfs is
+off when the repository's own settings hold an `lfs.` key other than the ones
+git-lfs writes by itself: `lfs.repositoryformatversion`,
+`lfs.<url>.locksverify` and `lfs.<url>.access`.
 
 ## Language-specific
 
