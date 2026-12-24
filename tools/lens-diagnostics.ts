@@ -884,22 +884,7 @@ export function createLensDiagnosticsTool(
 			// edits). Together these stop fixed-this-session findings from lingering.
 			await flushPending();
 			const stalePaths: string[] = [];
-			await reconcileStaleWidgetFiles(
-				(file) => stalePaths.push(file),
-				mode === "full"
-					? (d, file) =>
-							d.serverId !== undefined &&
-							unaskedServerIds(
-								file,
-								getFlag &&
-									auxiliaryServersNotRun(
-										(name, path) => getFlag(name, path, cwd),
-										file,
-									),
-								WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS,
-							).has(d.serverId)
-					: undefined,
-			);
+			await reconcileStaleWidgetFiles((file) => stalePaths.push(file));
 			// #5932: the inline-blocker records of this session, by the same rule:
 			// a record whose own file changed on disk after its verdict read it
 			// leaves the store and the commit gate before the all-clear reads it.
@@ -3449,6 +3434,7 @@ async function formatFullMode(
 		const unasked = unaskedFor(path.resolve(summary.filePath));
 		for (const d of summary.diagnostics) {
 			if (d.serverId === undefined || !unasked.has(d.serverId)) continue;
+			if (!matchesSeverity(d, severity)) continue;
 			keptIds.add(d.serverId);
 			keptRows++;
 		}

@@ -21,6 +21,7 @@ import {
 	clearWidgetState,
 	getFileDiagnosticSummaries,
 	recordDiagnostics,
+	reconcileStaleWidgetFiles,
 } from "../../clients/widget-state.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import {
@@ -103,11 +104,13 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 	async function full(
 		flags: Record<string, boolean> = {},
 		args: Record<string, unknown> = {},
+		duringSweep: () => Promise<unknown> = async () => {},
 	) {
 		const service = makeLspServiceDouble({
-			runWorkspaceDiagnostics: vi.fn(async () => [
-				{ filePath: file, diagnostics: [], count: 0 },
-			]),
+			runWorkspaceDiagnostics: vi.fn(async () => {
+				await duringSweep();
+				return [{ filePath: file, diagnostics: [], count: 0 }];
+			}),
 		});
 		const lens = createLensDiagnosticsTool(
 			{ readCache: vi.fn(() => undefined) } as never,
@@ -201,6 +204,45 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 		expect(clean).not.toBe(true);
 		const again = await full({ "lens-fallow": true });
 		expect(again.text).toMatch(/unused export.*stale/);
+	});
+
+	const edit = () => {
+		fs.writeFileSync(file, "export const value = 1;\n".repeat(10));
+		const later = new Date(Date.now() + 60_000);
+		fs.utimesSync(file, later, later);
+	};
+	const storedRow = () => getFileDiagnosticSummaries()[0]?.diagnostics[0];
+
+	it("reads a past-EOF row of a changed file as changed, not current again", async () => {
+		recordDiagnostics(file, [{ ...row("fallow", "unused export"), line: 5 }]);
+		expect(storedRow()?.staleReason).toBe("past-eof");
+		edit();
+		await full({ "lens-fallow": true });
+		expect(storedRow()).toMatchObject({ stale: true, staleReason: "changed" });
+	});
+
+	it("keeps the row when the widget's background sweep runs during the scan", async () => {
+		recordDiagnostics(file, [row("fallow", "unused export")]);
+		await full({ "lens-fallow": true }, {}, async () => {
+			edit();
+			await reconcileStaleWidgetFiles();
+		});
+		expect(storedRow()).toMatchObject({ stale: true, staleReason: "changed" });
+	});
+
+	it("reads a kept row as stale when its file is edited during the sweep", async () => {
+		recordDiagnostics(file, [row("fallow", "unused export")]);
+		const { text } = await full({ "lens-fallow": true }, {}, async () =>
+			edit(),
+		);
+		expect(storedRow()).toMatchObject({ stale: true, staleReason: "changed" });
+		expect(text).toMatch(/unused export.*stale/);
+	});
+
+	it("counts as not checked again only the rows the severity lists", async () => {
+		recordDiagnostics(file, [row("fallow", "unused export")]);
+		const { text } = await full({ "lens-fallow": true }, { severity: "error" });
+		expect(text).not.toContain("Not checked again");
 	});
 
 	it.each(["cheap", "cached"])(

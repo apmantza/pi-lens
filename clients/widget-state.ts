@@ -1,7 +1,8 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
+import { canGoUnasked } from "./dispatch/auxiliary-lsp.js";
 import {
 	demotePastEofDiagnostics,
 	type LineCountCache,
@@ -1431,9 +1432,28 @@ export function recordDiagnostics(
 		if (owed === undefined) delete rec.deferredCoverageOwed;
 		else rec.deferredCoverageOwed = owed;
 	}
-	const unasked = rec.allDiagnostics.filter(
+	let unasked = rec.allDiagnostics.filter(
 		(d) => d.serverId !== undefined && keepServerIds?.has(d.serverId),
 	);
+	if (unasked.length > 0) {
+		// Each kept row is judged by its own read: this write moves `touchedAt`.
+		let mtimeMs: number | undefined;
+		try {
+			mtimeMs = statSync(filePath).mtimeMs;
+		} catch {
+			// The stale sweep owns a missing or unreadable file.
+		}
+		if (mtimeMs !== undefined) {
+			unasked = unasked.map((d) =>
+				freshnessFromMtime({
+					mtimeMs,
+					referenceMs: d.observedAt ?? rec.touchedAt,
+				}).verdict === "stale"
+					? asChanged(d)
+					: d,
+			);
+		}
+	}
 	commitDiagnostics(
 		rec,
 		filePath,
@@ -1442,6 +1462,13 @@ export function recordDiagnostics(
 		key,
 	);
 	return true;
+}
+
+/** #6536: a row that no check asked about, in a file changed since its read. */
+function asChanged(d: WidgetDiagnostic): WidgetDiagnostic {
+	return d.staleReason === "changed"
+		? d
+		: { ...d, stale: true, staleReason: "changed" };
 }
 
 /** The raw diagnostic shape callers hand the store (a dispatch `Diagnostic` fits). */
@@ -2319,7 +2346,6 @@ export async function reconcileStaleWidgetFiles(
 	onStaleFile?: (filePath: string) => void,
 	// #6536: a row this caller's check will not ask about again is demoted to
 	// stale instead of shed, so its report still names it.
-	demoteInstead?: (d: WidgetDiagnostic, filePath: string) => boolean,
 ): Promise<number> {
 	const entries = [...files.entries()];
 	const verdicts = await Promise.all(
@@ -2401,8 +2427,9 @@ export async function reconcileStaleWidgetFiles(
 						? spans.has(d.anchorSpan)
 						: !mtimeStale(d);
 				if (current) return [d];
-				if (!demoteInstead?.(d, rec.filePath)) return [];
-				return d.stale ? [d] : [{ ...d, stale: true, staleReason: "changed" }];
+				return d.serverId !== undefined && canGoUnasked(d.serverId)
+					? [asChanged(d)]
+					: [];
 			});
 			if (
 				survivors.length === rec.allDiagnostics.length &&

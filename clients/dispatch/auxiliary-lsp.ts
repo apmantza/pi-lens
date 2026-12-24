@@ -386,6 +386,26 @@ export function enabledOptInAuxiliaryLspServerIds(
  * answer for `lsp_diagnostics` and the `lens_diagnostics` mode=full sweep, so
  * the two never name different sets.
  */
+/**
+ * Servers the workspace sweep never asks, on top of the operator's own
+ * switches (#584): opengrep has its own full-scan lane.
+ */
+export const WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS: ReadonlySet<string> = new Set(
+	["opengrep"],
+);
+
+/**
+ * #6536: a server that a workspace check or an edit can leave unasked. Its row
+ * in a changed file reads stale instead of being dropped, since no later check
+ * is sure to ask it again.
+ */
+export function canGoUnasked(serverId: string): boolean {
+	return (
+		isOptInAuxiliaryServerId(serverId) ||
+		WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS.has(serverId)
+	);
+}
+
 export function auxiliaryServersNotRun(
 	getFlag: GetFlag,
 	filePath?: string,
