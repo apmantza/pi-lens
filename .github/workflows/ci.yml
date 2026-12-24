@@ -494,8 +494,9 @@ jobs:
   # #4397: a test file that depends on case order or on a sibling file passes
   # in CI's file order and reds on a reorder or a shard split (#4390, #4391).
   # Run the test files this PR adds or changes under one fixed shuffle seed,
-  # and each alone (#5182: the second seed found nothing the first had not in 80
-  # PR runs; the nightly census still runs both over the whole tree). Nothing else reorders a PR's own tests before merge. This
+  # and each alone. A failure only seed 424 shows waits for the nightly census,
+  # which runs both seeds over the whole tree (counts: PR_SEEDS, #5182).
+  # Nothing else reorders a PR's own tests before merge. This
   # job is what remained of `Targeted tests (advisory)` (#3215): its selection
   # step caught the failing file on 26.7% of real Unit reds (50 of 187 heads,
   # measured 2026-10-31) and was removed; the CI-only suites it admitted run in

@@ -56,9 +56,9 @@ import { isMainModule } from "./lib/is-main-module.mjs";
  */
 export const SEEDS = Object.freeze([202, 424]);
 /**
- * The seed a pull request pays for (#5182). Over 80 PR runs the second seed
- * found nothing the first had not (3 real reds, all under seed 202), and paying
- * it was part of why 13 runs ended unproven on the budget.
+ * The seed a pull request pays for (#5182). The nightly census runs both. In
+ * the 83 red jobs of 2026-12-17 to 12-24, seed 424 alone failed in 4 jobs (3
+ * tests) and seed 202 alone in 3: one seed misses real order failures.
  */
 export const PR_SEEDS = Object.freeze(SEEDS.slice(0, 1));
 /**
