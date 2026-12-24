@@ -226,10 +226,12 @@ publishes no release, so no nightly job can install it), and the marker would
 make a quiet touch count as clean. It therefore pays the full push budget on
 every touch of a file it stays silent for, and that file reads `inconclusive`
 by the timeout, where a custom entry skips the wait after its first-contact
-latch. Two of the custom behaviours are declared on the row instead of read
-from `custom`: `echoesOwnNotice: true` holds the empty publish the server
-sends after pi-lens's own first-open watched-files notice (#5131), so an
-`unable to resolve class` error is not erased 5 ms after it is published. The
+latch. It declares two facts a custom entry does not. `echoesOwnNotice: true`:
+pi-lens does not send it the first-open watched-files notice, because the server
+recompiles on it and clears the error it published 5 ms before (#5131, #6524).
+`deviations.MIDWRITE_RECOVERY`: a change to any file makes it publish an empty
+set for each other file that had an error, fixed or not, so such a clear is not
+taken as clean, and that file's next check sends it again (#6524). The
 row's hand-added line in the matrix below stays `unknown` until a run observes
 the server. It launches a `groovy-language-server` on PATH, else
 `java -jar $GROOVY_LANGUAGE_SERVER_JAR`, on a JDK 17+ found the way jdtls finds

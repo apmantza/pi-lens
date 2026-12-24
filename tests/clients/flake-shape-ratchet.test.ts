@@ -1423,6 +1423,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a clean-tree HEAD move needs a real git checkout and a closed module's stale bytes live only in a real pyright-langserver child; no double reproduces what the server kept",
 		},
+	"real-process-spawn:clients/lsp/unsent-clear-6524.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6524: the server's clear of one file must arrive because another file was sent; only a real child on the wire shows which send a publish follows",
+	},
 	"real-process-spawn:clients/lsp/vue-primary-5957.test.ts": {
 		detector: "real-process-spawn",
 		reason:
