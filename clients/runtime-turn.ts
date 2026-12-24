@@ -7215,21 +7215,19 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						holdPlan.heldCount,
 					)
 		}`;
-		const { staged: unread, last } = readDeliverySlot(cwd, deliveryAddress);
+		const { last } = readDeliverySlot(cwd, deliveryAddress);
 		const { transcript } = deps;
 		const sameAsLast =
 			last?.signature === signature && last.sessionId === deliverySessionId;
 		// #5905: on pi, told means the transcript still replays it: the whole
 		// message, or each of its blockers from whichever entries show them (a fork
-		// copies those, and a reminder brings them back after a compaction). A
-		// message pi has not taken yet still waits, so it is not staged again.
+		// copies those, and a reminder brings them back after a compaction).
 		const told =
 			transcript === undefined
 				? sameAsLast
 				: (sameAsLast &&
-						(unread !== undefined ||
-							(last.deliveryId !== undefined &&
-								transcript.visible(last.deliveryId)))) ||
+						last.deliveryId !== undefined &&
+						transcript.visible(last.deliveryId)) ||
 					(countDrivenFileSet === "" &&
 						composedParts.every((part) => {
 							const blocker = replayedBlockers.get(part.raw);

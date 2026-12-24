@@ -3037,6 +3037,22 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		}
 	});
 
+	it("drafts nothing for a prompt that stopped waiting, and keeps it due", async () => {
+		// RECURRENCE GUARDED: #5905. A draft past the hook's budget reaches nobody,
+		// and the next hook would record an entry that pi refused.
+		const rig = makeRig("pi-lens-5905-late-");
+		try {
+			const host = piHost(rig);
+			fillerBlocker(rig, 300);
+			const prompt = (signal?: AbortSignal) =>
+				host.entries.draftForPrompt(host.reader(), signal);
+			expect(await prompt(AbortSignal.abort())).toBeUndefined();
+			expect((await prompt())?.details.blockers).toHaveLength(1);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
 	it("does not tell a message again after a host died before it settled", async () => {
 		// RECURRENCE GUARDED: #5905. The branch held the entry and the slot still
 		// held the message, so the next process's first prompt told it twice.

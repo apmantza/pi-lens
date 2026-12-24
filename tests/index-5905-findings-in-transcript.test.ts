@@ -33,6 +33,7 @@ import {
 import { findingEntries, toldIn } from "./support/pi-session-findings.js";
 import {
 	type PiFauxReply,
+	type PiFauxReplyFactory,
 	type PiProviderRequest,
 	type PiSession,
 	piSessionFixture,
@@ -252,6 +253,32 @@ describe("#5905: a transcript that lost the entry gets an open blocker back", ()
 			await handle.prompt("p4");
 			expect(toldIn(last(handle))).toEqual([]);
 			expect(gateAnswer(handle)).toBe("ran");
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it(
+		"/tree away from the entry of a run's last turn: it is not told again",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// No request follows that entry. Settled only by the next one, a message
+			// about a solved blocker waited, and the other branch was told.
+			const { handle } = await open("last-turn", (root) => [
+				step(
+					writeTarget(path.join(root, "src", "bad.ts"), BLOCKING_FILE),
+					"writing",
+				),
+				() => {
+					fs.writeFileSync(path.join(root, BAD), CLEAN_FILE);
+					return endTurn("turn done") as ReturnType<PiFauxReplyFactory>;
+				},
+				...listen(),
+			]);
+			await handle.prompt("p1");
+			expect(findingEntries(handle)).toHaveLength(2);
+			await handle.session.navigateTree(entryIdOf(handle, "user"));
+			await handle.prompt("p2");
+			expect(toldIn(last(handle))).toEqual([]);
 			expect(handle.errors).toEqual([]);
 		},
 	);

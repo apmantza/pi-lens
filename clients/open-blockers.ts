@@ -229,12 +229,7 @@ defineSessionStore<CarriedBlocker[]>({
 		const ledger = ledgerOf(scope);
 		let itemsKept = 0;
 		for (const blocker of carried.slice(0, MAX_CARRIED_BLOCKERS)) {
-			if (
-				!ledger ||
-				!isCarried(blocker) ||
-				ledger.hasInlineBlocker(blocker.filePath)
-			)
-				continue;
+			if (!ledger || !isCarried(blocker)) continue;
 			ledger.recordInlineBlockers(
 				blocker.filePath,
 				blocker.summary,
