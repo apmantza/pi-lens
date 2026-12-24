@@ -54,6 +54,7 @@ import {
 } from "../../../clients/safe-spawn.js";
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import { withEnv } from "../../support/with-env.js";
+import { isGone } from "../../support/pid-gone.js";
 
 const children: ChildProcess[] = [];
 
@@ -110,16 +111,6 @@ async function launchGroupOutlivingItsLeader(): Promise<{
 	);
 	fs.rmSync(dir, { recursive: true, force: true });
 	return { handle, descendant };
-}
-
-/** Gone, or a zombie nobody will run again. */
-function isGone(pid: number): boolean {
-	try {
-		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-		return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
-	} catch {
-		return true;
-	}
 }
 
 function outlivedLeaderRows() {

@@ -340,10 +340,13 @@ describe("required-context and CI-shape census", () => {
 	});
 
 	// Recurrence: #3756's aggregate lesson. A skipped required check counts as
-	// passing, so the `Unit tests` aggregate must keep its name and `always()`.
-	it("keeps the Unit tests aggregate name and always()", () => {
+	// passing, so the `Unit tests` aggregate keeps its name and `always()`, and
+	// skips on green shards alone (#5182).
+	it("keeps the Unit tests aggregate name and starts it on every red shard set", () => {
 		expect(CI.jobs["unit-tests"].name).toBe("Unit tests");
-		expect(CI.jobs["unit-tests"].if).toBe("always()");
+		expect(CI.jobs["unit-tests"].if).toBe(
+			"always() && needs.test.result != 'success'",
+		);
 	});
 });
 

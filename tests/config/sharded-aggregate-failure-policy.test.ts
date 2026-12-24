@@ -27,8 +27,8 @@ const jobs = (
 const workflowJobs = { "ci.yml": jobs };
 
 // The check-running step of each required shard job, plus the verdict steps of
-// the required `install-test` job and of the non-matrix required producers
-// `lint-and-typecheck`, `knip`, and `oxfmt` in ci.yml. The shard jobs
+// the required `install-test` job and of the non-matrix required producer
+// `lint-and-typecheck` in ci.yml. The shard jobs
 // feed a required aggregate; `install-test` has no aggregate, so each matrix
 // leg is its own required context (`Install test (ubuntu-latest)`, ...) and a
 // tolerated step greens that leg. Named rather than looped so the
@@ -99,11 +99,14 @@ const CRITICAL_STEPS: [
 	["ci.yml", "lint-and-typecheck", "ast-grep rule pair audit"],
 	// #5002: the former `Dependency boundaries` job.
 	["ci.yml", "lint-and-typecheck", "Check client dependency boundaries"],
-	["ci.yml", "knip", "Run knip"],
-	["ci.yml", "oxfmt", "Check formatting"],
+	// #5182: the former `oxfmt format check` and `knip` jobs.
+	["ci.yml", "lint-and-typecheck", "Check formatting"],
+	["ci.yml", "lint-and-typecheck", "Run knip"],
+	// #5182: the former `Changelog fragment (fast-fail)` job.
+	["ci.yml", "changes", "Validate changelog fragments"],
 ];
 
-// #3957: every step of those three non-matrix required producers, classified
+// #3957: every step of that non-matrix required producer, classified
 // so an added step cannot enter unclassified. `verdict` steps are the no-drop
 // population above; `setup` and `best-effort` steps stay accepted and need not
 // tolerate failure. A step's identity is its `name:` when it has one, else the
@@ -141,34 +144,10 @@ const PRODUCERS: Producer[] = [
 			{ id: "Audit production dependencies", stepClass: "verdict" },
 			{ id: "TypeScript & JS lint", stepClass: "verdict" },
 			{ id: "ast-grep rule pair audit", stepClass: "verdict" },
+			{ id: "Check formatting", stepClass: "verdict" },
+			{ id: "Run knip", stepClass: "verdict" },
 			{ id: "Build compiled clients", stepClass: "setup" },
 			{ id: "Check client dependency boundaries", stepClass: "verdict" },
-		],
-	},
-	{
-		workflow: "ci.yml",
-		job: "knip",
-		steps: [
-			{ id: "actions/checkout", stepClass: "setup" },
-			{ id: "actions/setup-node", stepClass: "setup" },
-			{
-				id: "Install knip (version pinned by the devDependency)",
-				stepClass: "setup",
-			},
-			{ id: "Run knip", stepClass: "verdict" },
-		],
-	},
-	{
-		workflow: "ci.yml",
-		job: "oxfmt",
-		steps: [
-			{ id: "actions/checkout", stepClass: "setup" },
-			{ id: "actions/setup-node", stepClass: "setup" },
-			{
-				id: "Install oxfmt (version pinned by the devDependency)",
-				stepClass: "setup",
-			},
-			{ id: "Check formatting", stepClass: "verdict" },
 		],
 	},
 ];
@@ -177,9 +156,7 @@ const PRODUCER_STEP_COUNTS: Record<
 	`${StepWorkflow}:${string}`,
 	Record<StepClass, number>
 > = {
-	"ci.yml:lint-and-typecheck": { verdict: 8, setup: 4, "best-effort": 0 },
-	"ci.yml:knip": { verdict: 1, setup: 3, "best-effort": 0 },
-	"ci.yml:oxfmt": { verdict: 1, setup: 3, "best-effort": 0 },
+	"ci.yml:lint-and-typecheck": { verdict: 10, setup: 4, "best-effort": 0 },
 };
 
 describe("#3920 sharded required-check failure policy", () => {
@@ -236,9 +213,14 @@ describe("#3920 sharded required-check failure policy", () => {
 		},
 	);
 
-	// #5002: as its own job the boundary check reported beside a lint red. Inside
-	// `Lint & type-check` it needs `!cancelled()` to keep doing that.
-	it.each(["Build compiled clients", "Check client dependency boundaries"])(
+	// #5002, #5182: as jobs of their own these checks reported beside a lint red.
+	// Inside `Lint & type-check` they need `!cancelled()` to keep doing that.
+	it.each([
+		"Check formatting",
+		"Run knip",
+		"Build compiled clients",
+		"Check client dependency boundaries",
+	])(
 		"keeps lint-and-typecheck %s running after an earlier red step",
 		(stepName) => {
 			const step = jobs["lint-and-typecheck"].steps?.find(
@@ -248,7 +230,7 @@ describe("#3920 sharded required-check failure policy", () => {
 		},
 	);
 
-	// #3957: enumerate every step of the three non-matrix required producers so
+	// #3957: enumerate every step of the non-matrix required producer so
 	// a new step is classified before it can run unguarded, and assert the
 	// classification count table. The live identities must be a sub-multiset of
 	// the declared ones, so a duplicate `name:`/`uses:` cannot ride a removed

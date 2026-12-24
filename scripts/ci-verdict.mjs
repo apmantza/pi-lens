@@ -821,8 +821,8 @@ export function computeVerdict(
 		),
 	);
 	// #4672 V3: a SHARD row's cancellation is judged by its aggregate, not here.
-	// The aggregate (`Unit tests`, `TLA+ models`) feeds CI gate, and
-	// its own job runs `scripts/check-shard-verdict.mjs`, which reads every
+	// The aggregate (`Unit tests`, `TLA+ models`) feeds CI gate, starts whenever
+	// a shard is not green (#5182), and its own job runs `scripts/check-shard-verdict.mjs`, which reads every
 	// shard's step conclusions and keeps a teardown race as a pass with a
 	// warning. So when that aggregate row concluded `success`, the cancellation
 	// below has already been judged benign -- and this tool used to report
