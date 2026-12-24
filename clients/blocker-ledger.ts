@@ -349,7 +349,7 @@ export interface InlineBlockerRecord {
 	 * commit gate names it once and asks for a re-check, then no longer counts
 	 * the record. A re-arm or a new verdict drops it.
 	 */
-	goneImport?: string;
+	goneImport?: string | undefined;
 	/**
 	 * #6541: the file was renamed after its verdict
 	 * ({@link BlockerLedger.carryMovedBlockers}), and nothing has settled it at
