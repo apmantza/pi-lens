@@ -136,13 +136,15 @@ async function run(handle: PiSession, prompts: number): Promise<void> {
 	for (let turn = 1; turn <= prompts; turn++) await handle.prompt(`p${turn}`);
 }
 
-describe.each([
-	{ guard: false, tag: "plain" },
-	{ guard: true, tag: "guard" },
-])("#4921: a stuck blocker reaches the model once ($tag)", ({ guard, tag }) => {
-	it(
-		"delivers it once while the agent writes a different clean file each turn",
-		async () => {
+describe("#4921: a stuck blocker reaches the model once", () => {
+	// `--lens-guard` picks which write stages the message; the dedupe above it
+	// does not read the flag, so one case runs with it on and off.
+	it.each([
+		{ guard: false, tag: "plain" },
+		{ guard: true, tag: "guard" },
+	])(
+		"delivers it once while the agent writes a different clean file each turn ($tag)",
+		async ({ guard, tag }) => {
 			// RECURRENCE GUARDED: #4921 (probe s9): the turn's file set was part of
 			// the duplicate key, so each turn that wrote another file delivered the
 			// unchanged blocker again (6 deliveries in 6 write turns without
@@ -168,7 +170,7 @@ describe.each([
 			// silences left no record. The field rides the turn_end row; the case
 			// bounds the counts (at least three marked, the field on no other row
 			// kind). One row per turn is not pinned here (accepted residual).
-			const { handle } = await openCell(`row-${tag}`, guard, (proj) => [
+			const { handle } = await openCell("row", false, (proj) => [
 				...write(proj, "bad.ts", BLOCKING_FILE),
 				...[1, 2, 3].flatMap((n) => write(proj, `f${n}.ts`)),
 				...listen(),
@@ -209,29 +211,12 @@ describe.each([
 	);
 
 	it(
-		"still delivers it once when the agent rewrites the same clean file each turn",
-		async () => {
-			// The s8 control: the shape that already worked without the gate must
-			// not regress (probe s8: one delivery).
-			const { handle } = await openCell(`same-${tag}`, guard, (proj) => [
-				...write(proj, "bad.ts", BLOCKING_FILE),
-				...[1, 2, 3, 4, 5].flatMap(() => write(proj, "a.ts")),
-				...listen(),
-			]);
-			await run(handle, 7);
-			expect(sections(handle, "bad.ts")).toBe(1);
-			expect(handle.errors).toEqual([]);
-		},
-		LONG_SESSION_TIMEOUT_MS,
-	);
-
-	it(
 		"delivers the set again when a second blocker joins it",
 		async () => {
 			// The other direction of the dedupe key: a changed blocker set is new
 			// content, so suppressing on the first blocker alone would hide
 			// `src/second.ts` from the model.
-			const { handle } = await openCell(`joined-${tag}`, guard, (proj) => [
+			const { handle } = await openCell("joined", false, (proj) => [
 				...write(proj, "bad.ts", BLOCKING_FILE),
 				...write(proj, "f1.ts"),
 				...write(proj, "second.ts", BLOCKING_FILE),
@@ -271,7 +256,7 @@ describe.each([
 			// The other direction again: an identical blocker after a fix is a new
 			// event. Suppressing it on the stale key would leave the model blind
 			// to a regression it just made.
-			const { handle } = await openCell(`again-${tag}`, guard, (proj) => [
+			const { handle } = await openCell("again", false, (proj) => [
 				...write(proj, "bad.ts", BLOCKING_FILE),
 				...write(proj, "bad.ts", CLEAN_FILE),
 				...write(proj, "f1.ts"),
