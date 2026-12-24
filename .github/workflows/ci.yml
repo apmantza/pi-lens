@@ -576,8 +576,9 @@ jobs:
 
   # #4397: a test file that depends on case order or on a sibling file passes
   # in CI's file order and reds on a reorder or a shard split (#4390, #4391).
-  # Run the test files this PR adds or changes under two fixed shuffle seeds,
-  # and each alone. Nothing else reorders a PR's own tests before merge. This
+  # Run the test files this PR adds or changes under one fixed shuffle seed,
+  # and each alone (#5182: the second seed found nothing the first had not in 80
+  # PR runs; the nightly census still runs both over the whole tree). Nothing else reorders a PR's own tests before merge. This
   # job is what remained of `Targeted tests (advisory)` (#3215): its selection
   # step caught the failing file on 26.7% of real Unit reds (50 of 187 heads,
   # measured 2026-10-31) and was removed; the CI-only suites it admitted run in
@@ -707,17 +708,23 @@ jobs:
   # and closing-issue labels (the event payload, then the API, so it needs the
   # read scopes and token below) and prints `not judged` for any other PR. The
   # tree is GitHub's merge of the head into the base tip, so HEAD^1 is the diff
-  # base. Budget: MUTATION_BUDGET_MINUTES (60) + prove-diff's
-  # MUTATE_SLACK_MINUTES (15) = 75 min driver backstop; step cap 85 min leaves
-  # 10 min for the revert and HEAD builds/tests, and job cap 90 min stays 30 min
-  # above MUTATION_BUDGET_MINUTES (at least 20 min, pinned in
-  # tests/config/prove-diff-workflow.test.ts).
+  # base.
+  #
+  # Time (#5182): one deadline for the whole script, 10 min. Before it, the
+  # mutation half alone could take 75 min: over 45 PR runs (2026-12) the job took
+  # 20 min at the median and 44 at the worst, ended last in 18 of 41 runs, and
+  # still sampled only about 5% of the changed ranges. The red-first half goes
+  # first and is where a red came from (11 of 45 runs). Mutation gets what is
+  # left, and the report names what it did not reach (`not clean`). For the full
+  # answer, run `node scripts/prove-diff.mjs --base origin/master` locally. The
+  # step cap leaves 2 min to clean up, the job cap 2 min for the setup
+  # (pinned in tests/config/prove-diff-workflow.test.ts).
   prove-diff:
     name: Prove diff (advisory)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 90
+    timeout-minutes: 14
     permissions:
       contents: read
       # #6254: the PR's live body and the labels of the issues it closes, as
@@ -744,7 +751,7 @@ jobs:
         run: npm run build
 
       - name: Prove diff (red-first and diff mutation)
-        timeout-minutes: 85
+        timeout-minutes: 12
         env:
           # The interleaving kit's waitFor budget scales by this (#4437).
           PI_LENS_TEST_TIMEOUT_SCALE: '3'
@@ -753,7 +760,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
-          node scripts/prove-diff.mjs --base HEAD^1
+          node scripts/prove-diff.mjs --base HEAD^1 --deadline-minutes 10 --mutate-slack-minutes 1
 
   # #3753: the suite runs as parallel `vitest --shard=k/N` jobs, N being the
   # matrix length (`strategy.job-total`, so the count has ONE source). This job

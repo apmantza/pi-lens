@@ -5,7 +5,7 @@
  *   node scripts/prove-diff.mjs [--base origin/master] [--json out.json]
  *     [--revert-only | --mutate-only] [--accept <test file>=<reason>]...
  *     [--budget-minutes N] [--max-files N] [--test-timeout-minutes N]
- *     [--mutate-slack-minutes N]
+ *     [--mutate-slack-minutes N] [--deadline-minutes N]
  *
  * Revert half (red-first). Cuts a detached tree at HEAD, restores every
  * changed path outside `tests/` from the merge base, in the index as on disk
@@ -43,6 +43,13 @@
  * is a test seam for the backstop past the driver's own budget; a value too
  * small for the driver to finish fails safe as `tool_failure` (exit 1), never
  * as a pass.
+ *
+ * Deadline (#5182). `--deadline-minutes N` bounds the whole run from process
+ * start, so a CI job has one number that holds. The revert half goes first and
+ * takes what it needs: a build or a test run the deadline ends is a tool
+ * failure (exit 1). The mutate half gets what is left, less its slack, and
+ * never more than its own budget. With under a minute left it is `not_run`,
+ * which reads `not clean`: the report says what was not proven.
  *
  * Who is judged (#6254). Red-first proves a bug fix, so the verdict above
  * counts only for a PR that is one: the title starts `fix`, or the body closes
@@ -105,13 +112,15 @@ export const EXIT = { OK: 0, TOOL: 1, FINDING: 2 };
 const PREFIX = "pi-lens-prove-diff-";
 const TREE = "tree";
 const USAGE =
-	"usage: node scripts/prove-diff.mjs [--base ref] [--json file] [--revert-only|--mutate-only] [--accept <test file>=<reason>]... [--budget-minutes N] [--max-files N] [--test-timeout-minutes N] [--mutate-slack-minutes N]";
+	"usage: node scripts/prove-diff.mjs [--base ref] [--json file] [--revert-only|--mutate-only] [--accept <test file>=<reason>]... [--budget-minutes N] [--max-files N] [--test-timeout-minutes N] [--mutate-slack-minutes N] [--deadline-minutes N]";
 const BUILD_TIMEOUT_MS = 20 * 60_000;
 // How much of a failed driver's console the report keeps (#6062): the runner
 // holds the last 4000 characters, and the dry-run failure excerpt is written last.
 const DRIVER_OUTPUT_CHARS = 3500;
 // The driver bounds itself by its own budget; the slack past it is the backstop.
 const MUTATE_SLACK_MINUTES = 15;
+// Below this the driver cannot finish its own dry run, so it does not start.
+const MIN_MUTATE_MINUTES = 1;
 const SURVIVOR_STATUSES = new Set(["Survived", "NoCoverage"]);
 const PASSED_SHOWN = 10;
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -597,6 +606,7 @@ function parseArgs(argv) {
 		maxFiles: undefined,
 		testTimeoutMinutes: 30,
 		mutateSlackMinutes: MUTATE_SLACK_MINUTES,
+		deadlineMinutes: undefined,
 	};
 	const value = (index, flag) => {
 		const next = argv[index + 1];
@@ -623,6 +633,8 @@ function parseArgs(argv) {
 			args.testTimeoutMinutes = positive(value(index++, arg), arg);
 		else if (arg === "--mutate-slack-minutes")
 			args.mutateSlackMinutes = positive(value(index++, arg), arg);
+		else if (arg === "--deadline-minutes")
+			args.deadlineMinutes = positive(value(index++, arg), arg);
 		else if (arg === "--accept") {
 			const text = value(index++, arg);
 			const at = text.indexOf("=");
@@ -732,6 +744,19 @@ export async function main(argv = process.argv.slice(2)) {
 		controls: [...pr.controls].map(([file, reason]) => ({ file, reason })),
 		malformed: pr.malformed,
 	};
+
+	// `performance.now()` counts from process start. A cut below 1 ms would read
+	// as "no timeout" to the runner.
+	const remainingMs = () =>
+		args.deadlineMinutes === undefined
+			? Number.POSITIVE_INFINITY
+			: args.deadlineMinutes * 60_000 - performance.now();
+	const withinDeadline = (ms) => Math.max(1, Math.min(ms, remainingMs()));
+	/** Names the limit that ended a child: its own, or the run's deadline. */
+	const timeoutCause = (own) =>
+		remainingMs() <= 0
+			? `was ended by the run's ${args.deadlineMinutes}-minute deadline`
+			: own;
 
 	let runner;
 	let lock = null;
@@ -849,7 +874,7 @@ export async function main(argv = process.argv.slice(2)) {
 			buildTree(runner.run, {
 				cwd: tree(),
 				env,
-				timeoutMs: BUILD_TIMEOUT_MS,
+				timeoutMs: withinDeadline(BUILD_TIMEOUT_MS),
 			});
 		// Changed test files through vitest in the current tree: the entries by
 		// file, or the reason there is no verdict to read.
@@ -860,12 +885,16 @@ export async function main(argv = process.argv.slice(2)) {
 			const ran = await runner.run(
 				resolve(tree(), "node_modules/.bin/vitest"),
 				["run", "--reporter=json", `--outputFile=${outputFile}`, ...files],
-				{ cwd: tree(), env, timeoutMs: args.testTimeoutMinutes * 60_000 },
+				{
+					cwd: tree(),
+					env,
+					timeoutMs: withinDeadline(args.testTimeoutMinutes * 60_000),
+				},
 			);
 			// A report written before the kill is still no verdict (#5870 R1).
 			if (ran.timedOut)
 				return {
-					failure: `vitest timed out after ${args.testTimeoutMinutes} minute(s)`,
+					failure: `vitest ${timeoutCause(`timed out after ${args.testTimeoutMinutes} minute(s)`)}`,
 				};
 			const parsed = readJson(outputFile);
 			if (!parsed)
@@ -899,7 +928,17 @@ export async function main(argv = process.argv.slice(2)) {
 
 		/** The mutation driver, in the built HEAD tree. */
 		const runDriver = async (env) => {
-			const budget = args.budgetMinutes ?? MUTATION_BUDGET_MINUTES;
+			const left = remainingMs() / 60_000 - args.mutateSlackMinutes;
+			if (left < MIN_MUTATE_MINUTES)
+				return {
+					status: "not_run",
+					reason: `the run's ${args.deadlineMinutes}-minute deadline left no time for it; no mutant was evaluated`,
+					survivors: [],
+				};
+			const budget = Math.min(
+				args.budgetMinutes ?? MUTATION_BUDGET_MINUTES,
+				Math.floor(left * 10) / 10,
+			);
 			const ran = await runner.run(
 				process.execPath,
 				[
@@ -908,7 +947,9 @@ export async function main(argv = process.argv.slice(2)) {
 					report.mergeBase,
 					"--head-sha",
 					report.headSha,
-					...(args.budgetMinutes ? ["--budget-minutes", String(budget)] : []),
+					...(args.budgetMinutes || args.deadlineMinutes
+						? ["--budget-minutes", String(budget)]
+						: []),
 					...(args.maxFiles ? ["--max-files", String(args.maxFiles)] : []),
 				],
 				{
@@ -950,7 +991,7 @@ export async function main(argv = process.argv.slice(2)) {
 					if (built.timedOut)
 						return {
 							status: "tool_failure",
-							reason: "the reverted build timed out",
+							reason: `the reverted build ${timeoutCause("timed out")}`,
 						};
 					// A build that never ran to an exit (a spawn error, a signal) says
 					// nothing about the reverted source (#5870 S5).
@@ -1005,7 +1046,7 @@ export async function main(argv = process.argv.slice(2)) {
 				const built = await build(env);
 				if (built.timedOut || built.status !== 0)
 					return {
-						failure: `the HEAD build ${built.timedOut ? "timed out" : `exited ${built.status}`}: ${tail(built.output)}`,
+						failure: `the HEAD build ${built.timedOut ? timeoutCause("timed out") : `exited ${built.status}`}: ${tail(built.output)}`,
 					};
 				const out = {};
 				if (controlFiles.length)

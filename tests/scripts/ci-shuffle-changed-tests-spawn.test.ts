@@ -86,13 +86,12 @@ afterAll(() => env.cleanup());
 describe("the changed-test shuffle job over a real vitest (#4397)", () => {
 	// Recurrence: #4390's mixed-reason case and #4391's spawn file, both green in
 	// file order and red when reordered, merged because nothing reordered them.
-	// Red under BOTH seeds, and the file in file order alone stays green: the
+	// Red under the PR seed, and the file in file order alone stays green: the
 	// job reds on the order, not on the file.
-	it("reds a file whose cases share state, under each seed, and names the repro", () => {
+	it("reds a file whose cases share state under the PR seed, and names the repro", () => {
 		const result = runJob(["tests/chain.test.ts"]);
 		expect(result.status).toBe(1);
 		expect(result.out).toContain("shuffle seed 202: red");
-		expect(result.out).toContain("shuffle seed 424: red");
 		expect(result.out).toContain("alone tests/chain.test.ts: ok");
 		expect(result.out).toContain(
 			"reproduce: npx vitest run tests/chain.test.ts --sequence.shuffle --sequence.seed=202",
@@ -101,11 +100,12 @@ describe("the changed-test shuffle job over a real vitest (#4397)", () => {
 	}, 130_000);
 
 	// Recurrence: a job that reds every file. A file with no shared state is
-	// green alone and under both seeds, and the job exits 0.
+	// green alone and shuffled, and the job exits 0.
 	it("passes a file with no shared state", () => {
 		const result = runJob(["tests/stateless.test.ts"]);
 		expect(result.out).toContain("shuffle seed 202: ok");
-		expect(result.out).toContain("shuffle seed 424: ok");
+		// #5182: one shuffled start per pull request.
+		expect(result.out).not.toContain("shuffle seed 424");
 		expect(result.out).toContain("alone tests/stateless.test.ts: ok");
 		expect(result.out).toContain("shuffle-changed: exit 0 (clean)");
 		expect(result.status).toBe(0);
@@ -218,7 +218,6 @@ describe("the changed-test shuffle job over a real vitest (#4397)", () => {
 		expect(starts.map((entry) => entry.join(" "))).toEqual([
 			"tests/zzz-new.test.ts",
 			"tests/zzz-new.test.ts tests/mod.test.ts tests/renamed.test.ts --sequence.shuffle --sequence.seed=202",
-			"tests/zzz-new.test.ts tests/mod.test.ts tests/renamed.test.ts --sequence.shuffle --sequence.seed=424",
 			"tests/mod.test.ts",
 			"tests/renamed.test.ts",
 		]);

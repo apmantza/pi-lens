@@ -2204,6 +2204,96 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		},
 	);
 
+	// Recurrence (#5182): the job's budget covered the mutation driver alone, so
+	// 41 PR runs took 19 min at the median and 44 at the worst while the driver
+	// checked 5% of the ranges. The deadline bounds the run, and what it cut is
+	// named, never read as proved.
+	it.skipIf(process.platform === "win32")(
+		"D1: --deadline-minutes hands the driver what is left, less its slack, and never more than its own budget",
+		() => {
+			const repo = makeRepo(driver({ report: report([mutant("Killed", 3)]) }));
+			const argvOut = path.join(path.dirname(repo.marker), "driver-argv.json");
+			const budgetWith = (...extra: string[]) => {
+				const result = run(
+					repo,
+					["--base", "HEAD~1", "--mutate-only", ...extra],
+					{ PROVE_ARGV_OUT: argvOut },
+				);
+				expect(result.status).toBe(0);
+				const argv = JSON.parse(fs.readFileSync(argvOut, "utf8")) as string[];
+				return Number(argv[argv.indexOf("--budget-minutes") + 1]);
+			};
+			const cut = budgetWith(
+				"--deadline-minutes",
+				"12",
+				"--mutate-slack-minutes",
+				"2",
+			);
+			expect(cut).toBeLessThan(10);
+			expect(cut).toBeGreaterThan(5);
+			expect(
+				budgetWith("--deadline-minutes", "300", "--budget-minutes", "7"),
+			).toBe(7);
+		},
+		60_000,
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"D2: a deadline with no room for the driver reports `not_run` and not clean, with the red-first half intact",
+		() => {
+			const head = driver({ report: report([mutant("Killed", 3)]) });
+			const repo = makeRepo({ ...head, tests: [T.failed] });
+			const argvOut = path.join(path.dirname(repo.marker), "driver-argv.json");
+			const result = run(
+				repo,
+				[
+					"--base",
+					"HEAD~1",
+					"--deadline-minutes",
+					"3",
+					"--mutate-slack-minutes",
+					"3",
+				],
+				{ PROVE_ARGV_OUT: argvOut },
+			);
+			expect(result.status).toBe(0);
+			expect(fs.existsSync(argvOut)).toBe(false);
+			const written = readReport(repo);
+			expect(written.revert.tests[0].verdict).toBe("failed");
+			expect(written.mutate).toEqual({
+				status: "not_run",
+				reason:
+					"the run's 3-minute deadline left no time for it; no mutant was evaluated",
+				survivors: [],
+			});
+			expect(result.stdout).toContain(
+				"prove-diff: exit 0 (not clean: mutate not_run)",
+			);
+			expectCleanedUp(repo);
+		},
+		60_000,
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"D3: a deadline that ends the red-first tests is a tool failure naming it, never a pass",
+		() => {
+			const repo = makeRepo({ tests: [T.hang] });
+			const result = run(repo, [
+				"--base",
+				"HEAD~1",
+				"--revert-only",
+				"--deadline-minutes",
+				"0.15",
+			]);
+			expect(result.status).toBe(1);
+			expect(result.stdout).toContain(
+				"vitest was ended by the run's 0.15-minute deadline",
+			);
+			expectCleanedUp(repo);
+		},
+		60_000,
+	);
+
 	it.skipIf(process.platform === "win32")(
 		"a budget kill that left results is `partial`, keeping the survivors seen",
 		() => {

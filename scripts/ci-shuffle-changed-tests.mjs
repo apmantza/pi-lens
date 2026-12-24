@@ -24,7 +24,7 @@
  * time, left that run unproven. Per set it runs, in this order,
  *
  *   - every ADDED file alone,
- *   - the whole set under `--sequence.shuffle` once per fixed seed in SEEDS
+ *   - the whole set under `--sequence.shuffle` once per fixed seed in PR_SEEDS
  *     (a cross-file dependence only shows when the files run together), and
  *   - every modified file alone, in file order (a dependence on an UNCHANGED
  *     sibling's side effect only shows when that sibling is absent).
@@ -50,14 +50,23 @@ import path from "node:path";
 import { changedFiles } from "./pre-push-targeted-tests.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 
-/** Two fixed seeds: every run is reproducible with `--sequence.seed=<seed>`. */
+/**
+ * Two fixed seeds: every run is reproducible with `--sequence.seed=<seed>`. The
+ * nightly census (scripts/ci-shuffle-census.mjs) runs the whole tree under both.
+ */
 export const SEEDS = Object.freeze([202, 424]);
+/**
+ * The seed a pull request pays for (#5182). Over 80 PR runs the second seed
+ * found nothing the first had not (3 real reds, all under seed 202), and paying
+ * it was part of why 13 runs ended unproven on the budget.
+ */
+export const PR_SEEDS = Object.freeze(SEEDS.slice(0, 1));
 /**
  * Total wall time: the step's `timeout-minutes: 8` less a 60 s margin for the
  * kill and the summary. Measured, not guessed (#4456): a PR that touches
  * `tests/tools/diagnostics-route-switch-matrix.test.ts` costs the plan about
- * 365 to 385 s, because that one ~60 s file is paid in both shuffled starts
- * and alone. `tests/support/shuffle-changed-budget-measurements.json` keeps
+ * 365 to 385 s, because that one ~60 s file was paid in two shuffled starts
+ * and alone (a PR runs one shuffled start since #5182). `tests/support/shuffle-changed-budget-measurements.json` keeps
  * the raw CI lines and `tests/scripts/ci-shuffle-changed-tests.test.ts` pins
  * the budget over them. The job cap is 10 min and the setup steps before this
  * one take 23 to 43 s (23 PR runs, 2026-10-31), so 7 min leaves ~2 min.
@@ -388,9 +397,9 @@ export function run(argv, io = {}) {
 		});
 	const files = found;
 	log(
-		`[shuffle-changed] ${files.length} file(s), seeds ${SEEDS.join(", ")}, budget ${BUDGET_MS / 1000}s`,
+		`[shuffle-changed] ${files.length} file(s), seeds ${PR_SEEDS.join(", ")}, budget ${BUDGET_MS / 1000}s`,
 	);
-	const { results, notRun } = runPlan(planRuns(files, SEEDS, { added }), {
+	const { results, notRun } = runPlan(planRuns(files, PR_SEEDS, { added }), {
 		cwd: options.cwd,
 		budgetMs,
 		exec,

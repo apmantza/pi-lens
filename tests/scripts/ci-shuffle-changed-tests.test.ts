@@ -13,6 +13,7 @@ import {
 	reproCommand,
 	run,
 	runPlan,
+	PR_SEEDS,
 	SEEDS,
 	selectChangedTestFiles,
 	vitestEnv,
@@ -108,6 +109,8 @@ describe("planRuns", () => {
 	it("runs the whole set once per fixed seed, then each file alone", () => {
 		const plan = planRuns(["tests/a.test.ts", "tests/b.test.ts"]);
 		expect(SEEDS).toEqual([202, 424]);
+		// #5182: a PR pays for the first; the nightly census runs both.
+		expect(PR_SEEDS).toEqual([202]);
 		expect(plan.map((entry) => entry.label)).toEqual([
 			"shuffle seed 202",
 			"shuffle seed 424",
@@ -546,25 +549,32 @@ describe("added files run first, and an unproven result names what it skipped (#
 			clock += startRun.files.includes("tests/a-slow.test.ts") ? 1000 : 1;
 			return OK;
 		};
-		const lines: string[] = [];
-		const code = run(["--cwd", cwd, "--base", "abc1234", "--head", "def5678"], {
-			diff: () => files,
-			added: () => ["tests/z-added.test.ts"],
-			exec,
-			now: () => clock,
-			budgetMs: 500,
-			log: (line) => lines.push(line),
-		});
+		const judge = (added: string[]) => {
+			const lines: string[] = [];
+			clock = 0;
+			const code = run(
+				["--cwd", cwd, "--base", "abc1234", "--head", "def5678"],
+				{
+					diff: () => files,
+					added: () => added,
+					exec,
+					now: () => clock,
+					budgetMs: 500,
+					log: (line) => lines.push(line),
+				},
+			);
+			return { code, text: lines.join("\n") };
+		};
+		const { code, text } = judge(["tests/z-added.test.ts"]);
 		expect(starts[0]).toEqual(["tests/z-added.test.ts"]);
-		const text = lines.join("\n");
 		expect(text).toContain("alone tests/z-added.test.ts: ok");
 		expect(code).toBe(3);
 		// Every skipped start names its files, a shuffled start's included.
 		expect(text).toContain(
-			"not run (budget spent): shuffle seed 424 (tests/z-added.test.ts, tests/a-slow.test.ts)",
-		);
-		expect(text).toContain(
 			"not run (budget spent): alone tests/a-slow.test.ts",
+		);
+		expect(judge(files).text).toContain(
+			"not run (budget spent): shuffle seed 202 (tests/a-slow.test.ts, tests/z-added.test.ts)",
 		);
 	});
 
