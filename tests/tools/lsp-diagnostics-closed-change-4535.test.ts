@@ -19,12 +19,14 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import type { LSPService } from "../../clients/lsp/index.js";
+import { waitFor } from "../clients/interleaving-kit.js";
 import {
 	lookBeforeAnswer,
 	lookForOutOfBandChanges,
@@ -1375,14 +1377,20 @@ describe("a stored clean answer after the project changed (#6547)", () => {
 			};
 			await ask();
 			// The Created events of the first calls can each refuse an entry once.
-			await vi.waitFor(
-				async () => {
-					const before = await scans();
-					expect(before).not.toContain(undefined);
-					await ask();
-					expect(await scans()).toEqual(before);
+			let replayed = false;
+			await waitFor(
+				() => replayed,
+				(done) => done,
+				{
+					timeoutMs: 20_000,
+					yieldControl: async () => {
+						const before = await scans();
+						await ask();
+						replayed =
+							!before.includes(undefined) &&
+							isDeepStrictEqual(await scans(), before);
+					},
 				},
-				{ timeout: 20_000 },
 			);
 			for (const name of names) {
 				changes[name]?.(at);

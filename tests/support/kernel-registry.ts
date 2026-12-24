@@ -1146,6 +1146,14 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["detectVite:75ccced2"],
 			reason: CONFIG_LOOKUP,
 		},
+		"clients/project-disk-stamp.ts#marker-list": {
+			sites: ["stampRoot:f53de5a2"],
+			reason: GIT_BOUNDARY,
+		},
+		"clients/project-disk-stamp.ts#root-climb": {
+			sites: ["bc578df8", "stampRoot:f53de5a2"],
+			reason: GIT_BOUNDARY,
+		},
 		"clients/project-lens-config.ts#root-climb": {
 			sites: ["03f954f3", "findNestedProjectMutationValue:48e90702"],
 			reason: CONFIG_LOOKUP,

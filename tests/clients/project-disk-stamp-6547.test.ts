@@ -10,22 +10,21 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import {
+	flushLatencyLog,
+	getLatencyLogPath,
+} from "../../clients/latency-logger.js";
 import { createWorkspaceDiagnosticsCacheContext } from "../../clients/lsp/workspace-diagnostics-cache.js";
 import { resetWorkspaceDiagnosticsCacheSession } from "../../clients/lsp/workspace-diagnostics-session.js";
 import {
 	type ProjectDiskStamp,
 	readProjectDiskStamp,
 } from "../../clients/project-disk-stamp.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "./test-utils.js";
-
-const logLatency = vi.hoisted(() => vi.fn());
-vi.mock("../../clients/latency-logger.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../../clients/latency-logger.js")>()),
-	logLatency,
-}));
 
 const PREFIX = "pi-lens-6547-stamp-";
 const at = (file: string) => path.join(root, file);
@@ -53,7 +52,6 @@ beforeEach(() => {
 	// A whole second, which the "put back" row can restore exactly.
 	fs.utimesSync(at("packages/lib/dep.ts"), 1_000, 1_000);
 	resetDegradationLedger();
-	logLatency.mockClear();
 });
 afterEach(() => vi.unstubAllEnvs());
 afterEach(() => cleanupTestEnvironmentsDrained(PREFIX));
@@ -85,8 +83,10 @@ describe("the project disk stamp (#6547)", () => {
 		const before = await digest(cwd);
 		expect(before).toBeDefined();
 		expect(await digest(cwd)).toBe(before);
-		// A tick, so a filesystem with coarse ctimes shows two of them.
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		// Past one tick of the file clock, so the change gets a ctime of its own.
+		const { ctimeMs } = fs.statSync(at("packages/lib/dep.ts"));
+		do write(".git/tick", "");
+		while (fs.statSync(at(".git/tick")).ctimeMs <= ctimeMs);
 		apply();
 
 		expect(await digest(cwd)).not.toBe(before);
@@ -168,13 +168,23 @@ describe("the freshness rule on the stamp (#6547)", () => {
 		expect(lookup(other, other)).toBe(false);
 	});
 
-	it("counts the entries it drops in the cache's session row", () => {
+	it("counts the entries it drops in the cache's session row", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		lookup(stamp("then"), stamp("now"));
+		await flushLatencyLog();
+		const { rows } = readNdjsonRows<{
+			phase?: string;
+			filePath?: string;
+			metadata?: { projectChanged?: number };
+		}>(getLatencyLogPath());
 		expect(
-			logLatency.mock.calls
-				.map(([row]) => row)
-				.filter((row) => row.metadata?.projectChanged !== undefined)
-				.map((row) => row.metadata.projectChanged),
+			rows
+				.filter(
+					(row) =>
+						row.phase === "lsp_workspace_diagnostics_cache_expiry" &&
+						row.filePath?.includes(path.basename(root)),
+				)
+				.map((row) => row.metadata?.projectChanged),
 		).toEqual([1]);
 	});
 });

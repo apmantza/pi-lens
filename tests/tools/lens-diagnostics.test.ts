@@ -3825,12 +3825,15 @@ describe("lens_diagnostics mode=full", () => {
 	it("mode=full starts the analyzer fresh-fetch CONCURRENTLY with the LSP sweep, not after it resolves (#613)", async () => {
 		mockSummaries.length = 0;
 		let lspSweepResolve: (() => void) | undefined;
-		let lspSweepStarted = false;
+		let started: (() => void) | undefined;
+		const lspSweepStarted = new Promise<void>((resolve) => {
+			started = resolve;
+		});
 		const lspService = {
 			runWorkspaceDiagnostics: vi.fn().mockImplementation(
 				() =>
 					new Promise<unknown[]>((resolve) => {
-						lspSweepStarted = true;
+						started?.();
 						lspSweepResolve = () => resolve([]);
 					}),
 			),
@@ -3844,7 +3847,9 @@ describe("lens_diagnostics mode=full", () => {
 		// The sweep starts after its look at the disk (#6547). Its own promise is
 		// not resolved before the assertions, so an analyzer fetch that waited for
 		// the sweep (the #613 bug) would not have been called.
-		await vi.waitFor(() => expect(lspSweepStarted).toBe(true));
+		await lspSweepStarted;
+		// The fetch starts after a load of its own, which takes no timer.
+		for (let i = 0; i < 5; i++) await Promise.resolve();
 		expect(freshFetchMocks.fetchFreshProjectDiagnostics).toHaveBeenCalled();
 
 		lspSweepResolve?.();
