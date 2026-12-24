@@ -104,7 +104,7 @@ if [ "${#cold[@]}" -gt 0 ]; then
   mkdir -p /cache/installed
   jq -rs '[.[].rows[]] | group_by(.lang)[]
     | select(all(.state == "pass" or .state == "known-defect"
-      or .state == "no-diagnostics")) | .[0].lang' \
+      or .state == "no-diagnostics" or .state == "late")) | .[0].lang' \
     /out/install.rows.jsonl | (cd /cache/installed && xargs -r touch --)
 fi
 

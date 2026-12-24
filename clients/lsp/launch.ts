@@ -43,6 +43,7 @@ import {
 	mergeWindowsEnvironment,
 	resolveSearchPathCommand,
 	resolveWindowsCommandForEnvironment,
+	restrictWindowsProgramSearch,
 	SpawnFailureError,
 	safeSpawnAsync,
 	statIsFile,
@@ -342,7 +343,12 @@ async function readWindowsRegistryPathAsync(): Promise<string> {
 			"-Command",
 			"[System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')",
 		],
-		{ timeout: 3000, ignoreAmbientSignal: true, input: "" },
+		{
+			timeout: 3000,
+			ignoreAmbientSignal: true,
+			input: "",
+			runsProjectCode: false,
+		},
 	);
 	if (result.error || result.status !== 0) return "";
 	return result.stdout.trim();
@@ -1105,6 +1111,7 @@ export async function launchLSP(
 	);
 	if (ownerTag === undefined) delete env[OWNER_TAG_ENV];
 	else env[OWNER_TAG_ENV] = ownerTag;
+	restrictWindowsProgramSearch(env);
 
 	// Resolve command path
 	// - If already absolute, use as-is

@@ -462,6 +462,9 @@ const lspSpawnHeavyInclude = [
 	// #5258: the production lsp_diagnostics handler and LSPService over a real
 	// stdio fake-server child whose warning the severity filter drops.
 	"tests/tools/lsp-diagnostics-classify-5258.test.ts",
+	// #4535: the production lsp_diagnostics handler and LSPService over a real
+	// stdio fake-server child that caches closed files.
+	"tests/tools/lsp-diagnostics-closed-change-4535.test.ts",
 	// #6418: the denied-auxiliary witness over real stdio fake-server children
 	// (JSON primary and Opengrep shim), the same #1022/#2332 contention class
 	// as its lane siblings.
@@ -699,6 +702,8 @@ export const wallClockBudgetInclude = [
 	// real child's handshake and diagnostics rounds.
 	"tests/clients/lsp/created-module-classic-ts-live.test.ts",
 	"tests/clients/lsp/created-module-project-refresh-5835.test.ts",
+	// #6538: a real fake-server child per case; the wire order is the subject.
+	"tests/clients/lsp/deleted-document-close-6538.test.ts",
 	// #3405: its last describe spawns two real fake-server children through
 	// `spawnFakeLspServer` and waits on a real initialize handshake before
 	// asserting which notifications reached the server — the same #1022/#2332
@@ -708,6 +713,8 @@ export const wallClockBudgetInclude = [
 	"tests/clients/lsp/docker-official-reopen-5961.test.ts",
 	// #5504: real effect-tsgo stub + fake-LSP native child through ClientRegistry.spawnClient (real-process-spawn admission); waits on two initialize handshakes.
 	"tests/clients/lsp/effect-tsgo-initialize-fallback-5504.test.ts",
+	// #6503: the empty pull and the refresh request come from a real fixture-server child over stdio (flake-shape admission).
+	"tests/clients/lsp/empty-until-refresh-6503.test.ts",
 	"tests/clients/lsp/fake-lsp-server-parent-watchdog.test.ts",
 	// #6104: a real client stores a real fixture server's publish, and the prune reads the keys it stored (flake-shape admission).
 	"tests/clients/lsp/get-all-diagnostics-prune.test.ts",
@@ -794,6 +801,9 @@ export const wallClockBudgetInclude = [
 	// #5131: the recompile-on-notice clear exists only on a real stdio wire to a
 	// real fake-server child; the handshake is the same #1022/#2332 shape as its
 	// lane siblings.
+	// #6524: one file's clear caused by another file's send exists only on a real
+	// stdio wire to the fake-server child.
+	"tests/clients/lsp/unsent-clear-6524.test.ts",
 	"tests/clients/lsp/vue-primary-5957.test.ts",
 	"tests/clients/lsp/watched-clear-5131.test.ts",
 	"tests/clients/lsp/watched-files-created-4320.test.ts",
@@ -837,6 +847,8 @@ export const wallClockBudgetInclude = [
 	// (flake-shape admission).
 	"tests/clients/opaque-mutation-index-key.test.ts",
 	"tests/clients/opaque-mutation-scan.test.ts",
+	// #6550: real children that record their own start (flake-shape admission).
+	"tests/clients/per-edit-project-code-admission.test.ts",
 	// #2886 round 2: the /lens-perf occupancy row keeps its real-clock
 	// sampler assertion (a yield count is O(input) and cannot see per-chunk
 	// block growth), so the file runs here, fully serialized (flake-shape
@@ -913,6 +925,9 @@ export const wallClockBudgetInclude = [
 	// package-manager lookup against executable stand-in managers (flake-shape
 	// admission).
 	"tests/clients/test-runner-resolve-exec.test.ts",
+	// #6550: real git is the observer of which programs a repository's settings
+	// start (flake-shape admission).
+	"tests/clients/untrusted-git-programs.test.ts",
 	// #3511 review round 3: the quick-mode warmup witness joins session_start's
 	// background save with vi.waitFor (flake-shape admission).
 	"tests/clients/word-index-lifecycle.test.ts",
@@ -1018,6 +1033,10 @@ export const wallClockBudgetInclude = [
 	// #5553: real `sed`, ast-grep, git and fake-LSP children behind a real pi
 	// session; the gate reads the writers' baselines (flake-shape admission).
 	"tests/index-5553-writer-baselines.test.ts",
+	// The start-up scan of a real pi session settles inside the loaded extension
+	// copy; the witness joins its marker or log row with vi.waitFor
+	// (flake-shape admission).
+	"tests/index-project-code-admission.test.ts",
 	// #5150 R2: the parity smoke polls the real MCP child's background
 	// review-graph build on a scaled real-clock deadline (shape 86) before
 	// comparing the two surfaces' text (flake-shape admission); serializing it

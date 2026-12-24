@@ -486,6 +486,9 @@ type Classification = { delivers: string[] } | { noFindings: string };
  * surfaces whose output reaches the agent through this file's sink.
  */
 const SINK_FILES: Record<string, Classification> = {
+	"clients/gzip-stage-write.ts": {
+		noFindings: "`Atomics.notify` between two threads, not a host notification",
+	},
 	"clients/runtime-session.ts": {
 		noFindings:
 			"session notices that background scans were skipped or limited; no finding rows",
@@ -530,6 +533,10 @@ const SINK_FILES: Record<string, Classification> = {
 	},
 	"tools/scan-progress.ts": {
 		noFindings: "a progress line while a scan runs",
+	},
+	"tools/shared.ts": {
+		noFindings:
+			"appends one sentence to an ast-grep result when the project's own config was not used",
 	},
 	"tools/symbol-search.ts": {
 		noFindings: "symbol matches for the caller's query",

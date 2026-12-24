@@ -37,10 +37,10 @@ export const TEST_SERVER_TEARDOWN_ADMISSIONS: Record<
 	string,
 	ServerTeardownAdmission
 > = {
-	"tests/clients/late-answer-stateful.test.ts:peer": {
+	"tests/support/sim-lsp-server.ts:peer": {
 		mechanism: "none",
 		reason:
-			"`peer` is an in-process JSON-RPC connection over two PassThrough streams, not a socket or server: `peer.listen()` opens no handle. `simSpawn` collects each and its `dispose()` closes them in the run's `finally`; the detector reads no close there.",
+			"`peer` is an in-process JSON-RPC connection over two PassThrough streams, not a socket or server: `peer.listen()` opens no handle. `simSpawn` collects each and its `dispose()` closes them when the test ends; the detector reads no close there.",
 	},
 	"tests/clients/lsp/opengrep-private-root.test.ts:answerReader": {
 		mechanism: "none",
@@ -56,6 +56,11 @@ export const TEST_SERVER_TEARDOWN_ADMISSIONS: Record<
 		mechanism: "none",
 		reason:
 			"`peer` is an in-process JSON-RPC connection over two PassThrough streams, not a socket or server: `peer.listen()` opens no handle. It is not a leak: the file pushes `() => peer.dispose()` onto a list its `afterEach` drains, and the detector reads no close there.",
+	},
+	"tests/clients/lsp/stored-answer-settles-6508.test.ts:peer": {
+		mechanism: "none",
+		reason:
+			"`peer` is an in-process JSON-RPC connection over two PassThrough streams, not a socket or server: `peer.listen()` opens no handle. The file pushes `() => peer.dispose()` onto a list its `afterEach` drains, and the detector reads no close there.",
 	},
 	"tests/clients/mcp/ipc.test.ts:activeServer": {
 		mechanism: "teardown",

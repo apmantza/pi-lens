@@ -737,9 +737,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// below).
 	// 20 (#6236): the workspace sweep's ten pre-existing silent catches moved,
 	// unchanged, to clients/lsp/workspace-sweep.ts (its row below).
+	// 21 (#4535): `isGone` answers false for a path it cannot stat, so a file
+	// this process cannot read is never sent to a server as deleted.
 	"clients/lsp/index.ts": {
-		silent: 20,
-		sites: "e2a9d299911ff19c",
+		silent: 21,
+		sites: "1fd3a6706374f259",
 		reason: SHARP_DID_SAVE,
 	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain

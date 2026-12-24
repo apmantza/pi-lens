@@ -244,6 +244,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"#5961: a floor on the scripted answer delay tells the close-time empty from the reopen's answer",
 	},
+	"elapsed-time-assertion:clients/lsp/empty-until-refresh-6503.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#6503: a touch after the hold's bound must return without the wait; a fake clock cannot time the child's replies",
+	},
 	"elapsed-time-assertion:clients/lsp/late-primary-findings.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
@@ -746,6 +751,27 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the wrapper spreads the actual module and only counts calls to the declaration resolver, which is the behaviour under test (zero I/O for a file without jedi's row)",
 		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/bootstrap":
+		{
+			detector: "in-process-mock",
+			reason:
+				"constructs the real analyzer clients that only the stubbed fetch would use",
+		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/project-diagnostics/fresh-fetch":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the heavyweight analyzers are spawned tools; the stub returns an empty fetch and the store, scanner and report stay real",
+		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/project-diagnostics/scanner":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the wrapper spreads the real module and only lowers the entry cap of the real walk, so a truncated scan is produced by the real scanner over a few files",
+		},
 	// 2026-11-05 (#5306): the explicit single-file query's wait is resolved per
 	// server inside the real touchFile, and the subject is that a server needing
 	// ~3 s to publish is waited for. The fake clock makes the 30 s cap measurable.
@@ -824,7 +850,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"raw-timer-wait:clients/lsp/late-primary-findings.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
-			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces.",
+			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces. The #6417 cells add the simulated server's two answer delays, which run on the faked clock except for the first, in-time publish.",
 	},
 	"raw-timer-wait:clients/lsp/push-wait-settle-rejection.test.ts": {
 		detector: "raw-timer-wait",
@@ -1227,6 +1253,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the order of the reload request against the next document send is read off the real stdio wire of the fake server; a client double would assume it",
 		},
+	"real-process-spawn:clients/lsp/deleted-document-close-6538.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6538: the order of didClose and the next didOpen is the wire behaviour under test; a client double would restate the implementation.",
+	},
 	"real-process-spawn:clients/lsp/did-save-notification.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1238,6 +1269,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"#5504: only a real child that exits after the launcher's startup window and before initialize answers reaches the registry's initialize fallback; a launcher double never exits that way.",
 		},
+	"real-process-spawn:clients/lsp/empty-until-refresh-6503.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6503: the order of the empty pull and the server's refresh request is the subject; a process stub cannot send it.",
+	},
 	["real-process-spawn:clients/lsp/fake-lsp-" +
 	"server-parent-watchdog.test.ts"]: {
 		detector: "real-process-spawn",
@@ -1387,6 +1423,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a clean-tree HEAD move needs a real git checkout and a closed module's stale bytes live only in a real pyright-langserver child; no double reproduces what the server kept",
 		},
+	"real-process-spawn:clients/lsp/unsent-clear-6524.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6524: the server's clear of one file must arrive because another file was sent; only a real child on the wire shows which send a publish follows",
+	},
 	"real-process-spawn:clients/lsp/vue-primary-5957.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1473,6 +1514,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
+	},
+	"real-process-spawn:clients/per-edit-project-code-admission.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the claim is that no tool starts in an untrusted project; only a real child that records its own start shows what the spawn gate let through",
 	},
 	"real-process-spawn:clients/project-data-dir-slug.test.ts": {
 		detector: "real-process-spawn",
@@ -1568,6 +1614,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	},
 	// 2026-10-23 (#4789): a child process is the only observer of the HOME and
 	// XDG directories a spawned tool inherits from the worker.
+	"real-process-spawn:clients/untrusted-git-programs.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"which programs git starts from a repository's own settings is git's behaviour; a stub starts none",
+	},
 	"real-process-spawn:clients/worker-home-pin-hermeticity.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1805,7 +1856,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:real-harness/negative.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary",
+			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary; #4909: only a real pi refuses a prompt during a run and orders its events, which the harness must relay (2 -> 4)",
 	},
 	"real-process-spawn:real-harness/npm-commands-6480.test.ts": {
 		detector: "real-process-spawn",
@@ -2576,6 +2627,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		},
 	// 2026-11-22 (#5733 F1): a descendant in a language server's group is no
 	// child of the test, and only its pid file and /proc show its life.
+	"ungoverned-wait-for:clients/lsp/deleted-document-close-6538.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6538: the server's receipt is real child I/O with no client event to await.",
+	},
 	"ungoverned-wait-for:clients/lsp/kill-process-tree-real-child.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
@@ -2654,6 +2710,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "ungoverned-wait-for",
 		reason:
 			"a collect-later runner answer settles inside the loaded extension copy and exposes no awaitable, so vi.waitFor joins the latency row the dispatcher logs when it lands",
+	},
+	// 2026-12-24: the start-up scan's project-code admission.
+	"ungoverned-wait-for:index-project-code-admission.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"the start-up scan is fire-and-forget inside the loaded extension copy; its marker line or its log row is the only sign that it settled, once for each of the two scans the test joins",
 	},
 	// 2026-11-01 (#5146): the fast POSIX shutdown returns before its ast-grep
 	// child exits, and that exit exposes no awaitable, so the shared session

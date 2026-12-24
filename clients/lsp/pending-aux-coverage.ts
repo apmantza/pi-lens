@@ -32,9 +32,10 @@
  * Bounds: at most MAX_PENDING_ENTRIES (file, server) pairs (shape 9 discipline —
  * the axis that grows is the pair count, so that is the axis that is capped).
  * The cap is shared by auxiliaries and by every primary that missed a wait
- * (#6094 slice 3). Past it the oldest silent-clean pair leaves first, because
- * its file already reads clean; then the oldest pair. An evicted primary that
- * still owed an answer is counted as `late-primary-pair-evicted`.
+ * (#6094 slice 3), and by every primary whose answer an edit's touch received:
+ * the server may still replace it. Past it the oldest pair that owes nothing
+ * and told nothing leaves first; then the oldest pair. An evicted primary that
+ * still owed an answer, or held one nobody was told, is counted as `late-primary-pair-evicted`.
  * Keys fold through `normalizeEphemeralMapKey`: this is a hot single-process
  * index whose keys are produced by this same process's touch path, so the
  * cheap ephemeral normalizer is the lifetime-appropriate choice per the
@@ -60,6 +61,11 @@ import { BoundedFifoMap } from "../bounded-cache.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import { nonNegativeIntEnv } from "../env-utils.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
+import {
+	convertLspDiagnostics,
+	lateFindingKey,
+} from "../dispatch/utils/lsp-diagnostics.js";
+import type { LSPDiagnostic } from "./client.js";
 
 /** Maximum pending (filePath, serverId) pairs; oldest evicted beyond this. */
 export const MAX_PENDING_AUX_ENTRIES = 50;
@@ -89,9 +95,8 @@ export function readLateAuxRearmTtlMs(): number {
 /**
  * #6094: which population a pending pair belongs to. `"auxiliary"` is the
  * #2001 population (the default, so every existing mark keeps its meaning);
- * `"primary"` is a language server whose empty answer was provisional
- * (progress active, or a `workDoneProgress` trait server's clean answer
- * that a later flycheck publish may supersede). Both populations drain
+ * `"primary"` is a language server: it missed the touch's wait, or its
+ * answer may still be replaced. Both populations drain
  * through the ONE turn-end loop and are absorbed by the ONE commit-gate
  * absorb for primary pairs; the role only routes delivery wording and
  * whether the findings record a blocker.
@@ -110,12 +115,19 @@ export interface PendingAuxCoverageEntry {
 	/** #6094: absent reads as `"auxiliary"` (every pre-#6094 mark). */
 	readonly role?: PendingLateRole;
 	/**
-	 * #6094 slice 3: the touch read this primary's silence as clean
-	 * (`judgeSilence`), so no answer may ever come. A later publication is
-	 * delivered like any other; settle does not wait for it, and its absence
-	 * is no gap.
+	 * #6094: no answer may ever come: the touch read this primary's silence as
+	 * clean (`judgeSilence`), or the server does not publish an unchanged set
+	 * again. A later publication is delivered like any other; settle does not
+	 * wait for it, and its absence is no gap.
 	 */
-	readonly silentClean?: boolean;
+	readonly noAnswerDue?: boolean;
+	/**
+	 * #6094: findings the server published for an earlier text and nobody was
+	 * told, taken when the next edit's send cleared the client's cache
+	 * ({@link carryUntoldFindings}). They stand until the server publishes
+	 * anything newer, and are told once, never as a blocker.
+	 */
+	readonly carried?: readonly LSPDiagnostic[];
 	/**
 	 * #6094 CR, #6427 C3.1: the producing session (pi session id, the form
 	 * turn-end snapshots filter by). A primary or auxiliary pair is delivered
@@ -155,11 +167,16 @@ export interface PendingAuxCoverageEntry {
 	/**
 	 * #6206 (Ea6Y_): a pair whose answer delivered a finding is kept after the
 	 * settle or drain delivers it, so a later clean publication can release the
-	 * gate. This is the publication time of the answer it delivered: only a
-	 * publication newer than it is a new answer
-	 * ({@link hasNewerLatePublication}). A clean or empty judgement never sets
-	 * it (#6430 r10 B1), nor does an answer read while its check still ran: that
-	 * check owes the rest (#6471). `markedAtMs` stays the freshness baseline.
+	 * gate. Everything published up to this time is settled for this session:
+	 * only a publication newer than it is a new answer
+	 * ({@link hasNewerLatePublication}). A delivery sets it to its answer's
+	 * publication time. A touch with no session that read the answer for a
+	 * changed text sets it to the earlier baseline, because the session was not
+	 * told; so it is no proof of a delivery ({@link hasDeliveredAnswer}).
+	 * An empty answer sets it too, so the
+	 * finding that replaces it is a new answer (#6094). An answer read while its
+	 * check still ran does not: that check owes the rest (#6471). `markedAtMs`
+	 * stays the freshness baseline.
 	 */
 	readonly deliveredAnswerAtMs?: number;
 	/**
@@ -167,7 +184,7 @@ export interface PendingAuxCoverageEntry {
 	 * The watermark says which finished answer was told, this says what was told:
 	 * a check publishes in parts, so a later read tells only the rest. A pair
 	 * that has it is never a missing answer. A producer re-mark (new content)
-	 * starts with the findings its touch returned inline, if any (#6094).
+	 * starts with what its touch returned inline, empty for a clean (#6094).
 	 */
 	readonly toldKeys?: ReadonlySet<string>;
 }
@@ -184,8 +201,10 @@ function withDelivered(
 	answer: DeliveredLateAnswer | undefined,
 ): PendingAuxCoverageEntry {
 	if (!answer) return pair;
+	// Whatever was delivered is newer than the carried findings, or is them.
+	const { carried: _told, ...rest } = pair;
 	return {
-		...pair,
+		...rest,
 		...(answer.publishedAtMs !== undefined && {
 			deliveredAnswerAtMs: answer.publishedAtMs,
 		}),
@@ -349,25 +368,40 @@ function storeEntry(key: string, entry: PendingAuxCoverageEntry): void {
 
 /**
  * Is a missing answer from this pair a gap? Not once it told a finding, and
- * not when its silence already read as clean (#6094).
+ * not when no answer may ever come (#6094).
  */
 export function owesAnswer(pair: PendingAuxCoverageEntry): boolean {
-	return pair.toldKeys === undefined && !pair.silentClean;
+	return pair.toldKeys === undefined && !pair.noAnswerDue;
+}
+
+/**
+ * Was a finished answer of this pair delivered? It is not polled again. Both
+ * fields: a part told while its check runs has no time, and a changed text read
+ * by a touch with no session has a time and nothing told.
+ */
+export function hasDeliveredAnswer(pair: PendingAuxCoverageEntry): boolean {
+	return pair.deliveredAnswerAtMs !== undefined && pair.toldKeys !== undefined;
 }
 
 /** The one eviction at the cap; see the file's "Bounds". */
 function evictOnePair(): void {
 	const pairs = [...pending.values()];
-	const pair = pairs.find((candidate) => candidate.silentClean) ?? pairs[0];
+	const pair =
+		pairs.find(
+			(candidate) =>
+				!candidate.carried &&
+				(candidate.noAnswerDue || candidate.toldKeys?.size === 0),
+		) ?? pairs[0];
 	if (!pair) return;
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	pending.delete(key);
 	capEvictedCount += 1;
-	if (pair.role !== "primary" || !owesAnswer(pair)) return;
+	if (pair.role !== "primary" || !(owesAnswer(pair) || pair.carried)) return;
 	incrementDegradationCount({
 		kind: "late-primary-pair-evicted",
 		subject: `late-primary:${pair.serverId}`,
-		reason: "the pair cap evicted a primary that still owed an answer",
+		reason:
+			"the pair cap evicted a primary with an answer still owed or untold",
 	});
 }
 
@@ -377,7 +411,8 @@ function evictOnePair(): void {
  * producer supplies one; two sessions collecting the same file/server
  * before the late answer keep separate entries (own baseline, backlog,
  * and re-arm budget) instead of the later mark overwriting the earlier
- * session's ownership. Legacy marks with no session keep the empty partition.
+ * session's ownership. A pair marked with no session has the empty partition,
+ * and exists only while no session holds the file ({@link heldBySessions}).
  */
 function pairKey(
 	filePath: string,
@@ -385,6 +420,25 @@ function pairKey(
 	sessionId?: string,
 ): string {
 	return `${normalizeEphemeralMapKey(filePath)}\u0000${serverId}\u0000${sessionId ?? ""}`;
+}
+
+/**
+ * #6094: the pairs of this file and server that name a session. A touch with
+ * no session id (a cascade neighbour, a sweep, a sync-only send) speaks for no
+ * conversation: nobody is recorded as told by it. While a session holds the
+ * file it moves that session's pair and makes none of its own, so one finding
+ * has one pair per conversation. With none held it leaves one pair without an
+ * owner; the first session that marks the file takes it over, and until then
+ * the first session to read it is told.
+ */
+function heldBySessions(
+	filePath: string,
+	serverId: string,
+): [string, PendingAuxCoverageEntry][] {
+	const prefix = pairKey(filePath, serverId);
+	return [...pending].filter(
+		([key]) => key !== prefix && key.startsWith(prefix),
+	);
 }
 
 /**
@@ -409,12 +463,52 @@ export function markPendingAuxiliaryCoverage(
 	backlog?: AuxPublicationBacklog,
 	role?: PendingLateRole,
 	sessionId?: string,
-	silentClean?: boolean,
+	noAnswerDue?: boolean,
 	told?: DeliveredLateAnswer,
+	/** When the text the server holds last changed. */
+	textChangedAtMs?: number,
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId, sessionId);
-		const existing = pending.get(key);
+		const held = sessionId ? [] : heldBySessions(filePath, serverId);
+		if (held.length > 0) {
+			for (const [heldKey, pair] of held) {
+				const owedSince = pair.deliveredAnswerAtMs ?? pair.markedAtMs;
+				// What was told before the text changed is not told for this text.
+				const textChanged =
+					textChangedAtMs !== undefined && textChangedAtMs > owedSince;
+				// An answer it received changes nothing for them: the server's
+				// publication is still untold there.
+				if (told && !textChanged) continue;
+				// An older send than the one that session marked moves nothing.
+				if (markedAtMs <= pair.markedAtMs) continue;
+				const {
+					backlog: _backlog,
+					noAnswerDue: _due,
+					lastRearmedAtMs: _rearmed,
+					rearmCount: _count,
+					deliveredAnswerAtMs: _delivered,
+					toldKeys,
+					...rest
+				} = pair;
+				storeEntry(heldKey, {
+					...rest,
+					...(toldKeys && !textChanged && { toldKeys }),
+					markedAtMs,
+					// The mark passes the changed file's time, and what this touch
+					// read is still untold there (#6528 V1).
+					...(told && { deliveredAnswerAtMs: owedSince }),
+					...(backlog && { backlog }),
+					...(noAnswerDue && { noAnswerDue }),
+				});
+			}
+			continue;
+		}
+		const unowned = sessionId
+			? pending.get(pairKey(filePath, serverId))
+			: undefined;
+		if (unowned) pending.delete(pairKey(filePath, serverId));
+		const existing = pending.get(key) ?? unowned;
 		if (existing) {
 			// #2027 review: bump the freshness baseline on producer re-mark. A
 			// newer touch means the auxiliary is scanning a NEWER revision;
@@ -437,7 +531,8 @@ export function markPendingAuxiliaryCoverage(
 									? { sessionId: sessionId ?? existing.sessionId }
 									: {}),
 								...(backlog && { backlog }),
-								...(silentClean && { silentClean }),
+								...(noAnswerDue && { noAnswerDue }),
+								...(existing.carried && { carried: existing.carried }),
 							},
 							told,
 						)
@@ -449,7 +544,7 @@ export function markPendingAuxiliaryCoverage(
 							markedAtMs: existing.markedAtMs,
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
-							...(existing.silentClean && { silentClean: true }),
+							...(existing.noAnswerDue && { noAnswerDue: true }),
 							...(existing.backlog && { backlog: existing.backlog }),
 						},
 			);
@@ -466,7 +561,7 @@ export function markPendingAuxiliaryCoverage(
 							...(role ? { role } : {}),
 							...(sessionId ? { sessionId } : {}),
 							...(backlog && { backlog }),
-							...(silentClean && { silentClean }),
+							...(noAnswerDue && { noAnswerDue }),
 						},
 						told,
 					)
@@ -540,17 +635,14 @@ export function markUnpublishedScan(
 		serverId,
 		markedAtMs,
 		...(sessionId && { sessionId }),
-		silentClean: true,
+		noAnswerDue: true,
 	});
 }
 
 /**
- * #6094 producer form for a primary pair: a language server whose clean
- * answer was provisional (progress active under its `workDoneProgress`
- * trait, or that trait server's clean answer a later check publish may
- * supersede). Same store, same baseline rules as the auxiliary form —
- * only the role differs, so the turn-end drain and the commit-gate absorb
- * read one population.
+ * #6094 producer form for a primary pair. Same store, same baseline rules as
+ * the auxiliary form; only the role differs, so the turn-end drain and the
+ * commit-gate absorb read one population.
  */
 export function markPendingLatePrimaryCoverage(
 	filePath: string,
@@ -558,8 +650,9 @@ export function markPendingLatePrimaryCoverage(
 	markedAtMs: number = Date.now(),
 	backlog?: AuxPublicationBacklog,
 	sessionId?: string,
-	silentClean?: boolean,
+	noAnswerDue?: boolean,
 	told?: DeliveredLateAnswer,
+	textChangedAtMs?: number,
 ): void {
 	markPendingAuxiliaryCoverage(
 		filePath,
@@ -570,9 +663,45 @@ export function markPendingLatePrimaryCoverage(
 		backlog,
 		"primary",
 		sessionId,
-		silentClean,
+		noAnswerDue,
 		told,
+		textChangedAtMs,
 	);
+}
+
+/**
+ * #6094: the client is about to clear its answer for this file, because new
+ * text goes out. Keep what it published and nobody was told on the pair: a
+ * server that does not publish an unchanged set again never repeats it. Every
+ * session's pair is read, because a sync-only send names no session. With
+ * nothing newer published, findings kept from an earlier edit stay.
+ */
+export function carryUntoldFindings(
+	filePath: string,
+	serverId: string,
+	diags: readonly LSPDiagnostic[],
+	publishedAt: number | undefined,
+): void {
+	const file = normalizeEphemeralMapKey(filePath);
+	const pairs = [...pending].filter(
+		([, pair]) =>
+			pair.role === "primary" &&
+			pair.serverId === serverId &&
+			normalizeEphemeralMapKey(pair.filePath) === file &&
+			hasNewerLatePublication(pair, publishedAt),
+	);
+	for (const [key, pair] of pairs) {
+		const { carried: _older, ...rest } = pair;
+		const untold = diags.filter((d) =>
+			convertLspDiagnostics([d], filePath).some(
+				(finding) => !pair.toldKeys?.has(lateFindingKey(finding)),
+			),
+		);
+		storeEntry(key, {
+			...rest,
+			...(untold.length > 0 && { carried: untold }),
+		});
+	}
 }
 
 /**
@@ -583,17 +712,22 @@ export function markPendingLatePrimaryCoverage(
  */
 export function peekPendingLatePrimaryCoverage(): PendingAuxCoverageEntry[] {
 	return [...pending.values()].filter(
-		(pair) => pair.role === "primary" && pair.deliveredAnswerAtMs === undefined,
+		(pair) => pair.role === "primary" && !hasDeliveredAnswer(pair),
 	);
 }
 
 /**
  * Every primary pair a newer answer can settle, without draining: the
  * pending ones and (#6206) the delivered blockers kept for their release.
- * The commit-gate absorb's read; turn end still owns delivery.
+ * #6417: and an auxiliary pair whose server recorded a blocker on the file
+ * (`holdsRow`). The commit-gate absorb's read; turn end still owns delivery.
  */
-export function peekLatePrimaryPairsToSettle(): PendingAuxCoverageEntry[] {
-	return [...pending.values()].filter((pair) => pair.role === "primary");
+export function peekLatePrimaryPairsToSettle(
+	holdsRow?: (pair: PendingAuxCoverageEntry) => boolean,
+): PendingAuxCoverageEntry[] {
+	return [...pending.values()].filter(
+		(pair) => pair.role === "primary" || holdsRow?.(pair) === true,
+	);
 }
 
 /**
@@ -610,7 +744,10 @@ export function hasPendingAuxiliaryCoverage(
 	serverId: string,
 	sessionId?: string,
 ): boolean {
-	return pending.has(pairKey(filePath, serverId, sessionId));
+	return (
+		pending.has(pairKey(filePath, serverId, sessionId)) ||
+		(!sessionId && heldBySessions(filePath, serverId).length > 0)
+	);
 }
 
 /**
@@ -637,24 +774,6 @@ export function clearPendingAuxiliaryCoverage(
 	sessionId?: string,
 ): void {
 	pending.delete(pairKey(filePath, serverId, sessionId));
-}
-
-/**
- * CR ETUrL: remove the pair only when the stored entry is still the exact
- * object the caller judged (object identity, matching the restore and
- * re-arm writes of {@link settleDrainedPendingPair}).
- * A producer re-mark during the caller's await allocates a new object — even
- * within the same millisecond — so comparing `markedAtMs` by value would
- * delete that newer pair and lose its late answer.
- *
- * @returns whether an entry was removed.
- */
-export function clearPendingAuxiliaryPairIfSame(
-	pair: PendingAuxCoverageEntry,
-): boolean {
-	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
-	if (pending.get(key) !== pair) return false;
-	return pending.delete(key);
 }
 
 /**
@@ -861,13 +980,11 @@ export function consumeSettledPendingPair(
 }
 
 /**
- * #6094/#6430: keep a settle-delivered primary pair watermarked with the
- * publication that delivered its finding, without spending the re-arm budget
- * (rearmCount and lastRearmedAtMs stay exactly). Only an answer that kept a
- * finding takes this write (#6430 r10 B1); a clean or empty judgement sets no
- * delivered watermark, so the pair stays visible and a newer warning is still
- * delivered. Only the exact stored object is updated; a newer producer mark
- * wins by identity.
+ * #6094/#6430: keep a primary pair that settle or the commit gate read,
+ * watermarked with the answer it read, without spending the re-arm budget
+ * (rearmCount and lastRearmedAtMs stay exactly). An empty answer is kept the
+ * same way: the server may still replace it (#6094). Only the exact stored
+ * object is updated; a newer producer mark wins by identity.
  */
 export function keepSettledPrimaryPair(
 	pair: PendingAuxCoverageEntry,
@@ -901,8 +1018,8 @@ export function drainPendingAuxiliaryCoverage(): PendingAuxCoverageEntry[] {
  * mark reads as the settling session's) in place and marks them in flight;
  * a foreign session's pair stays for its owner. Nothing leaves the store here:
  * the hand-off consumes an auxiliary pair only after its part reaches the host
- * or it settles clean, while a primary pair stays in place, watermarked when
- * its answer delivered a finding.
+ * or it settles clean, while a primary pair stays in place, watermarked with
+ * the answer it read.
  */
 function claimPendingAuxiliaryCoverageAtSettle(
 	sessionId?: string,

@@ -9,6 +9,7 @@ export {
 	normalizeMapKey,
 	pathsEqual,
 	realpathOrResolveAsync,
+	relativeInside,
 	uriToDiskPath,
 	uriToPath,
 } from "../path-utils.js";

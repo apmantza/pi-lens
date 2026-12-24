@@ -868,6 +868,9 @@ export function createWorkspaceDiagnosticsCacheContext(
 			},
 			(creation: FileCreation) => {
 				if (creation.at < entry.scannedAt) return false;
+				// #4535: a record that names its root stands for closed files that
+				// changed there, and which entries read them is not known.
+				if (creation.path === creation.root) return true;
 				if (unknown || inScope(creation.path)) return true;
 				onOutOfScope();
 				return false;

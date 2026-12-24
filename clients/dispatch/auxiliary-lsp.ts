@@ -381,6 +381,45 @@ export function enabledOptInAuxiliaryLspServerIds(
 }
 
 /**
+ * Servers the workspace sweep never asks, on top of the operator's own
+ * switches (#584): opengrep has its own full-scan lane.
+ */
+export const WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS: ReadonlySet<string> = new Set(
+	["opengrep"],
+);
+
+/**
+ * #6536: a server that a workspace check or an edit can leave unasked. Its row
+ * in a changed file reads stale instead of being dropped, since no later check
+ * is sure to ask it again.
+ */
+export function canGoUnasked(serverId: string): boolean {
+	return (
+		isOptInAuxiliaryServerId(serverId) ||
+		WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS.has(serverId)
+	);
+}
+
+/**
+ * #6536: whether no check will ask this auxiliary about the file: lsp.json
+ * disables it, its kill switch is on, or its opt-in is off. Without a flag
+ * reader only lsp.json is known.
+ */
+export function isAuxiliarySwitchedOff(
+	serverId: string,
+	getFlag: GetFlag | undefined,
+	filePath: string,
+): boolean {
+	if (isServerDisabled(serverId, filePath)) return true;
+	const profile = AUXILIARY_LSP_PROFILES.find((p) => p.serverId === serverId);
+	return (
+		getFlag !== undefined &&
+		profile !== undefined &&
+		!isEnabledByConfiguration(profile, getFlag, filePath)
+	);
+}
+
+/**
  * #4956 F2 / #5287: every auxiliary an all-server check leaves unstarted: the
  * ones the operator switched off and the opt-in ones they turned on. One
  * answer for `lsp_diagnostics` and the `lens_diagnostics` mode=full sweep, so

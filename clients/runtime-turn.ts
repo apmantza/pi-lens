@@ -68,6 +68,7 @@ import {
 	resolveRunnerPath,
 	toRunnerDisplayPath,
 } from "./dispatch/runner-context.js";
+import { displayedMessage } from "./finding-identity.js";
 import { getKnipIgnorePatterns } from "./file-utils.js";
 import {
 	admitBlockerReplay,
@@ -125,6 +126,7 @@ import {
 } from "./project-diagnostics/cache.js";
 import { deadCodeIssueToProjectDiagnostic } from "./project-diagnostics/runner-adapters/dead-code.js";
 import { trivyFindingToProjectDiagnostic } from "./project-diagnostics/runner-adapters/trivy.js";
+import { projectCodeAdmission } from "./project-code-admission.js";
 import { knipIssuesToProjectDiagnostics } from "./project-diagnostics/runner-adapters/knip.js";
 import type { ProjectDiagnostic } from "./project-diagnostics/types.js";
 import { hasAmbientPythonEnvironment } from "./python-ambient-environment.js";
@@ -180,12 +182,15 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import {
 	absorbLatePrimaryBlockers,
+	LATE_CONFIRM_BUDGET_MS,
+	readLateAnswers,
 	deliveredLateAnswer,
 	judgeLateAnswer,
 	untoldLateFindings,
 	type LateAnswerEntry,
 	recoverLateAnswer,
-	reconcileLatePrimaryAnswer,
+	holdsRecordedRow,
+	reconcileLateAnswer,
 	formatLateAnswerPart,
 	recordLateAnswerGap,
 } from "./late-answer-drain.js";
@@ -241,6 +246,7 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
+import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
 // see clients/stale-marker.ts's doc comment.
@@ -2423,6 +2429,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		bPath: string,
 		displayPath: string,
 		policy: ReturnType<typeof applyInlineBlockerPolicy> & { body: string },
+		at = blockerParts.length,
 	): void => {
 		// #5784: the gate's sentence for blockers carried without a verdict,
 		// indented so `clients/git-guard.ts` parses it as section body. Built
@@ -2435,7 +2442,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		});
 		const replayPart = `Unresolved from this turn — ${shownPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`;
 		// @delivery-surface: runtime-turn:unresolved-inline-blocker
-		blockerParts.push(replayPart);
+		blockerParts.splice(at, 0, replayPart);
 		// #4617: the replay is about this file, which a no-write turn did not
 		// edit; a late runner's blocking survivor is pending, not resolved.
 		citePart(replayPart, [bPath]);
@@ -3716,6 +3723,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// its own project; the session root would walk it as a nested copy of the
 	// whole tree (live: +300 issues per worktree, a 7 s scan past a 3 s budget).
 	const knipScan = resolveKnipScanRoots(cwd, files);
+	const admission = projectCodeAdmission(cwd);
 	for (const root of knipScan.overCap) {
 		incrementDegradationCount({
 			kind: "turn-end-knip-root-skipped",
@@ -3998,7 +4006,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				? null
 				: (knipClient.recentHardFailure?.(scanRoot) ?? null);
 			let metadata: KnipTurnMeta;
-			if (previousFailedHard || abandonedFailure !== null) {
+			const refusal = await admission.refusal("knip", scanRoot);
+			if (refusal) {
+				metadata = { skipped: true, reason: refusal };
+			} else if (previousFailedHard || abandonedFailure !== null) {
 				const reason = previousFailedHard
 					? prevKnip.data.summary
 					: (abandonedFailure ?? "");
@@ -4127,6 +4138,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		deadCodeMeta.reason = "startup_scan_in_flight";
 	} else if (deadCodeClients.length === 0) {
 		deadCodeMeta.reason = "no_clients";
+	} else if (await admission.refusal("dead-code", cwd)) {
+		deadCodeMeta.skipped = true;
+		deadCodeMeta.reason = "project_not_trusted";
 	} else {
 		// The modified-file set costs a resolveRunnerPath per file, and that walks
 		// every ancestor to the filesystem root on a miss. Build it lazily, only
@@ -4770,6 +4784,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// `turnEnd.madge.enabled=true` for those who want the per-edit circular note.
 	if (
 		getFlag("lens-turn-end-madge") &&
+		!(await admission.refusal("madge", cwd)) &&
 		(await bounded(depChecker.ensureAvailable(), {
 			ms: HOOK_WALL_BUDGET_MS.turn_end,
 			signal: madgeAvailabilitySignal,
@@ -4955,6 +4970,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		let foreignDeferred = 0;
 		let redispatchedDeferred = 0;
 		let retiredThisTurn = 0;
+		// A test run is project code. A target in a refused root is left out before
+		// the cap, so it takes no place from one that may run.
+		let untrustedTargets = 0;
 		for (const carried of carriedDeferred) {
 			const testFile = path.resolve(cwd, carried.testFile);
 			const carriedKey = normalizeMapKey(testFile);
@@ -5006,6 +5024,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			) {
 				resolvedDeferralKeys.add(carriedKey);
 				deadDeferred++;
+				continue;
+			}
+			// Not settled: it did not run, so its row waits for a turn that may run
+			// it. Settling goes by path and would also remove a row that another
+			// batch queues while this turn's batch runs.
+			if (await admission.refusal("tests", carriedRoot)) {
+				seen.add(carriedKey);
+				untrustedTargets++;
 				continue;
 			}
 			if (targets.length >= TEST_RUNNER_MAX_TARGETS) {
@@ -5135,6 +5161,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					);
 					continue;
 				}
+				if (await admission.refusal("tests", testRoot)) {
+					untrustedTargets++;
+					continue;
+				}
 				if (targets.length >= TEST_RUNNER_MAX_TARGETS) {
 					overCapTargets++;
 					continue;
@@ -5212,6 +5242,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						missing: missingTargetFiles,
 						overCap: overCapTargets,
 						retired: retiredSkips,
+						...(untrustedTargets > 0 && { untrusted: untrustedTargets }),
 						roots: roots.slice(0, TURN_END_SELECTION_ROOT_ROWS),
 						rootsOmitted: Math.max(
 							0,
@@ -6407,15 +6438,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// #6471 (F6): the rows the pair's own release can retire.
 	const holdsRecordedBlocker =
 		(pair: (typeof drainedPairs)[number]) => (): boolean =>
-			runtime.blockers
-				.getInlineBlockersSnapshot({
-					sessionId: pair.sessionId ?? drainSessionId,
-				})
-				.some(
-					(row) =>
-						pathsEqual(row.filePath, pair.filePath) &&
-						row.diagnostics?.some((d) => d.runnerId === pair.serverId),
-				);
+			holdsRecordedRow(runtime, pair, drainSessionId);
 	const settleLateAux = (
 		pair: (typeof drainedPairs)[number],
 		delivered?: DeliveredLateAnswer,
@@ -6436,32 +6459,42 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * keeps the R7-T3 prune, and its resolution notice rides this message
 	 * (Ea6W7).
 	 */
-	const refreshLatePrimaryReplay = (filePath: string): void => {
-		let pruned = false;
-		for (let i = blockerParts.length - 1; i >= 0; i -= 1) {
-			const part = blockerParts[i];
-			if (
-				part !== undefined &&
-				replayedBlockers.get(part)?.filePath === filePath
-			) {
-				blockerParts.splice(i, 1);
-				replayedBlockers.delete(part);
-				cappedBlockerText.delete(part);
-				pruned = true;
-			}
+	const refreshLatePrimaryReplay = (
+		filePath: string,
+		shown = new Set<string>(),
+	): void => {
+		const at = blockerParts.findIndex(
+			(part) => replayedBlockers.get(part)?.filePath === filePath,
+		);
+		const [replaced] = at < 0 ? [] : blockerParts.splice(at, 1);
+		if (replaced !== undefined) {
+			replayedBlockers.delete(replaced);
+			cappedBlockerText.delete(replaced);
 		}
 		const held = runtime.blockers
 			.getInlineBlockersSnapshot({ sessionId })
 			.find((r) => !r.stale && pathsEqual(r.filePath, filePath));
-		const policy = held ? applyInlineBlockerPolicy(held, cwd) : undefined;
+		const rest = held?.diagnostics?.filter(
+			(d) => !shown.has(lateFindingKey(d)),
+		);
+		const policy =
+			held && rest?.length !== 0
+				? applyInlineBlockerPolicy(
+						{ ...held, ...(rest && { diagnostics: rest }) },
+						cwd,
+					)
+				: undefined;
 		if (held && policy?.body !== undefined) {
+			// The new part takes the old one's place: behind the cascade section
+			// the message cap would cut it.
 			pushLiveReplayPart(
 				held.filePath,
 				toRunnerDisplayPath(cwd, held.filePath),
 				{ ...policy, body: policy.body },
+				at < 0 ? undefined : at,
 			);
 		} else if (
-			pruned &&
+			replaced !== undefined &&
 			!runtime.blockers?.getInlineBlockerDiagnostics(filePath)
 		) {
 			prunedReplayPaths.add(filePath);
@@ -6519,6 +6552,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const lateAuxStuckPairs: Array<{ filePath: string; serverId: string }> = [];
 	if (drainedPairs.length > 0) {
 		const lateObserverDeadline = Date.now() + HOOK_WALL_BUDGET_MS.turn_end;
+		const lateConfirmBy = Date.now() + LATE_CONFIRM_BUDGET_MS;
 		const byFile = new Map<string, typeof drainedPairs>();
 		for (const pair of drainedPairs) {
 			const list = byFile.get(pair.filePath);
@@ -6530,10 +6564,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			for (const [lateAuxPath, pairs] of byFile) {
 				let cached: Map<string, LateAnswerEntry>;
 				try {
-					cached = await service.readCachedDiagnosticsForServers(
-						lateAuxPath,
-						new Set(pairs.map((p) => p.serverId)),
-					);
+					cached = await readLateAnswers({
+						service,
+						runtime,
+						filePath: lateAuxPath,
+						pairs,
+						sessionId: drainSessionId,
+						confirmBy: lateConfirmBy,
+						signal: deps.signal,
+					});
 				} catch {
 					// #2027 round-1 P3-2 / #2167 R2-2: a transient probe rejection
 					// tells us nothing about the pair's content, so treat it like the
@@ -6601,6 +6640,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						readContent: readLateAuxContent,
 						// #6471: past its re-arm bound the pair leaves with this read.
 						final: !canRearmPendingAuxiliary(pair),
+						recordedBlockers: () =>
+							runtime.blockers.getInlineBlockerDiagnostics(pair.filePath),
 					});
 					if (cachedEntry === undefined || lateVerdict.kind === "gone") {
 						// No live client for this server any more, or none that this
@@ -6711,30 +6752,32 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					}
 
 					if (lateVerdict.kind === "clean") {
-						if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
+						// #6417: an auxiliary's clean answer retires its rows too; the
+						// file is read only when it has some.
+						if (
+							runtime.isCurrentSession(holdScope.scopeId) &&
+							(isPrimaryPair || holdsRecordedRow(runtime, pair, drainSessionId))
+						) {
 							// CR R7-T3: the absorb ran before the drain, so a clean settle
 							// that landed in between retires the recorded rows through the
 							// one reconcile the absorb calls, before the pair is consumed.
-							const lateAuxContent = readLateAuxContent();
-							const outcome = reconcileLatePrimaryAnswer(
+							const outcome = reconcileLateAnswer(
 								runtime,
-								lateAuxPath,
-								pair.serverId,
-								{ kept: [], partial: false },
-								pair.markedAtMs,
-								lateAuxContent !== undefined
-									? Buffer.from(lateAuxContent)
-									: undefined,
-								pair.sessionId ?? drainSessionId,
+								pair,
+								{ kept: [], partial: false, aboutHash: lateVerdict.aboutHash },
+								drainSessionId,
 							);
 							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
 						}
 						lateAuxCleanConfirmed += 1;
-						// #6094: an answer to a later send may still come. The file
-						// reads clean until then, so its absence is no gap.
-						if (isPrimaryPair && !lateVerdict.settled)
+						// #6094: the server may still replace an empty answer, so the
+						// pair stays for the finding, watermarked with this one.
+						if (isPrimaryPair)
 							countLateAuxSettlement(
-								settleLateAux({ ...pair, silentClean: true }),
+								settleLateAux(pair, {
+									publishedAtMs: cachedEntry.publishedAt,
+									keys: [],
+								}),
 							);
 						continue;
 					}
@@ -6747,13 +6790,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					}
 					if (lateVerdict.live === 0) {
 						// #6471: a partial answer concludes nothing, a held pair stays.
-						if (lateVerdict.partial && settleLateAux(pair) === "kept")
+						// #6094: a finished one of a primary may still be replaced.
+						const read =
+							isPrimaryPair && !lateVerdict.partial
+								? deliveredLateAnswer(cachedEntry.publishedAt, lateVerdict)
+								: undefined;
+						if (
+							(lateVerdict.partial || read) &&
+							settleLateAux(pair, read) === "kept"
+						)
 							lateAuxPairsKept += 1;
 						else lateAuxAnswered += 1;
 						continue;
 					}
 					const lateAnswer = lateVerdict;
-					const lateAuxContent = lateAnswer.content;
 					const lateAuxKept = lateAnswer.kept;
 					const lateAuxSuppressedHere = lateAnswer.suppressed;
 					lateAuxDispositionSuppressed += lateAuxSuppressedHere;
@@ -6765,23 +6815,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					const delivered = isPrimaryPair
 						? deliveredLateAnswer(cachedEntry.publishedAt, lateAnswer)
 						: undefined;
-					if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
+					if (runtime.isCurrentSession(holdScope.scopeId)) {
 						// #6094 r13 (Ez, E8): the same reconcile the commit gate's
 						// absorb calls — record the blocking survivors and retire the
 						// rows this server no longer reports (a warning-only or fully
 						// suppressed answer retires the error) — then re-render this
 						// file's replay part, which was rendered before this probe, so
 						// this turn's message carries what the gate now holds.
-						const outcome = reconcileLatePrimaryAnswer(
+						const outcome = reconcileLateAnswer(
 							runtime,
-							lateAuxPath,
-							pair.serverId,
+							pair,
 							lateAnswer,
-							pair.markedAtMs,
-							lateAuxContent !== undefined
-								? Buffer.from(lateAuxContent)
-								: undefined,
-							pair.sessionId ?? drainSessionId,
+							drainSessionId,
 						);
 						if (outcome.recorded > 0 || outcome.retired > 0)
 							refreshLatePrimaryReplay(lateAuxPath);
@@ -6813,6 +6858,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						displayPath: displayLateAuxPath,
 						findings: advisoryKept,
 						suppressed: lateAuxSuppressedHere,
+						carried: lateAnswer.carried,
 					});
 					if (isPrimaryPair) {
 						// @delivery-surface: runtime-turn:late-primary-findings
@@ -7049,6 +7095,26 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			resolvedParts[0],
 			resolvedBlockerFileList.map((entry) => entry.filePath),
 		);
+
+	// #6094: the replay parts leave out what this message's cascade section
+	// shows too, in full (its line is `displayedMessage`'s cut); the records
+	// keep it. Not when the cap cuts the resolved lines or the blockers: the
+	// cut row could be the only one left.
+	const carried = [...resolvedParts, ...blockerParts].join("\n\n");
+	if (capTurnEndMessage(carried) === carried) {
+		for (const { filePath } of Array.from(replayedBlockers.values())) {
+			const cascade = lastObserver.get(normalizeMapKey(filePath))?.run.result;
+			if (!cascade?.formatted) continue;
+			const shown = new Set(
+				cascade.neighbors
+					.filter((n) => pathsEqual(n.filePath, filePath))
+					.flatMap((n) => n.diagnostics)
+					.filter((d) => displayedMessage(d.message) === d.message)
+					.map(lateFindingKey),
+			);
+			refreshLatePrimaryReplay(filePath, shown);
+		}
+	}
 
 	const asIs = (raw: string): ComposedPart => ({ raw, text: raw });
 	// Stale-secret parts sit between the two tiers and are NOT relabelled — they

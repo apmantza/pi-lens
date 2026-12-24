@@ -72,6 +72,7 @@ import {
 	assertInstallAllowed,
 	getProjectTrustGeneration,
 	getProjectTrustState,
+	PROJECT_CODE_REFUSED,
 } from "./project-trust.js";
 import { getToolPath } from "./installer/index.js";
 import { getIsolatedNpxSpawnOptions } from "./tool-probe.js";
@@ -124,6 +125,8 @@ export const SKIP_FORMATTING = "skip-formatting" as const;
 export const FORMATTER_UNAVAILABLE = "formatter-unavailable" as const;
 export const FORMATTER_AGREEMENT_UNAVAILABLE =
 	"formatter-agreement-unavailable" as const;
+/** Only an `npx` download could have run it, and the project is untrusted. */
+const FORMATTER_REFUSED = "formatter-refused" as const;
 /**
  * A tool the ladder found but could not run: it failed its version check and
  * no later rung replaced it (#5492 r2). Distinct from `FORMATTER_UNAVAILABLE`
@@ -185,6 +188,8 @@ export interface FormatterInfo {
 		filePath: string,
 		cwd: string,
 	): Promise<ResolvedFormatterCommand>;
+	/** Environment variables the command reads its inputs from. */
+	spawnEnv?(filePath: string, cwd: string): NodeJS.ProcessEnv;
 	/**
 	 * Opt OUT of exit-code strictness, with the justification as the value.
 	 *
@@ -1738,46 +1743,44 @@ export const cueFormatter: FormatterInfo = {
  * An empty/whitespace-only file exits 0 without touching anything, so "nothing
  * to format" stays a clean no-op rather than a reported failure.
  *
- * `settingsPath`, when the project has one (#1572 review F2), is passed
- * straight to `Invoke-Formatter -Settings`. Gating selection on the file's
- * presence without ever reading its rules would run the project through the
- * stock `CodeFormatting` ruleset regardless of what it declared — the same
+ * The program is one constant: the target and settings paths reach it as
+ * environment variables ({@link psScriptAnalyzerEnv}), never as program text.
+ *
+ * The settings file, when the project has one (#1572 review F2), is passed to
+ * `Invoke-Formatter -Settings`. Gating selection on the file's presence without
+ * ever reading its rules would run the project through the stock
+ * `CodeFormatting` ruleset regardless of what it declared — the same
  * stock-style imposition #1144 banned for the other config-first formatters.
  */
-function psScriptAnalyzerCommand(
-	filePath: string,
-	settingsPath?: string,
-): string {
-	// PowerShell single-quoted strings escape an apostrophe by doubling it.
-	const quoted = filePath.replace(/'/g, "''");
-	const settingsArg = settingsPath
-		? ` -Settings '${settingsPath.replace(/'/g, "''")}'`
-		: "";
-	return [
-		"$ErrorActionPreference = 'Stop'",
-		`$p = '${quoted}'`,
-		"$content = Get-Content -Raw -LiteralPath $p",
-		"if ([string]::IsNullOrWhiteSpace($content)) { exit 0 }",
-		`$formatted = Invoke-Formatter -ScriptDefinition $content${settingsArg}`,
-		"if ($null -eq $formatted) { throw 'Invoke-Formatter returned no output' }",
-		"Set-Content -LiteralPath $p -Value $formatted",
-	].join("; ");
+const PS_FORMAT_PROGRAM = [
+	"$ErrorActionPreference = 'Stop'",
+	"$p = $env:PI_LENS_FORMAT_PATH",
+	"$content = Get-Content -Raw -LiteralPath $p",
+	"if ([string]::IsNullOrWhiteSpace($content)) { exit 0 }",
+	"$options = @{ ScriptDefinition = $content }",
+	"if ($env:PI_LENS_FORMAT_SETTINGS) { $options.Settings = $env:PI_LENS_FORMAT_SETTINGS }",
+	"$formatted = Invoke-Formatter @options",
+	"if ($null -eq $formatted) { throw 'Invoke-Formatter returned no output' }",
+	"Set-Content -LiteralPath $p -Value $formatted",
+].join("; ");
+
+/** Both variables are always set, so an ambient value never reaches the run. */
+function psScriptAnalyzerEnv(filePath: string, cwd: string): NodeJS.ProcessEnv {
+	return {
+		PI_LENS_FORMAT_PATH: filePath,
+		PI_LENS_FORMAT_SETTINGS:
+			findToolConfig("psscriptanalyzer", cwd)?.file ?? "",
+	};
 }
 
 export const psscriptanalyzerFormatFormatter: FormatterInfo = {
 	name: "psscriptanalyzer-format",
-	command: ["pwsh", "-NoProfile", "-Command", psScriptAnalyzerCommand("$FILE")],
+	command: ["pwsh", "-NoProfile", "-Command", PS_FORMAT_PROGRAM],
 	extensions: [".ps1", ".psm1", ".psd1"],
-	async resolveCommand(filePath, cwd) {
+	spawnEnv: psScriptAnalyzerEnv,
+	async resolveCommand() {
 		const pwsh = (await which("pwsh")) ?? (await which("powershell"));
-		if (!pwsh) return null;
-		const settingsPath = findToolConfig("psscriptanalyzer", cwd)?.file;
-		return [
-			pwsh,
-			"-NoProfile",
-			"-Command",
-			psScriptAnalyzerCommand(filePath, settingsPath),
-		];
+		return pwsh ? [pwsh, "-NoProfile", "-Command", PS_FORMAT_PROGRAM] : null;
 	},
 	async detect(_cwd: string) {
 		const pwsh = (await which("pwsh")) ?? (await which("powershell"));
@@ -2508,6 +2511,7 @@ async function resolveFormatterCommand(
 	| typeof SKIP_FORMATTING
 	| typeof FORMATTER_UNAVAILABLE
 	| typeof FORMATTER_AGREEMENT_UNAVAILABLE
+	| typeof FORMATTER_REFUSED
 	| FormatterRejected
 > {
 	const agreement = establishToolAgreement(formatter.name, cwd, {
@@ -2542,7 +2546,7 @@ async function resolveFormatterCommand(
 			// No second ledger entry here (#1366 review): assertInstallAllowed just
 			// recorded the trust-refusal with this formatter's context — recording
 			// formatter-skip too would count one user-visible degradation twice.
-			return SKIP_FORMATTING;
+			return FORMATTER_REFUSED;
 		}
 		// Install/resolve from the pi-lens-owned env, then run the resolved
 		// binary with the project cwd so `.prettierignore`/`biome.json` still win
@@ -2550,6 +2554,19 @@ async function resolveFormatterCommand(
 		return resolveNpxFallback(formatter.name, fallback);
 	}
 	return fallback;
+}
+
+/**
+ * A formatter that did not start because pi has not trusted the project: no
+ * failure and nothing to retry, and never "already formatted".
+ */
+function refusedFormatter(): FormatterResult {
+	return {
+		success: true,
+		changed: false,
+		outcome: "unavailable",
+		error: PROJECT_CODE_REFUSED,
+	};
 }
 
 export async function formatFile(
@@ -2594,6 +2611,7 @@ export async function formatFile(
 				error: `${formatter.name}: formatter executable not found`,
 			};
 		}
+		if (cmd === FORMATTER_REFUSED) return refusedFormatter();
 		if (isFormatterRejected(cmd)) {
 			// A tool that is present and failed its version check is an errored
 			// run, not an absent one (#5492 r2 F2): the stderr tail rides along
@@ -2646,6 +2664,9 @@ export async function formatFile(
 				...(cmd[0] === "npx" || cmd[0] === "bunx"
 					? getIsolatedNpxSpawnOptions()
 					: {}),
+				...(formatter.spawnEnv
+					? { env: formatter.spawnEnv(absolutePath, cwd) }
+					: {}),
 			});
 			return { before, spawned };
 		})();
@@ -2665,6 +2686,9 @@ export async function formatFile(
 			};
 		}
 		const { before: contentBefore, spawned: result } = ran;
+
+		if (result.spawnFailure?.kind === "trust-refused")
+			return refusedFormatter();
 
 		// A resolver that could NOT prove absence (it never probed PATH — e.g.
 		// black/sqlfluff, which only look in a venv) legitimately falls back to the

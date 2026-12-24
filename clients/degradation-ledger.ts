@@ -690,6 +690,13 @@ export type DegradationKind =
 	 */
 	| "generation-lock-legacy-held"
 	/**
+	 * `generation-lock-release-unmarked`: a generation-lock holder could not create its release marker:
+	 * the directory refused the create (the generation stays held until its
+	 * owner exits or the lease runs out), or an entry that is not a plain file
+	 * is at the marker's name. Subject is the generation directory.
+	 */
+	| "generation-lock-release-unmarked"
+	/**
 	 * `generation-lock-stale-takeover`: #3476: a generation-lock acquisition (the bounded, quarantine or
 	 * installer lock) took over a generation whose holder was dead or past the
 	 * lock's lease. Subject is the generation directory.
@@ -1053,6 +1060,12 @@ export type DegradationKind =
 	 */
 	| "kill-ownership-unverifiable"
 	/**
+	 * `late-answer-unconfirmed`: #6417: tsserver did not confirm a late answer
+	 * (timeout, refusal, or a newer send), so a recorded error stays. Once per
+	 * file per session; subject is `<serverId>:<normalized path>`.
+	 */
+	| "late-answer-unconfirmed"
+	/**
 	 * `late-auxiliary-held-dropped`: #3813: a late auxiliary pair whose findings the turn-end cap cut was past
 	 * its re-arm TTL or ceiling, so it was NOT put back for the next turn (a pair
 	 * within its bound is re-armed and counted under `turn-end-sections-held`).
@@ -1068,7 +1081,7 @@ export type DegradationKind =
 	| "late-auxiliary-recovery-failed"
 	/**
 	 * `late-primary-pair-evicted`: #6094: the late-answer pair cap evicted a
-	 * primary that still owed an answer, so its late findings are not collected.
+	 * primary that still owed an answer, or held an untold finding, so it is not collected.
 	 * Counted; subject is `late-primary:<serverId>`.
 	 */
 	| "late-primary-pair-evicted"
@@ -1220,6 +1233,8 @@ export type DegradationKind =
 	 * fingerprints were kept so no consumer is told the file went away.
 	 */
 	| "lsp-declaration-walk-unreadable"
+	/** `lsp-deleted-document-close-failed`: #6538: the `didClose` of a deleted file failed, so the server may keep its old text. */
+	| "lsp-deleted-document-close-failed"
 	/** `lsp-diagnostics-compatibility`: A retired LSP diagnostics call was redirected to lens_diagnostics. */
 	| "lsp-diagnostics-compatibility"
 	| "lsp-diagnostics-file-too-large"
@@ -1634,6 +1649,14 @@ export type DegradationKind =
 	 */
 	| "lsp-silence-refused"
 	/**
+	 * `lsp-source-look-capped`: #4535: the look for source files another
+	 * program changed passed its directory or file cap under a root whose server
+	 * watches them, or one diagnostics call covered more live server roots than
+	 * it looks at (subject `roots`). A change there may reach no server, so the
+	 * files read unconfirmed. Once per root.
+	 */
+	| "lsp-source-look-capped"
+	/**
 	 * `lsp-stale-launch-kill-failed`: #5985 F4: a launch the service retired
 	 * mid-spawn could not load its shutdown ladder (`staleLaunch` in
 	 * clients/lsp/server-launch.ts). Its leader is SIGKILLed through its own
@@ -1648,6 +1671,13 @@ export type DegradationKind =
 	 * Once per path per session.
 	 */
 	| "lsp-unheld-dependency-unreadable"
+	/**
+	 * `lsp-unsent-clear-held`: #6524: a server that clears files nobody sent
+	 * (a declared deviation, groovy) published an empty version-less set no send
+	 * of the file explains. It was not taken as clean; the file's next check
+	 * sends it again. Subject is the server id; counted per publish.
+	 */
+	| "lsp-unsent-clear-held"
 	/**
 	 * `lsp-warm-client-missing`: A warm-only client lookup (`getWarmClientForFile`) found no live client
 	 * for a file that HAS a language server with a resolvable root (#1934).

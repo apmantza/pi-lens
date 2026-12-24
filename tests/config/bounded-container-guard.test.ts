@@ -43,6 +43,8 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// primary a delivered line named, and cleared at session_start.
 	"clients/cascade-format.ts#cascadeCarrySuffix:369e7dcc":
 		"keys are LSP server ids from the server catalog (finite, ~60), one per primary whose line was delivered this session; cleared by resetDispatchBaselines",
+	"clients/gzip-stage-write.ts#GATE_WAIT_MS:e4ae7214":
+		"#6448: WeakMap keyed by live Worker objects, at most one per cache kind at a time; an entry is reclaimed with its worker",
 	// #2372: one adapter per live LSPService identity; WeakMap keys are the
 	// bounded process-local service population and entries die with the service.
 	// #6506: one entry per private-copy folder on disk, dropped when the folder
@@ -543,6 +545,8 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/installer/index.ts#_peekEnsureInFlightForTesting:79f5f4d2",
 		"clients/latency-logger.ts#_setRecentPhasesForTest:b45c37e8",
 		"clients/latency-logger.ts#resetCurrentPhaseForSession:9d04beac",
+		// #6508: WeakMap keyed by the live connection, one number each.
+		"clients/lsp/client.ts#noteReadinessGate:d6cc54b7",
 		"clients/lsp/client.ts#safeSendNotification:63295a96",
 		"clients/lsp/server-roots.ts#LANGUAGE_BOUNDARY_MARKERS:cc0fbaf1",
 		"clients/lsp/server-roots.ts#loggedRootCeilingClamps:3e9d9204",

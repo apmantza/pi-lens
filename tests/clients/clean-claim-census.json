@@ -131,7 +131,8 @@
    "`\\n ${display}: ${note}`",
    "`⚠ ${unchecked.length} file${unchecked.length === 1 ? \"\" : \"s\"} not checked, so no findings is not a clean result: ${named.join(\"; \")}${more > 0 ? `; +${more} more` : \"\"}.${notes.join(\"\")}`",
    "`${recordsHeld.line}\\n`",
-   "`\\n${recordsHeld.line}`"
+   "`\\n${recordsHeld.line}`",
+   "`\\n\\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(\", \")}, shown from an earlier check.`"
   ],
   "neutral": [
    "\"refreshRunners not requested this call (quick mode) — pass \"",
@@ -262,7 +263,8 @@
    "`L${d.line ?? \"?\"}`",
    "` … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`",
    "`\\nSummary (${visibleSummaries.length} files diagnosed this session):`",
-   "\"its latest write\""
+   "\"its latest write\"",
+   "\"scan-truncated\""
   ]
  },
  "tools/lsp-diagnostics.ts": {
@@ -315,6 +317,7 @@
    }
   },
   "finding": [
+    "`${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}, `",
    "\"error\"",
    "\"warning\"",
    "`${withheld.count} python-jedi compile finding${withheld.count === 1 ? \"\" : \"s\"} withheld across ${groups.length} declarations: ${groups.join(\"; \")}`",
@@ -394,8 +397,6 @@
    "`Unknown severity \"${severity}\". Accepted tiers: ${LSP_SEVERITY_FILTERS.join(\", \")}.`",
    "\"primary\"",
    "\"LSP service not available.\"",
-   "\"tool_call\"",
-   "\"always\"",
    "`paths accepts at most ${MAX_BATCH_FILES} files; received ${typedParams.paths.length}.`",
    "\"batch\"",
    "\"paths must contain non-empty file paths.\"",
@@ -471,7 +472,9 @@
    "\"aggregate\"",
    "\"the next edit.\"",
    "\"PI_LENS_LSP_BATCH_FILE_MS\"",
-   "\"max\""
+   "\"max\"",
+   "\"a file it reads may have been changed by another program, and the project is too large to check for that (or the check failed)\"",
+   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`"
   ]
  },
  "index.ts": {
@@ -910,7 +913,8 @@
    "\"(diagnostics are incomplete)\"",
    "\"deferred-servers\"",
    "`${foldedFindingIdentity({ ...d, message: d.message ?? \"\" })}@${d.line ?? \"?\"}`",
-   "`${foldedFindingIdentity(d)}@${d.line ?? \"?\"}`"
+   "`${foldedFindingIdentity(d)}@${d.line ?? \"?\"}`",
+   "\"changed\""
   ]
  },
  "mcp/analyze-cli.ts": {
@@ -1024,6 +1028,7 @@
    "`${output}\\n\\n${withheldBlockerLine}`",
    "`; ... and ${formatFailures.length - 3} more`",
    "`\\n\\n⚠️ Auto-format failed: ${details}${suffix}`",
+   "`\\n\\n⚠️ Auto-format not run: ${formattersRefused.join(\", \")} (${PROJECT_CODE_REFUSED})`",
    "`cascade compute failed for ${filePath}: ${err}`",
    "\"error\"",
    "\"review graph degraded — tree-sitter wasm runtime failure\"",
@@ -1511,6 +1516,8 @@
    "\"dead-code\"",
    "\"turn_end: skipping dead-code (startup scan still in flight)\"",
    "\"startup_scan_in_flight\"",
+   "\"project_not_trusted\"",
+   "\"tests\"",
    "\"no_clients\"",
    "`${client.id}:no_previous_scan`",
    "`${client.id}:all_disposed`",
@@ -1708,7 +1715,7 @@
    "`turn state tracking error stack: ${(err as Error).stack}`",
    "`\\n\\n${formatBehaviorWarnings(behaviorWarnings)}`",
    "\"complexity-delta-failed\"",
-   "`the complexity delta threw ${err instanceof Error ? err.name : typeof err}`"
+   "`the complexity delta threw ${errorClassName(err)}`"
   ],
   "neutral": [
    "\"merge\"",

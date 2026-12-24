@@ -17,6 +17,7 @@ import {
 	primaryFromRows,
 	readinessFromRows,
 } from "../../scripts/lib/drive-edit.mjs";
+import { isOptInAuxiliaryServerId } from "../../clients/dispatch/auxiliary-lsp.js";
 import yaml from "../../clients/deps/js-yaml.js";
 import { createNdjsonLogger } from "../../clients/ndjson-logger.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
@@ -325,15 +326,14 @@ describe("runLspBudgets with stubbed touches", () => {
 		const text = logs.join("\n");
 		// (a) marksman burn had a known-red row (#6161) until #6169 fixed its
 		// warm-clean path and run 49611490718 passed it. With no row left, the
-		// burn is a new red and fails the gate. (b) marksman sweep lost-path
-		// keeps its #6162 row as intermittent (red in four runs, one pass), so
-		// it reads as known.
+		// burn is a new red and fails the gate. (b) #6178 fixed the sweep half
+		// of #6162, so a marksman sweep that loses the finding is a new red.
 		expect(teardown).toEqual(["shutdown", "remove"]);
-		expect(failures).toBe(1);
+		expect(failures).toBe(2);
 		expect(text).toContain("budget-burn");
 		expect(text).toMatch(/sweep/);
 		expect(text).toContain("lost-path");
-		expect(text).toContain("(known: #6162");
+		expect(text).not.toContain("(known: #6162");
 		expect(text).not.toContain("(known: #6161");
 	});
 });
@@ -403,19 +403,12 @@ describe("seededDiagnosticFound", () => {
 });
 
 describe("applyBudgetBaseline", () => {
-	it("admits the sweep-loss row for every server in the #6162 widened population", () => {
-		for (const hint of [
-			"marksman",
-			"clangd",
-			"docker-langserver",
-			"fallow-lsp (auxiliary)",
-			"lua-language-server",
-			"tinymist",
-		]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|sweep`];
-			expect(entry?.verdict, hint).toBe("lost-path");
-			expect(entry?.issue, hint).toContain("#6162");
-		}
+	// Recurrence: #6475, an excuse that outlives its cause hides a new loss
+	// (#6178 fixed the sweep half of #6162; the fallow cell is exempt as opt-in).
+	it("admits no sweep row", () => {
+		expect(
+			Object.keys(LSP_BUDGET_KNOWN_RED).filter((k) => k.endsWith("|sweep")),
+		).toEqual([]);
 	});
 
 	// #6173: the fallow auxiliary cell passed in runs 50289658415 and
@@ -458,7 +451,7 @@ describe("applyBudgetBaseline", () => {
 	// each entry must red once the server answers or the product claims clean.
 	it("declares the groovy and haskell warm rows strict, so an answer reds them", () => {
 		for (const [hint, verdict] of [
-			["groovy-language-server", "landing-unconfirmed"],
+			["groovy-language-server", "unconfirmed"],
 			["haskell-language-server", "unconfirmed"],
 		]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
@@ -521,20 +514,12 @@ describe("applyBudgetBaseline", () => {
 				hint,
 			).toBe(true);
 		}
-		// Review r1 F1: these six rows were red in every completed run but one,
-		// and run 49611490718 passed each once. No merged fix explains the pass
-		// (#6169 covers only marksman warm-clean), so the standing rule keeps
-		// them intermittent instead of stale.
-		for (const key of [
-			"marksman|sweep",
-			"clangd|sweep",
-			"docker-langserver|sweep",
-			"lua-language-server|sweep",
-			"tinymist|sweep",
-			"CUE Language Server (cue lsp serve)|warm-clean",
-		]) {
-			expect(LSP_BUDGET_KNOWN_RED[key]?.intermittent, key).toBe(true);
-		}
+		// Review r1 F1: cue was red in every completed run but one, and run
+		// 49611490718 passed it once with no merged fix: intermittent.
+		expect(
+			LSP_BUDGET_KNOWN_RED["CUE Language Server (cue lsp serve)|warm-clean"]
+				?.intermittent,
+		).toBe(true);
 		// #6136: gleam warm-clean burned at 1560, 1628 and 1614 ms in runs
 		// 49696084753, 49848293687 and 49975201469 and passed once, at 1024 ms,
 		// in 49991417219. The brief read that one pass as stale; the standing
@@ -653,18 +638,13 @@ describe("applyBudgetBaseline", () => {
 			"Expert (alternate of ElixirLS)|edit",
 			"Expert (alternate of ElixirLS)|turn-end",
 			"Expert (alternate of ElixirLS)|warm-clean",
-			"clangd|sweep",
 			"csharp-ls|warm-clean",
 			"dart language-server|warm-clean",
 			"deno (alternate of typescript)|warm-clean",
-			"docker-langserver|sweep",
 			"gleam lsp|warm-clean",
 			"intelephense|warm-clean",
-			"lua-language-server|sweep",
 			"lua-language-server|warm-clean",
-			"marksman|sweep",
 			"terraform-ls|warm-clean",
-			"tinymist|sweep",
 			"tinymist|warm-clean",
 			"typos (auxiliary)|auxiliary:typos",
 			"vscode-css-language-server|warm-clean",
@@ -896,6 +876,8 @@ interface StubOpts {
 		file: string,
 	) => void;
 	clock?: { now: number; flushMs: number; touchMs: number };
+	sleep?: () => Promise<void>;
+	isOptInAuxiliaryServerId?: (serverId: string) => boolean;
 	logReadFails?: boolean;
 	flushFails?: boolean;
 	symlinkDocument?: boolean;
@@ -1146,7 +1128,8 @@ async function runStubbedBudgets(opts: StubOpts) {
 						...e,
 						filePath: capturedAbsFile,
 					})),
-				sleep: vi.fn(async () => undefined),
+				sleep: vi.fn(opts.sleep ?? (async () => undefined)),
+				isOptInAuxiliaryServerId: opts.isOptInAuxiliaryServerId,
 			}),
 		});
 	} finally {
@@ -1171,6 +1154,117 @@ const DIRTY = [
 	{ message: "x", serverId: "marksman", range: { start: { line: 0 } } },
 ];
 const confirmed = (diags: unknown[]) => ({ diags, confirmation: "confirmed" });
+
+// #6475 slice 5b: go's sweep found its finding after 13649 ms of a 1500 ms
+// budget (run 51444950914) and the row passed.
+describe("a late seeded finding is never a plain pass (#6475)", () => {
+	const run = (elapsedMs: number, over: Partial<StubOpts> = {}) =>
+		runStubbedBudgets({
+			fx: { ...MARKS_FX, kit: undefined },
+			touches: Array.from({ length: 6 }, () => confirmed(DIRTY)),
+			editTiming: { primaryMs: 10, wholeMs: 10 },
+			elapsed: [elapsedMs, elapsedMs, elapsedMs, elapsedMs],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+			budgetKnownRed: {},
+			landingCeilingMs: 1,
+			...over,
+		});
+	const row = (text: string, cell: string) =>
+		text.split("\n").find((l) => l.includes("marksman [" + cell + "]")) ?? "";
+
+	it("prints a slow sweep as late and does not fail the run", async () => {
+		const { text, failures } = await run(3000);
+		expect(row(text, "sweep")).toMatch(
+			/^◷ .*late: took \d+ms, over the 1500ms budget/,
+		);
+		expect(failures).toBe(0);
+		expect(text).toMatch(/· 2 late \(over budget, not a pass\)/);
+	});
+
+	it("passes a right answer inside the budget", async () => {
+		const { text } = await run(100);
+		expect(row(text, "sweep")).toMatch(/^✓ /);
+		expect(row(text, "edit")).toMatch(/^✓ /);
+		expect(text).not.toMatch(/late \(over budget/);
+	});
+
+	// Round 1 judged the edit on the primary's own time: the settles the cell
+	// sleeps before its right answer were left out (CodeRabbit on #6532).
+	it("counts the retry settles in the edit's time", async () => {
+		const { text } = await run(100, {
+			touches: [
+				confirmed(DIRTY),
+				{ diags: [], confirmation: "unconfirmed" },
+				...Array.from({ length: 4 }, () => confirmed(DIRTY)),
+			],
+		});
+		expect(row(text, "edit")).toMatch(/^◷ .*late: took \d{4}ms/);
+	});
+
+	// Recurrence: #6475, the cell added the requested settle, so a settle that
+	// took longer on a loaded runner never showed in the edit's time.
+	it("counts the settle as long as it took", async () => {
+		const clock = { now: 0, flushMs: 0, touchMs: 0 };
+		const spy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+		try {
+			const { text } = await run(100, {
+				clock,
+				sleep: async () => {
+					clock.now += 2000;
+				},
+				touches: [
+					confirmed(DIRTY),
+					{ diags: [], confirmation: "unconfirmed" },
+					...Array.from({ length: 4 }, () => confirmed(DIRTY)),
+				],
+			});
+			expect(row(text, "edit")).toMatch(/^◷ .*late: took 2200ms/);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	// Recurrence: #6475, mode=full never asks opt-in fallow, so its cell stayed
+	// red behind a known-red entry.
+	it("exempts the sweep cell of an opt-in server, and says why", async () => {
+		const { text, failures } = await run(100, {
+			fx: {
+				...MARKS_FX,
+				kit: undefined,
+				finding: { server: "fallow", line: 1, message: "x" },
+			},
+			touches: Array.from({ length: 6 }, () =>
+				confirmed([{ ...DIRTY[0], serverId: "fallow" }]),
+			),
+			sweepDetails: undefined,
+			isOptInAuxiliaryServerId,
+		});
+		expect(row(text, "sweep")).toMatch(
+			/^∅ .*sweep: exempt — fallow is opt-in and mode=full does not ask it/,
+		);
+		expect(failures).toBe(0);
+	});
+
+	it("still fails a silent sweep for a server it does ask", async () => {
+		const { text, failures } = await run(100, {
+			sweepDetails: undefined,
+			isOptInAuxiliaryServerId,
+		});
+		expect(row(text, "sweep")).toMatch(/^✗ .*lost-path/);
+		expect(failures).toBe(1);
+	});
+
+	it("fails a wrong answer as it did, however slow", async () => {
+		const { text, failures } = await run(3000, {
+			touches: [
+				confirmed(DIRTY),
+				...Array.from({ length: 6 }, () => confirmed([])),
+			],
+		});
+		expect(row(text, "edit")).toMatch(/^✗ /);
+		expect(failures).toBeGreaterThan(0);
+	});
+});
 
 describe("touch measurement classifiers and artifact parser (#6175)", () => {
 	const subject = { pid: 1, filePath: "/tmp/f", source: "s1" };
@@ -2331,7 +2425,10 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 		});
 		expect(failures).toBe(0);
 		expect(text).toContain("clean-in-budget");
-		expect(text).toContain("edit: found");
+		// #6475: the cell's settle is part of what it waited, so the right
+		// answer after a re-touch reads late, never failed.
+		expect(text).toContain("edit: late");
+		expect(text).toContain("edit path returned the seeded finding in 180ms");
 	});
 
 	it("does not re-touch a confidently clean edit answer (a real lost-path stays lost)", async () => {
@@ -2764,19 +2861,18 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
 		// #6161 left the set with its marksman warm-clean row (fixed by #6169),
 		// and #6173 left with its stale fallow auxiliary row.
-		expect(cited).toEqual([6094, 6125, 6162, 6175]);
+		expect(cited).toEqual([6094, 6125, 6175]);
 	});
 
 	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(19);
+		expect(Object.keys(intermittentOnly).length).toBe(14);
 
 		// All open -> 0 problems
 		const openStates = new Map([
 			[6125, "OPEN"],
-			[6162, "OPEN"],
 			[6175, "OPEN"],
 		]);
 		expect(budgetBaselineIssueProblems(intermittentOnly, openStates)).toEqual(
@@ -2788,7 +2884,6 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 			intermittentOnly,
 			new Map([
 				[6125, "CLOSED"],
-				[6162, "OPEN"],
 				[6175, "OPEN"],
 			]),
 		);

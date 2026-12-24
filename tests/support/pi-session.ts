@@ -719,6 +719,8 @@ export interface PiSessionOptions {
 	 * second ROOT is refused — see `pinEnv`.
 	 */
 	cwd?: string;
+	/** `false` leaves `cwd` without a `.git`: a subfolder of a larger checkout. */
+	git?: false;
 	/**
 	 * `pi.getFlag` overrides on top of {@link DEFAULT_FLAGS}: a key named here
 	 * wins, and every other default (the analyzers this tier neither observes
@@ -1410,7 +1412,8 @@ export async function startPiSession(
 	const agentDir = path.join(options.root, "agent");
 	const sessionsDir =
 		options.sessionsDir ?? path.join(options.root, "sessions");
-	for (const dir of [cwd, path.join(cwd, ".git"), agentDir, sessionsDir])
+	const git = options.git === false ? [] : [path.join(cwd, ".git")];
+	for (const dir of [cwd, ...git, agentDir, sessionsDir])
 		fs.mkdirSync(dir, { recursive: true });
 	assertOneRoot(options.root);
 	// Save before pinning: the loaded copy reads these at its own load, so the

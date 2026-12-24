@@ -120,9 +120,17 @@ export function parseOptions(argv) {
 export function outcomeOf(row) {
 	if (row.noRow || row.state === "skip" || row.state === "setup-failed")
 		return "not-run";
-	if (["pass", "known-defect", "no-diagnostics"].includes(row.state))
+	if (["pass", "known-defect", "no-diagnostics", "late"].includes(row.state))
 		return row.state;
 	return "fail";
+}
+
+/** The median of `values`; undefined with none. */
+function median(values) {
+	const sorted = [...values].sort((x, y) => x - y);
+	const half = sorted.length >> 1;
+	if (sorted.length % 2) return sorted[half];
+	return sorted.length ? (sorted[half - 1] + sorted[half]) / 2 : undefined;
 }
 
 /**
@@ -136,10 +144,10 @@ export function tally(plan, passes) {
 	const rows = new Map();
 	const problems = [];
 	const total = passes.length;
-	const note = (key, fields, index, outcome, detail) => {
+	const note = (key, fields, index, outcome, detail, tookMs) => {
 		if (!rows.has(key))
 			rows.set(key, { key, ...fields, outcomes: Array(total).fill(null) });
-		rows.get(key).outcomes[index] = { outcome, detail };
+		rows.get(key).outcomes[index] = { outcome, detail, tookMs };
 	};
 	passes.forEach((pass, index) => {
 		for (const [layer, langs] of Object.entries(plan.layers)) {
@@ -161,6 +169,7 @@ export function tally(plan, passes) {
 						index,
 						outcome,
 						row.detail,
+						row.tookMs,
 					);
 				}
 			for (const lang of langs)
@@ -188,6 +197,7 @@ export function tally(plan, passes) {
 		const known = count("known-defect");
 		const failed = count("fail");
 		const none = count("no-diagnostics");
+		const late = count("late");
 		return {
 			...row,
 			total,
@@ -195,10 +205,20 @@ export function tally(plan, passes) {
 			known,
 			failed,
 			none,
-			notRun: total - passed - known - failed - none,
+			late,
+			// Over the passes whose answer was right and timed (#6475).
+			tookMs: median(
+				outcomes.flatMap((o) =>
+					o?.outcome === "pass" || o?.outcome === "late"
+						? (o.tookMs ?? [])
+						: [],
+				),
+			),
+			notRun: total - passed - known - failed - none - late,
 			detail:
 				outcomes.find((o) => o?.outcome === "fail")?.detail ??
 				outcomes.find((o) => o?.outcome === "not-run")?.detail ??
+				outcomes.find((o) => o?.outcome === "late")?.detail ??
 				(outcomes.includes(null) ? "no row in a pass" : outcomes[0]?.detail) ??
 				"",
 		};
@@ -226,20 +246,41 @@ export function rateOf(row) {
 	if (ran > 0) parts.push(`${row.passed}/${ran} passed`);
 	if (row.known > 0) parts.push(`${row.known} known-defect`);
 	if (row.none > 0) parts.push(`${row.none} no-diagnostics`);
+	if (row.late > 0) parts.push(`${row.late} late`);
 	if (row.failed > 0) parts.push(`${row.failed} failed`);
 	if (row.notRun > 0) parts.push(`${row.notRun} not run`);
 	return parts.join(", ");
 }
 
-/** The rows whose counts differ between two sides, by key. */
+/**
+ * A row is slower when its median is over both bounds (#6475). On the recorded
+ * `--repeat=3` and longer branch/master pairs, 0 of 63 timed rows were over
+ * them in either direction.
+ */
+export const SLOWER = { ratio: 1.5, ms: 500 };
+
+/** How side `a` is slower than side `b` on one row, if it is. */
+function speedKind(a, b) {
+	if (!a || !b) return undefined;
+	if (a.late > b.late && b.passed > 0) return "pass-to-late";
+	if (a.tookMs > b.tookMs * SLOWER.ratio && a.tookMs - b.tookMs > SLOWER.ms)
+		return "slower";
+}
+
+/**
+ * The rows that differ between two sides, by key: in their counts, or in how
+ * long side `a` took against side `b` on the same machine.
+ */
 export function compare(a, b) {
 	const left = new Map(a.rows.map((row) => [row.key, row]));
 	const right = new Map(b.rows.map((row) => [row.key, row]));
-	return [...new Set([...left.keys(), ...right.keys()])]
-		.map((key) => ({
-			key,
-			a: rateOf(left.get(key)),
-			b: rateOf(right.get(key)),
-		}))
-		.filter((row) => row.a !== row.b);
+	return [...new Set([...left.keys(), ...right.keys()])].flatMap((key) => {
+		const [x, y] = [left.get(key), right.get(key)];
+		const kind = speedKind(x, y);
+		const [xRate, yRate] = [rateOf(x), rateOf(y)];
+		if (!kind) return xRate === yRate ? [] : [{ key, a: xRate, b: yRate }];
+		const timed = (row, rate) =>
+			row.tookMs === undefined ? rate : `${rate}, median ${row.tookMs}ms`;
+		return [{ key, kind, a: timed(x, xRate), b: timed(y, yRate) }];
+	});
 }

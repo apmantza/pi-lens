@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { withResidentBootstrap } from "../support/bootstrap-access.js";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../support/trusted-project.js";
 import {
 	getGlobalPiLensDir,
 	getProjectDataDir,

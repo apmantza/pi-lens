@@ -148,20 +148,35 @@ export interface DiagnosticStrategy {
 	 *  an unstamped publish releases nothing. Raw numbers:
 	 *  tests/fixtures/lsp-wait-measurements/fsharp-save-order-6218.json. */
 	didSaveOvertakesChange?: boolean;
-	/** #4763: until this server sends `semgrep/rulesRefreshed`, an EMPTY publish
-	 *  is not an answer. Opengrep with `--config auto` loads its rules after
-	 *  `didOpen`; a scan before that logs "Rules not loaded yet, not scanning
-	 *  anything" and publishes `[]` (opengrep@60ed3b3 `Scan_helpers.run_semgrep`
-	 *  `when not session.cached_session.initialized`), then
-	 *  `Scan_helpers.refresh_rules` sends `semgrep/rulesRefreshed` and
-	 *  republishes every open document. Measured 3/3 on 1.30.0 and 2/2 on 1.32.0
+	/** Until this server sends `notice`, an EMPTY answer is not an answer: it
+	 *  is given before the server can see the problem. A finding always stands.
+	 *
+	 *  `semgrep/rulesRefreshed` (#4763): Opengrep with `--config auto` loads its
+	 *  rules after `didOpen`; a scan before that logs "Rules not loaded yet, not
+	 *  scanning anything" and publishes `[]` (opengrep@60ed3b3
+	 *  `Scan_helpers.run_semgrep` `when not session.cached_session.initialized`),
+	 *  then `Scan_helpers.refresh_rules` sends the notification and republishes
+	 *  every open document. Measured 3/3 on 1.30.0 and 2/2 on 1.32.0
 	 *  (docs/lsp-capability-matrix.md, opengrep): `[]` at +10..20 ms, the
 	 *  notification at +0.7..1.0 s, the findings 0.25..0.5 s later. The client
-	 *  holds that `[]` (not cached, no stamp, no emit), so it can neither end the
-	 *  wait nor read as "answered". With a local rule file the notification
-	 *  arrives before the first publish and nothing is held. A non-empty publish
-	 *  is a scan result and is never held. */
-	emptyUntilRulesRefreshed?: boolean;
+	 *  holds that `[]` publish (not cached, no stamp, no emit). With a local
+	 *  rule file the notification arrives first and nothing is held.
+	 *
+	 *  `workspace/diagnostic/refresh` (#6503): sourcekit-lsp (Swift 6.4.4)
+	 *  answers a pull `[]` while it prepares the package, after its start (60 of
+	 *  60 first calls) and after a new Swift file (4 of 10), then sends the
+	 *  refresh (0.85..3.6 s after open). The client reads such a pull as
+	 *  unanswered and asks again after the refresh. */
+	emptyUntilRefreshed?: {
+		notice: "semgrep/rulesRefreshed" | "workspace/diagnostic/refresh";
+		/** Hold only for a server root holding this file. A lone `.swift` file
+		 *  answered its error at once and sent no refresh in 26 s (measured). */
+		rootFile?: string;
+		/** A Created watched file with this suffix is held, that file alone,
+		 *  until the next refresh: a file outside every target gets none. A new
+		 *  README or JSON file drew no refresh (measured). */
+		createdSuffix?: string;
+	};
 	/** #3548: `textDocument/didClose` makes this server publish once more, an
 	 *  empty, version-less set that answers no send (tekumara/typos-lsp
 	 *  `crates/typos-lsp/src/lsp.rs` `did_close`:
@@ -511,10 +526,23 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			aggregateWaitMs: 3000,
 			expectSemanticSecondPush: false,
 		},
+		// #6503: every timing field is DEFAULT_STRATEGY's; only the hold moves.
+		swift: {
+			seedFirstPush: false,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			emptyUntilRefreshed: {
+				notice: "workspace/diagnostic/refresh",
+				rootFile: "Package.swift",
+				createdSuffix: ".swift",
+			},
+		},
 		// Opengrep security scanner (cross-language LSP). It pushes an EMPTY result
 		// during the one-time rule-load window at startup, then the real scan after
 		// `semgrep/rulesRefreshed` — so never seed the first push, and hold that
-		// empty publish (`emptyUntilRulesRefreshed`, #4763): without the hold it
+		// empty publish (`emptyUntilRefreshed`, #4763): without the hold it
 		// ended the touch as "answered" and the findings arrived after the wait.
 		// Push-only (no pull
 		// diagnostics). Warm per-file scan ~1.3s; the first touch in a session may
@@ -534,7 +562,7 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// Opengrep re-scans only on a fresh didOpen — didChange is a no-op for it.
 			reopenOnResync: true,
 			rescansOnSave: true,
-			emptyUntilRulesRefreshed: true,
+			emptyUntilRefreshed: { notice: "semgrep/rulesRefreshed" },
 		},
 		// ast-grep structural linter (sgconfig-gated auxiliary LSP). Push-only,
 		// compiles the project rules on the first scan of a session, and — like
@@ -1057,9 +1085,9 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 		keep: "inherit",
 		why: "Holds a save until the server answered the change it saves (#6218); resetting sends both at once, and a server that handles the save first then holds wrong bytes and reports errors they do not have.",
 	},
-	emptyUntilRulesRefreshed: {
+	emptyUntilRefreshed: {
 		keep: "inherit",
-		why: "Holds the empty publish before the rules load; dropping it reads that empty as clean.",
+		why: "Holds the empty answer given before the rules load or the package is prepared; dropping it reads that empty as clean.",
 	},
 	publishesOnClose: {
 		keep: "inherit",

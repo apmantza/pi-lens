@@ -121,6 +121,7 @@ import {
 	primaryConfirmed,
 	unconfirmedHelpers,
 	classifySeededPath,
+	isValidTiming,
 	classifyServerCeiling,
 	classifyTurnEndCell,
 	classifyWarmClean,
@@ -1712,19 +1713,10 @@ const LSP_FIXTURES = [
 		handshakeJudgesFinding: true,
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				knownRed:
-					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
-			},
-			repeatWriteSilent: {
-				knownRed:
-					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: {
-				knownRed:
-					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
-			},
+			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
@@ -3880,6 +3872,8 @@ const ICON = {
 	fail: "✗",
 	skip: "⚠",
 	"known-defect": "≈",
+	// The answer is right and over its budget (#6475).
+	late: "◷",
 	"setup-failed": "✗",
 	// The server reports no diagnostics, so there is no finding to judge (#6475).
 	"no-diagnostics": "∅",
@@ -3887,7 +3881,7 @@ const ICON = {
 
 const pad = (s, n) => String(s).padEnd(n);
 const formatRow = (r) =>
-	`${ICON[r.state]}  ${pad(r.lang, 12)} ${pad(r.runner, 28)} ${pad(r.diags, 5)} ${r.detail}`;
+	`${ICON[r.state] ?? ICON.fail}  ${pad(r.lang, 12)} ${pad(r.runner, 28)} ${pad(r.diags, 5)} ${r.detail}`;
 
 /**
  * A row list that prints each row as it is pushed (#6475), in the table's own
@@ -3956,6 +3950,7 @@ export function report(
 		`${pad("", 2)} ${pad("LANG", 12)} ${pad("RUNNER/SERVER", 28)} ${pad("DIAG", 5)} DETAIL`,
 	);
 	for (const r of rows) console.log(formatRow(r));
+	lateRows.push(...rows.filter((r) => r.state === "late"));
 	const counts = {
 		pass: 0,
 		fail: 0,
@@ -3963,20 +3958,24 @@ export function report(
 		"known-defect": 0,
 		"setup-failed": 0,
 		"no-diagnostics": 0,
+		late: 0,
 	};
-	for (const r of rows) counts[r.state]++;
+	// A state this summary does not know is a failure (#6475).
+	for (const r of rows)
+		counts[Object.hasOwn(counts, r.state) ? r.state : "fail"]++;
 	// The known-defect clause trails the line `tool-smoke-drift.mjs` parses, and
 	// appears only when a row has that state (#1712).
-	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (the server reports none, not a pass)` : ""}`;
+	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (nothing to judge, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, not a pass)` : ""}`;
 	const skippedOnly =
 		counts.pass === 0 &&
 		counts.fail === 0 &&
 		counts["setup-failed"] === 0 &&
 		counts["known-defect"] === 0 &&
+		counts.late === 0 &&
 		counts.skip > 0;
 	console.log(`\n${skippedOnly ? "SKIPPED: " : ""}${summary}`);
 	console.log(
-		`Legend: ✓ ok  ✗ failure/setup-failed  ⚠ unavailable (not a failure)${counts["known-defect"] ? "  ≈ known defect (declared, not a failure)" : ""}\n`,
+		`Legend: ✓ ok  ✗ failure/setup-failed  ⚠ unavailable (not a failure)${counts["known-defect"] ? "  ≈ known defect (declared, not a failure)" : ""}${counts.late ? "  ◷ late (not a pass, not a failure)" : ""}\n`,
 	);
 	return failOnSkipOnly && skippedOnly
 		? 1
@@ -4571,6 +4570,76 @@ export function evaluateFirstCleanBudget({
 	};
 }
 
+/** The grid cells whose answer is also timed (#6475). */
+const TIMED_GRID_PHASES = new Set([
+	"fixToClean",
+	"repeatWriteSilent",
+	"secondProject",
+]);
+
+/**
+ * The issue a late row of each phase belongs to (#6475); by phase, not by
+ * server. A phase without one prints "no issue".
+ */
+const LATE_ISSUES = {
+	fixToClean: "#6508",
+	repeatWriteSilent: "#6508",
+	secondProject: "#6508",
+	sweep: "#6475",
+};
+
+/**
+ * #6475: a right answer over its production budget is `late`, never a plain
+ * pass and never a failure. A time that cannot be compared fails.
+ */
+export function judgeLatency({ tookMs, budgetMs }) {
+	if (!isValidTiming(tookMs, budgetMs))
+		return {
+			state: "fail",
+			detail: `latency cannot be judged (took=${tookMs}ms, budget=${budgetMs}ms) (invalid-timing)`,
+		};
+	if (tookMs <= budgetMs) return { state: "pass" };
+	return {
+		state: "late",
+		detail: `late: took ${tookMs}ms, over the ${budgetMs}ms budget`,
+	};
+}
+
+/** Every late row `report()` printed in this process. */
+const lateRows = [];
+
+/** The run's last table (#6475): its late rows, on stdout and the job summary. */
+function printLateRows() {
+	if (lateRows.length === 0) return;
+	const head = ["ROW", "TOOK", "BUDGET", "ISSUE"];
+	const table = [
+		head,
+		head.map(() => "---"),
+		...lateRows.map((r) => [
+			`${r.lang} ${r.runner}`,
+			`${r.tookMs}ms`,
+			`${r.budgetMs}ms`,
+			LATE_ISSUES[r.phase] ?? "no issue",
+		]),
+	]
+		.map((cells) => `| ${cells.join(" | ")} |`)
+		.join("\n");
+	// `tool-smoke-drift.mjs` counts from the `late rows:` line.
+	const text = `late rows: ${lateRows.length}\n\n${table}\n`;
+	console.log(text);
+	if (process.env.GITHUB_STEP_SUMMARY)
+		fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
+}
+
+/** The identity of the client that answers `file`, as the wait policy keys it. */
+async function answeringClient(lsp, file) {
+	const warm = await lsp.getWarmClientForFile?.(file);
+	return {
+		id: warm?.info?.id,
+		variant: warm?.client?.getLaunchVariant?.() ?? warm?.info?.launchVariant,
+	};
+}
+
 /**
  * The grid phases after `appears` (#5949), each a real `lsp_diagnostics`
  * answer in the server lifetime the `appears` call started. Each returns
@@ -4592,12 +4661,14 @@ const GRID_PHASE_RUNNERS = {
 					"precondition: the finding left no record, so its retirement proves nothing",
 			};
 		// `ctx.retired` is empty here: this is the row's first grid call.
+		const startedAt = Date.now();
 		await ctx.edit(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
 		const hooked = ctx.retired.has(pathIdentity(ctx.absFile));
 		return {
 			ok: clean.ok && after === 0 && hooked,
+			tookMs: Date.now() - startedAt,
 			detail: `${clean.detail}; record ${before} → ${after} row(s); retire hook ${hooked ? "fired" : "did not fire"}`,
 		};
 	},
@@ -4608,11 +4679,13 @@ const GRID_PHASE_RUNNERS = {
 	// line comes from the post-write pipeline over the session's inline-blocker
 	// record, which this harness does not host (review 5966 B4).
 	async repeatWriteSilent(fx, ctx) {
+		const startedAt = Date.now();
 		await ctx.edit(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
 		return {
 			ok: clean.ok && after === 0,
+			tookMs: Date.now() - startedAt,
 			detail: `after an identical rewrite, ${clean.detail}; record holds ${after} row(s)`,
 		};
 	},
@@ -4650,6 +4723,7 @@ const GRID_PHASE_RUNNERS = {
 		);
 		ctx.initRepo(project);
 		let found;
+		const startedAt = Date.now();
 		const appeared = await pollUntil(async () => {
 			const answer = await ctx.check(file);
 			found = phaseAnswer(answer);
@@ -4678,6 +4752,8 @@ const GRID_PHASE_RUNNERS = {
 		const clean = await ctx.untilClean(file);
 		return {
 			ok: clean.ok,
+			// The first appearance counts too: the agent waits for it.
+			tookMs: Date.now() - startedAt,
 			detail: `finding appeared on call ${appeared.polls} from its own client at ${named(own).join(", ")}; fix: ${clean.detail}`,
 		};
 	},
@@ -4770,14 +4846,22 @@ export async function runGridPhases(
 				result = { ok: false, detail: `${budget.detail}; ${result.detail}` };
 			}
 		}
-		rows.push({
-			lang: fx.lang,
-			runner,
-			...(phase === "confirmedClean" && fx.noCleanAnswer
+		let verdict =
+			phase === "confirmedClean" && fx.noCleanAnswer
 				? await noCleanAnswerVerdict(fx, result, ctx)
-				: cellVerdict(cell, result.ok, result.detail)),
-			diags: 0,
-		});
+				: cellVerdict(cell, result.ok, result.detail);
+		let timing;
+		if (verdict.state === "pass" && TIMED_GRID_PHASES.has(phase)) {
+			const budgetMs = await ctx.budgetMs?.(ctx.absFile);
+			const latency = judgeLatency({ tookMs: result.tookMs, budgetMs });
+			timing = { phase, tookMs: result.tookMs, budgetMs };
+			if (latency.state !== "pass")
+				verdict = {
+					state: latency.state,
+					detail: `${latency.detail}; ${verdict.detail}`,
+				};
+		}
+		rows.push({ lang: fx.lang, runner, ...verdict, ...timing, diags: 0 });
 	}
 	return rows;
 }
@@ -5349,11 +5433,20 @@ async function gridPhaseContext(
 		).getLSPService;
 	const driveEdit =
 		deps?.driveEdit ?? (await loadEditDriver(repoRoot, service()));
+	let budgets;
 	return {
 		workspace,
 		absFile,
 		execute,
 		check,
+		/** The production wait of the client that answers `file` (#6475). */
+		async budgetMs(file) {
+			if (deps) return deps.budgetForFile?.(file);
+			const { id, variant } = await answeringClient(service(), file);
+			if (!id) return undefined;
+			budgets ??= await loadProductionBudgets();
+			return budgets.budgetForIdentity(id, variant);
+		},
 		wait: deps?.sleep ?? sleep,
 		/** A write as the agent's tool makes it (#6475). */
 		edit: (file, content) => driveEdit(file, content, { cwd: workspace }),
@@ -6187,6 +6280,8 @@ export async function runLspBudgets({
 	let ensureTool = deps?.ensureTool;
 	let getInstallAttempt = deps?.getInstallAttempt;
 	let drainPending = deps?.drainPendingAuxiliaryCoverage;
+	// A double that names no opt-in server exempts none.
+	let isOptInServer = deps?.isOptInAuxiliaryServerId ?? (() => false);
 	let backlogPublished = deps?.isAuxBacklogPublished;
 	let classifyDeps = deps?.classifyDeps ?? {
 		toolsById: new Map(),
@@ -6255,6 +6350,11 @@ export async function runLspBudgets({
 					"lsp",
 					"pending-aux-coverage.js",
 				),
+			).href
+		));
+		({ isOptInAuxiliaryServerId: isOptInServer } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "dispatch", "auxiliary-lsp.js"),
 			).href
 		));
 		budgets = await loadProductionBudgets();
@@ -6388,10 +6488,22 @@ export async function runLspBudgets({
 				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, primaryMs, wholeMs, auxMs, unreadable, attempts })}`,
 			);
 		}
-		const applied = applyBudgetBaseline(
+		let applied = applyBudgetBaseline(
 			judged,
 			knownRedBaseline[`${fx.serverHint}|${cell}`],
 		);
+		let timedRow;
+		if (applied.state === "pass" && verdict.tookMs !== undefined) {
+			const { tookMs, budgetMs } = verdict;
+			const latency = judgeLatency({ tookMs, budgetMs });
+			timedRow = { phase: cell, tookMs, budgetMs };
+			if (latency.state !== "pass")
+				applied = {
+					state: latency.state,
+					verdict: latency.state === "late" ? "late" : "late-refused",
+					detail: `${latency.detail}; ${applied.detail}`,
+				};
+		}
 		rows.push({
 			lang: fx.lang,
 			runner: `${fx.serverHint} [${cell}]`,
@@ -6401,6 +6513,7 @@ export async function runLspBudgets({
 					? ` warm-up-readiness=${describeReadiness(warmReadiness)}`
 					: ""
 			}${cell === "edit" ? ` warm-up=${warmUpMs}ms` : ""}${evidence}`,
+			...timedRow,
 			diags,
 		});
 	};
@@ -6939,10 +7052,10 @@ export async function runLspBudgets({
 			// expectLaunchVariant that the answering client violates is a
 			// fail row here too, not only in the clean gate.
 			if (budgetSpec?.budgetForIdentity) {
-				const warm = await lsp.getWarmClientForFile?.(absFile);
-				const liveId = warm?.info?.id;
-				const liveVariant =
-					warm?.client?.getLaunchVariant?.() ?? warm?.info?.launchVariant;
+				const { id: liveId, variant: liveVariant } = await answeringClient(
+					lsp,
+					absFile,
+				);
 				if (liveId) {
 					spec = {
 						...spec,
@@ -7010,10 +7123,13 @@ export async function runLspBudgets({
 					timing.add(judged, lastTiming, wireAttempt(touched));
 					const diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
 					const last = { timing, touched, diags };
-					if (settled(touched, diags) || wallMs >= cellCeilingMs) return last;
+					if (settled(touched, diags) || wallMs >= cellCeilingMs)
+						return { ...last, wallMs };
+					const settleFrom = budgetNow();
 					await countedSleep(AUX_RETRY_SETTLE_MS);
-					wallMs += AUX_RETRY_SETTLE_MS;
-					if (wallMs >= cellCeilingMs) return last;
+					// The elapsed settle; a sleep double returns early.
+					wallMs += Math.max(AUX_RETRY_SETTLE_MS, budgetNow() - settleFrom);
+					if (wallMs >= cellCeilingMs) return { ...last, wallMs };
 				}
 			};
 			// (a) Warm clean edit at production budget. The judged touch is
@@ -7142,7 +7258,7 @@ export async function runLspBudgets({
 				pushCeiling("edit");
 			} else {
 				await countedSleep(AUX_RETRY_SETTLE_MS);
-				const { timing, touched, diags } = await judgedEdit(
+				const { timing, touched, diags, wallMs } = await judgedEdit(
 					dirtyText,
 					(answer, found) =>
 						seededIn(found) || primaryConfirmed(answer, helperIds),
@@ -7160,18 +7276,22 @@ export async function runLspBudgets({
 				pushCell(
 					fx,
 					"edit",
-					classifySeededPath({
-						pathCell: "edit",
-						found: editFound,
-						// Earlier attempts in full, then this one up to the answer.
-						elapsedMs: arrived
-							? ownArrivalMs(timing.sum, arrived)
-							: timing.sum.primaryMs +
-								timing.sum.auxMs -
-								(lastTiming.auxMs ?? 0),
+					{
+						...classifySeededPath({
+							pathCell: "edit",
+							found: editFound,
+							// Earlier attempts in full, then this one up to the answer.
+							elapsedMs: arrived
+								? ownArrivalMs(timing.sum, arrived)
+								: timing.sum.primaryMs +
+									timing.sum.auxMs -
+									(lastTiming.auxMs ?? 0),
+							budgetMs: spec.primaryMs,
+							from: arrived,
+						}),
+						tookMs: wallMs,
 						budgetMs: spec.primaryMs,
-						from: arrived,
-					}),
+					},
 					editDiags?.length ?? 0,
 					timing.sum,
 					helperNote(touched),
@@ -7222,7 +7342,18 @@ export async function runLspBudgets({
 				}
 				if (sweepTimedOut) pushCeiling("sweep", true);
 			}
-			if (!sweepTimedOut) {
+			// #6475: the sweep never asks an opt-in server, so its finding is not
+			// the sweep's to return (#6537 may show one stored by the edit cell).
+			const unasked = fx.finding?.server;
+			if (!sweepTimedOut && unasked && isOptInServer(unasked)) {
+				rows.push({
+					lang: fx.lang,
+					runner: `${fx.serverHint} [sweep]`,
+					state: "no-diagnostics",
+					detail: `sweep: exempt — ${unasked} is opt-in and mode=full does not ask it`,
+					diags: 0,
+				});
+			} else if (!sweepTimedOut) {
 				const sDetails = sweep.value?.details ?? {};
 				const sweepText = String(sweep.value?.content?.[0]?.text ?? "");
 				const sweepFound = sweepTextHasFinding(sweepText, fx, {
@@ -7231,12 +7362,16 @@ export async function runLspBudgets({
 				pushCell(
 					fx,
 					"sweep",
-					classifySeededPath({
-						pathCell: "sweep",
-						found: sweepFound,
-						elapsedMs: sweep.elapsedMs,
+					{
+						...classifySeededPath({
+							pathCell: "sweep",
+							found: sweepFound,
+							elapsedMs: sweep.elapsedMs,
+							budgetMs: spec.primaryMs,
+						}),
+						tookMs: sweep.elapsedMs,
 						budgetMs: spec.primaryMs,
-					}),
+					},
 					Number(sDetails.lspPrimaryDiagnosticsCount ?? 0),
 				);
 			}
@@ -8927,6 +9062,7 @@ if (invokedDirectly) {
 	const startedMs = Date.now();
 	runUntilSettled("smoke-tools", async () => {
 		const code = await main();
+		printLateRows();
 		// Registered after `dist/` loaded, so the latency log's own exit flush
 		// runs before this reads it.
 		process.on("exit", () => printUnexpectedExits(startedMs));

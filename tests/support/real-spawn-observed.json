@@ -145,7 +145,7 @@
     ]
   },
   "clients/dispatch/runners/bound-path-windows-shim.test.ts": {
-    "reason": "the subject is the Windows shell itself: the .cmd shim must bind (probe) and execute (write) the exact same command, and the kernel's cmd.exe shim invocation \u2014 plus the powershell route cmd.exe reaches node through \u2014 is the only evidence of how Windows parses the shim's argument line; a mocked child_process would compare the resolver with itself. Windows-only cells (describe.runIf(win32)); evidence: Windows CI job 145671667671 (run 47519253249), #5891 F11.",
+    "reason": "the subject is the Windows shell itself: the .cmd shim must bind (probe) and execute (write) the exact same command, and the kernel's cmd.exe shim invocation — plus the powershell route cmd.exe reaches node through — is the only evidence of how Windows parses the shim's argument line; a mocked child_process would compare the resolver with itself. Windows-only cells (describe.runIf(win32)); evidence: Windows CI job 145671667671 (run 47519253249), #5891 F11.",
     "routes": [
       "spawn:cmd.exe via async tests/clients/dispatch/runners/bound-path-windows-shim.test.ts:103",
       "spawn:powershell.exe via async tests/clients/dispatch/runners/bound-path-windows-shim.test.ts:103"
@@ -1678,6 +1678,14 @@
       "exec:getconf via tests/support/pi-session.ts:1266"
     ]
   },
+  "index-project-code-admission.test.ts": {
+    "reason": "the claim is that a project's own config never runs in an untrusted project; only a real child that loads the config can leave the marker the test reads, and a mocked spawn would show the argv and not the effect.",
+    "routes": [
+      "spawn:knip via tests/support/pi-session.ts:1296",
+      "spawn:jscpd via tests/support/pi-session.ts:1296",
+      "spawn:npx via tests/support/pi-session.ts:1296"
+    ]
+  },
   "index-vanished-instance-wiring.test.ts": {
     "reason": "starts real `ps` child process(es) (spawn), called from the file itself (tests/index-vanished-instance-wiring.test.ts:121), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -2147,6 +2155,12 @@
       "spawn:madge via tests/tools/lens-diagnostics-abort-5097.test.ts:131"
     ]
   },
+  "tools/lens-diagnostics-unasked-server-rows-6536.test.ts": {
+    "reason": "the truncated-scan cells drive the real project scanner over a small tree, which asks real `git` for ignored paths; a double for the scanner would not prove that its truncation flag reaches the report.",
+    "routes": [
+      "spawn:git via tests/tools/lens-diagnostics-unasked-server-rows-6536.test.ts:45"
+    ]
+  },
   "tools/lsp-diagnostics-2776.test.ts": {
     "reason": "starts real `node` child process(es) (spawn), called from the file itself (tests/tools/lsp-diagnostics-2776.test.ts:101), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -2157,6 +2171,12 @@
     "reason": "the production lsp_diagnostics handler asks its empty-result classification only after a real server answered a pull with a finding the severity filter drops; the case needs that answer over a real stdio wire, and a mock of the service would hide the cached-clean replay it must avoid. The child is the shared fake server behind a one-line shim; lsp-spawn-heavy serializes the file.",
     "routes": [
       "spawn:node via tests/tools/lsp-diagnostics-classify-5258.test.ts:57"
+    ]
+  },
+  "tools/lsp-diagnostics-closed-change-4535.test.ts": {
+    "reason": "a server's view of a closed file, the order of its event and the didOpen, and the number of notifications exist only on a real stdio wire between the production client and a server that caches files; a mock client would restate them. The child is the shared fake server behind a shim; lsp-spawn-heavy serializes the file.",
+    "routes": [
+      "spawn:node via tests/tools/lsp-diagnostics-closed-change-4535.test.ts:59"
     ]
   },
   "tools/lsp-diagnostics-config-disabled-6418.test.ts": {

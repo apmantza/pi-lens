@@ -2033,10 +2033,22 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"the blocker sections are a durable turn-end record on disk, partitioned by owning session id (#4738, #4921), not a process container, and a scope cell does not outlive a restart; the writer passes its own session id and keeps only its own partition",
 		reason: "git-guard turn state, cleared on the turn path",
 	},
+	"git-own-programs.ts": {
+		ownerKey:
+			"process-wide: compile-time literal table declared at module initialisation",
+		reason:
+			"git's global-option table, an import-time lookup that nothing writes (SWEEP_HEURISTIC_LIMITS item 5)",
+	},
 	"git-tracked-ignore.ts": {
 		ownerKey: "repository",
 		reason:
 			"git tracked/ignored sets, invalidated by their own mtime checks rather than by the session boundary",
+	},
+	"gzip-stage-write.ts": {
+		ownerKey:
+			"process-wide: the stream gate of each live cache worker of this process",
+		reason:
+			"one gate per live worker, dropped with the worker (WeakMap); a session boundary must not forget the gate of a worker that still runs, or stopping it could abort the process (#6448)",
 	},
 	"hard-failure-summary.ts": {
 		ownerKey: "project",
@@ -2233,7 +2245,8 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	},
 	"out-of-band-changes.ts": {
 		ownerKey: "project",
-		reason: "root records and owed walks are keyed by project root",
+		reason:
+			"root records and owed walks are keyed by project root; the last forwarded event per path (#4535) names the live clients it went to, so a later session's servers void it",
 	},
 	"package-root.ts": {
 		ownerKey: "project",
@@ -2577,7 +2590,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"diagnostic-line-freshness.ts": 1,
 	"diagnostics-publish.ts": 1,
 	"disk-changes.ts": 0,
-	"dispatch/auxiliary-lsp.ts": 1,
+	// #6536: 1 -> 2. `WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS` moved here from
+	// workspace-sweep.ts, an import-time constant no writer touches.
+	"dispatch/auxiliary-lsp.ts": 2,
 	// #5413: 1 -> 2. `flights`, the collect-later run in flight per (project,
 	// runner), is cleared by the same resetObservedRunnerLatency as
 	// `slowRunners`; runner-collect-later.test.ts "a session reset drops the
@@ -2684,10 +2699,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"generated-artifacts.ts": 1,
 	"generation-guard.ts": 1,
 	"generation-lock.ts": 1,
-	// #2007 hoisted git's global-option table to a module-level `new Set`
-	// (1 → 2). It is an import-time frozen lookup with no session lifetime —
-	// SWEEP_HEURISTIC_LIMITS item 5, not state that must re-arm.
 	"git-guard.ts": 0,
+	// git's global-option table (#2007): an import-time lookup, exempted above.
+	"git-own-programs.ts": 1,
 	"git-tracked-ignore.ts": 3,
 	// #2455 fix round 4, F2: `go-client.ts` now owns the process's ONE
 	// `GoClient` (`export const goClient = new GoClient()`) and the
@@ -2700,6 +2714,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// without that widening this fix would have moved the state OUT of the
 	// sweep's view.
 	"go-client.ts": 1,
+	// #6448: `hostGates`, exempted above.
+	"gzip-stage-write.ts": 1,
 	"hard-failure-summary.ts": 1,
 	"hashline-anchor.ts": 1,
 	// #5699: the provider cell rides getProcessSingleton, so the scan sees no
@@ -2743,7 +2759,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// container here. The state did not disappear — it moved UP, from one copy
 	// per module evaluation to one per process — and it stays exempt from a
 	// session_start reset for exactly the reason recorded above.
-	"lsp/client.ts": 1,
+	// #6508: 1 -> 2 for `lastToldAtMs`, one number per live connection; it
+	// describes the shared connection, so a session_start keeps it.
+	"lsp/client.ts": 2,
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
 	// #2427 review round 2 took this to 3 for a `silentInFlight` set; round 3
@@ -2786,7 +2804,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/server-roots.ts": 2,
 	"lsp/servers/typescript.ts": 0,
 	"lsp/service-singleton.ts": 0,
-	"lsp/session-roots.ts": 1,
+	// #4909: 1 -> 0. The registry moved behind `getProcessSingleton`, one per
+	// process like the LSP service that reads it. Registered above, same policy.
+	"lsp/session-roots.ts": 0,
 	"lsp/spawn-history.ts": 1,
 	"lsp/watch-queue.ts": 1,
 	// #6322: per-connection observer WeakMap and bounded pending maps; see
@@ -2840,7 +2860,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #4905: 7 -> 8, `overCapRootMemo`, in the entry above and cleared by
 	// `resetOpaqueMutationState`.
 	"opaque-mutation-scan.ts": 6,
-	"out-of-band-changes.ts": 2,
+	// #4535: 2 -> 3, `forwardedEvents`, in the entry above.
+	"out-of-band-changes.ts": 3,
 	// #1602 added `globalBinDirCache` (1 → 2), cleared by the same
 	// `_resetPackageManagerCache` the registry entry above names.
 	"package-manager.ts": 2,
