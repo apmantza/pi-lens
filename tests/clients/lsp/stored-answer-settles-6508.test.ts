@@ -695,11 +695,11 @@ describe("#6508 two writers with the same text send it once", () => {
 	// Recurrence: a touch that did not send these bytes before sends them for an
 	// answer of its own; an older send of theirs brings none.
 	it("sends text another path had opened earlier", async () => {
-		const server = await arm();
-		await service.openFile(server.file, CLEAN);
+		const server = await openedClean();
+		await service.openFile(server.file, NEXT);
 		await advance(5000);
 		server.received.length = 0;
-		await expectSettlesAfter(server.ask(), BUDGET_MS);
+		await expectSettlesAfter(server.ask(NEXT), BUDGET_MS);
 		await server.drained();
 		expect(sends(server.received, "didChange")).toHaveLength(1);
 	});
