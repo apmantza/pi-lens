@@ -214,6 +214,25 @@ function scriptedTool(
 	});
 }
 
+function lagged<T extends (...args: never[]) => unknown>(
+	create: T,
+	lagMs: number,
+): T {
+	if (!lagMs) return create;
+	return ((...args: never[]) => {
+		const tool = create(...args) as {
+			execute: (...a: unknown[]) => Promise<unknown>;
+		};
+		return {
+			...tool,
+			execute: async (...a: unknown[]) => {
+				await new Promise((resolve) => setTimeout(resolve, lagMs));
+				return tool.execute(...a);
+			},
+		};
+	}) as unknown as T;
+}
+
 async function runRow(
 	faults: Fault[] = [],
 	phases: Record<string, unknown> = typescript.phases!,
@@ -222,7 +241,14 @@ async function runRow(
 		handshake = "pass",
 		spelling = "real",
 		noCleanAnswer,
+		budgetMs = 60_000,
+		lagMs = 0,
+		baselines = {},
 	}: {
+		/** #6475: the production wait, the tool's lag, and the late table. */
+		budgetMs?: number;
+		lagMs?: number;
+		baselines?: Record<string, unknown>;
 		noCleanAnswer?: string;
 		file?: string;
 		handshake?: string;
@@ -278,13 +304,12 @@ async function runRow(
 				absFile,
 				cleanup: vi.fn(),
 			})),
-			createLspDiagnosticsTool: scriptedTool(
-				new Set(faults),
-				() => absFile,
-				workspace,
-				roots,
-				calls,
+			createLspDiagnosticsTool: lagged(
+				scriptedTool(new Set(faults), () => absFile, workspace, roots, calls),
+				lagMs,
 			),
+			budgetForFile: () => budgetMs,
+			firstCleanBaselines: baselines as never,
 			sleep: vi.fn(async () => undefined),
 			adoptProjectTrustFromContext: vi.fn(),
 			driveEdit: editDriverDouble(() => makeLspServiceDouble()),
@@ -323,6 +348,72 @@ async function runRow(
 	};
 	return { failures, text, state, calls, workspace };
 }
+
+const TIMED = ["fixToClean", "repeatWriteSilent", "secondProject"] as const;
+
+// #6475 slice 5b: run 51444950914 passed rows whose clean answer took 8 s of a
+// 1 s production wait; the cell printed the time and judged only the answer.
+describe("a late clean answer is never a plain pass (#6475)", () => {
+	const late = { budgetMs: 1, lagMs: 20 };
+	const entries = (extra: Record<string, unknown>) =>
+		Object.fromEntries(
+			TIMED.map((cell) => [
+				"typescript|" + cell,
+				{ baselineMs: 60_000, multiple: 1.25, issue: "#6508 x", ...extra },
+			]),
+		);
+
+	it.each(TIMED)("%s is late inside its recorded baseline", async (cell) => {
+		const { failures, state, text } = await runRow([], undefined, {
+			...late,
+			baselines: entries({}),
+		});
+		expect(state(cell)).toBe("◷");
+		expect(text).toMatch(
+			new RegExp(
+				" " + cell + " .*late: \\d+ms, over the 1ms budget.*known: #6508",
+			),
+		);
+		expect(text).toContain("3 late (over budget");
+		expect(failures, text).toBe(0);
+	});
+
+	it.each([
+		["over its recorded baseline", entries({ baselineMs: 1 })],
+		["with no recorded baseline", {}],
+		["with an entry that names no issue", entries({ issue: undefined })],
+	])("fails %s", async (_name, baselines) => {
+		const { failures, state } = await runRow([], undefined, {
+			...late,
+			baselines,
+		});
+		expect(TIMED.map(state)).toEqual(["✗", "✗", "✗"]);
+		expect(failures).toBeGreaterThan(0);
+	});
+
+	it("fails a strict entry as stale once the row answers in budget", async () => {
+		const { state, text } = await runRow([], undefined, {
+			baselines: entries({}),
+		});
+		expect(TIMED.map(state)).toEqual(["✗", "✗", "✗"]);
+		expect(text).toContain("(stale-late-baseline)");
+	});
+
+	it("keeps an intermittent entry on an in-budget pass", async () => {
+		const { state } = await runRow([], undefined, {
+			baselines: entries({ intermittent: true }),
+		});
+		expect(TIMED.map(state)).toEqual(["✓", "✓", "✓"]);
+	});
+
+	it("fails a late row whose production budget is unknown", async () => {
+		const { text, failures } = await runRow([], undefined, {
+			budgetMs: Number.NaN,
+		});
+		expect(text).toContain("(invalid-timing)");
+		expect(failures).toBeGreaterThan(0);
+	});
+});
 
 const PHASES = [
 	"fixToClean",
@@ -596,6 +687,8 @@ describe("LSP phase grid phases (#5949)", () => {
 						livePrimaryClientRoots: () =>
 							[...roots].map((root) => ({ root, spawnedAt: 0 })),
 					}),
+				budgetForFile: () => 60_000,
+				firstCleanBaselines: {},
 				createdModulePoll: { deadlineMs: 60, intervalMs: 2 },
 				initRepo: (dir: string) => {
 					initRepoCalls.push(dir);

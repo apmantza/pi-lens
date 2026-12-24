@@ -207,3 +207,40 @@ describe("a harness run that ends early is red (#6475)", () => {
 		},
 	);
 });
+
+// #6475 slice 5b: the summary counted with `counts[state]++`, so a state it did
+// not know was counted nowhere and the run stayed green.
+describe("the report's late and unknown states (#6475)", () => {
+	const row = (state: string) => ({
+		lang: "go",
+		runner: "gopls",
+		state,
+		diags: 0,
+		detail: "x",
+	});
+	const read = (state: string) => {
+		const lines: string[] = [];
+		const spy = vi
+			.spyOn(console, "log")
+			.mockImplementation((...args) => lines.push(args.join(" ")));
+		const failures = report([row(state), row("skip")] as never, "t", {
+			failOnSkipOnly: true,
+		});
+		spy.mockRestore();
+		return { failures, text: lines.join("\n") };
+	};
+
+	it("counts a late row, marks it, and keeps it out of the passes", () => {
+		const { failures, text } = read("late");
+		expect(text).toContain("◷  go");
+		expect(text).toContain("0 passed · 0 failed");
+		expect(text).toContain("1 late (over budget");
+		expect(failures).toBe(0);
+	});
+
+	it("fails a state it does not know", () => {
+		const { failures, text } = read("brand-new");
+		expect(text).toContain("✗  go");
+		expect(failures).toBe(1);
+	});
+});

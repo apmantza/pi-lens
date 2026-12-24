@@ -338,6 +338,7 @@ function printSide(label, side, out, repeat) {
 	for (const [state, count] of [
 		["RED", "failed"],
 		["NOT RUN", "notRun"],
+		["LATE", "late"],
 	]) {
 		const list = rows.filter((row) => row[count] > 0);
 		if (list.length === 0) continue;
@@ -354,7 +355,7 @@ function printSide(label, side, out, repeat) {
 	for (const problem of problems) console.log(`\nNOT RUN  ${problem}`);
 	const count = (name) => rows.filter((row) => row[name] > 0).length;
 	console.log(
-		`\n${rows.length} rows: ${count("failed")} red, ${count("notRun")} not run, ${rows.filter((r) => r.passed === r.total).length} passed every time, ${count("known")} known-defect, ${count("none")} no-diagnostics. Results: ${out}`,
+		`\n${rows.length} rows: ${count("failed")} red, ${count("notRun")} not run, ${rows.filter((r) => r.passed === r.total).length} passed every time, ${count("known")} known-defect, ${count("none")} no-diagnostics, ${count("late")} late. Results: ${out}`,
 	);
 }
 

@@ -43,6 +43,7 @@ export interface TalliedRow {
 	notRun: number;
 	/** Rows whose server reports no diagnostics (#6475). */
 	none: number;
+	late: number;
 	detail: string;
 }
 export interface Tally {

@@ -251,11 +251,15 @@ export function classifySeededPath({
 	from,
 }) {
 	if (found) {
-		return row(
-			"pass",
-			"found",
-			`${pathCell} path returned the seeded finding in ${elapsedMs}ms${from ? ` from ${from}` : ""} (budget ${budgetMs}ms)`,
-		);
+		return {
+			...row(
+				"pass",
+				"found",
+				`${pathCell} path returned the seeded finding in ${elapsedMs}ms${from ? ` from ${from}` : ""} (budget ${budgetMs}ms)`,
+			),
+			// #6475: judged against the late baselines by the caller.
+			latency: { elapsedMs, budgetMs },
+		};
 	}
 	return row(
 		"fail",

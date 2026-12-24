@@ -120,7 +120,7 @@ export function parseOptions(argv) {
 export function outcomeOf(row) {
 	if (row.noRow || row.state === "skip" || row.state === "setup-failed")
 		return "not-run";
-	if (["pass", "known-defect", "no-diagnostics"].includes(row.state))
+	if (["pass", "known-defect", "no-diagnostics", "late"].includes(row.state))
 		return row.state;
 	return "fail";
 }
@@ -188,6 +188,7 @@ export function tally(plan, passes) {
 		const known = count("known-defect");
 		const failed = count("fail");
 		const none = count("no-diagnostics");
+		const late = count("late");
 		return {
 			...row,
 			total,
@@ -195,7 +196,8 @@ export function tally(plan, passes) {
 			known,
 			failed,
 			none,
-			notRun: total - passed - known - failed - none,
+			late,
+			notRun: total - passed - known - failed - none - late,
 			detail:
 				outcomes.find((o) => o?.outcome === "fail")?.detail ??
 				outcomes.find((o) => o?.outcome === "not-run")?.detail ??
@@ -226,6 +228,7 @@ export function rateOf(row) {
 	if (ran > 0) parts.push(`${row.passed}/${ran} passed`);
 	if (row.known > 0) parts.push(`${row.known} known-defect`);
 	if (row.none > 0) parts.push(`${row.none} no-diagnostics`);
+	if (row.late > 0) parts.push(`${row.late} late`);
 	if (row.failed > 0) parts.push(`${row.failed} failed`);
 	if (row.notRun > 0) parts.push(`${row.notRun} not run`);
 	return parts.join(", ");

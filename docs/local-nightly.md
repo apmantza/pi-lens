@@ -29,7 +29,7 @@ One run at a time can exist: a second one is refused with exit 64 and leaves the
 
 ## Read the result
 
-A row is red, not run, passed, a known defect, or no diagnostics. A fixture whose server reports none declares that with its evidence (`noDiagnostics`), and its budget rows read no diagnostics: neither a pass nor a defect. A finding from such a server is a red. A server that did not install, a fixture that was not prepared, and a row that never appeared read as not run. They never read as passed.
+A row is red, not run, passed, late, a known defect, or no diagnostics. A late row has the right answer after its production budget, inside the limit that `scripts/lib/smoke-first-clean-baselines.json` records for it. It shows both numbers and its issue, and it is never a pass. A late answer with no entry, or over the entry's limit, is red. A strict entry whose row answers within budget is red as stale: delete it. An `intermittent` entry is one that some recorded runs answered within budget. One entry serves this machine and GitHub, so its value is the slowest recorded run. A fixture whose server reports none declares that with its evidence (`noDiagnostics`), and its budget rows read no diagnostics: neither a pass nor a defect. A finding from such a server is a red. A server that did not install, a fixture that was not prepared, and a row that never appeared read as not run. They never read as passed.
 
 | Exit code | Meaning |
 | --- | --- |

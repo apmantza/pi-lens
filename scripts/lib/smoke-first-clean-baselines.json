@@ -2,5 +2,518 @@
 	"python-explicit-command": {
 		"baselineMs": 2000,
 		"note": "Healthy explicit-command first clean check: 350 ms measured on the #6115 head 2026-12-13 (managed pyright, local Linux), 1.1-1.3 s on the #6114 reporter's macOS probe; 2000 ms covers both plus runner wobble. 3x = 6000 ms stays under master's ~8.4 s regression (the grid's 8 s tool-wait cap bounds it) and over healthy-night variance."
+	},
+	"ast-grep|sweep": {
+		"baselineMs": 1432,
+		"multiple": 1.25,
+		"issue": "#6475 the full sweep call takes longer than the per-edit budget it is judged on",
+		"note": "budget 1000 ms; GitHub 51444950914: 1366, GitHub 51430737376: 1432, local 2026-12-23: 1150"
+	},
+	"ast-grep-baseline|sweep": {
+		"baselineMs": 1303,
+		"multiple": 1.25,
+		"issue": "#6475 the full sweep call takes longer than the per-edit budget it is judged on",
+		"note": "budget 1000 ms; GitHub 51444950914: 1265, GitHub 51430737376: 1303, local 2026-12-23: 1186"
+	},
+	"clojure|repeatWriteSilent": {
+		"baselineMs": 8008,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8007, GitHub 51430737376: 8008, local 2026-12-23: 8008"
+	},
+	"cpp|fixToClean": {
+		"baselineMs": 8008,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8007, GitHub 51430737376: 8007, local 2026-12-23: 8008"
+	},
+	"cpp|repeatWriteSilent": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8010, local 2026-12-23: 8010"
+	},
+	"cpp|secondProject": {
+		"baselineMs": 8008,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8008, GitHub 51430737376: 8005, local 2026-12-23: 8008"
+	},
+	"cue|fixToClean": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2000 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8010, local 2026-12-23: 8011"
+	},
+	"cue|repeatWriteSilent": {
+		"baselineMs": 8014,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2000 ms; GitHub 51444950914: 8014, GitHub 51430737376: 8006, local 2026-12-23: 8014"
+	},
+	"cue|secondProject": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2000 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8011, local 2026-12-23: 8013"
+	},
+	"dart|fixToClean": {
+		"baselineMs": 8020,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8012, GitHub 51430737376: 8010, local 2026-12-23: 8020"
+	},
+	"dart|repeatWriteSilent": {
+		"baselineMs": 8015,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8014, GitHub 51430737376: 8015, local 2026-12-23: 8015"
+	},
+	"dart|secondProject": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8012, local 2026-12-23: 8012"
+	},
+	"dockerfile|fixToClean": {
+		"baselineMs": 8030,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8030, GitHub 51430737376: 8011, local 2026-12-23: 8013"
+	},
+	"dockerfile|repeatWriteSilent": {
+		"baselineMs": 8019,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8019, GitHub 51430737376: 8015, local 2026-12-23: 8015"
+	},
+	"dockerfile|secondProject": {
+		"baselineMs": 8014,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8014, GitHub 51430737376: 8013, local 2026-12-23: 8008"
+	},
+	"expert|fixToClean": {
+		"baselineMs": 8011,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8011, GitHub 51430737376: 8011, local 2026-12-23: 8009"
+	},
+	"expert|repeatWriteSilent": {
+		"baselineMs": 8012,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8012, GitHub 51430737376: 8011, local 2026-12-23: 8007"
+	},
+	"expert|secondProject": {
+		"baselineMs": 8009,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8009, GitHub 51430737376: 8008, local 2026-12-23: 8008"
+	},
+	"fish|fixToClean": {
+		"baselineMs": 8019,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8017, GitHub 51430737376: 8019, local 2026-12-23: 8014"
+	},
+	"fish|repeatWriteSilent": {
+		"baselineMs": 8020,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8020, GitHub 51430737376: 8013, local 2026-12-23: 8013"
+	},
+	"fish|secondProject": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8009, local 2026-12-23: 8007"
+	},
+	"fsharp-script|secondProject": {
+		"baselineMs": 8015,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2500 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8009, local 2026-12-23: 8015"
+	},
+	"go|fixToClean": {
+		"baselineMs": 8010,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"intermittent": true,
+		"note": "budget 1500 ms; GitHub 51444950914: 8010, GitHub 51430737376: 270, local 2026-12-23: 556"
+	},
+	"go|repeatWriteSilent": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8009, local 2026-12-23: 8012"
+	},
+	"go|secondProject": {
+		"baselineMs": 5300,
+		"multiple": 1.25,
+		"issue": "#6475 the clean answer after a fix takes longer than the per-edit budget",
+		"note": "budget 1500 ms; GitHub 51444950914: 5200, GitHub 51430737376: 5300, local 2026-12-23: 5273"
+	},
+	"go|sweep": {
+		"baselineMs": 13649,
+		"multiple": 1.25,
+		"issue": "#6475 the full sweep runs go install govulncheck on a cold Go build cache",
+		"intermittent": true,
+		"note": "budget 1500 ms; GitHub 51444950914: 13649, GitHub 51430737376: 11604, local 2026-12-23: 1146"
+	},
+	"haskell|fixToClean": {
+		"baselineMs": 8015,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8015"
+	},
+	"haskell|repeatWriteSilent": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8013"
+	},
+	"haskell|secondProject": {
+		"baselineMs": 8012,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8012"
+	},
+	"java|fixToClean": {
+		"baselineMs": 8019,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8019"
+	},
+	"java|repeatWriteSilent": {
+		"baselineMs": 8016,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8016"
+	},
+	"java|secondProject": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8013"
+	},
+	"jedi|fixToClean": {
+		"baselineMs": 8021,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2500 ms; GitHub 51444950914: 8015, GitHub 51430737376: 8015, local 2026-12-23: 8021"
+	},
+	"jedi|repeatWriteSilent": {
+		"baselineMs": 8021,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2500 ms; GitHub 51444950914: 8016, GitHub 51430737376: 8012, local 2026-12-23: 8021"
+	},
+	"jedi|secondProject": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2500 ms; GitHub 51444950914: 8011, GitHub 51430737376: 8009, local 2026-12-23: 8013"
+	},
+	"kotlin|fixToClean": {
+		"baselineMs": 8022,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8020, GitHub 51430737376: 8020, local 2026-12-23: 8022"
+	},
+	"kotlin|repeatWriteSilent": {
+		"baselineMs": 8019,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8015, local 2026-12-23: 8019"
+	},
+	"kotlin|secondProject": {
+		"baselineMs": 8033,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8030, GitHub 51430737376: 8033, local 2026-12-23: 8013"
+	},
+	"lua|fixToClean": {
+		"baselineMs": 8008,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2000 ms; GitHub 51444950914: 8008, GitHub 51430737376: 8006, local 2026-12-23: 8006"
+	},
+	"lua|repeatWriteSilent": {
+		"baselineMs": 8008,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2000 ms; GitHub 51444950914: 8008, GitHub 51430737376: 8006, local 2026-12-23: 8006"
+	},
+	"lua|secondProject": {
+		"baselineMs": 8009,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2000 ms; GitHub 51444950914: 8009, GitHub 51430737376: 8009, local 2026-12-23: 8006"
+	},
+	"markdown|fixToClean": {
+		"baselineMs": 8010,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8010, GitHub 51430737376: 8008, local 2026-12-23: 8008"
+	},
+	"markdown|repeatWriteSilent": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8008, local 2026-12-23: 8012"
+	},
+	"markdown|secondProject": {
+		"baselineMs": 8007,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8007, GitHub 51430737376: 8006, local 2026-12-23: 8007"
+	},
+	"nix|fixToClean": {
+		"baselineMs": 8007,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8007"
+	},
+	"nix|repeatWriteSilent": {
+		"baselineMs": 8008,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8008"
+	},
+	"nix|secondProject": {
+		"baselineMs": 8007,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8007"
+	},
+	"ocaml|fixToClean": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8010, GitHub 51430737376: 8007, local 2026-12-23: 8013"
+	},
+	"ocaml|repeatWriteSilent": {
+		"baselineMs": 8009,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8008, GitHub 51430737376: 8007, local 2026-12-23: 8009"
+	},
+	"ocaml|secondProject": {
+		"baselineMs": 8009,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8009, GitHub 51430737376: 8007, local 2026-12-23: 8008"
+	},
+	"omnisharp|fixToClean": {
+		"baselineMs": 8011,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8011"
+	},
+	"omnisharp|repeatWriteSilent": {
+		"baselineMs": 8011,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8011"
+	},
+	"omnisharp|secondProject": {
+		"baselineMs": 8009,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; local 2026-12-23: 8009"
+	},
+	"php|fixToClean": {
+		"baselineMs": 8016,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2500 ms; GitHub 51444950914: 8010, GitHub 51430737376: 8013, local 2026-12-23: 8016"
+	},
+	"php|repeatWriteSilent": {
+		"baselineMs": 8015,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2500 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8015, local 2026-12-23: 8013"
+	},
+	"php|secondProject": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2500 ms; GitHub 51444950914: 8010, GitHub 51430737376: 8013, local 2026-12-23: 8013"
+	},
+	"prisma|fixToClean": {
+		"baselineMs": 8009,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8008, GitHub 51430737376: 8008, local 2026-12-23: 8009"
+	},
+	"prisma|repeatWriteSilent": {
+		"baselineMs": 8026,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8014, GitHub 51430737376: 8012, local 2026-12-23: 8026"
+	},
+	"rust|fixToClean": {
+		"baselineMs": 2264,
+		"multiple": 1.25,
+		"issue": "#6475 the clean answer after a fix takes longer than the per-edit budget",
+		"note": "budget 1500 ms; GitHub 51444950914: 2264, GitHub 51430737376: 2077, local 2026-12-23: 1827"
+	},
+	"rust-borrow|fixToClean": {
+		"baselineMs": 2225,
+		"multiple": 1.25,
+		"issue": "#6475 the clean answer after a fix takes longer than the per-edit budget",
+		"note": "budget 1500 ms; GitHub 51444950914: 2225, GitHub 51430737376: 1972, local 2026-12-23: 2139"
+	},
+	"shell|fixToClean": {
+		"baselineMs": 8011,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8011, GitHub 51430737376: 8010, local 2026-12-23: 8010"
+	},
+	"shell|repeatWriteSilent": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8010, local 2026-12-23: 8011"
+	},
+	"shell|secondProject": {
+		"baselineMs": 8029,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8010, GitHub 51430737376: 8011, local 2026-12-23: 8029"
+	},
+	"terraform|fixToClean": {
+		"baselineMs": 8014,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8011, GitHub 51430737376: 8014, local 2026-12-23: 8012"
+	},
+	"terraform|repeatWriteSilent": {
+		"baselineMs": 8015,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8015, GitHub 51430737376: 8014, local 2026-12-23: 8013"
+	},
+	"terraform|secondProject": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8012, local 2026-12-23: 8010"
+	},
+	"toml|fixToClean": {
+		"baselineMs": 8019,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8019, GitHub 51430737376: 8016, local 2026-12-23: 8014"
+	},
+	"toml|repeatWriteSilent": {
+		"baselineMs": 8017,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8014, GitHub 51430737376: 8017, local 2026-12-23: 8015"
+	},
+	"toml|secondProject": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8013, GitHub 51430737376: 8012, local 2026-12-23: 8012"
+	},
+	"typescript|sweep": {
+		"baselineMs": 2033,
+		"multiple": 1.25,
+		"issue": "#6475 the full sweep call takes longer than the per-edit budget it is judged on",
+		"note": "budget 1000 ms; GitHub 51444950914: 2033, GitHub 51430737376: 1683, local 2026-12-23: 1702"
+	},
+	"typescript-nested-root-markers|fixToClean": {
+		"baselineMs": 8034,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2500 ms; GitHub 51444950914: 8011, GitHub 51430737376: 8034, local 2026-12-23: 8009"
+	},
+	"typescript-nested-root-markers|repeatWriteSilent": {
+		"baselineMs": 8014,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2500 ms; GitHub 51444950914: 8014, GitHub 51430737376: 8012, local 2026-12-23: 8009"
+	},
+	"typescript-nested-root-markers|secondProject": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 2500 ms; GitHub 51444950914: 8010, GitHub 51430737376: 8013, local 2026-12-23: 8010"
+	},
+	"typescript7|sweep": {
+		"baselineMs": 1009,
+		"multiple": 1.25,
+		"issue": "#6475 the full sweep call takes longer than the per-edit budget it is judged on",
+		"intermittent": true,
+		"note": "budget 1000 ms; GitHub 51444950914: 1009, GitHub 51430737376: 792, local 2026-12-23: 878"
+	},
+	"typst|fixToClean": {
+		"baselineMs": 8017,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8017, GitHub 51430737376: 8015, local 2026-12-23: 8012"
+	},
+	"typst|repeatWriteSilent": {
+		"baselineMs": 8017,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8017, GitHub 51430737376: 8014, local 2026-12-23: 8013"
+	},
+	"typst|secondProject": {
+		"baselineMs": 8014,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8012, GitHub 51430737376: 8011, local 2026-12-23: 8014"
+	},
+	"vue|sweep": {
+		"baselineMs": 2002,
+		"multiple": 1.25,
+		"issue": "#6475 the full sweep call takes longer than the per-edit budget it is judged on",
+		"note": "budget 1000 ms; GitHub 51444950914: 1962, GitHub 51430737376: 2002, local 2026-12-23: 1859"
+	},
+	"yaml|fixToClean": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8011, GitHub 51430737376: 8012, local 2026-12-23: 8013"
+	},
+	"yaml|repeatWriteSilent": {
+		"baselineMs": 8013,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8012, GitHub 51430737376: 8012, local 2026-12-23: 8013"
+	},
+	"yaml|secondProject": {
+		"baselineMs": 8010,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8010, GitHub 51430737376: 8009, local 2026-12-23: 8008"
+	},
+	"zig|fixToClean": {
+		"baselineMs": 8031,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8031, GitHub 51430737376: 8014, local 2026-12-23: 8014"
+	},
+	"zig|repeatWriteSilent": {
+		"baselineMs": 8021,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8021, GitHub 51430737376: 8016, local 2026-12-23: 8015"
+	},
+	"zig|secondProject": {
+		"baselineMs": 8014,
+		"multiple": 1.25,
+		"issue": "#6508 a clean answer after a fix waits out the tool's 8 s",
+		"note": "budget 1500 ms; GitHub 51444950914: 8011, GitHub 51430737376: 8014, local 2026-12-23: 8014"
+	},
+	"zizmor|sweep": {
+		"baselineMs": 1670,
+		"multiple": 1.25,
+		"issue": "#6475 the full sweep call takes longer than the per-edit budget it is judged on",
+		"note": "budget 1500 ms; GitHub 51444950914: 1651, GitHub 51430737376: 1670, local 2026-12-23: 1570"
 	}
 }

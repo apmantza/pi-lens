@@ -99,6 +99,18 @@ describe("local nightly verdict", () => {
 		expect(rateOf(counted)).toBe("0/1 passed, 1 no-diagnostics");
 	});
 
+	// #6475 slice 5b: a late row is neither a pass nor a row that did not run.
+	it("counts a late row as its own outcome", () => {
+		expect(outcomeOf(row("go", "late"))).toBe("late");
+		const tallied = tally({ layers: { lsp: ["go"] } }, [
+			pass([row("go", "late")]),
+		]);
+		expect(exitCodeOf(tallied)).toBe(EXIT.ok);
+		const [counted] = tallied.rows;
+		expect(counted).toMatchObject({ passed: 0, notRun: 0, late: 1 });
+		expect(rateOf(counted)).toBe("0/1 passed, 1 late");
+	});
+
 	it("reports a red over a row that did not run", () => {
 		expect(verdict(pass([row("go", "fail"), row("rust", "skip")], 1))).toBe(
 			EXIT.red,

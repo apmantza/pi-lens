@@ -334,8 +334,21 @@ describe("the committed baseline table (#6117)", () => {
 		const budgeted = LSP_FIXTURES.filter((f) => f.firstCleanBudget);
 		expect(budgeted.length).toBeGreaterThan(0);
 		const langs = new Set(LSP_FIXTURES.map((f) => f.lang));
-		for (const [lang, entry] of Object.entries(baselines)) {
-			expect(langs.has(lang), lang).toBe(true);
+		for (const [key, entry] of Object.entries(baselines)) {
+			// #6475: a late-answer entry is keyed `<lang>|<cell>`.
+			const [lang, cell] = key.split("|");
+			expect(langs.has(lang), key).toBe(true);
+			if (cell) {
+				expect([
+					"edit",
+					"sweep",
+					"fixToClean",
+					"repeatWriteSilent",
+					"secondProject",
+				]).toContain(cell);
+				expect(entry.issue, key).toMatch(/^#\d+ /);
+				expect(entry.multiple, key).toBeGreaterThan(0);
+			}
 			expect(entry.baselineMs, lang).toBeGreaterThan(0);
 			expect(String(entry.note ?? "").length, lang).toBeGreaterThan(20);
 		}
@@ -361,7 +374,10 @@ describe("the committed baseline table (#6117)", () => {
 			[planted]: { baselineMs: 100, note: "planted row with no producer" },
 		};
 		const langs = new Set(LSP_FIXTURES.map((f) => f.lang));
-		const verdict = rowsWithoutLiveMember(Object.keys(rows), langs);
+		const verdict = rowsWithoutLiveMember(
+			Object.keys(rows).map((key) => key.split("|")[0]),
+			langs,
+		);
 		expectPlantedStaleRow({
 			baseline: "scripts/lib/smoke-first-clean-baselines.json",
 			rowKey: planted,

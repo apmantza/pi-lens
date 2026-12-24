@@ -145,6 +145,9 @@ async function harness(
 			Object.fromEntries(langs.map((l) => [l, { state: "pass" }])),
 		),
 	);
+	// The fake servers answer at once, so the committed late baselines (real
+	// servers on real machines) do not describe this run.
+	fs.writeFileSync(path.join(root, "baselines.json"), "{}");
 	const inherited = Object.fromEntries(
 		Object.entries(process.env).filter(
 			([k]) => !/^(PI_LENS_|PILENS_|VITEST)/.test(k),
@@ -177,6 +180,7 @@ async function harness(
 				TMPDIR: tmp,
 				PI_LENS_DISABLE_LSP_INSTALL: "1",
 				PI_LENS_DISABLE_TOOL_INSTALL: "1",
+				PI_LENS_SMOKE_BASELINES: path.join(root, "baselines.json"),
 			}),
 		},
 	);
@@ -231,10 +235,10 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		// The sweep half is a GAP, slice 6 (judge one edit against its budget):
-		// the sweep finds the answer long after its budget and passes.
+		// #6475 slice 5b: the sweep finds the answer long after its budget and,
+		// with no recorded baseline, is red. Slice 6 still owns judging one edit.
 		it(
-			"budgets: reds a late answer on the edit cell; GAP slice 6: the sweep passes it",
+			"budgets: reds a late answer on the edit cell and on the sweep",
 			async () => {
 				const run = await harness("--lsp-budgets", ["cue"], {
 					cue: { ...honest("cue"), delayMs: 4_000 },
@@ -242,7 +246,7 @@ describe.skipIf(process.platform === "win32")(
 				expect(run.cell("cue", " [edit]")).toMatch(/^✗ .*\(lost-path\)/);
 				const sweep = run.cell("cue", " [sweep]");
 				const taken = /in (\d+)ms \(budget (\d+)ms\)/.exec(sweep);
-				expect(sweep).toMatch(/^✓ /);
+				expect(sweep).toMatch(/^✗ .*\(over-recorded-baseline\)/);
 				expect(Number(taken?.[1])).toBeGreaterThan(Number(taken?.[2]));
 				expect(run.status).toBe(1);
 			},

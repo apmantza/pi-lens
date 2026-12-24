@@ -121,6 +121,7 @@ import {
 	primaryConfirmed,
 	unconfirmedHelpers,
 	classifySeededPath,
+	isValidTiming,
 	classifyServerCeiling,
 	classifyTurnEndCell,
 	classifyWarmClean,
@@ -3880,6 +3881,8 @@ const ICON = {
 	fail: "✗",
 	skip: "⚠",
 	"known-defect": "≈",
+	// The answer is right and late, inside its recorded baseline (#6475).
+	late: "◷",
 	"setup-failed": "✗",
 	// The server reports no diagnostics, so there is no finding to judge (#6475).
 	"no-diagnostics": "∅",
@@ -3887,7 +3890,7 @@ const ICON = {
 
 const pad = (s, n) => String(s).padEnd(n);
 const formatRow = (r) =>
-	`${ICON[r.state]}  ${pad(r.lang, 12)} ${pad(r.runner, 28)} ${pad(r.diags, 5)} ${r.detail}`;
+	`${ICON[r.state] ?? ICON.fail}  ${pad(r.lang, 12)} ${pad(r.runner, 28)} ${pad(r.diags, 5)} ${r.detail}`;
 
 /**
  * A row list that prints each row as it is pushed (#6475), in the table's own
@@ -3963,20 +3966,24 @@ export function report(
 		"known-defect": 0,
 		"setup-failed": 0,
 		"no-diagnostics": 0,
+		late: 0,
 	};
-	for (const r of rows) counts[r.state]++;
+	// A state this summary does not know is a failure (#6475).
+	for (const r of rows)
+		counts[Object.hasOwn(counts, r.state) ? r.state : "fail"]++;
 	// The known-defect clause trails the line `tool-smoke-drift.mjs` parses, and
 	// appears only when a row has that state (#1712).
-	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (the server reports none, not a pass)` : ""}`;
+	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (the server reports none, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, inside its recorded baseline, not a pass)` : ""}`;
 	const skippedOnly =
 		counts.pass === 0 &&
 		counts.fail === 0 &&
 		counts["setup-failed"] === 0 &&
 		counts["known-defect"] === 0 &&
+		counts.late === 0 &&
 		counts.skip > 0;
 	console.log(`\n${skippedOnly ? "SKIPPED: " : ""}${summary}`);
 	console.log(
-		`Legend: ✓ ok  ✗ failure/setup-failed  ⚠ unavailable (not a failure)${counts["known-defect"] ? "  ≈ known defect (declared, not a failure)" : ""}\n`,
+		`Legend: ✓ ok  ✗ failure/setup-failed  ⚠ unavailable (not a failure)${counts["known-defect"] ? "  ≈ known defect (declared, not a failure)" : ""}${counts.late ? "  ◷ late (not a pass, not a failure)" : ""}\n`,
 	);
 	return failOnSkipOnly && skippedOnly
 		? 1
@@ -4520,7 +4527,11 @@ const FIRST_CLEAN_BASELINES_PATH = path.join(
  * unreadable or malformed file reads as empty, so every budgeted row reds
  * "no baseline" rather than passing on a file nobody can parse.
  */
-export function readFirstCleanBaselines(file = FIRST_CLEAN_BASELINES_PATH) {
+export function readFirstCleanBaselines(
+	// The self-test drives the CLI against servers that answer at once, where
+	// every strict entry would read stale; it names its own table.
+	file = process.env.PI_LENS_SMOKE_BASELINES || FIRST_CLEAN_BASELINES_PATH,
+) {
 	try {
 		const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
 		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -4547,6 +4558,7 @@ export function evaluateFirstCleanBudget({
 	multiple,
 	elapsedMs,
 	baselines,
+	what = "first clean check",
 }) {
 	const entry = baselines?.[lang];
 	const baselineMs = entry?.baselineMs;
@@ -4555,19 +4567,77 @@ export function evaluateFirstCleanBudget({
 	if (!usable(baselineMs) || !usable(multiple)) {
 		return {
 			verdict: "no-baseline",
-			detail: `no usable baseline for ${lang} in scripts/lib/smoke-first-clean-baselines.json (first clean check took ${elapsedMs} ms; record a baseline of more than 0 ms and a positive multiple before this row can pass)`,
+			detail: `no usable baseline for ${lang} in scripts/lib/smoke-first-clean-baselines.json (${what} took ${elapsedMs} ms; record a baseline of more than 0 ms and a positive multiple before this row can pass)`,
 		};
 	}
 	const limitMs = Math.round(baselineMs * multiple);
 	if (elapsedMs > limitMs) {
 		return {
 			verdict: "over-budget",
-			detail: `first clean check took ${elapsedMs} ms, over the ${multiple}x baseline of ${baselineMs} ms (limit ${limitMs} ms)`,
+			detail: `${what} took ${elapsedMs} ms, over the ${multiple}x baseline of ${baselineMs} ms (limit ${limitMs} ms)`,
 		};
 	}
 	return {
 		verdict: "within-budget",
-		detail: `first clean check took ${elapsedMs} ms, within the ${multiple}x baseline of ${baselineMs} ms (limit ${limitMs} ms)`,
+		detail: `${what} took ${elapsedMs} ms, within the ${multiple}x baseline of ${baselineMs} ms (limit ${limitMs} ms)`,
+	};
+}
+
+/** The grid cells whose clean answer is also judged for lateness (#6475). */
+const TIMED_GRID_PHASES = new Set([
+	"fixToClean",
+	"repeatWriteSilent",
+	"secondProject",
+]);
+
+/**
+ * #6475: a right answer that is late is never a plain pass. Within budget it
+ * passes, and a strict entry is then stale. Over budget it is `late` only
+ * inside the limit of a recorded entry that names its issue; otherwise it
+ * fails. An `intermittent` entry is one the recorded runs saw both inside and
+ * over budget, so a pass keeps it.
+ */
+export function judgeLatency({ key, elapsedMs, budgetMs, baselines }) {
+	if (!isValidTiming(elapsedMs, budgetMs))
+		return {
+			state: "fail",
+			detail: `latency of ${key} cannot be judged (elapsed=${elapsedMs}ms, budget=${budgetMs}ms) (invalid-timing)`,
+		};
+	const entry = baselines?.[key];
+	if (elapsedMs <= budgetMs) {
+		if (entry && entry.intermittent !== true)
+			return {
+				state: "fail",
+				detail: `answered in ${elapsedMs}ms, within the ${budgetMs}ms budget, so the late baseline ${key} is stale: remove it (${entry.issue}) (stale-late-baseline)`,
+			};
+		return { state: "pass" };
+	}
+	const recorded = evaluateFirstCleanBudget({
+		lang: key,
+		multiple: entry?.multiple,
+		elapsedMs,
+		baselines,
+		what: "the answer",
+	});
+	const over = `late: ${elapsedMs}ms, over the ${budgetMs}ms budget`;
+	const named = /^#\d+ /.test(entry?.issue ?? "");
+	if (recorded.verdict !== "within-budget" || !named)
+		return {
+			state: "fail",
+			detail: `${over}; ${named ? recorded.detail : `no recorded baseline with an issue for ${key} in scripts/lib/smoke-first-clean-baselines.json`} (over-recorded-baseline)`,
+		};
+	return {
+		state: "late",
+		detail: `${over}; ${recorded.detail} (known: ${entry.issue})`,
+	};
+}
+
+/** The identity of the client that answers `file`, as the wait policy keys it. */
+async function answeringClient(lsp, file) {
+	const warm = await lsp.getWarmClientForFile?.(file);
+	return {
+		id: warm?.info?.id,
+		variant: warm?.client?.getLaunchVariant?.() ?? warm?.info?.launchVariant,
 	};
 }
 
@@ -4598,6 +4668,7 @@ const GRID_PHASE_RUNNERS = {
 		const hooked = ctx.retired.has(pathIdentity(ctx.absFile));
 		return {
 			ok: clean.ok && after === 0 && hooked,
+			elapsedMs: clean.elapsedMs,
 			detail: `${clean.detail}; record ${before} → ${after} row(s); retire hook ${hooked ? "fired" : "did not fire"}`,
 		};
 	},
@@ -4613,6 +4684,7 @@ const GRID_PHASE_RUNNERS = {
 		const after = ctx.recorded(ctx.absFile).length;
 		return {
 			ok: clean.ok && after === 0,
+			elapsedMs: clean.elapsedMs,
 			detail: `after an identical rewrite, ${clean.detail}; record holds ${after} row(s)`,
 		};
 	},
@@ -4678,6 +4750,9 @@ const GRID_PHASE_RUNNERS = {
 		const clean = await ctx.untilClean(file);
 		return {
 			ok: clean.ok,
+			// The fix is judged, not the first appearance: that one starts a
+			// cold client, which the per-edit budget does not cover.
+			elapsedMs: clean.elapsedMs,
 			detail: `finding appeared on call ${appeared.polls} from its own client at ${named(own).join(", ")}; fix: ${clean.detail}`,
 		};
 	},
@@ -4770,14 +4845,24 @@ export async function runGridPhases(
 				result = { ok: false, detail: `${budget.detail}; ${result.detail}` };
 			}
 		}
-		rows.push({
-			lang: fx.lang,
-			runner,
-			...(phase === "confirmedClean" && fx.noCleanAnswer
+		let verdict =
+			phase === "confirmedClean" && fx.noCleanAnswer
 				? await noCleanAnswerVerdict(fx, result, ctx)
-				: cellVerdict(cell, result.ok, result.detail)),
-			diags: 0,
-		});
+				: cellVerdict(cell, result.ok, result.detail);
+		if (verdict.state === "pass" && TIMED_GRID_PHASES.has(phase)) {
+			const latency = judgeLatency({
+				key: `${fx.lang}|${phase}`,
+				elapsedMs: result.elapsedMs,
+				budgetMs: await ctx.budgetMs?.(ctx.absFile),
+				baselines: firstCleanBaselines,
+			});
+			if (latency.state !== "pass")
+				verdict = {
+					state: latency.state,
+					detail: `${latency.detail}; ${verdict.detail}`,
+				};
+		}
+		rows.push({ lang: fx.lang, runner, ...verdict, diags: 0 });
 	}
 	return rows;
 }
@@ -5349,11 +5434,20 @@ async function gridPhaseContext(
 		).getLSPService;
 	const driveEdit =
 		deps?.driveEdit ?? (await loadEditDriver(repoRoot, service()));
+	let budgets;
 	return {
 		workspace,
 		absFile,
 		execute,
 		check,
+		/** The production wait of the client that answers `file` (#6475). */
+		async budgetMs(file) {
+			if (deps) return deps.budgetForFile?.(file);
+			const { id, variant } = await answeringClient(service(), file);
+			if (!id) return undefined;
+			budgets ??= await loadProductionBudgets();
+			return budgets.budgetForIdentity(id, variant);
+		},
 		wait: deps?.sleep ?? sleep,
 		/** A write as the agent's tool makes it (#6475). */
 		edit: (file, content) => driveEdit(file, content, { cwd: workspace }),
@@ -6355,6 +6449,10 @@ export async function runLspBudgets({
 	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
+	// A test names its own entries; with none, every late answer fails.
+	const lateBaselines = deps
+		? (deps.lateBaselines ?? {})
+		: readFirstCleanBaselines();
 	// #6475: the auxiliary that owns the current fixture's finding is not
 	// installed, so no seeded cell can be judged.
 	let ownerMissing = null;
@@ -6388,10 +6486,23 @@ export async function runLspBudgets({
 				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, primaryMs, wholeMs, auxMs, unreadable, attempts })}`,
 			);
 		}
-		const applied = applyBudgetBaseline(
+		let applied = applyBudgetBaseline(
 			judged,
 			knownRedBaseline[`${fx.serverHint}|${cell}`],
 		);
+		if (applied.state === "pass" && applied.latency) {
+			const latency = judgeLatency({
+				key: `${fx.lang}|${cell}`,
+				...applied.latency,
+				baselines: lateBaselines,
+			});
+			if (latency.state !== "pass")
+				applied = {
+					state: latency.state,
+					verdict: latency.state === "late" ? "late" : "late-refused",
+					detail: `${latency.detail}; ${applied.detail}`,
+				};
+		}
 		rows.push({
 			lang: fx.lang,
 			runner: `${fx.serverHint} [${cell}]`,
@@ -6939,10 +7050,10 @@ export async function runLspBudgets({
 			// expectLaunchVariant that the answering client violates is a
 			// fail row here too, not only in the clean gate.
 			if (budgetSpec?.budgetForIdentity) {
-				const warm = await lsp.getWarmClientForFile?.(absFile);
-				const liveId = warm?.info?.id;
-				const liveVariant =
-					warm?.client?.getLaunchVariant?.() ?? warm?.info?.launchVariant;
+				const { id: liveId, variant: liveVariant } = await answeringClient(
+					lsp,
+					absFile,
+				);
 				if (liveId) {
 					spec = {
 						...spec,
@@ -8604,7 +8715,16 @@ export async function runGridIssues(
  */
 export async function runBudgetIssues(
 	mode,
-	{ baseline = LSP_BUDGET_KNOWN_RED, fetchState = githubIssueState } = {},
+	{
+		// The late baselines name issues too (#6475), so a closed one reds here.
+		baseline = {
+			...LSP_BUDGET_KNOWN_RED,
+			...Object.fromEntries(
+				Object.entries(readFirstCleanBaselines()).filter(([, e]) => e.issue),
+			),
+		},
+		fetchState = githubIssueState,
+	} = {},
 ) {
 	if (mode !== "check") {
 		console.error(`--budget-issues takes check, not ${mode}`);
