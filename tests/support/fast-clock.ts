@@ -7,8 +7,8 @@ export const REAL_CHILD_SPEED = 4;
 /** The most real time one clock step covers. */
 const MAX_STEP_MS = 3;
 
-/** Runs a child's `setTimeout` and `Date.now` at `speed`. */
-const childClock = (speed: number): string =>
+/** `NODE_OPTIONS` that run a Node child's `setTimeout` and `Date.now` at `speed`. */
+export const childClock = (speed = REAL_CHILD_SPEED): string =>
 	`--import data:text/javascript,${encodeURIComponent(`
 		const real = globalThis.setTimeout;
 		globalThis.setTimeout = (fn, ms, ...args) => real(fn, (ms ?? 0) / ${speed}, ...args);

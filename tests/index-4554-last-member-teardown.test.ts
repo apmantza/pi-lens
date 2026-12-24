@@ -34,8 +34,10 @@ import {
 	describe,
 	expect,
 	it,
+	onTestFinished,
 	vi,
 } from "vitest";
+import { startFastClock } from "./support/fast-clock.js";
 import {
 	_resetSessionLifecycleForTests,
 	getActiveSessionId,
@@ -672,6 +674,7 @@ describe("#4554 one activation, four live sessions", () => {
 	}, 45_000);
 
 	it("r6 a superseded primary's delayed shutdown never tears down its replacement", async () => {
+		onTestFinished(startFastClock());
 		// #4554 r6: r5's admission reconciliation removes the superseded primary
 		// from membership, so its later shutdown is UNMATCHED — and the unmatched
 		// branch answered `isLast: true` even with the replacement still live. The
@@ -752,6 +755,7 @@ describe("#4554 one activation, four live sessions", () => {
 	}, 45_000);
 
 	it("r6 a departing primary's sidecar is saved under its own id, not the replacement's", async () => {
+		onTestFinished(startFastClock());
 		// Greptile #4563 r6 F2: r5 made the primary handoff run for a NON-LAST
 		// leave, and that branch saved the departing scope under
 		// `runtime.telemetrySessionId` — the module-level coordinator's identity,
