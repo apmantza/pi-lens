@@ -116,7 +116,6 @@ interface LateAnswerFindings {
 	/** Entries no reader can deliver: without a line, or on a deleted file. */
 	missing: number;
 	stale: number;
-	content: string | undefined;
 	partial: boolean;
 	aboutHash?: string | undefined;
 	/** #6094: found before the last edit, with nothing published since. */
@@ -260,7 +259,6 @@ function judgeLateFindings(args: {
 		auxSuppressed,
 		missing,
 		stale,
-		content: readContent(),
 		partial,
 	});
 	// Conversion drops entries without a line, so partition before native retagging.
@@ -310,7 +308,6 @@ function judgeLateFindings(args: {
 		auxSuppressed,
 		missing,
 		stale: gate.stale.length,
-		content,
 		partial,
 	};
 }
@@ -543,17 +540,19 @@ function mayRetireRecorded(
  * every reader makes, so a warning-only answer retires the error in each.
  * #6417: an auxiliary's late findings are advisories, never recorded, so one
  * that still blocks keeps the server's rows: nothing would replace them.
+ * It reads the disk itself, so no caller can judge the proof by bytes it read
+ * before an await.
  */
 export function reconcileLateAnswer(
 	runtime: RuntimeCoordinator,
 	pair: PendingAuxCoverageEntry,
 	answer: Pick<LateAnswerFindings, "kept" | "partial" | "aboutHash">,
-	bytes: Buffer | undefined,
 	sessionId?: string,
 ): { recorded: number; retired: number } {
 	const { filePath, serverId, markedAtMs } = pair;
 	const { kept } = answer;
 	const isPrimaryPair = pair.role === "primary";
+	const bytes = readBytes(filePath);
 	const recorded = isPrimaryPair
 		? recordLatePrimaryBlockers(
 				runtime,
@@ -574,6 +573,9 @@ export function reconcileLateAnswer(
 	// CR: a conclusive current answer reconciles every row this server
 	// recorded — a warning-only repair retires errors it no longer reports
 	// instead of leaving them latched forever.
+	const writeOrder = runtime.blockers
+		.getInlineBlockersSnapshot()
+		.find((entry) => pathsEqual(entry.filePath, filePath))?.writeOrder;
 	const retired = runtime.blockers.retireUnobservedRunnerBlockers(filePath, {
 		serverId,
 		observed: kept.flatMap((d) =>
@@ -591,13 +593,15 @@ export function reconcileLateAnswer(
 		sha256: diskHash,
 	});
 	// #6417: `lens_diagnostics mode=all` lists the widget's rows, so the same
-	// answer replaces this server's rows there.
-	if (retired > 0)
+	// answer replaces this server's rows there, as a write of the edit whose
+	// record it narrowed: a later scan or neighbor check stands. A record a late
+	// answer started has no order, and never reached the widget.
+	if (retired > 0 && writeOrder !== undefined)
 		recordDeferredRunnerOutcome(
 			filePath,
 			"lsp",
 			kept.map((d) => ({ ...d, runnerId: "lsp", serverId })),
-			undefined,
+			writeOrder,
 			"keep",
 			{
 				replaceRunnerRows: false,
@@ -757,14 +761,11 @@ export async function absorbLatePrimaryBlockers(
 		// session.
 		if (!runtime.isCurrentSession(sessionGeneration)) break;
 		for (const pair of filePairs) {
-			// Read on first need: a pair that keeps waiting costs no file read.
-			let read: { bytes: Buffer | undefined } | undefined;
-			const fileBytes = () => (read ??= { bytes: readBytes(filePath) }).bytes;
 			const verdict = judgeLateAnswer({
 				pair,
 				entry: cached.get(pair.serverId),
 				cwd,
-				readContent: () => fileBytes()?.toString("utf-8"),
+				readContent: () => readBytes(filePath)?.toString("utf-8"),
 				quiet: true,
 			});
 			// Only a settling answer writes: gone, demoted, recover, waiting and
@@ -779,7 +780,6 @@ export async function absorbLatePrimaryBlockers(
 				verdict.kind === "answered"
 					? verdict
 					: { kept: [], partial: false, aboutHash: verdict.aboutHash },
-				fileBytes(),
 				sessionId,
 			);
 			recorded += outcome.recorded;
@@ -1101,15 +1101,6 @@ export async function collectSettledLateAnswers(args: {
 					continue;
 				}
 				const answer = verdict;
-				const bytes =
-					answer.kind === "answered"
-						? answer.content !== undefined
-							? Buffer.from(answer.content)
-							: undefined
-						: (() => {
-								const latest = readContent();
-								return latest !== undefined ? Buffer.from(latest) : undefined;
-							})();
 				const kept = answer.kind === "answered" ? answer.kept : [];
 				// Reconcile before another await can absorb a newer clean answer. An
 				// answer with no live finding on a line retires nothing, as at turn
@@ -1124,7 +1115,6 @@ export async function collectSettledLateAnswers(args: {
 						answer.kind === "answered"
 							? answer
 							: { kept, partial: false, aboutHash: answer.aboutHash },
-						bytes,
 						args.sessionId,
 					);
 

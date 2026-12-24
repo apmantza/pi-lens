@@ -345,7 +345,6 @@ describe("deferred blocker recording (#3814)", () => {
 				runtime,
 				{ filePath, serverId: "eslint", role: "primary", markedAtMs: 2_000 },
 				{ kept: [], partial: false, aboutHash: sha256 },
-				bytes,
 			);
 			expect(
 				runtime.blockers

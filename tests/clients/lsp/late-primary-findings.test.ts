@@ -84,6 +84,7 @@ import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
 import { handleToolResult } from "../../../clients/runtime-tool-result.js";
 import { HOOK_WALL_BUDGET_MS } from "../../../clients/hook-budgets.js";
+import { reconcileScanDiagnostics } from "../../../clients/widget-state.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -3493,28 +3494,131 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		expect(rows()).toEqual([]);
 	}, 40_000);
 
+	const listed = async () => {
+		const { createLensDiagnosticsTool } =
+			await import("../../../tools/lens-diagnostics.js");
+		const tool = createLensDiagnosticsTool(cacheManager, () => env.tmpDir);
+		const result = await clocked(
+			tool.execute(
+				"t",
+				{ mode: "all" },
+				new AbortController().signal,
+				() => {},
+				{ cwd: env.tmpDir } as any,
+			),
+		);
+		return JSON.stringify(result.content);
+	};
+
 	it("lens_diagnostics mode=all stops listing the error its answer dropped", async () => {
-		const listed = async () => {
-			const { createLensDiagnosticsTool } =
-				await import("../../../tools/lens-diagnostics.js");
-			const tool = createLensDiagnosticsTool(cacheManager, () => env.tmpDir);
-			const result = await clocked(
-				tool.execute(
-					"t",
-					{ mode: "all" },
-					new AbortController().signal,
-					() => {},
-					{ cwd: env.tmpDir } as any,
-				),
-			);
-			return JSON.stringify(result.content);
-		};
 		await errorThenLateAnswer([], true);
 		expect(await listed()).toContain("ERR-ONE");
 		await published();
 		await turnEnd();
 		expect(await listed()).not.toContain("ERR-ONE");
 	}, 30_000);
+
+	// Recurrence (#6534, CodeRabbit): the answer that dropped the older ledger row
+	// also replaced the widget rows a later scan had found.
+	it.each([
+		["the edit recorded", false],
+		["a late answer recorded", true],
+	])(
+		"a scan's newer error stays listed when a clean answer drops a row %s",
+		async (_case, lateRow) => {
+			await errorThenLateAnswer([], true);
+			let diags: unknown[] = [];
+			let publishedAt = Date.now();
+			await installLspServiceDouble({
+				readCachedDiagnosticsForServers: async () =>
+					new Map([[serverId, { diags, publishedAt }]]),
+			});
+			// The gate only peeks at a service that is already built.
+			getLSPService();
+			const answer = async (next: unknown[]) => {
+				diags = next;
+				publishedAt += 1;
+				return commitBlocked();
+			};
+			if (lateRow) {
+				expect(await answer([])).toBe(false);
+				const at = { line: 0, character: 0 };
+				const range = { start: at, end: { line: 0, character: 1 } };
+				expect(await answer([{ severity: 1, message: "ERR-TWO", range }])).toBe(
+					true,
+				);
+				expect(rows()).toEqual(["typescript/typescript: ERR-TWO"]);
+			}
+			const scanned = {
+				tool: "lsp",
+				message: "ERR-SCAN",
+				line: 1,
+				severity: "error",
+				semantic: "blocking",
+				runnerId: "lsp",
+				serverId,
+			};
+			const order = runtime.nextWriteOrderToken();
+			expect(reconcileScanDiagnostics(file, [scanned], true, order)).toBe(true);
+			expect(await answer([])).toBe(false);
+			expect(await listed()).toContain("ERR-SCAN");
+		},
+		30_000,
+	);
+
+	// Recurrence (#6534, CodeRabbit): turn end read the file once for all its
+	// pairs. Another writer broke it again while the first pair's resend was
+	// awaited, and the second pair's clean answer dropped the row.
+	it.each([
+		["another program writes the file", BROKEN, true],
+		["control: nobody writes it", FIXED, false],
+	])(
+		"during another pair's resend %s, then a clean answer at turn end",
+		async (_case, content, blocked) => {
+			await errorThenLateAnswer([], true);
+			const [pair] = pairStore.peekLatePrimaryPairsToSettle();
+			// The resend's pair is judged first.
+			consumeSettledPendingPair(pair!);
+			const mark = (id: string, role?: "primary") =>
+				markPendingAuxiliaryCoverage(
+					file,
+					[id],
+					pair!.markedAtMs,
+					undefined,
+					undefined,
+					undefined,
+					role,
+					pair!.sessionId,
+				);
+			mark("ast-grep");
+			mark(serverId, "primary");
+			const entry = { diags: [], publishedAt: Date.now() + 1 };
+			const resend = vi.fn(async () => {
+				fs.writeFileSync(file, content);
+				return true;
+			});
+			const aboutHash = createHash("sha256").update(FIXED).digest("hex");
+			const read = vi.fn(async (_file: string, asked: ReadonlySet<string>) =>
+				// Only the drain asks for the helper: the absorb before it reads
+				// too early for either answer.
+				asked.has("ast-grep")
+					? new Map([
+							["ast-grep", { ...entry, answerRecoveryOwed: true }],
+							[serverId, { ...entry, aboutHash }],
+						])
+					: new Map(),
+			);
+			await installLspServiceDouble({
+				readCachedDiagnosticsForServers: read,
+				recoverUnattributedAnswer: resend,
+			});
+			await turnEnd();
+			expect(resend).toHaveBeenCalledOnce();
+			expect(rows()).toEqual(blocked ? ["lsp/typescript: ERR-ONE"] : []);
+			expect(await commitBlocked()).toBe(blocked);
+		},
+		30_000,
+	);
 
 	it("a file deleted and created again: its late clean answer drops the row", async () => {
 		await errorThenLateAnswer([], true, [
@@ -3716,9 +3820,12 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 					contentBaseline: { size: FIXED.length, sha256: hash(FIXED) },
 				},
 			);
-			const bytes = answer.unread
-				? undefined
-				: Buffer.from(answer.bytes ?? FIXED);
+			// A path that is there and cannot be read as a file.
+			if (answer.unread) {
+				fs.rmSync(file);
+				fs.mkdirSync(file);
+			}
+			if (!answer.unread) fs.writeFileSync(file, answer.bytes ?? FIXED);
 			reconcileLateAnswer(
 				runtime,
 				{
@@ -3735,7 +3842,6 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 							? answer.aboutHash
 							: hash(answer.bytes ?? FIXED),
 				},
-				bytes,
 			);
 			return rows();
 		}

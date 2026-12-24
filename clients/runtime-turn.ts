@@ -6736,14 +6736,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							// CR R7-T3: the absorb ran before the drain, so a clean settle
 							// that landed in between retires the recorded rows through the
 							// one reconcile the absorb calls, before the pair is consumed.
-							const lateAuxContent = readLateAuxContent();
 							const outcome = reconcileLateAnswer(
 								runtime,
 								pair,
 								{ kept: [], partial: false, aboutHash: lateVerdict.aboutHash },
-								lateAuxContent !== undefined
-									? Buffer.from(lateAuxContent)
-									: undefined,
 								drainSessionId,
 							);
 							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
@@ -6783,7 +6779,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 					const lateAnswer = lateVerdict;
-					const lateAuxContent = lateAnswer.content;
 					const lateAuxKept = lateAnswer.kept;
 					const lateAuxSuppressedHere = lateAnswer.suppressed;
 					lateAuxDispositionSuppressed += lateAuxSuppressedHere;
@@ -6806,9 +6801,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							runtime,
 							pair,
 							lateAnswer,
-							lateAuxContent !== undefined
-								? Buffer.from(lateAuxContent)
-								: undefined,
 							drainSessionId,
 						);
 						if (outcome.recorded > 0 || outcome.retired > 0)
