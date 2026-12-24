@@ -176,11 +176,11 @@ describe("#2521 turn-end advisories name the RESOLVED project-data path", () => 
 		}
 	});
 
-	// The legacy arm still renders the short, cwd-relative spelling — the fix
-	// must not make every project print an absolute home path.
-	it("a project WITH a legacy .pi-lens directory keeps the relative spelling and still resolves", () => {
-		const cwd = makeProject("legacy", true);
+	// A store inside the project still renders the short, cwd-relative spelling.
+	it("a PILENS_DATA_DIR inside the project keeps the relative spelling and still resolves", () => {
+		const cwd = makeProject("inside", false);
 		try {
+			process.env.PILENS_DATA_DIR = path.join(cwd, "store");
 			const published = publishActionableWarningsReport(
 				new CacheManager(false),
 				cwd,
@@ -192,7 +192,9 @@ describe("#2521 turn-end advisories name the RESOLVED project-data path", () => 
 				cwd,
 			) as string;
 			const advised = advisedRawPath(advisory);
-			expect(advised).toBe(".pi-lens/cache/actionable-warnings.json");
+			expect(advised).toMatch(
+				/^store\/[^/]+\/cache\/actionable-warnings\.json$/,
+			);
 			expect(fs.existsSync(followAdvisedPath(cwd, advised))).toBe(true);
 		} finally {
 			removeTempDirSync(cwd);
@@ -305,7 +307,9 @@ describe("#2521 displayProjectDataPath", () => {
 	// AGENTS.md's read-guard path-key invariant, applied to display: a Windows
 	// caller can hand this either separator form and must get one answer.
 	it("is separator-agnostic on its input (cross-form, #210 shape)", () => {
-		const cwd = makeProject("crossform", true);
+		const cwd = makeProject("crossform", false);
+		process.env.PILENS_DATA_DIR = path.join(cwd, "store");
+		const relative = /^store\/[^/]+\/cache\/actionable-warnings\.json$/;
 		try {
 			// A backslash is a LEGAL POSIX filename character, so mechanically
 			// swapping `/` for `\` only produces a genuine alternate-separator
@@ -329,7 +333,7 @@ describe("#2521 displayProjectDataPath", () => {
 					"actionable-warnings.json",
 				);
 				expect(a).toBe(b);
-				expect(a).toBe(".pi-lens/cache/actionable-warnings.json");
+				expect(a).toMatch(relative);
 			}
 			// Display and write must agree on any platform, native separator
 			// form: `displayProjectDataPath` composes through
@@ -339,7 +343,7 @@ describe("#2521 displayProjectDataPath", () => {
 				"cache",
 				"actionable-warnings.json",
 			);
-			expect(shown).toBe(".pi-lens/cache/actionable-warnings.json");
+			expect(shown).toMatch(relative);
 			expect(path.resolve(cwd, shown)).toBe(
 				path.join(getProjectDataDir(cwd), "cache", "actionable-warnings.json"),
 			);
