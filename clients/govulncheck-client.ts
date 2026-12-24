@@ -21,6 +21,8 @@ import type { AnalysedRootSignal } from "./analysed-root.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { goBinCandidates } from "./lsp/server-launch.js";
+import { realpathOrResolve } from "./path-utils.js";
+import { projectCodeAdmission } from "./project-code-admission.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { probeToolAsync } from "./tool-probe.js";
 import { classifyRunOutcome } from "./dispatch/runners/utils/spawn-outcome.js";
@@ -107,13 +109,22 @@ interface RawOsvRecord {
 }
 
 /**
- * The copies of `govulncheck` in Go's install dirs, `$GOBIN` first. The lookup
- * owner drops an entry that is an untrusted project's own bytes (#4530).
+ * The copies of `govulncheck` in Go's install dirs, `$GOBIN` first. A copy
+ * starts only when the folder its real file lies in may run its code (#6533).
+ * The lookup owner has already dropped the session project's own bytes while
+ * pi has not trusted it (#4530); the folder of another project is asked here.
+ * The session project is this process's working folder, as for that owner.
  */
-function goBinCopies(): string[] {
-	return goBinCandidates("govulncheck")
-		.slice(1)
-		.filter((copy) => fs.existsSync(copy));
+async function goBinCopies(): Promise<string[]> {
+	const admission = projectCodeAdmission(process.cwd());
+	const copies: string[] = [];
+	for (const copy of goBinCandidates("govulncheck").slice(1)) {
+		if (!fs.existsSync(copy)) continue;
+		const folder = path.dirname(realpathOrResolve(copy));
+		if ((await admission.refusal("govulncheck", folder)) === undefined)
+			copies.push(copy);
+	}
+	return copies;
 }
 
 // --- Client ---
@@ -160,7 +171,7 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
 		// to the reinstall; a timed-out one is not absence, so it blocks the
 		// install, but not the copies after it.
 		let slow = false;
-		for (const copy of goBinCopies()) {
+		for (const copy of await goBinCopies()) {
 			if (await this.probeVersion(["-version"], copy)) {
 				this.available = true;
 				return true;
@@ -374,7 +385,7 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
 			return true;
 		}
 
-		const [installed] = goBinCopies();
+		const [installed] = await goBinCopies();
 		if (installed) {
 			this.binaryPath = installed;
 			this.available = true;

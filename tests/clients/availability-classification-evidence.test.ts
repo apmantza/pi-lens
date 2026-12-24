@@ -474,6 +474,10 @@ describe("govulncheck's compensating available rows (#1606)", () => {
 		const binaryPath = path.join(gobin, `govulncheck${ext}`);
 		const prevGobin = process.env.GOBIN;
 		process.env.GOBIN = gobin;
+		// The copy's folder is judged, and no answer is a refusal (#6533).
+		(await import("../../clients/project-trust.js")).setProjectTrustState(
+			"trusted",
+		);
 		try {
 			safeSpawnAsync.mockImplementation(async (cmd: string, args: string[]) => {
 				if (cmd === "go" && args[0] === "version") {
@@ -951,7 +955,7 @@ describe("govulncheck reuses a copy in Go's install dirs (#6533)", () => {
 	let gopathBin: string;
 	let restoreEnv: () => void;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-go-reuse-"));
 		tempDirs.push(root);
 		gobin = path.join(root, "gobin");
@@ -961,9 +965,23 @@ describe("govulncheck reuses a copy in Go's install dirs (#6533)", () => {
 		restoreEnv = withEnv({
 			GOBIN: undefined,
 			GOPATH: path.join(root, "gopath"),
+			PI_CODING_AGENT_DIR: path.join(root, "agent"),
 		});
+		// A copy starts only where pi lets its folder run code: pi's own store
+		// and settings answer, and the fixture says no folder has pi resources.
+		const trust = await import("../../clients/project-trust.js");
+		trust.setProjectTrustState("trusted");
+		trust.setHostProjectTrustLoader(async () => ({
+			...((await import("@earendil-works/pi-coding-agent")) as object),
+			hasTrustRequiringProjectResources: () => false,
+		}));
 	});
-	afterEach(() => restoreEnv());
+	afterEach(async () => {
+		restoreEnv();
+		(await import("../../clients/project-trust.js")).setHostProjectTrustLoader(
+			undefined,
+		);
+	});
 
 	const plant = (dir: string): string => {
 		const copy = path.join(dir, `govulncheck${ext}`);

@@ -66,6 +66,7 @@ import { compileLspRegistry } from "../../clients/lsp/config.js";
 import { GoServer, RustServer } from "../../clients/lsp/server.js";
 import {
 	resetProjectTrust,
+	setHostProjectTrustLoader,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
 import { RustClient } from "../../clients/rust-client.js";
@@ -1573,5 +1574,83 @@ describe.skipIf(!POSIX)("toolchain-dir candidates in an adopted root", () => {
 		).rejects.toThrow(/exited immediately/);
 		expect(ran(marker)).toBe(true);
 		expect(trustRefusals()).toEqual([]);
+	});
+});
+
+// #6533: a copy in a Go folder of another project that pi refused was started:
+// the lookup owner judges the session repository and the launch root only.
+describe.skipIf(!POSIX)("govulncheck copies in a refused folder", () => {
+	/** A project outside the session that pi's own store holds a "no" for. */
+	function refusedProject(): { marker: string; target: string } {
+		const root = path.join(layout.outside, "refused");
+		const marker = path.join(layout.root, "refused-ran");
+		const target = plant(path.join(root, "tools"), marker, "govulncheck");
+		const agent = path.join(layout.root, "agent");
+		fs.mkdirSync(agent);
+		fs.writeFileSync(
+			path.join(agent, "trust.json"),
+			JSON.stringify({ [root]: false }),
+		);
+		cleanups.push(withEnv({ PI_CODING_AGENT_DIR: agent }));
+		// The walk for resources reads folders above the fixture, which belong
+		// to the machine, so the fixture answers that one question.
+		setHostProjectTrustLoader(async () => ({
+			...((await import("@earendil-works/pi-coding-agent")) as object),
+			hasTrustRequiringProjectResources: () => false,
+		}));
+		cleanups.push(() => setHostProjectTrustLoader(undefined));
+		return { marker, target };
+	}
+
+	it.each([
+		["trusted", "lies in"],
+		["untrusted", "lies in"],
+		["trusted", "links into"],
+	] as const)(
+		"under %s trust never starts a copy that %s the folder",
+		async (trust, how) => {
+			setProjectTrustState(trust);
+			const { marker, target } = refusedProject();
+			let gobin = path.dirname(target);
+			if (how === "links into") {
+				gobin = path.join(layout.outside, "gobin");
+				fs.mkdirSync(gobin);
+				fs.symlinkSync(target, path.join(gobin, "govulncheck"));
+			}
+			cleanups.push(withEnv({ GOBIN: gobin, GOPATH: undefined }));
+
+			expect(await new GovulncheckClient().ensureAvailable()).toBe(false);
+			expect(ran(marker)).toBe(false);
+			expect(trustRefusals()).toContain(
+				truncateForLedger(`govulncheck:${path.dirname(target)}`),
+			);
+		},
+	);
+
+	it("an untrusted session still starts the copy in the user's own Go folder", async () => {
+		setProjectTrustState("untrusted");
+		refusedProject();
+		const marker = path.join(layout.root, "home-ran");
+		plant(path.join(layout.home, "go", "bin"), marker, "govulncheck");
+		cleanups.push(withEnv({ GOBIN: undefined, GOPATH: undefined }));
+
+		expect(await new GovulncheckClient().ensureAvailable()).toBe(true);
+		expect(ran(marker)).toBe(true);
+	});
+
+	it("does not take up a refused copy after go install", async () => {
+		setProjectTrustState("trusted");
+		const { marker, target } = refusedProject();
+		stub.plantOnPath("go");
+		cleanups.push(
+			withEnv({
+				GOBIN: path.dirname(target),
+				GOPATH: undefined,
+				PI_LENS_DISABLE_TOOL_INSTALL: "0",
+			}),
+		);
+
+		expect(await new GovulncheckClient().ensureAvailable()).toBe(false);
+		expect(ran(marker)).toBe(false);
 	});
 });
