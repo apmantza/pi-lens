@@ -1201,15 +1201,13 @@ describe("extractDeletedPathsFromCommand — bash deletes (#1668)", () => {
 			`mv -- -t dest/ ${src} ${surviving}`,
 			tmp,
 		);
-		expect(result).toEqual([src]);
+		expect(result).toEqual([path.join(tmp, "dest"), src]);
 	});
 
-	it("bare directory rm is skipped — no explicit file, nothing to confirm", () => {
-		// A dir has no recognized extension, so isReadableSourceFile rejects it —
-		// this is the "don't stat the world" guard: no candidate is proposed.
-		expect(extractDeletedPathsFromCommand(`rm -rf build/`, tmp)).toHaveLength(
-			0,
-		);
+	it("a folder operand is proposed as the folder, never listed (#6541)", () => {
+		expect(extractDeletedPathsFromCommand(`rm -rf build/`, tmp)).toEqual([
+			path.join(tmp, "build"),
+		]);
 	});
 
 	it("git clean (no named files) proposes nothing", () => {

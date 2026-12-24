@@ -315,13 +315,13 @@ describe("the consumer census", () => {
 			"advisory-and-project-diagnostics": 1,
 			"actionable-warnings-merge": 3,
 			"cascade-carry-over-supersede": 3,
-			"review-graph-and-reverse-deps": 4,
-			"review-graph-answers-trust-note": 3,
-			"word-index": 4,
+			"review-graph-and-reverse-deps": 5,
+			"review-graph-answers-trust-note": 4,
+			"word-index": 5,
 			"project-snapshot": 4,
-			"call-graph-and-codebase-model": 5,
+			"call-graph-and-codebase-model": 6,
 			"knip-analysis-memo": 4,
-			"formatter-detection-cache": 4,
+			"formatter-detection-cache": 5,
 			"workspace-modules-cache": 1,
 		});
 	});

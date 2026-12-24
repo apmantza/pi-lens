@@ -2762,6 +2762,8 @@ describe("bash grep searchReads registration", () => {
 describe("bash external-delete detection (#1668)", () => {
 	beforeEach(() => {
 		notifyExternalFileChange.mockClear();
+		// `peekLSPService` answers only for a service something has built.
+		getLSPService();
 	});
 
 	function makeBase(

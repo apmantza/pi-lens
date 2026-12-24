@@ -1,0 +1,485 @@
+// flake-shape: real-process-spawn — each route runs its real command (`rm`, `git rm`, `mv`) between the two bash hooks; a stubbed one would not prove what the command leaves on disk
+/**
+ * #6541: a deletion the agent made reaches every store, by every route.
+ *
+ * Recurrence: each route told the language server by hand and nobody else, so
+ * knip replayed its answer, an importer's clean row stayed clean and its old
+ * finding still held a commit; a deleted folder reached no store at all.
+ *
+ * Real: both bash hooks, `applyWorkspaceEdit`, `LSPService.renameFile`, the
+ * publisher and its subscribers, the coordinator, the widget store and the
+ * commit gate. Doubled: the language server's service, the host boundary.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { hashContentBytes } from "../../clients/content-stamp.js";
+import type { DiskChange } from "../../clients/disk-changes.js";
+import { subscribeDiskChange } from "../../clients/disk-changes.js";
+import { evaluateGitGuard } from "../../clients/git-guard.js";
+import { applyWorkspaceEdit } from "../../clients/lsp/edits.js";
+import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
+import type { LspMutationContext } from "../../clients/lsp-mutation.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { resetSessionScopedState } from "../../clients/runtime-session.js";
+import { handleToolCall } from "../../clients/runtime-tool-call.js";
+import { handleToolResult } from "../../clients/runtime-tool-result.js";
+import {
+	exportWidgetState,
+	recordDiagnostics,
+	clearWidgetState,
+} from "../../clients/widget-state.js";
+import { execFileSync } from "../support/git-fixture-env.js";
+import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
+import { installLspServiceDouble } from "../support/lsp-service-seam.js";
+import {
+	addRenameClient,
+	makeRenameClient,
+} from "../support/lsp-rename-client-double.js";
+import { setupTestEnvironment } from "./test-utils.js";
+
+let env: ReturnType<typeof setupTestEnvironment>;
+let root: string;
+let runtime: RuntimeCoordinator;
+let publishes: DiskChange[];
+let unsubscribe: () => void;
+let held: string[];
+const notified = vi.fn(async (_filePath: string, _type: number) => undefined);
+let calls = 0;
+
+const at = (name: string): string => path.join(root, name);
+
+function write(name: string, text = "export const x = 1;\n"): string {
+	fs.mkdirSync(path.dirname(at(name)), { recursive: true });
+	fs.writeFileSync(at(name), text);
+	return at(name);
+}
+
+beforeEach(async () => {
+	env = setupTestEnvironment("pi-lens-6541-");
+	root = env.tmpDir;
+	resetSessionScopedState(root);
+	clearWidgetState();
+	runtime = new RuntimeCoordinator();
+	runtime.projectRoot = root;
+	publishes = [];
+	held = [];
+	unsubscribe = subscribeDiskChange("agent-delete-6541", (change) => {
+		if (change.origin === "agent-delete") publishes.push(change);
+	});
+	notified.mockClear();
+	await installLspServiceDouble({
+		notifyExternalFileChange: notified,
+		getOpenDocumentPaths: () => held,
+	});
+	// `peekLSPService` answers only for a service something has built.
+	getLSPService();
+});
+
+afterEach(() => {
+	unsubscribe();
+	resetLSPService();
+	env.cleanup();
+});
+
+/** One bash call as the host drives it: both hooks around the real command. */
+async function bash(
+	command: string,
+	opts: { isError?: boolean; flags?: string[] } = {},
+): Promise<void> {
+	const toolCallId = `c${++calls}`;
+	const shared = {
+		getFlag: (name: string) => opts.flags?.includes(name) === true,
+		dbg: () => {},
+		runtime,
+		cacheManager: new CacheManager(false),
+		resetLSPService: () => {},
+		readGuard: runtime.readGuard,
+		sessionId: "s-6541",
+	};
+	await runHandlerExpectingNoThrow(() =>
+		handleToolCall({
+			...shared,
+			event: { toolName: "bash", toolCallId, input: { command } },
+			ctx: { cwd: root },
+			lensEnabled: true,
+			ensureLSPConfigInitialized: async () => {},
+			updateLspStatus: () => {},
+		} as unknown as Parameters<typeof handleToolCall>[0]),
+	);
+	try {
+		execFileSync("sh", ["-c", command], { cwd: root, stdio: "ignore" });
+	} catch {
+		expect(opts.isError).toBe(true);
+	}
+	await handleToolResult({
+		...shared,
+		event: {
+			toolName: "bash",
+			toolCallId,
+			input: { command },
+			content: [{ type: "text", text: "ok" }],
+			...(opts.isError && { isError: true }),
+		},
+		biomeClient: {},
+		ruffClient: {},
+		testRunnerClient: {},
+		agentBehaviorRecord: () => [],
+		formatBehaviorWarnings: () => "",
+	} as unknown as Parameters<typeof handleToolResult>[0]);
+}
+
+const mutationContext = (): LspMutationContext =>
+	({
+		cwd: root,
+		correlationId: "c-6541",
+		tool: "lsp_navigation:rename_file",
+		source: "lsp-rename",
+		runtime,
+		cacheManager: new CacheManager(false),
+	}) as unknown as LspMutationContext;
+
+const edit = (name: string) =>
+	applyWorkspaceEdit(
+		{
+			documentChanges: [
+				{
+					kind: "delete",
+					uri: pathToFileURL(at(name)).href,
+					options: { recursive: true },
+				},
+			],
+		} as never,
+		root,
+		{ mutationContext: mutationContext() },
+	);
+
+async function renameFile(from: string, to: string): Promise<void> {
+	// The real module's lifecycle, not the double's: renameFile is the subject.
+	const { LSPService } = await import("../../clients/lsp/index.js");
+	const service = new LSPService();
+	vi.spyOn(service, "notifyExternalFileChange").mockImplementation(notified);
+	addRenameClient(service, "ts", root, makeRenameClient(root, null));
+	const result = await service.renameFile(at(from), at(to), {
+		cwd: root,
+		apply: true,
+		mutationContext: mutationContext(),
+	});
+	expect(result.applied).toBe(true);
+}
+
+function gitInit(): void {
+	const git = (...args: string[]) =>
+		execFileSync(
+			"git",
+			["-c", "user.name=t", "-c", "user.email=t@t", ...args],
+			{
+				cwd: root,
+				stdio: "ignore",
+			},
+		);
+	git("init", "-q");
+	git("add", "-A");
+	git("commit", "-qm", "base");
+}
+
+const FILE_ROUTES: Array<[string, () => Promise<unknown>]> = [
+	["rm", () => bash("rm src/gone.ts")],
+	["git rm", () => bash("git rm -q src/gone.ts")],
+	["mv", () => bash("mv src/gone.ts elsewhere.ts")],
+	["rename_file", () => renameFile("src/gone.ts", "elsewhere.ts")],
+	["a workspace edit", () => edit("src/gone.ts")],
+];
+const FOLDER_ROUTES: Array<[string, () => Promise<unknown>]> = [
+	["rm -r", () => bash("rm -r src")],
+	["git rm -r", () => bash("git rm -rq src")],
+	["mv", () => bash("mv src moved")],
+	["a workspace edit", () => edit("src")],
+];
+
+const row = (file: string) =>
+	exportWidgetState().files.find((f) => f.filePath === file);
+/** Whether the footer and the reports may call `file` checked. */
+const reads = (file: string): string => {
+	const rec = row(file);
+	if (!rec) return "absent";
+	const stale = rec.allDiagnostics.some((d) => d.stale === true);
+	return `${rec.hasFinalDiagnosticsSnapshot ? "checked" : "not checked"}${stale ? ", stale finding" : ""}`;
+};
+
+/** `file` was checked and came back clean. */
+function clean(name: string, text: string): string {
+	const file = write(name, text);
+	recordDiagnostics(file, []);
+	expect(reads(file)).toBe("checked");
+	return file;
+}
+
+/** `file` was checked and holds one blocker, which a commit is refused for. */
+function blocked(
+	name: string,
+	text: string,
+	source: "lsp" | "ast-grep" = "lsp",
+): string {
+	const file = write(name, text);
+	const found = {
+		id: "r:1",
+		tool: source,
+		runnerId: source,
+		severity: "error" as const,
+		semantic: "blocking" as const,
+		message: "bad call",
+		filePath: file,
+		line: 1,
+	};
+	recordDiagnostics(file, [found]);
+	runtime.blockers.recordInlineBlockers(
+		file,
+		"bad call",
+		undefined,
+		[source],
+		[1],
+		{
+			size: Buffer.byteLength(text),
+			sha256: hashContentBytes(Buffer.from(text)),
+		},
+		[found],
+		undefined,
+		Date.now() + 1_000,
+		undefined,
+	);
+	runtime.updateGitGuardStatus(true, "bad call", file);
+	return file;
+}
+
+const commit = () => evaluateGitGuard(runtime, new CacheManager(false), root);
+
+describe("a deleted file is one published change (#6541)", () => {
+	for (const [name, run] of FILE_ROUTES)
+		it(`${name}: names the path, moves the project sequence, tells the server`, async () => {
+			const gone = write("src/gone.ts");
+			clean("app.ts", 'import { x } from "./src/gone";\nx;\n');
+			gitInit();
+			const before = runtime.projectSeq;
+
+			await run();
+
+			expect(publishes.map(({ paths }) => paths)).toEqual([[gone]]);
+			expect(runtime.projectSeq).toBeGreaterThan(before);
+			expect(notified.mock.calls.filter(([, type]) => type === 3)).toEqual([
+				[gone, 3],
+			]);
+		});
+
+	for (const [name, run] of FILE_ROUTES)
+		it(`${name}: a clean importer is not checked, and a finding on one is out of date`, async () => {
+			write("src/gone.ts");
+			const importer = clean("app.ts", 'import { x } from "./src/gone";\nx;\n');
+			const other = clean("other.ts", 'import "node:fs";\n');
+			const found = blocked("held.ts", 'import { x } from "./src/gone";\nx;\n');
+			gitInit();
+
+			await run();
+
+			expect(reads(importer)).toBe("not checked");
+			expect(reads(other)).toBe("checked");
+			expect(reads(found)).toBe("not checked, stale finding");
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toMatchObject([
+				{ filePath: found, stale: true, staleReason: "dependency-drift" },
+			]);
+		});
+});
+
+describe("a deleted folder reaches every file pi-lens held under it", () => {
+	for (const [name, run] of FOLDER_ROUTES)
+		it(`${name}: tells the server of each, and leaves a sibling with the same prefix alone`, async () => {
+			const files = [write("src/a.ts"), write("src/deep/b.ts")];
+			const sibling = write("src2/a.ts");
+			const importer = clean("app.ts", 'import "./src/deep/b";\n');
+			const besides = clean("besides.ts", 'import "./src2/a";\n');
+			held = [...files, sibling];
+			gitInit();
+
+			await run();
+
+			expect(publishes.map(({ paths }) => paths)).toEqual([[at("src")]]);
+			expect(
+				notified.mock.calls.filter(([, type]) => type === 3).map(([p]) => p),
+			).toEqual(files);
+			expect(reads(importer)).toBe("not checked");
+			expect(reads(besides)).toBe("checked");
+		});
+});
+
+describe("what publishes nothing", () => {
+	it("a command that fails, deletes nothing, or names a path that never was", async () => {
+		write("src/gone.ts");
+		write("kept.ts");
+		held = [at("src/gone.ts")];
+		gitInit();
+		await bash("rm nope/gone.ts; rm src/gone.ts; false", { isError: true });
+		await bash("rm -f ghost.ts");
+		await bash("git rm -q --cached kept.ts");
+		expect(publishes).toEqual([]);
+		expect(notified).not.toHaveBeenCalled();
+	});
+
+	it("tells no server under --no-lsp, and still the other stores", async () => {
+		write("src/gone.ts");
+		const importer = clean("app.ts", 'import "./src/gone";\n');
+		await bash("rm src/gone.ts", { flags: ["no-lsp"] });
+		expect(notified).not.toHaveBeenCalled();
+		expect(publishes).toHaveLength(1);
+		expect(reads(importer)).toBe("not checked");
+	});
+});
+
+describe("which files imported what is gone", () => {
+	const cases: Array<
+		[string, string, Record<string, string>, string, "in" | "out"]
+	> = [
+		[
+			"a plain import",
+			"rm lib/a.ts",
+			{ "lib/a.ts": "export const a = 1;\n" },
+			'import "./lib/a.js";\n',
+			"in",
+		],
+		[
+			"an index file",
+			"rm lib/index.ts",
+			{ "lib/index.ts": "export const a = 1;\n" },
+			'import "./lib";\n',
+			"in",
+		],
+		[
+			"a barrel",
+			"rm lib/a.ts",
+			{
+				"lib/a.ts": "export const a = 1;\n",
+				"lib/index.ts": 'export * from "./a";\n',
+			},
+			'import { a } from "./lib";\na;\n',
+			"in",
+		],
+		[
+			"a tsconfig alias",
+			"rm lib/a.ts",
+			{
+				"lib/a.ts": "export const a = 1;\n",
+				"tsconfig.json":
+					'{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["lib/*"]}}}\n',
+			},
+			'import "@lib/a";\n',
+			"in",
+		],
+		[
+			"a folder named by an alias",
+			"rm -r lib",
+			{
+				"lib/a.ts": "export const a = 1;\n",
+				"tsconfig.json":
+					'{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["lib/*"]}}}\n',
+			},
+			'import "@lib/a";\n',
+			"in",
+		],
+		[
+			"a declaration script with no import",
+			"rm globals.d.ts",
+			{ "globals.d.ts": "declare const G: number;\n" },
+			"export const g = G;\n",
+			"in",
+		],
+		[
+			"an unrelated module",
+			"rm lib/a.ts",
+			{
+				"lib/a.ts": "export const a = 1;\n",
+				"lib/b.ts": "export const b = 1;\n",
+			},
+			'import "./lib/b";\n',
+			"out",
+		],
+		[
+			"a file of another language",
+			"rm notes.py",
+			{ "notes.py": "x = 1\n" },
+			'import "./lib/b";\n',
+			"out",
+		],
+	];
+	for (const [name, command, files, importer, verdict] of cases)
+		it(`${name}: ${verdict}`, async () => {
+			for (const [file, text] of Object.entries(files)) write(file, text);
+			held = Object.keys(files).map(at);
+			const app = clean("app.ts", importer);
+			await bash(command);
+			expect(reads(app)).toBe(verdict === "in" ? "not checked" : "checked");
+		});
+
+	it("a Go file of the same package, and one that imports the package", async () => {
+		write("go.mod", "module example.com/m\n\ngo 1.22\n");
+		write("lib/a.go", "package lib\n\nfunc A() {}\n");
+		const peer = clean("lib/b.go", "package lib\n\nfunc B() { A() }\n");
+		const user = clean(
+			"main.go",
+			'package main\n\nimport "example.com/m/lib"\n\nfunc main() { lib.A() }\n',
+		);
+		const alone = clean("cmd/x.go", "package main\n\nfunc main() {}\n");
+		await bash("rm lib/a.go");
+		expect([peer, user, alone].map(reads)).toEqual([
+			"not checked",
+			"not checked",
+			"checked",
+		]);
+	});
+
+	it("a language whose imports cannot be read is not checked, and its blocker stays", async () => {
+		write("Lib.swift", "func lib() {}\n");
+		const quiet = clean("Main.swift", "lib()\n");
+		const found = blocked("Other.swift", "lib()\n");
+		await bash("rm Lib.swift");
+		expect(reads(quiet)).toBe("not checked");
+		expect(commit()).toMatchObject({ block: true });
+		expect(commit()).toMatchObject({ block: true });
+		expect(runtime.blockers.hasInlineBlocker(found)).toBe(true);
+	});
+});
+
+describe("the commit gate after a delete", () => {
+	it("names the deleted import once, then no longer counts the finding", async () => {
+		write("gone.ts");
+		const found = blocked("app.ts", 'import "./gone";\n');
+		await bash("rm gone.ts");
+
+		const first = commit();
+		expect(first.block).toBe(true);
+		expect(first.reason).toContain(
+			"app.ts imports gone.ts, which was deleted after pi-lens recorded a blocker in it",
+		);
+		expect(commit().block).toBe(false);
+		// The finding is still on screen, out of date.
+		expect(reads(found)).toBe("not checked, stale finding");
+	});
+
+	it("keeps an ast-grep finding on an importer as a current blocker", async () => {
+		write("gone.ts");
+		blocked("app.ts", 'import "./gone";\n', "ast-grep");
+		await bash("rm gone.ts");
+		expect(commit().block).toBe(true);
+		expect(commit().block).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).not.toBe(
+			true,
+		);
+	});
+
+	it("lets a commit through when the blocked file itself was deleted", async () => {
+		blocked("app.ts", "bad();\n");
+		expect(commit().block).toBe(true);
+		await bash("rm app.ts");
+		expect(commit().block).toBe(false);
+	});
+});

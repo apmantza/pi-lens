@@ -26,6 +26,10 @@ import {
 	importSourceNameParts,
 } from "../review-graph/import-resolvers.js";
 import {
+	type DependencyScope,
+	judgeDependencyScope,
+} from "./dependency-scope.js";
+import {
 	feedsJsTsGlobalScope,
 	goPackageChangedAt,
 	implicitScopeOf,
@@ -841,18 +845,16 @@ export function createWorkspaceDiagnosticsCacheContext(
 		const scope = importScopes.get(key);
 		// Asked once per entry, not once per creation record: a sweep looks up
 		// thousands of entries past up to MAX_FILE_CREATIONS records (#4370).
-		const implicit = implicitScopeOf(key, feedsGlobalScopeOf);
-		const unknown = findings && (!implicit || scope?.complete !== true);
-		const names = scope?.unresolvedNames;
 		let indexed: ReadonlySet<string> | undefined;
-		const inScope = (created: string): boolean => {
-			if (created === key) return false;
-			indexed ??= new Set(getImports(filePath) ?? []);
-			if (indexed.has(created) || scope?.targets.has(created)) return true;
-			if (names?.size && answerNamesOf(created).some((n) => names.has(n))) {
-				return true;
-			}
-			return implicit?.(created) === true;
+		const dependencies: DependencyScope = {
+			self: key,
+			importsPath: (created) => {
+				indexed ??= new Set(getImports(filePath) ?? []);
+				return indexed.has(created) || scope?.targets.has(created) === true;
+			},
+			unresolvedNames: scope?.unresolvedNames,
+			implicit: implicitScopeOf(key, feedsGlobalScopeOf),
+			complete: scope?.complete === true,
 		};
 		// Roots are per client, so few; `isUnderDir` canonicalizes both sides.
 		const holds = new Map<string, boolean>();
@@ -871,7 +873,13 @@ export function createWorkspaceDiagnosticsCacheContext(
 				// #4535: a record that names its root stands for closed files that
 				// changed there, and which entries read them is not known.
 				if (creation.path === creation.root) return true;
-				if (unknown || inScope(creation.path)) return true;
+				const verdict = judgeDependencyScope(
+					dependencies,
+					creation.path,
+					answerNamesOf,
+				);
+				if (verdict === "in" || (findings && verdict === "unknown"))
+					return true;
 				onOutOfScope();
 				return false;
 			},

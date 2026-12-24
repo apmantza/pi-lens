@@ -25,6 +25,7 @@ export const LSP_PHASES = Object.freeze([
 	"fixToClean",
 	"repeatWriteSilent",
 	"createdModule",
+	"deletedModule",
 	"secondProject",
 	"confirmedClean",
 ]);

@@ -1,5 +1,6 @@
 {
   "real-process-spawn": {
+    "clients/agent-delete-6541.test.ts": 2,
     "clients/analysis-root-writers.test.ts": 7,
     "clients/ast-grep-replace-descendant-kind.e2e.test.ts": 2,
     "clients/ast-grep-rule-sources.test.ts": 1,

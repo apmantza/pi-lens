@@ -125,6 +125,12 @@ import {
 // #2052: deliberately NOT taken from `config.js`. This module's import surface
 // from `config.js` is mirrored by explicit `vi.mock` factories in ~58 test
 // files, so every new symbol taken from there breaks all of them.
+import { isFileKind } from "../file-kinds.js";
+import {
+	findMissingRustModule,
+	goneUnder,
+	mayBeRustModule,
+} from "./missing-modules.js";
 import {
 	disabledPrimaries,
 	getSessionRootsForTelemetry,
@@ -938,6 +944,7 @@ export class LSPService {
 	private static readonly MAX_SIBLING_ANNOUNCEMENTS = 1024;
 	/** Four roots at the closed-file look's own cap (`SOURCE_WALK_MAX_FILES`). */
 	private static readonly MAX_UNHELD_STAMPS = 80_000;
+	private static readonly MAX_GONE_RUST_MODULES = 256;
 	/** File reads in flight while closed files are compared by their bytes. */
 	private static readonly CLOSED_FILE_READS = 16;
 	/** Bytes one closed-file pass reads; the rest is compared by stat alone. */
@@ -953,6 +960,13 @@ export class LSPService {
 	 */
 	private readonly unheldStamps = new BoundedFifoMap<string, ContentStamp>(
 		LSPService.MAX_UNHELD_STAMPS,
+	);
+	/**
+	 * #6541: the paths of {@link unheldStamps} that are gone and may be a Rust
+	 * module, kept apart so an answer does not walk every stamp to find them.
+	 */
+	private readonly goneRustModules = new BoundedFifoMap<string, true>(
+		LSPService.MAX_GONE_RUST_MODULES,
 	);
 	/** Content hashes already announced to a sibling root in this service. */
 	private readonly siblingAnnouncementHashes = new BoundedFifoMap<
@@ -1689,6 +1703,17 @@ export class LSPService {
 			}
 		}
 		return [...paths];
+	}
+
+	/**
+	 * #6541: the closed files a look has stamped and not seen gone, as
+	 * normalized path keys: what a deleted folder held beside the open documents.
+	 */
+	getStampedPaths(): string[] {
+		const stamped: string[] = [];
+		for (const key of this.unheldStamps.keys())
+			if (this.unheldStamps.get(key) !== GONE_STAMP) stamped.push(key);
+		return stamped;
 	}
 
 	/**
@@ -2756,6 +2781,35 @@ export class LSPService {
 			if (client.isAlive()) client.notify.flushWatched?.();
 	}
 
+	private stampGone(key: string): void {
+		this.unheldStamps.set(key, GONE_STAMP);
+		if (mayBeRustModule(key)) this.goneRustModules.set(key, true);
+	}
+
+	/**
+	 * #6541: the primaries of `spawned` whose empty answer for a Rust file
+	 * leaves out what follows from a deleted module (`missing-modules.ts`).
+	 */
+	private async primariesSilentOnMissingModule(
+		filePath: string,
+		spawned: readonly SpawnedServer[],
+	): Promise<{ ids: string[]; path?: string }> {
+		if (this.goneRustModules.size === 0 || !isFileKind(filePath, "rust"))
+			return { ids: [] };
+		const silent: { ids: string[]; path?: string } = { ids: [] };
+		for (const { client, info } of spawned) {
+			if (isAuxiliary(info)) continue;
+			if ((client.getDiagnostics?.(filePath)?.length ?? 0) > 0) continue;
+			const missing = await findMissingRustModule(
+				goneUnder(this.goneRustModules.keys(), client.root),
+			);
+			if (missing === undefined) continue;
+			silent.ids.push(info.id);
+			silent.path = path.relative(normalizeMapKey(client.root), missing);
+		}
+		return silent;
+	}
+
 	/**
 	 * #4532 gap 13: an event sent for `filePath` brought its live servers' view
 	 * up to date, so its {@link unheldStamps} record moves to the stat now (the
@@ -2776,7 +2830,7 @@ export class LSPService {
 			return;
 		}
 		if (stat === undefined) {
-			this.unheldStamps.set(key, GONE_STAMP);
+			this.stampGone(key);
 			return;
 		}
 		const seen = this.unheldStamps.get(key);
@@ -3109,7 +3163,7 @@ export class LSPService {
 			if (this.unheldStamps.get(key) === GONE_STAMP) continue;
 			const file = { filePath: key, key, size: 0, mtimeMs: 0 };
 			if (readClosed(file).length === 0 || !isGone(key)) continue;
-			this.unheldStamps.set(key, GONE_STAMP);
+			this.stampGone(key);
 			changes.push({ file, type: FILE_DELETED, born: false });
 		}
 		if (changes.length === 0 || this.checkDestroyed()) return 0;
@@ -6627,6 +6681,10 @@ export class LSPService {
 			// confirmation as proof of coverage still fails closed. What it no longer does
 			// is throw away the primary's answer, which is the #533 honesty doctrine
 			// cutting both ways.
+			const silentOnMissingModule =
+				options.collectDiagnostics === true
+					? await this.primariesSilentOnMissingModule(filePath, spawned)
+					: { ids: [] };
 			// #6094: a primary whose strategy declares `workDoneProgress` and
 			// whose client still holds an active progress token has answered
 			// only its native half (rust-analyzer's pull is empty while
@@ -6745,6 +6803,8 @@ export class LSPService {
 			}
 			const verdict = resolveTouchVerdict({
 				progressServerIds: progressPrimaryServerIds,
+				missingModuleServerIds: silentOnMissingModule.ids,
+				missingModulePath: silentOnMissingModule.path,
 				unavailablePrimaryServerIds,
 				disabledPrimaryServerIds: unanswered.disabledServerIds,
 				primaryUnavailableCause: unanswered.cause,
@@ -8639,7 +8699,15 @@ export class LSPService {
 				// what a file watcher reports beside didRenameFiles. A server
 				// without didRename (Pyrefly registers only willRename) otherwise
 				// hears Changed for the destination, whose inode keeps its birth.
-				{ observe: false, watchedFileSink: this },
+				{
+					observe: false,
+					watchedFileSink: this,
+					// #6541: whose stores the old path's delete reaches; the
+					// mutation itself is recorded once, below.
+					...(options.mutationContext
+						? { mutationContext: options.mutationContext }
+						: {}),
+				},
 			);
 		} catch (err) {
 			if (options.mutationContext) {

@@ -218,6 +218,7 @@ export function rearmOnReobservation(
 		rewrittenAtMs: _rewrittenAtMs,
 		analysisAnchor: _analysisAnchor,
 		outsideChangeRefused: _outsideChangeRefused,
+		goneImport: _goneImport,
 		...kept
 	} = existing;
 	return {
@@ -342,6 +343,13 @@ export interface InlineBlockerRecord {
 	 * still changed retires the record. A re-arm or a new verdict drops it.
 	 */
 	outsideChangeRefused?: true;
+	/**
+	 * #6541: the deleted file or folder this record's file imported
+	 * ({@link BlockerLedger.markImportGone}). The verdict is about a project
+	 * that no longer exists: the commit gate names it once and asks for a
+	 * re-check, then no longer counts it. A re-arm or a new verdict drops it.
+	 */
+	goneImport?: string;
 	/**
 	 * #5998: when pi-lens's own write last moved `recordedHash`
 	 * (`followOwnWrite`). A run marked before it read the bytes that write
@@ -1062,6 +1070,24 @@ export class BlockerLedger {
 	}
 
 	/**
+	 * #6541: the file imported `gone`, which was deleted, so its verdict needs a
+	 * new check. The dependency-drift demotion, plus the name the commit gate
+	 * quotes; it also covers a record another gate demoted already, whose
+	 * finding would otherwise hold commits as a current one.
+	 */
+	markImportGone(filePath: string, gone: string): boolean {
+		const existing = this._pendingInlineBlockers.get(filePath);
+		if (!existing || existing.goneImport !== undefined) return false;
+		this._pendingInlineBlockers.set(filePath, {
+			...existing,
+			stale: true,
+			staleReason: "dependency-drift",
+			goneImport: gone,
+		});
+		return true;
+	}
+
+	/**
 	 * #1641: re-derive the past-EOF demotion for one inline-blocker record.
 	 * Unlike {@link markInlineBlockerStale} (a one-way latch for the
 	 * dependency-drift gate), this RE-ARMS: called every turn end with the
@@ -1570,6 +1596,9 @@ export class BlockerLedger {
 	 * The session read and the commit gate call this before they read the
 	 * store, each for its own session, as `retireForeignRowsOfMissingFiles`.
 	 *
+	 * #6541: a record whose import was deleted (`goneImport`) takes the same two
+	 * steps at the gate. The session read leaves it: it shows as stale there.
+	 *
 	 * @returns the retired records, with their owners, so the caller can bring
 	 * the persisted record back in line, and the files refused this time.
 	 */
@@ -1579,16 +1608,21 @@ export class BlockerLedger {
 		gate?: { inScope: ((filePath: string) => boolean) | undefined };
 	}): {
 		retired: Array<{ filePath: string; owner: string | undefined }>;
-		refused: string[];
+		refused: Array<{ filePath: string; goneImport?: string | undefined }>;
 	} {
 		const retired: Array<{ filePath: string; owner: string | undefined }> = [];
-		const refused: string[] = [];
+		const refused: Array<{
+			filePath: string;
+			goneImport?: string | undefined;
+		}> = [];
 		for (const existing of this.getInlineBlockersSnapshot(of)) {
 			if (this._ownWritesRunning.has(existing.filePath)) continue;
 			const inScope = of.gate?.inScope;
 			if (inScope && !inScope(existing.filePath)) continue;
 			const change = outsideChangeOf(existing);
-			if (change !== "changed") continue;
+			const goneImport =
+				change !== "changed" && of.gate ? existing.goneImport : undefined;
+			if (change !== "changed" && goneImport === undefined) continue;
 			if (
 				of.gate &&
 				!existing.policySuppressed &&
@@ -1598,7 +1632,7 @@ export class BlockerLedger {
 					...existing,
 					outsideChangeRefused: true,
 				});
-				refused.push(existing.filePath);
+				refused.push({ filePath: existing.filePath, goneImport });
 				continue;
 			}
 			this._pendingInlineBlockers.delete(existing.filePath);
@@ -1610,7 +1644,9 @@ export class BlockerLedger {
 				kind: "inline-blocker-file-changed",
 				subject: normalizeMapKey(existing.filePath),
 				reason:
-					"the file changed on disk after the verdict read it, so its recorded blocker no longer holds the all-clear or the commit gate (#5932)",
+					goneImport === undefined
+						? "the file changed on disk after the verdict read it, so its recorded blocker no longer holds the all-clear or the commit gate (#5932)"
+						: "a file it imported was deleted after the verdict, so its recorded blocker no longer holds the commit gate (#6541)",
 			});
 		}
 		return { retired, refused };

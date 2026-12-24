@@ -1,0 +1,133 @@
+/**
+ * #6541: with `live.rs` deleted, a file that has `use crate::live::go` read as
+ * confirmed clean. Recurrence this file prevents: rust-analyzer and rustc name
+ * the missing file only where `mod live;` stands and say nothing in a file
+ * that uses it (measured, see `clients/lsp/missing-modules.ts`), and pi-lens
+ * took that silence for a clean file.
+ *
+ * Real: `LSPService`, the files on disk, the tree-sitter grammar and the
+ * watched-files path. Simulated: rust-analyzer's empty answer, over two pipes.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { LSPService } from "../../../clients/lsp/index.js";
+import { findMissingRustModule } from "../../../clients/lsp/missing-modules.js";
+import { simSpawn } from "../../support/sim-lsp-server.js";
+import { setupTestEnvironment } from "../test-utils.js";
+
+let env: ReturnType<typeof setupTestEnvironment>;
+const at = (name: string) => path.join(env.tmpDir, name);
+function write(name: string, text: string): string {
+	fs.mkdirSync(path.dirname(at(name)), { recursive: true });
+	fs.writeFileSync(at(name), text);
+	return at(name);
+}
+
+beforeEach(() => {
+	env = setupTestEnvironment("pi-lens-rust-6541-");
+});
+afterEach(() => env.cleanup());
+
+describe("a deleted Rust module that is still declared", () => {
+	const declared: Array<[string, Record<string, string>, string]> = [
+		["in the crate root", { "src/main.rs": "mod live;\n" }, "src/live.rs"],
+		["as mod.rs", { "src/lib.rs": "pub mod live;\n" }, "src/live/mod.rs"],
+		["by its folder", { "src/lib.rs": "mod live;\n" }, "src/live"],
+		["in the folder's file", { "src/a.rs": "mod live;\n" }, "src/a/live.rs"],
+		[
+			"in an inline module",
+			{ "src/main.rs": "mod tests { mod live; }\n" },
+			"src/live.rs",
+		],
+		[
+			"inside a macro at item level",
+			{ "src/main.rs": "cfg_if! { if #[cfg(unix)] { mod live; } }\n" },
+			"src/live.rs",
+		],
+	];
+	it.each(declared)("is found %s", async (_name, files, gone) => {
+		for (const [name, text] of Object.entries(files)) write(name, text);
+		expect(await findMissingRustModule([at(gone)])).toBe(at(gone));
+	});
+
+	const settled: Array<[string, Record<string, string>]> = [
+		["nothing declares it", { "src/main.rs": "// mod live;\nfn live() {}\n" }],
+		["it moved inline", { "src/main.rs": "mod live { pub fn go() {} }\n" }],
+		[
+			"it is back as mod.rs",
+			{ "src/main.rs": "mod live;\n", "src/live/mod.rs": "" },
+		],
+		[
+			"it was written again",
+			{ "src/main.rs": "mod live;\n", "src/live.rs": "" },
+		],
+	];
+	it.each(settled)("is not found once %s", async (_name, files) => {
+		for (const [name, text] of Object.entries(files)) write(name, text);
+		expect(await findMissingRustModule([at("src/live.rs")])).toBeUndefined();
+	});
+
+	it("reads as declared when too many files could hold the line", async () => {
+		for (let index = 0; index < 65; index += 1) write(`src/f${index}.rs`, "");
+		expect(await findMissingRustModule([at("src/live.rs")])).toBe(
+			at("src/live.rs"),
+		);
+	});
+});
+
+describe("the empty answer for another file of the crate", () => {
+	it("is unconfirmed until nothing declares the module, then clean", async () => {
+		const main = write("src/main.rs", "mod live;\nmod user;\n");
+		const live = write("src/live.rs", "pub fn go() {}\n");
+		const text = "use crate::live::go;\n";
+		const user = write("src/user.rs", text);
+		const silent = simSpawn(() => {}, { onPull: async () => [] });
+		const server = {
+			id: "rust",
+			name: "rust",
+			extensions: [".rs"],
+			idleEviction: "resident" as const,
+			root: async () => env.tmpDir,
+			spawn: silent.spawn,
+		};
+		_setServersForFileForTests((file) =>
+			file.endsWith(".rs") ? [server as never] : [],
+		);
+		const service = new LSPService();
+		const ask = () =>
+			service.touchFile(user, text, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "lsp-diagnostics-tool",
+			});
+		try {
+			// The send opens the window in which a cargo check may still begin.
+			await ask();
+			const now = Date.now.bind(Date);
+			vi.spyOn(Date, "now").mockImplementation(() => now() + 60_000);
+			expect(await ask()).toMatchObject({ confirmation: "confirmed" });
+
+			fs.unlinkSync(live);
+			await service.notifyExternalFileChange(live, 3);
+
+			const after = await ask();
+			expect(after).toMatchObject({
+				inconclusive: true,
+				inconclusiveServerIds: ["rust"],
+				inconclusiveReason: "missing-module",
+				inconclusiveDetail: "src/live.rs",
+			});
+			expect(after?.confirmation).toBeUndefined();
+
+			fs.writeFileSync(main, "mod user;\n");
+			expect(await ask()).toMatchObject({ confirmation: "confirmed" });
+		} finally {
+			vi.restoreAllMocks();
+			await service.shutdown();
+			silent.dispose();
+		}
+	}, 30_000);
+});

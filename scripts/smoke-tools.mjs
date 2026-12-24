@@ -99,7 +99,11 @@ import {
 	describeLastTouch,
 } from "./lib/lsp-cascade-smoke.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
-import { describeReadiness, loadEditDriver } from "./lib/drive-edit.mjs";
+import {
+	describeReadiness,
+	loadDeleteDriver,
+	loadEditDriver,
+} from "./lib/drive-edit.mjs";
 import { parseNdjsonEntries } from "./lib/latency-log-phases.mjs";
 import {
 	classifyDirtyTailRow,
@@ -723,6 +727,61 @@ const TS_CREATED_MODULE = {
 };
 
 /**
+ * #6541: the deleted-module kits: a module, a file that uses it, and the text
+ * the server reports in that file once the module is gone. Both sit beside the
+ * row's own file.
+ */
+const TS_DELETED_MODULE = {
+	module: { file: "gate_gone.ts", text: TS_CREATED_MODULE.moduleText },
+	importer: {
+		file: "gate_user.ts",
+		text: TS_CREATED_MODULE.importerText("gate_gone"),
+	},
+	reportsMissing: (text) => TS_CREATED_MODULE.reportsMissing(text, "gate_gone"),
+};
+// The Go and Swift files are in their fixtures too, so the server knows them
+// from its start: gopls answers "No packages found" for one written later, and
+// SwiftPM compiles only the sources its manifest lists.
+const GO_DELETED_MODULE = {
+	module: {
+		file: "gate_gone.go",
+		text: "package main\n\nfunc gateGone() int { return 1 }\n",
+	},
+	importer: {
+		file: "gate_user.go",
+		text: "package main\n\nfunc init() { println(gateGone()) }\n",
+	},
+	reportsMissing: (text) => text.includes("undefined: gateGone"),
+};
+const SWIFT_DELETED_MODULE = {
+	module: {
+		file: "GateGone.swift",
+		text: "func gateGone() -> Int { return 1 }\n",
+	},
+	importer: {
+		file: "GateUser.swift",
+		text: "func gateUser() -> Int { return gateGone() }\n",
+	},
+	reportsMissing: (text) => text.includes("Cannot find 'gateGone' in scope"),
+};
+// rust-analyzer and rustc report the missing file where `mod` declares it and
+// say nothing in a file that uses it, on any event (measured for #6541), so
+// the right answer for the user file is an unconfirmed one.
+const RUST_DELETED_MODULE = {
+	module: {
+		file: "gate_gone.rs",
+		text: "pub fn value() -> i32 {\n    1\n}\n",
+	},
+	importer: {
+		file: "gate_user.rs",
+		text: "use crate::gate_gone::value;\n\npub fn total() -> i32 {\n    value()\n}\n",
+	},
+	declaredBy:
+		'mod gate_gone;\nmod gate_user;\n\nfn main() {\n    println!("{}", gate_user::total());\n}\n',
+	reportsMissing: (text) => text.includes("a deleted module is still declared"),
+};
+
+/**
  * The Deno created-module kit: Deno resolves only a spelled-out extension and
  * names the missing file in its "Module not found" message.
  */
@@ -781,6 +840,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -788,6 +848,7 @@ const LSP_FIXTURES = [
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
+			deletedModule: TS_DELETED_MODULE,
 		},
 		serverId: "typescript",
 		dir: "tests/fixtures/tool-smoke/typescript",
@@ -816,12 +877,14 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText: "export const count: number = 1;\n",
 			createdModule: TS_CREATED_MODULE,
+			deletedModule: TS_DELETED_MODULE,
 		},
 		lspGateMarker: '"not a number"',
 		dir: "tests/fixtures/tool-smoke/typescript-nested-root-markers",
@@ -857,6 +920,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -937,6 +1001,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: RUN,
 		},
@@ -1029,6 +1094,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1036,6 +1102,7 @@ const LSP_FIXTURES = [
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
+			deletedModule: TS_DELETED_MODULE,
 		},
 		lspGateMarker: '"not a number"',
 		dir: "tests/fixtures/tool-smoke/typescript7",
@@ -1076,6 +1143,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1083,6 +1151,7 @@ const LSP_FIXTURES = [
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
+			deletedModule: TS_DELETED_MODULE,
 		},
 		lspGateMarker: '"not a number"',
 		dir: "tests/fixtures/tool-smoke/effect-tsgo",
@@ -1105,6 +1174,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1129,6 +1199,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1153,6 +1224,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1177,6 +1249,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1207,6 +1280,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1231,6 +1305,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1256,6 +1331,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1284,6 +1360,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1311,6 +1388,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1335,6 +1413,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -1372,6 +1451,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1403,6 +1483,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -1430,6 +1511,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: PRISMA_NESTED,
 			confirmedClean: PRISMA_NESTED,
 		},
@@ -1455,6 +1537,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1492,12 +1575,14 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText:
 				'fn main() {\n    let v: Vec<i32> = Vec::new();\n    println!("{}", v.len());\n}\n',
+			deletedModule: RUST_DELETED_MODULE,
 		},
 		// The lane-C runner measurement found a rustup proxy on PATH that never
 		// completed initialize (#3311). #5949 re-measured the real binary on
@@ -1525,6 +1610,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1558,6 +1644,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -1598,11 +1685,13 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText: "package main\n\nfunc main() {}\n",
+			deletedModule: GO_DELETED_MODULE,
 		},
 		lspGateMarker: 'var gateSeed int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/go",
@@ -1622,6 +1711,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: {
 				exempt:
 					"intermittent: the nested fix kept 5 findings for 20 s on run 48269691860, confirmed clean on the two before #5964",
@@ -1651,6 +1741,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1683,6 +1774,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1716,6 +1808,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1750,6 +1843,7 @@ const LSP_FIXTURES = [
 					"intermittent: timed out on run 48305883202, confirmed clean on runs 48269691860 and 48265220584 #5961",
 			},
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: {
 				exempt:
 					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
@@ -1796,6 +1890,7 @@ const LSP_FIXTURES = [
 					"intermittent: after a change and a save fsautocomplete stamps the publish with the version before the change #5961",
 			},
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1822,6 +1917,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1863,6 +1959,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1905,6 +2002,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -1929,11 +2027,13 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText: 'print("hi")\n',
+			deletedModule: SWIFT_DELETED_MODULE,
 		},
 		lspGateMarker: 'let gateSeed: Int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/swift",
@@ -1954,6 +2054,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -1981,6 +2082,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2005,6 +2107,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2040,6 +2143,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2064,6 +2168,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2088,6 +2193,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2121,6 +2227,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2169,6 +2276,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2200,6 +2308,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2229,6 +2338,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2273,6 +2383,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2297,6 +2408,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2321,6 +2433,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2348,6 +2461,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2374,6 +2488,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2398,6 +2513,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2425,6 +2541,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2595,6 +2712,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2624,6 +2742,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -4706,6 +4825,43 @@ const GRID_PHASE_RUNNERS = {
 				.join("; "),
 		};
 	},
+	// #6541 (#6538): the agent deletes a module, and a file that uses it, clean
+	// until then, is asked again. No answer after the delete may read confirmed
+	// clean, and one must say the module is missing.
+	async deletedModule(fx, ctx) {
+		const kit = fx.kit.deletedModule;
+		const dir = path.dirname(ctx.absFile);
+		const module = path.join(dir, kit.module.file);
+		const importer = path.join(dir, kit.importer.file);
+		try {
+			await ctx.edit(module, kit.module.text);
+			await ctx.edit(importer, kit.importer.text);
+			if (kit.declaredBy) await ctx.edit(ctx.absFile, kit.declaredBy);
+			const before = await ctx.untilClean(importer);
+			if (!before.ok)
+				return {
+					ok: false,
+					detail: `precondition: the importer with its module there: ${before.detail}`,
+				};
+			await ctx.remove(module);
+			let last;
+			let falseClean = 0;
+			const told = await pollUntil(async () => {
+				last = phaseAnswer(await ctx.check(importer));
+				if (last.confirmedClean) falseClean += 1;
+				return !last.isError && kit.reportsMissing(last.text);
+			}, ctx.poll);
+			return {
+				ok: told.ok && falseClean === 0,
+				detail: `after the delete the importer ${told.ok ? "reads" : `never read (${last?.summary})`} as missing its module, call ${told.polls} (${told.elapsedMs} ms); ${falseClean} answer(s) read confirmed clean`,
+			};
+		} finally {
+			// The rest of the row reads the project whole again.
+			for (const left of [importer, module])
+				if (fs.existsSync(left)) fs.unlinkSync(left);
+			await ctx.edit(ctx.absFile, fx.kit.cleanText);
+		}
+	},
 	// #5937: a second project in the same session gets a client of its own,
 	// its seeded finding appears on first touch, and its fix confirms clean.
 	// The copy is a nested Git checkout: `.git` is a project boundary for
@@ -5433,6 +5589,7 @@ async function gridPhaseContext(
 		).getLSPService;
 	const driveEdit =
 		deps?.driveEdit ?? (await loadEditDriver(repoRoot, service()));
+	const driveDelete = deps?.driveDelete ?? (await loadDeleteDriver(repoRoot));
 	let budgets;
 	return {
 		workspace,
@@ -5450,6 +5607,8 @@ async function gridPhaseContext(
 		wait: deps?.sleep ?? sleep,
 		/** A write as the agent's tool makes it (#6475). */
 		edit: (file, content) => driveEdit(file, content, { cwd: workspace }),
+		/** A delete as the agent's bash call makes it (#6541). */
+		remove: (file) => driveDelete(file, workspace),
 		retired,
 		poll,
 		getLSPService: service,

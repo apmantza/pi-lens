@@ -85,6 +85,12 @@ function diagnosticsCacheSubscriber(change: DiskChange): void {
 		noteWorkspaceDependenciesChanged(change.at);
 	if (change.paths === "unknown") return;
 	if (change.paths.length === 0) return;
+	// #6541: a gone path resolves to nothing, so no entry can still say it read
+	// it. The whole root is named, one record for a file or a folder of any size.
+	if (change.origin === "agent-delete") {
+		noteWorkspaceFilesChangedOnDisk(change.root, [change.root], change.at);
+		return;
+	}
 	noteWorkspaceFilesChangedOnDisk(
 		change.root,
 		change.paths,
@@ -423,6 +429,19 @@ async function outOfBandLsp(
 }
 
 /**
+ * #6541: a delete the agent made. Each file goes out through the service's one
+ * delete entry, held or not: `Deleted` closes an open document (#6538) and
+ * refuses the stored answers of the servers that may have read the file. The
+ * enqueue is coalesced per client (#271), so a folder is one notification.
+ */
+async function deletedLsp(change: DiskChange): Promise<void> {
+	const service = peekLSPService();
+	if (!service) return;
+	for (const { filePath, type } of change.pathChanges ?? [])
+		await service.notifyExternalFileChange(filePath, WATCHED_FILE_TYPE[type]);
+}
+
+/**
  * The LSP consumer, one branch per origin. The drain budget each branch hands
  * the primary phase is the hook bound its own detector used before #4535 slice
  * 2: a HEAD look runs on a read-only `tool_call` most of the time, while a bash
@@ -459,6 +478,8 @@ async function lspSubscriber(change: DiskChange): Promise<unknown> {
 			// service's own resync, and a second resync of the same bytes would
 			// race the first.
 			return undefined;
+		case "agent-delete":
+			return deletedLsp(change);
 	}
 	const unreachable: never = change.origin;
 	return unreachable;
