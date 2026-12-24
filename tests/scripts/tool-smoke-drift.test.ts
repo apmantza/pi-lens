@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildLayer,
+	buildToolSmokeCloseComment,
+	countLateRows,
 	buildToolSmokeDriftBody,
 	buildToolSmokeDriftComment,
 	decideAction,
@@ -776,5 +778,22 @@ it("reads the counts from the summary line, not from a row that quotes them", ()
 		failed: 0,
 		setupFailed: 0,
 		skipped: 0,
+	});
+});
+
+// #6475: a late row does not fail the job, so the tracker's closing note is
+// where "fully green" would otherwise hide it.
+describe("late rows on a green night", () => {
+	it("sums each layer's count and names it in the close comment", () => {
+		const late = countLateRows("late rows: 2\nx\nlate rows: 1\n");
+		expect(late).toBe(3);
+		expect(buildToolSmokeCloseComment(late)).toContain(
+			"fully green, with 3 late row(s)",
+		);
+	});
+
+	it("says nothing about late rows when there are none", () => {
+		expect(countLateRows(undefined)).toBe(0);
+		expect(buildToolSmokeCloseComment(0)).not.toContain("late");
 	});
 });

@@ -621,6 +621,8 @@ export async function fetchFreshProjectDiagnostics(
 				cacheManager.writeCache("madge", result, analysisRoot, {
 					scanDurationMs: Date.now() - startMs,
 				});
+			} else if (!result.notApplicable) {
+				markCold("madge", "madge did not analyse this root");
 			}
 			record(
 				"madge",
@@ -662,6 +664,14 @@ export async function fetchFreshProjectDiagnostics(
 			});
 			if (!result.success) {
 				recordFailed("gitleaks", result);
+				return;
+			}
+			// #5258: exit 0 with no report is not a clean scan.
+			if (result.analyzed !== true) {
+				markCold(
+					"gitleaks",
+					result.summary ?? "gitleaks did not analyse this root",
+				);
 				return;
 			}
 			cacheManager.writeCache("gitleaks", result, analysisRoot, {
@@ -707,6 +717,14 @@ export async function fetchFreshProjectDiagnostics(
 			const result = await clients.govulncheckClient.analyze(analysisRoot);
 			if (!result.success) {
 				recordFailed("govulncheck", result);
+				return;
+			}
+			// #5258: exit 0 with no report is not a clean scan.
+			if (result.analyzed !== true) {
+				markCold(
+					"govulncheck",
+					result.summary ?? "govulncheck did not analyse this root",
+				);
 				return;
 			}
 			cacheManager.writeCache("govulncheck", result, analysisRoot, {
@@ -828,6 +846,11 @@ export async function fetchFreshProjectDiagnostics(
 				recordFailed("trivy", result);
 				return;
 			}
+			// #5258: exit 0 with no report is not a clean scan.
+			if (result.analyzed !== true) {
+				markCold("trivy", result.summary ?? "trivy did not analyse this root");
+				return;
+			}
 			cacheManager.writeCache("trivy", result, analysisRoot, {
 				scanDurationMs: Date.now() - startMs,
 			});
@@ -868,6 +891,13 @@ export async function fetchFreshProjectDiagnostics(
 						cacheManager.writeCache(cacheKey, result, analysisRoot, {
 							scanDurationMs: Date.now() - startMs,
 						});
+					} else {
+						// A successful run that analysed nothing is a skip (tool not
+						// installed), reported as any other absent tool is.
+						markCold(
+							"dead-code",
+							result.summary || "dead-code did not analyse this root",
+						);
 					}
 					const adapted = deadCodeResultToProjectDiagnostics(
 						analysisRoot,

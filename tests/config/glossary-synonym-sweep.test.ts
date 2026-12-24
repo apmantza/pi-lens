@@ -614,7 +614,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/agent-nudge.ts": 2,
 		"clients/dispatch/runners/tree-sitter.ts": 5,
 		"clients/file-utils.ts": 3,
-		"clients/lens-engine.ts": 11,
+		"clients/lens-engine.ts": 12,
 		// 2 -> 3 (#4485): the command-pull tier reads the primary's capability
 		// `snapshot` for the tsserver request command.
 		"clients/lsp/cascade-tier.ts": 3,
@@ -626,7 +626,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/opaque-mutation-scan.ts": 8,
 		"clients/pipeline.ts": 6,
 		"clients/project-diagnostics/cache.ts": 16,
-		"clients/project-diagnostics/scanner.ts": 10,
+		"clients/project-diagnostics/scanner.ts": 11,
 		"clients/project-report.ts": 3,
 		// #4129 adds the word-index splice and worker heap slot's snapshot uses.
 		"clients/project-snapshot.ts": 130,
@@ -647,7 +647,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"tools/lsp-navigation.ts": 9,
 		// 22 -> 23 (#1634): `pilens_project_scan` reads the policy's suppressed
 		// count off the scan result its handler already names `snapshot`.
-		"mcp/server.ts": 23,
+		"mcp/server.ts": 25,
 	},
 	telemetry: {
 		"clients/lsp-mutation.ts": 11,
@@ -736,7 +736,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// family's shape version, not a monotonic generation.
 		"clients/process-bridge.ts": 6,
 		"clients/process-singletons.ts": 10,
-		"clients/project-diagnostics/cache.ts": 2,
+		// #5258: the stored snapshot field is named `version`.
+		"clients/project-diagnostics/cache.ts": 3,
 		"clients/project-diagnostics/runner-adapters/trivy.ts": 2,
 		"clients/project-diagnostics/scanner.ts": 2,
 		"clients/project-diagnostics/types.ts": 2,
