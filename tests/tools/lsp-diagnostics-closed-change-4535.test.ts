@@ -1034,6 +1034,47 @@ describe("a file its server holds open that is gone (#4535)", () => {
 		expect(closes()).toBe(1);
 	}, 30_000);
 
+	// Recurrence: two looks that end in one tick. The first one's close is still
+	// on its way, so the document reads open to the second.
+	it("is told once when a second look ends before the close is sent", async () => {
+		const { at, ask, events, closes } = await held("gone-tick");
+		fs.unlinkSync(at("dep.ts"));
+		service.sendGoneDocuments(at(""));
+		service.sendGoneDocuments(at(""));
+
+		expect(await ask()).toContain(MISSING);
+		expect(events()).toEqual(["3"]);
+		expect(closes()).toBe(1);
+	}, 30_000);
+
+	// A deletion costs the stored answers under its own root, an edit none here.
+	it.each(["another project's deletion", "an announced edit"])(
+		"leaves the stored answers after %s",
+		async (cause) => {
+			const edit = cause === "an announced edit";
+			const name = edit ? "edit" : "other";
+			const one = await held(`${name}-one`);
+			const two = await held(`${name}-two`);
+			const batch = () => diagnose({ paths: [two.at("main.zed")] }, two.at(""));
+			await batch();
+			await batch();
+			const mark = traceLines(two.at("")).length;
+			if (edit) await service.notifyExternalFileChange(two.at("dep.ts"), 2);
+			else {
+				fs.unlinkSync(one.at("dep.ts"));
+				service.sendGoneDocuments(one.at(""));
+			}
+
+			expect(await batch()).toContain("clean=1,");
+			expect(
+				traceLines(two.at(""))
+					.slice(mark)
+					.filter((line) => line.startsWith("recv textDocument/")),
+			).toEqual([]);
+		},
+		30_000,
+	);
+
 	// Not readable is not gone.
 	it("gets nothing when its folder is sealed", async (ctx) => {
 		if (process.platform === "win32" || process.getuid?.() === 0)
