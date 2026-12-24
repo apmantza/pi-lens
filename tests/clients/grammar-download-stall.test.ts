@@ -366,6 +366,23 @@ describe("grammar download stall bound (#4342)", () => {
 			5_000,
 		);
 
+		// Recurrence: a retry with no pause asks a server inside the same
+		// momentary outage that just refused it.
+		it("waits a second before the second try", async () => {
+			vi.useFakeTimers();
+			const fetchSpy = vi
+				.spyOn(globalThis, "fetch")
+				.mockImplementationOnce(async () => new Response(null, { status: 503 }))
+				.mockImplementation(async () => new Response(WASM_HEADER));
+
+			const pending = downloadGrammar(env.tmpDir, GRAMMAR, manifest);
+			await vi.advanceTimersByTimeAsync(999);
+			expect(fetchSpy).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(1);
+			await pending;
+			expect(fetchSpy).toHaveBeenCalledTimes(2);
+		});
+
 		// Recurrence: an unbounded retry holds `npm install` through an outage.
 		it("rejects with the status after two failed tries", async () => {
 			const requests = await serveFlaky(Number.POSITIVE_INFINITY, answer(503));
