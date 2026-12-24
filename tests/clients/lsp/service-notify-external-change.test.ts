@@ -42,6 +42,7 @@ function makeServer(id: string, root = "C:/repo") {
 
 function makeClient() {
 	return {
+		root: "C:/repo",
 		isAlive: () => true,
 		shutdown: vi.fn(async () => {}),
 		getWorkspaceDiagnosticsSupport: () => ({
