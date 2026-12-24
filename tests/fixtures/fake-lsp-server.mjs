@@ -1112,41 +1112,14 @@ function publishSequenceFor(uri) {
 // file holding a list of steps; each didOpen or didChange plays the next one for
 // its document and version. A step is a list of `{ atMs, publish: <count> }` and
 // `{ atMs, analyzed: true }` events (fsautocomplete's `fsharp/documentAnalyzed`);
-// `version` overrides the event's version and `uri` its document;
-// `versionless` leaves the version out.
+// `version` overrides the event's version and `uri` its document.
 const REPLAY_STEPS = process.env.FAKE_LSP_REPLAY_TRACE
 	? JSON.parse(fs.readFileSync(process.env.FAKE_LSP_REPLAY_TRACE, "utf8"))
 	: [];
-/** #6417: what tsserver's sync command says of the open document: what
- *  the keyed trace step whose text it holds publishes, unless `sync` differs. A server
- *  that is still busy with the text answers no earlier than it publishes, or
- *  than `sync.atMs`. */
-const replayTextAt = new Map();
-function syncVerdictFor(uri) {
-	const text = openDocuments.get(uri) ?? "";
-	const event = REPLAY_STEPS.find(
-		(s) => s[0]?.when && text.includes(s[0].when),
-	)?.[0];
-	const readyAt = (replayTextAt.get(uri) ?? 0) + (event?.sync?.atMs ?? event?.atMs ?? 0);
-	const messages = event?.sync?.messages ?? event?.messages;
-	return { ...event?.sync, messages, waitMs: Math.max(0, readyAt - Date.now()) };
-}
 let replayStep = 0;
 function replayTraceFor(uri, version) {
-	// #6417: a step whose first event has `when` plays for every notification
-	// whose document holds that text, so a repeated notification under load
-	// does not consume the next step. In such a trace a document no step names
-	// gets no publication, as from a server silent on a clean file.
-	const text = openDocuments.get(uri) ?? "";
-	replayTextAt.set(uri, Date.now());
-	const keyed = REPLAY_STEPS.find((s) => s[0]?.when && text.includes(s[0].when));
-	const inOrder = REPLAY_STEPS.some((s) => s[0]?.when)
-		? undefined
-		: REPLAY_STEPS[replayStep++];
-	for (const event of keyed ?? inOrder ?? []) {
+	for (const event of REPLAY_STEPS[replayStep++] ?? []) {
 		const target = { uri: event.uri ?? uri, version: event.version ?? version };
-		// #6417: a server that names no version, as typescript-language-server.
-		if (event.versionless) delete target.version;
 		setTimeout(() => {
 			if (event.analyzed) {
 				send({
@@ -1161,21 +1134,16 @@ function replayTraceFor(uri, version) {
 				method: "textDocument/publishDiagnostics",
 				params: {
 					...target,
-					// #6417: `messages` names each finding, one per line, so a
-					// later step can report a different error from an earlier one.
-					diagnostics: Array.from(
-						{ length: event.messages?.length ?? event.publish },
-						(_, line) => ({
-							severity: 1,
-							source: "F# Compiler",
-							code: "1",
-							message: event.messages?.[line] ?? "replayed type error",
-							range: {
-								start: { line, character: 0 },
-								end: { line, character: 1 },
-							},
-						}),
-					),
+					diagnostics: Array.from({ length: event.publish }, (_, line) => ({
+						severity: 1,
+						source: "F# Compiler",
+						code: "1",
+						message: "replayed type error",
+						range: {
+							start: { line, character: 0 },
+							end: { line, character: 1 },
+						},
+					})),
 				},
 			});
 		}, event.atMs).unref?.();
@@ -3160,29 +3128,18 @@ function handle(raw) {
 					sub === "syntacticDiagnosticsSync" ||
 					sub === "suggestionDiagnosticsSync"
 				) {
-					const verdict =
-						sub === "semanticDiagnosticsSync" ? syncVerdictFor(openUri) : {};
-					const reply = () =>
-						send({
-							jsonrpc: "2.0",
-							id: data.id,
-							result: {
-								seq: 0,
-								type: "response",
-								command: sub,
-								request_seq: 1,
-								success: verdict.refused !== true,
-								body: (verdict.messages ?? []).map((message) => ({
-									message,
-									category: "error",
-									code: 1,
-									startLocation: { line: 1, offset: 1 },
-									endLocation: { line: 1, offset: 2 },
-								})),
-							},
-						});
-					if (verdict.waitMs) setTimeout(reply, verdict.waitMs).unref?.();
-					else reply();
+					send({
+						jsonrpc: "2.0",
+						id: data.id,
+						result: {
+							seq: 0,
+							type: "response",
+							command: sub,
+							request_seq: 1,
+							success: true,
+							body: [],
+						},
+					});
 					return;
 				}
 				if (sub === "projectInfo") {
