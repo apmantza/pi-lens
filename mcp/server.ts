@@ -1273,6 +1273,9 @@ async function callTool(
 			topFiles,
 			sample: deduped.slice(0, 40),
 			...(snapshot.scanTruncated ? { scanTruncated: true } : {}),
+			...(snapshot.partialRunners
+				? { partialRunners: snapshot.partialRunners }
+				: {}),
 			...(snapshot.treeSitterStatus
 				? { treeSitterStatus: snapshot.treeSitterStatus }
 				: {}),

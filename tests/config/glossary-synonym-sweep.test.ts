@@ -647,7 +647,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"tools/lsp-navigation.ts": 9,
 		// 22 -> 23 (#1634): `pilens_project_scan` reads the policy's suppressed
 		// count off the scan result its handler already names `snapshot`.
-		"mcp/server.ts": 23,
+		"mcp/server.ts": 25,
 	},
 	telemetry: {
 		"clients/lsp-mutation.ts": 11,

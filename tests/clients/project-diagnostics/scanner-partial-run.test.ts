@@ -11,11 +11,20 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import {
 	clearRules,
 	registerRule,
 } from "../../../clients/dispatch/fact-rule-runner.js";
+import { loadSg } from "../../../clients/dispatch/runners/ast-grep-napi.js";
 import { scanTruncationNotice } from "../../../clients/lens-engine.js";
 import { scanProjectDiagnostics } from "../../../clients/project-diagnostics/scanner.js";
 import {
@@ -56,6 +65,12 @@ vi.mock("../../../clients/deps/ast-grep-napi.js", async (importOriginal) => {
 });
 
 let tmp: string;
+
+// The process keeps the first load outcome, so a "load" fault that ran first
+// failed every later test: `--sequence.seed=202` had 5 of 15 red (#6530).
+beforeAll(async () => {
+	await loadSg();
+});
 
 beforeEach(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-scanner-partial-"));
