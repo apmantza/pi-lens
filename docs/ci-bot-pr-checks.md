@@ -4,28 +4,30 @@ A pull request that a workflow opens or updates with the repository
 `GITHUB_TOKEN` starts no `pull_request` run: GitHub does not let a token-pushed
 commit trigger other workflows. Every required check then stays absent from the
 PR and it is BLOCKED until a maintainer closes and reopens it. PR #4945 sat that
-way from 2026-10-28 (#5062; #4338 and #2801 before it). The dispatch described
-below does not change that: its rows land on the head commit, not in the PR's
-`statusCheckRollup` that branch protection reads (#5623, #5629), so close and
-reopen is the re-arm.
+way from 2026-10-28 (#5062; #4338 and #2801 before it). Close and reopen the PR
+to start its required run. A dispatched run cannot replace it: its rows land on
+the head commit, not in the PR's `statusCheckRollup` that branch protection
+reads (#5623, #5629).
 
 ## The mechanism
 
 `workflow_dispatch` and `repository_dispatch` are the two events a
-`GITHUB_TOKEN` can start. The job that opens the PR dispatches every workflow
-that produces a required check on the branch it just pushed. This tests the
-branch head; it does not satisfy the PR's required checks (see below):
+`GITHUB_TOKEN` can start. The job that opens the PR dispatches the advisory
+lint on the branch it just pushed:
 
 ```
-gh workflow run ci.yml --ref <bot branch>
 gh workflow run lint.yml --ref <bot branch>
 ```
 
-`dispatchTargets` in `tests/config/bot-pr-ci-start.test.ts` finds the workflows
-that produce `BRANCH_PROTECTION_CONTEXTS` and keeps `lint.yml` for advisory
-coverage. Both accept `workflow_dispatch`. `ci.yml` posts `CI gate` on the
-branch head. A dispatch runs the full suite, including `Hot-path latency`
-against `HEAD^1`, the previous commit on the bot branch.
+It does not dispatch `ci.yml` (#5182). In the week to 2026-12-24 that dispatch
+started 15 full runs, about 2,000 runner minutes, and none satisfied a required
+check. A bot PR therefore has no test result until someone closes and reopens
+it. `requiredProducers` in `tests/config/bot-pr-ci-start.test.ts` finds the
+workflows that produce `BRANCH_PROTECTION_CONTEXTS`, and the census refuses an
+opener that names one.
+
+A person can still dispatch `ci.yml` on any branch. That runs the full suite,
+including `Hot-path latency` against `HEAD^1`, the previous commit.
 
 `scripts/ci-verdict.mjs` gates a branch-protection name whatever event its run
 came from (#4090), and those rows land on the commit. They are not enough for a
@@ -36,8 +38,7 @@ rollup also carries a concluded success for every required name. A PR with
 dispatch rows alone reads pending, and the remedy is to close and reopen it so
 its `pull_request` runs start.
 
-On a bot-opened PR the dispatch runs are the CI the PR has until its
-`pull_request` runs start, so `ci-verdict` also gates every non-`(advisory)`
+On a bot-opened PR, `ci-verdict` also gates every non-`(advisory)`
 check from a `workflow_dispatch` run on its head, such as `actionlint & markdownlint` and `Production install build`, exactly
 as it gates a `pull_request` run. It reads the PR author (the `gh` `is_bot`
 flag, an `app/` or `[bot]` login; the REST user type `Bot`). #4090's advisory
@@ -47,8 +48,8 @@ PR.
 
 The dispatch step runs when the PR was `created` or `updated` (an unchanged
 branch keeps the checks of its last head). It is not `continue-on-error`: a PR
-that opened without checks reds the job. When the GitHub App token (#4512)
-opened the PR, CI already started and the dispatch is skipped. The census
+that opened without lint reds the job. When the GitHub App token (#4512)
+opened the PR, its checks already started and the dispatch is skipped. The census
 admits that skip only for an opener whose `token` is the App token (the
 docs-refresh opener); any other opener dispatches.
 
@@ -62,9 +63,8 @@ docs-refresh opener); any other opener dispatches.
 
 `tests/config/bot-pr-ci-start.test.ts` fails closed on this table: any job that
 holds `pull-requests: write`, calls `create-pull-request` or
-`create-github-app-token`, or names a PR-creating command must dispatch every
-target above on each of its literal branches, or be
-registered in that test as a non-opener with its reason.
+`create-github-app-token`, or names a PR-creating command must dispatch
+`lint.yml` on each of its literal branches, or be registered in that test as a non-opener with its reason.
 
 ## Trust boundary
 
@@ -75,15 +75,12 @@ registered in that test as a non-opener with its reason.
 - **Who can run it.** The job runs only on `schedule` or on `master`
   (`tests/config/workflow-writers-governance.test.ts`), so a branch dispatch of
   `tool-smoke.yml` never reaches it.
-- **What runs, on which ref.** The dispatched workflow files are those on the
+- **What runs, on which ref.** The dispatched workflow file is the one on the
   bot branch. The branch is `master` plus the files the PR step's `add-paths`
   commits (the three LSP docs; for the promotion PR the idle-eviction table,
   its tests and one changelog fragment). `.github/` is never in `add-paths`, so
-  the dispatched workflow files equal master's. The promotion PR changes
-  a definition module under `clients/lsp/servers/` and tests, which CI then runs: the same code a
-  same-repository `pull_request` run of that PR would run, with the permissions
-  `ci.yml` and `lint.yml` declare per job (read scopes; `ci.yml` uses no
-  secret beyond `GITHUB_TOKEN`).
+  the dispatched workflow file equals master's. It runs with the read scopes
+  `lint.yml` declares per job.
 - **Dispatch from any ref.** Anyone with write access can dispatch `ci.yml`
   and `lint.yml` on any branch. Their jobs hold read scopes only.
   A job whose `if` requires a
@@ -96,8 +93,7 @@ registered in that test as a non-opener with its reason.
   promotion PR (every other step there runs under an implicit `success()`).
   Each dispatch's status check follows from what its PR's failsafe needs. The
   docs-refresh dispatch keeps the implicit `success()`: a failed disarm
-  withholds CI, so an auto-merge armed on an earlier night cannot merge a
-  refresh with flips. The promotion dispatch runs under `!cancelled()`: only
+  withholds every check. The promotion dispatch runs under `!cancelled()`: only
   the docs-refresh dispatch sits between its PR step and it, and a failure
   there must not skip it. The runner-drift dispatch runs under `!cancelled()`
   too: the promotion PR step sits between its PR step and it, and that PR is
@@ -107,7 +103,7 @@ registered in that test as a non-opener with its reason.
   PR steps mean `!cancelled()`. It
   refuses every other form, a step after the first dispatch, a dispatch
   before its PR step, and a dispatch step whose run is anything but
-  `set -euo pipefail` and one `gh workflow run` per target. The census
+  `set -euo pipefail` and the one `gh workflow run`. The census
   evaluates none of these keys: `shell` on the dispatch step,
   `defaults.run.shell` on its job or the workflow, `GH_HOST`, `BASH_ENV`,
   workflow-level `env`, YAML merge keys, `working-directory`,
@@ -116,8 +112,9 @@ registered in that test as a non-opener with its reason.
   population 0), so a change that does is not caught until the census reads
   that key.
 - **Not covered.** A dispatched run is not a `pull_request` run: it tests the
-  branch head, not the merge with master, and the PR-only advisory jobs (the
-  changelog fast-fail, targeted tests, the PR body lint) do not run.
+  branch head, not the merge with master, and the PR-only checks (the changelog
+  check, shuffled changed tests, diff coverage, red-first proof, the PR body
+  lint) do not run.
   The hot-path run compares the head with its first parent (`HEAD^1`), not with
   the merge ref a `pull_request` run times.
   `ci-infra-kill-rerun.yml` reacts to `pull_request` and `push` runs only, so a
@@ -129,6 +126,5 @@ registered in that test as a non-opener with its reason.
 `LSP_REFRESH_APP_ID` is set, and the promotion PR deliberately keeps
 `GITHUB_TOKEN`. The App route needs a repository variable and secret that are
 not configured, and widening the promotion PR to it would add a credential.
-The dispatch needs neither and covers both PRs; the App token still wins for
-the docs-refresh PR when present, because a native `pull_request` run also
-tests the merge with master.
+Close and reopen needs neither. The App token still wins for the docs-refresh
+PR when present, because its PR starts every check by itself.

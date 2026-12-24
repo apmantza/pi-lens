@@ -1,5 +1,5 @@
 {
-  "source": "Synthetic recording shaped like gh api repos/{o}/{r}/actions/runs/{id}/jobs for ci.yml (runs) and lint.yml (lintRuns), plus the historical branch-protection contexts (required). Run 1004 moves the linters into CI and adds a slow latency job and CI gate (#5505). No Install test (macos-latest) row is recorded on purpose: a required context with no samples must be reported, not skipped silently (#4691).",
+  "source": "Synthetic recording shaped like gh api repos/{o}/{r}/actions/runs/{id}/jobs for ci.yml (runs) and lint.yml (lintRuns), plus the historical branch-protection contexts that a job still reports under (required; knip and oxfmt became steps in #5182). Run 1004 moves the linters into CI and adds a slow latency job and CI gate (#5505). No Install test (macos-latest) row is recorded on purpose: a required context with no samples must be reported, not skipped silently (#4691).",
   "runs": [
     {
       "id": 1000,
@@ -514,8 +514,6 @@
     "Install test (ubuntu-latest)",
     "Install test (windows-latest)",
     "Install test (macos-latest)",
-    "knip",
-    "oxfmt format check",
     "TLA+ models",
     "Unit tests Windows"
   ]

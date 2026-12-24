@@ -2870,17 +2870,25 @@ interface ReplayStep {
 
 /**
  * A one-document server that plays `steps`. With `syncCommand` it also answers
- * tsserver's sync command, no earlier than the step publishes, or `sync.atMs`.
+ * tsserver's sync command, right after the step publishes, or at `sync.atMs`.
+ * After it, not at the same time: of two timers for one moment a stall can end
+ * the sync's first, and then an edit is over before its publication arrives. The
+ * next edit reads that one as its own answer (#6549).
  */
 function simReplayServer(
 	steps: ReplayStep[],
 	{ versionless, syncCommand }: { versionless: boolean; syncCommand: boolean },
 ) {
-	let open: { text: string; at: number } | undefined;
+	let open: { text: string; at: number; published: Promise<void> } | undefined;
 	const stepFor = (text: string) =>
 		steps.find((step) => text.includes(step.when));
 	const onText = (peer: Peer, uri: string, text: string, version: number) => {
-		open = { text, at: Date.now() };
+		let published = () => {};
+		open = {
+			text,
+			at: Date.now(),
+			published: new Promise((resolve) => (published = resolve)),
+		};
 		const step = stepFor(text);
 		if (!step) return;
 		setTimeout(() => {
@@ -2898,15 +2906,15 @@ function simReplayServer(
 					},
 				})),
 			});
+			published();
 		}, step.atMs);
 	};
 	const onCommand = async (sub: string) => {
 		if (!open || sub === "projectInfo") throw new Error("No Project.");
 		const step =
 			sub === "semanticDiagnosticsSync" ? stepFor(open.text) : undefined;
-		const waitMs = step
-			? open.at + (step.sync?.atMs ?? step.atMs) - Date.now()
-			: 0;
+		if (step && step.sync?.atMs === undefined) await open.published;
+		const waitMs = step?.sync?.atMs ? open.at + step.sync.atMs - Date.now() : 0;
 		if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
 		const messages = step?.sync?.messages ?? step?.messages ?? [];
 		return {

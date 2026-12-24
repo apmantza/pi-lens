@@ -220,13 +220,18 @@ function repoWorkflowFiles(): WorkflowFile[] {
 }
 
 /**
- * Master-only lanes that are master-only BY CONSTRUCTION, each with the
+ * Master-only lanes that are master-only BY CONSTRUCTION, and the aggregates
+ * that start only on a red upstream job, which the model cannot see, each with the
  * reason a pull request cannot exercise it. A new entry here is a claim a
  * reviewer reads: the alternative -- giving the lane a PR-eligible cell, the
  * way `pi-load`, `smoke` and `mise-repro` now have one -- is always the
  * preferred answer when the lane's steps can run pre-merge at all.
  */
 const EXEMPTIONS: Readonly<Record<string, string>> = {
+	".github/workflows/ci.yml::tla-models":
+		"the verdict on a TLA+ shard set that is not green: this model reads every needs.*.result as success, and a pull request starts the job when a shard fails, is cancelled, or is missing (#5182)",
+	".github/workflows/ci.yml::unit-tests":
+		"the verdict on a Unit shard set that is not green: this model reads every needs.*.result as success, and a pull request starts the job when a shard fails, is cancelled, or is missing (#5182)",
 	".github/workflows/close-keyword-verification.yml::verify":
 		"pull_request_target gated on github.event.pull_request.merged == true: it verifies what the close keywords DID once the PR is merged, which cannot be observed before the merge",
 	".github/workflows/tla-nightly.yml::report":
@@ -239,8 +244,10 @@ describe("every PR-triggerable workflow job is reachable on a pull request (#304
 		() => {
 			const files = repoWorkflowFiles();
 			const { flagged, jobsExamined } = findPullRequestUnreachableJobs(files);
-			// #5505: neither a new exemption nor a missed job can replace these two.
+			// #5505: neither a new exemption nor a missed job can replace these.
 			expect(flagged).toEqual([
+				".github/workflows/ci.yml::tla-models",
+				".github/workflows/ci.yml::unit-tests",
 				".github/workflows/close-keyword-verification.yml::verify",
 				".github/workflows/tla-nightly.yml::report",
 			]);
@@ -268,8 +275,9 @@ describe("every PR-triggerable workflow job is reachable on a pull request (#304
 				// 19 jobs examined (an `if:` or a matrix), 7 flagged.
 				scannedCount: jobsExamined,
 				minScanned: 9,
-				// #5505: only merged-PR verification and the nightly TLA+ report remain.
-				minFlagged: 2,
+				// #5505: merged-PR verification and the nightly TLA+ report; #5182: the
+				// two shard aggregates.
+				minFlagged: 4,
 				minReasonLength: 40,
 				remediation:
 					"Give the job a pull_request-eligible cell the way install-smoke's pi-load/smoke/mise-repro do " +
