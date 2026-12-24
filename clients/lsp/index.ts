@@ -2553,7 +2553,9 @@ export class LSPService {
 	/**
 	 * #6417: ask tsserver for its whole verdict on the bytes it was last sent,
 	 * where its publication names neither the bytes nor what was checked.
-	 * `undefined` when it did not answer. The caller compares `aboutHash` with
+	 * `undefined` when it did not answer, or when the text it holds may have
+	 * changed around the ask: a reply names no bytes, so it counts only with the
+	 * same send in place before and after. The caller compares `aboutHash` with
 	 * the disk after this returns, so a file that changed meanwhile keeps its
 	 * rows. Never spawns, never sends the document.
 	 */
@@ -2571,13 +2573,25 @@ export class LSPService {
 	> {
 		if (this.checkDestroyed()) return undefined;
 		const client = this.clientHolding(filePath, serverId)?.[1];
-		const sent = client?.getSentContent?.(filePath);
-		if (!client || !sent) return undefined;
+		// The send's ordinal, not its hash: the same text may be sent again. The
+		// ordinal moves before the write and the hash after it, so none in flight.
+		const heldSend = () => {
+			const hash = client?.getSentContent?.(filePath)?.hash;
+			const ordinal = client?.getPublicationCountsForPath?.(filePath).sent;
+			return hash !== undefined &&
+				ordinal !== undefined &&
+				client?.hasNotifyInFlight?.(filePath) === false
+				? { hash, ordinal }
+				: undefined;
+		};
+		const asked = heldSend();
+		if (!client || !asked) return undefined;
 		const diags = await attemptTsserverSyncDiagnostics(
 			filePath,
 			tsserverSyncChannel(client, deadlineAt, abortSignal),
 		);
-		return diags && { diags, aboutHash: sent.hash };
+		if (!diags || heldSend()?.ordinal !== asked.ordinal) return undefined;
+		return { diags, aboutHash: asked.hash };
 	}
 
 	/**

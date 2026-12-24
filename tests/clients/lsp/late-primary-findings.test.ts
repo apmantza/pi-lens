@@ -2857,7 +2857,8 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 // late stayed recorded: the commit gate blocked and turn end replayed it.
 // The #6417 cells run a simulated server in this process, on a faked clock
 // from the first late edit on: each late answer waits seconds by design.
-/** What the server says of a text holding `when`, `atMs` after it arrives. */
+/** What the server says of a text holding `when`, `atMs` after it arrives. A
+ *  message that starts with `WARN` is a warning, any other an error. */
 interface ReplayStep {
 	when: string;
 	atMs: number;
@@ -2886,7 +2887,7 @@ function simReplayServer(
 				uri,
 				...(!versionless && { version }),
 				diagnostics: step.messages.map((message, line) => ({
-					severity: 1,
+					severity: message.startsWith("WARN") ? 2 : 1,
 					source: "sim",
 					code: "1",
 					message,
@@ -2911,7 +2912,7 @@ function simReplayServer(
 			success: step?.sync?.refused !== true,
 			body: messages.map((message) => ({
 				message,
-				category: "error",
+				category: message.startsWith("WARN") ? "warning" : "error",
 				code: 1,
 				startLocation: { line: 1, offset: 1 },
 				endLocation: { line: 1, offset: 2 },
@@ -3066,9 +3067,26 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		);
 	}
 
-	const commitBlocked = async () => {
-		await clocked(absorbLatePrimaryBlockers(runtime, env.tmpDir, "s6417"));
-		return evaluateGitGuard(runtime, cacheManager, env.tmpDir).block;
+	/** Through the real tool call, which also brings the stored record in step. */
+	const commitBlocked = async (): Promise<boolean> => {
+		const call = runHandlerExpectingNoThrow(() =>
+			handleToolCall({
+				event: {
+					toolName: "bash",
+					input: { command: "git commit -m probe" },
+				},
+				ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
+				lensEnabled: true,
+				getFlag: (name: string) => name === "lens-guard",
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				sessionId: "s6417",
+				ensureLSPConfigInitialized: async () => {},
+				updateLspStatus: () => {},
+			} as any),
+		);
+		return ((await clocked(call)) as any)?.block === true;
 	};
 
 	/** A clean edit the server says nothing about, on a short wait. */
@@ -3149,25 +3167,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		await turnEnd();
 		expect(stored()).toBe(true);
 		await published();
-		const call = runHandlerExpectingNoThrow(() =>
-			handleToolCall({
-				event: {
-					toolName: "bash",
-					input: { command: "git commit -m probe" },
-				},
-				ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
-				lensEnabled: true,
-				getFlag: (name: string) => name === "lens-guard",
-				dbg: () => {},
-				runtime,
-				cacheManager,
-				sessionId: "s6417",
-				ensureLSPConfigInitialized: async () => {},
-				updateLspStatus: () => {},
-			} as any),
-		);
-		const result = await clocked(call);
-		expect((result as any)?.block).not.toBe(true);
+		expect(await commitBlocked()).toBe(false);
 		// A process started after this reads the record, not this session's map.
 		expect(stored()).not.toBe(true);
 		expect(rows()).toEqual([]);
@@ -3289,14 +3289,115 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	}, 30_000);
 
 	it("a finding the server did not confirm is still told, and drops nothing", async () => {
-		await errorThenLateAnswer(["ERR-TWO"], true, [], { refused: true });
+		const sync = { refused: true };
+		await errorThenLateAnswer(["ERR-TWO"], true, [], sync);
 		await published();
 		expect(await commitBlocked()).toBe(true);
 		expect(rows()).toEqual([
 			"lsp/typescript: ERR-ONE",
 			"typescript/typescript: ERR-TWO",
 		]);
+		await turnEnd();
+		// Once it confirms, only the error that stands is left, and the read that
+		// told it ends the asking.
+		sync.refused = false;
+		await turnEnd();
+		expect(rows()).toEqual(["typescript/typescript: ERR-TWO"]);
+		const ask = vi.spyOn(service, "confirmCachedAnswer");
+		expect(await commitBlocked()).toBe(true);
+		expect(ask).not.toHaveBeenCalled();
 	}, 30_000);
+
+	// Recurrence (#6534, CodeRabbit): telling the warning marked the answer as
+	// read, so nobody asked again and the fixed error blocked until the next edit.
+	it.each([
+		["turn end", turnEnd],
+		["settle", () => settle()],
+	])(
+		"a warning the server did not confirm, told by %s: told once, asked about again",
+		async (_reader, read) => {
+			const sync = { refused: true };
+			await errorThenLateAnswer(["WARN-ONE"], true, [], sync);
+			await published();
+			expect(await read()).toContain("WARN-ONE");
+			expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+			expect((await read()) ?? "").not.toContain("WARN-ONE");
+			sync.refused = false;
+			expect(await commitBlocked()).toBe(false);
+			expect(rows()).toEqual([]);
+			expect((await settle()) ?? "").not.toContain("WARN-ONE");
+		},
+		30_000,
+	);
+
+	// Recurrence (#6534, CodeRabbit): the reply about another text carried the
+	// hash of the text sent before it, and retired the error still on disk.
+	it.each([
+		["is being written when the ask starts", "before"],
+		["goes out during the ask", "during"],
+		["goes out during the ask, and then the first text again", "and back"],
+	])(
+		"another text %s: its clean reply drops nothing",
+		async (_case, when) => {
+			await errorThenLateAnswer(
+				[],
+				true,
+				[{ when: "= 3", atMs: 60_000, messages: [], sync: { atMs: 200 } }],
+				{ messages: ["ERR-TYPE"] },
+			);
+			await published();
+			const { client } = (await service.getWarmClientForFile(file))!;
+			const send = (content: string) =>
+				service.touchFile(file, content, {
+					diagnostics: "none",
+					clientScope: "primary",
+					source: "lsp_sync",
+				});
+			const OTHER = "export const a: number = 3;\n";
+			const commands = client.getAdvertisedCommands.bind(client);
+			let sent: Promise<unknown> = Promise.resolve();
+			if (when === "before") {
+				const confirm = service.confirmCachedAnswer.bind(service);
+				vi.spyOn(service, "confirmCachedAnswer").mockImplementationOnce(
+					async (...args) => {
+						const count = () => client.getPublicationCountsForPath!(file).sent;
+						const before = count();
+						const held = client.getSentContent!(file)?.hash;
+						sent = send(OTHER);
+						const giveUpAt = performance.now() + 5000;
+						while (count() === before && performance.now() < giveUpAt)
+							await Promise.resolve();
+						// Counted, and being written: the held hash is still the old one.
+						expect(count()).toBe(before + 1);
+						expect(client.getSentContent!(file)?.hash).toBe(held);
+						return confirm(...args);
+					},
+				);
+			} else {
+				// The ask has read what was sent; its requests are not out yet.
+				vi.spyOn(client, "getAdvertisedCommands").mockImplementationOnce(
+					(async () => {
+						await send(OTHER);
+						if (when === "and back")
+							sent = new Promise((r) => setTimeout(r, 50)).then(() =>
+								send(FIXED),
+							);
+						return commands();
+					}) as never,
+				);
+			}
+			expect(await commitBlocked()).toBe(true);
+			await clocked(sent);
+			expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+			if (when !== "and back") return;
+			// The next reader asks about the text on disk, and gets its error once the
+			// server has checked that text again.
+			await clocked(new Promise((r) => setTimeout(r, LATE_MS)));
+			expect(await commitBlocked()).toBe(true);
+			expect(rows()).toEqual(["typescript/typescript: ERR-TYPE"]);
+		},
+		30_000,
+	);
 
 	it("a server too busy to confirm keeps the row, inside the gate's second", async () => {
 		await errorThenLateAnswer([], true, [], { atMs: 600_000 });

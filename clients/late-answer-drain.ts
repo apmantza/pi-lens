@@ -76,6 +76,8 @@ export interface LateAnswerEntry {
 	aboutHash?: string | undefined;
 	/** #6417: the server can be asked for that proof. */
 	confirmable?: boolean;
+	/** #6417: it was asked and gave none, so its findings conclude nothing. */
+	unconfirmed?: boolean;
 	sentAtMs?: number | undefined;
 	/** #6094: false until the server first publishes, answers a pull or reports progress. */
 	hasSpoken?: boolean;
@@ -91,7 +93,8 @@ export interface LateAnswerEntry {
  * No reader drops a primary pair on it: the server may replace it (#6094).
  * `stale`: the file changed since the mark. `answered`: see the counts;
  * `live` is the current findings on a line, before the finding policy.
- * `partial` (#6471): findings of a primary whose check still owes the rest. A
+ * `partial` (#6471): findings of a primary whose check still owes the rest, or
+ * whose proof for a recorded blocker is still to be asked for (#6417). A
  * partial answer tells its findings and concludes nothing: it retires no
  * blocker, sets no delivered watermark, and is no missing answer.
  */
@@ -164,7 +167,11 @@ export function judgeLateAnswer(args: {
 	if (entry.diags.length === 0)
 		return { kind: "clean", aboutHash: entry.aboutHash };
 	return {
-		...judgeLateFindings({ ...args, diags: entry.diags, partial }),
+		...judgeLateFindings({
+			...args,
+			diags: entry.diags,
+			partial: partial || entry.unconfirmed === true,
+		}),
 		aboutHash: entry.aboutHash,
 	};
 }
@@ -619,8 +626,9 @@ export const LATE_CONFIRM_BUDGET_MS = 750;
 /**
  * The one read of a file's late answers. #6417: a new answer that proves
  * nothing about a recorded row is confirmed by its server where it can be, and
- * the reply takes its place. An empty one left unconfirmed reads as no answer
- * yet, so the row stays and the next reader asks again.
+ * the reply takes its place. One left unconfirmed keeps the row, and the next
+ * reader asks again: an empty one reads as no answer yet, and one with findings
+ * tells them as a partial answer, which moves no delivered mark.
  */
 export async function readLateAnswers(args: {
 	service: LateAnswerService;
@@ -655,11 +663,16 @@ export async function readLateAnswers(args: {
 				kind: "late-answer-unconfirmed",
 				subject: `${pair.serverId}:${normalizeMapKey(filePath)}`,
 				reason:
-					"the server did not confirm its late answer in time, so the recorded error stays",
+					"the server gave no proof in time for the text it holds, so the recorded error stays",
 			});
 		if (confirmed) answers.set(pair.serverId, { ...entry, ...confirmed });
-		else if (entry.diags.length === 0)
-			answers.set(pair.serverId, { ...entry, publishedAt: undefined });
+		else
+			answers.set(pair.serverId, {
+				...entry,
+				...(entry.diags.length === 0
+					? { publishedAt: undefined }
+					: { unconfirmed: true }),
+			});
 	}
 	return answers;
 }
