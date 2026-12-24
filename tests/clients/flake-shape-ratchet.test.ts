@@ -1841,7 +1841,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:real-harness/negative.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary",
+			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary; #4909: only a real pi refuses a prompt during a run and orders its events, which the harness must relay (2 -> 4)",
 	},
 	"real-process-spawn:real-harness/npm-commands-6480.test.ts": {
 		detector: "real-process-spawn",

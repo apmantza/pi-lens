@@ -15,6 +15,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { beforeEach, describe, expect, it, afterEach, vi } from "vitest";
+import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
 import { parseDefectShapes } from "../../scripts/lib/defect-shapes.mjs";
 import { gitExecFileSync } from "../../scripts/lib/git-fixture-env.mjs";
 import {
@@ -3385,10 +3386,9 @@ describe("PR body lint (#1844)", () => {
 			`#!/bin/sh\necho '{"labels":[],"state":"open"}'\n`,
 			{ mode: 0o755 },
 		);
-		return {
-			...process.env,
+		return mergeWindowsEnvironment(process.env, {
 			PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
-		};
+		});
 	}
 
 	it("accepts the exact preflight --lint-local command and the title form", async () => {

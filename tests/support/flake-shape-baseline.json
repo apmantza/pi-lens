@@ -154,7 +154,7 @@
     "real-harness/fixture-shape.test.ts": 1,
     "real-harness/lifecycle.test.ts": 4,
     "real-harness/lsp-host-exit-5699.test.ts": 6,
-    "real-harness/negative.test.ts": 2,
+    "real-harness/negative.test.ts": 4,
     "real-harness/npm-commands-6480.test.ts": 2,
     "real-harness/npm-layout-6473.test.ts": 1,
     "real-harness/outside-root.test.ts": 2,
