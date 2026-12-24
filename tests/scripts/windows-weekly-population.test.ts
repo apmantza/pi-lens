@@ -131,6 +131,9 @@ describe("the weekly population on a planted tree", () => {
 });
 
 describe("the weekly population over the real tree", () => {
+	let shared: ReturnType<typeof weeklyPopulation> | undefined;
+	const realPopulation = () => (shared ??= weeklyPopulation(ROOT));
+
 	// Recurrence prevented: the two lanes drifting. The per-PR lane's files are
 	// derived from the same call at run time, so a file that joins the PR lane
 	// leaves the weekly run and one that leaves it rejoins, with no list here.
@@ -141,7 +144,7 @@ describe("the weekly population over the real tree", () => {
 	it(
 		"leaves out exactly the per-PR lane's files and runs every other test file",
 		() => {
-			const { skipped, counts } = weeklyPopulation(ROOT);
+			const { skipped, counts } = realPopulation();
 			const all = listWeeklyTestFiles(ROOT);
 			const lane = new Set(getWin32LaneFiles(ROOT));
 			const expected = all.filter((file) => lane.has(file));
@@ -164,7 +167,7 @@ describe("the weekly population over the real tree", () => {
 	it(
 		"writes the skip list the sequencer reads and the counts the comparison reads",
 		() => {
-			const { skipped, counts } = weeklyPopulation(ROOT);
+			const { skipped, counts } = realPopulation();
 			const dir = plant({});
 			const skipFile = join(dir, "skip-files.txt");
 			const json = join(dir, "population.json");

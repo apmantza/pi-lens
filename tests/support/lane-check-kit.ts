@@ -2,15 +2,17 @@
  * Shared fixture and driver for the lane-check CLI tests (#4047), moved
  * unchanged out of `tests/scripts/lane-check.test.ts` when its 27 cases were
  * split over three files for #3801. `cleanups` is drained by each file's own
- * `afterEach`, because a hook registers in the file that calls it.
+ * `afterAll`, because a hook registers in the file that calls it.
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach } from "vitest";
+import { afterAll } from "vitest";
+
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { copyFixtureGitHelper } from "./fixture-git-copy.js";
 import { gitExecFileSync, gitFixtureEnv } from "./git-fixture-env.js";
+import { spawnResult } from "./spawn-result.js";
 
 export const LANE_CHECK = path.resolve("scripts/lane-check.mjs");
 export const REAL_SCRIPTS = path.resolve("scripts");
@@ -20,9 +22,9 @@ export const FIXTURES = path.resolve("tests/scripts/fixtures");
 
 export const cleanups: (() => void)[] = [];
 
-/** Registers the `afterEach` that drains {@link cleanups}; call once per test file. */
+/** Registers the `afterAll` that drains {@link cleanups}; call once per test file. */
 export function useLaneCleanups(): void {
-	afterEach(() => {
+	afterAll(() => {
 		for (const cleanup of cleanups.splice(0)) cleanup();
 	});
 }
@@ -162,7 +164,7 @@ export function makeLane(spec: LaneSpec) {
 }
 export type Lane = ReturnType<typeof makeLane>;
 
-export function runLane(
+export async function runLane(
 	lane: Lane,
 	extraEnv: Record<string, string> = {},
 	args: string[] = [],
@@ -179,11 +181,9 @@ export function runLane(
 	};
 	// The ambient runner's lock bypass must not leak into the hermetic fixture.
 	if (!("PI_LENS_TEST_NO_LOCK" in extraEnv)) delete env.PI_LENS_TEST_NO_LOCK;
-	const result = spawnSync(process.execPath, [LANE_CHECK, ...args], {
+	const result = await spawnResult(process.execPath, [LANE_CHECK, ...args], {
 		cwd: lane.root,
-		encoding: "utf8",
 		timeout: 150_000,
-		maxBuffer: 64 * 1024 * 1024,
 		env,
 	});
 	const out = `${result.stdout}${result.stderr}`;
