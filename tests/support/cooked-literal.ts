@@ -1,8 +1,9 @@
 /**
  * The cooked value of a JavaScript string literal or identifier, for source
  * scanners that must judge what the program holds rather than what the source
- * spells (AGENTS.md shape 69). The path
- * identity (#4689), containment and line-ending scans share it.
+ * spells (AGENTS.md shape 69). Moved out of
+ * `tests/config/env-path-key-composition-sweep.test.ts` (#4600 R4-1) when the
+ * path identity sweep (#4689) needed the same answer; both import it here.
  */
 
 /** The simple one-character escapes a string literal can carry. */

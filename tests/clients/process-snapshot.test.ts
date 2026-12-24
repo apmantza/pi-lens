@@ -520,8 +520,9 @@ describe("shared snapshot review regressions", () => {
 		expect(spawnCalls).toHaveLength(1);
 	});
 
-	// #6405: untilAborted cannot release scheduler membership; these host
-	// resources must leave with the waiter, including when its scanner has not launched.
+	// #6405: untilAborted cannot release scheduler membership. The owner is
+	// admitted in abort-listener-release-sweep; these host resources must leave
+	// with the waiter, including when its scanner has not launched.
 	it("aborts a pending waiter without launching a scanner", async () => {
 		setPlatform("linux");
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
