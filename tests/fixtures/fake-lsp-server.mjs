@@ -1242,19 +1242,24 @@ function send(msg) {
 
 // #6503: sourcekit-lsp answers an empty pull while it prepares the package and
 // says so with `workspace/diagnostic/refresh`. `FAKE_LSP_REFRESH_GATE_MS=N`
-// gates every pull answer empty for N ms after `initialized` and after each
-// Created watched file, then sends the refresh; `never` sends none.
+// gates every pull after `initialized`, and the pulls of each Created file, and
+// sends the refresh N ms after the first gated pull was answered, so a slow
+// client cannot miss the gate; `never` sends none. A Created file whose name
+// starts `Outside` is in no target: it stays gated and draws no refresh.
 const REFRESH_GATE = process.env.FAKE_LSP_REFRESH_GATE_MS;
 const REFRESH_GATE_ID = "fake-gate-refresh";
-let pullsGated = false;
+let startGated = false;
+const gatedCreations = new Set();
 let refreshGateTimer;
-function gatePullsUntilRefresh() {
-	if (REFRESH_GATE === undefined) return;
-	pullsGated = true;
-	clearTimeout(refreshGateTimer);
-	if (REFRESH_GATE === "never") return;
-	refreshGateTimer = setTimeout(() => {
-		pullsGated = false;
+const isOutsideTarget = (uri) => uri.split("/").pop().startsWith("Outside");
+function answeredGatedPull(uri) {
+	if (REFRESH_GATE === "never" || isOutsideTarget(uri)) return;
+	refreshGateTimer ??= setTimeout(() => {
+		refreshGateTimer = undefined;
+		startGated = false;
+		for (const gated of gatedCreations) {
+			if (!isOutsideTarget(gated)) gatedCreations.delete(gated);
+		}
 		send({ jsonrpc: "2.0", id: REFRESH_GATE_ID, method: "workspace/diagnostic/refresh" });
 	}, Number.parseInt(REFRESH_GATE, 10));
 }
@@ -1998,7 +2003,7 @@ function handle(raw) {
 
 	// Ignore notifications without id
 	if (data.method === "initialized") {
-		gatePullsUntilRefresh();
+		startGated = REFRESH_GATE !== undefined;
 		if (FOLDER_SCAN && PUBLISH_SEQUENCE.includes("refreshed")) {
 			setTimeout(() => {
 				sequenceRefreshed = true;
@@ -2443,8 +2448,10 @@ function handle(raw) {
 	}
 	if (data.method === "workspace/didChangeConfiguration") return;
 	if (data.method === "workspace/didChangeWatchedFiles") {
-		if ((data.params?.changes ?? []).some((change) => change.type === 1)) {
-			gatePullsUntilRefresh();
+		for (const change of data.params?.changes ?? []) {
+			if (REFRESH_GATE !== undefined && change.type === 1) {
+				gatedCreations.add(change.uri);
+			}
 		}
 		// #271 smoke: echo each received batch back so an integration test can
 		// assert the client coalesced N file opens into ONE wire frame. Off by
@@ -2662,7 +2669,8 @@ function handle(raw) {
 			});
 			return;
 		}
-		if (pullsGated) {
+		if (startGated || gatedCreations.has(data.params.textDocument.uri)) {
+			answeredGatedPull(data.params.textDocument.uri);
 			send({ jsonrpc: "2.0", id: data.id, result: { kind: "full", items: text.includes("fake-lsp-early-finding") ? [{ severity: 1, code: "EARLY1", message: "early", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }] : [] } });
 			return;
 		}

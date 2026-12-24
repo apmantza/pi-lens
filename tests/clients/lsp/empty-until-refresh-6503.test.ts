@@ -124,19 +124,60 @@ describe("an empty pull before the server's refresh is not a clean file (#6503)"
 		expect(result?.diags).toEqual(finding);
 	}, 30_000);
 
-	it("does not hold for a new file of another kind", async () => {
-		register("500");
-		await touch("main.swift", CLEAN);
-		const client = await service.getClientForFile(path.join(tmp, "main.swift"));
-		const note = path.join(tmp, "notes.md");
-		fs.writeFileSync(note, "x\n");
-		client?.client.notify.announceCreated([
-			{ filePath: note, stat: fs.statSync(note) },
-		]);
+	const clientOf = async () =>
+		(await service.getClientForFile(path.join(tmp, "main.swift")))?.client;
+	const announce = async (names: string[]) => {
+		const client = await clientOf();
+		client?.notify.announceCreated(
+			names.map((name) => {
+				const filePath = path.join(tmp, name);
+				fs.writeFileSync(filePath, CLEAN);
+				return { filePath, stat: fs.statSync(filePath) };
+			}),
+		);
+		// The announcement is queued asynchronously; let it reach the server.
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		client?.notify.flushWatched?.();
+	};
 
-		const result = await touch("main.swift", CLEAN.concat("// edit\n"), 400);
-		expect(result?.confirmation).toBe("confirmed");
+	it("keeps the other files' verdicts when a new file gets no refresh", async () => {
+		register("200");
+		await touch("main.swift", CLEAN);
+		const added = await touch("Outside.swift", CLEAN, 600);
+		expect(added?.confirmation).not.toBe("confirmed");
+		expect(added?.inconclusiveReason).toBe("server-loading");
+
+		const other = await touch("main.swift", CLEAN.concat("// edit\n"), 400);
+		expect(other?.confirmation).toBe("confirmed");
 	}, 30_000);
+
+	it("holds at most 256 created files of its language, oldest let go", async () => {
+		register("200");
+		await touch("main.swift", CLEAN);
+		await touch("Outside.swift", CLEAN, 600);
+		let edits = 0;
+		const verdict = async () =>
+			(await touch("Outside.swift", CLEAN.concat("// " + ++edits + "\n"), 400))
+				?.confirmation;
+
+		// Another language's file takes no place.
+		await announce(Array.from({ length: 256 }, (_, i) => "n" + i + ".md"));
+		expect(await verdict()).not.toBe("confirmed");
+
+		// A deleted file gives its place back.
+		await announce(
+			Array.from({ length: 255 }, (_, i) => "Outside" + i + ".swift"),
+		);
+		(await clientOf())?.notify.watchedFileChange(
+			path.join(tmp, "Outside7.swift"),
+			3,
+		);
+		await announce(["Outside255.swift"]);
+		expect(await verdict()).not.toBe("confirmed");
+
+		await announce(["Outside256.swift"]);
+		expect(await verdict()).toBe("confirmed");
+	}, 60_000);
 
 	it("reads unconfirmed, never clean, when no refresh comes, and stops waiting after the bound", async () => {
 		register("never");

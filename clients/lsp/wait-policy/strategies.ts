@@ -172,7 +172,8 @@ export interface DiagnosticStrategy {
 		/** Hold only for a server root holding this file. A lone `.swift` file
 		 *  answered its error at once and sent no refresh in 26 s (measured). */
 		rootFile?: string;
-		/** A Created watched file with this suffix starts the hold again. A new
+		/** A Created watched file with this suffix is held, that file alone,
+		 *  until the next refresh: a file outside every target gets none. A new
 		 *  README or JSON file drew no refresh (measured). */
 		createdSuffix?: string;
 	};

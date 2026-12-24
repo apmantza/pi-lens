@@ -580,7 +580,7 @@ export interface LSPClientInfo {
 	 * reason as {@link pingLiveness}: a double that omits it reads as "ready",
 	 * which is today's behaviour.
 	 */
-	readinessBlock?: () => ServerReadinessBlock | undefined;
+	readinessBlock?: (filePath?: string) => ServerReadinessBlock | undefined;
 	/**
 	 * #2358: the OS pid of the server's live process tree (the direct child;
 	 * on Windows a `cmd`/`.cmd` shim's pid, whose real descendant does the
@@ -1748,9 +1748,12 @@ export interface LSPClientState {
 	 *  Absent reads the conformant rules. */
 	answerRules?: AnswerRules;
 	/** #6503: set while the server owes a `workspace/diagnostic/refresh`
-	 *  (`emptyUntilRefreshed`), to when the debt started: client start, or the
-	 *  last Created file. An empty pull is unanswered until the refresh. */
+	 *  (`emptyUntilRefreshed`) for its start, to when it started. No file's
+	 *  empty pull is an answer until the refresh. */
 	refreshOwedSince?: number | undefined;
+	/** #6503: the files created since, each to when: only that file's empty
+	 *  pull is unanswered until the refresh. */
+	createdAwaitingRefresh?: BoundedFifoMap<string, number>;
 	/** #4763: empty publishes held since the last `lsp_rules_refreshed` row,
 	 *  which reports it and resets it. */
 	heldEmptyPublishes?: number;
@@ -4147,8 +4150,12 @@ export function setupIncomingHandlers(
 		// and never the push state (#6012): see `clearPullStateOnRefresh`.
 		clearPullStateOnRefresh(state);
 		// #6503: the answers from here on are the prepared server's.
-		if (state.refreshOwedSince !== undefined) {
+		if (
+			state.refreshOwedSince !== undefined ||
+			state.createdAwaitingRefresh?.size
+		) {
 			state.refreshOwedSince = undefined;
+			state.createdAwaitingRefresh?.clear();
 			state.diagnosticEmitter.emit(SERVER_STATUS_CHANGED);
 		}
 		// #1669 review F1: clear every on-disk sweep cache this process has
@@ -4803,9 +4810,9 @@ async function pullDiagnosticSource(
 		// {@link pullDiagnosticsWhenReady} for the wait that asks again.
 		if (
 			reportCarriesNothing(report) &&
-			!pullAnswerIsSettled(state, statusAtSend)
+			!pullAnswerIsSettled(state, filePath, statusAtSend)
 		) {
-			noteReadinessGate(state);
+			noteReadinessGate(state, filePath);
 			return { status: "unavailable" };
 		}
 		// #1104/#1667: unchanged inherits this source's slice, never an empty
@@ -4831,7 +4838,7 @@ async function pullDiagnosticSource(
 				// finding nor an answer given since (#6073).
 				if (
 					reportCarriesNothing(related ?? {}) &&
-					!pullAnswerIsSettled(state, statusAtSend)
+					!pullAnswerIsSettled(state, relatedPath, statusAtSend)
 				) {
 					continue;
 				}
@@ -5472,6 +5479,22 @@ function waitForQuiescence(
  *  the start of the debt. The slowest first refresh measured was 3.6 s. */
 const REFRESH_HOLD_MS = 10_000;
 
+/** #6503: the most created files held at once; past it the oldest is let go. */
+const MAX_CREATED_AWAITING_REFRESH = 256;
+
+/** #6503: since when `filePath`'s empty pull has waited on a refresh. */
+function refreshDebtSince(
+	state: LSPClientState,
+	filePath: string | undefined,
+): number | undefined {
+	return (
+		state.refreshOwedSince ??
+		(filePath === undefined
+			? undefined
+			: state.createdAwaitingRefresh?.get(normalizeMapKey(filePath)))
+	);
+}
+
 /** {@link pullDiagnosticsWhenReady}: no settled answer before the deadline. */
 const PULL_UNSETTLED = Symbol("pull-unsettled");
 
@@ -5491,11 +5514,12 @@ const REFRESH_REPULL_SIGNAL = new AbortController().signal;
  */
 function pullAnswerIsSettled(
 	state: LSPClientState,
+	filePath: string,
 	sentAt: LSPClientState["serverStatus"],
 ): boolean {
 	const now = state.serverStatus;
 	return (
-		state.refreshOwedSince === undefined &&
+		refreshDebtSince(state, filePath) === undefined &&
 		sentAt?.revision === now?.revision &&
 		now?.quiescent !== false &&
 		now?.failed !== true
@@ -5514,6 +5538,27 @@ function holdsForRefresh(state: LSPClientState): boolean {
 		(trait.rootFile === undefined ||
 			existsSync(join(state.root, trait.rootFile)))
 	);
+}
+
+/** #6503: the server prepares each new file of its language before an empty
+ *  pull of it counts; a deleted one is forgotten. */
+function noteCreationsAwaitingRefresh(
+	state: LSPClientState,
+	changes: ReadonlyArray<{ uri: string; type: number }>,
+): void {
+	const suffix = getStrategy(state.serverId, state.launchVariant)
+		.emptyUntilRefreshed?.createdSuffix;
+	if (suffix === undefined || !holdsForRefresh(state)) return;
+	for (const { uri, type } of changes) {
+		const path = normalizeMapKey(uriToPath(uri));
+		if (type === FILE_DELETED) state.createdAwaitingRefresh?.delete(path);
+		else if (type === FILE_CREATED && uri.endsWith(suffix)) {
+			state.createdAwaitingRefresh ??= new BoundedFifoMap(
+				MAX_CREATED_AWAITING_REFRESH,
+			);
+			state.createdAwaitingRefresh.set(path, Date.now());
+		}
+	}
 }
 
 /** #6094: bounded active-token set (shape 9: tokens are the growing axis). */
@@ -5637,15 +5682,16 @@ function noteProgress(
 /** #5487: the {@link LSPClientInfo.readinessBlock} answer for one client. */
 function readinessBlockOf(
 	state: LSPClientState,
+	filePath?: string,
 ): ServerReadinessBlock | undefined {
 	// A dead server's last notice says nothing now: its lapse is a plain one,
 	// never "still loading, retry shortly".
 	if (!isClientAlive(state)) return undefined;
 	const announced = state.serverStatus;
+	const owedSince = refreshDebtSince(state, filePath);
 	if (
 		announced?.quiescent === false ||
-		(state.refreshOwedSince !== undefined &&
-			Date.now() < state.refreshOwedSince + REFRESH_HOLD_MS)
+		(owedSince !== undefined && Date.now() < owedSince + REFRESH_HOLD_MS)
 	) {
 		return { reason: "server-loading" };
 	}
@@ -5714,20 +5760,20 @@ async function pullDiagnosticsWhenReady(
 			readinessSignal,
 		);
 		if (outcome.status === "found") return outcome;
-		const settled = pullAnswerIsSettled(state, sentAt);
+		const settled = pullAnswerIsSettled(state, filePath, sentAt);
 		if (!settled) waitedForReadiness = true;
 		// #6503: hold for the owed refresh, at most REFRESH_HOLD_MS past the
 		// start of the debt. A server that never sends it then costs no wait.
-		if (state.refreshOwedSince !== undefined) {
-			noteReadinessGate(state);
+		const owedSince = refreshDebtSince(state, filePath);
+		if (owedSince !== undefined) {
+			noteReadinessGate(state, filePath);
 			const holdMs =
-				Math.min(deadlineAt, state.refreshOwedSince + REFRESH_HOLD_MS) -
-				Date.now();
+				Math.min(deadlineAt, owedSince + REFRESH_HOLD_MS) - Date.now();
 			const refreshed = await waitForQuiescence(
 				state,
 				holdMs,
 				readinessSignal,
-				() => state.refreshOwedSince === undefined,
+				() => refreshDebtSince(state, filePath) === undefined,
 			);
 			if (!refreshed) return PULL_UNSETTLED;
 			requestBudgetMs = deadlineAt - Date.now();
@@ -5774,7 +5820,10 @@ async function pullDiagnosticsWhenReady(
  * `lsp-server-loading-gated`, so a server that keeps reloading is visible
  * without a record per touch.
  */
-export function noteReadinessGate(state: LSPClientState): void {
+export function noteReadinessGate(
+	state: LSPClientState,
+	filePath?: string,
+): void {
 	const announced = state.serverStatus;
 	const loadFailed =
 		announced?.failed === true && announced.quiescent !== false;
@@ -5802,7 +5851,7 @@ export function noteReadinessGate(state: LSPClientState): void {
 			ledgerKind: "lsp-server-loading-gated",
 			reason: loadFailed
 				? `${state.serverId}: workspace failed to load${announced?.message ? ` (${announced.message})` : ""}`
-				: state.refreshOwedSince !== undefined
+				: refreshDebtSince(state, filePath) !== undefined
 					? `${state.serverId}: empty pull held until the server's diagnostic refresh`
 					: `${state.serverId}: pull held to the server's announced readiness`,
 			risingEdgePer: "identity",
@@ -9038,19 +9087,7 @@ export async function createLSPClient(options: {
 				changes,
 				state.dynamicRegistrations.values(),
 			);
-			// #6503: the server prepares again for a new file of its language.
-			const suffix = getStrategy(state.serverId, state.launchVariant)
-				.emptyUntilRefreshed?.createdSuffix;
-			if (
-				suffix !== undefined &&
-				holdsForRefresh(state) &&
-				changes.some(
-					(change) =>
-						change.type === FILE_CREATED && change.uri.endsWith(suffix),
-				)
-			) {
-				state.refreshOwedSince = Date.now();
-			}
+			noteCreationsAwaitingRefresh(state, changes);
 			// Before the empty check: an all-held batch must drop its echo entries.
 			noteOwnNoticeFlushed(state, wanted);
 			if (wanted.length === 0) return;
@@ -9274,7 +9311,7 @@ export async function createLSPClient(options: {
 			clientPingLiveness(state, timeoutMs, signal),
 
 		/** #5487: the server announced it is still loading (see interface doc). */
-		readinessBlock: () => readinessBlockOf(state),
+		readinessBlock: (filePath) => readinessBlockOf(state, filePath),
 
 		/** #2358: the OS pid of the live server process (see interface doc). */
 		getProcessPid: () => lspProcess.pid,
