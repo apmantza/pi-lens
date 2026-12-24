@@ -1134,16 +1134,21 @@ function replayTraceFor(uri, version) {
 				method: "textDocument/publishDiagnostics",
 				params: {
 					...target,
-					diagnostics: Array.from({ length: event.publish }, (_, line) => ({
-						severity: 1,
-						source: "F# Compiler",
-						code: "1",
-						message: "replayed type error",
-						range: {
-							start: { line, character: 0 },
-							end: { line, character: 1 },
-						},
-					})),
+					// #6417: `messages` names each finding, one per line, so a
+					// later step can report a different error from an earlier one.
+					diagnostics: Array.from(
+						{ length: event.messages?.length ?? event.publish },
+						(_, line) => ({
+							severity: 1,
+							source: "F# Compiler",
+							code: "1",
+							message: event.messages?.[line] ?? "replayed type error",
+							range: {
+								start: { line, character: 0 },
+								end: { line, character: 1 },
+							},
+						}),
+					),
 				},
 			});
 		}, event.atMs).unref?.();

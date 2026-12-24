@@ -25,6 +25,7 @@
  *    `evaluateGitGuard` blocks while it holds.
  */
 
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -40,6 +41,8 @@ import {
 import { CacheManager } from "../../../clients/cache-manager.js";
 import {
 	absorbLatePrimaryBlockers,
+	collectSettledLateAnswers,
+	reconcileLatePrimaryAnswer,
 	recordLatePrimaryBlockers,
 } from "../../../clients/late-answer-drain.js";
 import {
@@ -76,6 +79,8 @@ import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
 import { consumeAgentNudge } from "../../../clients/agent-nudge.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
+import type { Diagnostic } from "../../../clients/dispatch/types.js";
+import { handleToolResult } from "../../../clients/runtime-tool-result.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -2832,6 +2837,277 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			} finally {
 				t.env.cleanup();
 			}
+		});
+	});
+});
+
+// Recurrence (#6417): an edit records its error as `runnerId: "lsp"`, and the
+// late path retired by `runnerId: <server id>`, so a fix whose clean answer came
+// late stayed recorded: the commit gate blocked and turn end replayed it.
+describe("a late answer settles the error an edit recorded (#6417)", () => {
+	const BROKEN = "export const a: number = 'x';\n";
+	const FIXED = "export const a: number = 2;\n";
+	/** Past the edit's LSP wait, so the answer is late. */
+	const LATE_MS = 4500;
+	let env: ReturnType<typeof setupTestEnvironment>;
+	let service: LSPService;
+	let runtime: RuntimeCoordinator;
+	let cacheManager: CacheManager;
+	let file: string;
+
+	beforeEach(() => {
+		_setServersForFileForTests(getServersForFileWithConfig);
+		env = setupTestEnvironment("pi-lens-6417-");
+		service = new LSPService();
+		installLspService(service);
+		resetPendingAuxiliaryCoverage();
+		runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		runtime.setTelemetryIdentity({ sessionId: "s6417" });
+		runtime.beginTurn();
+		cacheManager = new CacheManager(false);
+		file = path.join(env.tmpDir, "main.ts");
+	});
+	afterEach(async () => {
+		await service.shutdown();
+		resetPendingAuxiliaryCoverage();
+		env.cleanup();
+	});
+
+	/** One publish per didOpen/didChange, in order. */
+	function serve(steps: { atMs: number; messages: string[] }[]) {
+		const trace = path.join(env.tmpDir, "trace.json");
+		fs.writeFileSync(trace, JSON.stringify(steps.map((step) => [step])));
+		const server = {
+			id: "typescript",
+			name: "fake-typescript",
+			extensions: [".ts"],
+			idleEviction: "resident" as const,
+			root: async () => env.tmpDir,
+			spawn: async () => ({
+				process: await spawnFakeLspServer({
+					cwd: env.tmpDir,
+					env: {
+						...process.env,
+						FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+						FAKE_LSP_REPLAY_TRACE: trace,
+					},
+				}),
+				source: "test",
+			}),
+		};
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".ts") ? [server] : [],
+		);
+	}
+
+	async function edit(content: string): Promise<string> {
+		fs.writeFileSync(file, content);
+		const returned = await handleToolResult({
+			event: {
+				toolName: "write",
+				input: { path: file, content },
+				content: [{ type: "text", text: "ok" }],
+			},
+			getFlag: () => false,
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			biomeClient: {
+				isSupportedFile: () => false,
+				ensureAvailable: async () => false,
+			},
+			ruffClient: {
+				isPythonFile: () => false,
+				ensureAvailable: async () => false,
+			},
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+		} as any);
+		return JSON.stringify(returned?.content ?? []);
+	}
+
+	const rows = () =>
+		(runtime.blockers.getInlineBlockerDiagnostics(file) ?? []).map(
+			(d) => d.runnerId + "/" + d.serverId + ": " + d.message,
+		);
+
+	async function turnEnd(): Promise<string> {
+		await handleTurnEnd({
+			ctxCwd: env.tmpDir,
+			getFlag: (name: string) => name === "lens-guard",
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			knipClient: {
+				ensureAvailable: async () => false,
+				analyze: async () => ({
+					success: true,
+					issues: [],
+					unusedExports: [],
+					unusedFiles: [],
+					unusedDeps: [],
+					summary: "skipped",
+				}),
+			},
+			deadCodeClients: [],
+			depChecker: { ensureAvailable: async () => false },
+			testRunnerClient: { getTestRunTarget: () => null },
+			resetLSPService: () => {},
+			resetFormatService: () => {},
+		} as any);
+		return (
+			cacheManager.readCache<{ content: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data?.content ?? ""
+		);
+	}
+
+	const commitBlocked = async () => {
+		await absorbLatePrimaryBlockers(runtime, env.tmpDir, "s6417");
+		return evaluateGitGuard(runtime, cacheManager, env.tmpDir).block;
+	};
+
+	/** An in-time error, then a write whose answer lands after its wait. */
+	async function errorThenLateAnswer(late: string[]) {
+		serve([
+			{ atMs: 50, messages: ["ERR-ONE"] },
+			{ atMs: LATE_MS, messages: late },
+		]);
+		// Spawn before the first wait, so the first answer is in time under load.
+		fs.writeFileSync(file, BROKEN);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		expect(await edit(BROKEN)).toContain("ERR-ONE");
+		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+		await edit(FIXED);
+		// The answer is late: the row is carried and the pair owes it.
+		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+	}
+	const published = () => new Promise((r) => setTimeout(r, LATE_MS));
+
+	it("fix, clean answer late: turn end drops it and says Resolved once", async () => {
+		await errorThenLateAnswer([]);
+		await published();
+		const text = await turnEnd();
+		expect(rows()).toEqual([]);
+		expect(text).not.toContain("ERR-ONE");
+		expect(text.match(/Resolved/g)).toHaveLength(1);
+		expect(await commitBlocked()).toBe(false);
+	}, 30_000);
+
+	it("fix, clean answer late: the commit gate opens", async () => {
+		await errorThenLateAnswer([]);
+		await published();
+		expect(await commitBlocked()).toBe(false);
+		expect(rows()).toEqual([]);
+		expect(await turnEnd()).not.toContain("ERR-ONE");
+	}, 30_000);
+
+	it("fix, clean answer late: settle drops it", async () => {
+		await errorThenLateAnswer([]);
+		await published();
+		await collectSettledLateAnswers({
+			cwd: env.tmpDir,
+			sessionId: "s6417",
+			signal: new AbortController().signal,
+			isCurrent: () => true,
+			runtime,
+			cacheManager,
+			lensGuardEnabled: true,
+			isDeliveryEnabled: () => true,
+		});
+		expect(rows()).toEqual([]);
+		expect(await commitBlocked()).toBe(false);
+	}, 30_000);
+
+	it("late answer with the same error: the row stays and blocks", async () => {
+		await errorThenLateAnswer(["ERR-ONE"]);
+		await published();
+		expect(await turnEnd()).toContain("ERR-ONE");
+		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+		expect(await commitBlocked()).toBe(true);
+	}, 30_000);
+
+	it("late answer with a different error: only the new one stays", async () => {
+		await errorThenLateAnswer(["ERR-TWO"]);
+		await published();
+		const text = await turnEnd();
+		expect(text).toContain("ERR-TWO");
+		expect(text).not.toContain("ERR-ONE");
+		expect(rows()).toEqual(["typescript/typescript: ERR-TWO"]);
+	}, 30_000);
+
+	describe("what a late clean answer must not retire", () => {
+		const hash = (text: string) =>
+			createHash("sha256").update(text).digest("hex");
+
+		/** Rows recorded as an edit records them, then one late answer. */
+		function retireAfter(
+			recorded: Partial<Diagnostic>[],
+			answer: {
+				partial?: boolean;
+				bytes?: string;
+				markedAtMs?: number;
+			} = {},
+		) {
+			fs.writeFileSync(file, FIXED);
+			runtime.blockers.recordDeferredInlineBlockers(
+				file,
+				recorded.map((row, index) => ({
+					id: "row-" + index,
+					message: "ROW-" + index,
+					filePath: file,
+					line: index + 1,
+					severity: "error" as const,
+					semantic: "blocking" as const,
+					tool: "lsp",
+					...row,
+				})),
+				{
+					recordedAtMs: 1_000,
+					contentBaseline: { size: FIXED.length, sha256: hash(FIXED) },
+				},
+			);
+			reconcileLatePrimaryAnswer(
+				runtime,
+				file,
+				"typescript",
+				{ kept: [], partial: answer.partial ?? false },
+				answer.markedAtMs ?? 2_000,
+				Buffer.from(answer.bytes ?? FIXED),
+			);
+			return rows();
+		}
+		const own = { runnerId: "lsp", serverId: "typescript" };
+
+		it("drops the server's own row (control)", () => {
+			expect(retireAfter([own])).toEqual([]);
+		});
+
+		it("keeps another server's row, a row with no server and another runner's", () => {
+			expect(
+				retireAfter([
+					own,
+					{ runnerId: "lsp", serverId: "opengrep" },
+					{ runnerId: "lsp" },
+					{ runnerId: "eslint", serverId: "typescript" },
+				]),
+			).toEqual([
+				"lsp/opengrep: ROW-1",
+				"lsp/undefined: ROW-2",
+				"eslint/typescript: ROW-3",
+			]);
+		});
+
+		it.each([
+			["a partial answer", { partial: true }],
+			["an answer about older bytes", { bytes: BROKEN }],
+			["an answer older than the row", { markedAtMs: 999 }],
+		])("keeps the row on %s", (_name, answer) => {
+			expect(retireAfter([own], answer)).toEqual(["lsp/typescript: ROW-0"]);
 		});
 	});
 });

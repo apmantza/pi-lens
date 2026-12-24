@@ -84,6 +84,20 @@ export function narrowedRecord(
 }
 
 /**
+ * #6417: whether a row is `sourceId`'s to retire. A collect-later runner and a
+ * late primary answer record under their own id (`runnerId`). The `lsp` runner
+ * hosts every language server, so an edit's row is `runnerId: "lsp"` and the
+ * server that reported it is its `serverId`: that server's answer owns it too.
+ * A row with no `serverId` is its runner's alone.
+ */
+function ownsRow(sourceId: string, row: Diagnostic): boolean {
+	return (
+		row.runnerId === sourceId ||
+		(row.runnerId === "lsp" && row.serverId === sourceId)
+	);
+}
+
+/**
  * #5932: an inline-blocker record kept because pi-lens cannot tell whether its
  * file changed (a stat error other than a missing path, or no read stamp).
  * Both the snapshot's reconcile and the outside-change judge ask on every
@@ -817,8 +831,9 @@ export class BlockerLedger {
 	/**
 	 * #4484 round 2: a settled collect-later run is the observation that can
 	 * retire the blockers its runner left pending while it was in flight. Its
-	 * runner's recorded blockers that the run no longer observes leave the
-	 * record; blockers from other runners, and from a server the run left
+	 * runner's recorded blockers (`ownsRow`; `runnerId` is a late primary's
+	 * server id) that the run no longer observes leave the
+	 * record; blockers from other sources, and from a server the run left
 	 * unconfirmed, stay. A blocker is still observed only at its own line, in
 	 * range or withheld by the run's edit-range gate (#4484 round 3). The run
 	 * must be about the recorded bytes: marked after
@@ -862,7 +877,7 @@ export class BlockerLedger {
 			{
 				positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line),
 				keepUnobserved: (d) =>
-					d.runnerId !== run.runnerId ||
+					!ownsRow(run.runnerId, d) ||
 					(d.serverId !== undefined && unconfirmed.has(d.serverId)) ||
 					(run.answeredServerIds !== undefined &&
 						(d.serverId === undefined || !answered.has(d.serverId))),
