@@ -96,6 +96,12 @@ function goplsCandidates(platform: "win32" | "linux"): string[] {
 	);
 }
 
+/** `dir` as Windows reads a fully qualified path. A POSIX temp dir has no drive,
+ *  and its `//` spelling is a UNC path there and the same dir here (#6533). */
+function withDrive(dir: string): string {
+	return dir.startsWith("/") ? `/${dir}` : dir;
+}
+
 function plantDummyExe(binDir: string, fileName: string): string {
 	fs.mkdirSync(binDir, { recursive: true });
 	const fullPath = path.join(binDir, fileName);
@@ -171,7 +177,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 		const gopath = path.join(sessionDir, "gopath");
 		const exePath = plantDummyExe(path.join(gopath, "bin"), "gopls.exe");
 		const extensionless = path.join(gopath, "bin", "gopls");
-		vi.stubEnv("GOPATH", gopath);
+		vi.stubEnv("GOPATH", withDrive(gopath));
 
 		const candidates = goplsCandidates("win32");
 		expect(candidates).toEqual(["gopls"]);
@@ -215,7 +221,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 			const gopath = path.join(sessionDir, "gopath");
 			const sibling = plantDummyExe(path.join(gopath, "bin"), "gopls" + ext);
 			const extensionless = path.join(gopath, "bin", "gopls");
-			vi.stubEnv("GOPATH", gopath);
+			vi.stubEnv("GOPATH", withDrive(gopath));
 
 			const candidates = goplsCandidates("win32");
 			expect(candidates).not.toContain(extensionless);
@@ -247,7 +253,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 		const sibling = plantDummyExe(path.join(adopted, "bin"), "gopls.cmd");
 		const exe = path.join(adopted, "bin", "gopls.exe");
 		const extensionless = path.join(adopted, "bin", "gopls");
-		vi.stubEnv("GOPATH", adopted);
+		vi.stubEnv("GOPATH", withDrive(adopted));
 		setProjectTrustState("trusted");
 
 		expect(
@@ -259,12 +265,45 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 		expect(goplsCandidates("win32")).toEqual(["gopls", exe, extensionless]);
 	});
 
+	// #6533: Windows starts `gopls.exe` (or `.cmd`) for the extensionless
+	// spelling, so a toolchain dir outside the project whose sibling links into
+	// it was refused by name and then started by completion.
+	it.each([".exe", ".cmd"])(
+		"win32: an outside dir whose gopls%s links into the project yields no extensionless candidate",
+		async (ext) => {
+			const gopath = path.join(tempRoot, "gopath");
+			const own = plantDummyExe(path.join(sessionDir, "bin"), "gopls" + ext);
+			const plain = plantDummyExe(path.join(gopath, "bin"), "gopls");
+			const link = plain + ext;
+			fs.symlinkSync(own, link);
+			vi.stubEnv("GOPATH", withDrive(gopath));
+
+			expect(goplsCandidates("win32")).toEqual(
+				ext === ".exe" ? ["gopls"] : ["gopls", `${plain}.exe`],
+			);
+			expect(trustRefusals()).toEqual([
+				truncateForLedger(`project-command:${own}`),
+			]);
+			await spawnUnderWin32("go");
+			expectLaunchedOnWin32Without([plain, link]);
+
+			// Control: a sibling with its own bytes withholds nothing.
+			fs.rmSync(link);
+			plantDummyExe(path.join(gopath, "bin"), "gopls" + ext);
+			expect(goplsCandidates("win32")).toEqual([
+				"gopls",
+				`${plain}.exe`,
+				plain,
+			]);
+		},
+	);
+
 	it("win32: keeps admitting variants when the project is trusted", () => {
 		const gopath = path.join(sessionDir, "gopath");
 		const exePath = plantDummyExe(path.join(gopath, "bin"), "gopls.exe");
 		plantDummyExe(path.join(gopath, "bin"), "gopls.cmd");
 		const extensionless = path.join(gopath, "bin", "gopls");
-		vi.stubEnv("GOPATH", gopath);
+		vi.stubEnv("GOPATH", withDrive(gopath));
 
 		setProjectTrustState("trusted");
 		const trustedCandidates = goplsCandidates("win32");
@@ -278,7 +317,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 	// is there, so no record).
 	it("win32: an untrusted project toolchain dir yields no extensionless candidate even when empty", () => {
 		const missingDir = path.join(sessionDir, "empty-gopath");
-		vi.stubEnv("GOPATH", missingDir);
+		vi.stubEnv("GOPATH", withDrive(missingDir));
 		const candidates = goplsCandidates("win32");
 		expect(candidates).toEqual([
 			"gopls",
@@ -292,7 +331,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5715-out-")),
 		);
 		try {
-			vi.stubEnv("GOPATH", outside);
+			vi.stubEnv("GOPATH", withDrive(outside));
 			const candidates = goplsCandidates("win32");
 			expect(candidates).toEqual([
 				"gopls",
@@ -308,7 +347,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 		const gopath = path.join(sessionDir, "gopath");
 		const barePath = plantDummyExe(path.join(gopath, "bin"), "gopls");
 		const exePath = path.join(gopath, "bin", "gopls.exe");
-		vi.stubEnv("GOPATH", gopath);
+		vi.stubEnv("GOPATH", withDrive(gopath));
 
 		const candidates = goplsCandidates("win32");
 		expect(candidates).toEqual(["gopls", exePath]);
@@ -325,7 +364,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 		const gopath = path.join(sessionDir, "gopath");
 		plantDummyExe(path.join(gopath, "bin"), "gopls.exe");
 		const extensionless = path.join(gopath, "bin", "gopls");
-		vi.stubEnv("GOPATH", gopath);
+		vi.stubEnv("GOPATH", withDrive(gopath));
 
 		const candidates = goplsCandidates("linux");
 		expect(candidates).toEqual(["gopls", extensionless]);
@@ -334,7 +373,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 
 	it("POSIX: an untrusted project toolchain dir keeps the extensionless candidate when empty", () => {
 		const missingDir = path.join(sessionDir, "empty-gopath");
-		vi.stubEnv("GOPATH", missingDir);
+		vi.stubEnv("GOPATH", withDrive(missingDir));
 		const candidates = goplsCandidates("linux");
 		expect(candidates).toEqual([
 			"gopls",

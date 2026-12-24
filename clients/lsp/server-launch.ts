@@ -1398,8 +1398,8 @@ export function dotnetToolCandidates(tool: string): string[] {
  * #5715: on win32 the extensionless spelling is only ever a PATHEXT completion
  * (cmd.exe runs `<dir>\<tool>.exe`, `.cmd`, `.bat`, ... for it), so judging the
  * file by that spelling cannot see what runs. It is withheld from an untrusted
- * project dir whatever sits beside it; no list of extensions is consulted to
- * decide, only to name the refused sibling in the record.
+ * project dir whatever sits beside it, and from any dir where a sibling is a
+ * refused file (#6533: a link into the project). No list of extensions decides.
  */
 function binExeVariants(
 	dir: string,
@@ -1421,29 +1421,33 @@ function binExeVariants(
 			refuse(candidate);
 			continue;
 		}
-		if (win32 && candidate === bare && refused(bare)) {
-			const sibling = pathextSibling(dir, tool);
-			if (sibling) refuse(sibling);
-			continue;
+		if (win32 && candidate === bare) {
+			const siblings = pathextSiblings(dir, tool);
+			const owned = siblings.filter(refused);
+			if (owned.length > 0 || refused(bare)) {
+				for (const sibling of owned) refuse(sibling);
+				continue;
+			}
 		}
 		admitted.push(candidate);
 	}
 	return admitted;
 }
 
-/** A file in `dir` named `<tool>` or `<tool>.<anything>`, case-insensitively. */
-function pathextSibling(dir: string, tool: string): string | undefined {
+/** The files in `dir` named `<tool>` or `<tool>.<anything>`, case-insensitively. */
+function pathextSiblings(dir: string, tool: string): string[] {
 	const wanted = tool.toLowerCase();
 	try {
-		const name = readdirSync(dir).find((entry) => {
-			const lower = entry.toLowerCase();
-			return lower === wanted || lower.startsWith(`${wanted}.`);
-		});
-		return name === undefined ? undefined : path.join(dir, name);
+		return readdirSync(dir)
+			.filter((entry) => {
+				const lower = entry.toLowerCase();
+				return lower === wanted || lower.startsWith(`${wanted}.`);
+			})
+			.map((name) => path.join(dir, name));
 	} catch {
-		// none: a missing or unreadable dir has no sibling to name; the
-		// candidate is withheld by the caller whatever this returns.
-		return undefined;
+		// none: a missing or unreadable dir has no sibling to name or judge; the
+		// caller still judges the dir itself.
+		return [];
 	}
 }
 
@@ -1455,24 +1459,27 @@ function pathextSibling(dir: string, tool: string): string | undefined {
  * dir paths are the fallback (and the post-`go install` retry target).
  *
  * Go: `$GOBIN`, `$GOPATH/bin` (first GOPATH entry), then `~/go/bin`, where
- * `go env -w GOBIN` may point. `go` refuses a relative one, and a relative path
- * would name another file once the tool starts in another directory (#6533).
+ * `go env -w GOBIN` may point. Only a fully qualified dir counts: a relative one
+ * (which `go` refuses) or a Windows one with no drive names another file once the
+ * tool starts in another directory (#6533).
  */
 export function goBinCandidates(
 	tool: string,
 	refusals?: LaunchRefusals,
 ): string[] {
 	const gopath = process.env.GOPATH?.split(path.delimiter)[0];
-	const dirs = new Set([
-		process.env.GOBIN ?? "",
-		gopath ? path.join(gopath, "bin") : "",
-		path.join(os.homedir(), "go", "bin"),
-	]);
+	const dirs = new Set(
+		[
+			[process.env.GOBIN ?? ""],
+			[gopath ?? "", "bin"],
+			[os.homedir(), "go", "bin"],
+		]
+			.filter(([base]) => isFullyQualified(base))
+			.map((parts) => path.join(...parts)),
+	);
 	return [
 		tool,
-		...[...dirs]
-			.filter((dir) => path.isAbsolute(dir))
-			.flatMap((dir) => binExeVariants(dir, tool, refusals)),
+		...[...dirs].flatMap((dir) => binExeVariants(dir, tool, refusals)),
 	];
 }
 

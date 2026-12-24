@@ -157,14 +157,17 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
 		}
 		// #6533: a copy `go install` already wrote needs no install, so it is
 		// looked up before the install gates. One that does not run falls through
-		// to the reinstall; a timed-out one is not absence.
+		// to the reinstall; a timed-out one is not absence, so it blocks the
+		// install, but not the copies after it.
+		let slow = false;
 		for (const copy of goBinCopies()) {
 			if (await this.probeVersion(["-version"], copy)) {
 				this.available = true;
 				return true;
 			}
-			if (this.probeWasTransient()) return false;
+			slow ||= this.probeWasTransient();
 		}
+		if (slow) return false;
 		if (!assertInstallAllowed("govulncheck go install")) {
 			// Deliberately NOT latching `available = false` (#1350 delta review):
 			// trust denial is policy, not tool absence -- a later trust grant

@@ -69,9 +69,12 @@ import {
 } from "../../../clients/lsp/server.js";
 import { ensureTool } from "../../../clients/installer/index.js";
 import { resolveJavaRuntimeEnv } from "../../../clients/lsp/jvm-runtime.js";
+import { withPlatform } from "../../support/platform-stub.js";
 
 const isWin = process.platform === "win32";
 const sep = (...parts: string[]) => path.join(...parts);
+// With a drive on Windows, where Go refuses a dir without one (#6533).
+const abs = (...parts: string[]) => path.resolve(...parts);
 const toolNotFound = (message = "not found") =>
 	Object.assign(new Error(message), { kind: "tool-not-found" as const });
 
@@ -86,12 +89,12 @@ describe("canonical-bin candidates (#241)", () => {
 	});
 
 	it("goBinCandidates: bare command first, then $GOPATH/bin", () => {
-		process.env.GOPATH = sep("/custom", "gopath");
+		process.env.GOPATH = abs("/custom", "gopath");
 		const c = goBinCandidates("gopls");
 		expect(c[0]).toBe("gopls"); // PATH stays authoritative
-		expect(c).toContain(sep("/custom", "gopath", "bin", "gopls"));
+		expect(c).toContain(abs("/custom", "gopath", "bin", "gopls"));
 		if (isWin)
-			expect(c).toContain(sep("/custom", "gopath", "bin", "gopls.exe"));
+			expect(c).toContain(abs("/custom", "gopath", "bin", "gopls.exe"));
 	});
 
 	it("goBinCandidates: defaults to ~/go/bin when GOPATH unset", () => {
@@ -104,13 +107,13 @@ describe("canonical-bin candidates (#241)", () => {
 	// installed was not found by the retry.
 	it("goBinCandidates: $GOBIN comes before $GOPATH/bin", () => {
 		const saved = process.env.GOBIN;
-		process.env.GOBIN = sep("/custom", "gobin");
-		process.env.GOPATH = sep("/custom", "gopath");
+		process.env.GOBIN = abs("/custom", "gobin");
+		process.env.GOPATH = abs("/custom", "gopath");
 		try {
 			const c = goBinCandidates("gopls");
 			const ext = isWin ? ".exe" : "";
-			expect(c[1]).toBe(sep("/custom", "gobin", `gopls${ext}`));
-			expect(c).toContain(sep("/custom", "gopath", "bin", `gopls${ext}`));
+			expect(c[1]).toBe(abs("/custom", "gobin", `gopls${ext}`));
+			expect(c).toContain(abs("/custom", "gopath", "bin", `gopls${ext}`));
 		} finally {
 			if (saved === undefined) delete process.env.GOBIN;
 			else process.env.GOBIN = saved;
@@ -127,7 +130,7 @@ describe("canonical-bin candidates (#241)", () => {
 			const home = path.join(os.homedir(), "go", "bin");
 			const dirs = () => goBinCandidates("gopls").slice(1).map(path.dirname);
 			expect(new Set(dirs())).toEqual(new Set([home]));
-			process.env.GOPATH = sep("/custom", "gopath");
+			process.env.GOPATH = abs("/custom", "gopath");
 			expect(dirs().at(-1)).toBe(home);
 		} finally {
 			if (saved === undefined) delete process.env.GOBIN;
@@ -136,10 +139,32 @@ describe("canonical-bin candidates (#241)", () => {
 	});
 
 	it("goBinCandidates: uses only the first GOPATH entry", () => {
-		process.env.GOPATH = ["/first", "/second"].join(path.delimiter);
+		process.env.GOPATH = [abs("/first"), abs("/second")].join(path.delimiter);
 		const c = goBinCandidates("gopls");
-		expect(c).toContain(sep("/first", "bin", "gopls"));
-		expect(c).not.toContain(sep("/second", "bin", "gopls"));
+		expect(c).toContain(abs("/first", "bin", "gopls"));
+		expect(c).not.toContain(abs("/second", "bin", "gopls"));
+	});
+
+	// #6533: `/gobin` and `\gobin` pass `path.isAbsolute` on Windows, but their
+	// drive follows the working directory, so the file judged from pi's drive is
+	// not the one started from the project's.
+	it("goBinCandidates: on Windows ignores a rooted $GOBIN or $GOPATH with no drive", () => {
+		const saved = process.env.GOBIN;
+		const listed = () =>
+			withPlatform("win32", () => goBinCandidates("gopls")).join(" ");
+		try {
+			process.env.GOBIN = "/gobin";
+			process.env.GOPATH = "/gopath";
+			expect(listed()).not.toContain("gobin");
+			expect(listed()).not.toContain("gopath");
+			process.env.GOBIN = "//host/share/gobin";
+			process.env.GOPATH = "//host/share/gopath";
+			expect(listed()).toContain("gobin");
+			expect(listed()).toContain("gopath");
+		} finally {
+			if (saved === undefined) delete process.env.GOBIN;
+			else process.env.GOBIN = saved;
+		}
 	});
 
 	it("cargoBinCandidates: bare first, then $CARGO_HOME/bin, else ~/.cargo/bin", () => {
@@ -186,12 +211,12 @@ describe("runtime-install / discovery server wiring (#241)", () => {
 	const triedCommands = () => launchLSP.mock.calls.map((c) => String(c[0]));
 
 	it("GoServer spawns trying $GOPATH/bin/gopls (canonical-bin discovery)", async () => {
-		process.env.GOPATH = sep("/gp");
+		process.env.GOPATH = abs("/gp");
 		await GoServer.spawn(sep("/tmp", "proj"), { allowInstall: false });
 		delete process.env.GOPATH;
 		const tried = triedCommands();
 		expect(tried).toContain("gopls");
-		expect(tried.some((cmd) => cmd === sep("/gp", "bin", "gopls"))).toBe(true);
+		expect(tried.some((cmd) => cmd === abs("/gp", "bin", "gopls"))).toBe(true);
 	});
 
 	it("RustServer spawns trying ~/.cargo/bin/rust-analyzer before the managed download", async () => {

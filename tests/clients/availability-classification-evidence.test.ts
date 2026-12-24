@@ -1072,6 +1072,35 @@ describe("govulncheck reuses a copy in Go's install dirs (#6533)", () => {
 		]);
 	});
 
+	// Recurrence: one slow copy in $GOBIN hid a working one in $GOPATH/bin for
+	// the whole cooldown (#6533).
+	it.each([
+		["runs a working copy behind a slow one", true],
+		["does not install after a slow copy and a broken one", false],
+	] as const)("%s", async (_name, works) => {
+		const restore = withEnv({
+			GOBIN: gobin,
+			PI_LENS_DISABLE_TOOL_INSTALL: "0",
+		});
+		const slow = plant(gobin);
+		const second = plant(gopathBin);
+		host({ [slow]: timeoutResult, ...(works && { [second]: ok }) });
+		const probed = await client();
+		try {
+			expect(await probed.ensureAvailable()).toBe(works);
+		} finally {
+			restore();
+		}
+		expect(safeSpawnAsync.mock.calls.map((c) => c[0])).toEqual([
+			"govulncheck",
+			slow,
+			second,
+		]);
+		// The slow copy's retry stands: a broken copy is not a durable absence.
+		if (!works)
+			expect(probed.getAvailabilityVerdict().outcome).toBe("transient");
+	});
+
 	it("does not join a copy's probe to another client's PATH probe", async () => {
 		const copy = plant(gopathBin);
 		const gate = () => {
