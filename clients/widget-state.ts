@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
@@ -1437,10 +1437,10 @@ export function recordDiagnostics(
 	);
 	if (unasked.length > 0) {
 		// Each kept row is judged by its own read: this write moves `touchedAt`.
-		// Missing: the stale sweep owns it. Any other stat error fails the
-		// reconcile, whose callers record it.
-		const mtimeMs = statSync(filePath, { throwIfNoEntry: false })?.mtimeMs;
-		if (mtimeMs !== undefined) {
+		// A missing or unreadable path is the stale sweep's to judge.
+		const facts = statFindingPath(filePath);
+		if (facts.state === "present") {
+			const { mtimeMs } = facts;
 			unasked = unasked.map((d) =>
 				freshnessFromMtime({
 					mtimeMs,
