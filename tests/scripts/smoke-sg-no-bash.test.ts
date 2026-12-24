@@ -69,12 +69,17 @@ describe("assertions 2 to 4: the verdict follows what the decoy and the search s
 	};
 	const neverReachesDecoy = async () => undefined;
 
+	// These cases launch no bash, so they plant none. The decoy is a copy of the
+	// node binary (120 MB on a runner): seven copies cost this file 28 s of disk
+	// writes and one case its 5 s limit (#4909, run 50629888893).
+	const decoyMarker = (dir: string) => path.join(dir, "decoy-ran.txt");
+
 	// Recurrence: Git for Windows ships a bash on the runner, so a search that
 	// wrongly went through bash still finds its match. Only the decoy's marker
 	// tells the two branches apart.
 	it("reds a search that went through bash even when it found its match", async () => {
 		const dir = scratch();
-		const { marker } = plantDecoyBash(dir, "");
+		const marker = decoyMarker(dir);
 		const result = await childProbe({
 			dir,
 			marker,
@@ -98,7 +103,7 @@ describe("assertions 2 to 4: the verdict follows what the decoy and the search s
 	// does not resolve) would make the check above pass for the wrong reason.
 	it("reds when production's bash lookup never reaches the decoy", async () => {
 		const dir = scratch();
-		const { marker } = plantDecoyBash(dir, "");
+		const marker = decoyMarker(dir);
 		const result = await childProbe({
 			dir,
 			marker,
@@ -112,7 +117,7 @@ describe("assertions 2 to 4: the verdict follows what the decoy and the search s
 
 	it("passes a direct search that finds its one match", async () => {
 		const dir = scratch();
-		const { marker } = plantDecoyBash(dir, "");
+		const marker = decoyMarker(dir);
 		const result = await childProbe({
 			dir,
 			marker,
@@ -130,7 +135,7 @@ describe("assertions 2 to 4: the verdict follows what the decoy and the search s
 		[{ totalMatches: 0, error: "boom" }, "search failed: boom"],
 	])("reds the answer %j", async (answer, expected) => {
 		const dir = scratch();
-		const { marker } = plantDecoyBash(dir, "");
+		const marker = decoyMarker(dir);
 		const result = await childProbe({
 			dir,
 			marker,

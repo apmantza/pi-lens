@@ -850,7 +850,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"raw-timer-wait:clients/lsp/late-primary-findings.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
-			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces.",
+			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces. The #6417 cells add the simulated server's two answer delays, which run on the faked clock except for the first, in-time publish.",
 	},
 	"raw-timer-wait:clients/lsp/push-wait-settle-rejection.test.ts": {
 		detector: "raw-timer-wait",
@@ -1423,6 +1423,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a clean-tree HEAD move needs a real git checkout and a closed module's stale bytes live only in a real pyright-langserver child; no double reproduces what the server kept",
 		},
+	"real-process-spawn:clients/lsp/unsent-clear-6524.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6524: the server's clear of one file must arrive because another file was sent; only a real child on the wire shows which send a publish follows",
+	},
 	"real-process-spawn:clients/lsp/vue-primary-5957.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1841,7 +1846,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:real-harness/negative.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary",
+			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary; #4909: only a real pi refuses a prompt during a run and orders its events, which the harness must relay (2 -> 4)",
 	},
 	"real-process-spawn:real-harness/npm-commands-6480.test.ts": {
 		detector: "real-process-spawn",

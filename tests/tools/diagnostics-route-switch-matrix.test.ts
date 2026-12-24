@@ -91,6 +91,7 @@ const setConfigPath = useConfigPath();
  * scan looking for a name nothing calls.
  */
 const DIAGNOSTICS_ENTRY_MEMBERS = [
+	"confirmCachedAnswer",
 	"getAllDiagnostics",
 	"getAuxiliaryClientsForFile",
 	"getClientsForFile",
@@ -244,11 +245,15 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 	"clients/actionable-warnings.ts#enrichFileFromLsp:getDiagnostics": {
 		routes: ["turn-end actionable warnings"],
 	},
-	"clients/late-answer-drain.ts#absorbLatePrimaryBlockers:readCachedDiagnosticsForServers":
+	"clients/late-answer-drain.ts#readLateAnswers:readCachedDiagnosticsForServers":
 		{
 			exempt:
-				"#6094: a read-only cache probe of already-spawned primary clients for the pairs a touch marked; it creates no client, starts no switched-off server, and gives no verdict itself (the freshness + policy verdict in the same module records the blocker)",
+				"#6094, #6369, #6417: the one read-only cache probe of the commit gate, turn end and the final settle, for the servers an edit's touch already named; it creates no client, starts no switched-off server, and gives no verdict itself. Pinned by tests/clients/late-answer-drain.test.ts",
 		},
+	"clients/late-answer-drain.ts#readLateAnswers:confirmCachedAnswer": {
+		exempt:
+			"#6417: asks only a running client that already holds the file open, and only after that probe found its answer; it starts no server. Pinned by tests/clients/lsp/late-primary-findings.test.ts",
+	},
 	"clients/dispatch/integration.ts#computeCascadeForFile:getAllDiagnostics": {
 		exempt:
 			"the cascade's snapshot of running clients' rows for import neighbours of a written file; it starts no server",
@@ -332,15 +337,6 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 	},
 	'clients/pipeline.ts#resyncLspFile:touchFile{clientScope: "primary", diagnostics: "none"}':
 		{ routes: ["write-time dispatch"] },
-	"clients/runtime-turn.ts#handleTurnEnd:readCachedDiagnosticsForServers": {
-		exempt:
-			"turn-end late coverage reads cached rows of the server ids the dispatch already named; it starts no server",
-	},
-	"clients/late-answer-drain.ts#collectSettledLateAnswers:readCachedDiagnosticsForServers":
-		{
-			exempt:
-				"#6369: the final settlement's read-only cached-diagnostics probe for the auxiliary servers the edit's deferred sends already named; it creates no client, starts no switched-off server, and gives no verdict itself (the shared drain's freshness and policy verdict decides delivery). Pinned by tests/clients/late-answer-drain.test.ts and tests/clients/prompt-cache-prefix-writers.test.ts",
-		},
 	'clients/runtime-session.ts#igniteDominantLanguageWarm:touchFile{clientScope: "primary", diagnostics: "none"}':
 		{
 			exempt:

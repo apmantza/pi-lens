@@ -870,9 +870,11 @@ describe.each([false, true])(
 				incident: "A stamp over the first files of a larger citation set",
 				issue: "#4617",
 				async run(h) {
-					for (let i = 0; i < MAX_ADVISORY_AFFECTED_FILES; i += 1) {
-						h.edit(`src/e${i}.ts`, `export const e${i} = 1;\n`);
-					}
+					h.editMany(
+						MAX_ADVISORY_AFFECTED_FILES,
+						(i) => `src/e${i}.ts`,
+						(i) => `export const e${i} = 1;\n`,
+					);
 					const extra = h.write("src/extra.ts", "export const extra = 1;\n");
 					h.runtime.appendCascadeRun(indeterminateRun(extra));
 					const view = await h.turnEnd({ flags });
@@ -894,9 +896,10 @@ describe.each([false, true])(
 					"Deleting every stamped file dropped a message citing an omitted one",
 				issue: "#4617",
 				async run(h) {
-					const edited = Array.from(
-						{ length: MAX_ADVISORY_AFFECTED_FILES },
-						(_, i) => h.edit(`src/e${i}.ts`, `export const e${i} = 1;\n`),
+					const edited = h.editMany(
+						MAX_ADVISORY_AFFECTED_FILES,
+						(i) => `src/e${i}.ts`,
+						(i) => `export const e${i} = 1;\n`,
 					);
 					const extra = h.write("src/extra.ts", "export const extra = 1;\n");
 					h.runtime.appendCascadeRun(indeterminateRun(extra));
@@ -923,9 +926,10 @@ describe.each([false, true])(
 				incident: "The same path from two sources crossed the stamp cap",
 				issue: "#4617",
 				async run(h) {
-					const edited = Array.from(
-						{ length: MAX_ADVISORY_AFFECTED_FILES },
-						(_, i) => h.edit(`src/e${i}.ts`, `export const e${i} = 1;\n`),
+					const edited = h.editMany(
+						MAX_ADVISORY_AFFECTED_FILES,
+						(i) => `src/e${i}.ts`,
+						(i) => `export const e${i} = 1;\n`,
 					);
 					h.runtime.appendCascadeRun(indeterminateRun(edited[0] as string));
 					const view = await h.turnEnd({ flags });
@@ -1404,9 +1408,11 @@ describe.each([false, true])(
 				incident: "A stamp over the first files of a larger edit set",
 				issue: "#4617",
 				async run(h) {
-					for (let i = 0; i <= MAX_ADVISORY_AFFECTED_FILES; i += 1) {
-						h.edit(`src/e${i}.ts`, `export const e${i} = 1;\n`);
-					}
+					h.editMany(
+						MAX_ADVISORY_AFFECTED_FILES + 1,
+						(i) => `src/e${i}.ts`,
+						(i) => `export const e${i} = 1;\n`,
+					);
 					h.blocker("src/e0.ts", "L1: type mismatch");
 					const view = await h.turnEnd({ flags });
 					expect(view.text).toContain("type mismatch");

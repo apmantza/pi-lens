@@ -1060,6 +1060,12 @@ export type DegradationKind =
 	 */
 	| "kill-ownership-unverifiable"
 	/**
+	 * `late-answer-unconfirmed`: #6417: tsserver did not confirm a late answer
+	 * (timeout, refusal, or a newer send), so a recorded error stays. Once per
+	 * file per session; subject is `<serverId>:<normalized path>`.
+	 */
+	| "late-answer-unconfirmed"
+	/**
 	 * `late-auxiliary-held-dropped`: #3813: a late auxiliary pair whose findings the turn-end cap cut was past
 	 * its re-arm TTL or ceiling, so it was NOT put back for the next turn (a pair
 	 * within its bound is re-armed and counted under `turn-end-sections-held`).
@@ -1672,6 +1678,13 @@ export type DegradationKind =
 	 * Once per path per session.
 	 */
 	| "lsp-unheld-dependency-unreadable"
+	/**
+	 * `lsp-unsent-clear-held`: #6524: a server that clears files nobody sent
+	 * (a declared deviation, groovy) published an empty version-less set no send
+	 * of the file explains. It was not taken as clean; the file's next check
+	 * sends it again. Subject is the server id; counted per publish.
+	 */
+	| "lsp-unsent-clear-held"
 	/**
 	 * `lsp-warm-client-missing`: A warm-only client lookup (`getWarmClientForFile`) found no live client
 	 * for a file that HAS a language server with a resolvable root (#1934).
