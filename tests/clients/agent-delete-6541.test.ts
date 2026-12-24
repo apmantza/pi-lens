@@ -14,8 +14,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { publishAgentDeletes } from "../../clients/agent-delete.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { hashContentBytes } from "../../clients/content-stamp.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
 import type { DiskChange } from "../../clients/disk-changes.js";
 import { subscribeDiskChange } from "../../clients/disk-changes.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
@@ -31,6 +36,7 @@ import {
 	recordDiagnostics,
 	clearWidgetState,
 } from "../../clients/widget-state.js";
+import { installBusSinkReader } from "../support/bus-sink-reader.js";
 import { execFileSync } from "../support/git-fixture-env.js";
 import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
@@ -71,7 +77,9 @@ beforeEach(async () => {
 	});
 	notified.mockClear();
 	await installLspServiceDouble({
-		notifyExternalFileChange: notified,
+		sendDeletedFiles: (files: string[]) => {
+			for (const file of files) void notified(file, 3);
+		},
 		getOpenDocumentPaths: () => held,
 	});
 	// `peekLSPService` answers only for a service something has built.
@@ -446,6 +454,61 @@ describe("which files imported what is gone", () => {
 		expect(commit()).toMatchObject({ block: true });
 		expect(commit()).toMatchObject({ block: true });
 		expect(runtime.blockers.hasInlineBlocker(found)).toBe(true);
+	});
+});
+
+/**
+ * Recurrence: a slow or broken publish left importers reading as clean with no
+ * trace of it in any log.
+ */
+describe("what a delete leaves in the records", () => {
+	const sink = installBusSinkReader();
+	beforeEach(() => resetDegradationLedger());
+	const recorded = (kind: string) =>
+		getDegradationSummary().filter((group) => group.kind === kind);
+
+	it("one row per command, with what it took and what it marked", async () => {
+		write("src/a.ts");
+		write("src/b.ts");
+		held = [at("src/a.ts"), at("src/b.ts")];
+		clean("app.ts", 'import "./src/a";\n');
+		clean("other.ts", 'import "node:fs";\n');
+		await bash("rm -r src");
+		const rows = (await sink.latencyRows()).filter(
+			(r) => r.phase === "agent_delete_published",
+		);
+		expect(rows).toMatchObject([
+			{
+				result: "bash-delete:1",
+				metadata: { gone: 1, files: 2, importersMarked: 1, filesJudged: 2 },
+			},
+		]);
+	});
+
+	it("importers past the time budget are not checked, and it is recorded", async () => {
+		write("gone.ts");
+		const unread = clean("app.ts", 'import "node:fs";\n');
+		let now = 0;
+		vi.spyOn(performance, "now").mockImplementation(() => (now += 1_000));
+		await bash("rm gone.ts");
+		vi.mocked(performance.now).mockRestore();
+		expect(reads(unread)).toBe("not checked");
+		expect(recorded("gone-importers-incomplete")).toHaveLength(1);
+	});
+
+	it("a publish that fails is recorded and does not throw", async () => {
+		await publishAgentDeletes({
+			root,
+			gone: [at("gone.ts")],
+			source: "bash-delete",
+			readGuard: {
+				hasKnownPath: () => true,
+				forgetPath: () => {
+					throw new Error("guard broke");
+				},
+			},
+		});
+		expect(recorded("agent-delete-publish-failed")).toHaveLength(1);
 	});
 });
 

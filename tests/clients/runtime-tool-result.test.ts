@@ -157,7 +157,9 @@ vi.mock("../../clients/pipeline.js", () => ({
 	runPipeline: vi.fn(),
 }));
 
-const notifyExternalFileChange = vi.hoisted(() => vi.fn(async () => undefined));
+const notifyExternalFileChange = vi.hoisted(() =>
+	vi.fn(async (_filePath: string, _type: number) => undefined),
+);
 const readdirMock = vi.mocked(fsp.readdir);
 const realReaddir = readdirMock.getMockImplementation()!;
 
@@ -223,7 +225,13 @@ beforeEach(async () => {
 	// `notifyExternalFileChange` is the spy above: the double answers it for the
 	// production export. The install is not eager, so `peekLSPService()` stays
 	// undefined until a case builds a service (#4504 r1 builds one below).
-	await installLspServiceDouble({ notifyExternalFileChange });
+	await installLspServiceDouble({
+		notifyExternalFileChange,
+		// A delete goes out as one batch (#6541); the spy sees each file of it.
+		sendDeletedFiles: (files: string[]) => {
+			for (const file of files) void notifyExternalFileChange(file, 3);
+		},
+	});
 	requestBootstrapClients.mockClear();
 	readdirMock.mockImplementation(realReaddir);
 	readdirMock.mockClear();

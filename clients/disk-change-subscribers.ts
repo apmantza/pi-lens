@@ -429,16 +429,13 @@ async function outOfBandLsp(
 }
 
 /**
- * #6541: a delete the agent made. Each file goes out through the service's one
- * delete entry, held or not: `Deleted` closes an open document (#6538) and
- * refuses the stored answers of the servers that may have read the file. The
- * enqueue is coalesced per client (#271), so a folder is one notification.
+ * #6541: a delete the agent made. Each file goes out as `Deleted`, held or
+ * not, which closes an open document (#6538).
  */
 async function deletedLsp(change: DiskChange): Promise<void> {
-	const service = peekLSPService();
-	if (!service) return;
-	for (const { filePath, type } of change.pathChanges ?? [])
-		await service.notifyExternalFileChange(filePath, WATCHED_FILE_TYPE[type]);
+	peekLSPService()?.sendDeletedFiles(
+		(change.pathChanges ?? []).map(({ filePath }) => filePath),
+	);
 }
 
 /**

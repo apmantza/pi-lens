@@ -64,6 +64,7 @@ export function makeLspServiceDouble(
 		getOperationSupport: vi.fn(() => undefined),
 		isDocumentOpen: vi.fn(() => false),
 		notifyExternalFileChange: vi.fn(async () => undefined),
+		sendDeletedFiles: vi.fn(() => undefined),
 		announceCreatedFiles: vi.fn(() => undefined),
 		// #4532 gap 13: `lsp_diagnostics` forces a drift sweep before it answers.
 		sweepDocumentDrift: vi.fn(async () => undefined),

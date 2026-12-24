@@ -2706,20 +2706,39 @@ export class LSPService {
 		// #4535: this event is the one its servers get, so the next look has
 		// nothing left to send.
 		if (type === FILE_DELETED) {
-			this.refuseAnswersOver(filePath, Date.now());
+			this.refuseAnswersOver([filePath], Date.now());
 			this.noteUnheldSent(filePath);
 		}
 	}
 
 	/**
-	 * #4535: refuse every stored answer of the servers that may have read
-	 * `filePath`. Its importers are not known, so the whole root is named.
+	 * #4535: refuse every stored answer of the servers that may have read one of
+	 * `filePaths`. Its importers are not known, so the whole root is named, once
+	 * per client however many files went (#6541).
 	 */
-	private refuseAnswersOver(filePath: string, at: number): void {
-		const servers = getServersForFileWithConfig(filePath);
-		for (const { root } of this.liveClientsOf(servers, filePath))
-			if (isUnderDir(filePath, root))
-				noteWorkspaceFilesChangedOnDisk(root, [root], at);
+	private refuseAnswersOver(filePaths: readonly string[], at: number): void {
+		const roots = new Set<string>();
+		for (const filePath of filePaths)
+			for (const { root } of this.liveClientsOf(
+				getServersForFileWithConfig(filePath),
+				filePath,
+			))
+				if (!roots.has(root) && isUnderDir(filePath, root)) roots.add(root);
+		for (const root of roots) noteWorkspaceFilesChangedOnDisk(root, [root], at);
+	}
+
+	/**
+	 * Tell the live servers that `filePaths` are gone, now: each open document
+	 * is closed there (#6538) and the stored answers that may have read one are
+	 * refused. One notification per client for a folder of any size, and no root
+	 * walk per file: that walk made a folder of 5,000 files cost 63 s (#6541).
+	 */
+	sendDeletedFiles(filePaths: readonly string[]): void {
+		if (this.checkDestroyed() || filePaths.length === 0) return;
+		this.refuseAnswersOver(filePaths, Date.now());
+		this.notifyOutOfBandFileChanges(
+			filePaths.map((filePath) => ({ filePath, type: FILE_DELETED })),
+		);
 	}
 
 	/**
@@ -2736,10 +2755,7 @@ export class LSPService {
 				if (!client.hasNotifyInFlight?.(filePath) && isGone(filePath))
 					gone.add(filePath);
 		if (gone.size === 0) return;
-		for (const filePath of gone) this.refuseAnswersOver(filePath, at);
-		this.notifyOutOfBandFileChanges(
-			[...gone].map((filePath) => ({ filePath, type: FILE_DELETED })),
-		);
+		this.sendDeletedFiles([...gone]);
 		logLatency({
 			type: "phase",
 			phase: "lsp_unheld_dependency_changed",
