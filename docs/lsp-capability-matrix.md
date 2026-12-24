@@ -437,7 +437,11 @@ first night characterize-lsp did not measure the server, kept until it does.
   after a new Swift file (4 of 10), then `workspace/diagnostic/refresh`, 0.85 to
   3.6 s after open. `emptyUntilRefreshed` reads such a pull as unanswered until
   the refresh, for a root with `Package.swift`, for at most 10 s after the start
-  or the new file. Measured in the same package: a new `README.md` or `.json`
+  or the new file. The hold after a new file covers that file alone: a file
+  outside every target draws no refresh, so it can stay unconfirmed, while the
+  other files of the package read as before (measured with the file in the
+  package root and in an undeclared `Tests/` folder). Measured in the same
+  package: a new `README.md` or `.json`
   draws no refresh. A lone `.swift` file answers its error at once and sends
   none. A clean lone file and a `buildServer.json` root are not held and not
   measured.
