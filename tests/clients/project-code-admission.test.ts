@@ -360,7 +360,7 @@ describe("a refused test that waits for a retry", () => {
 						_root: string,
 						request: { signal: AbortSignal },
 					) => {
-						if (file === testOf(own)) await ownDone;
+						if (path.normalize(file) === testOf(own)) await ownDone;
 						else
 							await new Promise<void>((resolve) =>
 								request.signal.addEventListener("abort", () => resolve()),
