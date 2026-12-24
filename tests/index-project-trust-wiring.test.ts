@@ -36,6 +36,7 @@ vi.mock("../clients/bootstrap.js", async () => {
 				issues: [],
 			}),
 		},
+		deadCodeClients: [],
 		jscpdClient: { isAvailable: () => false },
 		depChecker: { isAvailable: () => false },
 		testRunnerClient: { detectRunner: () => null },
@@ -145,12 +146,11 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 		const pi = createPiMock();
 		extension(pi.asExtensionAPI());
 
-		await pi.emit(
-			"session_start",
-			{},
-			makeCtx({ cwd: tmpProject(), isProjectTrusted: false }),
-		);
+		const denied = makeCtx({ cwd: tmpProject(), isProjectTrusted: false });
+		await pi.emit("session_start", {}, denied);
 		expect(getProjectTrustState()).toBe("untrusted");
+		// pi ends a session before it starts the next one in its place.
+		await pi.emit("session_shutdown", { reason: "new" }, denied);
 
 		await pi.emit(
 			"session_start",
@@ -177,6 +177,87 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 		);
 		expect(getProjectTrustState()).toBe("trusted");
 	});
+
+	// The user can also take trust away, or give it, in the middle of either
+	// session: each reads pi again, and neither changes the other's answer.
+	it("follows a change in the first session, and in a second one", async () => {
+		let first = true;
+		let second = true;
+		const seen: unknown[] = [];
+		const session = (trusted: () => boolean) => {
+			const pi = createPiMock();
+			extension(pi.asExtensionAPI());
+			const ctx = makeCtx({ cwd: tmpProject(), isProjectTrusted: true });
+			ctx.isProjectTrusted = trusted;
+			return { pi, ctx };
+		};
+		const one = session(() => first);
+		const two = session(() => second);
+		await one.pi.emit("session_start", {}, one.ctx);
+		await two.pi.emit("session_start", {}, two.ctx);
+		const folder = tmpProject();
+		const read = async () => {
+			await one.pi.emit("turn_start", {}, one.ctx);
+			const own = getProjectTrustState();
+			// The turn reads its folder from the ctx, inside its own handler.
+			let theirs: unknown;
+			Object.defineProperty(two.ctx, "cwd", {
+				configurable: true,
+				get: () => {
+					theirs = getProjectTrustState();
+					return folder;
+				},
+			});
+			await two.pi.emit("turn_start", {}, two.ctx);
+			seen.push([own, theirs, getProjectTrustState()]);
+		};
+		await read();
+		second = false;
+		await read();
+		first = false;
+		second = true;
+		await read();
+		first = true;
+		await read();
+		expect(seen).toEqual([
+			["trusted", "trusted", "trusted"],
+			["trusted", "untrusted", "trusted"],
+			["untrusted", "untrusted", "untrusted"],
+			["trusted", "trusted", "trusted"],
+		]);
+	});
+
+	// Only a second session has to show an answer of its own per call: pi also
+	// calls in without a session ctx, and the first session's checks stay on.
+	it.each([
+		["the first session", 1, "trusted"],
+		["a second session", 2, "untrusted"],
+	] as const)(
+		"a call without an answer, in %s of %i, reads %s",
+		async (_name, sessions, expected) => {
+			let last = createPiMock();
+			for (let n = 0; n < sessions; n++) {
+				last = createPiMock();
+				extension(last.asExtensionAPI());
+				await last.emit(
+					"session_start",
+					{},
+					makeCtx({ cwd: tmpProject(), isProjectTrusted: true }),
+				);
+			}
+			const seen = new Set<string>();
+			const ctx = makeCtx({ cwd: tmpProject(), isProjectTrusted: true });
+			Reflect.deleteProperty(ctx, "isProjectTrusted");
+			Object.defineProperty(ctx, "cwd", {
+				get: () => {
+					seen.add(getProjectTrustState());
+					return process.cwd();
+				},
+			});
+			await last.emit("turn_end", {}, ctx);
+			expect([...seen]).toEqual([expected]);
+		},
+	);
 
 	// #6098: the user hears about a refusal once per session start, and only
 	// when pi said no. Recurrence: nothing told the user why their language

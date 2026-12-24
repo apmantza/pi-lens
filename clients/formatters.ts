@@ -72,6 +72,7 @@ import {
 	assertInstallAllowed,
 	getProjectTrustGeneration,
 	getProjectTrustState,
+	PROJECT_CODE_REFUSED,
 } from "./project-trust.js";
 import { getToolPath } from "./installer/index.js";
 import { getIsolatedNpxSpawnOptions } from "./tool-probe.js";
@@ -124,6 +125,8 @@ export const SKIP_FORMATTING = "skip-formatting" as const;
 export const FORMATTER_UNAVAILABLE = "formatter-unavailable" as const;
 export const FORMATTER_AGREEMENT_UNAVAILABLE =
 	"formatter-agreement-unavailable" as const;
+/** Only an `npx` download could have run it, and the project is untrusted. */
+const FORMATTER_REFUSED = "formatter-refused" as const;
 /**
  * A tool the ladder found but could not run: it failed its version check and
  * no later rung replaced it (#5492 r2). Distinct from `FORMATTER_UNAVAILABLE`
@@ -2508,6 +2511,7 @@ async function resolveFormatterCommand(
 	| typeof SKIP_FORMATTING
 	| typeof FORMATTER_UNAVAILABLE
 	| typeof FORMATTER_AGREEMENT_UNAVAILABLE
+	| typeof FORMATTER_REFUSED
 	| FormatterRejected
 > {
 	const agreement = establishToolAgreement(formatter.name, cwd, {
@@ -2542,7 +2546,7 @@ async function resolveFormatterCommand(
 			// No second ledger entry here (#1366 review): assertInstallAllowed just
 			// recorded the trust-refusal with this formatter's context — recording
 			// formatter-skip too would count one user-visible degradation twice.
-			return SKIP_FORMATTING;
+			return FORMATTER_REFUSED;
 		}
 		// Install/resolve from the pi-lens-owned env, then run the resolved
 		// binary with the project cwd so `.prettierignore`/`biome.json` still win
@@ -2550,6 +2554,19 @@ async function resolveFormatterCommand(
 		return resolveNpxFallback(formatter.name, fallback);
 	}
 	return fallback;
+}
+
+/**
+ * A formatter that did not start because pi has not trusted the project: no
+ * failure and nothing to retry, and never "already formatted".
+ */
+function refusedFormatter(): FormatterResult {
+	return {
+		success: true,
+		changed: false,
+		outcome: "unavailable",
+		error: PROJECT_CODE_REFUSED,
+	};
 }
 
 export async function formatFile(
@@ -2594,6 +2611,7 @@ export async function formatFile(
 				error: `${formatter.name}: formatter executable not found`,
 			};
 		}
+		if (cmd === FORMATTER_REFUSED) return refusedFormatter();
 		if (isFormatterRejected(cmd)) {
 			// A tool that is present and failed its version check is an errored
 			// run, not an absent one (#5492 r2 F2): the stderr tail rides along
@@ -2668,6 +2686,9 @@ export async function formatFile(
 			};
 		}
 		const { before: contentBefore, spawned: result } = ran;
+
+		if (result.spawnFailure?.kind === "trust-refused")
+			return refusedFormatter();
 
 		// A resolver that could NOT prove absence (it never probed PATH — e.g.
 		// black/sqlfluff, which only look in a venv) legitimately falls back to the

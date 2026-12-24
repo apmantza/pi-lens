@@ -28,7 +28,7 @@ export const FAKE_FINDING = "actual diagnostic";
 export const REFUSED = "it was refused because the project is not trusted";
 export const STALE_WORDING = "it could not be started, or was still starting";
 /** The coverage notice's stated cause for the lsp row (`SKIP_REASON_PHRASE`). */
-export const NOTICE_ROW = "lsp: the project's own binary was refused";
+export const NOTICE_ROW = "lsp: it can run the project's own code";
 
 const flags = new Map<string, boolean>([
 	["no-lsp", false],

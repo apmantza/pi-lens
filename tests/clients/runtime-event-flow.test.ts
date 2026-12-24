@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import { withResidentBootstrap } from "../support/bootstrap-access.js";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import "../support/trusted-project.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { resolvePiLensFlag } from "../../clients/lens-config.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";

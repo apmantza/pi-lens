@@ -34,8 +34,8 @@ const SAMPLER = path.join(
 	path.dirname(fileURLToPath(import.meta.url)),
 	"hot-path-sample.mjs",
 );
-// A sample takes about 2.5 s. 60 s per sample and 10 min for the whole lane keep
-// a hung checkout well under the workflow's 20 min `timeout-minutes`.
+// A sample takes about 2.5 s. 60 s per sample and 6 min for the whole lane keep
+// a hung checkout well under the workflow's 13 min `timeout-minutes`.
 const SAMPLE_TIMEOUT_MS = 60_000;
 export const DEFAULT_BUDGET_MS = 360_000;
 export const DEFAULT_RUNS = 15;

@@ -64,7 +64,9 @@ export type StagedDeltaDegraded =
 	| "unresolved_command"
 	| "git_failed"
 	| "git_output_cut"
+	| "index_listing_cut"
 	| "file_unreadable"
+	| "filter_not_run"
 	| "lane_incomplete";
 
 export type StagedDeltaVerdict =
@@ -94,6 +96,8 @@ interface GitRead {
 	stdout: string;
 	stderr: string;
 	cut: boolean;
+	/** The repository's own content filters this git ran without. */
+	filtersOff: readonly string[];
 }
 
 /** One git read under the replayed command's options, on our index copy. */
@@ -135,6 +139,7 @@ async function runGit(
 		stdout: result.stdout ?? "",
 		stderr: result.stderr ?? "",
 		cut: truncatedByOutputCap(result),
+		filtersOff: result.filtersOff ?? [],
 	};
 }
 
@@ -143,6 +148,55 @@ function gitFailure(out: GitRead, what: string): StagedDeltaVerdict {
 	if (out.cut) return degraded("git_output_cut", what);
 	const first = out.stderr.trim().split("\n")[0] ?? "";
 	return degraded("git_failed", first ? `${what}: ${first}` : what);
+}
+
+/**
+ * #6550: refuses when a filter that `ran` did without applies to a file of the
+ * index copy: the real command stages that filter's bytes, which this replay
+ * does not have. Every file is asked about, because the dry run does not list
+ * one whose raw bytes `HEAD` holds. Both reads start no program.
+ */
+async function filterNotRun(
+	ran: GitRead,
+	replay: ReplayedGit,
+	index: string,
+	signal: AbortSignal | undefined,
+): Promise<StagedDeltaVerdict | undefined> {
+	if (ran.filtersOff.length === 0) return undefined;
+	const files = await runGit(
+		replay,
+		{ index },
+		["--no-literal-pathspecs", "ls-files", "-z", "--", ":/"],
+		signal,
+	);
+	const named =
+		files.status === 0 && !files.cut
+			? await runGit(
+					replay,
+					{ index, input: files.stdout },
+					["check-attr", "-z", "--stdin", "filter"],
+					signal,
+				)
+			: files;
+	// These reads list the whole index, so a smaller commit would not shorten them.
+	if (named.cut)
+		return degraded(
+			"index_listing_cut",
+			"reading which files a git filter applies to",
+		);
+	if (named.status !== 0)
+		return gitFailure(named, "reading which files a git filter applies to");
+	// `<file> NUL filter NUL <name> NUL` for each file.
+	const fields = named.stdout.split("\0");
+	for (let at = 0; at + 2 < fields.length; at += 3) {
+		const filter = fields[at + 2] ?? "";
+		if (ran.filtersOff.includes(filter))
+			return degraded(
+				"filter_not_run",
+				`${fields[at]} uses the git filter "${filter}", and pi-lens starts no program of a project that pi has not trusted`,
+			);
+	}
+	return undefined;
 }
 
 /** One path a dry run lists. */
@@ -345,6 +399,13 @@ async function judgeStagedDelta(
 		// commit itself, and the output lists nothing carried.
 		if (dry.status !== 0 && (dry.status !== 1 || dry.stderr.trim() !== ""))
 			return gitFailure(dry, "the commit's dry run");
+		const unfiltered = await filterNotRun(
+			dry,
+			plan.commit,
+			repo.copy,
+			deps.signal,
+		);
+		if (unfiltered) return unfiltered;
 		const entries = parseDryRun(dry.stdout);
 		if (!entries) return gitFailure(dry, "reading the commit's dry run");
 		return await judgeCarried(
@@ -376,9 +437,11 @@ async function replayIndexStep(
 			: ["add", ...step.args],
 		signal,
 	);
-	return out.status === 0
-		? undefined
-		: gitFailure(out, `replaying git ${step.verb}`);
+	if (out.status !== 0) return gitFailure(out, `replaying git ${step.verb}`);
+	// Asked here too: a later `git mv` can take the file out of its filter.
+	return step.verb === "add"
+		? filterNotRun(out, step, repo.copy, signal)
+		: undefined;
 }
 
 /** git's spelling of a path from the top of the checkout, with no glob. */
@@ -718,10 +781,14 @@ const DEGRADED_REMEDY: Readonly<Record<StagedDeltaDegraded, string>> = {
 		"pi-lens could not finish checking the staged files: a linter gave no answer, or the check ran out of time. Fix the linter or its config if one is named; if the check ran out of time, commit fewer files at once. Then commit again.",
 	file_unreadable:
 		"pi-lens could not read a staged file. Make it readable, then commit again.",
+	filter_not_run:
+		"So pi-lens cannot tell what the commit would hold. Run /trust in pi and restart it, then commit again.",
 	git_failed:
 		"git refused the commit's dry run or a read of the staged files, for the reason above. Fix what it names, then commit again.",
 	git_output_cut:
 		"The staged set is too large for pi-lens to read in one commit. Commit fewer files at once.",
+	index_listing_cut:
+		"The repository has too many files for pi-lens to list which of them a git filter applies to, and committing fewer files does not change that. Run /trust in pi and restart it, then commit again.",
 };
 
 /** The gate's answer to the staged-delta read of one commit command. */

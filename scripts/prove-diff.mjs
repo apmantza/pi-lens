@@ -46,7 +46,7 @@
  *
  * Deadline (#5182). `--deadline-minutes N` bounds the whole run from process
  * start, so a CI job has one number that holds. The revert half goes first and
- * takes what it needs: a build or a test run the deadline ends is a tool
+ * takes what it needs: a lock wait, a build or a test run the deadline ends is a tool
  * failure (exit 1). The mutate half gets what is left, less its slack, and
  * never more than its own budget. With under a minute left it is `not_run`,
  * which reads `not clean`: the report says what was not proven.
@@ -818,6 +818,14 @@ export async function main(argv = process.argv.slice(2)) {
 		// slot is busy ends the tool at once (#5870 T4).
 		if (process.env.PI_LENS_TEST_NO_LOCK !== "1")
 			lock = await acquireSharedSlot({
+				// With a deadline the wait gets only what is left of it (#5182).
+				...(args.deadlineMinutes === undefined
+					? {}
+					: {
+							timeoutMs: withinDeadline(
+								Number(process.env.PI_LENS_TEST_LOCK_TIMEOUT_MS) || Infinity,
+							),
+						}),
 				log: (message) => console.error(`prove-diff: ${message}`),
 			});
 		reapStaleRuns(cwd, PREFIX, TREE, "prove-diff");
@@ -870,12 +878,16 @@ export async function main(argv = process.argv.slice(2)) {
 				removeWorktree(cwd, tree(), "prove-diff");
 			}
 		}
+		// The limit is read per command: `build:dist` gets what `build` left.
 		const build = (env) =>
-			buildTree(runner.run, {
-				cwd: tree(),
-				env,
-				timeoutMs: withinDeadline(BUILD_TIMEOUT_MS),
-			});
+			buildTree(
+				(command, argv, options) =>
+					runner.run(command, argv, {
+						...options,
+						timeoutMs: withinDeadline(BUILD_TIMEOUT_MS),
+					}),
+				{ cwd: tree(), env },
+			);
 		// Changed test files through vitest in the current tree: the entries by
 		// file, or the reason there is no verdict to read.
 		let vitestRuns = 0;

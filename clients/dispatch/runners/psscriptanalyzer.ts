@@ -22,6 +22,7 @@ import {
 	faultSkip,
 	findingsResult,
 	hasEntries,
+	skipped,
 } from "../types.js";
 import {
 	EMPTY_REPORT,
@@ -494,6 +495,10 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 			);
 			const hostStallMs = sampler.stop();
 			const elapsedMs = Date.now() - startedAt;
+			// Refused by project trust: that says nothing about the interpreter, and
+			// the latch below would answer the next edit with no reason.
+			if (result.spawnFailure?.kind === "trust-refused")
+				return skipped("trust-refused");
 
 			// The two probes above use `-Command`, which PowerShell's execution
 			// policy does not gate; this run uses `-File`, which it does. A

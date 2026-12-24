@@ -8,7 +8,8 @@ import { assertNonEmptyScan } from "../support/sweep-kit.js";
 // Recurrence (#5182): `Prove diff` had a 90-minute cap, and one PR run took
 // 68.8 minutes from its first job to its last while every gating job was done.
 // Every job of a PR run must end inside 15 minutes, so a slow job is reported
-// as cancelled, which `CI gate` and ci-verdict never read as a pass.
+// as cancelled, which `CI gate` and ci-verdict do not read as a pass unless a
+// shard's gating steps had already succeeded (#4672).
 
 const WORKFLOWS = join(
 	dirname(fileURLToPath(import.meta.url)),

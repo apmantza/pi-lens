@@ -115,7 +115,8 @@ non-advisory rows outside CI, including PR metadata and install smoke.
 A PR run reaches `CI gate` within 15 minutes when runners are free (#5182). The
 three advisory jobs that wait for the gate end up to 14 minutes later. Each job has a
 cap of 14 minutes, or 13 when `CI gate` waits for it. A job that reaches its cap
-is cancelled, and `CI gate` reads that as a failure, not as a pass.
+is cancelled, and `CI gate` reads that as a failure, not as a pass, unless every
+gating step of that Unit or TLA+ shard had already succeeded (#4672).
 `tests/config/pr-ci-time-cap.test.ts` checks the caps in every workflow a pull
 request starts. When a job comes near its cap, split it or cut its work.
 

@@ -100,7 +100,7 @@ import {
 import type { FormatService } from "./format-service.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
-import { getProjectTrustState } from "./project-trust.js";
+import { getProjectTrustState, PROJECT_CODE_REFUSED } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
@@ -2110,6 +2110,8 @@ export async function runFormatPhase(
 					continue;
 				const reason = f.error ?? "formatter executable not found";
 				formatUnavailable.push({ formatter: f.name, reason });
+				// The spawn seam recorded it, once per formatter and session.
+				if (reason === PROJECT_CODE_REFUSED) continue;
 				recordDegradationOnce({
 					kind: "formatter-unavailable",
 					subject: `${f.name}:${path.basename(filePath)}`,
@@ -2506,6 +2508,7 @@ async function analysePipeline(
 	let formatChanged = false;
 	let formattersUsed: string[] = [];
 	let formatFailures: string[] = [];
+	let formattersRefused: string[] = [];
 	// #4689: keyed by the path identity. The target arrives in the agent's
 	// spelling, while a whole-package fixer reports from a walk that starts at
 	// the crate's identity directory; the ownership probe below must see both
@@ -2544,6 +2547,10 @@ async function analysePipeline(
 		formatChanged = formatResult.formatChanged;
 		formattersUsed = formatResult.formattersUsed;
 		formatFailures = formatResult.formatFailures;
+		// Named in this reply; the deferred drain counts them at agent end.
+		formattersRefused = formatResult.formatUnavailable
+			.filter(({ reason }) => reason === PROJECT_CODE_REFUSED)
+			.map(({ formatter }) => formatter);
 		fileContent = formatResult.fileContent;
 		fileBytes = formatResult.fileBytes;
 		fileReadStamp = formatResult.fileReadStamp;
@@ -3179,11 +3186,16 @@ async function analysePipeline(
 		// answered, and the run recorded nothing for the file: no delta finding
 		// (a warning renders no text) and no blocker it keeps (a held-back one
 		// renders none in a run without authorship).
+		// A refused formatter leaves the run incomplete.
 		checkedClean =
+			formattersRefused.length === 0 &&
 			dispatchResult.verdict.checked &&
 			dispatchResult.verdict.runnerIds.includes("lsp") &&
 			storedDiagnostics.length === 0;
 	}
+	// #6550: beside the file's own status, never in its place.
+	if (formattersRefused.length > 0)
+		output += `\n\n⚠️ Auto-format not run: ${formattersRefused.join(", ")} (${PROJECT_CODE_REFUSED})`;
 
 	phase.end("total", { hasOutput: !!output });
 

@@ -1,5 +1,4 @@
 export declare const SEEDS: readonly number[];
-export declare const PR_SEEDS: readonly number[];
 export declare const BUDGET_MS: number;
 export interface GitOptions {
 	cwd?: string;

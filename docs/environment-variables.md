@@ -241,7 +241,8 @@ Set to `1` to skip auto-installing managed tools (formatters, linters,
 scanners). Off by default. It stops three things: the managed installer,
 govulncheck's `go install`, and any `npx` package-runner spawn, which runs
 offline (`npm_config_offline=true`): it uses npm's cache or fails, and never
-downloads. A refused govulncheck install records one `install-disabled`
+downloads. A govulncheck already on `PATH`, in `$GOBIN`, `$GOPATH/bin`
+or `~/go/bin` still runs. A refused govulncheck install records one `install-disabled`
 degradation row per session. It does not cover `bunx` (which ignores
 that variable; pi-lens never spawns it) or language-server installs (see
 `PI_LENS_DISABLE_LSP_INSTALL`).
@@ -304,6 +305,23 @@ passes its own environment to a child keeps its value. Language servers are
 launched separately and inherit your environment unchanged. On a checkout whose
 index is stat-dirty, each status read re-hashes the dirty files until one of
 your own git commands refreshes the index.
+
+### `GIT_CONFIG_COUNT`
+
+pi-lens adds one entry to the git settings it passes to those children, with
+`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`:
+`core.fsmonitor=false`. git then starts no monitor program for a read by
+pi-lens. Entries you already export stay in place, and your own git commands
+are unaffected. A value that git inherits through `GIT_CONFIG_PARAMETERS`, as it
+does when pi runs inside a `git -c` command, still wins over this entry.
+
+In a project pi has not trusted, pi-lens adds more entries: they turn off git
+hooks and every filter, diff driver and other program that the repository's own
+settings name. It also sets `GIT_ALLOW_PROTOCOL=none`, so git fetches nothing.
+Filters from your own git settings, such as git-lfs, keep working. git-lfs is
+off when the repository's own settings hold an `lfs.` key other than the ones
+git-lfs writes by itself: `lfs.repositoryformatversion`,
+`lfs.<url>.locksverify` and `lfs.<url>.access`.
 
 ## Language-specific
 

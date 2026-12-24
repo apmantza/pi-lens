@@ -420,7 +420,8 @@ export class GitleaksClient extends SecurityScanClient<GitleaksResult> {
 						"0",
 						"--no-banner",
 					],
-					{ cwd, timeout: SCAN_TIMEOUT_MS },
+					// It reads TOML only, and the config above is pi-lens's.
+					{ cwd, timeout: SCAN_TIMEOUT_MS, runsProjectCode: false },
 				);
 			},
 			// gitleaks writes the report file even when nothing is found, so a

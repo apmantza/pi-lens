@@ -281,8 +281,8 @@ jobs:
     # `cancelled` (735 s and then 726 s against 720 s on run 39380875926, with
     # every step `success` both times). Five shards carry about 1166 s of TLC work
     # each. The slowest shard of 2026-12 (672 s, 1457 s of work at four shards) did
-    # 2.3 s of work per second of wall, so the projected worst is about 550 s and
-    # 13 min is 1.4x that. The number is checked against the cost table in
+    # 2.3 s of work per second of wall, so the projected worst was about 550 s. A
+    # five-shard run measured 596 s, and 13 min is 1.3x that. The number is checked against the cost table in
     # tests/config/tla-models-shard-workflow.test.ts. 13 also keeps a run inside
     # 15 minutes (#5182). The cost-weighted partition is what removes the tail; the
     # cap and the cancelled-shard verdict only keep a slow runner's teardown race
@@ -493,10 +493,8 @@ jobs:
   #
   # #4397: a test file that depends on case order or on a sibling file passes
   # in CI's file order and reds on a reorder or a shard split (#4390, #4391).
-  # Run the test files this PR adds or changes under one fixed shuffle seed,
-  # and each alone. A failure only seed 424 shows waits for the nightly census,
-  # which runs both seeds over the whole tree (counts: PR_SEEDS, #5182).
-  # Nothing else reorders a PR's own tests before merge. This
+  # Run the test files this PR adds or changes under two fixed shuffle seeds,
+  # and each alone. Nothing else reorders a PR's own tests before merge. This
   # job is what remained of `Targeted tests (advisory)` (#3215): its selection
   # step caught the failing file on 26.7% of real Unit reds (50 of 187 heads,
   # measured 2026-10-31) and was removed; the CI-only suites it admitted run in
@@ -708,9 +706,12 @@ jobs:
   #
   #   N=6  505 s  11.3 min  15.0 min
   #   N=7  433 s   9.8 min  13.0 min   (measured 8.8 to 11.4, run 51609478666)
-  #   N=8  379 s   8.7 min  11.6 min
+  #   N=8  379 s   8.7 min  11.6 min   (measured: 597 to 661 s, 10.8 min at the
+  #                                   median of five runs)
   #
-  # Eight is the fewest that a slow runner finishes under the 13-minute cap. Each
+  # The measured median is 83% of the 13-minute cap, so about 3 in 100 runs may be
+  # cut (projected from 144 five-shard runs) until #6553 shortens the suite. There
+  # is no ninth shard: more jobs wait longer for a runner. Each
   # shard costs about 1.1 runner-min and one of the 20 concurrent-job slots, so
   # take shards away again when the suite gets faster: the plan is one
   # `[shard-balance]` line in every shard's log.
@@ -726,7 +727,8 @@ jobs:
     # Bounds the job so a reader that is alive but never drains (e.g. an
     # unbounded stdout stall in the mem-watch wrapper, #3106) cannot hold the
     # runner for GitHub's 360-minute default. 13 min plus the short jobs around it
-    # keeps a run inside 15 (#5182). A shard cut here is red, not proven.
+    # keeps a run inside 15 (#5182). A shard cut here is red, not proven, unless
+    # its gating steps had already succeeded (#4672).
     timeout-minutes: 13
     permissions:
       contents: read
@@ -842,7 +844,8 @@ jobs:
           # in `git status` and is cleaned up with the rest of the job's scratch
           # space regardless of how the job ends.
           PI_LENS_MEM_WATCH_SAMPLE_FILE: ${{ runner.temp }}/pi-lens-mem-watch-samples.log
-          # #5528: shard 5 alone leaves dead-owner ast-grep processes behind.
+          # #5528: samples one shard for dead-owner ast-grep processes. Shard 5 is
+          # an arbitrary eighth of the files since the eight-way split (#5182).
           # Each worker names its file here and prints `[dead-owner-census]`
           # lines at teardown (tests/support/dead-owner-census.ts); empty on
           # every other shard, which turns the census off.
@@ -1083,6 +1086,8 @@ jobs:
           # this list -- tests/config/unit-tests-shard-workflow.test.ts reds
           # until it is, because it reads the job's own step order.
           SHARD_TRAILING_CHECK_STEP: 'Tmp-fixture hygiene owner'
+          # `Skip census` runs under `always()` and still gates (#5182).
+          SHARD_CENSUS_CHECK_STEP: 'Skip census'
         run: |
           echo "Unit tests shard jobs (test): ${SHARDS_RESULT}"
           node scripts/check-shard-verdict.mjs \
@@ -1091,6 +1096,7 @@ jobs:
             --shard-pattern "${SHARD_JOB_PATTERN}" \
             --check-step "${SHARD_CHECK_STEP}" \
             --check-step "${SHARD_TRAILING_CHECK_STEP}" \
+            --check-step "${SHARD_CENSUS_CHECK_STEP}" \
             --repository "${GITHUB_REPOSITORY}" \
             --run "${GITHUB_RUN_ID}"
 

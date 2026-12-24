@@ -14,6 +14,7 @@ import {
 	verdictOf,
 } from "../../scripts/prove-diff.mjs";
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
+import { acquireTestLock } from "../../scripts/lib/suite-lock.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { gitExecFileSync, gitFixtureEnv } from "../support/git-fixture-env.js";
 
@@ -2288,6 +2289,61 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			expect(result.status).toBe(1);
 			expect(result.stdout).toContain(
 				"vitest was ended by the run's 0.15-minute deadline",
+			);
+			expectCleanedUp(repo);
+		},
+		60_000,
+	);
+
+	// Recurrence (#5182): the lock wait ran on its own clock, so a run with a
+	// short deadline sat behind a busy slot long after it.
+	it.skipIf(process.platform === "win32")(
+		"D4: the suite-lock wait ends at the deadline",
+		async () => {
+			const repo = makeRepo({ tests: [T.failed] });
+			const held = await acquireTestLock({
+				lockPath: path.join(repo.ambientHome, "test-suite.lock"),
+			});
+			try {
+				const result = run(
+					repo,
+					["--base", "HEAD~1", "--revert-only", "--deadline-minutes", "0.05"],
+					// Without the deadline the run would wait all of this.
+					{ PI_LENS_TEST_LOCK_TIMEOUT_MS: "20000" },
+				);
+				expect(result.status).toBe(1);
+				const waited = result.stderr.match(
+					/timed out after ([\d.]+)ms waiting/,
+				);
+				expect(Number(waited?.[1])).toBeLessThanOrEqual(3000);
+			} finally {
+				await held.release();
+			}
+		},
+		60_000,
+	);
+
+	// Recurrence (#5182): `build:dist` got the time that was left before `build`,
+	// so it could outlive the deadline by all that `build` took.
+	it.skipIf(process.platform === "win32")(
+		"D5: build:dist gets only the time `build` left before the deadline",
+		() => {
+			const sleep = (ms: number) =>
+				`Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms});\n`;
+			const repo = makeRepo(
+				{ tests: [T.failed] },
+				withDist(sleep(8_000) + DIST_WRITE, sleep(6_000)),
+			);
+			const result = run(repo, [
+				"--base",
+				"HEAD~1",
+				"--revert-only",
+				"--deadline-minutes",
+				"0.2",
+			]);
+			expect(result.status).toBe(1);
+			expect(result.stdout).toContain(
+				"the reverted build was ended by the run's 0.2-minute deadline",
 			);
 			expectCleanedUp(repo);
 		},
