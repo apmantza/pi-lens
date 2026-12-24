@@ -201,7 +201,8 @@ describe("an empty pull before the server's refresh is not a clean file (#6503)"
 		const before = gated();
 		const held = touch("Outside.swift", CLEAN, 8000);
 		// Refused once at receipt and once more as the wait starts.
-		await vi.waitFor(() => expect(gated()).toBeGreaterThan(before + 1), 5000);
+		while (gated() < before + 2)
+			await new Promise((resolve) => setImmediate(resolve));
 
 		const filePath = path.join(tmp, "Outside.swift");
 		fs.rmSync(filePath);
