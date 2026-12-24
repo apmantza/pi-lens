@@ -951,6 +951,14 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 				"budget many times over.",
 			owner: "#2523 slice 2",
 		},
+	"clients/runtime-session.ts#scheduleStartupScansWithClients:34195487~065b5322":
+		{
+			family: "hook-await",
+			site: "session_start",
+			reason:
+				"The background task's own ask for the project-code admission; its one wait is bounded in `readAdoptedProjectTrust` (500 ms), and session_start does not await the task.",
+			owner: "#2523 slice 2",
+		},
 	"clients/runtime-session.ts#scheduleStartupScansWithClients:498f59ca~b262f927":
 		{
 			family: "hook-await",
@@ -1001,6 +1009,14 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 				"has a spawn-level timeout at the leaf and none has a wall " +
 				"bound above it; together they are session_start's 5000ms " +
 				"budget many times over.",
+			owner: "#2523 slice 2",
+		},
+	"clients/runtime-session.ts#scheduleStartupScansWithClients:6e3a1664~db28f67b":
+		{
+			family: "hook-await",
+			site: "session_start",
+			reason:
+				"The admitted analyzer itself, inside its background task; session_start does not await it.",
 			owner: "#2523 slice 2",
 		},
 	"clients/runtime-session.ts#scheduleStartupScansWithClients:79639cbb~7cf260f9":
@@ -1613,6 +1629,13 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"frame up; the line-granular scan cannot see a caller's bound.",
 		owner: "#5718",
 	},
+	"clients/runtime-turn.ts#handleTurnEnd:0b530f02~25a36f24": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The test lane's ask for the project-code admission; same inner bound as the knip lane's.",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#handleTurnEnd:156451e5~bf99fb9e": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1667,6 +1690,13 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"The shared recovery drain bounds its one notify send against the same turn-end deadline and deps.signal; its registered bounded call replaces the inline recovery bound.",
 		owner: "#6369",
 	},
+	"clients/runtime-turn.ts#handleTurnEnd:4b360198~b0076c55": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The dead-code lane's ask for the project-code admission; same inner bound as the knip lane's.",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#handleTurnEnd:756411f6~249e7096": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1695,6 +1725,13 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 	// round: the occurrence key's trailing hash moved `360b2af5` → `e4101d9d`
 	// because the govulncheck lane's `collect` now precedes this await; the
 	// site, the bound and the reason are unchanged.)
+	"clients/runtime-turn.ts#handleTurnEnd:a059a1db~00288db1": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The knip lane's project-code admission. Its one wait, the host SDK load in `readAdoptedProjectTrust`, is under bounded() there (500 ms, registered in BOUNDED_CALL_SITES, refused when it fires), and the turn keeps the answer, so a root is asked once.",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#handleTurnEnd:bfc0f48e~e4101d9d": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1708,6 +1745,13 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 	// #3274: the composer's OWN trivy read, for the CVE/license tiers and the
 	// age label. It awaits the same memo the secrets lane does — one read, one
 	// TTL boundary, one budget for the store both tiers report on.
+	"clients/runtime-turn.ts#handleTurnEnd:d868b137~fdfe12c9": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The madge lane's ask for the project-code admission; same inner bound as the knip lane's.",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#handleTurnEnd:ddb4eaee~e99d3bf9": {
 		family: "hook-await",
 		site: "turn_end",
@@ -2435,6 +2479,7 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/performance-report.ts",
 	"clients/pipeline.ts",
 	"clients/project-changes.ts",
+	"clients/project-code-admission.ts",
 	"clients/project-snapshot.ts",
 	"clients/quiet-window.ts",
 	"clients/read-expansion.ts",

@@ -94,6 +94,7 @@ import {
 	saveRuntimeProjectSnapshot,
 } from "./project-snapshot.js";
 import { scanProjectRules } from "./rules-scanner.js";
+import { projectCodeAdmission } from "./project-code-admission.js";
 import type { SessionStartGuidanceRecord } from "./runtime-context.js";
 import type {
 	RuntimeCoordinator,
@@ -1843,6 +1844,8 @@ function scheduleStartupScansWithClients(
 	// search / word-index.
 	const isSubagent = isSubagentSession();
 	const skipHeavyweightScans = isSlowFs(analysisRoot) || isSubagent;
+	// The analysis root can lie above the session cwd, so it has its own answer.
+	const admission = projectCodeAdmission(deps.ctxCwd ?? process.cwd());
 	const runHeavyweightTask = (
 		name: StartupTaskName,
 		task: () => Promise<void>,
@@ -1858,7 +1861,13 @@ function scheduleStartupScansWithClients(
 			return;
 		}
 		if (skipHeavyweightScans) return;
-		void runTask(name, task);
+		void runTask(name, async () => {
+			if (await admission.refusal(name, analysisRoot)) {
+				dbg(`session_start ${name}: not run (project not trusted)`);
+				return;
+			}
+			await task();
+		});
 	};
 	if (skipHeavyweightScans) {
 		dbg(

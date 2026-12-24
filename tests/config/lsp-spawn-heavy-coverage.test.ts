@@ -136,6 +136,8 @@ function isLspSpawnHeavy(source: string): boolean {
  * reds any exemption whose file stops being a candidate (#1735).
  */
 const SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
+	"tests/clients/stated-facts-admission.test.ts":
+		"no spawn; node:child_process is mocked, so each stated start gets a fake child.",
 	"tests/clients/lsp/launch-registry-path.test.ts":
 		"#6431: no spawn; node:child_process is mocked, so launchLSP and the registry PATH read get fake children.",
 	"tests/clients/late-answer-drain-real-child.test.ts":

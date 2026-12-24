@@ -1514,6 +1514,8 @@
    "\"dead-code\"",
    "\"turn_end: skipping dead-code (startup scan still in flight)\"",
    "\"startup_scan_in_flight\"",
+   "\"project_not_trusted\"",
+   "\"tests\"",
    "\"no_clients\"",
    "`${client.id}:no_previous_scan`",
    "`${client.id}:all_disposed`",

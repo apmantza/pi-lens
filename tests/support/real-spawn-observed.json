@@ -1678,6 +1678,14 @@
       "exec:getconf via tests/support/pi-session.ts:1266"
     ]
   },
+  "index-project-code-admission.test.ts": {
+    "reason": "the claim is that a project's own config never runs in an untrusted project; only a real child that loads the config can leave the marker the test reads, and a mocked spawn would show the argv and not the effect.",
+    "routes": [
+      "spawn:knip via tests/support/pi-session.ts:1296",
+      "spawn:jscpd via tests/support/pi-session.ts:1296",
+      "spawn:npx via tests/support/pi-session.ts:1296"
+    ]
+  },
   "index-vanished-instance-wiring.test.ts": {
     "reason": "starts real `ps` child process(es) (spawn), called from the file itself (tests/index-vanished-instance-wiring.test.ts:121), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

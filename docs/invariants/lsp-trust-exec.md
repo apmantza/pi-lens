@@ -11,6 +11,11 @@
   refreshed stat cache, so
   on a stat-dirty checkout each status read re-hashes the dirty set until the
   user's own git command refreshes the index.
+  The seam also adds `core.fsmonitor=false` to every child's git settings
+  (`GIT_CONFIG_COUNT`), trusted project or not: no git start of pi-lens runs a
+  file monitor that the project's git settings configure. A tool that starts
+  git itself inherits it. The cost: git reads get no help from a monitor the
+  user set up. git before 2.31 ignores it.
   It is also the lookup chokepoint. Under pi trust other than
   `trusted`, every child's search path loses the session repository's own
   directories, and a bare command that still resolves into them is refused
@@ -29,6 +34,32 @@
   and a pinned site count. Extend the seam; never add a per-caller guard. A
   non-pi maintenance host that starts the checkout's own tools adopts trust at
   its entry, as the MCP entry points do.
+- Where a tool lives is one question; what it loads is another. In an
+  `untrusted` project the same gate (`admitSpawn`) refuses every start whose
+  caller does not pass `runsProjectCode: false`, so a new caller is refused
+  until someone proves with a marker run that the tool loads no config, plugin,
+  hook or build script of the project. There is no `true`, and `trusted` and
+  `unknown` (MCP hosts) start what they did. Rules that follow from it:
+  - Such a start may not name a file of the project as its executable.
+  - A version probe goes through `probeToolAsync` or spreads
+    `untrustedProbeOptions()`: it starts in the pi-lens tools folder, so an
+    installed tool reads as present and only its real start is refused. `npx`
+    always probes there and never carries the statement.
+  - git needs no statement: the seam keeps a git start from running anything
+    the project configures as a hook or file monitor.
+    The ast-grep CLI gets the shipped config, never the project's
+    `sgconfig.yml`.
+  - A refusal is not a clean file and not a fault. The seam writes one
+    `trust-refusal` row per tool and session and marks the runner; the
+    dispatcher reports a marked runner that found nothing as
+    `skipped("trust-refused")`, and a formatter answers `unavailable` with
+    `PROJECT_CODE_REFUSED`. Nothing latches, so the next edit after the trust answer changes
+    runs the tool.
+  A language server is not covered here; the next rule is its admission. An MCP
+  file with no eligible analysis root is linted by no tool installed in a
+  `node_modules/.bin` or venv above it (`clients/mcp/analyze.ts`).
+  `tests/clients/per-edit-project-code-admission.test.ts` pins every runner and
+  formatter in both directions.
 - An LSP root not admitted for project code (an adopted root without
   permission, or pi trust other than `trusted`) never executes or
   version-probes a file whose real path is inside it (#5674). One judge,
@@ -65,6 +96,28 @@
   planted-finder, warm-answer, and concurrent-root controls.
   `tests/clients/lsp/managed-fallback-after-trust-refusal-4515.test.ts` and
   `tests/clients/project-search-judge-5674.test.ts` pin it.
+- An analyzer or test run that can load code from the root it scans starts only
+  when `clients/project-code-admission.ts` allows that root. Session start, turn
+  end and the full report ask it; a new entry point asks it too and never reads
+  trust itself. `RUNS_NO_PROJECT_CODE` lists the analyzers proven to run none; an
+  id outside it is refused, so a new analyzer needs a probe before a row. A
+  refused one reports that it did not run (`coldReasons`, a skipped turn-end
+  record) and writes one `trust-refusal` row per check and root. A result cached
+  by an earlier trusted run may still be shown under its own freshness rule,
+  because reading it runs nothing; a full report does not put it in place of the
+  refused run. A test result is a verdict about a run, so a full report reads
+  none, cached or not, for a refused root. The check is judged by the root it is
+  given and also by the root its tool climbs to (knip, vulture and madge), so a
+  start in a subfolder does not run the parent's code.
+  `tests/index-project-code-admission.test.ts` and
+  `tests/clients/project-code-admission.test.ts` pin the entry points and the
+  root table.
+- One process holds one trust answer, and it is the primary activation's: only
+  its `session_start` and `turn_start` write it (`adoptProjectTrustFromPorts`).
+  A second activation in the process never writes. While pi refuses that
+  activation, each call pi makes into it reads `untrusted`, and no other
+  activation is affected. `tests/index-project-trust-wiring.test.ts` pins both
+  directions.
 - Under pi, project trust is consumed through `isProjectTrusted`; pi-lens never
   registers the host's trust-answer handler. `compileLspRegistry` is the one admission
   seam for LSP executable fields: global config and built-ins remain allowed,

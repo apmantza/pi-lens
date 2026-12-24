@@ -5,9 +5,13 @@ import {
 } from "../../clients/degradation-ledger.js";
 
 const { logExtension } = vi.hoisted(() => ({ logExtension: vi.fn() }));
+import type { HostPorts } from "../../clients/host-ports.js";
 import {
+	type ProjectTrustState,
 	adoptProjectTrustFromContext,
+	adoptProjectTrustFromPorts,
 	assertInstallAllowed,
+	getProjectTrustGeneration,
 	getProjectTrustState,
 	isLspSpawnAllowedByTrust,
 	isToolInstallAllowedByTrust,
@@ -15,6 +19,7 @@ import {
 	readProjectTrustFromContext,
 	resetProjectTrust,
 	setProjectTrustState,
+	withProjectTrustRefused,
 } from "../../clients/project-trust.js";
 
 vi.mock("../../clients/extension-log.js", () => ({ logExtension }));
@@ -58,13 +63,60 @@ describe("readProjectTrustFromContext (#1334 S5)", () => {
 	});
 });
 
+// Recurrence: a subagent's answer replaced the one for the project the process
+// works in, so an untrusted project's code ran (and the reverse).
+describe("one answer, written by the primary activation", () => {
+	const ports = (state: ProjectTrustState) =>
+		({ trust: { isProjectTrusted: () => state } }) as HostPorts;
+
+	it.each([
+		["untrusted", "trusted", "untrusted"],
+		["trusted", "untrusted", "untrusted"],
+		["trusted", "trusted", "trusted"],
+	] as const)(
+		"a %s project with a second session that pi calls %s",
+		(primary, second, own) => {
+			adoptProjectTrustFromPorts(ports(primary), true);
+			expect(adoptProjectTrustFromPorts(ports(second), false)).toBe(own);
+			expect(getProjectTrustState()).toBe(primary);
+		},
+	);
+
+	it("holds a refusal to the refused session's own work, across awaits", async () => {
+		setProjectTrustState("trusted");
+		const outside = getProjectTrustGeneration();
+		let inside: unknown[] = [];
+		await withProjectTrustRefused(async () => {
+			await Promise.resolve();
+			inside = [
+				getProjectTrustState(),
+				isToolInstallAllowedByTrust(),
+				isLspSpawnAllowedByTrust(),
+				getProjectTrustGeneration() === outside,
+			];
+		});
+		expect(inside).toEqual(["untrusted", false, false, false]);
+		expect(getProjectTrustState()).toBe("trusted");
+		expect(getProjectTrustGeneration()).toBe(outside);
+	});
+
+	// pi evaluates the extension's modules again for each session it loads.
+	it("is one answer for every copy of the module", async () => {
+		setProjectTrustState("untrusted");
+		vi.resetModules();
+		const copy = await import("../../clients/project-trust.js");
+		expect(copy.setProjectTrustState).not.toBe(setProjectTrustState);
+		expect(copy.getProjectTrustState()).toBe("untrusted");
+	});
+});
+
 describe("project-trust policy gates", () => {
 	it("warns once per refusal context and resets the warning set on trust changes", () => {
 		setProjectTrustState("untrusted");
 		expect(assertInstallAllowed("test install")).toBe(false);
 		expect(assertInstallAllowed("test install")).toBe(false);
 		expect(getDegradationSummary()).toEqual([
-			expect.objectContaining({ kind: "trust-refusal", count: 2 }),
+			expect.objectContaining({ kind: "trust-refusal", count: 1 }),
 		]);
 		expect(
 			logExtension.mock.calls.filter(([entry]) => entry.level === "warn"),

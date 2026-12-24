@@ -32,6 +32,7 @@ function errorTextWithHint(raw: string): string {
 	return hint ? `Error: ${raw}\n\n${hint}` : `Error: ${raw}`;
 }
 import {
+	withSgconfigNotice,
 	astGrepSharedParams,
 	defaultedCwdHomeRefusal,
 	PATHS_GLOB_CLAUSE,
@@ -57,7 +58,7 @@ export function createAstGrepReplaceTool(
 	captureLineage?: () => LineageHandle,
 ) {
 	const shared = astGrepSharedParams();
-	return {
+	return withSgconfigNotice({
 		name: "ast_grep_replace" as const,
 		label: "AST Replace",
 		description:
@@ -420,5 +421,5 @@ export function createAstGrepReplaceTool(
 				},
 			};
 		},
-	};
+	});
 }

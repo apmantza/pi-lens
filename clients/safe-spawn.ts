@@ -35,8 +35,12 @@ import {
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
 import { logExtension } from "./extension-log.js";
-import { isFullyQualifiedWin32, realpathOrResolve } from "./path-utils.js";
-import { getProjectTrustState } from "./project-trust.js";
+import {
+	basenameForShape,
+	isFullyQualifiedWin32,
+	realpathOrResolve,
+} from "./path-utils.js";
+import { getProjectTrustState, PROJECT_CODE_REFUSED } from "./project-trust.js";
 import {
 	admittedLookupAnswer,
 	isSessionRepositoryPath,
@@ -461,6 +465,14 @@ export interface SafeSpawnOptions {
 	 * slow answer is transient evidence, #1467).
 	 */
 	cooldown?: SpawnCooldownIdentity | false;
+	/**
+	 * `false` states that this start loads and runs nothing from the project:
+	 * the tool reads only a config pi-lens names, or starts in a folder that is
+	 * not the project's. In a project pi has not trusted, a start that does not
+	 * state it is refused, so a new caller is refused until someone proves it.
+	 * There is no `true`: silence already means it.
+	 */
+	runsProjectCode?: false;
 	/**
 	 * Couple a long-lived, side-effecting child to this Node process. Registered
 	 * children are synchronously tree-killed during process exit/signals.
@@ -1674,12 +1686,9 @@ export function resolveWindowsCommandAdmitted(
 	cwd: string | undefined,
 	env: NodeJS.ProcessEnv,
 ): WindowsCommandResolution {
-	const admission = admitSpawn(command, cwd, env);
+	const admission = admitLookup(command, cwd, env);
 	if (!admission.admitted) {
-		return {
-			...admission,
-			refusal: trustRefusalResult(command, admission.executable),
-		};
+		return { ...admission, refusal: trustRefusalResult(command, admission) };
 	}
 	return {
 		admitted: true,
@@ -1703,6 +1712,32 @@ function resolveWindowsCommand(
 function isNpxCommand(command: string): boolean {
 	const base = command.split(/[\\/]/).pop() ?? command;
 	return /^npx(?:\.(?:cmd|exe|bat))?$/i.test(base);
+}
+
+/**
+ * A repository's `.git/config` can name a program in `core.fsmonitor`, and git
+ * runs it for each `ls-files` and `status`. Every child gets the setting turned
+ * off, so a tool that starts git itself (opengrep, knip) is covered as well.
+ */
+function disableGitFsmonitor(env: NodeJS.ProcessEnv): void {
+	addGitConfig(env, "core.fsmonitor", "false");
+}
+
+/**
+ * Add one git setting to a child's environment, after the ones the user or a
+ * caller already passes. git itself refuses a count that is not a number, so
+ * that one is left alone.
+ */
+function addGitConfig(
+	env: NodeJS.ProcessEnv,
+	key: string,
+	value: string,
+): void {
+	const count = Number(env.GIT_CONFIG_COUNT ?? 0);
+	if (!Number.isInteger(count) || count < 0) return;
+	env[`GIT_CONFIG_KEY_${count}`] = key;
+	env[`GIT_CONFIG_VALUE_${count}`] = value;
+	env.GIT_CONFIG_COUNT = String(count + 1);
 }
 
 /**
@@ -1735,6 +1770,7 @@ function getSpawnEnvironment(
 			? mergeWindowsEnvironment(ambient, overrides)
 			: { ...ambient, ...overrides },
 	);
+	disableGitFsmonitor(merged);
 	// #5231: a package runner downloads whatever it cannot find, which is an
 	// install the kill switch must stop. The seam holds every spawn's command,
 	// so it is the one place that covers a caller passing no options (the
@@ -1920,11 +1956,110 @@ export function resolveSearchPathCommand(
 
 type SpawnAdmission =
 	| { readonly admitted: true; readonly env: NodeJS.ProcessEnv }
-	| { readonly admitted: false; readonly executable: string };
+	| {
+			readonly admitted: false;
+			readonly executable: string;
+			/** Why, as the end of "Refusing to run "x": ...". */
+			readonly reason: string;
+	  };
 
 /**
- * THE chokepoint (#4530). Every `safeSpawnAsync`/`safeSpawn` start passes it,
- * after the environment is effective and before anything resolves or starts.
+ * The bare names that start in an untrusted project without their callers
+ * saying so. git runs the project's `core.fsmonitor` and its hooks
+ * (`post-index-change` on the `add` and `diff` of the staged-delta replay);
+ * this seam turns both off. `which` and `where` read the search path only.
+ * Exact names: any other spelling is refused.
+ */
+const RUNS_NO_PROJECT_CODE: ReadonlySet<string> = new Set([
+	"git",
+	"which",
+	"where",
+]);
+
+/** A refusal for a file that lies in a project whose code may not run. */
+function refuseProjectFile(executable: string): SpawnAdmission {
+	recordProjectCommandRefusal(executable);
+	const trust = getProjectTrustState();
+	// The other refusals come from a root judged for this start only, which
+	// may lie anywhere: pi was not asked about a folder outside the session's.
+	const why = !isSessionRepositoryPath(executable)
+		? "is in a folder outside the session's project"
+		: trust === "trusted"
+			? "is in a folder of the project that pi has not trusted"
+			: `is inside the project, which pi has not trusted (${trust})`;
+	return { admitted: false, executable, reason: `${executable} ${why}` };
+}
+
+/**
+ * THE chokepoint. Every `safeSpawnAsync`/`safeSpawn` start passes it, after the
+ * environment is effective and before anything resolves or starts.
+ *
+ * Where a tool lives is one question ({@link admitLookup}); what it loads is
+ * the other. A linter installed on the machine still runs the project's
+ * config, plugins or build script, so in a project pi refused a start is
+ * refused unless its caller says it runs no project code
+ * ({@link SafeSpawnOptions.runsProjectCode}), and such a start may not name a
+ * file of the project either. `trusted` and `unknown` start what they did.
+ *
+ * A refusal is recorded once per tool and session, and marks the runner it
+ * happened in. Nothing is latched here, so a changed trust answer is followed.
+ */
+function admitSpawn(
+	command: string,
+	options: SafeSpawnOptions | undefined,
+	env: NodeJS.ProcessEnv,
+): SpawnAdmission {
+	const admission = judgeSpawn(command, options, env);
+	if (admission.admitted) return admission;
+	const runner = spawnCooldownScope.getStore();
+	if (runner) runner.startRefused = true;
+	return admission;
+}
+
+function judgeSpawn(
+	command: string,
+	options: SafeSpawnOptions | undefined,
+	env: NodeJS.ProcessEnv,
+): SpawnAdmission {
+	const admission = admitLookup(command, options?.cwd, env);
+	if (!admission.admitted) return admission;
+	const lookup = isSpawnLookup(command);
+	const untrusted = getProjectTrustState() === "untrusted";
+	if (!lookup) {
+		const named = path.resolve(options?.cwd ?? process.cwd(), command);
+		if (
+			(untrusted && isSessionRepositoryPath(named)) ||
+			inUnadmittedSpawnRoot(named)
+		)
+			return refuseProjectFile(named);
+	}
+	if (!untrusted) return admission;
+	if (
+		options?.runsProjectCode === false ||
+		(lookup && RUNS_NO_PROJECT_CODE.has(command))
+	) {
+		const own = { ...admission.env };
+		addGitConfig(own, "core.hooksPath", "/dev/null");
+		return { admitted: true, env: own };
+	}
+	const identity = options?.cooldown || spawnCooldownScope.getStore();
+	recordDegradationOnce({
+		kind: "trust-refusal",
+		subject:
+			identity?.tool ?? options?.resourceLabel ?? basenameForShape(command),
+		reason: PROJECT_CODE_REFUSED,
+	});
+	return {
+		admitted: false,
+		executable: command,
+		reason: PROJECT_CODE_REFUSED,
+	};
+}
+
+/**
+ * Whether the file a command name finds may answer it (#4530). The spawn gate
+ * above asks it first; a Windows launch lookup asks it alone, because it
+ * starts nothing.
  *
  * - Trusted pi trust (and every MCP host): admit, unchanged, no filesystem work.
  * - Otherwise the child's search path loses the session repository's
@@ -1935,7 +2070,7 @@ type SpawnAdmission =
  *   kernel-real path is still the session repository's (a global dir holding a
  *   link into it) is refused and recorded once.
  */
-function admitSpawn(
+function admitLookup(
 	command: string,
 	cwd: string | undefined,
 	env: NodeJS.ProcessEnv,
@@ -1961,15 +2096,15 @@ function admitSpawn(
 		)
 	)
 		return { admitted: true, env: scoped };
-	recordProjectCommandRefusal(executable);
-	return { admitted: false, executable };
+	return refuseProjectFile(executable);
 }
 
 /** The `SpawnResult` a refused start settles with: typed, never thrown. */
-function trustRefusalResult(command: string, executable: string): SpawnResult {
-	const message =
-		`Refusing to run "${command}": ${executable} is inside the project, ` +
-		`which pi has not trusted (${getProjectTrustState()})`;
+function trustRefusalResult(
+	command: string,
+	refusal: { readonly reason: string },
+): SpawnResult {
+	const message = `Refusing to run "${command}": ${refusal.reason}`;
 	const cause = Object.assign(new Error(message), { code: "EACCES" });
 	return {
 		stdout: "",
@@ -2197,7 +2332,7 @@ export async function safeSpawnAsync(
 		// A command the chokepoint below will refuse leaves the one wait unspent.
 		admitSpawn(
 			command,
-			options?.cwd,
+			options,
 			getSpawnEnvironment(command, options?.env, options?.stripNpmConfig),
 		).admitted
 	) {
@@ -2462,7 +2597,7 @@ export async function safeSpawnAsync(
 		const isWindows = process.platform === "win32";
 		const admission = admitSpawn(
 			command,
-			options?.cwd,
+			options,
 			getSpawnEnvironment(command, options?.env, options?.stripNpmConfig),
 		);
 		// #4530: the chokepoint runs once the environment is effective and
@@ -2470,7 +2605,7 @@ export async function safeSpawnAsync(
 		// `spawn` with the judgment skipped. A refusal settles with the typed
 		// `trust-refused` result, the same contract as every other failure here.
 		if (!admission.admitted) {
-			resolve(trustRefusalResult(command, admission.executable));
+			resolve(trustRefusalResult(command, admission));
 			return;
 		}
 		const spawnEnv = withOwnerTag(admission.env, ownerTag);
@@ -3452,11 +3587,10 @@ export function safeSpawn(
 	// branch, so the sync path cannot be the one that skips it.
 	const admission = admitSpawn(
 		command,
-		options?.cwd,
+		options,
 		getSpawnEnvironment(command, options?.env, options?.stripNpmConfig),
 	);
-	if (!admission.admitted)
-		return trustRefusalResult(command, admission.executable);
+	if (!admission.admitted) return trustRefusalResult(command, admission);
 	// #5703: the synchronous path never waits; it tags from what is known.
 	const owner = process.platform === "win32" ? undefined : ownOwnerTag();
 	const ownerTag = owner === undefined ? undefined : formatOwnerTag(owner);

@@ -4,15 +4,20 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../../support/trusted-project.js";
 import type { BootstrapClients } from "../../../clients/bootstrap.js";
+import { CacheManager } from "../../../clients/cache-manager.js";
 import { snapshotAdvisoryProvenance } from "../../../clients/advisory-provenance.js";
 import { fetchFreshProjectDiagnostics } from "../../../clients/project-diagnostics/fresh-fetch.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
+import { PROJECT_CODE_REFUSED } from "../../../clients/project-trust.js";
+import { inUnadmittedSpawnRoot } from "../../../clients/session-repository.js";
 import {
 	resetProjectTrust,
+	setHostProjectTrustLoader,
 	setProjectTrustState,
 } from "../../../clients/project-trust.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
@@ -55,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	if (previousPiLensHome === undefined) delete process.env.PI_LENS_HOME;
 	else process.env.PI_LENS_HOME = previousPiLensHome;
 	_resetStateCacheForTests();
@@ -394,6 +400,113 @@ function arrangeHeavyweightLane(lane: string): {
 	}
 }
 
+describe("a full report in a project pi does not trust", () => {
+	it("starts only the analyzers that run no project code", async () => {
+		// Recurrence: `mode=full` loaded the project's knip.ts while pi read the
+		// project as untrusted.
+		setProjectTrustState("untrusted");
+		const clients = makeClients({ jscpdAvailable: true, madgeAvailable: true });
+		const result = await fetchFreshProjectDiagnostics(
+			makeCacheManager(),
+			tmp,
+			clients,
+		);
+		expect(clients.knipClient.analyze).not.toHaveBeenCalled();
+		expect(clients.jscpdClient.scan).not.toHaveBeenCalled();
+		const refused = Object.entries(result.coldReasons ?? {})
+			.filter(([, reason]) => reason === PROJECT_CODE_REFUSED)
+			.map(([id]) => id)
+			.sort();
+		expect(refused).toEqual([
+			"dead-code",
+			"govulncheck",
+			"jscpd",
+			"knip",
+			"madge",
+			"test-runner",
+			"trivy",
+		]);
+	});
+
+	it("reads no test results that the project itself could have shipped", async () => {
+		// Recurrence: a `.pi-lens` cache in the repository replaced the "not run"
+		// line, and its rows would have been shown as test failures.
+		setProjectTrustState("untrusted");
+		vi.stubEnv("PILENS_DATA_DIR", "");
+		const shipped = path.join(tmp, ".pi-lens", "cache");
+		fs.mkdirSync(shipped, { recursive: true });
+		const stamp = new Date().toISOString();
+		const cacheManager = new CacheManager(false);
+		for (const data of [
+			{ content: "", results: [] },
+			{
+				content: "projectCopy",
+				results: [
+					{
+						file: path.join(tmp, "a.test.ts"),
+						runner: "vitest",
+						passed: 0,
+						failed: 1,
+						failures: [{ name: "projectCopy", message: "project row" }],
+					},
+				],
+			},
+		]) {
+			fs.writeFileSync(
+				path.join(shipped, "test-runner-findings.json"),
+				JSON.stringify(data),
+			);
+			fs.writeFileSync(
+				path.join(shipped, "test-runner-findings.meta.json"),
+				JSON.stringify({ timestamp: stamp }),
+			);
+			expect(cacheManager.readCache("test-runner-findings", tmp)?.data).toEqual(
+				data,
+			);
+			const result = await fetchFreshProjectDiagnostics(
+				cacheManager,
+				tmp,
+				makeClients(),
+			);
+			expect(result.coldReasons?.["test-runner"]).toBe(PROJECT_CODE_REFUSED);
+			expect(result.runners).not.toContain("test-runner");
+			expect(result.diagnostics).toEqual([]);
+		}
+	});
+
+	it("starts no binary from a refused second root for the ones that do run", async () => {
+		// Recurrence: an analyzer found on PATH inside the scanned root is that
+		// root's code, though the session project is trusted.
+		setProjectTrustState("trusted");
+		const second = path.join(tmp, "home", "second");
+		fs.mkdirSync(second, { recursive: true });
+		const session = path.join(tmp, "home", "session");
+		fs.mkdirSync(session);
+		// A host without the trust exports has no answer for the second root.
+		setHostProjectTrustLoader(async () => ({}));
+		const clients = makeClients();
+		const judged: boolean[] = [];
+		vi.spyOn(clients.opengrepClient, "ensureAvailable").mockImplementation(
+			async () => {
+				judged.push(inUnadmittedSpawnRoot(path.join(second, "opengrep")));
+				return false;
+			},
+		);
+		try {
+			await fetchFreshProjectDiagnostics(
+				makeCacheManager(),
+				session,
+				clients,
+				undefined,
+				{ analysisRoot: second, homeDir: path.join(tmp, "home") },
+			);
+		} finally {
+			setHostProjectTrustLoader(undefined);
+		}
+		expect(judged).toEqual([true]);
+	});
+});
+
 describe("fetchFreshProjectDiagnostics (#585)", () => {
 	it("runs knip fresh and writes its result to cache", async () => {
 		const cacheManager = makeCacheManager();
@@ -648,12 +761,21 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			fs.utimesSync(dead, editAt / 1000, editAt / 1000);
 
 			vi.setSystemTime(laneStartAt);
+			const analyze = knipClient.analyze.bind(knipClient);
+			const joined = new Promise<void>((resolve) => {
+				vi.spyOn(knipClient, "analyze").mockImplementation((...args) => {
+					const run = analyze(...args);
+					resolve();
+					return run;
+				});
+			});
 			const fetch = fetchFreshProjectDiagnostics(
 				makeCacheManager(),
 				tmp,
 				clients,
 			);
-			// Release the held analysis so the initiator and the joined lane settle.
+			// Release the held analysis once the lane has joined it, so both settle.
+			await joined;
 			releaseAnalysis();
 			const result = await fetch;
 			await initiator;

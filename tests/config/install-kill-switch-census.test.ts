@@ -901,7 +901,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 		"clients/lsp/launch.ts#safeSpawnAsync": {
 			sites: 1,
 			pins: [
-				`"powershell.exe" ["-NoProfile", "-NonInteractive", "-Command", "[System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')"] {timeout: 3000, ignoreAmbientSignal: true, input: ""}`,
+				`"powershell.exe" ["-NoProfile", "-NonInteractive", "-Command", "[System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')"] {timeout: 3000, ignoreAmbientSignal: true, input: "", runsProjectCode: false}`,
 			],
 		},
 	}),

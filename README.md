@@ -70,7 +70,7 @@ pi-lens runs tools in three tiers. The [per-tool table](docs/language-coverage.m
 - **Your project's config.** ESLint, golangci-lint, mypy, phpstan, and vale skip a project that lacks their config. detekt needs a detekt config file, credo needs `mix.exs`, and the taplo and clang-format formatters wait for config.
 - **Opt-in.** trivy (`trivy.enabled`), SpotBugs (`--lens-spotbugs`), Helm render validation (`helm.renderValidation.enabled`), the commit guard (`--lens-guard`), and warnings as errors (`--lens-warnings-as-errors`) stay off until you enable them.
 
-Project-local binaries, such as `node_modules/.bin/eslint` or `.venv/bin/ruff`, run only when pi trusts the project.
+Project-local binaries, such as `node_modules/.bin/eslint` or `.venv/bin/ruff`, run only when pi trusts the project. The same holds for project-wide checks that can load your code, such as knip, jscpd, madge, vulture, govulncheck and trivy, and for tests at the end of a turn.
 
 ## Commands you'll use
 

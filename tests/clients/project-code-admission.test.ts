@@ -1,0 +1,216 @@
+/**
+ * The one answer to "may this root run its own code?" and the closed list of
+ * analyzers that need no answer.
+ *
+ * Recurrence guarded: each lane decided trust for itself, so a project's own
+ * analyzer config ran while pi read that project as untrusted.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import { projectCodeAdmission } from "../../clients/project-code-admission.js";
+import {
+	PROJECT_CODE_REFUSED,
+	type ProjectTrustState,
+	resetProjectTrust,
+	setHostProjectTrustLoader,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
+import { setupTestEnvironment } from "./test-utils.js";
+
+let env: ReturnType<typeof setupTestEnvironment>;
+let session: string;
+
+const dir = (...parts: string[]): string => {
+	const full = path.join(env.tmpDir, ...parts);
+	fs.mkdirSync(full, { recursive: true });
+	return full;
+};
+
+/** A folder pi would ask about: it holds pi resources of its own. */
+const withPiResources = (...parts: string[]): string => {
+	const root = dir(...parts);
+	fs.mkdirSync(path.join(root, ".pi"), { recursive: true });
+	fs.writeFileSync(path.join(root, ".pi", "settings.json"), "{}\n");
+	return root;
+};
+
+const save = (answers: Record<string, boolean>): void =>
+	fs.writeFileSync(
+		path.join(dir("agent"), "trust.json"),
+		JSON.stringify(answers),
+	);
+
+beforeEach(() => {
+	env = setupTestEnvironment("pi-lens-code-admission-");
+	session = dir("around", "session");
+	vi.stubEnv("PI_CODING_AGENT_DIR", dir("agent"));
+	vi.spyOn(process, "cwd").mockReturnValue(session);
+	resetDegradationLedger();
+	// pi's own store and settings. Its walk for resources also reads the
+	// folders above the fixture, which belong to the machine, so the fixture
+	// answers that one question.
+	setHostProjectTrustLoader(async () => ({
+		...((await import("@earendil-works/pi-coding-agent")) as object),
+		hasTrustRequiringProjectResources: (root: string) =>
+			fs.existsSync(path.join(root, ".pi")),
+	}));
+});
+
+afterEach(() => {
+	setHostProjectTrustLoader(undefined);
+	resetProjectTrust();
+	resetDegradationLedger();
+	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
+	env.cleanup();
+});
+
+describe("mayRun", () => {
+	const ask = (trust: ProjectTrustState, root: string) => {
+		setProjectTrustState(trust);
+		return projectCodeAdmission(session).mayRun(root);
+	};
+
+	it("gives the session project pi's own answer", async () => {
+		expect(await ask("trusted", session)).toBe(true);
+		expect(await ask("untrusted", session)).toBe(false);
+		expect(await ask("unknown", session)).toBe(false);
+		// `--approve` overrides a saved no for this run.
+		save({ [session]: false });
+		expect(await ask("trusted", session)).toBe(true);
+	});
+
+	it("covers a root inside a trusted project unless pi saved a no", async () => {
+		const plain = dir("around", "session", "plain");
+		const own = withPiResources("around", "session", "own");
+		const denied = withPiResources("around", "session", "denied");
+		save({ [denied]: false });
+		expect(await ask("trusted", plain)).toBe(true);
+		expect(await ask("trusted", own)).toBe(true);
+		expect(await ask("trusted", denied)).toBe(false);
+	});
+
+	it("judges a root outside a trusted project on its own", async () => {
+		const asked = withPiResources("other", "asked");
+		const approved = withPiResources("other", "approved");
+		save({ [approved]: true });
+		expect(await ask("trusted", dir("other", "plain"))).toBe(true);
+		expect(await ask("trusted", asked)).toBe(false);
+		expect(await ask("trusted", approved)).toBe(true);
+	});
+
+	it("refuses what a refused project shares its code with", async () => {
+		expect(await ask("untrusted", dir("around", "session", "pkg"))).toBe(false);
+		expect(await ask("untrusted", dir("around"))).toBe(false);
+	});
+
+	it("refuses a linked worktree of a refused project", async () => {
+		// The files `git worktree add` leaves; the repository rule reads them.
+		const record = dir("around", "session", ".git", "worktrees", "linked");
+		const linked = dir("linked");
+		fs.writeFileSync(
+			path.join(session, ".git", "HEAD"),
+			"ref: refs/heads/main\n",
+		);
+		fs.writeFileSync(path.join(linked, ".git"), "gitdir: " + record + "\n");
+		fs.writeFileSync(path.join(record, "commondir"), "../..\n");
+		fs.writeFileSync(
+			path.join(record, "gitdir"),
+			path.join(linked, ".git") + "\n",
+		);
+		expect(await ask("untrusted", linked)).toBe(false);
+	});
+
+	it("keeps pi's answer for an unrelated root when the session is refused", async () => {
+		expect(await ask("untrusted", dir("other", "plain"))).toBe(true);
+		expect(await ask("untrusted", withPiResources("other", "asked"))).toBe(
+			false,
+		);
+	});
+});
+
+describe("refusal", () => {
+	it("refuses an analyzer nobody classified and records it once", async () => {
+		setProjectTrustState("untrusted");
+		for (let turn = 0; turn < 2; turn++)
+			expect(
+				await projectCodeAdmission(session).refusal("a-new-analyzer", session),
+			).toBe(PROJECT_CODE_REFUSED);
+		const records = getDegradationSummary().filter(
+			(entry) => entry.kind === "trust-refusal",
+		);
+		expect(records).toHaveLength(1);
+		expect(JSON.stringify(records)).toContain("a-new-analyzer");
+	});
+
+	it("starts the listed analyzers, and every analyzer in a trusted root", async () => {
+		const { refusal } = projectCodeAdmission(session);
+		setProjectTrustState("untrusted");
+		expect(await refusal("gitleaks", session)).toBeUndefined();
+		expect(await refusal("opengrep", session)).toBeUndefined();
+		setProjectTrustState("trusted");
+		expect(await refusal("knip", session)).toBeUndefined();
+		expect(getDegradationSummary()).toEqual([]);
+	});
+
+	// Recurrence: the tool climbed from an approved folder to a project pi
+	// was never asked about, and ran that project's config.
+	it.each([
+		["knip", "package.json"],
+		["dead-code", "pyproject.toml"],
+		["madge", ".madgerc"],
+	])("judges %s by the folder that holds its %s", async (check, marker) => {
+		const parent = withPiResources("above-" + check);
+		const sub = dir("above-" + check, "docs");
+		vi.stubEnv("HOME", env.tmpDir);
+		vi.stubEnv("USERPROFILE", env.tmpDir);
+		setProjectTrustState("trusted");
+		const ask = () => projectCodeAdmission(sub).refusal(check, sub);
+		expect(await ask()).toBeUndefined();
+		fs.writeFileSync(path.join(parent, marker), "{}\n");
+		expect(await ask()).toBe(PROJECT_CODE_REFUSED);
+		save({ [parent]: true });
+		expect(await ask()).toBeUndefined();
+	});
+});
+
+describe("turn end asks before the import-cycle check", () => {
+	it.each([
+		["untrusted", 0],
+		["trusted", 1],
+	] as const)("%s: %i availability probes", async (trust, probes) => {
+		setProjectTrustState(trust);
+		const cacheManager = new CacheManager(false);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = session;
+		const file = path.join(session, "a.ts");
+		fs.writeFileSync(file, "export {};\n");
+		cacheManager.addModifiedRange(file, { start: 1, end: 1 }, false, session);
+		const ensureAvailable = vi.fn(async () => false);
+		await handleTurnEnd({
+			ctxCwd: session,
+			getFlag: (name: string) => name === "lens-turn-end-madge",
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			knipClient: {
+				ensureAvailable: async () => false,
+				analyze: async () => ({ success: true, issues: [] }),
+			},
+			deadCodeClients: [],
+			depChecker: { ensureAvailable },
+			testRunnerClient: { getTestRunTarget: () => null },
+			resetLSPService: () => {},
+			resetFormatService: () => {},
+		} as unknown as Parameters<typeof handleTurnEnd>[0]);
+		expect(ensureAvailable).toHaveBeenCalledTimes(probes);
+	});
+});

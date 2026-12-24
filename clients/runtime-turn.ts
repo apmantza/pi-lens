@@ -125,6 +125,7 @@ import {
 } from "./project-diagnostics/cache.js";
 import { deadCodeIssueToProjectDiagnostic } from "./project-diagnostics/runner-adapters/dead-code.js";
 import { trivyFindingToProjectDiagnostic } from "./project-diagnostics/runner-adapters/trivy.js";
+import { projectCodeAdmission } from "./project-code-admission.js";
 import { knipIssuesToProjectDiagnostics } from "./project-diagnostics/runner-adapters/knip.js";
 import type { ProjectDiagnostic } from "./project-diagnostics/types.js";
 import { hasAmbientPythonEnvironment } from "./python-ambient-environment.js";
@@ -3716,6 +3717,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// its own project; the session root would walk it as a nested copy of the
 	// whole tree (live: +300 issues per worktree, a 7 s scan past a 3 s budget).
 	const knipScan = resolveKnipScanRoots(cwd, files);
+	const admission = projectCodeAdmission(cwd);
 	for (const root of knipScan.overCap) {
 		incrementDegradationCount({
 			kind: "turn-end-knip-root-skipped",
@@ -3998,7 +4000,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				? null
 				: (knipClient.recentHardFailure?.(scanRoot) ?? null);
 			let metadata: KnipTurnMeta;
-			if (previousFailedHard || abandonedFailure !== null) {
+			const refusal = await admission.refusal("knip", scanRoot);
+			if (refusal) {
+				metadata = { skipped: true, reason: refusal };
+			} else if (previousFailedHard || abandonedFailure !== null) {
 				const reason = previousFailedHard
 					? prevKnip.data.summary
 					: (abandonedFailure ?? "");
@@ -4127,6 +4132,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		deadCodeMeta.reason = "startup_scan_in_flight";
 	} else if (deadCodeClients.length === 0) {
 		deadCodeMeta.reason = "no_clients";
+	} else if (await admission.refusal("dead-code", cwd)) {
+		deadCodeMeta.skipped = true;
+		deadCodeMeta.reason = "project_not_trusted";
 	} else {
 		// The modified-file set costs a resolveRunnerPath per file, and that walks
 		// every ancestor to the filesystem root on a miss. Build it lazily, only
@@ -4770,6 +4778,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// `turnEnd.madge.enabled=true` for those who want the per-edit circular note.
 	if (
 		getFlag("lens-turn-end-madge") &&
+		!(await admission.refusal("madge", cwd)) &&
 		(await bounded(depChecker.ensureAvailable(), {
 			ms: HOOK_WALL_BUDGET_MS.turn_end,
 			signal: madgeAvailabilitySignal,
@@ -5178,6 +5187,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				`turn_end: test target count capped at ${TEST_RUNNER_MAX_TARGETS}, ${overCapTargets} skipped`,
 			);
 		}
+		// A test run is project code, so a target in a refused root is taken out
+		// before anything counts it as selected.
+		let untrustedTargets = 0;
+		for (const target of targets.splice(0)) {
+			if (await admission.refusal("tests", target.testRoot)) untrustedTargets++;
+			else targets.push(target);
+		}
 		if (candidates.length > 0) {
 			// #3871: ONE record per turn, pushed (the MCP / Stop-hook route's dbg
 			// is a no-op), so a turn that ran 0 tests says which checkout owned
@@ -5212,6 +5228,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						missing: missingTargetFiles,
 						overCap: overCapTargets,
 						retired: retiredSkips,
+						...(untrustedTargets > 0 && { untrusted: untrustedTargets }),
 						roots: roots.slice(0, TURN_END_SELECTION_ROOT_ROWS),
 						rootsOmitted: Math.max(
 							0,

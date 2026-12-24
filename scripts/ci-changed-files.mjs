@@ -276,6 +276,7 @@ export const TRUST_LABEL = "area:security";
 export const TRUST_BOUNDARY_PATHS = [
 	// 1. Project trust & adopted-root admission.
 	"clients/project-trust.ts",
+	"clients/project-code-admission.ts",
 	"clients/session-repository.ts",
 	"clients/analysis-root.ts",
 	"clients/lsp/config.ts",
@@ -287,6 +288,8 @@ export const TRUST_BOUNDARY_PATHS = [
 	"clients/lsp/servers/**",
 	// 2. Process execution chokepoint & installer/lookup trust.
 	"clients/safe-spawn.ts",
+	"clients/tool-probe.ts",
+	"clients/mcp/analyze.ts",
 	"clients/config-core/process-spec.ts",
 	"clients/package-manager.ts",
 	"clients/installer/**",

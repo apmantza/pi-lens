@@ -305,6 +305,14 @@ launched separately and inherit your environment unchanged. On a checkout whose
 index is stat-dirty, each status read re-hashes the dirty files until one of
 your own git commands refreshes the index.
 
+### `GIT_CONFIG_COUNT`
+
+pi-lens adds one entry to the git settings it passes to those children, with
+`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`:
+`core.fsmonitor=false`. git then starts no monitor program for a read by
+pi-lens. Entries you already export stay in place, and your own git commands
+are unaffected.
+
 ## Language-specific
 
 ### Ambient Python environments (`VIRTUAL_ENV`, `CONDA_PREFIX`, `UV_PROJECT_ENVIRONMENT`)

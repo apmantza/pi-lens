@@ -100,7 +100,7 @@ import {
 import type { FormatService } from "./format-service.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
-import { getProjectTrustState } from "./project-trust.js";
+import { getProjectTrustState, PROJECT_CODE_REFUSED } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
@@ -2110,6 +2110,8 @@ export async function runFormatPhase(
 					continue;
 				const reason = f.error ?? "formatter executable not found";
 				formatUnavailable.push({ formatter: f.name, reason });
+				// The spawn seam recorded it, once per formatter and session.
+				if (reason === PROJECT_CODE_REFUSED) continue;
 				recordDegradationOnce({
 					kind: "formatter-unavailable",
 					subject: `${f.name}:${path.basename(filePath)}`,

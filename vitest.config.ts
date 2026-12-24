@@ -845,6 +845,7 @@ export const wallClockBudgetInclude = [
 	// sampler assertion (a yield count is O(input) and cannot see per-chunk
 	// block growth), so the file runs here, fully serialized (flake-shape
 	// admission).
+	"tests/clients/per-edit-project-code-admission.test.ts",
 	"tests/clients/performance-report-occupancy.test.ts",
 	"tests/clients/persistent-reverify.test.ts",
 	"tests/clients/pipeline-lsp-sync.test.ts",
@@ -1022,6 +1023,10 @@ export const wallClockBudgetInclude = [
 	// #5553: real `sed`, ast-grep, git and fake-LSP children behind a real pi
 	// session; the gate reads the writers' baselines (flake-shape admission).
 	"tests/index-5553-writer-baselines.test.ts",
+	// The start-up scan of a real pi session settles inside the loaded extension
+	// copy; the witness joins its marker or log row with vi.waitFor
+	// (flake-shape admission).
+	"tests/index-project-code-admission.test.ts",
 	// #5150 R2: the parity smoke polls the real MCP child's background
 	// review-graph build on a scaled real-clock deadline (shape 86) before
 	// comparing the two surfaces' text (flake-shape admission); serializing it
