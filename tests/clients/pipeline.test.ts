@@ -15,6 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	PROJECT_CODE_REFUSED,
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
@@ -2188,6 +2189,41 @@ describe("Pipeline", () => {
 			expect(formatFile).toHaveBeenCalled();
 			expect(result.output).toBe("");
 			expect(result.postAutofixNotice).toBeDefined();
+			expect(result.checkedClean).toBe(false);
+		});
+
+		// Recurrence: #6535, a refused formatter left the clean verdict standing,
+		// so a linked-worktree edit read "full LSP, formatting ... found nothing".
+		it("reports no checked clean verdict when a formatter was refused", async () => {
+			const filePath = createTempFile(tmpDir, "refused.ts", "const x=1;\n");
+			vi.mocked(dispatchLintWithResult).mockResolvedValue(
+				cleanDispatch(answered),
+			);
+			const formatFile = vi.fn(async (fp: string) => ({
+				filePath: fp,
+				formatters: [
+					{
+						name: "biome",
+						success: true,
+						changed: false,
+						outcome: "unavailable" as const,
+						error: PROJECT_CODE_REFUSED,
+					},
+				],
+				anyChanged: false,
+				allSucceeded: true,
+			}));
+
+			const result = await runPipeline(
+				createMockContext(filePath, {
+					getFlag: (name) => name === "immediate-format",
+				}),
+				createMockDeps({
+					getFormatService: () => ({ recordRead: vi.fn(), formatFile }) as any,
+				}),
+			);
+
+			expect(result.output).toContain("Auto-format not run: biome");
 			expect(result.checkedClean).toBe(false);
 		});
 	});

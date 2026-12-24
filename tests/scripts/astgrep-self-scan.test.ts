@@ -129,6 +129,10 @@ it("ast-grep CLI is installed in CI", () => {
 });
 
 d("pi-lens self-scan (#1718)", () => {
+	// One whole-tree scan serves the three cases that read it.
+	let treeScan: ReturnType<typeof runSelfScan> | undefined;
+	const scanTree = () => (treeScan ??= runSelfScan());
+
 	it("at least one rule is tagged category: pi-lens-self-scan", () => {
 		// A guard against the tag silently disappearing (e.g. a rule file
 		// rewrite that drops the field): an empty rule set is a hard error
@@ -141,7 +145,7 @@ d("pi-lens self-scan (#1718)", () => {
 		"clients/ + tests/ scan has no untriaged finding",
 		{ timeout: scaledTestTimeout(120_000) },
 		async () => {
-			const result = await runSelfScan();
+			const result = await scanTree();
 			const baseline = loadBaseline();
 			const untriaged = result.findings.filter(
 				(f) => !baseline.has(findingSignature(f)),
@@ -154,7 +158,7 @@ d("pi-lens self-scan (#1718)", () => {
 		"scans a nonzero file count (a dead scan must not read as clean)",
 		{ timeout: scaledTestTimeout(120_000) },
 		async () => {
-			const result = await runSelfScan();
+			const result = await scanTree();
 			expect(result.scannedFileCount).toBeGreaterThan(0);
 		},
 	);
@@ -268,15 +272,6 @@ d("pi-lens self-scan (#1718)", () => {
 	// ── Wrapper-process coverage (#1729 review round): exercises the actual
 	// CLI entry point via execFileSync, not just the lib function it calls. ──
 	describe("CLI wrapper process exit codes", () => {
-		it(
-			"exits 0 on the real clients/ + tests/ scan",
-			{ timeout: scaledTestTimeout(120_000) },
-			() => {
-				const run = runWrapper([]);
-				expect(run.status, run.stdout + run.stderr).toBe(0);
-			},
-		);
-
 		it("exits NONZERO when ast-grep itself fails (a broken sgconfig)", () => {
 			const run = runWrapper([], {
 				PI_LENS_SELF_SCAN_SGCONFIG: "does-not-exist.yml",
@@ -480,7 +475,7 @@ d("pi-lens self-scan (#1718)", () => {
 		"every self-scan baseline row has a live finding",
 		{ timeout: scaledTestTimeout(120_000) },
 		async () => {
-			const result = await runSelfScan({});
+			const result = await scanTree();
 			const tracked = trackedSelfScanFileSet(
 				repoRoot(),
 				suiteByName("self-scan").scanPaths,

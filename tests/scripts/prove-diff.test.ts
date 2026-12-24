@@ -1,7 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+
 import {
 	caveatsOf,
 	classifyChanges,
@@ -14,8 +15,10 @@ import {
 	verdictOf,
 } from "../../scripts/prove-diff.mjs";
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
+import { acquireTestLock } from "../../scripts/lib/suite-lock.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { gitExecFileSync, gitFixtureEnv } from "../support/git-fixture-env.js";
+import { spawnResult } from "../support/spawn-result.js";
 
 // flake-shape: real-process-spawn — the contract is the CLI over a real Git
 // repo: it cuts detached worktrees, runs a real `npm run build` and a real
@@ -49,7 +52,7 @@ const CLI_SUITE_TIMEOUT_MS = 60_000;
 vi.setConfig({ testTimeout: CLI_SUITE_TIMEOUT_MS });
 
 const cleanups: (() => void)[] = [];
-afterEach(() => {
+afterAll(() => {
 	for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
@@ -367,7 +370,7 @@ function run(
 	const env = repo
 		? childEnv(repo, extra)
 		: mergeWindowsEnvironment(process.env, extra);
-	return spawnSync(
+	return spawnResult(
 		direct ? process.execPath : "sh",
 		direct
 			? cliArgs
@@ -379,7 +382,6 @@ function run(
 				],
 		{
 			...(repo ? { cwd: repo.root } : {}),
-			encoding: "utf8",
 			timeout: 180_000,
 			env,
 		},
@@ -893,15 +895,15 @@ describe("prove-diff closes `clean` only from conclusive states (#5870 r5)", () 
 // win32-skip: the fixture cuts a POSIX sh git shim and runs the CLI through sh;
 // only the cases that failed in the Windows weekly run carry the per-test skip.
 
-describe("prove-diff revert half on a fixture repo", () => {
+describe.concurrent("prove-diff revert half on a fixture repo", () => {
 	it.skipIf(process.platform === "win32")(
 		"`failed`: a new test red on the reverted source exits 0; sources are restored or removed, helpers stay",
-		() => {
+		async () => {
 			const repo = makeRepo({
 				tests: [T.failed, T.gone],
 				drop: ["src/gone.mjs"],
 			});
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(0);
 			expect(result.stdout).toContain("prove-diff: exit 0 (clean)");
 			const report = readReport(repo);
@@ -941,9 +943,9 @@ describe("prove-diff revert half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"`still_passes`: a test the reverted source still satisfies is a finding, exit 2; a helper reverted would turn the helper test `failed`",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.still, T.helper] });
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(2);
 			expect(result.stdout).toContain("prove-diff: exit 2 (finding)");
 			expect(verdicts(repo)).toEqual({
@@ -958,9 +960,9 @@ describe("prove-diff revert half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"`compile_only`: a test that cannot load on the reverted tree proves nothing, exit 2",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.load] });
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(2);
 			expect(verdicts(repo)).toEqual({ "tests/load.test.ts": "compile_only" });
 			expect(readReport(repo).revert.tests[0].detail).toMatch(/added\.mjs/);
@@ -970,7 +972,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"`compile_only` for every file when the reverted tree does not build; no test runs",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ tests: [T.failed, T.still] },
 				// HEAD builds (the PR adds src/added.mjs); the reverted tree has no such
@@ -980,7 +982,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 						'import { existsSync } from "node:fs";\nprocess.exit(existsSync("src/added.mjs") ? 0 : 3);\n',
 				},
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(2);
 			expect(verdicts(repo)).toEqual({
 				"tests/failed.test.ts": "compile_only",
@@ -998,9 +1000,9 @@ describe("prove-diff revert half on a fixture repo", () => {
 	// `compile_only` (`Cannot find module '../../dist/...'`) and proved nothing.
 	it.skipIf(process.platform === "win32")(
 		"builds dist/ after the build in the reverted tree and the HEAD tree, so a test that imports it loads (#6062)",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [DIST_TEST] }, withDist(DIST_WRITE));
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(0);
 			expect(readReport(repo).revert.tests).toEqual([
 				expect.objectContaining({
@@ -1022,9 +1024,9 @@ describe("prove-diff revert half on a fixture repo", () => {
 	// failure of the reverted tree.
 	it.skipIf(process.platform === "win32")(
 		"builds without a dist step when the tree's package.json declares none",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.failed] }, { "build.mjs": BUILD_MARK });
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(0);
 			expect(fs.readFileSync(repo.marker, "utf8")).toBe("build\nbuild\n");
 		},
@@ -1032,13 +1034,13 @@ describe("prove-diff revert half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a dist build that fails on the reverted tree leaves every file `compile_only`: no test runs",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ tests: [T.failed, T.still] },
 				// The reverted tree has no src/added.mjs, so its dist build exits 5.
 				withDist('process.exit(existsSync("src/added.mjs") ? 0 : 5);\n'),
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(2);
 			expect(verdicts(repo)).toEqual({
 				"tests/failed.test.ts": "compile_only",
@@ -1053,7 +1055,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a build that fails never reaches the dist build",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ tests: [T.failed] },
 				withDist(
@@ -1061,7 +1063,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 					'process.exit(existsSync("src/added.mjs") ? 0 : 3);\n',
 				),
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(2);
 			// The reverted tree's build failed: no dist step ran there, and no file
 			// reads `failed`, so no HEAD tree was cut.
@@ -1074,13 +1076,13 @@ describe("prove-diff revert half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a dist build that fails on the HEAD tree leaves `failed` unproven: tool failure, exit 1",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ tests: [T.failed] },
 				// The reverted tree builds dist; HEAD (it has src/added.mjs) does not.
 				withDist('process.exit(existsSync("src/added.mjs") ? 6 : 0);\n'),
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(1);
 			expect(readReport(repo).revert).toMatchObject({
 				status: "tool_failure",
@@ -1092,9 +1094,9 @@ describe("prove-diff revert half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a mix is judged per file: one `failed`, one `still_passes`, exit 2",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.failed, T.still] });
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(2);
 			expect(verdicts(repo)).toEqual({
 				"tests/failed.test.ts": "failed",
@@ -1105,9 +1107,9 @@ describe("prove-diff revert half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"an accepted reason keeps the verdict and clears the exit; a stray or reasonless accept is a tool failure",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.failed, T.still] });
-			const accepted = run(repo, [
+			const accepted = await run(repo, [
 				"--base",
 				"HEAD~1",
 				"--revert-only",
@@ -1122,7 +1124,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 					accepted: "guards the unchanged path against the refactor",
 				}),
 			);
-			const stray = run(repo, [
+			const stray = await run(repo, [
 				"--base",
 				"HEAD~1",
 				"--revert-only",
@@ -1131,7 +1133,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 			]);
 			expect(stray.status).toBe(1);
 			expect(stray.stderr).toContain("not a changed test file");
-			const reasonless = run(repo, [
+			const reasonless = await run(repo, [
 				"--base",
 				"HEAD~1",
 				"--accept",
@@ -1144,7 +1146,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a changed path is restored literally, never as a pathspec glob (#5870 R5)",
-		() => {
+		async () => {
 			// Recurrence: `[t]ests/support/helper.mjs` reached `git checkout` as a glob,
 			// matched tests/support/helper.mjs too, and reverted a helper that stays
 			// at HEAD, so a test the diff never proved read `failed`.
@@ -1153,7 +1155,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 				{ tests: [T.helper], extra: { [glob]: "head\n" } },
 				{ [glob]: "base\n" },
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(readReport(repo).revert.reverts).toContainEqual({
 				path: glob,
 				action: "restored",
@@ -1168,12 +1170,12 @@ describe("prove-diff revert half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"the reverted tree's index lists the base's sources, so a test reading `git ls-files` runs as on the base (#5870 S1, S2)",
-		() => {
+		async () => {
 			// Recurrence (CR SrkE): an added source left the disk but stayed in the
 			// index, so this test read ENOENT on the reverted tree only, passed in the
 			// HEAD control, and closed `exit 0 (clean)` on a red no source decided.
 			const repo = makeRepo({ tests: [T.lsFiles] });
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			// It passes on a base checkout, so it proves nothing about the change.
 			expect(verdicts(repo)).toEqual({
 				"tests/ls-files.test.ts": "still_passes",
@@ -1189,7 +1191,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a build that never ran to an exit is a tool failure, not `compile_only` (#5870 S5)",
-		() => {
+		async () => {
 			// Recurrence (CR SrkY): `spawn npm ENOENT` read as every file
 			// `compile_only`, exit 2 (finding), and `--accept` turned it into exit 0.
 			const repo = makeRepo({ tests: [T.failed] });
@@ -1197,7 +1199,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 			const shell = path.join(path.dirname(repo.bin), "shell");
 			fs.mkdirSync(shell);
 			fs.symlinkSync("/bin/sh", path.join(shell, "sh"));
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"], {
 				PATH: `${repo.bin}${path.delimiter}${shell}`,
 			});
 			expect(readReport(repo).revert).toMatchObject({
@@ -1209,9 +1211,9 @@ describe("prove-diff revert half on a fixture repo", () => {
 		},
 	);
 
-	it("no changed test file is `no_tests`, exit 0, and no tree is cut", () => {
+	it("no changed test file is `no_tests`, exit 0, and no tree is cut", async () => {
 		const repo = makeRepo({});
-		const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 		expect(result.status).toBe(0);
 		// F5: nothing was proven, so the closing line must not say `clean`.
 		expect(result.stdout).toContain("exit 0 (not clean: revert no_tests)");
@@ -1225,7 +1227,7 @@ describe("prove-diff revert half on a fixture repo", () => {
 	});
 });
 
-describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 F2)", () => {
+describe.concurrent("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 F2)", () => {
 	// Recurrence: a test red for a scratch-tree reason (an ignored local file the
 	// tree cut from HEAD lacks) read `failed` and exited 0 as proof.
 	const ignoreLocal = { ".gitignore": "node_modules\nreports\n.localfile\n" };
@@ -1234,13 +1236,13 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 
 	it.skipIf(process.platform === "win32")(
 		"a file that is red at HEAD too is `red_at_head`, with the failure it shows; exit 2",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.failed, T.local] }, ignoreLocal);
 			withLocalFile(repo);
 			// The file is in the checkout and ignored by Git: only the scratch tree,
 			// cut from HEAD, lacks it.
 			expect(git(repo.root, "check-ignore", ".localfile")).toBe(".localfile");
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(2);
 			expect(verdicts(repo)).toEqual({
 				"tests/failed.test.ts": "failed",
@@ -1257,10 +1259,10 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 
 	it.skipIf(process.platform === "win32")(
 		"an accepted reason clears the exit and keeps the verdict",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.local] }, ignoreLocal);
 			withLocalFile(repo);
-			const result = run(repo, [
+			const result = await run(repo, [
 				"--base",
 				"HEAD~1",
 				"--revert-only",
@@ -1278,11 +1280,11 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 
 	it.skipIf(process.platform === "win32")(
 		"a case that imports the added module is green at HEAD, so it stays `failed`, with its first failure shown",
-		() => {
+		async () => {
 			// An absent module is the same red-first absence as an absent export, which
 			// the control must keep as proof; the first failure line lets a reader see it.
 			const repo = makeRepo({ tests: [T.dynamic] });
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(0);
 			expect(verdicts(repo)).toEqual({ "tests/dynamic.test.ts": "failed" });
 			expect(readReport(repo).revert.tests[0].firstFailure).toMatch(
@@ -1293,7 +1295,7 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 
 	it.skipIf(process.platform === "win32")(
 		"a HEAD tree that does not build leaves `failed` unproven: tool failure, exit 1",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ tests: [T.failed] },
 				// The reverted tree builds (no added.mjs); HEAD does not.
@@ -1302,7 +1304,7 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 						'import { existsSync } from "node:fs";\nprocess.exit(existsSync("src/added.mjs") ? 3 : 0);\n',
 				},
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(1);
 			expect(readReport(repo).revert).toMatchObject({
 				status: "tool_failure",
@@ -1314,9 +1316,9 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 
 	it.skipIf(process.platform === "win32")(
 		"a file that ran no case at HEAD controls nothing: `red_at_head`",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.skippedAtHead] });
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(2);
 			expect(verdicts(repo)).toEqual({
 				"tests/skipped.test.ts": "red_at_head",
@@ -1329,9 +1331,9 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 
 	it.skipIf(process.platform === "win32")(
 		"HEAD confirms per case: an unrelated case passing at HEAD does not confirm a skipped one (#5870 R3)",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.skippedBesidePass] });
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(verdicts(repo)).toEqual({
 				"tests/skipped.test.ts": "red_at_head",
 			});
@@ -1345,13 +1347,13 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 
 	it.skipIf(process.platform === "win32")(
 		"a case title that is not unique in either run confirms nothing (#5870 S6)",
-		() => {
+		async () => {
 			// Recurrence (CR SrkA): the failing "x" was skipped at HEAD, a passing "x"
 			// beside it matched by title, and the file closed `exit 0 (clean)`.
 			const repo = makeRepo({
 				tests: [T.twin, T.twinAtHead, T.twinReverted],
 			});
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(verdicts(repo)).toEqual({
 				"tests/twin.test.ts": "red_at_head",
 				"tests/twin-head.test.ts": "red_at_head",
@@ -1375,11 +1377,12 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 
 	it.skipIf(process.platform === "win32")(
 		"a HEAD control that wrote its report and then timed out is a tool failure, not a green control (#5870 R1)",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.failed] }, teardownAtHead);
-			const result = run(
+			// 15 s: the control must write its report first, beside sibling cases.
+			const result = await run(
 				repo,
-				["--base", "HEAD~1", "--revert-only", "--test-timeout-minutes", "0.1"],
+				["--base", "HEAD~1", "--revert-only", "--test-timeout-minutes", "0.25"],
 				{ PROVE_TEARDOWN: "hang" },
 			);
 			expect(readReport(repo).revert).toMatchObject({
@@ -1394,9 +1397,9 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 
 	it.skipIf(process.platform === "win32")(
 		"a HEAD control whose rows all passed but whose vitest exited 1 is a tool failure (#5870 R2)",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.failed] }, teardownAtHead);
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"], {
 				PROVE_TEARDOWN: "throw",
 			});
 			expect(readReport(repo).revert).toMatchObject({
@@ -1413,18 +1416,18 @@ describe("prove-diff HEAD control: `failed` needs the file green at HEAD (#5870 
 
 	it.skipIf(process.platform === "win32")(
 		"no `failed` file means no HEAD tree is cut",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.still] });
-			run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(cleanupLines(repo)).toEqual(["unlink-before-remove"]);
 		},
 	);
 });
 
-describe("prove-diff: the reverted run and the HEAD control share no state (#5870 S3, S4)", () => {
+describe.concurrent("prove-diff: the reverted run and the HEAD control share no state (#5870 S3, S4)", () => {
 	it.skipIf(process.platform === "win32")(
 		"each run starts with its own empty tmp, home and data dir",
-		() => {
+		async () => {
 			// Recurrence (CR SrkN): each test failed on the reverted tree, left its
 			// marker in the one shared dir, passed in the HEAD control on that
 			// marker, and closed `exit 0 (clean)`; no source difference decided it.
@@ -1435,7 +1438,7 @@ describe("prove-diff: the reverted run and the HEAD control share no state (#587
 					stateTest("data", "process.env.PILENS_DATA_DIR!"),
 				],
 			});
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(verdicts(repo)).toEqual({
 				"tests/state-tmp.test.ts": "red_at_head",
 				"tests/state-home.test.ts": "red_at_head",
@@ -1448,10 +1451,10 @@ describe("prove-diff: the reverted run and the HEAD control share no state (#587
 
 	it.skipIf(process.platform === "win32")(
 		"the HEAD control and the driver share the HEAD tree's env, none of it the reverted run's",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.envRecord] });
 			const driverEnv = path.join(path.dirname(repo.marker), "driver-env.json");
-			run(repo, ["--base", "HEAD~1"], { PROVE_ENV_OUT: driverEnv });
+			await run(repo, ["--base", "HEAD~1"], { PROVE_ENV_OUT: driverEnv });
 			expect(verdicts(repo)).toEqual({ "tests/env-record.test.ts": "failed" });
 			const [reverted, control] = fs
 				.readFileSync(repo.marker, "utf8")
@@ -1466,14 +1469,14 @@ describe("prove-diff: the reverted run and the HEAD control share no state (#587
 	);
 });
 
-describe("prove-diff tool failures are exit 1, never a verdict", () => {
-	it("an unknown base and a dirty tracked tree refuse before any tree is cut", () => {
+describe.concurrent("prove-diff tool failures are exit 1, never a verdict", () => {
+	it("an unknown base and a dirty tracked tree refuse before any tree is cut", async () => {
 		const repo = makeRepo({ tests: [T.failed] });
-		const unknown = run(repo, ["--base", "no-such-ref", "--revert-only"]);
+		const unknown = await run(repo, ["--base", "no-such-ref", "--revert-only"]);
 		expect(unknown.status).toBe(1);
 		expect(unknown.stderr).toContain("--base no-such-ref is not a commit");
 		fs.appendFileSync(path.join(repo.root, "src/value.mjs"), "// edit\n");
-		const dirty = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		const dirty = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 		expect(dirty.status).toBe(1);
 		expect(dirty.stderr).toContain("commit them first");
 		expect(fs.existsSync(repo.out)).toBe(false);
@@ -1482,11 +1485,11 @@ describe("prove-diff tool failures are exit 1, never a verdict", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a refused `git worktree add` is a tool failure: the archive tree has no merge-base history (#5870 T1)",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.failed] });
 			// A file where Git keeps its linked worktrees: every `worktree add` fails.
 			fs.writeFileSync(path.join(repo.root, ".git", "worktrees"), "");
-			const result = run(repo, ["--base", "HEAD~1"]);
+			const result = await run(repo, ["--base", "HEAD~1"]);
 			expect(result.stderr).toContain(
 				"prove-diff: git worktree add was refused; the proof needs a linked worktree",
 			);
@@ -1497,10 +1500,10 @@ describe("prove-diff tool failures are exit 1, never a verdict", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"an ambient PILENS_DATA_DIR never reaches a proof child (#5870 T3)",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.dataDir] });
 			const ambient = path.join(path.dirname(repo.marker), "ambient-data");
-			run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			await run(repo, ["--base", "HEAD~1", "--revert-only"], {
 				PILENS_DATA_DIR: ambient,
 			});
 			const seen = fs.readFileSync(repo.marker, "utf8");
@@ -1510,15 +1513,15 @@ describe("prove-diff tool failures are exit 1, never a verdict", () => {
 		},
 	);
 
-	it("a minute value past Node's longest timer is refused at parse (#5870 T8)", () => {
+	it("a minute value past Node's longest timer is refused at parse (#5870 T8)", async () => {
 		const repo = makeRepo({ tests: [T.failed] });
-		const direct = (argv: string[]) => run(repo, argv, {}, true);
-		const testTimeout = direct(["--test-timeout-minutes", "36000"]);
+		const direct = async (argv: string[]) => await run(repo, argv, {}, true);
+		const testTimeout = await direct(["--test-timeout-minutes", "36000"]);
 		expect(testTimeout.stderr).toContain(
 			"prove-diff: --test-timeout-minutes must be at most 35791 minutes",
 		);
 		expect(testTimeout.status).toBe(1);
-		const mutate = direct([
+		const mutate = await direct([
 			"--budget-minutes",
 			"35000",
 			"--mutate-slack-minutes",
@@ -1533,7 +1536,7 @@ describe("prove-diff tool failures are exit 1, never a verdict", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a file vitest reports nothing for is exit 1, and the cut tree is still removed",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ tests: [T.failed, ["tests/hidden.test.ts", T.still[1]] as const] },
 				// In the base, so the revert keeps it: vitest collects tests/failed only.
@@ -1542,7 +1545,7 @@ describe("prove-diff tool failures are exit 1, never a verdict", () => {
 						'export default { test: { exclude: ["tests/hidden.test.ts", "node_modules/**"] } };\n',
 				},
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(result.status).toBe(1);
 			expect(result.stdout).toContain(
 				"vitest reported no result for tests/hidden.test.ts",
@@ -1554,7 +1557,7 @@ describe("prove-diff tool failures are exit 1, never a verdict", () => {
 	);
 });
 
-describe("prove-diff interruption and timeout", () => {
+describe.concurrent("prove-diff interruption and timeout", () => {
 	const alive = (pid: number) => {
 		try {
 			process.kill(pid, 0);
@@ -1567,9 +1570,9 @@ describe("prove-diff interruption and timeout", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a runner past --test-timeout-minutes is killed with its group: exit 1, cleaned up",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.hang] });
-			const result = run(repo, [
+			const result = await run(repo, [
 				"--base",
 				"HEAD~1",
 				"--revert-only",
@@ -1589,9 +1592,9 @@ describe("prove-diff interruption and timeout", () => {
 		["SIGTERM", 143],
 	] as const)(
 		"%s mid test run kills the runner, removes the tree, exits %i, writes no report",
-		(signal, code) => {
+		async (signal, code) => {
 			const repo = makeRepo({ tests: [T.hang] });
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"], {
 				PROVE_SIGNAL: signal,
 			});
 			expect(result.signal).toBeNull();
@@ -1651,7 +1654,7 @@ describe("prove-diff interruption and timeout", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"an interrupted build's SIGTERM-proof grandchild is killed before the tool exits (#5870 T6)",
-		() => {
+		async () => {
 			// The build forks a grandchild that ignores SIGTERM and holds no pipe of
 			// the tool's, then interrupts the tool. The group leader dies on SIGTERM;
 			// only the SIGKILL escalation ends the grandchild.
@@ -1673,7 +1676,7 @@ describe("prove-diff interruption and timeout", () => {
 					].join("\n"),
 				},
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"], {
 				PROVE_BUILD_ORPHAN: "1",
 			});
 			const orphan = hangPid(repo);
@@ -1689,9 +1692,9 @@ describe("prove-diff interruption and timeout", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a SIGKILLed run leaves a tree the next run reaps, unlinking first",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.hang] });
-			const killed = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			const killed = await run(repo, ["--base", "HEAD~1", "--revert-only"], {
 				PROVE_SIGNAL: "SIGKILL",
 				// The orphaned runner ends by itself, so nothing outlives the test.
 				PROVE_HANG_MS: "1500",
@@ -1711,7 +1714,7 @@ describe("prove-diff interruption and timeout", () => {
 			expect(alive(orphan)).toBe(false);
 
 			// The next run's fixture test returns at once: a finding, after the reap.
-			const next = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			const next = await run(repo, ["--base", "HEAD~1", "--revert-only"], {
 				PROVE_HANG_MS: "0",
 			});
 			expect(next.status).toBe(2);
@@ -1726,7 +1729,7 @@ describe("prove-diff interruption and timeout", () => {
 	);
 });
 
-describe("prove-diff mutate half on a fixture repo", () => {
+describe.concurrent("prove-diff mutate half on a fixture repo", () => {
 	const mutant = (
 		status: string,
 		tsLine: number,
@@ -1776,13 +1779,13 @@ describe("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"runs the HEAD tree's driver in a detached tree with the merge base, lists survivors, and exits 0 (advisory)",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				driver({
 					report: report([mutant("Survived", 572), mutant("Killed", 580)]),
 				}),
 			);
-			const result = run(repo, ["--base", "HEAD~1"]);
+			const result = await run(repo, ["--base", "HEAD~1"]);
 			expect(result.status).toBe(0);
 			expect(result.stdout).toContain("exit 0 (clean)");
 			const out = readReport(repo);
@@ -1820,12 +1823,12 @@ describe("prove-diff mutate half on a fixture repo", () => {
 	// HEAD tree never built, so it failed on tests the diff did not touch.
 	it.skipIf(process.platform === "win32")(
 		"hands the driver a HEAD tree with dist/ built (#6062)",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				driver({ needsDist: true, report: report([mutant("Killed", 580)]) }),
 				withDist(DIST_WRITE),
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(result.status).toBe(0);
 			expect(readReport(repo).mutate.status).toBe("ok");
 			expect(fs.readFileSync(repo.marker, "utf8")).toBe("build\ndist\n");
@@ -1835,13 +1838,13 @@ describe("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"NoCoverage mutants are listed too, and only Killed ones are not",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				driver({
 					report: report([mutant("NoCoverage", 10), mutant("Killed", 11)]),
 				}),
 			);
-			run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(
 				readReport(repo).mutate.survivors.map(
 					(s: { status: string }) => s.status,
@@ -1852,13 +1855,13 @@ describe("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a zero-mutant report is `zero_mutants` with its reason, exit 0, not a clean `ok`",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				driver({
 					report: report([], { zeroMutants: { reason: "no covering test" } }),
 				}),
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(result.status).toBe(0);
 			expect(readReport(repo).mutate).toMatchObject({
 				status: "zero_mutants",
@@ -1879,9 +1882,9 @@ describe("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"F1: a driver report of 0 mutants with no `zeroMutants` flag is `zero_mutants`, not `ok`",
-		() => {
+		async () => {
 			const repo = makeRepo(driver({ report: report([]) }));
-			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(readReport(repo).mutate.status).toBe("zero_mutants");
 			expect(result.stdout).not.toContain("mutate: ok");
 			expect(result.stdout).toContain(
@@ -1892,13 +1895,13 @@ describe("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"F1: fewer mutants evaluated than measured, no `partial` flag, is `incomplete`, not `ok`",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				driver({
 					report: report([mutant("Killed", 3)], { measuredTotalMutants: 5 }),
 				}),
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(readReport(repo).mutate).toMatchObject({
 				status: "incomplete",
 				reason: expect.stringContaining("dry run measured 5"),
@@ -1913,7 +1916,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 	// reader took one range for the whole diff.
 	it.skipIf(process.platform === "win32")(
 		"F10: a sampled mutate run names its sample on the mutate line and the closing line, never a plain `clean`",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				driver({
 					report: report([mutant("Survived", 572), mutant("Killed", 580)], {
@@ -1923,7 +1926,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 					}),
 				}),
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(result.status).toBe(0);
 			expect(readReport(repo).mutate.status).toBe("ok");
 			expect(result.stdout).toContain(
@@ -1938,7 +1941,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"M1: a changed file the file cap skipped is named, kept in the JSON, and never `clean` (#5870)",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				driver({
 					report: report([mutant("Killed", 3)], {
@@ -1946,7 +1949,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 					}),
 				}),
 			);
-			const result = run(repo, [
+			const result = await run(repo, [
 				"--base",
 				"HEAD~1",
 				"--mutate-only",
@@ -1971,7 +1974,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"M3: a partial run that sampled names its sample on the mutate line too (#5870)",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				driver({
 					exit: 1,
@@ -1983,7 +1986,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 					}),
 				}),
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(result.stdout).toContain(
 				"mutate: partial (budget ran out), score 50.00, 1 survivor(s) (sampled 1 of 22 ranges)",
 			);
@@ -2008,7 +2011,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		["true", true],
 	])(
 		"P1: a %s report meta is a tool failure that reads inconclusive, never `clean`",
-		(_, meta) => {
+		async (_, meta) => {
 			const repo = makeRepo(
 				driver({
 					rawMeta: true,
@@ -2018,7 +2021,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 					},
 				}),
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 			// Not `clean`, and no longer red either: a report that describes no run
 			// is no evidence about the diff (#6254).
 			expect(result.status).toBe(0);
@@ -2068,11 +2071,11 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			},
 			"mutate no test ran",
 		],
-	])("%s: an ok mutate closes `not clean`", (_, edit, caveat) => {
+	])("%s: an ok mutate closes `not clean`", async (_, edit, caveat) => {
 		const canned = report([mutant("Killed", 3)]);
 		edit(canned.piLensMutationDiff);
 		const repo = makeRepo(driver({ report: canned }));
-		const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+		const result = await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 		expect(result.status).toBe(0);
 		expect(readReport(repo).mutate.status).toBe("ok");
 		expect(result.stdout).not.toContain("(clean)");
@@ -2083,11 +2086,11 @@ describe("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"P2: the missing fields are named, one by one",
-		() => {
+		async () => {
 			const canned = report([mutant("Killed", 3)]);
 			delete (canned.piLensMutationDiff as Record<string, unknown>).shardCount;
 			const repo = makeRepo(driver({ report: canned }));
-			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(readReport(repo).mutate.limits).toEqual([
 				{
 					label: "1 coverage field(s) missing from the report",
@@ -2104,7 +2107,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 	// unlinked threw out of the reap, so every later run ended as a tool failure.
 	it.skipIf(process.platform === "win32")(
 		"P5: a stale tree the reap cannot unlink is logged and skipped; the run proceeds",
-		() => {
+		async () => {
 			const repo = makeRepo(driver({ report: report([mutant("Killed", 3)]) }));
 			const stale = path.join(
 				repo.tmp,
@@ -2117,7 +2120,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			// `tree` as a file: reading `tree/node_modules` fails with ENOTDIR, the
 			// same non-ENOENT refusal as an unwritable directory, under any uid.
 			fs.writeFileSync(path.join(stale, "tree"), "");
-			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(result.stderr).toContain(
 				`prove-diff: could not reap ${path.join(stale, "tree")}: ENOTDIR`,
 			);
@@ -2128,7 +2131,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"F4: a driver killed at the backstop is a tool failure naming the cause, even with a partial report on disk",
-		() => {
+		async () => {
 			// Recurrence: e2601cd2f dropped the branch as dead; a killed driver that had
 			// left a `partial` report then read `partial` and exited 0.
 			const repo = makeRepo(
@@ -2140,7 +2143,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 					}),
 				}),
 			);
-			const result = run(repo, [
+			const result = await run(repo, [
 				"--base",
 				"HEAD~1",
 				"--mutate-only",
@@ -2168,13 +2171,13 @@ describe("prove-diff mutate half on a fixture repo", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"F8: --budget-minutes and --max-files reach the driver, and only when given",
-		() => {
+		async () => {
 			const repo = makeRepo(driver({ report: report([mutant("Killed", 3)]) }));
 			const argvOut = path.join(path.dirname(repo.marker), "driver-argv.json");
 			const driverArgv = () => JSON.parse(fs.readFileSync(argvOut, "utf8"));
 			const base = git(repo.root, "rev-parse", "HEAD~1");
 			const head = git(repo.root, "rev-parse", "HEAD");
-			run(
+			await run(
 				repo,
 				[
 					"--base",
@@ -2197,16 +2200,161 @@ describe("prove-diff mutate half on a fixture repo", () => {
 				"--max-files",
 				"3",
 			]);
-			run(repo, ["--base", "HEAD~1", "--mutate-only"], {
+			await run(repo, ["--base", "HEAD~1", "--mutate-only"], {
 				PROVE_ARGV_OUT: argvOut,
 			});
 			expect(driverArgv()).toEqual(["--base", base, "--head-sha", head]);
 		},
 	);
 
+	// Recurrence (#5182): the job's budget covered the mutation driver alone, so
+	// 41 PR runs took 19 min at the median and 44 at the worst while the driver
+	// checked 5% of the ranges. The deadline bounds the run, and what it cut is
+	// named, never read as proved.
+	it.skipIf(process.platform === "win32")(
+		"D1: --deadline-minutes hands the driver what is left, less its slack, and never more than its own budget",
+		async () => {
+			const repo = makeRepo(driver({ report: report([mutant("Killed", 3)]) }));
+			const argvOut = path.join(path.dirname(repo.marker), "driver-argv.json");
+			const budgetWith = async (...extra: string[]) => {
+				const result = await run(
+					repo,
+					["--base", "HEAD~1", "--mutate-only", ...extra],
+					{ PROVE_ARGV_OUT: argvOut },
+				);
+				expect(result.status).toBe(0);
+				const argv = JSON.parse(fs.readFileSync(argvOut, "utf8")) as string[];
+				return Number(argv[argv.indexOf("--budget-minutes") + 1]);
+			};
+			const cut = await budgetWith(
+				"--deadline-minutes",
+				"12",
+				"--mutate-slack-minutes",
+				"2",
+			);
+			expect(cut).toBeLessThan(10);
+			expect(cut).toBeGreaterThan(5);
+			expect(
+				await budgetWith("--deadline-minutes", "300", "--budget-minutes", "7"),
+			).toBe(7);
+		},
+		60_000,
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"D2: a deadline with no room for the driver reports `not_run` and not clean, with the red-first half intact",
+		async () => {
+			const head = driver({ report: report([mutant("Killed", 3)]) });
+			const repo = makeRepo({ ...head, tests: [T.failed] });
+			const argvOut = path.join(path.dirname(repo.marker), "driver-argv.json");
+			const result = await run(
+				repo,
+				[
+					"--base",
+					"HEAD~1",
+					"--deadline-minutes",
+					"3",
+					"--mutate-slack-minutes",
+					"3",
+				],
+				{ PROVE_ARGV_OUT: argvOut },
+			);
+			expect(result.status).toBe(0);
+			expect(fs.existsSync(argvOut)).toBe(false);
+			const written = readReport(repo);
+			expect(written.revert.tests[0].verdict).toBe("failed");
+			expect(written.mutate).toEqual({
+				status: "not_run",
+				reason:
+					"the run's 3-minute deadline left no time for it; no mutant was evaluated",
+				survivors: [],
+			});
+			expect(result.stdout).toContain(
+				"prove-diff: exit 0 (not clean: mutate not_run)",
+			);
+			expectCleanedUp(repo);
+		},
+		60_000,
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"D3: a deadline that ends the red-first tests is a tool failure naming it, never a pass",
+		async () => {
+			const repo = makeRepo({ tests: [T.hang] });
+			const result = await run(repo, [
+				"--base",
+				"HEAD~1",
+				"--revert-only",
+				"--deadline-minutes",
+				"0.15",
+			]);
+			expect(result.status).toBe(1);
+			expect(result.stdout).toContain(
+				"vitest was ended by the run's 0.15-minute deadline",
+			);
+			expectCleanedUp(repo);
+		},
+		60_000,
+	);
+
+	// Recurrence (#5182): the lock wait ran on its own clock, so a run with a
+	// short deadline sat behind a busy slot long after it.
+	it.skipIf(process.platform === "win32")(
+		"D4: the suite-lock wait ends at the deadline",
+		async () => {
+			const repo = makeRepo({ tests: [T.failed] });
+			const held = await acquireTestLock({
+				lockPath: path.join(repo.ambientHome, "test-suite.lock"),
+			});
+			try {
+				const result = await run(
+					repo,
+					["--base", "HEAD~1", "--revert-only", "--deadline-minutes", "0.05"],
+					// Without the deadline the run would wait all of this.
+					{ PI_LENS_TEST_LOCK_TIMEOUT_MS: "20000" },
+				);
+				expect(result.status).toBe(1);
+				const waited = result.stderr.match(
+					/timed out after ([\d.]+)ms waiting/,
+				);
+				expect(Number(waited?.[1])).toBeLessThanOrEqual(3000);
+			} finally {
+				await held.release();
+			}
+		},
+		60_000,
+	);
+
+	// Recurrence (#5182): `build:dist` got the time that was left before `build`,
+	// so it could outlive the deadline by all that `build` took.
+	it.skipIf(process.platform === "win32")(
+		"D5: build:dist gets only the time `build` left before the deadline",
+		async () => {
+			const sleep = (ms: number) =>
+				`Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms});\n`;
+			const repo = makeRepo(
+				{ tests: [T.failed] },
+				withDist(sleep(8_000) + DIST_WRITE, sleep(6_000)),
+			);
+			const result = await run(repo, [
+				"--base",
+				"HEAD~1",
+				"--revert-only",
+				"--deadline-minutes",
+				"0.2",
+			]);
+			expect(result.status).toBe(1);
+			expect(result.stdout).toContain(
+				"the reverted build was ended by the run's 0.2-minute deadline",
+			);
+			expectCleanedUp(repo);
+		},
+		60_000,
+	);
+
 	it.skipIf(process.platform === "win32")(
 		"a budget kill that left results is `partial`, keeping the survivors seen",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				driver({
 					exit: 1,
@@ -2215,7 +2363,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 					}),
 				}),
 			);
-			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
+			const result = await run(repo, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(result.status).toBe(0);
 			expect(result.stdout).toContain("exit 0 (not clean: mutate partial)");
 			expect(readReport(repo).mutate).toMatchObject({
@@ -2231,14 +2379,14 @@ describe("prove-diff mutate half on a fixture repo", () => {
 	// nothing about the diff. It is `inconclusive`, with the reason on the line.
 	it.skipIf(process.platform === "win32")(
 		"a driver crash, and a driver that wrote no report, read inconclusive: exit 0 with the reason",
-		() => {
+		async () => {
 			const crash = makeRepo(
 				driver({
 					exit: 1,
 					report: report([], { zeroMutants: { reason: "dry run failed" } }),
 				}),
 			);
-			const crashed = run(crash, ["--base", "HEAD~1", "--mutate-only"]);
+			const crashed = await run(crash, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(crashed.status).toBe(0);
 			expect(crashed.stdout).toContain("mutate: tool_failure (dry run failed)");
 			expect(crashed.stdout).toContain(
@@ -2255,7 +2403,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			});
 			expectCleanedUp(crash);
 			const silent = makeRepo(driver({}));
-			const none = run(silent, ["--base", "HEAD~1", "--mutate-only"]);
+			const none = await run(silent, ["--base", "HEAD~1", "--mutate-only"]);
 			expect(none.status).toBe(0);
 			expect(readReport(silent).mutate.status).toBe("tool_failure");
 			expect(none.stdout).toContain("(inconclusive: mutate tool_failure)");
@@ -2267,7 +2415,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 	// four and two real `still_passes` findings behind "tool failure".
 	it.skipIf(process.platform === "win32")(
 		"a driver crash does not hide a finding of the revert half",
-		() => {
+		async () => {
 			const repo = makeRepo({
 				tests: [T.still],
 				extra: {
@@ -2277,7 +2425,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 					}),
 				},
 			});
-			const result = run(repo, ["--base", "HEAD~1"]);
+			const result = await run(repo, ["--base", "HEAD~1"]);
 			expect(result.status).toBe(2);
 			expect(result.stdout).toContain("prove-diff: exit 2 (finding)");
 			expect(readReport(repo).verdict).toMatchObject({
@@ -2294,7 +2442,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 	// on the driver's console and went nowhere.
 	it.skipIf(process.platform === "win32")(
 		"prints the driver's last output under a tool failure, and not under a clean run",
-		() => {
+		async () => {
 			const said =
 				"FAIL  tests/scripts/x.test.ts > a case\nAssertionError: boom";
 			const failed = makeRepo(
@@ -2304,7 +2452,8 @@ describe("prove-diff mutate half on a fixture repo", () => {
 					report: report([], { zeroMutants: { reason: "dry run failed" } }),
 				}),
 			);
-			const out = run(failed, ["--base", "HEAD~1", "--mutate-only"]).stdout;
+			const out = (await run(failed, ["--base", "HEAD~1", "--mutate-only"]))
+				.stdout;
 			expect(out).toContain("driver output, last lines:");
 			expect(out).toContain("    FAIL  tests/scripts/x.test.ts > a case");
 			expect(out).toContain("    AssertionError: boom");
@@ -2315,7 +2464,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 				driver({ say: said, report: report([mutant("Killed", 580)]) }),
 			);
 			expect(
-				run(fine, ["--base", "HEAD~1", "--mutate-only"]).stdout,
+				(await run(fine, ["--base", "HEAD~1", "--mutate-only"])).stdout,
 			).not.toContain("driver output");
 			expect(readReport(fine).mutate.status).toBe("ok");
 			expect(readReport(fine).mutate.driverOutput).toBeUndefined();
@@ -2329,7 +2478,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 // finding. The pure parts (every title type, every control spelling, the API
 // reads) are tests/scripts/prove-diff-pr.test.ts; these drive the CLI over a
 // fixture repo with a real `pull_request` event file.
-describe("prove-diff judges a bug fix and honours the body's controls (#6254)", () => {
+describe.concurrent("prove-diff judges a bug fix and honours the body's controls (#6254)", () => {
 	const VERDICT = "prove-diff-verdict: ";
 	const verdictLines = (stdout: string) =>
 		stdout
@@ -2338,13 +2487,13 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 			.map((line) => JSON.parse(line.slice(VERDICT.length)));
 	const REASON = "guards the unchanged path against the refactor";
 	// A PR over the `still` fixture: its file passes on the reverted source.
-	const stillPr = (
+	const stillPr = async (
 		title: string,
 		body = "",
 		tests: readonly (readonly [string, string])[] = [T.still],
 	) => {
 		const repo = makeRepo({ tests });
-		const result = run(
+		const result = await run(
 			repo,
 			["--base", "HEAD~1", "--revert-only"],
 			prEvent(repo, { title, body }),
@@ -2361,8 +2510,8 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 			["refactor(fixtures): fold the helpers (refs #6207)"],
 		])(
 		"%s: a PR that is not a bug fix is not judged: report printed, exit 0, one `not_judged` verdict",
-		(title) => {
-			const { repo, result } = stillPr(title);
+		async (title) => {
+			const { repo, result } = await stillPr(title);
 			expect(result.status).toBe(0);
 			// The finding is still in the report; only the judgement is withheld.
 			expect(result.stdout).toContain("  still_passes tests/still.test.ts");
@@ -2392,8 +2541,8 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 	// test passes on the reverted source reds.
 	it.skipIf(process.platform === "win32")(
 		"a `fix:` PR whose changed test passes on the reverted source is red: exit 2, cause `still_passes`",
-		() => {
-			const { repo, result } = stillPr(
+		async () => {
+			const { repo, result } = await stillPr(
 				"fix(roots): one rule per tool (refs #6086)",
 			);
 			expect(result.status).toBe(2);
@@ -2421,7 +2570,7 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 		["no event payload at all (a local run)", undefined],
 		["an event payload that is not JSON", "{ not json"],
 		["an event payload with no pull_request", JSON.stringify({ push: {} })],
-	])("%s is judged: exit 2, via `undetermined`", (_, payload) => {
+	])("%s is judged: exit 2, via `undetermined`", async (_, payload) => {
 		const repo = makeRepo({ tests: [T.still] });
 		const extra: Record<string, string> = {};
 		if (payload !== undefined) {
@@ -2429,7 +2578,11 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 			fs.writeFileSync(file, payload);
 			extra.GITHUB_EVENT_PATH = file;
 		}
-		const result = run(repo, ["--base", "HEAD~1", "--revert-only"], extra);
+		const result = await run(
+			repo,
+			["--base", "HEAD~1", "--revert-only"],
+			extra,
+		);
 		expect(result.status).toBe(2);
 		expect(verdictLines(result.stdout)).toEqual([
 			expect.objectContaining({
@@ -2449,8 +2602,8 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 			"refactor: fold the helpers (refs #1)",
 			"Closes #9",
 		],
-	])("%s is judged: exit 2, via `undetermined`", (_, title, body) => {
-		const { repo, result } = stillPr(title, body);
+	])("%s is judged: exit 2, via `undetermined`", async (_, title, body) => {
+		const { repo, result } = await stillPr(title, body);
 		expect(result.status).toBe(2);
 		expect(verdictLines(result.stdout)).toEqual([
 			expect.objectContaining({ verdict: "red", via: "undetermined" }),
@@ -2460,8 +2613,8 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 
 	it.skipIf(process.platform === "win32")(
 		"a control with a reason clears its still-passing file; the closing line says `not clean: 1 accepted`",
-		() => {
-			const { repo, result } = stillPr(
+		async () => {
+			const { repo, result } = await stillPr(
 				"fix(roots): one rule per tool (refs #6086)",
 				`Fixes the roots.\n\nControl: tests/still.test.ts: ${REASON}\n`,
 			);
@@ -2501,8 +2654,8 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 			"a fenced example",
 			`\`\`\`\nControl: tests/still.test.ts: ${REASON}\n\`\`\`\n`,
 		],
-	])("a control with %s stays a finding: exit 2", (_, body) => {
-		const { repo, result } = stillPr("fix(x): the fix (refs #1)", body);
+	])("a control with %s stays a finding: exit 2", async (_, body) => {
+		const { repo, result } = await stillPr("fix(x): the fix (refs #1)", body);
 		expect(result.status).toBe(2);
 		expect(verdictLines(result.stdout)).toEqual([
 			expect.objectContaining({ verdict: "red", cause: "still_passes" }),
@@ -2510,8 +2663,8 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 		expectCleanedUp(repo);
 	});
 
-	it("names a `Control:` line it cannot read, with the syntax it accepts", () => {
-		const { result } = stillPr(
+	it("names a `Control:` line it cannot read, with the syntax it accepts", async () => {
+		const { result } = await stillPr(
 			"fix(x): the fix (refs #1)",
 			"Control: tests/still.test.ts:\n",
 		);
@@ -2524,8 +2677,8 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 	// not load on the reverted tree proves nothing a reason can supply.
 	it.skipIf(process.platform === "win32")(
 		"a control does not clear a `compile_only` file",
-		() => {
-			const { repo, result } = stillPr(
+		async () => {
+			const { repo, result } = await stillPr(
 				"fix(x): the fix (refs #1)",
 				`Control: tests/load.test.ts: ${REASON}\n`,
 				[T.load],
@@ -2541,8 +2694,8 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 
 	it.skipIf(process.platform === "win32")(
 		"a control beside a `failed` file leaves that file's proof alone",
-		() => {
-			const { repo, result } = stillPr(
+		async () => {
+			const { repo, result } = await stillPr(
 				"fix(x): the fix (refs #1)",
 				`Control: tests/still.test.ts: ${REASON}\n`,
 				[T.failed, T.still],
@@ -2564,9 +2717,9 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 	// PR's own code (build, tests, the mutation driver) under its environment.
 	it.skipIf(process.platform === "win32")(
 		"reads the PR with the token and keeps it out of every proof child",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.tokenRecord] });
-			const result = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			const result = await run(repo, ["--base", "HEAD~1", "--revert-only"], {
 				...prEvent(repo, { title: "fix(x): the fix (refs #1)" }),
 				GITHUB_TOKEN: "ghs_fixture",
 			});
@@ -2586,12 +2739,12 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 	);
 
 	// A revert-half tool failure is a red only where there is a verdict to fail.
-	it("a revert-half tool failure is exit 1 for a bug fix and exit 0 for a PR that is not judged", () => {
+	it("a revert-half tool failure is exit 1 for a bug fix and exit 0 for a PR that is not judged", async () => {
 		const base = withDist(
 			'process.exit(existsSync("src/added.mjs") ? 6 : 0);\n',
 		);
 		const fix = makeRepo({ tests: [T.failed] }, base);
-		const judged = run(
+		const judged = await run(
 			fix,
 			["--base", "HEAD~1", "--revert-only"],
 			prEvent(fix, { title: "fix(x): the fix (refs #1)" }),
@@ -2605,7 +2758,7 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 			}),
 		]);
 		const other = makeRepo({ tests: [T.failed] }, base);
-		const skipped = run(
+		const skipped = await run(
 			other,
 			["--base", "HEAD~1", "--revert-only"],
 			prEvent(other, { title: "chore: tidy the helpers (refs #1)" }),
@@ -2621,8 +2774,8 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 
 	// Recurrence: a verdict nobody can count is not a record. Every run says one,
 	// the ones that end before a report exists too.
-	it("a usage error prints one tool_failure verdict and names the unknown argument", () => {
-		const usage = run(undefined, ["--bogus"], {}, true);
+	it("a usage error prints one tool_failure verdict and names the unknown argument", async () => {
+		const usage = await run(undefined, ["--bogus"], {}, true);
 		expect(usage.status).toBe(1);
 		expect(verdictLines(usage.stdout)).toEqual([
 			expect.objectContaining({
@@ -2636,14 +2789,14 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 
 	it.skipIf(process.platform === "win32")(
 		"every run prints exactly one verdict line, and names a setup failure's cause",
-		() => {
+		async () => {
 			const repo = makeRepo({ tests: [T.still] });
-			const unknown = run(repo, ["--base", "no-such-ref"]);
+			const unknown = await run(repo, ["--base", "no-such-ref"]);
 			expect(unknown.status).toBe(1);
 			expect(verdictLines(unknown.stdout)).toEqual([
 				expect.objectContaining({ verdict: "tool_failure", cause: "setup" }),
 			]);
-			const ran = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+			const ran = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
 			expect(verdictLines(ran.stdout)).toHaveLength(1);
 			// The verdict precedes the closing line, which stays last.
 			expect(ran.stdout.trim().split("\n").at(-1)).toBe(
@@ -2662,7 +2815,7 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 				].join("\n"),
 				{ mode: 0o755 },
 			);
-			const broken = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			const broken = await run(repo, ["--base", "HEAD~1", "--revert-only"], {
 				PATH: `${shim}${path.delimiter}${repo.bin}${path.delimiter}${process.env.PATH}`,
 			});
 			expect(broken.status).toBe(1);
@@ -2680,6 +2833,7 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 
 describe.skipIf(process.platform === "win32")(
 	"scratch-worktree removal never lets Git see the install link (#5870 T7)",
+	{ concurrent: true },
 	() => {
 		// Recurrence (#3173): a forced remove over a still-present node_modules link
 		// can follow it into the shared install. An unlink that fails for any reason

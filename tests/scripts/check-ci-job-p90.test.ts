@@ -48,7 +48,7 @@ describe.skipIf(process.platform === "win32")(
 		it("measures every required context: warns on TLA+ models and Unit tests Windows, and names the one it could not measure", () => {
 			// Recurrence: the first cut measured the constant fallback list (2 of the 9
 			// branch-protection contexts), so TLA+ models (the issue's motivating
-			// job) and Unit tests Windows (1500 s of a 1500 s cap) were silent (#4691
+			// job) and Unit tests Windows (at 100% of its cap) were silent (#4691
 			// F2). The fixture records no Install test (macos-latest) row.
 			const result = run(["--runs", "20"], RECORDED);
 			expect(result.status).toBe(0);
@@ -59,7 +59,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(warnings.join("\n")).toContain('"Lint & type-check"');
 			expect(warnings.join("\n")).toContain("75.0%25 of its 600 s cap");
 			expect(warnings.join("\n")).toContain('"Unit tests Windows"');
-			expect(warnings.join("\n")).toContain("100.0%25 of its 1500 s cap");
+			expect(warnings.join("\n")).toContain("100.0%25 of its 780 s cap");
 			expect(warnings.join("\n")).toContain('"TLA+ models (shard 2/4)"');
 			const unmeasured = result.stdout
 				.split("\n")

@@ -218,8 +218,9 @@ jobs:
     name: Hot-path latency
     needs: changes
     runs-on: ubuntu-latest
-    # The sampler's own budget is ten minutes (#4363).
-    timeout-minutes: 20
+    # The sampler's own budget is six minutes (#4363), so a slow runner still
+    # gets its report. The longest of 139 runs in 2026-12 took 2.4 (#5182).
+    timeout-minutes: 13
     permissions:
       contents: read
     steps:
@@ -333,21 +334,13 @@ jobs:
   # summed work per shard: 1538 s / 1539 s / 1538 s / 1538 s (1.00x).
   # tests/config/tla-models-shard-workflow.test.ts pins that every config lands
   # in exactly one shard and that the measured split stays balanced.
-  # Measured per-shard WALL time over 15 model-checking runs (master pushes and
-  # PR heads, 2026-10-20; `started_at` -> `completed_at` of each
-  # `TLA+ models (shard k/N)` job): per-shard-position p50/p90 465/510 s
-  # (shard 1), 334/357 s (shard 2), 337/348 s (shard 3), 685/700 s (shard 4).
-  # The balanced partition's projected worst shard is 1538 s of TLC work, which
-  # is 505 s at that run's measured 3.05 s-of-work-per-second-of-wall. The
-  # first CI run on this change observes it (a ci.yml or checker edit is a
-  # `formal` trigger).
   tla-shards:
     # GitHub appends the axis value on a run but prints the raw name on skip.
     name: TLA+ checks
     needs: changes
     # #3801 (verify r2 V1): failed classification must not skip the model
     # shards. Empty `formal` output runs every config; only a proven 'false'
-    # skips them. #5082: the skip is at JOB level so the four shards start no
+    # skips them. #5082: the skip is at JOB level so the shards start no
     # runner when formal/ is unchanged; the `tla-models` aggregate below reports
     # the required check either way and reds when a shard that ran is red.
     if: ${{ !cancelled() && needs.changes.outputs.formal != 'false' }}
@@ -357,30 +350,22 @@ jobs:
       # then names its own mismatched models.
       fail-fast: false
       matrix:
-        shard: [shard 1/4, shard 2/4, shard 3/4, shard 4/4]
+        shard: [shard 1/5, shard 2/5, shard 3/5, shard 4/5, shard 5/5]
     # refs #3572, #3517: each shard runs its configs through the CPU-sized
     # concurrency pool in scripts/check-tla-models.mjs, one TLC worker per
     # config (deterministic first violation).
     #
-    # #4672 cap sizing (the #3123 rule: measured maximum plus margin). The
-    # 12-minute cap was AT the measured maximum, so a slower runner turned
-    # finished work into `cancelled`: 735 s and then 726 s against 720 s on run
-    # 39380875926, with every step `success` both times, and 20 minutes is the
-    # floor of the next whole step above that tail (the way #3591 raised the
-    # pre-shard job 10 -> 20). Measured over 15 model-checking runs
-    # (2026-10-20, both master pushes and PR heads): per-shard-position p90
-    # 510 s (shard 1), 357 s (shard 2), 348 s (shard 3), 700 s (shard 4) --
-    # that window excludes the two attempts the 720 s cap cut short, so its
-    # 724 s maximum is not the worst shard ever observed: the censored 735 s
-    # attempt named above is. The tail is shard 4 because the old partition packed
-    # it by count while its configs cost 2.9x the others. After the
-    # cost-weighted partition the projected worst shard is 505 s of wall, so
-    # 20 min is 2.4x the projected worst and 1.63x the worst shard ever
-    # observed (735 s), the `test` job's
-    # documented measured-max x2 rule (#3111). The cap is the SECOND mechanism:
-    # the partition removes the tail, the cap and the cancelled-shard verdict
-    # keep a slow runner's teardown race from reddening a required check.
-    timeout-minutes: 20
+    # #4672 cap sizing: a cap AT the measured maximum turns finished work into
+    # `cancelled` (735 s and then 726 s against 720 s on run 39380875926, with
+    # every step `success` both times). Five shards carry about 1166 s of TLC work
+    # each. The slowest shard of 2026-12 (672 s, 1457 s of work at four shards) did
+    # 2.3 s of work per second of wall, so the projected worst was about 550 s. A
+    # five-shard run measured 596 s, and 13 min is 1.3x that. The number is checked against the cost table in
+    # tests/config/tla-models-shard-workflow.test.ts. 13 also keeps a run inside
+    # 15 minutes (#5182). The cost-weighted partition is what removes the tail; the
+    # cap and the cancelled-shard verdict only keep a slow runner's teardown race
+    # from reddening a required check.
+    timeout-minutes: 13
     permissions:
       contents: read
 
@@ -707,17 +692,23 @@ jobs:
   # and closing-issue labels (the event payload, then the API, so it needs the
   # read scopes and token below) and prints `not judged` for any other PR. The
   # tree is GitHub's merge of the head into the base tip, so HEAD^1 is the diff
-  # base. Budget: MUTATION_BUDGET_MINUTES (60) + prove-diff's
-  # MUTATE_SLACK_MINUTES (15) = 75 min driver backstop; step cap 85 min leaves
-  # 10 min for the revert and HEAD builds/tests, and job cap 90 min stays 30 min
-  # above MUTATION_BUDGET_MINUTES (at least 20 min, pinned in
-  # tests/config/prove-diff-workflow.test.ts).
+  # base.
+  #
+  # Time (#5182): one deadline for the whole script, 10 min. Before it, the
+  # mutation half alone could take 75 min: over 45 PR runs (2026-12) the job took
+  # 20 min at the median and 44 at the worst, ended last in 18 of 41 runs, and
+  # still sampled only about 5% of the changed ranges. The red-first half goes
+  # first and is where a red came from (11 of 45 runs). Mutation gets what is
+  # left, and the report names what it did not reach (`not clean`). For the full
+  # answer, run `node scripts/prove-diff.mjs --base origin/master` locally. The
+  # step cap leaves 2 min to clean up, the job cap 2 min for the setup
+  # (pinned in tests/config/prove-diff-workflow.test.ts).
   prove-diff:
     name: Prove diff (advisory)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 90
+    timeout-minutes: 14
     permissions:
       contents: read
       # #6254: the PR's live body and the labels of the issues it closes, as
@@ -744,7 +735,7 @@ jobs:
         run: npm run build
 
       - name: Prove diff (red-first and diff mutation)
-        timeout-minutes: 85
+        timeout-minutes: 12
         env:
           # The interleaving kit's waitFor budget scales by this (#4437).
           PI_LENS_TEST_TIMEOUT_SCALE: '3'
@@ -753,7 +744,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
-          node scripts/prove-diff.mjs --base HEAD^1
+          node scripts/prove-diff.mjs --base HEAD^1 --deadline-minutes 10 --mutate-slack-minutes 1
 
   # #3753: the suite runs as parallel `vitest --shard=k/N` jobs, N being the
   # matrix length (`strategy.job-total`, so the count has ONE source). This job
@@ -770,39 +761,25 @@ jobs:
   # files by recorded per-file seconds (scripts/test-shard-weights.json,
   # scripts/lib/test-shard-assignment.mjs).
   #
-  # The count is chosen from a model fitted to 15 green master pushes (#3801,
-  # 2026-11-14). Source: the per-file `vitest-results.json` of those pushes
-  # (2026-11-13). The model re-packs each file at N shards with the sequencer's
-  # own LPT pack and costs a shard as `Run tests` = 25 s + 1.21 x planned load
-  # (r = 0.94 over the 75 measured shard jobs), plus 41 s of per-job setup.
-  # The fit is in-sample: it reproduces the runs it was fitted on (slowest
-  # shard job 690 s modelled against 694 s measured; 51.3 against 51.1
-  # runner-min). That is calibration, not validation.
+  # Why eight (#5182): a shard job costs about 41 s of setup plus 25 s plus 1.21 x
+  # its planned load (the #3801 fit over 75 shard jobs, r = 0.94). At five shards
+  # the plan had grown to 772 s and the job to 15.4 min at the median, 20.5 at the
+  # worst (41 PR runs, 2026-12). Running the waiting files three at a time
+  # (`waitingInclude` in vitest.config.ts) took the planned total from 3861 s to
+  # 3030 s. The slowest shard of that plan, the job time the fit gives, and that
+  # time on a slow runner (1.33 x, the worst over the median above):
   #
-  # Rows below are modelled, not measured. Each row packs each run with weights
-  # from the other 14 runs and judges it held out. The rows leave out run noise.
-  # Slowest shard job p50 / max-minus-mean p50 (noise-free) / runner-min p50:
+  #   N=6  505 s  11.3 min  15.0 min
+  #   N=7  433 s   9.8 min  13.0 min   (measured 8.8 to 11.4, run 51609478666)
+  #   N=8  379 s   8.7 min  11.6 min   (measured: 597 to 661 s, 10.8 min at the
+  #                                   median of five runs)
   #
-  #   N=3  1014 s  20 s  49.1 min
-  #   N=4   782 s  24 s  50.2 min
-  #   N=5   646 s  16 s  51.3 min
-  #   N=6   559 s  32 s  52.4 min
-  #
-  # Run noise adds to the gap. With the fit's residuals resampled, the modelled
-  # N=5 gap is about 32 s p50 and 68 s p90. The measured gap on the previous
-  # weights was 62 s p50. The #3801 bar is a slowest-minus-mean gap under 30 s
-  # over 10 ci.yml runs, so that bar is probably not met at N=5.
-  #
-  # The target is the measured slowest shard job at N=5 on the previous weights
-  # (694 s p50), so N=5 meets it by construction. The model puts N=4 88 s over
-  # it, and five is the fewest count that meets it. The N=3, 4 and 6 figures
-  # are modelled only; no measured run at those counts exists. The model says
-  # each shard added past four buys about 1.1 runner-min for 87 to 136 s, at a
-  # pool that sits near the 20-concurrent-job cap. The <=6-minute
-  # required-check target (#3753) is out of reach at any count the model
-  # supports (it puts N=7 at 490 s). The lever is the cost of the serialized
-  # lanes (about 76% of the worker-divided cost, 1728 of 2284 s), not the
-  # matrix length.
+  # The measured median is 83% of the 13-minute cap, so about 3 in 100 runs may be
+  # cut (projected from 144 five-shard runs) until #6553 shortens the suite. There
+  # is no ninth shard: more jobs wait longer for a runner. Each
+  # shard costs about 1.1 runner-min and one of the 20 concurrent-job slots, so
+  # take shards away again when the suite gets faster: the plan is one
+  # `[shard-balance]` line in every shard's log.
   test:
     name: Unit tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
@@ -811,14 +788,13 @@ jobs:
       # failing tests of every red shard, not just the first to finish.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     # Bounds the job so a reader that is alive but never drains (e.g. an
     # unbounded stdout stall in the mem-watch wrapper, #3106) cannot hold the
-    # runner for GitHub's 360-minute default. Sized at measured-max x2 plus margin
-    # headroom: the longest Unit job over 9 successful master runs
-    # (2026-09-15/16) was 12m42s; 26m would sit exactly on a 2x-slow runner, so 30m (refs #3111).
-    # A shard runs a fraction of that suite, so this is looser than before.
-    timeout-minutes: 30
+    # runner for GitHub's 360-minute default. 13 min plus the two short aggregates
+    # keeps a run inside 15 (#5182). A shard cut here is red, not proven, unless
+    # its gating steps had already succeeded (#4672).
+    timeout-minutes: 13
     permissions:
       contents: read
     env:
@@ -933,7 +909,8 @@ jobs:
           # in `git status` and is cleaned up with the rest of the job's scratch
           # space regardless of how the job ends.
           PI_LENS_MEM_WATCH_SAMPLE_FILE: ${{ runner.temp }}/pi-lens-mem-watch-samples.log
-          # #5528: shard 5 alone leaves dead-owner ast-grep processes behind.
+          # #5528: samples one shard for dead-owner ast-grep processes. Shard 5 is
+          # an arbitrary eighth of the files since the eight-way split (#5182).
           # Each worker names its file here and prints `[dead-owner-census]`
           # lines at teardown (tests/support/dead-owner-census.ts); empty on
           # every other shard, which turns the census off.
@@ -1173,6 +1150,8 @@ jobs:
           # this list -- tests/config/unit-tests-shard-workflow.test.ts reds
           # until it is, because it reads the job's own step order.
           SHARD_TRAILING_CHECK_STEP: 'Tmp-fixture hygiene owner'
+          # `Skip census` runs under `always()` and still gates (#5182).
+          SHARD_CENSUS_CHECK_STEP: 'Skip census'
         run: |
           echo "Unit tests shard jobs (test): ${SHARDS_RESULT}"
           node scripts/check-shard-verdict.mjs \
@@ -1181,6 +1160,7 @@ jobs:
             --shard-pattern "${SHARD_JOB_PATTERN}" \
             --check-step "${SHARD_CHECK_STEP}" \
             --check-step "${SHARD_TRAILING_CHECK_STEP}" \
+            --check-step "${SHARD_CENSUS_CHECK_STEP}" \
             --repository "${GITHUB_REPOSITORY}" \
             --run "${GITHUB_RUN_ID}"
 
@@ -1194,7 +1174,8 @@ jobs:
     runs-on: windows-latest
     outputs:
       windows_vitest: ${{ steps.windows-vitest.outcome }}
-    timeout-minutes: 25
+    # The longest of 139 runs in 2026-12 took 6.8 minutes (#5182).
+    timeout-minutes: 13
     permissions:
       contents: read
 
@@ -1494,7 +1475,7 @@ jobs:
     # refs #3098: that 272s PREDATES the macOS-only build + Vitest step below,
     # which is not covered by the measurement above. The value is left alone
     # and re-measured from the first green macOS legs before it is resized.
-    timeout-minutes: 15
+    timeout-minutes: 13
     # #3801: Install no longer waits for `lint-and-typecheck` or the Unit shards.
     # That `needs:` was a cost gate, not a data dependency (the legs pack and
     # install the repo's own tarball), and it made Install the LAST required
@@ -1964,7 +1945,7 @@ jobs:
   install-test-macos:
     name: Install test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 13
     permissions: *install-test-permissions
     strategy:
       fail-fast: false
