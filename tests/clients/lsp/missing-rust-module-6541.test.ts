@@ -98,7 +98,20 @@ describe("the empty answer for another file of the crate", () => {
 		const live = write("src/live.rs", "pub fn go() {}\n");
 		const text = "use crate::live::go;\n";
 		const user = write("src/user.rs", text);
-		const silent = simSpawn(() => {}, { onPull: async () => [] });
+		// The compiler reports the missing module where it is declared, only.
+		const missing = {
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 9 },
+			},
+			severity: 1,
+			code: "E0583",
+			message: "file not found for module `live`",
+		};
+		const silent = simSpawn(() => {}, {
+			onPull: async (uri) =>
+				uri.endsWith("main.rs") && !fs.existsSync(live) ? [missing] : [],
+		});
 		const server = {
 			id: "rust",
 			name: "rust",
@@ -107,15 +120,24 @@ describe("the empty answer for another file of the crate", () => {
 			root: async () => env.tmpDir,
 			spawn: silent.spawn,
 		};
+		// An auxiliary is no compiler: its empty answer says nothing here.
+		const scanner = simSpawn(() => {}, { onPull: async () => [] });
+		const auxiliary = {
+			...server,
+			id: "scanner",
+			name: "scanner",
+			role: "auxiliary" as const,
+			spawn: scanner.spawn,
+		};
 		_setServersForFileForTests((file) =>
-			file.endsWith(".rs") ? [server as never] : [],
+			file.endsWith(".rs") ? [server as never, auxiliary as never] : [],
 		);
 		const service = new LSPService();
-		const ask = () =>
-			service.touchFile(user, text, {
+		const ask = (file = user, content = text) =>
+			service.touchFile(file, content, {
 				diagnostics: "document",
 				collectDiagnostics: true,
-				clientScope: "primary",
+				clientScope: "all",
 				source: "lsp-diagnostics-tool",
 			});
 		try {
@@ -137,12 +159,17 @@ describe("the empty answer for another file of the crate", () => {
 			});
 			expect(after?.confirmation).toBeUndefined();
 
+			const declaring = await ask(main, "mod live;\nmod user;\n");
+			expect(declaring?.diags).toHaveLength(1);
+			expect(declaring?.inconclusiveReason).toBeUndefined();
+
 			fs.writeFileSync(main, "mod user;\n");
 			expect(await ask()).toMatchObject({ confirmation: "confirmed" });
 		} finally {
 			vi.restoreAllMocks();
 			await service.shutdown();
 			silent.dispose();
+			scanner.dispose();
 		}
 	}, 30_000);
 });

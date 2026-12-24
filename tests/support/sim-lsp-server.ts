@@ -52,7 +52,7 @@ interface PeerRequests {
 	/** tsserver's direct command, answered with the whole response. */
 	onCommand?: (sub: string) => Promise<unknown>;
 	/** A document pull; with it, the server advertises pull diagnostics. */
-	onPull?: () => Promise<unknown[]>;
+	onPull?: (uri: string) => Promise<unknown[]>;
 }
 
 /** The only simulated part: a language server process, over two pipes. */
@@ -116,9 +116,9 @@ export function simSpawn(
 				onCommand(p.arguments[0]),
 			);
 		if (onPull)
-			peer.onRequest("textDocument/diagnostic", async () => ({
+			peer.onRequest("textDocument/diagnostic", async (p: any) => ({
 				kind: "full",
-				items: await onPull(),
+				items: await onPull(p.textDocument.uri),
 			}));
 		peer.onRequest("textDocument/documentSymbol", () => []);
 		peer.onRequest("shutdown", () => null);
