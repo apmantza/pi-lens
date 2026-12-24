@@ -40,7 +40,37 @@ describe("a deleted Rust module that is still declared", () => {
 		[
 			"in an inline module",
 			{ "src/main.rs": "mod tests { mod live; }\n" },
+			"src/tests/live.rs",
+		],
+		[
+			"in an inline module of a file that is no crate root",
+			{ "src/a.rs": "mod b { mod live; }\n" },
+			"src/a/b/live.rs",
+		],
+		[
+			"by the name a path attribute gives",
+			{ "src/lib.rs": '#[path = "live.rs"]\n// why\nmod other;\n' },
 			"src/live.rs",
+		],
+		[
+			"by a path attribute below the declaring file",
+			{ "src/lib.rs": '#[path = "sys/live.rs"]\nmod other;\n' },
+			"src/sys/live.rs",
+		],
+		[
+			"by a path attribute on an inline module",
+			{ "src/lib.rs": '#[path = "sys"]\nmod other { mod live; }\n' },
+			"src/sys/live.rs",
+		],
+		[
+			"by a conditional path attribute",
+			{ "src/lib.rs": '#[cfg_attr(unix, path = "live.rs")]\nmod other;\n' },
+			"src/live.rs",
+		],
+		[
+			"by a file whose whole folder went",
+			{ "src/a.rs": "mod live;\n" },
+			"src/a",
 		],
 		[
 			"inside a macro at item level",
@@ -56,6 +86,13 @@ describe("a deleted Rust module that is still declared", () => {
 	const settled: Array<[string, Record<string, string>]> = [
 		["nothing declares it", { "src/main.rs": "// mod live;\nfn live() {}\n" }],
 		["it moved inline", { "src/main.rs": "mod live { pub fn go() {} }\n" }],
+		[
+			"the module is another file by its path attribute",
+			{
+				"src/main.rs": '#[path = "actual.rs"]\nmod live;\n',
+				"src/actual.rs": "",
+			},
+		],
 		[
 			"it is back as mod.rs",
 			{ "src/main.rs": "mod live;\n", "src/live/mod.rs": "" },
@@ -170,6 +207,65 @@ describe("the empty answer for another file of the crate", () => {
 			await service.shutdown();
 			silent.dispose();
 			scanner.dispose();
+		}
+	}, 30_000);
+
+	it("stays unconfirmed after more deletes than the service remembers", async () => {
+		write("src/main.rs", "mod live;\nmod user;\n");
+		const live = write("src/live.rs", "pub fn go() {}\n");
+		const text = "use crate::live::go;\n";
+		const user = write("src/user.rs", text);
+		const silent = simSpawn(() => {}, { onPull: async () => [] });
+		const other = path.join(env.tmpDir, "..", "other-crate-6541");
+		_setServersForFileForTests((file) =>
+			file.endsWith(".rs")
+				? [
+						{
+							id: "rust",
+							name: "rust",
+							extensions: [".rs"],
+							idleEviction: "resident" as const,
+							root: async () => env.tmpDir,
+							spawn: silent.spawn,
+						} as never,
+					]
+				: [],
+		);
+		const service = new LSPService();
+		const ask = () =>
+			service.touchFile(user, text, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "all",
+				source: "lsp-diagnostics-tool",
+			});
+		const now = Date.now.bind(Date);
+		try {
+			await ask();
+			vi.spyOn(Date, "now").mockImplementation(() => now() + 60_000);
+			// Deletes in another crate push each other out, and say nothing here.
+			service.notifyOutOfBandFileChanges(
+				Array.from({ length: 300 }, (_, i) => ({
+					filePath: path.join(other, `gone${i}.rs`),
+					type: 3,
+				})),
+			);
+			expect(await ask()).toMatchObject({ confirmation: "confirmed" });
+
+			fs.unlinkSync(live);
+			service.notifyOutOfBandFileChanges(
+				[live]
+					.concat(Array.from({ length: 300 }, (_, i) => at(`src/gone${i}.rs`)))
+					.map((filePath) => ({ filePath, type: 3 })),
+			);
+			expect(await ask()).toMatchObject({
+				inconclusive: true,
+				inconclusiveReason: "missing-module",
+			});
+		} finally {
+			vi.restoreAllMocks();
+			await service.shutdown();
+			silent.dispose();
 		}
 	}, 30_000);
 });

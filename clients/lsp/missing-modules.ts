@@ -34,33 +34,98 @@ function isFile(filePath: string): boolean {
 	return fs.statSync(filePath, { throwIfNoEntry: false })?.isFile() === true;
 }
 
-/**
- * Whether an item of `scope` is `mod name;`, also inside an inline module. A
- * macro at item level that spells the name counts: `cfg_if!` can hold the
- * line, and its body is only tokens to the parser.
- */
-function holdsModDeclaration(scope: TreeSitterNode, name: string): boolean {
-	return (scope.children ?? []).some((node) => {
-		if (node.type === "macro_invocation" || node.type === "ERROR")
-			return node.text.includes(name);
-		if (node.type === "expression_statement")
-			return holdsModDeclaration(node, name);
-		if (node.type !== "mod_item") return false;
-		const body = node.childForFieldName?.("body");
-		return body
-			? holdsModDeclaration(body, name)
-			: node.childForFieldName?.("name")?.text === name;
-	});
+/** What one search looks for: the gone path, and the name its module has. */
+interface GoneModule {
+	key: string;
+	name: string;
 }
 
-/** Whether `file` declares `name` in another file; a doubt reads as yes. */
-async function declaresModule(file: string, name: string): Promise<boolean> {
+/** The text of a `#[path = "..."]` value, or `undefined` for another one. */
+function pathAttribute(item: TreeSitterNode): string | undefined {
+	const attribute = item.children?.find((node) => node.type === "attribute");
+	const parts = attribute?.children ?? [];
+	if (parts[0]?.text !== "path") return undefined;
+	const literal = parts.at(-1)?.text ?? "";
+	return literal.slice(literal.indexOf('"') + 1, literal.lastIndexOf('"'));
+}
+
+/** Whether these files provide one module, and the gone path was one of them. */
+function lostIts(targets: readonly string[], gone: GoneModule): boolean {
+	return (
+		targets.some((target) => {
+			const key = normalizeMapKey(target);
+			return key === gone.key || key.startsWith(`${gone.key}/`);
+		}) && !targets.some(isFile)
+	);
+}
+
+/**
+ * Whether an item of `scope` is a `mod name;` whose file was the gone path. An
+ * inline module moves the folder its items are looked up in (`dirs`), and a
+ * `#[path]` names the file, beside the source file at the top level (`beside`).
+ * What the parser sees as tokens only, a macro at item level (`cfg_if!`) or a
+ * `cfg_attr`, counts when it spells the name.
+ */
+function holdsModDeclaration(
+	scope: TreeSitterNode,
+	gone: GoneModule,
+	dirs: readonly string[],
+	beside: readonly string[],
+): boolean {
+	let named: string | undefined;
+	for (const node of scope.children ?? []) {
+		if (node.type === "macro_invocation" || node.type === "ERROR") {
+			if (node.text.includes(gone.name)) return true;
+		} else if (node.type === "expression_statement") {
+			if (holdsModDeclaration(node, gone, dirs, beside)) return true;
+		} else if (node.type === "attribute_item") {
+			named = pathAttribute(node) ?? named;
+			if (node.text.includes("cfg_attr") && node.text.includes(gone.name))
+				return true;
+		} else if (node.type === "mod_item") {
+			const file = named;
+			named = undefined;
+			const name = node.childForFieldName?.("name")?.text ?? "";
+			const body = node.childForFieldName?.("body");
+			const places =
+				file === undefined
+					? dirs.map((dir) => path.join(dir, name))
+					: beside.map((dir) => path.resolve(dir, file));
+			if (body) {
+				if (holdsModDeclaration(body, gone, places, places)) return true;
+			} else if (
+				places.some((place) =>
+					lostIts(
+						file === undefined
+							? [`${place}.rs`, path.join(place, "mod.rs")]
+							: [place],
+						gone,
+					),
+				)
+			)
+				return true;
+		} else if (!node.type.endsWith("comment")) named = undefined;
+	}
+	return false;
+}
+
+/** Whether `file` declares the gone module; a doubt reads as yes. */
+async function declaresModule(
+	file: string,
+	gone: GoneModule,
+): Promise<boolean> {
 	const content = fs.readFileSync(file, "utf-8");
-	if (!content.includes(name)) return false;
+	const { dir, name: stem } = path.parse(file);
+	const folder = path.join(dir, stem);
+	// The file that owns a gone folder need not spell the folder's name.
+	if (!content.includes(gone.name) && normalizeMapKey(folder) !== gone.key)
+		return false;
+	// Any other file may be a crate root of its own (`src/bin/tool.rs`).
+	const dirs = ["mod", "lib", "main"].includes(stem) ? [dir] : [dir, folder];
 	const outcome = await withTreeSitterRoot(
 		file,
 		content,
-		(root) => holdsModDeclaration(root, name),
+		(root) => holdsModDeclaration(root, gone, dirs, [dir]),
 		"missing-modules",
 	);
 	return outcome.parsed ? outcome.value : true;
@@ -70,7 +135,7 @@ async function declaresModule(file: string, name: string): Promise<boolean> {
  * The first of `gone` that some file of its crate still declares and that no
  * file on disk provides, or `undefined`. `gone` is what the servers were told
  * was deleted. Reads only the files that can hold the `mod` line: the Rust
- * files beside the module, and the one that owns the folder.
+ * files beside the module, and those that own a folder it is in.
  */
 export async function findMissingRustModule(
 	gone: Iterable<string>,
@@ -86,22 +151,33 @@ export async function findMissingRustModule(
 	return undefined;
 }
 
-async function stillDeclared(gone: string): Promise<boolean> {
-	const { name, dir } = moduleOf(gone);
-	if (
-		isFile(path.join(dir, `${name}.rs`)) ||
-		isFile(path.join(dir, name, "mod.rs"))
-	)
-		return false;
-	// With the folder gone too, its own module is what is missing.
+async function stillDeclared(filePath: string): Promise<boolean> {
+	if (isFile(filePath)) return false;
+	const { name, dir } = moduleOf(filePath);
+	const gone = { key: normalizeMapKey(filePath), name };
+	// With the folder gone too, a file above it may still declare the module.
 	const beside = fs.existsSync(dir)
 		? fs.readdirSync(dir).filter((entry) => entry.endsWith(".rs"))
 		: [];
 	if (beside.length > MAX_DECLARING_FILES) return true;
-	const files = [...beside.map((entry) => path.join(dir, entry)), `${dir}.rs`];
+	const files = beside.map((entry) => path.join(dir, entry));
+	for (const folder of foldersOfCrate(dir)) {
+		files.push(`${folder}.rs`);
+		if (folder !== dir)
+			for (const owner of ["mod.rs", "lib.rs", "main.rs"])
+				files.push(path.join(folder, owner));
+	}
 	for (const file of files)
-		if (isFile(file) && (await declaresModule(file, name))) return true;
+		if (isFile(file) && (await declaresModule(file, gone))) return true;
 	return false;
+}
+
+/** `dir` and the folders above it, up to the one that holds the manifest. */
+function foldersOfCrate(dir: string): string[] {
+	const parent = path.dirname(dir);
+	return parent === dir || isFile(path.join(dir, "Cargo.toml"))
+		? [dir]
+		: [dir, ...foldersOfCrate(parent)];
 }
 
 /** Whether `gone` is under `root`, both as `normalizeMapKey` spells them. */

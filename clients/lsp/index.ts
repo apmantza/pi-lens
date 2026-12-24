@@ -963,6 +963,8 @@ export class LSPService {
 	private readonly goneRustModules = new BoundedFifoMap<string, true>(
 		LSPService.MAX_GONE_RUST_MODULES,
 	);
+	/** The folder over every path {@link goneRustModules} dropped; "" is all. */
+	private forgottenRustModules: string | undefined;
 	/** Content hashes already announced to a sibling root in this service. */
 	private readonly siblingAnnouncementHashes = new BoundedFifoMap<
 		string,
@@ -2799,8 +2801,20 @@ export class LSPService {
 	private stampGone(key: string): void {
 		this.unheldStamps.set(key, GONE_STAMP);
 		// A Rust module is a file or a folder.
-		if ([".rs", ""].includes(path.extname(key).toLowerCase()))
-			this.goneRustModules.set(key, true);
+		if (![".rs", ""].includes(path.extname(key).toLowerCase())) return;
+		const [oldest] = this.goneRustModules.keys();
+		if (
+			oldest !== undefined &&
+			!this.goneRustModules.has(key) &&
+			this.goneRustModules.size >= LSPService.MAX_GONE_RUST_MODULES
+		) {
+			const known = this.forgottenRustModules ?? path.posix.dirname(oldest);
+			const parts = oldest.split("/");
+			const from = known.split("/").findIndex((part, i) => part !== parts[i]);
+			this.forgottenRustModules =
+				from === -1 ? known : parts.slice(0, from).join("/");
+		}
+		this.goneRustModules.set(key, true);
 	}
 
 	/**
@@ -2820,12 +2834,20 @@ export class LSPService {
 		for (const { client, info } of spawned) {
 			if (isAuxiliary(info)) continue;
 			if ((client.getDiagnostics?.(filePath)?.length ?? 0) > 0) continue;
-			const missing = await findMissingRustModule(
-				goneUnder(this.goneRustModules.keys(), client.root),
-			);
+			const root = normalizeMapKey(client.root);
+			const forgotten = this.forgottenRustModules;
+			// A module this service no longer remembers may still be declared.
+			const missing =
+				(await findMissingRustModule(
+					goneUnder(this.goneRustModules.keys(), client.root),
+				)) ??
+				(forgotten !== undefined &&
+				(forgotten === "" || rootsOverlap(forgotten, root))
+					? forgotten
+					: undefined);
 			if (missing === undefined) continue;
 			silent.ids.push(info.id);
-			silent.path = path.relative(normalizeMapKey(client.root), missing);
+			silent.path = path.relative(root, missing) || ".";
 		}
 		return silent;
 	}
