@@ -739,10 +739,11 @@ const TS_DELETED_MODULE = {
 	},
 	reportsMissing: (text) => TS_CREATED_MODULE.reportsMissing(text, "gate_gone"),
 };
-// The Go and Swift files are in their fixtures too, so the server knows them
-// from its start: gopls answers "No packages found" for one written later, and
-// SwiftPM compiles only the sources its manifest lists. The Go pair is a package
-// of its own: every file of the row's package is work for each check of it.
+// The Swift files are in the fixture too: SwiftPM compiles only the sources its
+// manifest lists. gopls answers "No packages found" for a file written after its
+// start, so the Go pair is a module of its own (`gate/go.mod` in the fixture)
+// whose client starts at this phase. Its files are not in the fixture: any other
+// Go file there moves a 6.5 s gopls wait into `repeatWriteSilent`.
 const GO_DELETED_MODULE = {
 	module: {
 		file: "gate/gone.go",
@@ -4835,6 +4836,9 @@ const GRID_PHASE_RUNNERS = {
 		const module = path.join(dir, kit.module.file);
 		const importer = path.join(dir, kit.importer.file);
 		try {
+			// Both are on disk before the first edit starts a server for them.
+			fs.writeFileSync(module, kit.module.text);
+			fs.writeFileSync(importer, kit.importer.text);
 			await ctx.edit(module, kit.module.text);
 			await ctx.edit(importer, kit.importer.text);
 			if (kit.declaredBy) await ctx.edit(ctx.absFile, kit.declaredBy);
