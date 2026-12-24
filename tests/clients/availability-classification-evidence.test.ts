@@ -1043,6 +1043,20 @@ describe("govulncheck reuses a copy in Go's install dirs (#6533)", () => {
 		]);
 	});
 
+	// The lookup's first candidate is the bare name, which `existsSync` reads
+	// against the working directory.
+	it("does not take a file in the working directory for an installed copy", async () => {
+		plant(gobin);
+		const previous = process.cwd();
+		process.chdir(gobin);
+		host({});
+		try {
+			expect(await (await client()).ensureAvailable()).toBe(false);
+		} finally {
+			process.chdir(previous);
+		}
+	});
+
 	it("prefers $GOBIN over $GOPATH/bin", async () => {
 		const restore = withEnv({ GOBIN: gobin });
 		const first = plant(gobin);
