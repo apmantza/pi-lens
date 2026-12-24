@@ -20,12 +20,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { verifyToolBinary } from "../../../clients/installer/index.js";
 import { safeSpawnAsync } from "../../../clients/safe-spawn.js";
 import { writeStandIn } from "../../support/path-probe-stub.js";
+import { isGone } from "../../support/pid-gone.js";
+import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
 
 let binDir = "";
-
-/** How long the "no marker may appear" window runs, in ms (writer marks at +6 s). */
-const NEGATIVE_WINDOW_MS = 7_000;
 
 beforeEach(() => {
 	binDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-verify-2015-"));
@@ -66,7 +65,7 @@ describe("verifyToolBinary (#2015)", () => {
 
 	it("timeout kill fires transient AND tree-kills the grandchild (#2015)", async () => {
 		// The COLLISION PROBE: cmd.exe launches a DETACHED node grandchild that
-		// writes a marker at +6s, then cmd itself holds for ~3s so the timeout
+		// writes a marker at +20s, then cmd itself holds for ~3s so the timeout
 		// (1.5s) fires mid-tree. Old raw-spawn killed ONLY cmd.exe -> the
 		// grandchild survived and wrote the marker (RED on pre-fix code).
 		// safeSpawnAsync's tree-kill kills the whole tree -> no marker.
@@ -82,8 +81,10 @@ describe("verifyToolBinary (#2015)", () => {
 		fs.writeFileSync(
 			writer,
 			"process.on('SIGTERM', () => {});" +
+				"const at = (name) => require('path').join(__dirname, name);" +
+				"require('fs').writeFileSync(at('grandchild.pid'), String(process.pid));" +
 				"setTimeout(() => require('fs').writeFileSync(" +
-				"require('path').join(__dirname, 'grandchild-survived.marker'), 'survived'), 6000);",
+				"at('grandchild-survived.marker'), 'survived'), 20000);",
 			"utf8",
 		);
 		// CodeQL js/bad-code-sanitization: strip every character cmd.exe / sh
@@ -103,21 +104,14 @@ describe("verifyToolBinary (#2015)", () => {
 		expect(Date.now() - started).toBeLessThan(15_000);
 		expect(transient).toHaveBeenCalledTimes(1);
 
-		// Negative window past the grandchild's scheduled write (+6s): no marker
-		// = the whole TREE died with the budget. Asserted on BOTH platforms:
-		// Windows via taskkill /T, POSIX via #2026 group-kill (detached spawn +
-		// negative-pid signal). `waitFor` cannot wait for an event that must NOT
-		// happen, so this is a real-clock deadline loop (#4865, shape 86): the
-		// same 7 s span, asserted on every poll, ending on the clock instead of a
-		// turn count.
-		const windowEndsAt = Date.now() + NEGATIVE_WINDOW_MS;
-		while (Date.now() < windowEndsAt) {
-			await new Promise((r) => setTimeout(r, 250));
-			expect(
-				fs.existsSync(marker),
-				`detached grandchild wrote ${marker} after the tree kill`,
-			).toBe(false);
-		}
+		// The whole tree dies with the budget, on both platforms: Windows via
+		// taskkill /T, POSIX via the #2026 group kill. The writer's pid goes long
+		// before its mark is due.
+		const writerPid = Number(
+			fs.readFileSync(path.join(binDir, "grandchild.pid"), "utf8"),
+		);
+		await waitFor(() => isGone(writerPid), Boolean, { intervalMs: 50 });
+		expect(fs.existsSync(marker)).toBe(false);
 	}, 25_000);
 
 	it("rescues a transport error emitted after the output cap trips", async () => {

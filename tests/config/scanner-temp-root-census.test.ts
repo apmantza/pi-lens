@@ -82,6 +82,7 @@ const EXPECTED_SPAWN_HARNESSES = [
 	"tests/mcp/harness.ts",
 	"tests/support/fault-injection.ts",
 	"tests/support/real-pi-harness.ts",
+	"tests/support/spawn-result.ts",
 ].sort();
 
 /**
@@ -91,6 +92,8 @@ const EXPECTED_SPAWN_HARNESSES = [
 const ADMISSIONS: Readonly<Record<string, string>> = {
 	"tests/support/fault-injection.ts":
 		"spawns tests/fixtures/wedged-stdin-child.mjs, a Node fixture that never runs pi-lens or a scanner and creates no report directory; the caller owns its lifetime with a backstop kill",
+	"tests/support/spawn-result.ts":
+		"runs repository scripts (prove-diff, red-on-base, lane-check, stryker-diff) that start no scanner, and probe-lsp-conformance, whose LSP servers get a pinned home and TMPDIR; `timeout` is required, so every child is bounded",
 };
 
 /** Every candidate harness file: `tests/support/**` non-test, plus
