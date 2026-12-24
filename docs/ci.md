@@ -123,10 +123,12 @@ failed read, runs the full CI:
 - The pushed commit is a merge, and the run is a `ci.yml` run of the merged head.
 - The event is `pull_request`, and the branch is in this repository. A fork's
   run and a dispatched run never count.
-- The run is completed, on its first attempt.
-- `CI gate` and every other job are green. `Unit tests`, `TLA+ models` and
-  `TLA+ checks` may be skipped, as on any green run. Advisory jobs and the macOS
-  leg are not read.
+- The run is on its first attempt. A rerun never counts, finished or not.
+- `CI gate` is green, so each job that the push would skip passed. Every other
+  job is green too. `Unit tests`, `TLA+ models` and `TLA+ checks` may be skipped,
+  as on any green run.
+- The run may still be open: advisory jobs and the macOS leg are not read. No
+  push skips them.
 - The run recorded the commit it tested, and that commit has the pushed tree.
 
 GitHub's run object names only the pull request's head, not the merge commit

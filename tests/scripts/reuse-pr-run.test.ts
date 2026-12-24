@@ -28,7 +28,12 @@ const RECORDED = readFileSync(
 );
 
 type Step = { name: string; conclusion: string | null };
-type Job = { name: string; conclusion: string | null; steps: Step[] };
+type Job = {
+	name: string;
+	status?: string;
+	conclusion: string | null;
+	steps: Step[];
+};
 
 function github() {
 	const listing = JSON.parse(RECORDED) as { total_count: number; jobs: Job[] };
@@ -143,6 +148,21 @@ describe("reuse of a pull request run on a push to master (#3801)", () => {
 		expect(output).toBe("run_id=77\nfull_ci=false\n");
 	});
 
+	const goingOn = (s: GitHub, name: string, status = "in_progress") => {
+		s.run.status = "in_progress";
+		Object.assign(s.job(name), { status, conclusion: null });
+	};
+
+	// Recurrence: 8 of 40 pushes repeated the suite because a job that the push
+	// runs itself, or that never decides a merge, still waited for a runner.
+	it.each(["Install test (macos-latest)", "Changed tests shuffled (advisory)"])(
+		"relies on a run whose %s job is still queued",
+		async (name) => {
+			const { output } = await decide((s) => goingOn(s, name, "queued"));
+			expect(output).toBe("run_id=77\nfull_ci=false\n");
+		},
+	);
+
 	it.each<[string, (state: GitHub) => void, string]>([
 		[
 			"the base moved, so the pushed tree is another one",
@@ -187,11 +207,37 @@ describe("reuse of a pull request run on a push to master (#3801)", () => {
 			"is from a fork",
 		],
 		[
-			"a run that is still going",
+			"a Windows job that waits for a runner",
+			(s) => goingOn(s, "Unit tests Windows", "queued"),
+			'has "Unit tests Windows" queued',
+		],
+		[
+			"a red Windows job",
 			(s) => {
-				s.run.status = "in_progress";
+				s.job("Unit tests Windows").conclusion = "failure";
 			},
-			"is still in_progress",
+			'has "Unit tests Windows" failure',
+		],
+		[
+			"a gate that still waits for its jobs",
+			(s) => {
+				goingOn(s, "Lint & type-check");
+				goingOn(s, "CI gate", "queued");
+			},
+			'has no green "CI gate"',
+		],
+		[
+			"an open lint job",
+			(s) => goingOn(s, "Lint & type-check"),
+			'has "Lint & type-check" in_progress',
+		],
+		[
+			"a rerun in progress beside older green jobs",
+			(s) => {
+				goingOn(s, "Install test (macos-latest)");
+				s.run.run_attempt = 2;
+			},
+			"is attempt 2",
 		],
 		[
 			"a rerun",

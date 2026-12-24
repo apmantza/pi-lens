@@ -63,19 +63,23 @@ export function reusedRunId(jobs) {
 function runRefusal(run, repository) {
 	if (run.event !== "pull_request") return `is a ${run.event} run`;
 	if (run.head_repository?.full_name !== repository) return "is from a fork";
-	if (run.status !== "completed") return `is still ${run.status}`;
 	if (run.run_attempt !== 1) return `is attempt ${run.run_attempt}, a rerun`;
 	return null;
 }
 
-/** Why these job rows are not a green run, or null. */
+/**
+ * Why these job rows do not vouch for the jobs a push would skip, or null. The
+ * run may still be open. A green `CI gate` means that each of those jobs
+ * passed, by the gate's own rule for the shard sets, so none can be missing.
+ */
 function jobsRefusal(jobs) {
 	for (const name of BRANCH_PROTECTION_CONTEXTS) {
 		if (!jobs.some((job) => job.name === name && job.conclusion === "success"))
 			return `has no green "${name}"`;
 	}
-	// The macOS leg runs on every master push, so its pull request row is not
-	// relied on. The advisory rows never decide a merge.
+	// The gate also passes a shard that was cancelled after its tests; this does
+	// not. The macOS leg runs on every master push, and no push runs or skips an
+	// advisory job, so those rows may be red or still open.
 	const red = jobs.find(
 		(job) =>
 			job.conclusion !== "success" &&
@@ -83,7 +87,7 @@ function jobsRefusal(jobs) {
 			!isAdvisoryCheck(job.name) &&
 			!CAPACITY_LEGS.has(job.name),
 	);
-	return red ? `has "${red.name}" ${red.conclusion}` : null;
+	return red ? `has "${red.name}" ${red.conclusion ?? red.status}` : null;
 }
 
 /**

@@ -4,6 +4,10 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 import { run as runChangedFiles } from "../../scripts/ci-changed-files.mjs";
+import {
+	CAPACITY_LEGS,
+	isAdvisoryCheck,
+} from "../../scripts/lib/ci-checks.mjs";
 
 const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -487,6 +491,20 @@ describe("CI gate (#5505)", () => {
 			if (!REUSED.includes(id)) expect(results[id], id).toBe(full[id]);
 		expect(results["ci-gate"]).toBe("success");
 		expect(passes(results, "true", reused)).toBe(true);
+	});
+
+	// Recurrence: a job that the push skips, but that no green `CI gate` and no
+	// row check of the pull request run vouches for.
+	it("lets a reused run skip only jobs that the pull request run had to pass", () => {
+		const skipped = Object.entries(CI).filter(([, job]) =>
+			String(job.if).includes("reuse-pr-run"),
+		);
+		expect(skipped.map(([id]) => id)).toEqual(expect.arrayContaining(REUSED));
+		for (const [id, job] of skipped) {
+			expect(asList(CI["ci-gate"].needs)).toContain(id);
+			expect(isAdvisoryCheck(String(job.name))).toBe(false);
+			expect(CAPACITY_LEGS.has(String(job.name))).toBe(false);
+		}
 	});
 
 	it.each(["changes", "actionlint-markdownlint", "install-test"])(
