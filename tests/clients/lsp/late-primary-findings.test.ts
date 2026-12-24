@@ -3058,21 +3058,23 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		await turnEnd();
 		expect(stored()).toBe(true);
 		await published();
-		const result = await handleToolCall({
-			event: {
-				toolName: "bash",
-				input: { command: "git commit -m probe" },
-			},
-			ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
-			lensEnabled: true,
-			getFlag: (name: string) => name === "lens-guard",
-			dbg: () => {},
-			runtime,
-			cacheManager,
-			sessionId: "s6417",
-			ensureLSPConfigInitialized: async () => {},
-			updateLspStatus: () => {},
-		} as any);
+		const result = await runHandlerExpectingNoThrow(() =>
+			handleToolCall({
+				event: {
+					toolName: "bash",
+					input: { command: "git commit -m probe" },
+				},
+				ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
+				lensEnabled: true,
+				getFlag: (name: string) => name === "lens-guard",
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				sessionId: "s6417",
+				ensureLSPConfigInitialized: async () => {},
+				updateLspStatus: () => {},
+			} as any),
+		);
 		expect((result as any)?.block).not.toBe(true);
 		// A process started after this reads the record, not this session's map.
 		expect(stored()).not.toBe(true);

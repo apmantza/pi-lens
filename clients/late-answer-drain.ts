@@ -62,7 +62,7 @@ import { recordDeferredRunnerOutcome } from "./widget-state.js";
 /** What one reader's probe of a pair's client cache returned. */
 export interface LateAnswerEntry {
 	diags: LSPDiagnostic[];
-	publishedAt?: number;
+	publishedAt?: number | undefined;
 	/** Answered while the server's deferred check was still running. */
 	progressActive?: boolean;
 	/** #6094 r13 (Db3): a newer publish waits in the client's quiet window. */
