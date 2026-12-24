@@ -1349,6 +1349,60 @@ export const wallClockBudgetInclude = [
 	"tests/tools/tool-abort-scope-5097.test.ts",
 ];
 
+// #5182: files that mostly WAIT. They sit on a server's settle window, a timeout
+// or a child's exit, so in the serialized lanes they hold a runner that is doing
+// nothing. The "waiting" project runs them three at a time.
+//
+// Admission: a file keeps its row in its own serialized registry above (the lane
+// tests read that row) and is also listed here. It qualifies when it takes 5 s or
+// more and its process tree uses at most half a core: run it alone under
+// `/usr/bin/time -v`, take off 2.3 s (user + system) for the vitest start, and
+// divide by the file's seconds. Three such files leave more than half of a 4-core
+// runner idle, which is why this differs from two workers for a whole lane: that
+// was tried and flaked, because it paired files that need a core each. A file
+// that flakes here goes back to its serialized lane by deleting its row.
+export const waitingInclude = [
+	"tests/clients/cascade-retouch-push-only-5675.test.ts",
+	"tests/clients/dispatch/runner-spawn-timeout-cooldown.test.ts",
+	"tests/clients/formatters-live-flight.test.ts",
+	"tests/clients/installer/posix-group-kill.test.ts",
+	"tests/clients/installer/verify-binary-semantics.test.ts",
+	"tests/clients/late-answer-drain-real-child.test.ts",
+	"tests/clients/lsp/created-module-project-refresh-5835.test.ts",
+	"tests/clients/lsp/empty-until-refresh-6503.test.ts",
+	"tests/clients/lsp/integration.test.ts",
+	"tests/clients/lsp/navigation-timeout.integration.test.ts",
+	"tests/clients/lsp/open-document-budget-5700.test.ts",
+	"tests/clients/lsp/request-sender-5097.test.ts",
+	"tests/clients/lsp/server-status-readiness-5487.test.ts",
+	"tests/clients/lsp/silence-verdict-6055.test.ts",
+	"tests/clients/lsp/watched-clear-5131.test.ts",
+	"tests/clients/runtime-turn-test-runner-bounds.test.ts",
+	"tests/clients/safe-spawn-group-ledger-5985.test.ts",
+	"tests/index-3917-orphan-sweep-scope.test.ts",
+	"tests/index-5108-opaque-blocker-disclosure-witness.test.ts",
+	"tests/mcp/lsp-host-exit-5699.test.ts",
+	"tests/mcp/lsp-resident-budget-5700.smoke.test.ts",
+	"tests/mcp/server.readiness-5487.test.ts",
+	"tests/mcp/server.smoke-fallback-5014.test.ts",
+	"tests/scripts/lsp-conformance-error-artifacts.test.ts",
+	"tests/scripts/probe-matrix-write-gate.test.ts",
+	"tests/scripts/release-qa.test.ts",
+	"tests/scripts/smoke-tools-born-after-start.test.ts",
+	"tests/scripts/touch-result.test.ts",
+	"tests/scripts/with-memory-watch.test.ts",
+	"tests/support/pi-mock.test.ts",
+	"tests/tools/lens-diagnostics-groovy-row-5123.test.ts",
+	"tests/tools/lsp-diagnostics-created-module-4320.test.ts",
+	"tests/tools/lsp-diagnostics-created-outside-4346.test.ts",
+	"tests/tools/lsp-diagnostics-dependent-refresh-4535.test.ts",
+	"tests/tools/lsp-diagnostics-empty-first-publish-3310.test.ts",
+	"tests/tools/lsp-diagnostics-missing-primary-4322.test.ts",
+	"tests/tools/lsp-diagnostics-opengrep-pre-rules-4763.test.ts",
+	"tests/tools/lsp-diagnostics-root-fallback-3750.test.ts",
+	"tests/tools/lsp-diagnostics-unheld-import-4532.test.ts",
+];
+
 // #2912: the tmp-fixture governance sweep compares the real process-wide
 // namespace before and after one file. Run it after every other project drains
 // so another worker cannot be mistaken for this file's owner.
@@ -1490,7 +1544,7 @@ export default defineConfig({
 				test: {
 					name: "lsp-spawn-heavy",
 					include: lspSpawnHeavyInclude,
-					exclude: [...sharedExclude, ...unitOnlyExclude],
+					exclude: [...sharedExclude, ...unitOnlyExclude, ...waitingInclude],
 					globalSetup: sharedGlobalSetup,
 					setupFiles: sharedSetupFiles,
 					execArgv: sharedExecArgv,
@@ -1528,7 +1582,7 @@ export default defineConfig({
 				test: {
 					name: "wall-clock-budget",
 					include: wallClockBudgetInclude,
-					exclude: [...sharedExclude, ...unitOnlyExclude],
+					exclude: [...sharedExclude, ...unitOnlyExclude, ...waitingInclude],
 					globalSetup: sharedGlobalSetup,
 					setupFiles: sharedSetupFiles,
 					execArgv: sharedExecArgv,
@@ -1543,6 +1597,21 @@ export default defineConfig({
 			},
 			{
 				test: {
+					name: "waiting",
+					include: waitingInclude,
+					exclude: [...sharedExclude, ...unitOnlyExclude],
+					globalSetup: sharedGlobalSetup,
+					setupFiles: sharedSetupFiles,
+					execArgv: sharedExecArgv,
+					// See `waitingInclude`: at most half a core each, after every
+					// CPU-bound phase has drained.
+					maxWorkers: 3,
+					sequence: { groupOrder: 6 },
+					hookTimeout: 60_000,
+				},
+			},
+			{
+				test: {
 					name: "tmp-fixture-hygiene",
 					include: tmpFixtureHygieneInclude,
 					exclude: sharedExclude,
@@ -1550,7 +1619,7 @@ export default defineConfig({
 					setupFiles: sharedSetupFiles,
 					execArgv: sharedExecArgv,
 					maxWorkers: 1,
-					sequence: { groupOrder: 6 },
+					sequence: { groupOrder: 7 },
 					hookTimeout: 60_000,
 				},
 			},

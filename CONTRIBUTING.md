@@ -97,8 +97,10 @@ mechanically enforced rather than relied on.
   on a memory-constrained host to avoid an OOM under a full or targeted run.
   Without it a local run uses half the logical CPUs, up to 8 forks.
 - **Mutation testing.** The PR proof is hand mutation of each new guard (see
-  "Mutation output is quoted, not ticked" in `AGENTS.md`). Stryker is not a PR
-  check, and the nightly campaign is retired (#4171).
+  "Mutation output is quoted, not ticked" in `AGENTS.md`). The PR job
+  `Prove diff (advisory)` runs red-first, then mutates what it can reach before
+  its 10-minute deadline, and names what it left out (#5182). For the full
+  answer run `node scripts/prove-diff.mjs --base origin/master` locally.
   `npm run mutation:diff` runs the diff-scoped driver locally
   (`scripts/stryker-diff.mjs --base origin/master --max-files 6`), bounded to a
   `--budget-minutes`/`MUTATION_BUDGET_MINUTES` wall-clock budget (60 minutes by

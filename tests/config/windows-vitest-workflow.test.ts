@@ -249,7 +249,7 @@ describe("Windows Vitest workflow contract (#2536)", () => {
 		expect(job?.name).toBe("Unit tests Windows");
 		expect(job?.["runs-on"]).toBe("windows-latest");
 		expect(job?.["continue-on-error"]).toBeUndefined();
-		expect(job?.["timeout-minutes"]).toBe(25);
+		expect(job?.["timeout-minutes"]).toBe(13);
 		expect(job?.outputs?.windows_vitest).toBe(
 			"${{ steps.windows-vitest.outcome }}",
 		);
