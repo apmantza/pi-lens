@@ -73,10 +73,12 @@ afterEach(() => {
 	env.cleanup();
 });
 
-describe("mayRun", () => {
-	const ask = (trust: ProjectTrustState, root: string) => {
+describe("a root that is asked about", () => {
+	const ask = async (trust: ProjectTrustState, root: string) => {
 		setProjectTrustState(trust);
-		return projectCodeAdmission(session).mayRun(root);
+		return (
+			(await projectCodeAdmission(session).refusal("tests", root)) === undefined
+		);
 	};
 
 	it("gives the session project pi's own answer", async () => {
@@ -148,6 +150,7 @@ describe("refusal", () => {
 			(entry) => entry.kind === "trust-refusal",
 		);
 		expect(records).toHaveLength(1);
+		expect(records[0]?.count).toBe(1);
 		expect(JSON.stringify(records)).toContain("a-new-analyzer");
 	});
 

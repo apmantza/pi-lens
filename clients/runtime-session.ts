@@ -1862,11 +1862,8 @@ function scheduleStartupScansWithClients(
 		}
 		if (skipHeavyweightScans) return;
 		void runTask(name, async () => {
-			if (await admission.refusal(name, analysisRoot)) {
+			if (await admission.run(name, analysisRoot, task))
 				dbg(`session_start ${name}: not run (project not trusted)`);
-				return;
-			}
-			await task();
 		});
 	};
 	if (skipHeavyweightScans) {

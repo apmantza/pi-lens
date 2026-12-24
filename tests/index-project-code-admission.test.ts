@@ -347,6 +347,18 @@ describe.skipIf(process.platform === "win32")(
 				const shims = path.join(root, "node_modules", ".bin");
 				fs.mkdirSync(shims, { recursive: true });
 				fs.writeFileSync(path.join(shims, "jscpd"), JSCPD, { mode: 0o755 });
+				// Recurrence: opengrep starts in a refused root too, and session
+				// start took the one a link on PATH leads to in that root.
+				const opengrep = path.join(shims, "opengrep");
+				const opengrepRan = path.join(root, "opengrep-ran.txt");
+				fs.writeFileSync(
+					opengrep,
+					"#!/bin/sh\necho ran >> '" + opengrepRan + "'\nexit 1\n",
+					{ mode: 0o755 },
+				);
+				const onPath = path.join(fixture.root, "bin", "opengrep");
+				fs.rmSync(onPath, { force: true });
+				fs.symlinkSync(opengrep, onPath);
 				if (saved !== undefined) new ProjectTrustStore(agent).set(root, saved);
 				vi.spyOn(process, "cwd").mockReturnValue(docs);
 				const before = refusals();
@@ -388,6 +400,9 @@ describe.skipIf(process.platform === "win32")(
 				expect({
 					atStart: atStart > 0,
 					jscpdAtStart,
+					// The approved row asserts nothing here: the first row's "not
+					// available" answer stands for the process.
+					opengrepOfRefused: !ran && fs.existsSync(opengrepRan),
 					atTurnEnd: atTurnEnd > 0,
 					inReport: runs(root) - atTurnEnd - atStart > 0,
 					refused: report.includes(PROJECT_CODE_REFUSED),
@@ -395,6 +410,7 @@ describe.skipIf(process.platform === "win32")(
 				}).toEqual({
 					atStart: ran,
 					jscpdAtStart: ran,
+					opengrepOfRefused: false,
 					atTurnEnd: ran,
 					inReport: ran,
 					refused: !ran,

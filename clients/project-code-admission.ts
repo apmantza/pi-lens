@@ -19,7 +19,10 @@ import {
 	PROJECT_CODE_REFUSED,
 	readAdoptedProjectTrust,
 } from "./project-trust.js";
-import { isUntrustedProjectPath } from "./session-repository.js";
+import {
+	isUntrustedProjectPath,
+	withUnadmittedRootSpawns,
+} from "./session-repository.js";
 import { type RootSubject, resolveProjectRoot } from "./tool-cwd.js";
 
 /**
@@ -29,7 +32,7 @@ import { type RootSubject, resolveProjectRoot } from "./tool-cwd.js";
  *
  * - gitleaks: `--no-git` with a config that pi-lens writes; reads TOML only.
  * - opengrep: YAML rules; it refuses `pattern-where-python`, and the git it
- *   starts gets the spawn seam's `core.fsmonitor=false`.
+ *   starts gets the spawn seam's settings for an untrusted project.
  */
 const RUNS_NO_PROJECT_CODE: ReadonlySet<string> = new Set([
 	"gitleaks",
@@ -87,12 +90,21 @@ function configRoot(check: string, root: string): string {
 
 /** The answers one scan pass (a session start, a turn end, a report) works by. */
 export interface ProjectCodeAdmission {
-	mayRun(root: string): Promise<boolean>;
 	/**
 	 * Why `check` may not start in `root`, or `undefined` when it may. A refusal
 	 * is recorded once per check and root per session.
 	 */
 	refusal(check: string, root: string): Promise<string | undefined>;
+	/**
+	 * Run `start`, the start of `check` in `root`, or answer its refusal. A
+	 * check that runs no project code also starts in a root that may not run its
+	 * own; there its tool is never one that the root provides (#5674).
+	 */
+	run(
+		check: string,
+		root: string,
+		start: () => Promise<void>,
+	): Promise<string | undefined>;
 }
 
 /** Each root is asked about once per pass. */
@@ -106,18 +118,25 @@ export function projectCodeAdmission(
 			answers.set(root, (answer = rootMayRunItsCode(root, sessionRoot)));
 		return answer;
 	};
+	const refusal = async (check: string, root: string) => {
+		if (RUNS_NO_PROJECT_CODE.has(check)) return undefined;
+		if ((await mayRun(root)) && (await mayRun(configRoot(check, root))))
+			return undefined;
+		recordDegradationOnce({
+			kind: "trust-refusal",
+			subject: `${check}:${path.resolve(root)}`,
+			reason: PROJECT_CODE_REFUSED,
+		});
+		return PROJECT_CODE_REFUSED;
+	};
 	return {
-		mayRun,
-		async refusal(check, root) {
-			if (RUNS_NO_PROJECT_CODE.has(check)) return undefined;
-			if ((await mayRun(root)) && (await mayRun(configRoot(check, root))))
-				return undefined;
-			recordDegradationOnce({
-				kind: "trust-refusal",
-				subject: `${check}:${path.resolve(root)}`,
-				reason: PROJECT_CODE_REFUSED,
-			});
-			return PROJECT_CODE_REFUSED;
+		refusal,
+		async run(check, root, start) {
+			const refused = await refusal(check, root);
+			if (refused !== undefined) return refused;
+			if (await mayRun(root)) await start();
+			else await withUnadmittedRootSpawns(root, start);
+			return undefined;
 		},
 	};
 }
