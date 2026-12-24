@@ -95,18 +95,11 @@ const fakeClock = () =>
 		toFake: ["Date", "performance", "setTimeout", "clearTimeout"],
 	});
 
-/** File and child process work, which the clock must not overtake. */
-const REAL_WORK = /^(FSReq|ProcessWrap)/;
-/** Event loop turns with no real work, after which only a timer can go on. */
-const QUIET_TURNS = 25;
-/** Turns of a step that take a millisecond each; far below any wait. */
-const TIMED_TURNS = 20;
-
+/** File and child process work, and messages on their way: not a timer. */
+const REAL_WORK = /^(FSReq|ProcessWrap|Immediate)/;
 /**
- * Run one step on the faked clock. Its first turns take time, as work does:
- * with no time between a touch's start and its send, the text reads unchanged
- * and #6528 V1 passes. After them the clock moves, to the next timer, only when
- * nothing else is left to happen, so a loaded machine uses up no wait.
+ * Run one step on the faked clock. The clock moves, to the next timer, only
+ * when nothing else is left to happen, so a loaded machine uses up no wait.
  */
 async function onFakedClock<T>(step: Promise<T>): Promise<T> {
 	let done = false;
@@ -114,15 +107,13 @@ async function onFakedClock<T>(step: Promise<T>): Promise<T> {
 		done = true;
 	});
 	end.catch(() => {});
-	let timed = 0;
 	while (!done) {
-		for (let quiet = 0; quiet < QUIET_TURNS && !done; quiet += 1) {
-			await new Promise((resolve) => setImmediate(resolve));
-			if (!done && timed++ < TIMED_TURNS) vi.advanceTimersByTime(1);
-			if (process.getActiveResourcesInfo().some((name) => REAL_WORK.test(name)))
-				quiet = -1;
-		}
+		await new Promise((resolve) => setImmediate(resolve));
 		if (done) break;
+		const working = process
+			.getActiveResourcesInfo()
+			.some((name) => REAL_WORK.test(name));
+		if (working) continue;
 		if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
 		else vi.advanceTimersByTime(1);
 	}
@@ -429,6 +420,9 @@ function simulatedDriver(profile: Profile) {
 			role: "language" as const,
 			root: async () => {
 				rootReads += 1;
+				// A real lookup reads the disk between a touch's start and its send.
+				// With no time there the text reads unchanged and #6528 V1 passes.
+				vi.advanceTimersByTime(1);
 				return env.tmpDir;
 			},
 			spawn: server.spawn,
@@ -466,7 +460,7 @@ function simulatedDriver(profile: Profile) {
 		(
 			await service.readCachedDiagnosticsForServers(file, new Set([profile]))
 		).get(profile)?.publishedAt ?? 0;
-	/** Wait, one event loop turn at a time, until the client's entry fits. */
+	/** Wait, a millisecond of the faked clock at a time, until the client's entry fits. */
 	const untilEntry = async (
 		fits: (entry: LateAnswerEntry | undefined) => boolean,
 	) => {
@@ -478,7 +472,7 @@ function simulatedDriver(profile: Profile) {
 			if (fits(entry)) return;
 			if (Date.now() > deadline)
 				throw new Error("the client never took what the server sent");
-			await new Promise((resolve) => setImmediate(resolve));
+			await new Promise((resolve) => setTimeout(resolve, 1));
 		}
 	};
 	/** `after`: the publication time the new one must pass. */
@@ -617,6 +611,8 @@ function simulatedDriver(profile: Profile) {
 		},
 		async sessionless(change, nextReply) {
 			if (!fs.existsSync(file)) return;
+			// Later than the publication before it, as any next step is.
+			vi.advanceTimersByTime(1);
 			let content = fs.readFileSync(file, "utf8");
 			if (change) {
 				revision += 1;
