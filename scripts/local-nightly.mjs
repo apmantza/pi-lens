@@ -300,7 +300,14 @@ function readSide(out, repeat) {
 		}
 		passes.push(layers);
 	}
-	return { plan, ...tally(plan, passes) };
+	const exits = passes.flatMap((layers, index) =>
+		Object.values(layers).flatMap(({ tables }) =>
+			tables
+				.flatMap((table) => table.unexpectedExits ?? [])
+				.map((line) => `pass ${index + 1}: ${line}`),
+		),
+	);
+	return { plan, exits, ...tally(plan, passes) };
 }
 
 /** The last things a red fixture's servers said, from the pass that failed. */
@@ -343,6 +350,7 @@ function printSide(label, side, out, repeat) {
 		for (const row of rows) console.log(`  ${row.key}: ${rateOf(row)}`);
 	}
 	printServerText(out, rows, repeat);
+	for (const line of side.exits ?? []) console.log(`\n${line}`);
 	for (const problem of problems) console.log(`\nNOT RUN  ${problem}`);
 	const count = (name) => rows.filter((row) => row[name] > 0).length;
 	console.log(
