@@ -522,7 +522,7 @@ export async function withRealPi<T>(
 			cursor = harness.events.length;
 			const response = await harness.request("prompt", { message });
 			if (response.success === false)
-				throw new Error(`pi refused the prompt: `);
+				throw new Error(`pi refused the prompt: ${String(response.error)}`);
 			const started =
 				(response.data as JsonObject | undefined)?.disposition === "started";
 			runStartedAt = started ? cursor : undefined;

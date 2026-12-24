@@ -329,6 +329,21 @@ describe("createNdjsonLogger", () => {
 		expect(await rowsAtFlush).toBe(2);
 	});
 
+	// #6556 review F1: session_shutdown flushes, then teardown logs more rows
+	// and awaits that flush. With every writer idle the flush resolved at once.
+	it("flushes a line logged right after a call that found every writer idle", async () => {
+		const logger = createNdjsonLogger({ filePath: logFile });
+		logger.log({ row: "first" });
+		await flushAllNdjsonWriters();
+
+		const rowsAtFlush = flushAllNdjsonWriters().then(
+			() => readLines(logFile).length,
+		);
+		logger.log({ row: "teardown" });
+
+		expect(await rowsAtFlush).toBe(2);
+	});
+
 	it("lazily creates the parent directory", async () => {
 		const nested = path.join(tmpDir, "a", "b", "c", "deep.log");
 		const logger = createNdjsonLogger({ filePath: nested });

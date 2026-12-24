@@ -295,7 +295,8 @@ export function getRegisteredLogFiles(): ReadonlySet<string> {
  * Until no writer has work left, not after one pass: a line logged to a writer
  * that had already drained, while the pass waited for a slower one, was still
  * being appended when the caller read the file, and the reader met half a row
- * (#4909).
+ * (#4909). The first pass takes idle writers too: it covers the rows that
+ * teardown logs right after this call.
  */
 export async function flushAllNdjsonWriters(): Promise<void> {
 	if (!ndjsonGlobalState) return;
@@ -304,7 +305,7 @@ export async function flushAllNdjsonWriters(): Promise<void> {
 		[...writers.values()].filter(
 			(state) => state.queue.length > 0 || state.drainPromise !== null,
 		);
-	for (let states = busy(); states.length > 0; states = busy())
+	for (let states = [...writers.values()]; states.length > 0; states = busy())
 		await Promise.all(states.map((state) => drain(state)));
 }
 
