@@ -315,6 +315,9 @@ async function runSessionStartImpl(cwd: string): Promise<SessionStartOutcome> {
 	}
 	const host = createMcpHost(undefined, cwd);
 
+	// #6568: `notify` is silent here, so a once-only notice goes in the reply.
+	const notices: string[] = [];
+
 	await bounded(
 		handleSessionStart({
 			ctxCwd: cwd,
@@ -328,6 +331,7 @@ async function runSessionStartImpl(cwd: string): Promise<SessionStartOutcome> {
 			startupModeOverride: "full",
 			getFlag: host.getFlag,
 			notify: noop,
+			tellOnce: (message) => notices.push(message),
 			dbg: noop,
 			log: noop,
 			runtime: ctx.runtime,
@@ -353,18 +357,20 @@ async function runSessionStartImpl(cwd: string): Promise<SessionStartOutcome> {
 	);
 
 	const baseline = ctx.runtime.errorDebtBaseline;
-	return {
-		guidance: joinMessages(
-			consumeSessionStartGuidance(
-				ctx.cacheManager,
-				cwd,
-				{
-					sessionId: ctx.runtime.telemetrySessionId,
-					coordinatorId: ctx.runtime.telemetrySessionId,
-				},
-				"mcp",
-			),
+	const consumed = joinMessages(
+		consumeSessionStartGuidance(
+			ctx.cacheManager,
+			cwd,
+			{
+				sessionId: ctx.runtime.telemetrySessionId,
+				coordinatorId: ctx.runtime.telemetrySessionId,
+			},
+			"mcp",
 		),
+	);
+	const guidance = [...notices, consumed].filter(Boolean).join("\n\n");
+	return {
+		guidance: guidance || undefined,
 		errorDebtBaseline: baseline
 			? { testsPassed: baseline.testsPassed, buildPassed: baseline.buildPassed }
 			: undefined,

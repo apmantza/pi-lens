@@ -8,6 +8,7 @@ import {
 	getGlobalPiLensDir,
 	getProjectDataDir,
 	_resetProjectDataDirMemoForTests,
+	claimLegacyDataNotice,
 } from "../../clients/file-utils.js";
 import {
 	getProjectSnapshotPersistStateForTests,
@@ -143,6 +144,7 @@ async function runSessionStart(
 		globalConfig?: PiLensGlobalConfig;
 		startupModeOverride?: "full" | "quick" | "minimal";
 		startupModeEnv?: "full" | "quick" | "minimal" | null;
+		tellOnce?: ((msg: string) => void) | null;
 	} = {},
 ) {
 	const env = setupTestEnvironment("pi-lens-runtime-session-");
@@ -211,6 +213,7 @@ async function runSessionStart(
 			globalConfig: overrides.globalConfig,
 			startupModeOverride: overrides.startupModeOverride,
 			notify,
+			tellOnce: overrides.tellOnce,
 			dbg,
 			log: () => {},
 			runtime: {
@@ -951,6 +954,23 @@ describe("fixture-loaded startup precedence", () => {
 				expect(rows[0]?.latestReasons[0]?.subject).toMatch(/^[0-9a-f]{8}$/);
 				await result.repeatSessionStart();
 				expect(told()).toHaveLength(1);
+			} finally {
+				await result.env.cleanup();
+			}
+		});
+
+		it("keeps the notice for a later session on a host that shows nothing", async () => {
+			const result = await runSessionStart(
+				"quick",
+				(tmpDir) => {
+					const old = path.join(tmpDir, ".pi-lens");
+					fs.mkdirSync(old, { recursive: true });
+					fs.writeFileSync(path.join(old, "worklog.jsonl"), "");
+				},
+				{ tellOnce: null },
+			);
+			try {
+				expect(claimLegacyDataNotice(result.env.tmpDir)).toBe(true);
 			} finally {
 				await result.env.cleanup();
 			}

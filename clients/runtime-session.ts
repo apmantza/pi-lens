@@ -177,6 +177,12 @@ interface SessionStartDeps {
 	globalConfig?: PiLensGlobalConfig;
 	projectConfig?: PiLensProjectConfig;
 	notify: (msg: string, level: "info" | "warning" | "error") => void;
+	/**
+	 * Where a notice told once per project goes (#6568): `notify` when absent.
+	 * `null` when this host shows its user nothing, so the notice is left
+	 * unclaimed for a session that can.
+	 */
+	tellOnce?: ((msg: string) => void) | null;
 	projectTrustNotice?: string;
 	dbg: (msg: string) => void;
 	log: (msg: string) => void;
@@ -3205,11 +3211,14 @@ export async function handleSessionStart(
 	}
 	// #6568: a subagent session shares the parent's project; the notice is for
 	// the session a user reads.
-	if (!isSubagentSession() && claimLegacyDataNotice(cwd)) {
+	const tellOnce =
+		deps.tellOnce === undefined
+			? (msg: string) => notify(msg, "warning")
+			: deps.tellOnce;
+	if (tellOnce && !isSubagentSession() && claimLegacyDataNotice(cwd)) {
 		const now = displayProjectDataPath(cwd);
-		notify(
+		tellOnce(
 			`pi-lens no longer uses the project's .pi-lens folder for data. It now lives in ${now}. Marks saved in the old folder (dismissed or suppressed findings) no longer apply. You can delete the old data; keep lsp.json and other configuration files.`,
-			"warning",
 		);
 		recordDegradationOnce({
 			kind: "legacy-data-dir-ignored",
