@@ -96,13 +96,6 @@ describe("safeSpawnAsync command-line injection regression (#17)", () => {
 	});
 });
 
-// ============================================================================
-// #817 — direct .exe spawns + validated .cmd/.bat wrapper.
-// Windows-only: these exercise real process resolution/spawning behavior that
-// only exists on win32 (resolveWindowsCommand's PATH+PATHEXT walk, the pinned
-// cmd.exe wrapper). This machine (Windows 11) runs them for real.
-// ============================================================================
-// lane: windows-vitest
 // Recurrence: the trust suites start stub tools and skip on Windows, so no test
 // showed there that the spawn seam refuses. A refused start needs no stub.
 describe("a start in a project pi has not trusted", () => {
@@ -119,6 +112,13 @@ describe("a start in a project pi has not trusted", () => {
 	});
 });
 
+// ============================================================================
+// #817 — direct .exe spawns + validated .cmd/.bat wrapper.
+// Windows-only: these exercise real process resolution/spawning behavior that
+// only exists on win32 (resolveWindowsCommand's PATH+PATHEXT walk, the pinned
+// cmd.exe wrapper). This machine (Windows 11) runs them for real.
+// ============================================================================
+// lane: windows-vitest
 describe.runIf(process.platform === "win32")(
 	"Windows command resolution + direct spawn (#817)",
 	() => {

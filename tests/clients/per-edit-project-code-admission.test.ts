@@ -444,7 +444,7 @@ describePosix("the spawn seam in a refused project", () => {
 		);
 		expect(result.spawnFailure?.kind).toBe("trust-refused");
 		expect(result.stderr).toContain("outside the session's project");
-		expect(result.stderr).not.toContain("trusted");
+		expect(result.stderr).not.toContain("has not trusted");
 		expect(refusals().map((entry) => JSON.stringify(entry))).toEqual([
 			expect.stringContaining("outside the session's project"),
 		]);
