@@ -735,6 +735,8 @@ export interface DispatchLatencyReport {
 
 type CoverageNotice = Pick<DispatchResult, "verdict" | "coverage"> & {
 	notice?: Diagnostic;
+	/** The answer is about silent scanners and names no refused primary check. */
+	scannersOnly?: true;
 };
 
 /**
@@ -870,7 +872,8 @@ function primaryCoverageNotice(
 			`${statusParts.join(", ")} (diagnostics are incomplete)`,
 		);
 		if (dedupe) {
-			if (coverageNoticeSeen.has(onceKey)) return { verdict };
+			if (coverageNoticeSeen.has(onceKey))
+				return { verdict, scannersOnly: true };
 			coverageNoticeSeen.add(onceKey);
 		}
 		const coverageParts: string[] = [];
@@ -897,6 +900,7 @@ function primaryCoverageNotice(
 				tool: "pi-lens",
 			},
 			verdict,
+			scannersOnly: true,
 		};
 	}
 
@@ -1189,8 +1193,11 @@ function buildCoverageNotice(
 	const { verdict } = result;
 	// widget-state reads the in-flight reason whole, so it takes the notice.
 	if (!verdict.checked && verdict.reason !== IN_FLIGHT_REASON) {
-		// A refused primary runner is already among the primary group's causes.
-		const rest = refused.filter((r) => !primaryIds.includes(r.runnerId));
+		// A refused primary runner is already among the primary group's causes,
+		// unless the answer names only the scanners that were silent.
+		const rest = refused.filter(
+			(r) => result.scannersOnly || !primaryIds.includes(r.runnerId),
+		);
 		const others = namesOf(rest);
 		if (!others) return result;
 		return {

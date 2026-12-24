@@ -136,6 +136,38 @@ describe("coverage notice and a check refused for trust", () => {
 		});
 	});
 
+	// Recurrence: a language server that had not answered yet was the whole
+	// notice, so nothing said that the refused check beside it never ran.
+	it("names a refused primary check beside a silent language server", async () => {
+		const write = (clippy: RunnerResult) => {
+			registry = new RunnerRegistry();
+			register("lsp", {
+				...ANSWERED,
+				status: "failed",
+				unconfirmedServerIds: ["rust"],
+			});
+			register("rust-clippy", clippy);
+			return pushGroups(
+				[{ mode: "all", runnerIds: ["lsp", "rust-clippy"] }],
+				"test.rs",
+			);
+		};
+		const silent = await write(skipped("not-installed"));
+		const first = await write(skipped("trust-refused"));
+		const second = await write(skipped("trust-refused"));
+
+		expect(silent.output).toContain("rust silent");
+		expect(silent.output).not.toContain("rust-clippy");
+		expect(first.output).toContain("rust silent");
+		expect(first.output).toContain("rust-clippy: it can run");
+		for (const { verdict } of [first, second])
+			expect(verdict).toMatchObject({
+				checked: false,
+				reason:
+					"rust silent (diagnostics are incomplete); not run for trust: rust-clippy",
+			});
+	});
+
 	it("still reads clean when ESLint is only missing", async () => {
 		register("lsp", ANSWERED);
 		register("eslint", skipped("not-installed"));
