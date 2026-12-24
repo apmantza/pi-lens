@@ -1878,6 +1878,11 @@ export type DegradationKind =
 	 * because the root is not a linked worktree of the session's repository.
 	 */
 	| "opaque-recovery-root-refused"
+	/**
+	 * `open-blockers-hand-off-capped`: #5905: more open blockers crossed to the
+	 * next session than it restores; the reason says how many were left out.
+	 */
+	| "open-blockers-hand-off-capped"
 	/** `opengrep-partial-scan`: Opengrep completed with partial parsing warnings (#2943). */
 	| "opengrep-partial-scan"
 	/** `opengrep-scan-refused`: Opengrep refused the requested root or reported a scan error (#2943). */
@@ -1918,11 +1923,6 @@ export type DegradationKind =
 	 * (#1857 class sweep).
 	 */
 	| "orphan-reap-kill-unverified"
-	/**
-	 * `open-blockers-hand-off-capped`: #5905: more open blockers crossed to the
-	 * next session than it restores; the reason says how many were left out.
-	 */
-	| "open-blockers-hand-off-capped"
 	/**
 	 * `own-store-unreadable`: #1741 (first #5983): a file pi-lens writes itself
 	 * could not be read as itself through `readOwnJson`
