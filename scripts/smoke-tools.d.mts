@@ -171,43 +171,22 @@ export function evaluateFirstCleanBudget(input: {
 	lang: string;
 	multiple: number;
 	elapsedMs: number;
-	baselines: Record<string, LateBaseline | undefined>;
+	baselines: Record<string, { baselineMs?: number; note?: string } | undefined>;
 }): {
 	verdict: "within-budget" | "over-budget" | "no-baseline";
 	detail: string;
 };
-type LateBaseline = {
-	baselineMs?: number;
-	note?: string;
-	multiple?: number;
-	issue?: string;
-	intermittent?: boolean;
-};
 /** #6117: the committed per-row baseline table; unreadable reads as empty. */
 export function readFirstCleanBaselines(
 	file?: string,
-): Record<string, LateBaseline>;
-export function judgeLatency(input: {
-	key: string;
-	elapsedMs: number | undefined;
-	budgetMs: number | undefined;
-	baselines?: Record<
-		string,
-		{
-			baselineMs?: number;
-			multiple?: number;
-			issue?: string;
-			intermittent?: boolean;
-		}
-	>;
-}): { state: "pass" | "late" | "fail"; detail?: string };
+): Record<string, { baselineMs?: number; note?: string }>;
 /** #5949/#6117: run one row's grid phases; `firstCleanBaselines` feeds the
  * budgeted row's confirmedClean comparison. */
 export function runGridPhases(
 	fx: LspFixture,
 	appearsPassed: boolean,
 	ctx: unknown,
-	firstCleanBaselines?: Record<string, LateBaseline>,
+	firstCleanBaselines?: Record<string, { baselineMs?: number; note?: string }>,
 ): Promise<
 	Array<{
 		lang: string;
@@ -452,11 +431,20 @@ export interface SmokeRow {
 		| "setup-failed"
 		| "no-diagnostics"
 		| "late";
+	/** A timed row's whole wait and its budget (#6475). */
+	tookMs?: number;
+	budgetMs?: number;
+	phase?: string;
 	/** The harness asked for this row and nothing produced it (#6498). */
 	noRow?: boolean;
 	detail?: string;
 	diags?: number;
 }
+export function judgeLatency(input: {
+	tookMs: number | undefined;
+	budgetMs: number | undefined;
+}): { state: "pass" | "late" | "fail"; detail?: string };
+
 /** Render a smoke lane report and return its failure count. */
 export function report(
 	rows: SmokeRow[],

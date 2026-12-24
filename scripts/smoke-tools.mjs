@@ -3881,7 +3881,7 @@ const ICON = {
 	fail: "✗",
 	skip: "⚠",
 	"known-defect": "≈",
-	// The answer is right and late, inside its recorded baseline (#6475).
+	// The answer is right and over its budget (#6475).
 	late: "◷",
 	"setup-failed": "✗",
 	// The server reports no diagnostics, so there is no finding to judge (#6475).
@@ -3959,6 +3959,7 @@ export function report(
 		`${pad("", 2)} ${pad("LANG", 12)} ${pad("RUNNER/SERVER", 28)} ${pad("DIAG", 5)} DETAIL`,
 	);
 	for (const r of rows) console.log(formatRow(r));
+	lateRows.push(...rows.filter((r) => r.state === "late"));
 	const counts = {
 		pass: 0,
 		fail: 0,
@@ -3973,7 +3974,7 @@ export function report(
 		counts[Object.hasOwn(counts, r.state) ? r.state : "fail"]++;
 	// The known-defect clause trails the line `tool-smoke-drift.mjs` parses, and
 	// appears only when a row has that state (#1712).
-	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (the server reports none, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, inside its recorded baseline, not a pass)` : ""}`;
+	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (the server reports none, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, not a pass)` : ""}`;
 	const skippedOnly =
 		counts.pass === 0 &&
 		counts.fail === 0 &&
@@ -4527,11 +4528,7 @@ const FIRST_CLEAN_BASELINES_PATH = path.join(
  * unreadable or malformed file reads as empty, so every budgeted row reds
  * "no baseline" rather than passing on a file nobody can parse.
  */
-export function readFirstCleanBaselines(
-	// The self-test drives the CLI against servers that answer at once, where
-	// every strict entry would read stale; it names its own table.
-	file = process.env.PI_LENS_SMOKE_BASELINES || FIRST_CLEAN_BASELINES_PATH,
-) {
+export function readFirstCleanBaselines(file = FIRST_CLEAN_BASELINES_PATH) {
 	try {
 		const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
 		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -4558,7 +4555,6 @@ export function evaluateFirstCleanBudget({
 	multiple,
 	elapsedMs,
 	baselines,
-	what = "first clean check",
 }) {
 	const entry = baselines?.[lang];
 	const baselineMs = entry?.baselineMs;
@@ -4567,23 +4563,23 @@ export function evaluateFirstCleanBudget({
 	if (!usable(baselineMs) || !usable(multiple)) {
 		return {
 			verdict: "no-baseline",
-			detail: `no usable baseline for ${lang} in scripts/lib/smoke-first-clean-baselines.json (${what} took ${elapsedMs} ms; record a baseline of more than 0 ms and a positive multiple before this row can pass)`,
+			detail: `no usable baseline for ${lang} in scripts/lib/smoke-first-clean-baselines.json (first clean check took ${elapsedMs} ms; record a baseline of more than 0 ms and a positive multiple before this row can pass)`,
 		};
 	}
 	const limitMs = Math.round(baselineMs * multiple);
 	if (elapsedMs > limitMs) {
 		return {
 			verdict: "over-budget",
-			detail: `${what} took ${elapsedMs} ms, over the ${multiple}x baseline of ${baselineMs} ms (limit ${limitMs} ms)`,
+			detail: `first clean check took ${elapsedMs} ms, over the ${multiple}x baseline of ${baselineMs} ms (limit ${limitMs} ms)`,
 		};
 	}
 	return {
 		verdict: "within-budget",
-		detail: `${what} took ${elapsedMs} ms, within the ${multiple}x baseline of ${baselineMs} ms (limit ${limitMs} ms)`,
+		detail: `first clean check took ${elapsedMs} ms, within the ${multiple}x baseline of ${baselineMs} ms (limit ${limitMs} ms)`,
 	};
 }
 
-/** The grid cells whose clean answer is also judged for lateness (#6475). */
+/** The grid cells whose answer is also timed (#6475). */
 const TIMED_GRID_PHASES = new Set([
 	"fixToClean",
 	"repeatWriteSilent",
@@ -4591,45 +4587,57 @@ const TIMED_GRID_PHASES = new Set([
 ]);
 
 /**
- * #6475: a right answer that is late is never a plain pass. Within budget it
- * passes, and a strict entry is then stale. Over budget it is `late` only
- * inside the limit of a recorded entry that names its issue; otherwise it
- * fails. An `intermittent` entry is one the recorded runs saw both inside and
- * over budget, so a pass keeps it.
+ * The issue a late row of each phase belongs to (#6475); by phase, not by
+ * server. A phase without one prints "no issue".
  */
-export function judgeLatency({ key, elapsedMs, budgetMs, baselines }) {
-	if (!isValidTiming(elapsedMs, budgetMs))
+const LATE_ISSUES = {
+	fixToClean: "#6508",
+	repeatWriteSilent: "#6508",
+	secondProject: "#6508",
+	sweep: "#6475",
+};
+
+/**
+ * #6475: a right answer over its production budget is `late`, never a plain
+ * pass and never a failure. A time that cannot be compared fails.
+ */
+export function judgeLatency({ tookMs, budgetMs }) {
+	if (!isValidTiming(tookMs, budgetMs))
 		return {
 			state: "fail",
-			detail: `latency of ${key} cannot be judged (elapsed=${elapsedMs}ms, budget=${budgetMs}ms) (invalid-timing)`,
+			detail: `latency cannot be judged (took=${tookMs}ms, budget=${budgetMs}ms) (invalid-timing)`,
 		};
-	const entry = baselines?.[key];
-	if (elapsedMs <= budgetMs) {
-		if (entry && entry.intermittent !== true)
-			return {
-				state: "fail",
-				detail: `answered in ${elapsedMs}ms, within the ${budgetMs}ms budget, so the late baseline ${key} is stale: remove it (${entry.issue}) (stale-late-baseline)`,
-			};
-		return { state: "pass" };
-	}
-	const recorded = evaluateFirstCleanBudget({
-		lang: key,
-		multiple: entry?.multiple,
-		elapsedMs,
-		baselines,
-		what: "the answer",
-	});
-	const over = `late: ${elapsedMs}ms, over the ${budgetMs}ms budget`;
-	const named = /^#\d+ /.test(entry?.issue ?? "");
-	if (recorded.verdict !== "within-budget" || !named)
-		return {
-			state: "fail",
-			detail: `${over}; ${named ? recorded.detail : `no recorded baseline with an issue for ${key} in scripts/lib/smoke-first-clean-baselines.json`} (over-recorded-baseline)`,
-		};
+	if (tookMs <= budgetMs) return { state: "pass" };
 	return {
 		state: "late",
-		detail: `${over}; ${recorded.detail} (known: ${entry.issue})`,
+		detail: `late: took ${tookMs}ms, over the ${budgetMs}ms budget`,
 	};
+}
+
+/** Every late row `report()` printed in this process. */
+const lateRows = [];
+
+/** The run's last table (#6475): its late rows, on stdout and the job summary. */
+function printLateRows() {
+	if (lateRows.length === 0) return;
+	const head = ["ROW", "TOOK", "BUDGET", "ISSUE"];
+	const table = [
+		head,
+		head.map(() => "---"),
+		...lateRows.map((r) => [
+			`${r.lang} ${r.runner}`,
+			`${r.tookMs}ms`,
+			`${r.budgetMs}ms`,
+			LATE_ISSUES[r.phase] ?? "no issue",
+		]),
+	]
+		.map((cells) => `| ${cells.join(" | ")} |`)
+		.join("\n");
+	// `tool-smoke-drift.mjs` counts from the `late rows:` line.
+	const text = `late rows: ${lateRows.length}\n\n${table}\n`;
+	console.log(text);
+	if (process.env.GITHUB_STEP_SUMMARY)
+		fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
 }
 
 /** The identity of the client that answers `file`, as the wait policy keys it. */
@@ -4662,13 +4670,14 @@ const GRID_PHASE_RUNNERS = {
 					"precondition: the finding left no record, so its retirement proves nothing",
 			};
 		// `ctx.retired` is empty here: this is the row's first grid call.
+		const startedAt = Date.now();
 		await ctx.edit(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
 		const hooked = ctx.retired.has(pathIdentity(ctx.absFile));
 		return {
 			ok: clean.ok && after === 0 && hooked,
-			elapsedMs: clean.elapsedMs,
+			tookMs: Date.now() - startedAt,
 			detail: `${clean.detail}; record ${before} → ${after} row(s); retire hook ${hooked ? "fired" : "did not fire"}`,
 		};
 	},
@@ -4679,12 +4688,13 @@ const GRID_PHASE_RUNNERS = {
 	// line comes from the post-write pipeline over the session's inline-blocker
 	// record, which this harness does not host (review 5966 B4).
 	async repeatWriteSilent(fx, ctx) {
+		const startedAt = Date.now();
 		await ctx.edit(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
 		return {
 			ok: clean.ok && after === 0,
-			elapsedMs: clean.elapsedMs,
+			tookMs: Date.now() - startedAt,
 			detail: `after an identical rewrite, ${clean.detail}; record holds ${after} row(s)`,
 		};
 	},
@@ -4722,6 +4732,7 @@ const GRID_PHASE_RUNNERS = {
 		);
 		ctx.initRepo(project);
 		let found;
+		const startedAt = Date.now();
 		const appeared = await pollUntil(async () => {
 			const answer = await ctx.check(file);
 			found = phaseAnswer(answer);
@@ -4750,9 +4761,8 @@ const GRID_PHASE_RUNNERS = {
 		const clean = await ctx.untilClean(file);
 		return {
 			ok: clean.ok,
-			// The fix is judged, not the first appearance: that one starts a
-			// cold client, which the per-edit budget does not cover.
-			elapsedMs: clean.elapsedMs,
+			// The first appearance counts too: the agent waits for it.
+			tookMs: Date.now() - startedAt,
 			detail: `finding appeared on call ${appeared.polls} from its own client at ${named(own).join(", ")}; fix: ${clean.detail}`,
 		};
 	},
@@ -4849,20 +4859,18 @@ export async function runGridPhases(
 			phase === "confirmedClean" && fx.noCleanAnswer
 				? await noCleanAnswerVerdict(fx, result, ctx)
 				: cellVerdict(cell, result.ok, result.detail);
+		let timing;
 		if (verdict.state === "pass" && TIMED_GRID_PHASES.has(phase)) {
-			const latency = judgeLatency({
-				key: `${fx.lang}|${phase}`,
-				elapsedMs: result.elapsedMs,
-				budgetMs: await ctx.budgetMs?.(ctx.absFile),
-				baselines: firstCleanBaselines,
-			});
+			const budgetMs = await ctx.budgetMs?.(ctx.absFile);
+			const latency = judgeLatency({ tookMs: result.tookMs, budgetMs });
+			timing = { phase, tookMs: result.tookMs, budgetMs };
 			if (latency.state !== "pass")
 				verdict = {
 					state: latency.state,
 					detail: `${latency.detail}; ${verdict.detail}`,
 				};
 		}
-		rows.push({ lang: fx.lang, runner, ...verdict, diags: 0 });
+		rows.push({ lang: fx.lang, runner, ...verdict, ...timing, diags: 0 });
 	}
 	return rows;
 }
@@ -6449,10 +6457,6 @@ export async function runLspBudgets({
 	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
-	// A test names its own entries; with none, every late answer fails.
-	const lateBaselines = deps
-		? (deps.lateBaselines ?? {})
-		: readFirstCleanBaselines();
 	// #6475: the auxiliary that owns the current fixture's finding is not
 	// installed, so no seeded cell can be judged.
 	let ownerMissing = null;
@@ -6490,12 +6494,11 @@ export async function runLspBudgets({
 			judged,
 			knownRedBaseline[`${fx.serverHint}|${cell}`],
 		);
-		if (applied.state === "pass" && applied.latency) {
-			const latency = judgeLatency({
-				key: `${fx.lang}|${cell}`,
-				...applied.latency,
-				baselines: lateBaselines,
-			});
+		let timedRow;
+		if (applied.state === "pass" && verdict.tookMs !== undefined) {
+			const { tookMs, budgetMs } = verdict;
+			const latency = judgeLatency({ tookMs, budgetMs });
+			timedRow = { phase: cell, tookMs, budgetMs };
 			if (latency.state !== "pass")
 				applied = {
 					state: latency.state,
@@ -6512,6 +6515,7 @@ export async function runLspBudgets({
 					? ` warm-up-readiness=${describeReadiness(warmReadiness)}`
 					: ""
 			}${cell === "edit" ? ` warm-up=${warmUpMs}ms` : ""}${evidence}`,
+			...timedRow,
 			diags,
 		});
 	};
@@ -7121,10 +7125,11 @@ export async function runLspBudgets({
 					timing.add(judged, lastTiming, wireAttempt(touched));
 					const diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
 					const last = { timing, touched, diags };
-					if (settled(touched, diags) || wallMs >= cellCeilingMs) return last;
+					if (settled(touched, diags) || wallMs >= cellCeilingMs)
+						return { ...last, wallMs };
 					await countedSleep(AUX_RETRY_SETTLE_MS);
 					wallMs += AUX_RETRY_SETTLE_MS;
-					if (wallMs >= cellCeilingMs) return last;
+					if (wallMs >= cellCeilingMs) return { ...last, wallMs };
 				}
 			};
 			// (a) Warm clean edit at production budget. The judged touch is
@@ -7253,7 +7258,7 @@ export async function runLspBudgets({
 				pushCeiling("edit");
 			} else {
 				await countedSleep(AUX_RETRY_SETTLE_MS);
-				const { timing, touched, diags } = await judgedEdit(
+				const { timing, touched, diags, wallMs } = await judgedEdit(
 					dirtyText,
 					(answer, found) =>
 						seededIn(found) || primaryConfirmed(answer, helperIds),
@@ -7271,18 +7276,22 @@ export async function runLspBudgets({
 				pushCell(
 					fx,
 					"edit",
-					classifySeededPath({
-						pathCell: "edit",
-						found: editFound,
-						// Earlier attempts in full, then this one up to the answer.
-						elapsedMs: arrived
-							? ownArrivalMs(timing.sum, arrived)
-							: timing.sum.primaryMs +
-								timing.sum.auxMs -
-								(lastTiming.auxMs ?? 0),
+					{
+						...classifySeededPath({
+							pathCell: "edit",
+							found: editFound,
+							// Earlier attempts in full, then this one up to the answer.
+							elapsedMs: arrived
+								? ownArrivalMs(timing.sum, arrived)
+								: timing.sum.primaryMs +
+									timing.sum.auxMs -
+									(lastTiming.auxMs ?? 0),
+							budgetMs: spec.primaryMs,
+							from: arrived,
+						}),
+						tookMs: wallMs,
 						budgetMs: spec.primaryMs,
-						from: arrived,
-					}),
+					},
 					editDiags?.length ?? 0,
 					timing.sum,
 					helperNote(touched),
@@ -7342,12 +7351,16 @@ export async function runLspBudgets({
 				pushCell(
 					fx,
 					"sweep",
-					classifySeededPath({
-						pathCell: "sweep",
-						found: sweepFound,
-						elapsedMs: sweep.elapsedMs,
+					{
+						...classifySeededPath({
+							pathCell: "sweep",
+							found: sweepFound,
+							elapsedMs: sweep.elapsedMs,
+							budgetMs: spec.primaryMs,
+						}),
+						tookMs: sweep.elapsedMs,
 						budgetMs: spec.primaryMs,
-					}),
+					},
 					Number(sDetails.lspPrimaryDiagnosticsCount ?? 0),
 				);
 			}
@@ -8715,16 +8728,7 @@ export async function runGridIssues(
  */
 export async function runBudgetIssues(
 	mode,
-	{
-		// The late baselines name issues too (#6475), so a closed one reds here.
-		baseline = {
-			...LSP_BUDGET_KNOWN_RED,
-			...Object.fromEntries(
-				Object.entries(readFirstCleanBaselines()).filter(([, e]) => e.issue),
-			),
-		},
-		fetchState = githubIssueState,
-	} = {},
+	{ baseline = LSP_BUDGET_KNOWN_RED, fetchState = githubIssueState } = {},
 ) {
 	if (mode !== "check") {
 		console.error(`--budget-issues takes check, not ${mode}`);
@@ -9047,6 +9051,7 @@ if (invokedDirectly) {
 	const startedMs = Date.now();
 	runUntilSettled("smoke-tools", async () => {
 		const code = await main();
+		printLateRows();
 		// Registered after `dist/` loaded, so the latency log's own exit flush
 		// runs before this reads it.
 		process.on("exit", () => printUnexpectedExits(startedMs));

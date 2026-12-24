@@ -873,7 +873,6 @@ interface StubOpts {
 	touches: Array<{ diags: unknown[]; confirmation: string }>;
 	elapsed?: number[];
 	budgetKnownRed?: Record<string, { verdict: string; issue: string }>;
-	lateBaselines?: Record<string, unknown>;
 	sweepDetails?: Record<string, number>;
 	sweepExecute?: () => Promise<unknown>;
 	langs?: string[];
@@ -959,7 +958,6 @@ async function runStubbedBudgets(opts: StubOpts) {
 				getInstallAttempt: opts.getInstallAttempt ?? vi.fn(() => undefined),
 				classifyDeps: opts.classifyDeps,
 				budgetKnownRed: opts.budgetKnownRed,
-				lateBaselines: opts.lateBaselines,
 				landingCeilingMs: opts.landingCeilingMs,
 				serverCeilingMs: opts.serverCeilingMs,
 				collectSettledLateAnswers: opts.collectSettledLateAnswers,
@@ -1177,59 +1175,59 @@ const confirmed = (diags: unknown[]) => ({ diags, confirmation: "confirmed" });
 // #6475 slice 5b: go's sweep found its finding after 13649 ms of a 1500 ms
 // budget (run 51444950914) and the row passed.
 describe("a late seeded finding is never a plain pass (#6475)", () => {
-	const run = (elapsedMs: number, lateBaselines: Record<string, unknown>) =>
+	const run = (elapsedMs: number, over: Partial<StubOpts> = {}) =>
 		runStubbedBudgets({
-			fx: MARKS_FX,
+			fx: { ...MARKS_FX, kit: undefined },
 			touches: Array.from({ length: 6 }, () => confirmed(DIRTY)),
-			editTiming: { primaryMs: elapsedMs, wholeMs: elapsedMs },
+			editTiming: { primaryMs: 10, wholeMs: 10 },
 			elapsed: [elapsedMs, elapsedMs, elapsedMs, elapsedMs],
 			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
 			budgetKnownRed: {},
-			lateBaselines,
 			landingCeilingMs: 1,
+			...over,
 		});
-	const entries = (extra: Record<string, unknown>) =>
-		Object.fromEntries(
-			["edit", "sweep"].map((cell) => [
-				"markdown|" + cell,
-				{ baselineMs: 60_000, multiple: 1.25, issue: "#6475 x", ...extra },
-			]),
-		);
 	const row = (text: string, cell: string) =>
 		text.split("\n").find((l) => l.includes("marksman [" + cell + "]")) ?? "";
 
-	it.each(["edit", "sweep"])("%s is late inside its baseline", async (cell) => {
-		const { text } = await run(3000, entries({}));
-		expect(row(text, cell)).toMatch(
-			/^◷ .*late \S+ late: \d+ms, over the 1500ms budget.*known: #6475/,
+	it("prints a slow sweep as late and does not fail the run", async () => {
+		const { text, failures } = await run(3000);
+		expect(row(text, "sweep")).toMatch(
+			/^◷ .*late: took \d+ms, over the 1500ms budget/,
 		);
-		expect(text).toMatch(/\d late \(over budget/);
+		expect(failures).toBe(0);
+		expect(text).toMatch(/· 2 late \(over budget, not a pass\)/);
 	});
 
-	it.each(["edit", "sweep"])("%s fails with no entry", async (cell) => {
-		const { text, failures } = await run(3000, {});
-		expect(row(text, cell)).toMatch(/^✗ .*\(over-recorded-baseline\)/);
+	it("passes a right answer inside the budget", async () => {
+		const { text } = await run(100);
+		expect(row(text, "sweep")).toMatch(/^✓ /);
+		expect(row(text, "edit")).toMatch(/^✓ /);
+		expect(text).not.toMatch(/late \(over budget/);
+	});
+
+	// Round 1 judged the edit on the primary's own time: the settles the cell
+	// sleeps before its right answer were left out (CodeRabbit on #6532).
+	it("counts the retry settles in the edit's time", async () => {
+		const { text } = await run(100, {
+			touches: [
+				confirmed(DIRTY),
+				{ diags: [], confirmation: "unconfirmed" },
+				...Array.from({ length: 4 }, () => confirmed(DIRTY)),
+			],
+		});
+		expect(row(text, "edit")).toMatch(/^◷ .*late: took \d{4}ms/);
+	});
+
+	it("fails a wrong answer as it did, however slow", async () => {
+		const { text, failures } = await run(3000, {
+			touches: [
+				confirmed(DIRTY),
+				...Array.from({ length: 6 }, () => confirmed([])),
+			],
+		});
+		expect(row(text, "edit")).toMatch(/^✗ /);
 		expect(failures).toBeGreaterThan(0);
 	});
-
-	it.each(["edit", "sweep"])("%s fails a stale strict entry", async (cell) => {
-		const { text } = await run(100, entries({}));
-		expect(row(text, cell)).toMatch(/^✗ .*\(stale-late-baseline\)/);
-	});
-});
-
-// #6475 slice 5b: an entry whose issue is closed would hide a slow row for good.
-it("asks for the state of every issue the late baselines name", async () => {
-	const asked: string[] = [];
-	const spy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-	await runBudgetIssues("check", {
-		fetchState: async (issue: unknown) => {
-			asked.push(String(issue).replace("#", ""));
-			return "open";
-		},
-	});
-	spy.mockRestore();
-	expect(asked).toContain("6508");
 });
 
 describe("touch measurement classifiers and artifact parser (#6175)", () => {
@@ -2391,7 +2389,10 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 		});
 		expect(failures).toBe(0);
 		expect(text).toContain("clean-in-budget");
-		expect(text).toContain("edit: found");
+		// #6475: the cell's settle is part of what it waited, so the right
+		// answer after a re-touch reads late, never failed.
+		expect(text).toContain("edit: late");
+		expect(text).toContain("edit path returned the seeded finding in 180ms");
 	});
 
 	it("does not re-touch a confidently clean edit answer (a real lost-path stays lost)", async () => {

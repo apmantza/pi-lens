@@ -409,7 +409,9 @@ async function runNightly(options) {
 		const differences = compare(sides[0], sides[1]);
 		console.log(`\n=== ${sides[0].label} against ${sides[1].label} ===`);
 		for (const row of differences)
-			console.log(`  ${row.key}\n      ${row.a}  against  ${row.b}`);
+			console.log(
+				`  ${row.kind ? `${row.kind.toUpperCase()}  ` : ""}${row.key}\n      ${row.a}  against  ${row.b}`,
+			);
 		console.log(`${differences.length} rows differ`);
 	}
 	return exit;

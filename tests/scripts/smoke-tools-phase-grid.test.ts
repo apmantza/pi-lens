@@ -214,14 +214,20 @@ function scriptedTool(
 	});
 }
 
-function lagged<T extends (...args: never[]) => unknown>(
-	create: T,
-	lagMs: number,
-): T {
-	if (!lagMs) return create;
+/** The clock moves instead of a timer: `pollUntil` reads Date.now. */
+function fakeClock() {
 	let skewMs = 0;
 	const now = Date.now.bind(Date);
 	vi.spyOn(Date, "now").mockImplementation(() => now() + skewMs);
+	return (ms: number) => {
+		skewMs += ms;
+	};
+}
+
+function lagged<T extends (...args: never[]) => unknown>(
+	create: T,
+	lag: () => void,
+): T {
 	return ((...args: never[]) => {
 		const tool = create(...args) as {
 			execute: (...a: unknown[]) => Promise<unknown>;
@@ -229,8 +235,7 @@ function lagged<T extends (...args: never[]) => unknown>(
 		return {
 			...tool,
 			execute: async (...a: unknown[]) => {
-				// The clock moves instead of a timer: `pollUntil` reads Date.now.
-				skewMs += lagMs;
+				lag();
 				return tool.execute(...a);
 			},
 		};
@@ -247,12 +252,12 @@ async function runRow(
 		noCleanAnswer,
 		budgetMs = 60_000,
 		lagMs = 0,
-		baselines = {},
+		editLagMs = 0,
 	}: {
-		/** #6475: the production wait, the tool's lag, and the late table. */
+		/** #6475: the production wait, and the tool's and the edit's lag. */
 		budgetMs?: number;
 		lagMs?: number;
-		baselines?: Record<string, unknown>;
+		editLagMs?: number;
 		noCleanAnswer?: string;
 		file?: string;
 		handshake?: string;
@@ -289,6 +294,15 @@ async function runRow(
 	const row = { ...typescript, file, phases, noCleanAnswer };
 	const roots = new Set<string>();
 	const calls: string[] = [];
+	const advance = lagMs || editLagMs ? fakeClock() : () => {};
+	const edit = editDriverDouble(() => makeLspServiceDouble());
+	const driveEdit = Object.assign(
+		async (...args: unknown[]) => {
+			advance(editLagMs);
+			return edit(...args);
+		},
+		{ auxiliaryIds: edit.auxiliaryIds },
+	);
 	const output: string[] = [];
 	vi.spyOn(console, "log").mockImplementation((...args) =>
 		output.push(args.join(" ")),
@@ -310,13 +324,12 @@ async function runRow(
 			})),
 			createLspDiagnosticsTool: lagged(
 				scriptedTool(new Set(faults), () => absFile, workspace, roots, calls),
-				lagMs,
+				() => advance(lagMs),
 			),
 			budgetForFile: () => budgetMs,
-			firstCleanBaselines: baselines as never,
 			sleep: vi.fn(async () => undefined),
 			adoptProjectTrustFromContext: vi.fn(),
-			driveEdit: editDriverDouble(() => makeLspServiceDouble()),
+			driveEdit,
 			getLSPService: () =>
 				makeLspServiceDouble({
 					livePrimaryClientRoots: () =>
@@ -358,56 +371,34 @@ const TIMED = ["fixToClean", "repeatWriteSilent", "secondProject"] as const;
 // #6475 slice 5b: run 51444950914 passed rows whose clean answer took 8 s of a
 // 1 s production wait; the cell printed the time and judged only the answer.
 describe("a late clean answer is never a plain pass (#6475)", () => {
-	const late = { budgetMs: 1, lagMs: 20 };
-	const entries = (extra: Record<string, unknown>) =>
-		Object.fromEntries(
-			TIMED.map((cell) => [
-				"typescript|" + cell,
-				{ baselineMs: 60_000, multiple: 1.25, issue: "#6508 x", ...extra },
-			]),
-		);
-
-	it.each(TIMED)("%s is late inside its recorded baseline", async (cell) => {
+	it("prints every timed phase as late and fails nothing", async () => {
 		const { failures, state, text } = await runRow([], undefined, {
-			...late,
-			baselines: entries({}),
+			budgetMs: 1,
+			lagMs: 20,
 		});
-		expect(state(cell)).toBe("◷");
-		expect(text).toMatch(
-			new RegExp(
-				" " + cell + " .*late: \\d+ms, over the 1ms budget.*known: #6508",
-			),
-		);
+		expect(TIMED.map(state)).toEqual(["◷", "◷", "◷"]);
+		expect(text).toMatch(/ fixToClean .*late: took \d+ms, over the 1ms budget/);
 		expect(text).toContain("3 late (over budget");
 		expect(failures, text).toBe(0);
 	});
 
-	it.each([
-		["over its recorded baseline", entries({ baselineMs: 1 })],
-		["with no recorded baseline", {}],
-		["with an entry that names no issue", entries({ issue: undefined })],
-	])("fails %s", async (_name, baselines) => {
-		const { failures, state } = await runRow([], undefined, {
-			...late,
-			baselines,
-		});
-		expect(TIMED.map(state)).toEqual(["✗", "✗", "✗"]);
-		expect(failures).toBeGreaterThan(0);
-	});
-
-	it("fails a strict entry as stale once the row answers in budget", async () => {
-		const { state, text } = await runRow([], undefined, {
-			baselines: entries({}),
-		});
-		expect(TIMED.map(state)).toEqual(["✗", "✗", "✗"]);
-		expect(text).toContain("(stale-late-baseline)");
-	});
-
-	it("keeps an intermittent entry on an in-budget pass", async () => {
+	// Round 1 timed only the polls, so the edit's own wait was never judged.
+	it("counts the edit's wait in every timed phase", async () => {
 		const { state } = await runRow([], undefined, {
-			baselines: entries({ intermittent: true }),
+			budgetMs: 10_000,
+			editLagMs: 60_000,
 		});
-		expect(TIMED.map(state)).toEqual(["✓", "✓", "✓"]);
+		expect(TIMED.map(state)).toEqual(["◷", "◷", "◷"]);
+	});
+
+	// The second project's first answer waits for its own client to start.
+	it("counts the first appearance in secondProject's wait", async () => {
+		const { state } = await runRow([], undefined, {
+			budgetMs: 15_000,
+			lagMs: 10_000,
+		});
+		expect(state("secondProject")).toBe("◷");
+		expect(state("fixToClean")).toBe("✓");
 	});
 
 	it("fails a late row whose production budget is unknown", async () => {
@@ -416,6 +407,14 @@ describe("a late clean answer is never a plain pass (#6475)", () => {
 		});
 		expect(text).toContain("(invalid-timing)");
 		expect(failures).toBeGreaterThan(0);
+	});
+
+	it("fails a wrong answer however slow", async () => {
+		const { state } = await runRow(["secondOther"], undefined, {
+			budgetMs: 1,
+			lagMs: 20,
+		});
+		expect(state("secondProject")).toBe("✗");
 	});
 });
 
@@ -692,7 +691,6 @@ describe("LSP phase grid phases (#5949)", () => {
 							[...roots].map((root) => ({ root, spawnedAt: 0 })),
 					}),
 				budgetForFile: () => 60_000,
-				firstCleanBaselines: {},
 				createdModulePoll: { deadlineMs: 60, intervalMs: 2 },
 				initRepo: (dir: string) => {
 					initRepoCalls.push(dir);

@@ -223,9 +223,8 @@ describe("the report's late and unknown states (#6475)", () => {
 		const spy = vi
 			.spyOn(console, "log")
 			.mockImplementation((...args) => lines.push(args.join(" ")));
-		const failures = report([row(state), row("skip")] as never, "t", {
-			failOnSkipOnly: true,
-		});
+		// A pass beside it, so a skipped-only run cannot supply the failure.
+		const failures = report([row(state), row("pass")] as never, "t");
 		spy.mockRestore();
 		return { failures, text: lines.join("\n") };
 	};
@@ -233,7 +232,7 @@ describe("the report's late and unknown states (#6475)", () => {
 	it("counts a late row, marks it, and keeps it out of the passes", () => {
 		const { failures, text } = read("late");
 		expect(text).toContain("◷  go");
-		expect(text).toContain("0 passed · 0 failed");
+		expect(text).toContain("1 passed · 0 failed");
 		expect(text).toContain("1 late (over budget");
 		expect(failures).toBe(0);
 	});
