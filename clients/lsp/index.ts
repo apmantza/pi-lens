@@ -4863,13 +4863,16 @@ export class LSPService {
 				// it whenever an auxiliary is enabled, which is the default, so a clean
 				// edit read 1000 ms of silence as its confirm. The confirm answers for
 				// the touch's one primary (`primaryEntries[0]`); the auxiliaries keep
-				// their own waits and grace.
+				// their own waits and grace. #6547: so does the "all" scope, the full
+				// sweep's: it read each clean file from 1000 ms of silence, which made
+				// a sweep of 597 files take 435 s. Its auxiliaries are still awaited
+				// in full (`pushWait` below).
 				if (
 					!notifyWriteTimedOut &&
 					(options.collectDiagnostics === true || isWarmupTouch) &&
 					(clientScope === "primary"
 						? spawned.length === 1
-						: clientScope === "with-auxiliary") &&
+						: clientScope === "with-auxiliary" || clientScope === "all") &&
 					primaryEntries.length === 1 &&
 					primaryEntries[0].client.serverId === "typescript" &&
 					getStrategy(
@@ -4892,8 +4895,7 @@ export class LSPService {
 				// slow auxiliary no longer holds the push wait to its own deadline.
 				// Primary waits resolve on their own per-server budget; once ALL primaries
 				// have settled the auxiliaries get at most auxGraceMs before we proceed.
-				// Primary-only and "all"/"primary" scopes are completely unaffected —
-				// they fall through to the original Promise.all path below.
+				// The "all" and "primary" scopes have no grace: they await every wait.
 				//
 				// "Primary" here = a server whose LSPServerInfo.role is not "auxiliary".
 				// In the with-auxiliary spawn list, `getClientForFile` returns the
@@ -5486,13 +5488,11 @@ export class LSPService {
 						});
 				});
 
-				// #6015: the primaries' phase: every non-auxiliary wait (every wait
-				// when no auxiliary grace applies). The #707 sync confirm decides it
-				// on either scope, and the auxiliary grace starts once it is decided.
+				// #6015: the primaries' phase: every non-auxiliary wait. The #707 sync
+				// confirm decides it on every scope, and the auxiliary grace starts
+				// once it is decided.
 				const primaryPhase: Promise<void> = Promise.all(
-					hasTouchAuxiliaries
-						? perServerWaits.filter((_, i) => !isAuxiliary(spawned[i].info))
-						: perServerWaits,
+					perServerWaits.filter((_, i) => !isAuxiliary(spawned[i].info)),
 				).then(() => {});
 				const primaryDecided: Promise<void> = tsserverSyncEligible
 					? (async () => {
@@ -5796,7 +5796,13 @@ export class LSPService {
 								});
 							});
 						})()
-					: primaryDecided;
+					: // #6547: no grace on this scope: the auxiliaries run to their own
+						// budgets, beside or after the primaries' phase.
+						primaryDecided.then(async () => {
+							await Promise.all(
+								perServerWaits.filter((_, i) => isAuxiliary(spawned[i].info)),
+							);
+						});
 				await pushWait;
 				const waitedMs = Date.now() - waitStartedAt;
 				const firstContactCustomServerIds = spawned
@@ -6109,6 +6115,14 @@ export class LSPService {
 						);
 						if (outstanding.length > 0) {
 							const snapshots = await this.getCapabilitySnapshots(filePath);
+							// #6547: a primary that can be asked is never read from its
+							// silence. The race asked it and got no answer in the budget (a
+							// large file), so the end-of-wait request below asks once more,
+							// and without an answer the touch stays inconclusive.
+							const canBeAsked =
+								tsserverSyncEligible &&
+								classifyCascadeLaneTier(this, filePath, snapshots) ===
+									"command-pull";
 							// Each outstanding server is classified on its own capabilities;
 							// `judgeSilence` (#6055) decides whether the silence is clean.
 							const silent = outstanding.map((entry) => {
@@ -6117,10 +6131,11 @@ export class LSPService {
 								);
 								return silentServerOf(
 									entry,
-									classifyServerWaitTier(
-										entry.client.serverId,
-										capabilities,
-									) === "tier3-silent",
+									!canBeAsked &&
+										classifyServerWaitTier(
+											entry.client.serverId,
+											capabilities,
+										) === "tier3-silent",
 									capabilities,
 								);
 							});
