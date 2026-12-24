@@ -30,6 +30,7 @@ import { HOOK_WALL_BUDGET_MS } from "../clients/hook-budgets.js";
 import { getDiagnosticLogger } from "../clients/diagnostic-logger.js";
 import { getGlobalPiLensLogDir } from "../clients/probe-home-state.js";
 import { describe, expect, it, vi } from "vitest";
+import { waitFor } from "./clients/interleaving-kit.js";
 
 /**
  * `holdMs` delays the real handler for a bash event so the host's 500 ms
@@ -211,14 +212,18 @@ async function innerBoundRows(label = "pipeline-analysis"): Promise<number> {
 	).length;
 }
 
+/** The `withheld_blocker_late_advisory` rows on disk now; a poll may meet a half-written line. */
+function loggedLateAdvisories(): number {
+	return readNdjsonRows(getLatencyLogPath()).rows.filter(
+		(row) => row.phase === "withheld_blocker_late_advisory",
+	).length;
+}
+
 /** How many `withheld_blocker_late_advisory` rows the fixture's log holds. */
 async function lateAdvisoryRows(): Promise<number> {
 	await flushLatencyLog();
-	const read = readNdjsonRows(getLatencyLogPath());
-	expect(read.skipped).toBe(0);
-	return read.rows.filter(
-		(row) => row.phase === "withheld_blocker_late_advisory",
-	).length;
+	expect(readNdjsonRows(getLatencyLogPath()).skipped).toBe(0);
+	return loggedLateAdvisories();
 }
 
 /** How many late REJECTION disclosures the fixture's log holds (#5165 F3). */
@@ -626,11 +631,10 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 				await new Promise((resolve) => setTimeout(resolve, SETTLE_TAIL_MS));
 				return;
 			}
-			await vi.waitFor(
-				async () =>
-					expect(await lateAdvisoryRows()).toBeGreaterThan(rowsBefore),
-				{ timeout: 20_000, interval: 25 },
-			);
+			await waitFor(loggedLateAdvisories, (rows) => rows > rowsBefore, {
+				timeoutMs: 20_000,
+				intervalMs: 25,
+			});
 		}
 
 		/** Occurrences, not messages: the drain may join advisories into one message. */

@@ -15,7 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -24,6 +24,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { waitFor } from "../clients/interleaving-kit.js";
 import { skipAnswerHolds } from "../support/skip-answer-holds.js";
 
 const fakeServer = fileURLToPath(
@@ -361,18 +362,22 @@ describe("cache entries past a creation: the dependency scope (#4346)", () => {
 		// call's scan began, which refuses that entry; a call after the last
 		// flush records one past them all, and the next call replays it.
 		const told = `watched ${pathToFileURL(file).href} `;
-		let scannedAt: number | undefined;
-		await vi.waitFor(async () => {
-			expect(watchedLines().some((line) => line.startsWith(told))).toBe(true);
+		await waitFor(watchedLines, (lines) =>
+			lines.some((line) => line.startsWith(told)),
+		);
+		for (let call = 0; call < 5; call += 1) {
 			const touches = touchesOf(file);
-			scannedAt = await scannedAtOf(file);
+			const scannedAt = await scannedAtOf(file);
 			await diagnose({ paths: [file] });
-			// Precondition: the call replayed the entry.
-			expect(touchesOf(file)).toBe(touches);
-			expect(scannedAt).toBeGreaterThan(0);
-			expect(await scannedAtOf(file)).toBe(scannedAt);
-		}, 5_000);
-		return scannedAt;
+			// The call replayed the entry: no touch, and the same scan.
+			if (
+				scannedAt !== undefined &&
+				touchesOf(file) === touches &&
+				(await scannedAtOf(file)) === scannedAt
+			)
+				return scannedAt;
+		}
+		throw new Error(`five calls never served ${file} from the cache`);
 	}
 
 	// Acceptance item 4. Recurrence: #4320/#4344 refused every finding entry of
