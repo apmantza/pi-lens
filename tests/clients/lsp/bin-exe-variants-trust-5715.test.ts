@@ -86,6 +86,15 @@ function spawnedTarget(command: string): string {
 	return command.replace(/^"([^"]*)".*$/, "$1");
 }
 
+/** The gopls lookup list without `~/go/bin`, its last entry on every host and
+ *  outside each project here (#6533). */
+function goplsCandidates(platform: "win32" | "linux"): string[] {
+	const home = path.join(os.homedir(), "go", "bin");
+	return withPlatform(platform, () => goBinCandidates("gopls")).filter(
+		(candidate) => path.dirname(candidate) !== home,
+	);
+}
+
 function plantDummyExe(binDir: string, fileName: string): string {
 	fs.mkdirSync(binDir, { recursive: true });
 	const fullPath = path.join(binDir, fileName);
@@ -163,7 +172,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 		const extensionless = path.join(gopath, "bin", "gopls");
 		vi.stubEnv("GOPATH", gopath);
 
-		const candidates = withPlatform("win32", () => goBinCandidates("gopls"));
+		const candidates = goplsCandidates("win32");
 		expect(candidates).toEqual(["gopls"]);
 		expect(candidates).not.toContain(exePath);
 		expect(candidates).not.toContain(extensionless);
@@ -207,7 +216,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 			const extensionless = path.join(gopath, "bin", "gopls");
 			vi.stubEnv("GOPATH", gopath);
 
-			const candidates = withPlatform("win32", () => goBinCandidates("gopls"));
+			const candidates = goplsCandidates("win32");
 			expect(candidates).not.toContain(extensionless);
 			expect(trustRefusals()).toEqual([
 				truncateForLedger(`project-command:${sibling}`),
@@ -239,9 +248,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 		vi.stubEnv("GOPATH", gopath);
 
 		setProjectTrustState("trusted");
-		const trustedCandidates = withPlatform("win32", () =>
-			goBinCandidates("gopls"),
-		);
+		const trustedCandidates = goplsCandidates("win32");
 		expect(trustedCandidates).toEqual(["gopls", exePath, extensionless]);
 		expect(trustRefusals()).toEqual([]);
 	});
@@ -253,7 +260,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 	it("win32: an untrusted project toolchain dir yields no extensionless candidate even when empty", () => {
 		const missingDir = path.join(sessionDir, "empty-gopath");
 		vi.stubEnv("GOPATH", missingDir);
-		const candidates = withPlatform("win32", () => goBinCandidates("gopls"));
+		const candidates = goplsCandidates("win32");
 		expect(candidates).toEqual([
 			"gopls",
 			path.join(missingDir, "bin", "gopls.exe"),
@@ -267,7 +274,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 		);
 		try {
 			vi.stubEnv("GOPATH", outside);
-			const candidates = withPlatform("win32", () => goBinCandidates("gopls"));
+			const candidates = goplsCandidates("win32");
 			expect(candidates).toEqual([
 				"gopls",
 				path.join(outside, "bin", "gopls.exe"),
@@ -284,7 +291,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 		const exePath = path.join(gopath, "bin", "gopls.exe");
 		vi.stubEnv("GOPATH", gopath);
 
-		const candidates = withPlatform("win32", () => goBinCandidates("gopls"));
+		const candidates = goplsCandidates("win32");
 		expect(candidates).toEqual(["gopls", exePath]);
 		expect(candidates).not.toContain(barePath);
 
@@ -301,7 +308,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 		const extensionless = path.join(gopath, "bin", "gopls");
 		vi.stubEnv("GOPATH", gopath);
 
-		const candidates = withPlatform("linux", () => goBinCandidates("gopls"));
+		const candidates = goplsCandidates("linux");
 		expect(candidates).toEqual(["gopls", extensionless]);
 		expect(trustRefusals()).toEqual([]);
 	});
@@ -309,7 +316,7 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 	it("POSIX: an untrusted project toolchain dir keeps the extensionless candidate when empty", () => {
 		const missingDir = path.join(sessionDir, "empty-gopath");
 		vi.stubEnv("GOPATH", missingDir);
-		const candidates = withPlatform("linux", () => goBinCandidates("gopls"));
+		const candidates = goplsCandidates("linux");
 		expect(candidates).toEqual([
 			"gopls",
 			path.join(missingDir, "bin", "gopls"),

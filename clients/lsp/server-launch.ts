@@ -1428,18 +1428,22 @@ function pathextSibling(dir: string, tool: string): string | undefined {
  * the bare command FIRST keeps PATH authoritative when it resolves; the explicit
  * dir paths are the fallback (and the post-`go install` retry target).
  *
- * Go: `$GOBIN` when set, then `$GOPATH/bin` (first GOPATH entry) or `~/go/bin`;
- * `go install` writes to the first of these.
+ * Go: `$GOBIN`, `$GOPATH/bin` (first GOPATH entry), then `~/go/bin`, where
+ * `go env -w GOBIN` may point. `go` refuses a relative one, and a relative path
+ * would name another file once the tool starts in another directory (#6533).
  */
 export function goBinCandidates(tool: string): string[] {
-	const gopath =
-		process.env.GOPATH?.split(path.delimiter)[0] ||
-		path.join(os.homedir(), "go");
-	const gobin = process.env.GOBIN;
+	const gopath = process.env.GOPATH?.split(path.delimiter)[0];
+	const dirs = new Set([
+		process.env.GOBIN ?? "",
+		gopath ? path.join(gopath, "bin") : "",
+		path.join(os.homedir(), "go", "bin"),
+	]);
 	return [
 		tool,
-		...(gobin ? binExeVariants(gobin, tool) : []),
-		...binExeVariants(path.join(gopath, "bin"), tool),
+		...[...dirs]
+			.filter((dir) => path.isAbsolute(dir))
+			.flatMap((dir) => binExeVariants(dir, tool)),
 	];
 }
 

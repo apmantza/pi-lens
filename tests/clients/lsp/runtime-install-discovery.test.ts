@@ -117,6 +117,24 @@ describe("canonical-bin candidates (#241)", () => {
 		}
 	});
 
+	// #6533: a relative $GOBIN was judged from pi's directory and started from
+	// the project's, so an untrusted project's own file ran.
+	it("goBinCandidates: ignores a relative $GOBIN or $GOPATH, ends at ~/go/bin", () => {
+		const saved = process.env.GOBIN;
+		process.env.GOBIN = "b";
+		process.env.GOPATH = "p";
+		try {
+			const home = path.join(os.homedir(), "go", "bin");
+			const dirs = () => goBinCandidates("gopls").slice(1).map(path.dirname);
+			expect(new Set(dirs())).toEqual(new Set([home]));
+			process.env.GOPATH = sep("/custom", "gopath");
+			expect(dirs().at(-1)).toBe(home);
+		} finally {
+			if (saved === undefined) delete process.env.GOBIN;
+			else process.env.GOBIN = saved;
+		}
+	});
+
 	it("goBinCandidates: uses only the first GOPATH entry", () => {
 		process.env.GOPATH = ["/first", "/second"].join(path.delimiter);
 		const c = goBinCandidates("gopls");
