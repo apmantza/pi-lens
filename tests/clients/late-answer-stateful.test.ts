@@ -28,6 +28,7 @@ import {
 	StreamMessageReader,
 	StreamMessageWriter,
 } from "vscode-jsonrpc/node";
+import { MTIME_DRIFT_TOLERANCE_MS } from "../../clients/freshness.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { formatCascadeNeighborDiagnostics } from "../../clients/cascade-format.js";
@@ -88,6 +89,50 @@ const WAIT_MS = "250";
  * publishes.
  */
 type Profile = string;
+
+const fakeClock = () =>
+	vi.useFakeTimers({
+		toFake: ["Date", "performance", "setTimeout", "clearTimeout"],
+	});
+
+/** File and child process work, and messages on their way: not a timer. */
+const REAL_WORK = /^(FSReq|ProcessWrap|Immediate)/;
+/**
+ * Run one step on the faked clock. The clock moves, to the next timer, only
+ * when nothing else is left to happen, so a loaded machine uses up no wait.
+ */
+async function onFakedClock<T>(step: Promise<T>): Promise<T> {
+	let done = false;
+	const end = step.finally(() => {
+		done = true;
+	});
+	end.catch(() => {});
+	while (!done) {
+		await new Promise((resolve) => setImmediate(resolve));
+		if (done) break;
+		const working = process
+			.getActiveResourcesInfo()
+			.some((name) => REAL_WORK.test(name));
+		if (working) continue;
+		if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+		else vi.advanceTimersByTime(1);
+	}
+	return end;
+}
+
+/** The same steps, each async one run by {@link onFakedClock}. */
+const clocked = <T extends object>(steps: T): T =>
+	Object.fromEntries(
+		Object.entries(steps).map(([name, step]) => [
+			name,
+			typeof step !== "function"
+				? step
+				: (...args: unknown[]) => {
+						const result: unknown = step(...args);
+						return result instanceof Promise ? onFakedClock(result) : result;
+					},
+		]),
+	) as T;
 
 type Peer = ReturnType<typeof createMessageConnection>;
 
@@ -305,6 +350,8 @@ function simulatedDriver(profile: Profile) {
 		message: item.message,
 	});
 	const answer = async (peer: Peer, uri: string, found: CurrentFinding[]) => {
+		// An answer takes a server time; no stamp ties with what it answers.
+		vi.advanceTimersByTime(1);
 		lastKey = keyOf(found);
 		standing = found;
 		sentTo = { peer, uri };
@@ -377,6 +424,9 @@ function simulatedDriver(profile: Profile) {
 			role: "language" as const,
 			root: async () => {
 				rootReads += 1;
+				// A real lookup reads the disk between a touch's start and its send.
+				// With no time there the text reads unchanged and #6528 V1 passes.
+				vi.advanceTimersByTime(1);
 				return env.tmpDir;
 			},
 			spawn: server.spawn,
@@ -414,7 +464,7 @@ function simulatedDriver(profile: Profile) {
 		(
 			await service.readCachedDiagnosticsForServers(file, new Set([profile]))
 		).get(profile)?.publishedAt ?? 0;
-	/** Wait, one event loop turn at a time, until the client's entry fits. */
+	/** Wait, a millisecond of the faked clock at a time, until the client's entry fits. */
 	const untilEntry = async (
 		fits: (entry: LateAnswerEntry | undefined) => boolean,
 	) => {
@@ -426,7 +476,7 @@ function simulatedDriver(profile: Profile) {
 			if (fits(entry)) return;
 			if (Date.now() > deadline)
 				throw new Error("the client never took what the server sent");
-			await new Promise((resolve) => setImmediate(resolve));
+			await new Promise((resolve) => setTimeout(resolve, 1));
 		}
 	};
 	/** `after`: the publication time the new one must pass. */
@@ -439,11 +489,22 @@ function simulatedDriver(profile: Profile) {
 					entry?.diags.length === standing.length,
 		);
 
+	/**
+	 * The file gets the time of the write, as a real write leaves it, and it is
+	 * later than the last touch by more than the freshness gate forgives: a pair
+	 * marked before it reads stale.
+	 */
+	const write = async (content: string): Promise<void> => {
+		await vi.advanceTimersByTimeAsync(MTIME_DRIFT_TOLERANCE_MS + 10);
+		fs.writeFileSync(file, content);
+		fs.utimesSync(file, new Date(), new Date());
+	};
+
 	/** Aborted: the next settle is cut before its first probe. */
 	let signal: AbortSignal | undefined;
 	/** The settle's own wall time, on the faked clock. */
 	let settleMs = 0;
-	const driver: LateAnswerDriver = {
+	const driver: LateAnswerDriver = clocked({
 		async edit(nextFinding, nextReply) {
 			revision += 1;
 			reply = nextReply;
@@ -462,10 +523,7 @@ function simulatedDriver(profile: Profile) {
 			gap = undefined;
 			// A line per finding a republish may add.
 			const content = `revision ${revision}\n`.repeat(10);
-			fs.writeFileSync(file, content);
-			// Older than the touch, so the freshness gate reads it as this text.
-			const past = new Date(Date.now() - 2_000 + revision);
-			fs.utimesSync(file, past, past);
+			await write(content);
 			cacheManager.addModifiedRange(
 				file,
 				{ start: 1, end: 1 },
@@ -538,8 +596,7 @@ function simulatedDriver(profile: Profile) {
 					: [{ message: `finding-${++findings}`, severity: more }];
 			const before = await publishedAt();
 			// The stamp is in milliseconds; a republish must read as newer.
-			while (Date.now() <= before)
-				await new Promise((resolve) => setImmediate(resolve));
+			while (Date.now() <= before) vi.advanceTimersByTime(1);
 			await answer(sentTo.peer, sentTo.uri, [...standing, ...added]);
 			await delivered(before);
 		},
@@ -558,6 +615,8 @@ function simulatedDriver(profile: Profile) {
 		},
 		async sessionless(change, nextReply) {
 			if (!fs.existsSync(file)) return;
+			// Later than the publication before it, as any next step is.
+			vi.advanceTimersByTime(1);
 			let content = fs.readFileSync(file, "utf8");
 			if (change) {
 				revision += 1;
@@ -567,9 +626,7 @@ function simulatedDriver(profile: Profile) {
 				sentTo = undefined;
 				answered = false;
 				content = `revision ${revision}\n`.repeat(10);
-				fs.writeFileSync(file, content);
-				const past = new Date(Date.now() - 2_000 + revision);
-				fs.utimesSync(file, past, past);
+				await write(content);
 			}
 			await service.touchFile(file, content, {
 				diagnostics: "document",
@@ -596,33 +653,18 @@ function simulatedDriver(profile: Profile) {
 			);
 		},
 		async settle() {
-			// The settle wall is 3 s; move the clock instead of waiting it out,
-			// after the real file reads of a pass had time to finish.
-			const realSetTimeout = setTimeout;
-			vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 			const started = Date.now();
-			try {
-				let done = false;
-				const run = collectSettledLateAnswers({
-					cwd: env.tmpDir,
-					sessionId: SESSION,
-					signal,
-					isCurrent: () => true,
-					runtime,
-					cacheManager,
-					lensGuardEnabled: true,
-				}).finally(() => {
-					done = true;
-				});
-				while (!done) {
-					await new Promise((resolve) => realSetTimeout(resolve, 10));
-					if (!done) await vi.advanceTimersToNextTimerAsync();
-				}
-				settleMs = Date.now() - started;
-				return (await run) ?? "";
-			} finally {
-				vi.useRealTimers();
-			}
+			const told = await collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: SESSION,
+				signal,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: true,
+			});
+			settleMs = Date.now() - started;
+			return told ?? "";
 		},
 		async commit() {
 			await absorbLatePrimaryBlockers(runtime, env.tmpDir, SESSION);
@@ -634,9 +676,9 @@ function simulatedDriver(profile: Profile) {
 		answered: () => answered,
 		stillFound: () => [...standing, ...unsaid],
 		alive: () => !dead,
-	};
+	});
 
-	return {
+	return clocked({
 		driver,
 		settleMs: () => settleMs,
 		/** Record an edit, as each turn of a working session does. */
@@ -707,9 +749,7 @@ function simulatedDriver(profile: Profile) {
 		syncOnly: async () => {
 			reply = "never";
 			const content = "synced\n".repeat(10);
-			const { atime, mtime } = fs.statSync(file);
-			fs.writeFileSync(file, content);
-			fs.utimesSync(file, atime, mtime);
+			await write(content);
 			await service.touchFile(file, content, {
 				diagnostics: "none",
 				clientScope: "primary",
@@ -717,6 +757,7 @@ function simulatedDriver(profile: Profile) {
 				saved: true,
 			});
 		},
+		deleteFile: () => fs.rmSync(file),
 		/** The server sends an empty set; the client has it and not stored it. */
 		withdrawPending: async () => {
 			const client = (await service.getWarmClientForFile(file))!.client;
@@ -747,7 +788,7 @@ function simulatedDriver(profile: Profile) {
 			server.dispose();
 			env.cleanup();
 		},
-	};
+	});
 }
 
 async function withDriver(
@@ -768,6 +809,7 @@ async function withDriver(
 	resetBoundedTelemetry();
 	resetOncePerSessionPhases();
 	resetDegradationLedger();
+	fakeClock();
 	const sim = simulatedDriver(profile);
 	try {
 		await body(
@@ -783,6 +825,7 @@ async function withDriver(
 		);
 	} finally {
 		await sim.close();
+		vi.useRealTimers();
 		_setServersForFileForTests(undefined);
 	}
 }
@@ -1049,6 +1092,42 @@ const PINNED: Record<string, ReturnType<typeof edit>[]> = {
 		publish(),
 		settle(),
 	],
+	// Recurrence (#6528 verify V1): a touch that names no session moved the mark
+	// past an answer the session was never told.
+	"a warning a second touch with no session read first": [
+		edit("warning", "late"),
+		sessionless(true, "late"),
+		publish(),
+		sessionless(false),
+		settle(),
+	],
+	"an error a second touch with no session read first": [
+		edit("error", "late"),
+		sessionless(true, "late"),
+		publish(),
+		sessionless(false),
+		turnEnd(),
+	],
+	"a changed text's own answer, then a second touch with no session": [
+		edit("warning", "late"),
+		sessionless(true, "now"),
+		sessionless(false),
+		turnEnd(),
+	],
+	// The next two, and the one above, were lost when that touch left the mark
+	// older than the file.
+	"a told finding that stands in a changed text, read at turn end": [
+		edit("warning", "late"),
+		publish(),
+		turnEnd(),
+		sessionless(true, "now"),
+		turnEnd(),
+	],
+	"an error only a touch with no session got": [
+		edit("error", "late"),
+		sessionless(true, "now"),
+		turnEnd(),
+	],
 	// The other direction: the same text again tells nothing twice.
 	"a told finding published again after a touch with no session": [
 		edit("warning", "late"),
@@ -1122,6 +1201,7 @@ describe("every registry primary that misses its wait (#6094)", () => {
 					spawn: silent.spawn,
 				})),
 		);
+		fakeClock();
 		resetLSPService();
 		const service = getLSPService();
 		try {
@@ -1129,13 +1209,15 @@ describe("every registry primary that misses its wait (#6094)", () => {
 			for (const { id } of primaries) {
 				const file = path.join(env.tmpDir, `code.${id}`);
 				fs.writeFileSync(file, "text\n");
-				await service.touchFile(file, "text\n", {
-					diagnostics: "document",
-					collectDiagnostics: true,
-					clientScope: "primary",
-					source: "dispatch",
-					sessionId: SESSION,
-				});
+				await onFakedClock(
+					service.touchFile(file, "text\n", {
+						diagnostics: "document",
+						collectDiagnostics: true,
+						clientScope: "primary",
+						source: "dispatch",
+						sessionId: SESSION,
+					}),
+				);
 			}
 			const marked = new Set(
 				peekLatePrimaryPairsToSettle().map((pair) => pair.serverId),
@@ -1144,7 +1226,11 @@ describe("every registry primary that misses its wait (#6094)", () => {
 				primaries.map((s) => s.id).filter((id) => !marked.has(id)),
 			).toEqual([]);
 		} finally {
+			// The next service's first spawn waits for this teardown (#850), so it
+			// ends here: left on another clock, it failed one run in forty.
+			await onFakedClock(service.shutdown());
 			resetLSPService();
+			vi.useRealTimers();
 			silent.dispose();
 			_setServersForFileForTests(undefined);
 			env.cleanup();
@@ -1627,6 +1713,31 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			const told = await driver.settle();
 			expect(told).toContain("finding-2");
 			expect(told).not.toContain("finding-1");
+		});
+	});
+
+	it("a carried finding of a deleted file is not told", async () => {
+		await withDriver("python", async (driver, ...rest) => {
+			await driver.edit("warning", "late");
+			await driver.publish();
+			await rest[7].syncOnly();
+			expect(peekLatePrimaryPairsToSettle()[0]?.carried).toHaveLength(1);
+			rest[7].deleteFile();
+			expect((await driver.settle()) + (await driver.turnEnd())).not.toContain(
+				"finding-1",
+			);
+		});
+	});
+
+	// Recurrence (#6528 V1): the baseline a touch with no session leaves read as
+	// a delivery, so settle skipped a pair whose answer was still owed.
+	it("settle waits for a pair only a touch with no session read", async () => {
+		await withDriver("python", async (driver, ...rest) => {
+			await driver.edit("none", "late");
+			await driver.sessionless(true, "now");
+			await rest[7].syncOnly();
+			await driver.settle();
+			expect(rest[1]()).toBeGreaterThan(2_000);
 		});
 	});
 

@@ -156,6 +156,8 @@ const SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
 		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	"tests/clients/lsp/created-module-project-refresh-5835.test.ts":
 		"#5835: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
+	"tests/clients/lsp/deleted-document-close-6538.test.ts":
+		"#6538: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	"tests/clients/lsp/docker-official-reopen-5961.test.ts":
 		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	"tests/clients/lsp/watched-files-created-4320.test.ts":

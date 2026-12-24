@@ -236,6 +236,11 @@ const replyArb = fc.constantFrom<Reply>(
 	"command",
 );
 
+const inOrder = (...steps: readonly LateAnswerCommand[]): LateAnswerCommand =>
+	command(steps.join("+"), async (model, driver) => {
+		for (const step of steps) await step.run(model, driver);
+	});
+
 export const lateAnswerCommands = [
 	fc.tuple(findingArb, replyArb).map(([f, r]) => edit(f, r)),
 	fc.tuple(findingArb, fc.constant<Reply>("late")).map(([f, r]) => edit(f, r)),
@@ -247,6 +252,21 @@ export const lateAnswerCommands = [
 	fc.constant(commit()),
 	fc.constant(crash()),
 	fc.constant(publishOld()),
+	// Weighted (#6528 V1): 300 free runs never drew touches with no session on
+	// both sides of a publication nobody was told.
+	fc
+		.tuple(
+			fc.constantFrom<Finding>("warning", "error"),
+			fc.constantFrom<Reply>("now", "late"),
+		)
+		.map(([f, r]) =>
+			inOrder(
+				edit(f, "late"),
+				sessionless(true, r),
+				publish(),
+				sessionless(false),
+			),
+		),
 	fc.constantFrom(
 		sessionless(false),
 		sessionless(true, "now"),

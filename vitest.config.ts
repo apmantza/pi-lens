@@ -699,6 +699,8 @@ export const wallClockBudgetInclude = [
 	// real child's handshake and diagnostics rounds.
 	"tests/clients/lsp/created-module-classic-ts-live.test.ts",
 	"tests/clients/lsp/created-module-project-refresh-5835.test.ts",
+	// #6538: a real fake-server child per case; the wire order is the subject.
+	"tests/clients/lsp/deleted-document-close-6538.test.ts",
 	// #3405: its last describe spawns two real fake-server children through
 	// `spawnFakeLspServer` and waits on a real initialize handshake before
 	// asserting which notifications reached the server — the same #1022/#2332

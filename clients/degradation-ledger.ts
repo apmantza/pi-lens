@@ -690,6 +690,13 @@ export type DegradationKind =
 	 */
 	| "generation-lock-legacy-held"
 	/**
+	 * `generation-lock-release-unmarked`: a generation-lock holder could not create its release marker:
+	 * the directory refused the create (the generation stays held until its
+	 * owner exits or the lease runs out), or an entry that is not a plain file
+	 * is at the marker's name. Subject is the generation directory.
+	 */
+	| "generation-lock-release-unmarked"
+	/**
 	 * `generation-lock-stale-takeover`: #3476: a generation-lock acquisition (the bounded, quarantine or
 	 * installer lock) took over a generation whose holder was dead or past the
 	 * lock's lease. Subject is the generation directory.
@@ -1226,6 +1233,8 @@ export type DegradationKind =
 	 * fingerprints were kept so no consumer is told the file went away.
 	 */
 	| "lsp-declaration-walk-unreadable"
+	/** `lsp-deleted-document-close-failed`: #6538: the `didClose` of a deleted file failed, so the server may keep its old text. */
+	| "lsp-deleted-document-close-failed"
 	/** `lsp-diagnostics-compatibility`: A retired LSP diagnostics call was redirected to lens_diagnostics. */
 	| "lsp-diagnostics-compatibility"
 	| "lsp-diagnostics-file-too-large"

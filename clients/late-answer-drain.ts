@@ -19,6 +19,7 @@ import {
 	type DeliveredLateAnswer,
 	type PendingAuxCoverageEntry,
 	consumeSettledPendingPair,
+	hasDeliveredAnswer,
 	hasNewerLatePublication,
 	peekLatePrimaryPairsToSettle,
 	isStoredPendingAuxiliaryPair,
@@ -174,8 +175,10 @@ export function judgeLateAnswer(args: {
  * or at the reader's last read: until then the server may still withdraw them.
  * None is a blocker, so the commit gate records nothing for them, because
  * nothing says they hold for the new text. One that is a recorded blocker was
- * told by the gate that read it, and is not told again. `undefined`: nothing to
- * tell now.
+ * told by the gate that read it, and is not told again. They are older than the
+ * last edit by definition, and the part says so, so the file's time is not
+ * compared with the mark: that could only drop them. A deleted file still drops
+ * them. `undefined`: nothing to tell now.
  */
 function judgeCarriedFindings(
 	args: Parameters<typeof judgeLateAnswer>[0],
@@ -186,6 +189,7 @@ function judgeCarriedFindings(
 	if (!pair.noAnswerDue && args.final !== true) return undefined;
 	const verdict = judgeLateFindings({
 		...args,
+		pair: { ...pair, markedAtMs: Date.now() },
 		diags: [...carried],
 		partial: true,
 	});
@@ -1007,7 +1011,7 @@ export async function collectSettledLateAnswers(args: {
 				const isPrimaryPair = pair.role === "primary";
 				if (
 					isPrimaryPair &&
-					pair.deliveredAnswerAtMs !== undefined &&
+					hasDeliveredAnswer(pair) &&
 					!pair.carried &&
 					(!entry || !hasNewerLatePublication(pair, entry.publishedAt))
 				) {
