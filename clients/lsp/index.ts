@@ -4016,14 +4016,14 @@ export class LSPService {
 			// as the file-level "every server was skipped" summary for the logs and the
 			// no-new-version baseline below.
 			const sendDecidedAt = Date.now();
+			const wantsResend = (entry: (typeof spawned)[number]): boolean =>
+				options.resendUnchanged === true &&
+				serverTraits(entry.info).resendRecheck === "rechecks";
 			const notifySkippedServerIds = new Set(
 				spawned
 					.filter(
 						(entry) =>
-							!(
-								options.resendUnchanged === true &&
-								serverTraits(entry.info).resendRecheck === "rechecks"
-							) &&
+							!wantsResend(entry) &&
 							this.shouldSkipNotify(
 								filePath,
 								contentHash,
@@ -4332,9 +4332,11 @@ export class LSPService {
 										// walks the document again for the same sha256.
 										contentHash,
 										// #6508: a drift sweep or another touch may land the same
-										// bytes first; its send stands unless a file was created since.
+										// bytes first; its send stands unless a file was created since
+										// or the caller wants these bytes sent again.
 										(sentAtMs) =>
-											sentAtMs > sendDecidedAt &&
+											!wantsResend(entry) &&
+											sentAtMs >= sendDecidedAt &&
 											!this.createdSince(entry.client, sentAtMs),
 									)
 									.then((sent) => sent !== false),

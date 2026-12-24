@@ -629,7 +629,6 @@ describe("#6508 two writers with the same text send it once", () => {
 		const touch = server.ask(NEXT);
 		await runClock(() => held);
 		expect(held).toBe(true);
-		await vi.advanceTimersByTimeAsync(1);
 		await rival();
 		release();
 		await advance(1);
@@ -691,6 +690,18 @@ describe("#6508 two writers with the same text send it once", () => {
 			noteWorkspaceFileCreated("stub-6508", env.tmpDir, [server.other]);
 		});
 		expect(sends(server.received, "didChange")).toHaveLength(2);
+	});
+
+	// Recurrence: a touch that did not send these bytes before sends them for an
+	// answer of its own; an older send of theirs brings none.
+	it("sends text another path had opened earlier", async () => {
+		const server = await arm();
+		await service.openFile(server.file, CLEAN);
+		await advance(5000);
+		server.received.length = 0;
+		await expectSettlesAfter(server.ask(), BUDGET_MS);
+		await server.drained();
+		expect(sends(server.received, "didChange")).toHaveLength(1);
 	});
 
 	// Recurrence: an explicit recheck of unchanged text (`resendUnchanged`)
