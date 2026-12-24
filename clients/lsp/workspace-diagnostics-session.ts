@@ -70,7 +70,10 @@ export interface FileCreation {
 	/** The client's server id; empty for a change seen on disk (#4476). */
 	serverId: string;
 	root: string;
-	/** The created path, as `normalizeMapKey` spells it. */
+	/**
+	 * The created path, as `normalizeMapKey` spells it; `root` itself for closed
+	 * files another program changed there (#4535), which any entry may read.
+	 */
 	path: string;
 	at: number;
 	/**
