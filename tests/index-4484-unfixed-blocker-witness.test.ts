@@ -611,6 +611,7 @@ import {
 	recordDeliveredCascadeNeighbor,
 } from "../clients/cascade-format.js";
 import { getDegradationSummary } from "../clients/degradation-ledger.js";
+import { HOOK_WALL_BUDGET_MS } from "../clients/hook-budgets.js";
 import { exportWidgetState } from "../clients/widget-state.js";
 import { removeTempDirSync } from "./clients/test-utils.js";
 import {
@@ -622,6 +623,7 @@ import { createPiMock, makeCtx } from "./support/pi-mock.js";
 import { useGlobalConfig } from "./support/global-config.js";
 import { installLspServiceDouble } from "./support/lsp-service-seam.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
+import { shortenTimer } from "./support/shorten-timer.js";
 
 let tmpDir = "";
 let pendingCleanup: (() => Promise<void>) | undefined;
@@ -3674,8 +3676,8 @@ describe("#5784 witness: an unconfirmed carried blocker is not replayed verbatim
 	// Recurrence (#5788 review F4, CodeRabbit C4): the per-write latch was
 	// written when the line rendered, so a run whose delivery the 10 s bound
 	// abandoned latched a line the agent never saw, and every later identical
-	// replay was held back. This cell waits out the real bound once: the
-	// abandonment under test is a production wall deadline, as in
+	// replay was held back. The bound is a production wall deadline; only the
+	// held write runs with it lowered, as in
 	// tests/index-5108-opaque-blocker-disclosure-witness.test.ts.
 	it("leaves the latch unwritten when the 10 s bound abandons the delivery", async () => {
 		const carried = () =>
@@ -3688,7 +3690,21 @@ describe("#5784 witness: an unconfirmed carried blocker is not replayed verbatim
 		boundary.lsp.mode = "hold";
 		const before = carried();
 		// The held server outlasts the bound: the tool result shows nothing.
-		expect(await s.write(withTail(20))).not.toMatch(STILL_UNFIXED);
+		shortenTimer(HOOK_WALL_BUDGET_MS.tool_result_edit, 400);
+		const abandoned = await s.write(withTail(20));
+		vi.restoreAllMocks();
+		expect(abandoned).not.toMatch(STILL_UNFIXED);
+		// The host's own bound started first; the pipeline's must fire too, or
+		// the run would settle inside it.
+		await waitFor(
+			() =>
+				getDegradationSummary().some((group) =>
+					group.latestReasons.some((row) =>
+						row.subject.endsWith(":pipeline-analysis"),
+					),
+				),
+			(fired) => fired,
+		);
 		boundary.lsp.mode = "inconclusive";
 		for (const release of boundary.lsp.held.splice(0)) release(true);
 		// The abandoned run finishes on its own and carries the blocker.
