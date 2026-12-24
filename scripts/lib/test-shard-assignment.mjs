@@ -16,7 +16,7 @@
  * The per-file seconds live in scripts/test-shard-weights.json, a generated
  * snapshot (scripts/gen-test-shard-weights.mjs, from the vitest JSON reports
  * the shards already upload). A file the snapshot does not know costs the
- * snapshot's median, so a new file never needs a config edit to land in
+ * median of its own project's known files (the snapshot's when there is none), so a new file never needs a config edit to land in
  * exactly one shard; only its balance waits for the next regeneration.
  */
 
@@ -68,7 +68,7 @@ export function median(values) {
 /**
  * Parallelism each vitest project runs with on the CI runner the snapshot was
  * measured on (4 vCPU: `scripts/lib/worker-budget.mjs` gives `maxWorkers` 3 and
- * `heavyMaxWorkers` 1; `timing-sensitive` is a literal 2). Keyed by project NAME,
+ * `heavyMaxWorkers` 1; `timing-sensitive` is a literal 2, `waiting` a literal 3). Keyed by project NAME,
  * never read from the host: every shard job recomputes the whole assignment, and
  * a divisor taken from `os.availableParallelism()` made two shard hosts of
  * different shapes disagree, so a file ran twice or nowhere (review r1 F4).
@@ -79,6 +79,7 @@ export function median(values) {
 export const PROJECT_PARALLELISM = Object.freeze({
 	default: 3,
 	"timing-sensitive": 2,
+	waiting: 3,
 });
 
 /** @param {unknown} projectName a vitest project's name */
