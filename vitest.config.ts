@@ -437,8 +437,6 @@ const lspSpawnHeavyInclude = [
 	"tests/tools/diagnostics-route-switch-matrix-cols-3.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix-cols-4.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix-cols-5.test.ts",
-	"tests/tools/diagnostics-route-switch-matrix-cols-6.test.ts",
-	"tests/tools/diagnostics-route-switch-matrix-cols-7.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix.test.ts",
 	// #5123: launches the fake server THROUGH the production built-in
 	// `GroovyServer` (a PATH shim) and waits on a real initialize handshake plus
@@ -989,11 +987,6 @@ export const wallClockBudgetInclude = [
 	// shutdown is still exiting (flake-shape admission, lane proof for the
 	// helper through this importer).
 	"tests/index-3748-advisory-scope-witness.test.ts",
-	// #5267: the decoy witness holds the backstop's real 30 s arm delay and its
-	// real 60 s spawn grace against a population of real fixture processes, so
-	// the sweep's window is measured in wall clock and not in turn counts
-	// (flake-shape admission).
-	"tests/index-3917-orphan-sweep-scope.test.ts",
 	// #4316: the session-start LSP warm is fire-and-forget inside the loaded
 	// extension copy, so the witness joins its log record with vi.waitFor
 	// (flake-shape admission).

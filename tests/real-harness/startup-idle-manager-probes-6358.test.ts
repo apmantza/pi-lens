@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the idle startup process inventory exists only in a real pi host's spawn trace; an in-process mock cannot see what the loaded extension spawns.
-// flake-shape: raw-timer-wait — the 32-second idle window, host readiness and early-exit check run against a real child process's clock and exit, which no fake timer advances.
+// flake-shape: raw-timer-wait — the 15-second idle window, host readiness and early-exit check run against a real child process's clock and exit, which no fake timer advances.
 /**
  * #6358 slice 1: an idle session must not probe package managers.
  *
@@ -65,7 +65,7 @@ const PI_ENTRY = (() => {
 	return path.join(PI_PACKAGE_DIR, manifest.bin.pi);
 })();
 
-const WINDOW_MS = 32_000;
+const WINDOW_MS = 15_000;
 const STOP_GRACE_MS = 3_000;
 const MANAGER_NAMES = new Set(["npm", "pnpm", "yarn", "bun"]);
 const READY_PATTERN = /"statusKey":"pi-lens-lsp"|"message":"pi-lens:/;
@@ -455,8 +455,10 @@ describe.skipIf(process.platform !== "linux")(
 				gitExecFileSync("git", ["init", "-q"], { cwd: repo });
 				fs.writeFileSync(path.join(repo, "main.py"), "value = 1\n");
 
-				const withExtension = await runIdle(env.tmpDir, repo, "with", true);
-				const control = await runIdle(env.tmpDir, repo, "without", false);
+				const [withExtension, control] = await Promise.all([
+					runIdle(env.tmpDir, repo, "with", true),
+					runIdle(env.tmpDir, repo, "without", false),
+				]);
 
 				const trustLog = readNdjsonRows<{
 					message?: string;

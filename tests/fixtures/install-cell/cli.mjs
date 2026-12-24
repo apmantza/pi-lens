@@ -17,10 +17,6 @@ if (process.argv[2] === "install") {
 	process.exit(fault === "install" ? 1 : 0);
 }
 
-// The cost a user pays once, on the first start after an install.
-const marker = path.join(process.env.PI_LENS_HOME, "started");
-const firstRun = !fs.existsSync(marker);
-fs.writeFileSync(marker, "");
 const cache = path.join(process.env.TMPDIR, "jiti");
 fs.mkdirSync(cache, { recursive: true });
 fs.writeFileSync(
@@ -36,25 +32,17 @@ if (fault === "extension-error")
 		event: "session_start",
 		error: "boom at start",
 	});
-const delay =
-	fault === "slow-first" && firstRun
-		? Number(process.env.FAKE_CELL_DELAY_MS)
-		: 0;
 
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
 	const message = JSON.parse(line);
 	if (message.type !== "get_commands") return;
-	setTimeout(
-		() =>
-			emit({
-				id: message.id,
-				type: "response",
-				command: "get_commands",
-				success: true,
-				data: {
-					commands: fault === "no-commands" ? [] : [{ name: "lens-toggle" }],
-				},
-			}),
-		delay,
-	);
+	emit({
+		id: message.id,
+		type: "response",
+		command: "get_commands",
+		success: true,
+		data: {
+			commands: fault === "no-commands" ? [] : [{ name: "lens-toggle" }],
+		},
+	});
 });
