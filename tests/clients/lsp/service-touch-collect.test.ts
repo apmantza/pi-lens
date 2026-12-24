@@ -302,6 +302,7 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 
 		expect(client.notify.open).toHaveBeenCalledTimes(1);
 		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 25, {
+			syncHeldDocuments: expect.any(Function),
 			abortSignal: undefined,
 		});
 		expect(result?.diags).toEqual([attributedDiagnostic]);

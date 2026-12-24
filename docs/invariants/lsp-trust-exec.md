@@ -340,6 +340,11 @@
   from the last thing its server was told, on any file
   (`budgetLeftForStoredAnswer`). It never settles because the answer is there:
   gopls and clangd publish an empty set, then the findings for the same version.
+  Such a wait ends early only after a full drift pass that began after the ask
+  sent every change it found in the held documents (`syncHeldDocuments`). The
+  budget is read again after that pass and when the shorter time is up, so a
+  send in between counts. A pass that did not finish, or could not send a
+  change, leaves the whole budget.
 
 - Every server-produced `WorkspaceEdit` a path applies is bound to the bytes the
   server computed it from. Both rename flows take the request instant before

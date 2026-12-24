@@ -4334,7 +4334,7 @@ export class LSPService {
 										// #6508: a drift sweep or another touch may land the same
 										// bytes first; its send stands unless a file was created since.
 										(sentAtMs) =>
-											sentAtMs >= sendDecidedAt &&
+											sentAtMs > sendDecidedAt &&
 											!this.createdSince(entry.client, sentAtMs),
 									)
 									.then((sent) => sent !== false),
@@ -5079,6 +5079,19 @@ export class LSPService {
 				}
 				// Primary confirmation deadlines start when the waits arm.
 				const waitArmedAt = Date.now();
+				// #6508: one look at the held documents for all of this touch's waits.
+				// The full pass, not the one this touch started: that one reads 64
+				// documents, sends 4 changes, and runs at most every 10 s.
+				let heldDocumentsSynced: Promise<boolean> | undefined;
+				const syncHeldDocuments = (): Promise<boolean> =>
+					(heldDocumentsSynced ??= this.sweepDocumentDrift({
+						force: true,
+						full: true,
+					}).then(
+						(pass) => pass?.failed === 0,
+						// none: the wait keeps its whole budget, as before #6508.
+						() => false,
+					));
 				const perServerWaits = spawned.map((entry, entryIndex) => {
 					if (
 						this.state.diagnosticsUnsupported.has(entry.info.id) ||
@@ -5142,6 +5155,9 @@ export class LSPService {
 						// own `abortSignal` in `cancelOptions` still wins.
 						const signalOptions = {
 							abortSignal: touchAbortSignal,
+							...(notifySkippedServerIds.has(entry.info.id) && {
+								syncHeldDocuments,
+							}),
 							...cancelOptions,
 						};
 						const answerDueMs =

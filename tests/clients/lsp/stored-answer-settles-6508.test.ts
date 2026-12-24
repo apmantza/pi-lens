@@ -330,8 +330,8 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		);
 		server.client.notify.watchedFileChange(server.other, 2);
 		server.client.notify.flushWatched?.();
+		await advance(5000);
 		if (landed) {
-			await advance(5000);
 			release();
 			await server.drained();
 		}
@@ -406,6 +406,111 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		]);
 	});
 
+	describe("when another program changes a file the server holds", () => {
+		/** `a.stub` clean and settled, `files` held, no send for a while. */
+		async function settledWith(files: string[]) {
+			const server = await arm();
+			for (const file of files) await server.sync(file, "b: 1\n", false);
+			// Their first opens announce them, which would make the ask re-send.
+			await advance(1000);
+			await server.sync(server.file, CLEAN);
+			await server.publish([], 0);
+			await advance(20_000);
+			server.received.length = 0;
+			return server;
+		}
+		const held = (n: number) =>
+			Array.from({ length: n }, (_, i) =>
+				path.join(env.tmpDir, `held-${String(i).padStart(3, "0")}.stub`),
+			);
+
+		// Recurrence (#6554 review F1): gopls and clangd read clean in 6 to 15 ms
+		// after a rewrite of a dependency, because the ask settled before the
+		// drift pass had told the server.
+		it("reports the finding the change causes", async () => {
+			const server = await settledWith(held(1));
+			fs.writeFileSync(held(1)[0]!, "b: 22\n");
+
+			const touch = server.ask();
+			await runClock(
+				() =>
+					touch.settled || server.received.includes("didChange held-000.stub"),
+			);
+			await advance(300);
+			expect(touch.settled).toBe(false);
+			await server.publish([FINDING], 0);
+			await runClock(() => touch.settled);
+			expect((await touch.result)?.diags.map((d) => d.message)).toEqual([
+				"late finding",
+			]);
+		});
+
+		// Recurrence: one ordinary pass reads 64 files, sends 4 of them, and runs
+		// at most every 10 s, so a change outside those bounds read as clean.
+		it("looks past the bounds of an ordinary drift pass", async () => {
+			const files = held(70);
+			const server = await settledWith(files);
+			const changed = files.slice(-6);
+			for (const file of changed) fs.writeFileSync(file, "b: 22\n");
+			await service.sweepDocumentDrift();
+			expect(server.received).toEqual([]);
+
+			await expectSettlesAfter(server.ask(), BUDGET_MS);
+			expect(
+				server.received.filter((m) => m.startsWith("didChange ")),
+			).toHaveLength(6);
+		});
+
+		// Recurrence: a change the server could not be told of is not proof that
+		// the old answer stands.
+		it("waits in full when the changed file cannot be sent", async () => {
+			const server = await settledWith(held(1));
+			// Past the size limit for a server's document.
+			fs.writeFileSync(held(1)[0]!, "x".repeat(20_000_000));
+
+			await expectSettlesAfter(server.ask(), BUDGET_MS);
+			expect(server.received).toEqual([]);
+		});
+
+		// Recurrence: a look that hangs must not hold the ask past its budget.
+		it.each([
+			["does not finish", () => new Promise<never>(() => {})],
+			["fails", () => Promise.reject(new Error("EMFILE"))],
+		])("ends at the budget when the look %s", async (_name, look) => {
+			const server = await settledWith([]);
+			vi.spyOn(service, "sweepDocumentDrift").mockImplementation(look);
+			await expectSettlesAfter(server.ask(), BUDGET_MS);
+		});
+	});
+
+	// Recurrence (#6554 review F3): the end of the wait was fixed when it began,
+	// so a dependency sent during it had no time to change the answer.
+	it("starts the budget again for a file sent during the wait", async () => {
+		const server = await arm();
+		await server.sync(server.other, "b: 1\n", false);
+		await advance(1000);
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+		await advance(1000);
+
+		const touch = server.ask();
+		await advance(100);
+		expect(touch.settled).toBe(false);
+		await server.sync(server.other, "b: 2\n", false);
+		await expectSettlesAfter(touch, BUDGET_MS - 100);
+	});
+
+	// Recurrence (#6554 review F2): a clock set back by a minute made the rest of
+	// the budget a minute longer.
+	it("waits no longer than its budget when the clock steps back", async () => {
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+		vi.setSystemTime(Date.now() - 60_000);
+
+		await expectSettlesAfter(server.ask(), BUDGET_MS);
+	});
+
 	// Recurrence: silence is not an answer (#1493).
 	it("waits in full when nothing is stored", async () => {
 		const server = await arm();
@@ -450,6 +555,7 @@ describe("#6508 two writers with the same text send it once", () => {
 		const touch = server.ask(NEXT);
 		await runClock(() => held);
 		expect(held).toBe(true);
+		await vi.advanceTimersByTimeAsync(1);
 		await rival();
 		release();
 		await advance(1);
@@ -518,7 +624,7 @@ describe("#6508 two writers with the same text send it once", () => {
 	it("sends unchanged text again when a recheck asks for it", async () => {
 		const server = await arm({ resendRecheck: "rechecks" });
 		await server.sync(server.file, CLEAN);
-		await advance(5000);
+		await server.drained();
 		server.received.length = 0;
 		const touch = service.touchFile(server.file, CLEAN, {
 			diagnostics: "document",

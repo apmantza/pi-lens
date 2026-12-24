@@ -795,6 +795,10 @@ export interface LSPClientInfo {
 			 *  the wait reads the ambient slot at this call. #5940 F12: present as
 			 *  undefined, the caller captured none and the wait has no abort. */
 			abortSignal?: AbortSignal | undefined;
+			/** #6508: brings the server up to date with every document it holds and
+			 *  answers whether that worked. Only an ask that sent nothing passes it;
+			 *  without it a stored clean answer never shortens the wait. */
+			syncHeldDocuments?: () => Promise<boolean>;
 		},
 		/** #5895 r9: "cancelled" means another answer won the race (the caller
 		 *  aborted the loser); "client-died" means nobody can answer (the client
@@ -5896,7 +5900,8 @@ export type PushWaitOutcome =
 
 type PushWaitSettle = PushWaitOutcome | typeof PULL_REGISTERED;
 
-/** #6508: `Date.now()` of the last thing the server was told on a connection. */
+/** #6508: `Date.now()` of the last thing the server was told on a connection;
+ *  `Infinity` while a write to it has not landed. */
 const lastToldAtMs = new WeakMap<MessageConnection, number>();
 
 /**
@@ -5925,7 +5930,7 @@ function budgetLeftForStoredAnswer(
 		return timeoutMs;
 	const now = Date.now();
 	const toldAt = lastToldAtMs.get(state.connection) ?? now;
-	return Math.max(0, toldAt + timeoutMs - now);
+	return Math.min(timeoutMs, Math.max(0, toldAt + timeoutMs - now));
 }
 
 export async function clientWaitForDiagnostics(
@@ -5940,6 +5945,8 @@ export async function clientWaitForDiagnostics(
 		cancelSignal?: AbortSignal;
 		/** See the client interface's `abortSignal` (#5911). */
 		abortSignal?: AbortSignal | undefined;
+		/** See the client interface's `syncHeldDocuments` (#6508). */
+		syncHeldDocuments?: () => Promise<boolean>;
 		/** #6073: the deadline this call continues; only `enterAgain` sets it. */
 		pushDeadlineAt?: number;
 	} = {},
@@ -6207,9 +6214,7 @@ export async function clientWaitForDiagnostics(
 
 	const deadlineAt = deferredPull?.deadlineAt ?? options.pushDeadlineAt;
 	const pushBudgetMs =
-		deadlineAt === undefined
-			? budgetLeftForStoredAnswer(state, normalizedPath, timeoutMs, minVersion)
-			: Math.max(0, deadlineAt - Date.now());
+		deadlineAt === undefined ? timeoutMs : Math.max(0, deadlineAt - Date.now());
 	const pushDeadlineAt = Date.now() + pushBudgetMs;
 	const settled = await new Promise<PushWaitSettle>((resolve) => {
 		// #5895 r8: die-then-arm. The r7 cancel walk runs from
@@ -6246,6 +6251,7 @@ export async function clientWaitForDiagnostics(
 			state.diagnosticEmitter.off(PULL_REGISTERED, onPullRegistered);
 			state.diagnosticEmitter.off(SERVER_STATUS_CHANGED, finishAfterFailedLoad);
 			clearTimeout(timeout);
+			clearTimeout(storedAnswerTimer);
 			cancelSignal?.removeEventListener("abort", onAborted);
 			state.pendingPushWaits.delete(shutdownCancel);
 			resolve(outcome);
@@ -6339,7 +6345,7 @@ export async function clientWaitForDiagnostics(
 		state.diagnosticEmitter.on(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 		state.diagnosticEmitter.on(PULL_REGISTERED, onPullRegistered);
 
-		const timeout = setTimeout(() => {
+		const settleOnStored = (): void => {
 			const answered = answerCanSettle();
 			const unanswered = answered
 				? undefined
@@ -6357,7 +6363,26 @@ export async function clientWaitForDiagnostics(
 					metadata: { filePath: normalizedPath },
 				});
 			finish(answered ? "answered" : "deadline-expired");
-		}, pushBudgetMs);
+		};
+		const timeout = setTimeout(settleOnStored, pushBudgetMs);
+
+		// #6508: the stored clean answer ends the wait early, but only after the
+		// held documents were checked against disk: another program may have
+		// changed one since. A send by that check, or by anyone during the wait,
+		// starts the budget again; `timeout` stays the cap.
+		let storedAnswerTimer: ReturnType<typeof setTimeout> | undefined;
+		const budgetLeft = () =>
+			budgetLeftForStoredAnswer(state, normalizedPath, timeoutMs, minVersion);
+		const settleWhenSpent = (): void => {
+			if (!state.pendingPushWaits.has(shutdownCancel)) return;
+			const left = budgetLeft();
+			if (left === 0) settleOnStored();
+			else storedAnswerTimer = setTimeout(settleWhenSpent, left);
+		};
+		if (deadlineAt === undefined && budgetLeft() < timeoutMs)
+			void options.syncHeldDocuments?.().then((synced) => {
+				if (synced) settleWhenSpent();
+			});
 
 		if (cancelSignal) {
 			if (cancelSignal.aborted) onAborted();
@@ -10215,11 +10240,10 @@ async function safeSendNotification(
 	method: string,
 	params: unknown,
 ): Promise<boolean> {
-	// #6508: noted on both sides of the write, which backpressure can hold.
-	lastToldAtMs.set(connection, Date.now());
+	// #6508: backpressure can hold the write for longer than a wait's budget.
+	lastToldAtMs.set(connection, Number.POSITIVE_INFINITY);
 	try {
 		await connection.sendNotification(method as never, ...paramsArgs(params));
-		lastToldAtMs.set(connection, Date.now());
 		return true;
 	} catch (err) {
 		if (isStreamError(err)) {
@@ -10227,6 +10251,8 @@ async function safeSendNotification(
 			return false;
 		}
 		throw err;
+	} finally {
+		lastToldAtMs.set(connection, Date.now());
 	}
 }
 
