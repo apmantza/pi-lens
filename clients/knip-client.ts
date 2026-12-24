@@ -642,8 +642,7 @@ export class KnipClient {
 		const scannedAt = new Date().toISOString();
 		// Cache dir is routed through pi-lens's project-data-dir convention (NOT
 		// knip's own default `./node_modules/.cache/knip`) so it lives alongside
-		// every other project cache (see cache-manager.ts, call-graph.ts) and is
-		// covered by the existing `.pi-lens/` gitignore entry.
+		// every other project cache (see cache-manager.ts, call-graph.ts).
 		//
 		// Documented cache-invalidation gaps (both live in knip's own cache, not
 		// in pi-lens):

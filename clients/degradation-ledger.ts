@@ -441,6 +441,12 @@ export type DegradationKind =
 	 */
 	| "data_dir_migrated"
 	/**
+	 * `legacy-data-dir-ignored`: #6568: the project's own `.pi-lens` folder
+	 * holds data from an earlier version, which is no longer read. Recorded
+	 * once per project, with the one notice the user gets.
+	 */
+	| "legacy-data-dir-ignored"
+	/**
 	 * `dead-code-baseline-write-failed`: A late dead-code scan's baseline write threw (a full or read-only disk, a
 	 * cache path taken by a file). The scan's findings are still delivered; only
 	 * the on-disk baseline is lost. Subject is the client id (review of #4663).
@@ -3457,6 +3463,8 @@ const INFORMATIONAL_DEGRADATION_KINDS: ReadonlySet<string> = new Set([
 	// #2874: a successful legacy-directory migration is an upgrade tally, not
 	// a call to action. The hash-only subject avoids exposing the project path.
 	"data_dir_migrated",
+	// #6568: the user already got the notice this row records.
+	"legacy-data-dir-ignored",
 	// #3498: a queued registry removal that landed is the retry working; the
 	// `instance-registry-deregister-queued` beside it is the line that stands out.
 	"instance-registry-child-removal-deferred",

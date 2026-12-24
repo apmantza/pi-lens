@@ -124,8 +124,12 @@ review-graph, install-choices, etc.).
 **Default resolution order:**
 
 1. `$PILENS_DATA_DIR/<sanitized-cwd-slug>-<8-hex-hash>/` (if `PILENS_DATA_DIR` is set)
-2. `<cwd>/.pi-lens/` (legacy — only if it already exists in the project)
-3. `~/.pi-lens/projects/<sanitized-cwd-slug>-<8-hex-hash>/` (current default)
+2. `~/.pi-lens/projects/<sanitized-cwd-slug>-<8-hex-hash>/` (default)
+
+A project's own `.pi-lens/` folder holds configuration such as `lsp.json`, never
+data. pi-lens before 4.9.0 kept data there when the folder already existed. That
+data is no longer read, copied or deleted, and pi-lens says so once per project.
+Marks saved there (dismissed or suppressed findings) no longer apply.
 
 **When to set it:** running pi with a local model server (llama.cpp,
 Ollama, etc.) that monitors the project directory — cache-file churn

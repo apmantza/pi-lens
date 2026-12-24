@@ -36,6 +36,8 @@ import {
 	sweepDeadEphemeralDataDirs,
 	getGlobalPiLensDir,
 	getKnipIgnorePatterns,
+	claimLegacyDataNotice,
+	displayProjectDataPath,
 	getProjectDataDir,
 	resetProjectDataDirSessionState,
 } from "./file-utils.js";
@@ -3199,6 +3201,21 @@ export async function handleSessionStart(
 								: migration.outcome === "adopt-failed"
 									? "some data an earlier version stored under the root's link spelling could not be copied and stays in the old directory"
 									: "using resolved directory after realpath fallback",
+		});
+	}
+	// #6568: a subagent session shares the parent's project; the notice is for
+	// the session a user reads.
+	if (!isSubagentSession() && claimLegacyDataNotice(cwd)) {
+		const now = displayProjectDataPath(cwd);
+		notify(
+			`pi-lens no longer uses the project's .pi-lens folder for data. It now lives in ${now}. Marks saved in the old folder (dismissed or suppressed findings) no longer apply. You can delete the old data; keep lsp.json and other configuration files.`,
+			"warning",
+		);
+		recordDegradationOnce({
+			kind: "legacy-data-dir-ignored",
+			subject: projectDataDir.match(/([0-9a-f]{8})$/)?.[1] ?? "unknown",
+			reason:
+				"data in the project's own .pi-lens folder is no longer used; marks saved there no longer apply",
 		});
 	}
 	// #1609 review F1: sweepOwnStagingFiles does not recurse, so the installer's
