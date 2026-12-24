@@ -924,6 +924,44 @@ export function markdownlintCli2AllowsNoGlobs(configPath: string): boolean {
 }
 
 /**
+ * The argv that keeps a markdownlint-cli2 run in `cwd` on the one file it
+ * names (#1884). cli2 appends its options file's `globs` to the target, so a
+ * positive one lints every file it matches. `flags` drops them all and
+ * `excludes`, passed after the target, restores the `!` ones. Both are empty,
+ * and the run unchanged, when no positive glob is there to drop, when one
+ * follows a `!` entry (it can bring an excluded file back), or when the file
+ * cannot be read as data.
+ */
+export function markdownlintTargetScope(cwd: string): {
+	flags: string[];
+	excludes: string[];
+} {
+	const unchanged = { flags: [], excludes: [] };
+	const name = MARKDOWNLINT_CONFIG_FAMILIES[0].find((file) =>
+		fs.existsSync(path.join(cwd, file)),
+	);
+	const parse =
+		name && MARKDOWNLINT_RULES_PARSERS.get(path.extname(name).toLowerCase());
+	if (!name || !parse || name === ".markdownlint-cli2.yml") return unchanged;
+	const read = readMarkdownlintRulesConfig(path.join(cwd, name), parse);
+	const globs: unknown =
+		read.ok && read.parsed && "globs" in read.parsed && read.parsed.globs;
+	if (
+		!Array.isArray(globs) ||
+		!globs.every((glob) => typeof glob === "string")
+	) {
+		return unchanged;
+	}
+	const isExclude = (glob: string) => glob.startsWith("!");
+	const excludes = globs.filter(isExclude);
+	const positives = globs.length - excludes.length;
+	if (positives === 0 || globs.slice(0, positives).some(isExclude)) {
+		return unchanged;
+	}
+	return { flags: ["--no-globs"], excludes };
+}
+
+/**
  * The one directory markdownlint autofix checks and runs from: the nearest
  * project root above `startDir`. CLI2 takes its top-level options (globs,
  * ignores) from its working directory, so a nested session cwd must not move

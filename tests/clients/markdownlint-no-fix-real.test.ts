@@ -142,6 +142,62 @@ describe.skipIf(!hasCli2)(
 			expect(result.diagnostics.map((d) => d.rule)).toContain("MD009");
 		});
 
+		// #1884: cli2 loads a directory's config only when it lints a file there,
+		// so the marker says whether the run left the dispatched file.
+		it("runner lints only the dispatched file when config globs match others", async () => {
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ globs: ["**/*.md"] }),
+			);
+			const docs = path.join(cwd, "docs");
+			const marker = path.join(cwd, "sibling-linted.txt");
+			fs.mkdirSync(docs);
+			fs.writeFileSync(path.join(docs, "other.md"), SOURCE);
+			fs.writeFileSync(
+				path.join(docs, ".markdownlint.cjs"),
+				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "linted"); module.exports = {};`,
+			);
+
+			const result = await markdownlintRunner.run(
+				makeRunnerCtx(filePath, cwd, { kind: "markdown" }) as never,
+			);
+
+			expect(result.diagnostics.map((d) => d.rule)).toEqual(["MD009"]);
+			expect(fs.existsSync(marker)).toBe(false);
+		});
+
+		// #1884: cli2 exits 1 for a sibling's finding, and the runner reported
+		// that as a fault of the file it was asked about.
+		it("runner reports a clean file as clean when a sibling has findings", async () => {
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ globs: ["*.md"] }),
+			);
+			fs.writeFileSync(filePath, FIXED);
+			fs.writeFileSync(path.join(cwd, "sibling.md"), SOURCE);
+
+			const result = await markdownlintRunner.run(
+				makeRunnerCtx(filePath, cwd, { kind: "markdown" }) as never,
+			);
+
+			expect(result.diagnostics).toEqual([]);
+			expect(result.status).toBe("succeeded");
+		});
+
+		it("runner keeps a file the config globs exclude out of the lint", async () => {
+			fs.writeFileSync(
+				path.join(cwd, ".markdownlint-cli2.jsonc"),
+				JSON.stringify({ globs: ["*.md", "!doc.md"] }),
+			);
+			fs.writeFileSync(path.join(cwd, "sibling.md"), SOURCE);
+
+			const result = await markdownlintRunner.run(
+				makeRunnerCtx(filePath, cwd, { kind: "markdown" }) as never,
+			);
+
+			expect(result.diagnostics).toEqual([]);
+		});
+
 		it("autofix stage still fixes the same file", async () => {
 			const result = await autofix();
 

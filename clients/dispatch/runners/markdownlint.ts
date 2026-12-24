@@ -2,6 +2,7 @@ import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
+import { markdownlintTargetScope } from "../../tool-config-presence.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import {
 	markdownlintConfigArgs,
@@ -156,7 +157,15 @@ const markdownlintRunner: RunnerDefinition = {
 		// whose first character is outside a known-safe class, so cli2 cannot read it
 		// as a modifier (#5544 rounds 2-3), and is shared with the autofix surface,
 		// so the two cannot drift.
-		const args = [...configArgs, optionSafeTargetArg(cwd, ctx.filePath)];
+		// #1884: the config's own globs would lint every file they match, and
+		// another file's finding then read as a fault of this one.
+		const scope = markdownlintTargetScope(cwd);
+		const args = [
+			...scope.flags,
+			...configArgs,
+			optionSafeTargetArg(cwd, ctx.filePath),
+			...scope.excludes,
+		];
 		// #5119: cli2's own `fix` option cannot be turned off from the CLI, and a
 		// project `"fix": true` rewrote the file on a diagnostics pass. Lint
 		// through its exported `main` with `optionsOverride: { fix: false }` in a

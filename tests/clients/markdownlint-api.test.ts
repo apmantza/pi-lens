@@ -478,6 +478,53 @@ describe.skipIf(process.platform === "win32")(
 			expect(recordedCalls().at(-1)?.optionsOverride).toEqual({ fix: false });
 		});
 
+		// #1884: a project's own positive `globs` made every Markdown edit lint
+		// every file they match. The flag that drops them also drops the `!`
+		// ones, which exclude files, so those are passed after the target. A
+		// shape that cannot be narrowed safely keeps the argv it had.
+		it.each([
+			[
+				".markdownlint-cli2.jsonc",
+				'{ "globs": ["**/*.md"] }\n',
+				["--no-globs", "doc.md"],
+			],
+			[
+				".markdownlint-cli2.yaml",
+				"globs:\n  - '**/*.md'\n  - '!old'\n",
+				["--no-globs", "doc.md", "!old"],
+			],
+			[".markdownlint-cli2.jsonc", '{ "globs": ["!old.md"] }\n', ["doc.md"]],
+			// A positive glob after a `!` one can bring the excluded file back.
+			[
+				".markdownlint-cli2.jsonc",
+				'{ "globs": ["!old.md", "**/*.md"] }\n',
+				["doc.md"],
+			],
+			[".markdownlint-cli2.jsonc", '{ "globs": ["*.md", 1] }\n', ["doc.md"]],
+			[".markdownlint-cli2.jsonc", '{ "globs": "**/*.md" }\n', ["doc.md"]],
+			[".markdownlint-cli2.jsonc", "{ not json\n", ["doc.md"]],
+			[
+				".markdownlint-cli2.cjs",
+				'module.exports = { globs: ["**/*.md"] };\n',
+				["doc.md"],
+			],
+			// cli2 does not read this name, so its globs never applied.
+			[".markdownlint-cli2.yml", "globs:\n  - '**/*.md'\n", ["doc.md"]],
+			[".markdownlint.json", '{ "globs": ["**/*.md"] }\n', ["doc.md"]],
+		])("with %s holding %j, passes cli2 %j", async (name, text, argv) => {
+			writePackage(path.join(root, "node_modules", "markdownlint-cli2"));
+			useStandInOnPath();
+			fs.writeFileSync(path.join(root, name), text);
+			const filePath = path.join(root, "doc.md");
+			fs.writeFileSync(filePath, "# Title\n");
+
+			await markdownlintRunner.run(
+				makeRunnerCtx(filePath, root, { kind: "markdown" }) as never,
+			);
+
+			expect(recordedCalls().map((call) => call.argv)).toEqual([argv]);
+		});
+
 		// Recurrence: exit 2 from the API (a rejected config) must read as "the
 		// tool never analysed the file", like the spawn path, not as a clean file.
 		it("does not report a clean file when main throws", async () => {
