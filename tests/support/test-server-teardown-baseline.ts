@@ -11,7 +11,6 @@
  */
 
 export const TEST_SERVER_TEARDOWN_BASELINE: readonly string[] = [
-	"tests/clients/late-answer-stateful.test.ts:peer",
 	"tests/clients/lsp/opengrep-private-root.test.ts:answerReader",
 	"tests/clients/lsp/opengrep-private-root.test.ts:server",
 	"tests/clients/lsp/repeated-touch-stored-answer-6495.test.ts:peer",
@@ -19,4 +18,5 @@ export const TEST_SERVER_TEARDOWN_BASELINE: readonly string[] = [
 	"tests/clients/warm-attach.test.ts:sessionA",
 	"tests/clients/warm-attach.test.ts:silent",
 	"tests/mcp/analyze-cli.test.ts:server",
+	"tests/support/sim-lsp-server.ts:peer",
 ];

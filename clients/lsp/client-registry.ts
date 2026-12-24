@@ -1718,7 +1718,7 @@ export class ClientRegistry {
 					// config can gate an auxiliary scanner's empty publications only.
 					role: server.role,
 					// #5131 round 2: the config-declared flag gates the echo hold; a
-					// built-in row with the same behaviour declares `echoesOwnNotice`.
+					// built-in row that declares `echoesOwnNotice` gets no notice.
 					custom: server.custom,
 					echoesOwnNotice: server.echoesOwnNotice,
 					// #6230: the measured departures the evidence reading applies.

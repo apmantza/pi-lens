@@ -1682,12 +1682,11 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"The dead-code lane's ask for the project-code admission; same inner bound as the knip lane's.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-turn.ts#handleTurnEnd:756411f6~249e7096": {
+	"clients/runtime-turn.ts#handleTurnEnd:90a691f2~137053f0": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
-			"`readCachedDiagnosticsForServers` — #2523's turn_end list " +
-			"(runtime-turn.ts:2882).",
+			"`readLateAnswers`: the cached read, as before, plus #6417's asks, which share one LATE_CONFIRM_BUDGET_MS deadline for the whole drain and deps.signal.",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#handleTurnEnd:9167ea7d~7f6889da": {

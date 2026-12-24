@@ -567,6 +567,11 @@ export interface PathSendLedger {
 	/** #6495: owed sends were written off as lost since the last send made with
 	 *  nothing owed, so a later receipt may be an older send's answer. */
 	presumedLost?: boolean;
+	/** #6524: a publication arrived since the latest send. */
+	publishedSinceSend?: boolean;
+	/** #6524: a clear no send of this file explains arrived since the latest
+	 *  send, so only a fresh send says what the file holds. */
+	recheckOwed?: boolean;
 	/** When the latest send went out (declared skip quiet gap). */
 	lastSentAt: number;
 	/** The stored push answer's ledger stamp (version-less pairing). */
@@ -599,6 +604,11 @@ export interface PublicationReceipt {
 	readonly versionless: boolean;
 	readonly pairedSend?: number;
 	readonly unattributed: boolean;
+	/** #6524: how this publication stands to the sends before it. `answer`:
+	 *  the first one since the latest send. `unsent`: nothing was owed (every
+	 *  send answered, or the file never sent). `unclear`: a later one while an
+	 *  older send may still be owed. */
+	readonly follows: "answer" | "unsent" | "unclear";
 }
 
 /** #6230 L2: the one publication-receipt writer. Credits at most one send,
@@ -617,6 +627,7 @@ export function recordPublicationReceipt(
 	const cap =
 		sentAtReceipt === undefined ? sent : Math.min(sent, sentAtReceipt);
 	const versionless = docVersion === undefined;
+	const follows = followsOf(state, normalizedPath, sent);
 	if (sent === 0) {
 		// #6352 F1: a publish for a path before any send (a workspace file)
 		// still creates the ledger, so its stored answer carries pairedSend 0
@@ -626,11 +637,13 @@ export function recordPublicationReceipt(
 			versionless,
 			...(versionless ? { pairedSend: sent, unattributed: false } : {}),
 			unattributed: false,
+			follows,
 		};
 	}
 	const hadLedger = dataOf(state).sendLedgers.has(normalizedPath);
 	const ledger = ledgerFor(state, normalizedPath);
 	const answeredBefore = ledger.answered;
+	ledger.publishedSinceSend = true;
 	if (
 		versionless &&
 		ledger.readThrough &&
@@ -639,19 +652,82 @@ export function recordPublicationReceipt(
 		ledger.answered = Math.max(answeredBefore, cap);
 		ledger.credited = true;
 		ledger.readThrough = false;
-		return { versionless, pairedSend: cap, unattributed: false };
+		return { versionless, pairedSend: cap, unattributed: false, follows };
 	}
 	ledger.answered = Math.max(answeredBefore, Math.min(answeredBefore + 1, cap));
 	ledger.credited = true;
-	if (!versionless) return { versionless, unattributed: false };
+	if (!versionless) return { versionless, unattributed: false, follows };
 	// A state seeded without any recorded send transition (tests) pairs to
 	// the latest derived send; a live receipt at sent 0 created its ledger above.
-	if (!hadLedger) return { versionless, pairedSend: cap, unattributed: false };
+	if (!hadLedger)
+		return { versionless, pairedSend: cap, unattributed: false, follows };
 	return {
 		versionless,
 		pairedSend: cap,
 		unattributed: ledger.ambiguous || ledger.lapsed,
+		follows,
 	};
+}
+
+function followsOf(
+	state: LSPClientState,
+	normalizedPath: string,
+	sent: number,
+): PublicationReceipt["follows"] {
+	if (sent === 0) return "unsent";
+	const ledger = dataOf(state).sendLedgers.get(normalizedPath);
+	if (!ledger?.publishedSinceSend) return "answer";
+	return owedSendsForPath(state, normalizedPath) > 0 ? "unclear" : "unsent";
+}
+
+/**
+ * #6524: is this publication evidence about the file, for a server that clears
+ * files nobody sent ({@link AnswerRules.clearsUnsentFiles})? The one
+ * place that decides it; a wait or a store asks here.
+ *
+ * - `answer`: yes. Findings always are (I1), and so is an empty set that names
+ *   its version or is the first publication since the file's latest send.
+ * - `held`: every send was already answered, so the server compiled some other
+ *   file. The clear says nothing about this one; the earlier answer stands.
+ * - `unconfirmed`: a finding already came for the latest send, but an older
+ *   send may still be owed, so the clear may be the real answer or not.
+ */
+export function unsentClearVerdict(
+	state: LSPClientState,
+	diagnosticCount: number,
+	receipt: PublicationReceipt,
+): "answer" | "held" | "unconfirmed" {
+	if (
+		!answerRulesOf(state).clearsUnsentFiles ||
+		diagnosticCount > 0 ||
+		!receipt.versionless ||
+		receipt.follows === "answer"
+	)
+		return "answer";
+	return receipt.follows === "unsent" ? "held" : "unconfirmed";
+}
+
+/** #6524: record a clear {@link unsentClearVerdict} refused: the file's next
+ *  check owes it a send, and the server gets one counted row. */
+export function noteUnsentClear(
+	state: LSPClientState,
+	normalizedPath: string,
+	verdict: "held" | "unconfirmed",
+): void {
+	ledgerFor(state, normalizedPath).recheckOwed = true;
+	incrementDegradationCount({
+		kind: "lsp-unsent-clear-held",
+		subject: state.serverId,
+		reason: `the server cleared a file that was not sent again; the clear is ${verdict}, and the file's next check sends it`,
+	});
+}
+
+/** #6524: the stored answer needs a fresh send, even of the same bytes. */
+export function recheckOwedForPath(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	return dataOf(state).sendLedgers?.get(normalizedPath)?.recheckOwed === true;
 }
 
 /** #3490: opengrep sends `semgrep/rulesRefreshed` once its rules are loaded,
@@ -764,6 +840,8 @@ export function noteAnswerableSend(
 	const priorOwed = Math.max(0, sent - 1 - ledger.answered);
 	const rules = answerRulesOf(state);
 	ledger.readThrough = false;
+	ledger.publishedSinceSend = false;
+	ledger.recheckOwed = false;
 	if (priorOwed === 0) {
 		ledger.lapsed = false;
 		ledger.ambiguous = false;
@@ -795,6 +873,18 @@ export function noteSendsRead(
 	normalizedPath: string,
 ): void {
 	ledgerFor(state, normalizedPath).readThrough = true;
+}
+
+/** #6417: a touch read the server's silence as a clean answer to every send so
+ *  far, so none of them is owed one. Silence reads clean only while the server
+ *  has no finding standing (`judgeSilence`), so no recorded row hangs on it. */
+export function noteSilenceReadClean(
+	state: LSPClientState,
+	normalizedPath: string,
+): void {
+	const ledger = ledgerFor(state, normalizedPath);
+	const { sent } = publicationCountsForPath(state, normalizedPath);
+	ledger.answered = Math.max(ledger.answered, sent);
 }
 
 /** #6041: the backlog a touch reads. `unattributed` is derived from
@@ -941,9 +1031,10 @@ export function noteOwnNoticeFlushed(
 /**
  * #5131: an EMPTY version-less publish for a document whose own notice was
  * sent alone, after a non-empty one for the same version, is the server
- * recompiling from disk on that notice (groovy-language-server: the notice
- * resets its change tracker, the recompile skips the file, and the clear
- * erases the `unable to resolve class` it published 5 ms earlier). It cannot
+ * recompiling from disk on that notice (measured on groovy-language-server run
+ * as a config-declared server; the built-in row gets no such notice, #6524:
+ * the notice resets its change tracker, the recompile skips the file, and the
+ * clear erases the error it published 5 ms earlier). It cannot
  * say it is about newer bytes, so it does not downgrade the earlier answer.
  * Holds one publish: the entry is spent, so a later clear (a dependency that
  * resolved) is an answer again. Versioned servers stamp what a publish is
@@ -1628,6 +1719,10 @@ export interface AnswerRules {
 	 *  `$/progress` (a declared deviation); a progress begin is not ready and
 	 *  its last end is ready again (#6077). Default false. */
 	readonly progressAnnouncesLoading: boolean;
+	/** MIDWRITE_RECOVERY: the server publishes an empty version-less set for a
+	 *  file nobody sent, fixed or not (a declared deviation), so
+	 *  {@link unsentClearVerdict} does not let it replace a finding (#6524). */
+	readonly clearsUnsentFiles?: boolean;
 }
 
 /** The rules of a server that follows the specification and declares no

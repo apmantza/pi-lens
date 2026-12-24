@@ -42,6 +42,7 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../clients/latency-logger.js";
+import { reconcileLateAnswer } from "../../clients/late-answer-drain.js";
 import { lineHashOf } from "../../clients/line-alignment.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { setupTestEnvironment } from "./test-utils.js";
@@ -80,17 +81,20 @@ async function settledAnswer(
 	filePath: string,
 	cwd: string,
 	session?: GenerationHandle,
+	{
+		runnerId = RUNNER_ID,
+		result = {
+			status: "succeeded",
+			diagnostics: [blocking(filePath)],
+			semantic: "blocking",
+		},
+	}: { runnerId?: string; result?: RunnerResult } = {},
 ): Promise<void> {
-	const result: RunnerResult = {
-		status: "succeeded",
-		diagnostics: [blocking(filePath)],
-		semantic: "blocking",
-	};
 	deferRunnerFindings({
 		filePath,
 		cwd,
 		projectRoot: cwd,
-		runnerId: RUNNER_ID,
+		runnerId,
 		markedAtMs: Date.now(),
 		promise: Promise.resolve(result),
 		...(session ? { session } : {}),
@@ -258,6 +262,95 @@ describe("deferred blocker recording (#3814)", () => {
 				),
 			).toBe(true);
 			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6534, CodeRabbit): a language server may be named after a CLI
+	// runner. The ledger matched both by that one name, so a clean `eslint` run
+	// retired the `eslint` server's error, and the commit went through.
+	it.each([
+		["recorded by the edit", { runnerId: "lsp", serverId: "eslint" }, true],
+		[
+			"recorded from its late answer",
+			{ runnerId: "eslint", serverId: "eslint" },
+			true,
+		],
+		["control, the runner's own", { runnerId: "eslint" }, false],
+	])(
+		"a clean eslint run leaves the eslint server's error: %s",
+		async (_case, source, blocked) => {
+			const env = setupTestEnvironment("pi-lens-6417-same-name-");
+			try {
+				const filePath = path.join(env.tmpDir, "app.ts");
+				fs.writeFileSync(filePath, "alpha();\n");
+				const bytes = fs.readFileSync(filePath);
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = env.tmpDir;
+				runtime.blockers.recordInlineBlockers(
+					filePath,
+					"🔴 STOP",
+					runtime.nextWriteIndex(),
+					undefined,
+					[1],
+					{
+						size: bytes.byteLength,
+						sha256: createHash("sha256").update(bytes).digest("hex"),
+					},
+					[{ ...blocking(filePath), ...source }],
+					undefined,
+					1_000,
+				);
+				await settledAnswer(filePath, env.tmpDir, undefined, {
+					runnerId: "eslint",
+					result: { status: "succeeded", diagnostics: [], semantic: "none" },
+				});
+				expect(
+					evaluateGitGuard(runtime, new CacheManager(false), env.tmpDir).block,
+				).toBe(blocked);
+				expect(runtime.blockers.hasInlineBlocker(filePath)).toBe(blocked);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	// The other way round: the server's clean answer is no verdict on the CLI's row.
+	it("a late clean answer of the eslint server leaves the eslint runner's error", () => {
+		const env = setupTestEnvironment("pi-lens-6417-same-name-");
+		try {
+			const filePath = path.join(env.tmpDir, "app.ts");
+			fs.writeFileSync(filePath, "alpha();\n");
+			const bytes = fs.readFileSync(filePath);
+			const sha256 = createHash("sha256").update(bytes).digest("hex");
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			const server = { runnerId: "lsp", serverId: "eslint", line: 2 };
+			runtime.blockers.recordInlineBlockers(
+				filePath,
+				"🔴 STOP",
+				runtime.nextWriteIndex(),
+				undefined,
+				[1, 2],
+				{ size: bytes.byteLength, sha256 },
+				[
+					{ ...blocking(filePath), runnerId: "eslint" },
+					{ ...blocking(filePath), ...server },
+				],
+				undefined,
+				1_000,
+			);
+			reconcileLateAnswer(
+				runtime,
+				{ filePath, serverId: "eslint", role: "primary", markedAtMs: 2_000 },
+				{ kept: [], partial: false, aboutHash: sha256 },
+			);
+			expect(
+				runtime.blockers
+					.getInlineBlockerDiagnostics(filePath)
+					?.map((d) => [d.runnerId, d.serverId]),
+			).toEqual([["eslint", undefined]]);
 		} finally {
 			env.cleanup();
 		}

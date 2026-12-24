@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Worker } from "node:worker_threads";
+import type { Worker } from "node:worker_threads";
 import { constants as zlibConstants, gunzipSync, gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../atomic-write.js";
@@ -11,6 +11,8 @@ import {
 	type GzipStageWorkerResult,
 	readGzipStageWorkerResult,
 	reapStageFile,
+	startGzipStageWorker,
+	stopGzipStageWorker,
 } from "../gzip-stage-write.js";
 import type { CallGraphEvidenceCoverage } from "../call-graph.js";
 import { FactStore, type ReadonlyFactStore } from "../dispatch/fact-store.js";
@@ -2759,7 +2761,7 @@ function getPersistWorker(): Worker | undefined {
 			handleWorkerDeath("persist worker script not found in any layout");
 			return undefined;
 		}
-		const worker = new Worker(workerPath);
+		const worker = startGzipStageWorker(workerPath);
 		worker.on("message", handleWorkerMessage);
 		worker.on("error", (err: Error) => handleWorkerDeath(err.message));
 		worker.on("exit", (code) => {
@@ -2847,7 +2849,7 @@ function flushPendingReviewGraphPersistsAtExit(): void {
 	// before this hook. Flush again after emitting exit-hook outcomes so a
 	// successful forced write cannot leave its lifecycle event buffered.
 	flushReviewGraphLogSync();
-	void _persistWorker?.terminate();
+	if (_persistWorker) void stopGzipStageWorker(_persistWorker);
 }
 
 /** Test-only seam for the exit-hook ordering/durability contract. */
@@ -3602,7 +3604,7 @@ export async function waitForReviewGraphPersistsForTests(): Promise<void> {
 /** Test-only: exercise the degraded worker-death path. */
 export async function terminateReviewGraphPersistWorkerForTests(): Promise<void> {
 	const worker = _persistWorker;
-	if (worker) await worker.terminate();
+	if (worker) await stopGzipStageWorker(worker);
 }
 
 /** Test-only: restore worker creation after a deliberate death. */

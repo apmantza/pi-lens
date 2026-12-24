@@ -115,11 +115,11 @@ describe("real pi: out-of-root write notice and exemptions", () => {
 						path.join(pi.homePath(), "pi-lens-data.ts"),
 						"fixture\n",
 					);
-					for (let turn = 0; turn < 6; turn++) {
-						await pi.prompt(`write fixture ${turn}`);
+					// One prompt: the script answers every tool result with the next write.
+					await pi.prompt("write the fixtures");
+					for (let write = 0; write < 6; write++) {
 						const result = await pi.awaitToolResult("write");
 						expect(result).toMatchObject({ toolName: "write", isError: false });
-						await pi.awaitAssistantTurn();
 					}
 					await expect
 						.poll(
