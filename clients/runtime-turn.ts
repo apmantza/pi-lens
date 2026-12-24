@@ -5023,8 +5023,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				deadDeferred++;
 				continue;
 			}
+			// Not settled: it did not run, so its row waits for a turn that may run
+			// it. Settling goes by path and would also remove a row that another
+			// batch queues while this turn's batch runs.
 			if (await admission.refusal("tests", carriedRoot)) {
-				resolvedDeferralKeys.add(carriedKey);
 				seen.add(carriedKey);
 				untrustedTargets++;
 				continue;

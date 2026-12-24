@@ -236,6 +236,12 @@ export interface SpawnResult {
 	};
 	/** True when stdout or stderr was capped before process completion. */
 	outputTruncated?: boolean;
+	/**
+	 * #6550: the repository's own content filters this git start ran without,
+	 * by name. What it read or staged from a file one applies to may differ
+	 * from what git does outside pi-lens. Absent when there is none.
+	 */
+	filtersOff?: readonly string[];
 	/** True when the output cap started terminating the child. */
 	killedForOutputCap?: boolean;
 	/**
@@ -1732,13 +1738,20 @@ function disableGitFsmonitor(env: NodeJS.ProcessEnv): void {
 /**
  * Add one git setting to a child's environment, after the ones the user or a
  * caller already passes. git itself refuses a count that is not a number, so
- * that one is left alone.
+ * that one is left alone. Windows reads the count in any case, so there the
+ * spelling found is replaced by git's own.
  */
 function addGitConfig(
 	env: NodeJS.ProcessEnv,
 	key: string,
 	value: string,
 ): void {
+	if (process.platform === "win32") {
+		const given = getWindowsEnvironmentValue(env, "GIT_CONFIG_COUNT");
+		for (const spelling of windowsEnvironmentKeys(env, "GIT_CONFIG_COUNT"))
+			delete env[spelling];
+		if (given !== undefined) env.GIT_CONFIG_COUNT = given;
+	}
 	const count = Number(env.GIT_CONFIG_COUNT ?? 0);
 	if (!Number.isInteger(count) || count < 0) return;
 	env[`GIT_CONFIG_KEY_${count}`] = key;
@@ -1966,6 +1979,8 @@ type SpawnAdmission =
 			readonly env: NodeJS.ProcessEnv;
 			/** Arguments to start with instead of the caller's. */
 			readonly args?: string[];
+			/** {@link SpawnResult.filtersOff}, possibly empty. */
+			readonly filtersOff?: readonly string[];
 	  }
 	| {
 			readonly admitted: false;
@@ -2055,7 +2070,12 @@ function judgeSpawn(
 		const own = { ...admission.env, ...NO_GIT_TRANSPORT };
 		for (const [key, value] of [NO_GIT_HOOKS, ...(git?.settings ?? [])])
 			addGitConfig(own, key, value);
-		return { admitted: true, env: own, args: git?.args ?? args };
+		return {
+			admitted: true,
+			env: own,
+			args: git?.args ?? args,
+			filtersOff: git?.filtersOff ?? [],
+		};
 	}
 	const identity = options?.cooldown || spawnCooldownScope.getStore();
 	recordDegradationOnce({
@@ -2355,12 +2375,19 @@ export async function safeSpawnAsync(
 	// #5413: whether the child gets its own budget is judged before the wait
 	// below, which is charged to `timeout`.
 	const ownBudget = timeout === configuredTimeout;
-	const ownGitKeys =
+	let ownGitKeys: readonly string[] | undefined;
+	if (
 		command === "git" &&
 		!abortSignal?.aborted &&
 		getProjectTrustState() === "untrusted"
-			? await readOwnGitKeys(args, (read) => untrustedGitRead(read, options))
-			: undefined;
+	) {
+		// The reads and the command share the caller's one time limit.
+		const deadlineAt = Date.now() + timeout;
+		ownGitKeys = await readOwnGitKeys(args, (read) =>
+			untrustedGitRead(read, { ...options, deadlineAt }),
+		);
+		timeout = Math.max(0, deadlineAt - Date.now());
+	}
 	// Only here is there an await before the spawn: Linux reads its start
 	// synchronously, Windows has no tag, and a known start answers above.
 	if (
@@ -2395,6 +2422,7 @@ export async function safeSpawnAsync(
 		if (ownerTag === undefined && !abortSignal?.aborted) spendOwnStartWait();
 	}
 
+	let filtersOff: readonly string[] | undefined;
 	const result = await new Promise<SpawnResult>((resolve) => {
 		// Check for early abort
 		if (abortSignal?.aborted) {
@@ -2653,6 +2681,7 @@ export async function safeSpawnAsync(
 			resolve(trustRefusalResult(command, admission));
 			return;
 		}
+		filtersOff = admission.filtersOff;
 		const childArgs = admission.args ?? args;
 		const spawnEnv = withOwnerTag(admission.env, ownerTag);
 		// The cwd handed to the CHILD process doesn't need OUR validation —
@@ -3574,7 +3603,7 @@ export async function safeSpawnAsync(
 			...(result.timeoutTeardown && { teardown: result.timeoutTeardown }),
 		});
 	}
-	return result;
+	return filtersOff?.length ? { ...result, filtersOff } : result;
 }
 
 /**

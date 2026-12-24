@@ -1765,7 +1765,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"their spawns.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-turn.ts#handleTurnEnd:fd19ba91~a4dcbd6b": {
+	"clients/runtime-turn.ts#handleTurnEnd:fd19ba91~432fd3b0": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:

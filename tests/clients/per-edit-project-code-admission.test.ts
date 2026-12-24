@@ -345,25 +345,32 @@ describePosix("a formatter", () => {
 			);
 			fs.writeFileSync(file, "select 1;\n");
 			setProjectTrustState(trust);
-			const { output } = await runPipeline(
-				{
-					filePath: file,
-					cwd: root,
-					projectRoot: root,
-					toolName: "write",
-					getFlag: (name) => name === "immediate-format" || name === "no-lsp",
-					dbg: () => {},
-				},
-				{
-					getFormatService: () => new FormatService("per-edit-admission"),
-					fixedThisTurn: new Set(),
-				} as unknown as Parameters<typeof runPipeline>[1],
-			);
+			const write = () =>
+				runPipeline(
+					{
+						filePath: file,
+						cwd: root,
+						projectRoot: root,
+						toolName: "write",
+						getFlag: (name) => name === "immediate-format" || name === "no-lsp",
+						dbg: () => {},
+					},
+					{
+						getFormatService: () => new FormatService("per-edit-admission"),
+						fixedThisTurn: new Set(),
+					} as unknown as Parameters<typeof runPipeline>[1],
+				);
+			const { output } = await write();
 			expect(output.includes("Auto-format not run")).toBe(named);
 			if (named)
 				expect(output).toContain(
 					"Auto-format not run: sqlfluff (" + PROJECT_CODE_REFUSED + ")",
 				);
+			// Recurrence: from the second write on, the coverage notice is not
+			// repeated, and the formatter line hid that the file was not checked.
+			const again = (await write()).output;
+			expect(again).toContain("SQL unconfirmed");
+			expect(again.includes("Auto-format not run")).toBe(named);
 			expect(starts(root).some((line) => line.includes("|sqlfluff|"))).toBe(
 				installed && !named,
 			);

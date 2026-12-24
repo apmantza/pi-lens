@@ -220,7 +220,12 @@ describe("git through the seam never starts the project's fsmonitor", () => {
 		expect(ran()).toBe(false);
 	});
 
-	it("keeps the git settings the caller already passes that way", async () => {
+	// Recurrence: Windows reads names without case, so a count in another case
+	// was missed, and the caller's first entry was overwritten.
+	it.each([
+		"GIT_CONFIG_COUNT",
+		...(process.platform === "win32" ? ["git_config_count"] : []),
+	])("keeps the git settings the caller already passes in %s", async (name) => {
 		const result = await safeSpawnAsync(
 			process.execPath,
 			["-e", PRINT_GIT_CONFIG],
@@ -228,7 +233,7 @@ describe("git through the seam never starts the project's fsmonitor", () => {
 				cwd: repo,
 				timeout: 20_000,
 				env: {
-					GIT_CONFIG_COUNT: "1",
+					[name]: "1",
 					GIT_CONFIG_KEY_0: "lens.kept",
 					GIT_CONFIG_VALUE_0: "yes",
 				},

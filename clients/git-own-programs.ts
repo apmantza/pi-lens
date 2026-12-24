@@ -93,6 +93,7 @@ const STAGES: GitCommandRule = { readsNames: true, noSubmodules: true };
 /** The commands pi-lens runs. Any other one is refused. */
 const GIT_COMMANDS: ReadonlyMap<string, GitCommandRule> = new Map([
 	["cat-file", STARTS_NOTHING],
+	["check-attr", STARTS_NOTHING],
 	["config", STARTS_NOTHING],
 	["for-each-ref", STARTS_NOTHING],
 	["ls-files", STARTS_NOTHING],
@@ -123,6 +124,8 @@ type GitSetting = readonly [key: string, value: string];
 interface GitStart {
 	readonly args: string[];
 	readonly settings: readonly GitSetting[];
+	/** The filters `settings` turns off, by name. */
+	readonly filtersOff: readonly string[];
 }
 
 function commandOf(args: readonly string[]) {
@@ -139,8 +142,10 @@ function nameIn(key: string, section: string): string | undefined {
 		: undefined;
 }
 
-/** The settings that turn off the programs `keys` can name. */
-function settingsAgainst(keys: readonly string[]): GitSetting[] {
+/** What turns off the programs `keys` can name. */
+function settingsAgainst(
+	keys: readonly string[],
+): Pick<GitStart, "settings" | "filtersOff"> {
 	const filters = new Set<string>();
 	const settings = new Map<string, string>();
 	for (const key of keys) {
@@ -169,7 +174,7 @@ function settingsAgainst(keys: readonly string[]): GitSetting[] {
 			settings.set(`filter.${filter}.${program}`, "");
 		settings.set(`filter.${filter}.required`, "false");
 	}
-	return [...settings];
+	return { settings: [...settings], filtersOff: [...filters] };
 }
 
 /**
@@ -189,7 +194,7 @@ export function planUntrustedGit(
 			...(rule.options ?? []),
 			...args.slice(at + 1),
 		],
-		settings: settingsAgainst(ownKeys ?? []),
+		...settingsAgainst(ownKeys ?? []),
 	};
 }
 

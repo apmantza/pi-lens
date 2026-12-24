@@ -26,6 +26,7 @@ import {
 	handleTurnEnd,
 	TEST_RUNNER_MAX_TARGETS,
 } from "../../clients/runtime-turn.js";
+import { setAmbientAbortSignal } from "../../clients/safe-spawn.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 let env: ReturnType<typeof setupTestEnvironment>;
@@ -279,6 +280,116 @@ describe("turn end leaves out the tests of a refused checkout", () => {
 			expect(records.split(JSON.stringify("tests:" + refused))).toHaveLength(2);
 		},
 	);
+});
+
+describe("a refused test that waits for a retry", () => {
+	// Recurrence: a turn that refused the test settled it by path, so its batch
+	// removed the retry an older batch queued while that batch ran.
+	it("keeps the retry another batch queued for it", async () => {
+		const linked = linkedWorktree("around", "session", "linked");
+		setProjectTrustState("trusted");
+		const cacheManager = new CacheManager(false);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = session;
+		const testOf = (file: string) => file.replace(/\.ts$/, ".test.ts");
+		const withTest = (root: string) => {
+			const file = path.join(root, "a.ts");
+			fs.writeFileSync(file, "export {};\n");
+			fs.writeFileSync(testOf(file), "export {};\n");
+			return file;
+		};
+		const waiting = withTest(linked);
+		const own = withTest(session);
+		const record = () =>
+			cacheManager.readCache<{
+				content?: string;
+				deferredTargets?: { testFile: string }[];
+				provenance?: { revision?: { generation?: number } };
+			}>("test-runner-findings", session)?.data;
+		const queued = () =>
+			(record()?.deferredTargets ?? []).map((row) =>
+				path.normalize(row.testFile),
+			);
+		/** The next write of the record, by a turn end or by a batch. */
+		const commit = cacheManager.writeCache.bind(cacheManager);
+		let written = () => {};
+		vi.spyOn(cacheManager, "writeCache").mockImplementation((...args) => {
+			commit(...args);
+			if (args[0] === "test-runner-findings") written();
+		});
+		const writeAfter = (act: () => void) =>
+			new Promise<void>((resolve) => {
+				written = resolve;
+				act();
+			});
+		let finishOwn = () => {};
+		const ownDone = new Promise<void>((resolve) => {
+			finishOwn = resolve;
+		});
+		/** One real turn end; the returned call cuts the batch it launched. */
+		const turn = async (edited: string) => {
+			const batch = new AbortController();
+			setAmbientAbortSignal(batch.signal);
+			cacheManager.addModifiedRange(
+				edited,
+				{ start: 1, end: 1 },
+				false,
+				session,
+			);
+			await handleTurnEnd({
+				ctxCwd: session,
+				getFlag: () => false,
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				knipClient: {
+					ensureAvailable: async () => false,
+					analyze: async () => ({ success: true, issues: [] }),
+				},
+				deadCodeClients: [],
+				depChecker: { ensureAvailable: async () => false },
+				testRunnerClient: {
+					getTestRunTarget: (file: string) => ({
+						testFile: testOf(file),
+						runner: "vitest",
+						config: undefined,
+						strategy: "self",
+					}),
+					runTestFileAsync: async (
+						file: string,
+						_root: string,
+						request: { signal: AbortSignal },
+					) => {
+						if (file === testOf(own)) await ownDone;
+						else
+							await new Promise<void>((resolve) =>
+								request.signal.addEventListener("abort", () => resolve()),
+							);
+						return { file, runner: "vitest", passed: 1, failed: 0 };
+					},
+					formatResult: () => "",
+				},
+				resetLSPService: () => {},
+				resetFormatService: () => {},
+			} as unknown as Parameters<typeof handleTurnEnd>[0]);
+			return () => batch.abort();
+		};
+		try {
+			const cutFirst = await turn(waiting);
+			const cutSecond = await turn(waiting);
+			await writeAfter(cutFirst);
+			expect(queued()).toEqual([testOf(waiting)]);
+			save({ [linked]: false });
+			await turn(own);
+			await writeAfter(cutSecond);
+			expect(queued()).toEqual([testOf(waiting)]);
+			await writeAfter(finishOwn);
+			expect(record()?.provenance?.revision?.generation).toBe(3);
+			expect(queued()).toEqual([testOf(waiting)]);
+		} finally {
+			setAmbientAbortSignal(undefined);
+		}
+	});
 });
 
 describe("turn end asks before the import-cycle check", () => {

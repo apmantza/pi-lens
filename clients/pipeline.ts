@@ -3095,8 +3095,6 @@ async function analysePipeline(
 				: "";
 		output += `\n\n⚠️ Auto-format failed: ${details}${suffix}`;
 	}
-	if (formattersRefused.length > 0)
-		output += `\n\n⚠️ Auto-format not run: ${formattersRefused.join(", ")} (${PROJECT_CODE_REFUSED})`;
 	// #1590: the notice sentence itself is NOT rendered here. This layer cannot
 	// see the attachment cap or the aggregate budget, so it hands the display
 	// paths to `handleToolResult`, which owns the decision and renders the one
@@ -3193,6 +3191,9 @@ async function analysePipeline(
 			dispatchResult.verdict.runnerIds.includes("lsp") &&
 			storedDiagnostics.length === 0;
 	}
+	// #6550: beside the file's own status, never in its place.
+	if (formattersRefused.length > 0)
+		output += `\n\n⚠️ Auto-format not run: ${formattersRefused.join(", ")} (${PROJECT_CODE_REFUSED})`;
 
 	phase.end("total", { hasOutput: !!output });
 

@@ -438,6 +438,29 @@ describe("a git start that is refused", () => {
 		expect(await refusal(["status"])).toBe("trust-refused");
 	});
 
+	// Recurrence: the reads before the command were not charged to its time
+	// limit, so each got a limit of its own and the command started late.
+	it.each([
+		["after its last read", ["status"], "config"],
+		["between its reads", ["add", "a.txt"], "ls-files"],
+	])("is one whose time ran out %s", async (_name, args, last) => {
+		const trace = path.join(env.tmpDir, "trace");
+		const traced = () =>
+			fs.existsSync(trace) ? fs.readFileSync(trace, "utf8") : "";
+		const now = Date.now.bind(Date);
+		// The clock moves past the limit once the read named `last` has started.
+		const clock = vi
+			.spyOn(Date, "now")
+			.mockImplementation(() => now() + (traced().includes(last) ? 60_000 : 0));
+		try {
+			expect((await run(args, { GIT_TRACE: trace })).failure).toBe("timeout");
+		} finally {
+			clock.mockRestore();
+		}
+		const started = [...traced().matchAll(/built-in: git (?:-\S+ )*(\S+)/g)];
+		expect(started.map((match) => match[1])).toEqual([last]);
+	});
+
 	// The sync spawn cannot read the names first.
 	it("is one that needs the names and has none", () => {
 		expect(planUntrustedGit(["status"], undefined)).toBeUndefined();
