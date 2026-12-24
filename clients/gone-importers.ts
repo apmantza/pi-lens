@@ -226,11 +226,11 @@ export async function markImportersOfGone(
 		);
 	};
 	const byLsp = (blockers?.getInlineBlockersSnapshot() ?? []).filter(
-		(record) =>
-			record.sources !== undefined &&
-			record.sources.length > 0 &&
-			record.sources.every((source) => source === "lsp") &&
-			candidate(record.filePath),
+		(blocked) =>
+			blocked.sources !== undefined &&
+			blocked.sources.length > 0 &&
+			blocked.sources.every((source) => source === "lsp") &&
+			candidate(blocked.filePath),
 	);
 	// Blockers first: under the budget they are what a wrong answer costs most.
 	const lspBlocked = new Set(
@@ -238,7 +238,7 @@ export async function markImportersOfGone(
 	);
 	const files = new Map<string, string>();
 	for (const filePath of [
-		...byLsp.map((record) => record.filePath),
+		...byLsp.map((blocked) => blocked.filePath),
 		...listWidgetCheckedFiles().filter(candidate),
 	])
 		files.set(normalizeMapKey(filePath), filePath);

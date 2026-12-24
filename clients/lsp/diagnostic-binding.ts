@@ -360,7 +360,7 @@ export interface TouchVerdictInput {
 	 */
 	missingModuleServerIds?: readonly string[];
 	/** The deleted path they still declare. */
-	missingModulePath?: string;
+	missingModulePath?: string | undefined;
 }
 
 /** The verdict fields {@link resolveTouchVerdict} produces. */

@@ -29,7 +29,7 @@ export function mayBeRustModule(filePath: string): boolean {
 
 /** The module a gone path held, and the folder its `mod` line sits beside. */
 function moduleOf(gone: string): { name: string; dir: string } {
-	const stem = path.basename(gone, path.extname(gone));
+	const stem = path.parse(gone).name;
 	const dir = path.dirname(gone);
 	return stem === "mod"
 		? { name: path.basename(dir), dir: path.dirname(dir) }
@@ -61,12 +61,7 @@ function holdsModDeclaration(scope: TreeSitterNode, name: string): boolean {
 
 /** Whether `file` declares `name` in another file; a doubt reads as yes. */
 async function declaresModule(file: string, name: string): Promise<boolean> {
-	let content: string;
-	try {
-		content = fs.readFileSync(file, "utf-8");
-	} catch {
-		return isFile(file);
-	}
+	const content = fs.readFileSync(file, "utf-8");
 	if (!content.includes(name)) return false;
 	const outcome = await withTreeSitterRoot(
 		file,
@@ -87,28 +82,32 @@ export async function findMissingRustModule(
 	gone: Iterable<string>,
 ): Promise<string | undefined> {
 	for (const filePath of gone) {
-		const { name, dir } = moduleOf(filePath);
-		if (
-			isFile(path.join(dir, `${name}.rs`)) ||
-			isFile(path.join(dir, name, "mod.rs"))
-		)
-			continue;
-		let beside: string[];
 		try {
-			beside = fs.readdirSync(dir).filter((entry) => entry.endsWith(".rs"));
+			if (await stillDeclared(filePath)) return filePath;
 		} catch {
-			// The folder is gone too: its own module is what is missing then.
-			beside = [];
+			// A file that cannot be read may hold the line: a doubt, so declared.
+			return filePath;
 		}
-		if (beside.length > MAX_DECLARING_FILES) return filePath;
-		const files = [
-			...beside.map((entry) => path.join(dir, entry)),
-			`${dir}.rs`,
-		].filter(isFile);
-		for (const file of files)
-			if (await declaresModule(file, name)) return filePath;
 	}
 	return undefined;
+}
+
+async function stillDeclared(gone: string): Promise<boolean> {
+	const { name, dir } = moduleOf(gone);
+	if (
+		isFile(path.join(dir, `${name}.rs`)) ||
+		isFile(path.join(dir, name, "mod.rs"))
+	)
+		return false;
+	// With the folder gone too, its own module is what is missing.
+	const beside = fs.existsSync(dir)
+		? fs.readdirSync(dir).filter((entry) => entry.endsWith(".rs"))
+		: [];
+	if (beside.length > MAX_DECLARING_FILES) return true;
+	const files = [...beside.map((entry) => path.join(dir, entry)), `${dir}.rs`];
+	for (const file of files)
+		if (isFile(file) && (await declaresModule(file, name))) return true;
+	return false;
 }
 
 /** Whether `gone` is under `root`, both as `normalizeMapKey` spells them. */

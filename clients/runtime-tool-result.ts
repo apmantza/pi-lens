@@ -3885,15 +3885,25 @@ export async function handleToolResult(
 			},
 			getFlag("no-read-guard") ? undefined : deps.readGuard,
 		);
-		if (event.isError !== true)
-			await publishAgentDeletes({
-				root: workspaceRoot,
-				gone: deleted,
-				source: "bash-delete",
-				runtime,
-				readGuard: deps.readGuard,
-				lsp: !getFlag("no-lsp"),
-			});
+		if (event.isError !== true && deleted.length > 0) {
+			const deleteSignal = deps.signal ?? undefined;
+			await bounded(
+				publishAgentDeletes({
+					root: workspaceRoot,
+					gone: deleted,
+					source: "bash-delete",
+					runtime,
+					readGuard: deps.readGuard,
+					lsp: !getFlag("no-lsp"),
+				}),
+				{
+					ms: HOOK_WALL_BUDGET_MS.tool_result_edit,
+					signal: deleteSignal,
+					hook: "tool_result_edit",
+					label: "agent-delete-publish",
+				},
+			);
+		}
 	}
 
 	// A read whose host call errored delivered nothing: its tool_call capture
