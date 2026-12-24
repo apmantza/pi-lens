@@ -40,12 +40,14 @@ import {
 	describe,
 	expect,
 	it,
+	type Mock,
 	onTestFinished,
 	vi,
 } from "vitest";
 import type { PushWaitOutcome } from "../../../clients/lsp/client.js";
 import { getStrategy } from "../../../clients/lsp/wait-policy/strategies.js";
 import { gatedPromise } from "../../support/fault-injection.js";
+import { heldSendDouble } from "../../support/lsp-client-notify-double.js";
 import { waitFor } from "../interleaving-kit.js";
 
 // --- Module-level mocks set up BEFORE any imports of the tested module ---
@@ -139,7 +141,8 @@ function makeSyncResponse(
 /** A minimal fake LSP client shape that satisfies LSPService's needs for the
  * primary-scope touchFile path. Callers can override individual methods. */
 function makeClient(overrides: Record<string, unknown> = {}) {
-	return {
+	const client = {
+		...heldSendDouble(() => client),
 		serverId: "typescript",
 		root: "C:/repo",
 		isAlive: () => true,
@@ -164,7 +167,11 @@ function makeClient(overrides: Record<string, unknown> = {}) {
 		getDiagnostics: vi.fn(() => []),
 		getAllDiagnostics: () => new Map(),
 		...overrides,
+	} as Record<string, unknown> & {
+		notify: { open: Mock };
+		waitForDiagnostics: Mock;
 	};
+	return client;
 }
 
 /**

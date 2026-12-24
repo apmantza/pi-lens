@@ -34,6 +34,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { heldSendDouble } from "../../support/lsp-client-notify-double.js";
 import { removeTempDirSync } from "../test-utils.js";
 
 const getServersForFileWithConfig = vi.fn();
@@ -135,10 +136,12 @@ function makeTier3SilentTsClient(
 	}> = [];
 	const executeReadOnlyCommand =
 		options.executeReadOnlyCommand ?? makeSyncResponse({});
+	const notify = { open: vi.fn(async (..._sent: unknown[]) => {}) };
 	return {
 		waitCalls,
 		executeReadOnlyCommand,
 		client: {
+			...heldSendDouble(() => ({ notify })),
 			isAlive: () => true,
 			shutdown: async () => {},
 			getWorkspaceDiagnosticsSupport: () => ({
@@ -157,7 +160,7 @@ function makeTier3SilentTsClient(
 			serverId: "typescript",
 			root,
 			diagnosticsVersion: 0,
-			notify: { open: vi.fn(async () => {}) },
+			notify,
 			waitForDiagnostics: vi.fn(
 				(
 					filePath: string,
