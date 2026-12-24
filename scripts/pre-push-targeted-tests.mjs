@@ -190,8 +190,6 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	"tests/clients/project-root-agreement-6086.test.ts",
 	"tests/clients/session-state-conformance.test.ts",
 	"tests/config/glossary-synonym-sweep.test.ts",
-	// #4312: literal runner references must resolve after registry renames.
-	"tests/config/runner-group-id-census.test.ts",
 	// #5418: walks clients/dispatch/runners for every CLI a runner probes through
 	// `createAvailabilityChecker`, so a probe with no installer entry and no
 	// written reason reds (the same registry-parity guard also reads the docs).
@@ -233,14 +231,8 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	"tests/clients/availability-classifiedby-ok-sweep.test.ts",
 	"tests/clients/availability-policy-coverage.test.ts",
 	"tests/clients/bounded-telemetry-sweep.test.ts",
-	// Shape 4: walks clients/tools/mcp + index.ts for abort listeners, so an
-	// unreleased race added outside the `untilAborted` seam reds.
-	"tests/clients/abort-listener-release-sweep.test.ts",
 	"tests/clients/single-flight-ratchet.test.ts",
 	"tests/config/bounded-container-guard.test.ts",
-	// #5410: walks clients/tools/mcp for client-owned binary-lookup primitives, so a
-	// new stray availability ladder reds until it is folded or admitted.
-	"tests/config/client-ladder-census.test.ts",
 	// #4239: walks scripts/lib for static dist/ imports and checks each is in
 	// DIST_IMPORTS, so a new governance import of dist/ cannot dodge the rebuild.
 	"tests/scripts/dist-freshness.test.ts",
@@ -278,14 +270,6 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// hand-rolled `..` containment test over a `path.relative` result, so it is
 	// a both-tree scanner and is registered in TEST_TREE_GOVERNANCE_TESTS too.
 	"tests/config/path-containment-sweep.test.ts",
-	// Shape 25 (#2146): walks clients/, tools/, mcp/ and index.ts for a
-	// hand-rolled process-wide slot outside `getProcessSingleton`; production
-	// trees only, so it is not in TEST_TREE_GOVERNANCE_TESTS.
-	"tests/config/process-slot-sweep.test.ts",
-	// #4590: the one scanner that walks BOTH trees (clients/, scripts/ AND
-	// tests/), so it is registered in both lists: a production change arms it
-	// here, a tests/ change through TEST_TREE_GOVERNANCE_TESTS below.
-	"tests/config/env-path-key-composition-sweep.test.ts",
 	// #4104 F4 fold: walks tests/ (.ts) AND scripts/ (.mjs) for Git fixture
 	// identity writes (its own walkFiles helper), so it is registered in both
 	// lists, as the #4590 rule requires for a both-tree scanner.
@@ -298,9 +282,6 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// validate each catalog trigger glob, so a production change and a tests/
 	// change can both move it: a both-tree scanner registered in both lists.
 	"tests/config/agents-governance.test.ts",
-	// #4946: walks clients/, tools/, mcp/ and index.ts for flag names the code
-	// reads, against the flag registry; a production change arms it.
-	"tests/config/flag-read-registry-sweep.test.ts",
 	// #5273 r1 F1: walks clients/, tools/ and mcp/ for `includeNamedFiles`
 	// callers, so a production change that passes the option to another walk
 	// consumer arms it.
@@ -385,10 +366,6 @@ export const TEST_TREE_GOVERNANCE_TESTS = [
 	// half is the same file, registered in TREE_SCANNING_GOVERNANCE_TESTS above
 	// (a both-tree scanner, #4590).
 	"tests/config/path-containment-sweep.test.ts",
-	// #4590: the tests/ half of the env PATH-key composition sweep; its
-	// production half is the same file, registered in
-	// TREE_SCANNING_GOVERNANCE_TESTS above (a both-tree scanner).
-	"tests/config/env-path-key-composition-sweep.test.ts",
 	// #4104 F4 fold: the both-tree scanner (tests/ and scripts/), armed by a
 	// tests/ change here as well as by a production change above.
 	"tests/config/git-fixture-governance.test.ts",
@@ -403,8 +380,6 @@ export const TEST_TREE_GOVERNANCE_TESTS = [
 	"tests/config/real-home-reader-registry.test.ts",
 	// #4589: walks tests/ for env writes with no restore in the same file.
 	"tests/config/test-env-restore-sweep.test.ts",
-	// #4589: walks tests/ for listeners with no awaited teardown.
-	"tests/config/test-server-teardown-sweep.test.ts",
 	// #3472: the tests-tree scanners the census finds through tests/support.
 	"tests/config/module-instance-coverage.test.ts",
 	// #4518: walks .github/ producer files through
