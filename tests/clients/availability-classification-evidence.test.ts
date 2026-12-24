@@ -1060,20 +1060,31 @@ describe("govulncheck reuses a copy in Go's install dirs (#6533)", () => {
 
 	it("does not join a copy's probe to another client's PATH probe", async () => {
 		const copy = plant(gopathBin);
-		let release: (value: unknown) => void = () => {};
-		const held = new Promise((resolve) => {
-			release = resolve;
+		const gate = () => {
+			let open: (value?: unknown) => void = () => {};
+			const wait = new Promise((resolve) => {
+				open = resolve;
+			});
+			return { open, wait };
+		};
+		const copyProbed = gate();
+		const secondPathProbe = gate();
+		const answer = gate();
+		let pathProbes = 0;
+		safeSpawnAsync.mockImplementation(async (cmd: string) => {
+			if (cmd === copy) {
+				copyProbed.open();
+				return answer.wait;
+			}
+			if (++pathProbes === 2) secondPathProbe.open();
+			return notFoundResult;
 		});
-		host({ [copy]: held });
 		const first = (await client()).ensureAvailable();
-		await vi.waitFor(() => expect(safeSpawnAsync).toHaveBeenCalledTimes(2));
+		await copyProbed.wait;
 		const second = (await client()).ensureAvailable();
-		await vi.waitFor(() =>
-			expect(
-				safeSpawnAsync.mock.calls.filter((c) => c[0] === "govulncheck"),
-			).toHaveLength(2),
-		);
-		release(ok);
+		// A second client joining the copy's flight never spawns this probe.
+		await secondPathProbe.wait;
+		answer.open(ok);
 		expect(await Promise.all([first, second])).toEqual([true, true]);
 	});
 });
