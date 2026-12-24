@@ -70,8 +70,12 @@ vi.mock("node:child_process", async (importOriginal) => {
 	return { ...actual, spawn: spawnMock, spawnSync: spawnSyncMock };
 });
 
-const { safeSpawnAsync, safeSpawn, resetSafeSpawnWindowsCommandCache } =
-	await import("../../clients/safe-spawn.js");
+const {
+	safeSpawnAsync,
+	safeSpawn,
+	resetSafeSpawnWindowsCommandCache,
+	resetUtf8ConsoleCodePageStateForTests,
+} = await import("../../clients/safe-spawn.js");
 const { resetProjectTrust, setProjectTrustState } =
 	await import("../../clients/project-trust.js");
 
@@ -272,5 +276,42 @@ describe("Windows resolution honors the CALLER's env, not just ambient process.e
 		// The raw caller value reaches the child verbatim — not silently
 		// rewritten to the host process's cwd.
 		expect(spawnOptions.cwd).toBe("D:work");
+	});
+
+	// Recurrence: a batch wrapper started with the project as its cwd let
+	// cmd.exe find a bare program name there before the search path.
+	it.each([".cmd", ".exe"])(
+		"turns off current-folder program search for a %s child",
+		(ext) => {
+			const bin = "C:\\__pi_lens_search__\\bin";
+			markFilesAsPresent(path.win32.join(bin, "widget-tool" + ext));
+			vi.stubEnv("NoDefaultCurrentDirectoryInExePath", undefined);
+			spawnSyncMock.mockClear();
+			safeSpawn("widget-tool", [], {
+				cwd: "C:\\workspace",
+				env: { PATH: bin, PATHEXT: ext.toUpperCase() },
+			});
+			const call = spawnSyncMock.mock.calls.find((candidate) =>
+				[candidate[0], ...candidate[1]].join(" ").includes("widget-tool"),
+			);
+			expect(call?.[2].env?.NoDefaultCurrentDirectoryInExePath).toBe("1");
+		},
+	);
+
+	// Recurrence: the one-shot code page helper runs with the process cwd and
+	// named chcp bare, which cmd.exe looks for in that folder first.
+	it("names the code page helper by its full path", () => {
+		resetUtf8ConsoleCodePageStateForTests();
+		const bin = "C:\\__pi_lens_chcp__\\bin";
+		markFilesAsPresent(path.win32.join(bin, "widget-tool.exe"));
+		spawnSyncMock.mockClear();
+		safeSpawn("widget-tool", [], {
+			cwd: "C:\\workspace",
+			env: { PATH: bin, PATHEXT: ".EXE" },
+		});
+		const helper = spawnSyncMock.mock.calls.find((call) =>
+			String(call[1]).includes("65001"),
+		);
+		expect(helper?.[1].at(-1)).toMatch(/System32\\chcp\.com 65001/i);
 	});
 });

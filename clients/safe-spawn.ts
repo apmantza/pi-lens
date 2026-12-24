@@ -1112,10 +1112,12 @@ export function getAmbientAbortSignal(): AbortSignal | undefined {
  * Escape a single argument for the Windows command interpreter.
  * The result is embedded in the `/c` command string below, so metacharacters
  * must remain inside a quoted argument rather than becoming command syntax.
+ * "," ";" and "=" end a word there as a space does. Trailing backslashes are
+ * doubled so the program behind a shim does not read the closing quote as text.
  */
 function cmdEscapeArg(arg: string): string {
-	if (!/[\s"&|<>^()]/.test(arg)) return arg;
-	return `"${arg.replace(/"/g, '""')}"`;
+	if (!/[\s"&|<>^(),;=]/.test(arg)) return arg;
+	return `"${arg.replace(/"/g, '""').replace(/\\+$/, "$&$&")}"`;
 }
 
 /**
@@ -1703,6 +1705,21 @@ function isNpxCommand(command: string): boolean {
 	return /^npx(?:\.(?:cmd|exe|bat))?$/i.test(base);
 }
 
+/**
+ * cmd.exe searches the current folder before PATH, and pi-lens starts batch
+ * wrappers with the project as that folder. Windows skips the folder when this
+ * variable exists. By its documentation: not run on a Windows host. Children of the
+ * child inherit it. Returns `env`, changed in place on win32 only.
+ */
+export function restrictWindowsProgramSearch(
+	env: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+	if (process.platform === "win32") {
+		env.NoDefaultCurrentDirectoryInExePath = "1";
+	}
+	return env;
+}
+
 function getSpawnEnvironment(
 	command: string,
 	overrides: NodeJS.ProcessEnv | undefined,
@@ -1713,10 +1730,11 @@ function getSpawnEnvironment(
 	// of that optional write. Ambient does not win (the guarantee is that pi-lens
 	// never takes the lock); a caller override does.
 	const ambient = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
-	const merged =
+	const merged = restrictWindowsProgramSearch(
 		process.platform === "win32"
 			? mergeWindowsEnvironment(ambient, overrides)
-			: { ...ambient, ...overrides };
+			: { ...ambient, ...overrides },
+	);
 	// #5231: a package runner downloads whatever it cannot find, which is an
 	// install the kill switch must stop. The seam holds every spawn's command,
 	// so it is the one place that covers a caller passing no options (the
@@ -2015,17 +2033,21 @@ function ensureUtf8ConsoleCodePageOnce(): void {
 	utf8ConsoleCodePageApplied = true;
 	try {
 		const cmdExe = windowsExe("cmd.exe");
-		spawnSync(cmdExe, ["/d", "/s", "/c", "chcp 65001 >nul 2>&1"], {
-			shell: false,
-			windowsHide: true,
-			// #1980 population sweep: a synchronous spawn with no timeout parks
-			// the event loop for as long as the child takes, and nothing here
-			// bounds that. `chcp` is normally instant, but this runs before the
-			// FIRST real spawn of the process, which is exactly when a cold or
-			// antivirus-throttled cmd.exe is slowest. Matches the 5s bound every
-			// other synchronous child-process site in this repo already carries.
-			timeout: 5000,
-		});
+		spawnSync(
+			cmdExe,
+			["/d", "/s", "/c", `${windowsExe("chcp.com")} 65001 >nul 2>&1`],
+			{
+				shell: false,
+				windowsHide: true,
+				// #1980 population sweep: a synchronous spawn with no timeout parks
+				// the event loop for as long as the child takes, and nothing here
+				// bounds that. `chcp` is normally instant, but this runs before the
+				// FIRST real spawn of the process, which is exactly when a cold or
+				// antivirus-throttled cmd.exe is slowest. Matches the 5s bound every
+				// other synchronous child-process site in this repo already carries.
+				timeout: 5000,
+			},
+		);
 	} catch {
 		// Best-effort: worst case is non-ASCII tool output decoded incorrectly, not a
 		// spawn failure — never let this block the real spawn.
@@ -2035,17 +2057,9 @@ function ensureUtf8ConsoleCodePageOnce(): void {
 /**
  * Test-only seam: clear the one-shot `chcp` memoization.
  *
- * No test observes it today — the memoized work only runs inside a real
- * Windows direct spawn, so exercising it would mean a Windows-only test, and
- * the state it guards is a console code page, not behavior any assertion
- * depends on. This is kept purely so a future Windows-only test (or a second
- * caller of `ensureUtf8ConsoleCodePageOnce`) can reset process-lifetime state
- * without reaching into the module; it was dropped once as unrelated scope
- * creep in an earlier #1199 revision and restored on review. Do not read the
- * export as evidence of existing coverage (#1201).
+ * The Windows-shaped env-plumbing suite resets it to see the helper's command.
  *
- * @public — kept by review (#1201) as this test-only seam; knip cannot see the
- * future Windows-only test that would call it.
+ * @public — a test-only seam (#1201).
  */
 export function resetUtf8ConsoleCodePageStateForTests(): void {
 	utf8ConsoleCodePageApplied = false;

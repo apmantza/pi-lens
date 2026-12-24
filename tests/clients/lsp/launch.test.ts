@@ -51,6 +51,7 @@ describe("lsp launch", () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		// resetModules does not clear the mock registry (#2883).
+		vi.unstubAllEnvs();
 		vi.doUnmock("node:child_process");
 		vi.resetModules();
 		vi.clearAllMocks();
@@ -532,4 +533,39 @@ describe("lsp launch", () => {
 		const tail = entry + " --stdio";
 		expect(line.slice(-tail.length)).toBe(tail);
 	});
+
+	// Recurrence: a server started through a batch wrapper in the project
+	// directory inherited cmd.exe's current-folder program search.
+	it.each([
+		["win32", "1"],
+		["linux", undefined],
+	] as const)(
+		"sets the current-folder search switch on a %s server only there",
+		async (platform, expected) => {
+			vi.useFakeTimers();
+			vi.stubEnv("NoDefaultCurrentDirectoryInExePath", undefined);
+			const dir = setupTestEnvironment("pi-lens-launch-").tmpDir;
+			const server = path.join(dir, "server.exe");
+			fs.writeFileSync(server, "", { mode: 0o755 });
+			let env: NodeJS.ProcessEnv | undefined;
+			vi.doMock("node:child_process", () => ({
+				spawnSync: vi.fn(emptyRegistryRead),
+				execFileSync: vi.fn(() => ""),
+				spawn: withRegistryRead(
+					vi.fn((_c: string, _a: string[], options: { env: object }) => {
+						env = options.env as NodeJS.ProcessEnv;
+						return new MockChildProcess(9013);
+					}),
+				),
+			}));
+			await withPlatform(platform, async () => {
+				const { launchLSP } = await import("../../../clients/lsp/launch.js");
+				const launchPromise = launchLSP(server, [], { cwd: dir });
+				await vi.advanceTimersByTimeAsync(600);
+				await launchPromise;
+			});
+			expect(env).toBeDefined();
+			expect(env?.NoDefaultCurrentDirectoryInExePath).toBe(expected);
+		},
+	);
 });

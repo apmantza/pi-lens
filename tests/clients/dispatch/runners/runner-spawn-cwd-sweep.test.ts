@@ -270,7 +270,7 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"spawnSync targets a process identifier for process-tree cleanup, not project configuration",
 	],
 	[
-		"clients/safe-spawn.ts#ensureUtf8ConsoleCodePageOnce:97609a28",
+		"clients/safe-spawn.ts#ensureUtf8ConsoleCodePageOnce:e396cba1",
 		"spawnSync runs a Windows console-code-page probe and does not resolve project configuration",
 	],
 	[
