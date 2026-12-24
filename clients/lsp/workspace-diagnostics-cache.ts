@@ -14,7 +14,7 @@ import { loadReverseDependencyIndexFromSnapshot } from "../reverse-deps.js";
 import { freshnessFromMtime } from "../freshness.js";
 import { CONTENT_HASH_MAX_BYTES, hashFileBytes } from "../content-stamp.js";
 import { logLatency } from "../latency-logger.js";
-import type { ProjectDiskStamp } from "../project-disk-stamp.js";
+import { type ProjectDiskStamp, stampCovers } from "../project-disk-stamp.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { compareOrdinal } from "../string-utils.js";
 import {
@@ -483,14 +483,7 @@ export function classifyWorkspaceDiagnosticsCacheExpiry(
  * True when `filePath`'s cached entry is still trustworthy enough to reuse
  * instead of paying for a fresh `touchFile`.
  *
- * #6547: first, nothing in the project may have changed since the answer
- * (`diskStamp`). The import checks below know direct imports only, so a module
- * deleted behind a re-export left its importer clean. An unknown stamp, now or
- * at the scan, refuses the entry, as does a file the stamp's walk did not
- * cover. The checks below still see what the walk skips (`node_modules`) and a
- * change made after the stamp was read.
- *
- * Two more invalidation layers:
+ * Two invalidation layers, after the project stamp `lookup` checks (#6547):
  * 1. The file's OWN mtime must be unchanged since it was scanned, unless the
  *    entry carries a content stamp that proves the bytes are unchanged — a
  *    touch must not discard a valid result (#4541). A stat failure
@@ -546,14 +539,7 @@ export function isEntryFresh(
 	filePath: string,
 	entry: WorkspaceDiagnosticsCacheEntry,
 	getImports: (filePath: string) => string[] | undefined,
-	diskStamp: ProjectDiskStamp | undefined,
 ): boolean {
-	if (
-		diskStamp === undefined ||
-		entry.diskStamp !== diskStamp.digest ||
-		!isUnderDir(filePath, diskStamp.root)
-	)
-		return false;
 	let ownStat: fs.Stats;
 	try {
 		ownStat = fs.statSync(filePath);
@@ -870,9 +856,12 @@ export function createWorkspaceDiagnosticsCacheContext(
 		const findings = serverIds.size > 0;
 		const scope = importScopes.get(key);
 		// Asked once per entry, not once per creation record: a sweep looks up
-		// thousands of entries past up to MAX_FILE_CREATIONS records (#4370).
-		const implicit = implicitScopeOf(key, feedsGlobalScopeOf);
-		const unknown = findings && (!implicit || scope?.complete !== true);
+		// thousands of entries past up to MAX_FILE_CREATIONS records (#4370). And
+		// only past a record: most sweeps have none (#6547).
+		let asked: { implicit: ReturnType<typeof implicitScopeOf> } | undefined;
+		const implicitScope = () =>
+			(asked ??= { implicit: implicitScopeOf(key, feedsGlobalScopeOf) })
+				.implicit;
 		const names = scope?.unresolvedNames;
 		let indexed: ReadonlySet<string> | undefined;
 		const inScope = (created: string): boolean => {
@@ -882,7 +871,7 @@ export function createWorkspaceDiagnosticsCacheContext(
 			if (names?.size && answerNamesOf(created).some((n) => names.has(n))) {
 				return true;
 			}
-			return implicit?.(created) === true;
+			return implicitScope()?.(created) === true;
 		};
 		// Roots are per client, so few; `isUnderDir` canonicalizes both sides.
 		const holds = new Map<string, boolean>();
@@ -901,6 +890,8 @@ export function createWorkspaceDiagnosticsCacheContext(
 				// #4535: a record that names its root stands for closed files that
 				// changed there, and which entries read them is not known.
 				if (creation.path === creation.root) return true;
+				const unknown =
+					findings && (!implicitScope() || scope?.complete !== true);
 				if (unknown || inScope(creation.path)) return true;
 				onOutOfScope();
 				return false;
@@ -1072,16 +1063,22 @@ export function createWorkspaceDiagnosticsCacheContext(
 			depIndexColdRefusalCount += 1;
 			return undefined;
 		}
-		if (!isEntryFresh(filePath, entry, getImports, diskStamp)) {
-			// #6547: a stamp the project left never comes back (it carries ctimes),
-			// so the entry is dropped, not kept to be refused at every check.
-			if (diskStamp && entry.diskStamp !== diskStamp.digest) {
-				delete entries[key];
-				dirty = true;
-				projectChangedCount += 1;
-			}
+		// #6547: nothing in the project may have changed since the answer. The
+		// import checks of `isEntryFresh` know direct imports only, so a module
+		// deleted behind a re-export left its importer clean. They still run: they
+		// see what the stamp's walk skips and a change made after it was read. An
+		// unknown stamp refuses the entry, as does a file outside the walk.
+		if (diskStamp === undefined || !stampCovers(diskStamp, key))
+			return undefined;
+		if (entry.diskStamp !== diskStamp.digest) {
+			// A stamp the project left never comes back (it carries ctimes), so the
+			// entry is dropped, not kept to be refused at every check.
+			delete entries[key];
+			dirty = true;
+			projectChangedCount += 1;
 			return undefined;
 		}
+		if (!isEntryFresh(filePath, entry, getImports)) return undefined;
 		if (goPackageChangedSince(key, entry.scannedAt)) return undefined;
 		if (pastCreation) servedPastCreationCount += 1;
 		return {

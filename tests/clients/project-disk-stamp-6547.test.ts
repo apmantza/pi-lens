@@ -35,6 +35,9 @@ function write(file: string, text: string): void {
 	fs.writeFileSync(at(file), text);
 }
 
+/** The files of the generated rows below, written before the first look. */
+const listed: string[] = [];
+
 const digest = async (cwd = root) => (await readProjectDiskStamp(cwd))?.digest;
 
 beforeEach(() => {
@@ -46,7 +49,9 @@ beforeEach(() => {
 		"packages/lib/dist/index.d.ts",
 		"tsconfig.json",
 		"node_modules/.package-lock.json",
+		".venv/pyvenv.cfg",
 		".venv/lib/python3.12/site-packages/a.py",
+		"Cargo.toml",
 	])
 		write(file, "one");
 	// A whole second, which the "put back" row can restore exactly.
@@ -78,7 +83,22 @@ describe("the project disk stamp (#6547)", () => {
 				fs.utimesSync(at("packages/lib/dep.ts"), 1_000, 1_000);
 			},
 		],
+		// Generated or hand-written files in a folder the scanners skip as noise.
+		...[
+			"node_modules/.gen/client/index.d.ts",
+			"node_modules/.pnpm/@prisma+client@6/node_modules/.prisma/client/index.d.ts",
+			".nuxt/types/imports.d.ts",
+			".svelte-kit/types/index.d.ts",
+			"coverage/helper.ts",
+			"packages/lib/target/dep.ts",
+			"packages/lib/venv/dep.ts",
+			".nobody-knows-this-one/dep.ts",
+		].map((file): [string, () => void] => {
+			listed.push(file);
+			return [`changed ${file}`, () => write(file, "2")];
+		}),
 	])("changes on %s, seen from one package", async (_change, apply) => {
+		for (const file of listed) write(file, "one");
 		const cwd = at("packages/app");
 		const before = await digest(cwd);
 		expect(before).toBeDefined();
@@ -90,6 +110,25 @@ describe("the project disk stamp (#6547)", () => {
 		apply();
 
 		expect(await digest(cwd)).not.toBe(before);
+	});
+
+	// The control for the rows above. A check writes these itself, so a stamp
+	// that counted them would never replay an answer; the last two are residuals.
+	it.each([
+		".git/index",
+		".pi-lens/x.json",
+		".ruff_cache/x",
+		"node_modules/.vite/x.js",
+		"node_modules/.bin/x",
+		"target/debug/build/x/out/gen.rs",
+		"node_modules/pkg/index.d.ts",
+		"../outside.d.ts",
+	])("does not change on %s", async (file) => {
+		write(file, "one");
+		const before = await digest();
+		expect(before).toBeDefined();
+		write(file, "changed");
+		expect(await digest()).toBe(before);
 	});
 
 	// Fail closed: half a tree must not vouch for a whole one.
@@ -131,8 +170,8 @@ describe("the freshness rule on the stamp (#6547)", () => {
 	const lookup = (
 		recorded: ProjectDiskStamp | undefined,
 		current: ProjectDiskStamp | undefined,
+		file = at("packages/app/main.ts"),
 	) => {
-		const file = at("packages/app/main.ts");
 		const { mtimeMs } = fs.statSync(file);
 		resetWorkspaceDiagnosticsCacheSession();
 		const writer = createWorkspaceDiagnosticsCacheContext(root, recorded);
@@ -163,9 +202,19 @@ describe("the freshness rule on the stamp (#6547)", () => {
 		).toBe(served);
 	});
 
-	it("refuses a file outside the tree the stamp covers", () => {
-		const other = stamp("now", at("packages/lib"));
-		expect(lookup(other, other)).toBe(false);
+	// A neighbour of such a file can change with the stamp unchanged.
+	it.each([
+		[
+			"outside the tree the stamp covers",
+			"packages/app/main.ts",
+			"packages/lib",
+		],
+		["in a folder the walk leaves out", ".pi/extensions/main.ts", ""],
+		["in a package", "node_modules/pkg/main.ts", ""],
+	])("refuses a file %s", (_name, file, under) => {
+		write(file, "one");
+		const now = stamp("now", at(under));
+		expect(lookup(now, now, at(file))).toBe(false);
 	});
 
 	it("counts the entries it drops in the cache's session row", async () => {

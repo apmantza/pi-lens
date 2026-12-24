@@ -11,10 +11,13 @@
  * It fails closed: a walk that cannot see the whole tree answers `undefined`,
  * and no entry is replayed on `undefined`.
  *
- * Not in it, so a change there does not show: a file edited by hand inside
- * `node_modules` or a Python venv (an install does show), files outside the project
- * root, and the directories only tools write (`target`, `.cache`, ...). Nor is
- * pi-lens' own data directory, which every check writes.
+ * Every directory counts unless a list below names it with its reason, so one
+ * nobody thought of costs a repeated check and never a wrong clean.
+ *
+ * Not in it, so a change there does not show: the listed directories, a package
+ * under `node_modules` or in a Python venv edited by hand (an install does
+ * show), and every file outside the project root, such as a `tsconfig.json` one
+ * folder above it. Nor is pi-lens' own data directory, which every check writes.
  */
 import { createHash } from "node:crypto";
 import {
@@ -27,10 +30,11 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { recordDegradationOnce } from "./degradation-ledger.js";
-import { getProjectDataDir, isExcludedDirName } from "./file-utils.js";
+import { getProjectDataDir } from "./file-utils.js";
 import {
 	findNearestContaining,
 	isAtOrAboveHomeDir,
+	isWithinForm,
 	normalizeMapKey,
 	realpathOrResolve,
 } from "./path-utils.js";
@@ -43,24 +47,86 @@ export interface ProjectDiskStamp {
 	digest: string;
 }
 
+/**
+ * Whether the stamp speaks for `key`, a map key: a file in a directory the walk
+ * leaves out has neighbours that could change unseen.
+ */
+export function stampCovers(stamp: ProjectDiskStamp, key: string): boolean {
+	if (!isWithinForm(key, stamp.root)) return false;
+	return !key
+		.slice(stamp.root.length)
+		.split("/")
+		.some((name) => name === "node_modules" || TOOL_ONLY_DIRS.has(name));
+}
+
 /** Files one stamp reads before it gives up: about 150 ms of stats. */
 const STAMP_MAX_FILES = 50_000;
 const STAMP_MAX_DIRS = 16_384;
 const STAMP_CONCURRENCY = 16;
 
 /**
- * Directories the scanners skip as noise but an import can name: build output
- * another package's declarations come from, and vendored source.
+ * Directories that are not walked. A name is here for one of two reasons:
+ * nothing a language server reads is in it, or the check itself writes to it,
+ * so that no answer would ever be replayed. Generated code is not a reason:
+ * `.nuxt`, `.svelte-kit`, `.next` and `coverage` hold files a project includes.
  */
-const IMPORTABLE_EXCLUDED_DIRS: ReadonlySet<string> = new Set([
-	"dist",
-	"build",
-	"out",
-	"vendor",
-	"vendors",
-	"third_party",
-	"third-party",
+const TOOL_ONLY_DIRS: ReadonlySet<string> = new Set([
+	// Version control: its own objects and locks, written by a mere `git status`.
+	".git",
+	".hg",
+	".svn",
+	".jj",
+	// Agent state: transcripts, caches and whole worktrees of the same project.
+	".pi-lens",
+	".pi",
+	".omp",
+	".claude",
+	".codex",
+	".agents",
+	".worktrees",
+	// Caches written by the linters, type checkers and test runners a check runs.
+	"__pycache__",
+	".ruff_cache",
+	".mypy_cache",
+	".pytest_cache",
+	".tox",
+	// Build caches: blobs keyed by hash, never a source file.
+	".cache",
+	".turbo",
+	".parcel-cache",
+	".gradle",
+	// Package stores: `node_modules` or `.pnp.cjs` says what is installed.
+	".yarn",
+	".pnpm-store",
 ]);
+
+/**
+ * Cargo and Maven output, by the manifest beside it; without one it is a source
+ * folder of that name. rust-analyzer's own check writes there on every run, so
+ * generated sources in it are a residual: a change to them does not show.
+ */
+const BUILD_OUTPUT_DIR = "target";
+const BUILD_OUTPUT_MANIFESTS = ["Cargo.toml", "pom.xml"];
+
+/**
+ * The same as `TOOL_ONLY_DIRS`, inside `node_modules`. Every other dot
+ * directory there counts: a generator writes `.prisma/client`, and no install
+ * marker says so.
+ */
+const TOOL_ONLY_MODULE_DIRS: ReadonlySet<string> = new Set([
+	// Links to the packages' programs.
+	".bin",
+	// Caches of the build tools.
+	".cache",
+	".vite",
+	".vite-temp",
+	".vitest",
+	// Packages the installer moved aside.
+	".ignored",
+]);
+
+/** Where pnpm keeps each package, in a `node_modules` of its own. */
+const PNPM_STORE = ".pnpm";
 
 /** The files a package manager rewrites under `node_modules` when it installs. */
 export const INSTALL_MARKERS = [
@@ -91,7 +157,7 @@ function stampRoot(cwd: string): string | undefined {
 function printOf(filePath: string): string {
 	const stat = statSync(filePath, { throwIfNoEntry: false });
 	if (!stat) return "-";
-	return [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+	return `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 
 /** A venv's `site-packages` directories, whose own stat an install changes. */
@@ -125,40 +191,71 @@ export async function readProjectDiskStamp(
 	const parts: string[] = [];
 	const queue = [root];
 	const linked = new Set<string>();
+	// Directories whose packages an install marker covers.
+	const moduleDirs = new Set<string>();
+	const stores = new Set<string>();
 	let next = 0;
 	let failure: string | undefined;
-	const add = (at: string, print: string) => parts.push(`${at}\0${print}`);
-	const addEntry = (dir: string, entry: Dirent): void => {
-		const at = path.join(dir, entry.name);
-		if (at === ownData) return;
-		let directory = entry.isDirectory();
-		if (entry.isSymbolicLink()) {
-			const target = statSync(at, { throwIfNoEntry: false });
-			directory = target?.isDirectory() === true;
-			if (directory && !isExcludedDirName(entry.name)) {
-				// Walked once and by its real path, or a link to a parent never ends
-				// and the names depend on which link was read first.
-				const real = realpathOrResolve(at);
-				add(at, real);
-				if (!linked.has(real)) queue.push(real);
-				linked.add(real);
-				return;
-			}
-		} else if (!directory && !entry.isFile()) return;
-		if (!directory) {
-			add(at, printOf(at));
-		} else if (entry.name === "node_modules") {
-			for (const marker of ["", ...INSTALL_MARKERS])
-				add(`${at}/${marker}`, printOf(path.join(at, marker)));
-		} else if (PROJECT_VENV_DIR_NAMES.includes(entry.name)) {
+	const add = (at: string, print: string) => void parts.push(`${at}\0${print}`);
+	/** `node_modules`: its markers, and what the walk will read in it. */
+	const addModules = (at: string): void => {
+		for (const marker of ["", ...INSTALL_MARKERS])
+			add(`${at}/${marker}`, printOf(path.join(at, marker)));
+		moduleDirs.add(at);
+		queue.push(at);
+	};
+	const addDirectory = (at: string, name: string, link: boolean): void => {
+		if (TOOL_ONLY_DIRS.has(name)) return;
+		if (name === "node_modules") return addModules(at);
+		if (
+			name === BUILD_OUTPUT_DIR &&
+			BUILD_OUTPUT_MANIFESTS.some((it) =>
+				existsSync(path.join(path.dirname(at), it)),
+			)
+		)
+			return;
+		if (
+			PROJECT_VENV_DIR_NAMES.includes(name) &&
+			existsSync(path.join(at, "pyvenv.cfg"))
+		) {
 			for (const packages of sitePackagesOf(at))
 				add(packages, printOf(packages));
-		} else if (
-			!isExcludedDirName(entry.name) ||
-			IMPORTABLE_EXCLUDED_DIRS.has(entry.name.toLowerCase())
-		) {
-			queue.push(at);
+			return;
 		}
+		if (!link) return void queue.push(at);
+		// Walked once and by its real path, or a link to a parent never ends and
+		// the names depend on which link was read first.
+		const real = realpathOrResolve(at);
+		add(at, real);
+		if (!linked.has(real)) queue.push(real);
+		linked.add(real);
+	};
+	const addEntry = (dir: string, entry: Dirent): void => {
+		const { name } = entry;
+		const at = dir.endsWith(path.sep) ? dir + name : dir + path.sep + name;
+		if (at === ownData) return;
+		if (stores.has(dir)) {
+			// Its packages are the install's; a generator writes beside them.
+			const modules = path.join(at, "node_modules");
+			moduleDirs.add(modules);
+			queue.push(modules);
+			return;
+		}
+		if (moduleDirs.has(dir)) {
+			if (!name.startsWith(".") || TOOL_ONLY_MODULE_DIRS.has(name)) return;
+			if (name === PNPM_STORE) stores.add(at);
+		}
+		if (entry.isFile()) {
+			add(at, printOf(at));
+			return;
+		}
+		const link = entry.isSymbolicLink();
+		if (
+			entry.isDirectory() ||
+			(link && statSync(at, { throwIfNoEntry: false })?.isDirectory())
+		)
+			addDirectory(at, name, link);
+		else if (link) add(at, printOf(at));
 	};
 	const worker = async (): Promise<void> => {
 		while (failure === undefined && next < queue.length) {
@@ -180,10 +277,7 @@ export async function readProjectDiskStamp(
 	while (failure === undefined && next < queue.length)
 		await Promise.all(Array.from({ length: STAMP_CONCURRENCY }, worker));
 	if (failure !== undefined) return unknown(failure);
-	return {
-		root: normalizeMapKey(root),
-		digest: createHash("sha256")
-			.update(parts.sort(compareOrdinal).join("\n"))
-			.digest("hex"),
-	};
+	const hash = createHash("sha256");
+	hash.update(parts.sort(compareOrdinal).join("\n"));
+	return { root: normalizeMapKey(root), digest: hash.digest("hex") };
 }

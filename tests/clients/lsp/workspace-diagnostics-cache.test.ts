@@ -148,9 +148,7 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 		const loaded = loadWorkspaceDiagnosticsCache(tmp);
 		const entry = loaded?.entries[key];
 		expect(entry).toBeDefined();
-		expect(
-			isEntryFresh(filePath, entry!, () => undefined, unchangedStamp(tmp)),
-		).toBe(true);
+		expect(isEntryFresh(filePath, entry!, () => undefined)).toBe(true);
 	});
 
 	it("records content and scan freshness without duplicate provenance", () => {
@@ -382,16 +380,12 @@ describe("isEntryFresh (#671)", () => {
 	it("is fresh when the file's mtime exactly matches the entry and there's no dep graph", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const entry = makeEntry({ mtimeMs, scannedAt: Date.now() });
-		expect(
-			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
-		).toBe(true);
+		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
 	});
 
 	it("is stale when the file's mtime has moved since the entry was recorded", () => {
 		const entry = makeEntry({ mtimeMs: 1, scannedAt: Date.now() });
-		expect(
-			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
-		).toBe(false);
+		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(false);
 	});
 
 	// #2300: a same-mtime-bucket external rewrite (coarse mtime granularity;
@@ -404,9 +398,7 @@ describe("isEntryFresh (#671)", () => {
 			sizeBytes: stat.size + 1,
 			scannedAt: Date.now(),
 		});
-		expect(
-			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
-		).toBe(false);
+		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(false);
 	});
 
 	it("stays fresh when both mtime and size match the entry", () => {
@@ -416,9 +408,7 @@ describe("isEntryFresh (#671)", () => {
 			sizeBytes: stat.size,
 			scannedAt: Date.now(),
 		});
-		expect(
-			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
-		).toBe(true);
+		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
 	});
 
 	// #4541: a confirmed cache entry whose bytes are stamped must survive an
@@ -434,9 +424,7 @@ describe("isEntryFresh (#671)", () => {
 		const touchedAt = original.mtimeMs + 1000;
 		fs.utimesSync(filePath, new Date(touchedAt), new Date(touchedAt));
 
-		expect(
-			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
-		).toBe(true);
+		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
 	});
 
 	it("admits matching stamped touch exactly at the shared hash budget", () => {
@@ -449,9 +437,7 @@ describe("isEntryFresh (#671)", () => {
 			scannedAt: Date.now(),
 		});
 		fs.utimesSync(filePath, 1, (stat.mtimeMs + 1000) / 1000);
-		expect(
-			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
-		).toBe(true);
+		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
 	});
 
 	it("rejects over-budget stamped touch without reading the file", () => {
@@ -468,12 +454,7 @@ describe("isEntryFresh (#671)", () => {
 		fs.utimesSync(filePath, 1, (original.mtimeMs + 1000) / 1000);
 		contentReads.target = filePath;
 		contentReads.count = 0;
-		const fresh = isEntryFresh(
-			filePath,
-			entry,
-			() => undefined,
-			unchangedStamp(tmp),
-		);
+		const fresh = isEntryFresh(filePath, entry, () => undefined);
 		expect(contentReads.count).toBe(0);
 		expect(fresh).toBe(false);
 		// Control: the counter observes a real read of the same path.
@@ -486,20 +467,13 @@ describe("isEntryFresh (#671)", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const entry = makeEntry({ mtimeMs, scannedAt: Date.now() });
 		expect(entry.sizeBytes).toBeUndefined();
-		expect(
-			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
-		).toBe(true);
+		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
 	});
 
 	it("is stale when the file no longer exists", () => {
 		const entry = makeEntry({ mtimeMs: 1 });
 		expect(
-			isEntryFresh(
-				path.join(tmp, "missing.ts"),
-				entry,
-				() => undefined,
-				unchangedStamp(tmp),
-			),
+			isEntryFresh(path.join(tmp, "missing.ts"), entry, () => undefined),
 		).toBe(false);
 	});
 
@@ -510,9 +484,7 @@ describe("isEntryFresh (#671)", () => {
 		const scannedAt = Date.now() - 10_000; // entry recorded 10s ago
 		const entry = makeEntry({ mtimeMs, scannedAt });
 		// Dependency's current mtime is "now" — after scannedAt.
-		expect(
-			isEntryFresh(filePath, entry, () => [depPath], unchangedStamp(tmp)),
-		).toBe(false);
+		expect(isEntryFresh(filePath, entry, () => [depPath])).toBe(false);
 	});
 
 	it("stays fresh when every dependency is older than the entry's scannedAt", () => {
@@ -521,9 +493,7 @@ describe("isEntryFresh (#671)", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const scannedAt = Date.now() + 10_000; // entry "recorded" after the dep's mtime
 		const entry = makeEntry({ mtimeMs, scannedAt });
-		expect(
-			isEntryFresh(filePath, entry, () => [depPath], unchangedStamp(tmp)),
-		).toBe(true);
+		expect(isEntryFresh(filePath, entry, () => [depPath])).toBe(true);
 	});
 
 	// #1708 sweep: same defect shape as `findingPathFreshness` — a strict
@@ -537,9 +507,7 @@ describe("isEntryFresh (#671)", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const scannedAt = fs.statSync(depPath).mtimeMs - MTIME_DRIFT_TOLERANCE_MS;
 		const entry = makeEntry({ mtimeMs, scannedAt });
-		expect(
-			isEntryFresh(filePath, entry, () => [depPath], unchangedStamp(tmp)),
-		).toBe(true);
+		expect(isEntryFresh(filePath, entry, () => [depPath])).toBe(true);
 	});
 
 	it("is stale when a dependency's mtime lands past MTIME_DRIFT_TOLERANCE_MS of scannedAt", () => {
@@ -549,21 +517,14 @@ describe("isEntryFresh (#671)", () => {
 		const scannedAt =
 			fs.statSync(depPath).mtimeMs - MTIME_DRIFT_TOLERANCE_MS - 1;
 		const entry = makeEntry({ mtimeMs, scannedAt });
-		expect(
-			isEntryFresh(filePath, entry, () => [depPath], unchangedStamp(tmp)),
-		).toBe(false);
+		expect(isEntryFresh(filePath, entry, () => [depPath])).toBe(false);
 	});
 
 	it("is stale when a dependency has been deleted (fail closed)", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const entry = makeEntry({ mtimeMs, scannedAt: Date.now() });
 		expect(
-			isEntryFresh(
-				filePath,
-				entry,
-				() => [path.join(tmp, "gone.ts")],
-				unchangedStamp(tmp),
-			),
+			isEntryFresh(filePath, entry, () => [path.join(tmp, "gone.ts")]),
 		).toBe(false);
 	});
 
@@ -580,9 +541,7 @@ describe("isEntryFresh (#671)", () => {
 			scannedAt: Date.now(),
 			depIndexAtScan: true,
 		});
-		expect(
-			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
-		).toBe(false);
+		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(false);
 	});
 
 	it("keeps failing OPEN to mtime-only when the entry itself was recorded without dependency knowledge (unchanged residual)", () => {
@@ -592,18 +551,14 @@ describe("isEntryFresh (#671)", () => {
 			scannedAt: Date.now(),
 			depIndexAtScan: false,
 		});
-		expect(
-			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
-		).toBe(true);
+		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
 	});
 
 	it("keeps failing OPEN to mtime-only for a legacy entry with no depIndexAtScan field at all", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const entry = makeEntry({ mtimeMs, scannedAt: Date.now() });
 		expect(entry.depIndexAtScan).toBeUndefined();
-		expect(
-			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
-		).toBe(true);
+		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
 	});
 });
 
