@@ -42,12 +42,8 @@
 				"CheckStamp": {
 					"value": "\"settle\"",
 					"test": "tests/clients/cascade-turn-merge.test.ts",
-					"title": "a neighbour pi writes unanswered on a repeat turn keeps its error after the worklist clears",
+					"title": "a neighbour pi writes unanswered on a suppressed duplicate turn keeps its error after the worklist clears",
 					"also": [
-						{
-							"test": "tests/clients/cascade-turn-merge.test.ts",
-							"title": "a neighbour pi writes unanswered on a suppressed duplicate turn keeps its error after the worklist clears"
-						},
 						{
 							"test": "tests/index-4484-unfixed-blocker-witness.test.ts",
 							"title": "keeps a neighbour's pending error when its rewrite gets no server verdict"
@@ -2199,6 +2195,16 @@
 					"value": "TRUE",
 					"test": "tests/clients/turn-end-deliveries.test.ts",
 					"title": "edits the waiting slot before a gate record write that never completes"
+				},
+				"SettleAtBranch": {
+					"value": "TRUE",
+					"test": "tests/index-5905-findings-in-transcript.test.ts",
+					"title": "another extension replaces the list: the finding comes with the next prompt, once"
+				},
+				"OwnIds": {
+					"value": "TRUE",
+					"test": "tests/clients/turn-end-cap-consumed-state.test.ts",
+					"title": "names one delivery by one id in the slot and in the record"
 				}
 			},
 			"notCodeChoice": [
@@ -2216,7 +2222,8 @@
 				{
 					"reason": "Environment: a host, OS, server or scheduling behaviour the code must tolerate, not a choice the code makes.",
 					"constants": [
-						"LateHandlers"
+						"LateHandlers",
+						"Host"
 					]
 				}
 			],

@@ -360,6 +360,12 @@ export const SESSION_STORE_REGISTRY: Readonly<
 		state: "a per-scope Set of the lazy tools the conversation activated",
 		ownerKey: "session",
 	},
+	"open-blockers": {
+		module: "open-blockers.ts",
+		state:
+			"the open inline blockers of the BlockerLedger bound to the scope (RuntimeCoordinator.blockers), told again where the transcript lost them (#5905)",
+		ownerKey: "session",
+	},
 	"read-guard": {
 		module: "read-guard-branch.ts",
 		state:
@@ -396,13 +402,14 @@ export const SESSION_STORE_REGISTRY: Readonly<
  *   pending computes, write/edit turn state, reported files and cut-advisory
  *   lanes; two uses: the scope cell read/write helper and the secondary carry
  *   in `beginTurn`, #6296)
- * - `read-guard`, `lazy-tool-memory`, `dead-code-late-scans`,
+ * - `read-guard`, `blocker-ledger`, `lazy-tool-memory`, `dead-code-late-scans`,
  *   `knip-carried-files`: the declared stores and turn-end cells of #3609
  */
 export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	"clients/agent-nudge.ts": ["late-answer-missing-told"],
 	"clients/cache-observability.ts": ["cache-observability"],
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
+	"clients/open-blockers.ts": ["blocker-ledger"],
 	"clients/read-guard-branch.ts": ["read-guard"],
 	"clients/runtime-context.ts": [
 		"deferred-runner-skip-noticed",
@@ -416,7 +423,7 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	],
 	"clients/runtime-turn.ts": ["dead-code-late-scans", "knip-carried-files"],
 	"clients/tool-set-policy.ts": ["lazy-tool-memory"],
-	"index.ts": ["ident:READ_GUARD_CELL"],
+	"index.ts": ["ident:BLOCKER_LEDGER_CELL", "ident:READ_GUARD_CELL"],
 };
 
 export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [

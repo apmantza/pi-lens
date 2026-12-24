@@ -44,7 +44,10 @@ import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import type * as HostSdk from "@earendil-works/pi-coding-agent";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import {
 	checkHostVersionFloor,
 	claimHostVersionFloorWarning,
@@ -251,10 +254,21 @@ import {
 import { configureWarmAttach } from "./clients/warm-attach.js";
 import { checkCrossProcessLspBudget } from "./clients/lsp-budget.js";
 import { handleAgentEnd } from "./clients/runtime-agent-end.js";
+import { consumeSessionStartGuidance } from "./clients/runtime-context.js";
 import {
-	consumeSessionStartGuidance,
-	consumeTurnEndFindings,
-} from "./clients/runtime-context.js";
+	BLOCKER_LEDGER_CELL,
+	lateAnswerBlockers,
+} from "./clients/open-blockers.js";
+import {
+	FINDING_CUSTOM_TYPE,
+	lateFindingsMessage,
+	readTranscript,
+	renderFindingMessage,
+} from "./clients/transcript-delivery.js";
+import {
+	createTurnFindingEntries,
+	type FindingReader,
+} from "./clients/turn-finding-entries.js";
 import { updateDeliverySlot } from "./clients/turn-end-deliveries.js";
 import {
 	consumeStagedTestRunnerFindings,
@@ -544,7 +558,7 @@ function notifyUi(
 
 /**
  * Record the cached host-floor verdict once in this session's degradation
- * ledger, and deliver the process's one pre-1.5 UI warning on the first
+ * ledger, and deliver the process's one below-floor UI warning on the first
  * session with a UI. A session reset clears the ledger, so the record is
  * re-recorded from the cached read after every session reset; the warning is
  * process-scoped and rides the mode-aware notify seam.
@@ -1546,6 +1560,9 @@ function activateExtension(
 	// from the registry's PI_LENS_NO_CONTEXT_INJECTION env binding (#166). Set
 	// from the flag in `session_start`, like `lensEnabled` (#4913).
 	let contextInjectionEnabled = true;
+	// #5905: whether new finding entries are drawn in the terminal; set with
+	// `contextInjectionEnabled` in `session_start`, and read once per entry.
+	let findingsShown = false;
 	// #4743: opt-in retained injections. The ledger belongs to this activation,
 	// and pi re-runs this factory for every new, resumed, forked or switched
 	// session and for /reload, so each of those starts with an empty ledger.
@@ -1555,6 +1572,18 @@ function activateExtension(
 	const injectionLedger = createInjectionLedger(
 		retainLimitsFromConfig(globalConfig?.contextInjection),
 	);
+	const turnFindings = createTurnFindingEntries({
+		runtime,
+		cacheManager,
+		isShown: () => findingsShown,
+	});
+	/** The session a hook runs for, as `turnFindings` reads it (#5905). */
+	const findingReader = (ctx: ExtensionContext): FindingReader => ({
+		cwd: ctx.cwd ?? process.cwd(),
+		// The turn end's own expression for its session (`deliverySessionId`).
+		sessionId: getStableSessionId(ctx) ?? runtime.telemetrySessionId,
+		transcript: readTranscript(ctx.sessionManager),
+	});
 	let lensWidgetVisible = globalConfig?.widget?.visible !== false;
 	// The header row is a click target: a plain left click hides every row below
 	// it until the next header click. Session-scoped, so a widget hidden and
@@ -1726,14 +1755,15 @@ function activateExtension(
 		return true;
 	}
 
-	// #484: turn-summary custom message renderer.
+	// #484, #5905: how pi draws pi-lens's own transcript entries.
 	try {
 		pi.registerMessageRenderer(
 			TURN_SUMMARY_CUSTOM_TYPE,
 			renderTurnSummaryMessage,
 		);
+		pi.registerMessageRenderer(FINDING_CUSTOM_TYPE, renderFindingMessage);
 	} catch (registerRendererErr) {
-		dbg(`turn-summary renderer registration failed: ${registerRendererErr}`);
+		dbg(`message renderer registration failed: ${registerRendererErr}`);
 	}
 	// --- Commands ---
 
@@ -1763,6 +1793,25 @@ function activateExtension(
 					? "pi-lens context injection enabled — findings will be added to the next turn."
 					: "pi-lens context injection disabled — findings are still cached (lens_diagnostics, /lens-health) but not added to model context.",
 				contextInjectionEnabled ? "info" : "warning",
+			);
+		},
+	});
+
+	pi.registerCommand("lens-context-show-toggle", {
+		description:
+			"Show or hide, for the current session, the findings pi-lens gives the agent. Usage: /lens-context-show-toggle",
+		handler: async (_args, ctx) => {
+			findingsShown = !findingsShown;
+			const state = findingsShown
+				? "New findings for the agent will be shown in the conversation; earlier ones stay as they are."
+				: "New findings for the agent will be hidden from the conversation; the agent still gets them.";
+			notifyUi(
+				ctx,
+				lensEnabled && contextInjectionEnabled
+					? state
+					: "Context injection is off, so no new findings will appear. The setting is kept for when it is on: findings " +
+							(findingsShown ? "shown." : "hidden."),
+				"info",
 			);
 		},
 	});
@@ -2786,6 +2835,7 @@ function activateExtension(
 				// nothing but the head start.
 				lensEnabled = !getLensFlag("no-lens");
 				contextInjectionEnabled = !getLensFlag("no-lens-context");
+				findingsShown = globalConfig?.contextInjection?.show === true;
 				if (lensEnabled) {
 					warmDispatchAtSessionStart();
 					void warmLspService()
@@ -3286,6 +3336,8 @@ function activateExtension(
 					// #3612: the coordinator's fresh guard is this scope's read-guard
 					// cell, which the read-guard stores snapshot and restore.
 					scopeCell(scope, READ_GUARD_CELL, () => runtime.readGuard);
+					// #5905: the open blockers a fork, a resume or a restart keeps.
+					scopeCell(scope, BLOCKER_LEDGER_CELL, () => runtime.blockers);
 
 					// #3612: every session store takes this start's hand-off (design
 					// §3.4): the slot the replaced activation left at its shutdown
@@ -4103,7 +4155,7 @@ function activateExtension(
 	pi.on("agent_end", wrapSessionEventHandler("agent_end", onAgentEnd, { dbg }));
 
 	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous pi event ctx shapes
-	const onTurnEnd = async (_event: any, ctx: any) => {
+	const onTurnEnd = async (event: any, ctx: any) => {
 		if (!lensEnabled) return;
 		// #1332: the idle gap is measured from here to this session's next turn
 		// start; another session's turn never reads it (#4761 review F1).
@@ -4275,6 +4327,8 @@ function activateExtension(
 			// Drain any tool_result still in the debounce window so turn_end
 			// reads consistent state (cache, modified ranges, change-log).
 			await flushDebouncedToolResults();
+			const reader = findingReader(ctx);
+			turnFindings.settle(reader);
 			const { knipClient, deadCodeClients, depChecker, testRunnerClient } =
 				await loadBootstrapClients();
 			await handleTurnEnd({
@@ -4289,6 +4343,7 @@ function activateExtension(
 				depChecker,
 				testRunnerClient,
 				sessionId: getStableSessionId(ctx),
+				transcript: reader.transcript,
 				// #4154: this activation's own scope, so a concurrent secondary's
 				// late dead-code scan never lands in the primary's cell.
 				// Test/MCP hosts may emit turn_end without turn_start. Real pi turns
@@ -4363,6 +4418,21 @@ function activateExtension(
 			// lives in the agent_settled quiet window below, where the session
 			// is idle and sendMessage takes the safe append branch. The
 			// collector accumulates across the run's turns until then.
+
+			// #5905: pi replaces its entry list with the returned one, so another
+			// extension's drafts stay in it. A turn that was aborted or failed gets
+			// no entry: the message waits for the next prompt.
+			if (!lensEnabled || !contextInjectionEnabled) return undefined;
+			if (event?.outcome !== "completed") return undefined;
+			const message = turnFindings.draft(reader);
+			return (
+				message && {
+					entries: [
+						...event.entries,
+						{ type: "custom_message" as const, ...message },
+					],
+				}
+			);
 		} catch (turnEndErr) {
 			// One classifier for the stale-ctx class — see `agent_end` above.
 			if (isStaleExtensionCtxError(turnEndErr)) throw turnEndErr;
@@ -4373,6 +4443,30 @@ function activateExtension(
 	};
 	pi.on("turn_end", wrapSessionEventHandler("turn_end", onTurnEnd, { dbg }));
 
+	// #5905: what the last turn could not tell goes right after the new prompt.
+	pi.on(
+		"before_agent_start",
+		wrapSessionEventHandler(
+			"before_agent_start",
+			async (_event, ctx) => {
+				const reader = findingReader(ctx);
+				turnFindings.settle(reader);
+				if (!lensEnabled || !contextInjectionEnabled) return undefined;
+				const message = await bounded(
+					(signal) => turnFindings.draftForPrompt(reader, signal),
+					{
+						ms: HOOK_WALL_BUDGET_MS.before_agent_start,
+						signal: ctx.signal,
+						hook: "before_agent_start",
+						label: "openBlockerReminder",
+					},
+				);
+				return message && { message };
+			},
+			{ dbg, budgetKey: "before_agent_start" },
+		),
+	);
+
 	pi.on(
 		"agent_before_settle",
 		wrapSessionEventHandler(
@@ -4382,6 +4476,7 @@ function activateExtension(
 				if (event.outcome !== "completed") return;
 				const sessionId = ctx.sessionManager.getSessionId();
 				const fence = (scope ?? runtime.sessionScope).capture();
+				const toldBy = lateAnswerBlockers(runtime, findingReader(ctx));
 				const content = await bounded(
 					(signal) =>
 						collectSettledLateAnswers({
@@ -4412,11 +4507,10 @@ function activateExtension(
 				// @delivery-surface: index:settle-late-auxiliary
 				return {
 					entries: [
+						...event.entries,
 						{
 							type: "custom_message" as const,
-							customType: "late-auxiliary-findings",
-							content,
-							display: true,
+							...lateFindingsMessage(content, toldBy()),
 						},
 					],
 					continue: true,
@@ -4583,6 +4677,8 @@ function activateExtension(
 	}
 	const onAgentSettled = async (_event: unknown, ctx: DeferredDrainCtx) => {
 		if (!lensEnabled) return;
+		// #5905: no request follows the entry a run's last turn end returned.
+		turnFindings.settle(findingReader(ctx as ExtensionContext));
 		// #3521: pi marks the run inactive before it awaits this handler, so a
 		// /tree can land while the sweep below awaits. Captured before the first
 		// await: its replayed writes from before the move are not credited. The
@@ -5248,6 +5344,7 @@ function activateExtension(
 		};
 		try {
 			const cwd = ctx.cwd ?? process.cwd();
+			turnFindings.settle(findingReader(ctx as ExtensionContext));
 
 			if (!effectiveInjectionEnabled) {
 				// #4743: injection switched off mid-session also stops re-sending
@@ -5326,37 +5423,7 @@ function activateExtension(
 			// `telemetrySessionId`, so that id would read its own delivery as
 			// another session's (#4961 review F1).
 			const readerSessionId = prefixSessionId ?? runtime.telemetrySessionId;
-			// #5240: a repeat of blockers the model was already told about rides
-			// only the request that opens a prompt, pi's first request of the
-			// turn; the mid-run requests of one prompt keep #4921's one delivery.
 			const lastMessage = existingMessages[existingMessages.length - 1];
-			const consumedTurnEnd = consumeTurnEndFindings(
-				cacheManager,
-				cwd,
-				runtime,
-				readerSessionId,
-				undefined,
-				{
-					atPromptTail:
-						lastMessage !== undefined && isPlainUserPrompt(lastMessage),
-					// The reader's own inline blockers, as its turn end judges them: a
-					// fix drops the record and a mark sets `policySuppressed`. Not the
-					// commit-gate latch, which another session's blocker keeps true
-					// (#5254 r1 F1).
-					blockersLive: runtime.blockers
-						.getInlineBlockersSnapshot({ sessionId: readerSessionId })
-						.some((entry) => entry.policySuppressed !== true),
-				},
-			);
-			// #5240 under retain: a retained entry that already carries the
-			// repeat's blockers keeps showing them, so the repeat adds nothing and
-			// spends none of the 64-entry cap.
-			const turnEndFindings =
-				consumedTurnEnd?.repeatBodies !== undefined &&
-				rebuilt !== undefined &&
-				consumedTurnEnd.repeatBodies.every((body) => rebuilt.holds(body))
-					? undefined
-					: consumedTurnEnd;
 			// #5792: the guidance record is the writing session's, like the turn-end
 			// slot above; `telemetrySessionId` is the coordinator's id, the one its
 			// `session_start` stamped.
@@ -5391,10 +5458,6 @@ function activateExtension(
 				{
 					source: "session-guidance" as const,
 					messages: sessionGuidance?.messages ?? [],
-				},
-				{
-					source: "turn-findings" as const,
-					messages: turnEndFindings?.messages ?? [],
 				},
 				{
 					source: "test-findings" as const,

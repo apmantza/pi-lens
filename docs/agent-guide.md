@@ -326,6 +326,7 @@ Verified in `index.ts`:
 |---|---|
 | `/lens-toggle` | Turn pi-lens on/off for the session. |
 | `/lens-context-toggle` | Toggle context injection (tools/LSP/read-guard/formatting stay active). |
+| `/lens-context-show-toggle` | Show/hide new turn-end findings in the user's terminal; the text you get does not change. |
 | `/lens-widget-toggle` | Show/hide the diagnostics footer widget. |
 | `/lens-health` | Runtime health: pipeline crashes, slow runners, last dispatch latency, and a bounded degradation-ledger summary (trust refusals, LSP breakers, formatter skips/failures, idle evictions, WASM aborts, timeout tallies). |
 | `/lens-perf` | Slowest latency-log phases (p50/p99). |

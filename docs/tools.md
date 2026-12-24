@@ -4,6 +4,7 @@ pi-lens registers the following slash commands with the pi host:
 
 - `/lens-toggle` — toggle pi-lens on/off for the current session without restarting
 - `/lens-context-toggle` — toggle automatic context injection on/off for the session (tools/LSP/read-guard/formatting stay active)
+- `/lens-context-show-toggle` — show/hide new turn-end findings in your terminal for the session; the agent gets the same text either way (default: `contextInjection.show`)
 - `/lens-widget-toggle` — show/hide the pi-lens diagnostics widget
 - `/lens-health` — runtime health, latency, and diagnostic telemetry, including
   bounded per-session degradation counts (trust refusals, LSP breakers,

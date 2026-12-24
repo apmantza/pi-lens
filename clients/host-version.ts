@@ -1,5 +1,6 @@
 /**
- * Supported pi host floor (#6362).
+ * Supported pi host floor (#6362). 1.8.0 is the first pi that keeps the entries
+ * a `turn_end` handler returns, which carry the findings (#5905).
  *
  * The host release string comes from the host package's own `package.json`,
  * read from disk without importing the host SDK. Importing the SDK costs about
@@ -16,7 +17,7 @@ import { readProjectJson } from "./json-cache-read.js";
 import { realpathOrResolve, walkUpDirs } from "./path-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
 
-export const MIN_SUPPORTED_PI_VERSION = "1.5.0";
+export const MIN_SUPPORTED_PI_VERSION = "1.8.0";
 
 const HOST_PACKAGE_NAME = ["@earendil-works", "pi-coding-agent"].join("/");
 const HOST_FLOOR_FAMILY = "host-version-floor";
@@ -63,7 +64,7 @@ export function hostVersionRefusal(reported: unknown): string | undefined {
 	const floor = parse(MIN_SUPPORTED_PI_VERSION);
 	if (!found || !floor) return undefined;
 	if (!isBelow(found, floor)) return undefined;
-	return `pi-lens requires pi ${MIN_SUPPORTED_PI_VERSION} or newer; found pi ${String(reported)}. Upgrade pi.`;
+	return `pi-lens requires pi ${MIN_SUPPORTED_PI_VERSION} or newer; found pi ${String(reported)}. An older pi drops the findings pi-lens gives the agent at the end of a turn. Upgrade pi.`;
 }
 
 export interface HostVersionFloorNotice {

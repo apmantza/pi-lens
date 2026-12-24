@@ -355,6 +355,8 @@ const CENSUS_EXEMPT: Record<string, string> = {
 	"clients/lens-engine.ts":
 		"project-scan findings and query misses (`No files matched`)",
 	"clients/mutating-tool.ts": "adapter preflight refusals only",
+	"clients/open-blockers.ts":
+		"brings back open blockers; with none open it renders nothing",
 	"clients/read-guard-tool-lines.ts":
 		"edit preflight lines; its ✅ marks an edit already applied, not a check",
 	"clients/runtime-context.ts": "frames the registered persisted findings",

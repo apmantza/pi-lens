@@ -119,8 +119,9 @@ const UNGUARDED_FLAGS = GUARDED_FLAGS.filter(([name]) => name !== "lens-guard");
  * `src/theirs.ts`; while its next reply is pending the primary runs a whole
  * prompt that writes a blocking `src/mine.ts`, as two concurrent sessions
  * do. The primary's turn end lands between the subagent's two, so the
- * subagent's last turn end is not a repeat of its first: it stages its
- * blocker for the subagent's NEXT request, which only its next prompt makes.
+ * subagent's last turn end is not a repeat of its first. The subagent runs
+ * with context injection off, so its blocker stays staged (#5905: with it on,
+ * the turn end hands the blocker to pi at once); `readsNow` switches it on.
  */
 async function stageSubagentBlocker(
 	proj: string,
@@ -143,7 +144,7 @@ async function stageSubagentBlocker(
 	const secondary = await startPiSession({
 		root: fixture.root,
 		cwd: proj,
-		flags: new Map(flags),
+		flags: new Map([...flags, ["no-lens-context", true]]),
 		responses: [
 			step(writeTarget(theirs, BLOCKING_FILE), "writing"),
 			async () => {
@@ -158,6 +159,10 @@ async function stageSubagentBlocker(
 	expect(userTextsFrom(primary, 0)).toContain(`${UNRESOLVED} — ${MINE}`);
 	return { primary, secondary };
 }
+
+/** Switches the subagent's context injection on: its next prompt reads. */
+const readsNow = (secondary: PiSession): Promise<void> =>
+	secondary.prompt("/lens-context-toggle");
 
 describe("#4943 R1: a staged turn-end message reaches only the session that staged it", () => {
 	for (const [mode, flags] of [
@@ -194,6 +199,7 @@ describe("#4943 R1: a staged turn-end message reaches only the session that stag
 					),
 				).toHaveLength(1);
 
+				await readsNow(secondary);
 				const secondaryBefore = secondary.requests.length;
 				await secondary.prompt("anything new?");
 				const secondaryNext = userTextsFrom(secondary, secondaryBefore);
@@ -222,10 +228,19 @@ describe("#4943 R1: a staged turn-end message reaches only the session that stag
 			const proj = project("mcp");
 			const { primary, secondary } = await stageSubagentBlocker(
 				proj,
-				GUARDED_FLAGS,
+				UNGUARDED_FLAGS,
 				[],
-				[endTurn("secondary reads its own")],
+				[
+					step(
+						writeTarget(path.join(proj, "src", "theirs2.ts"), BLOCKING_FILE),
+						"writing again",
+					),
+					endTurn("secondary wrote again"),
+					endTurn("secondary reads its own"),
+				],
 			);
+			// The shared record now holds the subagent's message, not the primary's.
+			await secondary.prompt("write theirs2");
 			const record = path.join(
 				getProjectDataDir(proj),
 				"cache",
@@ -233,9 +248,9 @@ describe("#4943 R1: a staged turn-end message reaches only the session that stag
 			);
 			const staged = fs.readFileSync(record, "utf8");
 			expect(JSON.parse(staged)).toMatchObject({
-				consumed: false,
 				deliverTo: secondary.session.sessionManager.getSessionId(),
 			});
+			expect(JSON.parse(staged)).not.toHaveProperty("consumed", true);
 			_resetMcpSessionContext();
 			_resetTurnEndChain();
 			try {
@@ -251,6 +266,7 @@ describe("#4943 R1: a staged turn-end message reaches only the session that stag
 				_resetMcpSessionContext();
 			}
 
+			await readsNow(secondary);
 			const secondaryBefore = secondary.requests.length;
 			await secondary.prompt("anything new?");
 			expect(userTextsFrom(secondary, secondaryBefore)).toContain(
@@ -292,6 +308,7 @@ describe("#4943 R1: a staged turn-end message reaches only the session that stag
 			);
 			expect(userTextsFrom(primary, 0)).not.toContain("theirs.ts");
 
+			await readsNow(secondary);
 			for (const prompt of ["anything new?", "and again?"]) {
 				const secondaryBefore = secondary.requests.length;
 				await secondary.prompt(prompt);
@@ -327,6 +344,7 @@ describe("#4943 R1: a staged turn-end message reaches only the session that stag
 			await successor.prompt("hello");
 			expect(userTextsFrom(successor, 0)).not.toContain("theirs.ts");
 
+			await readsNow(secondary);
 			const secondaryBefore = secondary.requests.length;
 			await secondary.prompt("anything new?");
 			expect(userTextsFrom(secondary, secondaryBefore)).toContain(

@@ -31,11 +31,11 @@ import {
 } from "../../clients/git-guard.js";
 import {
 	acknowledgeTurnEndFindings,
-	BLOCKER_REPEAT_HEADING,
-	cappedBlockerLine,
 	consumeTurnEndFindings,
 	peekTurnEndFindings,
+	waitingTurnEnd,
 } from "../../clients/runtime-context.js";
+import { toPosix } from "../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { _resetProcessSingletonsForTests } from "../../clients/process-singletons.js";
 import {
@@ -162,6 +162,43 @@ describe("#5999 S1: the project's one record beside the slots", () => {
 		expect(ask("session-new")).toContain("NEW-SESSION-BLOCKER");
 		expect(ask("session-new")).toBeUndefined();
 		expect(ask("session-old")).toContain("OLD-RECORD-BLOCKER");
+		expect(ask("session-old")).toBeUndefined();
+	});
+
+	it("reads a 4.8.0 repeat, slot and record, as one message with one id", () => {
+		// RECURRENCE GUARDED: #5905 dropped `repeat`, `repeatBodies` and
+		// `displayPath`. An upgrade must still tell a blocker 4.8.0 left waiting,
+		// once, and a second read before pi's answer must name the same entry.
+		const fixture = (name: string) =>
+			fs
+				.readFileSync(
+					path.join(
+						import.meta.dirname,
+						"../fixtures/turn-end-findings",
+						`4.8.0-${name}.json`,
+					),
+					"utf8",
+				)
+				.replaceAll("/home/user/proj", toPosix(env.tmpDir));
+		const file = path.join(env.tmpDir, "src", "a.ts");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, "debugger;\n");
+		const store = JSON.parse(fixture("turn-end-deliveries")) as {
+			slots: Record<string, Record<string, { at: number }>>;
+		};
+		for (const part of Object.values(store.slots["session-old"] ?? {}))
+			part.at = Date.now();
+		fs.mkdirSync(path.dirname(storeFile()), { recursive: true });
+		fs.writeFileSync(storeFile(), JSON.stringify(store));
+		cache.writeCache(
+			"turn-end-findings",
+			JSON.parse(fixture("turn-end-findings")),
+			env.tmpDir,
+		);
+		const waiting = () => waitingTurnEnd(cache, env.tmpDir, "session-old");
+		expect(waiting()?.id).toBeTruthy();
+		expect(waiting()?.id).toBe(waiting()?.id);
+		expect(ask("session-old")).toContain("L3: Debugger statement");
 		expect(ask("session-old")).toBeUndefined();
 	});
 
@@ -867,37 +904,35 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 		shown,
 	});
 
-	it("edits a repeat with its bodies and counts, and drops one that repeats nothing", () => {
+	it("edits a waiting message with its deliveries", () => {
 		const both = join(HEAD("a.ts"), HEAD("b.ts"));
 		turnEnd(
-			join(BLOCKER_REPEAT_HEADING, both),
+			both,
 			{ blockerContent: both },
 			{
-				repeat: true,
-				repeatBodies: [HEAD("a.ts"), HEAD("b.ts")],
 				blockerDeliveries: [delivery("a.ts", "full"), delivery("b.ts", "full")],
 			},
 		);
 		recheck("S", "a.ts");
 		expect(readDeliverySlot(env.tmpDir, "P").staged).toMatchObject({
-			content: join(BLOCKER_REPEAT_HEADING, HEAD("b.ts")),
-			repeat: true,
-			repeatBodies: [HEAD("b.ts")],
+			content: HEAD("b.ts"),
 			blockerDeliveries: [delivery("b.ts", "full")],
 		});
 		recheck("S", "b.ts");
 		expect(told()).toBeUndefined();
 	});
 
-	it("drops one pointer line of a repeat that is pointer lines alone", () => {
+	it("keeps the time of a message it edits, so the delivery keeps its id", () => {
+		// RECURRENCE GUARDED: #5905. pi's transcript is asked for the id made from
+		// this time; a new one would tell a message it already holds again.
 		const both = join(HEAD("a.ts"), HEAD("b.ts"));
-		turnEnd(
-			`${cappedBlockerLine("a.ts")}\n${cappedBlockerLine("b.ts")}`,
-			{ blockerContent: both },
-			{ repeat: true, repeatBodies: [HEAD("a.ts"), HEAD("b.ts")] },
-		);
+		turnEnd(both, { blockerContent: both });
+		const before = readDeliverySlot(env.tmpDir, "P").staged?.at;
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5_000 });
 		recheck("S", "a.ts");
-		expect(told()).toBe(cappedBlockerLine("b.ts"));
+		const after = readDeliverySlot(env.tmpDir, "P").staged;
+		vi.useRealTimers();
+		expect(after).toMatchObject({ content: HEAD("b.ts"), at: before });
 	});
 
 	it("never brings back a message its session took, when the lock was held at the retire", () => {
@@ -968,8 +1003,8 @@ describe("#5999 S1: a damaged store", () => {
 		["a message with no text", () => ({ staged: { at: at() } })],
 		["an empty message", () => ({ staged: { content: "", at: at() } })],
 		[
-			"a null repeat body",
-			() => ({ staged: { ...GOOD, at: at(), repeatBodies: [null] } }),
+			"a null resolved file",
+			() => ({ staged: { ...GOOD, at: at(), resolvedFiles: [null] } }),
 		],
 		[
 			"a null blocker delivery",
@@ -982,16 +1017,6 @@ describe("#5999 S1: a damaged store", () => {
 					...GOOD,
 					at: at(),
 					blockerDeliveries: [{ displayPath: "a.ts" }],
-				},
-			}),
-		],
-		[
-			"a blocker delivery with no display path",
-			() => ({
-				staged: {
-					...GOOD,
-					at: at(),
-					blockerDeliveries: [{ filePath: "/p/a.ts" }],
 				},
 			}),
 		],
