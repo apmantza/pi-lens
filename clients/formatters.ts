@@ -185,6 +185,8 @@ export interface FormatterInfo {
 		filePath: string,
 		cwd: string,
 	): Promise<ResolvedFormatterCommand>;
+	/** Environment variables the command reads its inputs from. */
+	spawnEnv?(filePath: string, cwd: string): NodeJS.ProcessEnv;
 	/**
 	 * Opt OUT of exit-code strictness, with the justification as the value.
 	 *
@@ -1738,46 +1740,44 @@ export const cueFormatter: FormatterInfo = {
  * An empty/whitespace-only file exits 0 without touching anything, so "nothing
  * to format" stays a clean no-op rather than a reported failure.
  *
- * `settingsPath`, when the project has one (#1572 review F2), is passed
- * straight to `Invoke-Formatter -Settings`. Gating selection on the file's
- * presence without ever reading its rules would run the project through the
- * stock `CodeFormatting` ruleset regardless of what it declared — the same
+ * The program is one constant: the target and settings paths reach it as
+ * environment variables ({@link psScriptAnalyzerEnv}), never as program text.
+ *
+ * The settings file, when the project has one (#1572 review F2), is passed to
+ * `Invoke-Formatter -Settings`. Gating selection on the file's presence without
+ * ever reading its rules would run the project through the stock
+ * `CodeFormatting` ruleset regardless of what it declared — the same
  * stock-style imposition #1144 banned for the other config-first formatters.
  */
-function psScriptAnalyzerCommand(
-	filePath: string,
-	settingsPath?: string,
-): string {
-	// PowerShell single-quoted strings escape an apostrophe by doubling it.
-	const quoted = filePath.replace(/'/g, "''");
-	const settingsArg = settingsPath
-		? ` -Settings '${settingsPath.replace(/'/g, "''")}'`
-		: "";
-	return [
-		"$ErrorActionPreference = 'Stop'",
-		`$p = '${quoted}'`,
-		"$content = Get-Content -Raw -LiteralPath $p",
-		"if ([string]::IsNullOrWhiteSpace($content)) { exit 0 }",
-		`$formatted = Invoke-Formatter -ScriptDefinition $content${settingsArg}`,
-		"if ($null -eq $formatted) { throw 'Invoke-Formatter returned no output' }",
-		"Set-Content -LiteralPath $p -Value $formatted",
-	].join("; ");
+const PS_FORMAT_PROGRAM = [
+	"$ErrorActionPreference = 'Stop'",
+	"$p = $env:PI_LENS_FORMAT_PATH",
+	"$content = Get-Content -Raw -LiteralPath $p",
+	"if ([string]::IsNullOrWhiteSpace($content)) { exit 0 }",
+	"$options = @{ ScriptDefinition = $content }",
+	"if ($env:PI_LENS_FORMAT_SETTINGS) { $options.Settings = $env:PI_LENS_FORMAT_SETTINGS }",
+	"$formatted = Invoke-Formatter @options",
+	"if ($null -eq $formatted) { throw 'Invoke-Formatter returned no output' }",
+	"Set-Content -LiteralPath $p -Value $formatted",
+].join("; ");
+
+/** Both variables are always set, so an ambient value never reaches the run. */
+function psScriptAnalyzerEnv(filePath: string, cwd: string): NodeJS.ProcessEnv {
+	return {
+		PI_LENS_FORMAT_PATH: filePath,
+		PI_LENS_FORMAT_SETTINGS:
+			findToolConfig("psscriptanalyzer", cwd)?.file ?? "",
+	};
 }
 
 export const psscriptanalyzerFormatFormatter: FormatterInfo = {
 	name: "psscriptanalyzer-format",
-	command: ["pwsh", "-NoProfile", "-Command", psScriptAnalyzerCommand("$FILE")],
+	command: ["pwsh", "-NoProfile", "-Command", PS_FORMAT_PROGRAM],
 	extensions: [".ps1", ".psm1", ".psd1"],
-	async resolveCommand(filePath, cwd) {
+	spawnEnv: psScriptAnalyzerEnv,
+	async resolveCommand() {
 		const pwsh = (await which("pwsh")) ?? (await which("powershell"));
-		if (!pwsh) return null;
-		const settingsPath = findToolConfig("psscriptanalyzer", cwd)?.file;
-		return [
-			pwsh,
-			"-NoProfile",
-			"-Command",
-			psScriptAnalyzerCommand(filePath, settingsPath),
-		];
+		return pwsh ? [pwsh, "-NoProfile", "-Command", PS_FORMAT_PROGRAM] : null;
 	},
 	async detect(_cwd: string) {
 		const pwsh = (await which("pwsh")) ?? (await which("powershell"));
@@ -2645,6 +2645,9 @@ export async function formatFile(
 				},
 				...(cmd[0] === "npx" || cmd[0] === "bunx"
 					? getIsolatedNpxSpawnOptions()
+					: {}),
+				...(formatter.spawnEnv
+					? { env: formatter.spawnEnv(absolutePath, cwd) }
 					: {}),
 			});
 			return { before, spawned };
