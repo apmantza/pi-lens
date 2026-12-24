@@ -92,6 +92,8 @@ const DROPPED_BY_RESET: RunnerResult = {
 	diagnostics: [],
 	semantic: "none",
 };
+/** For a queued run that finds its own cancellation (#6520). */
+export { DROPPED_BY_RESET };
 
 /**
  * Start a collect-later run, or owe one (#5413). With no run of this runner in

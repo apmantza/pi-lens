@@ -2361,6 +2361,12 @@ export type DegradationKind =
 	 * coverage gap once instead of once per edit.
 	 */
 	| "runner-spawn-timeout-cooldown"
+	/**
+	 * `runner-timeout-retry`: #6520: the one background retry of a runner whose
+	 * child timed out. Subject is `<runnerId>:<reserved|started|recovered|
+	 * exhausted>`, once per runner, stage and session.
+	 */
+	| "runner-timeout-retry"
 	/** `safe-spawn-owned-child-registry-failed`: A safeSpawnAsync child was created, but its best-effort registry update failed. */
 	| "safe-spawn-owned-child-registry-failed"
 	/** `safe-spawn-owner-tag-unavailable`: #5703: a POSIX safe-spawn child started with no `PI_LENS_OWNER` because this process's start was not read (failed, or past the spawn's bounded wait). */

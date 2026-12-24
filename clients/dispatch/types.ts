@@ -766,6 +766,8 @@ export interface RunnerResult {
 	failureMessage?: string;
 	/** Bounded machine-readable reason when status is an expected skip. */
 	skipReason?: RunnerSkipReason;
+	/** #6520: a background retry's verdict; turn end always reports it. */
+	timeoutRetry?: true;
 	/**
 	 * #4130: a skip that is a runner fault, not an absent tool. The tool was
 	 * invoked and broke (killed, timed out, rejected its invocation, wrote no

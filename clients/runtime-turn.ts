@@ -2061,6 +2061,19 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			});
 		},
 	});
+	// #6520: an announced retry with no finding to show still ends in words.
+	const retryOutcomeNote = (
+		pending: (typeof pendingRunnerFindings)[number],
+		result: RunnerResult,
+		verdict: ReturnType<typeof judgeDeferredRunnerFindings>,
+	): string | undefined => {
+		if (!result.timeoutRetry || verdict.kept.length) return undefined;
+		const changed =
+			verdict.editedFileFreshness !== "live" || verdict.stale.length > 0;
+		const note = `Deferred runner ${pending.runnerId} retry, ${toRunnerDisplayPath(cwd, pending.filePath)}: ${changed ? "the file changed, so it is not checked" : "checked clean"}`;
+		deliveryHolds.push(cutNoteHold(pending, result, "retry", "skipped", note));
+		return note;
+	};
 	for (const pending of pendingRunnerFindings) {
 		const result = pending.result;
 		if (!result) continue;
@@ -2188,6 +2201,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// @delivery-surface: runtime-turn:late-runner-findings
 			advisoryParts.push(skipNote);
 		}
+		const retryNote = retryOutcomeNote(pending, result, verdict);
+		if (retryNote) markFilelessPart(retryNote);
+		// @delivery-surface: runtime-turn:late-runner-findings
+		if (retryNote) advisoryParts.push(retryNote);
 		if (verdict.live === 0) continue;
 		const displayPath = toRunnerDisplayPath(cwd, pending.filePath);
 		const runnerKept = verdict.kept;

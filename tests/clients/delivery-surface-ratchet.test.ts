@@ -336,7 +336,9 @@ const CENSUS_FILES = [
 	"clients/runtime-turn.ts",
 	"clients/runtime-tool-result.ts",
 ];
-const OWN_CLAIM_CEILING = 33;
+// 34: #6520's retry outcome line decides "checked clean" from the runner's own
+// usable, conclusive result and the freshness gate.
+const OWN_CLAIM_CEILING = 34;
 
 /**
  * Registered delivery surfaces outside the census, each with why it renders no
