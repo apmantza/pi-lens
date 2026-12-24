@@ -1075,7 +1075,7 @@ export type DegradationKind =
 	| "late-auxiliary-recovery-failed"
 	/**
 	 * `late-primary-pair-evicted`: #6094: the late-answer pair cap evicted a
-	 * primary that still owed an answer, so its late findings are not collected.
+	 * primary that still owed an answer, or held an untold finding, so it is not collected.
 	 * Counted; subject is `late-primary:<serverId>`.
 	 */
 	| "late-primary-pair-evicted"
