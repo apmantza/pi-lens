@@ -8,8 +8,8 @@
  * Lifecycle:
  *   - session_start scan + cache (keyed by go.sum mtime via cacheManager)
  *   - turn_end delta vs cached findings (mirrors KnipClient)
- *   - skipped silently if `govulncheck` is not on PATH (no auto-install in this
- *     slice — see issue #132 for the deferred `go-install` installer strategy)
+ *   - `govulncheck` comes from PATH, else Go's install dirs, else `go install`.
+ *     A copy that is found is never updated.
  *
  * Invocation: `govulncheck -mode=source -format=json ./...` from the module root.
  *
@@ -19,16 +19,12 @@
 
 import type { AnalysedRootSignal } from "./analysed-root.js";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { goBinCandidates } from "./lsp/server-launch.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { probeToolAsync } from "./tool-probe.js";
 import { classifyRunOutcome } from "./dispatch/runners/utils/spawn-outcome.js";
 import { assertInstallAllowed } from "./project-trust.js";
-import {
-	isUntrustedProjectPath,
-	recordProjectCommandRefusal,
-} from "./session-repository.js";
 import { SecurityScanClient } from "./security-scan-client.js";
 import {
 	classifyProbeFailure,
@@ -110,6 +106,16 @@ interface RawOsvRecord {
 	};
 }
 
+/**
+ * The copies of `govulncheck` in Go's install dirs, `$GOBIN` first. The lookup
+ * owner drops an entry that is an untrusted project's own bytes (#4530).
+ */
+function goBinCopies(): string[] {
+	return goBinCandidates("govulncheck")
+		.slice(1)
+		.filter((copy) => fs.existsSync(copy));
+}
+
 // --- Client ---
 
 export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
@@ -129,7 +135,7 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
 	}
 
 	/**
-	 * Resolve `govulncheck`: PATH probe, then auto-install via `go install`
+	 * Resolve `govulncheck`: PATH probe, Go's install dirs, then `go install`
 	 * (not the GitHub-release installer the other security clients use — the
 	 * toolchain is present by definition when there's a go.mod).
 	 */
@@ -148,6 +154,16 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
 			// here would double-escalate the cooldown. Retry later.
 			this.log("govulncheck probe timed out; retrying later (not installing)");
 			return false;
+		}
+		// #6533: a copy `go install` already wrote needs no install, so it is
+		// looked up before the install gates. One that does not run falls through
+		// to the reinstall; a timed-out one is not absence.
+		for (const copy of goBinCopies()) {
+			if (await this.probeVersion(["-version"], copy)) {
+				this.available = true;
+				return true;
+			}
+			if (this.probeWasTransient()) return false;
 		}
 		if (!assertInstallAllowed("govulncheck go install")) {
 			// Deliberately NOT latching `available = false` (#1350 delta review):
@@ -169,7 +185,7 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
 			return false;
 		}
 
-		// Not on PATH — auto-install via `go install`. This is safe to assume
+		// No usable copy — auto-install via `go install`. This is safe to assume
 		// here because the only path reaching `ensureAvailable()` is the
 		// session_start task gated on `hasGoModule(analysisRoot)`; if the
 		// project has a go.mod the user has the Go toolchain by definition.
@@ -355,54 +371,29 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
 			return true;
 		}
 
-		// Look in the canonical install locations and remember the absolute
-		// path so subsequent invocations spawn against it directly.
-		const homeDir = os.homedir();
-		const isWin = process.platform === "win32";
-		const ext = isWin ? ".exe" : "";
-		const candidates = [
-			process.env.GOBIN,
-			process.env.GOPATH ? path.join(process.env.GOPATH, "bin") : undefined,
-			path.join(homeDir, "go", "bin"),
-		]
-			.filter((d): d is string => Boolean(d))
-			.map((d) => path.join(d, `govulncheck${ext}`));
-		for (const candidate of candidates) {
-			try {
-				if (fs.existsSync(candidate)) {
-					// #4530 (#4776): `$GOBIN` and `$GOPATH/bin` are global, and the
-					// scan starts this path by name, so an entry that is the session
-					// repository's bytes is no answer until pi trusts the project.
-					if (isUntrustedProjectPath(candidate)) {
-						recordProjectCommandRefusal(candidate);
-						continue;
-					}
-					this.binaryPath = candidate;
-					this.available = true;
-					this.log(`govulncheck auto-installed at ${candidate}`);
-					// Same compensating row as the on-PATH reprobe arm above (#1606):
-					// the initial probe already latched `unavailable`, and this arm
-					// is the OTHER way to recover — the canonical $GOBIN/$GOPATH walk
-					// found it after the on-PATH reprobe missed.
-					logAvailabilityDecision({
-						tool: "govulncheck",
-						verdict: "available",
-						outcome: "success",
-						cause: "ok",
-						elapsedMs: Date.now() - installStartedAt,
-						latched: true,
-						classifiedBy: "caller",
-						evidence: {
-							install: "succeeded",
-							binary: path.basename(candidate),
-							source: "go-install",
-						},
-					});
-					return true;
-				}
-			} catch {
-				// fall through to next candidate
-			}
+		const [installed] = goBinCopies();
+		if (installed) {
+			this.binaryPath = installed;
+			this.available = true;
+			this.log(`govulncheck auto-installed at ${installed}`);
+			// Same compensating row as the on-PATH reprobe arm above (#1606):
+			// the initial probe already latched `unavailable`, and this arm
+			// is the OTHER way to recover.
+			logAvailabilityDecision({
+				tool: "govulncheck",
+				verdict: "available",
+				outcome: "success",
+				cause: "ok",
+				elapsedMs: Date.now() - installStartedAt,
+				latched: true,
+				classifiedBy: "caller",
+				evidence: {
+					install: "succeeded",
+					binary: path.basename(installed),
+					source: "go-install",
+				},
+			});
+			return true;
 		}
 
 		// The install SUCCEEDED, so the tool is on this machine somewhere. If the

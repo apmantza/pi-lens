@@ -1428,13 +1428,19 @@ function pathextSibling(dir: string, tool: string): string | undefined {
  * the bare command FIRST keeps PATH authoritative when it resolves; the explicit
  * dir paths are the fallback (and the post-`go install` retry target).
  *
- * Go: `$GOPATH/bin` (first GOPATH entry) or `~/go/bin` — where `go install` lands.
+ * Go: `$GOBIN` when set, then `$GOPATH/bin` (first GOPATH entry) or `~/go/bin`;
+ * `go install` writes to the first of these.
  */
 export function goBinCandidates(tool: string): string[] {
 	const gopath =
 		process.env.GOPATH?.split(path.delimiter)[0] ||
 		path.join(os.homedir(), "go");
-	return [tool, ...binExeVariants(path.join(gopath, "bin"), tool)];
+	const gobin = process.env.GOBIN;
+	return [
+		tool,
+		...(gobin ? binExeVariants(gobin, tool) : []),
+		...binExeVariants(path.join(gopath, "bin"), tool),
+	];
 }
 
 /** Rust: `$CARGO_HOME/bin` or `~/.cargo/bin` — cargo/rustup binaries + proxies. */

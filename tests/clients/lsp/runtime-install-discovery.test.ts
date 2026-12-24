@@ -100,6 +100,23 @@ describe("canonical-bin candidates (#241)", () => {
 		expect(c).toContain(sep(os.homedir(), "go", "bin", "gopls"));
 	});
 
+	// #6533: with `$GOBIN` set `go install` writes there, so a gopls just
+	// installed was not found by the retry.
+	it("goBinCandidates: $GOBIN comes before $GOPATH/bin", () => {
+		const saved = process.env.GOBIN;
+		process.env.GOBIN = sep("/custom", "gobin");
+		process.env.GOPATH = sep("/custom", "gopath");
+		try {
+			const c = goBinCandidates("gopls");
+			const ext = isWin ? ".exe" : "";
+			expect(c[1]).toBe(sep("/custom", "gobin", `gopls${ext}`));
+			expect(c).toContain(sep("/custom", "gopath", "bin", `gopls${ext}`));
+		} finally {
+			if (saved === undefined) delete process.env.GOBIN;
+			else process.env.GOBIN = saved;
+		}
+	});
+
 	it("goBinCandidates: uses only the first GOPATH entry", () => {
 		process.env.GOPATH = ["/first", "/second"].join(path.delimiter);
 		const c = goBinCandidates("gopls");
