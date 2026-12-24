@@ -9,14 +9,19 @@
  *   open, then Deleted               -> didClose, findings cleared
  *   Deleted, then written again      -> didClose, then didOpen (never didChange)
  *   touches around the Deleted       -> the close is not replaced by a later send
- *   Deleted, path never opened       -> no didClose
+ *   Deleted, path never opened       -> no didClose, later publications kept
  *   a recreated module reported gone -> no reloadProjects (a reload sent within
  *                                       about a second of the delete kept
  *                                       tsserver reporting it missing)
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import {
 	createLSPClient,
 	killProcessTree,
@@ -179,6 +184,48 @@ describe("a deleted file's open document is closed (#6538)", () => {
 
 		await waitForWire(path.join(dir, "c.ts"), ["didOpen"]);
 		expect(wire(file)).toEqual([]);
+	});
+
+	it("keeps a later publication for a deleted path it never opened", async () => {
+		await startClient();
+		await open(write("b.ts"));
+		const file = write("a.ts");
+		remove(file);
+		write("a.ts");
+
+		const range = {
+			start: { line: 0, character: 0 },
+			end: { line: 0, character: 1 },
+		};
+		await client!.connection.sendNotification("$/test/publish", {
+			uri: pathToFileURL(file).href,
+			diagnostics: [{ range, severity: 1, message: "project-wide" }],
+		});
+
+		await vi.waitFor(
+			() => expect(client!.getDiagnostics(file)).toHaveLength(1),
+			{ timeout: 5_000 },
+		);
+	});
+
+	it("records a didClose that fails", async () => {
+		resetDegradationLedger();
+		await startClient();
+		const file = write("a.ts");
+		await open(file);
+		vi.spyOn(client!.connection, "sendNotification").mockRejectedValueOnce(
+			new Error("refused"),
+		);
+
+		remove(file);
+
+		await vi.waitFor(
+			() =>
+				expect(getDegradationSummary().map((group) => group.kind)).toContain(
+					"lsp-deleted-document-close-failed",
+				),
+			{ timeout: 5_000 },
+		);
 	});
 
 	it("asks no project reload for a deleted module written again", async (ctx) => {
