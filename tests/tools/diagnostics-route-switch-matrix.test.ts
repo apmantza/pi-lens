@@ -133,6 +133,7 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	announceCreatedFiles: SYNC,
 	closedFileWatchers: STATUS,
 	liveClients: STATUS,
+	sendGoneDocuments: SYNC,
 	syncClosedFiles: SYNC,
 	resyncGitChangedFiles: SYNC,
 	resyncHeldPrimaries: SYNC,
