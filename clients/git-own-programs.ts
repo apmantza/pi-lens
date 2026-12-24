@@ -220,7 +220,17 @@ export async function readOwnGitKeys(
 	// The options before the command choose the repository.
 	const globals = args.slice(0, at);
 	if (rule.noSubmodules) {
-		const index = await read([...globals, "ls-files", "--stage", "-z"]);
+		// `ls-files` lists the working folder unless told the top; the command's
+		// own `--literal-pathspecs` would take `:/` for a file name.
+		const index = await read([
+			...globals,
+			"--no-literal-pathspecs",
+			"ls-files",
+			"--stage",
+			"-z",
+			"--",
+			":/",
+		]);
 		if (
 			index === undefined ||
 			index.split("\0").some((entry) => entry.startsWith("160000 "))

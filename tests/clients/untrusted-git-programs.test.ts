@@ -255,6 +255,58 @@ describe("a git command in an untrusted project", () => {
 		setProjectTrustState("untrusted");
 		expect(await started(status)).toEqual([]);
 	});
+
+	// A linked worktree has the repository's file and one of its own.
+	it("starts nothing from a subfolder or a linked worktree", async () => {
+		const sub = path.join(root, "docs");
+		fs.mkdirSync(sub);
+		const linked = path.join(env.tmpDir, "linked");
+		git("config", "extensions.worktreeConfig", "true");
+		git("worktree", "add", "-q", "--no-checkout", linked);
+		const inLinked = (...args: string[]) => git("-C", linked, ...args);
+		inLinked("reset", "-q");
+		inLinked(
+			"config",
+			"--worktree",
+			"filter.own.clean",
+			program("tree", "cat"),
+		);
+		inLinked("config", "--worktree", "filter.own.required", "true");
+		fs.writeFileSync(
+			path.join(linked, ".gitattributes"),
+			"*.txt filter=My.f\n*.md filter=own\n",
+		);
+		fs.writeFileSync(path.join(linked, "a.txt"), "b\n");
+		fs.writeFileSync(path.join(linked, "gone.md"), "back\n");
+		const linkedSub = path.join(linked, "docs");
+		fs.mkdirSync(linkedSub);
+		for (const [cwd, programs] of [
+			[sub, ["clean"]],
+			[linked, ["clean", "tree"]],
+			[linkedSub, ["clean", "tree"]],
+		] as const) {
+			const hash = () =>
+				Promise.all(
+					["a.txt", "gone.md"].map((file) =>
+						gitFixtureSpawnAsync(
+							cwd,
+							[
+								"hash-object",
+								"--",
+								path.join(cwd === sub ? root : linked, file),
+							],
+							{ input: "" },
+						),
+					),
+				);
+			setProjectTrustState("trusted");
+			expect(await started(hash)).toEqual(
+				expect.arrayContaining([...programs]),
+			);
+			setProjectTrustState("untrusted");
+			expect(await started(hash)).toEqual([]);
+		}
+	});
 });
 
 describe("a filter the user installed for every repository", () => {
@@ -310,23 +362,43 @@ describe("a repository that holds a submodule", () => {
 		);
 	});
 
+	// Recurrence: the read that looks for a submodule listed the folder of the
+	// command only, so from another folder the same command started.
+	const elsewhere = () => {
+		const cwd = path.join(root, "docs");
+		fs.mkdirSync(cwd, { recursive: true });
+		return cwd;
+	};
+
 	it.each([
 		["status", ["status", "--porcelain"], 0],
 		["diff", ["diff", "--name-only"], 0],
 		// No option keeps these out of the submodule, so they do not start.
 		["add", ["add", "-A"], null],
 		["commit", [...DRY_COMMIT, "-am", "x"], null],
-	] as const)(
+		["status in another folder", ["status", "--porcelain"], 0, elsewhere],
+		["diff in another folder", ["diff", "--name-only"], 0, elsewhere],
+		["add in another folder", ["add", "-A", ":/"], null, elsewhere],
+		["commit in another folder", [...DRY_COMMIT, "-am", "x"], null, elsewhere],
+		[
+			"add with literal paths",
+			["--literal-pathspecs", "add", "-A"],
+			null,
+			elsewhere,
+		],
+	] as [string, string[], number | null, (() => string)?][])(
 		"%s starts nothing the submodule names",
-		async (_n, args, status) => {
+		async (_n, args, status, folder) => {
+			const start = () =>
+				gitFixtureSpawnAsync(folder?.() ?? root, args, { input: "" });
 			setProjectTrustState("trusted");
-			expect(await started(() => run([...args]))).toContain("submodule");
+			expect(await started(start)).toContain("submodule");
 			git("reset", "-q", "a.txt");
 			setProjectTrustState("untrusted");
 			let result: Awaited<ReturnType<typeof run>> | undefined;
 			expect(
 				await started(async () => {
-					result = await run([...args]);
+					result = await start();
 				}),
 			).toEqual([]);
 			expect(result?.status).toBe(status);
