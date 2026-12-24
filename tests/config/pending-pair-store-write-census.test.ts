@@ -154,7 +154,6 @@ const READ: ReadonlySet<string> = new Set([
 ]);
 
 const TYPE: ReadonlySet<string> = new Set([
-	"CarriedFindings",
 	"AuxPublicationBacklog",
 	"DeliveredLateAnswer",
 	"DrainedPairSettlement",

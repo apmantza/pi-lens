@@ -53,6 +53,10 @@ export interface LateAnswerDriver {
 	publish(): Promise<void>;
 	/** Publish what stands again, adding one new finding when asked. */
 	republish(more: Finding): Promise<void>;
+	/** A finding for the text before the last one arrives, versioned so. */
+	publishOld(): Promise<void>;
+	/** A touch that names no session, on the same text or on a changed one. */
+	sessionless(change: boolean, reply: Reply): Promise<void>;
 	crash(): Promise<void>;
 	turnEnd(): Promise<string>;
 	settle(): Promise<string>;
@@ -77,6 +81,8 @@ export class LateAnswerModel {
 	readonly late = new Map<string, number>();
 	/** The message reached the agent by any channel. */
 	readonly reached = new Set<string>();
+	/** The message reached the agent for the current text. */
+	readonly current = new Set<string>();
 	/** Published for an earlier text and told to nobody. */
 	private readonly untold = new Set<string>();
 
@@ -87,6 +93,7 @@ export class LateAnswerModel {
 		for (const { message } of driver.published())
 			if (!this.reached.has(message)) this.untold.add(message);
 		this.inline.clear();
+		this.current.clear();
 		this.late.clear();
 	}
 
@@ -104,6 +111,7 @@ export class LateAnswerModel {
 				if (part.includes("before your last edit") && this.reached.has(message))
 					throw new Error(`rule 6: ${message} told again after an edit`);
 				this.reached.add(message);
+				this.current.add(message);
 				if (driver.alive() && driver.answered() && !held.has(message))
 					throw new Error(`rule 5: ${message} told after it was fixed`);
 				if (late && this.inline.has(message))
@@ -147,6 +155,7 @@ export const edit = (
 		for (const message of seen.inline) {
 			model.inline.add(message);
 			model.reached.add(message);
+			model.current.add(message);
 		}
 		const error = driver.stillFound().find((f) => f.severity === "error");
 		if (seen.readClean && error)
@@ -161,6 +170,18 @@ export const publish = (): LateAnswerCommand =>
 export const republish = (more: Finding): LateAnswerCommand =>
 	command(`republish(${more})`, async (_model, driver) => {
 		await driver.republish(more);
+	});
+
+export const publishOld = (): LateAnswerCommand =>
+	command("publishOld", async (_model, driver) => driver.publishOld());
+
+export const sessionless = (
+	change: boolean,
+	reply: Reply = "never",
+): LateAnswerCommand =>
+	command(`sessionless(${change},${reply})`, async (model, driver) => {
+		if (change) model.edited(driver);
+		await driver.sessionless(change, reply);
 	});
 
 export const crash = (): LateAnswerCommand =>
@@ -198,7 +219,7 @@ export async function assertDelivered(
 	const published = driver.published();
 	model.told(await driver.turnEnd(), driver);
 	model.told(await driver.settle(), driver);
-	const missing = published.find((f) => !model.reached.has(f.message));
+	const missing = published.find((f) => !model.current.has(f.message));
 	if (driver.alive() && missing)
 		throw new Error(`rule 2: ${missing.message} never reached the agent`);
 	const lost = model.stillUntold(driver);
@@ -225,4 +246,10 @@ export const lateAnswerCommands = [
 	fc.constant(settle()),
 	fc.constant(commit()),
 	fc.constant(crash()),
+	fc.constant(publishOld()),
+	fc.constantFrom(
+		sessionless(false),
+		sessionless(true, "now"),
+		sessionless(true, "late"),
+	),
 ];
