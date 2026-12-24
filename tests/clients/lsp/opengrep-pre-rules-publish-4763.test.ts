@@ -150,7 +150,10 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 		// (ast-grep 3/3 at +30..35 ms after its rules reloaded, zizmor 3/3 at +3 ms,
 		// typos 3/3 at +0..1 ms), so none of them is marked.
 		const marked = Object.entries(SERVER_DIAGNOSTIC_STRATEGIES)
-			.filter(([, strategy]) => strategy.emptyUntilRulesRefreshed === true)
+			.filter(
+				([, strategy]) =>
+					strategy.emptyUntilRefreshed?.notice === "semgrep/rulesRefreshed",
+			)
 			.map(([serverId]) => serverId);
 		expect(marked).toEqual(["opengrep"]);
 		for (const id of ["ast-grep-cold", "zizmor-cold", "typos-cold"]) {

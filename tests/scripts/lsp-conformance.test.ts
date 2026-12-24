@@ -2835,7 +2835,7 @@ describe("per-flag evidence (#6279)", () => {
 			rescansOnSave: true,
 			changeAnsweredOnSave: true,
 			didSaveOvertakesChange: true,
-			emptyUntilRulesRefreshed: true,
+			emptyUntilRefreshed: true,
 			publishesOnClose: true,
 			silentOnClean: true,
 			workDoneProgress: true,
@@ -3632,9 +3632,9 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 			cell: "yes",
 			raw: { analyzed: { notices: 4, lateAfterNotice: [] } },
 		});
-		expect(
-			lists("emptyUntilRulesRefreshed", "RULES_REFRESHED").conforms,
-		).toEqual(["opengrep"]);
+		expect(lists("emptyUntilRefreshed", "RULES_REFRESHED").conforms).toEqual([
+			"opengrep",
+		]);
 		expect(lists("emptyUntilAnalyzed", "DOCUMENT_ANALYZED").conforms).toEqual([
 			"fsharp",
 		]);
@@ -3693,7 +3693,7 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		const notice = flagEvidence(
 			{ opengrep: { status: "measured", rows: silent } },
 			matrixRules,
-		).find((e) => e.flag === "emptyUntilRulesRefreshed")?.rules.RULES_REFRESHED;
+		).find((e) => e.flag === "emptyUntilRefreshed")?.rules.RULES_REFRESHED;
 		if (notice === undefined || notice === "pending") throw new Error("probed");
 		expect.soft(notice.conforms).toEqual([]);
 		// The same logs whole still read yes.
