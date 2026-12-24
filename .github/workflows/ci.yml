@@ -218,8 +218,9 @@ jobs:
     name: Hot-path latency
     needs: changes
     runs-on: ubuntu-latest
-    # The sampler's own budget is ten minutes (#4363).
-    timeout-minutes: 20
+    # The sampler's own budget is six minutes (#4363), so a slow runner still
+    # gets its report. The longest of 139 runs in 2026-12 took 2.4 (#5182).
+    timeout-minutes: 13
     permissions:
       contents: read
     steps:
@@ -1166,7 +1167,8 @@ jobs:
     runs-on: windows-latest
     outputs:
       windows_vitest: ${{ steps.windows-vitest.outcome }}
-    timeout-minutes: 25
+    # The longest of 139 runs in 2026-12 took 6.8 minutes (#5182).
+    timeout-minutes: 13
     permissions:
       contents: read
 
@@ -1466,7 +1468,7 @@ jobs:
     # refs #3098: that 272s PREDATES the macOS-only build + Vitest step below,
     # which is not covered by the measurement above. The value is left alone
     # and re-measured from the first green macOS legs before it is resized.
-    timeout-minutes: 15
+    timeout-minutes: 13
     # #3801: Install no longer waits for `lint-and-typecheck` or the Unit shards.
     # That `needs:` was a cost gate, not a data dependency (the legs pack and
     # install the repo's own tarball), and it made Install the LAST required
@@ -1936,7 +1938,7 @@ jobs:
   install-test-macos:
     name: Install test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 13
     permissions: *install-test-permissions
     strategy:
       fail-fast: false
