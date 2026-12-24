@@ -39,9 +39,8 @@ const MAY_SKIP = new Set([
 ]);
 
 /** The one value a successful step's name carries after `prefix`, else null. */
-function stepValue(jobs, jobName, prefix) {
+function stepValue(jobs, prefix) {
 	const steps = jobs
-		.filter((job) => job.name === jobName)
 		.flatMap((job) => job.steps ?? [])
 		.filter(
 			(step) => step.conclusion === "success" && step.name?.startsWith(prefix),
@@ -57,7 +56,7 @@ function stepValue(jobs, jobName, prefix) {
  * @returns {string | null}
  */
 export function reusedRunId(jobs) {
-	return stepValue(jobs, CI_JOB_NAMES.REUSE_PR_RUN, REUSED_RUN_STEP);
+	return stepValue(jobs, REUSED_RUN_STEP);
 }
 
 /** Why this run cannot count, from the run object alone, or null. */
@@ -125,11 +124,7 @@ export async function findReusableRun({
 			const url = jobsUrl({ repository, run: String(run.id) });
 			const jobs = await readJobs({ url, token, fetchImpl });
 			refusal = jobsRefusal(jobs);
-			const tested = stepValue(
-				jobs,
-				CI_JOB_NAMES.CHANGED_FILES,
-				TESTED_COMMIT_STEP,
-			);
+			const tested = stepValue(jobs, TESTED_COMMIT_STEP);
 			if (!refusal && !tested) refusal = "does not record its tested commit";
 			if (!refusal && (await commitOf(tested)).tree.sha !== pushed.tree.sha)
 				refusal = `tested ${tested}, whose tree is not the pushed tree`;
