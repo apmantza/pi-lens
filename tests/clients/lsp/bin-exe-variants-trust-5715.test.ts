@@ -102,6 +102,12 @@ function withDrive(dir: string): string {
 	return dir.startsWith("/") ? `/${dir}` : dir;
 }
 
+/** `dir` as POSIX reads an absolute path: a Windows temp dir loses its drive, so
+ *  the POSIX controls also hold on a Windows host (#6535 review). */
+function withoutDrive(dir: string): string {
+	return dir.replace(/^[A-Za-z]:/, "").replaceAll("\\", "/");
+}
+
 function plantDummyExe(binDir: string, fileName: string): string {
 	fs.mkdirSync(binDir, { recursive: true });
 	const fullPath = path.join(binDir, fileName);
@@ -361,10 +367,10 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 	// The extensionless spelling is the ONLY launchable one on POSIX, so the
 	// win32 rule must not reach it.
 	it("POSIX: behavior is unchanged when only <tool>.exe exists in untrusted $GOPATH/bin", () => {
-		const gopath = path.join(sessionDir, "gopath");
+		const gopath = withoutDrive(path.join(sessionDir, "gopath"));
 		plantDummyExe(path.join(gopath, "bin"), "gopls.exe");
 		const extensionless = path.join(gopath, "bin", "gopls");
-		vi.stubEnv("GOPATH", withDrive(gopath));
+		vi.stubEnv("GOPATH", gopath);
 
 		const candidates = goplsCandidates("linux");
 		expect(candidates).toEqual(["gopls", extensionless]);
@@ -372,8 +378,8 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 	});
 
 	it("POSIX: an untrusted project toolchain dir keeps the extensionless candidate when empty", () => {
-		const missingDir = path.join(sessionDir, "empty-gopath");
-		vi.stubEnv("GOPATH", withDrive(missingDir));
+		const missingDir = withoutDrive(path.join(sessionDir, "empty-gopath"));
+		vi.stubEnv("GOPATH", missingDir);
 		const candidates = goplsCandidates("linux");
 		expect(candidates).toEqual([
 			"gopls",
