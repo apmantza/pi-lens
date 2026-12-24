@@ -141,16 +141,15 @@ describe("#5905: the reminder under the turn-end cap", () => {
 		// A cut blocker counted as told would never come back.
 		for (const name of ["one.ts", "two.ts", "three.ts"])
 			raise(name, "x".repeat(400));
-		const seen: string[][] = [];
-		for (let prompt = 0; prompt < 3; prompt += 1) {
+		const tell = async (id: string): Promise<string[] | undefined> => {
 			const reminder = await owed();
-			if (!reminder) break;
-			seen.push(reminder.blockers.map(({ file }) => file));
-			commit(
-				findingMessage({ deliveryId: String(prompt), ...reminder }, false),
-			);
-		}
-		expect(seen).toEqual([["one.ts", "two.ts"], ["three.ts"]]);
+			if (!reminder) return undefined;
+			commit(findingMessage({ deliveryId: id, ...reminder }, false));
+			return reminder.blockers.map(({ file }) => file);
+		};
+		expect(await tell("first")).toEqual(["one.ts", "two.ts"]);
+		expect(await tell("second")).toEqual(["three.ts"]);
+		expect(await tell("third")).toBeUndefined();
 	});
 
 	it("tells a blocker again when its text is another one", async () => {
