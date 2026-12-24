@@ -165,6 +165,7 @@ import {
 	isNewestPullRequest,
 	noteAnalyzedVersion,
 	noteAnswerableSend,
+	noteLatestSendJudged,
 	noteOwnNoticeFlushed,
 	noteOwnNoticeQueued,
 	notePullAnswered,
@@ -725,6 +726,8 @@ export interface LSPClientInfo {
 	/** #6041: see {@link answerBacklogForPath}. Optional so a client double
 	 *  that predates it keeps the stamp rule. */
 	getAnswerBacklogForPath?(filePath: string): AnswerBacklog;
+	/** #6417: see {@link noteLatestSendJudged}. Optional as above. */
+	noteLatestSendJudged?(filePath: string): void;
 	/** #5775: whether this server pushed findings for the path that it has not
 	 *  withdrawn with an empty push since (see
 	 *  {@link DiagnosticEvidence.unwithdrawnPushFindings}). Optional; a caller that
@@ -9294,6 +9297,10 @@ export async function createLSPClient(options: {
 
 		getAnswerBacklogForPath(filePath) {
 			return answerBacklogForPath(state, normalizeMapKey(filePath));
+		},
+
+		noteLatestSendJudged(filePath) {
+			noteLatestSendJudged(state, normalizeMapKey(filePath));
 		},
 
 		hasActiveProgress() {

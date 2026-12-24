@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import { hashContentBytes } from "../../clients/content-stamp.js";
 import {
 	configureLspServiceLifecycle,
 	type LspServiceShutdownOptions,
@@ -88,9 +90,46 @@ export async function installLspServiceDouble(
 		});
 		return undefined;
 	}
-	const service = makeLspServiceDouble(overrides, options);
+	const service = makeLspServiceDouble(
+		withAnswersAboutDisk(overrides),
+		options,
+	);
 	configureInstalledLifecycle(() => service, options.beforeReset);
 	return service;
+}
+
+/**
+ * #6417: a cached answer names the bytes it is about, and only one about the
+ * bytes on disk retires a recorded blocker. A double's published answer that
+ * says nothing about it is about the file as it is; a test of another case
+ * states `about` itself, `undefined` included.
+ */
+function withAnswersAboutDisk(
+	overrides: LspServiceOverrides,
+): LspServiceOverrides {
+	const read = (overrides as Record<string, unknown>)
+		.readCachedDiagnosticsForServers;
+	if (typeof read !== "function") return overrides;
+	return {
+		...overrides,
+		readCachedDiagnosticsForServers: async (
+			filePath: string,
+			...rest: unknown[]
+		) => {
+			const cached: unknown = await read(filePath, ...rest);
+			if (!(cached instanceof Map) || !fs.existsSync(filePath)) return cached;
+			const about = {
+				hash: hashContentBytes(fs.readFileSync(filePath)),
+				named: true,
+			};
+			return new Map(
+				[...cached].map(([serverId, entry]) => [
+					serverId,
+					entry.publishedAt === undefined ? entry : { about, ...entry },
+				]),
+			);
+		},
+	};
 }
 
 /**

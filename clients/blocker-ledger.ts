@@ -90,7 +90,7 @@ export function narrowedRecord(
  * server that reported it is its `serverId`: that server's answer owns it too.
  * A row with no `serverId` is its runner's alone.
  */
-function ownsRow(sourceId: string, row: Diagnostic): boolean {
+export function ownsRow(sourceId: string, row: Diagnostic): boolean {
 	return (
 		row.runnerId === sourceId ||
 		(row.runnerId === "lsp" && row.serverId === sourceId)

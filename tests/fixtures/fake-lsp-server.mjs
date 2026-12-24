@@ -1112,7 +1112,8 @@ function publishSequenceFor(uri) {
 // file holding a list of steps; each didOpen or didChange plays the next one for
 // its document and version. A step is a list of `{ atMs, publish: <count> }` and
 // `{ atMs, analyzed: true }` events (fsautocomplete's `fsharp/documentAnalyzed`);
-// `version` overrides the event's version and `uri` its document.
+// `version` overrides the event's version and `uri` its document;
+// `versionless` leaves the version out.
 const REPLAY_STEPS = process.env.FAKE_LSP_REPLAY_TRACE
 	? JSON.parse(fs.readFileSync(process.env.FAKE_LSP_REPLAY_TRACE, "utf8"))
 	: [];
@@ -1125,6 +1126,8 @@ function replayTraceFor(uri, version) {
 	const keyed = REPLAY_STEPS.find((s) => s[0]?.when && text.includes(s[0].when));
 	for (const event of keyed ?? REPLAY_STEPS[replayStep++] ?? []) {
 		const target = { uri: event.uri ?? uri, version: event.version ?? version };
+		// #6417: a server that names no version, as typescript-language-server.
+		if (event.versionless) delete target.version;
 		setTimeout(() => {
 			if (event.analyzed) {
 				send({

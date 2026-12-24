@@ -110,6 +110,7 @@ import {
 	type StoredDiagnosticBinding,
 	type TouchFileResult,
 } from "./diagnostic-binding.js";
+import type { AnswerAbout } from "./diagnostic-evidence.js";
 import { getServersForFileWithConfig } from "./config.js";
 import { lspLanguageIdForFile } from "./language-id.js";
 import { serverIdsForConfigFile } from "./server-config-files.js";
@@ -2379,6 +2380,8 @@ export class LSPService {
 				 *  so one fresh send of the latest content is owed. */
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
+				/** #6417: which bytes the answer is about, when that is known. */
+				about?: AnswerAbout;
 				/** #6369: when the content the server holds was sent; absent while
 				 *  a send is queued or running, or with no record. */
 				sentAtMs?: number | undefined;
@@ -2402,6 +2405,7 @@ export class LSPService {
 				notCovered?: boolean;
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
+				about?: AnswerAbout;
 				sentAtMs?: number | undefined;
 				hasSpoken?: boolean;
 				notifyStallDemoted?: boolean;
@@ -2452,6 +2456,7 @@ export class LSPService {
 				// this read only carries it to the drain.
 				answerRecoveryOwed: backlog?.recoveryOwed === true,
 				unattributed,
+				...(backlog?.about && { about: backlog.about }),
 				sentAtMs: client.hasNotifyInFlight?.(filePath)
 					? undefined
 					: client.getSentContent?.(filePath)?.sentAtMs,
@@ -6299,10 +6304,18 @@ export class LSPService {
 					const serverId = entry.info.id;
 					const superseded = supersededServerIds.includes(serverId);
 					const inline = answerAtMerge.get(entry.client)!;
+					const missed = missedWaitPrimaryIds.includes(serverId) && !superseded;
+					const silentClean =
+						missed && !diagnosticsUnansweredPrimaryServerIds.includes(serverId);
+					const syncJudged = syncConfirmed && entry === primaryEntries[0];
+					// #6417: a publication for a later send must not read as one that
+					// may be about these bytes, which this touch already judged.
 					if (
-						inline.diags.length > 0 ||
-						(syncConfirmed && entry === primaryEntries[0])
-					) {
+						(syncJudged || silentClean) &&
+						entry.client.getSentContent?.(filePath)?.hash === contentHash
+					)
+						entry.client.noteLatestSendJudged?.(filePath);
+					if (inline.diags.length > 0 || syncJudged) {
 						// #6094: this touch returns them, so an earlier edit's pair
 						// must not tell them again as late, nor stay owed an answer
 						// after the sync confirm read the file clean.
@@ -6329,7 +6342,6 @@ export class LSPService {
 							);
 						continue;
 					}
-					const missed = missedWaitPrimaryIds.includes(serverId) && !superseded;
 					if (
 						!missed &&
 						!getStrategy(serverId, entry.client.getLaunchVariant?.())
@@ -6342,7 +6354,7 @@ export class LSPService {
 						startedAt,
 						captureAuxPublicationBacklog(entry.client, filePath),
 						options.sessionId,
-						missed && !diagnosticsUnansweredPrimaryServerIds.includes(serverId),
+						silentClean,
 					);
 				}
 			}

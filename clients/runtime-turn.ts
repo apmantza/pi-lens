@@ -185,7 +185,8 @@ import {
 	untoldLateFindings,
 	type LateAnswerEntry,
 	recoverLateAnswer,
-	reconcileLatePrimaryAnswer,
+	holdsRecordedRow,
+	reconcileLateAnswer,
 	formatLateAnswerPart,
 	recordLateAnswerGap,
 } from "./late-answer-drain.js";
@@ -6407,15 +6408,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// #6471 (F6): the rows the pair's own release can retire.
 	const holdsRecordedBlocker =
 		(pair: (typeof drainedPairs)[number]) => (): boolean =>
-			runtime.blockers
-				.getInlineBlockersSnapshot({
-					sessionId: pair.sessionId ?? drainSessionId,
-				})
-				.some(
-					(row) =>
-						pathsEqual(row.filePath, pair.filePath) &&
-						row.diagnostics?.some((d) => d.runnerId === pair.serverId),
-				);
+			holdsRecordedRow(runtime, pair, drainSessionId);
 	const settleLateAux = (
 		pair: (typeof drainedPairs)[number],
 		delivered?: DeliveredLateAnswer,
@@ -6711,21 +6704,24 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					}
 
 					if (lateVerdict.kind === "clean") {
-						if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
+						// #6417: an auxiliary's clean answer retires its rows too; the
+						// file is read only when it has some.
+						if (
+							runtime.isCurrentSession(holdScope.scopeId) &&
+							(isPrimaryPair || holdsRecordedRow(runtime, pair, drainSessionId))
+						) {
 							// CR R7-T3: the absorb ran before the drain, so a clean settle
 							// that landed in between retires the recorded rows through the
 							// one reconcile the absorb calls, before the pair is consumed.
 							const lateAuxContent = readLateAuxContent();
-							const outcome = reconcileLatePrimaryAnswer(
+							const outcome = reconcileLateAnswer(
 								runtime,
-								lateAuxPath,
-								pair.serverId,
-								{ kept: [], partial: false },
-								pair.markedAtMs,
+								pair,
+								{ kept: [], partial: false, about: lateVerdict.about },
 								lateAuxContent !== undefined
 									? Buffer.from(lateAuxContent)
 									: undefined,
-								pair.sessionId ?? drainSessionId,
+								drainSessionId,
 							);
 							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
 						}
@@ -6765,23 +6761,21 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					const delivered = isPrimaryPair
 						? deliveredLateAnswer(cachedEntry.publishedAt, lateAnswer)
 						: undefined;
-					if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
+					if (runtime.isCurrentSession(holdScope.scopeId)) {
 						// #6094 r13 (Ez, E8): the same reconcile the commit gate's
 						// absorb calls — record the blocking survivors and retire the
 						// rows this server no longer reports (a warning-only or fully
 						// suppressed answer retires the error) — then re-render this
 						// file's replay part, which was rendered before this probe, so
 						// this turn's message carries what the gate now holds.
-						const outcome = reconcileLatePrimaryAnswer(
+						const outcome = reconcileLateAnswer(
 							runtime,
-							lateAuxPath,
-							pair.serverId,
+							pair,
 							lateAnswer,
-							pair.markedAtMs,
 							lateAuxContent !== undefined
 								? Buffer.from(lateAuxContent)
 								: undefined,
-							pair.sessionId ?? drainSessionId,
+							drainSessionId,
 						);
 						if (outcome.recorded > 0 || outcome.retired > 0)
 							refreshLatePrimaryReplay(lateAuxPath);
