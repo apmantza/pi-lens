@@ -22,6 +22,7 @@ import {
 	getFileDiagnosticSummaries,
 	recordDiagnostics,
 	reconcileStaleWidgetFiles,
+	renderWidget,
 	exportWidgetState,
 	getWidgetSummary,
 	scheduleStaleReconcile,
@@ -397,37 +398,12 @@ describe("lens_diagnostics source=lsp keeps what it did not ask (#6536)", () => 
 			expect(rowsOfFile()).toEqual(["still wrong"]);
 		});
 
-		it("keeps a second language server's row under serverScope=primary", async () => {
-			const py = path.join(tmp, "c.py");
-			fs.writeFileSync(py, "x = 1\n");
-			recordDiagnostics(py, [row("python-jedi", "jedi says")]);
-			await probe(
-				{ path: py, serverScope: "primary" },
-				{},
-				{
-					...answered,
-					diags: [{ ...answered.diags[0], serverId: "python" }],
-				},
-			);
-			expect(
-				getFileDiagnosticSummaries()
-					.find((entry) => entry.filePath.endsWith("c.py"))
-					?.diagnostics.map((d) => d.message),
-			).toEqual(["still wrong", "jedi says"]);
-			// A fallback server that sent rows has answered for its old ones.
-			await probe(
-				{ path: py, serverScope: "primary" },
-				{},
-				{
-					...answered,
-					diags: [{ ...answered.diags[0], serverId: "python-jedi" }],
-				},
-			);
-			expect(
-				getFileDiagnosticSummaries()
-					.find((entry) => entry.filePath.endsWith("c.py"))
-					?.diagnostics.map((d) => d.message),
-			).not.toContain("jedi says");
+		// A check names no fallback server that answered clean, so a kept row of
+		// one would block until the file itself changed.
+		it("retires a fallback language server's row under serverScope=primary", async () => {
+			recordDiagnostics(file, [row("deno", "fixed import")]);
+			await probe({ ...args(), serverScope: "primary" });
+			expect(rowsOfFile()).toEqual(["still wrong"]);
 		});
 
 		it("keeps the row of an asked server that did not answer", async () => {
@@ -477,11 +453,16 @@ describe("a row that reads changed (#6536)", () => {
 		getFileDiagnosticSummaries().flatMap((entry) => entry.diagnostics);
 	const status = () => formatIssuesStatus(getWidgetSummary()) ?? "";
 
-	async function all(flags: Record<string, boolean> = {}) {
+	const all = (flags?: Record<string, boolean>) =>
+		report({ mode: "all" }, flags);
+	async function report(
+		args: Record<string, unknown>,
+		flags: Record<string, boolean> = {},
+	) {
 		const lens = createLensDiagnosticsTool(
 			{ readCache: vi.fn(() => undefined) } as never,
 			() => tmp,
-			undefined,
+			() => service() as never,
 			undefined,
 			undefined,
 			undefined,
@@ -491,7 +472,7 @@ describe("a row that reads changed (#6536)", () => {
 		);
 		const result = (await lens.execute(
 			"1",
-			{ mode: "all" },
+			args,
 			new AbortController().signal,
 			null as never,
 			{ cwd: tmp } as never,
@@ -503,9 +484,112 @@ describe("a row that reads changed (#6536)", () => {
 		expect(status()).toContain("1E");
 		const report = await all();
 		expect(status()).not.toContain("1E");
-		expect(status()).not.toContain("clean");
 		expect(report.text).toMatch(/sqli.*stale/);
 		expect(report.clean).not.toBe(true);
+	});
+
+	const theme = { fg: (_color: string, text: string) => text };
+	const service = () =>
+		makeLspServiceDouble({
+			runWorkspaceDiagnostics: vi.fn(async () => [
+				{ filePath: file, diagnostics: [], count: 0 },
+			]),
+		});
+	const resume = () =>
+		widgetStore.restore(beginScope({ role: "primary" }), exportWidgetState(), {
+			reason: "resume",
+			source: "own-sidecar",
+			savedAt: fs.statSync(file).mtimeMs + 1000,
+			sessionManager: undefined,
+			cwd: tmp,
+		});
+
+	// Recurrence: a full report finished the record, so the status line and the
+	// header read "clean" above a file row of 1E, and mode=all counted 1 error.
+	it.each<[string, () => Promise<unknown>]>([
+		["the background sweep", () => reconcileStaleWidgetFiles()],
+		["a full report", () => report({ mode: "full", paths: [file] })],
+		[
+			"a full report and a resume",
+			async () => {
+				await report({ mode: "full", paths: [file] });
+				await resume();
+			},
+		],
+		[
+			"the past-EOF gate",
+			async () => {
+				clearWidgetState();
+				recordDiagnostics(file, [
+					{ ...row("opengrep", "sqli"), severity: "error", line: 9 },
+				]);
+				getFileDiagnosticSummaries();
+			},
+		],
+	])("reads pending to every reader after %s", async (_event, act) => {
+		await act();
+		for (const width of [50, 120]) {
+			const frame = renderWidget(width, theme).join("\n");
+			expect(frame).toMatch(/a\.ts.*pending/);
+			expect(frame).toContain("○");
+			expect(frame).not.toMatch(/clean|1E/);
+		}
+		expect(status()).toBe("");
+		expect(getFileDiagnosticSummaries()).toMatchObject([
+			{ errors: 0, blocking: 0, hasFinalSnapshot: false },
+		]);
+		// The all-severity and the error listing both show the row, uncounted.
+		for (const severity of ["all", "error"]) {
+			const { text } = await report({ mode: "all", severity });
+			expect(text).toMatch(/a\.ts.*\(pending\).*1 stale/);
+			expect(text).toContain("sqli");
+			expect(text).not.toMatch(/1E|1 error/);
+		}
+	});
+
+	it("shows the row a full error report says it shows, uncounted", async () => {
+		const { text } = await report({
+			mode: "full",
+			paths: [file],
+			severity: "error",
+		});
+		expect(text).toContain("Not checked again by this run: 1 stored finding");
+		expect(text).toMatch(/sqli.*stale/);
+		expect(text).not.toMatch(/1E|1 error/);
+	});
+
+	it("counts only the live row beside a changed one", async () => {
+		await reconcileStaleWidgetFiles();
+		recordDiagnostics(
+			file,
+			[row("typescript", "live")],
+			undefined,
+			undefined,
+			undefined,
+			new Set(["opengrep"]),
+		);
+		expect(status()).toMatch(/1W/);
+		expect(status()).not.toContain("1E");
+		expect(renderWidget(50, theme).join("\n")).not.toContain("1E");
+	});
+
+	// Recurrence: a marked row went on as a changed finding, drawn in the widget
+	// and counted as suppressed for good; only its mark may keep it.
+	it("lets a marked row go when its file changed", async () => {
+		const saved = exportWidgetState();
+		for (const entry of saved.files)
+			for (const d of entry.diagnostics) d.disposition = "suppress";
+		await widgetStore.restore(beginScope({ role: "primary" }), saved, {
+			reason: "resume",
+			source: "own-sidecar",
+			savedAt: fs.statSync(file).mtimeMs + 1000,
+			sessionManager: undefined,
+			cwd: tmp,
+		});
+		expect(getWidgetSummary().totalSuppressed).toBe(1);
+		await reconcileStaleWidgetFiles();
+		expect(getWidgetSummary().totalSuppressed).toBe(0);
+		expect(renderWidget(50, theme).join("\n")).not.toContain("sqli");
 	});
 
 	it("resumes as stale, and stays out of the published payload", async () => {

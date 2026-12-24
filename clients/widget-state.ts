@@ -144,8 +144,9 @@ export interface WidgetDiagnostic {
 	 * from current import mtimes each sweep.
 	 */
 	stale?: boolean;
-	/** Which freshness gate demoted this entry: "past-eof" (#1641) or
-	 * "dependency-drift" (#1631). Each gate heals only its own demotions. */
+	/** Which freshness gate demoted this entry: "past-eof" (#1641),
+	 * "dependency-drift" (#1631), or "changed" (#6536: the file changed and no
+	 * check asked its server again). Each gate heals only its own demotions. */
 	staleReason?: string;
 	/**
 	 * #2275: how many turn ends have re-served this diagnostic while
@@ -1442,8 +1443,12 @@ export function recordDiagnostics(
 		if (owed === undefined) delete rec.deferredCoverageOwed;
 		else rec.deferredCoverageOwed = owed;
 	}
+	// A marked row is not a finding to keep: `retainSuppressedRows` owns it.
 	let unasked = rec.allDiagnostics.filter(
-		(d) => d.serverId !== undefined && keepServerIds?.has(d.serverId),
+		(d) =>
+			d.disposition === undefined &&
+			d.serverId !== undefined &&
+			keepServerIds?.has(d.serverId),
 	);
 	if (unasked.length > 0) {
 		// Each kept row is judged by its own read: this write moves `touchedAt`.
@@ -1790,6 +1795,18 @@ export function classifyDiagnosticTier(
 	return undefined;
 }
 
+/**
+ * A row that describes content the file no longer has: its line is past the end
+ * (#1641), or the file changed and nothing asked its server again (#6536). It
+ * keeps its severity for display, is in no tally, and its file reads pending
+ * ({@link isPendingAnalysis}). A dependency-drift demotion (#1631 criterion 3)
+ * is different: the finding is still real evidence about this content, only its
+ * BLOCKING authority is revoked until re-confirmed, so it stays in the tally.
+ */
+function isOutOfDate(d: WidgetDiagnostic): boolean {
+	return d.stale === true && d.staleReason !== "dependency-drift";
+}
+
 /** Recompute the {blocking, errors, warnings} tally for a diagnostic set.
  * `hint`/`info` tier findings are tallied separately — see
  * {@link classifyDiagnosticTier} and {@link countAdvisories} — and never
@@ -1805,17 +1822,7 @@ function countDiagnostics(diags: WidgetDiagnostic[]): {
 	for (const diagnostic of diags) {
 		if (diagnostic.disposition) continue;
 		if (isBlocking(diagnostic)) blocking++;
-		// A past-EOF stale entry keeps its severity for display purposes but is
-		// excluded from the error/warning tallies alongside blocking — its cited
-		// coordinate is no longer trustworthy, same reasoning as `isBlocking`.
-		// A dependency-drift demotion (#1631 criterion 3) is different: the
-		// finding itself is still real evidence, only its BLOCKING authority is
-		// revoked until re-confirmed, so it stays in the error/warning tally.
-		if (
-			diagnostic.stale &&
-			(diagnostic.staleReason ?? "past-eof") === "past-eof"
-		)
-			continue;
+		if (isOutOfDate(diagnostic)) continue;
 		const tier = classifyDiagnosticTier(diagnostic);
 		if (tier === "error") errors++;
 		else if (tier === "warning") warnings++;
@@ -1827,7 +1834,7 @@ function countDiagnostics(diags: WidgetDiagnostic[]): {
 	return { blocking, errors, warnings };
 }
 
-/** Count `hint`/`info` tier findings using the same past-EOF exclusion as
+/** Count `hint`/`info` tier findings using the same exclusion as
  * {@link countDiagnostics} (#2414). Kept as a standalone accessor rather than
  * a new `FileRecord.diagnosticCounts` field — the footer never renders this
  * number, only `getFileDiagnosticSummaries` (mode=all) needs it, to keep a
@@ -1835,11 +1842,7 @@ function countDiagnostics(diags: WidgetDiagnostic[]): {
 function countAdvisories(diags: WidgetDiagnostic[]): number {
 	let advisories = 0;
 	for (const diagnostic of diags) {
-		if (
-			diagnostic.stale &&
-			(diagnostic.staleReason ?? "past-eof") === "past-eof"
-		)
-			continue;
+		if (isOutOfDate(diagnostic)) continue;
 		if (classifyDiagnosticTier(diagnostic) === "advisory") advisories++;
 	}
 	return advisories;
@@ -2435,7 +2438,8 @@ export async function reconcileStaleWidgetFiles(
 						? spans.has(d.anchorSpan)
 						: !mtimeStale(d);
 				if (current) return [d];
-				return d.serverId !== undefined &&
+				return d.disposition === undefined &&
+					d.serverId !== undefined &&
 					canGoUnasked(d.serverId) &&
 					!isAuxiliarySwitchedOff(d.serverId, getFlag, rec.filePath)
 					? [asChanged(d)]
@@ -2861,7 +2865,7 @@ export function getFileDiagnosticSummaries(): FileDiagnosticSummary[] {
 			errors: rec.diagnosticCounts.errors,
 			warnings: rec.diagnosticCounts.warnings,
 			advisories: countAdvisories(live),
-			hasFinalSnapshot: rec.hasFinalDiagnosticsSnapshot,
+			hasFinalSnapshot: !isPendingAnalysis(rec),
 			...(rec.uncheckedReason !== undefined && {
 				uncheckedReason: rec.uncheckedReason,
 			}),
@@ -3637,6 +3641,8 @@ function formatFileTokenHorizontal(
 		countsStyled = " " + eColor(`${errors}E`);
 	} else if (warnings > 0) {
 		countsStyled = " " + yellow(`${warnings}W`);
+	} else if (isPendingAnalysis(rec)) {
+		countsStyled = " " + dim("pending");
 	}
 
 	const fixedWidth = visibleWidth(dotChar) + 1 + visibleWidth(countsStyled);
@@ -3711,9 +3717,10 @@ function shouldRenderFile(rec: FileRecord): boolean {
 // record that holds some draws them, and the store's idle eviction keeps them
 // as it keeps a final snapshot's. Two records are unfinished and hold findings:
 // a changed file the stale sweep kept (#4625), and a file whose earlier
-// findings wait for the snapshot of its next run.
+// findings wait for the snapshot of its next run. An out-of-date row is in no
+// tally but is drawn too, as `○ … [stale]` under a pending file (#6536).
 function holdsDrawableFindings(rec: FileRecord): boolean {
-	return classifyFileTier(rec) !== "clean";
+	return classifyFileTier(rec) !== "clean" || holdsOutOfDateRow(rec);
 }
 
 function hasLiveDiagnostic(rec: FileRecord): boolean {
@@ -3738,9 +3745,17 @@ function isUncheckedClean(rec: FileRecord): boolean {
 
 // A record without a final snapshot is unfinished evidence whether or not a
 // runner reported: a stale record the reconcile retained (#4620) carries no
-// runner, and the footer must still withhold `✓ clean` for it.
+// runner, and the footer must still withhold `✓ clean` for it. So must a final
+// snapshot that did not ask every server and left a row out of date (#6536).
+// THE one answer to "was this content checked": every reader asks it here.
 function isPendingAnalysis(rec: FileRecord): boolean {
-	return !rec.hasFinalDiagnosticsSnapshot;
+	return !rec.hasFinalDiagnosticsSnapshot || holdsOutOfDateRow(rec);
+}
+
+function holdsOutOfDateRow(rec: FileRecord): boolean {
+	return rec.allDiagnostics.some(
+		(d) => d.disposition === undefined && isOutOfDate(d),
+	);
 }
 
 function capStoredDiagnostics(
@@ -3764,13 +3779,8 @@ function countTotalIn(
 ): number {
 	let n = 0;
 	for (const rec of recs) {
-		// #6536: the status line counts only rows that may be current. Reports
-		// keep reading `diagnosticCounts`, which still lists a changed row.
-		const counts = countDiagnostics(
-			rec.allDiagnostics.filter((d) => d.staleReason !== "changed"),
-		);
-		if (severity === "error") n += counts.errors;
-		else n += counts.warnings;
+		if (severity === "error") n += rec.diagnosticCounts.errors;
+		else n += rec.diagnosticCounts.warnings;
 	}
 	return n;
 }

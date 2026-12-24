@@ -4096,13 +4096,16 @@ async function formatAllMode(
 			: "");
 
 	// Filter to files with actual issues. A file whose only findings were
-	// demoted by the #1641 past-EOF gate has blocking/errors/warnings at 0 —
-	// counting it as "issue-free" would tell the agent the file is CLEAN when
-	// it actually has an unconfirmed finding waiting on a rescan. Surface it
-	// under `severity: "all"` (the gate's own advisory tier) so it stays
-	// visible; a narrower `error`/`warning` filter still excludes it, matching
-	// how those filters already treat any other non-matching severity.
+	// demoted by the #1641 past-EOF gate, or left by a changed file (#6536), has
+	// blocking/errors/warnings at 0 — counting it as "issue-free" would tell the
+	// agent the file is CLEAN when it actually has an unconfirmed finding waiting
+	// on a rescan. It is listed under the severities its own row matches, which
+	// is what the "not checked again … shown" line counts.
 	const withIssues = visibleSummaries.filter((s) => {
+		if (
+			(s.diagnostics ?? []).some((d) => d.stale && matchesSeverity(d, severity))
+		)
+			return true;
 		if (severity === "error") return s.blocking > 0 || s.errors > 0;
 		// #2414: a "warning" filter must not admit hint/info — that is exactly
 		// the "present hints as warnings" defect this issue exists to close.
@@ -4112,13 +4115,7 @@ async function formatAllMode(
 		// warnings === 0) must still surface here, or the #2414 fix that stops
 		// hints inflating `warnings` would silently drop that file from the
 		// detailed listing instead of just from the compact warning tally.
-		return (
-			s.blocking > 0 ||
-			s.errors > 0 ||
-			s.warnings > 0 ||
-			s.advisories > 0 ||
-			(s.diagnostics ?? []).some((d) => d.stale)
-		);
+		return s.blocking > 0 || s.errors > 0 || s.warnings > 0 || s.advisories > 0;
 	});
 
 	// #5287: the files no check completed on are not part of "No issues".

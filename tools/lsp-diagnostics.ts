@@ -1860,12 +1860,8 @@ function reconcileWidgetFromLspResult(
 				check.excludeServerIds,
 				check.serverScope === "primary"
 					? getServersForFileWithConfig(file)
+							.filter(isAuxiliary)
 							.map((server) => server.id)
-							.filter(
-								(id) =>
-									id !== primaryServerId(file) &&
-									!retagged.some((d) => d.serverId === id),
-							)
 					: [],
 			),
 			...(check.unconfirmedServerIds ?? []).filter(
