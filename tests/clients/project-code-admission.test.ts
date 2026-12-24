@@ -274,7 +274,7 @@ describe("turn end leaves out the tests of a refused checkout", () => {
 				resetLSPService: () => {},
 				resetFormatService: () => {},
 			} as unknown as Parameters<typeof handleTurnEnd>[0]);
-			expect(ran).toEqual([testOf(own)]);
+			expect(ran.map((file) => path.normalize(file))).toEqual([testOf(own)]);
 			const records = JSON.stringify(getDegradationSummary());
 			expect(records.split(JSON.stringify("tests:" + refused))).toHaveLength(2);
 		},
