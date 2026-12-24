@@ -181,6 +181,7 @@ function simulate(
 	files: string[],
 	changesFails = false,
 	forced: Record<string, string> = {},
+	reuse: Record<string, string> = {},
 ) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-docs-skip-"));
 	const output = path.join(dir, "output");
@@ -237,6 +238,8 @@ function simulate(
 					: (hasStatusFunction(job.if) || implicitSuccess) &&
 						evaluate(job.if, ctx);
 			results[id] = runs ? (forced[id] ?? "success") : "skipped";
+			// A skipped job has no outputs.
+			if (id === "reuse-pr-run" && runs) outputs[id] = reuse;
 		}
 		return { changes, results };
 	} finally {
@@ -315,6 +318,7 @@ describe("CI gate (#5505)", () => {
 		"latency",
 		"lint-and-typecheck",
 		"prod-install-build",
+		"reuse-pr-run",
 		"test",
 		"tla-models",
 		"tla-shards",
@@ -324,16 +328,26 @@ describe("CI gate (#5505)", () => {
 	const gate = CI["ci-gate"];
 	// Each shard set and its aggregate are one input to the verdict.
 	const shardSets = ["test", "unit-tests", "tla-shards", "tla-models"];
-	const single = inputs.filter((id) => !shardSets.includes(id));
+	// The reuse decision is judged by its output, below.
+	const single = inputs.filter(
+		(id) => id !== "reuse-pr-run" && !shardSets.includes(id),
+	);
 	const green = Object.fromEntries(
 		inputs.map((id) => [id, AGGREGATES.includes(id) ? "skipped" : "success"]),
 	);
-	const passes = (results: Ctx["results"], formal: string) =>
+	const passes = (
+		results: Ctx["results"],
+		formal: string,
+		reuse: Record<string, string> = {},
+	) =>
 		evaluate(String(gate.env?.PASSED), {
 			event: "pull_request",
 			results,
 			changes: { code: "true", formal },
-			outputs: { changes: declaredOutputs({ formal }) },
+			outputs: {
+				changes: declaredOutputs({ formal }),
+				"reuse-pr-run": reuse,
+			},
 		});
 
 	it("always judges the full job graph without a checkout or a tolerated exit", () => {
@@ -448,6 +462,65 @@ describe("CI gate (#5505)", () => {
 		},
 	);
 
+	// #3801: a master push that relies on a pull request run skips the jobs that
+	// run passed. Recurrence: a green gate over tests nobody ran.
+	const REUSED = [
+		"latency",
+		"lint-and-typecheck",
+		"prod-install-build",
+		"test",
+		"tla-shards",
+		"unit-tests-windows",
+	];
+	const files = ["formal/file-locks/FileLock.tla", "clients/index.ts"];
+	const reused = { full_ci: "false" };
+
+	it("skips on a reused run only what that run passed, and stays green", () => {
+		const full = simulate("push", files).results;
+		const { results } = simulate("push", files, false, {}, reused);
+		expect(
+			Object.keys(CI).filter(
+				(id) => full[id] === "success" && results[id] === "skipped",
+			),
+		).toEqual(expect.arrayContaining(REUSED));
+		for (const id of Object.keys(CI))
+			if (!REUSED.includes(id)) expect(results[id], id).toBe(full[id]);
+		expect(results["ci-gate"]).toBe("success");
+		expect(passes(results, "true", reused)).toBe(true);
+	});
+
+	it.each(["changes", "actionlint-markdownlint", "install-test"])(
+		"still judges %s on a reused run",
+		(id) => {
+			for (const result of ["failure", "cancelled", "skipped", ""])
+				expect(passes({ ...green, [id]: result }, "false", reused)).toBe(false);
+		},
+	);
+
+	it("runs and judges every job when the decision failed, or gave no answer", () => {
+		const full = simulate("push", files).results;
+		const failed = simulate("push", files, false, {
+			"reuse-pr-run": "failure",
+		});
+		expect(failed.results).toEqual({ ...full, "reuse-pr-run": "failure" });
+		for (const full_ci of ["", "true"]) {
+			const answer = { full_ci };
+			expect(simulate("push", files, false, {}, answer).results).toEqual(full);
+			expect(passes({ ...green, test: "skipped" }, "false", answer)).toBe(
+				false,
+			);
+		}
+	});
+
+	it.each(["pull_request", "workflow_dispatch"])(
+		"never reuses a run on %s",
+		(event) => {
+			const { results } = simulate(event, files, false, {}, reused);
+			expect(results["reuse-pr-run"]).toBe("skipped");
+			for (const id of REUSED) expect(results[id], id).toBe("success");
+		},
+	);
+
 	it("rejects a failed classifier even if the models report a skip", () => {
 		expect(
 			passes(
@@ -483,13 +556,12 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 	// test OUTSIDE those directories merged green. Proven red by
 	// `docs/public-api-stability.md` (tests/clients/config-diagnostic-codes.test.ts)
 	// and `docs/*_rules_catalog.md` (tests/scripts/rule-catalogs.test.ts).
-	// The shards carry no `if:`, no `changes` need and no replacement lane exists.
-	it("keeps the Unit shards on a docs-only diff: no `if`, no `changes` need, no replacement lane", () => {
+	// The shards carry no `changes` need and no replacement lane exists.
+	it("keeps the Unit shards on a docs-only diff: no `changes` need, no replacement lane", () => {
 		const { results } = simulate("pull_request", DOCS_ONLY);
 		expect(results.test).toBe("success");
-		expect(CI.test.if).toBeUndefined();
 		expect(asList(CI.test.needs)).not.toContain("changes");
-		expect(asList(CI["unit-tests"].needs)).toEqual(["test"]);
+		expect(asList(CI["unit-tests"].needs)).toEqual(["reuse-pr-run", "test"]);
 		expect(
 			Object.values(CI).filter((job) => job.name === "Docs governance tests"),
 		).toEqual([]);
@@ -891,7 +963,10 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			"tla-models",
 			"tla-shards",
 		]);
-		for (const id of ["install-test", "latency", "prod-install-build"])
-			expect(CI[id].if, id).toBe("${{ !cancelled() }}");
+		expect(CI["install-test"].if).toBe("${{ !cancelled() }}");
+		for (const id of ["latency", "prod-install-build"])
+			expect(CI[id].if, id).toBe(
+				"${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}",
+			);
 	});
 });
