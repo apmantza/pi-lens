@@ -623,6 +623,13 @@ export interface LSPClientInfo {
 			 * for itself, so this is never a claim the client has to trust blindly.
 			 */
 			contentHash?: string,
+			/**
+			 * #6508: asked when this entry runs and the server already holds these
+			 * bytes: does that send, made at `sentAtMs`, stand for this one? If so
+			 * nothing is re-sent, only a save still owed, and the call resolves
+			 * `true`. Omitted: always send.
+			 */
+			heldSendStands?: (sentAtMs: number) => boolean,
 		): Promise<boolean | void>;
 		change(
 			filePath: string,
@@ -5882,6 +5889,38 @@ export type PushWaitOutcome =
 
 type PushWaitSettle = PushWaitOutcome | typeof PULL_REGISTERED;
 
+/** #6508: `Date.now()` of the last thing the server was told on a connection. */
+const lastToldAtMs = new WeakMap<MessageConnection, number>();
+
+/**
+ * #6508: what is left of `timeoutMs` for a wait that already holds a clean
+ * answer. The budget counts from the last thing the server was told, not from
+ * the ask: any file's text, a save or a watched change may still change the
+ * answer. That is #6495's rule, for every server and event.
+ *
+ * It never settles on the empty answer alone. gopls 0.23 and clangd publish an
+ * empty set about 50 ms after a send and the findings for the same version 250
+ * to 1000 ms later.
+ */
+function budgetLeftForStoredAnswer(
+	state: LSPClientState,
+	normalizedPath: string,
+	timeoutMs: number,
+	minVersion: number | undefined,
+): number {
+	if (
+		// Something is still to be sent, or a received answer still to be stored.
+		state.notifyChangeQueues.size > 0 ||
+		state.watchQueue.size > 0 ||
+		state.evidence.pendingDiagnostics.has(normalizedPath) ||
+		readStoredAnswer(state, normalizedPath, { minVersion }).kind !== "clean"
+	)
+		return timeoutMs;
+	const now = Date.now();
+	const toldAt = lastToldAtMs.get(state.connection) ?? now;
+	return Math.max(0, toldAt + timeoutMs - now);
+}
+
 export async function clientWaitForDiagnostics(
 	state: LSPClientState,
 	filePath: string,
@@ -6123,7 +6162,8 @@ export async function clientWaitForDiagnostics(
 	// unversioned empty publish proves no version, so it still waits. Only a
 	// wait that sent a version (`minVersion`) can settle on it: a dependent's
 	// version does not move when its dependency changes, so a wait with no
-	// baseline would read an empty answer the dependency change made stale.
+	// baseline would read an empty answer the dependency change made stale. It
+	// settles on that answer by `budgetLeftForStoredAnswer` instead (#6508).
 	const readyAtArm =
 		deferredPull !== undefined ||
 		(versionsMatch() &&
@@ -6160,7 +6200,9 @@ export async function clientWaitForDiagnostics(
 
 	const deadlineAt = deferredPull?.deadlineAt ?? options.pushDeadlineAt;
 	const pushBudgetMs =
-		deadlineAt === undefined ? timeoutMs : Math.max(0, deadlineAt - Date.now());
+		deadlineAt === undefined
+			? budgetLeftForStoredAnswer(state, normalizedPath, timeoutMs, minVersion)
+			: Math.max(0, deadlineAt - Date.now());
 	const pushDeadlineAt = Date.now() + pushBudgetMs;
 	const settled = await new Promise<PushWaitSettle>((resolve) => {
 		// #5895 r8: die-then-arm. The r7 cancel walk runs from
@@ -7033,10 +7075,23 @@ async function handleNotifyOpenOnce(
 	coalescedCount = 0,
 	saved = false,
 	contentHash?: string,
+	heldSendStands?: (sentAtMs: number) => boolean,
 ): Promise<boolean> {
 	if (!isClientAlive(state)) return false;
 	const normalizedPath = normalizeMapKey(filePath);
 	const uri = documentUri(state, filePath, normalizedPath);
+
+	// #6508: another writer sent these bytes after this one decided to. CUE
+	// publishes only for the first of two versions with the same text.
+	const held = state.documentContentHashes.get(normalizedPath);
+	if (
+		held?.sentAtMs !== undefined &&
+		held.hash === contentHash &&
+		heldSendStands?.(held.sentAtMs)
+	) {
+		if (saved) await sendDidSave(state, normalizedPath, uri, content, true);
+		return true;
+	}
 
 	if (
 		state.openDocuments.has(normalizedPath) ||
@@ -7494,6 +7549,8 @@ export function handleNotifyOpen(
 	readStamp?: number,
 	/** #2066: the caller's #1095 fingerprint of these same bytes, if it has one. */
 	contentHash?: string,
+	/** See `notify.open`. */
+	heldSendStands?: (sentAtMs: number) => boolean,
 ): Promise<boolean> {
 	// #3543: no dead-client check here. The queued run makes it and resolves
 	// false; an early return only duplicated that answer.
@@ -7513,6 +7570,7 @@ export function handleNotifyOpen(
 				coalescedCount,
 				queuedSaved,
 				wire.contentHash,
+				heldSendStands,
 			),
 		saved,
 		readStamp,
@@ -9419,6 +9477,7 @@ export async function createLSPClient(options: {
 				saved,
 				readStamp,
 				contentHash,
+				heldSendStands,
 			) {
 				return handleNotifyOpen(
 					state,
@@ -9430,6 +9489,7 @@ export async function createLSPClient(options: {
 					saved,
 					readStamp,
 					contentHash,
+					heldSendStands,
 				);
 			},
 			async change(filePath, content, contentHash) {
@@ -10118,8 +10178,11 @@ async function safeSendNotification(
 	method: string,
 	params: unknown,
 ): Promise<boolean> {
+	// #6508: noted on both sides of the write, which backpressure can hold.
+	lastToldAtMs.set(connection, Date.now());
 	try {
 		await connection.sendNotification(method as never, ...paramsArgs(params));
+		lastToldAtMs.set(connection, Date.now());
 		return true;
 	} catch (err) {
 		if (isStreamError(err)) {

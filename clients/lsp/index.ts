@@ -1319,30 +1319,7 @@ export class LSPService {
 		// #3501: another client instance (a respawn, a replacement after an
 		// eviction) was never sent this content, whatever its predecessor held.
 		if (previous.client.deref() !== client) return false;
-		// #4320: a Created this client sent since that push can change the answer
-		// for the same bytes (an import that failed now resolves), and the stored
-		// diagnostics predate it. Push again so the server re-checks the file.
-		// Two records are not such a change. A holders record (`FileCreation.
-		// sentTo`): its sender told this client (a drift heal's, #4535 r3 F1:
-		// counting it re-sent every held file in the root and cleared each
-		// client's answer; or a landed save's). And a record of a path whose
-		// last push to this client carried a save: clangd and Pyrefly re-check
-		// the dependents on that save, so the identical re-send only cleared
-		// the answer, and clangd never publishes for it (#4535, a gap-13 record
-		// after an announced edit; #6289 r2, a HEAD move's record after its
-		// saved push). An unsaved push re-checks no dependent, so the record
-		// counts for it (CR1/CR2).
-		if (
-			workspaceFileCreatedAtFor(
-				(id) => id === client.serverId,
-				(root) => root === client.root,
-				(creation) =>
-					creation.sentTo !== "holders" &&
-					!lastPushSavedOn(client, creation.path),
-			) >= previous.touchedAt
-		) {
-			return false;
-		}
+		if (this.createdSince(client, previous.touchedAt)) return false;
 		// F3: `getSentContent` is optional only so a client shape that cannot
 		// report a record can exist at all. Such a client, and one that reports
 		// no record for this document, are both "not known to hold these bytes".
@@ -1355,6 +1332,33 @@ export class LSPService {
 		// Round 4: that answer counts content sends only; a running save leaves
 		// the record final, so it still skips here.
 		return client.hasNotifyInFlight?.(filePath) === false;
+	}
+
+	/**
+	 * #4320: a Created this client sent since `at` can change the answer
+	 * for the same bytes (an import that failed now resolves), and the stored
+	 * diagnostics predate it. Push again so the server re-checks the file.
+	 * Two records are not such a change. A holders record (`FileCreation.
+	 * sentTo`): its sender told this client (a drift heal's, #4535 r3 F1:
+	 * counting it re-sent every held file in the root and cleared each
+	 * client's answer; or a landed save's). And a record of a path whose
+	 * last push to this client carried a save: clangd and Pyrefly re-check
+	 * the dependents on that save, so the identical re-send only cleared
+	 * the answer, and clangd never publishes for it (#4535, a gap-13 record
+	 * after an announced edit; #6289 r2, a HEAD move's record after its
+	 * saved push). An unsaved push re-checks no dependent, so the record
+	 * counts for it (CR1/CR2).
+	 */
+	private createdSince(client: LSPClientInfo, at: number): boolean {
+		return (
+			workspaceFileCreatedAtFor(
+				(id) => id === client.serverId,
+				(root) => root === client.root,
+				(creation) =>
+					creation.sentTo !== "holders" &&
+					!lastPushSavedOn(client, creation.path),
+			) >= at
+		);
 	}
 
 	/**
@@ -3721,6 +3725,7 @@ export class LSPService {
 			// stalled server (which has no entry) gets re-pushed. `notifySkipped` stays
 			// as the file-level "every server was skipped" summary for the logs and the
 			// no-new-version baseline below.
+			const sendDecidedAt = Date.now();
 			const notifySkippedServerIds = new Set(
 				spawned
 					.filter(
@@ -4036,6 +4041,11 @@ export class LSPService {
 										// these exact bytes (`contentHash` above). Without it the send
 										// walks the document again for the same sha256.
 										contentHash,
+										// #6508: a drift sweep or another touch may land the same
+										// bytes first; its send stands unless a file was created since.
+										(sentAtMs) =>
+											sentAtMs >= sendDecidedAt &&
+											!this.createdSince(entry.client, sentAtMs),
 									)
 									.then((sent) => sent !== false),
 						);
