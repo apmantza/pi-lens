@@ -470,6 +470,22 @@ describe("a file whose project is not the working directory's (#4535)", () => {
 		expect(await diagnose({ path: at("main.zed") }, elsewhere)).toContain(GONE);
 	}, 30_000);
 
+	// Recurrence: rust-analyzer writes `Cargo.lock` as it starts, and the first
+	// look at its root read that as an install: every server was started again.
+	it("keeps the server that wrote its own lockfile as it started", async () => {
+		const at = unresolved("outside-lock");
+		await diagnose({ path: at("main.zed") }, elsewhere);
+		write(at("package-lock.json"), "{}");
+
+		expect(await diagnose({ path: at("main.zed") }, elsewhere)).toContain(
+			CLEAN,
+		);
+		const starts = traceLines(at("")).filter((line) =>
+			line.startsWith("recv initialized"),
+		);
+		expect(starts).toHaveLength(1);
+	}, 30_000);
+
 	it("reads unconfirmed when the look there fails", async () => {
 		const at = unresolved("outside-failed");
 		await diagnose({ path: at("main.zed") }, elsewhere);

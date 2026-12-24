@@ -888,26 +888,27 @@ export async function lookBeforeAnswer(
 		asked.slice(ANSWER_LOOK_MAX_ROOTS).map(({ root }) => root),
 	);
 	const beyond = unlooked.size;
+	const options: OutOfBandLookOptions = {
+		walk: "always",
+		signal,
+		// #5501: a server may have started before a root's first look. Never
+		// `since`: a server that writes its own lockfile as it starts
+		// (rust-analyzer) would read as an install and be started again.
+		liveClients: () => service.livePrimaryClientRoots?.() ?? [],
+	};
 	await Promise.all([
-		lookForOutOfBandChanges(cwd, "tool_call", undefined, {
-			walk: "always",
-			signal,
-			// #5501: a server may have started before this root's first look.
-			liveClients: () => service.livePrimaryClientRoots?.() ?? [],
-		}),
-		...asked.slice(0, ANSWER_LOOK_MAX_ROOTS).map(({ root, spawnedAt }) =>
-			lookForOutOfBandChanges(root, "tool_call", undefined, {
-				walk: "always",
-				signal,
-				since: spawnedAt,
-			}).catch((cause: unknown) => {
-				unlooked.add(root);
-				recordDegradationOnce({
-					kind: "lsp-client-root-look-failed",
-					subject: root,
-					reason: `the look at a live client root failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-				});
-			}),
+		lookForOutOfBandChanges(cwd, "tool_call", undefined, options),
+		...asked.slice(0, ANSWER_LOOK_MAX_ROOTS).map(({ root }) =>
+			lookForOutOfBandChanges(root, "tool_call", undefined, options).catch(
+				(cause: unknown) => {
+					unlooked.add(root);
+					recordDegradationOnce({
+						kind: "lsp-client-root-look-failed",
+						subject: root,
+						reason: `the look at a live client root failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+					});
+				},
+			),
 		),
 	]);
 	if (beyond > 0)
