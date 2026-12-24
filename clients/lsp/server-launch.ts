@@ -40,6 +40,7 @@ import {
 	safeSpawnAsync,
 } from "../safe-spawn.js";
 import {
+	inUnadmittedSpawnRoot,
 	isUntrustedProjectPath,
 	recordProjectCommandRefusal,
 	withUnadmittedRootSpawns,
@@ -327,6 +328,11 @@ const PI_LENS_BIN_DIR = path.join(getGlobalPiLensDir(), "bin");
 // All steps are silent and gated by canInstall(). Returns undefined if no
 // binary can be found or installed.
 
+export interface LaunchRefusals {
+	refused: boolean;
+	bareRefused: boolean;
+}
+
 export interface ResolveAndLaunchSpec {
 	/** Ordered list of full paths / bare commands to try first */
 	candidates: string[];
@@ -350,7 +356,7 @@ export interface ResolveAndLaunchSpec {
 	 * passes one object to every stage; each call adds the refusals it met, so a
 	 * later managed lookup obeys a refusal an earlier stage met (#4515).
 	 */
-	refusals?: { refused: boolean; bareRefused: boolean };
+	refusals?: LaunchRefusals;
 	/**
 	 * #6051: out-parameter. Receives the candidate commands when every one of
 	 * them came back `tool-not-found`, before any install stage runs; the
@@ -1151,7 +1157,9 @@ type InitializationConfig = Record<string, unknown>;
  */
 export interface LaunchField {
 	/** PATH or full-path candidates; a function is evaluated at each spawn. */
-	candidates: readonly string[] | ((root: string) => string[]);
+	candidates:
+		| readonly string[]
+		| ((root: string, refusals: LaunchRefusals) => string[]);
 	args: readonly string[];
 	/** Installer tool id, checked and installed through `ensureTool()`. */
 	managedToolId?: string;
@@ -1176,10 +1184,15 @@ export function launchedServer(
 	return {
 		...info,
 		async spawn(root, options) {
+			// #6533: a candidate list names toolchain dirs by absolute path, which
+			// `launchLSP` does not judge, so the list is built inside the scope that
+			// names a root not admitted for project code.
+			const refusals: LaunchRefusals = { refused: false, bareRefused: false };
+			const { candidates: listed } = launch;
 			const candidates =
-				typeof launch.candidates === "function"
-					? launch.candidates(root)
-					: [...launch.candidates];
+				typeof listed === "function"
+					? spawnsJudgedAgainstRoot(root, () => listed(root, refusals))
+					: [...listed];
 			// A throw below must not leave the previous attempt's record standing.
 			noteLspLaunchNotFound(info.id, info.name, []);
 			// #6051: a launch that outlives the service must not publish into the
@@ -1191,6 +1204,7 @@ export function launchedServer(
 					candidates,
 					args: [...launch.args],
 					cwd: root,
+					refusals,
 					toolNotFound,
 					...(launch.managedToolId !== undefined && {
 						managedToolId: launch.managedToolId,
@@ -1377,7 +1391,9 @@ export function dotnetToolCandidates(tool: string): string[] {
  *
  * #4530 (#4776): these are toolchain dirs (`$GOPATH/bin`, `$CARGO_HOME/bin`),
  * and the launcher starts a named file without judging it, so an entry that is
- * the session repository's bytes is dropped here until pi trusts the project.
+ * the session repository's bytes is dropped here until pi trusts the project,
+ * and so is one in the root of a launch not admitted for project code (#6533).
+ * A drop counts as a refusal, so the launch installs nothing over that file.
  *
  * #5715: on win32 the extensionless spelling is only ever a PATHEXT completion
  * (cmd.exe runs `<dir>\<tool>.exe`, `.cmd`, `.bat`, ... for it), so judging the
@@ -1385,19 +1401,29 @@ export function dotnetToolCandidates(tool: string): string[] {
  * project dir whatever sits beside it; no list of extensions is consulted to
  * decide, only to name the refused sibling in the record.
  */
-function binExeVariants(dir: string, tool: string): string[] {
+function binExeVariants(
+	dir: string,
+	tool: string,
+	refusals?: LaunchRefusals,
+): string[] {
+	const refused = (file: string): boolean =>
+		isUntrustedProjectPath(file) || inUnadmittedSpawnRoot(file);
+	const refuse = (file: string): void => {
+		recordProjectCommandRefusal(file);
+		if (refusals) refusals.refused = true;
+	};
 	const win32 = process.platform === "win32";
 	const bare = path.join(dir, tool);
 	const variants = win32 ? [path.join(dir, `${tool}.exe`), bare] : [bare];
 	const admitted: string[] = [];
 	for (const candidate of variants) {
-		if (existsSync(candidate) && isUntrustedProjectPath(candidate)) {
-			recordProjectCommandRefusal(candidate);
+		if (existsSync(candidate) && refused(candidate)) {
+			refuse(candidate);
 			continue;
 		}
-		if (win32 && candidate === bare && isUntrustedProjectPath(bare)) {
+		if (win32 && candidate === bare && refused(bare)) {
 			const sibling = pathextSibling(dir, tool);
-			if (sibling) recordProjectCommandRefusal(sibling);
+			if (sibling) refuse(sibling);
 			continue;
 		}
 		admitted.push(candidate);
@@ -1432,7 +1458,10 @@ function pathextSibling(dir: string, tool: string): string | undefined {
  * `go env -w GOBIN` may point. `go` refuses a relative one, and a relative path
  * would name another file once the tool starts in another directory (#6533).
  */
-export function goBinCandidates(tool: string): string[] {
+export function goBinCandidates(
+	tool: string,
+	refusals?: LaunchRefusals,
+): string[] {
 	const gopath = process.env.GOPATH?.split(path.delimiter)[0];
 	const dirs = new Set([
 		process.env.GOBIN ?? "",
@@ -1443,14 +1472,17 @@ export function goBinCandidates(tool: string): string[] {
 		tool,
 		...[...dirs]
 			.filter((dir) => path.isAbsolute(dir))
-			.flatMap((dir) => binExeVariants(dir, tool)),
+			.flatMap((dir) => binExeVariants(dir, tool, refusals)),
 	];
 }
 
 /** Rust: `$CARGO_HOME/bin` or `~/.cargo/bin` — cargo/rustup binaries + proxies. */
-export function cargoBinCandidates(tool: string): string[] {
+export function cargoBinCandidates(
+	tool: string,
+	refusals?: LaunchRefusals,
+): string[] {
 	const cargoHome = process.env.CARGO_HOME || path.join(os.homedir(), ".cargo");
-	return [tool, ...binExeVariants(path.join(cargoHome, "bin"), tool)];
+	return [tool, ...binExeVariants(path.join(cargoHome, "bin"), tool, refusals)];
 }
 
 /**

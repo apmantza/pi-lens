@@ -12,6 +12,7 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../../clients/project-trust.js";
+import { withUnadmittedRootSpawns } from "../../../clients/session-repository.js";
 import { withPlatform } from "../../support/platform-stub.js";
 import { removeTempDirSync } from "../test-utils.js";
 
@@ -239,6 +240,24 @@ describe("binExeVariants win32 PATHEXT sibling trust refusal (#5715)", () => {
 			expectLaunchedOnWin32Without([extensionless]);
 		},
 	);
+
+	// #6533 F4: the same PATHEXT rule for an adopted root under a trusted session.
+	it("win32: a root not admitted for project code yields no candidate a .cmd sibling could answer", () => {
+		const adopted = path.join(tempRoot, "adopted");
+		const sibling = plantDummyExe(path.join(adopted, "bin"), "gopls.cmd");
+		const exe = path.join(adopted, "bin", "gopls.exe");
+		const extensionless = path.join(adopted, "bin", "gopls");
+		vi.stubEnv("GOPATH", adopted);
+		setProjectTrustState("trusted");
+
+		expect(
+			withUnadmittedRootSpawns(adopted, () => goplsCandidates("win32")),
+		).toEqual(["gopls", exe]);
+		expect(trustRefusals()).toEqual([
+			truncateForLedger(`project-command:${sibling}`),
+		]);
+		expect(goplsCandidates("win32")).toEqual(["gopls", exe, extensionless]);
+	});
 
 	it("win32: keeps admitting variants when the project is trusted", () => {
 		const gopath = path.join(sessionDir, "gopath");

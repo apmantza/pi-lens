@@ -62,7 +62,8 @@ import {
 import prismaValidateRunner from "../../clients/dispatch/runners/prisma-validate.js";
 import { RUNNERS, TestRunnerClient } from "../../clients/test-runner-client.js";
 import { makeRunnerCtx } from "../support/runner-ctx.js";
-import { GoServer } from "../../clients/lsp/server.js";
+import { compileLspRegistry } from "../../clients/lsp/config.js";
+import { GoServer, RustServer } from "../../clients/lsp/server.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -846,11 +847,13 @@ describe.skipIf(!POSIX)("package-manager global lookups (#4530)", () => {
 		expect(trustRefusals()).toEqual([
 			truncateForLedger(`project-command:${target}`),
 		]);
-		// Control: trusted, the same candidate is started (the stand-in exits,
+		// Control: trusted and permitted, the same candidate starts (it exits,
 		// so the launch itself fails after the marker is written).
 		setProjectTrustState("trusted");
 		await expect(
-			GoServer.spawn(layout.main, { allowInstall: false }),
+			withLspProjectCodePermission(true, () =>
+				GoServer.spawn(layout.main, { allowInstall: false }),
+			),
 		).rejects.toThrow(/exited immediately/);
 		expect(ran(marker)).toBe(true);
 	});
@@ -1476,5 +1479,99 @@ describe.skipIf(!POSIX)("package-manager probe root trust (#5689)", () => {
 		resetPathWalkMemo();
 		expect(await getToolPath("oxfmt")).toBe(link);
 		expect(ran(marker)).toBe(true);
+	});
+});
+
+// Recurrence #6533 F4: the toolchain dirs a server definition names ($GOBIN,
+// $GOPATH/bin, ~/go/bin, $CARGO_HOME/bin) are lookup answers spelled as
+// absolute paths, so the launcher's bare-name refusal never judged them and a
+// trusted session ran an adopted root's own gopls.
+describe.skipIf(!POSIX)("toolchain-dir candidates in an adopted root", () => {
+	function adopt(tool = "gopls", dir = "tools") {
+		setProjectTrustState("trusted");
+		const root = path.join(layout.outside, "adopted");
+		const marker = path.join(layout.root, "adopted-ran");
+		const target = plant(path.join(root, dir), marker, tool);
+		return { root, marker, target };
+	}
+
+	function goEnv(env: { GOBIN?: string; GOPATH?: string }): void {
+		cleanups.push(withEnv({ GOBIN: undefined, GOPATH: undefined, ...env }));
+	}
+
+	it.each([
+		["GOBIN", "gopls"],
+		["~/go/bin link", "gopls"],
+		["GOPATH", "gopls"],
+		["CARGO_HOME", "rust-analyzer"],
+	] as const)(
+		"%s never starts the adopted root's %s without permission",
+		async (setup, tool) => {
+			const bins = setup === "GOPATH" || setup === "CARGO_HOME";
+			const { root, marker, target } = adopt(tool, bins ? "bin" : "tools");
+			goEnv({
+				...(setup === "GOBIN" && { GOBIN: path.dirname(target) }),
+				...(setup === "GOPATH" && { GOPATH: root }),
+			});
+			if (setup === "CARGO_HOME") cleanups.push(withEnv({ CARGO_HOME: root }));
+			if (setup === "~/go/bin link") {
+				goEnv({ GOPATH: path.join(layout.outside, "gopath") });
+				fs.mkdirSync(path.join(layout.home, "go"));
+				fs.symlinkSync(
+					path.dirname(target),
+					path.join(layout.home, "go", "bin"),
+				);
+			}
+			const server = setup === "CARGO_HOME" ? RustServer : GoServer;
+			const start = (permitted: boolean) =>
+				withLspProjectCodePermission(permitted, () =>
+					server.spawn(root, { allowInstall: false }),
+				);
+
+			expect(await start(false)).toBeUndefined();
+			expect(ran(marker)).toBe(false);
+			expect(trustRefusals()).toEqual([
+				truncateForLedger(`project-command:${target}`),
+			]);
+			// Control: with permission the same candidate is started (the stand-in
+			// exits, so the launch fails after the marker is written).
+			await expect(start(true)).rejects.toThrow(/exited immediately/);
+			expect(ran(marker)).toBe(true);
+		},
+	);
+
+	it("a refused toolchain candidate skips the go install that would overwrite it", async () => {
+		const { root, marker, target } = adopt();
+		const installs = path.join(layout.root, "go-runs");
+		writeStandIn(stub.pathDir, "go", `echo "$1" >> '${installs}'`);
+		cleanups.push(withEnv({ PI_LENS_DISABLE_LSP_INSTALL: "0" }));
+		const start = () =>
+			withLspProjectCodePermission(false, () =>
+				GoServer.spawn(root, { allowInstall: true }),
+			);
+
+		goEnv({ GOBIN: path.dirname(target) });
+		expect(await start()).toBeUndefined();
+		expect(readLog(installs)).not.toContain("install");
+		expect(ran(marker)).toBe(false);
+		// Control: with nothing refused, the same launch installs.
+		goEnv({ GOBIN: path.join(layout.outside, "empty") });
+		expect(await start()).toBeUndefined();
+		expect(readLog(installs)).toContain("install");
+	});
+
+	it("a command the user configured by path still starts inside the adopted root", async () => {
+		const { root, marker, target } = adopt();
+		const server = compileLspRegistry({
+			serverOverrides: { go: { command: [target] } },
+		}).registeredServers.find((entry) => entry.id === "go");
+
+		await expect(
+			withLspProjectCodePermission(false, async () =>
+				server?.spawn(root, { allowInstall: false }),
+			),
+		).rejects.toThrow(/exited immediately/);
+		expect(ran(marker)).toBe(true);
+		expect(trustRefusals()).toEqual([]);
 	});
 });

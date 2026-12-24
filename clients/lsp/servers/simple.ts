@@ -39,7 +39,7 @@ export const GoServer: LSPServerInfo = launchedServer({
 	// `go install` dropped there resolves even when it isn't on PATH —
 	// which is also the retry target after the runtimeInstall below.
 	launch: {
-		candidates: () => goBinCandidates("gopls"),
+		candidates: (_root, refusals) => goBinCandidates("gopls", refusals),
 		args: [],
 		runtimeInstall: { runtimeCommand: "go", install: tryGoInstallGopls },
 		initialization: () => ({ ui: { semanticTokens: true } }),
