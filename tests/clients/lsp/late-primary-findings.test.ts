@@ -2870,6 +2870,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		file = path.join(env.tmpDir, "main.ts");
 	});
 	afterEach(async () => {
+		vi.unstubAllEnvs();
 		await service.shutdown();
 		resetPendingAuxiliaryCoverage();
 		env.cleanup();
