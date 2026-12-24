@@ -1317,6 +1317,7 @@ describe("fake-lsp-server typescript.tsserverRequest URI resolution (#5943)", ()
 				// Real request builder sends a file:// URI and confirms clean.
 				const diags = await attemptTsserverSyncDiagnostics(ctx.file, {
 					getAdvertisedCommands: async () => ctx.client.getAdvertisedCommands(),
+					getHeldSend: () => ({ hash: "held", ordinal: 1 }),
 					executeCommand: async (_file, cmd, args) =>
 						ctx.client.executeCommand(cmd, args),
 				});

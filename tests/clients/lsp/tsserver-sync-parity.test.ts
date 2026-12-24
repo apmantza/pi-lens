@@ -77,6 +77,45 @@ function service(
 	return { asked, svc };
 }
 
+// Recurrence (#6549): the reply names no text, so a send around the ask made a
+// clean reply for the next text read as clean for the text asked about.
+describe("the tsserver sync answer is about the text it was asked for (#6549)", () => {
+	const held = (hash: string, ordinal: number) => ({ hash, ordinal });
+	it.each([
+		["the same send all along", [held("a", 3), held("a", 3)], "a", true],
+		["no named text", [held("a", 3), held("a", 3)], undefined, true],
+		[
+			"another text sent before the ask",
+			[held("b", 4), held("b", 4)],
+			"a",
+			false,
+		],
+		[
+			"another text sent during the ask",
+			[held("a", 3), held("b", 4)],
+			"a",
+			false,
+		],
+		["the same text sent again", [held("a", 3), held("a", 5)], "a", false],
+		["a send still in flight before", [undefined, held("a", 3)], "a", false],
+		["a send still in flight after", [held("a", 3), undefined], "a", false],
+	])("%s", async (_case, reads, about, taken) => {
+		const { svc } = service();
+		const left = [...reads];
+		svc.getHeldSend = () => left.shift();
+		const rows = await attemptTsserverSyncDiagnostics("/p/a.ts", svc, about);
+		expect(rows !== undefined).toBe(taken);
+	});
+
+	it("a service that cannot say what is held gets no answer", async () => {
+		const { svc } = service();
+		delete svc.getHeldSend;
+		expect(
+			await attemptTsserverSyncDiagnostics("/p/a.ts", svc),
+		).toBeUndefined();
+	});
+});
+
 describe("the tsserver sync answer equals the push (#6043)", () => {
 	it("carries the suggestion rows the push would", async () => {
 		const { svc, asked } = service();

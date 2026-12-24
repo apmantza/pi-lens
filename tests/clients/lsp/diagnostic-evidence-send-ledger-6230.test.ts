@@ -20,6 +20,7 @@ import {
 	recordPublicationReceipt,
 	readStoredAnswer,
 } from "../../../clients/lsp/diagnostic-evidence.js";
+import { TSSERVER_REQUEST_COMMAND } from "../../../clients/lsp/tsserver-sync.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
 
@@ -151,6 +152,74 @@ describe("#6230 L2 send ledger", () => {
 			rule: "PUBLISH_VERSION",
 			reason: "unattributed",
 		});
+	});
+
+	// Recurrence (#6549): the empty answer to an older send arrived after the
+	// latest one and read as its clean answer.
+	describe("an empty set while an older send is owed its answer", () => {
+		const send = (state: LSPClientState, text: string) =>
+			handleNotifyChange(state, FILE, text);
+		/** Opened and answered, then `b1` sent and not answered. */
+		async function oneOwed(advertised: string[] = []) {
+			const h = harness();
+			for (const command of advertised) h.state.advertisedCommands.add(command);
+			await open(h.state, "b0");
+			h.publish({ uri: URI, diagnostics: [] });
+			await send(h.state, "b1");
+			const empty = async () => {
+				h.publish({ uri: URI, diagnostics: [] });
+				await vi.advanceTimersByTimeAsync(QUIET_MS);
+				return readStoredAnswer(h.state, KEY).kind;
+			};
+			return { ...h, empty };
+		}
+
+		it("is no answer until each send has its own", async () => {
+			const { state, empty } = await oneOwed();
+			await send(state, "b2");
+			expect(await empty()).toBe("unconfirmed");
+			expect(await empty()).toBe("clean");
+		});
+
+		it("stays no answer from a server that says one answer several times", async () => {
+			const { state, publish, empty } = await oneOwed();
+			publish({ uri: URI, diagnostics: [] });
+			publish({ uri: URI, diagnostics: [] });
+			await send(state, "b2");
+			await send(state, "b3");
+			expect(await empty()).toBe("unconfirmed");
+			expect(await empty()).toBe("unconfirmed");
+		});
+
+		it.each([
+			["as long as the answer took", 700, "clean"],
+			["for less", 500, "unconfirmed"],
+		])(
+			"a server quiet since its last answer, %s: the next empty set reads %s",
+			async (_case, quietMs, kind) => {
+				const { state, empty } = await oneOwed();
+				await send(state, "b2");
+				await vi.advanceTimersByTimeAsync(600);
+				expect(await empty()).toBe("unconfirmed");
+				await vi.advanceTimersByTimeAsync(quietMs - QUIET_MS);
+				await send(state, "b3");
+				expect(await empty()).toBe(kind);
+			},
+		);
+
+		it.each([
+			["", [], 9_999, "unconfirmed"],
+			["", [], 10_000, "clean"],
+			[" that can be asked", [TSSERVER_REQUEST_COMMAND], 10_000, "unconfirmed"],
+		])(
+			"a server%s that never answered a send",
+			async (_case, commands, quietMs, kind) => {
+				const { state, empty } = await oneOwed(commands);
+				await vi.advanceTimersByTimeAsync(quietMs);
+				await send(state, "b2");
+				expect(await empty()).toBe(kind);
+			},
+		);
 	});
 
 	it("does not count a receipt against a send made after it arrived", async () => {

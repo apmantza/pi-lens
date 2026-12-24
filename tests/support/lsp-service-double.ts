@@ -56,6 +56,7 @@ export function makeLspServiceDouble(
 		getAliveServerIds: vi.fn(() => []),
 		getStatus: vi.fn(() => []),
 		getAdvertisedCommands: vi.fn(async () => []),
+		getHeldSend: vi.fn(async () => ({ hash: "held", ordinal: 1 })),
 		getCapabilitySnapshots: vi.fn(async () => []),
 		getClientForFile: vi.fn(async () => undefined),
 		references: vi.fn(async () => []),
