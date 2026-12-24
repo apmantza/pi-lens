@@ -472,15 +472,19 @@ describe("govulncheck's compensating available rows (#1606)", () => {
 		const gobin = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-gobin-"));
 		const ext = process.platform === "win32" ? ".exe" : "";
 		const binaryPath = path.join(gobin, `govulncheck${ext}`);
-		fs.writeFileSync(binaryPath, "");
 		const prevGobin = process.env.GOBIN;
 		process.env.GOBIN = gobin;
+		// The copy's folder is judged, and no answer is a refusal (#6533).
+		(await import("../../clients/project-trust.js")).setProjectTrustState(
+			"trusted",
+		);
 		try {
 			safeSpawnAsync.mockImplementation(async (cmd: string, args: string[]) => {
 				if (cmd === "go" && args[0] === "version") {
 					return { stdout: "go1.22", stderr: "", status: 0 };
 				}
 				if (cmd === "go" && args[0] === "install") {
+					fs.writeFileSync(binaryPath, "");
 					return { stdout: "", stderr: "", status: 0 };
 				}
 				// Both the initial probe and the post-install reprobe miss on PATH;
@@ -937,5 +941,211 @@ describe("first-use toolchain probe budget (#6118)", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+/**
+ * #6533 — a `govulncheck` that `go install` had written to `~/go/bin`, off
+ * `PATH`, was installed again by every process, and lost when offline.
+ */
+describe("govulncheck reuses a copy in Go's install dirs (#6533)", () => {
+	const ext = process.platform === "win32" ? ".exe" : "";
+	const ok = { stdout: "govulncheck v1.1.0", stderr: "", status: 0 };
+	let gobin: string;
+	let gopathBin: string;
+	let restoreEnv: () => void;
+
+	beforeEach(async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-go-reuse-"));
+		tempDirs.push(root);
+		gobin = path.join(root, "gobin");
+		gopathBin = path.join(root, "gopath", "bin");
+		fs.mkdirSync(gobin);
+		fs.mkdirSync(gopathBin, { recursive: true });
+		restoreEnv = withEnv({
+			GOBIN: undefined,
+			GOPATH: path.join(root, "gopath"),
+			PI_CODING_AGENT_DIR: path.join(root, "agent"),
+		});
+		// A copy starts only where pi lets its folder run code: pi's own store
+		// and settings answer, and the fixture says no folder has pi resources.
+		const trust = await import("../../clients/project-trust.js");
+		trust.setProjectTrustState("trusted");
+		trust.setHostProjectTrustLoader(async () => ({
+			...((await import("@earendil-works/pi-coding-agent")) as object),
+			hasTrustRequiringProjectResources: () => false,
+		}));
+	});
+	afterEach(async () => {
+		restoreEnv();
+		(await import("../../clients/project-trust.js")).setHostProjectTrustLoader(
+			undefined,
+		);
+	});
+
+	const plant = (dir: string): string => {
+		const copy = path.join(dir, `govulncheck${ext}`);
+		fs.writeFileSync(copy, "");
+		return copy;
+	};
+	/** PATH has no govulncheck; `copies` maps a file to what running it says. */
+	const host = (copies: Record<string, unknown>) =>
+		safeSpawnAsync.mockImplementation(async (cmd: string) => {
+			if (cmd === "go") return { stdout: "", stderr: "", status: 0 };
+			return copies[cmd] ?? notFoundResult;
+		});
+	const installs = () =>
+		safeSpawnAsync.mock.calls.filter((c) => c[1]?.[0] === "install").length;
+	const client = async () =>
+		new (
+			await import("../../clients/govulncheck-client.js")
+		).GovulncheckClient();
+
+	it.each([
+		["kill switch", "1", "trusted"],
+		["untrusted project", "0", "untrusted"],
+		["neither", "0", "trusted"],
+	] as const)(
+		"runs the copy without installing (%s)",
+		async (_name, disabled, trust) => {
+			const { setProjectTrustState } =
+				await import("../../clients/project-trust.js");
+			setProjectTrustState(trust);
+			const restore = withEnv({ PI_LENS_DISABLE_TOOL_INSTALL: disabled });
+			const copy = plant(gopathBin);
+			host({ [copy]: ok });
+			try {
+				expect(await (await client()).ensureAvailable()).toBe(true);
+			} finally {
+				restore();
+			}
+			expect(installs()).toBe(0);
+			expect(safeSpawnAsync.mock.calls.map((c) => c[0])).toEqual([
+				"govulncheck",
+				copy,
+			]);
+			expect(decisions().at(-1)).toMatchObject({
+				tool: "govulncheck",
+				verdict: "available",
+				evidence: { source: "go-install" },
+			});
+		},
+	);
+
+	it("treats a timed-out copy as unknown, not absent", async () => {
+		host({ [plant(gopathBin)]: timeoutResult });
+
+		const c = await client();
+		expect(await c.ensureAvailable()).toBe(false);
+		expect(installs()).toBe(0);
+		expect(c.getAvailabilityVerdict().outcome).toBe("transient");
+	});
+
+	it("reinstalls over a copy that does not run", async () => {
+		const copy = plant(gopathBin);
+		host({ [copy]: { stdout: "", stderr: "exec format error", status: 126 } });
+
+		await (await client()).ensureAvailable();
+		expect(installs()).toBe(1);
+	});
+
+	it("installs nothing extra when no copy exists", async () => {
+		host({});
+
+		await (await client()).ensureAvailable();
+		expect(safeSpawnAsync.mock.calls.map((c) => c[0])).toEqual([
+			"govulncheck",
+			"go",
+			"go",
+			"govulncheck",
+		]);
+	});
+
+	// The lookup's first candidate is the bare name, which `existsSync` reads
+	// against the working directory.
+	it("does not take a file in the working directory for an installed copy", async () => {
+		plant(gobin);
+		const previous = process.cwd();
+		process.chdir(gobin);
+		host({});
+		try {
+			expect(await (await client()).ensureAvailable()).toBe(false);
+		} finally {
+			process.chdir(previous);
+		}
+	});
+
+	it("prefers $GOBIN over $GOPATH/bin", async () => {
+		const restore = withEnv({ GOBIN: gobin });
+		const first = plant(gobin);
+		host({ [first]: ok, [plant(gopathBin)]: ok });
+		try {
+			expect(await (await client()).ensureAvailable()).toBe(true);
+		} finally {
+			restore();
+		}
+		expect(safeSpawnAsync.mock.calls.map((c) => c[0])).toEqual([
+			"govulncheck",
+			first,
+		]);
+	});
+
+	// Recurrence: one slow copy in $GOBIN hid a working one in $GOPATH/bin for
+	// the whole cooldown (#6533).
+	it.each([
+		["runs a working copy behind a slow one", true],
+		["does not install after a slow copy and a broken one", false],
+	] as const)("%s", async (_name, works) => {
+		const restore = withEnv({
+			GOBIN: gobin,
+			PI_LENS_DISABLE_TOOL_INSTALL: "0",
+		});
+		const slow = plant(gobin);
+		const second = plant(gopathBin);
+		host({ [slow]: timeoutResult, ...(works && { [second]: ok }) });
+		const probed = await client();
+		try {
+			expect(await probed.ensureAvailable()).toBe(works);
+		} finally {
+			restore();
+		}
+		expect(safeSpawnAsync.mock.calls.map((c) => c[0])).toEqual([
+			"govulncheck",
+			slow,
+			second,
+		]);
+		// The slow copy's retry stands: a broken copy is not a durable absence.
+		if (!works)
+			expect(probed.getAvailabilityVerdict().outcome).toBe("transient");
+	});
+
+	it("does not join a copy's probe to another client's PATH probe", async () => {
+		const copy = plant(gopathBin);
+		const gate = () => {
+			let open: (value?: unknown) => void = () => {};
+			const wait = new Promise((resolve) => {
+				open = resolve;
+			});
+			return { open, wait };
+		};
+		const copyProbed = gate();
+		const secondPathProbe = gate();
+		const answer = gate();
+		let pathProbes = 0;
+		safeSpawnAsync.mockImplementation(async (cmd: string) => {
+			if (cmd === copy) {
+				copyProbed.open();
+				return answer.wait;
+			}
+			if (++pathProbes === 2) secondPathProbe.open();
+			return notFoundResult;
+		});
+		const first = (await client()).ensureAvailable();
+		await copyProbed.wait;
+		const second = (await client()).ensureAvailable();
+		// A second client joining the copy's flight never spawns this probe.
+		await secondPathProbe.wait;
+		answer.open(ok);
+		expect(await Promise.all([first, second])).toEqual([true, true]);
 	});
 });
