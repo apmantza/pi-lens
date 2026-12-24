@@ -199,6 +199,7 @@ import {
 	adviseOnEdit,
 	type Thresholds,
 } from "./metrics/complexity-baseline.js";
+import { errorClassName } from "./error-class.js";
 import { captureWriterSeeds } from "./pre-edit-capture.js";
 import { isComplexitySupportedFile } from "./tree-sitter-shared.js";
 import {
@@ -5247,7 +5248,7 @@ export async function handleToolResult(
 						kind: "complexity-delta-failed",
 						subject: filePath,
 						// The error name only: a parser message can quote file text (shape 27).
-						reason: `the complexity delta threw ${err instanceof Error ? err.name : typeof err}`,
+						reason: `the complexity delta threw ${errorClassName(err)}`,
 					});
 					return undefined;
 				}),

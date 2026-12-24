@@ -14,6 +14,7 @@ import path from "node:path";
 import { untilAborted, withDeadline } from "../deadline-utils.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import {
+	WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS,
 	applyAuxiliarySuppressions,
 	dropExcludedServers,
 	enabledDefaultAuxiliaryServerIds,
@@ -326,9 +327,7 @@ const WORKSPACE_SWEEP_PREOPEN_CHUNK_SIZE = positiveIntEnv(
 // `project-diagnostics/extractors.ts`, same architecture as knip/jscpd/
 // gitleaks. The per-edit real-time LSP path (clientScope "primary"/
 // "with-auxiliary") is untouched by this — opengrep still attaches there.
-const WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS: ReadonlySet<string> = new Set([
-	"opengrep",
-]);
+export { WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS };
 
 // Budget for one project-wide `workspace/diagnostic` pull (#387 Item 2). Larger
 // than a per-file wait — it's a single request but scans the whole program —

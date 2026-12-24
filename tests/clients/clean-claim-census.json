@@ -131,7 +131,8 @@
    "`\\n ${display}: ${note}`",
    "`⚠ ${unchecked.length} file${unchecked.length === 1 ? \"\" : \"s\"} not checked, so no findings is not a clean result: ${named.join(\"; \")}${more > 0 ? `; +${more} more` : \"\"}.${notes.join(\"\")}`",
    "`${recordsHeld.line}\\n`",
-   "`\\n${recordsHeld.line}`"
+   "`\\n${recordsHeld.line}`",
+   "`\\n\\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(\", \")}, shown from an earlier check.`"
   ],
   "neutral": [
    "\"refreshRunners not requested this call (quick mode) — pass \"",
@@ -262,7 +263,8 @@
    "`L${d.line ?? \"?\"}`",
    "` … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`",
    "`\\nSummary (${visibleSummaries.length} files diagnosed this session):`",
-   "\"its latest write\""
+   "\"its latest write\"",
+   "\"scan-truncated\""
   ]
  },
  "tools/lsp-diagnostics.ts": {
@@ -911,7 +913,8 @@
    "\"(diagnostics are incomplete)\"",
    "\"deferred-servers\"",
    "`${foldedFindingIdentity({ ...d, message: d.message ?? \"\" })}@${d.line ?? \"?\"}`",
-   "`${foldedFindingIdentity(d)}@${d.line ?? \"?\"}`"
+   "`${foldedFindingIdentity(d)}@${d.line ?? \"?\"}`",
+   "\"changed\""
   ]
  },
  "mcp/analyze-cli.ts": {
@@ -1709,7 +1712,7 @@
    "`turn state tracking error stack: ${(err as Error).stack}`",
    "`\\n\\n${formatBehaviorWarnings(behaviorWarnings)}`",
    "\"complexity-delta-failed\"",
-   "`the complexity delta threw ${err instanceof Error ? err.name : typeof err}`"
+   "`the complexity delta threw ${errorClassName(err)}`"
   ],
   "neutral": [
    "\"merge\"",
