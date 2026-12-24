@@ -25,6 +25,7 @@ import {
 	exportWidgetState,
 	getWidgetSummary,
 	scheduleStaleReconcile,
+	setRenderCallback,
 	STALE_RECONCILE_DEBOUNCE_MS,
 	widgetStore,
 } from "../../clients/widget-state.js";
@@ -548,6 +549,8 @@ describe("a row that reads changed (#6536)", () => {
 
 	it("goes at the background sweep once its server is switched off", async () => {
 		await reconcileStaleWidgetFiles();
+		// The sweep is fire-and-forget; its store write asks for a render.
+		const written = new Promise<void>((resolve) => setRenderCallback(resolve));
 		vi.useFakeTimers();
 		try {
 			scheduleStaleReconcile((name) => name === "no-opengrep");
@@ -555,6 +558,7 @@ describe("a row that reads changed (#6536)", () => {
 		} finally {
 			vi.useRealTimers();
 		}
-		await vi.waitFor(() => expect(rows()).toEqual([]));
+		await written;
+		expect(rows()).toEqual([]);
 	});
 });
