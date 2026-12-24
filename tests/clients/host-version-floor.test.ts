@@ -77,7 +77,7 @@ describe("supported pi host floor (#6362)", () => {
 		// RECURRENCE GUARDED: #6567 C1. 4.8.0 cached "supported" for pi 1.7;
 		// after `/reload` into a build with a higher floor no warning appeared.
 		_seedProcessSingletonCellForTests("host-version-floor", {
-			schema: "pi-lens/process-singleton@1",
+			schema: "pi-lens.process-singletons",
 			version: 2,
 			value: {
 				checked: true,

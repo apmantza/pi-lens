@@ -209,7 +209,14 @@ describe("#5905: a stored entry with a damaged row", () => {
 
 	it.each([
 		{ name: "null rows", blockers: [null], resolved: [null] },
-		{ name: "rows of another shape", blockers: [{ file: 1 }], resolved: [1] },
+		{
+			name: "rows of another shape",
+			blockers: [
+				{ id: "x", errors: 1 },
+				{ file: "no-id.ts", errors: 1 },
+			],
+			resolved: [1],
+		},
 		{ name: "no list at all", blockers: "a.ts", resolved: {} },
 		{
 			name: "a row with no error count",
