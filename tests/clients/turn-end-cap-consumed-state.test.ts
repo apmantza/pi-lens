@@ -18,6 +18,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../support/trusted-project.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
@@ -94,6 +95,12 @@ import {
 	cancelLSPIdleReset,
 	handleTurnEnd,
 } from "../../clients/runtime-turn.js";
+import {
+	type FindingMessage,
+	readTranscript,
+	type TranscriptView,
+} from "../../clients/transcript-delivery.js";
+import { createTurnFindingEntries } from "../../clients/turn-finding-entries.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const SESSION = "session-3813";
@@ -2650,7 +2657,11 @@ describe("#4943: the composer addresses its message to its own session", () => {
 
 describe("a duplicate turn end tells nothing twice and loses nothing untold", () => {
 	/** A read-only turn: no write, the blocker still held. */
-	async function readOnlyTurn(rig: Rig, deliveryAddress?: string) {
+	async function readOnlyTurn(
+		rig: Rig,
+		deliveryAddress?: string,
+		transcript?: TranscriptView,
+	) {
 		rig.runtime.beginTurn();
 		await handleTurnEnd({
 			...makeDeps(
@@ -2661,6 +2672,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 				rig.lensGuard,
 			),
 			...(deliveryAddress === undefined ? {} : { deliveryAddress }),
+			...(transcript === undefined ? {} : { transcript }),
 		});
 	}
 	/** The next request of one named session (and address), as production reads. */
@@ -2924,7 +2936,122 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			updateDeliverySlot(rig.cwd, SESSION, { staged: undefined });
 			const recordAlone = waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION);
 			expect(recordAlone?.message.deliveryId).toBeTruthy();
+			expect(recordAlone?.id).toBe(recordAlone?.message.deliveryId);
 			expect(recordAlone?.id).toBe(both?.id);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	/** The pi host's hooks around one rig, against pi's own session manager. */
+	const piHost = (rig: Rig) => {
+		const entries = createTurnFindingEntries({
+			runtime: rig.runtime,
+			cacheManager: rig.cacheManager,
+			isShown: () => false,
+		});
+		let session = SessionManager.inMemory(rig.cwd);
+		const reader = () => ({
+			cwd: rig.cwd,
+			sessionId: SESSION,
+			transcript: readTranscript(session),
+		});
+		const commit = (entry: FindingMessage | undefined) => {
+			if (entry)
+				session.appendCustomMessageEntry(
+					entry.customType,
+					entry.content,
+					entry.display,
+					entry.details,
+				);
+			return entry;
+		};
+		return {
+			reader,
+			entries,
+			commit,
+			/** A compaction in the middle of a run: the entries are not replayed. */
+			lose: () => {
+				session = SessionManager.inMemory(rig.cwd);
+			},
+			/** One turn end, whose entry pi commits. */
+			turnEnd: async () => {
+				await readOnlyTurn(rig, undefined, readTranscript(session));
+				return commit(entries.draft(reader()));
+			},
+		};
+	};
+
+	it("shows a blocker past its delivery cap in full once the transcript lost it", async () => {
+		// RECURRENCE GUARDED: #5905. The pointer line needs a full text to point
+		// at, and an entry that holds the pointer alone does not show the blocker.
+		const rig = makeRig("pi-lens-5905-pointer-");
+		try {
+			const host = piHost(rig);
+			fillerBlocker(rig, 200);
+			const told: Array<string[] | undefined> = [];
+			const FULL = "STOP — filler blocker";
+			for (const name of ["one.ts", "two.ts", "three.ts", "four.ts"]) {
+				// A turn end past the cycle limit composes nothing; this is not one.
+				rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
+				linesBlocker(rig, name, 80, 1);
+				const entry = await host.turnEnd();
+				host.entries.settle(host.reader());
+				told.push(entry?.details.blockers?.map(({ file }) => file));
+				expect(entry?.content.includes(FULL)).toBe(name !== "four.ts");
+			}
+			expect(told[2]).toContain("filler.ts");
+			expect(told[3]).toContain("four.ts");
+			expect(told[3]).not.toContain("filler.ts");
+			host.lose();
+			rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
+			touch(rig, "other.ts");
+			const back = await host.turnEnd();
+			expect(back?.content).toContain(FULL);
+			expect(back?.details.blockers?.map(({ file }) => file)).toContain(
+				"filler.ts",
+			);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("tells the same message again once the transcript lost it, and not before", async () => {
+		// RECURRENCE GUARDED: #5905. Judged by its signature alone, a message
+		// compacted away in the middle of a run read as told for 30 minutes.
+		const rig = makeRig("pi-lens-5905-lost-");
+		try {
+			const host = piHost(rig);
+			fillerBlocker(rig, 300);
+			const first = await host.turnEnd();
+			host.entries.settle(host.reader());
+			touch(rig, "filler.ts");
+			expect(await host.turnEnd()).toBeUndefined();
+			host.lose();
+			touch(rig, "filler.ts");
+			const again = await host.turnEnd();
+			expect(again?.content).toBe(first?.content);
+			expect(again?.details.deliveryId).not.toBe(first?.details.deliveryId);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("does not tell a message again after a host died before it settled", async () => {
+		// RECURRENCE GUARDED: #5905. The branch held the entry and the slot still
+		// held the message, so the next process's first prompt told it twice.
+		const rig = makeRig("pi-lens-5905-died-");
+		try {
+			const host = piHost(rig);
+			fillerBlocker(rig, 300);
+			expect(await host.turnEnd()).toBeDefined();
+			expect(waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION)).toBeDefined();
+			const prompt = () =>
+				host.entries.draftForPrompt(host.reader(), undefined);
+			expect(await prompt()).toBeUndefined();
+			expect(
+				waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION),
+			).toBeUndefined();
 		} finally {
 			rig.cleanup();
 		}

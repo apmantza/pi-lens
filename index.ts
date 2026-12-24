@@ -4328,7 +4328,6 @@ function activateExtension(
 			// reads consistent state (cache, modified ranges, change-log).
 			await flushDebouncedToolResults();
 			const reader = findingReader(ctx);
-			turnFindings.settle(reader);
 			const { knipClient, deadCodeClients, depChecker, testRunnerClient } =
 				await loadBootstrapClients();
 			await handleTurnEnd({
@@ -4420,10 +4419,8 @@ function activateExtension(
 			// collector accumulates across the run's turns until then.
 
 			// #5905: pi replaces its entry list with the returned one, so another
-			// extension's drafts stay in it. A turn that was aborted or failed gets
-			// no entry: the message waits for the next prompt.
+			// extension's drafts stay in it.
 			if (!lensEnabled || !contextInjectionEnabled) return undefined;
-			if (event?.outcome !== "completed") return undefined;
 			const message = turnFindings.draft(reader);
 			return (
 				message && {
@@ -4449,9 +4446,8 @@ function activateExtension(
 		wrapSessionEventHandler(
 			"before_agent_start",
 			async (_event, ctx) => {
-				const reader = findingReader(ctx);
-				turnFindings.settle(reader);
 				if (!lensEnabled || !contextInjectionEnabled) return undefined;
+				const reader = findingReader(ctx);
 				const message = await bounded(
 					(signal) => turnFindings.draftForPrompt(reader, signal),
 					{

@@ -10,11 +10,7 @@
  * It replaces #5240's repeat, which told the agent again on every prompt.
  */
 import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
-import {
-	outsideChangeOf,
-	type BlockerLedger,
-	type InlineBlockerRecord,
-} from "./blocker-ledger.js";
+import type { BlockerLedger, InlineBlockerRecord } from "./blocker-ledger.js";
 import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { unconfirmedBlockerNote } from "./finding-delivery-gate.js";
@@ -183,7 +179,7 @@ export const BLOCKER_LEDGER_CELL = "blocker-ledger";
 /** Files one hand-off carries; the ledger holds the files of one session. */
 const MAX_CARRIED_BLOCKERS = 64;
 
-/** A record with the bytes it judged, which the restore compares. */
+/** A record with the bytes it judged, which the freshness sweep compares. */
 type CarriedBlocker = InlineBlockerRecord &
 	Required<
 		Pick<InlineBlockerRecord, "recordedAtMs" | "recordedSize" | "recordedHash">
@@ -206,9 +202,9 @@ function isCarried(value: unknown): value is CarriedBlocker {
 }
 
 /**
- * The session's open blockers. A blocker crosses only while the file still has
- * the bytes it judged: an edit since then may have solved it, and only a check
- * of the new bytes can say.
+ * The session's open blockers. Each crosses with the bytes it judged, so a file
+ * edited since then reads as it does in the session that recorded it: the
+ * freshness sweep retires the blocker, and the commit gate asks for a check.
  */
 defineSessionStore<CarriedBlocker[]>({
 	name: "open-blockers",
@@ -236,8 +232,7 @@ defineSessionStore<CarriedBlocker[]>({
 			if (
 				!ledger ||
 				!isCarried(blocker) ||
-				ledger.hasInlineBlocker(blocker.filePath) ||
-				outsideChangeOf(blocker) !== "fresh"
+				ledger.hasInlineBlocker(blocker.filePath)
 			)
 				continue;
 			ledger.recordInlineBlockers(

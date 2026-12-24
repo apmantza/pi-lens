@@ -31,11 +31,14 @@ export interface FindingReader {
 }
 
 export interface TurnFindingEntries {
-	/** Settles the waiting message if the branch holds it. Every hook's first step. */
+	/** Settles the waiting message if the branch holds it. */
 	settle(reader: FindingReader): void;
 	/** The entry for the waiting message, if one waits. */
 	draft(reader: FindingReader): FindingMessage | undefined;
-	/** The entry for a new prompt: the waiting message, else the due reminder. */
+	/**
+	 * The entry for a new prompt: the waiting message, else the due reminder.
+	 * Settles first: a host that died after a commit left the message waiting.
+	 */
 	draftForPrompt(
 		reader: FindingReader,
 		signal: AbortSignal | undefined,
@@ -102,31 +105,34 @@ export function createTurnFindingEntries(host: {
 		});
 	};
 
+	const settle = (reader: FindingReader): void => {
+		const { cwd, sessionId, transcript } = reader;
+		const id = drafted.get(sessionId);
+		drafted.delete(sessionId);
+		const waiting = waitingFor(reader);
+		if (waiting && transcript.committed(waiting.id))
+			settleTurnEndFindings(
+				cacheManager,
+				cwd,
+				runtime,
+				waiting,
+				sessionId,
+				sessionId,
+			);
+		else if (id !== undefined && !transcript.committed(id))
+			recordDegradationOnce({
+				kind: "transcript-delivery-refused",
+				subject: sessionId,
+				reason:
+					"pi did not take the finding entry that pi-lens returned (another extension replaced the list, or pi could not validate it); the finding is offered again at the next turn end or prompt",
+			});
+	};
+
 	return {
-		settle(reader) {
-			const { cwd, sessionId, transcript } = reader;
-			const id = drafted.get(sessionId);
-			drafted.delete(sessionId);
-			const waiting = waitingFor(reader);
-			if (waiting && transcript.committed(waiting.id))
-				settleTurnEndFindings(
-					cacheManager,
-					cwd,
-					runtime,
-					waiting,
-					sessionId,
-					sessionId,
-				);
-			else if (id !== undefined && !transcript.committed(id))
-				recordDegradationOnce({
-					kind: "transcript-delivery-refused",
-					subject: sessionId,
-					reason:
-						"pi did not take the finding entry that pi-lens returned (another extension replaced the list, or pi could not validate it); the finding is offered again at the next turn end or prompt",
-				});
-		},
+		settle,
 		draft,
 		async draftForPrompt(reader, signal) {
+			settle(reader);
 			const waiting = draft(reader);
 			if (waiting) return waiting;
 			const { cwd, sessionId, transcript } = reader;

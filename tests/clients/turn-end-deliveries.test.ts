@@ -1003,6 +1003,10 @@ describe("#5999 S1: a damaged store", () => {
 		["a message with no text", () => ({ staged: { at: at() } })],
 		["an empty message", () => ({ staged: { content: "", at: at() } })],
 		[
+			"a message whose id is no text",
+			() => ({ staged: { ...GOOD, at: at(), deliveryId: 7 } }),
+		],
+		[
 			"a null resolved file",
 			() => ({ staged: { ...GOOD, at: at(), resolvedFiles: [null] } }),
 		],
@@ -1032,6 +1036,12 @@ describe("#5999 S1: a damaged store", () => {
 		[
 			"a last delivery with no time",
 			() => ({ last: { signature: "told", sessionId: "P" } }),
+		],
+		[
+			"a last delivery whose id is no text",
+			() => ({
+				last: { signature: "told", sessionId: "P", at: at(), deliveryId: 7 },
+			}),
 		],
 	] as const) {
 		it(`drops ${name} alone: the record is delivered and other slots work`, () => {
