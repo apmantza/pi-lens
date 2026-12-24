@@ -884,7 +884,7 @@ export function createLensDiagnosticsTool(
 			// edits). Together these stop fixed-this-session findings from lingering.
 			await flushPending();
 			const stalePaths: string[] = [];
-			await reconcileStaleWidgetFiles((file) => stalePaths.push(file));
+			await reconcileStaleWidgetFiles((file) => stalePaths.push(file), getFlag);
 			// #5932: the inline-blocker records of this session, by the same rule:
 			// a record whose own file changed on disk after its verdict read it
 			// leaves the store and the commit gate before the all-clear reads it.

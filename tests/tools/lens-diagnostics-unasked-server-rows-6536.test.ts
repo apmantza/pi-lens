@@ -22,7 +22,15 @@ import {
 	getFileDiagnosticSummaries,
 	recordDiagnostics,
 	reconcileStaleWidgetFiles,
+	exportWidgetState,
+	getWidgetSummary,
+	scheduleStaleReconcile,
+	STALE_RECONCILE_DEBOUNCE_MS,
+	widgetStore,
 } from "../../clients/widget-state.js";
+import { wireDiagnosticsBusEmitter } from "../../clients/diagnostics-publish.js";
+import { formatIssuesStatus } from "../../clients/issues-status.js";
+import { beginScope } from "../../clients/session-scope.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import {
 	removeTempDirSync,
@@ -388,6 +396,39 @@ describe("lens_diagnostics source=lsp keeps what it did not ask (#6536)", () => 
 			expect(rowsOfFile()).toEqual(["still wrong"]);
 		});
 
+		it("keeps a second language server's row under serverScope=primary", async () => {
+			const py = path.join(tmp, "c.py");
+			fs.writeFileSync(py, "x = 1\n");
+			recordDiagnostics(py, [row("python-jedi", "jedi says")]);
+			await probe(
+				{ path: py, serverScope: "primary" },
+				{},
+				{
+					...answered,
+					diags: [{ ...answered.diags[0], serverId: "python" }],
+				},
+			);
+			expect(
+				getFileDiagnosticSummaries()
+					.find((entry) => entry.filePath.endsWith("c.py"))
+					?.diagnostics.map((d) => d.message),
+			).toEqual(["still wrong", "jedi says"]);
+			// A fallback server that sent rows has answered for its old ones.
+			await probe(
+				{ path: py, serverScope: "primary" },
+				{},
+				{
+					...answered,
+					diags: [{ ...answered.diags[0], serverId: "python-jedi" }],
+				},
+			);
+			expect(
+				getFileDiagnosticSummaries()
+					.find((entry) => entry.filePath.endsWith("c.py"))
+					?.diagnostics.map((d) => d.message),
+			).not.toContain("jedi says");
+		});
+
 		it("keeps the row of an asked server that did not answer", async () => {
 			recordDiagnostics(file, [
 				row("opengrep", "no answer yet"),
@@ -406,5 +447,114 @@ describe("lens_diagnostics source=lsp keeps what it did not ask (#6536)", () => 
 			expect(rowsOfFile()).toContain("no answer yet");
 			expect(rowsOfFile()).not.toContain("fixed since");
 		});
+	});
+});
+
+describe("a row that reads changed (#6536)", () => {
+	let tmp: string;
+	let file: string;
+
+	beforeEach(() => {
+		clearWidgetState();
+		tmp = fs.realpathSync(setupTestEnvironment("pi-lens-6536-row-").tmpDir);
+		file = path.join(tmp, "a.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		recordDiagnostics(file, [
+			{ ...row("opengrep", "sqli"), severity: "error" },
+		]);
+		const later = new Date(Date.now() + 60_000);
+		fs.utimesSync(file, later, later);
+	});
+
+	afterEach(() => {
+		clearWidgetState();
+		wireDiagnosticsBusEmitter(undefined);
+		removeTempDirSync(tmp);
+	});
+
+	const rows = () =>
+		getFileDiagnosticSummaries().flatMap((entry) => entry.diagnostics);
+	const status = () => formatIssuesStatus(getWidgetSummary()) ?? "";
+
+	async function all(flags: Record<string, boolean> = {}) {
+		const lens = createLensDiagnosticsTool(
+			{ readCache: vi.fn(() => undefined) } as never,
+			() => tmp,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			(name) => flags[name],
+		);
+		const result = (await lens.execute(
+			"1",
+			{ mode: "all" },
+			new AbortController().signal,
+			null as never,
+			{ cwd: tmp } as never,
+		)) as { content: Array<{ text: string }>; details: { clean?: boolean } };
+		return { text: result.content[0].text, clean: result.details.clean };
+	}
+
+	it("leaves the status line and stays listed as stale", async () => {
+		expect(status()).toContain("1E");
+		const report = await all();
+		expect(status()).not.toContain("1E");
+		expect(status()).not.toContain("clean");
+		expect(report.text).toMatch(/sqli.*stale/);
+		expect(report.clean).not.toBe(true);
+	});
+
+	it("resumes as stale, and stays out of the published payload", async () => {
+		await reconcileStaleWidgetFiles();
+		const saved = exportWidgetState();
+		const published: unknown[] = [];
+		wireDiagnosticsBusEmitter((_channel, payload) => published.push(payload));
+		await widgetStore.restore(beginScope({ role: "primary" }), saved, {
+			reason: "resume",
+			source: "own-sidecar",
+			savedAt: fs.statSync(file).mtimeMs + 1000,
+			sessionManager: undefined,
+			cwd: tmp,
+		});
+		expect(rows()).toMatchObject([{ stale: true, staleReason: "changed" }]);
+		expect(getWidgetSummary().totalBlocking).toBe(0);
+		expect(status()).not.toContain("1E");
+		expect(JSON.stringify(published)).not.toContain("sqli");
+	});
+
+	it.each([
+		["the flag", { "no-opengrep": true }],
+		["lsp.json", {}],
+	])(
+		"goes at the next sweep once its server is switched off by %s",
+		async (by, flags) => {
+			await all();
+			expect(rows()).toHaveLength(1);
+			if (by === "lsp.json") {
+				fs.mkdirSync(path.join(tmp, ".pi-lens"));
+				fs.writeFileSync(
+					path.join(tmp, ".pi-lens", "lsp.json"),
+					JSON.stringify({ disabledServers: ["opengrep"] }),
+				);
+				await initLSPConfig(tmp);
+			}
+			await all(flags as Record<string, boolean>);
+			expect(rows()).toEqual([]);
+		},
+	);
+
+	it("goes at the background sweep once its server is switched off", async () => {
+		await reconcileStaleWidgetFiles();
+		vi.useFakeTimers();
+		try {
+			scheduleStaleReconcile((name) => name === "no-opengrep");
+			vi.advanceTimersByTime(STALE_RECONCILE_DEBOUNCE_MS);
+		} finally {
+			vi.useRealTimers();
+		}
+		await vi.waitFor(() => expect(rows()).toEqual([]));
 	});
 });

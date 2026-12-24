@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
-import { canGoUnasked } from "./dispatch/auxiliary-lsp.js";
+import {
+	canGoUnasked,
+	type GetFlag,
+	isAuxiliarySwitchedOff,
+} from "./dispatch/auxiliary-lsp.js";
 import {
 	demotePastEofDiagnostics,
 	type LineCountCache,
@@ -1042,6 +1046,9 @@ export function exportWidgetState(): PersistedWidgetState {
  * drift demotion is scoped to the session that observed the drift; restoring it
  * verbatim would let a real blocking finding resume as permanently non-blocking
  * (#1348 precedent — see `WIDGET_STATE_VERSION`'s doc comment).
+ *
+ * #6536: a `"changed"` demotion comes from the file, not from the session, so
+ * it is restored; without it the row resumes as a current blocker.
  */
 function migrateEntryStamps(
 	entries: WidgetDiagnostic[] | undefined,
@@ -1068,8 +1075,11 @@ function migrateEntryStamps(
 			staleReason: _staleReason,
 			...rest
 		} = d;
+		const restored = d.staleReason === "changed" ? asChanged(rest) : rest;
 		const stamped =
-			rest.observedAt == null ? { ...rest, observedAt: recordTouchedAt } : rest;
+			restored.observedAt == null
+				? { ...restored, observedAt: recordTouchedAt }
+				: restored;
 		// #5967 round 3: a row from a snapshot without the marker lost its raw
 		// text; one that carries `rawMessage` anyway kept it.
 		return flattened && stamped.rawMessage === undefined
@@ -2341,8 +2351,9 @@ export function reconcileCorrelatedScanDiagnostics(
  */
 export async function reconcileStaleWidgetFiles(
 	onStaleFile?: (filePath: string) => void,
-	// #6536: a row this caller's check will not ask about again is demoted to
-	// stale instead of shed, so its report still names it.
+	// #6536: the host's flags, to tell a server that may still be asked (its
+	// changed row reads stale) from a switched-off one (its row is shed).
+	getFlag?: GetFlag,
 ): Promise<number> {
 	const entries = [...files.entries()];
 	const verdicts = await Promise.all(
@@ -2424,7 +2435,9 @@ export async function reconcileStaleWidgetFiles(
 						? spans.has(d.anchorSpan)
 						: !mtimeStale(d);
 				if (current) return [d];
-				return d.serverId !== undefined && canGoUnasked(d.serverId)
+				return d.serverId !== undefined &&
+					canGoUnasked(d.serverId) &&
+					!isAuxiliarySwitchedOff(d.serverId, getFlag, rec.filePath)
 					? [asChanged(d)]
 					: [];
 			});
@@ -2767,11 +2780,11 @@ export function retireWidgetDependencyDriftBlockers(filePath: string): boolean {
  */
 let staleReconcileTimer: ReturnType<typeof setTimeout> | null = null;
 export const STALE_RECONCILE_DEBOUNCE_MS = 1500;
-export function scheduleStaleReconcile(): void {
+export function scheduleStaleReconcile(getFlag?: GetFlag): void {
 	if (staleReconcileTimer !== null) return;
 	staleReconcileTimer = setTimeout(() => {
 		staleReconcileTimer = null;
-		void reconcileStaleWidgetFiles().catch(() => {});
+		void reconcileStaleWidgetFiles(undefined, getFlag).catch(() => {});
 	}, STALE_RECONCILE_DEBOUNCE_MS);
 	// Don't keep the process alive solely for this background sweep.
 	staleReconcileTimer?.unref?.();
@@ -3751,8 +3764,13 @@ function countTotalIn(
 ): number {
 	let n = 0;
 	for (const rec of recs) {
-		if (severity === "error") n += rec.diagnosticCounts.errors;
-		else n += rec.diagnosticCounts.warnings;
+		// #6536: the status line counts only rows that may be current. Reports
+		// keep reading `diagnosticCounts`, which still lists a changed row.
+		const counts = countDiagnostics(
+			rec.allDiagnostics.filter((d) => d.staleReason !== "changed"),
+		);
+		if (severity === "error") n += counts.errors;
+		else n += counts.warnings;
 	}
 	return n;
 }
