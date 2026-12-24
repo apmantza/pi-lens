@@ -312,7 +312,11 @@ describe("a closed file another program changed (#4535)", () => {
 			expect(await diagnose({ paths: paths(at("main.zed")) }, at(""))).toMatch(
 				/^paths (accepts at most|must contain)/,
 			);
-			expect(traceLines(at("")).slice(mark)).toEqual([]);
+			// Answered after every notice sent before it, so none is still on its way.
+			await service.documentSymbol(at("main.zed"));
+			const lines = traceLines(at("")).slice(mark);
+			expect(lines).toHaveLength(1);
+			expect(lines[0]).toContain("textDocument/documentSymbol");
 		},
 		30_000,
 	);
