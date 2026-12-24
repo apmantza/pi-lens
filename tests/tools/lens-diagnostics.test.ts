@@ -3493,6 +3493,10 @@ describe("lens_diagnostics mode=full", () => {
 			projectDiagnosticsMocks.scanProjectDiagnostics,
 		).toHaveBeenCalledTimes(1);
 		expect(result.details).toMatchObject({ partialRunners: ["tree-sitter"] });
+		// #6530: the report called this new scan "served from cache".
+		const text = String(result.content[0].text);
+		expect(text).toContain("run this call — the stored scan came from");
+		expect(text).not.toContain("served from cache");
 	});
 
 	// #1004 review follow-up (honesty gap, #533): unlike every other

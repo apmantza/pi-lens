@@ -133,15 +133,24 @@ describe("project scan partial runs (#5258)", () => {
 	// parser that could not load left no eligible file and no mark.
 	// The addon stays loaded for the module's life, so each fault takes a fresh
 	// module graph.
-	const scanWithNapi = async (fault: NonNullable<typeof napi.fault>) => {
+	const scanWithNapi = async (
+		fault: NonNullable<typeof napi.fault>,
+		name = "a.ts",
+	) => {
 		napi.fault = fault;
 		vi.resetModules();
+		if (name !== "a.ts") {
+			const parser = await import("../../../clients/tree-sitter-client.js");
+			vi.spyOn(parser.TreeSitterClient.prototype, "init").mockResolvedValue(
+				false,
+			);
+		}
 		const fresh =
 			await import("../../../clients/project-diagnostics/scanner.js");
 		return fresh.scanProjectDiagnostics({
 			cwd: tmp,
 			tier: "all",
-			files: [path.join(tmp, "a.ts")],
+			files: [path.join(tmp, name)],
 		});
 	};
 
@@ -166,9 +175,7 @@ describe("project scan partial runs (#5258)", () => {
 
 	it("says nothing about a project with no eligible file, parsers down", async () => {
 		fs.writeFileSync(path.join(tmp, "r.md"), "# x\n");
-		napi.fault = "load";
-		vi.spyOn(TreeSitterClient.prototype, "init").mockResolvedValue(false);
-		expect((await scan("r.md")).partialRunners).toBeUndefined();
+		expect((await scanWithNapi("load", "r.md")).partialRunners).toBeUndefined();
 	});
 
 	it("marks every lane for a file it could not read", async () => {

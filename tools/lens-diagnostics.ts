@@ -2664,7 +2664,9 @@ async function getProjectDiagnosticsSnapshotForFullMode(
 		files?: string[];
 		includeGenerated?: boolean;
 	},
-): Promise<ProjectDiagnosticsSnapshot | undefined> {
+): Promise<
+	{ result: ProjectDiagnosticsSnapshot; scannedNow: boolean } | undefined
+> {
 	let loaded: ProjectDiagnosticsSnapshot | undefined;
 	let rescan = shouldRefreshProjectDiagnostics(options.refreshRunners);
 	if (!rescan && shouldUseCachedProjectDiagnostics(options.refreshRunners)) {
@@ -2711,13 +2713,11 @@ async function getProjectDiagnosticsSnapshotForFullMode(
 					loaded.diagnostics.length - reconciled.snapshot.diagnostics.length,
 				scannedAt: loaded.scannedAt,
 				// #3573: which arm retired them, now that both are reconciled.
-				arm: shouldRefreshProjectDiagnostics(options.refreshRunners)
-					? "fresh"
-					: "cached",
+				arm: rescan ? "fresh" : "cached",
 			},
 		});
 	}
-	return reconciled.snapshot;
+	return { result: reconciled.snapshot, scannedNow: rescan };
 }
 
 // @delivery-surface: lens-diagnostics:mode-full
@@ -2848,7 +2848,7 @@ async function formatFullMode(
 				return ids;
 			}
 		: undefined;
-	const [rawLspResults, rawProjectSnapshot, extracted] = await Promise.all([
+	const [rawLspResults, projectScan, extracted] = await Promise.all([
 		runWorkspaceDiagnostics.call(lspService, cwd, {
 			maxFiles: options.maxLspFiles,
 			signal,
@@ -2866,6 +2866,7 @@ async function formatFullMode(
 		}),
 		analyzersPromise,
 	]);
+	const rawProjectSnapshot = projectScan?.result;
 	if (extracted.analysisRootError) {
 		return {
 			content: [{ type: "text" as const, text: extracted.analysisRootError }],
@@ -3598,12 +3599,14 @@ async function formatFullMode(
 	const cheapScanStatusNote = !projectRunnersRequested
 		? `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run this call (${notRequestedReason(host)}).`
 		: options.refreshRunners === "cached"
-			? cheapScanScannedAtMs !== undefined &&
-				Number.isFinite(cheapScanScannedAtMs)
-				? `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): served from cache, ${formatCacheAgeOld(
-						Date.now() - cheapScanScannedAtMs,
-					)} — not re-run this call.`
-				: `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run (no cached scan; refresh with refreshRunners=cheap/all to populate).`
+			? projectScan?.scannedNow
+				? "\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): run this call — the stored scan came from another pi-lens version."
+				: cheapScanScannedAtMs !== undefined &&
+					  Number.isFinite(cheapScanScannedAtMs)
+					? `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): served from cache, ${formatCacheAgeOld(
+							Date.now() - cheapScanScannedAtMs,
+						)} — not re-run this call.`
+					: `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run (no cached scan; refresh with refreshRunners=cheap/all to populate).`
 			: "";
 	const abortedNote =
 		abortedIds.size > 0
