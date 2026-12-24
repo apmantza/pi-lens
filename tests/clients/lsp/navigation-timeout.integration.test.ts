@@ -1,7 +1,7 @@
 // flake-shape: real-process-spawn — the real JSON-RPC deadline and cross-evaluation service delivery require a real LSP child; lsp-spawn-heavy serializes it.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const previousTimeout = vi.hoisted(() => {
 	const previous = process.env.PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS;
@@ -23,6 +23,13 @@ import {
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import { setupTestEnvironment } from "../test-utils.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../../support/fast-clock.js";
+
+let stopFastClock: () => void;
+beforeEach(() => {
+	stopFastClock = startFastClock(REAL_CHILD_SPEED);
+	onTestFinished(stopFastClock);
+});
 
 beforeEach(() => {
 	vi.stubEnv("PI_LENS_TEST_MODE", "0");
@@ -242,6 +249,7 @@ it.each([
 ])(
 	"real aggregate answer classification %s",
 	async (mode) => {
+		if (mode === "push-empty") stopFastClock();
 		const fixture = setupTestEnvironment("pi-lens-silent-push-");
 		const filePath = path.join(fixture.tmpDir, "silent.ts");
 		fs.writeFileSync(filePath, "const x = 1;");

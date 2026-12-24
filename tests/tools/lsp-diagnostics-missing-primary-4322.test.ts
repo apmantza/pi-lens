@@ -37,6 +37,15 @@ import {
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
 import { makeRunnerCtx } from "../support/runner-ctx.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
+
+// One clock for the whole file: its cases share a service, and time stamps in
+// it must never lie in the future of a later case.
+let stopFastClock: () => void;
+beforeAll(() => {
+	stopFastClock = startFastClock(REAL_CHILD_SPEED);
+});
+afterAll(() => stopFastClock());
 
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),

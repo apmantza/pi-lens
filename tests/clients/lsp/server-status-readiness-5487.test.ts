@@ -25,7 +25,15 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import { resetBoundedTelemetry } from "../../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../../clients/cache-manager.js";
 import {
@@ -58,6 +66,7 @@ import {
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { createProbeFixture } from "../../../scripts/lib/probe-fixture.mjs";
+import { REAL_CHILD_SPEED, startFastClock } from "../../support/fast-clock.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { installLspService } from "../../support/lsp-service-seam.js";
 import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
@@ -94,12 +103,15 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	let tmp: string;
 	let service: LSPService;
 	const procs: LSPProcess[] = [];
+	let stopFastClock: () => void;
 	// The durable sink is off in test mode; the rows case turns it on.
 	const writeDurableLatencyRows = () => {
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 	};
 
 	beforeEach(() => {
+		stopFastClock = startFastClock(REAL_CHILD_SPEED);
+		onTestFinished(stopFastClock);
 		_setServersForFileForTests(getServersForFileWithConfig);
 		tmp = fs.realpathSync(
 			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-status-5487-")),
@@ -173,6 +185,8 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	it.each([1200, 1500, 3000])(
 		"an empty push cannot replace the pull due at %i ms (#6110)",
 		async (delay) => {
+			// The pull falls due on the deadline itself.
+			if (delay === 1500) stopFastClock();
 			writeDurableLatencyRows();
 			const filePath = register({
 				FAKE_LSP_PUBLISH_SEQUENCE: "empty",
@@ -664,6 +678,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// current. The wait ends inconclusive; `pull-registered-wait-6073.test.ts`
 		// pins the deadline on a fake clock.
 		it("ends at the deadline when every answer is followed by loading", async () => {
+			stopFastClock();
 			const filePath = register({
 				...env,
 				FAKE_LSP_LOADING_MS: "40",

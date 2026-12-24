@@ -21,7 +21,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const { getServersForFileWithConfig } = vi.hoisted(() => ({
 	getServersForFileWithConfig: vi.fn(),
@@ -72,6 +72,13 @@ import { createLspNavigationTool } from "../../../tools/lsp-navigation.js";
 import { installLspService } from "../../support/lsp-service-seam.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../../support/fast-clock.js";
+
+let stopFastClock: () => void;
+beforeEach(() => {
+	stopFastClock = startFastClock(REAL_CHILD_SPEED);
+	onTestFinished(stopFastClock);
+});
 
 afterEach(() => {
 	if (previous.nav === undefined)
@@ -679,6 +686,8 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 	}, 20_000);
 
 	it("the enrichment's getDiagnostics pull is cancelled when the per-trip bound's deadline fires", async () => {
+		// The server must see the request before the 700 ms deadline.
+		stopFastClock();
 		const filePath = register("textDocument/diagnostic");
 		const args: BuildActionableWarningsArgs = {
 			cwd: tmp,

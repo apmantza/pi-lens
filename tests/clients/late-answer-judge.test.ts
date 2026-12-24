@@ -7,7 +7,15 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
@@ -39,6 +47,7 @@ import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { setupTestEnvironment } from "./test-utils.js";
+import { startFastClock } from "../support/fast-clock.js";
 
 const SERVER = "rust-analyzer";
 const SESSION = "judge-session";
@@ -232,6 +241,10 @@ const ROWS: Record<string, Row> = {
 };
 
 describe("the three readers judge one cache entry alike (#6471)", () => {
+	beforeEach(() => {
+		onTestFinished(startFastClock());
+	});
+
 	const cells = Object.entries(ROWS).flatMap(([row, spec]) =>
 		Object.keys(READERS).map((reader) => [row, reader, spec] as const),
 	);
@@ -316,6 +329,10 @@ describe("turn end keeps the pair while the check may add findings (#6471)", () 
 // Recurrence (#6489 F1): settle told a running check's first warnings, marked the
 // pair delivered, and the warnings the same check published next were dropped.
 describe("each reader tells what the pair has not told yet (#6471)", () => {
+	beforeEach(() => {
+		onTestFinished(startFastClock());
+	});
+
 	const warn = (code: string) => ({ ...diag(code), severity: 2 as const });
 	const [W1, W2, W3, E1] = [warn("W1"), warn("W2"), warn("W3"), diag("E1")];
 	interface Step {
@@ -735,6 +752,10 @@ describe("settle releases an unreachable pair on every exit (#6471)", () => {
 // Turn end and the absorb write on an answer they can act on. The absorb only
 // peeks, so it also records nothing that turn end will record again.
 describe("an answer a reader cannot act on writes nothing (#6471)", () => {
+	beforeEach(() => {
+		onTestFinished(startFastClock());
+	});
+
 	async function absorb(
 		args: Fixture,
 		entry: Record<string, unknown>,

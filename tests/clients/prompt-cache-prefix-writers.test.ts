@@ -34,7 +34,7 @@
  * `prompt-cache-miss-unexplained` degradation row, and later ones only count.
  */
 import * as fs from "node:fs";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { clearCachePrefixSession } from "../../clients/cache-observability.js";
 import {
 	logCacheUsage,
@@ -66,6 +66,11 @@ import {
 	replayToolNames,
 	startPiSession,
 } from "../support/pi-session.js";
+import { startFastClock } from "../support/fast-clock.js";
+
+beforeEach(() => {
+	onTestFinished(startFastClock());
+});
 
 interface TranscriptReplay {
 	collapseSystemMessages(context: { messages: readonly unknown[] }): {

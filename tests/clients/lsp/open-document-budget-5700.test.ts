@@ -21,7 +21,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import { LSPService } from "../../../clients/lsp/index.js";
 import {
 	getDegradationSummary,
@@ -30,6 +38,11 @@ import {
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../../support/fast-clock.js";
+
+beforeEach(() => {
+	onTestFinished(startFastClock(REAL_CHILD_SPEED));
+});
 
 const { getServersForFileWithConfig } = vi.hoisted(() => ({
 	getServersForFileWithConfig: vi.fn(),
