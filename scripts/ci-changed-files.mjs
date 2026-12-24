@@ -398,7 +398,13 @@ const KNOWN_ROOT_FILES = [
 
 /** Paths that run or define the TLA+ models. */
 const FORMAL_TRIGGERS = [
-	(path) => path.startsWith("formal/"),
+	// Two files under formal/ are not models: the PR body check and the seam
+	// tests read them, the checker does not (#5182; 5 of the 29 merges in 200
+	// that ran the shards changed nothing else).
+	(path) =>
+		path.startsWith("formal/") &&
+		path !== "formal/coverage-map.json" &&
+		path !== "formal/switch-pins.json",
 	(path) => path === "scripts/check-tla-models.mjs",
 	// #4714: the recorded state counts decide the verdict, so a table-only
 	// (regeneration) diff runs the model shards too.

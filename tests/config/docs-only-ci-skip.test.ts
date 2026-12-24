@@ -769,7 +769,12 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 		const REPORT =
 			"Report that no TLA+ model job was needed (formal/ unchanged)";
 		const VERDICT = "Require every TLA+ models shard to succeed";
-		for (const files of [["clients/index.ts"], DOCS_ONLY]) {
+		for (const files of [
+			["clients/index.ts"],
+			DOCS_ONLY,
+			// #5182: maps the PR body check reads; the checker opens neither.
+			["formal/coverage-map.json", "formal/switch-pins.json"],
+		]) {
 			const quiet = ran("pull_request", files);
 			expect(quiet.shards).toBe("skipped");
 			expect(quiet.aggregate).toBe("success");
@@ -777,6 +782,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 		}
 		for (const files of [
 			["formal/file-locks/FileLock.tla"],
+			["formal/a-new-root-file.json"],
 			["scripts/check-tla-models.mjs"],
 			["scripts/tla-model-costs.json"],
 			[".github/workflows/ci.yml"],

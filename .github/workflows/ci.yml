@@ -333,21 +333,13 @@ jobs:
   # summed work per shard: 1538 s / 1539 s / 1538 s / 1538 s (1.00x).
   # tests/config/tla-models-shard-workflow.test.ts pins that every config lands
   # in exactly one shard and that the measured split stays balanced.
-  # Measured per-shard WALL time over 15 model-checking runs (master pushes and
-  # PR heads, 2026-10-20; `started_at` -> `completed_at` of each
-  # `TLA+ models (shard k/N)` job): per-shard-position p50/p90 465/510 s
-  # (shard 1), 334/357 s (shard 2), 337/348 s (shard 3), 685/700 s (shard 4).
-  # The balanced partition's projected worst shard is 1538 s of TLC work, which
-  # is 505 s at that run's measured 3.05 s-of-work-per-second-of-wall. The
-  # first CI run on this change observes it (a ci.yml or checker edit is a
-  # `formal` trigger).
   tla-shards:
     # GitHub appends the axis value on a run but prints the raw name on skip.
     name: TLA+ checks
     needs: changes
     # #3801 (verify r2 V1): failed classification must not skip the model
     # shards. Empty `formal` output runs every config; only a proven 'false'
-    # skips them. #5082: the skip is at JOB level so the four shards start no
+    # skips them. #5082: the skip is at JOB level so the shards start no
     # runner when formal/ is unchanged; the `tla-models` aggregate below reports
     # the required check either way and reds when a shard that ran is red.
     if: ${{ !cancelled() && needs.changes.outputs.formal != 'false' }}
@@ -357,30 +349,22 @@ jobs:
       # then names its own mismatched models.
       fail-fast: false
       matrix:
-        shard: [shard 1/4, shard 2/4, shard 3/4, shard 4/4]
+        shard: [shard 1/5, shard 2/5, shard 3/5, shard 4/5, shard 5/5]
     # refs #3572, #3517: each shard runs its configs through the CPU-sized
     # concurrency pool in scripts/check-tla-models.mjs, one TLC worker per
     # config (deterministic first violation).
     #
-    # #4672 cap sizing (the #3123 rule: measured maximum plus margin). The
-    # 12-minute cap was AT the measured maximum, so a slower runner turned
-    # finished work into `cancelled`: 735 s and then 726 s against 720 s on run
-    # 39380875926, with every step `success` both times, and 20 minutes is the
-    # floor of the next whole step above that tail (the way #3591 raised the
-    # pre-shard job 10 -> 20). Measured over 15 model-checking runs
-    # (2026-10-20, both master pushes and PR heads): per-shard-position p90
-    # 510 s (shard 1), 357 s (shard 2), 348 s (shard 3), 700 s (shard 4) --
-    # that window excludes the two attempts the 720 s cap cut short, so its
-    # 724 s maximum is not the worst shard ever observed: the censored 735 s
-    # attempt named above is. The tail is shard 4 because the old partition packed
-    # it by count while its configs cost 2.9x the others. After the
-    # cost-weighted partition the projected worst shard is 505 s of wall, so
-    # 20 min is 2.4x the projected worst and 1.63x the worst shard ever
-    # observed (735 s), the `test` job's
-    # documented measured-max x2 rule (#3111). The cap is the SECOND mechanism:
-    # the partition removes the tail, the cap and the cancelled-shard verdict
-    # keep a slow runner's teardown race from reddening a required check.
-    timeout-minutes: 20
+    # #4672 cap sizing: a cap AT the measured maximum turns finished work into
+    # `cancelled` (735 s and then 726 s against 720 s on run 39380875926, with
+    # every step `success` both times). Five shards carry about 1166 s of TLC work
+    # each. The slowest shard of 2026-12 (672 s, 1457 s of work at four shards) did
+    # 2.3 s of work per second of wall, so the projected worst is about 550 s and
+    # 13 min is 1.4x that. The number is checked against the cost table in
+    # tests/config/tla-models-shard-workflow.test.ts. 13 also keeps a run inside
+    # 15 minutes (#5182). The cost-weighted partition is what removes the tail; the
+    # cap and the cancelled-shard verdict only keep a slow runner's teardown race
+    # from reddening a required check.
+    timeout-minutes: 13
     permissions:
       contents: read
 
