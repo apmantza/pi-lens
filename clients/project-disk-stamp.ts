@@ -111,7 +111,8 @@ const BUILD_OUTPUT_MANIFESTS = ["Cargo.toml", "pom.xml"];
 /**
  * The same as `TOOL_ONLY_DIRS`, inside `node_modules`. Every other dot
  * directory there counts: a generator writes `.prisma/client`, and no install
- * marker says so.
+ * marker says so. The stamp only makes the check ask again: tsserver ignores
+ * changes under `node_modules/.`, so a running one answers from the old file.
  */
 const TOOL_ONLY_MODULE_DIRS: ReadonlySet<string> = new Set([
 	// Links to the packages' programs.
