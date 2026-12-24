@@ -193,26 +193,21 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 
 /** File work and messages on their way: not a timer. */
 const REAL_WORK = /^(FSReq|Immediate)/;
-/** Move the clock to the next timer whenever no real work is left to do. */
+/** Move the clock a millisecond whenever no real work is left to do. */
 async function runClock(until: () => boolean) {
 	while (!until()) {
 		await new Promise((resolve) => setImmediate(resolve));
 		const working = process
 			.getActiveResourcesInfo()
 			.some((name) => REAL_WORK.test(name));
-		if (working || until()) continue;
-		if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
-		else vi.advanceTimersByTime(1);
+		if (!working && !until()) await vi.advanceTimersByTimeAsync(1);
 	}
 }
 
 /** Let `ms` of the faked clock pass. */
 async function advance(ms: number) {
-	let over = false;
-	setTimeout(() => {
-		over = true;
-	}, ms);
-	await runClock(() => over);
+	const end = Date.now() + ms;
+	await runClock(() => Date.now() >= end);
 }
 
 /** The touch ends after `ms` of the faked clock, not earlier and not later. */
@@ -255,7 +250,8 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		await advance(BUDGET_MS);
 
 		const touch = server.ask();
-		await expectSettlesAfter(touch, 0);
+		// One step of the clock, for a timer of no length.
+		await expectSettlesAfter(touch, 1);
 		expect(await touch.result).toMatchObject({
 			confirmation: "confirmed",
 			diags: [],
@@ -337,7 +333,7 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		if (landed) {
 			await advance(5000);
 			release();
-			await advance(0);
+			await server.drained();
 		}
 
 		await expectSettlesAfter(server.ask(), BUDGET_MS);
@@ -456,7 +452,7 @@ describe("#6508 two writers with the same text send it once", () => {
 		expect(held).toBe(true);
 		await rival();
 		release();
-		await advance(0);
+		await advance(1);
 		await server.drained();
 		return touch;
 	}
@@ -529,7 +525,6 @@ describe("#6508 two writers with the same text send it once", () => {
 			clientScope: "primary",
 			resendUnchanged: true,
 		});
-		await advance(0);
 		await advance(BUDGET_MS);
 		await touch;
 		await server.drained();
