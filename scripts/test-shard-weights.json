@@ -1679,7 +1679,6 @@
 		"tests/index-4723-two-session-lazy-memory.test.ts": 1.25,
 		"tests/index-4725-stale-gate-record.test.ts": 5.11,
 		"tests/index-4732-opaque-any-tool-witness.test.ts": 1.63,
-		"tests/index-4734-session-root-population.test.ts": 10.65,
 		"tests/index-4738-blocker-session-owner.test.ts": 4.04,
 		"tests/index-4751-newsession-turn-end-scope.test.ts": 3.77,
 		"tests/index-4913-cli-flag-timing.test.ts": 6.68,
