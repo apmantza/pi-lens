@@ -495,8 +495,8 @@ describe("a row that reads changed (#6536)", () => {
 				{ filePath: file, diagnostics: [], count: 0 },
 			]),
 		});
-	const resume = () =>
-		widgetStore.restore(beginScope({ role: "primary" }), exportWidgetState(), {
+	const resume = (saved = exportWidgetState()) =>
+		widgetStore.restore(beginScope({ role: "primary" }), saved, {
 			reason: "resume",
 			source: "own-sidecar",
 			savedAt: fs.statSync(file).mtimeMs + 1000,
@@ -575,35 +575,46 @@ describe("a row that reads changed (#6536)", () => {
 
 	// Recurrence: a marked row went on as a changed finding, drawn in the widget
 	// and counted as suppressed for good; only its mark may keep it.
-	it("lets a marked row go when its file changed", async () => {
-		const saved = exportWidgetState();
-		for (const entry of saved.files)
-			for (const d of entry.diagnostics) d.disposition = "suppress";
-		await widgetStore.restore(beginScope({ role: "primary" }), saved, {
-			reason: "resume",
-			source: "own-sidecar",
-			savedAt: fs.statSync(file).mtimeMs + 1000,
-			sessionManager: undefined,
-			cwd: tmp,
+	describe("a marked row", () => {
+		const mark = async () => {
+			const saved = exportWidgetState();
+			for (const entry of saved.files)
+				for (const d of entry.diagnostics) d.disposition = "suppress";
+			await resume(saved);
+			expect(getWidgetSummary().totalSuppressed).toBe(1);
+		};
+
+		it("goes at the sweep when its file changed", async () => {
+			await mark();
+			await reconcileStaleWidgetFiles();
+			expect(getWidgetSummary().totalSuppressed).toBe(0);
+			expect(renderWidget(120, theme).join("\n")).not.toContain("sqli");
 		});
-		expect(getWidgetSummary().totalSuppressed).toBe(1);
-		await reconcileStaleWidgetFiles();
-		expect(getWidgetSummary().totalSuppressed).toBe(0);
-		expect(renderWidget(50, theme).join("\n")).not.toContain("sqli");
+
+		it("is not redrawn as changed by a check that did not ask its server", async () => {
+			await mark();
+			const keep = new Set(["opengrep"]);
+			recordDiagnostics(file, [], undefined, undefined, undefined, keep);
+			expect(getWidgetSummary().totalSuppressed).toBe(1);
+			expect(renderWidget(120, theme).join("\n")).not.toContain("sqli");
+		});
+
+		it("does not hold its file pending when its line is gone", async () => {
+			clearWidgetState();
+			recordDiagnostics(file, [{ ...row("opengrep", "sqli"), line: 9 }]);
+			await mark();
+			expect(getFileDiagnosticSummaries()).toMatchObject([
+				{ hasFinalSnapshot: true, diagnostics: [] },
+			]);
+			expect(status()).toContain("clean");
+		});
 	});
 
 	it("resumes as stale, and stays out of the published payload", async () => {
 		await reconcileStaleWidgetFiles();
-		const saved = exportWidgetState();
 		const published: unknown[] = [];
 		wireDiagnosticsBusEmitter((_channel, payload) => published.push(payload));
-		await widgetStore.restore(beginScope({ role: "primary" }), saved, {
-			reason: "resume",
-			source: "own-sidecar",
-			savedAt: fs.statSync(file).mtimeMs + 1000,
-			sessionManager: undefined,
-			cwd: tmp,
-		});
+		await resume();
 		expect(rows()).toMatchObject([{ stale: true, staleReason: "changed" }]);
 		expect(getWidgetSummary().totalBlocking).toBe(0);
 		expect(status()).not.toContain("1E");

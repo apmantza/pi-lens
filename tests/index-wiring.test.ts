@@ -1668,25 +1668,35 @@ describe("ui.compactWidget mount seam (#3959)", () => {
 			const component = await mountWidget({}, { "no-opengrep": true });
 			try {
 				// Without the store's callback only a draw can ask for the sweep.
-				if (trigger === "a drawn frame") setRenderCallback(() => {});
-				recordDiagnostics(file, [
-					{ severity: "error", message: "sqli", line: 1, serverId: "opengrep" },
-				]);
-				// An earlier mount's pending sweep runs first, with its own flags.
-				await vi.waitFor(
-					() => {
-						if (trigger === "a drawn frame") component.render(120);
-						expect(getFileDiagnosticSummaries()).toMatchObject([
-							{ hasFinalSnapshot: false, diagnostics: [] },
-						]);
-					},
-					{ timeout: 4 * STALE_RECONCILE_DEBOUNCE_MS },
-				);
+				const drawn = trigger === "a drawn frame";
+				if (drawn) setRenderCallback(() => {});
+				const swept = (files: object[]) =>
+					vi.waitFor(
+						() => {
+							if (drawn) component.render(120);
+							expect(getFileDiagnosticSummaries()).toMatchObject(files);
+						},
+						{ timeout: 4 * STALE_RECONCILE_DEBOUNCE_MS },
+					);
+				const row = {
+					severity: "error",
+					message: "sqli",
+					line: 1,
+					serverId: "opengrep",
+				};
+				// A sweep already pending from an earlier mount carries that mount's
+				// flags: a deleted file's record shows when it has run.
+				recordDiagnostics(path.join(tmpDir, "gone.ts"), [row]);
+				await swept([]);
+				recordDiagnostics(file, [row]);
+				await swept([{ hasFinalSnapshot: false, diagnostics: [] }]);
 			} finally {
 				clearWidgetState();
 				cleanup();
 			}
 		},
+		// Up to two debounced sweeps, each with its own bound above.
+		10 * STALE_RECONCILE_DEBOUNCE_MS,
 	);
 
 	it("keeps the multi-line widget when the flag is not set", async () => {
