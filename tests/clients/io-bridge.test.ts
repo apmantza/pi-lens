@@ -871,13 +871,13 @@ describe("io-bridge v2", () => {
 		expect(record({ filePath, mutate: { kind: "delete" } }).mutate).toEqual({
 			accepted: true,
 		});
-		await vi.waitFor(async () =>
-			expect(
-				(await ledgerRows()).filter(
-					(entry) => entry.kind === "agent-delete-publish-failed",
-				),
-			).toHaveLength(1),
-		);
+		// The rejection is a microtask; one event-loop turn runs them all.
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(
+			(await ledgerRows()).filter(
+				(entry) => entry.kind === "agent-delete-publish-failed",
+			),
+		).toHaveLength(1);
 	});
 
 	// ── 5. F5 ledger ────────────────────────────────────────────────────────
