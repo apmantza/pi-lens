@@ -307,8 +307,9 @@ describe("grammar download stall bound (#4342)", () => {
 		const manifest = { ...loadManifest(), grammars: {} };
 
 		it("rejects a black-holed fetch within the stall bound and writes nothing", async () => {
+			let requests = 0;
 			await serveGrammar(() => {
-				/* accept, never answer */
+				requests++; // accept, never answer
 			});
 
 			await expect(
@@ -320,6 +321,91 @@ describe("grammar download stall bound (#4342)", () => {
 			expect(
 				fs.existsSync(sidecarPathFor(path.join(env.tmpDir, GRAMMAR))),
 			).toBe(false);
+			// A stall is retried once, and only once.
+			expect(requests).toBe(2);
+		}, 5_000);
+
+		/** Answer the first `failures` requests with `fail`, then the bytes. */
+		async function serveFlaky(
+			failures: number,
+			fail: (res: http.ServerResponse) => void,
+		): Promise<() => number> {
+			let requests = 0;
+			await serveGrammar((_req, res) => {
+				if (++requests <= failures) fail(res);
+				else res.writeHead(200).end(WASM_HEADER);
+			});
+			return () => requests;
+		}
+		const answer = (status: number) => (res: http.ServerResponse) => {
+			res.writeHead(status).end();
+		};
+
+		// Recurrence: unpkg answered one 503 for javascript on 2026-12-24 and
+		// the install ended without the parser (#4909, PR #6535's lint job).
+		it.each([
+			["HTTP 503", answer(503)],
+			["HTTP 429", answer(429)],
+			["a dropped connection", (res: http.ServerResponse) => res.destroy()],
+		])(
+			"retries once after %s and writes the grammar",
+			async (_label, fail) => {
+				const log = vi.spyOn(console, "error").mockImplementation(() => {});
+				const requests = await serveFlaky(1, fail);
+
+				await downloadGrammar(env.tmpDir, GRAMMAR, manifest);
+
+				expect(requests()).toBe(2);
+				const wasm = path.join(env.tmpDir, GRAMMAR);
+				expect(fs.readFileSync(wasm)).toEqual(Buffer.from(WASM_HEADER));
+				expect(fs.existsSync(sidecarPathFor(wasm))).toBe(true);
+				expect(log).toHaveBeenCalledWith(
+					expect.stringContaining(`retry ${GRAMMAR}`),
+				);
+			},
+			5_000,
+		);
+
+		// Recurrence: an unbounded retry holds `npm install` through an outage.
+		it("rejects with the status after two failed tries", async () => {
+			const requests = await serveFlaky(Number.POSITIVE_INFINITY, answer(503));
+
+			await expect(
+				downloadGrammar(env.tmpDir, GRAMMAR, manifest),
+			).rejects.toThrow(`HTTP 503 fetching ${GRAMMAR}`);
+			expect(requests()).toBe(2);
+			expect(fs.existsSync(path.join(env.tmpDir, GRAMMAR))).toBe(false);
+		}, 5_000);
+
+		// Recurrence: retrying an authoritative "no such file" only delays the
+		// same answer.
+		it.each([404, 410])(
+			"does not retry HTTP %i",
+			async (status) => {
+				const requests = await serveFlaky(1, answer(status));
+
+				await expect(
+					downloadGrammar(env.tmpDir, GRAMMAR, manifest),
+				).rejects.toThrow(`HTTP ${status}`);
+				expect(requests()).toBe(1);
+			},
+			5_000,
+		);
+
+		// Recurrence: a retry around the whole download would ask again for
+		// bytes the pinned manifest has already refused.
+		it("does not retry an integrity mismatch", async () => {
+			const requests = await serveFlaky(0, answer(503));
+			const pinned = {
+				...manifest,
+				grammars: { [GRAMMAR]: `sha256:${"0".repeat(64)}` },
+			};
+
+			await expect(
+				downloadGrammar(env.tmpDir, GRAMMAR, pinned),
+			).rejects.toThrow("integrity mismatch");
+			expect(requests()).toBe(1);
+			expect(fs.existsSync(path.join(env.tmpDir, GRAMMAR))).toBe(false);
 		}, 5_000);
 
 		it("rejects a body that stops arriving mid-transfer", async () => {
