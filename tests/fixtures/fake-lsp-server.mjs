@@ -2010,6 +2010,16 @@ function handle(raw) {
 		return;
 	}
 
+	// #6538: a publication the test chooses, for a document it never opened.
+	if (data.method === "$/test/publish") {
+		send({
+			jsonrpc: "2.0",
+			method: "textDocument/publishDiagnostics",
+			params: data.params,
+		});
+		return;
+	}
+
 	if (data.method === "$/test/registerPull") {
 		if (clientRegistersPullDynamically) registerPull();
 		return;

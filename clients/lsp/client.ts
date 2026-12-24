@@ -1087,6 +1087,8 @@ interface PendingDocumentNotify {
 		stale?: boolean;
 	}>;
 	coalescedCount: number;
+	/** #6538: the close of a deleted file, run before `run`; carried on replacement. */
+	closeFirst?: (() => Promise<void>) | undefined;
 	/**
 	 * #3481: when the caller read the content (`performance.now()` taken
 	 * before the read). Undefined for a caller that does not say.
@@ -1897,6 +1899,8 @@ export interface LSPClientState {
 	 * announced as Created.
 	 */
 	readonly createdAnnounced?: BoundedFifoMap<string, number>;
+	/** #6538: paths this client told of a Deleted, until written again. */
+	readonly deletedPaths?: BoundedFifoMap<string, true>;
 	/** #5835: monotonic per-client counter assigning each Created announcement an identity. */
 	nextCreationId?: number;
 	/**
@@ -6413,6 +6417,50 @@ export function handleNotifyExternalChange(
 	const normalizedPath = normalizeMapKey(filePath);
 	const uri = documentUri(state, filePath, normalizedPath);
 	enqueueWatchedChange(state, normalizedPath, uri, type);
+	if (type === FILE_DELETED) closeDeletedDocument(state, filePath);
+}
+
+/**
+ * #6538: a server keeps answering from the text of an open document after the
+ * file is gone (measured: a false clean on an importer, on TypeScript, Go,
+ * Rust and Swift), so a Deleted closes it. A close queued as `closeFirst`
+ * cannot be replaced by a later touch of the path: a file written again gets
+ * the close, then a didOpen.
+ */
+function closeDeletedDocument(state: LSPClientState, filePath: string): void {
+	const normalizedPath = normalizeMapKey(filePath);
+	if (
+		!state.openDocuments.has(normalizedPath) &&
+		!state.notifyChangeQueues.has(normalizedPath)
+	)
+		return;
+	// The close runs ahead of the entry's own (empty) send, and a replacing
+	// touch carries it. A didClose that fails leaves the document open: record
+	// it, and let the touch go on.
+	void enqueueDocumentNotify(
+		state,
+		normalizedPath,
+		async () => false,
+		false,
+		undefined,
+		false,
+		// Carries no content, so it never replaces a queued touch: that touch
+		// runs after the close, and opens only a file that is there again.
+		true,
+		false,
+		() =>
+			closeDocumentOnce(state, filePath, normalizedPath).catch(
+				(err: unknown) => {
+					recordDegradationOnce({
+						kind: "lsp-deleted-document-close-failed",
+						subject: state.serverId,
+						reason:
+							"a didClose of a deleted file failed; the server may keep its old text",
+						metadata: { filePath, error: String(err) },
+					});
+				},
+			),
+	);
 }
 
 /**
@@ -6436,12 +6484,18 @@ function enqueueWatchedChange(
 		const id = (state.nextCreationId ?? 0) + 1;
 		state.nextCreationId = id;
 		state.createdAnnounced?.set(normalizedPath, id);
-		state.unrefreshedCreations?.set(normalizedPath, {
-			id,
-			birthMs: birthMs ?? Date.now(),
-			attempts: 0,
-		});
+		// #6538: a path this client told of a Deleted is written again, not new,
+		// so it owes no project reload: tsserver reads it from the watched
+		// events, and a reloadProjects sent within about a second of the delete
+		// left the importer reporting the module missing (measured).
+		if (!state.deletedPaths?.delete(normalizedPath))
+			state.unrefreshedCreations?.set(normalizedPath, {
+				id,
+				birthMs: birthMs ?? Date.now(),
+				attempts: 0,
+			});
 	} else if (type === FILE_DELETED) {
+		state.deletedPaths?.set(normalizedPath, true);
 		state.createdAnnounced?.delete(normalizedPath);
 		state.unrefreshedCreations?.delete(normalizedPath);
 		state.reportedMissingModules?.delete(normalizedPath);
@@ -7259,6 +7313,11 @@ function enqueueDocumentNotify(
 	 */
 	saveOnly = false,
 	onlyIfOwed = false,
+	/**
+	 * #6538: the close of a deleted file. It runs before this entry's send, and
+	 * a replacing entry carries it, as it carries `saved`.
+	 */
+	closeFirst?: () => Promise<void>,
 ): Promise<boolean> {
 	let queue = state.notifyChangeQueues.get(normalizedPath);
 	if (!queue) {
@@ -7301,6 +7360,7 @@ function enqueueDocumentNotify(
 			: previous?.readStamp;
 		waiters.push({ resolve, reject, stale });
 		queue!.pending = {
+			closeFirst: closeFirst ?? previous?.closeFirst,
 			run: stale ? previous!.run : run,
 			saveOnly: stale ? previous!.saveOnly : saveOnly,
 			waiters,
@@ -7332,10 +7392,14 @@ function enqueueDocumentNotify(
 					if (!next) break;
 					queue!.pending = undefined;
 					queue!.active = next;
+					// Read before the close, which drops the stamp: a read older than
+					// the last send stays stale after it (#6538).
+					const lastSent = state.sentReadStamps.get(normalizedPath);
+					// #6538: first, so no drop or send below can skip the close.
+					if (next.closeFirst) await next.closeFirst();
 					// #3481: an entry read before the content this path last sent
 					// would replace newer bytes with older ones. Drop it; its
 					// callers resolve without claiming a send.
-					const lastSent = state.sentReadStamps.get(normalizedPath);
 					if (
 						next.readStamp !== undefined &&
 						lastSent !== undefined &&
@@ -8781,15 +8845,18 @@ export function sentContentFor(
  * harm this gate exists to prevent: a slow `didSave` made the next identical
  * touch look uncovered, and its redundant `didChange` cleared the cached
  * diagnostics. A didClose is NOT save-only: removing the document is the
- * strongest change to it, so it always answers true.
+ * strongest change to it, so it always answers true, as does the close of a
+ * deleted file that a save-only entry carries (#6538).
  */
 export function hasNotifyInFlightFor(
 	state: LSPClientState,
 	filePath: string,
 ): boolean {
 	const queue = state.notifyChangeQueues.get(normalizeMapKey(filePath));
-	return (
-		queue?.active?.saveOnly === false || queue?.pending?.saveOnly === false
+	return [queue?.active, queue?.pending].some(
+		(entry) =>
+			entry !== undefined &&
+			(!entry.saveOnly || entry.closeFirst !== undefined),
 	);
 }
 
@@ -9050,6 +9117,7 @@ export async function createLSPClient(options: {
 		isDestroyed: false,
 		startedAtMs: Date.now(),
 		createdAnnounced: new BoundedFifoMap<string, number>(4096),
+		deletedPaths: new BoundedFifoMap<string, true>(4096),
 		nextCreationId: 0,
 		unrefreshedCreations: new BoundedFifoMap<string, UnrefreshedCreation>(4096),
 		reportedMissingModules: new BoundedFifoMap<string, string[]>(512),

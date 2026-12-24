@@ -237,6 +237,20 @@ function wqlFilterExpression(filter) {
 }
 
 /**
+ * The `-Query` argument. A string filter carries a caller's value, so that
+ * query travels as base64 and PowerShell decodes it: the value is never part
+ * of the program text. A pid filter holds validated integers only.
+ *
+ * @param {string} wql
+ * @param {ProcessFilter|undefined} filter
+ */
+function queryArgument(wql, filter) {
+	if (!filter || filter.column === "ProcessId") return `"${wql}"`;
+	const data = Buffer.from(wql, "utf8").toString("base64");
+	return `([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${data}')))`;
+}
+
+/**
  * Compose the platform command that lists processes.
  *
  * Windows uses `Get-CimInstance` through `powershell -NoProfile` with an
@@ -311,7 +325,7 @@ export function buildProcessQuery(fields = ALL_PROCESS_FIELDS, options = {}) {
 				"-NoProfile",
 				"-NonInteractive",
 				"-Command",
-				`Get-CimInstance -Query "SELECT ${columns.join(",")} FROM Win32_Process${where}"${excludeSelf} | ForEach-Object { ${prelude}"${row}" }`,
+				`Get-CimInstance -Query ${queryArgument(`SELECT ${columns.join(",")} FROM Win32_Process${where}`, filter)}${excludeSelf} |ForEach-Object { ${prelude}"${row}" }`,
 			],
 			tabSeparated: true,
 			fields: layout,

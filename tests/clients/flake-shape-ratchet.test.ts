@@ -1253,6 +1253,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the order of the reload request against the next document send is read off the real stdio wire of the fake server; a client double would assume it",
 		},
+	"real-process-spawn:clients/lsp/deleted-document-close-6538.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6538: the order of didClose and the next didOpen is the wire behaviour under test; a client double would restate the implementation.",
+	},
 	"real-process-spawn:clients/lsp/did-save-notification.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2607,6 +2612,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		},
 	// 2026-11-22 (#5733 F1): a descendant in a language server's group is no
 	// child of the test, and only its pid file and /proc show its life.
+	"ungoverned-wait-for:clients/lsp/deleted-document-close-6538.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6538: the server's receipt is real child I/O with no client event to await.",
+	},
 	"ungoverned-wait-for:clients/lsp/kill-process-tree-real-child.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:

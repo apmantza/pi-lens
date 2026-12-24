@@ -43,6 +43,7 @@ import {
 	mergeWindowsEnvironment,
 	resolveSearchPathCommand,
 	resolveWindowsCommandForEnvironment,
+	restrictWindowsProgramSearch,
 	SpawnFailureError,
 	safeSpawnAsync,
 	statIsFile,
@@ -1105,6 +1106,7 @@ export async function launchLSP(
 	);
 	if (ownerTag === undefined) delete env[OWNER_TAG_ENV];
 	else env[OWNER_TAG_ENV] = ownerTag;
+	restrictWindowsProgramSearch(env);
 
 	// Resolve command path
 	// - If already absolute, use as-is
