@@ -330,12 +330,14 @@ describePosix("a formatter", () => {
 	// Recurrence: with --immediate-format the reply said nothing, so a file the
 	// formatter never saw read as formatted.
 	it.each([
-		["untrusted", true],
-		["trusted", false],
+		["not trusted", "untrusted", true, true],
+		["trusted", "trusted", true, false],
+		["trusted, formatter missing", "trusted", false, false],
 	] as const)(
-		"that runs at once is named in the reply of a %s project: %s",
-		async (trust, named) => {
+		"that runs at once is named in the reply only when refused: %s",
+		async (_name, trust, installed, named) => {
 			const root = project("app");
+			if (!installed) fs.rmSync(path.join(env.tmpDir, "bin", "sqlfluff"));
 			const file = path.join(root, "a.sql");
 			fs.writeFileSync(
 				path.join(root, ".sqlfluff"),
@@ -357,13 +359,13 @@ describePosix("a formatter", () => {
 					fixedThisTurn: new Set(),
 				} as unknown as Parameters<typeof runPipeline>[1],
 			);
-			expect(
-				output.includes(
+			expect(output.includes("Auto-format not run")).toBe(named);
+			if (named)
+				expect(output).toContain(
 					"Auto-format not run: sqlfluff (" + PROJECT_CODE_REFUSED + ")",
-				),
-			).toBe(named);
+				);
 			expect(starts(root).some((line) => line.includes("|sqlfluff|"))).toBe(
-				!named,
+				installed && !named,
 			);
 		},
 	);
