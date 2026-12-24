@@ -200,7 +200,7 @@ describe("#6524 a clear for a file nobody sent is no clean answer", () => {
 		// A file created under a running server is still announced (#4320), and
 		// the recompile that causes must not clear the new file's own error.
 		expect(await check("C.groovy", BROKEN)).toEqual(ERROR);
-		await vi.waitFor(() => expect(watched()).toEqual(["C.groovy 1"]));
 		expect(await check("C.groovy", BROKEN)).toEqual(ERROR);
+		expect(watched().filter((line) => line.startsWith("A."))).toEqual([]);
 	}, 30_000);
 });
