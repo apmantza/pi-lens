@@ -500,30 +500,53 @@ export async function withRealPi<T>(
 			after: number,
 			predicate: (event: RpcMessage) => boolean = () => true,
 		) => {
-			const existing = matches(kind, after).filter(predicate);
-			if (existing.length) return existing[existing.length - 1];
+			// The OLDEST unread event, whether it arrived before or after this call:
+			// a slow reader that got the newest one skipped the events between and
+			// then waited for them until its own time ran out (#4909).
+			const existing = matches(kind, after).find(predicate);
+			if (existing) return existing;
 			return harness.waitFor(
 				kind,
-				(event) => harness.events.indexOf(event) > after && predicate(event),
+				(event) => harness.events.indexOf(event) >= after && predicate(event),
 			);
+		};
+		let runStartedAt: number | undefined;
+		/**
+		 * pi refuses a prompt while a run is active, and a refused prompt starts
+		 * no turn, so the test then waited for events that never come (#4909).
+		 * Wait for the run this harness started to settle, and report a refusal.
+		 */
+		const prompt = async (message: string) => {
+			if (runStartedAt !== undefined)
+				await waitEvent("agent_settled", runStartedAt);
+			cursor = harness.events.length;
+			const response = await harness.request("prompt", { message });
+			if (response.success === false)
+				throw new Error(`pi refused the prompt: `);
+			const started =
+				(response.data as JsonObject | undefined)?.disposition === "started";
+			runStartedAt = started ? cursor : undefined;
+			return response;
 		};
 		const pi: RealPi = {
 			getCommands: () => harness.request("get_commands"),
 			getState: () => harness.request("get_state"),
 			newSession: async () => {
+				runStartedAt = undefined;
 				cursor = harness.events.length;
 				return harness.request("new_session");
 			},
 			clone: async () => {
+				runStartedAt = undefined;
 				cursor = harness.events.length;
 				return harness.request("clone");
 			},
-			resume: () => harness.resume(),
-			quit: () => harness.quit(),
-			prompt: async (message) => {
-				cursor = harness.events.length;
-				return harness.request("prompt", { message });
+			resume: () => {
+				runStartedAt = undefined;
+				return harness.resume();
 			},
+			quit: () => harness.quit(),
+			prompt,
 			events: async (kind) => {
 				const event = await waitEvent(kind, cursor);
 				cursor = harness.events.indexOf(event) + 1;
