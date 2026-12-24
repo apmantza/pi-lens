@@ -219,6 +219,9 @@ function lagged<T extends (...args: never[]) => unknown>(
 	lagMs: number,
 ): T {
 	if (!lagMs) return create;
+	let skewMs = 0;
+	const now = Date.now.bind(Date);
+	vi.spyOn(Date, "now").mockImplementation(() => now() + skewMs);
 	return ((...args: never[]) => {
 		const tool = create(...args) as {
 			execute: (...a: unknown[]) => Promise<unknown>;
@@ -226,7 +229,8 @@ function lagged<T extends (...args: never[]) => unknown>(
 		return {
 			...tool,
 			execute: async (...a: unknown[]) => {
-				await new Promise((resolve) => setTimeout(resolve, lagMs));
+				// The clock moves instead of a timer: `pollUntil` reads Date.now.
+				skewMs += lagMs;
 				return tool.execute(...a);
 			},
 		};
