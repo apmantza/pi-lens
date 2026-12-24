@@ -1437,12 +1437,9 @@ export function recordDiagnostics(
 	);
 	if (unasked.length > 0) {
 		// Each kept row is judged by its own read: this write moves `touchedAt`.
-		let mtimeMs: number | undefined;
-		try {
-			mtimeMs = statSync(filePath).mtimeMs;
-		} catch {
-			// The stale sweep owns a missing or unreadable file.
-		}
+		// Missing: the stale sweep owns it. Any other stat error fails the
+		// reconcile, whose callers record it.
+		const mtimeMs = statSync(filePath, { throwIfNoEntry: false })?.mtimeMs;
 		if (mtimeMs !== undefined) {
 			unasked = unasked.map((d) =>
 				freshnessFromMtime({
