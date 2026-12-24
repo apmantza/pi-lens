@@ -50,6 +50,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
+import { MTIME_DRIFT_TOLERANCE_MS } from "../../../clients/freshness.js";
 import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
 import {
 	evaluateGitGuard,
@@ -86,6 +87,11 @@ import { HOOK_WALL_BUDGET_MS } from "../../../clients/hook-budgets.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import {
+	onFakedClock,
+	type Peer,
+	simSpawn,
+} from "../../support/sim-lsp-server.js";
 import { runHandlerExpectingNoThrow } from "../../support/handler-verdict.js";
 import { until } from "../../support/marker-lsp-project.js";
 import {
@@ -2849,6 +2855,72 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 // Recurrence (#6417): an edit records its error as `runnerId: "lsp"`, and the
 // late path retired by `runnerId: <server id>`, so a fix whose clean answer came
 // late stayed recorded: the commit gate blocked and turn end replayed it.
+// The #6417 cells run a simulated server in this process, on a faked clock
+// from the first late edit on: each late answer waits seconds by design.
+/** What the server says of a text holding `when`, `atMs` after it arrives. */
+interface ReplayStep {
+	when: string;
+	atMs: number;
+	messages: string[];
+	/** What tsserver's sync command says, when it differs from the publish. */
+	sync?: { messages?: string[]; refused?: boolean; atMs?: number };
+}
+
+/**
+ * A one-document server that plays `steps`. With `syncCommand` it also answers
+ * tsserver's sync command, no earlier than the step publishes, or `sync.atMs`.
+ */
+function simReplayServer(
+	steps: ReplayStep[],
+	{ versionless, syncCommand }: { versionless: boolean; syncCommand: boolean },
+) {
+	let open: { text: string; at: number } | undefined;
+	const stepFor = (text: string) =>
+		steps.find((step) => text.includes(step.when));
+	const onText = (peer: Peer, uri: string, text: string, version: number) => {
+		open = { text, at: Date.now() };
+		const step = stepFor(text);
+		if (!step) return;
+		setTimeout(() => {
+			void peer.sendNotification("textDocument/publishDiagnostics", {
+				uri,
+				...(!versionless && { version }),
+				diagnostics: step.messages.map((message, line) => ({
+					severity: 1,
+					source: "sim",
+					code: "1",
+					message,
+					range: {
+						start: { line, character: 0 },
+						end: { line, character: 1 },
+					},
+				})),
+			});
+		}, step.atMs);
+	};
+	const onCommand = async (sub: string) => {
+		if (!open || sub === "projectInfo") throw new Error("No Project.");
+		const step =
+			sub === "semanticDiagnosticsSync" ? stepFor(open.text) : undefined;
+		const waitMs = step
+			? open.at + (step.sync?.atMs ?? step.atMs) - Date.now()
+			: 0;
+		if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+		const messages = step?.sync?.messages ?? step?.messages ?? [];
+		return {
+			success: step?.sync?.refused !== true,
+			body: messages.map((message) => ({
+				message,
+				category: "error",
+				code: 1,
+				startLocation: { line: 1, offset: 1 },
+				endLocation: { line: 1, offset: 2 },
+			})),
+		};
+	};
+	return simSpawn(onText, { ...(syncCommand && { onCommand }) });
+}
+
 describe("a late answer settles the error an edit recorded (#6417)", () => {
 	const BROKEN = "export const a: number = 'x';\n";
 	const FIXED = "export const a: number = 2;\n";
@@ -2859,6 +2931,8 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	let runtime: RuntimeCoordinator;
 	let cacheManager: CacheManager;
 	let file: string;
+	/** The running simulated servers, to end them with the test. */
+	let servers: ReturnType<typeof simReplayServer>[] = [];
 	/** `typescript` can be asked again; any other id only publishes. */
 	let serverId: string;
 
@@ -2878,7 +2952,10 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	});
 	afterEach(async () => {
 		vi.unstubAllEnvs();
-		await service.shutdown();
+		await clocked(service.shutdown());
+		for (const sim of servers) sim.dispose();
+		servers = [];
+		vi.useRealTimers();
 		resetPendingAuxiliaryCoverage();
 		env.cleanup();
 	});
@@ -2888,65 +2965,65 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	 * command says of it (the same by default). A TypeScript server with no version
 	 * has that command, as typescript-language-server does.
 	 */
-	function serve(
-		steps: {
-			when: string;
-			atMs: number;
-			messages: string[];
-			sync?: { messages?: string[]; refused?: boolean; atMs?: number };
-		}[],
-		versionless = false,
-	) {
-		const trace = path.join(env.tmpDir, "trace.json");
-		fs.writeFileSync(
-			trace,
-			JSON.stringify(steps.map((step) => [{ ...step, versionless }])),
-		);
+	function serve(steps: ReplayStep[], versionless = false) {
+		const sim = simReplayServer(steps, {
+			versionless,
+			syncCommand: versionless && serverId === "typescript",
+		});
+		servers.push(sim);
 		const server = {
 			id: serverId,
 			name: "fake-" + serverId,
 			extensions: [".ts"],
 			idleEviction: "resident" as const,
 			root: async () => env.tmpDir,
-			spawn: async () => ({
-				process: await fakeLsp(env.tmpDir, {
-					FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
-					FAKE_LSP_REPLAY_TRACE: trace,
-					...(versionless &&
-						serverId === "typescript" && { FAKE_LSP_TSSERVER_SYNC: "1" }),
-				}),
-				source: "test",
-			}),
+			spawn: sim.spawn,
 		};
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
 			fp.endsWith(".ts") ? [server] : [],
 		);
 	}
 
+	// `performance` stays real: the faked one restarts at zero, before every
+	// stamp the edits so far have taken.
+	const fakeClock = () =>
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+
+	/** A step that may wait, on the faked clock once a server is simulated. */
+	const clocked = <T>(step: Promise<T>): Promise<T> =>
+		vi.isFakeTimers() ? onFakedClock(step) : step;
+
 	async function edit(content: string): Promise<string> {
+		// The faked clock runs ahead of the disk: give the write its time, past
+		// what the freshness gate forgives, as a real write leaves it.
+		if (vi.isFakeTimers())
+			await vi.advanceTimersByTimeAsync(MTIME_DRIFT_TOLERANCE_MS + 10);
 		fs.writeFileSync(file, content);
-		const returned = await handleToolResult({
-			event: {
-				toolName: "write",
-				input: { path: file, content },
-				content: [{ type: "text", text: "ok" }],
-			},
-			getFlag: () => false,
-			dbg: () => {},
-			runtime,
-			cacheManager,
-			biomeClient: {
-				isSupportedFile: () => false,
-				ensureAvailable: async () => false,
-			},
-			ruffClient: {
-				isPythonFile: () => false,
-				ensureAvailable: async () => false,
-			},
-			resetLSPService: () => {},
-			agentBehaviorRecord: () => [],
-			formatBehaviorWarnings: () => "",
-		} as any);
+		if (vi.isFakeTimers()) fs.utimesSync(file, new Date(), new Date());
+		const returned = await clocked(
+			handleToolResult({
+				event: {
+					toolName: "write",
+					input: { path: file, content },
+					content: [{ type: "text", text: "ok" }],
+				},
+				getFlag: () => false,
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				biomeClient: {
+					isSupportedFile: () => false,
+					ensureAvailable: async () => false,
+				},
+				ruffClient: {
+					isPythonFile: () => false,
+					ensureAvailable: async () => false,
+				},
+				resetLSPService: () => {},
+				agentBehaviorRecord: () => [],
+				formatBehaviorWarnings: () => "",
+			} as any),
+		);
 		return JSON.stringify(returned?.content ?? []);
 	}
 
@@ -2956,29 +3033,31 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		);
 
 	async function turnEnd(): Promise<string> {
-		await handleTurnEnd({
-			ctxCwd: env.tmpDir,
-			getFlag: (name: string) => name === "lens-guard",
-			dbg: () => {},
-			runtime,
-			cacheManager,
-			knipClient: {
-				ensureAvailable: async () => false,
-				analyze: async () => ({
-					success: true,
-					issues: [],
-					unusedExports: [],
-					unusedFiles: [],
-					unusedDeps: [],
-					summary: "skipped",
-				}),
-			},
-			deadCodeClients: [],
-			depChecker: { ensureAvailable: async () => false },
-			testRunnerClient: { getTestRunTarget: () => null },
-			resetLSPService: () => {},
-			resetFormatService: () => {},
-		} as any);
+		await clocked(
+			handleTurnEnd({
+				ctxCwd: env.tmpDir,
+				getFlag: (name: string) => name === "lens-guard",
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				knipClient: {
+					ensureAvailable: async () => false,
+					analyze: async () => ({
+						success: true,
+						issues: [],
+						unusedExports: [],
+						unusedFiles: [],
+						unusedDeps: [],
+						summary: "skipped",
+					}),
+				},
+				deadCodeClients: [],
+				depChecker: { ensureAvailable: async () => false },
+				testRunnerClient: { getTestRunTarget: () => null },
+				resetLSPService: () => {},
+				resetFormatService: () => {},
+			} as any),
+		);
 		return (
 			cacheManager.readCache<{ content: string }>(
 				"turn-end-findings",
@@ -2988,9 +3067,16 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	}
 
 	const commitBlocked = async () => {
-		await absorbLatePrimaryBlockers(runtime, env.tmpDir, "s6417");
+		await clocked(absorbLatePrimaryBlockers(runtime, env.tmpDir, "s6417"));
 		return evaluateGitGuard(runtime, cacheManager, env.tmpDir).block;
 	};
+
+	/** A clean edit the server says nothing about, on a short wait. */
+	async function warmPipeline() {
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "300");
+		await edit("export const a: number = 1;\n");
+		vi.unstubAllEnvs();
+	}
 
 	/** An in-time error, then a write whose answer lands after its wait. */
 	async function errorThenLateAnswer(
@@ -3009,11 +3095,14 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		);
 		// Spawn before the first wait, so the first answer is in time under load.
 		fs.writeFileSync(file, BROKEN);
-		expect(await service.getClientForFile(file)).toBeDefined();
+		expect(await clocked(service.getClientForFile(file))).toBeDefined();
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15000");
 		expect(await edit(BROKEN)).toContain("ERR-ONE");
 		vi.unstubAllEnvs();
 		expect(rows()).toEqual([`lsp/${serverId}: ERR-ONE`]);
+		// Faked from here, not before: the first edit loads the pipeline's
+		// modules, which the clock cannot see and would run past.
+		fakeClock();
 		await edit(FIXED);
 		// The answer is late: the row is carried and the pair owes it.
 		expect(rows()).toEqual([`lsp/${serverId}: ERR-ONE`]);
@@ -3031,10 +3120,12 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			publishedAt = cached.get(serverId)?.publishedAt ?? 0;
 		};
 		expect(
-			await until(() => {
-				void read();
-				return publishedAt > pair!.markedAtMs;
-			}, 15_000),
+			await clocked(
+				until(() => {
+					void read();
+					return publishedAt > pair!.markedAtMs;
+				}, 15_000),
+			),
 		).toBe(true);
 	}
 
@@ -3058,7 +3149,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		await turnEnd();
 		expect(stored()).toBe(true);
 		await published();
-		const result = await runHandlerExpectingNoThrow(() =>
+		const call = runHandlerExpectingNoThrow(() =>
 			handleToolCall({
 				event: {
 					toolName: "bash",
@@ -3075,6 +3166,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				updateLspStatus: () => {},
 			} as any),
 		);
+		const result = await clocked(call);
 		expect((result as any)?.block).not.toBe(true);
 		// A process started after this reads the record, not this session's map.
 		expect(stored()).not.toBe(true);
@@ -3085,16 +3177,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	it("fix, clean answer late: settle drops it", async () => {
 		await errorThenLateAnswer([]);
 		await published();
-		await collectSettledLateAnswers({
-			cwd: env.tmpDir,
-			sessionId: "s6417",
-			signal: new AbortController().signal,
-			isCurrent: () => true,
-			runtime,
-			cacheManager,
-			lensGuardEnabled: true,
-			isDeliveryEnabled: () => true,
-		});
+		await settle();
 		expect(rows()).toEqual([]);
 		expect(await commitBlocked()).toBe(false);
 	}, 30_000);
@@ -3117,16 +3200,18 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	}, 30_000);
 
 	const settle = () =>
-		collectSettledLateAnswers({
-			cwd: env.tmpDir,
-			sessionId: "s6417",
-			signal: new AbortController().signal,
-			isCurrent: () => true,
-			runtime,
-			cacheManager,
-			lensGuardEnabled: true,
-			isDeliveryEnabled: () => true,
-		});
+		clocked(
+			collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "s6417",
+				signal: new AbortController().signal,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: true,
+				isDeliveryEnabled: () => true,
+			}),
+		);
 
 	// Recurrence (#6534 review 1): the file broke again before the clean answer
 	// for the fixed bytes landed, and that answer opened the commit gate. The
@@ -3217,7 +3302,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		await errorThenLateAnswer([], true, [], { atMs: 600_000 });
 		await published();
 		expect(LATE_CONFIRM_BUDGET_MS).toBeLessThan(HOOK_WALL_BUDGET_MS.agent_end);
-		// Returns at all: the ask itself would take ten minutes.
+		// The ask takes ten minutes: waiting it out would read its clean answer.
 		expect(await commitBlocked()).toBe(true);
 		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
 	}, 30_000);
@@ -3231,7 +3316,9 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 
 	it("a file with no recorded row costs no ask", async () => {
 		serve([{ when: "= 2", atMs: LATE_MS, messages: [] }], true);
-		await service.getClientForFile(file);
+		await clocked(service.getClientForFile(file));
+		await warmPipeline();
+		fakeClock();
 		await edit(FIXED);
 		await published();
 		const ask = vi.spyOn(service, "confirmCachedAnswer");
@@ -3249,11 +3336,12 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			],
 			true,
 		);
-		await service.getClientForFile(file);
-		await edit("export const a: number = 1;\n");
+		await clocked(service.getClientForFile(file));
+		await warmPipeline();
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15000");
 		expect(await edit(BROKEN)).toContain("ERR-ONE");
 		vi.unstubAllEnvs();
+		fakeClock();
 		await edit(FIXED);
 		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
 		await published();
@@ -3284,7 +3372,12 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "500");
 		await edit("export const a: number = 3;\n");
 		await published();
-		await expect.poll(commitBlocked, { timeout: 10_000 }).toBe(false);
+		let blocked = await commitBlocked();
+		for (const by = Date.now() + 10_000; blocked && Date.now() < by;) {
+			await vi.advanceTimersByTimeAsync(50);
+			blocked = await commitBlocked();
+		}
+		expect(blocked).toBe(false);
 		expect(rows()).toEqual([]);
 	}, 40_000);
 
@@ -3303,12 +3396,16 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		const listed = async () => {
 			const { createLensDiagnosticsTool } =
 				await import("../../../tools/lens-diagnostics.js");
-			const result = await createLensDiagnosticsTool(
-				cacheManager,
-				() => env.tmpDir,
-			).execute("t", { mode: "all" }, new AbortController().signal, () => {}, {
-				cwd: env.tmpDir,
-			} as any);
+			const tool = createLensDiagnosticsTool(cacheManager, () => env.tmpDir);
+			const result = await clocked(
+				tool.execute(
+					"t",
+					{ mode: "all" },
+					new AbortController().signal,
+					() => {},
+					{ cwd: env.tmpDir } as any,
+				),
+			);
 			return JSON.stringify(result.content);
 		};
 		await errorThenLateAnswer([], true);
@@ -3324,7 +3421,11 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		]);
 		await published();
 		fs.rmSync(file);
-		await (await service.getClientForFile(file))?.client.closeDocument(file);
+		await clocked(
+			service
+				.getClientForFile(file)
+				.then((served) => served?.client.closeDocument(file)),
+		);
 		await edit("export const a: number = 5;\n");
 		await published();
 		await turnEnd();
@@ -3335,7 +3436,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		await errorThenLateAnswer([], true, [
 			{ when: "= 5", atMs: 50, messages: [] },
 		]);
-		await service.shutdown();
+		await clocked(service.shutdown());
 		service = new LSPService();
 		installLspService(service);
 		expect(await commitBlocked()).toBe(true);

@@ -8,10 +8,8 @@
  * Recurrence this file guards: a late answer no reader delivers, or delivers
  * twice (#6094 slice 3, #6430, #6471, #6489).
  */
-import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import * as fc from "fast-check";
 import {
@@ -23,11 +21,6 @@ import {
 	it,
 	vi,
 } from "vitest";
-import {
-	createMessageConnection,
-	StreamMessageReader,
-	StreamMessageWriter,
-} from "vscode-jsonrpc/node";
 import { MTIME_DRIFT_TOLERANCE_MS } from "../../clients/freshness.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
@@ -74,6 +67,11 @@ import {
 	settle,
 	turnEnd,
 } from "../support/late-answer-model.js";
+import {
+	onFakedClock,
+	type Peer,
+	simSpawn,
+} from "../support/sim-lsp-server.js";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -95,31 +93,6 @@ const fakeClock = () =>
 		toFake: ["Date", "performance", "setTimeout", "clearTimeout"],
 	});
 
-/** File and child process work, and messages on their way: not a timer. */
-const REAL_WORK = /^(FSReq|ProcessWrap|Immediate)/;
-/**
- * Run one step on the faked clock. The clock moves, to the next timer, only
- * when nothing else is left to happen, so a loaded machine uses up no wait.
- */
-async function onFakedClock<T>(step: Promise<T>): Promise<T> {
-	let done = false;
-	const end = step.finally(() => {
-		done = true;
-	});
-	end.catch(() => {});
-	while (!done) {
-		await new Promise((resolve) => setImmediate(resolve));
-		if (done) break;
-		const working = process
-			.getActiveResourcesInfo()
-			.some((name) => REAL_WORK.test(name));
-		if (working) continue;
-		if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
-		else vi.advanceTimersByTime(1);
-	}
-	return end;
-}
-
 /** The same steps, each async one run by {@link onFakedClock}. */
 const clocked = <T extends object>(steps: T): T =>
 	Object.fromEntries(
@@ -133,136 +106,6 @@ const clocked = <T extends object>(steps: T): T =>
 					},
 		]),
 	) as T;
-
-type Peer = ReturnType<typeof createMessageConnection>;
-
-/** What the simulated server does on a request, beyond a changed text. */
-interface PeerRequests {
-	/** The liveness probe of a silence that may read clean. */
-	onProbe?: () => Promise<void>;
-	/** tsserver's direct command; a throw is a failed command. */
-	onCommand?: (sub: string) => Promise<unknown[]>;
-	/** A document pull; with it, the server advertises pull diagnostics. */
-	onPull?: () => Promise<unknown[]>;
-}
-
-/** The only simulated part: a language server process, over two pipes. */
-function simSpawn(
-	onText: (peer: Peer, uri: string, text: string, version: number) => void,
-	{ onProbe, onCommand, onPull }: PeerRequests = {},
-) {
-	const peers: Peer[] = [];
-	const exits: Array<() => void> = [];
-	const spawn = async () => {
-		const toServer = new PassThrough();
-		const toClient = new PassThrough();
-		const peer = createMessageConnection(
-			new StreamMessageReader(toServer),
-			new StreamMessageWriter(toClient),
-		);
-		let exited = false;
-		const exit = () => {
-			if (exited) return;
-			exited = true;
-			child.exitCode = 1;
-			child.emit("exit", 1, null);
-			toClient.end();
-			child.emit("close", 1, null);
-		};
-		const child = Object.assign(new EventEmitter(), {
-			killed: false,
-			exitCode: null as number | null,
-			signalCode: null,
-			pid: 0,
-			kill: () => {
-				exit();
-				return true;
-			},
-			unref: () => {},
-			ref: () => {},
-		});
-		peer.onRequest("initialize", () => ({
-			capabilities: {
-				textDocumentSync: 1,
-				documentSymbolProvider: true,
-				workspaceSymbolProvider: true,
-				...(onCommand && {
-					executeCommandProvider: { commands: ["typescript.tsserverRequest"] },
-				}),
-				...(onPull && {
-					diagnosticProvider: {
-						interFileDependencies: false,
-						workspaceDiagnostics: false,
-					},
-				}),
-			},
-		}));
-		// The probe answers ahead of any diagnostics still owed.
-		peer.onRequest("workspace/symbol", async () => {
-			await onProbe?.();
-			return [];
-		});
-		if (onCommand)
-			peer.onRequest("workspace/executeCommand", async (p: any) => ({
-				success: true,
-				body: await onCommand(p.arguments[0]),
-			}));
-		if (onPull)
-			peer.onRequest("textDocument/diagnostic", async () => ({
-				kind: "full",
-				items: await onPull(),
-			}));
-		peer.onRequest("textDocument/documentSymbol", () => []);
-		peer.onRequest("shutdown", () => null);
-		peer.onNotification("exit", exit);
-		peer.onNotification("textDocument/didOpen", (p: any) => {
-			onText(
-				peer,
-				p.textDocument.uri,
-				p.textDocument.text,
-				p.textDocument.version,
-			);
-		});
-		peer.onNotification("textDocument/didChange", (p: any) => {
-			onText(
-				peer,
-				p.textDocument.uri,
-				p.contentChanges.at(-1).text,
-				p.textDocument.version,
-			);
-		});
-		peer.listen();
-		peers.push(peer);
-		exits.push(exit);
-		return {
-			process: {
-				process: child,
-				stdin: toServer,
-				stdout: toClient,
-				stderr: new PassThrough(),
-				pid: 0,
-				command: "sim",
-				args: [],
-			} as never,
-			source: "direct" as const,
-		};
-	};
-	return {
-		spawn,
-		kill: () => {
-			for (const exit of exits) exit();
-		},
-		/** An open check, from a server that has published nothing. */
-		beginProgress: () =>
-			peers.at(-1)!.sendNotification("$/progress", {
-				token: "check",
-				value: { kind: "begin", title: "check" },
-			}),
-		dispose: () => {
-			for (const peer of peers) peer.dispose();
-		},
-	};
-}
 
 /** Reusable per run: one workspace, one service, one simulated server. */
 function simulatedDriver(profile: Profile) {
@@ -401,7 +244,12 @@ function simulatedDriver(profile: Profile) {
 	let rootReads = 0;
 	const server = simSpawn(onText, {
 		onProbe: publishInGap,
-		...(profile === "typescript" && { onCommand }),
+		...(profile === "typescript" && {
+			onCommand: async (sub: string) => ({
+				success: true,
+				body: await onCommand(sub),
+			}),
+		}),
 		...(profile === "pull" && {
 			onPull: async () => {
 				if (reply !== "now") await closed;
