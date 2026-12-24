@@ -648,6 +648,32 @@ describe("the commit gate after a delete", () => {
 			"keep.ts",
 			() => bash("cp src/bad.ts keep.ts && rm src/bad.ts"),
 		],
+		[
+			"mv beside a copy of another file of its size",
+			"new.ts",
+			() => {
+				write("other.ts", "abc();\n");
+				return bash("cp other.ts copy.ts && mv src/bad.ts new.ts");
+			},
+		],
+		[
+			"a workspace edit that renames its folder",
+			"lib/bad.ts",
+			() =>
+				applyWorkspaceEdit(
+					{
+						documentChanges: [
+							{
+								kind: "rename",
+								oldUri: pathToFileURL(at("src")).href,
+								newUri: pathToFileURL(at("lib")).href,
+							},
+						],
+					} as never,
+					root,
+					{ mutationContext: mutationContext() },
+				),
+		],
 	];
 
 	// Recurrence: the delete moves the project sequence, so the turn end's own
