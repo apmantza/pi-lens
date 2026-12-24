@@ -975,7 +975,7 @@ vi.mock("../../clients/process-snapshot.js", async (importOriginal) => {
  * vitest terminates a fork with SIGTERM — so two green runs left one, then two,
  * private directories holding real stamps. Cleanup therefore belongs to the
  * #2912 serialized hygiene owner (`tests/config/tmp-fixture-hygiene.test.ts`,
- * groupOrder 6, maxWorkers 1), which runs after every other project has drained:
+ * groupOrder 7, maxWorkers 1), which runs after every other project has drained:
  * no live worker's delayed callback can recreate a directory it removes, which a
  * per-file `afterAll` could not promise. Scoped to this run's id because a
  * concurrent sibling vitest invocation in the same checkout shares `.probe-home`

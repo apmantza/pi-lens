@@ -1648,7 +1648,7 @@ describe("isAdvisoryCheck — every job name from a PR-triggered workflow is cla
 		"Prove diff (advisory)",
 		// #3878: the nightly runner validates its own workflow edit on PRs;
 		// the issue writer remains restricted to scheduled/manual master runs.
-		...[1, 2, 3, 4].map(
+		...[1, 2, 3, 4, 5].map(
 			(shard) =>
 				`TLA+ nightly (shard ${shard}/\${{ strategy.job-total }}) (advisory)`,
 		),

@@ -14,6 +14,7 @@ import {
 	verdictOf,
 } from "../../scripts/prove-diff.mjs";
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
+import { acquireTestLock } from "../../scripts/lib/suite-lock.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { gitExecFileSync, gitFixtureEnv } from "../support/git-fixture-env.js";
 
@@ -2202,6 +2203,151 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			});
 			expect(driverArgv()).toEqual(["--base", base, "--head-sha", head]);
 		},
+	);
+
+	// Recurrence (#5182): the job's budget covered the mutation driver alone, so
+	// 41 PR runs took 19 min at the median and 44 at the worst while the driver
+	// checked 5% of the ranges. The deadline bounds the run, and what it cut is
+	// named, never read as proved.
+	it.skipIf(process.platform === "win32")(
+		"D1: --deadline-minutes hands the driver what is left, less its slack, and never more than its own budget",
+		() => {
+			const repo = makeRepo(driver({ report: report([mutant("Killed", 3)]) }));
+			const argvOut = path.join(path.dirname(repo.marker), "driver-argv.json");
+			const budgetWith = (...extra: string[]) => {
+				const result = run(
+					repo,
+					["--base", "HEAD~1", "--mutate-only", ...extra],
+					{ PROVE_ARGV_OUT: argvOut },
+				);
+				expect(result.status).toBe(0);
+				const argv = JSON.parse(fs.readFileSync(argvOut, "utf8")) as string[];
+				return Number(argv[argv.indexOf("--budget-minutes") + 1]);
+			};
+			const cut = budgetWith(
+				"--deadline-minutes",
+				"12",
+				"--mutate-slack-minutes",
+				"2",
+			);
+			expect(cut).toBeLessThan(10);
+			expect(cut).toBeGreaterThan(5);
+			expect(
+				budgetWith("--deadline-minutes", "300", "--budget-minutes", "7"),
+			).toBe(7);
+		},
+		60_000,
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"D2: a deadline with no room for the driver reports `not_run` and not clean, with the red-first half intact",
+		() => {
+			const head = driver({ report: report([mutant("Killed", 3)]) });
+			const repo = makeRepo({ ...head, tests: [T.failed] });
+			const argvOut = path.join(path.dirname(repo.marker), "driver-argv.json");
+			const result = run(
+				repo,
+				[
+					"--base",
+					"HEAD~1",
+					"--deadline-minutes",
+					"3",
+					"--mutate-slack-minutes",
+					"3",
+				],
+				{ PROVE_ARGV_OUT: argvOut },
+			);
+			expect(result.status).toBe(0);
+			expect(fs.existsSync(argvOut)).toBe(false);
+			const written = readReport(repo);
+			expect(written.revert.tests[0].verdict).toBe("failed");
+			expect(written.mutate).toEqual({
+				status: "not_run",
+				reason:
+					"the run's 3-minute deadline left no time for it; no mutant was evaluated",
+				survivors: [],
+			});
+			expect(result.stdout).toContain(
+				"prove-diff: exit 0 (not clean: mutate not_run)",
+			);
+			expectCleanedUp(repo);
+		},
+		60_000,
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"D3: a deadline that ends the red-first tests is a tool failure naming it, never a pass",
+		() => {
+			const repo = makeRepo({ tests: [T.hang] });
+			const result = run(repo, [
+				"--base",
+				"HEAD~1",
+				"--revert-only",
+				"--deadline-minutes",
+				"0.15",
+			]);
+			expect(result.status).toBe(1);
+			expect(result.stdout).toContain(
+				"vitest was ended by the run's 0.15-minute deadline",
+			);
+			expectCleanedUp(repo);
+		},
+		60_000,
+	);
+
+	// Recurrence (#5182): the lock wait ran on its own clock, so a run with a
+	// short deadline sat behind a busy slot long after it.
+	it.skipIf(process.platform === "win32")(
+		"D4: the suite-lock wait ends at the deadline",
+		async () => {
+			const repo = makeRepo({ tests: [T.failed] });
+			const held = await acquireTestLock({
+				lockPath: path.join(repo.ambientHome, "test-suite.lock"),
+			});
+			try {
+				const result = run(
+					repo,
+					["--base", "HEAD~1", "--revert-only", "--deadline-minutes", "0.05"],
+					// Without the deadline the run would wait all of this.
+					{ PI_LENS_TEST_LOCK_TIMEOUT_MS: "20000" },
+				);
+				expect(result.status).toBe(1);
+				const waited = result.stderr.match(
+					/timed out after ([\d.]+)ms waiting/,
+				);
+				expect(Number(waited?.[1])).toBeLessThanOrEqual(3000);
+			} finally {
+				await held.release();
+			}
+		},
+		60_000,
+	);
+
+	// Recurrence (#5182): `build:dist` got the time that was left before `build`,
+	// so it could outlive the deadline by all that `build` took.
+	it.skipIf(process.platform === "win32")(
+		"D5: build:dist gets only the time `build` left before the deadline",
+		() => {
+			const sleep = (ms: number) =>
+				`Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms});\n`;
+			const repo = makeRepo(
+				{ tests: [T.failed] },
+				withDist(sleep(8_000) + DIST_WRITE, sleep(6_000)),
+			);
+			const result = run(repo, [
+				"--base",
+				"HEAD~1",
+				"--revert-only",
+				"--deadline-minutes",
+				"0.2",
+			]);
+			expect(result.status).toBe(1);
+			expect(result.stdout).toContain(
+				"the reverted build was ended by the run's 0.2-minute deadline",
+			);
+			expectCleanedUp(repo);
+		},
+		60_000,
 	);
 
 	it.skipIf(process.platform === "win32")(

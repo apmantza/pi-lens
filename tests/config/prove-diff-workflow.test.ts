@@ -9,7 +9,6 @@ import { describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 import { escapeRegExp } from "../../clients/string-utils.js";
 import { jobCapEntries } from "../../scripts/lib/ci-runtime-cap.mjs";
-import { MUTATION_BUDGET_MINUTES } from "../../scripts/lib/stryker-diff.mjs";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 
@@ -75,23 +74,23 @@ describe("ci.yml prove-diff job (#5854)", () => {
 	});
 
 	// Recurrence (#5863 / run 36098718085): the runner cancelling the job at
-	// timeout-minutes before the mutation driver regains control. The job cap
-	// must stay at least 20 minutes above MUTATION_BUDGET_MINUTES, and the
-	// script step cap must sit strictly below the job cap and above the driver's
-	// budget plus prove-diff's 15-minute backstop slack.
-	it("pins timeout-minutes at least 20 minutes above MUTATION_BUDGET_MINUTES", () => {
+	// timeout-minutes before the script regains control, so no report exists.
+	// The script's own deadline has to end it first. The upper bound is #5182:
+	// with a 90-minute cap this job held PR runs open for up to 68 minutes.
+	it("ends the script by its own deadline, inside the step cap, inside a job cap under 15 minutes", () => {
 		const jobCap = Number(job?.["timeout-minutes"]);
-		expect(jobCap).toBeGreaterThan(0);
-		expect(MUTATION_BUDGET_MINUTES).toBeLessThan(jobCap);
-		expect(jobCap - MUTATION_BUDGET_MINUTES).toBeGreaterThanOrEqual(20);
+		expect(jobCap).toBeLessThan(15);
 
 		const step = job?.steps?.find((entry) =>
 			entry.run?.includes("node scripts/prove-diff.mjs"),
 		);
 		expect(step).toBeDefined();
 		const stepCap = Number(step?.["timeout-minutes"]);
-		expect(stepCap).toBeGreaterThan(MUTATION_BUDGET_MINUTES + 15);
-		expect(stepCap).toBeLessThan(jobCap);
+		const words = String(step?.run).split(/\s+/);
+		const deadline = Number(words[words.indexOf("--deadline-minutes") + 1]);
+		expect(deadline).toBeGreaterThan(0);
+		expect(stepCap).toBeGreaterThanOrEqual(deadline + 2);
+		expect(jobCap).toBeGreaterThanOrEqual(stepCap + 2);
 	});
 
 	// Recurrence: a shallow checkout cannot resolve HEAD^1 or the merge base; a
