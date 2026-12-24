@@ -24,8 +24,6 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
-import { waitFor } from "../clients/interleaving-kit.js";
-import { skipAnswerHolds } from "../support/skip-answer-holds.js";
 
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
@@ -180,8 +178,6 @@ beforeAll(async () => {
 	);
 	// Older than the client, which starts at the first diagnostics call.
 	const config = await import("../../clients/lsp/config.js");
-	skipAnswerHolds("stale-ts");
-	skipAnswerHolds("stale-go");
 	await config.initLSPConfig(workspace);
 	const lsp = await import("../../clients/lsp/index.js");
 	service = lsp.getLSPService();
@@ -358,26 +354,18 @@ describe("cache entries past a creation: the dependency scope (#4346)", () => {
 	/** Diagnose `file` until its answer is served from the cache. */
 	async function cached(file: string): Promise<number | undefined> {
 		await diagnose({ paths: [file] });
-		// The file's own events, and its Go package peers', are flushed after the
-		// call's scan began, which refuses that entry; a call after the last
-		// flush records one past them all, and the next call replays it.
-		const told = `watched ${pathToFileURL(file).href} `;
-		await waitFor(watchedLines, (lines) =>
-			lines.some((line) => line.startsWith(told)),
-		);
-		for (let call = 0; call < 5; call += 1) {
-			const touches = touchesOf(file);
-			const scannedAt = await scannedAtOf(file);
-			await diagnose({ paths: [file] });
-			// The call replayed the entry: no touch, and the same scan.
-			if (
-				scannedAt !== undefined &&
-				touchesOf(file) === touches &&
-				(await scannedAtOf(file)) === scannedAt
-			)
-				return scannedAt;
-		}
-		throw new Error(`five calls never served ${file} from the cache`);
+		// The first call's Created (the file itself, its Go package peers) may
+		// be flushed after its scan began, which refuses that entry once; the
+		// second call records one past every creation.
+		await diagnose({ paths: [file] });
+		const touches = touchesOf(file);
+		const scannedAt = await scannedAtOf(file);
+		await diagnose({ paths: [file] });
+		// Precondition: the second call replayed the entry.
+		expect(touchesOf(file)).toBe(touches);
+		expect(scannedAt).toBeGreaterThan(0);
+		expect(await scannedAtOf(file)).toBe(scannedAt);
+		return scannedAt;
 	}
 
 	// Acceptance item 4. Recurrence: #4320/#4344 refused every finding entry of
