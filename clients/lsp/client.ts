@@ -52,6 +52,7 @@ import {
 	workspaceDiagnosticsCacheSessionStart,
 } from "./workspace-diagnostics-session.js";
 import { logLatency } from "../latency-logger.js";
+import { carryUntoldFindings } from "./pending-aux-coverage.js";
 import {
 	type TransportWrapper,
 	type WrappedTransport,
@@ -748,10 +749,8 @@ export interface LSPClientInfo {
 	getDocumentChangedAtMs?(filePath: string): number | undefined;
 	/**
 	 * #6094 r13: does a publication for this path wait in the client's quiet
-	 * window (received, not yet stored)? Gated like {@link hasActiveProgress}:
-	 * only a `workDoneProgress` server is read this way, because its stored
-	 * empty answer is then the earlier pull, not the check that just
-	 * published. Optional; a double that predates it reads as none pending.
+	 * window (received, not yet stored)? Optional; a double that predates it
+	 * reads as none pending.
 	 */
 	hasPendingPublication?(filePath: string): boolean;
 	/** #6506: the server scanned the text it holds and published nothing. */
@@ -801,8 +800,9 @@ export interface LSPClientInfo {
 	): Promise<void | PushWaitOutcome>;
 	/** Get all tracked diagnostics with timestamps (for cascade checking). #1095:
 	 *  each entry also carries the stored content `binding` (absent when no
-	 *  version-bearing publish set it). */
-	getAllDiagnostics(): Map<
+	 *  version-bearing publish set it). `onlyKey` (a normalized path) reads one
+	 *  file and leaves the others alone. */
+	getAllDiagnostics(onlyKey?: string): Map<
 		string,
 		{
 			diags: LSPDiagnostic[];
@@ -3827,7 +3827,8 @@ export function setupIncomingHandlers(
 
 			armPendingReceipt(state, normalizedPath, {
 				timer,
-				hasEligibleFinding: () => newDiags.length > 0 && !isSupersededPush(),
+				hasEligibleFinding: () =>
+					isSupersededPush() ? undefined : newDiags.length > 0,
 				receipt,
 			});
 		},
@@ -5605,22 +5606,6 @@ function hasActiveProgress(state: LSPClientState): boolean {
 }
 
 /**
- * #6094 r13 (state table P3/P6): a receipt in the quiet window is the
- * check's publish on its way to the store. Between the server's progress
- * end and the store, the stored empty answer is the earlier pull, so a
- * reader that took it as the check's answer certified a file whose error
- * had already arrived. Same trait gate as {@link hasActiveProgress}.
- */
-function hasPendingPublication(
-	state: LSPClientState,
-	normalizedPath: string,
-): boolean {
-	if (!getStrategy(state.serverId, state.launchVariant).workDoneProgress)
-		return false;
-	return state.evidence.pendingDiagnostics.has(normalizedPath);
-}
-
-/**
  * #6094 r13 (R13-WIN): see {@link LSPClientInfo.waitForStoredFindings}. It
  * listens on the same `"diagnostics"` event that stores and stamps a
  * publication, the stamp the late readers compare against their mark, so
@@ -7078,6 +7063,13 @@ async function handleNotifyOpenOnce(
 		state.openDocuments.has(normalizedPath) ||
 		state.pendingOpens.has(normalizedPath)
 	) {
+		// #6094: an empty answer still in its quiet window withdraws the pushed
+		// findings; one for an older text does not (`undefined`). Read before the
+		// version moves: afterwards every versioned one reads superseded.
+		const withdrawn =
+			state.evidence.pendingDiagnostics
+				.get(normalizedPath)
+				?.hasEligibleFinding() === false;
 		const version = (state.documentVersions.get(normalizedPath) ?? 0) + 1;
 		state.documentVersions.set(normalizedPath, version);
 		noteDocumentSent(state, normalizedPath);
@@ -7091,6 +7083,20 @@ async function handleNotifyOpenOnce(
 		// transient "unconfirmed", never a false-clean), self-healing on the next
 		// publish — not a correctness hazard, unlike the reopen false-TRUE above.
 		if (!preserveDiagnostics) {
+			// #6094: untold findings about the old text move to the pending pair.
+			// Here and not in the service, so no publication lands in between.
+			carryUntoldFindings(
+				filePath,
+				state.serverId,
+				withdrawn
+					? // SAFETY: the readonly view of the same type; the pair only reads.
+						((state.evidence.documentPullDiagnostics.get(normalizedPath) ??
+							[]) as readonly LSPDiagnostic[])
+					: getMergedDiagnosticsForPath(state, normalizedPath),
+				withdrawn
+					? Date.now()
+					: diagnosticsPublishedAtForPath(state, normalizedPath),
+			);
 			clearDiagnosticsForPath(state, normalizedPath);
 		}
 		// Scanners that only re-scan on a fresh open (opengrep ignores didChange):
@@ -9536,7 +9542,7 @@ export async function createLSPClient(options: {
 			return isNotCovered(state, normalizeMapKey(filePath));
 		},
 		hasPendingPublication(filePath) {
-			return hasPendingPublication(state, normalizeMapKey(filePath));
+			return state.evidence.pendingDiagnostics.has(normalizeMapKey(filePath));
 		},
 
 		waitForStoredFindings(filePath, deadlineAt) {
@@ -9551,7 +9557,7 @@ export async function createLSPClient(options: {
 			return hasUnwithdrawnPushFinding(state, normalizeMapKey(filePath));
 		},
 
-		getAllDiagnostics() {
+		getAllDiagnostics(onlyKey) {
 			const result = new Map<
 				string,
 				{
@@ -9561,10 +9567,13 @@ export async function createLSPClient(options: {
 					closed?: true;
 				}
 			>();
-			const keys = new Set([
-				...state.evidence.pushDiagnostics.keys(),
-				...state.evidence.documentPullDiagnostics.keys(),
-			]);
+			const keys =
+				onlyKey === undefined
+					? new Set([
+							...state.evidence.pushDiagnostics.keys(),
+							...state.evidence.documentPullDiagnostics.keys(),
+						])
+					: [onlyKey];
 			for (const key of keys) {
 				// #6230 I3: a path is listed only when its reading answers.
 				const reading = readStoredAnswer(state, key);

@@ -623,7 +623,11 @@ export function createLspDiagnosticsTool(
 			params: Record<string, unknown>,
 			_signal: AbortSignal | undefined,
 			onUpdate: unknown,
-			ctx: { cwd?: string; signal?: AbortSignal },
+			ctx: {
+				cwd?: string;
+				signal?: AbortSignal;
+				sessionManager?: { getSessionId?: () => string };
+			},
 		) {
 			// Escape aborts the turn via ctx.signal; honor both it and the tool-call
 			// signal so a batch/directory scan cancels rather than grinding on.
@@ -902,6 +906,7 @@ export function createLspDiagnosticsTool(
 				onConfirmedNoBlockers,
 				excludeServerIdsForFile?.(absPath),
 				mayBeStale(absPath),
+				ctx.sessionManager?.getSessionId?.(),
 			);
 		},
 	};
@@ -1080,8 +1085,9 @@ async function collectDiagnosticsForFile(
 	 * It takes the global `lsp.queryMaxFileLines` line limit and lets an explicit
 	 * `waitMs` exceed the per-server aggregate wait. Batch, directory and sweep
 	 * callers leave it unset and keep the shared 5000-line bound and budgets.
+	 * It names the conversation that gets the answer (#6094).
 	 */
-	explicitQuery = false,
+	explicitQuery?: { sessionId: string | undefined },
 ): Promise<DiagnosticsCollectionResult> {
 	let timedOut = false;
 	let serverNotReady: ServerNotReady | undefined;
@@ -1209,7 +1215,10 @@ async function collectDiagnosticsForFile(
 			diagnostics: "document",
 			collectDiagnostics: true,
 			maxClientWaitMs: waitMs,
-			...(explicitQuery && { explicitQuery }),
+			...(explicitQuery && {
+				explicitQuery: true,
+				sessionId: explicitQuery.sessionId,
+			}),
 			// #6094 r5: every route waits out a trait primary's
 			// progress-begin window inside its wait budget (#6094 r4);
 			// the #5306 `explicitQuery` wait floor above stays
@@ -2297,6 +2306,7 @@ async function runFileDiagnostics(
 	excludeServerIds?: ReadonlySet<string>,
 	/** #4535: see `lookBeforeAnswer`. */
 	mayBeStale = false,
+	sessionId?: string,
 ) {
 	// Reserve the token before awaiting this file's LSP result. The direct-file
 	// path performs its own confirmation/reconciliation below (#1198).
@@ -2320,7 +2330,7 @@ async function runFileDiagnostics(
 		waitMs,
 		serverScope,
 		excludeServerIds,
-		true,
+		{ sessionId },
 	);
 	const {
 		timedOut,
