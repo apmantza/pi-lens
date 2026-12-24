@@ -149,6 +149,9 @@ const CELLS: Record<string, Cell> = {
 	"release-qa.mjs": {},
 	"repeat-command.mjs": {},
 	"resolve-newest-in-range-host.mjs": {},
+	// No summary file: it prints its answer first and never adds to the summary of
+	// the CI job that runs this test.
+	"reuse-pr-run.mjs": { env: { GITHUB_STEP_SUMMARY: "" } },
 	"rollup-changelog.mjs": {},
 	"runner-capture-drift.mjs": {},
 	"smoke-sg-no-bash.mjs": { env: { MSYSTEM: "MINGW64" } },
