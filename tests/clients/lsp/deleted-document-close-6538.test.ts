@@ -1,0 +1,210 @@
+// flake-shape: real-process-spawn — the order of didClose against the didOpen that follows it is read off the real stdio wire of the fake server
+// flake-shape: ungoverned-wait-for — the server's receipt and publication are real child I/O with no client event; vi.waitFor ends on the trace, under the serialized lane
+/**
+ * #6538: a `Deleted` sent for a document this client holds open left it open,
+ * so the server went on answering from the old text: a false clean on an
+ * importer (TypeScript, Go) and, for Swift, a lost finding once the file was
+ * written again with the same bytes. The client now closes it.
+ *
+ *   open, then Deleted               -> didClose, findings cleared
+ *   Deleted, then written again      -> didClose, then didOpen (never didChange)
+ *   touches around the Deleted       -> the close is not replaced by a later send
+ *   Deleted, path never opened       -> no didClose
+ *   a recreated module reported gone -> no reloadProjects (a reload sent within
+ *                                       about a second of the delete kept
+ *                                       tsserver reporting it missing)
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	createLSPClient,
+	killProcessTree,
+} from "../../../clients/lsp/client.js";
+import type { launchLSP } from "../../../clients/lsp/launch.js";
+import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { setupTestEnvironment, useTrackedTempDirs } from "../test-utils.js";
+
+useTrackedTempDirs("pi-lens-6538-");
+
+const DELETED = 3;
+const TEXT = "export const value = 1;\n";
+
+describe("a deleted file's open document is closed (#6538)", () => {
+	let proc: Awaited<ReturnType<typeof launchLSP>> | undefined;
+	let client: Awaited<ReturnType<typeof createLSPClient>> | undefined;
+	let dir: string;
+	let trace: string;
+
+	beforeEach(() => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		dir = setupTestEnvironment("pi-lens-6538-").tmpDir;
+		trace = path.join(dir, "server.trace");
+	});
+
+	afterEach(async () => {
+		try {
+			await client?.shutdown();
+		} catch {
+			/* ignore */
+		}
+		try {
+			if (proc) await killProcessTree(proc.process, proc.pid);
+		} catch {
+			/* ignore */
+		}
+		client = undefined;
+		proc = undefined;
+		vi.unstubAllEnvs();
+	});
+
+	const startClient = async (env: Record<string, string> = {}) => {
+		proc = await spawnFakeLspServer({
+			cwd: dir,
+			env: { ...process.env, FAKE_LSP_TRACE_FILE: trace, ...env },
+		});
+		client = await createLSPClient({
+			serverId: "fake-6538",
+			process: proc,
+			root: dir,
+		});
+	};
+
+	const write = (name: string, text = TEXT): string => {
+		const file = path.join(dir, name);
+		fs.writeFileSync(file, text);
+		return file;
+	};
+
+	/** The document and file-change methods the server received, in order. */
+	const wire = (file: string): string[] =>
+		fs
+			.readFileSync(trace, "utf8")
+			.split("\n")
+			.filter((line) => line.endsWith(`/${path.basename(file)}`))
+			.map((line) => line.split(" ")[1].replace("textDocument/", ""))
+			.filter((method) => method.startsWith("did"));
+
+	const waitForWire = (file: string, expected: string[]) =>
+		vi.waitFor(() => expect(wire(file)).toEqual(expected), { timeout: 5_000 });
+
+	const open = (file: string, text = TEXT) =>
+		client!.notify.open(file, text, "typescript");
+
+	const remove = (file: string) => {
+		fs.rmSync(file);
+		client!.notify.watchedFileChange(file, DELETED);
+	};
+
+	it("closes the open document and drops its findings", async () => {
+		await startClient({
+			FAKE_LSP_STALE_MODULE_LOOKUP: "1",
+			FAKE_LSP_STALE_MODULE_EXT: ".ts",
+		});
+		const file = write("a.ts");
+		await open(file, 'import "./gone"\n');
+		await vi.waitFor(
+			() => expect(client!.getDiagnostics(file)).not.toEqual([]),
+			{ timeout: 5_000 },
+		);
+
+		remove(file);
+
+		await waitForWire(file, ["didOpen", "didClose"]);
+		expect(client!.getDiagnostics(file)).toEqual([]);
+		expect(client!.isDocumentOpen(file)).toBe(false);
+	});
+
+	it("opens a file written again with the same bytes, not a didChange", async () => {
+		await startClient();
+		const file = write("a.ts");
+		await open(file);
+		remove(file);
+		await waitForWire(file, ["didOpen", "didClose"]);
+
+		write("a.ts");
+		await open(file);
+
+		await waitForWire(file, ["didOpen", "didClose", "didOpen"]);
+	});
+
+	it("keeps the close ahead of a touch that replaces it in the queue", async () => {
+		await startClient();
+		const file = write("a.ts");
+		await open(file);
+
+		// No await between them: the second touch replaces the queued close.
+		remove(file);
+		write("a.ts");
+		await open(file);
+
+		await waitForWire(file, ["didOpen", "didClose", "didOpen"]);
+	});
+
+	it("closes a document whose open is still being sent", async () => {
+		await startClient();
+		const file = write("a.ts");
+
+		const sending = open(file);
+		// The queue starts its first entry in a microtask.
+		await Promise.resolve();
+		await Promise.resolve();
+		remove(file);
+		await sending;
+
+		await waitForWire(file, ["didOpen", "didClose"]);
+	});
+
+	it("still sends a queued touch of a file written again", async () => {
+		await startClient();
+		const file = write("a.ts");
+
+		const sending = open(file);
+		remove(file);
+		write("a.ts");
+		await sending;
+
+		await waitForWire(file, ["didOpen"]);
+	});
+
+	it("sends no didClose for a path it never opened", async () => {
+		await startClient();
+		const other = write("b.ts");
+		await open(other);
+		const file = write("a.ts");
+
+		remove(file);
+		// A later send on another path: the server has read the Deleted by then.
+		await client!.notify.open(write("c.ts"), TEXT, "typescript");
+
+		await waitForWire(path.join(dir, "c.ts"), ["didOpen"]);
+		expect(wire(file)).toEqual([]);
+	});
+
+	it("asks no project reload for a deleted module written again", async (ctx) => {
+		await startClient({
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_STALE_MODULE_LOOKUP: "1",
+			FAKE_LSP_STALE_MODULE_EXT: ".ts",
+			FAKE_LSP_STALE_MODULE_TSSERVER: "ok",
+		});
+		if (!(fs.statSync(write("probe")).birthtimeMs > 0))
+			ctx.skip("filesystem reports no birth time");
+		const module = write("mod.ts");
+		const importer = write("imp.ts", 'import "./mod"\n');
+		await open(module);
+		remove(module);
+		await open(importer, 'import "./mod"\n');
+		await vi.waitFor(
+			() => expect(client!.getDiagnostics(importer)).not.toEqual([]),
+			{ timeout: 5_000 },
+		);
+
+		write("mod.ts");
+		await open(module);
+		await open(importer, 'import "./mod"\n');
+
+		await waitForWire(module, ["didOpen", "didClose", "didOpen"]);
+		expect(fs.readFileSync(trace, "utf8")).not.toContain("executeCommand");
+	});
+});

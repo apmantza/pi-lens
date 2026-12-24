@@ -1438,6 +1438,8 @@ export type DegradationKind =
 	| "lsp-open-document-cap"
 	/** `lsp-open-document-cap-close-failed`: #5737: a cap eviction's `didClose` failed, leaving the document open. */
 	| "lsp-open-document-cap-close-failed"
+	/** `lsp-deleted-document-close-failed`: #6538: the `didClose` of a deleted file failed, so the server may keep its old text. */
+	| "lsp-deleted-document-close-failed"
 	/**
 	 * `lsp-position-content-missing`: #6233: a position-encoding conversion had
 	 * no sent-content snapshot for the answered version (or a related/hover
