@@ -192,7 +192,7 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 }
 
 /** File work and messages on their way: not a timer. */
-const REAL_WORK = /^(FSReq|Immediate)/;
+const REAL_WORK = /^(FSReq|CloseReq|Immediate)/;
 /** Move the clock a millisecond whenever no real work is left to do. */
 async function runClock(until: () => boolean) {
 	while (!until()) {
@@ -250,8 +250,10 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		await advance(BUDGET_MS);
 
 		const touch = server.ask();
-		// One step of the clock, for a timer of no length.
-		await expectSettlesAfter(touch, 1);
+		const askedAt = Date.now();
+		await runClock(() => touch.settled);
+		// No timer: a step of the clock is a disk read `runClock` did not see.
+		expect(Date.now() - askedAt).toBeLessThan(10);
 		expect(await touch.result).toMatchObject({
 			confirmation: "confirmed",
 			diags: [],
@@ -361,6 +363,27 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		await expectSettlesAfter(server.ask(), BUDGET_MS);
 		expect(server.received).not.toContain("didChange a.stub");
 		release();
+	});
+
+	// Recurrence: as above, for a file whose first open is still reading the
+	// disk, so no write has begun.
+	it("waits in full while another file's open is queued", async () => {
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+		await advance(5000);
+		fs.writeFileSync(server.other, "b: 1\n");
+
+		void server.client.notify.open(server.other, "b: 1\n", "stub");
+		const state = { settled: false, result: Promise.resolve<unknown>(null) };
+		state.result = server.client
+			.waitForDiagnostics(server.file, BUDGET_MS, {
+				syncHeldDocuments: async () => true,
+			})
+			.then(() => {
+				state.settled = true;
+			});
+		await expectSettlesAfter(state, BUDGET_MS);
 	});
 
 	// Recurrence: the change is known but still in its batching window, so the
@@ -500,6 +523,54 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		await expectSettlesAfter(touch, BUDGET_MS - 100);
 	});
 
+	// Recurrence: a write that never lands has no time to count from. A timer of
+	// unlimited length fires after 1 ms, so the wait would spin until its end.
+	it("ends at its budget, without spinning, when a send gets stuck", async () => {
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+		await advance(1000);
+		const touch = server.ask();
+		await advance(100);
+		vi.spyOn(server.client.connection, "sendNotification").mockReturnValueOnce(
+			new Promise<void>(() => {}),
+		);
+		server.client.notify.watchedFileChange(server.other, 2);
+		server.client.notify.flushWatched?.();
+		const timers = vi.spyOn(globalThis, "setTimeout");
+
+		await expectSettlesAfter(touch, BUDGET_MS - 100);
+		expect(timers.mock.calls.length).toBeLessThan(20);
+		timers.mockRestore();
+	});
+
+	// Recurrence (#5895): a wait that ended left its timer behind, armed for the
+	// rest of the budget.
+	it.each([
+		["after the look", true],
+		["before the look", false],
+	])("leaves no timer when a finding ends it %s", async (_name, looked) => {
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+		await advance(500);
+		let finishLook = () => {};
+		if (!looked)
+			vi.spyOn(service, "sweepDocumentDrift").mockReturnValue(
+				new Promise((resolve) => {
+					finishLook = () => resolve({ failed: 0 } as never);
+				}),
+			);
+		const before = vi.getTimerCount();
+		const touch = server.ask();
+		await advance(100);
+		await server.publish([FINDING], 0);
+		await runClock(() => touch.settled);
+		finishLook();
+		await server.drained();
+		expect(vi.getTimerCount()).toBe(before);
+	});
+
 	// Recurrence (#6554 review F2): a clock set back by a minute made the rest of
 	// the budget a minute longer.
 	it("waits no longer than its budget when the clock steps back", async () => {
@@ -517,8 +588,11 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		await server.sync(server.file, CLEAN);
 		await advance(5000);
 
+		const look = vi.spyOn(service, "sweepDocumentDrift");
 		const result = await expectSettlesAfter(server.ask(), BUDGET_MS);
 		expect(result?.confirmation).not.toBe("confirmed");
+		// With nothing to shorten, the ask does not pay for a full look.
+		expect(look).not.toHaveBeenCalledWith({ force: true, full: true });
 	});
 });
 

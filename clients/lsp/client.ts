@@ -6379,7 +6379,7 @@ export async function clientWaitForDiagnostics(
 			if (left === 0) settleOnStored();
 			else storedAnswerTimer = setTimeout(settleWhenSpent, left);
 		};
-		if (deadlineAt === undefined && budgetLeft() < timeoutMs)
+		if (budgetLeft() < timeoutMs)
 			void options.syncHeldDocuments?.().then((synced) => {
 				if (synced) settleWhenSpent();
 			});
