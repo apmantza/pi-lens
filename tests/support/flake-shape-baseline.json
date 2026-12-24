@@ -1047,6 +1047,7 @@
     "clients/project-diagnostics/scanner-ast-grep-kind.test.ts::clients/dispatch/runners/ast-grep-napi": 1,
     "clients/project-diagnostics/scanner-cache-stats-scope.test.ts::clients/tree-sitter-logger": 1,
     "clients/project-diagnostics/scanner-consumerless-skip.test.ts::clients/tree-sitter-logger": 1,
+    "clients/project-diagnostics/scanner-partial-run.test.ts::clients/deps/ast-grep-napi": 1,
     "clients/project-diagnostics/scanner-wasm-abort.test.ts::clients/dispatch/runners/ast-grep-napi": 1,
     "clients/project-diagnostics/scanner-wasm-abort.test.ts::clients/review-graph/builder": 1,
     "clients/project-diagnostics/scanner-wasm-abort.test.ts::clients/tree-sitter-logger": 1,

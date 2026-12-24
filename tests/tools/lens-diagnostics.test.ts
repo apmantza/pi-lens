@@ -38,6 +38,7 @@ const projectDiagnosticsMocks = vi.hoisted(() => ({
 	scanProjectDiagnostics: vi.fn(),
 	loadProjectDiagnosticsSnapshot: vi.fn(),
 	loadProjectDiagnosticsDeltaReport: vi.fn(),
+	hasOutdatedProjectDiagnosticsSnapshot: vi.fn(),
 }));
 
 // #585: mode=full now fetches the heavyweight analyzers (knip/jscpd/madge/
@@ -95,6 +96,8 @@ vi.mock(
 			projectDiagnosticsMocks.loadProjectDiagnosticsSnapshot,
 		loadProjectDiagnosticsDeltaReport:
 			projectDiagnosticsMocks.loadProjectDiagnosticsDeltaReport,
+		hasOutdatedProjectDiagnosticsSnapshot:
+			projectDiagnosticsMocks.hasOutdatedProjectDiagnosticsSnapshot,
 		// Identity passthrough — these tests exercise ignore-filtering, not on-disk
 		// staleness (covered in project-diagnostics.test.ts).
 		reconcileProjectDiagnosticsSnapshot: (
@@ -156,6 +159,7 @@ beforeEach(() => {
 	projectDiagnosticsMocks.scanProjectDiagnostics.mockReset();
 	projectDiagnosticsMocks.loadProjectDiagnosticsSnapshot.mockReset();
 	projectDiagnosticsMocks.loadProjectDiagnosticsDeltaReport.mockReset();
+	projectDiagnosticsMocks.hasOutdatedProjectDiagnosticsSnapshot.mockReset();
 	freshFetchMocks.fetchFreshProjectDiagnostics.mockReset();
 	freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 		diagnostics: [],
@@ -3432,6 +3436,68 @@ describe("lens_diagnostics mode=full", () => {
 			expect((result.details as { clean?: boolean }).clean).toBe(clean);
 		},
 	);
+
+	// #5258: a project scan that lost a rule published its rows unmarked, so
+	// the full report gave the ✓ over files nobody fully checked.
+	it("mode=full withholds the clean claim for a partly checked project scan (#5258)", async () => {
+		const widget = await vi.importActual<
+			typeof import("../../clients/widget-state.js")
+		>("../../clients/widget-state.js");
+		widget.clearWidgetState();
+		widget.recordDiagnostics("/proj/src/a.ts", []);
+		mockSummaries.push(...widget.getFileDiagnosticSummaries());
+		projectDiagnosticsMocks.loadProjectDiagnosticsSnapshot.mockReturnValue({
+			version: 1,
+			cwd: "/proj",
+			tier: "cheap",
+			scannedAt: new Date().toISOString(),
+			diagnostics: [],
+			filesScanned: 1,
+			runners: ["tree-sitter"],
+			partialRunners: { "tree-sitter": 1 },
+		});
+		const result = await run(
+			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
+			{ mode: "full", refreshRunners: "cached" },
+		);
+		const text = String(result.content[0].text);
+		expect(text).toContain("tree-sitter (1 file(s)) not fully checked");
+		expect(text).not.toContain("✓");
+		expect(result.details).toMatchObject({
+			clean: false,
+			partialRunners: ["tree-sitter"],
+		});
+	});
+
+	// #5258: a scan stored before snapshots said what was partial read as
+	// complete under refreshRunners=cached.
+	it("refreshRunners=cached scans again when the stored scan is outdated", async () => {
+		projectDiagnosticsMocks.hasOutdatedProjectDiagnosticsSnapshot.mockReturnValue(
+			true,
+		);
+		projectDiagnosticsMocks.scanProjectDiagnostics.mockResolvedValue({
+			version: 1,
+			cwd: "/proj",
+			tier: "cheap",
+			scannedAt: new Date().toISOString(),
+			diagnostics: [],
+			filesScanned: 1,
+			runners: ["tree-sitter"],
+			partialRunners: { "tree-sitter": 1 },
+		});
+		const result = await run(
+			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
+			{ mode: "full", refreshRunners: "cached" },
+		);
+		expect(
+			projectDiagnosticsMocks.scanProjectDiagnostics,
+		).toHaveBeenCalledTimes(1);
+		expect(result.details).toMatchObject({ partialRunners: ["tree-sitter"] });
+		// #6530: the report called this new scan "served from cache".
+		const text = String(result.content[0].text);
+		expect(text).toContain("run this call — the stored scan came from");
+		expect(text).not.toContain("served from cache");
+	});
 
 	// #1004 review follow-up (honesty gap, #533): unlike every other
 	// fresh-fetch analyzer (a FRESH whole-project scan each call), test-runner
