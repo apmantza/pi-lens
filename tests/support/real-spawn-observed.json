@@ -2147,6 +2147,12 @@
       "spawn:madge via tests/tools/lens-diagnostics-abort-5097.test.ts:131"
     ]
   },
+  "tools/lens-diagnostics-unasked-server-rows-6536.test.ts": {
+    "reason": "the truncated-scan cells drive the real project scanner over a small tree, which asks real `git` for ignored paths; a double for the scanner would not prove that its truncation flag reaches the report.",
+    "routes": [
+      "spawn:git via tests/tools/lens-diagnostics-unasked-server-rows-6536.test.ts:44"
+    ]
+  },
   "tools/lsp-diagnostics-2776.test.ts": {
     "reason": "starts real `node` child process(es) (spawn), called from the file itself (tests/tools/lsp-diagnostics-2776.test.ts:101), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

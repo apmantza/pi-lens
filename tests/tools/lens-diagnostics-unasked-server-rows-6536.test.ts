@@ -1,0 +1,230 @@
+/**
+ * #6536: `lens_diagnostics mode=full` replaces only the stored rows of the
+ * servers its sweep asked, and never reads clean over a truncated project scan.
+ *
+ * Recurrence prevented: a fully covered sweep result replaced every stored row
+ * of a file, so a fallow (opt-in) or opengrep finding the sweep never asked for
+ * left the store and the report named nothing; a capped project scan printed
+ * its note beside `clean: true`.
+ *
+ * Driven through the real tool, widget store and project scanner; the language
+ * server process (`makeLspServiceDouble`) and the analyzer spawns are doubled.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { initLSPConfig } from "../../clients/lsp/config.js";
+import { saveProjectDiagnosticsSnapshot } from "../../clients/project-diagnostics/cache.js";
+import { scanProjectDiagnostics } from "../../clients/project-diagnostics/scanner.js";
+import {
+	clearWidgetState,
+	getFileDiagnosticSummaries,
+	recordDiagnostics,
+} from "../../clients/widget-state.js";
+import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
+import {
+	removeTempDirSync,
+	setupTestEnvironment,
+} from "../clients/test-utils.js";
+import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+
+const scanCap = vi.hoisted(() => ({
+	entries: undefined as number | undefined,
+}));
+vi.mock(
+	"../../clients/project-diagnostics/scanner.js",
+	async (importOriginal) => {
+		const original =
+			await importOriginal<
+				typeof import("../../clients/project-diagnostics/scanner.js")
+			>();
+		return {
+			...original,
+			scanProjectDiagnostics: (
+				options: Parameters<typeof original.scanProjectDiagnostics>[0],
+			) =>
+				original.scanProjectDiagnostics({
+					...options,
+					...(scanCap.entries && { maxScanEntries: scanCap.entries }),
+				}),
+		};
+	},
+);
+vi.mock(
+	"../../clients/project-diagnostics/fresh-fetch.js",
+	async (importOriginal) => ({
+		...(await importOriginal<
+			typeof import("../../clients/project-diagnostics/fresh-fetch.js")
+		>()),
+		fetchFreshProjectDiagnostics: async () => ({
+			diagnostics: [],
+			runners: [],
+			analyzed: [],
+			authoritativeCoverage: [],
+			cold: [],
+			coldReasons: {},
+			failed: [],
+			timings: {},
+		}),
+	}),
+);
+vi.mock("../../clients/bootstrap.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../clients/bootstrap.js")>()),
+	loadBootstrapClients: async () => ({}) as never,
+}));
+
+const row = (serverId: string, message: string) => ({
+	tool: serverId,
+	serverId,
+	rule: `${serverId}:probe`,
+	message,
+	line: 1,
+	severity: "warning",
+});
+
+describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
+	let tmp: string;
+	let file: string;
+
+	beforeEach(() => {
+		clearWidgetState();
+		scanCap.entries = undefined;
+		tmp = fs.realpathSync(setupTestEnvironment("pi-lens-6536-").tmpDir);
+		file = path.join(tmp, "a.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+	});
+
+	afterEach(() => {
+		clearWidgetState();
+		removeTempDirSync(tmp);
+	});
+
+	async function full(
+		flags: Record<string, boolean> = {},
+		args: Record<string, unknown> = {},
+	) {
+		const service = makeLspServiceDouble({
+			runWorkspaceDiagnostics: vi.fn(async () => [
+				{ filePath: file, diagnostics: [], count: 0 },
+			]),
+		});
+		const lens = createLensDiagnosticsTool(
+			{ readCache: vi.fn(() => undefined) } as never,
+			() => tmp,
+			() => service as never,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			(name) => flags[name],
+		);
+		const result = (await lens.execute(
+			"1",
+			{ mode: "full", paths: [file], ...args },
+			new AbortController().signal,
+			null as never,
+			{ cwd: tmp } as never,
+		)) as {
+			content: Array<{ text: string }>;
+			details: { clean?: boolean };
+		};
+		return {
+			text: result.content.map((c) => c.text).join("\n"),
+			clean: result.details.clean,
+		};
+	}
+	const stored = () =>
+		getFileDiagnosticSummaries().flatMap((s) =>
+			s.diagnostics.map((d) => d.message),
+		);
+
+	it("keeps and names an enabled opt-in server's row and drops an asked server's", async () => {
+		recordDiagnostics(file, [
+			row("fallow", "unused export"),
+			row("typescript", "fixed since"),
+		]);
+		const { text } = await full({ "lens-fallow": true });
+		expect(text).toContain("unused export");
+		expect(text).not.toContain("fixed since");
+		expect(text).toContain(
+			"Not checked again by this run: 1 stored finding(s) from fallow",
+		);
+		expect(stored()).toEqual(["unused export"]);
+		// A second sweep keeps it too.
+		await full({ "lens-fallow": true });
+		expect(stored()).toEqual(["unused export"]);
+	});
+
+	it("keeps the row of a server the sweep itself leaves out", async () => {
+		recordDiagnostics(file, [row("opengrep", "tainted input")]);
+		const { text } = await full();
+		expect(text).toContain("tainted input");
+		expect(stored()).toEqual(["tainted input"]);
+	});
+
+	it.each([
+		["opt-in server that is off", "fallow", {}],
+		["default scanner switched off", "opengrep", { "no-opengrep": true }],
+		["default auxiliary switched off", "ast-grep", { "no-ast-grep": true }],
+	])("retires the row of an %s", async (_label, serverId, flags) => {
+		recordDiagnostics(file, [row(serverId, "old finding")]);
+		const { text } = await full(flags as Record<string, boolean>);
+		expect(text).not.toContain("old finding");
+		expect(stored()).toEqual([]);
+	});
+
+	it("retires the row of an opt-in server disabled in lsp.json", async () => {
+		fs.mkdirSync(path.join(tmp, ".pi-lens"));
+		fs.writeFileSync(
+			path.join(tmp, ".pi-lens", "lsp.json"),
+			JSON.stringify({ disabledServers: ["fallow"] }),
+		);
+		await initLSPConfig(tmp);
+		recordDiagnostics(file, [row("fallow", "unused export")]);
+		await full({ "lens-fallow": true });
+		expect(stored()).toEqual([]);
+	});
+
+	it("shows a kept row as stale once its file changed, and not as clean", async () => {
+		recordDiagnostics(file, [
+			row("fallow", "unused export"),
+			row("typescript", "fixed since"),
+		]);
+		const later = new Date(Date.now() + 60_000);
+		fs.utimesSync(file, later, later);
+		const { text, clean } = await full({ "lens-fallow": true });
+		expect(text).toMatch(/unused export.*stale/);
+		expect(text).toContain("1 stale — re-run to confirm");
+		expect(text).not.toContain("fixed since");
+		expect(clean).not.toBe(true);
+		const again = await full({ "lens-fallow": true });
+		expect(again.text).toMatch(/unused export.*stale/);
+	});
+
+	it.each(["cheap", "cached"])(
+		"a truncated project scan (refreshRunners=%s) never reads clean",
+		async (refreshRunners) => {
+			for (const name of ["b", "c", "d", "e"])
+				fs.writeFileSync(
+					path.join(tmp, `${name}.ts`),
+					`export const ${name} = 1;\n`,
+				);
+			scanCap.entries = 2;
+			if (refreshRunners === "cached") {
+				saveProjectDiagnosticsSnapshot(
+					tmp,
+					await scanProjectDiagnostics({ cwd: tmp, tier: "cheap" }),
+				);
+				scanCap.entries = undefined;
+			}
+			const { text, clean } = await full(
+				{},
+				{ refreshRunners, paths: undefined },
+			);
+			expect(text).toContain("Scan truncated");
+			expect(text).not.toContain("✓");
+			expect(clean).toBe(false);
+		},
+	);
+});

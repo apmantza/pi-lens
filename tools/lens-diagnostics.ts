@@ -100,10 +100,12 @@ import {
 import {
 	primaryServerId,
 	resolveLspCwdForFile,
+	isServerDisabled,
 } from "../clients/lsp/config.js";
 import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import type { LSPWorkspaceUnconfirmedReason } from "../clients/lsp/capabilities.js";
 import { getFullScanWallClockMs } from "../clients/lsp/workspace-sweep-hold.js";
+import { WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS } from "../clients/lsp/workspace-sweep.js";
 import { demoteInferredProjectSweepResults } from "../clients/lsp/inferred-project.js";
 import {
 	hashDiagnosticContent,
@@ -172,6 +174,7 @@ import {
 	auxiliaryNotRunSentences,
 	auxiliaryServersNotRun,
 	findAuxiliaryProfileForSource,
+	isOptInAuxiliaryServerId,
 	retagAuxiliaryDiagnostics,
 } from "../clients/dispatch/auxiliary-lsp.js";
 import { detectFileRole } from "../clients/file-role.js";
@@ -882,7 +885,21 @@ export function createLensDiagnosticsTool(
 			// edits). Together these stop fixed-this-session findings from lingering.
 			await flushPending();
 			const stalePaths: string[] = [];
-			await reconcileStaleWidgetFiles((file) => stalePaths.push(file));
+			await reconcileStaleWidgetFiles(
+				(file) => stalePaths.push(file),
+				mode === "full"
+					? (d, file) =>
+							d.serverId !== undefined &&
+							unaskedSweepServerIds(
+								file,
+								getFlag &&
+									auxiliaryServersNotRun(
+										(name, path) => getFlag(name, path, cwd),
+										file,
+									),
+							).has(d.serverId)
+					: undefined,
+			);
 			// #5932: the inline-blocker records of this session, by the same rule:
 			// a record whose own file changed on disk after its verdict read it
 			// leaves the store and the commit gate before the all-clear reads it.
@@ -995,6 +1012,26 @@ export function createLensDiagnosticsTool(
 			return formatDeltaMode(cacheManager, cwd, severity, pathsScope, ctx.host);
 		},
 	};
+}
+
+/**
+ * #6536: the servers that may hold stored rows for `filePath` and that the
+ * mode=full sweep does not ask: the enabled opt-in ones in `excluded`
+ * (`auxiliaryServersNotRun`) and the sweep's own exclusions. A server the
+ * operator turned off is not one, so the sweep's answer still retires its rows.
+ */
+function unaskedSweepServerIds(
+	filePath: string,
+	excluded: ReadonlySet<string> | undefined,
+): ReadonlySet<string> {
+	return new Set(
+		[
+			...[...(excluded ?? [])].filter(isOptInAuxiliaryServerId),
+			...[...WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS].filter(
+				(id) => !excluded?.has(id),
+			),
+		].filter((id) => !isServerDisabled(id, filePath)),
+	);
 }
 
 // ── delta mode ────────────────────────────────────────────────────────────────
@@ -2331,6 +2368,8 @@ function mergeDiagnosticsWithWidgetSummaries(
 	authoritativeLspFiles?: ReadonlySet<string>,
 	authoritativeRunnerIds?: ReadonlySet<string>,
 	authoritativeRunnerCoverage?: readonly ProjectRunnerCoverage[],
+	/** #6536: servers the sweep did not ask; it is not authoritative for them. */
+	unaskedFor?: (filePath: string) => ReadonlySet<string>,
 ): FileDiagnosticSummary[] {
 	const byFile = new Map<string, FileDiagnosticSummary>();
 	// Every row the merge may list, in the order the sources come, collected
@@ -2382,8 +2421,14 @@ function mergeDiagnosticsWithWidgetSummaries(
 		// diagnostic via convertLspDiagnostics, so identity is stable in
 		// practice; inline pi-lens-ignore comments are the primary
 		// suppression mechanism.
-		if (authoritativeLspFiles?.has(fileKey)) continue;
-		const retained = summary.diagnostics ?? [];
+		let retained = summary.diagnostics ?? [];
+		if (authoritativeLspFiles?.has(fileKey)) {
+			const unasked = unaskedFor?.(filePath);
+			retained = retained.filter(
+				(d) => d.serverId !== undefined && unasked?.has(d.serverId),
+			);
+			if (retained.length === 0) continue;
+		}
 		const diagnostics = retained
 			.filter(
 				(diagnostic) =>
@@ -2416,7 +2461,7 @@ function mergeDiagnosticsWithWidgetSummaries(
 			// diagnostics that are no longer delivered — full mode rendered
 			// `main.go 1W … 1 warning` with no row under it. Recompute from what
 			// survived, and only then (an untouched file keeps its own counts).
-			diagnostics.length === retained.length
+			diagnostics.length === (summary.diagnostics ?? []).length
 				? { ...summary, filePath, diagnostics }
 				: summarizeDiagnostics(
 						filePath,
@@ -2975,6 +3020,11 @@ async function formatFullMode(
 	// (defensive, matches the `applyInlineSuppressionsToSummaries` read-error
 	// discipline).
 	const policyMap = loadProjectRulePolicy(cwd);
+	const unaskedFor = (filePath: string): ReadonlySet<string> =>
+		unaskedSweepServerIds(
+			filePath,
+			options.excludeServerIdsForFile?.(filePath) ?? options.excludeServerIds,
+		);
 	// #571: reconcile this scan's fresh, CONFIRMED per-file results into the
 	// footer cache. A footer write is never allowed to fail the tool call, so
 	// any unexpected throw is swallowed.
@@ -3041,6 +3091,8 @@ async function formatFullMode(
 				// screen by re-arming the mtime gate. #3573: for a fresh result it
 				// is the sweep's read of the file.
 				result.observedAt,
+				false,
+				unaskedFor(result.filePath),
 			);
 			// A result rejected by the shared ordering guard is not authoritative
 			// for delivery. Otherwise full mode hides the old widget row while
@@ -3218,6 +3270,7 @@ async function formatFullMode(
 			authoritativeLspFiles,
 			authoritativeRunnerIds,
 			authoritativeRunnerCoverage,
+			unaskedFor,
 		),
 		cwd,
 		policyMap,
@@ -3314,6 +3367,8 @@ async function formatFullMode(
 				...Object.keys(projectSnapshot?.partialRunners ?? {}),
 				...(extracted.abortedIds ?? []),
 				...(extracted.aborted ? ["aborted"] : []),
+				// #6536: a capped project scan never looked at the rest.
+				...(projectSnapshot?.scanTruncated ? ["scan-truncated"] : []),
 			],
 		},
 		blockerRecordsFor(options.runtime?.blockers, {
@@ -3402,6 +3457,24 @@ async function formatFullMode(
 	const auxiliaryCoverageNote =
 		uncoveredScannerIds.length > 0
 			? `\n\n⚠ Auxiliary coverage incomplete: ${uncoveredScannerIds.join(", ")} did not answer for ${partiallyCoveredLspResults.length} file(s). Findings from answering servers are included; this is not a clean verdict for the named scanner lane(s).`
+			: "";
+	const keptIds = new Set<string>();
+	let keptRows = 0;
+	const sweptKeys = new Set(
+		lspResults.map((result) => normalizeMapKey(result.filePath)),
+	);
+	for (const summary of summaries) {
+		if (!sweptKeys.has(normalizeMapKey(summary.filePath))) continue;
+		const unasked = unaskedFor(path.resolve(summary.filePath));
+		for (const d of summary.diagnostics) {
+			if (d.serverId === undefined || !unasked.has(d.serverId)) continue;
+			keptIds.add(d.serverId);
+			keptRows++;
+		}
+	}
+	const keptNote =
+		keptRows > 0
+			? `\n\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(", ")}, shown from an earlier check.`
 			: "";
 	// #4944: an auxiliary the operator turned off was never asked, so it is in
 	// neither list above; say so, as `lsp_diagnostics` does ("Switched off, not
@@ -3750,6 +3823,7 @@ async function formatFullMode(
 						note +
 						unconfirmedLspNote +
 						auxiliaryCoverageNote +
+						keptNote +
 						switchedOffNote +
 						lspPrimaryVsAuxiliaryNote +
 						partialNote +
@@ -3784,6 +3858,7 @@ async function formatFullMode(
 		cheapScanStatusNote ||
 		unconfirmedLspNote ||
 		auxiliaryCoverageNote ||
+		keptNote ||
 		switchedOffNote ||
 		lspPrimaryVsAuxiliaryNote
 	) {
@@ -3795,6 +3870,7 @@ async function formatFullMode(
 						result.content[0].text +
 						unconfirmedLspNote +
 						auxiliaryCoverageNote +
+						keptNote +
 						switchedOffNote +
 						lspPrimaryVsAuxiliaryNote +
 						partialNote +

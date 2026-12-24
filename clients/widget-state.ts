@@ -1393,6 +1393,8 @@ export function recordDiagnostics(
 	// produced `diagnostics` was unchecked (`recordedUnchecked(verdict)`).
 	// Omitted by a scan that answers for the file (a workspace LSP reconcile).
 	unchecked?: { reason: string; inapplicable?: true },
+	// #6536: servers this scan did not ask; their stored rows stand as observed.
+	keepServerIds?: ReadonlySet<string>,
 ): boolean {
 	// Drop a write that's superseded by a later same-turn edit to this file
 	// whose pipeline finished first (same race class as #555). No cache write,
@@ -1429,10 +1431,13 @@ export function recordDiagnostics(
 		if (owed === undefined) delete rec.deferredCoverageOwed;
 		else rec.deferredCoverageOwed = owed;
 	}
+	const unasked = rec.allDiagnostics.filter(
+		(d) => d.serverId !== undefined && keepServerIds?.has(d.serverId),
+	);
 	commitDiagnostics(
 		rec,
 		filePath,
-		normalizeDiagnostics(filePath, diagnostics, observedTs),
+		[...normalizeDiagnostics(filePath, diagnostics, observedTs), ...unasked],
 		observedTs,
 		key,
 	);
@@ -2175,13 +2180,21 @@ export function reconcileScanDiagnostics(
 	writeIndex?: number,
 	observedAt?: number,
 	incomplete = false,
+	keepServerIds?: ReadonlySet<string>,
 ): boolean {
 	if (!confirmed) return false;
 	if (incomplete) {
 		addIncompleteScanRows(filePath, diagnostics, writeIndex, observedAt);
 		return false;
 	}
-	return recordDiagnostics(filePath, diagnostics, writeIndex, observedAt);
+	return recordDiagnostics(
+		filePath,
+		diagnostics,
+		writeIndex,
+		observedAt,
+		undefined,
+		keepServerIds,
+	);
 }
 
 /**
@@ -2304,6 +2317,9 @@ export function reconcileCorrelatedScanDiagnostics(
  */
 export async function reconcileStaleWidgetFiles(
 	onStaleFile?: (filePath: string) => void,
+	// #6536: a row this caller's check will not ask about again is demoted to
+	// stale instead of shed, so its report still names it.
+	demoteInstead?: (d: WidgetDiagnostic, filePath: string) => boolean,
 ): Promise<number> {
 	const entries = [...files.entries()];
 	const verdicts = await Promise.all(
@@ -2379,12 +2395,19 @@ export async function reconcileStaleWidgetFiles(
 			)
 				? readAnchorSpans(rec.filePath)
 				: undefined;
-			const survivors = rec.allDiagnostics.filter((d) =>
-				d.anchorSpan !== undefined && spans !== undefined
-					? spans.has(d.anchorSpan)
-					: !mtimeStale(d),
-			);
-			if (survivors.length === rec.allDiagnostics.length) {
+			const survivors = rec.allDiagnostics.flatMap((d) => {
+				const current =
+					d.anchorSpan !== undefined && spans !== undefined
+						? spans.has(d.anchorSpan)
+						: !mtimeStale(d);
+				if (current) return [d];
+				if (!demoteInstead?.(d, rec.filePath)) return [];
+				return d.stale ? [d] : [{ ...d, stale: true, staleReason: "changed" }];
+			});
+			if (
+				survivors.length === rec.allDiagnostics.length &&
+				survivors.every((d, i) => d === rec.allDiagnostics[i])
+			) {
 				return { mapKey, action: "keep" as const }; // nothing stale
 			}
 			// Every entry stale leaves no survivor; some stale leaves the fresher ones.
