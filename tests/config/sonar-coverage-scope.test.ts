@@ -121,7 +121,7 @@ describe("SonarCloud coverage workflow (#6266)", () => {
 	// Recurrence: a different shard split than the required run. The report
 	// merge refuses a count that disagrees with the artifact names, and a split
 	// other than ci.yml's would measure a different partition of the suite.
-	it("runs the same five shards as the required Unit tests, none cancelling another", () => {
+	it("runs the same shards as the required Unit tests, none cancelling another", () => {
 		expect(shards.strategy?.matrix?.shard).toEqual(
 			ci.jobs.test.strategy?.matrix?.shard,
 		);

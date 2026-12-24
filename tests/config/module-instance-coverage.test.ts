@@ -61,6 +61,10 @@ const reviewedExceptions = new Map<string, string>([
 		"reads the live config source, not the stale compiled vitest.config.js",
 	],
 	[
+		"tests/config/vitest-lane-order.test.ts -> vitest.config.ts",
+		"reads the live config source, not the stale compiled vitest.config.js",
+	],
+	[
 		"tests/support/tests-tree-write-guard.test.ts -> vitest.config.ts",
 		"reads the live config source, not the stale compiled vitest.config.js",
 	],
