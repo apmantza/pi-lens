@@ -421,7 +421,7 @@ describe("#5905: the user can have the findings shown", () => {
 	/** Raises one blocker per prompt; `between` runs before the second prompt. */
 	async function displays(
 		name: string,
-		config: object,
+		config: { show?: boolean },
 		commands: string[] = [],
 	): Promise<{ shown: boolean[]; texts: string[]; handle: PiSession }> {
 		const file = path.join(fixture.root, `${name}-config.json`);
