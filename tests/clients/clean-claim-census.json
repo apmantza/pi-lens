@@ -1027,6 +1027,7 @@
    "`${output}\\n\\n${withheldBlockerLine}`",
    "`; ... and ${formatFailures.length - 3} more`",
    "`\\n\\n⚠️ Auto-format failed: ${details}${suffix}`",
+   "`\\n\\n⚠️ Auto-format not run: ${formattersRefused.join(\", \")} (${PROJECT_CODE_REFUSED})`",
    "`cascade compute failed for ${filePath}: ${err}`",
    "\"error\"",
    "\"review graph degraded — tree-sitter wasm runtime failure\"",

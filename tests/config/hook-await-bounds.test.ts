@@ -951,12 +951,12 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 				"budget many times over.",
 			owner: "#2523 slice 2",
 		},
-	"clients/runtime-session.ts#scheduleStartupScansWithClients:34195487~065b5322":
+	"clients/runtime-session.ts#scheduleStartupScansWithClients:461c0d64~065b5322":
 		{
 			family: "hook-await",
 			site: "session_start",
 			reason:
-				"The background task's own ask for the project-code admission; its one wait is bounded in `readAdoptedProjectTrust` (500 ms), and session_start does not await the task.",
+				"The background task: the project-code admission, whose one wait is bounded in `readAdoptedProjectTrust` (500 ms), then the admitted analyzer. session_start does not await it.",
 			owner: "#2523 slice 2",
 		},
 	"clients/runtime-session.ts#scheduleStartupScansWithClients:498f59ca~b262f927":
@@ -1009,14 +1009,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 				"has a spawn-level timeout at the leaf and none has a wall " +
 				"bound above it; together they are session_start's 5000ms " +
 				"budget many times over.",
-			owner: "#2523 slice 2",
-		},
-	"clients/runtime-session.ts#scheduleStartupScansWithClients:6e3a1664~db28f67b":
-		{
-			family: "hook-await",
-			site: "session_start",
-			reason:
-				"The admitted analyzer itself, inside its background task; session_start does not await it.",
 			owner: "#2523 slice 2",
 		},
 	"clients/runtime-session.ts#scheduleStartupScansWithClients:79639cbb~7cf260f9":
@@ -1629,13 +1621,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"frame up; the line-granular scan cannot see a caller's bound.",
 		owner: "#5718",
 	},
-	"clients/runtime-turn.ts#handleTurnEnd:0b530f02~25a36f24": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"The test lane's ask for the project-code admission; same inner bound as the knip lane's.",
-		owner: "#2523 slice 2",
-	},
 	"clients/runtime-turn.ts#handleTurnEnd:156451e5~bf99fb9e": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1745,6 +1730,13 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 	// #3274: the composer's OWN trivy read, for the CVE/license tiers and the
 	// age label. It awaits the same memo the secrets lane does — one read, one
 	// TTL boundary, one budget for the store both tiers report on.
+	"clients/runtime-turn.ts#handleTurnEnd:d7f21afb~ba7eb18b": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The test lane's ask for an edited file's target; same inner bound as the knip lane's.",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#handleTurnEnd:d868b137~fdfe12c9": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1771,6 +1763,13 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"madge dependency-check on turn_end behind a flag: " +
 			"`ensureAvailable` and the batch check are both unbounded above " +
 			"their spawns.",
+		owner: "#2523 slice 2",
+	},
+	"clients/runtime-turn.ts#handleTurnEnd:fd19ba91~a4dcbd6b": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The test lane's ask for a carried target; same inner bound as the knip lane's.",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#handleTurnEnd:fde4167d~c3e1d7c1": {

@@ -2033,6 +2033,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"the blocker sections are a durable turn-end record on disk, partitioned by owning session id (#4738, #4921), not a process container, and a scope cell does not outlive a restart; the writer passes its own session id and keeps only its own partition",
 		reason: "git-guard turn state, cleared on the turn path",
 	},
+	"git-own-programs.ts": {
+		ownerKey:
+			"process-wide: compile-time literal table declared at module initialisation",
+		reason:
+			"git's global-option table, an import-time lookup that nothing writes (SWEEP_HEURISTIC_LIMITS item 5)",
+	},
 	"git-tracked-ignore.ts": {
 		ownerKey: "repository",
 		reason:
@@ -2686,10 +2692,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"generated-artifacts.ts": 1,
 	"generation-guard.ts": 1,
 	"generation-lock.ts": 1,
-	// #2007 hoisted git's global-option table to a module-level `new Set`
-	// (1 → 2). It is an import-time frozen lookup with no session lifetime —
-	// SWEEP_HEURISTIC_LIMITS item 5, not state that must re-arm.
 	"git-guard.ts": 0,
+	// git's global-option table (#2007): an import-time lookup, exempted above.
+	"git-own-programs.ts": 1,
 	"git-tracked-ignore.ts": 3,
 	// #2455 fix round 4, F2: `go-client.ts` now owns the process's ONE
 	// `GoClient` (`export const goClient = new GoClient()`) and the
