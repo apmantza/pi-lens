@@ -2577,7 +2577,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"diagnostic-line-freshness.ts": 1,
 	"diagnostics-publish.ts": 1,
 	"disk-changes.ts": 0,
-	"dispatch/auxiliary-lsp.ts": 1,
+	// #6536: 1 -> 2. `WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS` moved here from
+	// workspace-sweep.ts, an import-time constant no writer touches.
+	"dispatch/auxiliary-lsp.ts": 2,
 	// #5413: 1 -> 2. `flights`, the collect-later run in flight per (project,
 	// runner), is cleared by the same resetObservedRunnerLatency as
 	// `slowRunners`; runner-collect-later.test.ts "a session reset drops the

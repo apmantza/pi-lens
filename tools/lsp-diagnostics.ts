@@ -27,6 +27,7 @@ import {
 	primaryServerId,
 	resolveLspCwdForFile,
 } from "../clients/lsp/config.js";
+import { unaskedServerIds } from "../clients/lsp/grouping.js";
 import {
 	describeRootFallback,
 	type LspRootFallback,
@@ -1834,6 +1835,12 @@ function reconcileWidgetFromLspResult(
 	// (`coveredSourcesForCheck` would claim `lsp`). Same verdict as #1095's
 	// stale view: not confirmed, still blocking.
 	auxiliariesOnly = false,
+	// #6536: what this check asked, so it replaces only those servers' rows.
+	check: {
+		serverScope: "primary" | "all";
+		excludeServerIds?: ReadonlySet<string> | undefined;
+		unconfirmedServerIds?: readonly string[];
+	} = { serverScope: "all" },
 ): LspReconcileVerdict {
 	// A stale view adds nothing either: its rows are not the content's.
 	if (auxiliariesOnly || boundMismatch) {
@@ -1854,6 +1861,22 @@ function reconcileWidgetFromLspResult(
 			content ?? "",
 			{ cwd, fileRole: detectFileRole(file, content) },
 		);
+		// `primary` asks no helper. A server that was asked and never answered
+		// keeps its rows too, unless this answer carries rows of its own.
+		const keep = new Set([
+			...unaskedServerIds(
+				file,
+				check.excludeServerIds,
+				check.serverScope === "primary"
+					? getServersForFileWithConfig(file)
+							.filter(isAuxiliary)
+							.map((server) => server.id)
+					: [],
+			),
+			...(check.unconfirmedServerIds ?? []).filter(
+				(id) => !retagged.some((d) => d.serverId === id),
+			),
+		]);
 		const reconciled = reconcileScanDiagnostics(
 			file,
 			retagged,
@@ -1861,6 +1884,7 @@ function reconcileWidgetFromLspResult(
 			writeIndex,
 			observedAt,
 			incomplete,
+			keep,
 		);
 		// An incomplete check adds rows and is never the answer (`false`).
 		if (!reconciled) return { confirmed: false, blocking: true };
@@ -1988,6 +2012,8 @@ async function collectFileDiagnosticResult(
 				// the cache entry's original scan time.
 				false,
 				cached.scannedAt,
+				false,
+				{ serverScope, excludeServerIds },
 			);
 			return {
 				file,
@@ -2107,6 +2133,7 @@ async function collectFileDiagnosticResult(
 		scannedAt,
 		// #5258: an unanswered read is not the file's current view either.
 		primaryUnavailable !== undefined || primaryVerdict.unanswered,
+		{ serverScope, excludeServerIds, unconfirmedServerIds },
 	);
 	if (verdict.confirmed && !verdict.blocking) {
 		onConfirmedNoBlockers?.({
@@ -2358,6 +2385,7 @@ async function runFileDiagnostics(
 		observedAt,
 		// #5258: an unanswered read is not the file's current view either.
 		primaryUnavailable !== undefined || primaryVerdict.unanswered,
+		{ serverScope, excludeServerIds, unconfirmedServerIds },
 	);
 	// #1561: a confirmed current view with nothing at the blocking tier retires
 	// this file's stale inline blocker — the store #571 corrected the footer for

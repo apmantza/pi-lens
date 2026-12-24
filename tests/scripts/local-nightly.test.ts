@@ -124,6 +124,26 @@ describe("local nightly verdict", () => {
 		expect(counted).toMatchObject({ detail: "late 9000", tookMs: 200 });
 	});
 
+	// Recurrence: #6475, an attempt refused for invalid timing entered the
+	// median, and the SLOWER label was read from it.
+	it("times a row over its pass and late attempts only", () => {
+		const attempt = (state: string, tookMs: number) =>
+			pass([row("go", state, { tookMs })]);
+		const median = (...passes: ReturnType<typeof pass>[]) =>
+			tally({ layers: { lsp: ["go"] } }, passes).rows[0].tookMs;
+		expect(
+			median(
+				attempt("pass", 100),
+				attempt("fail", 9000),
+				attempt("fail", 9000),
+			),
+		).toBe(100);
+		expect(median(attempt("fail", 9000))).toBeUndefined();
+		const invalid = tally({ layers: { lsp: ["go"] } }, [attempt("fail", 9000)]);
+		const fine = tally({ layers: { lsp: ["go"] } }, [attempt("pass", 100)]);
+		expect(compare(invalid, fine).map((r) => r.kind)).toEqual([undefined]);
+	});
+
 	it("reports a red over a row that did not run", () => {
 		expect(verdict(pass([row("go", "fail"), row("rust", "skip")], 1))).toBe(
 			EXIT.red,

@@ -9,6 +9,7 @@ import {
 } from "../../clients/degradation-ledger.js";
 import {
 	ProjectJsonEncodingError,
+	faultDetail,
 	parseOwnJsonText,
 	parseProjectJsonBytes,
 	readJsonCache,
@@ -441,5 +442,21 @@ describe("parseOwnJsonText, the locked-skip re-read of decoded text", () => {
 		expect(() => parseOwnJsonText('{"n":1}', () => undefined)).toThrow(
 			TypeError,
 		);
+	});
+});
+
+/**
+ * #6389: `faultDetail` spelled its own class-name fallback, so a thrown string
+ * came out as "error" here while the same value came out as "unknown error"
+ * everywhere else.
+ */
+describe("faultDetail class-name fallback (#6389)", () => {
+	it("names the shared fallback for a thrown string", () => {
+		expect(faultDetail("boom")).toBe("unknown error");
+	});
+
+	it("still names the error's class", () => {
+		expect(faultDetail(new TypeError("boom"))).toBe("TypeError");
+		expect(faultDetail(new SyntaxError("boom"))).toBe("SyntaxError");
 	});
 });
