@@ -690,6 +690,13 @@ export type DegradationKind =
 	 */
 	| "generation-lock-legacy-held"
 	/**
+	 * `generation-lock-release-unmarked`: a generation-lock holder could not create its release marker:
+	 * the directory refused the create (the generation stays held until its
+	 * owner exits or the lease runs out), or an entry that is not a plain file
+	 * is at the marker's name. Subject is the generation directory.
+	 */
+	| "generation-lock-release-unmarked"
+	/**
 	 * `generation-lock-stale-takeover`: #3476: a generation-lock acquisition (the bounded, quarantine or
 	 * installer lock) took over a generation whose holder was dead or past the
 	 * lock's lease. Subject is the generation directory.

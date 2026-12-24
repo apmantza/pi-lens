@@ -1086,7 +1086,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		"clients/widget-state.ts",
 		"TUI footer blocking/error/warning tally.",
 		["reconcileStaleWidgetFiles", "isBlocking"],
-		["isBlocking(diagnostic)", "reconcileStaleWidgetFiles()"],
+		["isBlocking(diagnostic)", "reconcileStaleWidgetFiles(undefined, getFlag)"],
 	),
 	"agent-nudge:context-message": labeled(
 		"clients/agent-nudge.ts",

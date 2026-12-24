@@ -1645,7 +1645,7 @@ function activateExtension(
 				let renderedLines = 0;
 				renderInvalidator = () => tui.requestRender();
 				setRenderCallback(() => {
-					scheduleStaleReconcile();
+					scheduleStaleReconcile(getLensFlag);
 					hostPorts.render.invalidate();
 				});
 				// `ui.compactWidget` already draws the header alone, so there is no
@@ -1656,7 +1656,7 @@ function activateExtension(
 							toggleWidgetCollapsed(event, tui, renderedLines);
 				return {
 					render: (width: number) => {
-						scheduleStaleReconcile();
+						scheduleStaleReconcile(getLensFlag);
 						const lines = renderWidget(width, theme, {
 							compact: compactWidget,
 							hideWhenClean: widgetHideWhenClean,
