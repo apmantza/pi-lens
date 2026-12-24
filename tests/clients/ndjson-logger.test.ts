@@ -27,6 +27,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 import {
 	_exitFlushersForTest,
+	flushAllNdjsonWriters,
 	createNdjsonLogger,
 	getSinkRotations,
 	getSinkWriteFailures,
@@ -291,6 +292,42 @@ describe("createNdjsonLogger", () => {
 			{ kind: "shutdown-timeout-witness" },
 		]);
 	}, 60_000);
+
+	// #4909: `index-4732-opaque-any-tool-witness` read half a latency row (run
+	// 50015016390). The flush drained each writer once, so a row logged to a
+	// drained writer while the flush waited for a slower one was missed.
+	it("flushes a line logged while another writer is still draining", async () => {
+		const slowFile = path.join(tmpDir, "slow.log");
+		let releaseSlow!: () => void;
+		let releaseLate!: () => void;
+		const slowHeld = heldUntil((resolve) => {
+			releaseSlow = resolve;
+		});
+		const lateHeld = heldUntil((resolve) => {
+			releaseLate = resolve;
+		});
+		vi.spyOn(caseSink, "appendFile").mockImplementation(async (...args) => {
+			if (String(args[0]) === slowFile) await slowHeld;
+			if (String(args[1]).includes("late")) await lateHeld;
+			return realAppendFile(...args);
+		});
+		const early = createNdjsonLogger({ filePath: logFile });
+		const slow = createNdjsonLogger({ filePath: slowFile });
+		early.log({ row: "first" });
+		slow.log({ row: "slow" });
+
+		const rowsAtFlush = flushAllNdjsonWriters().then(
+			() => readLines(logFile).length,
+		);
+		await early.flush();
+		early.log({ row: "late" });
+		releaseSlow();
+		await slow.flush();
+		await new Promise((resolve) => setImmediate(resolve));
+		releaseLate();
+
+		expect(await rowsAtFlush).toBe(2);
+	});
 
 	it("lazily creates the parent directory", async () => {
 		const nested = path.join(tmpDir, "a", "b", "c", "deep.log");

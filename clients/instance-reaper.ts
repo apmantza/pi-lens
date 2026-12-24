@@ -1057,8 +1057,13 @@ export async function terminateScannerChild(
 	const pid = child.pid;
 	// No `confirmIdentity`: the scanner is our own child, so the kill never
 	// reports "changed".
-	const outcome =
-		typeof pid === "number" && pid > 0
+	// Node has already reaped a child that exited while its pipes were still
+	// open, so the OS may have given the pid to another process (#4909).
+	const reaped =
+		typeof child.exitCode === "number" || typeof child.signalCode === "string";
+	const outcome = reaped
+		? "gone"
+		: typeof pid === "number" && pid > 0
 			? await killPidTree(pid, {
 					verifyAttempts: options.verifyAttempts,
 					verifyIntervalMs: options.verifyIntervalMs,
