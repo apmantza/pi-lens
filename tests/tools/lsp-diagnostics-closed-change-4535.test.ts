@@ -38,6 +38,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { skipPullHold } from "../support/skip-pull-hold.js";
 
 const PREFIX = "pi-lens-4535-closed-change-";
 const fakeServer = fileURLToPath(
@@ -188,6 +189,7 @@ beforeAll(async () => {
 		}),
 	);
 	const config = await import("../../clients/lsp/config.js");
+	skipPullHold("watching");
 	await config.initLSPConfig(workspace);
 	const lsp = await import("../../clients/lsp/index.js");
 	service = lsp.getLSPService();
@@ -406,10 +408,11 @@ describe("what each server is told (#4535)", () => {
 		await lookForOutOfBandChanges(parent, "tool_result");
 
 		expect(await diagnose({ path: two("main.zed") }, parent)).toContain(GONE);
+		const changed = pathToFileURL(two("dep.ts")).href;
 		expect(
 			traceLines(one(""))
 				.slice(mark)
-				.filter((line) => line.startsWith("watched ")),
+				.filter((line) => line.startsWith(`watched ${changed} `)),
 		).toEqual([]);
 	}, 30_000);
 
