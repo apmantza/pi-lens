@@ -11,6 +11,7 @@ export function isGone(pid: number): boolean {
 		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
 		return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
 	} catch {
-		return true;
+		// A read error (EMFILE) is not proof of exit; ask the kernel.
+		return !realIsPidAlive(pid);
 	}
 }

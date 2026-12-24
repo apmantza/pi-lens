@@ -1378,6 +1378,7 @@ describe.concurrent("prove-diff HEAD control: `failed` needs the file green at H
 		"a HEAD control that wrote its report and then timed out is a tool failure, not a green control (#5870 R1)",
 		async () => {
 			const repo = makeRepo({ tests: [T.failed] }, teardownAtHead);
+			// 15 s: the control must write its report first, beside sibling cases.
 			const result = await run(
 				repo,
 				["--base", "HEAD~1", "--revert-only", "--test-timeout-minutes", "0.25"],
