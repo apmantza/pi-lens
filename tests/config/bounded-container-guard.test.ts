@@ -545,6 +545,8 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/installer/index.ts#_peekEnsureInFlightForTesting:79f5f4d2",
 		"clients/latency-logger.ts#_setRecentPhasesForTest:b45c37e8",
 		"clients/latency-logger.ts#resetCurrentPhaseForSession:9d04beac",
+		// #6508: WeakMap keyed by the live connection, one number each.
+		"clients/lsp/client.ts#noteReadinessGate:d6cc54b7",
 		"clients/lsp/client.ts#safeSendNotification:63295a96",
 		"clients/lsp/server-roots.ts#LANGUAGE_BOUNDARY_MARKERS:cc0fbaf1",
 		"clients/lsp/server-roots.ts#loggedRootCeilingClamps:3e9d9204",

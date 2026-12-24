@@ -1515,6 +1515,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
 	},
+	"real-process-spawn:clients/per-edit-project-code-admission.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the claim is that no tool starts in an untrusted project; only a real child that records its own start shows what the spawn gate let through",
+	},
 	"real-process-spawn:clients/project-data-dir-slug.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1609,6 +1614,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	},
 	// 2026-10-23 (#4789): a child process is the only observer of the HOME and
 	// XDG directories a spawned tool inherits from the worker.
+	"real-process-spawn:clients/untrusted-git-programs.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"which programs git starts from a repository's own settings is git's behaviour; a stub starts none",
+	},
 	"real-process-spawn:clients/worker-home-pin-hermeticity.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2700,6 +2710,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "ungoverned-wait-for",
 		reason:
 			"a collect-later runner answer settles inside the loaded extension copy and exposes no awaitable, so vi.waitFor joins the latency row the dispatcher logs when it lands",
+	},
+	// 2026-12-24: the start-up scan's project-code admission.
+	"ungoverned-wait-for:index-project-code-admission.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"the start-up scan is fire-and-forget inside the loaded extension copy; its marker line or its log row is the only sign that it settled, once for each of the two scans the test joins",
 	},
 	// 2026-11-01 (#5146): the fast POSIX shutdown returns before its ast-grep
 	// child exits, and that exit exposes no awaitable, so the shared session

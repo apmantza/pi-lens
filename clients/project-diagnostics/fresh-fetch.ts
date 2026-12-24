@@ -100,6 +100,7 @@ import {
 } from "../degradation-ledger.js";
 import { GitleaksClient } from "../gitleaks-client.js";
 import { GovulncheckClient } from "../govulncheck-client.js";
+import { projectCodeAdmission } from "../project-code-admission.js";
 import { projectTrustDenialReason } from "../project-trust.js";
 import { TrivyClient } from "../trivy-client.js";
 import { reasonFromAvailabilityVerdict } from "./extractors.js";
@@ -516,8 +517,18 @@ export async function fetchFreshProjectDiagnostics(
 		});
 	}
 
-	function task(id: string, run: () => Promise<void>): Promise<void> {
-		return run().finally(() => settledIds.add(id));
+	const admission = projectCodeAdmission(cwd);
+
+	async function task(id: string, run: () => Promise<void>): Promise<void> {
+		try {
+			// `test-runner` starts nothing: it reads the cache turn_end wrote. A
+			// refused project's turn end writes none, so what is there is the
+			// repository's own `.pi-lens`, or an answer from another trust.
+			const refusal = await admission.run(id, analysisRoot, run);
+			if (refusal) markCold(id, refusal);
+		} finally {
+			settledIds.add(id);
+		}
 	}
 
 	const tasks: Promise<void>[] = [

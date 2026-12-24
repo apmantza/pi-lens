@@ -534,6 +534,10 @@ const SINK_FILES: Record<string, Classification> = {
 	"tools/scan-progress.ts": {
 		noFindings: "a progress line while a scan runs",
 	},
+	"tools/shared.ts": {
+		noFindings:
+			"appends one sentence to an ast-grep result when the project's own config was not used",
+	},
 	"tools/symbol-search.ts": {
 		noFindings: "symbol matches for the caller's query",
 	},

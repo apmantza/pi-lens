@@ -14,6 +14,8 @@ import { findGlobalBinary } from "./package-manager.js";
 import { findNearestContaining, walkUpDirs } from "./path-utils.js";
 import { getProjectTrustState } from "./project-trust.js";
 import { scannerReportParentDir } from "./scanner-temp-root.js";
+import { isSessionRepositoryPath } from "./session-repository.js";
+import { findLocalSgconfig, getBundledSgconfig } from "./sgconfig.js";
 import { safeSpawnAsync, type SpawnResult } from "./safe-spawn.js";
 import { getIsolatedNpxSpawnOptions, probeToolAsync } from "./tool-probe.js";
 import { truncatedByOutputCap } from "./spawn-output-cap.js";
@@ -41,6 +43,37 @@ import {
  */
 export function buildBashRunArgs(cmd: string, allArgs: string[]): string[] {
 	return ["-c", '"$0" "$@"', cmd, ...allArgs];
+}
+
+/**
+ * `args` with pi-lens's own project config, in a project pi has not trusted.
+ *
+ * ast-grep 0.45 loads the native libraries that the nearest `sgconfig.yml`
+ * names under `customLanguages`; with a `--config` it reads no other. It
+ * accepts the flag only after the subcommand. A scan that already names a
+ * config keeps it: pi-lens wrote that one.
+ */
+function withShippedConfig(args: readonly string[]): string[] {
+	const [subcommand, ...rest] = args;
+	if (
+		subcommand === undefined ||
+		getProjectTrustState() !== "untrusted" ||
+		args.includes("--config")
+	)
+		return [...args];
+	return [subcommand, "--config", getBundledSgconfig(), ...rest];
+}
+
+/**
+ * What a tool result adds when {@link withShippedConfig} left the project's own
+ * config out. ast-grep looks for it from the folder it starts in, which is this
+ * process's cwd.
+ */
+export function unusedSgconfigNotice(): string | undefined {
+	if (getProjectTrustState() !== "untrusted") return undefined;
+	const own = findLocalSgconfig(process.cwd());
+	if (own === undefined || !isSessionRepositoryPath(own)) return undefined;
+	return `pi has not trusted this project, so ast-grep did not use its ${path.basename(own)}: pi-lens ran it with its own config.`;
 }
 
 /**
@@ -665,7 +698,7 @@ export class SgRunner {
 	 */
 	private async probeHomebrew(): Promise<string | undefined> {
 		try {
-			const result = await safeSpawnAsync("brew", ["--prefix", "ast-grep"], {
+			const result = await probeToolAsync("brew", ["--prefix", "ast-grep"], {
 				timeout: 3000,
 			});
 			if (result.error || result.status !== 0) return undefined;
@@ -711,6 +744,8 @@ export class SgRunner {
 				cmd === "npx"
 					? await safeSpawnAsync(cmd, [...argsPrefix, "--version"], {
 							...getIsolatedNpxSpawnOptions(),
+							// `--no`: the cached package or nothing, never a download.
+							runsProjectCode: false,
 							timeout: PROBE_TIMEOUT_MS,
 						})
 					: await probeToolAsync(cmd, [...argsPrefix, "--version"], {
@@ -788,10 +823,11 @@ export class SgRunner {
 		args: readonly string[],
 		options: Parameters<typeof safeSpawnAsync>[2],
 	): ReturnType<typeof safeSpawnAsync> {
-		return safeSpawnAsync(command.cmd, [...command.argsPrefix, ...args], {
-			...this.sgSpawnOptions,
-			...options,
-		});
+		return safeSpawnAsync(
+			command.cmd,
+			[...command.argsPrefix, ...withShippedConfig(args)],
+			{ ...this.sgSpawnOptions, ...options, runsProjectCode: false },
+		);
 	}
 
 	private failureForSpawnResult(result: {
@@ -848,9 +884,10 @@ export class SgRunner {
 		const command = this.getSgCommand();
 		const result = await safeSpawnAsync(
 			command.cmd,
-			[...command.argsPrefix, ...args],
+			[...command.argsPrefix, ...withShippedConfig(args)],
 			{
 				...this.sgSpawnOptions,
+				runsProjectCode: false,
 				timeout,
 				deadlineAt: options.deadlineAt,
 				signal: options.signal,
@@ -879,7 +916,7 @@ export class SgRunner {
 		options: SgExecutionOptions = {},
 	): Promise<SgResult> {
 		const command = this.getSgCommand();
-		const allArgs = [...command.argsPrefix, ...args];
+		const allArgs = [...command.argsPrefix, ...withShippedConfig(args)];
 		const isWindows = process.platform === "win32";
 		const hasBash = Boolean(process.env.MSYSTEM || process.env.GIT_SHELL);
 		const useBash = isWindows && hasBash;
@@ -888,6 +925,7 @@ export class SgRunner {
 			useBash ? buildBashRunArgs(command.cmd, allArgs) : allArgs,
 			{
 				...this.sgSpawnOptions,
+				runsProjectCode: false,
 				timeout: DEFAULT_EXEC_TIMEOUT_MS,
 				deadlineAt: options.deadlineAt,
 				signal: options.signal,

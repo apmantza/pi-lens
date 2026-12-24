@@ -38,6 +38,7 @@ import {
 	it,
 	vi,
 } from "vitest";
+import "../support/trusted-project.js";
 
 const logLatency = vi.hoisted(() => vi.fn());
 vi.mock("../../clients/latency-logger.js", async (importOriginal) => ({

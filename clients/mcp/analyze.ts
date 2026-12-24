@@ -34,9 +34,14 @@ import { getProjectIgnoreMatcher } from "../file-utils.js";
 import { getDiagnosticTracker } from "../diagnostic-tracker.js";
 import { getLSPService } from "../lsp/capabilities.js";
 import { PathKeyedMap } from "../path-keyed-map.js";
-import { normalizeMapKey, resolveHostToolPath } from "../path-utils.js";
+import {
+	isUnderDir,
+	normalizeMapKey,
+	resolveHostToolPath,
+} from "../path-utils.js";
 import { loadProjectSnapshot } from "../project-snapshot.js";
 import { buildOrUpdateGraph } from "../review-graph/service.js";
+import { withUnadmittedRootSpawns } from "../session-repository.js";
 import { classifyDiagnosticTier, recordDiagnostics } from "../widget-state.js";
 import {
 	deserializeWordIndex,
@@ -595,13 +600,8 @@ export async function analyzeFile(
 	// RuntimeCoordinator to hold a host-reported identity (see the module doc
 	// above), so any worklog entries this dispatch produces get a blank
 	// model/provider — that's correct, not a gap.
-	const result = await dispatchLintWithResult(
-		absPath,
-		cwd,
-		host,
-		undefined,
-		undefined,
-		{
+	const dispatchFile = () =>
+		dispatchLintWithResult(absPath, cwd, host, undefined, undefined, {
 			blockingOnly: options.blockingOnly ?? false,
 			analysisRootMode,
 			// #3791: this is a pull surface. Each call is an independent question,
@@ -610,8 +610,17 @@ export async function analyzeFile(
 			// second pull of an unanalysable file reads as a false clean. The pi
 			// push surface keeps its once-per-session latch (the default).
 			dedupeCoverageNotice: false,
-		},
-	);
+		});
+	// A file that belongs to no project this host serves: the binaries installed
+	// beside it are a stranger's, so the spawn seam refuses the ones in any
+	// `node_modules/.bin` or venv above it. Naming its `node_modules` as the root
+	// keeps the user's own tools when the file lies directly in HOME.
+	const result = await (analysisRootMode === "none" && !isUnderDir(absPath, cwd)
+		? withUnadmittedRootSpawns(
+				path.join(path.dirname(absPath), "node_modules"),
+				dispatchFile,
+			)
+		: dispatchFile());
 	const durationMs = Date.now() - start;
 
 	if (options.record !== false) {

@@ -2033,6 +2033,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"the blocker sections are a durable turn-end record on disk, partitioned by owning session id (#4738, #4921), not a process container, and a scope cell does not outlive a restart; the writer passes its own session id and keeps only its own partition",
 		reason: "git-guard turn state, cleared on the turn path",
 	},
+	"git-own-programs.ts": {
+		ownerKey:
+			"process-wide: compile-time literal table declared at module initialisation",
+		reason:
+			"git's global-option table, an import-time lookup that nothing writes (SWEEP_HEURISTIC_LIMITS item 5)",
+	},
 	"git-tracked-ignore.ts": {
 		ownerKey: "repository",
 		reason:
@@ -2693,10 +2699,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"generated-artifacts.ts": 1,
 	"generation-guard.ts": 1,
 	"generation-lock.ts": 1,
-	// #2007 hoisted git's global-option table to a module-level `new Set`
-	// (1 → 2). It is an import-time frozen lookup with no session lifetime —
-	// SWEEP_HEURISTIC_LIMITS item 5, not state that must re-arm.
 	"git-guard.ts": 0,
+	// git's global-option table (#2007): an import-time lookup, exempted above.
+	"git-own-programs.ts": 1,
 	"git-tracked-ignore.ts": 3,
 	// #2455 fix round 4, F2: `go-client.ts` now owns the process's ONE
 	// `GoClient` (`export const goClient = new GoClient()`) and the
@@ -2754,7 +2759,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// container here. The state did not disappear — it moved UP, from one copy
 	// per module evaluation to one per process — and it stays exempt from a
 	// session_start reset for exactly the reason recorded above.
-	"lsp/client.ts": 1,
+	// #6508: 1 -> 2 for `lastToldAtMs`, one number per live connection; it
+	// describes the shared connection, so a session_start keeps it.
+	"lsp/client.ts": 2,
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
 	// #2427 review round 2 took this to 3 for a `silentInFlight` set; round 3

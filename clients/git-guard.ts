@@ -38,6 +38,11 @@ import {
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
 import { absorbSettledRunnerBlockers } from "./deferred-runner-blockers.js";
+import {
+	GIT_GLOBAL_OPTIONS_WITH_INLINE_VALUE,
+	GIT_GLOBAL_OPTIONS_WITH_VALUE,
+	gitVerbIndex,
+} from "./git-own-programs.js";
 import { retireFromSlots, type StagedTurnEnd } from "./turn-end-deliveries.js";
 import { logLatency } from "./latency-logger.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
@@ -592,34 +597,6 @@ function namesGuardedVerb(command: string, matcher: GitVerbMatcher): boolean {
 	return words.some((word) => matcher.matchesVerb(word, words));
 }
 
-/** Git global options that consume the following token as their value. */
-const GIT_GLOBAL_OPTIONS_WITH_VALUE = new Set([
-	"-C",
-	"-c",
-	"--config-env",
-	"--git-dir",
-	"--work-tree",
-	"--exec-path",
-	"--namespace",
-]);
-
-const GIT_GLOBAL_OPTIONS_WITH_INLINE_VALUE = [
-	"--config-env",
-	"--git-dir",
-	"--work-tree",
-	"--exec-path",
-	"--namespace",
-];
-
-/**
- * Index of git's subcommand token in `gitTokens` (which starts at the `git`
- * executable), after skipping global options and their values. Returns
- * `undefined` when the invocation has no subcommand at all — `git --help`,
- * `git --version`, or a trailing option with no verb behind it.
- *
- * Shared by the direct and indirect paths so both ask the same question about
- * the same position (#2007).
- */
 /** #5553: the commit half of {@link COMMIT_PUSH_MATCHER}, for the staged-delta read. */
 const COMMIT_ONLY_MATCHER: GitVerbMatcher = {
 	id: "commit",
@@ -635,35 +612,6 @@ const COMMIT_ONLY_MATCHER: GitVerbMatcher = {
  */
 export function mayRunGitCommit(toolName: string, input: unknown): boolean {
 	return detectGuardedGitVerb(toolName, input, COMMIT_ONLY_MATCHER);
-}
-
-function gitVerbIndex(gitTokens: string[]): number | undefined {
-	let i = 1;
-	while (i < gitTokens.length && gitTokens[i].startsWith("-")) {
-		const option = gitTokens[i];
-		if (["--help", "-h", "--version", "-v", "-V"].includes(option)) {
-			return undefined;
-		}
-		if (option === "--") return i + 1 < gitTokens.length ? i + 1 : undefined;
-		if (
-			["-C", "-c"].some(
-				(prefix) => option.startsWith(prefix) && option.length > prefix.length,
-			)
-		) {
-			i += 1;
-			continue;
-		}
-		if (
-			GIT_GLOBAL_OPTIONS_WITH_INLINE_VALUE.some((prefix) =>
-				option.startsWith(`${prefix}=`),
-			)
-		) {
-			i += 1;
-			continue;
-		}
-		i += GIT_GLOBAL_OPTIONS_WITH_VALUE.has(option) ? 2 : 1;
-	}
-	return i < gitTokens.length ? i : undefined;
 }
 
 /**
