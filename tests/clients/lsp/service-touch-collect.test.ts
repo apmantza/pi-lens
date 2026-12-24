@@ -230,6 +230,8 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 			// #2066: the #1095 fingerprint `touchFile` computed for these exact
 			// bytes, so the send binds diagnostics without walking them again.
 			hashDiagnosticContent("print('x')\n"),
+			// #6508: whether a rival's send of the same bytes stands for this one.
+			expect.any(Function),
 		);
 		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 25, {
 			abortSignal: undefined,
@@ -300,6 +302,7 @@ describe("LSPService.touchFile collectDiagnostics", () => {
 
 		expect(client.notify.open).toHaveBeenCalledTimes(1);
 		expect(client.waitForDiagnostics).toHaveBeenCalledWith(FILE, 25, {
+			syncHeldDocuments: expect.any(Function),
 			abortSignal: undefined,
 		});
 		expect(result?.diags).toEqual([attributedDiagnostic]);
