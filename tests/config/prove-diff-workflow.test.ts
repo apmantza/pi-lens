@@ -24,6 +24,7 @@ type Job = {
 	name?: string;
 	if?: string;
 	permissions?: Record<string, string>;
+	needs?: string | string[];
 	"continue-on-error"?: boolean;
 	"timeout-minutes"?: number;
 	steps?: Step[];
@@ -43,7 +44,11 @@ describe("ci.yml prove-diff job (#5854)", () => {
 	it("is advisory: suffixed name, continue-on-error, read-only, pull_request only", () => {
 		expect(job?.name).toBe("Prove diff (advisory)");
 		expect(job?.["continue-on-error"]).toBe(true);
-		expect(job?.if).toBe("github.event_name == 'pull_request'");
+		// #5182: after a green gate, so it holds no runner a gating job waits for.
+		expect(job?.needs).toBe("ci-gate");
+		expect(job?.if).toBe(
+			"${{ !cancelled() && github.event_name == 'pull_request' && needs.ci-gate.result == 'success' }}",
+		);
 		// #6254: read scopes only, for the PR's live body and closing-issue labels.
 		expect(job?.permissions).toEqual({
 			contents: "read",

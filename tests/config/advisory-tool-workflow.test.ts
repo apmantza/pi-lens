@@ -83,23 +83,26 @@ describe("#2706 advisory tooling workflow contracts", () => {
 		]);
 	});
 
-	it("keeps oxfmt as a gating, named job", () => {
-		const job = ci.jobs.oxfmt;
-		expect(job?.name).toBe("oxfmt format check");
-		expect(job?.["continue-on-error"]).not.toBe(true);
-		expect(isAdvisoryCheck("oxfmt format check")).toBe(false);
-	});
-
 	// Recurrence: #2837 -- master went red after #2827/#2829 merged unused
 	// exports while knip was advisory. Once gating, a rename back to
 	// "(advisory)", a continue-on-error, or an ADVISORY_CHECKS entry would
-	// silently let that class merge again.
-	it("keeps knip as a gating, named job", () => {
-		const job = ci.jobs.knip;
-		expect(job?.name).toBe("knip");
-		expect(job?.["continue-on-error"]).not.toBe(true);
-		expect(isAdvisoryCheck("knip")).toBe(false);
-	});
+	// silently let that class merge again. #5182: both run as steps of the gating
+	// `Lint & type-check` job.
+	it.each([
+		["oxfmt", "npm run fmt:check"],
+		["knip", "node scripts/run-knip.mjs"],
+	])(
+		"keeps %s in a gating job, as a step that cannot be tolerated",
+		(_tool, run) => {
+			const job = ci.jobs["lint-and-typecheck"];
+			expect(job?.name).toBe("Lint & type-check");
+			expect(job?.["continue-on-error"]).not.toBe(true);
+			expect(isAdvisoryCheck("Lint & type-check")).toBe(false);
+			const found = (job?.steps ?? []).filter((step) => step.run === run);
+			expect(found).toHaveLength(1);
+			expect(found[0]).not.toHaveProperty("continue-on-error");
+		},
+	);
 
 	// #5002: one row for both linters. It stays gating, and neither tool's red
 	// may hide the other's or read green.
