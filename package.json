@@ -1,6 +1,6 @@
 {
 	"name": "pi-lens",
-	"version": "4.7.0",
+	"version": "4.8.0",
 	"type": "module",
 	"description": "Real-time code feedback for pi — LSP, linters, formatters, type-checking, structural analysis & booboo",
 	"repository": {
@@ -17,7 +17,7 @@
 		"build": "tsc --project tsconfig.build.json",
 		"build:dist": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && node scripts/build-dist-tsc.mjs tsconfig.dist.json && npm run bundle:dist",
 		"bundle:dist": "node scripts/bundle-dist.mjs",
-		"prepare": "npm run build:dist && node scripts/download-grammars.js --core --dest grammars && node scripts/setup-git-hooks.mjs && node scripts/stamp-package-lock.mjs && node scripts/warm-loader-cache.mjs",
+		"prepare": "npm run build:dist && node scripts/download-grammars.js --core --dest grammars && node scripts/setup-git-hooks.mjs && node scripts/stamp-package-lock.mjs",
 		"prepack": "node scripts/strip-dev-deps-for-pack.mjs --strip",
 		"postpack": "node scripts/strip-dev-deps-for-pack.mjs --restore",
 		"lint": "tsc --project tsconfig.json && npm run lint:js && npm run lint:js:tests && npm run lint:js:promises",
@@ -99,6 +99,7 @@
 	"files": [
 		"extension-build-guard.mjs",
 		"dist/index.js",
+		"dist/core.cjs",
 		"dist/chunk-*.js",
 		"dist/mcp/cli.js",
 		"dist/mcp/server.js",
@@ -119,12 +120,11 @@
 		"scripts/lib/host-provided-deps.mjs",
 		"scripts/lib/install-log.mjs",
 		"scripts/lib/is-main-module.mjs",
+		"scripts/lib/peak-rss.cjs",
 		"scripts/lib/latency-log-phases.mjs",
 		"scripts/lib/scratch-home-env.mjs",
 		"scripts/lib/skills-predicate.mjs",
 		"scripts/lib/web-tree-sitter-dir.mjs",
-		"scripts/lib/warm-loader-cache.mjs",
-		"scripts/warm-loader-cache.mjs",
 		"scripts/rpc-load-check.mjs",
 		"README.md",
 		"CHANGELOG.md",

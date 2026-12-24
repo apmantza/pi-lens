@@ -98,12 +98,17 @@ describe.skipIf(process.platform === "win32")(
 		it("reports the gate and its slow producers when branch protection is unreadable", () => {
 			// Recurrence: a silent fallback reads as a clean population (AGENTS shape 10).
 			const unreadable = join(dir, "unprotected.json");
+			// #6483: a measured macOS row must not count as a required context.
+			const recorded = JSON.parse(readFileSync(RECORDED, "utf8"));
+			recorded.runs[0].jobs.push({
+				name: "Install test (macos-latest)",
+				started_at: "2026-10-18T10:00:00Z",
+				completed_at: "2026-10-18T10:01:00Z",
+				conclusion: "success",
+			});
 			writeFileSync(
 				unreadable,
-				JSON.stringify({
-					...JSON.parse(readFileSync(RECORDED, "utf8")),
-					required: null,
-				}),
+				JSON.stringify({ ...recorded, required: null }),
 			);
 			const result = run(["--runs", "20"], unreadable);
 			expect(result.status).toBe(0);
@@ -111,7 +116,8 @@ describe.skipIf(process.platform === "win32")(
 				"ci-job-p90: branch protection unreadable; measuring the fallback required list (CI gate)",
 			);
 			expect(result.stdout).toContain('job `latency` "Hot-path latency"');
-			expect(result.stdout).toContain(
+			// #6483: the macOS leg is no longer a gate producer.
+			expect(result.stdout).not.toContain(
 				'unmeasured gate producer "Install test (macos-latest)"',
 			);
 			expect(result.stdout).not.toContain(

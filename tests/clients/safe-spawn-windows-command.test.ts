@@ -49,6 +49,27 @@ describe("buildWindowsShellCommand (Windows cmd.exe quoting — #214)", () => {
 		expect(s.startsWith(`${chcp} 65001 >nul 2>&1 & `)).toBe(true);
 	});
 
+	// Recurrence: cmd.exe also ends a word at "," ";" and "=", so a resolved
+	// path or an argument holding one must travel as one quoted word.
+	it.each([",", ";", "="])("quotes a command path containing %s", (sep) => {
+		const command = `C:\\tools\\a${sep}b\\tool.cmd`;
+		expect(buildWindowsShellCommand(command, [])).toContain(`& "${command}"`);
+	});
+
+	it.each([",", ";", "="])("quotes an argument containing %s", (sep) => {
+		const arg = `--flag${sep}value`;
+		expect(
+			buildWindowsShellCommand("tool", [arg]).endsWith(`tool "${arg}"`),
+		).toBe(true);
+	});
+
+	// Recurrence: a backslash before the closing quote reads as a literal quote
+	// to the program behind the shim.
+	it("doubles the trailing backslashes of a quoted argument", () => {
+		const line = buildWindowsShellCommand("tool", ["--out=C:\\dir\\", "x\\"]);
+		expect(line.endsWith('tool "--out=C:\\dir\\\\" x\\')).toBe(true);
+	});
+
 	it("keeps shell metacharacters inside one argument", () => {
 		const command = buildWindowsShellCommand("tool", ["safe & echo INJECTED"]);
 		expect(command).toContain('"safe & echo INJECTED"');
@@ -170,15 +191,27 @@ describe.runIf(process.platform === "win32")(
 			expect(path.normalize(result.stdout)).toBe(path.normalize(fixtureDir));
 		});
 
-		it("(b) a .cmd shim still executes through the pinned cmd.exe wrapper, args with spaces round-trip", async () => {
-			const result = await safeSpawnAsync(echoArgsCmd, [
-				"hello world",
-				"plain",
-			]);
-			expect(result.error).toBeUndefined();
-			expect(result.status).toBe(0);
-			expect(JSON.parse(result.stdout)).toEqual(["hello world", "plain"]);
-		});
+		// The second row's folder name holds every character, besides a space,
+		// at which cmd.exe ends an unquoted word.
+		it.each([
+			["a plain folder", ".", ["hello world", "plain"]],
+			[
+				"a folder named with , ; =",
+				"a,b;c=d",
+				["--flag=value", "a,b", "c;d", "--dir=C:\\x\\"],
+			],
+		])(
+			"(b) a .cmd shim in %s runs through the pinned cmd.exe wrapper with exact arguments",
+			async (_label, folder, args) => {
+				const shim = path.join(fixtureDir, folder, "echo-args.cmd");
+				fs.mkdirSync(path.dirname(shim), { recursive: true });
+				if (shim !== echoArgsCmd) fs.copyFileSync(echoArgsCmd, shim);
+				const result = await safeSpawnAsync(shim, args);
+				expect(result.error).toBeUndefined();
+				expect(result.status).toBe(0);
+				expect(JSON.parse(result.stdout)).toEqual(args);
+			},
+		);
 
 		it("(b2) #2023: a .cmd shim still runs when the child PATH cannot resolve System32 (chcp is pinned)", async () => {
 			// Pre-fix, the cmd.exe wrapper prefixed every spawn with bare

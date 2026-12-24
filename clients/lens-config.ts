@@ -15,6 +15,7 @@ import {
 	PROJECT_NON_FLAG_CONFIG_SECTIONS,
 	readFlagConfigValue,
 	readLazyToolsSetting,
+	readToolExposureSetting,
 } from "./lens-flag-registry.js";
 import {
 	type ConfigLocation,
@@ -479,6 +480,15 @@ export function loadPiLensGlobalConfig(
 					"PILENS_CFG_0005",
 				);
 			else config.tools = { ...(config.tools as object), lazy };
+		}
+		if (toolsSection && "exposure" in toolsSection) {
+			const exposure = readToolExposureSetting(raw);
+			if (exposure === undefined)
+				warnInvalid(
+					'tools.exposure must be "direct" or "codemode"',
+					"PILENS_CFG_0005",
+				);
+			else config.tools = { ...(config.tools as object), exposure };
 		}
 
 		for (const spec of LENS_FLAGS) {

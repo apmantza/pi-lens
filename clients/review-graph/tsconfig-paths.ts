@@ -24,6 +24,8 @@ interface TsconfigJson {
 		baseUrl?: string;
 		paths?: Record<string, string[]>;
 		rootDir?: string;
+		outDir?: string;
+		customConditions?: string[];
 	};
 }
 
@@ -31,15 +33,22 @@ interface ParsedConfig {
 	baseUrl: string;
 	paths?: Record<string, string[]>;
 	rootDir?: string;
+	outDir?: string;
+	customConditions?: string[];
 	include?: string[];
 	references: string[];
 }
 
 const cache = new BoundedLruCache<string, TsconfigPathMatcher[]>(64);
 const referencesCache = new BoundedLruCache<string, Map<string, string>>(64);
+const packageImportOptionsCache = new BoundedLruCache<
+	string,
+	TsconfigPackageImportOptions
+>(64);
 registerWorkspaceTopologyReset(() => {
 	cache.clear();
 	referencesCache.clear();
+	packageImportOptionsCache.clear();
 });
 
 /**
@@ -199,6 +208,13 @@ function readConfig(
 		typeof options?.rootDir === "string"
 			? path.resolve(path.dirname(normalized), options.rootDir)
 			: inherited?.rootDir;
+	const outDir =
+		typeof options?.outDir === "string"
+			? path.resolve(path.dirname(normalized), options.outDir)
+			: inherited?.outDir;
+	const customConditions = Array.isArray(options?.customConditions)
+		? options.customConditions
+		: inherited?.customConditions;
 	const include = Array.isArray(json.include)
 		? json.include.filter((value): value is string => typeof value === "string")
 		: inherited?.include;
@@ -210,7 +226,15 @@ function readConfig(
 						typeof value === "string" && value.startsWith("."),
 				)
 		: [];
-	return { baseUrl, paths, rootDir, include, references };
+	return {
+		baseUrl,
+		paths,
+		rootDir,
+		outDir,
+		customConditions,
+		include,
+		references,
+	};
 }
 
 function resolveReferenceConfig(
@@ -389,7 +413,44 @@ export function referencedProjectImportTarget(
 	return projects.get(specifier);
 }
 
+export interface TsconfigPackageImportOptions {
+	customConditions: readonly string[];
+	rootDir?: string;
+	outDir?: string;
+}
+
+/**
+ * Package-import conditions and output-to-source mapping from the governing
+ * tsconfig, using the same config reader and cache signature as the `paths`
+ * resolver (#6444).
+ */
+export function tsconfigPackageImportOptions(
+	importerDir: string,
+	homeDir = os.homedir(),
+): TsconfigPackageImportOptions {
+	const normalizedDir = path.resolve(importerDir);
+	const configDir = findGoverningTsconfigDir(normalizedDir, homeDir);
+	const configPath = configDir ? path.join(configDir, "tsconfig.json") : "";
+	const signature = configPath ? dependencySignature(configPath) : "missing";
+	const key = `${normalizedDir}|${configPath}|${signature}`;
+	const cached = packageImportOptionsCache.get(key);
+	if (cached) return cached;
+	const options: TsconfigPackageImportOptions = configDir
+		? (() => {
+				const parsed = readConfig(configPath, new Set());
+				return {
+					customConditions: parsed?.customConditions ?? [],
+					...(parsed?.rootDir ? { rootDir: parsed.rootDir } : {}),
+					...(parsed?.outDir ? { outDir: parsed.outDir } : {}),
+				};
+			})()
+		: { customConditions: [] };
+	packageImportOptionsCache.set(key, options);
+	return options;
+}
+
 export function clearTsconfigPathsCache(): void {
 	cache.clear();
 	referencesCache.clear();
+	packageImportOptionsCache.clear();
 }

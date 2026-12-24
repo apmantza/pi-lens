@@ -930,7 +930,12 @@ export interface FinishLaneRunInput {
 export function finishLaneRun(input: FinishLaneRunInput): RunnerVerdict {
 	const { check, findings } = input;
 	if (!hasEntries(findings)) {
-		return check.completed ? cleanResult(input.fields) : check.unchecked;
+		if (check.completed) return cleanResult(input.fields);
+		// A blocker seen outside the edit is still observed by an unchecked run.
+		const outOfEditScope = input.fields?.outOfEditScope;
+		return outOfEditScope
+			? { ...check.unchecked, outOfEditScope }
+			: check.unchecked;
 	}
 	const hasBlocking = findings.some((d) => d.semantic === "blocking");
 	const mapped = input.classify?.(findings) ?? {

@@ -121,6 +121,65 @@ export async function readMeasuredDiagnosticMode(readSupport, opts = {}) {
 }
 
 /**
+ * #6475: the one owner of a layer's workspaces at its end: shut the servers
+ * down, wait, then remove. A server whose directory is removed under it can
+ * abort (sourcekit-lsp 6.4.4, at its next pull).
+ */
+export function heldWorkspaces() {
+	const held = [];
+	return {
+		hold(remove) {
+			if (remove) held.push(remove);
+		},
+		async release(service) {
+			try {
+				await service?.shutdown?.();
+			} catch {
+				// best-effort teardown; the directories still go
+			}
+			for (const remove of held.splice(0)) remove();
+		},
+	};
+}
+
+/**
+ * #6475: the language servers that died on their own, from the run's latency
+ * log. A death after a row was judged shows in no row. The client logs none it
+ * asked for itself.
+ */
+export function unexpectedServerExits(logFile, sinceMs) {
+	let text;
+	try {
+		text = fs.readFileSync(logFile, "utf8");
+	} catch {
+		return [];
+	}
+	const exits = [];
+	for (const line of text.split("\n")) {
+		let entry;
+		try {
+			entry = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (entry?.phase !== "lsp_server_unexpected_exit") continue;
+		if (Date.parse(entry.ts) < sinceMs) continue;
+		const { serverId, exitCode, exitSignal } = entry.metadata ?? {};
+		exits.push({ serverId, exitCode, exitSignal, root: entry.filePath });
+	}
+	return exits;
+}
+
+/**
+ * How a fixture directory is copied. A local build's `_build` is left behind:
+ * dune reads its recorded paths and the server answers from the old tree.
+ */
+export const FIXTURE_COPY = {
+	recursive: true,
+	filter: (source) => path.basename(source) !== "_build",
+};
+
+/**
  * #2670 (folds #2658). The one "copy fixture → register session root →
  * optional `.pi-lens/lsp.json` disable + reload → optional `git init` →
  * assert registered" bootstrap every LSP dev-harness script needs, shared
@@ -175,7 +234,7 @@ export async function bootstrapFixtureWorkspace(fx, opts) {
 		sweepScratchDirs(SCRATCH_DIR_ROOT, tmpPrefix);
 		workspace = claimScratchDir(SCRATCH_DIR_ROOT, tmpPrefix);
 	}
-	fs.cpSync(path.join(repoRoot, fx.dir), workspace, { recursive: true });
+	fs.cpSync(path.join(repoRoot, fx.dir), workspace, FIXTURE_COPY);
 	// #6117: `serverOverrides` is the built-in server's explicit-command
 	// override (the `lsp.serverOverrides` namespace of the project config),
 	// written into the fixture workspace's `.pi-lens/lsp.json` beside the
@@ -188,14 +247,29 @@ export async function bootstrapFixtureWorkspace(fx, opts) {
 		typeof fx.serverOverrides === "function"
 			? await fx.serverOverrides({ resolvedTools: opts.resolvedTools })
 			: fx.serverOverrides;
-	if (fx.customServer || serverOverrides) {
+	let { customServer } = fx;
+	if (fx.customServerTool) {
+		let command = opts.resolvedTools?.get(fx.customServerTool);
+		if (!command) {
+			const { getToolPath } = await import(
+				pathToFileURL(path.join(repoRoot, "dist/clients/installer/index.js"))
+					.href
+			);
+			command = await getToolPath(fx.customServerTool, { storeOnly: true });
+		}
+		customServer = {
+			...customServer,
+			command: command ?? customServer.command,
+		};
+	}
+	if (customServer || serverOverrides) {
 		fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
 		fs.writeFileSync(
 			path.join(workspace, ".pi-lens", "lsp.json"),
 			JSON.stringify(
 				{
-					...(fx.customServer
-						? { servers: { [fx.customServer.id]: fx.customServer } }
+					...(customServer
+						? { servers: { [customServer.id]: customServer } }
 						: {}),
 					...(serverOverrides ? { serverOverrides } : {}),
 					disabledServers: fx.disableServers ?? [],

@@ -67,9 +67,13 @@ describe("Install test always reports and installs only on install paths (#5112)
 		expect(job.strategy?.matrix?.os).toEqual([
 			"ubuntu-latest",
 			"windows-latest",
-			"macos-latest",
 		]);
 		expect(job.if).toBeUndefined();
+		// #6483: the third leg is its own job, outside CI gate.
+		const macos = ci.jobs["install-test-macos"];
+		expect(macos.name).toBe(job.name);
+		expect(macos.strategy?.matrix?.os).toEqual(["macos-latest"]);
+		expect(macos.if).toBeUndefined();
 	});
 
 	it("classifies the diff in an unconditional bash step with the PR number and a token", () => {

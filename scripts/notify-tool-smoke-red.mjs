@@ -59,6 +59,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
 	buildLayer,
+	buildToolSmokeCloseComment,
+	countLateRows,
 	buildToolSmokeDriftBody,
 	buildToolSmokeDriftComment,
 	decideToolSmokeAction,
@@ -73,17 +75,32 @@ const LAYERS = /** @type {const} */ ([
 	["LSP_HANDSHAKE_OUTCOME", "LSP_HANDSHAKE_LOG", "LSP handshake layer"],
 	["LSP_GATE_OUTCOME", "LSP_GATE_LOG", "LSP diagnostics clean-gate"],
 	["LSP_CASCADE_OUTCOME", "LSP_CASCADE_LOG", "LSP cascade layer"],
-	["LIVE_SUITES_OUTCOME", "LIVE_SUITES_LOG", "Live LSP suites", "vitest"],
+	[
+		"LIVE_SUITES_OUTCOME",
+		"LIVE_SUITES_LOG",
+		"Live LSP suites",
+		{ format: "vitest" },
+	],
 	["LENS_FULL_OUTCOME", "LENS_FULL_LOG", "lens_diagnostics mode=full row"],
 	["FORMAT_LAYER_OUTCOME", "FORMAT_LAYER_LOG", "Format layer"],
 	["RESOLUTION_LAYER_OUTCOME", "RESOLUTION_LAYER_LOG", "Resolution layer"],
 	// #4514: not a smoke layer but a gating step all the same: it fails when a
 	// best-effort LSP producer evaluated less than its floor.
-	["EVALUATED_FLOOR_OUTCOME", "EVALUATED_FLOOR_LOG", "LSP evaluated floor"],
+	[
+		"EVALUATED_FLOOR_OUTCOME",
+		"EVALUATED_FLOOR_LOG",
+		"LSP evaluated floor",
+		{ reportless: true },
+	],
 	// #3405/#4999: same shape — a measurement step outside `continue-on-error`,
 	// so its failure reds the job and must be filed under its own name with its
 	// log attached instead of reading as "(outside the tracked layers)".
-	["SAVE_VERDICT_OUTCOME", "SAVE_VERDICT_LOG", "LSP save verdict"],
+	[
+		"SAVE_VERDICT_OUTCOME",
+		"SAVE_VERDICT_LOG",
+		"LSP save verdict",
+		{ reportless: true },
+	],
 	// #6163/#6164 F3: production-budget gate — no `continue-on-error`, so a
 	// budget-only red night must file under its own layer name with its rows.
 	["LSP_BUDGETS_OUTCOME", "LSP_BUDGETS_LOG", "LSP production budgets"],
@@ -112,13 +129,8 @@ function readLogFile(logPath) {
  * decideAction), never silently become "skipped".
  */
 function readReport(env) {
-	const layers = LAYERS.map(([outcomeVar, logVar, name, format]) =>
-		buildLayer(
-			name,
-			env[outcomeVar] ?? "",
-			readLogFile(env[logVar]),
-			format ? { format } : undefined,
-		),
+	const layers = LAYERS.map(([outcomeVar, logVar, name, opts]) =>
+		buildLayer(name, env[outcomeVar] ?? "", readLogFile(env[logVar]), opts),
 	);
 	return { layers };
 }
@@ -309,7 +321,12 @@ function main(env) {
 				"close",
 				String(existing.number),
 				"--comment",
-				"Nightly `tool-smoke` ran fully green — self-resolved, closing (#2723).",
+				buildToolSmokeCloseComment(
+					LAYERS.reduce(
+						(sum, [, logVar]) => sum + countLateRows(readLogFile(env[logVar])),
+						0,
+					),
+				),
 			]);
 			console.log(
 				`[notify-tool-smoke-red] closed tracking issue #${existing.number} (drift resolved).`,

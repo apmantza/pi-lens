@@ -1673,32 +1673,23 @@ describe("getFormattersForFile — policy selection", () => {
 	// got the stock `CodeFormatting` ruleset instead of its declared one — the
 	// exact stock-style imposition #1144 banned in this same file.
 	describe("psscriptanalyzer-format resolveCommand wires -Settings through", () => {
-		it("passes -Settings with the resolved config path when one exists", async () => {
+		it("hands the resolved config path to the program when one exists", async () => {
 			createTempFile(tmpDir, "PSScriptAnalyzerSettings.psd1", "@{}\n");
-			await withPathShim("pwsh", async () => {
-				const cmd = await psscriptanalyzerFormatFormatter.resolveCommand!(
-					fileIn(tmpDir, "script.ps1"),
-					tmpDir,
-				);
-				expect(cmd).not.toBeNull();
-				const script = cmd![cmd!.length - 1];
-				expect(script).toContain("-Settings");
-				expect(script).toContain(
-					path.join(tmpDir, "PSScriptAnalyzerSettings.psd1"),
-				);
-			});
+			const env = psscriptanalyzerFormatFormatter.spawnEnv!(
+				fileIn(tmpDir, "script.ps1"),
+				tmpDir,
+			);
+			expect(env.PI_LENS_FORMAT_SETTINGS).toBe(
+				path.join(tmpDir, "PSScriptAnalyzerSettings.psd1"),
+			);
 		});
 
-		it("omits -Settings when no config file exists", async () => {
-			await withPathShim("pwsh", async () => {
-				const cmd = await psscriptanalyzerFormatFormatter.resolveCommand!(
-					fileIn(tmpDir, "script.ps1"),
-					tmpDir,
-				);
-				expect(cmd).not.toBeNull();
-				const script = cmd![cmd!.length - 1];
-				expect(script).not.toContain("-Settings");
-			});
+		it("hands an empty settings value when no config file exists", async () => {
+			const env = psscriptanalyzerFormatFormatter.spawnEnv!(
+				fileIn(tmpDir, "script.ps1"),
+				tmpDir,
+			);
+			expect(env.PI_LENS_FORMAT_SETTINGS).toBe("");
 		});
 	});
 

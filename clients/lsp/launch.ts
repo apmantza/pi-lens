@@ -43,8 +43,9 @@ import {
 	mergeWindowsEnvironment,
 	resolveSearchPathCommand,
 	resolveWindowsCommandForEnvironment,
+	restrictWindowsProgramSearch,
 	SpawnFailureError,
-	safeSpawn,
+	safeSpawnAsync,
 	statIsFile,
 	trustScopedEnvironment,
 } from "../safe-spawn.js";
@@ -301,7 +302,11 @@ function splitPathEntries(
  */
 function normalizePathEntry(entry: string, platform: NodeJS.Platform): string {
 	if (platform !== "win32") return path.posix.normalize(entry);
-	return path.win32.normalize(entry).toLowerCase();
+	// Quotes and a trailing backslash name the same folder.
+	return path.win32
+		.normalize(entry.replaceAll('"', ""))
+		.replace(/\\$/, "")
+		.toLowerCase();
 }
 
 export function combinePathValuesForPlatform(
@@ -328,43 +333,28 @@ function resolvePathValue(env: NodeJS.ProcessEnv): string {
 	return combinePathValuesForPlatform([env.PATH, env.Path, env.path]);
 }
 
-/**
- * Run a probe with the #2095 stderr guard applied, returning `""` on any
- * failure. Exported as a small test seam: production always calls it with the
- * fixed `powershell.exe` command/args below, but a test can pass a command
- * guaranteed to fail with real stderr output (no real Windows or
- * powershell.exe required) to prove the guard is actually reached and not
- * vacuous.
- *
- * #4530: the probe starts through the spawn seam. A raw `execFileSync` of the
- * bare `powershell.exe` was a lookup Windows answers from the cwd FIRST, so a
- * project's own `powershell.exe` ran before any PATH entry; the seam resolves
- * PATH only and judges the result against project trust. The seam also pipes
- * stderr (#2095 sibling: an inherited stderr printed powershell's raw
- * diagnostics into the pi TUI) and bounds the run.
- */
-export function runStderrGuardedProbe(command: string, args: string[]): string {
-	const result = safeSpawn(command, args, { timeout: 3000 });
+/** Read live system+user PATH from Windows registry off the event loop (bypasses stale process.env.PATH). */
+async function readWindowsRegistryPathAsync(): Promise<string> {
+	const result = await safeSpawnAsync(
+		"powershell.exe",
+		[
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			"[System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')",
+		],
+		{ timeout: 3000, ignoreAmbientSignal: true, input: "" },
+	);
 	if (result.error || result.status !== 0) return "";
 	return result.stdout.trim();
 }
 
-/** Read live system+user PATH from Windows registry (bypasses stale process.env.PATH). */
-function readWindowsRegistryPath(): string {
-	return runStderrGuardedProbe("powershell.exe", [
-		"-NoProfile",
-		"-NonInteractive",
-		"-Command",
-		"[System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')",
-	]);
-}
-
-let _liveWindowsPath: string | null = null;
-function getLiveWindowsPath(): string {
-	if (_liveWindowsPath === null) {
-		_liveWindowsPath = readWindowsRegistryPath();
+let _liveWindowsPathPromise: Promise<string> | null = null;
+function getLiveWindowsPathAsync(): Promise<string> {
+	if (_liveWindowsPathPromise === null) {
+		_liveWindowsPathPromise = readWindowsRegistryPathAsync();
 	}
-	return _liveWindowsPath;
+	return _liveWindowsPathPromise;
 }
 
 async function buildAugmentedPath(basePath?: string): Promise<string> {
@@ -393,15 +383,8 @@ async function buildAugmentedPath(basePath?: string): Promise<string> {
 		}
 	}
 
-	// On Windows, merge the live registry PATH so newly installed tools are visible
-	// even if the pi agent process started before they were installed.
-	const effectiveBase = isWindows
-		? combinePathValuesForPlatform([basePath, getLiveWindowsPath()])
-		: basePath;
-
 	const existing = new Set<string>();
-	for (const entry of splitPathEntries(effectiveBase, path.delimiter)) {
-		if (!entry) continue;
+	for (const entry of splitPathEntries(basePath, path.delimiter)) {
 		existing.add(normalizePathEntry(entry, process.platform));
 	}
 
@@ -411,6 +394,20 @@ async function buildAugmentedPath(basePath?: string): Promise<string> {
 		const normalized = normalizePathEntry(candidate, process.platform);
 		if (existing.has(normalized)) continue;
 		toAppend.push(candidate);
+		existing.add(normalized);
+	}
+
+	// The live registry PATH makes tools installed after the host started
+	// visible. It goes last, so a command that resolves without it resolves to
+	// the same file, a pi-lens managed one included. A relative entry (an
+	// unexpanded `%VAR%` too) would resolve against the project: dropped.
+	const registry = isWindows ? await getLiveWindowsPathAsync() : "";
+	for (const raw of splitPathEntries(registry, ";")) {
+		const entry = raw.replaceAll('"', "");
+		if (!isFullyQualified(entry)) continue;
+		const normalized = normalizePathEntry(entry, process.platform);
+		if (existing.has(normalized)) continue;
+		toAppend.push(entry);
 		existing.add(normalized);
 	}
 
@@ -1109,6 +1106,7 @@ export async function launchLSP(
 	);
 	if (ownerTag === undefined) delete env[OWNER_TAG_ENV];
 	else env[OWNER_TAG_ENV] = ownerTag;
+	restrictWindowsProgramSearch(env);
 
 	// Resolve command path
 	// - If already absolute, use as-is

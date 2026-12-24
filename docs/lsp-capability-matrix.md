@@ -322,42 +322,45 @@ carries the named admission until then.
 | json | vscode-json-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
 | css | vscode-css-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
 | html | vscode-html-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
-| rust | rust-analyzer | pull | — | n/a (pull) | 1 | dev+ci | 0.3.3146-standalone | global-path | — | — | — |
+| rust | rust-analyzer | pull | — | n/a (pull) | 1 | dev+ci | 0.3.3162-standalone | global-path | — | — | — |
 | svelte | svelte-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
-| deno | deno (alt of typescript) | pull | — | n/a (pull) | 1 | dev+ci | 2.9.8 | global-path | — | — | — |
+| deno | deno (alt of typescript) | pull | — | n/a (pull) | 1 | dev+ci | 2.9.9 | global-path | — | — | — |
 | ruby | ruby-lsp | pull | — | n/a (pull) | 1 | ci | — | — | — | — | — |
-| typescript | typescript-language-server | push-only | silent | direct | 3 | dev+ci | 5.3.0 | pi-lens-auto | — | — | — |
-| markdown | marksman | push-only | silent | direct | 3 | ci | — | global-path | — | — | — |
-| lua | lua-language-server | push-only | silent | direct | 3 | dev+ci | — | archive-dist | — | — | — |
+| typescript | typescript-language-server | push-only | silent | direct | 3 | dev+ci | 5.3.0 | pi-lens-auto | — | yes | publishes |
+| markdown | marksman | push-only | silent | direct | 3 | ci | — | global-path | — | yes | silent |
+| lua | lua-language-server | push-only | silent | direct | 3 | dev+ci | — | archive-dist | — | yes | silent |
 | python | pyright | pull | — | n/a (pull) | 1 | dev+ci | 1.1.414 | pi-lens-auto | — | — | — |
-| jedi | jedi-language-server (alt of python) | push-only | publishes-versioned | direct | 2 | ci | 0.47.0 | global-path | — | — | — |
-| yaml | yaml-language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | 2.0.0 | pi-lens-auto | — | — | — |
-| shell | bash-language-server | push-only | publishes-versioned | direct | 2 | dev+ci | 5.8.1 | pi-lens-auto | — | — | — |
-| dockerfile | docker-langserver | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — | — | — |
-| dockerfile-official | docker-language-server (official) | push-only | publishes-versioned | direct | 2 | dev+ci | — | — | — | — | — |
-| toml | taplo | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.10.0 | global-path | — | — | — |
-| terraform | terraform-ls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.39.1 | global-path | — | — | — |
-| prisma | @prisma/language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — | — | — |
-| php | intelephense | push-only | publishes-unversioned | empty-first | 2* | dev+ci | — | pi-lens-auto | — | — | — |
-| zig | zls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.17.0 | global-path | — | — | — |
+| jedi | jedi-language-server (alt of python) | push-only | publishes-versioned | direct | 2 | ci | 0.47.0 | global-path | — | yes | publishes |
+| yaml | yaml-language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | 2.0.0 | pi-lens-auto | — | yes | publishes |
+| shell | bash-language-server | push-only | publishes-versioned | direct | 2 | dev+ci | 5.8.1 | pi-lens-auto | — | yes | publishes |
+| dockerfile | docker-langserver | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — | yes | publishes |
+| dockerfile-official | docker-language-server (official) | push-only | silent | direct | 3 | dev+ci | — | — | — | no | publishes |
+| toml | taplo | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.10.0 | global-path | — | yes | publishes |
+| terraform | terraform-ls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.39.1 | global-path | — | yes | silent |
+| prisma | @prisma/language-server | push-only | publishes-unversioned | direct | 2* | dev+ci | — | pi-lens-auto | — | yes | — |
+| php | intelephense | push-only | publishes-unversioned | empty-first | 2* | dev+ci | — | pi-lens-auto | — | yes | publishes |
+| zig | zls | push-only | publishes-unversioned | direct | 2* | dev+ci | 0.17.1 | global-path | — | yes | publishes |
 | vue | @vue/language-server | push-only | unknown | unknown | 2/3? | dev+ci | 3.4.1 | pi-lens-auto | — | — | — |
 | groovy | groovy-language-server (built-in, no fixture) | push-only | unknown | unknown | 3? | — | — | — | — | — | — |
-| dart | dart language-server | push-only | publishes-unversioned | direct | 2* | ci | — | — | — | — | — |
-| gleam | gleam lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.19.2 | global-path | — | — | — |
-| clojure | clojure-lsp | push-only | publishes-unversioned | direct | 2* | ci | 2026.10.15-11.42.38 | global-path | — | — | — |
+| dart | dart language-server | push-only | publishes-unversioned | direct | 2* | ci | — | — | — | yes | silent |
+| gleam | gleam lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.19.2 | global-path | — | yes | — |
+| clojure | clojure-lsp | push-only | publishes-unversioned | direct | 2* | ci | 2026.10.15-11.42.38 | global-path | — | yes | publishes |
 | opengrep | opengrep (aux) | push-only | publishes-unversioned | direct | 2* | dev+ci | — | global-path | — | — | — |
 | ast-grep | ast-grep (aux) | push-only | publishes-versioned | direct | 2 | dev+ci | — | — | — | — | — |
-| cue | CUE Language Server (cue lsp serve) | push-only | publishes-versioned | direct | 2 | dev+ci | 0.18.0 | global-path | — | — | — |
-| powershell | PowerShell Editor Services (pwsh Start-EditorServices.ps1 -Stdio) | push-only | publishes-unversioned | direct | 2* | ci | — | archive-dist | — | — | — |
-| go | gopls | push-only | publishes-versioned | direct | 2 | ci | — | — | — | — | — |
-| kotlin | kotlin-language-server | push-only | publishes-unversioned | direct | 2* | ci | — | global-path | — | — | — |
-| cpp | clangd | push-only | publishes-versioned | direct | 2 | ci | — | archive-dist | — | — | — |
+| cue | CUE Language Server (cue lsp serve) | push-only | publishes-versioned | direct | 2 | dev+ci | 0.18.1 | global-path | — | yes | silent |
+| powershell | PowerShell Editor Services (pwsh Start-EditorServices.ps1 -Stdio) | push-only | publishes-unversioned | direct | 2* | ci | — | archive-dist | — | yes | publishes |
+| go | gopls | push-only | publishes-versioned | direct | 2 | ci | — | — | — | yes | publishes |
+| kotlin | kotlin-language-server | push-only | publishes-unversioned | direct | 2* | ci | — | global-path | — | yes | publishes |
+| cpp | clangd | push-only | publishes-versioned | direct | 2 | ci | — | archive-dist | — | yes | publishes |
 | expert | Expert (alternate of ElixirLS) | push-only | publishes-unversioned | unknown | 2* | ci | 17.0.1 | global-path | — | — | — |
-| typst | tinymist | push-only | publishes-unversioned | direct | 2* | ci | 0.15.14 | global-path | — | — | — |
-| fish | fish-lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.1.5 | pi-lens-auto | — | — | — |
+| typst | tinymist | push-only | publishes-unversioned | direct | 2* | ci | 0.15.14 | global-path | — | yes | silent |
+| fish | fish-lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.1.5 | pi-lens-auto | — | yes | publishes |
 | zizmor | zizmor (auxiliary) | push-only | publishes-versioned | direct | 2 | ci | 1.33.1 | global-path | — | — | — |
 | typos | typos (auxiliary) | push-only | publishes-versioned | direct | 2 | ci | — | global-path | — | — | — |
-| fsharp | fsautocomplete | push-only | publishes-versioned | direct | 2 | ci | — | — | — | — | — |
+| fsharp | fsautocomplete | push-only | publishes-versioned | direct | 2 | ci | — | — | — | yes | — |
+| shuck | shuck | pull | — | n/a (pull) | 1 | ci | — | — | — | — | — |
+| elixir | elixir-ls | push-only | publishes-versioned | direct | 2 | ci | — | — | — | — | — |
+| ocaml | ocamllsp | push-only | publishes-unversioned | direct | 2* | ci | — | — | — | — | — |
 
 **Servers without a row.** A server gets a row the first night characterize-lsp
 measures its mode (`pull` or `push-only`); a server it has never measured has
@@ -386,6 +389,7 @@ first night characterize-lsp did not measure the server, kept until it does.
 | cmake | push-only | cmake-language-server | ci | 0.1.11 | global-path | — |
 | fallow | push-only | fallow-lsp (auxiliary) | ci | — | archive-dist | — |
 | csharp | push-only | csharp-ls | ci | — | — | — |
+| lean | push-only | lake serve (Lean 4) | ci | — | — | — |
 
 ## Key findings
 - **Mode ≠ tier, and the split needs BOTH axes.** Push-only further splits along
@@ -421,13 +425,28 @@ first night characterize-lsp did not measure the server, kept until it does.
   (`aux_wait_demoted`) skips the wait (0 ms); the explicit all-scope
   `lsp_diagnostics` call waits the full wait budget (3 s) every time and
   reports the coverage notice. The strategy marker
-  `emptyUntilRulesRefreshed` holds that `[]`, released by the notification, not
+  `emptyUntilRefreshed` holds that `[]`, released by the notification, not
   by a timer. The other three auxiliaries do not need it, measured in
   `tests/fixtures/opengrep-lsp-trace/auxiliary-first-publish.json`: ast-grep
   compiles its rules before the first parse (3/3, first publish carries the
   findings at +30..35 ms), zizmor audits inline and publishes once (3/3, +3 ms;
   its source runs every audit, online ones included, before the one publish),
   typos has the dictionary compiled in (3/3, +0..1 ms).
+- **sourcekit-lsp answers a pull before it has prepared the package (#6503).**
+  Swift 6.4.4, Linux: `[]` on the first pull of a session (60 of 60 calls) and
+  after a new Swift file (4 of 10), then `workspace/diagnostic/refresh`, 0.85 to
+  3.6 s after open. `emptyUntilRefreshed` reads such a pull as unanswered until
+  the refresh, for a root with `Package.swift`, for at most 10 s after the start
+  or the new file. The hold after a new file covers that file alone: a file
+  outside every target draws no refresh, so it can stay unconfirmed, while the
+  other files of the package read as before (measured with the file in the
+  package root and in an undeclared `Tests/` folder). The hold starts when
+  pi-lens queues the file's Created event and ends if the file is deleted. Past
+  256 such files the hold covers the whole server until the next refresh.
+  Measured in the same package: a new `README.md` or `.json`
+  draws no refresh. A lone `.swift` file answers its error at once and sends
+  none. A clean lone file and a `buildServer.json` root are not held and not
+  measured.
 - **fsautocomplete publishes before it checks a script, on every touch (#6050).**
   The `fsharp` row's `direct` is the project file's class, and it stands: an `.fs`
   in a project gets its first publish after the check. An `.fsx` does not:
@@ -477,7 +496,7 @@ first night characterize-lsp did not measure the server, kept until it does.
 ## Save-triggered servers: per-server verdict (#3405)
 
 Population: every server that declares `textDocumentSync.save` in
-`docs/servercapabilities.md` (15 `save`, 5 `save+text`), plus zizmor, which
+`docs/servercapabilities.md` (17 `save`, 7 `save+text`), plus zizmor, which
 registers `textDocument/didSave` dynamically and therefore never receives one
 from pi-lens (its `didSave` registration is dynamic and pi-lens maps only the
 static `initialize` reply). The `server` column is the registry id in
@@ -556,7 +575,6 @@ dispatched nightly replaces it on the first night that reaches the server.
 | cpp | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture cpp) |
 | lua | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture lua) |
 | python-jedi | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture jedi) |
-| opengrep | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 2 publish events. Auxiliary, not gated. | `node scripts/probe-save-verdict.mjs` (fixture opengrep) |
 | gleam | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture gleam) |
 | go | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture go) |
 | zig | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture zig) |
@@ -570,9 +588,13 @@ dispatched nightly replaces it on the first night that reaches the server.
 | cue | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture cue) |
 | csharp | `save+text` | no (pull) | Measured: pull mode — no save needed; a later save+request answered: 1 diagnostic. Gated. | `node scripts/probe-save-verdict.mjs` (fixture csharp) |
 | deno | `save` | no (pull) | Measured: pull mode — no save needed; a later save+request answered: 1 diagnostic. Gated. | `node scripts/probe-save-verdict.mjs` (fixture deno) |
-| svelte | `save` | no (pull) | Measured: pull mode — no save needed; a later save+request answered: 2 diagnostics. Gated. | `node scripts/probe-save-verdict.mjs` (fixture svelte) |
+| svelte | `save` | no (pull) | Measured: pull mode — no save needed; a later save+request answered: 3 diagnostics. Gated. | `node scripts/probe-save-verdict.mjs` (fixture svelte) |
 | powershell | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture powershell) |
 | cmake | `save` | inconclusive | Measured: inconclusive — no arm published, so this fixture does not distinguish a save-triggered server from one that never diagnoses it (arms: no-save silent (6000 ms), save alone silent (6000 ms), saved write silent (6000 ms)). Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture cmake) |
+| elixir | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture elixir) |
+| fallow | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Auxiliary, not gated. | `node scripts/probe-save-verdict.mjs` (fixture fallow) |
+| lean | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture lean) |
+| ocaml | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture ocaml) |
 
 Notes.
 
@@ -599,7 +621,7 @@ Notes.
    for `sendDidSave`; it is at `clients/lsp/client.ts:4909`, with the save-capability
    gate at line 4917. The opengrep rescan claim is at
    `clients/lsp/wait-policy/strategies.ts:100`; line 345 is the
-   `emptyUntilRulesRefreshed` hold.
+   `emptyUntilRefreshed` hold.
 4. Clean-gate policy in a measured row is the fixture's own declaration, not
    hand prose: `Gated.` is a fixture whose phase-grid `appears` cell runs
    (`run` or `knownRed`), `Auxiliary, not gated.` an auxiliary scanner, and
@@ -642,7 +664,7 @@ Telemetry only — never a CI gate. Compares each probed server's observed
 marker; a mismatch means the marker may need a human update (#529). `unknown`
 observations are never compared (a slow/absent server is not evidence either way).
 
-_None observed as of the last probe run._
+- **[silent-not-marked]** observed silent on clean transitions but wait-policy/strategies.ts has no silentOnClean marker for "dockerfile-official" — cascade is burning the full in-lane wait it could skip (the pre-#458 situation)
 
 ## Capability matrix refresh state (nightly-generated)
 
@@ -655,5 +677,5 @@ the pending `idle-eviction-doc` flips (#5667).
 Regenerated every run; never a measurement.
 
 ```json
-{"clean-behavior":{"fallow":{"pendingBehavior":"silent","pendingTier":"3","runs":1}},"first-publish":{"fallow":{"pendingFirstPublish":"direct","runs":1}},"withdrawal":{"clojure":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"cpp":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"cue":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"dart":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"dockerfile":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"dockerfile-official":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"fish":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"fsharp":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"gleam":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"go":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"jedi":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"kotlin":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"lua":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"markdown":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"php":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"powershell":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"prisma":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"shell":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"terraform":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"toml":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"typescript":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"typst":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"yaml":{"pendingValue":"yes","runs":1,"day":"2026-12-12"},"zig":{"pendingValue":"yes","runs":1,"day":"2026-12-12"}},"open-clean":{"clojure":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"cpp":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"cue":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"dart":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"dockerfile":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"dockerfile-official":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"fish":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"go":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"jedi":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"kotlin":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"lua":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"markdown":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"php":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"powershell":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"shell":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"terraform":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"toml":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"typescript":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"typst":{"pendingValue":"silent","runs":1,"day":"2026-12-12"},"yaml":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"},"zig":{"pendingValue":"publishes","runs":1,"day":"2026-12-12"}},"idle-eviction":{"csharp":{"nights":[{"day":"2026-11-19","rssMb":236,"coldMs":2942},{"day":"2026-11-20","rssMb":237,"coldMs":2951}]},"dart":{"nights":[{"day":"2026-11-06","rssMb":75,"coldMs":511},{"day":"2026-11-07","rssMb":75,"coldMs":538}]},"go":{"nights":[{"day":"2026-11-06","rssMb":89,"coldMs":567},{"day":"2026-11-07","rssMb":90,"coldMs":595}]}},"save-verdict":{"powershell":{"pendingSaveVerdict":"yes","runs":1}}}
+{"clean-behavior":{"fallow":{"pendingBehavior":"silent","pendingTier":"3","runs":1},"lean":{"pendingBehavior":"publishes-versioned","pendingTier":"2","runs":1}},"first-publish":{"fallow":{"pendingFirstPublish":"direct","runs":1},"lean":{"pendingFirstPublish":"empty-first","runs":1}},"open-clean":{"elixir":{"pendingValue":"publishes","runs":1,"day":"2026-12-22"},"ocaml":{"pendingValue":"publishes","runs":1,"day":"2026-12-22"}},"idle-eviction":{"csharp":{"nights":[{"day":"2026-11-19","rssMb":236,"coldMs":2942},{"day":"2026-11-20","rssMb":237,"coldMs":2951}]},"dart":{"nights":[{"day":"2026-11-06","rssMb":75,"coldMs":511},{"day":"2026-11-07","rssMb":75,"coldMs":538}]},"elixir":{"nights":[{"day":"2026-12-21","rssMb":123,"coldMs":2328},{"day":"2026-12-22","rssMb":119,"coldMs":2085}]},"go":{"nights":[{"day":"2026-11-06","rssMb":89,"coldMs":567},{"day":"2026-11-07","rssMb":90,"coldMs":595}]},"lean":{"nights":[{"day":"2026-12-21","rssMb":1249,"coldMs":1178},{"day":"2026-12-22","rssMb":1261,"coldMs":1063}]},"ocaml":{"nights":[{"day":"2026-12-21","rssMb":61,"coldMs":680},{"day":"2026-12-22","rssMb":61,"coldMs":678}]}},"save-verdict":{"powershell":{"pendingSaveVerdict":"yes","runs":1}}}
 ```

@@ -338,6 +338,13 @@ export type DegradationKind =
 	 */
 	| "change-log-lock-unavailable"
 	/**
+	 * `codemode-exposure-unavailable`: #6443: `tools.exposure` is `"codemode"`
+	 * but the tools stayed declared. The reason names the condition that failed
+	 * (host older than 1.9.0, or codemode could not be activated). Once per
+	 * session.
+	 */
+	| "codemode-exposure-unavailable"
+	/**
 	 * `complexity-delta-failed`: #5087: an edit's complexity delta threw (a
 	 * parser or store failure), so its tool result carries no delta; the
 	 * edit's own output is unaffected. Subject is the edited file; once per
@@ -682,6 +689,13 @@ export type DegradationKind =
 	 * lock's path.
 	 */
 	| "generation-lock-legacy-held"
+	/**
+	 * `generation-lock-release-unmarked`: a generation-lock holder could not create its release marker:
+	 * the directory refused the create (the generation stays held until its
+	 * owner exits or the lease runs out), or an entry that is not a plain file
+	 * is at the marker's name. Subject is the generation directory.
+	 */
+	| "generation-lock-release-unmarked"
 	/**
 	 * `generation-lock-stale-takeover`: #3476: a generation-lock acquisition (the bounded, quarantine or
 	 * installer lock) took over a generation whose holder was dead or past the
@@ -1060,6 +1074,12 @@ export type DegradationKind =
 	 */
 	| "late-auxiliary-recovery-failed"
 	/**
+	 * `late-primary-pair-evicted`: #6094: the late-answer pair cap evicted a
+	 * primary that still owed an answer, or held an untold finding, so it is not collected.
+	 * Counted; subject is `late-primary:<serverId>`.
+	 */
+	| "late-primary-pair-evicted"
+	/**
 	 * `late-primary-probe-failed`: #6174 r14: the commit-gate absorb could not read a late primary pair's
 	 * cached diagnostics (the probe rejected). The pair stays pending for turn
 	 * end, so nothing is lost, but without this row a gate that could not read
@@ -1207,6 +1227,8 @@ export type DegradationKind =
 	 * fingerprints were kept so no consumer is told the file went away.
 	 */
 	| "lsp-declaration-walk-unreadable"
+	/** `lsp-deleted-document-close-failed`: #6538: the `didClose` of a deleted file failed, so the server may keep its old text. */
+	| "lsp-deleted-document-close-failed"
 	/** `lsp-diagnostics-compatibility`: A retired LSP diagnostics call was redirected to lens_diagnostics. */
 	| "lsp-diagnostics-compatibility"
 	| "lsp-diagnostics-file-too-large"
@@ -1433,6 +1455,13 @@ export type DegradationKind =
 	 */
 	| "lsp-position-content-missing"
 	/**
+	 * `lsp-private-root`: #6506: the private workspace folder of a server that
+	 * keeps text by path could not be made, written, cleaned or trusted, or a
+	 * scan passed its deadline, or a file lies outside the server's root. The
+	 * affected versions read unanswered, never clean. Subject `<serverId>:<what>`, once per session.
+	 */
+	| "lsp-private-root"
+	/**
 	 * `lsp-probe-finding-policy`: #3071: `tools/lsp-diagnostics.ts`'s probe-disposition filter threw while
 	 * applying policy to a batch of findings; the batch is returned unfiltered
 	 * (nothing suppressed) rather than dropped. Subject is the cwd.
@@ -1614,6 +1643,14 @@ export type DegradationKind =
 	 */
 	| "lsp-silence-refused"
 	/**
+	 * `lsp-source-look-capped`: #4535: the look for source files another
+	 * program changed passed its directory or file cap under a root whose server
+	 * watches them, or one diagnostics call covered more live server roots than
+	 * it looks at (subject `roots`). A change there may reach no server, so the
+	 * files read unconfirmed. Once per root.
+	 */
+	| "lsp-source-look-capped"
+	/**
 	 * `lsp-stale-launch-kill-failed`: #5985 F4: a launch the service retired
 	 * mid-spawn could not load its shutdown ladder (`staleLaunch` in
 	 * clients/lsp/server-launch.ts). Its leader is SIGKILLed through its own
@@ -1638,6 +1675,13 @@ export type DegradationKind =
 	 * cannot carry, since the warm-only callers never reach selection.
 	 */
 	| "lsp-warm-client-missing"
+	/**
+	 * `lsp-watch-pattern-unreadable`: #5961: a server registered a
+	 * `workspace/didChangeWatchedFiles` watcher whose pattern the client cannot
+	 * read, so the watcher counts as covering every file. Subject is the server
+	 * id, once per server per session (`recordDegradationOnce`).
+	 */
+	| "lsp-watch-pattern-unreadable"
 	/**
 	 * `lsp-watched-echo-held`: #5131: an empty version-less `publishDiagnostics` followed the client's own
 	 * first-open `workspace/didChangeWatchedFiles` for a document the server had
@@ -1957,10 +2001,10 @@ export type DegradationKind =
 	 * usable venv — `python -m venv` failed (no venv module or no ensurepip),
 	 * the created venv holds no pip script, or the venv's pip script does not
 	 * run. When the interpreter or pip script answered (a clean non-zero exit,
-	 * or no pip script), the venv under `<PI_LENS_HOME>/pip-tools` is removed so
+	 * or no pip script), that tool's venv under `<PI_LENS_HOME>/pip-envs` is removed so
 	 * the next attempt recreates from scratch and the reason leads with the
 	 * python3-venv hint. When the check never answered (timeout, spawn error,
-	 * signal) the shared venv is kept and the reason says the check did not
+	 * signal) the venv is kept and the reason says the check did not
 	 * complete. Subject is `<toolId>:venv`; once per session.
 	 */
 	| "pip-venv-unusable"
@@ -2327,6 +2371,8 @@ export type DegradationKind =
 	| "runner-spawn-timeout-cooldown"
 	/** `safe-spawn-owned-child-registry-failed`: A safeSpawnAsync child was created, but its best-effort registry update failed. */
 	| "safe-spawn-owned-child-registry-failed"
+	/** `safe-spawn-owner-tag-unavailable`: #5703: a POSIX safe-spawn child started with no `PI_LENS_OWNER` because this process's start was not read (failed, or past the spawn's bounded wait). */
+	| "safe-spawn-owner-tag-unavailable"
 	/**
 	 * `safe-spawn-signal-reraise-unsupported`: The self-signal re-raise at the end of `installLifetimeCleanup`'s signal
 	 * handler did not happen, so the host exits without the signal's default
@@ -2483,6 +2529,13 @@ export type DegradationKind =
 	 * is the exact number of detections this session.
 	 */
 	| "snapshot-integrity"
+	/**
+	 * `snapshot-sequence-meta-write-failed`: #5984: persisting the folded sequence
+	 * index into the snapshot meta sidecar failed, so the read result stands for
+	 * this session but the next session has no saved index to bound its replay.
+	 * Recorded at most once per session and project root.
+	 */
+	| "snapshot-sequence-meta-write-failed"
 	/**
 	 * `snapshot-sequence-read-timeout`: `session_start`'s bounded change-log sequence read (#1162) blew its
 	 * budget and a project snapshot existed on disk, but the freshness gate

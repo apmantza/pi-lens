@@ -1,17 +1,7 @@
 name: install-smoke
 
 # Cross-platform / cross-package-manager install smoke for the extension, on
-# real Linux + macOS runners. Two complementary jobs:
-#
-# - smoke:   packs the CURRENT repo, installs it under npm/pnpm/bun, and runs
-#            scripts/install-selftest.mjs UNDER BUN. pi runs on Node, but Bun's
-#            resolver is the strictest (it's where #285/#335's `ResolveMessage`
-#            comes from), so the selftest force-imports the documented
-#            failure-point modules (file-utils -> minimatch, complexity-client ->
-#            typescript, bootstrap) and resolves the bare deps directly, and
-#            resolves the `pi.skills` manifest entries the way pi does from the
-#            INSTALLED package root — the layout where #2587's `../../skills`
-#            escaped the package and loaded no skills. No model.
+# real Linux + macOS runners. Its jobs:
 #
 # - pi-load: installs pi ITSELF the way users do (npm/pnpm/bun global + the curl
 #            installer), `pi install npm:pi-lens` through pi's own installer +
@@ -138,6 +128,7 @@ on:
       - "tsconfig.build.json"
       - "tsconfig.dist.json"
       - "scripts/build-dist-tsc.mjs"
+      - "scripts/dist-entry/**"
       - "scripts/lib/exec-isolation.mjs"
       - "scripts/lib/process-scan.mjs"
       - "scripts/lib/bounded-cache.mjs"
@@ -145,8 +136,6 @@ on:
       - "scripts/grammars.lock.json"
       - "scripts/setup-git-hooks.mjs"
       - "scripts/stamp-package-lock.mjs"
-      - "scripts/warm-loader-cache.mjs"
-      - "scripts/lib/warm-loader-cache.mjs"
       - "scripts/lib/install-log.mjs"
       - "extension-build-guard.mjs"
       - "scripts/strip-dev-deps-for-pack.mjs"
@@ -160,7 +149,7 @@ on:
       - "scripts/lib/host-provided-deps.mjs"
       - "scripts/assert-evaluated.mjs"
   # PR-gating (#2613): host-range-smoke runs on pull_request, and (#3043,
-  # then the 2026-09-15 retro F2 sweep) ONE cell each of pi-load, smoke and
+  # then the 2026-09-15 retro F2 sweep) ONE cell each of pi-load and
   # mise-repro -- because the lane a change edits must be a lane some
   # pre-merge run can execute. The nightly drift tracker runs separately
   # in strict-install.yml (#5505).
@@ -228,8 +217,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      smoke: ${{ steps.classify.outputs.smoke }}
       install: ${{ steps.classify.outputs.install }}
+      smoke: ${{ steps.classify.outputs.smoke }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -247,140 +236,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: node scripts/ci-changed-files.mjs --event "$EVENT_NAME" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
-
-  smoke:
-    name: ${{ matrix.os }} · ${{ matrix.pm }}
-    # #5112: a pull request starts this job only when its diff touches an
-    # install path (INSTALL_PATHS in scripts/ci-changed-files.mjs: the manifests,
-    # the lifecycle scripts, the Install test's scripts, this workflow). It cost
-    # 1,447 runner minutes in 30 days with 0 real catches (#3995 slice A), and
-    # the PRs that reach this workflow only for the RPC, LSP or trust seams
-    # (PR_SMOKE_PATHS) are served by pi-load and lsp-handshake, which the deep
-    # `scope` verdict still runs in full. The #3043 rule holds: an edit to this
-    # job's own lines is an edit to this file, which is an install path, so the
-    # lines it changes still run before the merge. Every other event runs the
-    # full matrix below, and an empty or missing verdict runs the cell (fail
-    # open, like pi-load's reading of `scope.smoke`).
-    needs: scope
-    if: github.event_name != 'pull_request' || needs.scope.outputs.install != 'false'
-    # #3043's shape, swept (2026-09-15 retro F2): this job carried
-    # `if: github.event_name != 'pull_request'`, so an edit to any of its four
-    # package-manager arms reached master with NO pre-merge lane able to
-    # execute it -- the same state that broke six pi-load cells for a day when
-    # #3033 edited its pnpm arm. host-range-smoke covers the build/pack/
-    # selftest SEQUENCE on a PR, but not the pm axis, which is what these arms
-    # exist for.
-    #
-    # PR-time this job now runs EXACTLY ONE cell (ubuntu-latest x pnpm, via
-    # the matrix expressions below); push/nightly/dispatch keep the full 2x4.
-    # pnpm is the chosen arm because its symlink store and blocked build
-    # scripts are the #285 axis the other three do not exercise. Measured cost
-    # of that cell on master run 35024302385: 36 s wall (21:13:32Z ->
-    # 21:14:08Z), in parallel with the PR cells already present.
-    #
-    # The `os` list stays a literal array so the macOS-reachability sweep in
-    # tests/support/workflow-shell-portability.ts still sees this job as
-    # macOS-capable; the PR-time narrowing is done with `exclude`.
-    runs-on: ${{ matrix.os }}
-    # refs #3123: bounds a hang against GitHub's 360-min default.
-    # Measured max leg over last 10 successful master runs (220 matrix legs):
-    # 60s; timeout = floor of 10 min.
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        pm: ${{ github.event_name == 'pull_request' && fromJSON('["pnpm"]') || fromJSON('["npm", "pnpm", "bun", "yarn"]') }}
-        # NOTE: no space after the JSON colon -- a plain YAML scalar may not
-        # contain ": ", so `{"os": "macos-latest"}` makes this whole file
-        # unparseable (every tests/config workflow test yaml.loads it).
-        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest"}]') || fromJSON('[]') }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: true
-          node-version: "22"
-
-      - name: Setup pnpm
-        if: matrix.pm == 'pnpm'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 11.21.0
-
-      # #5420: `oven-sh/setup-bun` with `latest` listed tags through the GitHub
-      # API and downloaded bun from a release, uncached and unretried (a 504
-      # redded `pi-load bun-global`). `bun@latest` from the npm registry is the
-      # same version (the `latest` dist-tag) with the platform binary shipped as
-      # an @oven/bun-<os>-<arch> package, so the workflow's npm fetch retries
-      # apply and a 404 is not retried. All four bun sites use this form.
-      - name: Setup bun
-        shell: bash
-        run: npm install --global bun@latest
-
-      - name: Setup yarn (classic — hoists to node_modules like npm)
-        if: matrix.pm == 'yarn'
-        shell: bash
-        # --ignore-scripts: yarn's own postinstall isn't needed for the classic
-        # CLI to function as the package manager under test.
-        # pi-lens-ignore: zizmor:adhoc-packages
-        run: npm i -g --ignore-scripts yarn@1.22.22
-
-      - name: Build + pack the current repo
-        shell: bash
-        run: |
-          set -euxo pipefail
-          # No --ignore-scripts here (S6505): this `npm ci` is OUR OWN package's
-          # install — the `prepare` script (grammar download + dist build) must
-          # run for the pack below to emit a working tarball.
-          npm ci
-          # prepare script builds dist; pack emits a tarball of the real files[] set.
-          # `npm pack --silent` prints ONLY the tarball name to stdout — but the
-          # `prepare` script (download-grammars) must keep stdout clean for that to
-          # hold. `tail -1` is defense-in-depth against any future prepare-time
-          # stdout chatter leaking into the captured filename (was #376's break).
-          TARBALL="$(npm pack --silent | tail -1)"
-          echo "TARBALL=$PWD/$TARBALL" >> "$GITHUB_ENV"
-
-      - name: Install via ${{ matrix.pm }} into a clean project
-        shell: bash
-        run: |
-          set -euxo pipefail
-          mkdir -p "$RUNNER_TEMP/proj" && cd "$RUNNER_TEMP/proj"
-          npm init -y >/dev/null
-          # pnpm/bun exit non-zero when they BLOCK lifecycle scripts (the very
-          # build-scripts gap we measure); that's expected, so don't let it fail
-          # the step — the selftest below is the real gate.
-          case "${{ matrix.pm }}" in
-            # pi-lens-ignore: zizmor:adhoc-packages
-            npm)  npm  install "$TARBALL" ;;
-            pnpm) pnpm add     "$TARBALL" || echo "::notice::pnpm exit $? (blocked build scripts — expected)" ;;
-            bun)  bun  add     "$TARBALL" || echo "::notice::bun exit $? (blocked build scripts — expected)" ;;
-            yarn) yarn add     "$TARBALL" || echo "::notice::yarn exit $? (build scripts / peer warnings — expected)" ;;
-          esac
-          # Record the installed layout for debugging (hoisted vs symlink store)
-          echo "--- node_modules/pi-lens ---"
-          if ls -la node_modules/pi-lens >/dev/null 2>&1; then
-            readlink node_modules/pi-lens || echo "(real dir)"
-          else
-            find . -maxdepth 4 -name pi-lens -type d | head
-          fi
-
-      - name: Selftest under bun (strictest resolver)
-        shell: bash
-        run: |
-          set -uxo pipefail
-          cd "$RUNNER_TEMP/proj"
-          SELFTEST="$(node -e 'console.log(require.resolve("pi-lens/scripts/install-selftest.mjs"))')"
-          echo "running: bun $SELFTEST"
-          bun "$SELFTEST" --allow-soft
 
   # #6189, #6193: the strict install cells (`git install · npm|bun|pnpm
   # (strict)` and `npm strict lifecycle policy · packed tarball`) live in the

@@ -1,0 +1,490 @@
+// flake-shape: real-process-spawn — #6500: the moment under test is the client's
+// own stamp of a didChange it wrote, against the stamp of a publish it read off
+// a real stdio wire; a client double would supply both.
+// flake-shape: in-process-mock — the dispatch runners stand in as one slow
+// runner; the pipeline, the review graph, the LSP service, the client and the
+// cascade are the production code.
+/**
+ * #6500: an edit breaks an importer, the server says so while a slow dispatch
+ * runner is still going, and the cascade starts afterwards. The cascade judged
+ * that answer against its own start, called it older than the edit and dropped
+ * the importer error; a push-only server never says it twice.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { BiomeClient } from "../../clients/biome-client.js";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { resetCascadePendingNeighbors } from "../../clients/cascade-format.js";
+import {
+	computeCascadeForFile,
+	dispatchLintWithResult,
+} from "../../clients/dispatch/integration.js";
+import { getFormatService } from "../../clients/format-service.js";
+import { resolvePiLensFlag } from "../../clients/lens-config.js";
+import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import { LSPService } from "../../clients/lsp/index.js";
+import { launchLSP } from "../../clients/lsp/launch.js";
+import { runPipeline } from "../../clients/pipeline.js";
+import { loadPiLensProjectConfig } from "../../clients/project-lens-config.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
+import { absorbLatePrimaryBlockers } from "../../clients/late-answer-drain.js";
+import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
+import type { RuffClient } from "../../clients/ruff-client.js";
+import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
+import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
+import { installLspService } from "../support/lsp-service-seam.js";
+import { setupTestEnvironment } from "./test-utils.js";
+
+vi.mock("../../clients/dispatch/integration.js", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("../../clients/dispatch/integration.js")
+	>()),
+	dispatchLintWithResult: vi.fn(),
+}));
+
+const SERVER = path.resolve("tests/fixtures/scripted-lsp-server.mjs");
+const BEFORE = "package p\n\nfunc Value() int { return 1 }\n";
+const AFTER = "package p\n\nfunc Value() string { return BROKEN }\n";
+const IMPORTER = "package p\n\nvar n int = Value()\n";
+const ERROR = "cannot use Value() as int value";
+
+let env: ReturnType<typeof setupTestEnvironment>;
+let service: LSPService;
+
+beforeEach(() => {
+	env = setupTestEnvironment("cascade-6500-");
+	setProjectTrustState("trusted");
+});
+
+afterEach(async () => {
+	await service.shutdown();
+	_setServersForFileForTests(undefined);
+	resetProjectTrust();
+	resetCascadePendingNeighbors();
+	env.cleanup();
+});
+
+/** Both files open and clean on a real server that reports `importer.go`
+ * once, when the exporter it is sent contains BROKEN. */
+async function setup() {
+	const exporter = path.join(env.tmpDir, "exporter.go");
+	const importer = path.join(env.tmpDir, "importer.go");
+	const control = path.join(env.tmpDir, "control.json");
+	fs.writeFileSync(exporter, BEFORE);
+	fs.writeFileSync(importer, IMPORTER);
+	fs.writeFileSync(
+		control,
+		JSON.stringify({
+			push: true,
+			whenText: "BROKEN",
+			importers: [pathToFileURL(importer).href],
+			items: [{ severity: 1, message: ERROR }],
+		}),
+	);
+	fs.writeFileSync(
+		path.join(env.tmpDir, ".pi-lens.json"),
+		JSON.stringify({
+			format: { enabled: false },
+			autofix: { enabled: false },
+		}),
+	);
+	_setServersForFileForTests(() => [
+		{
+			id: "scripted",
+			name: "scripted",
+			idleEviction: "resident",
+			role: "language",
+			extensions: [".go"],
+			root: async () => env.tmpDir,
+			spawn: async () => ({
+				process: await launchLSP(process.execPath, [SERVER], {
+					cwd: env.tmpDir,
+					env: { ...process.env, SCRIPTED_LSP_CONTROL: control },
+				}),
+				source: "direct",
+			}),
+		},
+	]);
+	service = installLspService(new LSPService());
+	// Both files are open and clean on the server before the edit.
+	for (const [file, content] of [
+		[exporter, BEFORE],
+		[importer, IMPORTER],
+	] as const)
+		await service.touchFile(file, content, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "test-6500",
+		});
+	const client = (await service.getClientForFile(importer))?.client;
+	if (!client) throw new Error("the scripted server did not start");
+	const before = client.getDiagnosticsVersionForPath?.(importer);
+	/** Resolves with the importer answer's stamp, once the clock is past it. */
+	const answered = async () => {
+		await client.waitForDiagnostics(importer, 10_000, { minVersion: before });
+		const publishedAt = client.getDiagnosticsPublishedAt?.(importer) ?? 0;
+		expect(publishedAt).toBeGreaterThan(0);
+		while (Date.now() <= publishedAt)
+			await new Promise((resolve) => setImmediate(resolve));
+		return publishedAt;
+	};
+	return { exporter, importer, control, client, answered };
+}
+
+/** `runPipeline` for one edit of `exporter`, with `slowRunner` as the whole
+ * dispatch between the LSP sync and the cascade. */
+async function edit(
+	exporter: string,
+	content: string,
+	slowRunner: () => Promise<unknown>,
+) {
+	vi.mocked(dispatchLintWithResult).mockImplementation(async () => {
+		await slowRunner();
+		return {
+			diagnostics: [],
+			blockers: [],
+			warnings: [],
+			baselineWarningCount: 0,
+			fixed: [],
+			resolvedCount: 0,
+			output: "",
+			blockerOutput: "",
+			verdict: CHECKED_BY_FIXTURE,
+			hasBlockers: false,
+		};
+	});
+	fs.writeFileSync(exporter, content);
+	const projectConfig = loadPiLensProjectConfig(env.tmpDir);
+	const result = await runPipeline(
+		{
+			filePath: exporter,
+			cwd: env.tmpDir,
+			toolName: "edit",
+			getFlag: (name: string) =>
+				resolvePiLensFlag(name, false, {}, projectConfig),
+			dbg: () => {},
+		},
+		{
+			biomeClient: {
+				isSupportedFile: () => false,
+				ensureAvailable: async () => false,
+				fixFileAsync: vi.fn(),
+			} as unknown as BiomeClient,
+			ruffClient: {
+				isPythonFile: () => false,
+				ensureAvailable: async () => false,
+				fixFileAsync: vi.fn(),
+			} as unknown as RuffClient,
+			getFormatService,
+			fixedThisTurn: new Set<string>(),
+		},
+	);
+	return result.cascadePromise;
+}
+
+/** One real turn end; returns what the agent reads. */
+async function turnEnd(
+	runtime: RuntimeCoordinator,
+	cacheManager: CacheManager,
+	sessionId?: string,
+): Promise<string> {
+	await handleTurnEnd({
+		ctxCwd: env.tmpDir,
+		getFlag: () => false,
+		dbg: () => {},
+		runtime,
+		cacheManager,
+		sessionId,
+		knipClient: {
+			ensureAvailable: async () => false,
+			analyze: async () => ({
+				success: true,
+				issues: [],
+				unusedExports: [],
+				unusedFiles: [],
+				unusedDeps: [],
+				unlistedDeps: [],
+				summary: "skipped",
+			}),
+		},
+		deadCodeClients: [],
+		depChecker: { ensureAvailable: async () => false },
+		testRunnerClient: { getTestRunTarget: () => null },
+		resetLSPService: () => {},
+		resetFormatService: () => {},
+	} as never);
+	return (
+		consumeTurnEndFindings(cacheManager, env.tmpDir)?.messages[0]?.content ?? ""
+	);
+}
+
+it("reports the importer error the server published while a slow runner was still going", async () => {
+	const { exporter, control, client, answered } = await setup();
+	let publishedAt = 0;
+	const run = await edit(exporter, AFTER, async () => {
+		publishedAt = await answered();
+		// A later runner sends the same bytes again (past the debounce window),
+		// and the server, its answer unchanged, says nothing more about the
+		// importer. The edit was still sent when it was first sent.
+		const script = JSON.parse(fs.readFileSync(control, "utf8"));
+		fs.writeFileSync(control, JSON.stringify({ ...script, importers: [] }));
+		await client.notify.open(exporter, AFTER, "go");
+	});
+
+	expect(run?.unconfirmed).toBeUndefined();
+	expect(run?.result?.formatted).toContain(ERROR);
+	// The read bound is no later than the answer it vouches for.
+	expect(run?.checkedAt).toBeLessThanOrEqual(publishedAt);
+});
+
+it("does not count an answer to an earlier edit once a newer edit is sent (#4486)", async () => {
+	const { exporter, answered } = await setup();
+	await edit(exporter, AFTER, answered);
+	// The server says nothing about the importer for the second edit.
+	const run = await edit(exporter, BEFORE, async () => {});
+
+	expect(run?.result?.formatted ?? "").not.toContain(ERROR);
+	expect(run?.unconfirmed?.servers[0]?.reason).toBe("pre-edit-answer");
+});
+
+it("keeps the cascade's start as the bound when the server does not hold the edit", async () => {
+	const { exporter, answered } = await setup();
+	await service.touchFile(exporter, AFTER, {
+		diagnostics: "none",
+		source: "test-6500",
+		clientScope: "primary",
+	});
+	await answered();
+	// The sync of the next write never landed: the server still holds AFTER.
+	const run = await computeCascadeForFile(exporter, env.tmpDir, {
+		fileContent: BEFORE,
+	});
+
+	expect(run.result?.formatted ?? "").not.toContain(ERROR);
+	expect(run.unconfirmed?.servers[0]?.reason).toBe("pre-edit-answer");
+});
+
+// Review F1: the pending record's read bound is when the importer was read, not
+// when the edit was sent. A write pi never saw, made in between, was read and
+// reported, and then read as a later change that dropped the error.
+it("keeps the importer error pending after an outside write the cascade read", async () => {
+	const { exporter, importer, answered } = await setup();
+	const run = await edit(exporter, AFTER, async () => {
+		const publishedAt = await answered();
+		fs.appendFileSync(importer, "// BROKEN, written outside pi\n");
+		const written = fs.statSync(importer).mtimeMs;
+		expect(written).toBeGreaterThanOrEqual(publishedAt);
+	});
+	const runtime = new RuntimeCoordinator();
+	const cacheManager = new CacheManager(false);
+	cacheManager.addModifiedRange(
+		exporter,
+		{ start: 1, end: 1 },
+		false,
+		env.tmpDir,
+	);
+	runtime.appendCascadeRun(run!);
+	const turns: string[] = [];
+	for (let turn = 1; turn <= 3; turn++) {
+		turns.push(await turnEnd(runtime, cacheManager));
+		runtime.beginTurn();
+	}
+
+	expect(turns[2]).toMatch(/importer\.go: 1 error\(s\) unresolved/);
+});
+
+// Recurrence (#6528 verify): turn end moved a replayed blocker behind the
+// cascade section, and the message cap cut it. The agent no longer saw it.
+it.each(["late answer", "own checks"])(
+	"a replayed blocker stays ahead of a cascade that reaches the cap (%s)",
+	async (origin) => {
+		const { exporter, importer, control, client } = await setup();
+		const other = path.join(env.tmpDir, "another.go");
+		fs.writeFileSync(other, IMPORTER);
+		await service.touchFile(other, IMPORTER, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "test-6528",
+		});
+		const script = JSON.parse(fs.readFileSync(control, "utf8"));
+		Object.assign(script, {
+			importers: [pathToFileURL(other).href, ...script.importers],
+			items: Array.from({ length: 12 }, (_, n) => ({
+				severity: 1,
+				message: `${ERROR} ${n} ${"in assignment ".repeat(6)}`,
+				line: 0,
+			})),
+		});
+		fs.writeFileSync(control, JSON.stringify(script));
+		const session = "session-6528";
+		const runtime = new RuntimeCoordinator();
+		runtime.setTelemetryIdentity({ sessionId: session });
+		runtime.beginTurn();
+		const cacheManager = new CacheManager(false);
+		if (origin === "late answer") {
+			await service.touchFile(importer, IMPORTER, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+				sessionId: session,
+			});
+		} else {
+			runtime.blockers.recordInlineBlockers(
+				importer,
+				"STOP: OWN CHECK",
+				1,
+				["own-check"],
+				[1],
+				undefined,
+				[
+					{
+						id: "own",
+						tool: "own-check",
+						filePath: importer,
+						line: 1,
+						message: "OWN CHECK",
+						severity: "error",
+						semantic: "blocking",
+					},
+				],
+				undefined,
+				undefined,
+				session,
+			);
+		}
+		cacheManager.addModifiedRange(
+			exporter,
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			session,
+		);
+		const sent = [importer, other].map(
+			(file) => [file, client.getDiagnosticsVersionForPath?.(file)] as const,
+		);
+		const run = await edit(exporter, AFTER, async () => {
+			// Not `answered`: the clean answer to the touch above is newer too.
+			for (const [file, minVersion] of sent)
+				await client.waitForDiagnostics(file, 10_000, { minVersion });
+			// Under load the cascade sends the importers again; they are broken
+			// now whatever their own text says.
+			fs.writeFileSync(
+				control,
+				JSON.stringify({ ...script, whenText: undefined }),
+			);
+		});
+		expect(run?.result?.formatted?.length).toBeGreaterThan(1_000);
+		runtime.appendCascadeRun(run!);
+		// The commit gate's read, so the blocker stands when the turn ends.
+		await absorbLatePrimaryBlockers(runtime, env.tmpDir, session);
+		expect(
+			runtime.blockers.getInlineBlockerDiagnostics(importer)?.length,
+		).toBeGreaterThan(0);
+
+		const told = await turnEnd(runtime, cacheManager, session);
+		expect(told).toContain("truncated");
+		expect(told.split("Impact cascade")[0]).toContain(
+			"Unresolved from this turn — importer.go",
+		);
+		if (origin === "own checks") expect(told).toContain("OWN CHECK");
+	},
+);
+
+/** One late primary answer for `importer.go`, which the cascade also reads;
+ * the edit records it as a blocker and the turn end says both. */
+async function lateBlockerTurnEnd(
+	message: string,
+	beforeTurnEnd?: (runtime: RuntimeCoordinator, session: string) => void,
+) {
+	const { exporter, importer, control, client } = await setup();
+	const script = JSON.parse(fs.readFileSync(control, "utf8"));
+	script.items = [{ severity: 1, message, line: 0 }];
+	fs.writeFileSync(control, JSON.stringify(script));
+	const session = "session-6528";
+	const runtime = new RuntimeCoordinator();
+	runtime.setTelemetryIdentity({ sessionId: session });
+	runtime.beginTurn();
+	const cacheManager = new CacheManager(false);
+	await service.touchFile(importer, IMPORTER, {
+		diagnostics: "document",
+		collectDiagnostics: true,
+		clientScope: "primary",
+		source: "dispatch",
+		sessionId: session,
+	});
+	cacheManager.addModifiedRange(
+		exporter,
+		{ start: 1, end: 1 },
+		false,
+		env.tmpDir,
+		session,
+	);
+	const sent = client.getDiagnosticsVersionForPath?.(importer);
+	const run = await edit(exporter, AFTER, async () => {
+		await client.waitForDiagnostics(importer, 10_000, { minVersion: sent });
+		fs.writeFileSync(
+			control,
+			JSON.stringify({ ...script, whenText: undefined }),
+		);
+	});
+	runtime.appendCascadeRun(run!);
+	await absorbLatePrimaryBlockers(runtime, env.tmpDir, session);
+	expect(
+		runtime.blockers.getInlineBlockerDiagnostics(importer)?.length,
+	).toBeGreaterThan(0);
+	beforeTurnEnd?.(runtime, session);
+	return turnEnd(runtime, cacheManager, session);
+}
+
+// Recurrence (#6528 verify N2): the cascade shows a message's first line, cut
+// at 100 characters; a replayed row it left out lost the rest.
+it.each([
+	["a second line", ERROR + "\nProperty createdAt is missing"],
+	["a long line", ERROR + " " + "in assignment ".repeat(8) + "createdAt"],
+])("keeps what the cascade line does not show (%s)", async (_name, message) => {
+	const told = await lateBlockerTurnEnd(message);
+
+	expect(told).toContain("Impact cascade");
+	expect(told).toContain("createdAt");
+});
+
+// Recurrence (#6528 verify N3): the resolved line was added after the check
+// that the blockers fit, and the cap cut the one row left, in the cascade.
+it("keeps the replayed row when the resolved line would push the cascade past the cap", async () => {
+	const limits = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+	const cap = limits.maxChars;
+	limits.maxChars = 420;
+	try {
+		const told = await lateBlockerTurnEnd(ERROR, (runtime, session) => {
+			const gone = path.join(env.tmpDir, "resolved".repeat(20) + ".go");
+			runtime.blockers.recordInlineBlockers(
+				gone,
+				"STOP: GONE",
+				1,
+				["own-check"],
+				[1],
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				session,
+			);
+			runtime.blockers.clearInlineBlockers(gone, 2);
+		});
+
+		expect(told).toContain("Resolved this turn");
+		expect(told).toContain(ERROR);
+	} finally {
+		limits.maxChars = cap;
+	}
+});

@@ -11,7 +11,7 @@ Every child process the runner spawns — `pi`, the MCP server, `node`, `npm` �
 runs under a pinned environment: `HOME`, `USERPROFILE`, `PI_LENS_HOME`,
 `PILENS_DATA_DIR`, `PI_LENS_INSTALL_LOG` and `npm_config_cache` all inside the
 scratch root. `PI_LENS_INSTALL_LOG` is on that list by hard experience: it is
-what `scripts/warm-loader-cache.mjs` keys its install log on, with
+what `scripts/lib/install-log.mjs` keys the install log on, with
 `PI_LENS_HOME/install.log` as the fallback when it is unset, and the runner's
 first six runs — which pinned the pi-lens home but passed no environment to
 `npm` at all — put 41 records into the maintainer's real
@@ -64,6 +64,11 @@ arithmetic.
 | `mcp-stdio` | an MCP client speaking JSON-RPC to `dist/mcp/server.js` |
 | `git-install` | `pi install git:...` against a pushed ref |
 
+The scratch project holds the candidate and its own dependencies, never
+`typebox` or `@earendil-works/pi-tui`: pi supplies them to the extension, and
+nothing supplies them to a command. The MCP rows therefore fail on a package
+whose server needs them, as 4.7.0's does (#6480).
+
 Static packaging shape under `npm-pack` is NOT a matrix row: CI's
 `ci.yml` `prod-install-build` job already runs `publint` (gating) on every
 PR's packed tarball (#2700, the check #2587 was missing). `attw`
@@ -76,7 +81,7 @@ PR's packed tarball (#2700, the check #2587 was missing). `attw`
 | row id | feature | modality | entry point | pass criterion | witness | reuse | umbrella |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | pack-skills-payload | the four shipped skills and the compiled entry are IN the published artifact | npm-pack | `npm pack --json` on the release candidate | packed file list contains `dist/index.js` and at least 4 `skills/**/SKILL.md` | pack listing JSON | new — `tests/packaging.test.ts` asserts `files[]` NAMES `skills/`, never that the pack carries SKILL.md files | — |
-| install-selftest | the runtime dependency graph and the `pi.skills` manifest resolve AS INSTALLED | npm-install | `node <installed>/scripts/install-selftest.mjs --allow-soft` | process exits 0 and no `[FAIL]` line | selftest stdout | `scripts/install-selftest.mjs` verbatim — install-smoke's `smoke` job | #1605 lane 5 (real-host install), narrower: this row asserts the packaged artifact resolves, not that a host classifier parses |
+| install-selftest | the runtime dependency graph and the `pi.skills` manifest resolve AS INSTALLED | npm-install | `node <installed>/scripts/install-selftest.mjs --allow-soft` | process exits 0 and no `[FAIL]` line | selftest stdout | `scripts/install-selftest.mjs` verbatim — install-matrix.yml's cells (#6481) | #1605 lane 5 (real-host install), narrower: this row asserts the packaged artifact resolves, not that a host classifier parses |
 | skills-registered | a real pi registers the four pi-lens skills from the installed package | pi-rpc | `pi install <installed pkg>` then `pi --mode rpc` plus `{"type":"get_commands"}` | at least 4 commands with `source` `skill`; every `sourceInfo.path` inside the installed package AND no `sourceInfo.source` is `extension:index` (pi's `pi.skills` manifest is the only registrar; the extension's `resources_discover` handler used to re-add the whole directory and undo settings package filters, #1416) | get_commands response JSON | new probe on the #2589 mechanism — the recurrence is #2587; #1416 widened it to the manifest-registrar direction | — |
 | commands-registered | the extension loads and registers its `lens-*` slash commands | pi-rpc | same RPC session as above | at least 1 command with `source` `extension` named `lens-*`, and zero `extension_error` events | same get_commands response plus the event stream | `scripts/rpc-load-check.mjs` assertion — install-smoke's `pi-load` job, which runs it against the PUBLISHED package only | #1605 lane 1 (real-host): the same real-host principle, applied to extension registration rather than stderr classification |
 | lsp-warm-resolved | the extension's session-start LSP warm resolves in the installed candidate | pi-rpc | same RPC session as above | pinned `PI_LENS_HOME/extension.log`, observed for 10 s after `get_commands` (a `warm failed` record ends it early), has an `LSP warm resolved` record and no `warm failed` record of any warm; only records stamped at or after the session start count; the witness proves the LSP module loads, not that a language server spawned; a candidate older than the success record (4.4.3 and earlier) has no positive witness and FAILs | extension log NDJSON | new — the existing pi-rpc rows did not read the session-start warm log; recurrence #4314 | `scripts/rpc-load-check.mjs` (install-smoke `pi-load`) reds on any `warn` record of a published package; this row is the release gate's positive witness |

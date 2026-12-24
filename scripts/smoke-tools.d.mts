@@ -59,6 +59,8 @@ export interface LspFixture {
 	/** Auxiliary (diagnostic-only) servers attached alongside the primary. */
 	auxiliaryServerIds?: string[];
 	auxiliarySourceMatch?: string;
+	/** A tail edit moves the finding's line instead of appending below it. */
+	dirtyTailShiftsFinding?: boolean;
 	gitInit?: boolean;
 	/** #6117: the budgeted confirmedClean phase runs in a fresh nested git project, so it measures a fresh client. */
 	confirmedCleanProjectBoundary?: boolean;
@@ -69,8 +71,12 @@ export interface LspFixture {
 	lspGateMarker?: string;
 	/** #3405: a server that publishes only after its project is active. A gated
 	 *  fixture whose cold call finds nothing is polled to this deadline. */
-	lspGateReadiness?: { deadlineMs: number; intervalMs: number };
-	expectDiagnosticCode?: string;
+	lspGateReadiness?: {
+		deadlineMs: number;
+		intervalMs: number;
+		/** Why a confirmed-clean answer is asked again (#6475). */
+		retriesConfirmedClean?: string;
+	};
 	/** The one fixture the nightly `lens_diagnostics mode=full` row drives
 	 *  (#2780). */
 	lensFull?: boolean;
@@ -91,14 +97,18 @@ export interface LspFixture {
 	venvInstall?: VenvInstallWitness;
 	lombokJar?: boolean;
 	expectNoMessageMatch?: string;
-	/** A diagnostic message that MUST arrive. The lane's default verdict passes
-	 * on zero diagnostics, which is backwards for a fixture whose purpose is to
-	 * prove a defect is seen; setting this makes zero diagnostics a FAILURE. */
-	expectMessageMatch?: string;
+	expectCleanConfirmation?: string;
+	/** The finding the fixture seeds, read by every layer (#6475). */
+	finding?: import("./lib/lsp-production-budgets.mjs").SeededFinding;
+	/** The handshake layer passes only on `finding`; otherwise on a handshake. */
+	handshakeJudgesFinding?: boolean;
+	/** The server reports no diagnostics, with the evidence. Its rows say so. */
+	noDiagnostics?: string;
 	disableServers?: string[];
 	expectServerId?: string;
-	expectSourceMatch?: string;
 	/** Optional custom-server config written into the copied fixture workspace. */
+	/** The install whose path replaces `customServer.command`. */
+	customServerTool?: string;
 	customServer?: {
 		id: string;
 		name: string;
@@ -112,7 +122,15 @@ export interface LspFixture {
 	 * string command (split on whitespace) or an argv array. Bounded by
 	 * FIXTURE_SETUP_TIMEOUT_MS; failure reports a distinct `setup-failed`
 	 * status, never a false pass. */
-	setup?: string | string[];
+	setup?:
+		| string
+		| string[]
+		| {
+				command: string[];
+				proof: string;
+				nestedProof?: string;
+				server?: string;
+		  };
 	/** Optional expected `launchVariant` from the live capability snapshot
 	 * (`getCapabilitySnapshots`), e.g. "native-ts7" (#526/#530). A mismatch —
 	 * including a silent fallback to classic — is a FAILURE even when
@@ -230,26 +248,17 @@ export interface SmokeDiagnostic {
 	source?: string;
 	severity?: number;
 }
-/**
- * Diagnostics whose `message` matches `pattern` (case-insensitive). Exported so
- * an `expectMessageMatch` fixture's pass/fail decision is testable without a
- * live language server.
- */
-export function matchDiagnosticMessages(
-	pattern: string,
-	diags: readonly SmokeDiagnostic[] | undefined,
-): SmokeDiagnostic[];
 /** Classify one real lsp_diagnostics primary-finding gate result. */
 export function classifyLspGateResult(
 	result: unknown,
-	fixture: Pick<LspFixture, "serverHint">,
+	fixture: Pick<LspFixture, "serverHint" | "finding">,
 	unavailable?: boolean,
 ): { state: "pass" | "skip" | "fail"; detail: string; diags: number };
 /** Classify the official Docker BuildKit-rule witness (#3939). */
 export function classifyOfficialDockerGateResult(
 	result: unknown,
+	fixture: Pick<LspFixture, "finding">,
 	buildxAvailable: boolean,
-	expectedCode?: string,
 ): { state: "pass" | "skip" | "fail"; detail: string; diags: number };
 /** How a fixture's server reports an import the witness creates (#4346). */
 export interface CreatedModuleWitness {
@@ -307,8 +316,8 @@ export function runCreatedModuleWitness(
 	options: {
 		workspace: string;
 		execute: (...args: never[]) => Promise<unknown>;
-		/** The LSP service whose `touchFile` syncs the pi-written module. */
-		getLSPService: () => unknown;
+		/** Writes the module as the agent's write tool does (#6475). */
+		edit: (file: string, content: string) => Promise<unknown>;
 		/** Where the importer and module are written; the default is `workspace`. */
 		dir?: string;
 		/** Poll deadline and interval; the defaults are the BORN_AFTER_START_* constants. */
@@ -352,6 +361,11 @@ export function runLspGate(options?: {
 	verbose?: boolean;
 	deps?: unknown;
 }): Promise<number>;
+/** #6506: drive two edits, a fix and an ignored file through real opengrep. */
+export function runOpengrepEditWitness(options?: {
+	install?: boolean;
+	deps?: unknown;
+}): Promise<number>;
 /** #5949: the phase grid's issue snapshot against live state (refresh | check). */
 export function runGridIssues(
 	mode: string,
@@ -376,7 +390,7 @@ export function lensFullPopulation(fixtures?: LspFixture[]): LspFixture[];
 /** Classify one real `lens_diagnostics mode=full` LSP-primary-finding result. */
 export function classifyLensFullResult(
 	result: unknown,
-	fixture: Pick<LspFixture, "serverHint">,
+	fixture: Pick<LspFixture, "serverHint" | "finding">,
 ): { state: "pass" | "fail"; detail: string; diags: number };
 /** #6163: fixtures the production-budget layer drives (kit or auxiliary). */
 export function productionBudgetPopulation(
@@ -385,7 +399,6 @@ export function productionBudgetPopulation(
 /** Production budgets read from the built wait policy + dispatch ceiling. */
 export function loadProductionBudgets(): Promise<{
 	ceilingMs: number;
-	spawnBudgetMs: number;
 	budgetForIdentity: (serverId: string, launchVariant?: string) => number;
 	budgetsFor: (fx: LspFixture) => {
 		primaryMs: number;
@@ -410,15 +423,37 @@ export function runLensFull(options?: {
 export interface SmokeRow {
 	lang?: string;
 	runner?: string;
-	state: "pass" | "fail" | "skip" | "known-defect" | "setup-failed";
+	state:
+		| "pass"
+		| "fail"
+		| "skip"
+		| "known-defect"
+		| "setup-failed"
+		| "no-diagnostics"
+		| "late";
+	/** A timed row's whole wait and its budget (#6475). */
+	tookMs?: number;
+	budgetMs?: number;
+	phase?: string;
+	/** The harness asked for this row and nothing produced it (#6498). */
+	noRow?: boolean;
 	detail?: string;
 	diags?: number;
 }
+export function judgeLatency(input: {
+	tookMs: number | undefined;
+	budgetMs: number | undefined;
+}): { state: "pass" | "late" | "fail"; detail?: string };
+
 /** Render a smoke lane report and return its failure count. */
 export function report(
 	rows: SmokeRow[],
 	title: string,
-	options?: { failOnSkipOnly?: boolean },
+	options?: {
+		failOnSkipOnly?: boolean;
+		/** Rows the run was asked for; a missing one is a failure (#6475). */
+		expected?: Array<{ lang: string; runner?: string }>;
+	},
 ): number;
 /**
  * The message for a run that passed fewer than `minPass` rows, or null when the
@@ -569,10 +604,15 @@ export const AUTOFIX_FIXTURES: AutofixFixture[];
 
 /** Run a fixture's `setup` step in its copied workspace (#530); bounded. */
 export function runFixtureSetup(
-	setup: string | string[],
+	setup: NonNullable<LspFixture["setup"]>,
 	cwd: string,
 	verbose: boolean,
 ): { ok: boolean; detail?: string };
+/** Run a fixture's setup and throw its failure detail. */
+export function requireFixtureSetup(
+	setup: NonNullable<LspFixture["setup"]>,
+	cwd: string,
+): void;
 /** Copy the cached lombok.jar into a fixture workspace, downloading it once. */
 export function ensureSmokeLombokJar(
 	workspace: string,
@@ -648,7 +688,7 @@ export function runBudgetIssues(
 	options?: {
 		baseline?: Record<
 			string,
-			{ verdict: string; issue: string; intermittent?: boolean }
+			{ verdict: string | string[]; issue: string; intermittent?: boolean }
 		>;
 		fetchState?: (issueNumber: number) => Promise<string>;
 	},

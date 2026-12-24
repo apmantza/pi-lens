@@ -349,6 +349,12 @@ export const SESSION_STORE_REGISTRY: Readonly<
 		state: "the scope's queued, undelivered agent advisories (_advisories)",
 		ownerKey: "session",
 	},
+	"late-answer-missing-told": {
+		module: "agent-nudge.ts",
+		state:
+			"a per-scope Set of the servers whose missing answer the session was told about",
+		ownerKey: "session",
+	},
 	"lazy-tool-memory": {
 		module: "tool-set-policy.ts",
 		state: "a per-scope Set of the lazy tools the conversation activated",
@@ -394,6 +400,7 @@ export const SESSION_STORE_REGISTRY: Readonly<
  *   `knip-carried-files`: the declared stores and turn-end cells of #3609
  */
 export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
+	"clients/agent-nudge.ts": ["late-answer-missing-told"],
 	"clients/cache-observability.ts": ["cache-observability"],
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
 	"clients/read-guard-branch.ts": ["read-guard"],
@@ -1631,12 +1638,12 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	{
 		id: "tsconfig-paths:topology-derived-caches",
 		module: "review-graph/tsconfig-paths.ts",
-		state: "cache, referencesCache",
+		state: "cache, referencesCache, packageImportOptionsCache",
 		policy: "session_start",
 		ownerKey: "project",
 		resetName: "resetWorkspaceTopology",
 		reason:
-			"Tsconfig path and project-reference resolutions derive from workspace topology, so both memos must re-arm with that index.",
+			"Tsconfig path, project-reference and package-import resolutions derive from workspace topology, so all three memos must re-arm with that index.",
 	},
 	{
 		id: "turn-context:perSessionCounters",
@@ -2145,6 +2152,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: the resolved JVM location is a fact about this machine",
 		reason: "resolved JVM location; a session boundary cannot move it",
 	},
+	"lsp/opengrep-private-root.ts": {
+		ownerKey:
+			"process-wide: the private folders this OS process still has to remove at exit",
+		reason:
+			"live private-copy folders, added on creation and dropped on removal; a session boundary must not forget a folder that still exists",
+	},
 	"lsp/ruby-drive-dirs.ts": {
 		ownerKey: "project",
 		reason: "Ruby directory names are keyed by project root",
@@ -2220,7 +2233,8 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	},
 	"out-of-band-changes.ts": {
 		ownerKey: "project",
-		reason: "root records and owed walks are keyed by project root",
+		reason:
+			"root records and owed walks are keyed by project root; the last forwarded event per path (#4535) names the live clients it went to, so a later session's servers void it",
 	},
 	"package-root.ts": {
 		ownerKey: "project",
@@ -2324,6 +2338,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		ownerKey: "repository",
 		reason:
 			"no module state since #3417: the per-cwd git-dir memo was deleted (a cached null hid a mid-session `git init`), the identity is memoized per build inside the builder, and the reset seam is a compatibility no-op",
+	},
+	"review-graph/import-resolvers.ts": {
+		ownerKey:
+			"process-wide: the package-import condition names are a static vocabulary of the resolver",
+		reason:
+			"#6444: the scan flags PACKAGE_IMPORT_CONDITIONS, an import-time Set of Node/tsc condition names; it is never written after module evaluation, so resetting it at session_start would be meaningless",
 	},
 	"review-graph/shared-extraction-ir.ts": {
 		ownerKey: "project",
@@ -2558,7 +2578,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"diagnostic-line-freshness.ts": 1,
 	"diagnostics-publish.ts": 1,
 	"disk-changes.ts": 0,
-	"dispatch/auxiliary-lsp.ts": 1,
+	// #6536: 1 -> 2. `WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS` moved here from
+	// workspace-sweep.ts, an import-time constant no writer touches.
+	"dispatch/auxiliary-lsp.ts": 2,
 	// #5413: 1 -> 2. `flights`, the collect-later run in flight per (project,
 	// runner), is cleared by the same resetObservedRunnerLatency as
 	// `slowRunners`; runner-collect-later.test.ts "a session reset drops the
@@ -2756,6 +2778,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// (1 → 2). Registered above and cleared by the same
 	// `resetPendingAuxiliaryCoverage`. #6430 added `claimedPairs`, the weak
 	// settle-claim set (2 → 3), cleared by the same reset.
+	"lsp/opengrep-private-root.ts": 1,
 	"lsp/pending-aux-coverage.ts": 3,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
@@ -2820,7 +2843,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #4905: 7 -> 8, `overCapRootMemo`, in the entry above and cleared by
 	// `resetOpaqueMutationState`.
 	"opaque-mutation-scan.ts": 6,
-	"out-of-band-changes.ts": 2,
+	// #4535: 2 -> 3, `forwardedEvents`, in the entry above.
+	"out-of-band-changes.ts": 3,
 	// #1602 added `globalBinDirCache` (1 → 2), cleared by the same
 	// `_resetPackageManagerCache` the registry entry above names.
 	"package-manager.ts": 2,
@@ -2870,10 +2894,14 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// re-hoisted memo (the stale-negative shape) fails this sweep, not just the
 	// lifecycle test.
 	"review-graph/git-identity.ts": 0,
+	// #6444: PACKAGE_IMPORT_CONDITIONS is an import-time Set lookup table, never
+	// written after module evaluation (SWEEP_HEURISTIC_LIMITS item 5).
+	"review-graph/import-resolvers.ts": 1,
 	"review-graph/shared-extraction-ir.ts": 1,
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
-	"review-graph/tsconfig-paths.ts": 2,
+	// #6444: 2 -> 3 for packageImportOptionsCache.
+	"review-graph/tsconfig-paths.ts": 3,
 	"review-graph/workspace-modules.ts": 1,
 	"runtime-config.ts": 0,
 	// #5120 r2: 31 -> 32 for _partialApplies, a WeakMap keyed by one call's own

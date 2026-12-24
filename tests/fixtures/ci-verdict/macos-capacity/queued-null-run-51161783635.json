@@ -1,0 +1,66 @@
+{
+  "source": {
+    "pull": null,
+    "run": 51161783635,
+    "head": "ddac4fa735c35d3489ddd479c36ce5cb47f2019a",
+    "recorded": "2026-12-22",
+    "commands": [
+      "gh api repos/apmantza/pi-lens/check-runs/158008686607",
+      "gh api repos/apmantza/pi-lens/actions/jobs/158008686607",
+      "gh api repos/apmantza/pi-lens/check-runs/158008686607/annotations"
+    ],
+    "trimmed": "check_run `app` and `pull_requests` removed"
+  },
+  "check_run": {
+    "id": 158008686607,
+    "name": "Install test (macos-latest)",
+    "node_id": "CR_kwDORt8rec8AAAAkyg04Dw",
+    "head_sha": "ddac4fa735c35d3489ddd479c36ce5cb47f2019a",
+    "external_id": "be7fdc4a-1200-50e9-9faa-145714b5d367",
+    "url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/158008686607",
+    "html_url": "https://github.com/apmantza/pi-lens/actions/runs/51161783635/job/158008686607",
+    "details_url": "https://github.com/apmantza/pi-lens/actions/runs/51161783635/job/158008686607",
+    "status": "queued",
+    "conclusion": null,
+    "started_at": "2026-12-22T20:27:43Z",
+    "completed_at": null,
+    "output": {
+      "title": null,
+      "summary": null,
+      "text": null,
+      "annotations_count": 0,
+      "annotations_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/158008686607/annotations"
+    },
+    "check_suite": {
+      "id": 138231713217
+    }
+  },
+  "job": {
+    "id": 158008686607,
+    "run_id": 51161783635,
+    "workflow_name": "CI",
+    "head_branch": "fix/6481-macos-cells-capacity",
+    "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/51161783635",
+    "run_attempt": 1,
+    "node_id": "CR_kwDORt8rec8AAAAkyg04Dw",
+    "head_sha": "ddac4fa735c35d3489ddd479c36ce5cb47f2019a",
+    "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/158008686607",
+    "html_url": "https://github.com/apmantza/pi-lens/actions/runs/51161783635/job/158008686607",
+    "status": "queued",
+    "conclusion": null,
+    "created_at": "2026-12-22T20:27:43Z",
+    "started_at": "2026-12-22T20:27:43Z",
+    "completed_at": null,
+    "name": "Install test (macos-latest)",
+    "steps": [],
+    "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/158008686607",
+    "labels": [
+      "macos-latest"
+    ],
+    "runner_id": null,
+    "runner_name": null,
+    "runner_group_id": null,
+    "runner_group_name": null
+  },
+  "annotations": []
+}

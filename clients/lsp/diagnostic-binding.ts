@@ -623,7 +623,10 @@ does not read it — the producer's field already folded it in. */
  *     collect-later mark: the stored publication stays unattributed until the
  *     next one is stored, so the drain could not deliver it either.
  */
-type AuxiliaryWaitOutcome =
+export type AuxiliaryWaitOutcome =
+	/** #6506: the server has nothing to say about these bytes (ignored, or
+	 *  targeted by no rule). Not a gap: {@link auxiliaryCoverageGap}. */
+	| "not_covered"
 	| "answered"
 	| "silent"
 	| "died"
@@ -667,12 +670,42 @@ export interface AuxiliaryWaitEvidence {
  * undefined means the client cannot say (a double that predates the
  * accessor) and keeps the stamp rule.
  */
+/** #6495: what a touch that sent a helper nothing knows about its stored
+ * answer. */
+export interface StoredAuxiliaryAnswer {
+	/** The hash of the client's last send, and of this touch's text. */
+	sentContentHash: string | undefined;
+	contentHash: string;
+	/** {@link AnswerBacklog.currentAnswer}. */
+	currentAnswer: boolean;
+	owedSends: number | undefined;
+	/** The change time of a rule file the server reads only at start, if it has
+	 *  one. */
+	rulesModifiedAt: number | undefined;
+	serverStartedAt: number | undefined;
+}
+
+/** #6495: nothing was sent, so nothing new is owed: a stored answer covers the
+ * text when the client holds it, no send is owed, and no rule file changed
+ * since the server started. */
+function storedAnswerCovers(stored: StoredAuxiliaryAnswer): boolean {
+	const { rulesModifiedAt, serverStartedAt } = stored;
+	return (
+		stored.sentContentHash === stored.contentHash &&
+		stored.currentAnswer &&
+		stored.owedSends === 0 &&
+		(rulesModifiedAt === undefined ||
+			(serverStartedAt !== undefined && rulesModifiedAt <= serverStartedAt))
+	);
+}
+
 export function auxiliaryPublicationEvidence({
 	bindingMatchesContent,
 	baseline,
 	currentPathVersion,
 	raced = true,
 	earlierSendMayAnswer,
+	stored,
 }: {
 	bindingMatchesContent: boolean;
 	baseline: number | undefined;
@@ -680,9 +713,12 @@ export function auxiliaryPublicationEvidence({
 	/** Whether the raced wait established the stamp evidence for this row. */
 	raced?: boolean;
 	earlierSendMayAnswer?: boolean | undefined;
+	/** #6495: present only when this touch skipped the send. */
+	stored?: StoredAuxiliaryAnswer | undefined;
 }): boolean {
 	return (
 		bindingMatchesContent ||
+		(stored !== undefined && storedAnswerCovers(stored)) ||
 		(earlierSendMayAnswer !== true &&
 			raced &&
 			Number.isFinite(baseline) &&
@@ -698,9 +734,10 @@ export function auxiliaryPublicationEvidence({
  *   - `cut_off` (#1470) — our grace timer ended the wait.
  *   - `silent` — the auxiliary's own budget lapsed with nothing published.
  *   - `deferred` (#1459) — the fan-out gate never sent it these bytes.
- * The rule is written as `outcome !== "answered"`, not as a list, so a new
- * no-answer shape fails closed by default instead of needing to be remembered
- * here — which is how `deferred` joined without touching this filter.
+ * The rule excludes only `answered` and `not_covered` (#6506: the scanner does
+ * not cover the file, so no answer is missing), so a new no-answer shape fails
+ * closed by default instead of needing to be remembered here — which is how
+ * `deferred` joined without touching this filter.
  * An auxiliary that never reported has told us nothing about the file, and
  * whether a SIBLING answered fast enough for the wait to settle early is
  * irrelevant to that. Before this policy, a silent auxiliary was a gap only by
@@ -733,7 +770,10 @@ export function auxiliaryCoverageGap(
 ): string[] {
 	return evidence
 		.filter(
-			(aux) => aux.outcome !== "answered" && aux.publishedThisContent !== true,
+			(aux) =>
+				aux.outcome !== "answered" &&
+				aux.outcome !== "not_covered" &&
+				aux.publishedThisContent !== true,
 		)
 		.map((aux) => aux.serverId);
 }

@@ -42,8 +42,115 @@ export function productionBudgetMs(strategyWaitMs, dispatchCeilingMs) {
 	return Math.min(strategy, ceiling);
 }
 
+/** #6475: the warm-clean reds whose row must say what was left. */
+export const VERDICTS_NAMING_LEFTOVER = new Set([
+	"unexpected-findings",
+	"landing-unconfirmed",
+	"unconfirmed",
+	"budget-burn",
+]);
+export const LEFTOVER_DIAGNOSTIC_CAP = 10;
+export const LEFTOVER_PULL_FAILURE_CAP = 3;
+export const LEFTOVER_TEXT_CAP = 160;
+
+/**
+ * #6475: what a red clean row was left with, on one line (the drift parser
+ * reads rows line by line, so every server-supplied field goes through
+ * `clean`). `touched` is the judged `touchFile` result, `diags` what it was
+ * read as, `judged` the [server, document version] pairs sent for it,
+ * `versionOf` the published version of a diagnostic when one was seen,
+ * `pullFailures` the failed pulls of the judged window.
+ */
+export function describeLeftover({
+	touched,
+	diags,
+	judged = [],
+	versionOf = () => undefined,
+	pullFailures = [],
+}) {
+	// Control and line or paragraph separator characters would split the row.
+	const clean = (value) => {
+		const text = String(value ?? "").replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ");
+		return text.length > LEFTOVER_TEXT_CAP
+			? `${text.slice(0, LEFTOVER_TEXT_CAP)}...`
+			: text;
+	};
+	const quote = (value) => JSON.stringify(clean(value));
+	const answer = touched
+		? [
+				`confirmation=${clean(touched.confirmation ?? "none")}`,
+				...[
+					"inconclusiveReason",
+					"inconclusiveDetail",
+					"inconclusiveServerIds",
+					"unconfirmedServerIds",
+					"diagnosticsUnsupportedServerIds",
+				]
+					.filter((key) => touched[key] !== undefined)
+					.map((key) => `${key}=${clean([touched[key]].flat().join("+"))}`),
+			].join(", ")
+		: "touchFile returned nothing";
+	const pulls = pullFailures
+		.slice(0, LEFTOVER_PULL_FAILURE_CAP)
+		.map(
+			(p) =>
+				`${clean(p.server)} ${clean(p.method)} code=${clean(p.code ?? "none")} ${quote(p.message)}`,
+		);
+	if (pullFailures.length > pulls.length)
+		pulls.push(`+${pullFailures.length - pulls.length} more dropped`);
+	let leftover = "no server answered";
+	if (diags) {
+		const shown = diags.slice(0, LEFTOVER_DIAGNOSTIC_CAP).map((d, i) => {
+			const version = versionOf(d);
+			return [
+				`[${i + 1}] source=${clean(d.source ?? "none")}`,
+				...(d.serverId ? [`server=${clean(d.serverId)}`] : []),
+				`code=${clean(d.code ?? "none")}`,
+				`line=${d.range ? Number(d.range.start.line) + 1 : "unknown"}`,
+				...(typeof version === "number" ? [`published=v${version}`] : []),
+				quote(d.message),
+			].join(" ");
+		});
+		if (diags.length > shown.length)
+			shown.push(`+${diags.length - shown.length} more dropped`);
+		leftover = `leftover (${diags.length}): ${shown.join("; ") || "none"}`;
+	}
+	return [
+		`answer: ${answer}`,
+		`judged version: ${judged.map(([server, v]) => `${clean(server)}=v${Number(v)}`).join(", ") || "none sent"}`,
+		...(pulls.length ? [`pull failed: ${pulls.join("; ")}`] : []),
+		leftover,
+	].join(" | ");
+}
+
 function row(state, verdict, detail) {
 	return { state, verdict, detail };
+}
+
+/**
+ * #6475: the auxiliaries a touch result says did not answer. They are named on
+ * the row; they do not make the primary's answer unconfirmed.
+ */
+export function unconfirmedHelpers(touched, auxiliaryIds) {
+	const ids = touched?.unconfirmedServerIds;
+	return Array.isArray(ids) ? ids.filter((id) => auxiliaryIds?.has(id)) : [];
+}
+
+/**
+ * #6475: did the primary answer this touch, by the result's own fields.
+ * `partial` counts only when every server it names is an auxiliary; a missing
+ * field reads as not confirmed.
+ */
+export function primaryConfirmed(touched, auxiliaryIds) {
+	if (touched?.confirmation === "confirmed") return true;
+	const ids = touched?.unconfirmedServerIds;
+	return (
+		touched?.confirmation === "partial" &&
+		touched.primaryAnswered === true &&
+		Array.isArray(ids) &&
+		ids.length > 0 &&
+		ids.every((id) => auxiliaryIds?.has(id))
+	);
 }
 
 /** (a) Warm clean edit at production budget. */
@@ -71,18 +178,18 @@ export function classifyWarmClean({
 			`warm clean edit received invalid diagCount (${diagCount}) (invalid-timing)`,
 		);
 	}
-	if (!confirmed) {
-		return row(
-			"fail",
-			"unconfirmed",
-			`warm clean edit unconfirmed after ${elapsedMs}ms (budget ${budgetMs}ms)`,
-		);
-	}
 	if (diagCount > 0) {
 		return row(
 			"fail",
 			"unexpected-findings",
 			`warm clean edit returned ${diagCount} diagnostic(s) in ${elapsedMs}ms (budget ${budgetMs}ms)`,
+		);
+	}
+	if (!confirmed) {
+		return row(
+			"fail",
+			"unconfirmed",
+			`warm clean edit unconfirmed after ${elapsedMs}ms (budget ${budgetMs}ms)`,
 		);
 	}
 	if (isBudgetBurn(elapsedMs, budgetMs)) {
@@ -108,29 +215,46 @@ export function classifyWarmClean({
  * `setup-failed`, not a product failure counted against the server. A
  * #6175 baseline entry still admits it as known-defect.
  */
-export function classifyLandingUnconfirmed({ elapsedMs, ceilingMs, attempts }) {
-	return row(
-		"setup-failed",
-		"landing-unconfirmed",
-		`clean text never landed confirmed clean after ${attempts} touch(es) over ${elapsedMs}ms (landing ceiling ${ceilingMs}ms) (landing-unconfirmed)`,
-	);
+export function classifyLandingUnconfirmed({
+	elapsedMs,
+	ceilingMs,
+	attempts,
+	diags,
+}) {
+	return {
+		...row(
+			"setup-failed",
+			"landing-unconfirmed",
+			`clean text never landed confirmed clean after ${attempts} touch(es) over ${elapsedMs}ms (landing ceiling ${ceilingMs}ms) (landing-unconfirmed)`,
+		),
+		landingDiags: diags?.length,
+	};
 }
 
-export function classifyServerCeiling({ cell, elapsedMs, ceilingMs }) {
+export function classifyServerCeiling({ cell, started, elapsedMs, ceilingMs }) {
+	const what = started
+		? "started and did not finish within the per-server ceiling"
+		: "never started, the per-server ceiling was already spent";
 	return row(
 		"fail",
 		"server-ceiling",
-		`${cell}: per-server ceiling already spent (${elapsedMs}ms of ${ceilingMs}ms) before this cell ran (server-ceiling)`,
+		`${cell}: ${what} (${elapsedMs}ms of ${ceilingMs}ms) (server-ceiling)`,
 	);
 }
 
 /** (b) One finding path (edit / sweep) carrying a seeded known finding. */
-export function classifySeededPath({ pathCell, found, elapsedMs, budgetMs }) {
+export function classifySeededPath({
+	pathCell,
+	found,
+	elapsedMs,
+	budgetMs,
+	from,
+}) {
 	if (found) {
 		return row(
 			"pass",
 			"found",
-			`${pathCell} path returned the seeded finding in ${elapsedMs}ms (budget ${budgetMs}ms)`,
+			`${pathCell} path returned the seeded finding in ${elapsedMs}ms${from ? ` from ${from}` : ""} (budget ${budgetMs}ms)`,
 		);
 	}
 	return row(
@@ -163,43 +287,65 @@ export function classifyTurnEndCell({ inlineFound, pendingCollected }) {
 	);
 }
 
+/** A message as the sweep renders it: one line, single spaces. */
+const oneLine = (text) =>
+	String(text ?? "")
+		.replace(/\s+/g, " ")
+		.trim();
+
 /**
- * Does `diags` carry the fixture's SEEDED diagnostic (not just any finding)?
- * A fixture that declares `expectedMessage` or `expectMessageMatch` is
- * matched on that text; `expectServerId` additionally requires a diag whose
- * `serverId`/`source` names it when the diag carries one. Fixtures that
- * declare neither pass on any finding, as before.
+ * Does `diags` carry the fixture's seeded finding (#6475)? A fixture names it
+ * once, `finding: { server, line, message | code }`, and every layer reads that:
+ * the named server, the 1-based line, and the message text or the code. A
+ * fixture that names none never passes. `lineShift` is the number of lines the
+ * harness put above the seeded text.
  */
-export function seededDiagnosticFound(diags, fx = {}) {
-	if (!diags?.length) return false;
-	let pool = diags;
-	if (fx.expectServerId) {
-		// Only a structured serverId pins identity: LSP `source` spellings
-		// ("ts") are the server's own label, not the pi-lens server id.
-		const identified = pool.filter((d) => typeof d?.serverId === "string");
-		if (identified.length) {
-			pool = identified.filter((d) => d.serverId === fx.expectServerId);
-			if (!pool.length) return false;
-		}
-	}
-	if (typeof fx.expectDiagnosticCode === "string" && fx.expectDiagnosticCode) {
-		pool = pool.filter(
+export function seededDiagnosticFound(diags, fx = {}, { lineShift = 0 } = {}) {
+	const finding = fx.finding;
+	if (!finding) return false;
+	const line = finding.line + lineShift;
+	return (diags ?? []).some((d) => {
+		if (d?.serverId !== finding.server) return false;
+		if ((d.range?.start?.line ?? d.line) + 1 !== line) return false;
+		if (finding.code !== undefined)
+			return String(d.code ?? d.rule ?? "") === finding.code;
+		return (
+			Boolean(finding.message) &&
+			oneLine(d.message).includes(oneLine(finding.message))
+		);
+	});
+}
+
+/**
+ * The same question of a `lens_diagnostics mode=full` text, which shows each
+ * finding as `L<line>: <message>` and names no server.
+ */
+export function sweepTextHasFinding(
+	text,
+	fx = {},
+	{ lineShift = 0, at: rowAt = (line) => `L${line}: ` } = {},
+) {
+	const finding = fx.finding;
+	if (!finding) return false;
+	const at = rowAt(finding.line + lineShift);
+	const wanted = oneLine(finding.message ?? finding.code);
+	return (
+		wanted !== "" &&
+		String(text ?? "")
+			.split("\n")
+			.some((row) => row.includes(at) && row.includes(wanted))
+	);
+}
+
+/** The findings of an answer as `server line N: message`, for a red row. */
+export function describeFindings(diags) {
+	return (diags ?? [])
+		.slice(0, 5)
+		.map(
 			(d) =>
-				String(d?.code ?? "") === fx.expectDiagnosticCode ||
-				String(d?.rule ?? "") === fx.expectDiagnosticCode,
-		);
-		if (!pool.length) return false;
-	}
-	if (typeof fx.expectedMessage === "string" && fx.expectedMessage) {
-		return pool.some((d) =>
-			String(d?.message ?? "").includes(fx.expectedMessage),
-		);
-	}
-	if (typeof fx.expectMessageMatch === "string" && fx.expectMessageMatch) {
-		const re = new RegExp(fx.expectMessageMatch, "i");
-		return pool.some((d) => re.test(String(d?.message ?? "")));
-	}
-	return pool.length > 0;
+				`${d.serverId ?? "?"} line ${(d.range?.start?.line ?? d.line ?? -1) + 1}: ${oneLine(d.message).slice(0, 120)}`,
+		)
+		.join(" | ");
 }
 
 /**
@@ -226,21 +372,21 @@ export function seededDiagnosticFound(diags, fx = {}) {
 export const LSP_BUDGET_KNOWN_RED = {
 	// marksman warm-clean (#6161) has no row: #6169 fixed its path and run
 	// 49611490718 passed it. A new red there now fails the gate.
-	// Run 49611490718 passed marksman sweep once; it was red in the four earlier
-	// completed runs and no merged fix cites it, so it stays intermittent.
-	"marksman|sweep": {
-		verdict: "lost-path",
-		issue: "#6162 marksman sweep lost-path",
-		intermittent: true,
-	},
 	// #6164 triage (run 49384701349): the two rows whose measured shape matches
 	// a precise open issue exactly. Every other red from that run is either a
 	// harness fix in the same PR, an ENV skip, or a TBD shape named in
 	// TRIAGE.md until the orchestrator files its issue — no row enters this
 	// baseline without its number.
+	// #6013 is closed. The wait in both typos rows is marksman's 1300 ms quiet
+	// window for a server silent on clean files (typos answers in about 1 ms;
+	// a 300 ms window gave 311-316 ms, 1700 ms the red row). The auxiliary row
+	// also passed in runs 50739527308, 51032185268 and 51007270867:
+	// intermittent. The warm-clean row has no entry: it passed in 1.33 s of
+	// 1.5 s in runs 51339520514 and 51328482560.
 	"typos (auxiliary)|auxiliary:typos": {
 		verdict: "over-budget",
-		issue: "#6013 typos auxiliary holds warm edits to its 1500 ms deadline",
+		issue: "#6175 typos fixture waits on marksman's silent-on-clean window",
+		intermittent: true,
 	},
 	"lua-language-server|warm-clean": {
 		verdict: "budget-burn",
@@ -253,72 +399,15 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// Run 49394921505 triage (round 4): issues now exist for the shapes the
 	// r3 triage left as TBD placeholders. The RUNNER-MARGIN rows stay OUT
 	// until a completed run shows whether they repeat (TRIAGE.md).
-	"typescript-language-server (nested rootMarkers)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-	},
-	// Sweep rows red in the four earlier completed runs and passed once in
-	// run 49611490718 with no merged fix: intermittent by the standing rule.
-	"clangd|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
-	"docker-langserver|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
-	"fallow-lsp (auxiliary)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-	},
-	"lua-language-server|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
-	"tinymist|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
-	"cmake-language-server|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-	},
-	"rust-analyzer (cargo check)|edit": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
-	},
-	"rust-analyzer (cargo check)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
-	},
-	"rust-analyzer (cargo check)|turn-end": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
-	},
 	// Run 49412838944 triage (round 5): the same servers waited out their
 	// budget in both completed runs (49384701349, 49412838944), so the
 	// RUNNER-MARGIN rows are settled under #6175 — every warm-clean cell
-	// that reads unconfirmed, plus docker-official / Expert / cmake, whose
+	// that reads unconfirmed, plus docker-official / Expert, whose
 	// clean text never lands within the landing ceiling and whose edit,
 	// sweep and turn-end cells lose the seeded finding at the same deadline.
 	// Run 49424876577: css, csharp and deno passed after burning in run
-	// 49412838944, so they carry `intermittent: true` below; tinymist
-	// burned in every completed run and stays strict; terraform joined the
-	// intermittent set on the runs after #6298 (below).
+	// 49412838944, so they carry `intermittent: true` below; terraform
+	// (after #6298) and tinymist joined the intermittent set later (below).
 	// Run 49611490718 passed cue once after it was red in the four earlier runs.
 	// Run 49991417219 passed gleam once (1024 ms of 1500 ms) after it burned in
 	// 49696084753, 49848293687 and 49975201469 (1560, 1628 and 1614 ms), and no
@@ -339,8 +428,10 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue: "#6175 terraform-ls warm clean edit waits out its budget",
 		intermittent: true,
 	},
+	// #6475: the server publishes nothing for a clean file, which one night
+	// reads as `unconfirmed` and another as `landing-unconfirmed`.
 	"CUE Language Server (cue lsp serve)|warm-clean": {
-		verdict: "unconfirmed",
+		verdict: ["unconfirmed", "landing-unconfirmed"],
 		issue: "#6175 cue warm clean edit waits out its budget",
 		intermittent: true,
 	},
@@ -349,14 +440,30 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue: "#6175 csharp warm clean edit waits out its budget",
 		intermittent: true,
 	},
-	"gleam lsp|warm-clean": {
+	// #6475: both servers publish nothing for a clean file, so these rows
+	// stay red until one answers or pi-lens claims it did.
+	"groovy-language-server|warm-clean": {
+		verdict: "landing-unconfirmed",
+		issue: "#6175 groovy publishes nothing for a clean file",
+	},
+	"haskell-language-server|warm-clean": {
 		verdict: "unconfirmed",
+		issue: "#6175 haskell publishes nothing while the set stays empty",
+	},
+	// #6475: the server publishes nothing for a clean file, which one night
+	// reads as `unconfirmed` and another as `landing-unconfirmed`.
+	"gleam lsp|warm-clean": {
+		verdict: ["unconfirmed", "landing-unconfirmed"],
 		issue: "#6175 gleam warm clean edit waits out its budget",
 		intermittent: true,
 	},
+	// Runs 50739527308 and 50976778508 passed tinymist (850 and 1081 ms of
+	// 1500 ms) and runs 50619295900, 50671759412 and 50816810048 burned it
+	// (1569, 1594, 1599 ms): intermittent by the standing rule (#6468).
 	"tinymist|warm-clean": {
 		verdict: "unconfirmed",
 		issue: "#6175 tinymist warm clean edit waits out its budget",
+		intermittent: true,
 	},
 	"deno (alternate of typescript)|warm-clean": {
 		verdict: "unconfirmed",
@@ -378,104 +485,36 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue: "#6175 dart warm clean edit waits out its budget",
 		intermittent: true,
 	},
-	"docker-language-server (official)|warm-clean": {
-		verdict: "landing-unconfirmed",
-		issue:
-			"#6175 docker-official clean text never lands in its landing ceiling",
-	},
-	"docker-language-server (official)|edit": {
-		verdict: "lost-path",
-		issue:
-			"#6175 docker-official edit loses the seeded finding at the same deadline",
-	},
-	"docker-language-server (official)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6175 docker-official sweep loses the seeded finding at the same deadline",
-	},
-	"docker-language-server (official)|turn-end": {
-		verdict: "lost-path",
-		issue:
-			"#6175 docker-official turn-end loses the seeded finding at the same deadline",
-	},
 	"Expert (alternate of ElixirLS)|warm-clean": {
+		intermittent: true,
 		verdict: "landing-unconfirmed",
 		issue: "#6175 Expert clean text never lands in its landing ceiling",
 	},
+	// #6475: run 51350107816 returned the finding in 1248 ms of the 1500 ms
+	// budget and delivered it at turn end, after runs that lost it.
 	"Expert (alternate of ElixirLS)|edit": {
+		intermittent: true,
 		verdict: "lost-path",
 		issue: "#6175 Expert edit loses the seeded finding at the same deadline",
 	},
 	"Expert (alternate of ElixirLS)|turn-end": {
+		intermittent: true,
 		verdict: "lost-path",
 		issue:
 			"#6175 Expert turn-end loses the seeded finding at the same deadline",
 	},
-	"cmake-language-server|warm-clean": {
-		verdict: "landing-unconfirmed",
-		issue: "#6175 cmake clean text never lands in its landing ceiling",
-	},
-	"cmake-language-server|edit": {
-		verdict: "lost-path",
-		issue: "#6175 cmake edit loses the seeded finding at the same deadline",
-	},
-	"cmake-language-server|turn-end": {
-		verdict: "lost-path",
-		issue: "#6175 cmake turn-end loses the seeded finding at the same deadline",
-	},
-	// #6423: elixir-ls publishes its early empty set for the edited version,
-	// then the finding ~1.9 s later (run 50619295900 `no-save=1@1855ms`; run
-	// 50739527308 `no-save=1@1900ms`), past the 1500 ms budget. Runs
-	// 50619295900 and 50671759412 lost all three paths while warm-clean passed;
-	// #6426's hold made warm-clean unconfirmed too and still lost them, so it
-	// was reverted and the remaining cells are recorded under #6175.
-	"elixir-ls|edit": {
-		verdict: "lost-path",
-		issue: "#6175 elixir-ls edit loses the seeded finding at the same deadline",
-	},
-	"elixir-ls|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6175 elixir-ls sweep loses the seeded finding at the same deadline",
-	},
-	"elixir-ls|turn-end": {
-		verdict: "lost-path",
-		issue:
-			"#6175 elixir-ls turn-end loses the seeded finding at the same deadline",
-	},
-	// Run 49412838944 triage (round 5): plain rust-analyzer loses the seeded
-	// finding exactly as the cargo-check row does — its edit answer is
-	// instant/lost at the same #6094 shape, so it joins rust-borrow here.
-	"rust-analyzer|edit": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
-	},
-	"rust-analyzer|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
-	},
-	"rust-analyzer|turn-end": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
-	},
-	// Run 49424876577 triage (round 6): both rust rows' clean texts never
-	// confirm clean within the 20 s landing ceiling on CI (12 touches over
-	// ~21.2 s), recorded as `setup-failed` by the harness. That is the
-	// #6094 late/progress-answer shape (fix PR #6174), so the warm-clean
-	// cell admits it as a known setup outcome; until #6174 lands the
-	// warm-clean cell cannot judge rust.
+	// Run 51405500877, with the Rust toolchain restored (#6475): both rust
+	// rows land, then the warm clean edit reads unconfirmed (server-progress,
+	// #6094). Edit, sweep and turn-end find the seeded error.
 	"rust-analyzer|warm-clean": {
-		verdict: "landing-unconfirmed",
+		verdict: "unconfirmed",
 		issue:
-			"#6094 rust-analyzer clean text never lands in its landing ceiling (warm-clean cell cannot judge rust until #6174 lands)",
+			"#6094 rust-analyzer warm clean edit reads unconfirmed (server-progress)",
 	},
 	"rust-analyzer (cargo check)|warm-clean": {
-		verdict: "landing-unconfirmed",
+		verdict: "unconfirmed",
 		issue:
-			"#6094 rust-analyzer (cargo check) clean text never lands in its landing ceiling (warm-clean cell cannot judge rust until #6174 lands)",
+			"#6094 rust-analyzer (cargo check) warm clean edit reads unconfirmed (server-progress)",
 	},
 };
 
@@ -494,7 +533,11 @@ export function applyBudgetBaseline(verdict, entry) {
 			detail: `now passes, so the known-red baseline entry is stale: remove it (${entry.issue}): ${verdict.detail}`,
 		};
 	}
-	if (verdict.verdict === entry.verdict) {
+	const admitted = [entry.verdict].flat();
+	// #6475: a finding that stays on the fixed text is not a silent server.
+	const stale =
+		verdict.verdict === "landing-unconfirmed" && verdict.landingDiags !== 0;
+	if (!stale && admitted.includes(verdict.verdict)) {
 		return {
 			...verdict,
 			state: "known-defect",
@@ -504,7 +547,7 @@ export function applyBudgetBaseline(verdict, entry) {
 	return {
 		...verdict,
 		state: "fail",
-		detail: `${verdict.detail} (baseline for this cell admits ${entry.verdict} via ${entry.issue}; this verdict is new)`,
+		detail: `${verdict.detail} (baseline for this cell admits ${admitted.join(" or ")} via ${entry.issue}; this verdict is new)`,
 	};
 }
 

@@ -20,7 +20,7 @@ export const MIN_SUPPORTED_PI_VERSION = "1.5.0";
 
 const HOST_PACKAGE_NAME = ["@earendil-works", "pi-coding-agent"].join("/");
 const HOST_FLOOR_FAMILY = "host-version-floor";
-const HOST_FLOOR_VERSION = 1;
+const HOST_FLOOR_VERSION = 2;
 
 function parse(reported: unknown): [number, number, number, boolean] | null {
 	if (typeof reported !== "string") return null;
@@ -37,6 +37,20 @@ function parse(reported: unknown): [number, number, number, boolean] | null {
 	];
 }
 
+type Release = NonNullable<ReturnType<typeof parse>>;
+
+/** SemVer precedence: a prerelease sorts below its release. */
+function isBelow(found: Release, floor: Release): boolean {
+	return (
+		found[0] < floor[0] ||
+		(found[0] === floor[0] &&
+			(found[1] < floor[1] ||
+				(found[1] === floor[1] &&
+					(found[2] < floor[2] ||
+						(found[2] === floor[2] && found[3] && !floor[3])))))
+	);
+}
+
 /**
  * Return one version-naming warning when the host is below the floor, else
  * undefined. SemVer 2.0 precedence sorts a prerelease below its release, and
@@ -48,14 +62,7 @@ export function hostVersionRefusal(reported: unknown): string | undefined {
 	const found = parse(reported);
 	const floor = parse(MIN_SUPPORTED_PI_VERSION);
 	if (!found || !floor) return undefined;
-	const below =
-		found[0] < floor[0] ||
-		(found[0] === floor[0] &&
-			(found[1] < floor[1] ||
-				(found[1] === floor[1] &&
-					(found[2] < floor[2] ||
-						(found[2] === floor[2] && found[3] && !floor[3])))));
-	if (!below) return undefined;
+	if (!isBelow(found, floor)) return undefined;
 	return `pi-lens requires pi ${MIN_SUPPORTED_PI_VERSION} or newer; found pi ${String(reported)}. Upgrade pi.`;
 }
 
@@ -68,6 +75,7 @@ interface HostVersionFloorState {
 	checked: boolean;
 	refusal: string | undefined;
 	unreadable: string | undefined;
+	release: string | undefined;
 	delivered: boolean;
 }
 
@@ -171,6 +179,7 @@ function hostVersionFloorState(): HostVersionFloorState {
 		checked: false,
 		refusal: undefined as string | undefined,
 		unreadable: undefined as string | undefined,
+		release: undefined as string | undefined,
 		delivered: false,
 	}));
 }
@@ -187,12 +196,26 @@ export function checkHostVersionFloor(): HostVersionFloorNotice {
 		if (read.error !== undefined) state.unreadable = read.error;
 		else if (parse(read.version) === null)
 			state.unreadable = "host package manifest version is not a version";
-		else state.refusal = hostVersionRefusal(read.version);
+		else {
+			state.release = read.version;
+			state.refusal = hostVersionRefusal(read.version);
+		}
 	}
 	const notice: HostVersionFloorNotice = {};
 	if (state.refusal !== undefined) notice.refusal = state.refusal;
 	if (state.unreadable !== undefined) notice.unreadable = state.unreadable;
 	return notice;
+}
+
+/**
+ * Whether the running host is `minimum` or newer. A host whose version cannot
+ * be read is not: a feature gated on it stays off.
+ */
+export function isHostAtLeast(minimum: string): boolean {
+	checkHostVersionFloor();
+	const found = parse(hostVersionFloorState().release);
+	const floor = parse(minimum);
+	return found !== null && floor !== null && !isBelow(found, floor);
 }
 
 /**
@@ -214,5 +237,6 @@ export function _resetHostVersionFloorForTests(): void {
 	state.checked = false;
 	state.refusal = undefined;
 	state.unreadable = undefined;
+	state.release = undefined;
 	state.delivered = false;
 }

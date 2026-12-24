@@ -298,6 +298,7 @@ describe("#6230 L2 send ledger", () => {
 			owedSends: 0,
 			unattributed: false,
 			recoveryOwed: false,
+			currentAnswer: true,
 		});
 		expect(readStoredAnswer(state, KEY)).toMatchObject({
 			kind: "clean",
@@ -342,6 +343,7 @@ describe("#6230 L2 send ledger", () => {
 			owedSends: 0,
 			unattributed: false,
 			recoveryOwed: false,
+			currentAnswer: true,
 		});
 		expect(readStoredAnswer(state, KEY)).toMatchObject({
 			kind: "clean",

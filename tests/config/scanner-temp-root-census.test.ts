@@ -190,7 +190,7 @@ describe("#4133 scanner temp-root harness census", () => {
 					"after caller env, with PI_LENS_TEST_SCANNER_HARNESS=1) or add a reasoned admission.",
 			});
 			expect(audit.problems).toEqual([]);
-			// The live coverage: both pi-lens-spawning harnesses own their root.
+			// The live coverage: every pi-lens-spawning harness owns its root.
 			expect(ownedRoot.sort()).toEqual([
 				"tests/mcp/harness.ts",
 				"tests/support/real-pi-harness.ts",

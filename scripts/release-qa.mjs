@@ -28,7 +28,7 @@
  *      pins `HOME`, `USERPROFILE`, `PI_LENS_HOME`, `PILENS_DATA_DIR`,
  *      `PI_LENS_INSTALL_LOG` and `npm_config_cache` inside the scratch root
  *      (AGENTS.md probe hygiene, #2506). `PI_LENS_INSTALL_LOG` is listed
- *      separately for a reason: it explicitly selects the warm-loader log
+ *      separately for a reason: it explicitly selects the install log
  *      file, while `PI_LENS_HOME` selects its fallback directory.
  *   4. Drives each row's entry point — the command or RPC a USER path takes,
  *      never a raw internal function — and writes `release-qa-report.md` plus
@@ -486,30 +486,6 @@ export function shipVerdict(results, options = {}) {
 		reason: "every discovered row PASSED with a witness",
 		caveats: [],
 	};
-}
-
-/**
- * Split `supply-host-provided-deps.mjs --install-args` output into argv
- * entries.
- *
- * NEWLINE-delimited, never whitespace-delimited. A peer range can legitimately
- * contain a space — an OR-form range such as `^0.84.1 || ^0.85.0`, which
- * pi-tui's peer was until #3805 — and the upstream script emits one entry per
- * line for exactly that reason.
- * A `/\s+/` split explodes such a range into three argv entries and hands
- * `npm install` the tokens `||` and `^0.85.0` as package names. This runner
- * shipped that split for one commit; the OR-form range arrived from master in
- * the same merge, which is the "textually clean merge that recombines into a
- * bug" shape.
- *
- * @param {string} stdout
- * @returns {string[]}
- */
-export function parseSupplyArgs(stdout) {
-	return String(stdout ?? "")
-		.split(/\r?\n/)
-		.map((line) => line.trim())
-		.filter(Boolean);
 }
 
 /**
@@ -2057,11 +2033,10 @@ export function parseNpmPackJson(text) {
  *
  * `env` is required, not optional (#2619 review F1). It used to be absent, so
  * every `npm` child inherited the maintainer's real environment — and npm
- * runs OUR lifecycle scripts: `prepare` invokes
- * `scripts/warm-loader-cache.mjs`, whose install-log sink is
- * `PI_LENS_INSTALL_LOG` or, failing that, `PI_LENS_HOME/install.log`.
- * Pinning the explicit file keeps the sink and the assertion independent of
- * fallback resolution.
+ * runs OUR lifecycle scripts, which may write through `os.homedir()` or the
+ * install log (`scripts/lib/install-log.mjs`): `PI_LENS_INSTALL_LOG` or,
+ * failing that, `PI_LENS_HOME/install.log`. Pinning the explicit file keeps the
+ * sink and the assertion independent of fallback resolution.
  */
 export function npm(args, cwd, env) {
 	// #2619 review N1: `env` was an OPTIONAL positional, so dropping it at a
@@ -2119,7 +2094,7 @@ export function pinnedNpm(pin, args, cwd, env) {
  *   unset.
  * - `PI_LENS_HOME` — pi-lens's logs, ledgers and caches.
  * - `PILENS_DATA_DIR` — project-scoped pi-lens data.
- * - `PI_LENS_INSTALL_LOG` — `scripts/warm-loader-cache.mjs`'s install log.
+ * - `PI_LENS_INSTALL_LOG` — the install log (`scripts/lib/install-log.mjs`).
  *   It overrides the `install.log` file under `PI_LENS_HOME`; pinning it makes
  *   the sink explicit and keeps the test's assertion independent of fallback
  *   resolution.
@@ -2588,8 +2563,9 @@ const ROW_PROBES = {
 		}
 		const files = (listing.files ?? []).map((f) => f.path ?? "");
 		const skillDocs = files.filter((p) => /^skills\/.*\/SKILL\.md$/.test(p));
-		const hasEntry = files.includes("dist/index.js");
-		const shows = `dist/index.js present=${hasEntry}; SKILL.md in pack=${skillDocs.length}`;
+		const hasEntry =
+			files.includes("dist/index.js") && files.includes("dist/core.cjs");
+		const shows = `dist/index.js and dist/core.cjs present=${hasEntry}; SKILL.md in pack=${skillDocs.length}`;
 		return {
 			status: hasEntry && skillDocs.length >= 4 ? "pass" : "fail",
 			detail: shows,
@@ -3246,15 +3222,16 @@ async function main() {
 			exportRoot = exported.dir;
 			exportedCommit = exported.commit;
 			// The export carries no node_modules, and `prepare`'s bundle step
-			// (scripts/bundle-dist.mjs) inlines the pure-JS runtime deps with
-			// esbuild — so without them it fails on `Could not resolve
-			// "minimatch"`. Production deps only: the toolchain `prepare` needs
-			// (tsc, esbuild) is fetched through npx/npm-exec into the cache, not
-			// the project tree. `--ignore-scripts` so this install does not run
-			// `prepare` itself; the pack below runs it once, properly.
-			log(`installing production deps into the export (npm ci --omit=dev)`);
+			// (scripts/bundle-dist.mjs) inlines runtime deps with esbuild, so
+			// without them it fails on `Could not resolve "minimatch"`. With dev
+			// dependencies, as release.yml installs before it publishes: the
+			// commands carry the host packages found there, so a production-only
+			// install packs a tarball nobody is ever sent (#6480).
+			// `--ignore-scripts` so this install does not run `prepare` itself;
+			// the pack below runs it once, properly.
+			log("installing the export's dependencies (npm ci)");
 			npm(
-				["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+				["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
 				exported.dir,
 				env,
 			);
@@ -3275,34 +3252,11 @@ async function main() {
 			throw new Error(`unsupported --from: ${opts.from}`);
 		}
 
-		// pi supplies typebox and pi-tui from its own runtime, so nothing vendors
-		// them and the standalone MCP server cannot load without them. This reuses
-		// the repo's own answer to that (#1926) rather than re-listing the
-		// packages here — the list and the ranges stay in one place.
-		const supplyStdout = execFileSync(
-			process.execPath,
-			[
-				path.join(REPO_ROOT, "scripts", "supply-host-provided-deps.mjs"),
-				"--install-args",
-			],
-			{ encoding: "utf8", env },
-		);
-		const supplyArgs = parseSupplyArgs(supplyStdout);
-
-		// ONE install, deliberately: npm reconciles the tree against the fixture's
-		// package.json on every run, so installing the candidate and the
-		// host-provided peers in two `--no-save` passes prunes the first one back
-		// out (observed: "Path does not exist" from `pi install` on a directory
-		// that existed moments earlier).
-		log(
-			`installing ${installSource} into the scratch project ` +
-				`(with host-provided peers ${supplyArgs.join(" ")})`,
-		);
-		npm(
-			["install", "--no-audit", "--no-fund", installSource, ...supplyArgs],
-			projectDir,
-			env,
-		);
+		// The candidate and nothing else: no typebox or pi-tui beside it. No user
+		// has that layout, and supplying them hid an MCP server that did not start
+		// from any npm install (#6480).
+		log("installing " + installSource + " into the scratch project");
+		npm(["install", "--no-audit", "--no-fund", installSource], projectDir, env);
 		installedPkgDir = path.join(projectDir, "node_modules", "pi-lens");
 		if (!fs.existsSync(installedPkgDir)) {
 			throw new Error(`pi-lens is not installed at ${installedPkgDir}`);

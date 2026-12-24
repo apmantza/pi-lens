@@ -102,6 +102,7 @@
    "`\\n\\nproject file walk skipped: the working directory resolves at or above the home directory, so the cheap project scan and the LSP workspace sweep would each enumerate every unrelated tree under it. Re-run from inside a project directory. Absence of their findings is NOT a clean verdict.`",
    "`\\n\\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run this call (${notRequestedReason(host)}).`",
    "`\\n\\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run (no cached scan; refresh with refreshRunners=cheap/all to populate).`",
+   "\"\\n\\ncheap project scan (tree-sitter/fact-rules/ast-grep): run this call — the stored scan came from another pi-lens version.\"",
    "`\\n\\nstopped mid-scan (still running in the background, not reflected in this result): ${[ ...abortedIds, ].join( \", \", )}. Not a clean verdict for these — re-run mode=full to pick up their result once it's cached.`",
    "`\\n\\n⚠ Scan exceeded its ${Math.round((options.wallClockMs ?? 0) / 1000)}s time budget and was stopped — results are partial. `",
    "\"\\n\\n⚠ Scan cancelled before completion — results are partial. \"",
@@ -130,7 +131,8 @@
    "`\\n ${display}: ${note}`",
    "`⚠ ${unchecked.length} file${unchecked.length === 1 ? \"\" : \"s\"} not checked, so no findings is not a clean result: ${named.join(\"; \")}${more > 0 ? `; +${more} more` : \"\"}.${notes.join(\"\")}`",
    "`${recordsHeld.line}\\n`",
-   "`\\n${recordsHeld.line}`"
+   "`\\n${recordsHeld.line}`",
+   "`\\n\\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(\", \")}, shown from an earlier check.`"
   ],
   "neutral": [
    "\"refreshRunners not requested this call (quick mode) — pass \"",
@@ -261,7 +263,8 @@
    "`L${d.line ?? \"?\"}`",
    "` … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`",
    "`\\nSummary (${visibleSummaries.length} files diagnosed this session):`",
-   "\"its latest write\""
+   "\"its latest write\"",
+   "\"scan-truncated\""
   ]
  },
  "tools/lsp-diagnostics.ts": {
@@ -314,6 +317,7 @@
    }
   },
   "finding": [
+    "`${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}, `",
    "\"error\"",
    "\"warning\"",
    "`${withheld.count} python-jedi compile finding${withheld.count === 1 ? \"\" : \"s\"} withheld across ${groups.length} declarations: ${groups.join(\"; \")}`",
@@ -393,8 +397,6 @@
    "`Unknown severity \"${severity}\". Accepted tiers: ${LSP_SEVERITY_FILTERS.join(\", \")}.`",
    "\"primary\"",
    "\"LSP service not available.\"",
-   "\"tool_call\"",
-   "\"always\"",
    "`paths accepts at most ${MAX_BATCH_FILES} files; received ${typedParams.paths.length}.`",
    "\"batch\"",
    "\"paths must contain non-empty file paths.\"",
@@ -470,7 +472,9 @@
    "\"aggregate\"",
    "\"the next edit.\"",
    "\"PI_LENS_LSP_BATCH_FILE_MS\"",
-   "\"max\""
+   "\"max\"",
+   "\"a file it reads may have been changed by another program, and the project is too large to check for that (or the check failed)\"",
+   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`"
   ]
  },
  "index.ts": {
@@ -789,7 +793,10 @@
    "\"late-auxiliary-findings\"",
    "\"pi-host-unsupported\"",
    "\"pi-host-version-unreadable\"",
-   "\"pi host floor\""
+   "\"pi host floor\"",
+   "\"codemode-exposure-unavailable\"",
+   "`tools stay declared: ${codemodeExposure.condition}`",
+   "\"codemode_exposure\""
   ]
  },
  "clients/widget-state.ts": {
@@ -906,7 +913,8 @@
    "\"(diagnostics are incomplete)\"",
    "\"deferred-servers\"",
    "`${foldedFindingIdentity({ ...d, message: d.message ?? \"\" })}@${d.line ?? \"?\"}`",
-   "`${foldedFindingIdentity(d)}@${d.line ?? \"?\"}`"
+   "`${foldedFindingIdentity(d)}@${d.line ?? \"?\"}`",
+   "\"changed\""
   ]
  },
  "mcp/analyze-cli.ts": {
@@ -1366,7 +1374,6 @@
    "`turn_end: actionable warning report failed: ${err}`",
    "\"code_quality_warnings_report\"",
    "`turn_end: code quality warning report failed: ${err}`",
-   "`; suppressed by disposition: ${lateAuxSuppressedHere} finding(s)`",
    "`turn_end: late-auxiliary probe failed: ${err}`",
    "\"notify-stall-replacement-unavailable\"",
    "\"late_auxiliary_findings\"",
@@ -1602,17 +1609,9 @@
    "\"turn-end:late-aux\"",
    "\"turn-end:late-aux-rearm\"",
    "\"utf-8\"",
-   "` ${displayLateAuxPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`",
-   "`🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\\n${lines.join(\"\\n\")}`",
-   "`🕐 Late primary diagnostics (${pair.serverId} answered after its clean verdict${lateAuxSuppressedNote}):\\n${lines.join(\"\\n\")}`",
    "\"late-auxiliary-held-dropped\"",
    "`late-auxiliary:${pair.serverId}`",
    "\"cut by the turn-end cap and past its re-arm bound, so not re-armed\"",
-   "\"lsp_scanner_coverage_gap\"",
-   "`${pair.serverId}:${normalizedPairPath}`",
-   "\"late-auxiliary\"",
-   "\"lsp-scanner-coverage-gap\"",
-   "\"notify-stall replacement was not available before late-coverage ceiling\"",
    "`… and ${dropped} more`",
    "`${label}: `",
    "`${sliceAtCodePointBoundaries(display, 0, keepHead)}…${sliceAtCodePointBoundaries(display, display.length - (room - 1 - keepHead), display.length)}`",
@@ -1642,6 +1641,7 @@
    "\"deferred-servers\"",
    "\"notify-stall\"",
    "\"ceiling\"",
+   "\"late-primary-no-settled-answer-at-rearm-ceiling\"",
    "\"late-auxiliary-never-published-at-rearm-ceiling\"",
    "`turn_end: late-auxiliary recovery failed: ${recovery.error}`",
    "\"late-auxiliary-unattributed-publication-at-rearm-ceiling\""
@@ -1676,7 +1676,6 @@
    "\"failed\"",
    "\"disk-change-recovered-drift-failed\"",
    "`chunk ${index + 1} of ${total} rejected, so its ${dropped} ${noun} path(s) were never republished to a server: ${cause instanceof Error ? cause.message : String(cause)}`",
-   "`project change log append failed for ${args.filePath}: ${err}`",
    "`${count} issue(s) fixed`",
    "\"edit_post_edit_pipeline_failed\"",
    "\"pipeline_failed\"",
@@ -1708,13 +1707,12 @@
    "`pi-lens skipped analysis for the edit at ${filePath} because it is outside the session root. Start pi in that directory or add it to the workspace to get analysis.`",
    "`tool_result: skipped pipeline - file outside project root or in node_modules: ${filePath}`",
    "\"write_failed\"",
-   "\"partial\"",
    "`tool_result: details.diff=${details?.diff ? \"present\" : \"missing\"}, details keys: ${Object.keys(event.details || {}).join(\", \")}`",
    "`turn state tracking error: ${err}`",
    "`turn state tracking error stack: ${(err as Error).stack}`",
    "`\\n\\n${formatBehaviorWarnings(behaviorWarnings)}`",
    "\"complexity-delta-failed\"",
-   "`the complexity delta threw ${err instanceof Error ? err.name : typeof err}`"
+   "`the complexity delta threw ${errorClassName(err)}`"
   ],
   "neutral": [
    "\"merge\"",
@@ -1842,7 +1840,6 @@
    "\"host_tool_result\"",
    "\"own-edit\"",
    "\"classified-tool-result-analysis\"",
-   "\"tool-result\"",
    "`tool_result: tracking turn state for ${event.toolName} on ${filePath}`",
    "`tool_result: skipping gitignored file ${filePath}`",
    "`tool_result: resolved dispatch cwd ${dispatchCwd} for ${filePath} (turnState cwd ${turnStateCwd})`",
@@ -1853,12 +1850,6 @@
    "\"pipeline-analysis\"",
    "\"autofix\"",
    "\"pipeline\"",
-   "`tool_result: queued deferred autofix for ${filePath}`",
-   "\"no-autoformat\"",
-   "\"immediate-format\"",
-   "`tool_result: queued deferred format for ${filePath}`",
-   "\"deferred_format_queued\"",
-   "\"format\"",
    "\"tool-result-linked-worktree\"",
    "`analysed a linked worktree of this repository: ${worktreeRoot}`",
    "\"no-complexity\"",
@@ -1884,7 +1875,11 @@
     "literal": "\"clean\"",
     "count": 1
    },
-   "\"PI_LENS_TOOL_RESULT_DEBOUNCE_MS\""
+   "\"PI_LENS_TOOL_RESULT_DEBOUNCE_MS\"",
+   "\"capture\"",
+   "\"handled\"",
+   "\"stamp\"",
+   "\"after-analysis\""
   ]
  }
 }

@@ -408,10 +408,8 @@ describe("#3501 — a touch-debounce entry does not outlive its client", () => {
 		expect(B.syncAsked).toEqual([]);
 	});
 
-	// The same question from the racing confirm (#707), which asks once the
-	// grace lapses while the push wait is still open.
+	// The same question from the racing confirm (#707), which asks while the push wait is still open.
 	it("typescript: the racing sync confirm is asked of the touch's own client, not a replacement answering from disk", async () => {
-		process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "0";
 		try {
 			const ts = makeServer("typescript", ".ts", tmp);
 			getServersForFileWithConfig.mockImplementation((fp: string) =>
@@ -466,7 +464,6 @@ describe("#3501 — a touch-debounce entry does not outlive its client", () => {
 			}).toEqual({ confirmation: undefined, inconclusive: true, diags: [] });
 			expect(B.syncAsked).toEqual([]);
 		} finally {
-			delete process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS;
 		}
 	});
 });

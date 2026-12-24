@@ -66,6 +66,12 @@
       "execFile:getconf via tests/clients/cascade-ambiguous-reference-5055.test.ts:158"
     ]
   },
+  "clients/cascade-answer-before-cascade-6500.test.ts": {
+    "reason": "starts the scripted stdio language server: the case compares the real client's own stamp of the didChange it wrote with the stamp of a publish it read off the wire, and a client double would supply both.",
+    "routes": [
+      "spawn:node via tests/clients/cascade-answer-before-cascade-6500.test.ts:99"
+    ]
+  },
   "clients/cascade-classic-ts-live.test.ts": {
     "reason": "#1712/#4485/#5965: whether classic typescript-language-server answers typescript.tsserverRequest in-lane across repeated cascades exists only in a real wrapper over a real classic tsserver; the suite is opt-in (PI_LENS_INTEGRATION=1), serialized in lsp-spawn-heavy, and reaches child spawns through the production LSP service.",
     "routes": [
@@ -139,7 +145,7 @@
     ]
   },
   "clients/dispatch/runners/bound-path-windows-shim.test.ts": {
-    "reason": "the subject is the Windows shell itself: the .cmd shim must bind (probe) and execute (write) the exact same command, and the kernel's cmd.exe shim invocation — plus the powershell route cmd.exe reaches node through — is the only evidence of how Windows parses the shim's argument line; a mocked child_process would compare the resolver with itself. Windows-only cells (describe.runIf(win32)); evidence: Windows CI job 145671667671 (run 47519253249), #5891 F11.",
+    "reason": "the subject is the Windows shell itself: the .cmd shim must bind (probe) and execute (write) the exact same command, and the kernel's cmd.exe shim invocation \u2014 plus the powershell route cmd.exe reaches node through \u2014 is the only evidence of how Windows parses the shim's argument line; a mocked child_process would compare the resolver with itself. Windows-only cells (describe.runIf(win32)); evidence: Windows CI job 145671667671 (run 47519253249), #5891 F11.",
     "routes": [
       "spawn:cmd.exe via async tests/clients/dispatch/runners/bound-path-windows-shim.test.ts:103",
       "spawn:powershell.exe via async tests/clients/dispatch/runners/bound-path-windows-shim.test.ts:103"
@@ -377,6 +383,12 @@
     "reason": "starts real `node` child process(es) (spawn), called from the file itself (tests/clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts:105), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
       "spawn:node via tests/clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts:105"
+    ]
+  },
+  "clients/lsp/docker-official-reopen-5961.test.ts": {
+    "reason": "the close-time empty publish and the reopen's answer are ordered by a real server process over stdio; a mocked connection would script the order the test asserts",
+    "routes": [
+      "spawn:node via tests/clients/lsp/docker-official-reopen-5961.test.ts:57"
     ]
   },
   "clients/lsp/groovy-launch-5123.test.ts": {
@@ -1929,6 +1941,14 @@
       "execFileSync:gh via tests/scripts/ci-verdict-trigger-scope.test.ts:654"
     ]
   },
+  "scripts/install-cell.test.ts": {
+    "reason": "the subject is the install cell's verdict over its own children (pi install, selftest, pi starts, bin commands); a mocked seam would let the cell drop a verdict with the test green (#6486)",
+    "routes": [
+      "spawnSync:node via tests/scripts/install-cell.test.ts:56",
+      "spawn:node via tests/scripts/install-cell.test.ts:56",
+      "spawn:node via async tests/scripts/install-cell.test.ts:65"
+    ]
+  },
   "scripts/lsp-cascade-smoke.test.ts": {
     "reason": "starts real `npm` child process(es) (execFileSync), called from the file itself (tests/scripts/lsp-cascade-smoke.test.ts:645), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -1956,6 +1976,13 @@
       "spawn:ps via tests/scripts/process-scan.test.ts:643",
       "spawn:ps via tests/scripts/process-scan.test.ts:658",
       "spawn:ps via tests/scripts/process-scan.test.ts:669"
+    ]
+  },
+  "scripts/release-tarball.test.ts": {
+    "reason": "the digest check reads the tarball's manifest with the system tar, which a mock would replace with the answer under test (#6481)",
+    "routes": [
+      "execFileSync:tar via tests/scripts/release-tarball.test.ts",
+      "spawnSync:node via tests/scripts/release-tarball.test.ts"
     ]
   },
   "scripts/server-provenance.test.ts": {
@@ -1994,6 +2021,13 @@
       "execFileSync:python3 via tests/scripts/smoke-tools-genuine-install-failure.test.ts:326",
       "execFileSync:python3 via tests/scripts/smoke-tools-genuine-install-failure.test.ts:341",
       "execFileSync:pip3 via tests/scripts/smoke-tools-genuine-install-failure.test.ts:347"
+    ]
+  },
+  "scripts/smoke-tools-lsp-budgets.test.ts": {
+    "reason": "#6475: the fixture-setup cases run a real `node` child and a missing command through execFileSync, because the verdict is the child's exit code against the proof file it left; a mock would supply both.",
+    "routes": [
+      "execFileSync:node via tests/scripts/smoke-tools-lsp-budgets.test.ts:725",
+      "execFileSync:pi-lens-no-such-build-6475 via tests/scripts/smoke-tools-lsp-budgets.test.ts:725"
     ]
   },
   "scripts/smoke-tools-resolution.test.ts": {
@@ -2113,6 +2147,12 @@
       "spawn:madge via tests/tools/lens-diagnostics-abort-5097.test.ts:131"
     ]
   },
+  "tools/lens-diagnostics-unasked-server-rows-6536.test.ts": {
+    "reason": "the truncated-scan cells drive the real project scanner over a small tree, which asks real `git` for ignored paths; a double for the scanner would not prove that its truncation flag reaches the report.",
+    "routes": [
+      "spawn:git via tests/tools/lens-diagnostics-unasked-server-rows-6536.test.ts:45"
+    ]
+  },
   "tools/lsp-diagnostics-2776.test.ts": {
     "reason": "starts real `node` child process(es) (spawn), called from the file itself (tests/tools/lsp-diagnostics-2776.test.ts:101), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -2123,6 +2163,12 @@
     "reason": "the production lsp_diagnostics handler asks its empty-result classification only after a real server answered a pull with a finding the severity filter drops; the case needs that answer over a real stdio wire, and a mock of the service would hide the cached-clean replay it must avoid. The child is the shared fake server behind a one-line shim; lsp-spawn-heavy serializes the file.",
     "routes": [
       "spawn:node via tests/tools/lsp-diagnostics-classify-5258.test.ts:57"
+    ]
+  },
+  "tools/lsp-diagnostics-closed-change-4535.test.ts": {
+    "reason": "a server's view of a closed file, the order of its event and the didOpen, and the number of notifications exist only on a real stdio wire between the production client and a server that caches files; a mock client would restate them. The child is the shared fake server behind a shim; lsp-spawn-heavy serializes the file.",
+    "routes": [
+      "spawn:node via tests/tools/lsp-diagnostics-closed-change-4535.test.ts:59"
     ]
   },
   "tools/lsp-diagnostics-config-disabled-6418.test.ts": {

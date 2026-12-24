@@ -1,7 +1,20 @@
 #!/usr/bin/env node
 /**
- * Bundle the compiled extension entry (`dist/index.js`) into a single
- * self-contained ESM file, inlining pure-JS runtime dependencies.
+ * Bundle the compiled extension (`dist/index.js`) into a single self-contained
+ * file, `dist/core.cjs`, inlining pure-JS runtime dependencies, and put the small
+ * entry that loads it (`scripts/dist-entry/index.mjs`) at `dist/index.js`.
+ *
+ * WHY AN ENTRY AND A CORE (#6473)
+ * An installed pi-lens has no copy of the host's `typebox` and
+ * `@earendil-works/pi-tui`, so Node cannot load a file that imports them and
+ * pi's loader (jiti) runs Babel over it instead. With the whole bundle in that
+ * file, the first start after an install took 7 to 9 s and 1.2 GB. The entry
+ * keeps those imports, so the loader transforms only the entry; the core has no
+ * unresolvable import, and Node loads it. It is CommonJS because Node caches an
+ * ES module by URL for the life of the process, which would keep the old code
+ * after `/reload`; a CommonJS module can be dropped from `require.cache`. It is
+ * ASCII because one other character makes V8 store the whole source at two bytes
+ * per character. It is not minified: stack traces in bug reports stay readable.
  *
  * WHY THIS EXISTS
  * pi ships as a `bun build --compile` single-file executable and loads
@@ -11,9 +24,14 @@
  * (minimatch via `file-utils.js` -> jscpd/todo/complexity) fail to load
  * ("Cannot find package 'minimatch' …") and drop to degraded mode. Bundling
  * inlines those deps so the extension imports nothing by bare specifier at load
- * time. Runs after `tsc` (build:dist) has produced `dist/`; bundles in place.
+ * time. Runs after `tsc` (build:dist) has produced `dist/`.
  *
- * KEPT EXTERNAL (not inlined)
+ * THE COMMANDS HAVE NO HOST (#6480)
+ *   The split entries (bins, workers, installer probe) run as Node processes or
+ *   worker threads of their own, so their bundle inlines the host packages it
+ *   reaches. The extension core does not: it takes them from pi (#335).
+ *
+ * KEPT EXTERNAL (not inlined, from the core)
  *   The list lives in ./lib/host-provided-deps.mjs, which is also what
  *   package.json's dependency shape and tests/packaging.test.ts are pinned to
  *   (#1926). Two reasons a package is external:
@@ -72,13 +90,18 @@ import {
 	createIsolatedExecPrefix,
 	readLockedToolVersion,
 } from "./lib/exec-isolation.mjs";
-import { BUNDLE_EXTERNALS } from "./lib/host-provided-deps.mjs";
+import {
+	BUNDLE_EXTERNALS,
+	HOST_PROVIDED_RUNTIME_PACKAGES,
+} from "./lib/host-provided-deps.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ESBUILD_VERSION = readLockedToolVersion({ root, packageName: "esbuild" });
 const distEntry = path.join(root, "dist", "index.js");
-const tmpOut = path.join(root, "dist", "index.bundled.mjs");
+const distCore = path.join(root, "dist", "core.cjs");
+const entrySource = path.join(root, "scripts", "dist-entry", "index.mjs");
+const tmpOut = path.join(root, "dist", "core.bundled.cjs");
 const splitOutDir = path.join(root, "dist", ".bundle-split");
 
 /**
@@ -92,12 +115,11 @@ const splitOutDir = path.join(root, "dist", ".bundle-split");
  * the shipped self-test probes.
  *
  * Chunk layout, measured on this build: these share esbuild chunks
- * (4.13 MB, 126 files) and dist/index.js stays ONE self-contained file
- * (4.97 MB) exactly as before. Splitting index.js into the same chunks would
- * save another ~4 MB (4.93 MB for all seven) but would make pi load ~130
- * files through its loader at session start, and scripts/warm-loader-cache.mjs
- * warms only dist/index.js. Chunks are written at the dist/ ROOT
- * (`chunk-<hash>.js`), beside index.js, so `import.meta.url` inside shared
+ * (4.13 MB, 126 files) and dist/core.cjs stays ONE self-contained file
+ * (4.97 MB when measured). Splitting the core into the same chunks would save
+ * another ~4 MB (4.93 MB for all seven) but would make pi load ~130 files at
+ * session start. Chunks are written at the dist/ ROOT (`chunk-<hash>.js`),
+ * beside index.js, so `import.meta.url` inside shared
  * code resolves to the same directory it does in the single-file bundle.
  */
 export const SPLIT_ENTRIES = [
@@ -130,6 +152,52 @@ const EXTERNAL = BUNDLE_EXTERNALS;
 // ambient require. Prepend a real one so those bundled CJS deps resolve at load.
 const REQUIRE_BANNER =
 	'import { createRequire as __pilensCreateRequire } from "node:module"; const require = __pilensCreateRequire(import.meta.url);';
+
+// The core exports one function: called with the host modules, it runs the bundle
+// and returns its exports. The parentheses make V8 compile the body once instead
+// of scanning it first. CommonJS has no `import.meta.url`, and the core's many
+// users of it (worker, grammar, rule and package-root paths) must see the
+// entry's URL, as they did while the bundle was dist/index.js itself. The
+// directive comes first because esbuild's own ends up inside the function, where
+// a statement precedes it and it means nothing.
+const CORE_BANNER =
+	'"use strict"; const __piLensEntryUrl = require("node:url").pathToFileURL(require("node:path").join(__dirname, "index.js")).href; module.exports = (function (__piLensHostModules) { const module = { exports: {} };';
+const CORE_FOOTER = "return module.exports; });";
+
+/**
+ * The host-provided packages the core value-imports, each replaced by a module
+ * that reads the copy the entry hands over (scripts/dist-entry/index.mjs).
+ */
+export const HOST_MODULE_SHIMS = Object.freeze({
+	typebox: "./scripts/dist-entry/typebox.cjs",
+	"@earendil-works/pi-tui": "./scripts/dist-entry/pi-tui.cjs",
+});
+
+/**
+ * Write every non-ASCII character as a `\uXXXX` escape. esbuild already escapes
+ * string literals, so what is left is in comments and regular expressions, where
+ * the escape means the same (a surrogate pair reads as one code point under the
+ * `u` flag). A character behind a backslash would become an escaped backslash
+ * and the text `uXXXX`, so that input is refused. A tagged template would see
+ * the escape in `raw`; the only tag in this tree that reads it is `String.raw`
+ * building a RegExp, where the escape again means the same.
+ *
+ * @param {string} code
+ * @returns {string}
+ */
+export function escapeNonAscii(code) {
+	const behindBackslash = /\\[\u0080-\uffff]/.exec(code);
+	if (behindBackslash) {
+		const at = behindBackslash.index;
+		throw new Error(
+			`a non-ASCII character follows a backslash at offset ${at}: ${JSON.stringify(code.slice(Math.max(0, at - 40), at + 10))}`,
+		);
+	}
+	return code.replace(
+		/[\u0080-\uffff]/g,
+		(unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
+	);
+}
 
 // The runner that ran `bundle:dist`: npm's CLI, or Bun's binary when Bun ran
 // the install (#6193). Running esbuild through `node <npm-cli> exec` (rather
@@ -167,25 +235,50 @@ export function buildEsbuildExecInvocation({
 			distEntry,
 			"--bundle",
 			"--platform=node",
-			"--format=esm",
-			...EXTERNAL.map((name) => `--external:${name}`),
+			"--format=cjs",
+			...EXTERNAL.filter((name) => !(name in HOST_MODULE_SHIMS)).map(
+				(name) => `--external:${name}`,
+			),
+			...Object.entries(HOST_MODULE_SHIMS).map(
+				([name, shim]) => `--alias:${name}=${shim}`,
+			),
+			"--define:import.meta.url=__piLensEntryUrl",
+			`--banner:js=${CORE_BANNER}`,
+			`--footer:js=${CORE_FOOTER}`,
 			`--outfile=${tmpOut}`,
 		],
 	});
 }
 
 /**
+ * #6480: the split entries run with no pi behind them, so nothing supplies the
+ * host packages they import; the split bundle carries the ones this tree has
+ * installed. A `git:` install has neither (`npm install --omit=dev`), and its
+ * build keeps them external instead of failing on a missing package.
+ *
+ * @param {string} [dir]
+ * @returns {string[]}
+ */
+export function installedHostPackages(dir = root) {
+	return HOST_PROVIDED_RUNTIME_PACKAGES.filter((name) =>
+		existsSync(path.join(dir, "node_modules", name, "package.json")),
+	);
+}
+
+/**
  * #3219: the esbuild invocation for {@link SPLIT_ENTRIES}. Same isolation,
- * externals and require banner as the index bundle; `--splitting` writes the
+ * require banner as the index bundle; the externals are the same less
+ * {@link installedHostPackages}. `--splitting` writes the
  * shared code once as `chunk-<hash>.js`. Output goes to a staging directory
  * because esbuild refuses to overwrite its own inputs (the bins are bundled
  * over their tsc emit).
  *
- * @param {{ runnerCli: string | undefined, execPrefix: string }} args
+ * @param {{ runnerCli: string | undefined, execPrefix: string, inline?: string[] }} args
  */
 export function buildSplitEsbuildExecInvocation({
 	runnerCli: runnerCliPath,
 	execPrefix,
+	inline = installedHostPackages(),
 }) {
 	return buildIsolatedExecInvocation({
 		runnerCli: runnerCliPath,
@@ -202,7 +295,9 @@ export function buildSplitEsbuildExecInvocation({
 			"--format=esm",
 			"--splitting",
 			"--chunk-names=chunk-[hash]",
-			...EXTERNAL.map((name) => `--external:${name}`),
+			...EXTERNAL.filter((name) => !inline.includes(name)).map(
+				(name) => `--external:${name}`,
+			),
 			`--banner:js=${REQUIRE_BANNER}`,
 			`--outdir=${splitOutDir}`,
 		],
@@ -241,13 +336,13 @@ export function main() {
 		);
 		process.exit(1);
 	}
-	// Idempotency guard: the bundle step rewrites dist/index.js IN PLACE, so a
-	// second standalone `npm run bundle:dist` (without build:dist's fresh tsc
-	// emit) would re-bundle the bundle and prepend the require banner a second
-	// time — a duplicate `const require` declaration that fails to load
-	// ("Identifier '__pilensCreateRequire' has already been declared"). Detect
-	// the banner and no-op instead.
-	if (readFileSync(distEntry, "utf8").startsWith(REQUIRE_BANNER)) {
+	// Idempotency guard: this step replaces the tsc emit at dist/index.js with the
+	// entry, so a second standalone `npm run bundle:dist` (without build:dist's
+	// fresh emit) would bundle the entry as if it were the extension. The two are
+	// told apart by the entry's own first line.
+	const entry = readFileSync(entrySource, "utf8");
+	const entryMark = entry.slice(0, entry.indexOf("\n"));
+	if (readFileSync(distEntry, "utf8").startsWith(entryMark)) {
 		console.error(
 			"[bundle] dist/index.js is already bundled — skipping (run build:dist for a fresh emit).",
 		);
@@ -268,11 +363,13 @@ export function main() {
 
 	if (!runEsbuild(buildEsbuildExecInvocation)) process.exit(1);
 
-	// Prepend the require banner, then replace the tsc-emitted entry in place.
-	writeFileSync(tmpOut, `${REQUIRE_BANNER}\n${readFileSync(tmpOut, "utf8")}`);
-	renameSync(tmpOut, distEntry);
+	// The core first, the entry last: an interrupted run leaves the tsc emit at
+	// dist/index.js, so the next run bundles again.
+	writeFileSync(tmpOut, escapeNonAscii(readFileSync(tmpOut, "utf8")));
+	renameSync(tmpOut, distCore);
+	writeFileSync(distEntry, entry);
 	console.error(
-		`[bundle] wrote self-contained ${path.relative(root, distEntry)}`,
+		`[bundle] wrote self-contained ${path.relative(root, distCore)} and its entry ${path.relative(root, distEntry)}`,
 	);
 }
 

@@ -17,28 +17,47 @@ export interface BudgetRowVerdict {
 	detail: string;
 }
 
-export interface SeededDiagnosticExpectation {
-	expectedMessage?: string;
-	expectMessageMatch?: string;
-	expectServerId?: string;
-	expectDiagnosticCode?: string;
+export interface SeededFinding {
+	server: string;
+	line: number;
+	message?: string;
+	code?: string;
 }
 
+export interface SeededDiagnosticExpectation {
+	finding?: SeededFinding;
+}
+
+type SeededDiagnostic = {
+	message?: string;
+	serverId?: string;
+	code?: string | number;
+	rule?: string;
+	line?: number;
+	range?: { start?: { line?: number } };
+};
+
 export function seededDiagnosticFound(
-	diags:
-		| ReadonlyArray<{
-				message?: string;
-				source?: string;
-				serverId?: string;
-				code?: string | number;
-				rule?: string;
-		  }>
-		| undefined,
+	diags: ReadonlyArray<SeededDiagnostic> | undefined,
 	fx?: SeededDiagnosticExpectation,
+	options?: { lineShift?: number },
 ): boolean;
 
+export function sweepTextHasFinding(
+	text: string | undefined,
+	fx?: SeededDiagnosticExpectation,
+	options?: { lineShift?: number; at?: (line: number) => string },
+): boolean;
+
+export function describeFindings(
+	diags: ReadonlyArray<SeededDiagnostic> | undefined,
+): string;
+
 export interface BudgetKnownRedEntry {
-	verdict: string;
+	/** The verdicts this row admits; an array is one fact with two readings. */
+	verdict: string | string[];
+	/** `landing-unconfirmed` is admitted only for a landing with no findings. */
+	emptyLanding?: boolean;
 	issue: string;
 	intermittent?: boolean;
 }
@@ -67,10 +86,12 @@ export function classifyLandingUnconfirmed(obs: {
 	elapsedMs: number;
 	ceilingMs: number;
 	attempts: number;
-}): BudgetRowVerdict;
+	diags?: unknown[];
+}): BudgetRowVerdict & { landingDiags?: number };
 
 export function classifyServerCeiling(obs: {
 	cell: string;
+	started?: boolean;
 	elapsedMs: number;
 	ceilingMs: number;
 }): BudgetRowVerdict;
@@ -100,3 +121,32 @@ export function classifyAuxiliaryPublish(obs: {
 	budgetMs: number;
 	available?: boolean;
 }): BudgetRowVerdict;
+
+export const VERDICTS_NAMING_LEFTOVER: Set<string>;
+export const LEFTOVER_DIAGNOSTIC_CAP: number;
+export const LEFTOVER_PULL_FAILURE_CAP: number;
+export const LEFTOVER_TEXT_CAP: number;
+export function describeLeftover(obs: {
+	touched: Record<string, unknown> | undefined;
+	diags: unknown[] | undefined;
+	judged?: Array<[string, number]>;
+	versionOf?: (diagnostic: unknown) => number | undefined;
+	pullFailures?: Array<Record<string, unknown>>;
+}): string;
+
+export function unconfirmedHelpers(
+	touched: { unconfirmedServerIds?: readonly string[] } | null | undefined,
+	auxiliaryIds: ReadonlySet<string> | undefined,
+): string[];
+
+export function primaryConfirmed(
+	touched:
+		| {
+				confirmation?: string;
+				primaryAnswered?: boolean;
+				unconfirmedServerIds?: readonly string[];
+		  }
+		| null
+		| undefined,
+	auxiliaryIds: ReadonlySet<string> | undefined,
+): boolean;

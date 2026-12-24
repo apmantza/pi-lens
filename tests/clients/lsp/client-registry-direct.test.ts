@@ -24,6 +24,7 @@ import {
 } from "../../../clients/degradation-ledger.js";
 import type { LSPClientInfo } from "../../../clients/lsp/client.js";
 import { LSPService } from "../../../clients/lsp/index.js";
+import { VERSION_LIMIT } from "../../../clients/lsp/opengrep-private-root.js";
 import { initLSPConfig } from "../../../clients/lsp/config.js";
 import {
 	ClientRegistry,
@@ -1645,6 +1646,30 @@ describe("ClientRegistry skip records and cooldown expiry (#4449)", () => {
 		expect(internals(f.registry).idleEvictionTimers.has(f.key)).toBe(true);
 		expect(internals(f.registry).clientLastUsedAt.get(f.key)).toBe(T0);
 		expect(f.spawn).not.toHaveBeenCalled();
+	});
+
+	// Recurrence (#6506): opengrep grows with every version it scans, so its
+	// transport asks for a replacement. The registry must take the old client
+	// down and spawn a new one, and must not count that as a death.
+	it("replaces a live client that asks for it, without a breaker count", async () => {
+		const f = ensureFixture();
+		const spent = Object.assign(fakeClient("ts", f.root), {
+			recycleDue: () => true,
+		});
+		f.registry.clients.set(f.key, spent);
+
+		const next = await f.ensure(() => {});
+
+		expect(spent.shutdown).toHaveBeenCalledWith({ reason: "recycle" });
+		expect(next?.client).not.toBe(spent);
+		expect(f.spawn).toHaveBeenCalledTimes(1);
+		expect(f.registry.broken.has(f.key)).toBe(false);
+		expect(logLatency).toHaveBeenCalledWith(
+			expect.objectContaining({
+				phase: "lsp_server_recycle",
+				metadata: { serverId: "ts", versionLimit: VERSION_LIMIT },
+			}),
+		);
 	});
 });
 

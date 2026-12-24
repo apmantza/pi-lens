@@ -204,11 +204,10 @@ alone.
   results include a `suggestedDump` hint pointing at `ast_grep_search` with `dump=true`.
 - **`ast_grep_replace`** — AST-aware structural replace. Re-validates the pattern
   against the current file before writing and reports a clear error if the
-  file changed since the preview. Under `--no-autofix` (`autofix.enabled:
-  false`) a preview with `apply: false` still runs and `apply: true` is
-  refused before any scan (`tools/ast-grep-replace.ts`). An apply also refuses
-  a file outside the session's writable roots, as `lens_diagnostic_mark` and a
-  language-server workspace edit do (#5417).
+  file changed since the preview. `--no-autofix` (`autofix.enabled: false`)
+  does not disable it; `tools.ast_grep_replace.enabled: false` turns the tool
+  off. An apply refuses a file outside the session's writable roots, as
+  `lens_diagnostic_mark` and a language-server workspace edit do (#5417).
 - **`ast_grep_search` with `dump=true`** — Dumps the raw tree-sitter AST for a source snippet. Use
   this when an `ast_grep_search` or `ast_grep_replace` pattern returns zero
   matches and the correct node kind or field name is unknown. `includeAnonymous`
@@ -348,6 +347,11 @@ alone.
   folded in via `refreshRunners`.
 
 ## Codemode
+
+Set `tools.exposure: "codemode"` in the user config to keep every pi-lens tool
+out of the declared tool list and call them from scripts under the `lens`
+namespace. See [Codemode exposure](globalconfig.md#codemode-exposure). The
+notes about lazy loading below apply to the default, `"direct"`.
 
 - When lazy tool loading is active (`tools.lazy: true`, the default, or
   `"auto"` on a model that supports mid-conversation system messages), the situational pi-lens tools are not callable from a

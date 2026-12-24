@@ -20,7 +20,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -29,6 +29,7 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../clients/latency-logger.js";
+import { resetWorkspaceDiagnosticsCacheSession } from "../../clients/lsp/workspace-diagnostics-session.js";
 import { lookForOutOfBandChanges } from "../../clients/out-of-band-changes.js";
 import {
 	pollUntil,
@@ -237,6 +238,14 @@ describe("the born-after-start phase over a real language-server wire (#4521)", 
 		service = lsp.getLSPService() as unknown as typeof service;
 	});
 
+	// #6301: a config change the earlier cases made (the config witnesses) moves
+	// the session's dependencies-changed stamp, which every server's skipped
+	// re-send waits out (#6294). It held one poll of the never-picks-up server
+	// for about 7 s, so a 1.5 s deadline saw 2 calls. A new session clears it.
+	beforeEach(() => {
+		resetWorkspaceDiagnosticsCacheSession();
+	});
+
 	afterAll(async () => {
 		await cleanupTestEnvironmentsDrained("pi-lens-4521-born-", {
 			beforeDrain: async () => {
@@ -246,12 +255,40 @@ describe("the born-after-start phase over a real language-server wire (#4521)", 
 		resetProjectTrust();
 	});
 
+	/** The nightly edit driver over the source modules this suite runs. */
+	async function realEditDriver() {
+		const specifier = "../../scripts/lib/drive-edit.mjs";
+		const { createEditDriver } = (await import(specifier)) as {
+			createEditDriver: (
+				seams: unknown,
+			) => (file: string, content: string, opts: unknown) => Promise<unknown>;
+		};
+		const { resyncLspFile } = await import("../../clients/pipeline.js");
+		const { createDispatchContext } =
+			await import("../../clients/dispatch/dispatcher.js");
+		const { FactStore } = await import("../../clients/dispatch/fact-store.js");
+		const { AUXILIARY_LSP_PROFILES } =
+			await import("../../clients/dispatch/auxiliary-lsp.js");
+		return createEditDriver({
+			lsp: service,
+			resyncLspFile,
+			createDispatchContext,
+			lspRunner: (await import("../../clients/dispatch/runners/lsp.js"))
+				.default,
+			FactStore,
+			profiles: AUXILIARY_LSP_PROFILES,
+			// The witness reads no timing, and test mode writes no latency log.
+			rows: { mark: async () => 0, since: async () => [] },
+		});
+	}
+
 	async function phase(
 		fixture: unknown,
 		poll: { deadlineMs: number; intervalMs: number },
 	) {
 		const { createLspDiagnosticsTool } =
 			await import("../../tools/lsp-diagnostics.js");
+		const driveEdit = await realEditDriver();
 		return runCreatedModuleWitness(fixture as never, {
 			workspace,
 			execute: (
@@ -268,7 +305,8 @@ describe("the born-after-start phase over a real language-server wire (#4521)", 
 					onUpdate,
 					ctx,
 				),
-			getLSPService: () => service,
+			edit: (file: string, content: string) =>
+				driveEdit(file, content, { cwd: workspace }),
 			...poll,
 		});
 	}

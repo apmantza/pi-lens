@@ -42,7 +42,15 @@ type Doc = {
 // baseline of 22 that #6193 emptied, because a Bun git install broke in the
 // unlisted `prepare` chain. ci.yml holds `Install test`, which runs on every
 // pull request, so it stays out. Shrink-only.
-const OUTSIDE_THE_FILTER = [".github/workflows/ci.yml"];
+// install-matrix.yml (#6481) runs its own files and has no path filter.
+const OUTSIDE_THE_FILTER = [
+	".github/workflows/ci.yml",
+	".github/workflows/install-matrix.yml",
+	"scripts/install-cell.mjs",
+	"scripts/installed-commands.mjs",
+	"scripts/install-matrix-cells.mjs",
+	"scripts/lib/peak-rss.cjs",
+];
 const doc = yaml.load(readFileSync(resolve(ROOT, WORKFLOW), "utf8")) as Doc;
 
 describe("PR_SMOKE_PATHS entries (#4291)", () => {

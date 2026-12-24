@@ -610,10 +610,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 	snapshot: {
 		// #6358 slices 3+4: the shared process-table observation owner.
 		"clients/process-snapshot.ts": 37,
-		"clients/agent-nudge.ts": 1,
+		// 1 -> 2 (#6471): the told-servers store's `snapshot` field.
+		"clients/agent-nudge.ts": 2,
 		"clients/dispatch/runners/tree-sitter.ts": 5,
 		"clients/file-utils.ts": 3,
-		"clients/lens-engine.ts": 11,
+		"clients/lens-engine.ts": 12,
 		// 2 -> 3 (#4485): the command-pull tier reads the primary's capability
 		// `snapshot` for the tsserver request command.
 		"clients/lsp/cascade-tier.ts": 3,
@@ -625,7 +626,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/opaque-mutation-scan.ts": 8,
 		"clients/pipeline.ts": 6,
 		"clients/project-diagnostics/cache.ts": 16,
-		"clients/project-diagnostics/scanner.ts": 10,
+		"clients/project-diagnostics/scanner.ts": 11,
 		"clients/project-report.ts": 3,
 		// #4129 adds the word-index splice and worker heap slot's snapshot uses.
 		"clients/project-snapshot.ts": 130,
@@ -646,7 +647,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"tools/lsp-navigation.ts": 9,
 		// 22 -> 23 (#1634): `pilens_project_scan` reads the policy's suppressed
 		// count off the scan result its handler already names `snapshot`.
-		"mcp/server.ts": 23,
+		"mcp/server.ts": 25,
 	},
 	telemetry: {
 		"clients/lsp-mutation.ts": 11,
@@ -669,7 +670,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/grammar-source.ts": 5,
 		// #6362: reads the host package manifest's literal version field and its
 		// host-floor release string; not a pi-lens generation identity.
-		"clients/host-version.ts": 8,
+		// 8 -> 9 (#6443): the manifest's version is also kept for `isHostAtLeast`.
+		"clients/host-version.ts": 9,
 		"clients/install-diagnostics.ts": 3,
 		// 60 -> 54 (#5624): vale's asset names drop their pinned `version` constant.
 		"clients/installer/index.ts": 54,
@@ -699,7 +701,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// answered push/workspace-pull version before converting positions.
 		// 41 -> 47 (#6233 r3): the stored-row reference and the sent-content
 		// binding carry the LSP document version field those positions used.
-		"clients/lsp/client.ts": 47,
+		// #6506: the LSP document `version`, a protocol name, for a version no
+		// publish will answer.
+		"clients/lsp/client.ts": 53,
+		// #6506: the LSP document `version` each private copy is made for.
+		"clients/lsp/opengrep-private-root.ts": 10,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		// #6234: the stored binding's own `version` field, written and compared
 		// once where the push answer is stored (moved from client.ts).
@@ -730,11 +736,14 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// family's shape version, not a monotonic generation.
 		"clients/process-bridge.ts": 6,
 		"clients/process-singletons.ts": 10,
-		"clients/project-diagnostics/cache.ts": 2,
+		// #5258: the stored snapshot field is named `version`.
+		"clients/project-diagnostics/cache.ts": 3,
 		"clients/project-diagnostics/runner-adapters/trivy.ts": 2,
 		"clients/project-diagnostics/scanner.ts": 2,
 		"clients/project-diagnostics/types.ts": 2,
-		"clients/project-snapshot.ts": 17,
+		// #5984: 17 -> 19. The sequence-index meta writer checks the existing
+		// meta's schema version and writes the current version field.
+		"clients/project-snapshot.ts": 19,
 		"clients/read-bridge.ts": 2,
 		// #3873: the persisted read-set's own schema `version` on the
 		// `read_guard_branch_retained` row (`payloadVersion`), not a generation.

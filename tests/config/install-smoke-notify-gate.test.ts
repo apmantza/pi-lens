@@ -17,6 +17,7 @@ const NOTIFY_PATH = ".github/workflows/install-smoke-notify.yml";
 // this list or exempt is tests/config/scheduled-workflow-follow-up.test.ts.
 const REPORTED_PATHS = [
 	".github/workflows/install-smoke.yml",
+	".github/workflows/install-matrix.yml",
 	".github/workflows/grammar-health.yml",
 	".github/workflows/codeql.yml",
 	".github/workflows/lifecycle-smoke.yml",

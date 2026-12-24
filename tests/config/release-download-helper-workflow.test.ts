@@ -26,8 +26,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { workflowDocument } from "../../scripts/dispatch-safety.mjs";
 import { TLA_TOOLS } from "../../scripts/check-tla-models.mjs";
+import { workflowDocument } from "../../scripts/dispatch-safety.mjs";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -159,10 +159,6 @@ const ADMITTED_FETCHES: Record<string, string> = {
 		"gh api reads this run's job conclusions for a verdict; no file is downloaded or executed",
 	".github/workflows/compat-smoke.yml::compat-smoke-alert::Alert on contract drift or infra failure (create-or-update tracking issue)":
 		"https://github.com/... appears only as markdown link text in an issue body; nothing is fetched",
-	".github/workflows/tool-smoke.yml::tool-smoke::Install jdtls 1.63.0 for the cascade layer":
-		"digest-pinned best-effort download from download.eclipse.org; the helper takes github.com release assets only, and this step must stay continue-on-error with its own digest error",
-	".github/workflows/tool-smoke.yml::tool-smoke::Provision extra LSP servers (elixir-ls, lean, ocamllsp, shuck)":
-		"opam fetches the OCaml 5.2.1 compiler and ocaml-lsp-server 1.21.0 from https://opam.ocaml.org; the helper serves github.com release assets only, and an install failure is caught and degraded to a warning naming the server",
 	".github/workflows/tool-smoke.yml::tool-smoke::LSP conformance matrix (report-only)":
 		"gh run download reads this repository's own previous lsp-conformance artifact, a JSON matrix the probe only compares cells against (#6247); nothing downloaded is executed, and a failed download leaves every cell `reproduced: null`",
 	".github/workflows/ci-infra-kill-rerun.yml::classify::env.PR_NUMBER":
@@ -204,10 +200,10 @@ export function fetchSites(
 	const doc = workflowDocument(source) as Document;
 	const sites: Array<{ key: string; why: string }> = [];
 	const addEnv = (scope: string, env: Record<string, unknown> | undefined) => {
+		// Unlike a run block, an env value is not shell: a `$` or `${{ }}`
+		// is data until a run block uses it, so only a literal or an
+		// expression carrying `://` is a hit here.
 		for (const [name, value] of Object.entries(env ?? {}))
-			// Unlike a run block, an env value is not shell: a `$` or `${{ }}`
-			// is data until a run block uses it, so only a literal or an
-			// expression carrying `://` is a hit here.
 			if (typeof value === "string" && URL_LITERAL.test(value))
 				sites.push({
 					key: `${file}::${scope}::env.${name}`,
@@ -835,13 +831,13 @@ describe("release downloads go through the fetch-verified helper", () => {
 		expect(violations).toEqual([]);
 	});
 
-	it("the population is not empty: eight helper calls across the workflows", () => {
-		// Floor: the seven workflow download sites plus the TLA+ jar. An empty
+	it("the population is not empty: seven helper calls across the workflows", () => {
+		// Floor: the six workflow download sites plus the TLA+ jar. An empty
 		// scan would pass both tests above, so the floor is the real population.
 		assertNonEmptyScan(
 			"helper call sites under .github/workflows",
 			helperCalls().length,
-			8,
+			7,
 		);
 	});
 
@@ -1155,7 +1151,11 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 		// and unretried. `npm install --global bun@latest` keeps `latest` and
 		// takes the platform binary from the registry, where the workflow's
 		// npm_config_fetch_retries applies and a 404 is not retried.
-		const jobs = ["install-smoke.yml", "strict-install.yml"].flatMap((file) => {
+		const jobs = [
+			"install-smoke.yml",
+			"strict-install.yml",
+			"install-matrix.yml",
+		].flatMap((file) => {
 			const doc = workflowDocument(
 				readFileSync(join(WORKFLOWS, file), "utf8"),
 			) as Document;
@@ -1193,7 +1193,7 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 		}
 		expect(installs).toContain("host-latest-smoke");
 		assertNonEmptyScan(
-			"bun install steps in install-smoke.yml and strict-install.yml",
+			"bun install steps in the install workflows",
 			installs.length,
 			4,
 		);

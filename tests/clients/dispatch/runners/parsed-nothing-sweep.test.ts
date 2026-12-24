@@ -235,7 +235,8 @@ describe("parsed-nothing sweep (#1948)", () => {
 			"the ratchet registry scraper matched nothing",
 			// 7 -> 6 (#6216): psscriptanalyzer reads through readReport now.
 			// 6 -> 3 (#5258): fact-rules, lsp and tree-sitter take finishLaneRun.
-		).toBeGreaterThanOrEqual(3);
+			// 3 -> 2 (#5258): ast-grep-napi takes it too.
+		).toBeGreaterThanOrEqual(2);
 
 		const doubleDeclared = Object.keys(EXEMPT).filter((name) =>
 			ratchetDeclared.has(name),

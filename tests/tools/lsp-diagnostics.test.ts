@@ -335,6 +335,10 @@ describe("lsp_diagnostics tool", () => {
 				321,
 				"sweep",
 				["opengrep", "ast-grep", "zizmor", "typos"],
+				undefined,
+				// #6433: the standalone query's local touch is a saved touch, so
+				// its warm request carries the same declaration.
+				true,
 			);
 			expect(ensureWarmForSweep).not.toHaveBeenCalled();
 			expect(touchFile).not.toHaveBeenCalled();
@@ -454,6 +458,38 @@ describe("lsp_diagnostics tool", () => {
 			// The control: with the switch unset the incumbent's gap is reported.
 			expect(await gap()).toEqual(["ast-grep", "typos"]);
 			expect(await gap((name) => name === "no-ast-grep")).toEqual(["typos"]);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// Recurrence (#6528 review F2): the query's touch named no session, so the
+	// late answer was told to that conversation a second time.
+	it("names the conversation in a one-file query's touch, not in a sweep's", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-who-"));
+		const file = path.join(tmpDir, "good.ts");
+		fs.writeFileSync(file, "const value = 1;\n");
+		const touchFile = (
+			mocked.service as { touchFile: ReturnType<typeof vi.fn> }
+		).touchFile;
+		const run = (params: Record<string, unknown>) =>
+			createLspDiagnosticsTool().execute(
+				"diag-who",
+				{ severity: "all", ...params },
+				new AbortController().signal,
+				null,
+				{ cwd: ".", sessionManager: { getSessionId: () => "session-a" } },
+			);
+		try {
+			await run({ path: file });
+			expect(touchFile.mock.calls.at(-1)?.[2]).toMatchObject({
+				explicitQuery: true,
+				sessionId: "session-a",
+			});
+			touchFile.mockClear();
+			await run({ paths: [file, file] });
+			expect(touchFile).toHaveBeenCalled();
+			expect(touchFile.mock.calls.at(-1)?.[2]).not.toHaveProperty("sessionId");
 		} finally {
 			removeTempDirSync(tmpDir);
 		}

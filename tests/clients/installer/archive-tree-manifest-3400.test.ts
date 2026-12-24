@@ -407,7 +407,11 @@ describe("archive launcher must be runnable, not merely present", () => {
 	it("refuses a launcher path that is a directory", async () => {
 		const live = liveLauncher("spotbugs", "bin/spotbugs");
 		route("spotbugs", GOOD, {});
-		stubExtractor({ "bin/spotbugs": { content: "", dir: true } });
+		stubExtractor({
+			"bin/spotbugs": { content: "", dir: true },
+			// #6517: folders alone would read as an empty unpack.
+			"lib/spotbugs.jar": { content: "JAR" },
+		});
 
 		const ok = await installTool("spotbugs");
 

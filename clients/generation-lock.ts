@@ -136,12 +136,38 @@ export function recordLegacyLockHeld(legacyPath: string): void {
 	});
 }
 
-/** Release a generation this process holds by marking it released. */
+/**
+ * Release a generation this process holds by marking it released.
+ *
+ * The marker is created exclusively, so an entry already at its name is never
+ * opened, whatever it is. Readers judge the marker by its name in the
+ * directory listing, so any entry there already reads as released: a plain
+ * file is the release done before, and anything else (a link, a directory) is
+ * not this lock's marker and is recorded. When no marker could be created the
+ * generation stays live until its owner dies or the lease runs out, which is
+ * recorded too.
+ */
 export function releaseGeneration(hold: GenerationHold): void {
+	const marker = path.join(hold.dir, releasedName(hold.generation));
 	try {
-		fs.writeFileSync(path.join(hold.dir, releasedName(hold.generation)), "");
+		fs.writeFileSync(marker, "", { flag: "wx" });
+	} catch (error) {
+		if (isPlainFile(marker)) return;
+		incrementDegradationCount({
+			kind: "generation-lock-release-unmarked",
+			subject: path.resolve(hold.dir),
+			reason: `could not create the release marker of lock generation ${hold.generation} (${(error as NodeJS.ErrnoException).code ?? "unknown"})`,
+		});
+	}
+}
+
+/** Whether `file` is itself a regular file; a link is judged as a link. */
+function isPlainFile(file: string): boolean {
+	try {
+		return fs.lstatSync(file).isFile();
 	} catch {
-		// The generation stays live until its owner dies or the lease runs out.
+		// none: a marker that cannot be read is not one, and the caller records it.
+		return false;
 	}
 }
 

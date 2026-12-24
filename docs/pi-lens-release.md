@@ -3,7 +3,12 @@
 ## Build, packaging, and release
 
 `main` and `pi.extensions[0]` point to `dist/index.js`; `dist/` is generated and
-not committed. `prepare` builds it for git and package installs. pi drops a
+not committed. `prepare` builds it for git and package installs. The entry
+(`scripts/dist-entry/index.mjs`) is small on purpose: pi's loader transforms it,
+and it `require`s the bundle, `dist/core.cjs`, which Node loads natively. A core
+that goes through pi's loader costs 7-9 s on the first start (#6473); the
+install matrix (`install-matrix.yml`, #6481), which the tag and publish jobs
+wait for through `install-gate`, fails a start over its budget. pi drops a
 manifest entry whose file is missing without an error, so `pi.extensions[1]` is
 the committed `extension-build-guard.mjs`: with no `dist/index.js` it fails the
 load with one clear message (#6210). That error stops pi itself, not only
@@ -57,6 +62,20 @@ release PR:
 3. `post-publish` ("Post-publish check" below, #6239) installs what
    `publish-npm` published.
 
+`publish-npm` publishes the tarball the cells installed (#6481). The matrix's
+`pack` job packs the release ref once, with the npm `package.json` pins, and
+records its name, version and sha512; `publish-npm` downloads that file, checks
+it with `scripts/release-tarball.mjs verify` and publishes it, with no install,
+build or second pack. The scripts that pack, judge and verify come from the
+commit that runs the workflow, so a republish of an older tag can pass them.
+
+`install-gate` (`scripts/release-install-gate.mjs`, #6481) runs before the tag
+and the publish. It reads the job fields of `install-matrix.yml`'s cells: a
+Linux or Windows cell must succeed; a macOS cell that ran and failed blocks;
+a macOS cell no runner took, or one still queued after 45 min, is printed
+`not measured on macOS`; any other unfinished cell, or an unreadable or
+incomplete job list, blocks after 45 min.
+
 ### Post-publish check
 
 `release.yml`'s `post-publish` job `needs: publish-npm`. It runs three cells,
@@ -67,11 +86,12 @@ release PR:
 serves that exact version (4.7.0's registry lag was 10 min, #6364), then sets
 pi's `npmCommand` to the manager, runs pi's own installer,
 `pi install npm:pi-lens@<version>`, and passes only if `pi list` shows that
-exact spec, the installed `package.json` says that version, and
+exact spec, the installed `package.json` says that version,
 `scripts/rpc-load-check.mjs` shows pi loading pi-lens through start, warm-up
-and a first turn. A wait that reaches the cap reports its own `registry-timeout`
+and a first turn, and `scripts/install-cell.mjs` finds the start within the time
+and memory budget and every command starting (#6481). A wait that reaches the cap reports its own `registry-timeout`
 outcome and skips the install; each poll is bounded to the remaining wait so the
-wait cannot overrun, and the job's 60-minute cap holds that wait and the three
+wait cannot overrun, and the job's 70-minute cap holds that wait and the four
 8-minute command bounds. An npm spawn error other than `ETIMEDOUT` stops the
 wait at once as `registry-error`, also without running the install. The matrix
 has no `exclude`: a skipped cell is not a green one.
@@ -98,7 +118,9 @@ cannot stop it, only name it.
 
 1. Open the run from the issue and read each red `post-publish` cell's log: its
    outcome lines (`registry-timeout`, `install`, `registered`, `version`,
-   `pi-loads`) say which step failed.
+   `pi-loads`, `start-and-commands`) say which step failed. Under
+   `start-and-commands`, a `FAIL:` line names a slow start, too much memory
+   (`peak memory`) or a command that does not start (its `bin` name).
 2. Re-run only the red cells once. A cell that passes on the re-run was a
    registry or runner blip: close the issue and say so in it. Nothing retries a
    cell for you.

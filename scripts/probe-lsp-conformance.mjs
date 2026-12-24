@@ -56,8 +56,8 @@
  *
  * The matrix is rewritten after every server (`complete: false` until the
  * last), so a run killed by its step bound still leaves every row it
- * measured. `--previous` is last night's matrix: each cell then says whether
- * it reproduced and for how many nights (`carryNights`).
+ * measured. `--previous` is the last run's matrix: each cell then says whether
+ * it reproduced and on how many days in a row (`carryNights`).
  *
  * Requires `npm run build:dist`. Report-only: it installs nothing and
  * measures the servers earlier steps installed. It exits 1 when it measured
@@ -112,6 +112,7 @@ import {
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
 import { commentFor } from "./lib/probe-fixture.mjs";
+import { readLaunchedVersion } from "./lib/server-provenance.mjs";
 
 const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -210,6 +211,9 @@ function readPrevious(target) {
 	}
 }
 const previous = readPrevious(flagValue("--previous", undefined));
+// One run is one capture day: every checkpoint takes the run's start time, so
+// a run that crosses UTC midnight does not count a retained row twice.
+const date = new Date().toISOString();
 
 // Pin PI_LENS_HOME/PILENS_DATA_DIR before the first dist/ import (#2670).
 withScratchHome();
@@ -227,6 +231,7 @@ const { getServersForFileWithConfig, initLSPConfig } = await imp(
 const { isAuxiliary } = await imp("dist/clients/lsp/server-traits.js");
 const { setLspWireTap } = await imp("dist/clients/lsp/client.js");
 const { wireSummaryFor } = await imp("dist/clients/lsp/wire-observability.js");
+const installer = await imp("dist/clients/installer/index.js");
 const { getLanguageId } = await imp("dist/clients/lsp/language.js");
 const { SPEC_RULES, deviationFor, noDiagnosticsDeclarationFor } = await imp(
 	"dist/clients/lsp/spec-contract.js",
@@ -316,7 +321,7 @@ function writeMatrix(finished, progress) {
 	const matrix = {
 		schema: MATRIX_SCHEMA,
 		complete: finished && complete,
-		date: new Date().toISOString(),
+		date,
 		os: process.platform,
 		piLensSha: process.env.GITHUB_SHA ?? "unknown",
 		runner: process.env.CI ? "ci" : "dev",
@@ -342,7 +347,7 @@ function writeMatrix(finished, progress) {
 		previous: {
 			status: previous.status,
 			...(previous.matrix?.date ? { date: previous.matrix.date } : {}),
-			compared: carryNights(servers, previous.matrix),
+			compared: carryNights(servers, previous.matrix, date),
 		},
 		servers,
 		// #6279 slice 3: judged on every measured server's trace.
@@ -404,10 +409,11 @@ async function visit(fx) {
 			]),
 		),
 		...(entry.serverInfo ? { serverInfo: entry.serverInfo } : {}),
+		...(entry.serverVersion ? { serverVersion: entry.serverVersion } : {}),
 		...(entry.detail ? { detail: entry.detail } : {}),
 		...(entry.shutdown ? { shutdown: entry.shutdown } : {}),
 		rows:
-			(!interrupted && entry.rows) ||
+			entry.rows ||
 			serverRuleRows(rules, {
 				interrupted: entry.client !== undefined ? interrupted : undefined,
 				exitedAt: entry.exitedAt,
@@ -483,6 +489,7 @@ async function probeFixture(fx, entry, bound) {
 		tmpPrefix: "lsp-conformance-",
 	});
 	let client;
+	let sequence;
 	let lastDriverSend = "initialize";
 	try {
 		bound.checkpoint();
@@ -599,7 +606,7 @@ async function probeFixture(fx, entry, bound) {
 			}),
 		});
 		const incremental = syncKind(declared) === "incremental";
-		const sequence = probeSequenceForFixture(fx, {
+		sequence = probeSequenceForFixture(fx, {
 			seed: seedText,
 			edit: editText,
 			controlFile,
@@ -713,7 +720,24 @@ async function probeFixture(fx, entry, bound) {
 					ms,
 				),
 			);
-		const pos = probePosition(lastSentText(plan, incremental));
+		let documentSymbols;
+		if (provider(cap.documentSymbolProvider)) {
+			await settleWithin(
+				connection
+					.sendRequest("textDocument/documentSymbol", { textDocument: { uri } })
+					.then((result) => {
+						documentSymbols = result;
+					})
+					.catch(() => {}),
+				probeWindowMs,
+			);
+		}
+		const probe = probePosition(
+			lastSentText(plan, incremental),
+			documentSymbols,
+		);
+		const pos = { line: probe.line, character: probe.character };
+		const positionResolved = probe.resolved === true;
 		const shapePlan = resultShapeProbePlan({
 			capabilities: cap,
 			uri,
@@ -760,8 +784,6 @@ async function probeFixture(fx, entry, bound) {
 				textDocument: { uri },
 				position: pos,
 			});
-		if (provider(cap.documentSymbolProvider))
-			req("textDocument/documentSymbol", { textDocument: { uri } });
 		if (shapePlan.workspaceSymbol)
 			settle(
 				connection
@@ -1014,6 +1036,7 @@ async function probeFixture(fx, entry, bound) {
 			watchedUri,
 			watchedControlUri,
 			clientUri,
+			positionResolved,
 			noDiagnostics: noDiagnosticsDeclarationFor(entry.info),
 			deviationFor: (id) => deviationFor(entry.info, id),
 		};
@@ -1021,6 +1044,11 @@ async function probeFixture(fx, entry, bound) {
 		entry.clientCells = clientRuleCells(clientRules, input);
 		const init = entry.rows.INITIALIZE_RAW;
 		entry.serverInfo = init?.raw?.serverInfo ?? undefined;
+		if (!entry.serverInfo?.version)
+			entry.serverVersion = readLaunchedVersion(
+				client.getLaunchCommand?.(),
+				installer,
+			);
 		entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
 		entry.wireCounts = wireSummaryFor(client.connection).methods;
 		entry.wire = `${entry.serverId}.jsonl`;
@@ -1055,12 +1083,40 @@ async function probeFixture(fx, entry, bound) {
 						r.method === "textDocument/didOpen" &&
 						r.uri?.endsWith(`/${encodeURIComponent(name)}`),
 				)?.uri;
+			const watchedUri = openedUri(`watched-probe-${base}`);
+			const watchedControlUri = openedUri(`watched-control-${base}`);
+			const clientUri = openedUri(`client-probe-${base}`);
+			entry.rows = serverRuleRows(rules, {
+				rows,
+				uri: relUri,
+				cleanVersion: sequence?.cleanVersion,
+				cleanAgainVersion: sequence?.cleanAgainVersion,
+				resendVersion: sequence?.resendVersion,
+				burst: sequence?.burst,
+				saveOrderVersion: sequence?.saveOrderVersion,
+				editProbe: entry.editProbe,
+				watchedUri,
+				watchedControlUri,
+				clientUri,
+				noDiagnostics: noDiagnosticsDeclarationFor(entry.info),
+				deviationFor: (id) => deviationFor(entry.info, id),
+				interrupted: "crash",
+				exitedAt: entry.exitedAt,
+			});
+			const init = entry.rows.INITIALIZE_RAW;
+			entry.serverInfo = init?.raw?.serverInfo ?? undefined;
+			if (!entry.serverInfo?.version)
+				entry.serverVersion = readLaunchedVersion(
+					client?.getLaunchCommand?.(),
+					installer,
+				);
+			entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
 			entry.wireCounts = wireSummaryFor(client.connection).methods;
 			entry.wire = `${entry.serverId}.jsonl`;
 			const kept = artifactRows(rows, relUri, [
-				openedUri(`watched-probe-${base}`),
-				openedUri(`watched-control-${base}`),
-				openedUri(`client-probe-${base}`),
+				watchedUri,
+				watchedControlUri,
+				clientUri,
 			]);
 			if (kept.omitted > 0) entry.wireOmitted = kept.omitted;
 			fs.writeFileSync(

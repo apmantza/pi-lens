@@ -106,11 +106,22 @@ const CELLS: Record<string, Cell> = {
 			tool_input: { command: "git stash" },
 		}),
 	},
+	// The #6481 install matrix. Unknown flag: a usage line, no install.
+	"install-cell.mjs": {},
+	"installed-commands.mjs": {},
+	// Unknown mode: a usage line and exit 2, no file read.
+	"release-tarball.mjs": {},
+	// Prints the cells of an empty event; an empty GITHUB_OUTPUT writes nothing.
+	"install-matrix-cells.mjs": { env: { GITHUB_OUTPUT: "" } },
+	// Without a repository: a usage line and exit 2, no `gh` call.
+	"release-install-gate.mjs": { env: { GITHUB_REPOSITORY: "" } },
 	"lib/lockfile-completeness.mjs": {},
 	"lib/win32-gate-population.mjs": {},
 	"lib/windows-vitest-failure-count.mjs": {},
 	// Default argv is an unknown flag: the usage line and exit 2, no write.
 	"lint-prose-files.mjs": {},
+	// Unknown flag: the usage line and exit 64, no container.
+	"local-nightly.mjs": {},
 	"lsp-refresh-landing.mjs": {},
 	// Unknown flag: the usage line and exit 2, no report written.
 	"merge-lcov.mjs": {},
@@ -184,7 +195,7 @@ const NO_CELL: Record<string, string> = {
 /**
  * Scripts that already used the seam before the fold. Each has a witness of
  * its own (`tests/scripts/with-test-lock.test.ts`,
- * `warm-loader-cache.test.ts`, `rpc-load-check-spawn.test.ts` and
+ * `rpc-load-check-spawn.test.ts` and
  * `pre-push-targeted-tests.test.ts`); the scripts below them are imported by
  * those or run only under a pi host.
  */
@@ -193,7 +204,6 @@ const SEAM_BEFORE_FOLD = new Set([
 	"probe-pi-host-tiers.mjs",
 	"rpc-load-check.mjs",
 	"trace-validate-session-lifecycle.mjs",
-	"warm-loader-cache.mjs",
 	"with-test-lock.mjs",
 	"worktree-remove.mjs",
 ]);

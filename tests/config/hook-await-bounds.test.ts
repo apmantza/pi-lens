@@ -806,7 +806,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"from session_start with no wall bound above the spawn.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-session.ts#readSequenceWithBudget:31d18ec3~501c4d30": {
+	"clients/runtime-session.ts#readSequenceWithBudget:6a41f834~db450158": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -2623,11 +2623,11 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			signal:
 				"`undefined` is intentional: pi quit has no caller abort signal. This join spends only the shared shutdown deadline; expiry retains recovery evidence and records the abandoned wait.",
 		},
-	"call:clients/late-answer-drain.ts#collectSettledLateAnswers:df18bffa~cd6898d9":
+	"call:clients/late-answer-drain.ts#collectSettledLateAnswers:df18bffa~6296d202":
 		{
 			work: "pure-read",
 			signal:
-				"args.signal is the thunk signal of the agent_before_settle outer bounded call; it aborts on Escape or hook deadline. Standalone unit tests pass undefined and retain the measured inner deadline.",
+				"args.signal is the thunk signal of the agent_before_settle outer bounded call; it aborts at the hook deadline (pi 1.10.0 has no live ctx.signal there, so Escape and quit do not reach it). Standalone unit tests pass undefined and retain the measured inner deadline.",
 		},
 	"call:clients/late-answer-drain.ts#recoverLateAnswer:df18bffa~1c5be765": {
 		work: "outlives:client notify queue; the original pending pair remains bounded by its caller",
@@ -2789,6 +2789,14 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 		signal:
 			"The deferred formatter drain receives AgentEndDeps.signal, or the " +
 			"ambient signal in a standalone harness; agent_settled bounds the wait.",
+	},
+	"call:clients/runtime-session.ts#buildOrRefreshWordIndex:8d9498e9~c78f4265": {
+		work: "outlives:warmup word-index replay (the async read continues folding after the wait bound)",
+		signal:
+			"No signal: the warmup runs after session_start returned, so no live turn " +
+			"signal belongs to this read. The bound spends the session_start wall clock " +
+			"so the warmup never waits on a large fold; the async read continues in the " +
+			"background to seed the runtime.",
 	},
 	"call:clients/runtime-session.ts#readSequenceAndHydrateFreshSnapshot:8d9498e9~c78f4265":
 		{
@@ -3070,7 +3078,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 	"call:index.ts#activateExtension:c06d5cf4~ef3dc985": {
 		work: "threaded",
 		signal:
-			"ctx.signal is the live pi agent_before_settle signal. The bounded thunk passes its child signal to the shared drain so deadline and Escape cancel polling and refuse later delivery.",
+			"pi 1.10.0 has cleared ctx.signal by agent_before_settle, so only the deadline aborts. The bounded thunk passes its child signal to the shared drain so the deadline cancels polling and refuses later delivery.",
 	},
 };
 

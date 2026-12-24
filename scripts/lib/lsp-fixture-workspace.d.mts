@@ -7,6 +7,12 @@ export interface LspFixtureLike {
 	disableServers?: readonly string[];
 }
 
+/** `cpSync` options for every fixture copy: a local build's `_build` stays out. */
+export const FIXTURE_COPY: {
+	recursive: true;
+	filter: (source: string) => boolean;
+};
+
 export interface DisableServersContext {
 	workspace: string;
 	absFile: string;
@@ -111,4 +117,19 @@ export function readMeasuredDiagnosticMode(
 ): Promise<{
 	mode: string | undefined;
 	pullOutcome: "answered" | "failed" | undefined;
+}>;
+
+export function heldWorkspaces(): {
+	hold(remove: (() => void) | undefined): void;
+	release(service: { shutdown?: () => unknown } | undefined): Promise<void>;
+};
+
+export function unexpectedServerExits(
+	logFile: string,
+	sinceMs: number,
+): Array<{
+	serverId?: string;
+	exitCode?: number | null;
+	exitSignal?: string | null;
+	root?: string;
 }>;

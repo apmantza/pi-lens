@@ -45,6 +45,11 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 			"#6104: the client listed its stored files with a backslash and keyed them with a slash, so each read emptied the store; only a real Windows host spells the two apart without a stub, and the server is the repo's fake one.",
 	}),
 	Object.freeze({
+		file: "tests/clients/lsp/launch-registry-path.test.ts",
+		reason:
+			"#6431: the registry PATH read and merge run only on win32, and a stubbed platform keeps the POSIX filesystem and path module; every process start is mocked, so no PowerShell runs.",
+	}),
+	Object.freeze({
 		file: "tests/clients/lsp/server-policy.test.ts",
 		reason:
 			"#4638 F5: the jedi spawn fixtures build the venv shape of the host (`.venv/Scripts/python.exe` vs `.venv/bin/python`), and only a real Windows host can exercise the Scripts branch; every boundary is mocked, so no Python toolchain is required.",
@@ -63,6 +68,11 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 		file: "tests/clients/runtime-tool-result.test.ts",
 		reason:
 			"#3294: workspace-edit changed-file attribution asserts the host filesystem's own case-folding answer through handleToolResult; all pipeline and LSP boundaries are in-process, so no external toolchain is required.",
+	}),
+	Object.freeze({
+		file: "tests/real-harness/npm-layout-6473.test.ts",
+		reason:
+			"#6473: the entry hands the core a file URL and a native require path, and pi's loader cache sits under %TEMP%; only a real Windows host spells those as pi does there. pi is a devDependency and the language server is the repo's fake one, so no other toolchain is required.",
 	}),
 	Object.freeze({
 		file: "tests/mcp/harness-socket-teardown.test.ts",

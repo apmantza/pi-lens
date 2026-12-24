@@ -12,7 +12,21 @@
  * scoped to a single server/project. Worst-case added latency before the server
  * learns of a change is the debounce window — negligible against the multi-second
  * re-analysis it gates.
+ *
+ * #5961: gleam 1.19.2 registers `**\/gleam.toml`, treats any watched-files
+ * event as a config change, and drops the project engine with its record of
+ * which files have errors. So ONE kind of event can be held back from a server
+ * that registered watchers: the notice this client queues for a document it has
+ * just sent to that server, which already has the text, when the server could
+ * already see the file ({@link serverCouldAlreadySee}). It is held only when no
+ * watcher could cover the file by name. Every other event is sent, a truly new
+ * file's Created included. No folder, root or base takes part, so a path
+ * spelling cannot drop one.
  */
+
+import * as path from "node:path";
+import { Minimatch } from "../deps/minimatch.js";
+import { decodeFileUri } from "../path-utils.js";
 
 /** LSP `FileChangeType`: 1 Created, 2 Changed, 3 Deleted. */
 export interface WatchedFileChange {
@@ -64,15 +78,143 @@ export function watchedTypeForOpen(
 		: FILE_CHANGED;
 }
 
+/** How far behind `Date.now()` a file's birth stamp can read. */
+export const WATCH_CLOCK_GRAIN_MS = 20;
+
+/**
+ * #5961: whether the server's startup scan could have read the file of an own
+ * notice. A file born inside {@link WATCH_BIRTH_MARGIN_MS} before the client
+ * started is announced as Created, to be safe (#4320), but it was on disk when
+ * the server came up: a harness or a checkout writes files and then starts the
+ * server. gleam swallows the next clearing publish after that notice. A file
+ * born after the start (less the stamp's grain) is new, and is announced.
+ */
+export function serverCouldAlreadySee(
+	type: number,
+	birthtimeMs: number | undefined,
+	clientStartedAtMs: number = Number.POSITIVE_INFINITY,
+): boolean {
+	if (type === FILE_CHANGED) return true;
+	return (
+		birthtimeMs !== undefined &&
+		birthtimeMs < clientStartedAtMs - WATCH_CLOCK_GRAIN_MS
+	);
+}
+
+/** Whether one registered `FileSystemWatcher` could cover a file of this name. */
+export type WatchMatcher = (fileName: string) => boolean;
+
+/**
+ * The last pattern segments read as written: literals, `*`, `?` and at most one
+ * `{a,b}` group. Anything else (a class, a lone or nested group, a slash inside
+ * a group) is unclear and counts as covering every file.
+ */
+const NAME_SEGMENT =
+	/^(?:[\w .~-]|\*|\?)*(?:\{[\w .~*?-]+(?:,[\w .~*?-]+)+\}(?:[\w .~-]|\*|\?)*)?$/;
+
+/** A watcher this client cannot read covers everything: send, never drop. */
+const matchAll: WatchMatcher = () => true;
+
+const count = (text: string, char: string): number =>
+	text.split(char).length - 1;
+
+function readWatcher(watcher: unknown): WatchMatcher | undefined {
+	const globPattern = (watcher as { globPattern?: unknown } | null | undefined)
+		?.globPattern;
+	const pattern =
+		typeof globPattern === "object" && globPattern !== null
+			? (globPattern as { pattern?: unknown }).pattern
+			: globPattern;
+	if (
+		typeof pattern !== "string" ||
+		count(pattern, "{") !== count(pattern, "}") ||
+		count(pattern, "[") !== count(pattern, "]")
+	) {
+		return undefined;
+	}
+	const segment = pattern.slice(pattern.lastIndexOf("/") + 1);
+	if (segment === "" || !NAME_SEGMENT.test(segment)) return undefined;
+	try {
+		// `dot` and `nocase` only widen the match.
+		const glob = new Minimatch(segment, { dot: true, nocase: true });
+		return (fileName) => glob.match(fileName);
+	} catch {
+		// none: the caller records the unreadable watcher and sends everything.
+		return undefined;
+	}
+}
+
+/**
+ * The matchers of one `workspace/didChangeWatchedFiles` registration.
+ * `onUnreadable` hears of each part that could not be read.
+ */
+export function readWatchMatchers(
+	registerOptions: unknown,
+	onUnreadable: (detail: string) => void,
+): WatchMatcher[] {
+	const watchers = (registerOptions as { watchers?: unknown } | undefined)
+		?.watchers;
+	if (!Array.isArray(watchers)) {
+		onUnreadable("no watchers array");
+		return [matchAll];
+	}
+	return watchers.map((watcher) => {
+		const matcher = readWatcher(watcher);
+		if (matcher) return matcher;
+		onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
+		return matchAll;
+	});
+}
+
+/** A queued change and whether it is this client's own, already-sent document. */
+export interface QueuedChange extends WatchedFileChange {
+	/** Set only for an own notice whose document content left for the server. */
+	held?: boolean;
+}
+
+/**
+ * The changes to send, given the live registrations. Only an own notice for a
+ * file the server could already see can be held back, and only from a server with watched-files
+ * registrations none of which could cover the file's name.
+ */
+export function watchedChangesFor(
+	changes: readonly QueuedChange[],
+	registrations: Iterable<{ readonly watchers?: readonly WatchMatcher[] }>,
+): WatchedFileChange[] {
+	const watching = [...registrations].flatMap((r) =>
+		r.watchers ? [r.watchers] : [],
+	);
+	const matchers = watching.flat();
+	return changes.flatMap(({ uri, type, held }) => {
+		if (held && type !== FILE_DELETED && watching.length > 0) {
+			const file = decodeFileUri(uri);
+			if (file !== undefined) {
+				const name = path.basename(file);
+				if (!matchers.some((covers) => covers(name))) return [];
+			}
+		}
+		return [{ uri, type }];
+	});
+}
+
+/**
+ * Where a queued entry came from: `unsent` is the notice queued beside a
+ * document send that has not left yet, `sent` one whose send did.
+ */
+type Origin = "other" | "unsent" | "sent";
+
 export class WatchedFilesQueue {
 	// uri → latest FileChangeType. A Map collapses repeated events for the same
 	// URI (last-type-wins, except Created is never downgraded to Changed inside
 	// one window — #4320) while preserving first-seen insertion order.
-	private readonly pending = new Map<string, number>();
+	private readonly pending = new Map<
+		string,
+		{ type: number; origin: Origin }
+	>();
 	private timer: ReturnType<typeof setTimeout> | null = null;
 
 	constructor(
-		private readonly flushFn: (changes: WatchedFileChange[]) => void,
+		private readonly flushFn: (changes: QueuedChange[]) => void,
 		private readonly debounceMs: number = WATCH_DEBOUNCE_MS,
 		/**
 		 * #4320: called right after a batch carrying a Created is sent: from then
@@ -85,19 +227,35 @@ export class WatchedFilesQueue {
 	) {}
 
 	/** Queue a change; arms the debounce timer if not already pending. */
-	enqueue(uri: string, type: number): void {
+	enqueue(uri: string, type: number, own = false): void {
 		// #4320: Created then Changed for one URI inside the window is still a
 		// creation for a server that never saw the file. Last-wins would send the
 		// Changed alone and the server would keep its stale missing-module cache.
-		const held = this.pending.get(uri);
-		this.pending.set(
-			uri,
-			held === FILE_CREATED && type === FILE_CHANGED ? FILE_CREATED : type,
-		);
+		const queued = this.pending.get(uri);
+		this.pending.set(uri, {
+			type:
+				queued?.type === FILE_CREATED && type === FILE_CHANGED
+					? FILE_CREATED
+					: type,
+			// #5961: once any other event is in the entry, the entry is sent.
+			origin: own && queued?.origin !== "other" ? "unsent" : "other",
+		});
 		if (this.timer) return;
 		this.timer = setTimeout(() => this.flush(), this.debounceMs);
 		// Never hold the event loop open for a pending watched-files flush.
 		this.timer.unref?.();
+	}
+
+	/** #5961: the document this client's own notice is about reached the server. */
+	markSent(uri: string): void {
+		const queued = this.pending.get(uri);
+		if (queued?.origin === "unsent") queued.origin = "sent";
+	}
+
+	/** #5961: the server no longer holds the sent text, so the notice must go. */
+	release(uri: string): void {
+		const queued = this.pending.get(uri);
+		if (queued) queued.origin = "other";
 	}
 
 	/** Emit all queued changes as one notification (no-op when empty). */
@@ -107,8 +265,12 @@ export class WatchedFilesQueue {
 			this.timer = null;
 		}
 		if (this.pending.size === 0) return;
-		const changes: WatchedFileChange[] = [...this.pending.entries()].map(
-			([uri, type]) => ({ uri, type }),
+		const changes: QueuedChange[] = [...this.pending.entries()].map(
+			([uri, { type, origin }]) => ({
+				uri,
+				type,
+				...(origin === "sent" && { held: true }),
+			}),
 		);
 		this.pending.clear();
 		this.flushFn(changes);
@@ -124,7 +286,7 @@ export class WatchedFilesQueue {
 	 * edits alone to coalesce as usual.
 	 */
 	flushIfCreated(): void {
-		for (const type of this.pending.values()) {
+		for (const { type } of this.pending.values()) {
 			if (type === FILE_CREATED) {
 				this.flush();
 				return;

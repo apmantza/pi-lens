@@ -175,11 +175,12 @@ export const INSTALL_PATHS = [
 	"bin/**",
 	"clients/installer/**",
 	"clients/bootstrap.ts",
-	// `prepare`: build:dist, grammar download, hooks, lock stamp, loader cache.
+	// `prepare`: build:dist, grammar download, hooks, lock stamp.
 	"tsconfig.build.json",
 	"tsconfig.dist.json",
 	"scripts/build-dist-tsc.mjs",
 	"scripts/bundle-dist.mjs",
+	"scripts/dist-entry/**",
 	"scripts/lib/exec-isolation.mjs",
 	"scripts/lib/process-scan.mjs",
 	// Shared bounded-cache implementation compiled into dist by tsconfig.dist.json
@@ -192,8 +193,6 @@ export const INSTALL_PATHS = [
 	"scripts/grammars.lock.json",
 	"scripts/setup-git-hooks.mjs",
 	"scripts/stamp-package-lock.mjs",
-	"scripts/warm-loader-cache.mjs",
-	"scripts/lib/warm-loader-cache.mjs",
 	// The install log `prepare` and the guard both write (#6210).
 	"scripts/lib/install-log.mjs",
 	// The always-present second `pi.extensions` entry: it decides what an
@@ -223,6 +222,12 @@ export const INSTALL_PATHS = [
 	".github/workflows/ci.yml",
 	".github/workflows/install-smoke.yml",
 	".github/workflows/install-cells.yml",
+	// The install matrix and the scripts its cells run (#6481).
+	".github/workflows/install-matrix.yml",
+	"scripts/install-cell.mjs",
+	"scripts/installed-commands.mjs",
+	"scripts/install-matrix-cells.mjs",
+	"scripts/lib/peak-rss.cjs",
 ];
 
 /**

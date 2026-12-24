@@ -78,7 +78,7 @@ export function buildPostPublishIssueBody({
 	const lines = [
 		`The post-publish check of \`pi-lens@${version}\` did not pass (matrix result: \`${result || "none"}\`).`,
 		"",
-		"`release.yml` installs the version `publish-npm` just released with the latest pi, through pi's own installer, under npm, pnpm and Bun, and requires that pi loads it. At least one of those cells did not. The package is already on npm, so users who install it can hit the same failure.",
+		"`release.yml` installs the version `publish-npm` just released with the latest pi, through pi's own installer, under npm, pnpm and Bun, and requires that pi loads it, that it starts within the time and memory budget and that every command runs. At least one of those cells did not: it failed to install or load, was a slow start, used too much memory, or has a command that does not start. The package is already on npm, so users who install it can hit the same failure.",
 		"",
 	];
 	if (timeoutCells.length > 0) {

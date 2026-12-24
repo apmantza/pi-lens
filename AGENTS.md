@@ -463,8 +463,9 @@ owner to call and extend even where its concern also appears under
 | Finding policy | `clients/dispatch/finding-policy.ts` (`applyPushedFindingPolicy`, `applyFindingPolicy`, `applyLspFindingPolicy`) | An inline-ignore, disposition, or policy filter re-derived at a consumer. |
 | Finding identity | `clients/finding-identity.ts` (`findingIdentity`, `stableFindingId`, `crossLaneKey`) | A second hash or key for "the same finding". |
 | Settled collect-later verdict and verdict retirement | `clients/deferred-runner-blockers.ts` (`judgeDeferredRunnerFindings`, `retireSettledRunnerBlockers`) | A freshness-then-policy verdict or retire/keep rule re-implemented at the commit gate or turn end, or one that "mirrors" the gate instead of calling the owner. |
+| Late language-server answer | `clients/late-answer-drain.ts` (`judgeLateAnswer`) | A turn-end, settle or commit-gate reader deciding for itself whether a late answer is in, gone or stale. |
 | Runner outcomes | `clients/dispatch/runners/utils/spawn-outcome.ts` (`RunOutcome`, `classifyRunOutcome`) | A verdict derived from a raw exit code at a consumer. |
-| Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`); on the runner side `clients/dispatch/runners/utils/tool-failure.ts` (`finishParsedRun` for CLI runs, `finishLaneRun` for the in-process lanes: the language server, tree-sitter, fact rules, each saying clean only from `checkCompleted`) | A local "was the scope checked" decision beside the producer; a runner returning a clean result for exit 0 itself, or a parser answering `[]` for output that is no report. |
+| Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`); on the runner side `clients/dispatch/runners/utils/tool-failure.ts` (`finishParsedRun` for CLI runs, `finishLaneRun` for the in-process lanes: the language server, tree-sitter, fact rules, ast-grep-napi, each saying clean only from `checkCompleted`) | A local "was the scope checked" decision beside the producer; a runner returning a clean result for exit 0 itself, or a parser answering `[]` for output that is no report. |
 | Staged-delta commit reading | `clients/staged-delta.ts` (`gateStagedDelta`, `stagedDeltaDecision`) | A commit verdict derived from shell text where the staged read answers. |
 | Inline-blocker records and their rules (BlockerLedger, owned by `RuntimeCoordinator` as `runtime.blockers`) | `clients/blocker-ledger.ts` (`BlockerLedger`, `gateCountedRecords`, `rearmOnReobservation`, `outsideChangeOf`, `narrowedRecord`) | A copy of the records a reader keeps in step by hand (`updateGitGuardStatus(false, "")` after a retire), a second freshness binding beside `recordedAtMs`/`recordedSize`/`recordedHash`, or a new own-file changed-on-disk judge outside `outsideChangeOf` (two remain for the freshness slice to fold: `firstExpiredSuppressionVerdict` in `clients/git-guard.ts` and `detectSelfDrift` in `clients/blocker-freshness.ts`). |
 
@@ -478,7 +479,7 @@ owner to call and extend even where its concern also appears under
 | Auxiliary servers switched off by config | `clients/dispatch/auxiliary-lsp.ts` (`configDisabledAuxiliaryLspServerIds`, `AUXILIARY_LSP_PROFILES`) | A second read of which auxiliaries the operator configuration disables. |
 | LSP wait strategies | `clients/lsp/wait-policy/strategies.ts` (`getStrategy`, `SERVER_DIAGNOSTIC_STRATEGIES`) | A per-server publish-behaviour guess outside the strategy table. |
 | LSP diagnostic evidence (`state.evidence`, `DiagnosticEvidence`) | `clients/lsp/diagnostic-evidence.ts` (`storePushAnswer`, `clearDiagnosticsForPath`, `clearPullStateOnRefresh`, `retainFindingsOnClose`, `retractUnscannedEmptyPublications`) | A write to an evidence field outside the module (the mutable fields are module-private and `state.evidence` is a read-only view, so `tsc` refuses it), or a hand-written clear beside the named ones (`tests/clients/lsp/diagnostic-evidence-clears.test.ts`). |
-| Pending late-primary and auxiliary pair store writes | `clients/lsp/pending-aux-coverage.ts` (`settleDrainedPendingPair`, `withPendingPairClaimsAtSettle`, `consumeSettledPendingPair`, `keepSettledPrimaryPair`, `releaseClaimedSettledPairs`, `hasNewerLatePublication`, `clearPendingAuxiliaryPairIfSame`) | A write to the pair store outside its named operations (`tests/config/pending-pair-store-write-census.test.ts`, which reads imports and their uses). A caller re-deriving the restore, budget and live-entry order is judgment-only; the hold's `canHold`/`onDropped` budget read is a named residual. |
+| Pending late-primary and auxiliary pair store writes | `clients/lsp/pending-aux-coverage.ts` (`settleDrainedPendingPair`, `withPendingPairClaimsAtSettle`, `consumeSettledPendingPair`, `keepSettledPrimaryPair`, `releaseClaimedSettledPairs`, `carryUntoldFindings`, `hasNewerLatePublication`) | A write to the pair store outside its named operations (`tests/config/pending-pair-store-write-census.test.ts`, which reads imports and their uses). A caller re-deriving the restore, budget and live-entry order is judgment-only; the hold's `canHold`/`onDropped` budget read is a named residual. |
 | LSP readiness decision and gate notice | `clients/lsp/client.ts` (`noteReadinessGate` records the gate notice, while pullDiagnosticsWhenReady waits in waitForQuiescence for the readiness decision) | A second readiness-decision wait beside pullDiagnosticsWhenReady or waitForQuiescence, or a gate-notice record beside the owner. |
 | LSP spec rules and per-server deviations | `clients/lsp/spec-contract.ts` (`SPEC_RULES`, `RULE_IDS`, `deviationFor`) | A new per-server behaviour flag that names no rule id, or a deviation read outside `deviationFor`. |
 
@@ -541,7 +542,7 @@ One line each: the concern, the competing or missing owner, and the source audit
 - Kinded own-store JSON read: two competing readers; the kinded read exists beside fail-open and private-parse readers (audit-stores, audit-state).
 - Tool-binary resolution for LSP launch: the launch ladder (`resolveAndLaunch`) and `SgRunner` still pick their own binary beside the runner resolver; the covering-lane gate reads whether the lane answered in the same dispatch group, not any ladder, and the direct-command negative cache rides the availability latch (audit-seams).
 - Finding identity: competing keys; four private keys remain beside the finding-identity owner (audit-seams).
-- Clean verdicts: competing claims; the CLI-runner exit-0 half (`finishParsedRun`) and the in-process lanes (`finishLaneRun`: language server, tree-sitter, fact rules) are owned and censused (`clean-exit-census`), but ast-grep-napi (a fourth in-process lane, still on `cleanResult`), the scanners that read an absent report after a clean exit as nothing to report, and the project scanner's flat `runQueriesOnFile`/`evaluateRules`, still decide clean locally (audit-seams).
+- Clean verdicts: competing claims; the CLI-runner exit-0 half (`finishParsedRun`) and the in-process lanes (`finishLaneRun`: language server, tree-sitter, fact rules, ast-grep-napi) are owned and censused (`clean-exit-census`); the project scan (`partialRunners`) and the `mode=full` analyzers mark a run they did not complete, but each decides that locally (audit-seams).
 - Disk-change and writer-route fan-out: competing recorders; the classified chain still runs the fix-run capture, handled mark, own-write stamp and deferral for a call's own write (nine tool-result routes) beside the writer recorder, and spawned writers have no census (audit-seams, audit-writer-route).
 - Commit-gate verdict: the staged read does not cover the record (a commit that does not carry the blocked file, an error at an unchanged line, a line equal to HEAD's), so both stay; the inline records' view is the BlockerLedger's, and what is still open is the store move, session identity and scanner entries (compensating-audit).
 - Orphan reap after a host SIGKILL: missing owner; the live-host group seam exists, but the reaper still judges rows by leader liveness (audit-process).
@@ -585,13 +586,19 @@ The four primary host hooks are:
   pairs as well as auxiliary pairs in place and marks them in flight through
   weak object membership without a separate cap; release never inserts an
   evicted or replaced object. It reconciles each primary answer before the
-  next await and consumes
-  them only on hand-off (or a clean settle), leaves a foreign session's primary
-  pairs verbatim, never spends a primary pair's re-arm budget, keeps a
-  blocker-delivering primary pair watermarked without polling or gapping it
-  again, resyncs the persisted git-guard record when a clean answer retires a
+  next await, consumes
+  an auxiliary pair only on hand-off (or a clean settle), leaves a foreign
+  session's primary pairs verbatim, never spends a primary pair's re-arm
+  budget, resyncs the persisted git-guard record when a clean answer retires a
   blocker, and records one bounded coverage gap for every remaining fresh
-  uncollected pair (`clients/late-answer-drain.ts`).
+  uncollected pair (`clients/late-answer-drain.ts`). Turn end, settlement and
+  the commit gate read one verdict (`judgeLateAnswer`); each keeps its own
+  store writes. Settlement does not poll a pair whose client is gone, demoted
+  or has never spoken, and its last read has one 100 ms limit. Every edit's
+  touch leaves one pair per primary and session, kept after its answer because
+  the server may replace it; a touch with no session makes no second one. An
+  edit moves findings nobody was told onto the pair (`carryUntoldFindings`);
+  they are told once, as a warning, unless the server publishes anything newer.
 - Only the write/edit `tool_result` path may block the host; `session_start`, `turn_end`, `agent_before_settle`, `agent_end`, `agent_settled`, and read-only `tool_result` are bounded by the outer wall; new hook awaits register in `tests/config/hook-await-bounds.test.ts`.
 
 `RuntimeCoordinator.recordProjectMutation` is the one mutation bookkeeping seam.

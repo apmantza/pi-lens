@@ -14,6 +14,7 @@ import { getTurnId } from "../turn-context.js";
  * Map; every write to them happens in this module.
  */
 
+import { logRecycle } from "./opengrep-private-root.js";
 import path from "node:path";
 import { emitBounded } from "../bounded-telemetry.js";
 import {
@@ -44,6 +45,7 @@ import {
 import { logSessionStart } from "../sessionstart-logger.js";
 import { recordLsp } from "../widget-state.js";
 import {
+	analysisRootWriteCandidates,
 	resolveAnalysisRoot,
 	resolveAnalysisRootPath,
 } from "../analysis-root.js";
@@ -489,11 +491,38 @@ export class ClientRegistry {
 		this.broken.set(key, Date.now() + cooldownMs);
 	}
 
+	/**
+	 * The file's class over every root this process serves: a writing class
+	 * (`session`, `linked-worktree`) from any root wins over `adopted`.
+	 *
+	 * #6505: a root that lexically holds the file is asked first, so an edit
+	 * inside a served root reads nothing for the other roots. When two holding
+	 * roots disagree (a worktree nested under the main checkout's
+	 * `.claude/worktrees/`, with both registered), the first in sort order
+	 * answers, so `linked-worktree` stays possible. A file no root holds still
+	 * visits every root, at the price of {@link analysisRootWriteCandidates} once
+	 * one root has answered `adopted`. Nothing is cached: every answer is read
+	 * from the disk on this call.
+	 */
 	analysisRootModeForFile(filePath: string): string {
 		const roots = getSessionRootsForTelemetry(128);
 		if (this.sessionCwd) roots.push(this.sessionCwd);
-		let adopted = false;
+		const fileKey = normalizeMapKey(filePath);
+		const holding: string[] = [];
+		const others: string[] = [];
 		for (const root of new Set(roots)) {
+			// Registry roots already are `normalizeMapKey` identities, so this is
+			// text only. It orders the walk; it decides nothing.
+			const key = root === this.sessionCwd ? normalizeMapKey(root) : root;
+			(isWithinForm(fileKey, key) ? holding : others).push(root);
+		}
+		let adopted = false;
+		let mayWrite: ((root: string) => boolean) | undefined;
+		for (const root of [...holding, ...others]) {
+			if (adopted) {
+				mayWrite ??= analysisRootWriteCandidates(filePath);
+				if (!mayWrite(root)) continue;
+			}
 			const mode = resolveAnalysisRoot(filePath, root);
 			if (mode === "session" || mode === "linked-worktree") return mode;
 			adopted ||= mode === "adopted";
@@ -1158,7 +1187,13 @@ export class ClientRegistry {
 		};
 		const existing = this.clients.get(key);
 		if (existing) {
-			if (existing.isAlive()) return reuse(existing);
+			if (existing.isAlive() && existing.recycleDue?.() === true) {
+				// #6506: a planned replacement, never a death: no breaker count.
+				logRecycle(server.id, root);
+				this.hooks.releaseNotifyWrite(key);
+				await existing.shutdown({ reason: "recycle" });
+				this.retireClient(key);
+			} else if (existing.isAlive()) return reuse(existing);
 			// Dead client — was previously alive, now needs respawn
 			const spawnedAt = this.clientSpawnedAt.get(key);
 			// #1127: capture BEFORE calling existing.shutdown() below — both
@@ -1693,6 +1728,7 @@ export class ClientRegistry {
 					},
 					// #5700: the registry's resident budget, read per spawn.
 					openDocumentCap: getLspOpenDocumentCap(),
+					transportWrapper: server.transportWrapper,
 				});
 				this.documentLaunches.set(client, {
 					...(launched.launchVariant

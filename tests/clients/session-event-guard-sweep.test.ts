@@ -63,7 +63,7 @@ const UNWRAPPED_HANDLER_REASONS: Readonly<Record<string, string>> = {
 	session_shutdown:
 		"The stable-id read is inside a try/catch; activation-owned role decides every post-start shutdown, and the pre-start fallback remains behind noteSessionShutdown's probe. A known secondary returns before shared teardown, while an inconclusive pre-start fallback still tears down to avoid leaking the LSP fleet.",
 	model_select:
-		"The handler takes only the event and reads no ctx property: it plans the tool set from `event.model` (#4687), and applyToolSetPlan's body is a total try/catch, so there is no accessor for the SDK to invalidate.",
+		"The registration body reads no ctx property: it hands ctx to applyToolSetPlan, which plans from `event.model` (#4687) and reads `ctx.cwd` for that session's project config (#6443) inside its total try/catch, so a stale accessor cannot throw out of the handler.",
 	message_end:
 		"The handler body is a total try/catch, and its only ctx reader is getStableSessionId (its own try/catch); activation-owned role classification reads closure state and its pre-session fallback is probe-based. Nothing throws and nothing is skipped: a stale ctx degrades the cache_usage row to an unattributed sessionId instead. Wrapping it would DROP a row whose `message` payload is still valid, so the handler records the attribution loss as a bounded `cache-usage-attribution-stale` ledger entry (subject `message_end`) when `probeCtxActive` confirms the stale ctx, while the row keeps writing. (#1956)",
 };

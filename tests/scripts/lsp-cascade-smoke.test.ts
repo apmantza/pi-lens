@@ -21,6 +21,7 @@ import {
 	classifyCascadeRun,
 	classifyRenameImporter,
 	describeLastTouch,
+	discardedAfterEdit,
 	neighbourShowsFinding,
 	neighbourVerdict,
 } from "../../scripts/lib/lsp-cascade-smoke.mjs";
@@ -32,6 +33,7 @@ import {
 	runLspCascade,
 } from "../../scripts/smoke-tools.mjs";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { editDriverDouble } from "../support/edit-driver-double.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const WS = "/work/space";
@@ -218,6 +220,109 @@ describe("cascadeRow (#1712)", () => {
 		"cascade skipped: non_code",
 		"non_code",
 	);
+
+	// Recurrence: #6500, run 51155252115. gopls publishes the importers before
+	// the cascade starts when the edit's auxiliaries take long; a fast run
+	// passes. A strict declaration would red the fast run.
+	// The declaration was dropped with the fix; the row logic is still pinned
+	// against that shape.
+	const go: CascadeFixture = {
+		...(CASCADE_FIXTURES.find((f) => f.lang === "go") as CascadeFixture),
+		expectDefect: {
+			skipReason: "indeterminate",
+			reason: "#6500: importer errors published before the cascade starts",
+			intermittent: true,
+		},
+	};
+	const open = Object.fromEntries(
+		go.neighbours.map((rel) => [rel, "unconfirmed"]),
+	);
+	const goRow = (
+		concludedRun: Record<string, unknown>,
+		discarded = go.neighbours,
+	) =>
+		cascadeRow(
+			go,
+			m({
+				concluded: { ...concludedRun, neighbours: open } as never,
+				discarded,
+			}),
+		);
+	const skipped = concluded(
+		"inconclusive",
+		"cascade skipped: indeterminate",
+		"indeterminate",
+	);
+
+	// Recurrence: #6493 verify R2. A gopls that never answered after the edit,
+	// a dead one and a degraded review graph all read "indeterminate" and passed
+	// as #6500.
+	it.each([
+		["no importer answer was discarded", []],
+		["one was discarded and one stayed silent", [go.neighbours[0]]],
+	])("reds the Go cascade when %s", (_, discarded) => {
+		expect(goRow(skipped, discarded as string[]).state).toBe("fail");
+	});
+
+	it("reds the Go cascade when the skip leaves no importer to excuse", () => {
+		const none = m({
+			concluded: { ...skipped, neighbours: {} },
+			discarded: go.neighbours,
+		});
+		expect(cascadeRow(go, none).state).toBe("fail");
+	});
+
+	const touched = (metadata: Record<string, unknown>, rel = go.neighbours[0]) =>
+		JSON.stringify({
+			phase: "neighbor_touch",
+			neighborFile: path.join(WS, rel),
+			metadata: {
+				preEditAnswer: true,
+				answerPublishedAt: 20,
+				cascadeStart: 30,
+				...metadata,
+			},
+		});
+	const read = (...rows: string[]) =>
+		discardedAfterEdit(rows.join("\n"), WS, go.neighbours, 10);
+
+	it("counts an answer published after the edit and before the cascade", () => {
+		expect(read(touched({}), touched({}, go.neighbours[1]))).toEqual(
+			go.neighbours,
+		);
+	});
+
+	it.each([
+		["published before the edit", touched({ answerPublishedAt: 5 })],
+		["published after the cascade start", touched({ answerPublishedAt: 40 })],
+		["without a publish time", touched({ answerPublishedAt: undefined })],
+		["without a cascade start", touched({ cascadeStart: undefined })],
+		["not a discarded answer", touched({ preEditAnswer: undefined })],
+		["for a missing primary", touched({ primaryUnavailableCause: "x" })],
+		["of another phase", touched({}).replace("_touch", "_snapshot")],
+		["of no importer", touched({}, "src/other.go")],
+		["unreadable", "not json"],
+	])("counts nothing from a row %s", (_, row) => {
+		const good = touched({}, go.neighbours[1]);
+		expect(read(row, good)).toEqual([go.neighbours[1]]);
+	});
+
+	it("keeps the Go cascade's #6500 shape a named known-defect, and passes a fast run", () => {
+		const known = goRow(skipped);
+		expect(known.state).toBe("known-defect");
+		expect(known.detail).toContain("#6500");
+		const fast = goRow(concluded("conclusive", "all neighbours concluded"));
+		expect(fast.state).toBe("pass");
+		expect(fast.detail).toContain("#6500");
+	});
+
+	it.each([
+		concluded("inconclusive", "app/app.go unconfirmed"),
+		concluded("inconclusive", "cascade skipped: error", "error"),
+		concluded("wrong-verdict", "app/app.go read clean"),
+	])("reds the Go cascade when the failure changes shape (%#)", (run) => {
+		expect(goRow(run).state).toBe("fail");
+	});
 
 	it("reads a declared defect's own outcome as a known-defect row that names the cause", () => {
 		// Recurrence: #1712 review M2. The declared shape was a `skip` row, the
@@ -546,6 +651,8 @@ describe("runLspCascade (#1712)", () => {
 		/** Importers report an error until this much (fake) time has passed. */
 		cleanAfterMs?: number;
 		run: (workspace: string, attempt: number) => CascadeRunLike;
+		/** cascade.log as the lane reads it, after the last attempt. */
+		cascadeLog?: (workspace: string, ranAt: number) => string;
 	}) {
 		const base = CASCADE_FIXTURES[0];
 		const fixture = {
@@ -625,7 +732,10 @@ describe("runLspCascade (#1712)", () => {
 				...opts.renameResult,
 			};
 		});
+		let ranAt = 0;
 		const deps = {
+			readCascadeLog: async () => opts.cascadeLog?.(workspace, ranAt) ?? "",
+			driveEdit: editDriverDouble(() => makeLspServiceDouble({ touchFile })),
 			fixtures: [fixture],
 			touchFile,
 			renameFile,
@@ -638,7 +748,10 @@ describe("runLspCascade (#1712)", () => {
 					]),
 					shutdown: vi.fn(async () => undefined),
 				}),
-			computeCascadeForFile: vi.fn(async () => opts.run(workspace, ++attempt)),
+			computeCascadeForFile: vi.fn(async () => {
+				ranAt = Date.now();
+				return opts.run(workspace, ++attempt);
+			}),
 			initLSPConfig: vi.fn(async () => undefined),
 			ensureTool: vi.fn(async () => "/mock/tool"),
 			getInstallAttempt: vi.fn(),
@@ -730,6 +843,43 @@ describe("runLspCascade (#1712)", () => {
 			reason: "the cascade skips the language",
 		},
 	};
+
+	it.each([
+		["every importer's post-edit answer was discarded", 2, "\u2248"],
+		["nothing was discarded", 0, "\u2717"],
+		["the discarded answers predate the edit", 2, "\u2717", -60_000],
+	])(
+		"judges the intermittent defect from cascade.log: %s",
+		async (_, rows, mark, shift = 0) => {
+			const { output } = await runLane({
+				census: "pass",
+				fixture: {
+					expectDefect: {
+						skipReason: "indeterminate",
+						reason: "#6500",
+						intermittent: true,
+					},
+				},
+				run: () => ({ skipReason: "indeterminate" }),
+				cascadeLog: (workspace, ranAt) =>
+					["src/b.ts", "src/c.ts"]
+						.slice(0, rows)
+						.map((rel) =>
+							JSON.stringify({
+								phase: "neighbor_touch",
+								neighborFile: path.join(workspace, rel),
+								metadata: {
+									preEditAnswer: true,
+									answerPublishedAt: ranAt + shift,
+									cascadeStart: ranAt + 1,
+								},
+							}),
+						)
+						.join("\n"),
+			});
+			expect(output).toContain(`${mark}  typescript7`);
+		},
+	);
 
 	it("turns a declared defect's own outcome into a known-defect row with its cause and no time", async () => {
 		// Recurrence: #1712 review M2, jdtls. The excuse ends at a row of its own

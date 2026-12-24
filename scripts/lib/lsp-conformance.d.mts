@@ -230,6 +230,8 @@ export interface ProbeContext {
 	clientUri?: string;
 	/** #6247 S5: the server's declared deviation for the rule being probed. */
 	declared?: { rule?: string } | undefined;
+	/** #6247 S1b: the probe stopped before this capture completed. */
+	interrupted?: "timeout" | "crash";
 }
 
 export function relativizeUri(
@@ -426,7 +428,7 @@ export function classifyExecuteCommandEdits(
 ): CellResult;
 export function classifyRenameResult(
 	rows: WireRow[],
-	ctx?: { capabilities?: Record<string, unknown> },
+	ctx?: { capabilities?: Record<string, unknown>; positionResolved?: boolean },
 ): CellResult;
 export function classifyCodeActionResolve(
 	rows: WireRow[],
@@ -476,9 +478,13 @@ export function classifyCallHierarchyTwoStep(
 	ctx?: { capabilities?: Record<string, unknown> },
 ): CellResult;
 export function probeRequestWindowMs(measuredSpanMs: number): number;
-export function probePosition(text: string): {
+export function probePosition(
+	text: string,
+	symbols?: unknown,
+): {
 	line: number;
 	character: number;
+	resolved: boolean;
 };
 export function renameProbePosition(
 	prepareResult: unknown,
@@ -663,6 +669,11 @@ export const PROBES: Record<
 	(rows: WireRow[], ctx: ProbeContext) => CellResult
 >;
 
+export const CRASH_WINDOWS: Record<
+	string,
+	(rows: WireRow[], ctx: ProbeContext, result: CellResult) => boolean
+>;
+
 export interface RuleRow {
 	probe: string;
 	cell: Cell;
@@ -672,8 +683,10 @@ export interface RuleRow {
 	verdict?: Verdict;
 	/** Same cell as last night's matrix; null when none was comparable. */
 	reproduced?: boolean | null;
-	/** Consecutive nights this cell has read the same. */
+	/** Consecutive UTC capture days this cell has read the same. */
 	nights?: number;
+	/** The measured verdict a crash-voided cell carries across nights. */
+	lastMeasured?: { cell: Cell; nights: number };
 	/** Last night's server name and version, when they differ from tonight's. */
 	serverChanged?: { from: string; to: string };
 }
@@ -706,6 +719,14 @@ export interface MatrixServer {
 	flags?: string[];
 	/** #6279 slice 2: each carried flag's value. */
 	flagValues?: Record<string, unknown>;
+	serverInfo?: { name?: string; version?: string };
+	/** #6247: what ran, recorded when `serverInfo` names no version. */
+	serverVersion?: {
+		source?: "package" | "version-command";
+		package?: string;
+		version?: string;
+		unknown?: string;
+	};
 	/** #6279 slice 3: this server's cells for the client's rules. */
 	clientCells?: Record<string, { cell: Cell; raw?: Record<string, unknown> }>;
 	[key: string]: unknown;
@@ -726,8 +747,13 @@ export interface Matrix {
 export function carryNights(
 	servers: Record<string, MatrixServer>,
 	previous:
-		| { schema?: number; servers?: Record<string, MatrixServer> }
+		| {
+				schema?: number;
+				date?: string;
+				servers?: Record<string, MatrixServer>;
+		  }
 		| undefined,
+	date: string | undefined,
 ): "absent" | "schema-mismatch" | "compared";
 export function tallyCells(
 	servers: Record<string, MatrixServer>,

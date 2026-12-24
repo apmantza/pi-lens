@@ -737,9 +737,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// below).
 	// 20 (#6236): the workspace sweep's ten pre-existing silent catches moved,
 	// unchanged, to clients/lsp/workspace-sweep.ts (its row below).
+	// 21 (#4535): `isGone` answers false for a path it cannot stat, so a file
+	// this process cannot read is never sent to a server as deleted.
 	"clients/lsp/index.ts": {
-		silent: 20,
-		sites: "e2a9d299911ff19c",
+		silent: 21,
+		sites: "1fd3a6706374f259",
 		reason: SHARP_DID_SAVE,
 	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain
@@ -963,10 +965,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :598, :636
 	"clients/project-changes.ts": {
-		silent: 4,
-		sites: "11657b3f1c216426",
+		silent: 3,
+		sites: "817800a4896ceeb8",
 		reason: PRE_RULE,
-	}, // :79, :120, :144, :334
+	}, // :101, :171, :492 (9 -> 3, #5984; one moved from readProjectChanges into readLogRows)
 	"clients/project-conventions.ts": {
 		silent: 4,
 		sites: "1193fe101af3d248",
@@ -1099,7 +1101,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		silent: 24,
 		sites: "b90e530a1501ba3a",
 		reason: PRE_RULE,
-	}, // :403, :648, :901, :949, :956, :1042, :1069, :1146, :1181, :1183, :1208, :1238, :1371, :1422, :1592, :2189, :2782, :2814, :2922, :2999, :3004, :3414, :3428, :3501
+	}, // :500, :773, :1048, :1104, :1111, :1197, :1232, :1313, :1350, :1352, :1377, :1407, :1548, :1599, :1769, :2366, :2974, :3006, :3121, :3199, :3204, :3637, :3651, :3724 (#5984's meta persist catch records a degradation)
 	"clients/runtime-tool-call.ts": {
 		silent: 9,
 		sites: "f82c140e7b68aebe",

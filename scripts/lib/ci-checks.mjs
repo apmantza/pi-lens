@@ -133,6 +133,27 @@ export function isBlockingConclusion(conclusion) {
 	return BLOCKING_CONCLUSIONS.has(String(conclusion ?? "").toUpperCase());
 }
 
+// #6483: the legs that runner capacity must not hold (maintainer decision,
+// 2026-12-22). `CI gate` does not wait for them; ci-verdict reports one that no
+// runner took, or that is still queued, as untested instead of holding. Exact
+// check names, never a pattern: a new name holds until it is listed here.
+export const INSTALL_TEST_MACOS = "Install test (macos-latest)";
+export const CAPACITY_LEGS = new Set([
+	INSTALL_TEST_MACOS,
+	// The macOS cells of install-matrix.yml (#6481).
+	"cell · macos-latest · npm",
+	"cell · macos-latest · pnpm",
+	"cell · macos-latest · bun",
+]);
+
+// The legs that run beside `INSTALL_TEST_MACOS`: when one of them ran and it has
+// no check-run at all, the head went untested on macOS. The matrix cells have no
+// such rule: that workflow leaves a cell out when the diff does not need it.
+export const INSTALL_MATRIX_SIBLINGS = new Set([
+	"Install test (ubuntu-latest)",
+	"Install test (windows-latest)",
+]);
+
 // #2618 fix-round-2, F2: `CANCELLED` sits in `BLOCKING_CONCLUSIONS` above
 // because a check a HUMAN cancelled genuinely is not passing -- but
 // Event-scoped `cancel-in-progress` cancels the PREVIOUS in-flight run of a

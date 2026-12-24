@@ -93,6 +93,7 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 			);
 			expect(ceilingTimers).toHaveLength(1);
 			expect(state.diagnosticEmitter.eventNames()).toEqual([
+				"not-covered",
 				"diagnostics",
 				"pending-receipt-dropped",
 				"pull-registered",
@@ -204,7 +205,7 @@ describe("#5895 r7: a shutdown settles the push waits it leaves pending", () => 
 		try {
 			for (let turn = 0; turn < 5; turn++) await Promise.resolve();
 			// The handshake is still waiting on the server...
-			expect(sendRequest).toHaveBeenCalledWith("shutdown", {});
+			expect(sendRequest).toHaveBeenCalledWith("shutdown");
 			expect(shutdownDone).toBe(false);
 			// ...and the wait already settled: the client is dead.
 			expect(outcome).toBe("client-died");
@@ -263,6 +264,7 @@ describe("#5895 r10: a caller abort settles the push wait", () => {
 			);
 			expect(ceilingTimers).toHaveLength(1);
 			expect(state.diagnosticEmitter.eventNames()).toEqual([
+				"not-covered",
 				"diagnostics",
 				"pending-receipt-dropped",
 				"pull-registered",

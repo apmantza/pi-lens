@@ -239,6 +239,16 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			"#6081 distinguishes natural exit from a referenced 2s inner timer; fake clocks cannot measure the child process lifetime",
 	},
 
+	"elapsed-time-assertion:clients/lsp/docker-official-reopen-5961.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#5961: a floor on the scripted answer delay tells the close-time empty from the reopen's answer",
+	},
+	"elapsed-time-assertion:clients/lsp/empty-until-refresh-6503.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#6503: a touch after the hold's bound must return without the wait; a fake clock cannot time the child's replies",
+	},
 	"elapsed-time-assertion:clients/lsp/late-primary-findings.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
@@ -325,6 +335,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			detector: "in-process-mock",
 			reason:
 				"the cache_usage_summary and baseline rows go through logLatency and test mode skips the file sink, so a passed-through spy is the only reader; the scope store under test is real",
+		},
+	// 2026-12-23 (#6500): the real pipeline needs one slow runner between the
+	// LSP sync and the cascade, and only the dispatch result can be that runner.
+	"in-process-mock:clients/cascade-answer-before-cascade-6500.test.ts::clients/dispatch/integration":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the runners between the sync and the cascade stand in as one that returns once the importer answer is in; the pipeline, the cascade, the LSP service and the client are real",
 		},
 	// 2026-10-15 (#1712/#4485): the cascade's live twin over a real classic
 	// TypeScript server. Installation is the external tool boundary: the stub
@@ -603,6 +621,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Native path semantics are the tested host boundary: `path.relative` answers the Windows backslash spelling on every host, so a Linux cell reproduces the git-index key defect (#5973, shape 35).",
 	},
+	// 2026-12-24 (#5258): a parser that does not load, or throws, is only
+	// reachable by replacing the native addon's loader.
+	"in-process-mock:clients/project-diagnostics/scanner-partial-run.test.ts::clients/deps/ast-grep-napi":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the @ast-grep/napi loader is the native-addon boundary: no real input makes the shipped addon fail to load or its parser throw; the scanner, the other lanes and the store are real",
+		},
 	// 2026-10-20 (#4638): tool availability is resolved so the spawn seam records the
 	// real argv (cwd + config args) without probing or installing ruff; only that
 	// resolver is doubled, and resolveToolCwd, ruffConfigArgs, safe-spawn stay real.
@@ -725,6 +751,27 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the wrapper spreads the actual module and only counts calls to the declaration resolver, which is the behaviour under test (zero I/O for a file without jedi's row)",
 		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/bootstrap":
+		{
+			detector: "in-process-mock",
+			reason:
+				"constructs the real analyzer clients that only the stubbed fetch would use",
+		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/project-diagnostics/fresh-fetch":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the heavyweight analyzers are spawned tools; the stub returns an empty fetch and the store, scanner and report stay real",
+		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/project-diagnostics/scanner":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the wrapper spreads the real module and only lowers the entry cap of the real walk, so a truncated scan is produced by the real scanner over a few files",
+		},
 	// 2026-11-05 (#5306): the explicit single-file query's wait is resolved per
 	// server inside the real touchFile, and the subject is that a server needing
 	// ~3 s to publish is waited for. The fake clock makes the 30 s cap measurable.
@@ -833,6 +880,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "raw-timer-wait",
 		reason:
 			"the client doubles stand for a server that stays silent through the diagnostics wait, so their wait sleeps its own budget (50 ms here); an immediate undefined reads as a different outcome and the gate is never reached (#5775)",
+	},
+	"raw-timer-wait:clients/lsp/watched-files-created-4320.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"#5961: a real file birth later than the client start needs real time; birthtime cannot be faked",
 	},
 	"raw-timer-wait:clients/persistent-reverify.test.ts": {
 		detector: "raw-timer-wait",
@@ -1159,6 +1211,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"six real Node writers must rendezvous on an OS barrier and contend through the production cross-process lock; an in-process double cannot reproduce the race",
 	},
+	"real-process-spawn:clients/late-answer-drain-real-child.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6369: a real touchFile send to a fake LSP child issues the send time and pending mark the drain reads; a client double would set the values the cases assert",
+	},
 	"real-process-spawn:clients/lsp/client-crash-logging.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1196,6 +1253,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the order of the reload request against the next document send is read off the real stdio wire of the fake server; a client double would assume it",
 		},
+	"real-process-spawn:clients/lsp/deleted-document-close-6538.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6538: the order of didClose and the next didOpen is the wire behaviour under test; a client double would restate the implementation.",
+	},
 	"real-process-spawn:clients/lsp/did-save-notification.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1207,6 +1269,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"#5504: only a real child that exits after the launcher's startup window and before initialize answers reaches the registry's initialize fallback; a launcher double never exits that way.",
 		},
+	"real-process-spawn:clients/lsp/empty-until-refresh-6503.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6503: the order of the empty pull and the server's refresh request is the subject; a process stub cannot send it.",
+	},
 	["real-process-spawn:clients/lsp/fake-lsp-" +
 	"server-parent-watchdog.test.ts"]: {
 		detector: "real-process-spawn",
@@ -1566,14 +1633,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the I4 census asks the real TypeScript checker for every flow of the owner's client state; a hand-built symbol table would re-derive the binder, which is how the spelling census failed three rounds",
 	},
-	// #6247 F1: the provisioning step's degrade-to-unavailable guarantee is
-	// observable only by running its bash run block under GitHub's bash -e
-	// with stubbed server binaries at the host boundary.
-	"real-process-spawn:config/extra-lsp-provisioning.test.ts": {
-		detector: "real-process-spawn",
-		reason:
-			"the subject is the provisioning step's bash run block under GitHub's bash -e, with server binaries stubbed at the host boundary; only the real shell shows whether a failing version probe aborts the step or degrades",
-	},
 	"real-process-spawn:config/gitignore-tracked-shadow.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1783,6 +1842,16 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary",
+	},
+	"real-process-spawn:real-harness/npm-commands-6480.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6480: whether a shipped command starts with no pi is decided by Node resolving a packed install's imports in its own process; an in-process import resolves the checkout's own host packages",
+	},
+	"real-process-spawn:real-harness/npm-layout-6473.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6473: whether pi's loader transforms the installed bundle is decided inside a real pi over an npm layout; an in-process import resolves the checkout's own host packages",
 	},
 	"real-process-spawn:real-harness/outside-root.test.ts": {
 		detector: "real-process-spawn",
@@ -2029,6 +2098,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the prose selection and the Lint prose run block are the subject; they read real git diffs of fixture repos and the step's exit status under real bash and node, which an in-process double cannot prove",
 	},
+	// #6498: which container the launcher removes and what run.sh records.
+	"real-process-spawn:scripts/local-nightly-process.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the subjects are the real launcher CLI and the real run.sh with the container engine and its tools stubbed; process exit, signals and shell pipelines exist only in a real process",
+	},
 	"real-process-spawn:scripts/lockfile-completeness.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2138,6 +2213,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the real CLI, detached Git worktrees, a real build and vitest run, and process-group cleanup on exit, timeout and signal are the behavior under test; an in-process substitute cannot prove tree removal or child death",
 	},
+	// #6498: the shared install recipe is a bash script; only a real shell shows
+	// that a failed download or install leaves a server without its links.
+	"real-process-spawn:scripts/provision-lsp-servers.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the subject is a bash script with curl and the server binaries stubbed at the host boundary; errexit inside its functions and command substitutions exists only in a real shell",
+	},
 	"real-process-spawn:scripts/prune-agent-worktrees.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2217,7 +2299,21 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:scripts/smoke-tools-lsp-fixture-registration.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the fixture-ordering defect lives in the CLI's own module-load order; no in-process call is the script under test",
+			"the fixture-ordering defect lives in the CLI's own module-load order; no in-process call is the script under test. #6475: the clean-text case spawns the shipped ast-grep, whose rule verdicts are the subject",
+	},
+	// #6475: a harness that lies must red in CI; only the real CLI, run as a
+	// child, has the exit code and report under test.
+	"real-process-spawn:scripts/smoke-tools-self-test.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the harness's own exit code and report against a fake server are the subject; in-process doubles are what let its dead gate pass",
+	},
+	// #6475: `--lsp-gate` exited 0 with no report when Node found nothing
+	// holding it; only a child process has that exit.
+	"real-process-spawn:scripts/smoke-tools-settle.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the exit status of a process Node ends while main() is pending is the subject; no in-process call has it",
 	},
 	"real-process-spawn:scripts/sonar-master-gate.test.ts": {
 		detector: "real-process-spawn",
@@ -2269,11 +2365,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the committed script's process exit code (0 advisory, 1 on --fail-on-new, 2 unusable report) is the CI contract; only a child status observes it",
-	},
-	"real-process-spawn:scripts/warm-loader-cache.test.ts": {
-		detector: "real-process-spawn",
-		reason:
-			"the record's landing spot is decided by a child's own env-pinned os.homedir() fallback; unobservable in-process",
 	},
 	// #5111: the worktree-removal helper's decision over a real git fixture --
 	// the worktree registry, the on-disk node_modules symlink-or-directory
@@ -2476,6 +2567,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 				"a language-server client is a spawned process; the straddle needs it silent through the cascade's bounded wait so the touch is recorded outstanding",
 		},
 	// 2026-11-05 (#5306): see the in-process-mock entry for this file.
+	"service-double:scripts/smoke-tools-phase-grid.test.ts::LSPClientInfo": {
+		detector: "service-double",
+		reason:
+			"a language-server client is a spawned process; the verdict is driven by what it received and published and whether it is alive, which a real server cannot be told to do on demand",
+	},
 	"service-double:tools/lsp-diagnostics-explicit-query-limit-5306.test.ts::LSPClientInfo":
 		{
 			detector: "service-double",
@@ -2496,6 +2592,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the restart's spawn-gate window is between real server processes: one server's shutdown, the cache clock, and a restart that ends after the bounded tool_call hook returns expose no awaitable, so vi.waitFor joins them",
 	},
+	"ungoverned-wait-for:clients/late-answer-drain-real-child.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6369: a real touchFile send to a fake LSP child issues the send time and pending mark the drain reads; a client double would set the values the cases assert",
+	},
 	// 2026-12-01 (#5835): the classic-TypeScript project reload.
 	"ungoverned-wait-for:clients/lsp/created-module-classic-ts-live.test.ts": {
 		detector: "ungoverned-wait-for",
@@ -2511,6 +2612,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		},
 	// 2026-11-22 (#5733 F1): a descendant in a language server's group is no
 	// child of the test, and only its pid file and /proc show its life.
+	"ungoverned-wait-for:clients/lsp/deleted-document-close-6538.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6538: the server's receipt is real child I/O with no client event to await.",
+	},
 	"ungoverned-wait-for:clients/lsp/kill-process-tree-real-child.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:

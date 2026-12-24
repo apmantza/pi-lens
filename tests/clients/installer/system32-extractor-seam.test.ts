@@ -1,7 +1,7 @@
 /**
  * Recurrence this guards: AGENTS.md shape 83 (a rule re-derived beside its
  * owner). `installArchiveTool` pinned the Windows archive extractors
- * (`tar.exe`, `powershell.exe`) with its own copy of the System32 spelling,
+ * (`tar.exe`, `powershell.exe` before #6517) with its own copy of the System32 spelling,
  * beside `windowsExe`, the seam every other System32 spawn names through
  * (`scripts/lib/process-scan.mjs`).
  *
@@ -83,12 +83,19 @@ const ENV_KEYS = [
 	"PI_LENS_DISABLE_TOOL_INSTALL",
 	"PI_LENS_TEST_PLATFORM",
 	"SystemRoot",
+	"JAVA_HOME",
 ];
 
 beforeEach(() => {
 	extractorCalls.length = 0;
 	for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
 	delete process.env.PI_LENS_DISABLE_TOOL_INSTALL;
+	// spotbugs is not downloaded without its runtime (#6509): a fake JDK.
+	const jdk = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-jdk-"));
+	roots.push(jdk);
+	fs.mkdirSync(path.join(jdk, "bin"));
+	fs.writeFileSync(path.join(jdk, "bin", "java"), "x", { mode: 0o755 });
+	process.env.JAVA_HOME = jdk;
 	process.env.PI_LENS_TEST_PLATFORM = "win32";
 	process.env.SystemRoot = "Z:/Sentinel Root/";
 	const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-system32-arc-"));
@@ -129,13 +136,12 @@ describe("the Windows archive extractors are named through the System32 seam", (
 		const call = await extractorFor("spotbugs");
 		expect(call.command).toBe("Z:\\Sentinel Root\\System32\\tar.exe");
 		expect(call.args[0]).toBe("-xzf");
+		expect(call.args).toContain("--strip-components=1");
 	});
 
-	it("a .zip archive is extracted with the pinned powershell.exe", async () => {
+	it("a .zip archive is extracted with the pinned tar.exe", async () => {
 		const call = await extractorFor("powershell-editor-services");
-		expect(call.command).toBe(
-			"Z:\\Sentinel Root\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-		);
-		expect(call.args[0]).toBe("-NoProfile");
+		expect(call.command).toBe("Z:\\Sentinel Root\\System32\\tar.exe");
+		expect(call.args[0]).toBe("-xf");
 	});
 });

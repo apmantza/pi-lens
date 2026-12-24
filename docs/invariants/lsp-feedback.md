@@ -55,7 +55,8 @@
   working; it never proves the handler is unnecessary. Delete a trait only
   when you measure its guarded path, its cell carries multi-night evidence
   (`carryNights` in `scripts/lib/lsp-conformance.mjs`; `nights` and
-  `reproduced` in the matrix), and you name the client reader whose verdict
+  `reproduced` in the matrix; `nights` counts consecutive UTC capture days,
+  so several runs on one day are one night), and you name the client reader whose verdict
   would change (`flagEvidence`; `STRATEGY_TABLE_TRAITS` in
   `clients/lsp/server-traits.ts`).
 

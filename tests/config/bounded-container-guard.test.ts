@@ -45,6 +45,10 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 		"keys are LSP server ids from the server catalog (finite, ~60), one per primary whose line was delivered this session; cleared by resetDispatchBaselines",
 	// #2372: one adapter per live LSPService identity; WeakMap keys are the
 	// bounded process-local service population and entries die with the service.
+	// #6506: one entry per private-copy folder on disk, dropped when the folder
+	// is removed; the machine LSP budget bounds the live servers that make them.
+	"clients/lsp/opengrep-private-root.ts#SESSION_DIR:b8f2c2f2":
+		"one folder per live server process, removed with it; the exit sweep must never evict a folder that still exists",
 	"clients/lsp/capabilities.ts#1e3511a9":
 		"adapter cache is keyed by live LSPService objects and reclaimed with them; it cannot retain path or user-key growth",
 	// #6322: the wire observer's per-method outcome counters. The class caps

@@ -91,6 +91,8 @@ describe("notify-post-publish (#6239)", () => {
 					);
 					return { status: 0, stdout: "Installed\n", stderr: "" };
 				}
+				if (args[0]?.endsWith("install-cell.mjs"))
+					return { status: 0, stdout: "PASS\n", stderr: "" };
 				return args[0] === "list"
 					? { status: 0, stdout: "  npm:pi-lens@4.6.3\n", stderr: "" }
 					: { status: 1, stdout: "pi-exit: code=1 signal=null\n", stderr: "" };

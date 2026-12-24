@@ -292,6 +292,18 @@ function cells(rows: WireRow[], cleanVersion?: number) {
 	return serverRuleRows(rules, { rows, uri: opened(rows), cleanVersion });
 }
 
+/** `carryNights` for a previous matrix captured the day before tonight's. */
+function carryNextDay(
+	servers: Parameters<typeof carryNights>[0],
+	previous: Parameters<typeof carryNights>[1],
+) {
+	return carryNights(
+		servers,
+		previous && { date: "2026-12-20T07:00:00.000Z", ...previous },
+		"2026-12-21T07:00:00.000Z",
+	);
+}
+
 describe("PUBLISH_VERSION over real wire logs (#6247)", () => {
 	it("reads FSAC's v1 answer to v2 bytes as a departure, not a pass (#6222 A)", () => {
 		const row = cells(wire("fsautocomplete-0.87.0-A")).PUBLISH_VERSION;
@@ -1196,13 +1208,12 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		}
 	});
 
-	it("reads a server cut by its per-server bound, or one that died mid-probe, as inconclusive, never unavailable", () => {
+	it("reads a server cut by its per-server bound, or one that died before any capture, as inconclusive, never unavailable", () => {
 		// Recurrence: a typescript server SIGKILLed 9 s into a real probe
 		// read `unavailable` (the driver's "error: Connection is disposed."),
 		// the cell for a server that never started (#6255 r3 state table).
-		const partial = wire("typescript-language-server-5.3.0-clean-to-clean");
 		for (const interrupted of ["timeout", "crash"] as const) {
-			const row = serverRuleRows(rules, { rows: partial, interrupted });
+			const row = serverRuleRows(rules, { interrupted });
 			for (const rule of SPEC_RULES) {
 				expect(row[rule.id].cell, `${interrupted} ${rule.id}`).toBe(
 					(rule.probe as string) === "pending" ? "pending" : "inconclusive",
@@ -1215,24 +1226,713 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		}
 	});
 
-	it("reads a crashed server's cells as inconclusive and names the request it died at", () => {
-		const rows = wire("typescript-language-server-5.3.0-clean-to-clean");
+	it("voids every open window at the crash and keeps only initialized-handshake cells", () => {
+		// clangd's re-send log cut at the re-send send: the server died during
+		// the re-send window, so the re-send silence is not a measured `no`.
+		// The document windows stay open until didClose; only the initialize
+		// handshake closed.
+		const rows = wire("clangd-22.1.0-resend").slice(0, 12);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			resendVersion: 5,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		expect(row.INITIALIZE_RAW.cell).toBe("yes");
+		for (const id of [
+			"PUBLISH_VERSION",
+			"REPUBLISH_ON_CHANGE",
+			"FIRST_PUBLISH",
+			"PULL_RELATED_DOCUMENTS",
+			"RESEND_IDENTICAL_ANSWERED",
+		])
+			expect(row[id].cell, id).toBe("inconclusive");
+		expect(row.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			cell: "inconclusive",
+			raw: { reason: "server exited at textDocument/didClose" },
+			verdict: { agreement: "not-exercised" },
+		});
+		const lists = flagEvidence(
+			{
+				clangd: {
+					status: "measured",
+					flags: ["resendRecheck"],
+					flagValues: {},
+					rows: row,
+				},
+			},
+			matrixRulesOf(),
+		).find((e) => e.flag === "resendRecheck")?.rules.RESEND_IDENTICAL_ANSWERED;
+		expect(lists).toMatchObject({
+			conforms: [],
+			contradicts: [],
+			policyUnmet: [],
+			notExercised: ["clangd"],
+		});
+		// Once the driver has closed the document, the closed windows keep the
+		// verdicts the full capture reads.
+		const full = wire("clangd-22.1.0-resend");
+		const closed = serverRuleRows(rules, {
+			rows: full,
+			uri: opened(full),
+			resendVersion: 5,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		expect(closed.PUBLISH_VERSION.cell).toBe("yes");
+		expect(closed.REPUBLISH_ON_CHANGE.cell).toBe("yes");
+		expect(closed.FIRST_PUBLISH.cell).toBe("yes");
+		expect(closed.RESEND_IDENTICAL_ANSWERED.cell).toBe("no");
+		expect(closed.PULL_RELATED_DOCUMENTS.cell).toBe("n/a");
+	});
+
+	it("keeps only initialize-decided n/a cells and voids a cell whose phase never opened", () => {
+		const full = wire("fallow-6279s3");
+		const rows = full.slice(0, 2);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(full),
+			resendVersion: 5,
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		});
+		expect(row.INITIALIZE_RAW.cell).toBe("yes");
+		expect(row.POSITION_ENCODING.cell).toBe("yes");
+		expect(row.DOCUMENT_SYMBOL_SHAPES.cell).toBe("n/a");
+		expect(row.WORKDONE_PROGRESS_READY.cell).toBe("n/a");
+		expect(row.PUBLISH_VERSION.cell).toBe("inconclusive");
+		expect(row.PULL_RELATED_DOCUMENTS.cell).toBe("inconclusive");
+		expect(row.CANCEL_REQUEST.cell).toBe("n/a");
+		const clientOpen = full.slice(0, 29);
+		const clientUri = full.find(
+			(r) =>
+				r.method === "textDocument/didOpen" && r.uri?.includes("client-probe"),
+		)?.uri;
+		const clientRow = serverRuleRows(rules, {
+			rows: clientOpen,
+			uri: opened(full),
+			clientUri,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		expect(clientRow.OPEN_CLOSE_BALANCED.cell).toBe("inconclusive");
+		expect(clientRow.CHANGE_VERSION_INCREASES.cell).toBe("inconclusive");
+	});
+
+	it("voids a lagging publish verdict when the crash cut its confirmation", () => {
+		const rows = wire("fsautocomplete-0.87.0-A");
 		const row = serverRuleRows(rules, {
 			rows,
 			uri: opened(rows),
 			interrupted: "crash",
 			exitedAt: "textDocument/didClose",
+		}).PUBLISH_VERSION;
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw?.reason).toBe("server exited at textDocument/didClose");
+	});
+
+	it("voids a watched-files verdict cut before its step closed, and keeps one after it", () => {
+		const full = wire("fallow-6279s3");
+		const uri = opened(full);
+		const watchedUri = full.find(
+			(r) =>
+				r.method === "textDocument/didOpen" && r.uri?.includes("watched-probe"),
+		)?.uri;
+		const clientUri = full.find(
+			(r) =>
+				r.method === "textDocument/didOpen" && r.uri?.includes("client-probe"),
+		)?.uri;
+		const cut = full.slice(0, 26);
+		const voided = serverRuleRows(rules, {
+			rows: cut,
+			uri,
+			watchedUri,
+			clientUri,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		}).WATCHED_FILES_NOTICE;
+		expect(voided.cell).toBe("inconclusive");
+		expect(voided.raw?.reason).toBe("server exited at textDocument/didClose");
+		const closed = full.slice(0, 31);
+		const kept = serverRuleRows(rules, {
+			rows: closed,
+			uri,
+			watchedUri,
+			clientUri,
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		}).WATCHED_FILES_NOTICE;
+		expect(kept.cell).toBe("yes");
+	});
+
+	it("voids edit-family cells whose edit command did not run before the crash", () => {
+		const full = wire("typescript-language-server-5.3.0-6279s3");
+		const rows = full.slice(0, 29);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			interrupted: "crash",
+			exitedAt: "workspace/executeCommand",
 		});
+		for (const id of [
+			"WORKSPACE_EDIT_SHAPE",
+			"APPLY_EDIT_ANSWER",
+			"RESOURCE_OPERATION_ORDER",
+			"EXECUTE_COMMAND_EDITS",
+			"VERSIONED_EDIT_STALE",
+		])
+			expect(row[id].cell, id).toBe("inconclusive");
+	});
+
+	it("voids pull-family cells whose pull step the crash cut off", () => {
+		const full = wire("pyright-1.1.414-6279s3");
+		const rows = full.slice(0, 62);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			interrupted: "crash",
+			exitedAt: "textDocument/documentSymbol",
+		});
+		for (const id of [
+			"PULL_UNCHANGED",
+			"PULL_RELATED_DOCUMENTS",
+			"SERVER_CANCELLED_RETRIGGER",
+		])
+			expect(row[id].cell, id).toBe("inconclusive");
+	});
+
+	it("voids the rules whose driver phase the crash cut off", () => {
+		// After initialize only: the server advertised workDoneProgress,
+		// documentSymbolProvider and codeActionProvider, but the crash came
+		// before the driver reached progress, the shape batch or the cancel.
+		const rustFull = wire("rust-analyzer-1.100.0-6279s3");
+		const cut = serverRuleRows(rules, {
+			rows: rustFull.slice(0, 3),
+			uri: opened(rustFull),
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		});
+		for (const id of [
+			"WORKDONE_PROGRESS_READY",
+			"CODE_ACTION_RESOLVE",
+			"CANCEL_REQUEST",
+			"RULES_REFRESHED",
+		])
+			expect(cut[id].cell, id).toBe("inconclusive");
+		// A register request whose client response the crash cut off is not
+		// a measured `no`.
+		const pyrightFull = wire("pyright-1.1.414-6279s3");
+		const registration = serverRuleRows(rules, {
+			rows: pyrightFull.slice(0, 6),
+			uri: opened(pyrightFull),
+			interrupted: "crash",
+			exitedAt: "textDocument/didOpen",
+		}).DYNAMIC_REGISTRATION;
+		expect(registration.cell).toBe("inconclusive");
+	});
+
+	it("declares a crash window for every probed rule and reads an unlisted window inconclusive", () => {
+		expect(Object.keys(lspConformance.CRASH_WINDOWS).sort()).toEqual(
+			Object.keys(PROBES).sort(),
+		);
 		for (const rule of SPEC_RULES) {
-			const probed = (rule.probe as string) !== "pending";
-			expect(row[rule.id].cell, rule.id).toBe(
-				probed ? "inconclusive" : "pending",
-			);
-			if (probed)
-				expect(row[rule.id].raw?.reason, rule.id).toBe(
-					"server exited at textDocument/didClose",
-				);
+			if ((rule.probe as string) === "pending") continue;
+			expect(
+				typeof lspConformance.CRASH_WINDOWS[rule.probe as string],
+				rule.id,
+			).toBe("function");
+			expect(
+				serverRuleRows([rule], { interrupted: "crash" })[rule.id].cell,
+				rule.id,
+			).toBe("inconclusive");
 		}
+		const rows = wire("clangd-22.1.0-resend");
+		const unlisted = serverRuleRows(
+			[{ id: "UNLISTED", probe: "unlisted-probe", kind: "spec" }],
+			{
+				rows,
+				uri: opened(rows),
+				interrupted: "crash",
+				exitedAt: "textDocument/didClose",
+			},
+		);
+		expect(unlisted.UNLISTED.cell).toBe("inconclusive");
+	});
+
+	it("keeps every crashed prefix cell equal to the full capture's verdict on every fixture", () => {
+		const dir = path.join(__dirname, "../fixtures/lsp-conformance");
+		const fixtures = fs
+			.readdirSync(dir)
+			.filter((name) => name.endsWith(".jsonl"))
+			.sort();
+		expect(fixtures.length).toBeGreaterThan(0);
+		const sequence = withCleanSequence();
+		for (const name of fixtures) {
+			const rows = wire(name.slice(0, -".jsonl".length));
+			const uri = rows.find((r) => r.method === "textDocument/didOpen")?.uri;
+			const mk = (rs: WireRow[], extra: Record<string, unknown>) => {
+				const openedUri = (part: string) =>
+					rs.find(
+						(r) => r.method === "textDocument/didOpen" && r.uri?.includes(part),
+					)?.uri;
+				return serverRuleRows(rules, {
+					rows: rs,
+					uri,
+					...sequence,
+					watchedUri: openedUri("watched-probe"),
+					watchedControlUri: openedUri("watched-control"),
+					clientUri: openedUri("client-probe"),
+					...extra,
+				});
+			};
+			const full = mk(rows, {});
+			for (let k = 1; k < rows.length; k += 1) {
+				const cut = mk(rows.slice(0, k), {
+					interrupted: "crash",
+					exitedAt: "x",
+				});
+				for (const rule of SPEC_RULES) {
+					const kept = cut[rule.id].cell;
+					if (kept === "inconclusive" || kept === "pending") continue;
+					expect(kept, `${name} prefix ${k} ${rule.id}`).toBe(
+						full[rule.id].cell,
+					);
+				}
+			}
+		}
+	});
+
+	describe("the crash windows close on their own evidence (#6247 r3)", () => {
+		const uri = "file:///workspace/main.ml";
+		const row = (
+			t: number,
+			dir: "send" | "recv",
+			kind: "request" | "notification" | "response",
+			fields: Partial<WireRow> = {},
+		): WireRow => ({
+			t,
+			dir,
+			kind,
+			envelope: kind,
+			...fields,
+		});
+		const initRows = (caps: Record<string, unknown>): WireRow[] => [
+			row(0, "send", "request", { method: "initialize", id: 0 }),
+			row(1, "recv", "response", {
+				id: 0,
+				responseIdPresent: true,
+				responseIdValid: true,
+				result: { capabilities: caps, serverInfo: { name: "x", version: "1" } },
+			}),
+		];
+		const resendRule = [
+			{
+				id: "RESEND_IDENTICAL_ANSWERED",
+				probe: "resend-identical",
+				kind: "policy" as const,
+			},
+		];
+		const resend = (rows: WireRow[]) =>
+			serverRuleRows(resendRule, {
+				rows,
+				uri,
+				resendVersion: 3,
+				interrupted: "crash",
+				exitedAt: "x",
+			}).RESEND_IDENTICAL_ANSWERED;
+		const pushCaps = { textDocumentSync: 1 };
+		const pushPrefix = [
+			...initRows(pushCaps),
+			row(2, "send", "notification", {
+				method: "textDocument/didOpen",
+				uri,
+				version: 1,
+			}),
+			row(3, "recv", "notification", {
+				method: "textDocument/publishDiagnostics",
+				uri,
+				version: 1,
+				count: 0,
+				ranges: [],
+			}),
+			row(4, "send", "notification", {
+				method: "textDocument/didChange",
+				uri,
+				version: 2,
+			}),
+			row(5, "recv", "notification", {
+				method: "textDocument/publishDiagnostics",
+				uri,
+				version: 2,
+				count: 0,
+				ranges: [],
+			}),
+			row(6, "send", "notification", {
+				method: "textDocument/didChange",
+				uri,
+				version: 3,
+			}),
+		];
+		const pullCaps = {
+			textDocumentSync: 1,
+			diagnosticProvider: {
+				interFileDependencies: false,
+				workspaceDiagnostics: false,
+			},
+		};
+		const digest =
+			"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+		const pullAnswer = (t: number, id: number): WireRow[] => [
+			row(t, "send", "request", {
+				method: "textDocument/diagnostic",
+				id,
+				uri,
+			}),
+			row(t + 1, "recv", "response", {
+				id,
+				responseIdPresent: true,
+				responseIdValid: true,
+				report: { kind: "full", resultId: `r${id}`, related: 0 },
+				pull: { count: 0, ranges: [], digest },
+			}),
+		];
+		const pullPrefix = [
+			...initRows(pullCaps),
+			row(2, "send", "notification", {
+				method: "textDocument/didOpen",
+				uri,
+				version: 1,
+			}),
+			...pullAnswer(3, 1),
+			row(5, "send", "notification", {
+				method: "textDocument/didChange",
+				uri,
+				version: 2,
+			}),
+			...pullAnswer(6, 2),
+			row(8, "send", "notification", {
+				method: "textDocument/didChange",
+				uri,
+				version: 3,
+			}),
+		];
+
+		it("keeps the resend window open on its own pull request and closes it on the answer", () => {
+			const waiting = [
+				...pullPrefix,
+				row(9, "send", "request", {
+					method: "textDocument/diagnostic",
+					id: 3,
+					uri,
+				}),
+			];
+			expect(resend(waiting).cell).toBe("inconclusive");
+			const answered = [
+				...pullPrefix,
+				row(9, "send", "request", {
+					method: "textDocument/diagnostic",
+					id: 3,
+					uri,
+				}),
+				row(10, "recv", "response", {
+					id: 3,
+					responseIdPresent: true,
+					responseIdValid: true,
+					report: { kind: "full", resultId: "r3", related: 0 },
+					pull: { count: 0, ranges: [], digest },
+				}),
+			];
+			expect(resend(answered).cell).toBe("yes");
+		});
+
+		it("keeps the resend window open on other requests and other-document notifications", () => {
+			const otherRequest = [
+				...pushPrefix,
+				row(7, "send", "request", {
+					method: "textDocument/hover",
+					id: 9,
+					uri,
+				}),
+			];
+			expect(resend(otherRequest).cell).toBe("inconclusive");
+			const otherDocument = [
+				...pushPrefix,
+				row(7, "send", "notification", {
+					method: "textDocument/didSave",
+					uri: "file:///workspace/other.ml",
+				}),
+			];
+			expect(resend(otherDocument).cell).toBe("inconclusive");
+		});
+
+		// Recurrence (#6247 F7): any publish or pull reply closed the window, so
+		// a server that died before it answered the re-send read `no`, and a
+		// second such night read reproduced.
+		it("keeps the resend window open on server traffic that does not answer the re-send", () => {
+			const publish = (version?: number) =>
+				row(10, "recv", "notification", {
+					method: "textDocument/publishDiagnostics",
+					uri,
+					count: 0,
+					ranges: [],
+					...(version === undefined ? {} : { version }),
+				});
+			const ownPull = row(9, "send", "request", {
+				method: "textDocument/diagnostic",
+				id: 3,
+				uri,
+			});
+			const failedPull = row(10, "recv", "response", {
+				id: 3,
+				responseIdPresent: true,
+				responseIdValid: true,
+				errorCode: -32603,
+			});
+			const open: Record<string, WireRow[]> = {
+				"push, late publish": [...pushPrefix, publish(2)],
+				"push, version-less publish": [...pushPrefix, publish()],
+				"pull, publish for the re-send": [...pullPrefix, ownPull, publish(3)],
+				"pull, late publish": [...pullPrefix, ownPull, publish(2)],
+				"pull, version-less publish": [...pullPrefix, ownPull, publish()],
+				"pull, failed pull": [...pullPrefix, ownPull, failedPull],
+			};
+			for (const [name, rows] of Object.entries(open))
+				expect(resend(rows).cell, name).toBe("inconclusive");
+		});
+
+		it("closes the resend window on a probed-document publish or notification", () => {
+			const published = [
+				...pushPrefix,
+				row(7, "recv", "notification", {
+					method: "textDocument/publishDiagnostics",
+					uri,
+					version: 3,
+					count: 0,
+					ranges: [],
+				}),
+			];
+			expect(resend(published).cell).toBe("yes");
+			for (const method of [
+				"textDocument/didSave",
+				"textDocument/didClose",
+				"textDocument/didChange",
+			]) {
+				const closed = [
+					...pushPrefix,
+					row(7, "send", "notification", {
+						method,
+						uri,
+						...(method === "textDocument/didChange" ? { version: 4 } : {}),
+					}),
+				];
+				expect(resend(closed).cell, method).toBe("no");
+			}
+		});
+
+		it("keeps an answered documentSymbol cell before didClose, ignoring an unanswered cancelled request", () => {
+			const caps = { documentSymbolProvider: true };
+			const docSymbolRule = [
+				{
+					id: "DOCUMENT_SYMBOL_SHAPES",
+					probe: "document-symbol-shapes",
+					kind: "spec" as const,
+				},
+			];
+			const shape = {
+				array: true,
+				count: 1,
+				documentSymbols: 1,
+				symbolInformations: 0,
+			};
+			const answered = [
+				...initRows(caps),
+				row(2, "send", "request", {
+					method: "textDocument/documentSymbol",
+					id: 1,
+				}),
+				row(3, "recv", "response", { id: 1, resultShape: shape }),
+			];
+			const rowOf = (rows: WireRow[]) =>
+				serverRuleRows(docSymbolRule, {
+					rows,
+					interrupted: "crash",
+					exitedAt: "x",
+				}).DOCUMENT_SYMBOL_SHAPES;
+			expect(rowOf(answered).cell).toBe("yes");
+			const cancelled = [
+				...answered,
+				row(4, "send", "request", {
+					method: "textDocument/documentSymbol",
+					id: 2,
+				}),
+				row(4, "send", "notification", {
+					method: "$/cancelRequest",
+					cancels: 2,
+				}),
+			];
+			expect(rowOf(cancelled).cell).toBe("yes");
+		});
+
+		it("closes the location and null-result windows on capability n/a or the requests' own answers", () => {
+			const locationCaps = { definitionProvider: true };
+			const nullCaps = { referencesProvider: true };
+			const unanswered = initRows(locationCaps);
+			expect(
+				lspConformance.CRASH_WINDOWS["location-result-shapes"](
+					unanswered,
+					{ capabilities: locationCaps },
+					{ cell: "inconclusive" },
+				),
+			).toBe(false);
+			expect(
+				lspConformance.CRASH_WINDOWS["null-is-no-result"](
+					initRows(nullCaps),
+					{ capabilities: nullCaps },
+					{ cell: "inconclusive" },
+				),
+			).toBe(false);
+			const noCaps = initRows({});
+			expect(
+				lspConformance.CRASH_WINDOWS["location-result-shapes"](
+					noCaps,
+					{ capabilities: {} },
+					{
+						cell: "n/a",
+						raw: { reason: "server advertised no location method" },
+					},
+				),
+			).toBe(true);
+			expect(
+				lspConformance.CRASH_WINDOWS["null-is-no-result"](
+					noCaps,
+					{ capabilities: {} },
+					{
+						cell: "n/a",
+						raw: { reason: "server advertised no null-result method" },
+					},
+				),
+			).toBe(true);
+			const answeredLocation = [
+				...initRows(locationCaps),
+				row(2, "send", "request", {
+					method: "textDocument/definition",
+					id: 1,
+				}),
+				row(3, "recv", "response", { id: 1, resultShape: { array: false } }),
+			];
+			expect(
+				lspConformance.CRASH_WINDOWS["location-result-shapes"](
+					answeredLocation,
+					{ capabilities: locationCaps },
+					{ cell: "yes" },
+				),
+			).toBe(true);
+			const answeredNull = [
+				...initRows(nullCaps),
+				row(2, "send", "request", {
+					method: "textDocument/references",
+					id: 1,
+				}),
+				row(3, "recv", "response", { id: 1, resultNull: true }),
+			];
+			expect(
+				lspConformance.CRASH_WINDOWS["null-is-no-result"](
+					answeredNull,
+					{ capabilities: nullCaps },
+					{ cell: "yes" },
+				),
+			).toBe(true);
+		});
+	});
+
+	it("keeps no crash night count on a voided cell and does not reset the earlier count", () => {
+		const night = (cell: Cell, nights: number, status = "measured") => ({
+			x: {
+				status,
+				serverInfo: { name: "x-ls", version: "1.0" },
+				rows: {
+					RESEND_IDENTICAL_ANSWERED: {
+						probe: "resend-identical",
+						cell,
+						...(cell === "inconclusive"
+							? { raw: { reason: "server exited at x" } }
+							: {}),
+						nights,
+						reproduced: cell === "inconclusive" ? null : true,
+					},
+				},
+			},
+		});
+		const secondCrash = night("inconclusive", 1, "crash");
+		carryNextDay(secondCrash, {
+			schema: MATRIX_SCHEMA,
+			servers: night("inconclusive", 1, "crash"),
+		});
+		expect(secondCrash.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			reproduced: null,
+			nights: 1,
+		});
+		const afterVerdict = night("inconclusive", 1, "crash");
+		carryNextDay(afterVerdict, {
+			schema: MATRIX_SCHEMA,
+			servers: night("no", 2),
+		});
+		expect(afterVerdict.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			reproduced: null,
+			nights: 2,
+		});
+	});
+
+	it("keeps the earlier count across any number of crash nights and resumes it on a repeat", () => {
+		const night = (cell: Cell, status: string) => ({
+			x: {
+				status,
+				serverInfo: { name: "x-ls", version: "1.0" },
+				rows: {
+					RESEND_IDENTICAL_ANSWERED: {
+						probe: "resend-identical",
+						cell,
+						...(cell === "inconclusive"
+							? { raw: { reason: "server exited at x" } }
+							: {}),
+					},
+				},
+			},
+		});
+		let previous: ReturnType<typeof night> | undefined;
+		for (const [cell, status] of [
+			["yes", "measured"],
+			["yes", "measured"],
+			["inconclusive", "crash"],
+			["inconclusive", "crash"],
+			["inconclusive", "crash"],
+		] as const) {
+			const today = night(cell, status);
+			carryNextDay(
+				today,
+				previous ? { schema: MATRIX_SCHEMA, servers: previous } : undefined,
+			);
+			if (status === "crash")
+				expect(today.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+					cell: "inconclusive",
+					reproduced: null,
+					nights: 2,
+				});
+			previous = today;
+		}
+		const resumed = night("yes", "measured");
+		carryNextDay(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
+		expect(resumed.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			reproduced: true,
+			nights: 3,
+		});
+		const flipped = night("no", "measured");
+		carryNextDay(flipped, { schema: MATRIX_SCHEMA, servers: previous! });
+		expect(flipped.x.rows.RESEND_IDENTICAL_ANSWERED).toMatchObject({
+			reproduced: false,
+			nights: 1,
+		});
 	});
 
 	it("keeps a timeout identical to master: every probed cell inconclusive with the bound reason", () => {
@@ -1440,7 +2140,7 @@ describe("the two-night count (#6247)", () => {
 	it("counts a cell that reads the same as last night as reproduced, one night more", () => {
 		const today = night("yes");
 		expect(
-			carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) }),
+			carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) }),
 		).toBe("compared");
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: true,
@@ -1450,7 +2150,7 @@ describe("the two-night count (#6247)", () => {
 
 	it("restarts the count when the cell flips", () => {
 		const today = night("no");
-		carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
+		carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: false,
 			nights: 1,
@@ -1459,7 +2159,7 @@ describe("the two-night count (#6247)", () => {
 
 	it("compares nothing across a server upgrade: the same cell from another version is not a reproduction (R2-N4)", () => {
 		const today = night("yes", undefined, "2.0");
-		carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
+		carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: null,
 			nights: 1,
@@ -1470,7 +2170,7 @@ describe("the two-night count (#6247)", () => {
 	it("never counts a non-measurement as reproduced, however many nights it repeats (R2-N4)", () => {
 		for (const cell of ["unavailable", "inconclusive", "pending"] as const) {
 			const today = night(cell);
-			carryNights(today, { schema: MATRIX_SCHEMA, servers: night(cell, 2) });
+			carryNextDay(today, { schema: MATRIX_SCHEMA, servers: night(cell, 2) });
 			expect(today.x.rows.PUBLISH_VERSION, cell).toMatchObject({
 				reproduced: null,
 				nights: 1,
@@ -1480,21 +2180,23 @@ describe("the two-night count (#6247)", () => {
 
 	it("compares nothing across a schema change, whose cells meant other things", () => {
 		const today = night("yes");
-		expect(carryNights(today, { schema: 1, servers: night("yes", 5) })).toBe(
+		expect(carryNextDay(today, { schema: 1, servers: night("yes", 5) })).toBe(
 			"schema-mismatch",
 		);
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: null,
 			nights: 1,
 		});
-		expect(carryNights(night("yes"), undefined)).toBe("absent");
+		expect(carryNextDay(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 22 so earlier capture rows are not compared cell by cell", () => {
-		expect(MATRIX_SCHEMA).toBe(22);
+	it("bumps the schema to 24 so earlier capture rows are not compared cell by cell", () => {
+		expect(MATRIX_SCHEMA).toBe(24);
 		const today = night("yes");
-		for (const schema of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21])
-			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
+		for (const schema of [
+			10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+		])
+			expect(carryNextDay(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
@@ -1503,8 +2205,8 @@ describe("the two-night count (#6247)", () => {
 		});
 	});
 
-	it("parses schema-20 and schema-21 matrix fixtures as mismatches, never relabelled", () => {
-		for (const schema of [20, 21]) {
+	it("parses schema-20 to schema-23 matrix fixtures as mismatches, never relabelled", () => {
+		for (const schema of [20, 21, 22, 23]) {
 			const legacy = JSON.parse(
 				fs.readFileSync(
 					path.join(
@@ -1515,7 +2217,7 @@ describe("the two-night count (#6247)", () => {
 				),
 			);
 			expect(legacy.schema, `schema ${schema}`).toBe(schema);
-			expect(carryNights(night("yes"), legacy), `schema ${schema}`).toBe(
+			expect(carryNextDay(night("yes"), legacy), `schema ${schema}`).toBe(
 				"schema-mismatch",
 			);
 		}
@@ -1532,7 +2234,7 @@ describe("the two-night count (#6247)", () => {
 			),
 		);
 		expect(legacy.schema).toBe(15);
-		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
+		expect(carryNextDay(night("yes"), legacy)).toBe("schema-mismatch");
 	});
 
 	it("still parses a legacy schema-12 matrix fixture", () => {
@@ -1546,7 +2248,7 @@ describe("the two-night count (#6247)", () => {
 			),
 		);
 		expect(legacy.schema).toBe(12);
-		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
+		expect(carryNextDay(night("yes"), legacy)).toBe("schema-mismatch");
 	});
 
 	it("parses a legacy schema-14 matrix fixture as a mismatch, not a crash", () => {
@@ -1560,9 +2262,9 @@ describe("the two-night count (#6247)", () => {
 			),
 		);
 		expect(legacy.schema).toBe(14);
-		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
+		expect(carryNextDay(night("yes"), legacy)).toBe("schema-mismatch");
 		const today = night("yes");
-		carryNights(today, legacy);
+		carryNextDay(today, legacy);
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: null,
 			nights: 1,
@@ -1592,7 +2294,9 @@ describe("the two-night count (#6247)", () => {
 			const legacy = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
 			expect(typeof legacy.schema, file).toBe("number");
 			if (legacy.schema !== MATRIX_SCHEMA)
-				expect(carryNights(night("yes"), legacy), file).toBe("schema-mismatch");
+				expect(carryNextDay(night("yes"), legacy), file).toBe(
+					"schema-mismatch",
+				);
 		}
 	});
 });
@@ -2131,7 +2835,7 @@ describe("per-flag evidence (#6279)", () => {
 			rescansOnSave: true,
 			changeAnsweredOnSave: true,
 			didSaveOvertakesChange: true,
-			emptyUntilRulesRefreshed: true,
+			emptyUntilRefreshed: true,
 			publishesOnClose: true,
 			silentOnClean: true,
 			workDoneProgress: true,
@@ -2928,9 +3632,9 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 			cell: "yes",
 			raw: { analyzed: { notices: 4, lateAfterNotice: [] } },
 		});
-		expect(
-			lists("emptyUntilRulesRefreshed", "RULES_REFRESHED").conforms,
-		).toEqual(["opengrep"]);
+		expect(lists("emptyUntilRefreshed", "RULES_REFRESHED").conforms).toEqual([
+			"opengrep",
+		]);
 		expect(lists("emptyUntilAnalyzed", "DOCUMENT_ANALYZED").conforms).toEqual([
 			"fsharp",
 		]);
@@ -2989,7 +3693,7 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		const notice = flagEvidence(
 			{ opengrep: { status: "measured", rows: silent } },
 			matrixRules,
-		).find((e) => e.flag === "emptyUntilRulesRefreshed")?.rules.RULES_REFRESHED;
+		).find((e) => e.flag === "emptyUntilRefreshed")?.rules.RULES_REFRESHED;
 		if (notice === undefined || notice === "pending") throw new Error("probed");
 		expect.soft(notice.conforms).toEqual([]);
 		// The same logs whole still read yes.
@@ -6558,20 +7262,269 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 					error(5, 2, -32601, "method not found"),
 				],
 			],
-			[
-				"prepare null then no rename sent",
-				[
-					...initRows(caps),
-					request(2, 1, "textDocument/prepareRename"),
-					response(3, 1, null),
-				],
-			],
 		];
 		for (const [name, rows] of cases)
 			expect(
 				classifyRenameResult(rows, { capabilities: caps }),
 				name,
 			).toMatchObject({ cell: "inconclusive" });
+	});
+
+	it("judges a spec-allowed rename refusal from the closed reason and fails closed on unknown text", () => {
+		const caps = { renameProvider: true };
+		const renameError = (
+			serverId: string,
+			errorCode: number,
+			message: string,
+		) => [
+			...initRows(caps),
+			request(2, 1, "textDocument/rename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 3,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						error: { code: errorCode, message },
+					},
+				},
+				{ ...opts, serverId },
+			),
+		];
+		for (const [serverId, code, message, reason] of [
+			[
+				"shuck",
+				-32600,
+				"rename is not available here: AmbiguousResolution",
+				"rename-not-available",
+			],
+			["rust", -32803, "Request failed: cannot rename", "request-failed"],
+			[
+				"gleam",
+				-32602,
+				"conformance_probe_rename is not a valid name",
+				"invalid-name",
+			],
+		] as const) {
+			expect(
+				classifyRenameResult(renameError(serverId, code, message), {
+					capabilities: caps,
+					positionResolved: true,
+				}),
+				`${serverId} ${reason}`,
+			).toMatchObject({
+				cell: "n/a",
+				raw: { errored: 0, refused: 1, checked: 0 },
+			});
+		}
+		expect(
+			classifyRenameResult(
+				renameError("rust", -32603, "internal parser crashed"),
+				{ capabilities: caps },
+			),
+		).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+		const mixed = [
+			...initRows(caps),
+			request(2, 1, "textDocument/rename"),
+			response(3, 1, { changes: { "file:///workspace/a.ts": [] } }),
+			request(4, 2, "textDocument/rename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 5,
+					message: {
+						jsonrpc: "2.0",
+						id: 2,
+						error: {
+							code: -32803,
+							message: "Request failed: cannot rename",
+						},
+					},
+				},
+				{ ...opts, serverId: "rust" },
+			),
+		];
+		expect(
+			classifyRenameResult(mixed, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({
+			cell: "yes",
+			raw: { errored: 0, refused: 1, checked: 1 },
+		});
+	});
+
+	it("reads prepareRename null or a spec-allowed refusal as inconclusive on a fallback probe position", () => {
+		const caps = { renameProvider: true };
+		const prepareNull: WireRow[] = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			response(3, 1, null),
+		];
+		expect(
+			classifyRenameResult(prepareNull, {
+				capabilities: caps,
+				positionResolved: false,
+			}),
+		).toMatchObject({ cell: "inconclusive" });
+		expect(
+			classifyRenameResult(prepareNull, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({
+			cell: "n/a",
+			raw: { reason: "prepareRename returned null" },
+		});
+		const prepareRefusal: WireRow[] = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 3,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						error: {
+							code: -32600,
+							message: "rename is not available here: AmbiguousResolution",
+						},
+					},
+				},
+				{ ...opts, serverId: "shuck" },
+			),
+		];
+		expect(
+			classifyRenameResult(prepareRefusal, {
+				capabilities: caps,
+				positionResolved: false,
+			}),
+		).toMatchObject({ cell: "inconclusive" });
+		expect(
+			classifyRenameResult(prepareRefusal, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({
+			cell: "n/a",
+			raw: { reason: "prepareRename refused with a spec-allowed refusal" },
+		});
+	});
+
+	it("admits a refusal label only with its sourced refusal code", () => {
+		const caps = { renameProvider: true };
+		const renameError = (
+			serverId: string,
+			errorCode: number,
+			message: string,
+		) => [
+			...initRows(caps),
+			request(2, 1, "textDocument/rename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 3,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						error: { code: errorCode, message },
+					},
+				},
+				{ ...opts, serverId },
+			),
+		];
+		for (const [serverId, code, message] of [
+			["rust", -32603, "Request failed: thread panicked"],
+			["rust", -32601, "Request failed"],
+			["shuck", -32603, "rename is not available here: AmbiguousResolution"],
+			["gleam", -32603, "conformance_probe_rename is not a valid name"],
+		] as const) {
+			expect(
+				classifyRenameResult(renameError(serverId, code, message), {
+					capabilities: caps,
+					positionResolved: true,
+				}),
+				`${serverId} ${code} ${message}`,
+			).toMatchObject({ cell: "inconclusive" });
+		}
+		const refusal = renameError(
+			"shuck",
+			-32600,
+			"rename is not available here: AmbiguousResolution",
+		);
+		expect(
+			classifyRenameResult(refusal, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({ cell: "n/a", raw: { refused: 1 } });
+		expect(
+			classifyRenameResult(refusal, {
+				capabilities: caps,
+				positionResolved: false,
+			}),
+		).toMatchObject({ cell: "inconclusive" });
+	});
+
+	it("reads prepareRename null or a spec-allowed refusal with no rename send as n/a, never yes", () => {
+		const caps = { renameProvider: true };
+		expect(
+			classifyRenameResult(
+				[
+					...initRows(caps),
+					request(2, 1, "textDocument/prepareRename"),
+					response(3, 1, null),
+				],
+				{ capabilities: caps, positionResolved: true },
+			),
+		).toMatchObject({
+			cell: "n/a",
+			raw: { reason: "prepareRename returned null" },
+		});
+		const prepareRefusal = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			wireRow(
+				{
+					type: "receive-response",
+					timestamp: 3,
+					message: {
+						jsonrpc: "2.0",
+						id: 1,
+						error: {
+							code: -32600,
+							message: "rename is not available here: AmbiguousResolution",
+						},
+					},
+				},
+				{ ...opts, serverId: "shuck" },
+			),
+		];
+		expect(
+			classifyRenameResult(prepareRefusal, {
+				capabilities: caps,
+				positionResolved: true,
+			}),
+		).toMatchObject({
+			cell: "n/a",
+			raw: {
+				reason: "prepareRename refused with a spec-allowed refusal",
+			},
+		});
+		const prepareUnknown = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareRename"),
+			error(3, 1, -32603, "internal parser crashed"),
+		];
+		expect(
+			classifyRenameResult(prepareUnknown, { capabilities: caps }),
+		).toMatchObject({
+			cell: "inconclusive",
+			raw: { reason: "prepareRename errored" },
+		});
 	});
 
 	it("plans prepareRename gating and range position, a null-result rename skip and snake_case newName", () => {
@@ -6613,6 +7566,7 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 			params: { position },
 		});
 		expect(withPrepare.rename(null)).toBeNull();
+		expect(withPrepare.rename(undefined)).toBeNull();
 		expect(input({ renameProvider: true }).rename(undefined)).toEqual({
 			method: "textDocument/rename",
 			params: {
@@ -6859,6 +7813,19 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		expect(rowFor(undefined, "Method not found").reason).toBe("unrecognized");
 		expect(rowFor("rust", "", -32802).errorMessageLength).toBe(0);
 		expect(rowFor("rust", "", -32802).reason).toBe("unrecognized");
+		expect(
+			rowFor("shuck", "rename is not available here: AmbiguousResolution")
+				.reason,
+		).toBe("rename-not-available");
+		expect(rowFor("shuck", "rename is not available here").reason).toBe(
+			"rename-not-available",
+		);
+		expect(
+			rowFor("gleam", "conformance_probe_rename is not a valid name").reason,
+		).toBe("invalid-name");
+		expect(
+			rowFor("gleam", "x conformance_probe_rename is not a valid name").reason,
+		).toBe("unrecognized");
 	});
 
 	it("wireRow never copies server-supplied request keys into paramsShape", () => {
@@ -7041,6 +8008,295 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		const pos = probePosition("// comment\nfn main() {\n}\n");
 		expect(pos.line).toBe(1);
 		expect(pos.character).toBeGreaterThan(0);
+	});
+
+	it("probePosition skips quoted strings, headers and declaration keywords", () => {
+		const terraform =
+			'output "greeting" {\n  value = var.does_not_exist_gate_seed\n}\n';
+		expect(probePosition(terraform)).toEqual({
+			line: 1,
+			character: 14,
+			resolved: false,
+		});
+		const go =
+			'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Printf("%d", "x")\n}\n';
+		expect(probePosition(go)).toEqual({
+			line: 4,
+			character: 5,
+			resolved: false,
+		});
+		const clojure = "(ns main)\n(defn broken [x\n";
+		expect(probePosition(clojure)).toEqual({
+			line: 1,
+			character: 6,
+			resolved: false,
+		});
+		const escaped = 'const s = "a \\" inside secret"; let target = 1;\n';
+		expect(probePosition(escaped)).toEqual({
+			line: 0,
+			character: escaped.indexOf("target"),
+			resolved: false,
+		});
+		const insideString = {
+			name: "inside",
+			kind: 12,
+			range: {
+				start: { line: 0, character: escaped.indexOf("inside") },
+				end: { line: 0, character: escaped.indexOf("inside") + 6 },
+			},
+			selectionRange: {
+				start: { line: 0, character: escaped.indexOf("inside") },
+				end: { line: 0, character: escaped.indexOf("inside") + 6 },
+			},
+		};
+		expect(probePosition(escaped, [insideString])).toEqual({
+			line: 0,
+			character: escaped.indexOf("target"),
+			resolved: false,
+		});
+	});
+
+	it("probePosition prefers a resolvable DocumentSymbol or SymbolInformation position", () => {
+		const text = 'output "greeting" {\n  value = var.target actual\n}\n';
+		const range = (line: number, character: number) => ({
+			start: { line, character },
+			end: { line, character: character + 6 },
+		});
+		const quoted = {
+			name: "greeting",
+			kind: 12,
+			range: range(0, 8),
+			selectionRange: range(0, 8),
+		};
+		const real = {
+			name: "actual",
+			kind: 12,
+			range: range(1, 21),
+			selectionRange: range(1, 21),
+		};
+		expect(probePosition(text, [quoted, real])).toEqual({
+			line: 1,
+			character: 21,
+			resolved: true,
+		});
+		const info = {
+			name: "actual",
+			kind: 12,
+			location: { uri: "file:///workspace/a.tf", range: range(1, 21) },
+		};
+		expect(probePosition(text, [info])).toEqual({
+			line: 1,
+			character: 21,
+			resolved: true,
+		});
+		expect(probePosition(text, [{ name: "broken" }, null])).toEqual({
+			line: 1,
+			character: 14,
+			resolved: false,
+		});
+	});
+
+	// Recurrence: a probe sent at the declaration keyword (range.start) reads
+	// the server's rename refusal for the keyword as the symbol's (#6247).
+	it("probePosition takes a DocumentSymbol selectionRange, not its range", () => {
+		const text = "function greet() {}\n";
+		const symbol = {
+			name: "greet",
+			kind: 12,
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 19 },
+			},
+			selectionRange: {
+				start: { line: 0, character: 9 },
+				end: { line: 0, character: 14 },
+			},
+		};
+		expect(probePosition(text, [symbol])).toEqual({
+			line: 0,
+			character: 9,
+			resolved: true,
+		});
+	});
+
+	// Recurrence: a SymbolInformation name search that lands inside another
+	// identifier or a string probes a position that is not the symbol (#6247).
+	it.each([
+		["a suffix of another identifier", "let myfoo = 1, foo = 2;\n"],
+		["inside a string", 'log("foo"); let foo = 2;\n'],
+	])("probePosition skips a SymbolInformation name that is %s", (_, text) => {
+		const info = {
+			name: "foo",
+			kind: 13,
+			location: {
+				uri: "file:///workspace/a.js",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: text.length - 1 },
+				},
+			},
+		};
+		expect(probePosition(text, [info])).toEqual({
+			line: 0,
+			character: text.lastIndexOf("foo"),
+			resolved: true,
+		});
+	});
+
+	// Recurrence: a server-supplied end.line far past the document drove one
+	// loop turn per claimed line (3.6 s at 2^31-1).
+	it("probePosition does not walk past the document for a huge end.line", () => {
+		const info = {
+			name: "absent",
+			kind: 13,
+			location: {
+				uri: "file:///workspace/a.js",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 10_000, character: 3 },
+				},
+			},
+		};
+		// A read of lines[5000] on a two-line document reaches this getter.
+		let pastDocumentReads = 0;
+		Object.defineProperty(Array.prototype, "5000", {
+			configurable: true,
+			get() {
+				pastDocumentReads += 1;
+				return undefined;
+			},
+		});
+		try {
+			expect(probePosition("let a = 1;\n", [info])).toMatchObject({
+				resolved: false,
+			});
+		} finally {
+			delete (Array.prototype as unknown as Record<string, unknown>)["5000"];
+		}
+		expect(pastDocumentReads).toBe(0);
+	});
+
+	it("probePosition records resolved from the real bash-ls and yaml-ls documentSymbol answers", () => {
+		const bashText = '#!/bin/bash\necho "hello"\n';
+		expect(probePosition(bashText, [])).toMatchObject({
+			line: 0,
+			character: 0,
+			resolved: false,
+		});
+		const yamlText = "---\nservice:\n  name: demo\n";
+		const yamlSymbols = [
+			{
+				name: "service",
+				kind: 2,
+				range: {
+					start: { line: 1, character: 0 },
+					end: { line: 3, character: 0 },
+				},
+				selectionRange: {
+					start: { line: 1, character: 0 },
+					end: { line: 1, character: 7 },
+				},
+				children: [
+					{
+						name: "name",
+						kind: 15,
+						range: {
+							start: { line: 2, character: 2 },
+							end: { line: 2, character: 12 },
+						},
+						selectionRange: {
+							start: { line: 2, character: 2 },
+							end: { line: 2, character: 6 },
+						},
+						children: [],
+					},
+				],
+			},
+		];
+		expect(probePosition(yamlText, yamlSymbols)).toMatchObject({
+			line: 1,
+			character: 0,
+			resolved: true,
+		});
+		const bashFunctionText =
+			"#!/bin/bash\nfunction greet {\n  echo hi\n}\ngreet\n";
+		const bashFunctionSymbols = [
+			{
+				name: "greet",
+				kind: 12,
+				location: {
+					uri: "file:///workspace/bad.sh",
+					range: {
+						start: { line: 1, character: 0 },
+						end: { line: 3, character: 1 },
+					},
+				},
+			},
+		];
+		expect(probePosition(bashFunctionText, bashFunctionSymbols)).toMatchObject({
+			line: 1,
+			character: 9,
+			resolved: true,
+		});
+	});
+
+	it("probePosition visits DocumentSymbol children and accepts a quoted key", () => {
+		const jsonText = '{\n  "name": "tool-smoke",\n  "count": 1\n}\n';
+		const jsonSymbols = [
+			{
+				name: "name",
+				kind: 15,
+				range: {
+					start: { line: 1, character: 2 },
+					end: { line: 1, character: 22 },
+				},
+				selectionRange: {
+					start: { line: 1, character: 2 },
+					end: { line: 1, character: 8 },
+				},
+				children: [],
+			},
+		];
+		expect(probePosition(jsonText, jsonSymbols)).toMatchObject({
+			line: 1,
+			character: 2,
+			resolved: true,
+		});
+		const nestedText = "mod outer {\n}\n";
+		const nestedSymbols = [
+			{
+				name: "outer",
+				kind: 2,
+				range: {
+					start: { line: 9, character: 9 },
+					end: { line: 9, character: 9 },
+				},
+				selectionRange: {
+					start: { line: 9, character: 9 },
+					end: { line: 9, character: 9 },
+				},
+				children: [
+					{
+						name: "outer",
+						kind: 2,
+						range: {
+							start: { line: 0, character: 4 },
+							end: { line: 0, character: 9 },
+						},
+						selectionRange: {
+							start: { line: 0, character: 4 },
+							end: { line: 0, character: 9 },
+						},
+						children: [],
+					},
+				],
+			},
+		];
+		expect(probePosition(nestedText, nestedSymbols)).toMatchObject({
+			line: 0,
+			character: 4,
+			resolved: true,
+		});
 	});
 });
 
@@ -9574,6 +10830,15 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			deviationFor: (id) => deviationFor(server, id as never),
 		}).DIAGNOSTIC_REFRESH;
 		expect(row).toMatchObject({ cell: "no", declared: deviation });
+		const crashed = serverRuleRows(rules, {
+			rows,
+			uri: DOC,
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+			deviationFor: (id) => deviationFor(server, id as never),
+		}).DIAGNOSTIC_REFRESH;
+		expect(crashed.cell).toBe("inconclusive");
+		expect(crashed.raw?.reason).toBe("server exited at textDocument/didClose");
 	});
 
 	it("keeps a zero-refresh pull server inconclusive for a declaration on another rule", () => {
@@ -11262,5 +12527,228 @@ describe("S4 watched-control and burst fixtures (#6247)", () => {
 		expect(gleam.texts[1]).toBe(row?.kit?.cleanText);
 		expect(change(gleam, 7)?.text).toBe(row?.kit?.conformanceCleanText);
 		expect(row?.kit?.conformanceCleanText).not.toBe(row?.kit?.cleanText);
+	});
+});
+
+describe("an installed version in the night count (#6247)", () => {
+	// Recurrence: 15 measured servers report no version, so identity read
+	// "unversioned" on both sides and an upgrade never reset the count.
+	type Launched = MatrixServer["serverVersion"];
+	const night = (serverVersion?: Launched): Record<string, MatrixServer> => ({
+		x: {
+			status: "measured",
+			...(serverVersion ? { serverVersion } : {}),
+			rows: { PUBLISH_VERSION: { probe: "x", cell: "yes", nights: 3 } },
+		},
+	});
+	const installed = (version: string): Launched => ({
+		source: "package",
+		package: "x-ls",
+		version,
+	});
+	const carried = (
+		today: Record<string, MatrixServer>,
+		last: Record<string, MatrixServer>,
+	) => {
+		carryNextDay(today, { schema: MATRIX_SCHEMA, servers: last });
+		return today.x.rows.PUBLISH_VERSION;
+	};
+
+	it("restarts the count when the installed version changes", () => {
+		expect(
+			carried(night(installed("2.0.0")), night(installed("1.0.0"))),
+		).toMatchObject({
+			reproduced: null,
+			nights: 1,
+			serverChanged: {
+				from: "unnamed x-ls@1.0.0",
+				to: "unnamed x-ls@2.0.0",
+			},
+		});
+	});
+
+	it("keeps counting when the installed version is unchanged", () => {
+		expect(
+			carried(night(installed("1.0.0")), night(installed("1.0.0"))),
+		).toMatchObject({ reproduced: true, nights: 4 });
+	});
+
+	it("restarts when a known version can no longer be read", () => {
+		expect(
+			carried(
+				night({ unknown: "version command gave no version" }),
+				night(installed("1.0.0")),
+			),
+		).toMatchObject({ reproduced: null, nights: 1 });
+	});
+
+	it("claims no upgrade against a matrix written before #6247", () => {
+		const old = JSON.parse(
+			fs.readFileSync(
+				path.join(
+					import.meta.dirname,
+					"../fixtures/lsp-conformance/matrix-pre-6247-50816810048.json",
+				),
+				"utf8",
+			),
+		) as Parameters<typeof carryNights>[1];
+		const today = structuredClone(old!.servers!);
+		today.typescript.serverVersion = installed("5.3.0");
+		today["ast-grep"].serverVersion = installed("0.45.0");
+		// The fixture is schema 22; this case is about the version stamp, so read
+		// it at the current schema (a schema mismatch compares nothing).
+		expect(
+			carryNextDay(today, {
+				...old,
+				schema: MATRIX_SCHEMA,
+				date: "2026-12-20T07:00:00.000Z",
+			}),
+		).toBe("compared");
+		for (const id of ["typescript", "ast-grep", "yaml"]) {
+			expect(today[id].rows.PUBLISH_VERSION, id).toMatchObject({
+				reproduced: true,
+				nights: 2,
+			});
+			expect(today[id].rows.PUBLISH_VERSION.serverChanged).toBeUndefined();
+		}
+	});
+
+	it("still restarts against an old matrix when the server now reports a version", () => {
+		const today = night();
+		today.x.serverInfo = { version: "1.0" };
+		expect(carried(today, night())).toMatchObject({ nights: 1 });
+	});
+
+	it("prefers the reported version to the installed one", () => {
+		const withBoth = (version: string) => {
+			const servers = night(installed(version));
+			servers.x.serverInfo = { name: "x-ls", version: "9" };
+			return servers;
+		};
+		expect(carried(withBoth("2.0.0"), withBoth("1.0.0"))).toMatchObject({
+			nights: 4,
+		});
+	});
+
+	it("keeps the count across any number of crash nights for a server versioned only by serverVersion", () => {
+		const crashNight = (cell: Cell, status: string) => ({
+			x: {
+				status,
+				serverVersion: installed("1.0.0"),
+				rows: {
+					PUBLISH_VERSION: {
+						probe: "publish-version",
+						cell,
+						...(cell === "inconclusive"
+							? { raw: { reason: "server exited at x" } }
+							: {}),
+					},
+				},
+			},
+		});
+		let previous: ReturnType<typeof crashNight> | undefined;
+		for (const [cell, status] of [
+			["yes", "measured"],
+			["yes", "measured"],
+			["inconclusive", "crash"],
+			["inconclusive", "crash"],
+		] as const) {
+			const today = crashNight(cell, status);
+			carryNextDay(
+				today,
+				previous ? { schema: MATRIX_SCHEMA, servers: previous } : undefined,
+			);
+			if (status === "crash")
+				expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
+					cell: "inconclusive",
+					reproduced: null,
+					nights: 2,
+				});
+			previous = today;
+		}
+		const resumed = crashNight("yes", "measured");
+		carryNextDay(resumed, { schema: MATRIX_SCHEMA, servers: previous! });
+		expect(resumed.x.rows.PUBLISH_VERSION).toMatchObject({
+			reproduced: true,
+			nights: 3,
+		});
+	});
+});
+
+describe("a night is a UTC capture day, not a run (#6247)", () => {
+	// Recurrence: three runs on 2026-12-21 read as three nights, so one day's
+	// evidence could admit a server to a zero-wait policy.
+	const TONIGHT = "2026-12-21T15:39:15.570Z";
+	type Night = Record<string, MatrixServer>;
+	const night = (cell: Cell, nights?: number, status = "measured"): Night => ({
+		x: {
+			status,
+			rows: {
+				PUBLISH_VERSION: {
+					probe: "publish-version",
+					cell,
+					...(nights === undefined ? {} : { nights }),
+				},
+			},
+		},
+	});
+	const rowOf = (today: Night, previous: Night, date: unknown) => {
+		carryNights(
+			today,
+			{ schema: MATRIX_SCHEMA, date: date as string, servers: previous },
+			TONIGHT,
+		);
+		return today.x.rows.PUBLISH_VERSION;
+	};
+
+	// [date relation, previous date, count for the same cell, crash carry]
+	it.each([
+		["the day before, late", "2026-12-20T23:59:59.999Z", 3, 2],
+		["the same day", "2026-12-21T00:00:00.000Z", 2, 2],
+		["the same day, later clock", "2026-12-21T23:00:00.000Z", 2, 2],
+		["a missing day", "2026-12-19T23:59:59.999Z", 1, 0],
+		["a future day", "2026-12-22T00:00:00.000Z", 1, 0],
+		["absent", undefined, 1, 0],
+		["unparsable", "yesterday", 1, 0],
+		["not the written form", "2026-12-20", 1, 0],
+		["a number", 1766215199999, 1, 0],
+	])("previous matrix dated %s", (_label, date, same, carried) => {
+		expect(rowOf(night("yes"), night("yes", 2), date)).toMatchObject({
+			reproduced: true,
+			nights: same,
+		});
+		expect(rowOf(night("no"), night("yes", 2), date)).toMatchObject({
+			reproduced: false,
+			nights: 1,
+		});
+		expect(
+			rowOf(night("inconclusive", undefined, "crash"), night("yes", 2), date),
+		).toMatchObject({
+			reproduced: null,
+			nights: Math.max(1, carried),
+			lastMeasured: { cell: "yes", nights: carried },
+		});
+	});
+
+	it("counts no unmeasured day after a crash night that followed a gap", () => {
+		const crash = night("inconclusive", undefined, "crash");
+		rowOf(crash, night("yes", 2), "2026-12-18T07:00:00.000Z");
+		const sameDay = night("yes");
+		expect(rowOf(sameDay, crash, TONIGHT)).toMatchObject({ nights: 1 });
+		const nextDay = night("yes");
+		expect(rowOf(nextDay, crash, "2026-12-20T07:00:00.000Z")).toMatchObject({
+			reproduced: true,
+			nights: 1,
+		});
+	});
+
+	it("counts nothing when tonight's date is missing", () => {
+		const today = night("yes");
+		carryNights(
+			today,
+			{ schema: MATRIX_SCHEMA, date: TONIGHT, servers: night("yes", 2) },
+			undefined,
+		);
+		expect(today.x.rows.PUBLISH_VERSION.nights).toBe(1);
 	});
 });

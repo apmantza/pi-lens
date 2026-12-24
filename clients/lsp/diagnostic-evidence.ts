@@ -564,6 +564,9 @@ export interface PathSendLedger {
 	lapsed: boolean;
 	/** A declared out-of-order PUBLISH_VERSION burst is outstanding. */
 	ambiguous: boolean;
+	/** #6495: owed sends were written off as lost since the last send made with
+	 *  nothing owed, so a later receipt may be an older send's answer. */
+	presumedLost?: boolean;
 	/** When the latest send went out (declared skip quiet gap). */
 	lastSentAt: number;
 	/** The stored push answer's ledger stamp (version-less pairing). */
@@ -710,6 +713,16 @@ export function publicationCountsForPath(
 	};
 }
 
+/** #6094: has any file ever received a publication or a pull answer? The
+ * version counts every stored answer and no resync or close resets it; the
+ * ledgers add the receipts that stored nothing. */
+export function hasAnyAnswer(state: LSPClientState): boolean {
+	return (
+		dataOf(state).diagnosticsVersion > 0 ||
+		[...dataOf(state).sendLedgers.values()].some((ledger) => ledger.credited)
+	);
+}
+
 /** #6041: what a touch reads from {@link answerBacklogForPath}. */
 export interface AnswerBacklog {
 	/** Sends still owed an answer (`sent - answered`). */
@@ -721,6 +734,9 @@ export interface AnswerBacklog {
 	 *  so waiting cannot repair attribution; one fresh send of the latest
 	 *  content is owed. Derived only here; every reader consumes this verdict. */
 	recoveryOwed: boolean;
+	/** #6495: the stored publication reads as an answer for the latest send
+	 *  (clean, or findings bound to it), and no send was written off as lost. */
+	currentAnswer?: true;
 }
 
 function owedSendsForPath(
@@ -751,12 +767,14 @@ export function noteAnswerableSend(
 	if (priorOwed === 0) {
 		ledger.lapsed = false;
 		ledger.ambiguous = false;
+		ledger.presumedLost = false;
 	} else if (rules.publishOrder === "out-of-order") {
 		if (now - ledger.lastSentAt > readLateAuxRearmTtlMs()) {
 			// The declared out-of-order auxiliary's late-answer bound: its
 			// older owed sends are presumed lost, so pairing starts over.
 			ledger.answered += priorOwed;
 			ledger.ambiguous = false;
+			ledger.presumedLost = true;
 		} else {
 			ledger.ambiguous = true;
 		}
@@ -793,9 +811,16 @@ export function answerBacklogForPath(
 			reading.rule === "PUBLISH_VERSION" &&
 			reading.reason === "unattributed") ||
 		(reading.kind === "finding" && reading.pushBinding === "unattributed");
+	// A publication still in the debounce replaces the stored one (#6495).
+	const currentAnswer =
+		!dataOf(state).pendingDiagnostics.has(normalizedPath) &&
+		(reading.kind === "clean" ||
+			(reading.kind === "finding" && reading.pushBinding === "current")) &&
+		dataOf(state).sendLedgers?.get(normalizedPath)?.presumedLost !== true;
 	return {
 		owedSends,
 		unattributed,
+		...(currentAnswer && { currentAnswer }),
 		// #6230: the terminal burst state. A fresh send has zero prior debt
 		// (`noteAnswerableSend` clears `ambiguous`), so the send itself is the
 		// transition waiting can never make.
@@ -1171,7 +1196,8 @@ export function giveBackSaveRescan(
  *  {@link DiagnosticEvidence.pendingDiagnostics}. */
 export interface PendingReceipt {
 	timer: ReturnType<typeof setTimeout>;
-	hasEligibleFinding: () => boolean;
+	/** `undefined`: a newer send superseded the receipt, so it is never stored. */
+	hasEligibleFinding: () => boolean | undefined;
 	/** #6230 L2: the receipt's pairing result, carried to its store. */
 	receipt?: PublicationReceipt;
 }

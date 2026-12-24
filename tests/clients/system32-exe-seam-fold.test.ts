@@ -189,7 +189,12 @@ describe("safe-spawn names its System32 executables through the seam", () => {
 
 		// ensureUtf8ConsoleCodePageOnce: the first Windows spawn of the process.
 		expect(syncs.map((call) => call.command)).toEqual([system32("cmd.exe")]);
-		expect(syncs[0]?.args).toEqual(["/d", "/s", "/c", "chcp 65001 >nul 2>&1"]);
+		expect(syncs[0]?.args).toEqual([
+			"/d",
+			"/s",
+			"/c",
+			system32("chcp.com") + " 65001 >nul 2>&1",
+		]);
 		expect(spawns[0]?.command).toBe("C:\\fixture\\tool.exe");
 	});
 

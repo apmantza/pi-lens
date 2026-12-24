@@ -8,11 +8,18 @@ import {
 	clientRootsDetail,
 	LSP_FIXTURES,
 	runCreatedModuleWitness,
+	lspGatePopulation,
 	runLspGate,
 	runVenvInstallWitness,
 } from "../../scripts/smoke-tools.mjs";
+import yaml from "../../clients/deps/js-yaml.js";
+import {
+	ROWS_FILE,
+	windowsRows,
+} from "../../scripts/tool-smoke-windows-rows.mjs";
 import * as widgetState from "../../clients/widget-state.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { editDriverDouble } from "../support/edit-driver-double.js";
 
 const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
@@ -20,13 +27,22 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync,
 }));
 
-const fixture = { lang: "lua", serverHint: "probe-primary" };
+const seeded = { server: "probe", line: 1, message: "x" };
+/** A primary answer that carries the seeded finding. */
+const seededAnswer = {
+	totalDiagnostics: 1,
+	primaryDiagnosticsCount: 1,
+	primaryServerId: "probe",
+	diagnostics: [{ line: 0, message: "x" }],
+};
+const fixture = { lang: "lua", serverHint: "probe-primary", finding: seeded };
 
 const gateFixture = {
 	lang: "typescript",
 	dir: "tests/fixtures/tool-smoke/typescript",
 	file: "bad.ts",
 	serverHint: "probe-primary",
+	finding: seeded,
 	tools: [],
 	setup: undefined,
 };
@@ -62,6 +78,7 @@ function gateDeps(
 			cleanup: vi.fn(),
 		})),
 		createLspDiagnosticsTool: () => ({ execute }),
+		driveEdit: editDriverDouble(() => makeLspServiceDouble()),
 		adoptProjectTrustFromContext: vi.fn(),
 		hasDockerBuildx: vi.fn(() => hasDockerBuildx),
 	};
@@ -95,6 +112,40 @@ async function runGateWithCensus(
 }
 
 describe("LSP diagnostics clean-gate classification (#2780/#2776)", () => {
+	// Recurrence: the gate removed each workspace under its live server, and
+	// sourcekit-lsp aborted at its next pull (INV 2026-12-23, #6475).
+	it("shuts the servers down before it removes a fixture's workspace", async () => {
+		const teardown: string[] = [];
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-gate-census-"));
+		tempHomes.push(home);
+		process.env.PI_LENS_HOME = home;
+		fs.writeFileSync(
+			path.join(home, "lsp-handshake-census.json"),
+			JSON.stringify({ typescript: { state: "pass" } }),
+		);
+		await runLspGate({
+			langs: ["typescript"],
+			install: false,
+			verbose: false,
+			deps: {
+				...gateDeps(async () => ({ details: {} })),
+				bootstrapFixtureWorkspace: vi.fn(async () => ({
+					workspace: "/tmp/pi-lens-gate-test-workspace",
+					absFile: "/tmp/pi-lens-gate-test-workspace/bad.ts",
+					cleanup: () => teardown.push("remove"),
+				})),
+				getLSPService: () =>
+					makeLspServiceDouble({
+						shutdown: async () => {
+							teardown.push("shutdown");
+						},
+					}),
+			},
+		});
+		expect(teardown).toEqual(["shutdown", "remove"]);
+	});
+
 	it("requires the official Docker BuildKit rule, or discloses unavailable buildx", () => {
 		// #3939 recurrence: the official server's old fixture produced an empty
 		// list, and allowEmptyBaseline turned that unsupported rule set into green.
@@ -102,45 +153,43 @@ describe("LSP diagnostics clean-gate classification (#2780/#2776)", () => {
 			details: {
 				totalDiagnostics: 1,
 				primaryDiagnosticsCount: 1,
-				diagnostics: [{ code: "JSONArgsRecommended" }],
+				primaryServerId: "docker-official",
+				diagnostics: [{ line: 1, code: "JSONArgsRecommended" }],
 			},
 		};
-		expect(classifyOfficialDockerGateResult(finding, true)).toMatchObject({
+		const official = {
+			finding: {
+				server: "docker-official",
+				line: 2,
+				code: "JSONArgsRecommended",
+			},
+		};
+		expect(
+			classifyOfficialDockerGateResult(finding, official, true),
+		).toMatchObject({
 			state: "pass",
 		});
 		expect(
 			classifyOfficialDockerGateResult(
 				{ details: { totalDiagnostics: 0, diagnostics: [] } },
+				official,
 				true,
 			),
 		).toMatchObject({ state: "fail" });
 		expect(
 			classifyOfficialDockerGateResult(
 				{ details: { totalDiagnostics: 0, diagnostics: [] } },
+				official,
 				false,
 			),
 		).toMatchObject({ state: "skip", detail: "buildx unavailable" });
 		expect(
 			classifyOfficialDockerGateResult(
 				{ details: { unavailable: "official server unavailable" } },
+				official,
 				true,
 			),
 		).toMatchObject({ state: "skip", detail: "official server unavailable" });
-	});
-
-	it("passes only when the real handler reports a primary finding", () => {
-		expect(
-			classifyLspGateResult(
-				{
-					details: {
-						totalDiagnostics: 1,
-						primaryDiagnosticsCount: 1,
-						auxiliaryDiagnosticsCount: 0,
-					},
-				},
-				fixture,
-			),
-		).toMatchObject({ state: "pass", diags: 1 });
 	});
 
 	it("reds diagnostics delivered only outside the primary bucket", () => {
@@ -169,15 +218,6 @@ describe("LSP diagnostics clean-gate classification (#2780/#2776)", () => {
 			state: "skip",
 		});
 	});
-
-	it("fails when the handler ran but returned no primary finding", () => {
-		expect(
-			classifyLspGateResult(
-				{ details: { totalDiagnostics: 0, primaryDiagnosticsCount: 0 } },
-				fixture,
-			),
-		).toMatchObject({ state: "fail" });
-	});
 });
 
 describe("smoke-tools --lsp-gate census admission (#3309)", () => {
@@ -185,7 +225,7 @@ describe("smoke-tools --lsp-gate census admission (#3309)", () => {
 		// R2-M1 recurrence: a census row that did not pass was admitted to the
 		// diagnostic handler, so an unavailable handshake could look gated.
 		const execute = vi.fn(async () => ({
-			details: { totalDiagnostics: 1, primaryDiagnosticsCount: 1 },
+			details: seededAnswer,
 		}));
 		const { output } = await runGateWithCensus("skip", execute);
 
@@ -230,7 +270,14 @@ describe("smoke-tools --lsp-gate census admission (#3309)", () => {
 		const { output } = await runGateWithCensus(
 			"pass",
 			execute,
-			{ expectDiagnosticCode: "AnyDeclaredRule" },
+			{
+				serverId: "docker-official",
+				finding: {
+					server: "docker-official",
+					line: 1,
+					code: "AnyDeclaredRule",
+				},
+			},
 			true,
 		);
 
@@ -238,13 +285,13 @@ describe("smoke-tools --lsp-gate census admission (#3309)", () => {
 		// generic primary-finding classifier accept the wrong rule.
 		expect(output).toContain("✗  typescript");
 		expect(output).toContain(
-			"official Docker server did not return AnyDeclaredRule",
+			"official Docker server did not return the seeded finding (docker-official line 1: AnyDeclaredRule)",
 		);
 	});
 
 	it("adopts the host trust result before driving diagnostics", async () => {
 		const execute = vi.fn(async () => ({
-			details: { totalDiagnostics: 1, primaryDiagnosticsCount: 1 },
+			details: seededAnswer,
 		}));
 		const { deps } = await runGateWithCensus("pass", execute);
 
@@ -262,11 +309,80 @@ describe("smoke-tools --lsp-gate census admission (#3309)", () => {
 describe("smoke-tools --lsp-gate readiness rung (#3405)", () => {
 	const READINESS = { deadlineMs: 400, intervalMs: 2 };
 	const finding = {
-		details: { totalDiagnostics: 1, primaryDiagnosticsCount: 1 },
+		details: seededAnswer,
 	};
+	// The two empty answers `lsp_diagnostics` tells apart: not computed yet, and
+	// computed with nothing in it.
 	const silent = {
-		details: { totalDiagnostics: 0, primaryDiagnosticsCount: 0 },
+		details: {
+			totalDiagnostics: 0,
+			primaryDiagnosticsCount: 0,
+			unconfirmed: true,
+			timedOut: true,
+		},
 	};
+	const clean = {
+		details: {
+			totalDiagnostics: 0,
+			primaryDiagnosticsCount: 0,
+			unconfirmed: false,
+		},
+	};
+
+	// Recurrence: #6094/#6475. A retry after a confirmed clean hides a false
+	// clean, and an answer that says nothing about itself is not "incomplete".
+	it.each([
+		["a confirmed clean", clean, "confirmation=clean"],
+		[
+			"an answer with no confirmation",
+			{ details: { totalDiagnostics: 0, primaryDiagnosticsCount: 0 } },
+			"confirmation=unknown",
+		],
+	])(
+		"does not poll after %s that a later call would contradict",
+		async (_name, first, word) => {
+			let call = 0;
+			const execute = vi.fn(async () => (++call === 1 ? first : finding));
+			const { output } = await runGateWithCensus("pass", execute, {
+				lspGateReadiness: READINESS,
+			});
+
+			expect(execute).toHaveBeenCalledOnce();
+			expect(output).toContain("✗  typescript");
+			expect(output).toContain(`answer: ${word}`);
+		},
+	);
+
+	it("stops polling at the first confirmed clean, and stays red", async () => {
+		let call = 0;
+		const execute = vi.fn(async () =>
+			++call === 1 ? silent : call === 2 ? clean : finding,
+		);
+		const { output } = await runGateWithCensus("pass", execute, {
+			lspGateReadiness: READINESS,
+		});
+
+		expect(execute).toHaveBeenCalledTimes(2);
+		expect(output).toContain("✗  typescript");
+		expect(output).toContain("answered without a finding on call 2");
+	});
+
+	it("polls past a confirmed clean for a row that states why", async () => {
+		let call = 0;
+		const execute = vi.fn(async () => (++call === 1 ? clean : finding));
+		const { output } = await runGateWithCensus("pass", execute, {
+			lspGateReadiness: {
+				...READINESS,
+				retriesConfirmedClean: "the cold answer is empty by design",
+			},
+		});
+
+		expect(output).toContain("✓  typescript");
+		expect(output).toContain(
+			"first answer: confirmation=clean, retried because: the cold answer is empty by design",
+		);
+		expect(execute).toHaveBeenCalledTimes(2);
+	});
 
 	it("passes a server that answers 0 on the cold call and the finding on a later one", async () => {
 		let call = 0;
@@ -277,6 +393,7 @@ describe("smoke-tools --lsp-gate readiness rung (#3405)", () => {
 
 		expect(output).toContain("✓  typescript");
 		expect(output).toContain("answered on call 3");
+		expect(output).toContain("; first answer: confirmation=unconfirmed)");
 		expect(execute).toHaveBeenCalledTimes(3);
 	});
 
@@ -288,6 +405,12 @@ describe("smoke-tools --lsp-gate readiness rung (#3405)", () => {
 
 		expect(output).toContain("✗  typescript");
 		expect(output).toContain("still unanswered");
+		expect(output).toContain("answer: confirmation=unconfirmed, timedOut=true");
+		// The rung's own elapsed reading: it stopped because the deadline passed.
+		const polled = /still unanswered on call \d+, (\d+) ms/.exec(output);
+		expect(Number(polled?.[1])).toBeGreaterThanOrEqual(
+			READINESS.deadlineMs - 10,
+		);
 		// a deadline, not one retry: the cold call plus several polls
 		expect(execute.mock.calls.length).toBeGreaterThan(2);
 	});
@@ -416,7 +539,12 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 		const rows = await runCreatedModuleWitness(python, {
 			workspace,
 			execute,
-			getLSPService: () => makeLspServiceDouble({ touchFile }),
+			edit: (file: string, content: string) =>
+				editDriverDouble(() => makeLspServiceDouble({ touchFile }))(
+					file,
+					content,
+					{ cwd: workspace },
+				),
 			...poll,
 		});
 		return { rows, touchFile, workspace };
@@ -478,7 +606,7 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 				fs.readFileSync(params.path, "utf8"),
 			)?.[1];
 			return {
-				details: { totalDiagnostics: 1, primaryDiagnosticsCount: 1 },
+				details: seededAnswer,
 				content: [{ text: `Import "${name}" could not be resolved` }],
 			};
 		});
@@ -488,7 +616,12 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 			install: false,
 			verbose: false,
 			deps: {
-				population: { eligible: [python], gated: [python], exempt: [] },
+				population: {
+					// The scripted tool answers with `seededAnswer`'s finding.
+					eligible: [{ ...python, finding: seeded }],
+					gated: [{ ...python, finding: seeded }],
+					exempt: [],
+				},
 				ensureTool: vi.fn(async () => "/mock/tool"),
 				getInstallAttempt: vi.fn(),
 				initLSPConfig: vi.fn(async () => undefined),
@@ -499,6 +632,7 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 				})),
 				createLspDiagnosticsTool: () => ({ execute }),
 				adoptProjectTrustFromContext: vi.fn(),
+				driveEdit: editDriverDouble(() => makeLspServiceDouble()),
 				getLSPService: () => makeLspServiceDouble(),
 				createdModulePoll: { deadlineMs: 30, intervalMs: 2 },
 				lookForOutOfBandChanges: vi.fn(async () => undefined),
@@ -743,5 +877,86 @@ describe("clientRootsDetail", () => {
 				{ root: path.join(real, "sub") },
 			]),
 		).toEqual([".", "sub"]);
+	});
+});
+
+describe("LSP gate asked-for rows (#6475)", () => {
+	const answered = async () => ({ details: { unavailable: "not run" } });
+
+	async function gate(langs: string[], deps: Record<string, unknown>) {
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-gate-ask-"));
+		tempHomes.push(home);
+		process.env.PI_LENS_HOME = home;
+		fs.writeFileSync(
+			path.join(home, "lsp-handshake-census.json"),
+			JSON.stringify({ typescript: { state: "pass" } }),
+		);
+		const output: string[] = [];
+		vi.spyOn(console, "log").mockImplementation((...args) =>
+			output.push(args.join(" ")),
+		);
+		const code = await runLspGate({
+			langs,
+			install: false,
+			verbose: false,
+			deps: deps as never,
+		});
+		return { code, output: output.join("\n") };
+	}
+
+	// Recurrence: PR #6478 F1, the weekly Windows list names fixtures the gate
+	// does not run, and each one read as a row that was never produced.
+	it("takes the Windows row list without failing a fixture it does not run", async () => {
+		const workflow = yaml.load(
+			fs.readFileSync(".github/workflows/tool-smoke-windows.yml", "utf8"),
+		) as {
+			jobs: Record<
+				string,
+				{ steps: Array<{ id?: string; run?: string; env?: { ROWS?: string } }> }
+			>;
+		};
+		const steps = workflow.jobs["windows-smoke"]!.steps;
+		const step = (id: string) => steps.find((s) => s.id === id)!;
+		expect(step("lsp_gate").env?.ROWS).toBe("${{ steps.rows.outputs.lsp }}");
+		expect(step("rows").run).toContain("scripts/tool-smoke-windows-rows.mjs");
+		const list = windowsRows(JSON.parse(fs.readFileSync(ROWS_FILE, "utf8")))
+			.selected.lsp!;
+		const gated = new Set(lspGatePopulation().gated.map((f) => f.lang));
+		const notRun = list.filter((lang) => !gated.has(lang));
+		expect(notRun.length).toBeGreaterThan(0);
+		const { population: _, ...deps } = gateDeps(answered);
+		const { output } = await gate(list, deps);
+		expect(output).not.toContain("produced no row");
+		for (const lang of notRun)
+			expect(output).toContain(
+				`- ${lang}: a fixture the LSP gate does not run`,
+			);
+	});
+
+	// Recurrence: a renamed row dropped out of the list unseen (#5944).
+	it("fails a name that is no fixture, and a list that matches none", async () => {
+		const deps = gateDeps(answered);
+		const some = await gate(["typescript", "nosuch"], deps);
+		expect(some.output).toMatch(/✗ +nosuch .*produced no row/);
+		expect(some.code).toBeGreaterThan(0);
+		expect((await gate(["nosuch"], deps)).code).toBe(1);
+	});
+
+	// Recurrence: #6475, a row that passed and owed a phase grid lost its cells
+	// with nothing red.
+	it("fails a declared phase the grid returned no row for", async () => {
+		const deps = {
+			...gateDeps(async () => ({ details: seededAnswer }) as never, {
+				phases: { fixToClean: "run" },
+			}),
+			runGridPhases: async () => [],
+			widgetState: { getFileDiagnostics: () => [] },
+		};
+		const { code, output } = await gate(["typescript"], deps);
+		expect(output).toMatch(/✓ +typescript /);
+		expect(output).toMatch(
+			/✗ +typescript +probe-primary fixToClean .*produced no row/,
+		);
+		expect(code).toBe(1);
 	});
 });

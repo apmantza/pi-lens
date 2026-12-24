@@ -38,6 +38,7 @@
 import * as fs from "node:fs";
 import { promises as fsPromises } from "node:fs";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { errorClassName } from "./error-class.js";
 import { stripBom } from "./host-edit-normalize.js";
 
 /** The UTF-16 byte order `pi-lens` recognised in a file it refuses to read. */
@@ -292,7 +293,7 @@ export function faultDetail(cause: unknown): string {
 	const code = (cause as NodeJS.ErrnoException | undefined)?.code;
 	if (typeof code === "string") return code;
 	if (cause instanceof ProjectJsonEncodingError) return cause.encoding;
-	return cause instanceof Error ? cause.name : "error";
+	return errorClassName(cause);
 }
 
 /**

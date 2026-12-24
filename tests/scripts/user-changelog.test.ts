@@ -265,3 +265,11 @@ it("counts user-facing entries per release with singular forms and no zero terms
 	);
 	expect(text).not.toMatch(/\b0 (features?|fixes?|other changes?)\b/);
 });
+
+// 4.8.0 recurrence: the first release with a `### Known issues` section counted
+// its six bullets as changes, so users would have read "17 other changes" for 11.
+it("does not count known issues as changes", () => {
+	const body =
+		"### Known issues\n\n- **A check can miss a finding.**\n\n### Changed\n\n- **One** changed.\n";
+	expect(rollup.userCountLine(body)).toBe("1 other change.");
+});

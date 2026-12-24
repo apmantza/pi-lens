@@ -275,7 +275,7 @@ const REQUIRED_FROM_CI: Record<string, string> = {
 	"Unit tests": "unit-tests",
 	"Install test (ubuntu-latest)": "install-test",
 	"Install test (windows-latest)": "install-test",
-	"Install test (macos-latest)": "install-test",
+	"Install test (macos-latest)": "install-test-macos",
 	"TLA+ models": "tla-models",
 	"Unit tests Windows": "unit-tests-windows",
 };
@@ -295,6 +295,7 @@ const TEST_JOBS = [
 	"unit-tests",
 	"unit-tests-windows",
 	"install-test",
+	"install-test-macos",
 	"prod-install-build",
 	"changed-tests-shuffled",
 	"lint-and-typecheck",
@@ -337,6 +338,21 @@ describe("CI gate (#5505)", () => {
 		]);
 		for (const id of inputs)
 			expect(CI[id], id).not.toHaveProperty("continue-on-error");
+	});
+
+	// #6483: a macOS job no runner took failed the gate and held every PR
+	// (run 51053068315). The leg must stay out of the gate's ancestry, under the
+	// same check name, with one statement of its steps.
+	it("does not wait for the macOS leg, which runs the same steps under the same name", () => {
+		const macos = CI["install-test-macos"];
+		expect([...ancestorsOf("ci-gate")]).not.toContain("install-test-macos");
+		expect(macos.name).toBe(CI["install-test"].name);
+		expect(macos.steps).toEqual(CI["install-test"].steps);
+		expect(macos.if).toBeUndefined();
+		expect(macos.needs).toBeUndefined();
+		expect(macos).not.toHaveProperty("continue-on-error");
+		const text = fs.readFileSync(".github/workflows/ci.yml", "utf8");
+		expect(text).toContain("steps: *install-test-steps\n");
 	});
 
 	it.each(["pull_request", "push", "workflow_dispatch"])(
@@ -445,11 +461,18 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 		const total = (CI["install-test"].steps ?? []).length;
 		const CLASSIFY = "Classify the changed files";
 		const NOOP = "No install files changed";
+		// #6483: the macOS leg is its own job running the same steps.
 		const run = (event: string, files: string[]) => {
 			const sim = simulate(event, files);
+			expect(sim.results["install-test-macos"]).toBe(
+				sim.results["install-test"],
+			);
 			return {
 				job: sim.results["install-test"],
-				legs: stepsRun("install-test", event, sim.changes, sim.results),
+				legs: {
+					...stepsRun("install-test", event, sim.changes, sim.results),
+					...stepsRun("install-test-macos", event, sim.changes, sim.results),
+				},
 			};
 		};
 
@@ -721,6 +744,8 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			expect(CI["install-test"].strategy?.matrix?.os).toEqual([
 				"ubuntu-latest",
 				"windows-latest",
+			]);
+			expect(CI["install-test-macos"].strategy?.matrix?.os).toEqual([
 				"macos-latest",
 			]);
 		},

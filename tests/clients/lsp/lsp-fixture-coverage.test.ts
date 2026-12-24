@@ -1,7 +1,7 @@
-import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { getServersForFileWithConfig } from "../../../clients/lsp/config.js";
 import { LSP_SERVERS } from "../../../clients/lsp/server.js";
+import { isAuxiliary } from "../../../clients/lsp/server-traits.js";
+import { selectFixtureForServer } from "../../../scripts/lib/lsp-idle-eviction-probe.mjs";
 // Typed via scripts/smoke-tools.d.mts (the harness itself is plain ESM JS).
 import { LSP_FIXTURES } from "../../../scripts/smoke-tools.mjs";
 import {
@@ -11,104 +11,127 @@ import {
 import { assertNonEmptyScan } from "../../support/sweep-kit.js";
 
 /**
- * Nightly LSP handshake coverage drift guard (#274/#278 follow-through).
+ * Every registered server has a project fixture of its own (#274, #278, #6498).
  *
- * `scripts/smoke-tools.mjs --lsp` installs, spawns, and verifies the JSON-RPC
- * initialize handshake for each server in `LSP_FIXTURES`. That list is
- * hand-maintained, and the runner-level `smoke-fixture-coverage` guard blanket-
- * exempts the single `lsp` runner — so a newly REGISTERED server gets ZERO
- * nightly handshake coverage and nothing complains. That gap left markdown's
- * marksman (#274) untested until caught by hand, and would have silently left
- * PowerShell's PSES (#278) untested too.
- *
- * This guard closes it structurally: every non-auxiliary server must route to a
- * `LSP_FIXTURES` entry (or be an explicitly-exempt alternate), and every
- * auxiliary server must be exercised via a fixture's `auxiliaryServerIds`. A new
- * server now forces a decision — add a fixture, or exempt it with a reason.
+ * `LSP_FIXTURES` is hand-maintained, so a newly registered server would get no
+ * nightly coverage and nothing would complain: marksman (#274) and PSES (#278)
+ * both shipped that way. Until #6498 this guard matched by file extension and
+ * exempted every fallback server by a computed rule, so OmniSharp had no
+ * fixture for months while the guard was green. A server is now covered only by
+ * a fixture that runs that server, and a gap, such as a server that cannot run
+ * in a Linux container, needs a reason in `NO_FIXTURE`.
  */
+const NO_FIXTURE = new Map<string, string>([
+	[
+		"vue",
+		"#5957: a fallback that answers no request without the TypeScript server; that server, with the Vue plugin, answers the `vue` row",
+	],
+]);
 
-// A fallback shares the preferred server's fixture because the --lsp layer
-// exercises the preferred handshake. The fallback is reached only by
-// availability fallthrough or an lsp.json override.
-const EXEMPT_PRIMARY = new Map(
-	LSP_SERVERS.filter(
-		(server) =>
-			(server.role !== "auxiliary" && server.fallbackFor !== undefined) ||
-			server.id === "groovy",
-	).map((server) => [
-		server.id,
-		server.fallbackFor
-			? `fallback of ${server.fallbackFor}; the preferred handshake covers the default`
-			: "no published release artifact, and Java is unavailable on CI; the row is covered by the PATH-shim launch tests and the idle-eviction no-fixture admission (#5123)",
-	]),
-);
+/** A server whose fixture seeds no finding, with the reason (#6498). */
+const NO_SEEDED_FINDING = new Map<string, string>([
+	[
+		"cmake",
+		"cmake-language-server documents no diagnostics provider, so there is no finding to seed",
+	],
+	[
+		"powershell",
+		"#5958: the seeded finding is flaky, so the row proves the handshake only",
+	],
+]);
 
-// Faithful to getClientForFile's candidate stage: resolve each fixture file to
-// its primary server (first non-auxiliary match in registry/config order). A
-// synthetic absolute path avoids picking up any real .pi-lens/lsp.json from cwd.
-function primaryServerIdFor(file: string): string | undefined {
-	const probe = `/proj/${path.basename(file)}`;
-	return getServersForFileWithConfig(probe).filter(
-		(s) => s.role !== "auxiliary",
-	)[0]?.id;
+type Row = {
+	lang: string;
+	lspGateMarker?: string;
+	auxiliarySourceMatch?: unknown;
+};
+
+// Calibration: 51 servers and 62 fixtures on 2026-12-23; floors are half, so a
+// narrowed registry or table cannot read as clean.
+assertNonEmptyScan("LSP_SERVERS registry", LSP_SERVERS.length, 26);
+assertNonEmptyScan("LSP_FIXTURES registry", LSP_FIXTURES.length, 32);
+
+/** An auxiliary runs only when a fixture asks for it, so an extension is not enough. */
+function fixtureFor(server: (typeof LSP_SERVERS)[number]): Row | null {
+	const fixture = selectFixtureForServer(server, LSP_FIXTURES) as
+		| (Row & { auxiliaryServerIds?: string[] })
+		| null;
+	if (!isAuxiliary(server)) return fixture;
+	return fixture?.auxiliaryServerIds?.includes(server.id) ? fixture : null;
 }
 
-const NON_AUX = LSP_SERVERS.filter((s) => s.role !== "auxiliary");
-const AUX = LSP_SERVERS.filter((s) => s.role === "auxiliary");
-// Calibration: 45 servers and 49 fixtures on 2026-08-26; floors are half,
-// rounded up, to keep a materially narrowed registry from reading as clean.
-assertNonEmptyScan("LSP_SERVERS registry", LSP_SERVERS.length, 20);
-assertNonEmptyScan("LSP_FIXTURES registry", LSP_FIXTURES.length, 22);
+const pairs = LSP_SERVERS.map((server) => ({
+	id: server.id,
+	fixture: fixtureFor(server),
+}));
+const withFixture = pairs.filter((pair) => pair.fixture !== null);
 
-const coveredPrimary = new Set<string>();
-const coveredAux = new Set<string>();
-for (const fx of LSP_FIXTURES) {
-	const id = primaryServerIdFor(fx.file);
-	if (id) coveredPrimary.add(id);
-	for (const auxId of fx.auxiliaryServerIds ?? []) coveredAux.add(auxId);
-}
-
-describe("LSP handshake fixture coverage (nightly --lsp)", () => {
-	// The gap computation itself lives in `tests/support/public-surface-drift.ts`
-	// (#2427). This test was the PROVEN PATTERN the generalized harness was
-	// built from, so it consumes the harness rather than keeping the original
-	// alongside a copy — one implementation of "catalog entry with no fixture",
-	// which is the property #2416/#2383 will register their catalogs against.
-	it("every non-auxiliary server has an --lsp handshake fixture (or is an exempt alternate)", () => {
-		const uncovered = catalogFixtureGaps({
-			ids: NON_AUX.map((s) => s.id),
-			covered: coveredPrimary,
-			exempt: EXEMPT_PRIMARY,
-		});
+describe("LSP fixture coverage: one project fixture per registered server", () => {
+	it("every server has a fixture that runs it, or a listed reason", () => {
 		expect(
-			uncovered,
-			`registered primary LSP server(s) with NO nightly handshake fixture — add an ` +
-				`LSP_FIXTURES entry in scripts/smoke-tools.mjs (a fixture file whose extension ` +
-				`routes to the server) so the server is install→spawn→handshake smoke-tested, ` +
-				`or exempt it with a reason: ${uncovered.join(", ")}`,
+			catalogFixtureGaps({
+				ids: pairs.map((pair) => pair.id),
+				covered: new Set(withFixture.map((pair) => pair.id)),
+				exempt: NO_FIXTURE,
+			}),
+			"add an LSP_FIXTURES row in scripts/smoke-tools.mjs that runs the server, or a reason in NO_FIXTURE",
 		).toEqual([]);
 	});
 
-	it("every auxiliary server is exercised by a fixture's auxiliaryServerIds", () => {
-		const uncovered = catalogFixtureGaps({
-			ids: AUX.map((s) => s.id),
-			covered: coveredAux,
-		});
+	it("every fixture seeds a finding, or has a listed reason", () => {
 		expect(
-			uncovered,
-			`auxiliary LSP server(s) not attached by any --lsp fixture — add an LSP_FIXTURES ` +
-				`entry with auxiliaryServerIds: [...]: ${uncovered.join(", ")}`,
+			catalogFixtureGaps({
+				ids: withFixture.map((pair) => pair.id),
+				covered: new Set(
+					withFixture
+						.filter(
+							({ fixture }) =>
+								fixture?.lspGateMarker || fixture?.auxiliarySourceMatch,
+						)
+						.map((pair) => pair.id),
+				),
+				exempt: NO_SEEDED_FINDING,
+			}),
+			"give the fixture an lspGateMarker (or auxiliarySourceMatch), or a reason in NO_SEEDED_FINDING",
 		).toEqual([]);
 	});
 
-	it("no stale primary exemptions (every exempted id is still a registered server)", () => {
-		const stale = staleExemptions(
-			LSP_SERVERS.map((s) => s.id),
-			EXEMPT_PRIMARY,
+	it("a fallback server is not covered by the fixture of the server it replaces", () => {
+		// Recurrence (#6498): the old guard read csharp's `.cs` row as
+		// OmniSharp's coverage.
+		const csharpOnly = LSP_FIXTURES.filter(
+			(row: Row & { serverId?: string }) => row.serverId !== "omnisharp",
 		);
+		const omnisharp = LSP_SERVERS.find((server) => server.id === "omnisharp");
+		if (!omnisharp) throw new Error("omnisharp left the registry");
+		expect(selectFixtureForServer(omnisharp, csharpOnly)).toBeNull();
+	});
+
+	it("an auxiliary is covered only by a fixture that asks for it", () => {
+		// Recurrence (#6501 review): a `.groovy` auxiliary would have read the
+		// Groovy row as its own, though no run ever asked for it.
+		const listed = LSP_SERVERS.find(isAuxiliary);
+		if (!listed) throw new Error("no auxiliary left in the registry");
+		const unlisted = { ...listed, id: "unlisted-aux", extensions: [".groovy"] };
+		expect(selectFixtureForServer(unlisted, LSP_FIXTURES)).not.toBeNull();
+		expect(fixtureFor(unlisted)).toBeNull();
+	});
+
+	it("no listed reason outlives its gap", () => {
+		const ids = LSP_SERVERS.map((server) => server.id);
+		expect(staleExemptions(ids, NO_FIXTURE)).toEqual([]);
+		expect(staleExemptions(ids, NO_SEEDED_FINDING)).toEqual([]);
+		// A reason for a server that has a fixture now is a stale one.
 		expect(
-			stale,
-			`exemption(s) for non-existent server(s): ${stale.join(", ")}`,
+			withFixture.filter((pair) => NO_FIXTURE.has(pair.id)).map((p) => p.id),
+		).toEqual([]);
+		expect(
+			withFixture
+				.filter(
+					({ id, fixture }) =>
+						NO_SEEDED_FINDING.has(id) && fixture?.lspGateMarker,
+				)
+				.map((p) => p.id),
 		).toEqual([]);
 	});
 });

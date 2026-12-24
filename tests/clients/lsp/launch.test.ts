@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withRegistryRead } from "../../support/fake-child.js";
 import { withPlatform } from "../../support/platform-stub.js";
 import {
 	removeTempDirSync,
@@ -50,6 +51,7 @@ describe("lsp launch", () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		// resetModules does not clear the mock registry (#2883).
+		vi.unstubAllEnvs();
 		vi.doUnmock("node:child_process");
 		vi.resetModules();
 		vi.clearAllMocks();
@@ -92,7 +94,7 @@ describe("lsp launch", () => {
 		vi.doMock("node:child_process", () => ({
 			spawnSync: vi.fn(emptyRegistryRead),
 			execFileSync: vi.fn(() => ""),
-			spawn: spawnMock,
+			spawn: withRegistryRead(spawnMock),
 		}));
 		const { launchLSP, withLspProjectCodePermission } =
 			await import("../../../clients/lsp/launch.js");
@@ -133,7 +135,7 @@ describe("lsp launch", () => {
 		vi.doMock("node:child_process", () => ({
 			spawnSync: vi.fn(emptyRegistryRead),
 			execFileSync: vi.fn(() => ""),
-			spawn: vi.fn(() => new MockChildProcess(8642)),
+			spawn: withRegistryRead(vi.fn(() => new MockChildProcess(8642))),
 		}));
 		// #5231: spread the real module. safe-spawn.ts reads
 		// `isToolInstallDisabled` on the Windows registry-PATH probe, and a
@@ -225,15 +227,17 @@ describe("lsp launch", () => {
 				return {
 					spawnSync: vi.fn(emptyRegistryRead),
 					execFileSync: vi.fn(() => ""),
-					spawn: vi.fn(() => {
-						const proc = new MockChildProcess(4321);
-						setTimeout(() => {
-							proc.exitCode = 1;
-							proc.emit("exit", 1, null);
-							proc.emit("close", 1, null);
-						}, 120);
-						return proc;
-					}),
+					spawn: withRegistryRead(
+						vi.fn(() => {
+							const proc = new MockChildProcess(4321);
+							setTimeout(() => {
+								proc.exitCode = 1;
+								proc.emit("exit", 1, null);
+								proc.emit("close", 1, null);
+							}, 120);
+							return proc;
+						}),
+					),
 				};
 			});
 
@@ -267,7 +271,7 @@ describe("lsp launch", () => {
 						}
 						return "";
 					}),
-					spawn: vi.fn(() => new MockChildProcess(9876)),
+					spawn: withRegistryRead(vi.fn(() => new MockChildProcess(9876))),
 				};
 			});
 
@@ -392,7 +396,7 @@ describe("lsp launch", () => {
 				return {
 					spawnSync: vi.fn(emptyRegistryRead),
 					execFileSync: vi.fn(() => ""),
-					spawn: spawnSpy,
+					spawn: withRegistryRead(spawnSpy),
 				};
 			});
 
@@ -420,10 +424,12 @@ describe("lsp launch", () => {
 				return {
 					spawnSync: vi.fn(emptyRegistryRead),
 					execFileSync: vi.fn(() => ""),
-					spawn: vi.fn((command: string) => {
-						spawnedCommand = command;
-						return new MockChildProcess(1234);
-					}),
+					spawn: withRegistryRead(
+						vi.fn((command: string) => {
+							spawnedCommand = command;
+							return new MockChildProcess(1234);
+						}),
+					),
 				};
 			});
 
@@ -460,11 +466,13 @@ describe("lsp launch", () => {
 				return {
 					spawnSync: vi.fn(emptyRegistryRead),
 					execFileSync: vi.fn(() => ""),
-					spawn: vi.fn((command: string, args: string[]) => {
-						spawnedCommand = command;
-						spawnedArgs = args;
-						return new MockChildProcess(5678);
-					}),
+					spawn: withRegistryRead(
+						vi.fn((command: string, args: string[]) => {
+							spawnedCommand = command;
+							spawnedArgs = args;
+							return new MockChildProcess(5678);
+						}),
+					),
 				};
 			});
 
@@ -499,10 +507,12 @@ describe("lsp launch", () => {
 		vi.doMock("node:child_process", () => ({
 			spawnSync: vi.fn(emptyRegistryRead),
 			execFileSync: vi.fn(() => ""),
-			spawn: vi.fn((command: string, args: string[]) => {
-				spawned = { command, args };
-				return new MockChildProcess(9012);
-			}),
+			spawn: withRegistryRead(
+				vi.fn((command: string, args: string[]) => {
+					spawned = { command, args };
+					return new MockChildProcess(9012);
+				}),
+			),
 		}));
 
 		await withPlatform("win32", async () => {
@@ -523,4 +533,39 @@ describe("lsp launch", () => {
 		const tail = entry + " --stdio";
 		expect(line.slice(-tail.length)).toBe(tail);
 	});
+
+	// Recurrence: a server started through a batch wrapper in the project
+	// directory inherited cmd.exe's current-folder program search.
+	it.each([
+		["win32", "1"],
+		["linux", undefined],
+	] as const)(
+		"sets the current-folder search switch on a %s server only there",
+		async (platform, expected) => {
+			vi.useFakeTimers();
+			vi.stubEnv("NoDefaultCurrentDirectoryInExePath", undefined);
+			const dir = setupTestEnvironment("pi-lens-launch-").tmpDir;
+			const server = path.join(dir, "server.exe");
+			fs.writeFileSync(server, "", { mode: 0o755 });
+			let env: NodeJS.ProcessEnv | undefined;
+			vi.doMock("node:child_process", () => ({
+				spawnSync: vi.fn(emptyRegistryRead),
+				execFileSync: vi.fn(() => ""),
+				spawn: withRegistryRead(
+					vi.fn((_c: string, _a: string[], options: { env: object }) => {
+						env = options.env as NodeJS.ProcessEnv;
+						return new MockChildProcess(9013);
+					}),
+				),
+			}));
+			await withPlatform(platform, async () => {
+				const { launchLSP } = await import("../../../clients/lsp/launch.js");
+				const launchPromise = launchLSP(server, [], { cwd: dir });
+				await vi.advanceTimersByTimeAsync(600);
+				await launchPromise;
+			});
+			expect(env).toBeDefined();
+			expect(env?.NoDefaultCurrentDirectoryInExePath).toBe(expected);
+		},
+	);
 });

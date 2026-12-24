@@ -36,7 +36,7 @@ export interface ActivateToolsOptions {
 	 * tool the flag names is in the catalog and must still be refused here.
 	 * Absent: every catalog tool is enabled.
 	 */
-	isEnabled?: (name: string) => boolean;
+	isEnabled?: (name: string, ctx: unknown) => boolean;
 	deferredToolSupport?: (ctx: unknown) => boolean;
 	/**
 	 * Called with every lazy tool name the model asked for, so the extension
@@ -92,7 +92,7 @@ export function createActivateToolsTool(
 			ctx?: unknown,
 		) {
 			const available = (name: string): boolean =>
-				lazyNameSet.has(name) && (options.isEnabled?.(name) ?? true);
+				lazyNameSet.has(name) && (options.isEnabled?.(name, ctx) ?? true);
 			const requested = Array.isArray(params.tools)
 				? (params.tools as unknown[]).filter(
 						(t): t is string => typeof t === "string" && available(t),

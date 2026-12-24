@@ -5,9 +5,34 @@
 // those items after that delay. A real server over a real stdio JSON-RPC wire,
 // so two of them on one file answer, or run past the check's wait budget,
 // independently, which the fake server's fixed environment cannot do.
+// Three further control keys script a server that lies to the nightly harness
+// (#6475): `whenText` answers `items` only while the open document contains
+// that string (the honest server: a fixed file reads clean), `silent` never
+// answers a pull, and `diesOnPull: N` exits on the Nth pull and stays dead: a
+// relaunch finds the `<control file>.dead` marker and exits at once.
+// `saveOnly` is an honest server that reports only a saved document: `items`
+// once a `didSave` follows the last open or change, nothing before it.
+// `initDelayMs` answers `initialize` late, and `exitOnInit` exits on it: a
+// server slow to start, and one that cannot.
+// `noProvider` advertises hover and no diagnostics, and answers a hover unless
+// `silent`; `exitOnOpen` dies on `didOpen` and stays dead.
+// `push` publishes instead of answering pulls: `items` (under `whenText`),
+// `delayMs` after each open or change. With `importers` (URIs), a push that
+// found `items` publishes them for those documents too, the way a server
+// reports an importer it was never sent again (#6500).
+// `onSetChange` with `push` is docker-language-server as measured (#5961): a
+// `didChange` publishes only when the finding set differs from the last one
+// published, and `didClose` publishes a version-less empty set.
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
+const documents = new Map();
+const saved = new Set();
+const published = new Map();
+let pulls = 0;
+// Keyed to the control file: a relaunch runs in another project's directory.
+const deadMarker = `${process.env.SCRIPTED_LSP_CONTROL}.dead`;
+if (fs.existsSync(deadMarker)) process.exit(1);
 
 function send(message) {
 	const json = JSON.stringify(message);
@@ -26,44 +51,117 @@ function control() {
 	}
 }
 
+function diagnostic({ severity, message, line = 0 }) {
+	return {
+		severity,
+		message,
+		source: "scripted",
+		range: { start: { line, character: 0 }, end: { line, character: 1 } },
+	};
+}
+
+function publish(uri, version, onlyIfChanged) {
+	const { push, delayMs, whenText, items = [], importers = [] } = control();
+	if (!push) return;
+	const found =
+		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
+	const diagnostics = found ? items.map(diagnostic) : [];
+	const set = JSON.stringify(diagnostics);
+	if (onlyIfChanged && published.get(uri) === set) return;
+	published.set(uri, set);
+	const notify = (target, targetVersion) =>
+		send({
+			jsonrpc: "2.0",
+			method: "textDocument/publishDiagnostics",
+			params: { uri: target, version: targetVersion, diagnostics },
+		});
+	setTimeout(() => {
+		notify(uri, version);
+		if (!found) return;
+		for (const importer of importers) notify(importer, undefined);
+	}, delayMs ?? 0);
+}
+
 function handle(message) {
 	if (message.method === "initialize") {
-		send({
+		const { initDelayMs, exitOnInit, noProvider } = control();
+		if (exitOnInit) process.exit(1);
+		const reply = {
 			jsonrpc: "2.0",
 			id: message.id,
 			result: {
 				capabilities: {
-					textDocumentSync: 1,
-					diagnosticProvider: {
-						identifier: "scripted",
-						interFileDependencies: false,
-						workspaceDiagnostics: false,
-					},
+					textDocumentSync: control().saveOnly
+						? { openClose: true, change: 1, save: true }
+						: 1,
+					...(noProvider && { hoverProvider: true }),
+					...(!control().push && !noProvider && {
+						diagnosticProvider: {
+							identifier: "scripted",
+							interFileDependencies: false,
+							workspaceDiagnostics: false,
+						},
+					}),
 				},
 			},
-		});
+		};
+		setTimeout(() => send(reply), initDelayMs ?? 0);
+	} else if (message.method === "textDocument/didOpen") {
+		const { uri, text, version } = message.params.textDocument;
+		if (control().exitOnOpen) {
+			fs.writeFileSync(deadMarker, "");
+			process.exit(1);
+		}
+		saved.delete(uri);
+		documents.set(uri, text);
+		publish(uri, version);
+	} else if (message.method === "textDocument/didSave") {
+		saved.add(message.params.textDocument.uri);
+	} else if (message.method === "textDocument/didChange") {
+		saved.delete(message.params.textDocument.uri);
+		documents.set(
+			message.params.textDocument.uri,
+			message.params.contentChanges.at(-1)?.text ?? "",
+		);
+		publish(
+			message.params.textDocument.uri,
+			message.params.textDocument.version,
+			control().onSetChange,
+		);
+	} else if (message.method === "textDocument/didClose") {
+		if (control().onSetChange)
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: { uri: message.params.textDocument.uri, diagnostics: [] },
+			});
 	} else if (message.method === "textDocument/diagnostic") {
-		const { items, delayMs } = control();
+		const script = control();
+		const { delayMs, whenText, silent, diesOnPull } = script;
+		if (++pulls === diesOnPull) {
+			fs.writeFileSync(deadMarker, "");
+			process.exit(1);
+		}
+		if (silent) return;
+		const text = documents.get(message.params.textDocument.uri) ?? "";
+		const published =
+			!script.saveOnly || saved.has(message.params.textDocument.uri);
+		const items =
+			published && (whenText === undefined || text.includes(whenText))
+				? script.items
+				: [];
 		setTimeout(
 			() =>
 				send({
 					jsonrpc: "2.0",
 					id: message.id,
-					result: {
-						kind: "full",
-						items: items.map(({ severity, message: text, line = 0 }) => ({
-							severity,
-							message: text,
-							source: "scripted",
-							range: {
-								start: { line, character: 0 },
-								end: { line, character: 1 },
-							},
-						})),
-					},
+					result: { kind: "full", items: items.map(diagnostic) },
 				}),
 			delayMs ?? 0,
 		);
+	} else if (message.method === "textDocument/hover") {
+		if (!control().silent)
+			send({ jsonrpc: "2.0", id: message.id, result: { contents: "doc" } });
 	} else if (message.method === "shutdown") {
 		send({ jsonrpc: "2.0", id: message.id, result: null });
 	} else if (message.method === "exit") {

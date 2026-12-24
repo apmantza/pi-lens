@@ -517,7 +517,8 @@
     "clients/slow-fs.ts": "unmodelled",
     "clients/startup-scan.ts": "unmodelled",
     "clients/late-answer-drain.ts": [
-      "late-aux-drain"
+      "late-aux-drain",
+      "blocker-pending"
     ]
   },
   "notes": {
@@ -608,7 +609,7 @@
     "clients/language-policy-for-file.ts": "The module-level LRU of resolved languages policy maps (#195), keyed by directory, changes on formatter and autofix policy reads and clears on pi's config writes and at session start; that ordering against concurrent sessions is unmodelled.",
     "clients/language-profile.ts": "The module-level LRU language-profile memo, keyed by project root, changes on profile walks (sync and async) and clears on the workspace-topology reset at session start; that ordering is unmodelled.",
     "clients/lsp/ruby-drive-dirs.ts": "The process-lifetime LRU memo of Ruby install directories, keyed by drive root, changes on lookups and the test reset; it never expires and its staleness is unmodelled.",
-    "clients/review-graph/tsconfig-paths.ts": "Two module-level LRU caches (path matchers and project references) change on review-graph resolution and clear on the workspace-topology reset; that ordering is unmodelled.",
+    "clients/review-graph/tsconfig-paths.ts": "Three module-level LRU caches (path matchers, project references and package-import options) change on review-graph resolution and clear on the workspace-topology reset; that ordering is unmodelled.",
     "clients/slow-fs.ts": "The process-lifetime LRU slow-filesystem verdict memo, keyed by normalized cwd, changes on probes and the test reset; it never expires and its staleness is unmodelled.",
     "clients/startup-scan.ts": "The module-level LRU startup-scan context memo changes on sync and async scans and clears on the workspace-topology reset at session start; that ordering is unmodelled."
   }

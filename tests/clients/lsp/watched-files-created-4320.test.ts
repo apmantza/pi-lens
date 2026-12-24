@@ -1,3 +1,4 @@
+// flake-shape: raw-timer-wait — the #5961 case needs a real file birth later than the client start; birthtime cannot be faked
 // flake-shape: real-process-spawn — Created versus Changed is read off the real didChangeWatchedFiles wire; Pyrefly's failed-lookup behavior exists only in a real server
 /**
  * #4320: Pyrefly keeps a failed `import new_module` lookup after the module is
@@ -23,11 +24,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	killProcessTree,
 	createLSPClient,
 } from "../../../clients/lsp/client.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { writeFileAtomicAsync } from "../../../clients/atomic-write.js";
 import { noteAtomicReplace } from "../../../clients/path-birth.js";
 import {
@@ -178,6 +183,230 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 		}
 		client = undefined;
 		proc = undefined;
+	});
+
+	/** Send a server-to-client request and wait for the client's answer. */
+	const fromServer = async (
+		method: string,
+		params: Record<string, unknown>,
+	): Promise<void> => {
+		const answered = new Promise<void>((resolve) => {
+			const seen = client!.connection.onNotification("$/test/answered", () => {
+				seen.dispose();
+				resolve();
+			});
+		});
+		await client!.connection.sendNotification("$/test/sendRequest", {
+			id: "test-request",
+			request: { method, params },
+		});
+		await answered;
+	};
+
+	const registerWatchers = (watchers: unknown, id = "watch") =>
+		fromServer("client/registerCapability", {
+			registrations: [
+				{
+					id,
+					method: "workspace/didChangeWatchedFiles",
+					registerOptions: { watchers },
+				},
+			],
+		});
+
+	const unregisterWatchers = (id = "watch") =>
+		fromServer("client/unregisterCapability", {
+			unregisterations: [{ id, method: "workspace/didChangeWatchedFiles" }],
+		});
+
+	/** Queue an edit per name in `dir`, then flush the window now. */
+	const changeAndFlush = (...names: string[]): void => {
+		for (const name of names) {
+			client!.notify.watchedFileChange(path.join(dir, name), FILE_CHANGED);
+		}
+		client!.notify.flushWatched?.();
+	};
+
+	/** The names in the server's `count`th frame. */
+	const frameNames = async (count: number): Promise<string[]> =>
+		(await framesReceived(count))[count - 1].map((c) =>
+			c.uri.slice(c.uri.lastIndexOf("/") + 1),
+		);
+
+	/**
+	 * A client whose start reads an hour ahead, so every file the case writes
+	 * predates it and its first open queues Changed.
+	 */
+	const startLateClient = async (root = dir, serverId?: string) => {
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 3_600_000 });
+		try {
+			await startClient(root, {}, serverId);
+		} finally {
+			vi.useRealTimers();
+		}
+	};
+
+	const writeOld = (at: string, ...names: string[]): void => {
+		for (const name of names) fs.writeFileSync(path.join(at, name), "x\n");
+	};
+
+	const openFile = (at: string, name: string) =>
+		client!.notify.open(path.join(at, name), "x\n", "typescript");
+
+	// #5961 recurrence: the registration was stored and its watchers never read.
+	it("holds back only its own notice for a file no watcher could cover (#5961)", async (ctx) => {
+		requireBirthtime(ctx);
+		writeOld(dir, "smoke.gleam", "gleam.toml");
+		await startLateClient();
+		await openFile(dir, "smoke.gleam");
+		// queued before the registration lands: decided at the flush
+		await registerWatchers([{ globPattern: "**/gleam.toml", kind: 2 }]);
+		client!.notify.flushWatched!();
+		await openFile(dir, "gleam.toml");
+		client!.notify.flushWatched!();
+		expect(await frameNames(1)).toEqual(["gleam.toml"]);
+		// deleted and out-of-band changes go out whatever the glob says
+		client!.notify.watchedFileChange(
+			path.join(dir, "gone.gleam"),
+			FILE_DELETED,
+		);
+		changeAndFlush("edited.gleam");
+		expect(await frameNames(2)).toEqual(["gone.gleam", "edited.gleam"]);
+	});
+
+	// #5961 recurrence: a file written just before the server started was
+	// announced Created, escaped the hold, and gleam swallowed the next clear.
+	it("holds the Created of a file the server could see at start, not of a new one (#5961)", async (ctx) => {
+		requireBirthtime(ctx);
+		writeOld(dir, "seen.gleam");
+		// started 50 ms after the file was written: inside the birth margin
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 50 });
+		try {
+			await startClient();
+		} finally {
+			vi.useRealTimers();
+		}
+		await registerWatchers([{ globPattern: "**/gleam.toml", kind: 2 }]);
+		await openFile(dir, "seen.gleam");
+		client!.notify.flushWatched!();
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		writeOld(dir, "new.gleam");
+		await openFile(dir, "new.gleam");
+		client!.notify.flushWatched!();
+		expect((await framesReceived(1))[0]).toEqual([
+			{ uri: pathToFileURL(path.join(dir, "new.gleam")).href, type: 1 },
+		]);
+	});
+
+	it("sends an own notice that another event merged into (#5961)", async (ctx) => {
+		requireBirthtime(ctx);
+		writeOld(dir, "a.gleam");
+		await startLateClient();
+		await registerWatchers([{ globPattern: "**/gleam.toml" }]);
+		await openFile(dir, "a.gleam");
+		changeAndFlush("a.gleam");
+		expect(await frameNames(1)).toEqual(["a.gleam"]);
+	});
+
+	// #6476 review: a full-path match dropped every event under these roots.
+	it.for(["p[1]", "linked"])(
+		"sends a notice its watcher covers under a root named %s (#5961)",
+		async (name, ctx) => {
+			requireBirthtime(ctx);
+			let root = path.join(dir, name);
+			if (name === "linked") {
+				const real = path.join(dir, "real");
+				fs.mkdirSync(real);
+				try {
+					fs.symlinkSync(real, root, "junction");
+				} catch {
+					ctx.skip("cannot create a directory link here");
+				}
+			} else fs.mkdirSync(root);
+			writeOld(root, "a.rs");
+			await startLateClient(root);
+			await registerWatchers([{ globPattern: `${root}/**/*.rs` }]);
+			await openFile(root, "a.rs");
+			client!.notify.flushWatched!();
+			expect(await frameNames(1)).toEqual(["a.rs"]);
+		},
+	);
+
+	it.for([
+		"textDocument/didOpen",
+		"textDocument/didChange",
+		"closed",
+		"reopen",
+	])(
+		"sends a waiting notice when the server lacks the text: %s (#5961)",
+		async (lost, ctx) => {
+			requireBirthtime(ctx);
+			writeOld(dir, "a.gleam");
+			// opengrep re-syncs by close and reopen
+			await startLateClient(dir, lost === "reopen" ? "opengrep" : undefined);
+			await registerWatchers([{ globPattern: "**/gleam.toml" }]);
+			const real = client!.connection.sendNotification.bind(client!.connection);
+			let opens = 0;
+			vi.spyOn(client!.connection, "sendNotification").mockImplementation(((
+				method: string,
+				params: unknown,
+			) =>
+				method === lost ||
+				(lost === "reopen" &&
+					method === "textDocument/didOpen" &&
+					++opens === 2)
+					? Promise.reject(
+							Object.assign(new Error("closed"), {
+								code: "ERR_STREAM_DESTROYED",
+							}),
+						)
+					: real(method, params)) as never);
+			await openFile(dir, "a.gleam");
+			if (lost === "textDocument/didChange") {
+				await client!.notify.change(path.join(dir, "a.gleam"), "y\n");
+			}
+			if (lost === "reopen") await openFile(dir, "a.gleam");
+			if (lost === "closed") {
+				await client!.closeDocument(path.join(dir, "a.gleam"));
+			}
+			client!.notify.flushWatched!();
+			expect(await frameNames(1)).toEqual(["a.gleam"]);
+		},
+	);
+
+	it("applies a withdrawal, and sends everything once none is left (#5961)", async (ctx) => {
+		requireBirthtime(ctx);
+		writeOld(dir, "a.gleam", "b.gleam", "c.gleam");
+		await startLateClient();
+		await registerWatchers([{ globPattern: "**/gleam.toml" }]);
+		await registerWatchers([{ globPattern: "**/*.gleam" }], "source");
+		await openFile(dir, "a.gleam");
+		client!.notify.flushWatched!();
+		expect(await frameNames(1)).toEqual(["a.gleam"]);
+		await unregisterWatchers("source");
+		await openFile(dir, "b.gleam");
+		client!.notify.flushWatched!();
+		await unregisterWatchers();
+		await openFile(dir, "c.gleam");
+		client!.notify.flushWatched!();
+		expect(await frameNames(2)).toEqual(["c.gleam"]);
+	});
+
+	it("records once for a watcher it cannot read (#5961)", async (ctx) => {
+		requireBirthtime(ctx);
+		resetDegradationLedger();
+		writeOld(dir, "a.gleam");
+		await startLateClient();
+		await registerWatchers([{ globPattern: 7 }]);
+		await registerWatchers([{ globPattern: 7 }], "again");
+		await openFile(dir, "a.gleam");
+		client!.notify.flushWatched!();
+		expect(await frameNames(1)).toEqual(["a.gleam"]);
+		expect(
+			getDegradationSummary()
+				.filter((group) => group.kind === "lsp-watch-pattern-unreadable")
+				.map((group) => group.count),
+		).toEqual([1]);
 	});
 
 	/** The Created rows need a filesystem that reports a birth time. */

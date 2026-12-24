@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildLayer,
+	buildToolSmokeCloseComment,
+	countLateRows,
 	buildToolSmokeDriftBody,
 	buildToolSmokeDriftComment,
 	decideAction,
@@ -206,6 +208,7 @@ describe("buildLayer (#2723)", () => {
 						"ensureTool(intelephense) failed (npm toolchain present): install failed",
 				},
 			],
+			expectsReport: true,
 		});
 	});
 
@@ -708,9 +711,30 @@ describe("layersGenuinelyClean (#2723 review F4)", () => {
 		expect(layersGenuinelyClean(layers)).toBe(false);
 	});
 
-	it("treats a layer with NO captured summary as not itself disqualifying (outcome already covers that case)", () => {
-		const layers = [buildLayer("Format layer", "success", null)];
-		expect(layersGenuinelyClean(layers)).toBe(true);
+	// Recurrence (#6475): the gate exited 0 with no report and read as clean.
+	it("is false for a success layer with no report, unless the step prints none", () => {
+		const silent = buildLayer("Format layer", "success", null);
+		expect(layersGenuinelyClean([silent])).toBe(false);
+		const report = { layers: [silent], consecutiveRed: 1 };
+		expect(decideToolSmokeAction(report, "success").action).toBe(
+			"file-or-refresh",
+		);
+		const body = buildToolSmokeDriftBody(report, { runUrl: "u" });
+		expect(body).toContain("Failing layer: **Format layer**");
+		expect(body).toContain("printed no report");
+		expect(body).not.toContain("(no report");
+		const reportless = buildLayer("LSP save verdict", "success", "", {
+			reportless: true,
+		});
+		expect(layersGenuinelyClean([reportless])).toBe(true);
+	});
+
+	// Recurrence (#6475): rows are streamed, then repeated in the table.
+	it("lists a row printed twice once", () => {
+		const line =
+			"✗  zig          zls                          0     no diagnostics";
+		const layer = buildLayer("LSP gate", "failure", `${line}\n${line}\n`);
+		expect(layer.failingRows).toHaveLength(1);
 	});
 
 	it("treats an unparseable summary on a failed outcome as not clean (#5965)", () => {
@@ -739,5 +763,37 @@ describe("layersGenuinelyClean (#2723 review F4)", () => {
 		);
 		expect(failedOnly).toBe(true); // the mutated (wrong) check would pass
 		expect(layersGenuinelyClean(layers)).toBe(false); // the real one correctly catches it
+	});
+});
+
+// Recurrence: PR 6491, a failing row quoting server text was read as the report.
+it("reads the counts from the summary line, not from a row that quotes them", () => {
+	const log = [
+		'✗  json         json [warm-clean]   1     x "9 passed · 9 failed · 9 setup-failed · 9 skipped"',
+		"",
+		"1 passed · 0 failed · 0 setup-failed · 0 skipped (tool/config unavailable)",
+	].join("\n");
+	expect(buildLayer("b", "success", log).summary).toEqual({
+		passed: 1,
+		failed: 0,
+		setupFailed: 0,
+		skipped: 0,
+	});
+});
+
+// #6475: a late row does not fail the job, so the tracker's closing note is
+// where "fully green" would otherwise hide it.
+describe("late rows on a green night", () => {
+	it("sums each layer's count and names it in the close comment", () => {
+		const late = countLateRows("late rows: 2\nx\nlate rows: 1\n");
+		expect(late).toBe(3);
+		expect(buildToolSmokeCloseComment(late)).toContain(
+			"fully green, with 3 late row(s)",
+		);
+	});
+
+	it("says nothing about late rows when there are none", () => {
+		expect(countLateRows(undefined)).toBe(0);
+		expect(buildToolSmokeCloseComment(0)).not.toContain("late");
 	});
 });

@@ -334,6 +334,9 @@ const timingSensitiveInclude = [
 // silently goes stale.
 const lspSpawnHeavyInclude = [
 	"tests/clients/ast-grep-rule-precedence-followups.test.ts",
+	// #6500: runPipeline, the real LSPService and a real stdio scripted-server
+	// child; waits on a real handshake and a publish per file.
+	"tests/clients/cascade-answer-before-cascade-6500.test.ts",
 	// #1712/#4485: the cascade's live twin over a real classic TypeScript
 	// server (opt-in, PI_LENS_INTEGRATION=1); three cascades each wait on
 	// the wrapper's tsserver answers.
@@ -459,6 +462,9 @@ const lspSpawnHeavyInclude = [
 	// #5258: the production lsp_diagnostics handler and LSPService over a real
 	// stdio fake-server child whose warning the severity filter drops.
 	"tests/tools/lsp-diagnostics-classify-5258.test.ts",
+	// #4535: the production lsp_diagnostics handler and LSPService over a real
+	// stdio fake-server child that caches closed files.
+	"tests/tools/lsp-diagnostics-closed-change-4535.test.ts",
 	// #6418: the denied-auxiliary witness over real stdio fake-server children
 	// (JSON primary and Opengrep shim), the same #1022/#2332 contention class
 	// as its lane siblings.
@@ -562,6 +568,10 @@ export const realHarnessInclude = [
 	"tests/real-harness/runner-host-exit-5703.test.ts",
 	// #6358 slice 1: idle startup must start no package-manager discovery.
 	"tests/real-harness/startup-idle-manager-probes-6358.test.ts",
+	// #6473: the built package in pi's npm layout, under a real pi.
+	"tests/real-harness/npm-layout-6473.test.ts",
+	// #6480: the shipped commands from a packed install, with no pi.
+	"tests/real-harness/npm-commands-6480.test.ts",
 ];
 
 // #1920: files that assert REAL wall-clock elapsed-time budgets (Date.now()
@@ -671,6 +681,8 @@ export const wallClockBudgetInclude = [
 	// #6081: physical exit and referenced timer liveness need real child processes.
 	"tests/clients/instance-registry-quit.test.ts",
 	"tests/clients/instance-registry-race.test.ts",
+	// #6369: a real touchFile send to the fake LSP child (flake-shape admission).
+	"tests/clients/late-answer-drain-real-child.test.ts",
 	"tests/clients/lsp/client-crash-logging.test.ts",
 	"tests/clients/lsp/client-exit-cause-ledger.test.ts",
 	"tests/clients/lsp/client-retention-process-scope.test.ts",
@@ -690,13 +702,19 @@ export const wallClockBudgetInclude = [
 	// real child's handshake and diagnostics rounds.
 	"tests/clients/lsp/created-module-classic-ts-live.test.ts",
 	"tests/clients/lsp/created-module-project-refresh-5835.test.ts",
+	// #6538: a real fake-server child per case; the wire order is the subject.
+	"tests/clients/lsp/deleted-document-close-6538.test.ts",
 	// #3405: its last describe spawns two real fake-server children through
 	// `spawnFakeLspServer` and waits on a real initialize handshake before
 	// asserting which notifications reached the server — the same #1022/#2332
 	// contention class as its lane siblings.
 	"tests/clients/lsp/did-save-notification.test.ts",
+	// #5961: the close-time empty and the reopen's publish need a real wire.
+	"tests/clients/lsp/docker-official-reopen-5961.test.ts",
 	// #5504: real effect-tsgo stub + fake-LSP native child through ClientRegistry.spawnClient (real-process-spawn admission); waits on two initialize handshakes.
 	"tests/clients/lsp/effect-tsgo-initialize-fallback-5504.test.ts",
+	// #6503: the empty pull and the refresh request come from a real fixture-server child over stdio (flake-shape admission).
+	"tests/clients/lsp/empty-until-refresh-6503.test.ts",
 	"tests/clients/lsp/fake-lsp-server-parent-watchdog.test.ts",
 	// #6104: a real client stores a real fixture server's publish, and the prune reads the keys it stored (flake-shape admission).
 	"tests/clients/lsp/get-all-diagnostics-prune.test.ts",
@@ -926,9 +944,6 @@ export const wallClockBudgetInclude = [
 	// process twice: once for the tree, once for all plants (flake-shape
 	// admission).
 	"tests/config/diagnostic-evidence-write-census.test.ts",
-	// #6247 F1: the provisioning step's bash run block is executed under bash -e
-	// with stubbed server binaries (flake-shape admission); serial spawns, bounded.
-	"tests/config/extra-lsp-provisioning.test.ts",
 	"tests/config/gitignore-tracked-shadow.test.ts",
 	// #6128: real Git status decides whether the redirected logs are untracked.
 	"tests/config/global-dir-probe-redirect.test.ts",
@@ -1130,6 +1145,7 @@ export const wallClockBudgetInclude = [
 	// #5249: the Lint prose selection and its run block read real git diffs of
 	// fixture repos and real bash/node exit statuses (flake-shape admission).
 	"tests/scripts/lint-prose-files.test.ts",
+	"tests/scripts/local-nightly-process.test.ts",
 	"tests/scripts/lockfile-completeness.test.ts",
 	// #6279 R3-1: the watcher glob matcher's cost (previously catastrophic regex
 	// backtracking) is wall-clock only; a fake clock measures nothing.
@@ -1183,6 +1199,9 @@ export const wallClockBudgetInclude = [
 	// #5854: prove-diff cuts real detached worktrees and runs a real build and
 	// vitest in them (flake-shape admission).
 	"tests/scripts/prove-diff.test.ts",
+	// #6498: runs the shared install recipe's bash with stubbed binaries
+	// (flake-shape admission); serial spawns, bounded.
+	"tests/scripts/provision-lsp-servers.test.ts",
 	"tests/scripts/prune-agent-worktrees.test.ts",
 	"tests/scripts/red-on-base.test.ts",
 	// #2619 review F1: the release-QA hermeticity canary spawns a REAL child
@@ -1216,6 +1235,10 @@ export const wallClockBudgetInclude = [
 	// #2369: the fixture-ordering defect lives in the CLI's own module-load
 	// order; only a real child process is the script under test.
 	"tests/scripts/smoke-tools-lsp-fixture-registration.test.ts",
+	// #6475: the harness's own CLI against a fake server; its exit code and
+	// report are the subject (flake-shape admission).
+	"tests/scripts/smoke-tools-self-test.test.ts",
+	"tests/scripts/smoke-tools-settle.test.ts",
 	// #3322: the Sonar gate CLI's exit codes and rendered stdout/stderr are the
 	// process-boundary contract; keep its real child out of the fork storm.
 	"tests/scripts/sonar-master-gate.test.ts",
@@ -1239,7 +1262,6 @@ export const wallClockBudgetInclude = [
 	// under a fully pinned env; the child's own os.homedir() fallback decides
 	// where the record lands and is unobservable in-process (flake-shape
 	// admission).
-	"tests/scripts/warm-loader-cache.test.ts",
 	// #2042 2026-09-15: the sample-tail wiring is proven by spawning the real
 	// wrapper (its own real setInterval sampling loop cannot be faked from the
 	// test process) and, in one case, killing the wrapper's real process mid-run

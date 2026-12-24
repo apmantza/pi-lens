@@ -58,7 +58,10 @@ vi.mock("../../clients/widget-state.js", () => ({
 import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
 import { installLspService } from "../support/lsp-service-seam.js";
 import { ambientSocketNameIsShared } from "../support/socket-identity.js";
-import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import {
+	_setServersForFileForTests,
+	auxiliaryServerAppliesToFile,
+} from "../../clients/lsp/config.js";
 
 function serverIdForFile(file: string): string {
 	return file.endsWith(".ts") ? "typescript" : "none";
@@ -931,10 +934,22 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 				// Shape 73: an install above the fixture would make the gap cells vacuous.
 				expect(hasResolvableNodeModules(tmpDir)).toBe(false);
 				probe = vi.fn();
-				touchFile.mockResolvedValue({
-					diags: [{ ...declaredGap }],
-					confirmation: "confirmed",
-				});
+				// #6433: a confirmed touch answers only the requested auxiliaries
+				// that apply to the file, matching the real touch producer; the
+				// incumbent's gap filter ignores the rest.
+				touchFile.mockImplementation(
+					async (
+						file: string,
+						_content: string,
+						options?: { auxiliaryServerIds?: string[] },
+					) => ({
+						diags: [{ ...declaredGap }],
+						confirmation: "confirmed",
+						answeredServerIds: (options?.auxiliaryServerIds ?? []).filter(
+							(id) => auxiliaryServerAppliesToFile(id, file),
+						),
+					}),
+				);
 				mocked.service = installLspService(
 					makeLspServiceDouble({
 						touchFile,

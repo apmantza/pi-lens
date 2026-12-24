@@ -7,6 +7,19 @@ import {
 	LATE_AUX_SETTLE_BOUND_MS,
 } from "../../clients/late-answer-drain.js";
 import {
+	_resetAgentNudgeForTests,
+	consumeAgentNudge,
+	queueAgentAdvisory,
+	agentAdvisoryStore,
+	queueMissingAnswerLine,
+} from "../../clients/agent-nudge.js";
+import {
+	adoptHandoff,
+	beginScope,
+	retireScope,
+	snapshotSessionStores,
+} from "../../clients/session-scope.js";
+import {
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
 	resetPendingAuxiliaryCoverage,
@@ -22,7 +35,7 @@ import { CacheManager } from "../../clients/cache-manager.js";
 import {
 	absorbLatePrimaryBlockers,
 	recordLatePrimaryBlockers,
-} from "../../clients/deferred-runner-blockers.js";
+} from "../../clients/late-answer-drain.js";
 import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
 import {
 	evaluateGitGuard,
@@ -46,6 +59,7 @@ beforeEach(() => {
 	resetBoundedTelemetry();
 	resetDegradationLedger();
 	resetOncePerSessionPhases();
+	_resetAgentNudgeForTests();
 });
 afterEach(() => {
 	vi.useRealTimers();
@@ -78,7 +92,7 @@ async function gaps() {
 	return read.rows.filter(
 		(r) =>
 			r.phase === "lsp_scanner_coverage_gap" &&
-			String((r.metadata as any)?.identity).startsWith("settle:"),
+			String((r.metadata as any)?.source).startsWith("late-"),
 	);
 }
 
@@ -573,9 +587,8 @@ describe("settlement late-answer drain", () => {
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
 		).toBe(1);
-		// A settled newer clean publication retires the blocker and leaves the
-		// delivered watermark at the blocker publication (#6430 r9 G1: never
-		// consumed here; r10 B1: a clean judgement sets no delivered watermark).
+		// A settled newer clean publication retires the blocker. The pair stays
+		// (#6430 r9 G1), watermarked with the clean it read (#6094).
 		answer = {
 			diags: [],
 			publishedAt: cleanPublishedAt,
@@ -583,11 +596,165 @@ describe("settlement late-answer drain", () => {
 		};
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
 		const [released] = peekLatePrimaryPairsToSettle();
-		expect(released?.deliveredAnswerAtMs).toBe(blockingPublishedAt);
+		expect(released?.deliveredAnswerAtMs).toBe(cleanPublishedAt);
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
 		).toBe(0);
 	});
+	// Recurrence: #6471, a missing answer was its own turn's news, once per
+	// settle, and a primary was called "auxiliary".
+	it("queues one missing-answer line per server for the next message, across settles and a reload", async () => {
+		vi.useFakeTimers();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["rust-analyzer", { diags: [], answerRecoveryOwed: false }]]),
+		});
+		const args = fixture();
+		const before = beginScope({ role: "primary" });
+		const settle = async (scope: ReturnType<typeof beginScope>) => {
+			markPendingLatePrimaryCoverage(
+				args.file,
+				["rust-analyzer"],
+				Date.now() - 2000,
+				undefined,
+				args.sessionId,
+			);
+			const result = collectSettledLateAnswers({ ...args, scope });
+			await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+			expect(await result).toBeUndefined();
+			return (consumeAgentNudge(undefined, scope)?.messages ?? []).map(
+				(message) => message.content,
+			);
+		};
+
+		const [line, ...more] = await settle(before);
+		expect(more).toEqual([]);
+		expect(line).toContain("No current answer from rust-analyzer:");
+		expect(line).not.toMatch(/auxiliary/i);
+		expect(await settle(before)).toEqual([]);
+
+		const reloaded = beginScope({ role: "primary" });
+		// The real hand-off, so the store's own policy decides what crosses.
+		const stores = snapshotSessionStores(before);
+		await adoptHandoff(reloaded, {
+			reason: "reload",
+			sessionFile: undefined,
+			sessionManager: undefined,
+			cwd: args.cwd,
+			loadOwnSidecar: async () => ({ version: 1, savedAt: 1, stores }),
+			loadParentSidecar: async () => undefined,
+		});
+		expect(await settle(reloaded)).toEqual([]);
+		expect(await settle(beginScope({ role: "secondary" }))).toHaveLength(1);
+	});
+
+	// Recurrence: #6489 review, "told" was committed when the line was claimed,
+	// so a line that never reached the agent stayed suppressed for good.
+	async function missingPrimary() {
+		vi.useFakeTimers();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["rust-analyzer", { diags: [], answerRecoveryOwed: false }]]),
+		});
+		const args = fixture();
+		const settle = async (scope: ReturnType<typeof beginScope>) => {
+			markPendingLatePrimaryCoverage(
+				args.file,
+				["rust-analyzer"],
+				Date.now() - 2000,
+				undefined,
+				args.sessionId,
+			);
+			const result = collectSettledLateAnswers({ ...args, scope });
+			await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+			expect(await result).toBeUndefined();
+		};
+		const carry = async (
+			from: ReturnType<typeof beginScope>,
+			reason: "startup" | "resume" | "reload",
+			source: "own" | "parent",
+		) => {
+			const persisted = {
+				version: 1,
+				savedAt: 1,
+				stores: snapshotSessionStores(from),
+			};
+			const next = beginScope({ role: "primary" });
+			await adoptHandoff(next, {
+				reason,
+				sessionFile: undefined,
+				sessionManager: undefined,
+				cwd: args.cwd,
+				loadOwnSidecar: async () => (source === "own" ? persisted : undefined),
+				loadParentSidecar: async () =>
+					source === "parent" ? persisted : undefined,
+			});
+			return next;
+		};
+		return { settle, carry };
+	}
+	const drain = (scope: ReturnType<typeof beginScope>) =>
+		consumeAgentNudge(undefined, scope)?.messages.length ?? 0;
+
+	it("names a server again when the full advisory queue dropped its line", async () => {
+		const { settle } = await missingPrimary();
+		const scope = beginScope({ role: "primary" });
+		for (let n = 0; n < 8; n++)
+			queueAgentAdvisory("filler " + n, scope.capture());
+		await settle(scope);
+		expect(drain(scope)).toBe(8);
+		await settle(scope);
+		expect(drain(scope)).toBe(1);
+	});
+
+	it("names a server again when a resume lost the undelivered line", async () => {
+		const { settle, carry } = await missingPrimary();
+		const scope = beginScope({ role: "primary" });
+		await settle(scope);
+		const resumed = await carry(scope, "resume", "own");
+		await settle(resumed);
+		expect(drain(resumed)).toBe(1);
+	});
+
+	it.each([
+		["startup", "own", 0],
+		["resume", "own", 0],
+		["startup", "parent", 1],
+		["resume", "parent", 1],
+	] as const)(
+		"after a %s on the %s sidecar queues %i line for a delivered server",
+		async (reason, source, lines) => {
+			const { settle, carry } = await missingPrimary();
+			const scope = beginScope({ role: "primary" });
+			await settle(scope);
+			expect(drain(scope)).toBe(1);
+			const next = await carry(scope, reason, source);
+			await settle(next);
+			expect(drain(next)).toBe(lines);
+		},
+	);
+
+	it("keeps one line queued across misses, and a reload moves it with its servers", async () => {
+		const { settle } = await missingPrimary();
+		const scope = beginScope({ role: "primary" });
+		await settle(scope);
+		await settle(scope);
+		const payload = agentAdvisoryStore.snapshot(scope);
+		expect(payload).toHaveLength(1);
+		retireScope(scope, "reload");
+		const reloaded = beginScope({ role: "primary" });
+		void agentAdvisoryStore.restore(reloaded, payload, {
+			reason: "reload",
+			source: "slot",
+			savedAt: undefined,
+			sessionManager: undefined,
+			cwd: "/",
+		});
+		expect(drain(reloaded)).toBe(1);
+		await settle(reloaded);
+		expect(drain(reloaded)).toBe(0);
+	});
+
 	it("restores an unanswerable primary pair and records one role-true gap at the bound or an abort", async () => {
 		vi.useFakeTimers();
 		for (const abort of [false, true]) {
@@ -626,6 +793,10 @@ describe("settlement late-answer drain", () => {
 				"late-primary-answer-never-published-at-settle-bound",
 			);
 			expect((rows[0]!.metadata as any).source).toBe("late-primary");
+			// An abort is a transition too: the next message still says so.
+			expect(
+				consumeAgentNudge(undefined, args.runtime.sessionScope)?.messages,
+			).toHaveLength(1);
 			if (!abort) {
 				const settleMetadata = (await settleRows()).slice(beforeRows)[0]!
 					.metadata as Record<string, unknown>;
@@ -645,7 +816,7 @@ describe("settlement late-answer drain", () => {
 			expect(restored?.lastRearmedAtMs).toBeUndefined();
 		}
 	});
-	it("records one gap per server per session at the bound, with an unattributed reason", async () => {
+	it("records one gap per session, server and file at the bound, with an unattributed reason", async () => {
 		const args = fixture();
 		vi.useFakeTimers();
 		await installLspServiceDouble({
@@ -680,7 +851,7 @@ describe("settlement late-answer drain", () => {
 			expect(await result).toBeUndefined();
 		}
 		const rows = (await gaps()).slice(before);
-		expect(rows).toHaveLength(2);
+		expect(rows).toHaveLength(3);
 		expect(
 			(
 				rows.find((r) => (r.metadata as any)?.serverIds?.includes("opengrep"))!
@@ -695,8 +866,8 @@ describe("settlement late-answer drain", () => {
 		await vi.advanceTimersByTimeAsync(3000);
 		expect(await other).toBeUndefined();
 		// The restored ast-grep pair now reaches the second session too: one gap
-		// per server per session.
-		expect((await gaps()).slice(before)).toHaveLength(4);
+		// per session, server and file.
+		expect((await gaps()).slice(before)).toHaveLength(6);
 
 		expect(hasPendingAuxiliaryCoverage(args.file, "opengrep")).toBe(true);
 		expect(hasPendingAuxiliaryCoverage(args.file, "ast-grep")).toBe(true);
@@ -1101,13 +1272,20 @@ describe("settlement late-answer drain", () => {
 			["opengrep", "ast-grep"],
 			Date.now() - 2000,
 		);
+		// A turn end already queued this server's line: the entry takes it over.
+		queueMissingAnswerLine(args.runtime.sessionScope, ["ast-grep"]);
 		const result = collectSettledLateAnswers(args);
 		await vi.advanceTimersByTimeAsync(3000);
 		const content = await result;
 		expect(content).toContain("partial finding");
-		expect(content).toContain(
-			"Auxiliary coverage remains incomplete: ast-grep",
-		);
+		expect(content).toContain("No current answer from ast-grep:");
+		// Riding with a finding is the session's one notice for that server.
+		const again = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(await again).toBeUndefined();
+		expect(
+			consumeAgentNudge(undefined, args.runtime.sessionScope),
+		).toBeUndefined();
 	});
 
 	it("a scope retired during recovery emits no bound gap", async () => {
@@ -1381,7 +1559,11 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		expect(absorbed.retired).toBe(1);
-		expect(peekLatePrimaryPairsToSettle()).toEqual([]);
+		// #6094: kept for a finding that may replace the clean, with its budget.
+		kept = peekLatePrimaryPairsToSettle();
+		expect(kept).toHaveLength(1);
+		expect(kept[0]?.deliveredAnswerAtMs).toBe(t2);
+		expect(kept[0]?.rearmCount).toBe(MAX_LATE_AUX_REARMS);
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
 		).toBe(0);
@@ -1476,8 +1658,7 @@ describe("settlement late-answer drain", () => {
 		});
 		const second = await collectSettledLateAnswers(args);
 		expect(second).toContain("LOST_ON_ABORT");
-		// The warning-delivering pair keeps its delivered watermark; the clean
-		// judgement leaves its pair visible and unwatermarked.
+		// Both pairs stay, watermarked with the answer settle read.
 		const kept = peekLatePrimaryPairsToSettle();
 		expect(kept.map((pair) => pair.serverId).sort()).toEqual([
 			"pyright",
@@ -1485,7 +1666,7 @@ describe("settlement late-answer drain", () => {
 		]);
 		const byServer = new Map(kept.map((pair) => [pair.serverId, pair]));
 		expect(byServer.get("pyright")?.deliveredAnswerAtMs).toBe(tWarn);
-		expect(byServer.get("rust-analyzer")?.deliveredAnswerAtMs).toBeUndefined();
+		expect(byServer.get("rust-analyzer")?.deliveredAnswerAtMs).toBe(tWarn);
 	});
 
 	it("keeps a claimed primary pair visible and unclaimed while settle waits on a probe", async () => {
@@ -1611,7 +1792,7 @@ describe("settlement late-answer drain", () => {
 		});
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
 		const [released] = peekLatePrimaryPairsToSettle();
-		expect(released?.deliveredAnswerAtMs).toBe(t1);
+		expect(released?.deliveredAnswerAtMs).toBe(t2);
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
 		).toBe(0);
@@ -2051,7 +2232,7 @@ describe("settlement late-answer drain", () => {
 		expect(drained[0]?.deliveredAnswerAtMs).toBe(t1);
 	});
 
-	it("keeps a clean-settled primary pair visible and unwatermarked so a later settle probes it again", async () => {
+	it("keeps a clean-settled primary pair, watermarked, so a later settle probes it again", async () => {
 		const args = fixture();
 		const markedAt = Date.now() - 2000;
 		const t1 = markedAt + 1000;
@@ -2073,17 +2254,17 @@ describe("settlement late-answer drain", () => {
 		);
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
 		const [kept] = peekLatePrimaryPairsToSettle();
-		expect(kept?.deliveredAnswerAtMs).toBeUndefined();
+		expect(kept?.deliveredAnswerAtMs).toBe(t1);
 		const probe = vi.fn(async () => new Map([["rust-analyzer", answer]]));
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: probe,
 		});
 		expect(await collectSettledLateAnswers(args)).toBeUndefined();
-		// A clean judgement set no delivered watermark: the pair stays visible,
-		// so a later settle probes again and a newer publication will be delivered.
+		// The pair stays, so a later settle probes again and a newer publication
+		// will be delivered.
 		expect(probe).toHaveBeenCalledTimes(1);
 		const [stillKept] = peekLatePrimaryPairsToSettle();
-		expect(stillKept?.deliveredAnswerAtMs).toBeUndefined();
+		expect(stillKept?.deliveredAnswerAtMs).toBe(t1);
 	});
 
 	it("delivers a newer warning after a clean settle and watermarks it once", async () => {
@@ -2381,7 +2562,7 @@ describe("settlement late-answer drain", () => {
 		expect(probedOther).toBe(true);
 		const kept = peekLatePrimaryPairsToSettle();
 		expect(kept).toHaveLength(1);
-		expect(kept[0]?.deliveredAnswerAtMs).toBeUndefined();
+		expect(kept[0]?.deliveredAnswerAtMs).toBe(t1);
 		const absorbed = await absorbLatePrimaryBlockers(
 			args.runtime,
 			args.cwd,
@@ -2444,5 +2625,333 @@ describe("settlement late-answer drain", () => {
 				args.sessionId,
 			).block,
 		).toBe(true);
+	});
+});
+
+// Recurrence (#6369, 2026-12-21): the edit gave up on ast-grep, then settle
+// started a fresh 3000 ms clock for the same send and waited it out.
+describe("an auxiliary's one allowance per send (#6369)", () => {
+	/** A live client's answer for a send that nothing has answered yet. */
+	const unpublished = (serverId: string, sentAtMs: number) =>
+		new Map([[serverId, { diags: [], answerRecoveryOwed: false, sentAtMs }]]);
+	const markAux = (file: string, sessionId: string) =>
+		markPendingAuxiliaryCoverage(
+			file,
+			["opengrep"],
+			Date.now() - 2000,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			sessionId,
+		);
+	const reasons = async (file: string) =>
+		(await gaps())
+			.filter((row) => row.filePath === file)
+			.map((row) => (row.metadata as any).reason);
+
+	it("reads an expired auxiliary on each poll a primary pays for", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		const probed: string[] = [];
+		const sentAtMs = Date.now() - 4000;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (
+				_file: string,
+				ids: Iterable<string>,
+			) => {
+				probed.push(...ids);
+				return unpublished([...ids][0]!, sentAtMs);
+			},
+		});
+		markAux(args.file, args.sessionId);
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["typescript"],
+			Date.now() - 2000,
+			undefined,
+			args.sessionId,
+		);
+		const settle = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+		await settle;
+		const primaryReads = probed.filter((id) => id === "typescript").length;
+		expect(primaryReads).toBeGreaterThan(1);
+		expect(probed.filter((id) => id === "opengrep")).toHaveLength(primaryReads);
+		expect((await reasons(args.file)).sort()).toEqual([
+			"late-auxiliary-send-allowance-spent-at-settle",
+			"late-primary-answer-never-published-at-settle-bound",
+		]);
+	});
+
+	// #6460 F1: A's allowance was spent, B's was not; A published while settle
+	// waited on B and was never read again.
+	it("delivers an expired pair's answer inside another pair's wait, adding none", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		const other = path.join(args.cwd, "other.py");
+		fs.writeFileSync(other, "value = 2\n");
+		const startedAt = Date.now();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (file: string) =>
+				file !== args.file
+					? unpublished("opengrep", startedAt - 2400)
+					: Date.now() - startedAt < 300
+						? unpublished("opengrep", startedAt - 4000)
+						: new Map([
+								[
+									"opengrep",
+									{
+										diags: [
+											{
+												range: {
+													start: { line: 0, character: 0 },
+													end: { line: 0, character: 4 },
+												},
+												message: "EXPIRED_PAIR_FINDING",
+												severity: 2,
+												code: "rule-x",
+												source: "opengrep",
+											},
+										],
+										publishedAt: Date.now(),
+										answerRecoveryOwed: false,
+										sentAtMs: startedAt - 4000,
+									},
+								],
+							]),
+		});
+		markAux(args.file, args.sessionId);
+		markAux(other, args.sessionId);
+		let text: string | undefined;
+		let done = false;
+		const settle = collectSettledLateAnswers(args).then((value) => {
+			text = value;
+			done = true;
+		});
+		await vi.advanceTimersByTimeAsync(599);
+		expect(done).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(done).toBe(true);
+		await settle;
+		expect(text).toContain("EXPIRED_PAIR_FINDING");
+		expect(await reasons(args.file)).toEqual([]);
+		expect(await reasons(other)).toEqual([
+			"late-auxiliary-send-allowance-spent-at-settle",
+		]);
+	});
+
+	// #6460 F3: the abort-during-sleep exit dropped the expired pairs' gap and
+	// re-arm with no test failing.
+	it("gaps and re-arms an expired pair on an abort during the poll sleep", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		const controller = new AbortController();
+		const sentAtMs = Date.now() - 4000;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (
+				_file: string,
+				ids: Iterable<string>,
+			) => unpublished([...ids][0]!, sentAtMs),
+		});
+		markAux(args.file, args.sessionId);
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["typescript"],
+			Date.now(),
+			undefined,
+			args.sessionId,
+		);
+		const settle = collectSettledLateAnswers({
+			...args,
+			signal: controller.signal,
+		});
+		await vi.advanceTimersByTimeAsync(1);
+		controller.abort();
+		expect(await settle).toBeUndefined();
+		expect((await reasons(args.file)).sort()).toEqual([
+			"late-auxiliary-send-allowance-spent-at-settle",
+			"late-primary-answer-never-published-at-settle-bound",
+		]);
+		const restored = drainPendingAuxiliaryCoverage().find(
+			(pair) => pair.serverId === "opengrep",
+		);
+		expect(restored?.rearmCount).toBe(1);
+	});
+
+	it("stops polling an auxiliary at its remaining time", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		let probes = 0;
+		const sentAtMs = Date.now() - 2400;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				probes += 1;
+				return unpublished("opengrep", sentAtMs);
+			},
+		});
+		markAux(args.file, args.sessionId);
+		let done = false;
+		const settle = collectSettledLateAnswers(args).then(() => {
+			done = true;
+		});
+		await vi.advanceTimersByTimeAsync(599);
+		expect(done).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(done).toBe(true);
+		expect(probes).toBe(4);
+		await settle;
+	});
+
+	it("records no gap for an expired pair a newer send replaced mid-wait", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		const sentAtMs = Date.now() - 4000;
+		let primaryProbes = 0;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (
+				_file: string,
+				ids: Iterable<string>,
+			) => {
+				// The second primary poll comes after the auxiliary expired.
+				if ([...ids].includes("typescript") && ++primaryProbes === 2)
+					markAux(args.file, args.sessionId);
+				return unpublished([...ids][0]!, sentAtMs);
+			},
+		});
+		markAux(args.file, args.sessionId);
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["typescript"],
+			Date.now(),
+			undefined,
+			args.sessionId,
+		);
+		const settle = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+		await settle;
+		expect(await reasons(args.file)).toEqual([
+			"late-primary-answer-never-published-at-settle-bound",
+		]);
+	});
+
+	// #6460 V2: a pair replaced after its last read was gapped as unanswered,
+	// naming a scanner incomplete for a send that had moved on.
+	it("records no gap for a pair replaced after its last read", async () => {
+		const args = fixture();
+		const other = path.join(args.cwd, "other.py");
+		fs.writeFileSync(other, "value = 2\n");
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (file: string) => {
+				if (file === other) markAux(args.file, args.sessionId);
+				return unpublished("opengrep", Date.now() - 4000);
+			},
+		});
+		markAux(args.file, args.sessionId);
+		markAux(other, args.sessionId);
+		await collectSettledLateAnswers(args);
+		expect(await reasons(args.file)).toEqual([]);
+		expect(await reasons(other)).toEqual([
+			"late-auxiliary-send-allowance-spent-at-settle",
+		]);
+	});
+
+	// #6460 V2: primary pairs are exempt from that filter; their gap follows
+	// the settle that waited on them, not the stored object.
+	it("still records the gap of a primary replaced after its last read", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		const other = path.join(args.cwd, "other.py");
+		fs.writeFileSync(other, "value = 2\n");
+		const wall = Date.now() + LATE_AUX_SETTLE_BOUND_MS;
+		const markPrimary = () =>
+			markPendingLatePrimaryCoverage(
+				args.file,
+				["typescript"],
+				Date.now(),
+				undefined,
+				args.sessionId,
+			);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (file: string) => {
+				// The pair is replaced after its own read in the pass at the wall, so
+				// no later poll drops it first.
+				if (file === other) {
+					if (Date.now() >= wall) markPrimary();
+					else vi.setSystemTime(wall);
+				}
+				return unpublished("typescript", Date.now());
+			},
+		});
+		markPrimary();
+		markAux(other, args.sessionId);
+		const settle = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+		await settle;
+		expect(await reasons(args.file)).toEqual([
+			"late-primary-answer-never-published-at-settle-bound",
+		]);
+	});
+
+	// #6369: a primary has no allowance; one that took the send time would be
+	// dropped from polling before the settle wall.
+	it("polls a primary to the wall whatever its send time", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		const sentAtMs = Date.now() - 9000;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				unpublished("typescript", sentAtMs),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["typescript"],
+			Date.now(),
+			undefined,
+			args.sessionId,
+		);
+		let done = false;
+		const settle = collectSettledLateAnswers(args).then(() => {
+			done = true;
+		});
+		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS - 1);
+		expect(done).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		await settle;
+	});
+
+	it("waits for the answer to a recovery send it issued", async () => {
+		vi.useFakeTimers();
+		const args = fixture();
+		let resentAtMs: number | undefined;
+		let probes = 0;
+		const sentAtMs = Date.now() - 4000;
+		await installLspServiceDouble({
+			recoverUnattributedAnswer: async () => {
+				resentAtMs = Date.now();
+				return true;
+			},
+			readCachedDiagnosticsForServers: async () => {
+				probes += 1;
+				return new Map([
+					[
+						"opengrep",
+						{
+							diags: [],
+							answerRecoveryOwed: resentAtMs === undefined,
+							sentAtMs: resentAtMs ?? sentAtMs,
+						},
+					],
+				]);
+			},
+		});
+		markAux(args.file, args.sessionId);
+		const settle = collectSettledLateAnswers(args);
+		await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
+		await settle;
+		expect(probes).toBeGreaterThan(2);
+		expect(await reasons(args.file)).toEqual([
+			"late-auxiliary-no-current-answer-at-settle-bound",
+		]);
 	});
 });

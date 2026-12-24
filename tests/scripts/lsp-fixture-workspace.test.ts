@@ -113,6 +113,52 @@ describe("bootstrapFixtureWorkspace (#2670/#2658)", () => {
 		fs.writeFileSync(path.join(fakeRepoRoot, "fx-dir", "a.txt"), "hello\n");
 	});
 
+	// Recurrence: #6475, a local dune build's `_build` went into the copy and
+	// ocamllsp answered from its recorded paths.
+	it("leaves a local build's _build out of the copy", async () => {
+		fs.mkdirSync(path.join(fakeRepoRoot, "fx-dir", "_build", "log"), {
+			recursive: true,
+		});
+		const { workspace, cleanup } = await bootstrapFixtureWorkspace(fx, {
+			initLSPConfig,
+			repoRoot: fakeRepoRoot,
+			tmpPrefix: "pi-lens-fixture-build-",
+		});
+		try {
+			expect(fs.existsSync(path.join(workspace, "a.txt"))).toBe(true);
+			expect(fs.existsSync(path.join(workspace, "_build"))).toBe(false);
+		} finally {
+			cleanup();
+		}
+	});
+
+	// Recurrence: #6475, the nested-root custom server named a bare command that
+	// was not on PATH, so it never served.
+	it("launches a custom server from the resolved tool", async () => {
+		const { workspace, cleanup } = await bootstrapFixtureWorkspace(
+			{
+				...fx,
+				customServer: { id: "custom", command: "bare", args: [] },
+				customServerTool: "some-tool",
+			},
+			{
+				initLSPConfig,
+				repoRoot: fakeRepoRoot,
+				tmpPrefix: WORKSPACE_TEST_PREFIX,
+				resolvedTools: new Map([["some-tool", "/managed/some-tool"]]),
+			},
+		);
+		tmpDirs.push(workspace);
+		try {
+			const config = JSON.parse(
+				fs.readFileSync(path.join(workspace, ".pi-lens", "lsp.json"), "utf8"),
+			);
+			expect(config.servers.custom.command).toBe("/managed/some-tool");
+		} finally {
+			cleanup();
+		}
+	});
+
 	it("copies the fixture, registers the workspace as a session root, and returns workspace/absFile/cleanup", async () => {
 		const { workspace, absFile, cleanup } = await bootstrapFixtureWorkspace(
 			fx,
@@ -820,5 +866,57 @@ describe("readMeasuredDiagnosticMode (#6014 review r1 F1, F2, F7)", () => {
 		expect(push.mode).toBe("push-only");
 		expect(none.mode).toBeUndefined();
 		expect(polls).toEqual([]);
+	});
+});
+
+describe("a layer's workspaces at its end (#6475)", () => {
+	let heldWorkspaces: typeof import("../../scripts/lib/lsp-fixture-workspace.mjs").heldWorkspaces;
+	let unexpectedServerExits: typeof import("../../scripts/lib/lsp-fixture-workspace.mjs").unexpectedServerExits;
+	beforeAll(async () => {
+		({ heldWorkspaces, unexpectedServerExits } =
+			await import("../../scripts/lib/lsp-fixture-workspace.mjs"));
+	});
+
+	// Recurrence: the gate removed a workspace under a live sourcekit-lsp, whose
+	// next diagnostic pull aborted it (INV 2026-12-23).
+	it("removes a held workspace only after the servers have shut down", async () => {
+		const workspace = freshTmpDir("held");
+		const seen: boolean[] = [];
+		const held = heldWorkspaces();
+		held.hold(() => fs.rmSync(workspace, { recursive: true, force: true }));
+		await held.release({
+			shutdown: async () => {
+				await new Promise((resolve) => setImmediate(resolve));
+				seen.push(fs.existsSync(workspace));
+			},
+		});
+		expect(seen).toEqual([true]);
+		expect(fs.existsSync(workspace)).toBe(false);
+	});
+
+	// Recurrence: a server that died after its row was judged showed in no row.
+	it("names the servers that died on their own since the run began", () => {
+		const log = path.join(freshTmpDir("exits"), "latency.log");
+		const entry = (ts: string, phase: string) =>
+			JSON.stringify({
+				ts,
+				phase,
+				filePath: "/ws",
+				metadata: { serverId: "swift", exitCode: null, exitSignal: "SIGABRT" },
+			});
+		fs.writeFileSync(
+			log,
+			[
+				entry("2026-01-01T00:00:00.000Z", "lsp_server_unexpected_exit"),
+				entry("2026-01-03T00:00:00.000Z", "lsp_server_unexpected_exit"),
+				entry("2026-01-03T00:00:00.000Z", "lsp_server_spawn"),
+				"{torn",
+			].join("\n"),
+		);
+		expect(
+			unexpectedServerExits(log, Date.parse("2026-01-02T00:00:00.000Z")),
+		).toEqual([
+			{ serverId: "swift", exitCode: null, exitSignal: "SIGABRT", root: "/ws" },
+		]);
 	});
 });

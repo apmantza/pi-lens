@@ -446,15 +446,15 @@ describe("the touch reports a failed auxiliary scanner as unconfirmed (#4764)", 
 						command: [process.execPath, fakeServer],
 						env: { FAKE_LSP_RESPOND_PULL_WITH: "empty" },
 					},
-					// The measured opengrep shape: push-only, an empty publish on
-					// didOpen, then the rule-download error in the same tick.
+					// Offline opengrep reports the rule-download error while its
+					// rules load, with no document sent (measured on 1.30.0 through
+					// the private-root transport, #6506, which sends no didOpen).
 					opengrep: {
 						command: [process.execPath, fakeServer],
 						env: {
 							FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
 							FAKE_LSP_PUBLISH_SEQUENCE: "empty",
 							FAKE_LSP_SHOW_MESSAGE: OFFLINE_MESSAGE,
-							FAKE_LSP_SHOW_MESSAGE_AFTER_FIRST_PUBLISH: "1",
 						},
 					},
 				},

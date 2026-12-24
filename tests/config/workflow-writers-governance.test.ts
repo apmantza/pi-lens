@@ -21,6 +21,7 @@ import {
 	workflowDocument,
 	workflowTriggers,
 } from "../../scripts/dispatch-safety.mjs";
+import { siblingPin } from "../support/sibling-pin.js";
 import {
 	assertNonEmptyScan,
 	auditRegistry,
@@ -28,7 +29,6 @@ import {
 	relativePosix,
 	stripSource,
 } from "../support/sweep-kit.js";
-import { siblingPin } from "../support/sibling-pin.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -194,6 +194,8 @@ const SCRIPT_NON_WRITERS: Record<string, string> = {
 		"the hook parses git subcommands (`push`) to deny them; it runs none",
 	"scripts/lib/workflow-run-evidence.mjs":
 		"`gh workflow run` appears only in a remediation message it prints",
+	"scripts/release-install-gate.mjs":
+		"reads ci-verdict's `readUntestedLeg` only (#6481); every gh call it makes is a GET",
 	"scripts/npm-retry.mjs":
 		"imports only NET_PATTERN (a regex) from the classifier; it runs npm",
 	"scripts/release-qa.mjs": "its only `publish` is `npm publish --dry-run`",
@@ -246,6 +248,8 @@ const WRITER_ACTIONS = [
 // reds `classifies every action` so its author decides.
 const READER_ACTIONS = [
 	"actions/cache",
+	"actions/cache/restore",
+	"actions/cache/save",
 	"actions/checkout",
 	"actions/download-artifact",
 	"actions/setup-java",
@@ -438,13 +442,15 @@ const READ_ONLY_REUSABLE_CALLS: Record<string, string> = {
 		"calls install-cells.yml with `permissions: contents: read`, which caps every called job's token; its jobs only clone, install and probe",
 	".github/workflows/release.yml:install-cells":
 		"calls install-cells.yml with `permissions: contents: read`, which caps every called job's token; it must also run on a branch dispatch, so a master guard would hide the cells there",
+	".github/workflows/release.yml:install-matrix":
+		"calls install-matrix.yml with contents and pull-requests read, which caps every called job's token; it must also run on a branch dispatch",
 };
 
 // The census as counts: dispatchable workflows, and writer steps per workflow.
 // A new writer (even a guarded one) or a new dispatchable workflow reds here so
 // its author reviews the guard; the failure prints the re-pin.
 // #6266: +1, sonar-coverage.yml (schedule and dispatch; it holds no write scope).
-const DISPATCHABLE_WORKFLOWS = 22;
+const DISPATCHABLE_WORKFLOWS = 23;
 // #4077: the split moved every writer step into its own job without adding one,
 // except codeql.yml, whose SARIF upload moved into the `upload` job as the
 // `github/codeql-action/upload-sarif` writer action (+1).
@@ -470,7 +476,8 @@ const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/strict-install.yml": 1,
 	".github/workflows/labels.yml": 1,
 	// #6239: +1, the p1 tracking-issue writer `post-publish-notify`.
-	".github/workflows/release.yml": 5,
+	// #6481: +1, the read-only install-matrix call (registered above).
+	".github/workflows/release.yml": 6,
 	// #6193: each calls the read-only install-cells.yml (registered above).
 	".github/workflows/install-smoke.yml": 1,
 	".github/workflows/shuffle-census-nightly.yml": 1,

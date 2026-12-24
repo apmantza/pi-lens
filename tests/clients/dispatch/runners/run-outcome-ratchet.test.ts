@@ -39,7 +39,6 @@ const NOT_YET_ON_PRIMITIVE: Record<string, string> = {
 	// No child process at all — there is no spawn outcome to classify.
 	"ast-grep-literal-anchors.ts":
 		"in-process rule-text prefilter, no child process",
-	"ast-grep-napi.ts": "in-process NAPI analysis, no child process",
 	"yaml-rule-parser.ts": "in-process YAML rule evaluation, no child process",
 };
 
@@ -1810,6 +1809,10 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"defaultRun returns the spawn result to collectFacts, and judge reads error and status off it, so a dead or failed child fails every outcome it feeds instead of reading as a clean empty run; #6189 [blind] [open-sites:1]",
 	"scripts/guard-bash-probe.mjs":
 		"spawn reads close,error on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
+	"scripts/install-cell.mjs":
+		"spawnSync reads status on its own spawn result, so a failed install or selftest is a cell failure; #6481 [open-sites:2]",
+	"scripts/installed-commands.mjs":
+		"spawn reads error on its own spawn result and execFileSync throws on a nonzero exit or signal, so a command that fails is a failure line for that command; #6481 [open-sites:2]",
 	"scripts/install-selftest.mjs":
 		"execFileSync throws on a nonzero exit, and at execFileSync@199 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:1]",
 	"scripts/lane-check.mjs":
@@ -1840,6 +1843,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:4]",
 	"scripts/lint-js-advisory.mjs":
 		"spawnSync reads status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
+	"scripts/local-nightly.mjs":
+		"spawnSync reads error,status and spawn reads error,close on its own spawn result, and a row the container left out reads not run; #6498 [open-sites:3]",
 	"scripts/mutate.mjs":
 		"spawn, spawnSync reads close,code,error,signal,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:3]",
 	"scripts/notify-clean-signal-drift.mjs":
@@ -1858,6 +1863,10 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"safeSpawnAsync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:2]",
 	"scripts/post-publish-check.mjs":
 		"defaultRun returns the spawn result to collectFacts, and judge reads error and status off it, so a dead or failed child fails every outcome it feeds instead of reading as a clean empty run; #6239 [blind] [open-sites:1]",
+	"scripts/release-tarball.mjs":
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so an unreadable tarball refuses the publish instead of reading as a clean manifest; #6481 [open-sites:1]",
+	"scripts/release-install-gate.mjs":
+		"execFileSync throws on a failed `gh` read, and runGate turns the throw into an unreadable verdict that blocks at the deadline; #6481 [open-sites:1]",
 	"scripts/pr-preflight.mjs":
 		"spawnSync reads status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:2]",
 	"scripts/pr-worktree.mjs":
@@ -1873,7 +1882,7 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 	"scripts/regen-test-baseline.mjs":
 		"spawnSync reads status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/release-qa.mjs":
-		"execFileSync throws on a nonzero exit, and at execFileSync@1502, execFileSync@2339, execFileSync@2706, execFileSync@2961, execFileSync@3000, execFileSync@3193 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:11]",
+		"execFileSync throws on a nonzero exit, and at execFileSync@1502, execFileSync@2339, execFileSync@2706, execFileSync@2961, execFileSync@3000, execFileSync@3193 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:10]",
 	"scripts/repeat-command.mjs":
 		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is counted as a failed run and never a clean one; #1737 [open-sites:1]",
 	"scripts/resolve-newest-in-range-host.mjs":

@@ -11,9 +11,17 @@ import { realpathOrResolve, pathToUri } from "../../clients/path-utils.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import { editDriverDouble } from "../support/edit-driver-double.js";
+import {
+	describeReadiness,
+	primaryFromRows,
+	readinessFromRows,
+} from "../../scripts/lib/drive-edit.mjs";
+import { isOptInAuxiliaryServerId } from "../../clients/dispatch/auxiliary-lsp.js";
 import yaml from "../../clients/deps/js-yaml.js";
 import { createNdjsonLogger } from "../../clients/ndjson-logger.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
+import { assertNonEmptyScan } from "../support/sweep-kit.js";
 import {
 	applyBudgetBaseline,
 	budgetBaselineCitedIssues,
@@ -23,23 +31,33 @@ import {
 	classifySeededPath,
 	classifyTurnEndCell,
 	classifyWarmClean,
+	describeLeftover,
 	isBudgetBurn,
+	LEFTOVER_DIAGNOSTIC_CAP,
+	LEFTOVER_PULL_FAILURE_CAP,
+	LEFTOVER_TEXT_CAP,
 	LSP_BUDGET_KNOWN_RED,
 	productionBudgetMs,
 	seededDiagnosticFound,
+	sweepTextHasFinding,
 } from "../../scripts/lib/lsp-production-budgets.mjs";
 import {
 	LSP_FIXTURES,
 	loadProductionBudgets,
 	productionBudgetPopulation,
 	runBudgetIssues,
+	runGridPhases,
+	requireFixtureSetup,
+	runFixtureSetup,
 	runLspBudgets,
 } from "../../scripts/smoke-tools.mjs";
+import { parseFailingRows } from "../../scripts/lib/tool-smoke-drift.mjs";
 import {
 	carryNightKey,
 	classifyDirtyTailRow,
 	classifyTouchTraceRow,
 	compareCarryNights,
+	DIRTY_TAIL_LANGS,
 	DIRTY_TAIL_SAMPLES,
 	dirtyTailSampleConfig,
 	parseTouchMeasurementRows,
@@ -228,7 +246,9 @@ describe("classifyAuxiliaryPublish", () => {
 
 describe("runLspBudgets with stubbed touches", () => {
 	it("emits one row per cell naming the server and cell, with the marksman burn red", async () => {
-		const dirty = [{ message: "x", source: "Marksman" }];
+		const dirty = [
+			{ message: "x", serverId: "marksman", range: { start: { line: 0 } } },
+		];
 		const touches = [
 			{ diags: dirty, confirmation: "confirmed" }, // warm-up dirty
 			{ diags: [], confirmation: "confirmed" }, // (a) unjudged clean landing
@@ -240,6 +260,7 @@ describe("runLspBudgets with stubbed touches", () => {
 		const fx = {
 			lang: "markdown",
 			serverHint: "marksman",
+			finding: { server: "marksman", line: 1, message: "x" },
 			dir: "tests/fixtures/tool-smoke/markdown",
 			file: "bad.md",
 			tools: ["marksman"],
@@ -248,12 +269,14 @@ describe("runLspBudgets with stubbed touches", () => {
 		const logs: string[] = [];
 		const origLog = console.log;
 		console.log = (...args: unknown[]) => logs.push(args.join(" "));
+		// #6475: the servers go before the directory they work in.
+		const teardown: string[] = [];
 		let failures: number;
 		try {
 			failures = await runLspBudgets({
 				langs: ["markdown"],
 				verbose: false,
-				deps: {
+				deps: withDriver({
 					population: [fx],
 					ensureTool: vi.fn(async () => "/bin/marksman"),
 					getInstallAttempt: vi.fn(),
@@ -268,21 +291,26 @@ describe("runLspBudgets with stubbed touches", () => {
 						return {
 							workspace,
 							absFile,
-							cleanup: () =>
-								fs.rmSync(workspace, { recursive: true, force: true }),
+							cleanup: () => {
+								teardown.push("remove");
+								fs.rmSync(workspace, { recursive: true, force: true });
+							},
 						};
 					}),
 					lsp: makeLspServiceDouble({
 						supportsLSP: () => true,
 						touchFile: vi.fn(async () => touches[touchIndex++]),
 						getAliveServerIds: () => ["marksman"],
+						shutdown: async () => {
+							teardown.push("shutdown");
+						},
 					}),
 					budgetsFor: () => ({ primaryMs: 1500, auxiliaryMs: null }),
 					elapsedSequence: elapsed,
 					createLensDiagnosticsTool: () => classifySweepStub(),
 					drainPendingAuxiliaryCoverage: () => [],
 					sleep: vi.fn(async () => undefined),
-				},
+				}),
 			});
 		} finally {
 			console.log = origLog;
@@ -298,74 +326,94 @@ describe("runLspBudgets with stubbed touches", () => {
 		const text = logs.join("\n");
 		// (a) marksman burn had a known-red row (#6161) until #6169 fixed its
 		// warm-clean path and run 49611490718 passed it. With no row left, the
-		// burn is a new red and fails the gate. (b) marksman sweep lost-path
-		// keeps its #6162 row as intermittent (red in four runs, one pass), so
-		// it reads as known.
-		expect(failures).toBe(1);
+		// burn is a new red and fails the gate. (b) #6178 fixed the sweep half
+		// of #6162, so a marksman sweep that loses the finding is a new red.
+		expect(teardown).toEqual(["shutdown", "remove"]);
+		expect(failures).toBe(2);
 		expect(text).toContain("budget-burn");
 		expect(text).toMatch(/sweep/);
 		expect(text).toContain("lost-path");
-		expect(text).toContain("(known: #6162");
+		expect(text).not.toContain("(known: #6162");
 		expect(text).not.toContain("(known: #6161");
 	});
 });
 
+// Recurrence: #6475, a row passed on any finding of the fixture.
 describe("seededDiagnosticFound", () => {
-	it("rejects an unrelated finding when the fixture names its seeded message", () => {
-		const fx = { expectMessageMatch: "not assignable to type 'number'" };
-		expect(
-			seededDiagnosticFound([{ message: "something else", source: "ts" }], fx),
-		).toBe(false);
-		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "Type 'string' is not assignable to type 'number'.",
-						source: "ts",
-					},
-				],
-				fx,
-			),
-		).toBe(true);
+	const at = (extra: Record<string, unknown>) => ({
+		serverId: "typescript",
+		range: { start: { line: 2 } },
+		message: "Type 'string' is not\n  assignable to type 'number'.",
+		...extra,
+	});
+	const fx = {
+		finding: {
+			server: "typescript",
+			line: 3,
+			message: "not assignable to type 'number'",
+		},
+	};
+
+	it("admits the named server, line and message", () => {
+		expect(seededDiagnosticFound([at({})], fx)).toBe(true);
 	});
 
-	it("requires the named server when diagnostics carry a structured serverId", () => {
-		const fx = { expectServerId: "typescript", expectedMessage: "nope" };
+	it.each([
+		["another message", at({ message: "something else" })],
+		["another line", at({ range: { start: { line: 3 } } })],
+		["another server", at({ serverId: "other" })],
+		["no server", at({ serverId: undefined })],
+		["no line", at({ range: undefined })],
+	])("refuses %s", (_name, diag) => {
+		expect(seededDiagnosticFound([diag], fx)).toBe(false);
+	});
+
+	it("refuses every finding when the fixture names none", () => {
+		expect(seededDiagnosticFound([at({})], {})).toBe(false);
 		expect(
-			seededDiagnosticFound([{ message: "nope", serverId: "other" }], fx),
+			seededDiagnosticFound([at({})], {
+				finding: { server: "typescript", line: 3 },
+			}),
 		).toBe(false);
+	});
+
+	it("moves the line by the lines put above the seeded text", () => {
+		expect(seededDiagnosticFound([at({})], fx, { lineShift: 1 })).toBe(false);
 		expect(
-			seededDiagnosticFound([{ message: "nope", serverId: "typescript" }], fx),
+			seededDiagnosticFound([at({ range: { start: { line: 3 } } })], fx, {
+				lineShift: 1,
+			}),
+		).toBe(true);
+		const shifted = ["  L4: ", fx.finding.message].join("");
+		expect(sweepTextHasFinding(shifted, fx, { lineShift: 1 })).toBe(true);
+	});
+
+	it("judges a declared code, not the message", () => {
+		const coded = {
+			finding: { server: "typescript", line: 3, code: "JSONArgsRecommended" },
+		};
+		expect(seededDiagnosticFound([at({ code: "Other" })], coded)).toBe(false);
+		expect(
+			seededDiagnosticFound([at({ code: "JSONArgsRecommended" })], coded),
+		).toBe(true);
+		expect(
+			seededDiagnosticFound([at({ rule: "JSONArgsRecommended" })], coded),
 		).toBe(true);
 	});
 });
 
 describe("applyBudgetBaseline", () => {
-	it("admits the sweep-loss row for every server in the #6162 widened population", () => {
-		for (const hint of [
-			"typescript-language-server (nested rootMarkers)",
-			"marksman",
-			"clangd",
-			"docker-langserver",
-			"fallow-lsp (auxiliary)",
-			"lua-language-server",
-			"tinymist",
-			"cmake-language-server",
-		]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|sweep`];
-			expect(entry?.verdict, hint).toBe("lost-path");
-			expect(entry?.issue, hint).toContain("#6162");
-		}
+	// Recurrence: #6475, an excuse that outlives its cause hides a new loss
+	// (#6178 fixed the sweep half of #6162; the fallow cell is exempt as opt-in).
+	it("admits no sweep row", () => {
+		expect(
+			Object.keys(LSP_BUDGET_KNOWN_RED).filter((k) => k.endsWith("|sweep")),
+		).toEqual([]);
 	});
 
-	it("admits the rust-borrow cargo-push rows (#6094) and no fallow auxiliary row (#6173)", () => {
-		for (const cell of ["edit", "sweep", "turn-end"]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`rust-analyzer (cargo check)|${cell}`];
-			expect(entry?.verdict, cell).toBe("lost-path");
-			expect(entry?.issue, cell).toContain("#6094");
-		}
-		// #6173: the fallow auxiliary cell passed in runs 50289658415 and
-		// 50351403782 (1334 and 1337 ms of 1500 ms), so its stale row is gone.
+	// #6173: the fallow auxiliary cell passed in runs 50289658415 and
+	// 50351403782 (1334 and 1337 ms of 1500 ms), so its stale row is gone.
+	it("admits no fallow auxiliary row (#6173)", () => {
 		expect(
 			LSP_BUDGET_KNOWN_RED["fallow-lsp (auxiliary)|auxiliary:fallow"],
 		).toBeUndefined();
@@ -384,14 +432,10 @@ describe("applyBudgetBaseline", () => {
 			"deno (alternate of typescript)",
 		]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
-			expect(entry?.verdict, hint).toBe("unconfirmed");
+			expect([entry?.verdict].flat(), hint).toContain("unconfirmed");
 			expect(entry?.issue, hint).toContain("#6175");
 		}
-		for (const hint of [
-			"docker-language-server (official)",
-			"Expert (alternate of ElixirLS)",
-			"cmake-language-server",
-		]) {
+		for (const hint of ["Expert (alternate of ElixirLS)"]) {
 			const landing = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
 			expect(landing?.verdict, hint).toBe("landing-unconfirmed");
 			expect(landing?.issue, hint).toContain("#6175");
@@ -401,39 +445,51 @@ describe("applyBudgetBaseline", () => {
 				expect(entry?.issue, `${hint}|${cell}`).toContain("#6175");
 			}
 		}
-		const dockerSweep =
-			LSP_BUDGET_KNOWN_RED["docker-language-server (official)|sweep"];
-		expect(dockerSweep?.verdict).toBe("lost-path");
-		expect(dockerSweep?.issue).toContain("#6175");
 	});
 
-	it("admits the elixir-ls lost-path cells under #6175 from the #6426 revert evidence", () => {
-		// Runs 50619295900 and 50671759412 (before #6426) lost the seeded
-		// finding on all three paths while warm-clean passed; #6426's hold then
-		// made warm-clean unconfirmed too and still lost the finding at 1500 ms,
-		// so it was reverted and these three cells are recorded under #6175.
-		for (const cell of ["edit", "sweep", "turn-end"]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`elixir-ls|${cell}`];
-			expect(entry?.verdict, cell).toBe("lost-path");
-			expect(entry?.issue, cell).toContain("#6175");
-			expect(entry?.intermittent, cell).toBeUndefined();
-			const lost = classifySeededPath({
-				pathCell: cell,
-				found: false,
-				elapsedMs: 752,
-				budgetMs: 1500,
-			});
-			expect(applyBudgetBaseline(lost, entry).state, cell).toBe("known-defect");
+	// Recurrence (#6475): the groovy and haskell warm rows are declared silent;
+	// each entry must red once the server answers or the product claims clean.
+	it("declares the groovy and haskell warm rows strict, so an answer reds them", () => {
+		for (const [hint, verdict] of [
+			["groovy-language-server", "landing-unconfirmed"],
+			["haskell-language-server", "unconfirmed"],
+		]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
+			expect(entry?.verdict, hint).toBe(verdict);
+			expect(entry?.intermittent, hint).toBeUndefined();
+			expect(
+				applyBudgetBaseline(
+					{ state: "pass", verdict: "clean-in-budget", detail: "" },
+					entry,
+				).state,
+				hint,
+			).toBe("fail");
 		}
-		// The revert restores the clean cell; it must not enter the baseline.
-		expect(LSP_BUDGET_KNOWN_RED["elixir-ls|warm-clean"]).toBeUndefined();
 	});
 
-	it("admits the plain rust lost-path cells beside rust-borrow (#6094)", () => {
-		for (const cell of ["edit", "sweep", "turn-end"]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`rust-analyzer|${cell}`];
-			expect(entry?.verdict, cell).toBe("lost-path");
-			expect(entry?.issue, cell).toContain("#6094");
+	// Recurrence (#6475): Expert's entry admitted a clean text that landed with
+	// three findings as a known defect, because the check was opt-in per entry.
+	it("fails every landing entry whose clean text still carries findings", () => {
+		const landing = Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, entry]) =>
+			[entry.verdict].flat().includes("landing-unconfirmed"),
+		);
+		expect(landing.map(([key]) => key)).toContain(
+			"Expert (alternate of ElixirLS)|warm-clean",
+		);
+		for (const [key, entry] of landing) {
+			const judge = (landingDiags?: number) =>
+				applyBudgetBaseline(
+					{
+						state: "fail",
+						verdict: "landing-unconfirmed",
+						detail: "",
+						...{ landingDiags },
+					},
+					entry,
+				).state;
+			expect(judge(0), key).toBe("known-defect");
+			expect(judge(3), key).toBe("fail");
+			expect(judge(undefined), key).toBe("fail");
 		}
 	});
 
@@ -444,10 +500,8 @@ describe("applyBudgetBaseline", () => {
 		// in every run stays strict. css, csharp and deno passed run 1
 		// and run 4 (run 4 as stale-known-red under the then-strict
 		// rows); php passed runs 1 and 3; dart and lua passed run 5 after
-		// failing every earlier run. tinymist burned in every run through
-		// 49431583032 and in every run after #6298, so it stays strict;
-		// terraform joined the intermittent set on the runs after #6298
-		// (below).
+		// failing every earlier run. terraform joined the intermittent set on
+		// the runs after #6298, and tinymist after #6468 (below).
 		for (const hint of [
 			"vscode-css-language-server",
 			"csharp-ls",
@@ -460,20 +514,12 @@ describe("applyBudgetBaseline", () => {
 				hint,
 			).toBe(true);
 		}
-		// Review r1 F1: these six rows were red in every completed run but one,
-		// and run 49611490718 passed each once. No merged fix explains the pass
-		// (#6169 covers only marksman warm-clean), so the standing rule keeps
-		// them intermittent instead of stale.
-		for (const key of [
-			"marksman|sweep",
-			"clangd|sweep",
-			"docker-langserver|sweep",
-			"lua-language-server|sweep",
-			"tinymist|sweep",
-			"CUE Language Server (cue lsp serve)|warm-clean",
-		]) {
-			expect(LSP_BUDGET_KNOWN_RED[key]?.intermittent, key).toBe(true);
-		}
+		// Review r1 F1: cue was red in every completed run but one, and run
+		// 49611490718 passed it once with no merged fix: intermittent.
+		expect(
+			LSP_BUDGET_KNOWN_RED["CUE Language Server (cue lsp serve)|warm-clean"]
+				?.intermittent,
+		).toBe(true);
 		// #6136: gleam warm-clean burned at 1560, 1628 and 1614 ms in runs
 		// 49696084753, 49848293687 and 49975201469 and passed once, at 1024 ms,
 		// in 49991417219. The brief read that one pass as stale; the standing
@@ -496,11 +542,17 @@ describe("applyBudgetBaseline", () => {
 		).toBe(true);
 		// Review r1 F6: an absent row reads `undefined` too, so the flag check
 		// needs the row to exist first.
-		for (const hint of ["tinymist"]) {
+		for (const hint of ["rust-analyzer"]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
 			expect(entry, hint).toBeDefined();
 			expect(entry?.intermittent, hint).toBeUndefined();
 		}
+		// #6468: tinymist passed runs 50739527308 and 50976778508 and burned
+		// in the three other runs of 12-20..12-22.
+		expect(
+			LSP_BUDGET_KNOWN_RED["tinymist|warm-clean"]?.intermittent,
+			"tinymist|warm-clean",
+		).toBe(true);
 	});
 
 	it("reads a pass under an intermittent entry as ok and under a strict entry as stale", () => {
@@ -520,10 +572,28 @@ describe("applyBudgetBaseline", () => {
 		const tfOk = applyBudgetBaseline(pass, terraform);
 		expect(tfOk.state).toBe("pass");
 		expect(tfOk.detail).toContain("intermittent known-red passed");
-		const strict = LSP_BUDGET_KNOWN_RED["tinymist|warm-clean"];
+		const strict = LSP_BUDGET_KNOWN_RED["rust-analyzer|warm-clean"];
 		const stale = applyBudgetBaseline(pass, strict);
 		expect(stale.state).toBe("fail");
 		expect(stale.verdict).toBe("stale-known-red");
+	});
+
+	// Runs 51405500877 (GitHub) and 2026-12-23T19-45-56 (local) agree: the
+	// rust paths find the seeded error, the warm clean edit is unconfirmed,
+	// and Expert's landing fails only on some runs.
+	it("admits the rust and Expert rows as two runs measured them", () => {
+		for (const server of ["rust-analyzer", "rust-analyzer (cargo check)"]) {
+			expect(LSP_BUDGET_KNOWN_RED[`${server}|warm-clean`]).toMatchObject({
+				verdict: "unconfirmed",
+				issue: expect.stringMatching(/#6094 .*server-progress/),
+			});
+			for (const cell of ["edit", "sweep", "turn-end"])
+				expect(LSP_BUDGET_KNOWN_RED).not.toHaveProperty([`${server}|${cell}`]);
+		}
+		expect(
+			LSP_BUDGET_KNOWN_RED["Expert (alternate of ElixirLS)|warm-clean"]
+				?.intermittent,
+		).toBe(true);
 	});
 
 	it("admits the php and dart burns intermittently by the run-history rule", () => {
@@ -549,46 +619,36 @@ describe("applyBudgetBaseline", () => {
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the fourteen run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the nineteen run-disagreeing rows", () => {
 		// Review r1 F1 added six rows to the set: five sweep rows and CUE
 		// warm-clean were red in the earlier runs and passed once in 49611490718.
 		// #6136 added gleam warm-clean: it passed once in 49991417219.
 		// #6175 added terraform-ls warm-clean: it burned in 50050290664 and
 		// 50088515795 and passed once in 50082336614.
+		// #6468 added tinymist warm-clean: it passed 50739527308 and
+		// 50976778508.
+		// #6475 added the two Expert cells that passed in 51350107816, and
+		// Expert warm-clean, which passed the local run 2026-12-23T19-45-56.
 		const intermittentKeys = Object.entries(LSP_BUDGET_KNOWN_RED)
 			.filter(([, entry]) => entry.intermittent)
 			.map(([key]) => key)
 			.sort();
 		expect(intermittentKeys).toEqual([
 			"CUE Language Server (cue lsp serve)|warm-clean",
-			"clangd|sweep",
+			"Expert (alternate of ElixirLS)|edit",
+			"Expert (alternate of ElixirLS)|turn-end",
+			"Expert (alternate of ElixirLS)|warm-clean",
 			"csharp-ls|warm-clean",
 			"dart language-server|warm-clean",
 			"deno (alternate of typescript)|warm-clean",
-			"docker-langserver|sweep",
 			"gleam lsp|warm-clean",
 			"intelephense|warm-clean",
-			"lua-language-server|sweep",
 			"lua-language-server|warm-clean",
-			"marksman|sweep",
 			"terraform-ls|warm-clean",
-			"tinymist|sweep",
+			"tinymist|warm-clean",
+			"typos (auxiliary)|auxiliary:typos",
 			"vscode-css-language-server|warm-clean",
 		]);
-	});
-
-	it("admits rust and rust-borrow landing-unconfirmed as a #6094 known setup outcome", () => {
-		for (const hint of ["rust-analyzer", "rust-analyzer (cargo check)"]) {
-			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
-			expect(entry?.verdict, hint).toBe("landing-unconfirmed");
-			expect(entry?.issue, hint).toContain("#6094");
-			const landing = classifyLandingUnconfirmed({
-				elapsedMs: 21_220,
-				ceilingMs: 20_000,
-				attempts: 12,
-			});
-			expect(applyBudgetBaseline(landing, entry).state).toBe("known-defect");
-		}
 	});
 
 	it("records a landing that never confirmed as a setup outcome, not a server failure", () => {
@@ -602,13 +662,72 @@ describe("applyBudgetBaseline", () => {
 		expect(row.detail).toContain("landing ceiling 20000ms");
 	});
 
-	it("admits the typos auxiliary burn (#6013) and the lua warm-clean burn (#6125) only", () => {
+	// Recurrence (#6475): the v1 nights measured a touch without the disk write
+	// and save, and #6474's edit shape was not part of a night's identity, so a
+	// carry step could average two different measurements.
+	it("keys a night by its sample config and edit shape, and an old record carries nowhere", () => {
+		const night = (
+			editShape?: string,
+			sampleConfig = dirtyTailSampleConfig(1),
+		) =>
+			classifyDirtyTailRow({
+				fixture: "dart",
+				launch: "dart",
+				loadMode: "idle",
+				sampleConfig,
+				editShape,
+				expectedN: 1,
+				samples: [{ ms: 10, confirmed: true, found: true }],
+			});
+		const [old] = parseTouchMeasurementRows(
+			'LSP_DIRTY_TAIL {"kind":"dirty-tail","fixture":"dart","launch":"dart","loadMode":"idle","sampleConfig":"dirty-edit-tail-idle-n1-v1","state":"measured","reason":null,"expectedN":1,"n":1,"confirmedN":1,"foundN":1,"p50Ms":10,"p95Ms":10,"maxMs":10,"editShape":"moved-finding"}',
+		).dirtyTails;
+		expect(old.sampleConfig).toBe("dirty-edit-tail-idle-n1-v1");
+		for (const previous of [old, night("whitespace")])
+			expect(
+				compareCarryNights([night("moved-finding")], [previous]),
+			).toMatchObject({ matched: [], fresh: [night("moved-finding")] });
 		expect(
-			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"]?.issue,
-		).toContain("#6013");
+			compareCarryNights([night("whitespace")], [night("whitespace")]).matched,
+		).toHaveLength(1);
+	});
+
+	// #6475: both typos rows wait on marksman's window (#6175); #6013 is closed.
+	// Recurrence: #6475, a server silent on a clean file read `unconfirmed`
+	// (known) one night and `landing-unconfirmed` (red) the next.
+	it("admits both readings of a silent clean file for cue and gleam only", () => {
+		const keys = ["CUE Language Server (cue lsp serve)", "gleam lsp"].map(
+			(hint) => `${hint}|warm-clean`,
+		);
+		for (const key of keys) {
+			const judge = (verdict: string) =>
+				applyBudgetBaseline(
+					{ state: "fail", verdict, detail: "", ...{ landingDiags: 0 } },
+					LSP_BUDGET_KNOWN_RED[key],
+				);
+			expect(judge("unconfirmed").state, key).toBe("known-defect");
+			expect(judge("landing-unconfirmed").state, key).toBe("known-defect");
+			expect(judge("lost-path").state, key).toBe("fail");
+			expect(judge("lost-path").detail, key).toContain(
+				"admits unconfirmed or landing-unconfirmed via #6175",
+			);
+		}
 		expect(
-			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"]?.verdict,
-		).toBe("over-budget");
+			Object.entries(LSP_BUDGET_KNOWN_RED)
+				.filter(([, entry]) => Array.isArray(entry.verdict))
+				.map(([key]) => key),
+		).toEqual(keys);
+	});
+
+	it("admits the typos rows (#6175) and the lua warm-clean burn (#6125) only", () => {
+		const auxiliary = LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"];
+		expect(auxiliary?.issue).toContain("#6175");
+		expect(auxiliary?.verdict).toBe("over-budget");
+		// #6475: the warm clean edit passes in 1.33 s of 1.5 s since the
+		// marksman wait is gone, so a burn there is a new red.
+		expect(
+			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|warm-clean"],
+		).toBeUndefined();
 		expect(
 			LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"]?.issue,
 		).toContain("#6125");
@@ -683,8 +802,54 @@ describe("budget identity (loadProductionBudgets)", () => {
 	);
 });
 
+function withDriver<T extends { lsp: unknown }>(deps: T) {
+	return { ...deps, driveEdit: editDriverDouble(() => deps.lsp) };
+}
+
+function withTiming<T extends { lsp: unknown }>(
+	{ editTiming: timing, warmsAuxiliaries }: StubOpts,
+	deps: T,
+) {
+	const { driveEdit } = withDriver(deps);
+	if (warmsAuxiliaries)
+		Object.assign(driveEdit, {
+			auxiliariesFor: (
+				_file: string,
+				{ auxiliaryServerIds }: { auxiliaryServerIds?: string[] },
+			) => auxiliaryServerIds ?? [],
+			warmAuxiliaries: async (
+				_file: string,
+				_source: string,
+				ready: string[],
+				send: () => Promise<unknown>,
+			) => ({
+				value: await send(),
+				readiness: { ms: 5, ready, cold: [], notReady: [] },
+			}),
+		});
+	const timed = async (...args: unknown[]) => {
+		const driven = (await driveEdit(...args)) as object;
+		return timing
+			? { ...driven, timing: { auxMs: 0, unreadable: null, ...timing } }
+			: driven;
+	};
+	return { ...deps, driveEdit: Object.assign(timed, { ...driveEdit }) };
+}
+
 interface StubOpts {
 	fx: Record<string, unknown>;
+	/** More than one fixture in one run; `fx` alone without it. */
+	fixtures?: Array<Record<string, unknown>>;
+	/** The driver warms each fixture's own auxiliaries, and says it waited. */
+	warmsAuxiliaries?: boolean;
+	/** What every judged edit's rows said of its two times. */
+	editTiming?: {
+		primaryMs: number;
+		wholeMs: number;
+		unreadable?: string;
+		auxArrivalMs?: Record<string, number>;
+		auxMs?: number;
+	};
 	touches: Array<{ diags: unknown[]; confirmation: string }>;
 	elapsed?: number[];
 	budgetKnownRed?: Record<string, { verdict: string; issue: string }>;
@@ -695,12 +860,24 @@ interface StubOpts {
 	getInstallAttempt?: () => unknown;
 	classifyDeps?: unknown;
 	drained?: Array<Record<string, unknown>>;
+	/** Production's settle delivery, run for a turn-end the edit did not serve. */
+	collectSettledLateAnswers?: (args: {
+		sessionId: string;
+	}) => Promise<string | undefined>;
 	cached?: Map<string, { diags: unknown[]; publishedAt?: number }>;
 	landingCeilingMs?: number;
 	serverCeilingMs?: number;
 	hasHostBinary?: (cmd: string) => boolean;
 	trace?: { mode?: string; events: string[] };
+	/** Extra wire records and latency rows, sent from inside each touch. */
+	onTouch?: (
+		wireTap: (client: unknown, record: unknown) => void,
+		sink: { log(row: unknown): void },
+		file: string,
+	) => void;
 	clock?: { now: number; flushMs: number; touchMs: number };
+	sleep?: () => Promise<void>;
+	isOptInAuxiliaryServerId?: (serverId: string) => boolean;
 	logReadFails?: boolean;
 	flushFails?: boolean;
 	symlinkDocument?: boolean;
@@ -709,6 +886,16 @@ interface StubOpts {
 	dirtyTailSamples?: number;
 	dirtyTailElapsedSequence?: number[];
 	serverInfo?: { name?: string; version?: string };
+	warmServerId?: string;
+	answer?: (
+		text: string,
+		options: { clientScope?: string },
+	) => unknown | undefined;
+}
+
+function sweepRows(fx: Record<string, unknown>) {
+	const finding = fx.finding as { line: number; message: string } | undefined;
+	return finding ? `  L${finding.line}: ${finding.message}` : "";
 }
 
 async function runStubbedBudgets(opts: StubOpts) {
@@ -718,6 +905,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 	const sink = createNdjsonLogger({ filePath: logPath, maxBytes: 1024 * 1024 });
 	const touchTexts: string[] = [];
 	let touchIndex = 0;
+	const touchScopes: Array<string | undefined> = [];
 	let capturedAbsFile = "";
 	const logs: string[] = [];
 	const origLog = console.log;
@@ -725,9 +913,10 @@ async function runStubbedBudgets(opts: StubOpts) {
 	let failures = -1;
 	try {
 		failures = await runLspBudgets({
-			langs: opts.langs ?? [String(opts.fx.lang)],
+			langs:
+				opts.langs ?? (opts.fixtures ?? [opts.fx]).map((fx) => String(fx.lang)),
 			verbose: false,
-			deps: {
+			deps: withTiming(opts, {
 				setLspWireTap: (tap: typeof wireTap) => {
 					wireTap = tap;
 				},
@@ -746,13 +935,14 @@ async function runStubbedBudgets(opts: StubOpts) {
 					realpathOrResolve,
 					pathToUri,
 				},
-				population: [opts.fx],
+				population: opts.fixtures ?? [opts.fx],
 				ensureTool: opts.ensureTool ?? vi.fn(async () => "/bin/tool"),
 				getInstallAttempt: opts.getInstallAttempt ?? vi.fn(() => undefined),
 				classifyDeps: opts.classifyDeps,
 				budgetKnownRed: opts.budgetKnownRed,
 				landingCeilingMs: opts.landingCeilingMs,
 				serverCeilingMs: opts.serverCeilingMs,
+				collectSettledLateAnswers: opts.collectSettledLateAnswers,
 				hasHostBinary: opts.hasHostBinary,
 				initLSPConfig: vi.fn(async () => undefined),
 				CacheManager: class {},
@@ -777,8 +967,24 @@ async function runStubbedBudgets(opts: StubOpts) {
 				}),
 				lsp: makeLspServiceDouble({
 					supportsLSP: () => true,
+					getWarmClientForFile: vi.fn(async () =>
+						opts.warmServerId
+							? {
+									info: { id: opts.warmServerId },
+									client: {
+										getDiagnostics: () => [],
+										hover: async () => ({ contents: "doc" }),
+									},
+								}
+							: undefined,
+					),
 					touchFile: vi.fn(
-						async (_f: string, text: string, options: { source: string }) => {
+						async (
+							_f: string,
+							text: string,
+							options: { source: string; clientScope?: string },
+						) => {
+							touchScopes.push(options.clientScope);
 							opts.trace?.events.push("touch");
 							if (opts.clock) opts.clock.now += opts.clock.touchMs;
 							if (opts.serverInfo && touchIndex === 0)
@@ -789,6 +995,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 										message: { id: 0, result: { serverInfo: opts.serverInfo } },
 									},
 								);
+							if (wireTap) opts.onTouch?.(wireTap, sink, _f);
 							if (opts.trace?.mode === "thrown")
 								throw new Error("probe touch rejected");
 							const sent = {
@@ -835,6 +1042,11 @@ async function runStubbedBudgets(opts: StubOpts) {
 								{ serverId: "stub", root: "/root-a" },
 								{ ...sent, message: { ...sent.message, method: "unrelated" } },
 							);
+							const scripted = opts.answer?.(text, options);
+							const answered = (scripted ?? opts.touches[touchIndex]) as
+								| { confirmation?: string }
+								| undefined;
+							const unconfirmed = answered?.confirmation === "unconfirmed";
 							if (opts.trace?.mode !== "missing") {
 								const metadata = {
 									source: options.source,
@@ -850,7 +1062,9 @@ async function runStubbedBudgets(opts: StubOpts) {
 											: opts.trace?.mode === "timeout" ||
 												  opts.trace?.mode === "timeout-no-reason"
 												? undefined
-												: "confirmed",
+												: unconfirmed
+													? "inconclusive"
+													: "confirmed",
 									...(opts.trace?.mode !== "incomplete"
 										? {
 												primaryAnswered:
@@ -858,7 +1072,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 													opts.trace?.mode !== "timeout-no-reason",
 											}
 										: {}),
-									...(opts.trace?.mode === "timeout"
+									...(opts.trace?.mode === "timeout" || unconfirmed
 										? { inconclusiveReason: "diagnostics-wait" }
 										: {}),
 								};
@@ -880,7 +1094,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 								if (opts.trace?.mode === "duplicate") sink.log(row);
 							}
 							touchTexts.push(text);
-							return opts.touches[touchIndex++];
+							return scripted ?? opts.touches[touchIndex++];
 						},
 					),
 					getAliveServerIds: () => ["stub"],
@@ -899,7 +1113,14 @@ async function runStubbedBudgets(opts: StubOpts) {
 								lspAuxiliaryDiagnosticsCount: 0,
 								totalBlocking: 0,
 							},
-							content: [{ text: "sweep text" }],
+							// The sweep's row shape, for a fixture whose finding it counts.
+							content: [
+								{
+									text: Object.values(opts.sweepDetails ?? {}).some(Boolean)
+										? sweepRows(opts.fx)
+										: "sweep text",
+								},
+							],
 						})),
 				}),
 				drainPendingAuxiliaryCoverage: () =>
@@ -907,8 +1128,9 @@ async function runStubbedBudgets(opts: StubOpts) {
 						...e,
 						filePath: capturedAbsFile,
 					})),
-				sleep: vi.fn(async () => undefined),
-			},
+				sleep: vi.fn(opts.sleep ?? (async () => undefined)),
+				isOptInAuxiliaryServerId: opts.isOptInAuxiliaryServerId,
+			}),
 		});
 	} finally {
 		await sink.flush();
@@ -916,19 +1138,133 @@ async function runStubbedBudgets(opts: StubOpts) {
 		fs.rmSync(logDir, { recursive: true, force: true });
 		console.log = origLog;
 	}
-	return { failures, text: logs.join("\n"), touchTexts };
+	return { failures, text: logs.join("\n"), touchTexts, touchScopes };
 }
 
 const MARKS_FX = {
 	lang: "markdown",
 	serverHint: "marksman",
+	finding: { server: "marksman", line: 1, message: "x" },
 	dir: "tests/fixtures/tool-smoke/markdown",
 	file: "bad.md",
 	tools: ["marksman"],
 	kit: { cleanText: "# Clean\n" },
 };
-const DIRTY = [{ message: "x", source: "Marksman" }];
+const DIRTY = [
+	{ message: "x", serverId: "marksman", range: { start: { line: 0 } } },
+];
 const confirmed = (diags: unknown[]) => ({ diags, confirmation: "confirmed" });
+
+// #6475 slice 5b: go's sweep found its finding after 13649 ms of a 1500 ms
+// budget (run 51444950914) and the row passed.
+describe("a late seeded finding is never a plain pass (#6475)", () => {
+	const run = (elapsedMs: number, over: Partial<StubOpts> = {}) =>
+		runStubbedBudgets({
+			fx: { ...MARKS_FX, kit: undefined },
+			touches: Array.from({ length: 6 }, () => confirmed(DIRTY)),
+			editTiming: { primaryMs: 10, wholeMs: 10 },
+			elapsed: [elapsedMs, elapsedMs, elapsedMs, elapsedMs],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+			budgetKnownRed: {},
+			landingCeilingMs: 1,
+			...over,
+		});
+	const row = (text: string, cell: string) =>
+		text.split("\n").find((l) => l.includes("marksman [" + cell + "]")) ?? "";
+
+	it("prints a slow sweep as late and does not fail the run", async () => {
+		const { text, failures } = await run(3000);
+		expect(row(text, "sweep")).toMatch(
+			/^◷ .*late: took \d+ms, over the 1500ms budget/,
+		);
+		expect(failures).toBe(0);
+		expect(text).toMatch(/· 2 late \(over budget, not a pass\)/);
+	});
+
+	it("passes a right answer inside the budget", async () => {
+		const { text } = await run(100);
+		expect(row(text, "sweep")).toMatch(/^✓ /);
+		expect(row(text, "edit")).toMatch(/^✓ /);
+		expect(text).not.toMatch(/late \(over budget/);
+	});
+
+	// Round 1 judged the edit on the primary's own time: the settles the cell
+	// sleeps before its right answer were left out (CodeRabbit on #6532).
+	it("counts the retry settles in the edit's time", async () => {
+		const { text } = await run(100, {
+			touches: [
+				confirmed(DIRTY),
+				{ diags: [], confirmation: "unconfirmed" },
+				...Array.from({ length: 4 }, () => confirmed(DIRTY)),
+			],
+		});
+		expect(row(text, "edit")).toMatch(/^◷ .*late: took \d{4}ms/);
+	});
+
+	// Recurrence: #6475, the cell added the requested settle, so a settle that
+	// took longer on a loaded runner never showed in the edit's time.
+	it("counts the settle as long as it took", async () => {
+		const clock = { now: 0, flushMs: 0, touchMs: 0 };
+		const spy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+		try {
+			const { text } = await run(100, {
+				clock,
+				sleep: async () => {
+					clock.now += 2000;
+				},
+				touches: [
+					confirmed(DIRTY),
+					{ diags: [], confirmation: "unconfirmed" },
+					...Array.from({ length: 4 }, () => confirmed(DIRTY)),
+				],
+			});
+			expect(row(text, "edit")).toMatch(/^◷ .*late: took 2200ms/);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	// Recurrence: #6475, mode=full never asks opt-in fallow, so its cell stayed
+	// red behind a known-red entry.
+	it("exempts the sweep cell of an opt-in server, and says why", async () => {
+		const { text, failures } = await run(100, {
+			fx: {
+				...MARKS_FX,
+				kit: undefined,
+				finding: { server: "fallow", line: 1, message: "x" },
+			},
+			touches: Array.from({ length: 6 }, () =>
+				confirmed([{ ...DIRTY[0], serverId: "fallow" }]),
+			),
+			sweepDetails: undefined,
+			isOptInAuxiliaryServerId,
+		});
+		expect(row(text, "sweep")).toMatch(
+			/^∅ .*sweep: exempt — fallow is opt-in and mode=full does not ask it/,
+		);
+		expect(failures).toBe(0);
+	});
+
+	it("still fails a silent sweep for a server it does ask", async () => {
+		const { text, failures } = await run(100, {
+			sweepDetails: undefined,
+			isOptInAuxiliaryServerId,
+		});
+		expect(row(text, "sweep")).toMatch(/^✗ .*lost-path/);
+		expect(failures).toBe(1);
+	});
+
+	it("fails a wrong answer as it did, however slow", async () => {
+		const { text, failures } = await run(3000, {
+			touches: [
+				confirmed(DIRTY),
+				...Array.from({ length: 6 }, () => confirmed([])),
+			],
+		});
+		expect(row(text, "edit")).toMatch(/^✗ /);
+		expect(failures).toBeGreaterThan(0);
+	});
+});
 
 describe("touch measurement classifiers and artifact parser (#6175)", () => {
 	const subject = { pid: 1, filePath: "/tmp/f", source: "s1" };
@@ -1120,6 +1456,7 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 		].join("\n");
 		expect(parseTouchMeasurementRows(legacy)).toEqual({
 			traces: [],
+			editTimings: [],
 			dirtyTails: [],
 			skipped: 0,
 		});
@@ -1384,6 +1721,7 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 					complete.launch,
 					complete.loadMode,
 					complete.sampleConfig,
+					null,
 				]),
 			);
 			expect(compareCarryNights([present], [present])).toMatchObject({
@@ -1433,7 +1771,12 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 			]);
 			for (const payload of ["{bad", "null", "42", '\"text\"']) {
 				const parsed = parseTouchMeasurementRows(`${prefix} ${payload}`);
-				expect(parsed).toEqual({ traces: [], dirtyTails: [], skipped: 1 });
+				expect(parsed).toEqual({
+					traces: [],
+					dirtyTails: [],
+					editTimings: [],
+					skipped: 1,
+				});
 				expect(
 					compareCarryNights(
 						[...parsed.traces, ...parsed.dirtyTails],
@@ -1545,27 +1888,30 @@ describe("production touch correlation (#6175)", () => {
 			for (const row of traces) expect(row.wireSends).toHaveLength(2);
 		},
 	);
-	it("keeps trace flushing outside the judged touch budget", async () => {
+	// The auxiliary cell is the judged touch still timed by the harness clock:
+	// the other cells read the driver's rows.
+	it("keeps trace flushing out of the auxiliary cell's time", async () => {
 		const clock = { now: 0, flushMs: 80, touchMs: 1400 };
 		const spy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
 		try {
 			const { text } = await runStubbedBudgets({
-				fx: { ...MARKS_FX, lang: "php", serverHint: "probe" },
-				touches: [
-					confirmed(DIRTY),
-					confirmed([]),
-					confirmed([]),
-					confirmed(DIRTY),
-				],
+				fx: {
+					...MARKS_FX,
+					lang: "php",
+					serverHint: "probe",
+					auxiliaryServerIds: ["typos"],
+				},
+				touches: Array.from({ length: 6 }, () => confirmed(DIRTY)),
 				clock,
 				budgetKnownRed: {},
+				landingCeilingMs: 1,
 			});
-			expect(text).toContain("clean-in-budget");
-			expect(text).not.toContain("budget-burn");
+			expect(/auxiliary:typos: .*/.exec(text)?.[0]).toContain("1400ms");
 		} finally {
 			spy.mockRestore();
 		}
 	});
+
 	it.each(["read", "flush"])(
 		"preserves touch results when trace %s fails",
 		async (failure) => {
@@ -1750,6 +2096,7 @@ describe("dirty-edit tail rows (#6175)", () => {
 			dirtyTailSamples: 12,
 			dirtyTailElapsedSequence: Array.from({ length: 12 }, (_, i) => i + 1),
 			serverInfo: { name: "terraform-ls", version: "0.39.0" },
+			warmServerId: "stub",
 		});
 		const rows = parseTouchMeasurementRows(text).dirtyTails;
 		expect(rows).toHaveLength(1);
@@ -1813,6 +2160,169 @@ describe("dirty-edit tail rows (#6175)", () => {
 		expect(rows[0].evidence).toBe("inconclusive");
 		expect(rows[0].inconclusiveReason).toBe("server-ceiling");
 	});
+});
+
+// #6175 L5 3b: the nightly's markdown tail row named `typos` and its gleam row
+// named nothing, and marksman's tail edits never drew a publish.
+describe("dirty-edit tail rows name and time the finding's owner (#6175)", () => {
+	const warmUp = () => [
+		confirmed(DIRTY),
+		confirmed([]),
+		confirmed([]),
+		confirmed(DIRTY),
+	];
+	const tailRun = async (opts: Partial<StubOpts>) => {
+		const run = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [...warmUp(), ...Array(3).fill(confirmed(DIRTY))],
+			elapsed: [100, 100, 100],
+			dirtyTails: true,
+			dirtyTailSamples: 3,
+			dirtyTailElapsedSequence: [5, 6, 7],
+			...opts,
+		});
+		return {
+			...run,
+			row: parseTouchMeasurementRows(run.text).dirtyTails[0],
+		};
+	};
+
+	// Recurrence: marksman's 507 ms held only for an edit that moves the
+	// finding, and no field of the row said which edit it timed.
+	it.each([...DIRTY_TAIL_LANGS])(
+		"says which edit the %s tail row sampled",
+		async (lang) => {
+			const fixture = LSP_FIXTURES.find((f) => f.lang === lang)!;
+			const { row, touchTexts } = await tailRun({
+				fx: {
+					...MARKS_FX,
+					lang,
+					dirtyTailShiftsFinding: fixture.dirtyTailShiftsFinding,
+				},
+			});
+			const dirty = touchTexts[0];
+			const tail = touchTexts.slice(-3);
+			const shape = tail.every((text) => text.startsWith(dirty))
+				? "appends-after-seeded-text"
+				: "shifts-seeded-text";
+			expect(shape).toBe(
+				lang === "markdown"
+					? "shifts-seeded-text"
+					: "appends-after-seeded-text",
+			);
+			expect(row.editShape).toBe(shape);
+		},
+	);
+
+	it("names no edit on a row that sent none", async () => {
+		const { row } = await tailRun({ serverCeilingMs: 0 });
+		expect(row.editShape).toBeNull();
+	});
+
+	// The stub's only `serverInfo` comes from server "stub", as typos' did.
+	it("does not take another server's name for an owner that sent none", async () => {
+		const { row } = await tailRun({
+			warmServerId: "marksman",
+			serverInfo: { name: "typos", version: "0.1.59" },
+		});
+		expect(row.serverName).toBe("marksman");
+		expect(row.serverVersion).toBeNull();
+	});
+
+	it("leaves the name empty when no owner was resolved", async () => {
+		const { row } = await tailRun({
+			serverInfo: { name: "typos", version: "0.1.59" },
+		});
+		expect(row.serverName).toBeNull();
+	});
+
+	it("samples the owner alone, so an auxiliary cannot set the time or the finding", async () => {
+		const { touchScopes } = await tailRun({
+			fx: { ...MARKS_FX, auxiliaryServerIds: ["typos"] },
+			warmServerId: "marksman",
+			touches: [...warmUp(), ...Array(4).fill(confirmed(DIRTY))],
+		});
+		expect(touchScopes.slice(-3)).toEqual(["primary", "primary", "primary"]);
+	});
+
+	// marksman publishes only when its diagnostics change: run 50976778508's
+	// trailing-newline edits drew none. This answer does the same.
+	it("moves the finding's line on every marksman tail edit", async () => {
+		const marksman = LSP_FIXTURES.find((f) => f.lang === "markdown");
+		let line: number | undefined;
+		const { row } = await tailRun({
+			fx: {
+				...MARKS_FX,
+				...marksman,
+				kit: MARKS_FX.kit,
+				finding: MARKS_FX.finding,
+			},
+			warmServerId: "marksman",
+			answer: (text, options) => {
+				if (options.clientScope !== "primary") return undefined;
+				const next = text.split("\n").indexOf("[x](missing.md)");
+				const changed = next !== line;
+				line = next;
+				return changed
+					? confirmed([{ ...DIRTY[0], range: { start: { line: next } } }])
+					: { diags: [], confirmation: "unconfirmed" };
+			},
+		});
+		expect(row.evidence).toBe("observed");
+		expect(row.samplesMs).toEqual([5, 6, 7]);
+	});
+
+	it("keeps an owner that did not answer inconclusive", async () => {
+		const { row } = await tailRun({
+			warmServerId: "marksman",
+			touches: [
+				...warmUp(),
+				...Array(3).fill({ diags: [], confirmation: "unconfirmed" }),
+			],
+		});
+		expect(row.evidence).toBe("inconclusive");
+		expect(row.p50).toBeNull();
+	});
+});
+
+// #6136: the fish, powershell and vue warm-clean cells sum several touches
+// and no row showed how many ran or what the first one answered.
+describe("warm-clean touch traces (#6175)", () => {
+	it.each(["fish", "powershell", "vue"])(
+		"emits one timed, confirmed row per judged %s warm-clean touch",
+		async (lang) => {
+			const clock = { now: 0, flushMs: 100, touchMs: 725 };
+			const spy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+			try {
+				const { text } = await runStubbedBudgets({
+					fx: { ...MARKS_FX, lang, serverHint: "probe" },
+					touches: [
+						confirmed(DIRTY),
+						confirmed([]),
+						{ diags: [], confirmation: "unconfirmed" },
+						confirmed([]),
+						confirmed(DIRTY),
+					],
+					clock,
+				});
+				const judged = parseTouchMeasurementRows(text).traces.filter(
+					(row) => row.cell === "warm-clean",
+				);
+				expect(judged).toHaveLength(2);
+				expect(judged.map((row) => row.touchMs)).toEqual([725, 725]);
+				expect(judged.map((row) => row.confirmation)).toEqual([
+					"inconclusive",
+					"confirmed",
+				]);
+				expect(judged.map((row) => row.evidence)).toEqual([
+					"observed",
+					"observed",
+				]);
+			} finally {
+				spy.mockRestore();
+			}
+		},
+	);
 });
 
 describe("budget baseline gating through runLspBudgets", () => {
@@ -1915,7 +2425,10 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 		});
 		expect(failures).toBe(0);
 		expect(text).toContain("clean-in-budget");
-		expect(text).toContain("edit: found");
+		// #6475: the cell's settle is part of what it waited, so the right
+		// answer after a re-touch reads late, never failed.
+		expect(text).toContain("edit: late");
+		expect(text).toContain("edit path returned the seeded finding in 180ms");
 	});
 
 	it("does not re-touch a confidently clean edit answer (a real lost-path stays lost)", async () => {
@@ -2111,29 +2624,76 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 	});
 });
 
+// Recurrence: #6175, cmake-language-server has no diagnostics and its four
+// cells were carried as known defects.
+describe("a fixture whose server reports no diagnostics (#6475)", () => {
+	const silentFx = {
+		...MARKS_FX,
+		finding: undefined,
+		noDiagnostics: "it has none, measured",
+	};
+
+	it("says so on every cell, neither passed nor a defect", async () => {
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: silentFx,
+			touches: [confirmed([])],
+			warmServerId: "cmake",
+		});
+		expect(failures).toBe(0);
+		for (const cell of ["warm-clean", "edit", "sweep", "turn-end"])
+			expect(text).toMatch(
+				new RegExp(`∅ .*\\[${cell}\\].*it has none, measured`),
+			);
+		expect(text).toContain("4 no-diagnostics");
+		// The warm-up only: nothing is timed.
+		expect(touchTexts).toHaveLength(1);
+	});
+
+	it("reds when that server reports a finding after all", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: silentFx,
+			touches: [confirmed(DIRTY)],
+		});
+		expect(failures).toBe(4);
+		expect(text).toContain("declared to report no diagnostics, got: marksman");
+	});
+});
+
 describe("turn-end drained cache", () => {
 	const fx = {
 		lang: "markdown",
 		serverHint: "otherte",
+		finding: { server: "opengrep", line: 1, message: "seeded" },
 		dir: "tests/fixtures/tool-smoke/markdown",
 		file: "bad.md",
 		tools: [],
+	};
+	const SEEDED_AUX = {
+		message: "seeded",
+		serverId: "opengrep",
+		range: { start: { line: 0 } },
 	};
 	const drained = [
 		{ filePath: "placeholder", serverId: "opengrep", markedAtMs: 100 },
 	];
 
+	// A cached entry names no server; the harness takes the drained pair's.
 	it("collects late only from a fresh drained-pair publish, without a second touch", async () => {
 		const { text, touchTexts } = await runStubbedBudgets({
 			fx,
-			touches: [confirmed(DIRTY), confirmed([])],
+			touches: [confirmed([SEEDED_AUX]), confirmed([])],
 			elapsed: [100, 100],
 			drained,
 			cached: new Map([
 				[
 					"opengrep",
 					{
-						diags: [{ message: "seeded", source: "opengrep" }],
+						diags: [
+							{
+								message: "seeded",
+								range: { start: { line: 0 } },
+							},
+						],
 						publishedAt: 200,
 					},
 				],
@@ -2146,14 +2706,19 @@ describe("turn-end drained cache", () => {
 	it("does not collect a publish that predates the mark", async () => {
 		const { text } = await runStubbedBudgets({
 			fx,
-			touches: [confirmed(DIRTY), confirmed([])],
+			touches: [confirmed([SEEDED_AUX]), confirmed([])],
 			elapsed: [100, 100],
 			drained,
 			cached: new Map([
 				[
 					"opengrep",
 					{
-						diags: [{ message: "seeded", source: "opengrep" }],
+						diags: [
+							{
+								message: "seeded",
+								range: { start: { line: 0 } },
+							},
+						],
 						publishedAt: 50,
 					},
 				],
@@ -2167,13 +2732,16 @@ describe("auxiliary availability and freshness", () => {
 	const fx = {
 		lang: "opengrep",
 		serverHint: "opengrep (auxiliary)",
+		finding: { server: "opengrep", line: 1, message: "evil" },
 		dir: "tests/fixtures/tool-smoke/opengrep-aux",
 		file: "danger.js",
 		tools: ["opengrep"],
 		auxiliaryServerIds: ["opengrep"],
 		auxiliarySourceMatch: "semgrep|opengrep",
 	};
-	const auxDiag = [{ message: "evil", source: "opengrep" }];
+	const auxDiag = [
+		{ message: "evil", serverId: "opengrep", range: { start: { line: 0 } } },
+	];
 
 	it("reports an uninstalled auxiliary as unavailable, not lost-path", async () => {
 		const { failures, text } = await runStubbedBudgets({
@@ -2254,6 +2822,13 @@ describe("tool-smoke workflow budget step", () => {
 		expect(budgetStep.env?.TMPDIR).toBe(
 			"${{ runner.temp }}/pi-lens-budgets-home/tmp",
 		);
+		// The moved HOME hid the Rust toolchain: rust-analyzer loaded no
+		// workspace and eight Rust rows read as lost findings (run 51373132456).
+		expect(budgetStep.env?.RUSTUP_HOME).toBe("/home/runner/.rustup");
+		expect(budgetStep.env?.CARGO_HOME).toBe("/home/runner/.cargo");
+		// The moved HOME also moved GOPATH, so gopls was rebuilt inside its
+		// own measurement and the go sweep never ran (run 51373132456).
+		expect(budgetStep.env?.GOPATH).toBe("/home/runner/go");
 		expect(budgetStep.run).toContain('"$TMPDIR"');
 		// #6164 F5: live closed-issue check runs before --lsp-budgets and records
 		// its exit status so a closed issue on an intermittent baseline entry
@@ -2286,7 +2861,7 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
 		// #6161 left the set with its marksman warm-clean row (fixed by #6169),
 		// and #6173 left with its stale fallow auxiliary row.
-		expect(cited).toEqual([6013, 6094, 6125, 6162, 6175]);
+		expect(cited).toEqual([6094, 6125, 6175]);
 	});
 
 	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {
@@ -2298,7 +2873,6 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		// All open -> 0 problems
 		const openStates = new Map([
 			[6125, "OPEN"],
-			[6162, "OPEN"],
 			[6175, "OPEN"],
 		]);
 		expect(budgetBaselineIssueProblems(intermittentOnly, openStates)).toEqual(
@@ -2310,7 +2884,6 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 			intermittentOnly,
 			new Map([
 				[6125, "CLOSED"],
-				[6162, "OPEN"],
 				[6175, "OPEN"],
 			]),
 		);
@@ -2329,9 +2902,9 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				baseline: intermittentOnly,
 				fetchState: async (n: number) => (n === 6175 ? "CLOSED" : "OPEN"),
 			});
-			// Eight intermittent rows cite #6175: css, csharp, deno, dart,
-			// php, cue, gleam and terraform.
-			expect(closedCount).toBe(8);
+			// Thirteen intermittent rows cite #6175: css, csharp, deno, dart,
+			// php, cue, gleam, terraform, tinymist, typos and three Expert cells.
+			expect(closedCount).toBe(13);
 			expect(errs.some((l) => l.includes("#6175 is CLOSED"))).toBe(true);
 
 			errs.length = 0;
@@ -2418,13 +2991,20 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 		const typosFx = {
 			lang: "typos",
 			serverHint: "typos (auxiliary)",
+			finding: { server: "typos", line: 1, message: "evil" },
 			dir: "tests/fixtures/tool-smoke/typos-aux",
 			file: "bad.md",
 			tools: ["typos-lsp"],
 			auxiliaryServerIds: ["typos"],
 			auxiliarySourceMatch: "typos",
 		};
-		const primaryDiag = [{ message: "broken link", source: "Marksman" }];
+		const primaryDiag = [
+			{
+				message: "broken link",
+				serverId: "marksman",
+				range: { start: { line: 0 } },
+			},
+		];
 		const fourPrimaryTouches = [
 			confirmed(primaryDiag),
 			confirmed(primaryDiag),
@@ -2441,6 +3021,11 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 		});
 		expect(skipped.failures).toBe(0);
 		expect(skipped.text).toContain("auxiliary:typos: unavailable");
+		// The finding is typos', so no seeded cell can be judged.
+		for (const cell of ["edit", "sweep", "turn-end"])
+			expect(skipped.text).toMatch(
+				new RegExp(`⚠ .*\\[${cell}\\].*${cell}: unavailable`),
+			);
 		expect(skipped.text).not.toContain("auxiliary:typos: lost-path");
 
 		const installFailed = await runStubbedBudgets({
@@ -2486,49 +3071,6 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 		expect(text).not.toContain("server-ceiling");
 	});
 
-	it("honours fx.expectDiagnosticCode in seededDiagnosticFound (F11)", () => {
-		const fx = {
-			expectServerId: "docker-official",
-			expectDiagnosticCode: "JSONArgsRecommended",
-		};
-		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "some other warning",
-						serverId: "docker-official",
-						code: "OtherRule",
-					},
-				],
-				fx,
-			),
-		).toBe(false);
-		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "JSON arguments recommended",
-						serverId: "docker-official",
-						code: "JSONArgsRecommended",
-					},
-				],
-				fx,
-			),
-		).toBe(true);
-		expect(
-			seededDiagnosticFound(
-				[
-					{
-						message: "JSON arguments recommended",
-						serverId: "docker-official",
-						rule: "JSONArgsRecommended",
-					},
-				],
-				fx,
-			),
-		).toBe(true);
-	});
-
 	it("returns non-zero when an explicit language filter matches no fixture (F12)", async () => {
 		const origErr = console.error;
 		const errs: string[] = [];
@@ -2544,5 +3086,1346 @@ describe("round 9 fail-closed verdict guards (F8-F12)", () => {
 		} finally {
 			console.error = origErr;
 		}
+	});
+});
+
+// Recurrence: #6475 slice 3. A budget row judged the whole edit, auxiliaries
+// included, under the primary server's budget.
+describe("the edit's two timings (#6475)", () => {
+	const touchRow = (patch: Record<string, unknown> = {}) => ({
+		phase: "lsp_touch_file",
+		durationMs: 1_200,
+		metadata: {
+			source: "s",
+			clientScope: "with-auxiliary",
+			serverIds: ["typescript", "typos"],
+			...patch,
+		},
+	});
+	const wait = (waitShape = "aux_grace") => ({
+		phase: "lsp_aux_wait_outcome",
+		durationMs: 1_100,
+		metadata: { waitShape },
+	});
+	const read = (rows: unknown[]) =>
+		primaryFromRows(rows, {
+			source: "s",
+			offsetMs: 10,
+			profiles: [{ serverId: "typos" }],
+		});
+
+	it("takes the primary from the write to the touch, less the auxiliary wait", () => {
+		expect(read([wait(), touchRow()])).toEqual({
+			primaryMs: 110,
+			auxMs: 1_100,
+			unreadable: null,
+		});
+		expect(read([touchRow({ serverIds: ["typescript"] })])).toEqual({
+			primaryMs: 1_210,
+			auxMs: 0,
+			unreadable: null,
+		});
+	});
+
+	it("says why when the rows name no primary time", () => {
+		const reason = (rows: unknown[]) => read(rows).unreadable;
+		expect(reason([])).toBe("0 lsp_touch_file rows for s");
+		expect(reason([touchRow()])).toBe(
+			"0 lsp_aux_wait_outcome rows for a with-auxiliary touch",
+		);
+		expect(reason([wait("aggregate"), touchRow()])).toBe(
+			"lsp_aux_wait_outcome waitShape aggregate records no primary answer time",
+		);
+		expect(
+			reason([touchRow({ serverIds: undefined, failureKind: "no_clients" })]),
+		).toBe("lsp_touch_file names no answering server (no_clients)");
+	});
+
+	// Each guard below reds nothing else: without it a second touch's row, a
+	// half-written timing line or an auxiliary with no client goes unsaid.
+	it("refuses two touch rows, and names each auxiliary with no client", () => {
+		expect(read([wait(), touchRow(), touchRow()]).unreadable).toBe(
+			"2 lsp_touch_file rows for s",
+		);
+		const ready = {
+			phase: "auxiliary_readiness",
+			durationMs: 627,
+			metadata: { source: "s", serverIds: ["typos"], coldServerIds: ["typos"] },
+		};
+		const readiness = readinessFromRows([ready], {
+			source: "s",
+			wanted: ["typos", "opengrep"],
+		});
+		expect(describeReadiness(readiness!)).toBe(
+			"627ms(typos cold=typos not-ready=opengrep)",
+		);
+		expect(readinessFromRows([ready], { source: "other" })).toBeUndefined();
+	});
+
+	it("times each auxiliary's answer from the primary's", () => {
+		const answered = wait();
+		Object.assign(answered.metadata, {
+			outcomes: [{ serverId: "typos", elapsedMs: 700 }],
+		});
+		expect(read([answered, touchRow()]).auxArrivalMs).toEqual({ typos: 810 });
+	});
+
+	it("keeps only a timing line that carries a whole time", () => {
+		expect(
+			parseTouchMeasurementRows('LSP_EDIT_TIMING {"fixture":"dart"}'),
+		).toMatchObject({ editTimings: [], skipped: 1 });
+	});
+
+	it("reads a night from before the timing line, and a night with it", () => {
+		const old = 'LSP_DIRTY_TAIL {"fixture":"dart","launch":"dart"}';
+		expect(parseTouchMeasurementRows(old)).toMatchObject({
+			dirtyTails: [{ fixture: "dart" }],
+			editTimings: [],
+			skipped: 0,
+		});
+		const timing = { fixture: "dart", primaryMs: 60, wholeMs: 1_240 };
+		expect(
+			parseTouchMeasurementRows(
+				`${old}\nLSP_EDIT_TIMING ${JSON.stringify(timing)}`,
+			).editTimings,
+		).toEqual([timing]);
+	});
+});
+
+// Recurrence: #6475, fix round of #6493. An auxiliary's finding was reported
+// with the primary's time, so a row read "found in 119ms" for an answer that
+// arrived after 778 ms.
+describe("the edit cell's arrival time (#6475)", () => {
+	it.each([
+		["opengrep", / in 760ms from opengrep \(budget/],
+		["marksman", / in 60ms \(budget/],
+	])("a finding from %s", async (serverId, detail) => {
+		const found = [{ message: "x", serverId, range: { start: { line: 0 } } }];
+		const { text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, finding: { server: serverId, line: 1, message: "x" } },
+			touches: [
+				confirmed([{ ...found[0] }]),
+				confirmed([]),
+				confirmed([]),
+				confirmed(found),
+			],
+			editTiming: {
+				primaryMs: 60,
+				wholeMs: 800,
+				auxArrivalMs: { opengrep: 760 },
+			},
+			budgetKnownRed: {},
+		});
+		expect(/edit: found.*/.exec(text)?.[0]).toMatch(detail);
+	});
+});
+
+// Recurrence: verify of #6493. A retried edit dropped the earlier attempts'
+// auxiliary waits, and a finding the primary also reported is the primary's.
+describe("the edit cell's elapsed time (#6475)", () => {
+	const auxiliary = {
+		message: "x",
+		serverId: "opengrep",
+		range: { start: { line: 0 } },
+	};
+	const primary = {
+		message: "x",
+		serverId: "marksman",
+		range: { start: { line: 0 } },
+	};
+	const run = async (
+		answers: Array<ReturnType<typeof confirmed>>,
+		server = "marksman",
+	) => {
+		const { text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, finding: { server, line: 1, message: "x" } },
+			touches: [
+				confirmed([{ ...primary, serverId: server }]),
+				confirmed([]),
+				confirmed([]),
+				...answers,
+			],
+			editTiming: {
+				primaryMs: 60,
+				wholeMs: 800,
+				auxMs: 500,
+				auxArrivalMs: { opengrep: 460 },
+			},
+			budgetKnownRed: {},
+		});
+		return /edit: .*/.exec(text)?.[0];
+	};
+
+	it.each([
+		["an auxiliary's", auxiliary, / in 1020ms from opengrep /],
+		["the primary's", primary, / in 620ms \(/],
+	])(
+		"a retry adds the first attempt in full to %s",
+		async (_, found, detail) => {
+			const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+			expect(
+				await run([unconfirmed, confirmed([found])], found.serverId),
+			).toMatch(detail);
+		},
+	);
+
+	it("reads the primary's time when both reported the finding", async () => {
+		expect(await run([confirmed([auxiliary, primary])])).toMatch(/ in 60ms \(/);
+	});
+});
+
+// Recurrence: #6475, Go and C++ warm clean took 2 s on the nightly and the line
+// held only sums, so nothing said how many edits there were or when the
+// primary was sent the text and answered.
+describe("a judged edit's attempts on its timing line (#6475)", () => {
+	const run = async (
+		publishes: number,
+		editTiming?: { primaryMs: number; wholeMs: number; unreadable: string },
+	) => {
+		const { text } = await runStubbedBudgets({
+			editTiming,
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				{ diags: [], confirmation: "unconfirmed" },
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			budgetKnownRed: {},
+			onTouch: (wireTap, _sink, file) => {
+				const uri = pathToUri(realpathOrResolve(file));
+				const wire = (
+					serverId: string,
+					type: string,
+					method: string,
+					params: unknown,
+				) =>
+					wireTap(
+						{ serverId, root: "/r" },
+						{ type, message: { method, params } },
+					);
+				const publish = (serverId: string, at: string, version: number) =>
+					wire(
+						serverId,
+						"receive-notification",
+						"textDocument/publishDiagnostics",
+						{ uri: at, version, diagnostics: [] },
+					);
+				const send = (serverId: string, at: string, version: number) =>
+					wire(serverId, "send-notification", "textDocument/didChange", {
+						textDocument: { uri: at, version },
+						contentChanges: [{ text: "x" }],
+					});
+				// Ahead of the stub's own send: a helper's, another file's, then the
+				// primary's first.
+				send("opengrep", uri, 99);
+				send("stub", "file:///sibling", 7);
+				send("stub", uri, 50);
+				publish("opengrep", uri, 99);
+				publish("stub", "file:///sibling", 7);
+				for (let i = 0; i < publishes; i++) publish("stub", uri, 40 + i);
+			},
+		});
+		return text
+			.split("\n")
+			.filter((line) => line.startsWith("LSP_EDIT_TIMING "))
+			.map((line) => JSON.parse(line.slice("LSP_EDIT_TIMING ".length)));
+	};
+
+	it("lists each attempt's times, confirmation and the primary's wire", async () => {
+		const [warmClean, edit] = await run(1);
+		expect(warmClean.cell).toBe("warm-clean");
+		expect(warmClean.attempts).toHaveLength(2);
+		expect(edit.attempts).toHaveLength(1);
+		expect(
+			warmClean.attempts.map((a: { confirmed: boolean }) => a.confirmed),
+		).toEqual([false, true]);
+		for (const key of ["primaryMs", "wholeMs", "auxMs"])
+			expect(
+				warmClean.attempts.reduce(
+					(sum: number, a: Record<string, number>) => sum + a[key],
+					0,
+				),
+			).toBe(warmClean[key]);
+		const [first, second] = warmClean.attempts;
+		// The first send of each attempt, not the stub's later resend.
+		expect([first.sent.version, second.sent.version]).toEqual([50, 50]);
+		expect(first.sent.ms).toBeGreaterThanOrEqual(0);
+		expect(first.published).toEqual([{ ms: expect.any(Number), version: 40 }]);
+	});
+
+	it("gives no primary time for an attempt whose rows named none", async () => {
+		const [warmClean] = await run(1, {
+			primaryMs: 60,
+			wholeMs: 80,
+			unreadable: "no row",
+		});
+		expect(warmClean.attempts[0]).toMatchObject({
+			primaryMs: null,
+			wholeMs: 80,
+		});
+	});
+
+	it("keeps the first four publications of an attempt", async () => {
+		const [warmClean] = await run(6);
+		expect(
+			warmClean.attempts[0].published.map(
+				(p: { version: number }) => p.version,
+			),
+		).toEqual([40, 41, 42, 43]);
+	});
+});
+
+// The mirror pair of #6475 slice 3: the same whole edit, a fast primary and a
+// slow one. Only the primary's time meets the budget.
+describe("the warm clean budget reads the primary's time (#6475)", () => {
+	it.each([
+		[60, "pass", /primary=60ms whole=1640ms/],
+		[1_600, "fail", /\(budget-burn\).*primary=1600ms whole=1640ms/],
+	])("primary %sms: %s", async (primaryMs, state, detail) => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			editTiming: { primaryMs, wholeMs: 1_640 },
+			budgetKnownRed: {},
+		});
+		const row = text.split("\n").find((l) => l.includes("[warm-clean]"));
+		expect(row).toMatch(state === "pass" ? /^✓/ : /^✗/);
+		expect(row).toMatch(detail);
+	});
+});
+
+// The auxiliary's budget is judged on the edit's own time, so a primary that
+// cannot be read must not replace that verdict (#6475, PR #6493 review).
+it("keeps the auxiliary cell's verdict when the primary's time cannot be read", async () => {
+	const { text } = await runStubbedBudgets({
+		fx: {
+			...MARKS_FX,
+			lang: "php",
+			serverHint: "probe",
+			auxiliaryServerIds: ["typos"],
+		},
+		touches: Array.from({ length: 6 }, () => confirmed(DIRTY)),
+		editTiming: { primaryMs: 0, wholeMs: 40, unreadable: "no rows" },
+		budgetKnownRed: {},
+		landingCeilingMs: 1,
+	});
+	const row = /auxiliary:typos: .*/.exec(text)?.[0];
+	expect(row).toContain("primary=?");
+	expect(row).not.toContain("primary-unreadable");
+});
+
+// Recurrence: verify of #6493. One fixture's auxiliary warm-up wait stayed on
+// the next fixture's warm row.
+it("does not carry a warm-up wait to the next fixture's warm row", async () => {
+	const first = {
+		...MARKS_FX,
+		lang: "php",
+		serverHint: "probe",
+		auxiliaryServerIds: ["typos"],
+	};
+	const second = { ...MARKS_FX, lang: "ruby", serverHint: "other" };
+	const { text } = await runStubbedBudgets({
+		fx: first,
+		fixtures: [first, second],
+		warmsAuxiliaries: true,
+		touches: Array.from({ length: 12 }, () => confirmed([])),
+		budgetKnownRed: {},
+		landingCeilingMs: 1,
+	});
+	const rows = text.split("\n").filter((l) => /^\S+\s.*\[warm-clean\]/.test(l));
+	const warm = [...new Set(rows)];
+	expect(warm).toHaveLength(2);
+	expect(warm[0]).toContain("warm-up-readiness=");
+	expect(warm[1]).not.toContain("warm-up-readiness=");
+});
+
+it("reds a row whose primary time cannot be read, with the reason (#6475)", async () => {
+	const { text } = await runStubbedBudgets({
+		fx: MARKS_FX,
+		touches: [confirmed(DIRTY), confirmed([]), confirmed([]), confirmed(DIRTY)],
+		editTiming: { primaryMs: 0, wholeMs: 40, unreadable: "no rows" },
+		budgetKnownRed: {},
+	});
+	for (const cell of ["warm-clean", "edit"]) {
+		const row = text.split("\n").find((l) => l.includes("[" + cell + "]"));
+		expect(row).toMatch(/^✗.*read: no rows \(primary-unreadable\) primary=\?/);
+	}
+});
+
+// #6475: opengrep and ocaml warm-clean stayed red for days and ast-grep
+// returned a finding once, and no log named what was left.
+describe("a red warm-clean row names what was left (#6475)", () => {
+	const hint = {
+		message: "File is a CommonJS module;\nit may be converted.",
+		source: "typescript",
+		serverId: "typescript",
+		code: 80001,
+		range: { start: { line: 9, character: 0 } },
+	};
+	const run = async (
+		judged: Array<{ diags: unknown[]; confirmation: string }>,
+		extra: Partial<StubOpts> & { landing?: unknown } = {},
+	) => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [confirmed(DIRTY), confirmed([]), ...judged] as never,
+			// One judged touch spends the whole wall bound, so no re-touch.
+			elapsed: [3000],
+			...extra,
+		});
+		return text.split("\n").find((l) => l.includes("warm-clean:"))!;
+	};
+
+	it("names source, code, message, line and both versions of a leftover finding", async () => {
+		const row = await run([{ diags: [hint], confirmation: "confirmed" }], {
+			onTouch: (wireTap, _sink, file) =>
+				wireTap(
+					{ serverId: "typescript", root: "/r" },
+					{
+						type: "receive-notification",
+						message: {
+							method: "textDocument/publishDiagnostics",
+							params: {
+								uri: pathToUri(realpathOrResolve(file)),
+								version: 4,
+								diagnostics: [hint],
+							},
+						},
+					},
+				),
+		});
+		expect(row).toContain("unexpected-findings");
+		expect(row).toContain("answer: confirmation=confirmed");
+		expect(row).toContain(
+			'leftover (1): [1] source=typescript server=typescript code=80001 line=10 published=v4 "File is a CommonJS module; it may be converted."',
+		);
+		// The stub's own didChange for the judged (third) touch, not the publish.
+		expect(row).toContain("judged version: stub=v3");
+	});
+
+	// Recurrence: review 6491 F2, a once-per-session latency record showed a
+	// warm-up failure as the cause of a red decided 21 s later.
+	it("names the product's reason and only the judged window's failed pulls", async () => {
+		let id = 0;
+		const row = await run(
+			[
+				{
+					diags: [],
+					confirmation: "inconclusive",
+					inconclusiveReason: "diagnostics-wait",
+					inconclusiveServerIds: ["json"],
+				} as never,
+			],
+			{
+				onTouch: (wireTap, _sink, file) => {
+					const touch = ++id;
+					const client = { serverId: "json", root: "/r" };
+					const pull = (requestId: string, uri: string) =>
+						wireTap(client, {
+							type: "send-request",
+							message: {
+								id: requestId,
+								method: "textDocument/diagnostic",
+								params: { textDocument: { uri } },
+							},
+						});
+					const fail = (requestId: string, message: string) =>
+						wireTap(client, {
+							type: "receive-response",
+							message: { id: requestId, error: { code: -32801, message } },
+						});
+					const uri = pathToUri(realpathOrResolve(file));
+					// Touch 1 warms up, 2 lands, 3 is judged.
+					pull(`p${touch}`, uri);
+					fail(`p${touch}`, `failure of touch ${touch}`);
+					pull("late", uri);
+					pull("answered", uri);
+					wireTap(client, {
+						type: "receive-response",
+						message: { id: "answered", result: {} },
+					});
+					pull("sibling", "file:///sibling");
+					fail("sibling", "sibling failure");
+					if (touch === 3) return;
+					pull(`slow${touch}`, uri);
+					if (touch === 2) return;
+					fail("unrequested", "unrequested failure");
+				},
+			},
+		);
+		expect(row).toContain("unconfirmed");
+		expect(row).toContain(
+			"inconclusiveReason=diagnostics-wait, inconclusiveServerIds=json",
+		);
+		expect(row).toContain(
+			'pull failed: json textDocument/diagnostic code=-32801 "failure of touch 3" | ',
+		);
+		expect(row).toContain("leftover (0): none");
+	});
+
+	// Recurrence: review 6491 F3/F4, U+2028 dropped the whole row from the
+	// drift report and a newline in `source` forged a second one.
+	it("keeps a hostile server answer on one parseable row", async () => {
+		const forged = "x\n\u2717  forged  forged-server  7  injected row";
+		const hostile = {
+			source: forged,
+			serverId: forged,
+			code: forged,
+			message: "first\u2028second\u2029third",
+			range: { start: { line: forged, character: 0 } },
+		};
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				{ diags: [hostile], confirmation: forged },
+			] as never,
+			elapsed: [3000],
+		});
+		const rows = parseFailingRows(text);
+		expect(rows.map((r) => r.lang)).toEqual(rows.map(() => "markdown"));
+		const failing = rows.filter((r) => r.runner === "marksman [warm-clean]");
+		expect(failing).toHaveLength(1);
+		expect(failing[0].detail).toContain('"first second third"');
+		expect(failing[0].detail).not.toMatch(/[\u2028\u2029]/);
+	});
+
+	// Recurrence: a later publish of the same line and message from another file
+	// or server took the leftover's version (PR 6491 thread).
+	it("takes a published version only from the judged file and server", async () => {
+		const row = await run([{ diags: [hint], confirmation: "confirmed" }], {
+			onTouch: (wireTap, _sink, file) => {
+				const publish = (serverId: string, uri: string, version: number) =>
+					wireTap(
+						{ serverId, root: "/r" },
+						{
+							type: "receive-notification",
+							message: {
+								method: "textDocument/publishDiagnostics",
+								params: { uri, version, diagnostics: [hint] },
+							},
+						},
+					);
+				const uri = pathToUri(realpathOrResolve(file));
+				publish("typescript", uri, 3);
+				publish("typescript", "file:///sibling", 7);
+				publish("other", uri, 9);
+			},
+		});
+		expect(row).toContain("published=v3 ");
+	});
+
+	it("names the leftover of a clean text that never landed", async () => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [confirmed(DIRTY), confirmed([hint]), confirmed(DIRTY)],
+			landingCeilingMs: 0,
+		});
+		expect(text).toContain("landing-unconfirmed");
+		expect(text).toContain("leftover (1): [1] source=typescript");
+	});
+
+	it("says a budget burn was confirmed with nothing left", async () => {
+		const row = await run([{ diags: [], confirmation: "confirmed" }]);
+		expect(row).toContain("budget-burn");
+		expect(row).toContain(
+			"answer: confirmation=confirmed | judged version: stub=v3 | leftover (0): none",
+		);
+	});
+
+	it("adds nothing to a passing row", async () => {
+		const row = await run([{ diags: [], confirmation: "confirmed" }], {
+			elapsed: [10],
+		});
+		expect(row).toContain("clean-in-budget");
+		expect(row).not.toContain("leftover");
+		expect(row).not.toContain("answer:");
+	});
+
+	it("bounds the text and counts what it dropped", () => {
+		const extra = 2;
+		const text = describeLeftover({
+			touched: undefined,
+			diags: Array.from(
+				{ length: LEFTOVER_DIAGNOSTIC_CAP + extra },
+				(_, i) => ({ message: `m${i}-${"y".repeat(LEFTOVER_TEXT_CAP * 2)}` }),
+			),
+			pullFailures: Array.from(
+				{ length: LEFTOVER_PULL_FAILURE_CAP + extra },
+				() => ({ server: "json", method: "m", message: "x" }),
+			),
+		});
+		expect(text).toContain("touchFile returned nothing");
+		expect(text).toContain(`; +${extra} more dropped | leftover`);
+		expect(text.endsWith(`; +${extra} more dropped`)).toBe(true);
+		expect(text).not.toContain(`m${LEFTOVER_DIAGNOSTIC_CAP}-`);
+		expect(text).not.toContain("y".repeat(LEFTOVER_TEXT_CAP + 1));
+	});
+
+	it("keeps an unanswered touch apart from an empty one", () => {
+		expect(
+			describeLeftover({ touched: undefined, diags: undefined }),
+		).toContain("no server answered");
+	});
+});
+
+// #6475: `dune build || true` would hide a build that never ran, and the ocaml
+// row would then read the server's "No config found" as a product finding.
+describe("a setup that must leave a proof file (#6475)", () => {
+	const script = (write: boolean, exit: number) => ({
+		command: [
+			process.execPath,
+			"-e",
+			`${write ? "require('fs').writeFileSync('built','');" : ""}process.exit(${exit})`,
+		],
+		proof: "built",
+	});
+	it.each([
+		["a non-zero exit that built", true, 1, false],
+		["a zero exit that built", true, 0, false],
+		["a zero exit that built nothing", false, 0, true],
+		["a non-zero exit that built nothing", false, 1, true],
+	])("reads %s", async (_name, write, exit, failed) => {
+		const { text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, setup: script(write, exit) },
+			touches: Array(6).fill(confirmed(DIRTY)),
+		});
+		expect(text.includes("setup left no built")).toBe(failed);
+		expect(touchTexts.length === 0).toBe(failed);
+	});
+
+	// Recurrence: review 6491 F8, `dune` ran on hosts with no OCaml and redded them.
+	it.each([
+		["an absent server", "pi-lens-no-such-server-6475", false],
+		["a present server", process.execPath.split(path.sep).at(-1), true],
+	])("runs the setup only for %s", async (_name, server, ran) => {
+		const { text } = await runStubbedBudgets({
+			fx: {
+				...MARKS_FX,
+				setup: {
+					command: ["pi-lens-no-such-build-6475"],
+					proof: "built",
+					server,
+				},
+			},
+			touches: Array(6).fill(confirmed(DIRTY)),
+		});
+		expect(text.includes("setup left no built")).toBe(ran);
+	});
+
+	// Recurrence: review 6491 F5, the nested copy was never built, so ocamllsp
+	// had no config for it.
+	it.each([
+		["builds", "", true],
+		["leaves no proof", "-elsewhere", false],
+	])("a nested copy that %s reads as such", async (_name, suffix, ok) => {
+		const workspace = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-nested-setup-"),
+		);
+		try {
+			const rows = await runGridPhases(
+				{
+					lang: "ocaml",
+					serverHint: "ocamllsp",
+					phases: { confirmedClean: "run" },
+					kit: { cleanText: "" },
+					dir: "tests/fixtures/tool-smoke/ocaml",
+					file: "main.ml",
+					setup: {
+						command: [
+							process.execPath,
+							"-e",
+							`require('fs').writeFileSync('clean-project${suffix}.built','')`,
+						],
+						proof: "unused",
+						nestedProof: "{name}.built",
+					},
+				} as never,
+				true,
+				{
+					workspace,
+					untilClean: async () => ({ ok: true, detail: "clean" }),
+				} as never,
+				{},
+			);
+			expect(rows.map((r) => r.state)).toEqual([ok ? "pass" : "fail"]);
+		} finally {
+			fs.rmSync(workspace, { recursive: true, force: true });
+		}
+	});
+
+	// Recurrence: a `_build` copied from a developer's tree proved a build that
+	// failed (PR 6491 thread).
+	it("does not count a proof left from before the command ran", () => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-stale-proof-"));
+		try {
+			fs.writeFileSync(path.join(cwd, "built"), "");
+			expect(runFixtureSetup(script(false, 1), cwd, false).ok).toBe(false);
+		} finally {
+			fs.rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+
+	// Recurrence: review 6491 F9, the probes import this without the CLI's load.
+	it("reads an absent server in a fresh import", async () => {
+		vi.resetModules();
+		const fresh = await import("../../scripts/smoke-tools.mjs");
+		const setup = {
+			command: ["pi-lens-no-such-build-6475"],
+			proof: "built",
+			server: "pi-lens-no-such-server-6475",
+		};
+		expect(fresh.runFixtureSetup(setup, os.tmpdir(), false)).toEqual({
+			ok: true,
+		});
+	});
+
+	it("reports a missing build command as a setup failure", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: {
+				...MARKS_FX,
+				setup: { command: ["pi-lens-no-such-build-6475"], proof: "built" },
+			},
+			touches: [],
+		});
+		expect(failures).toBe(1);
+		expect(text).toContain("setup left no built");
+	});
+});
+
+// Recurrence: run 51155252115 (#6475). A retried judged edit sent identical
+// bytes, which reach no server, so the row added the harness's own wait.
+describe("a judged edit is retried only for the primary, with new bytes (#6475)", () => {
+	const fx = { ...MARKS_FX, serverHint: "other-server" };
+	const clean = fx.kit.cleanText;
+	const seeded = "[x](missing.md)\n";
+	const run = async (
+		judged: Array<Record<string, unknown>>,
+		extra: Partial<StubOpts> = {},
+	) => {
+		const { text, touchTexts } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(DIRTY), confirmed([]), ...judged] as never,
+			budgetKnownRed: {},
+			...extra,
+		});
+		const row = (cell: string) =>
+			text.split("\n").find((l) => l.includes(`${cell}: `));
+		// Warm-up and landing are unjudged.
+		return { row, judged: touchTexts.slice(2) };
+	};
+	const HINT = { message: "seeded", severity: 4 };
+	const publisher =
+		(serverId: string) =>
+		(
+			wireTap: (client: unknown, record: unknown) => void,
+			uri: string,
+			diagnostics: unknown[],
+		) =>
+			wireTap(
+				{ serverId, root: "/r" },
+				{
+					type: "receive-notification",
+					message: {
+						method: "textDocument/publishDiagnostics",
+						params: { uri, diagnostics },
+					},
+				},
+			);
+	const partial = (diags: unknown[], ids: string[]) => ({
+		diags,
+		confirmation: "partial",
+		primaryAnswered: true,
+		unconfirmedServerIds: ids,
+	});
+
+	it("judges the first edit when only a helper is unconfirmed, and names it", async () => {
+		const { row, judged } = await run([
+			partial([], ["opengrep"]),
+			partial(DIRTY, ["ast-grep", "typos"]),
+		]);
+		expect(row("warm-clean")).toMatch(
+			/^✓.*clean-in-budget.* helper-unconfirmed=opengrep$/,
+		);
+		expect(row("edit")).toContain("helper-unconfirmed=ast-grep+typos");
+		expect(judged).toEqual([`${clean}\n`, seeded]);
+	});
+
+	it("names no helper on a fully confirmed row", async () => {
+		const { row } = await run([confirmed([]), confirmed(DIRTY)]);
+		expect(row("warm-clean")).not.toContain("helper-unconfirmed");
+		expect(row("edit")).not.toContain("helper-unconfirmed");
+	});
+
+	it.each([
+		["no confirmation", { diags: [] }],
+		[
+			"partial without primaryAnswered",
+			{
+				diags: [],
+				confirmation: "partial",
+				unconfirmedServerIds: ["opengrep"],
+			},
+		],
+		["partial naming the primary", partial([], ["opengrep", "marksman"])],
+		[
+			"partial naming no server",
+			{
+				diags: [],
+				confirmation: "partial",
+				primaryAnswered: true,
+			},
+		],
+		["partial with an empty list", partial([], [])],
+		[
+			"no confirmation beside an unconfirmed helper",
+			{ diags: [], primaryAnswered: true, unconfirmedServerIds: ["opengrep"] },
+		],
+	])("retries with changed clean text: %s", async (_, first) => {
+		const { row, judged } = await run([first, confirmed([]), confirmed(DIRTY)]);
+		expect(judged).toEqual([`${clean}\n`, `${clean}\n\n`, seeded]);
+		expect(row("warm-clean")).toMatch(/^✓/);
+	});
+
+	it("does not call the primary a helper on a row it never confirmed", async () => {
+		const { row } = await run(
+			Array.from({ length: 12 }, () => partial([], ["opengrep", "marksman"])),
+			{ elapsed: [25, 25, 25] },
+		);
+		expect(row("warm-clean")).toMatch(
+			/^✗.*unconfirmed.* helper-unconfirmed=opengrep \|/,
+		);
+	});
+
+	it("does not repeat a seeded edit that found its finding", async () => {
+		const { judged } = await run([confirmed([]), { diags: DIRTY }]);
+		expect(judged).toEqual([`${clean}\n`, seeded]);
+	});
+
+	it("names an unconfirmed helper on the auxiliary row", async () => {
+		const { row } = await run(
+			[confirmed([]), confirmed(DIRTY), partial(DIRTY, ["opengrep"])],
+			{ fx: { ...fx, auxiliaryServerIds: ["typos"] } },
+		);
+		expect(row("auxiliary:typos")).toContain("helper-unconfirmed=opengrep");
+	});
+
+	it("stays red with new bytes each time while a finding remains on clean text", async () => {
+		const { row, judged } = await run(
+			Array.from({ length: 12 }, () => confirmed(DIRTY)),
+			{ elapsed: [25, 25, 25] },
+		);
+		expect(row("warm-clean")).toMatch(/^✗.*unexpected-findings/);
+		const cleanSends = judged.filter((t) => t.startsWith(clean));
+		expect(cleanSends.length).toBeGreaterThan(1);
+		expect(new Set(judged).size).toBe(judged.length);
+	});
+
+	it.each([
+		["appended", {}, `${seeded}\n`],
+		["shifted", { dirtyTailShiftsFinding: true }, `\n${seeded}`],
+	])(
+		"retries the seeded edit with the finding kept, %s",
+		async (_, flags, retried) => {
+			const { judged } = await run(
+				[confirmed([]), { diags: [] }, confirmed(DIRTY)],
+				{ fx: { ...fx, ...flags } },
+			);
+			expect(judged).toEqual([`${clean}\n`, seeded, retried]);
+		},
+	);
+
+	it("sends a first seeded edit the servers do not already hold", async () => {
+		const { touchTexts } = await runStubbedBudgets({
+			fx: { ...fx, kit: undefined } as never,
+			touches: [confirmed(DIRTY), confirmed(DIRTY)],
+			budgetKnownRed: {},
+		});
+		expect(touchTexts).toEqual([seeded, `${seeded}\n`]);
+	});
+
+	it("never sends the auxiliary cell bytes an earlier attempt sent", async () => {
+		const { judged } = await run(
+			[confirmed([]), { diags: [] }, confirmed(DIRTY), confirmed(DIRTY)],
+			{ fx: { ...fx, auxiliaryServerIds: ["typos"] } },
+		);
+		expect(judged.at(-1)).toBe(`${seeded}\n\n`);
+		expect(new Set(judged).size).toBe(judged.length);
+	});
+
+	// Recurrence: #6493 verify R1. zizmor's clean answer was dropped and its
+	// own warm-clean row passed, naming zizmor as an unconfirmed helper.
+	it("reds warm-clean while the fixture's own auxiliary stays silent on the clean edit", async () => {
+		const silent = partial([], ["opengrep"]);
+		const { row } = await run(
+			Array.from({ length: 12 }, () => silent),
+			{
+				fx: { ...fx, auxiliaryServerIds: ["opengrep"] },
+				elapsed: [25, 25, 25],
+			},
+		);
+		expect(row("warm-clean")).toMatch(/^\u2717.*unconfirmed/);
+		expect(row("warm-clean")).not.toContain("helper-unconfirmed=opengrep");
+	});
+
+	// Recurrence: #6499. opengrep answers nothing for a text sent to it twice
+	// in a row; a lost answer without that send is a different defect.
+	const entry = { verdict: "lost-path-resent", issue: "#6499 test-local row" };
+	// Recurrence: #6499, fixed by #6512: a lost opengrep finding must red again.
+	it("reds a lost opengrep answer, resent or not", () => {
+		for (const verdict of ["lost-path", "lost-path-resent"])
+			expect(
+				applyBudgetBaseline(
+					{ state: "fail", verdict, detail: "" },
+					LSP_BUDGET_KNOWN_RED["opengrep (auxiliary)|auxiliary:opengrep"],
+				).state,
+				verdict,
+			).toBe("fail");
+	});
+	it.each([
+		[
+			"sent twice in the judged touch",
+			[[], [], [], [], ["a", "a"]],
+			/^\u2248.*lost-path-resent.*#6499/,
+		],
+		["sent once", [[], [], [], [], ["a"]], /^\u2717.*lost-path \u2014/],
+		[
+			"sent twice, not in a row",
+			[[], [], [], [], ["a", "b", "a"]],
+			/^\u2717.*lost-path \u2014/,
+		],
+		[
+			"sent twice before the judged touch",
+			[[], [], [], ["a", "a"], ["b"]],
+			/^\u2717.*lost-path \u2014/,
+		],
+	])(
+		"names a lost auxiliary answer only from the wire: %s",
+		async (_, texts, expected) => {
+			let calls = 0;
+			const publish = publisher("typos");
+			const { row } = await run(
+				[confirmed([]), confirmed(DIRTY), confirmed([])],
+				{
+					fx: { ...fx, auxiliaryServerIds: ["typos"] },
+					budgetKnownRed: { "other-server|auxiliary:typos": entry as never },
+					onTouch: (wireTap, _sink, file) => {
+						const uri = pathToUri(realpathOrResolve(file));
+						const send = (
+							method: string,
+							textDocument: Record<string, unknown>,
+						) =>
+							wireTap(
+								{ serverId: "typos", root: "/r" },
+								{
+									type: "send-notification",
+									message: { method, params: { textDocument } },
+								},
+							);
+						// The judged auxiliary touch is the fifth.
+						if (calls === 4) publish(wireTap, uri, [HINT]);
+						// The real order between two sends: save, close, open.
+						for (const text of texts[calls++] ?? []) {
+							send("textDocument/didOpen", { uri, text });
+							send("textDocument/didSave", { uri });
+							send("textDocument/didClose", { uri });
+						}
+					},
+				},
+			);
+			expect(row("auxiliary:typos")).toMatch(expected);
+		},
+	);
+
+	// Recurrence: #6499. Two identical ranged changes are not the same content,
+	// and a slow answer after a double send is not the lost one.
+	it.each([
+		["ranged changes repeat", [], undefined, /^\u2717.*lost-path \u2014/],
+		[
+			"the answer only came late",
+			DIRTY,
+			[25, 25, 25, 90_000],
+			/^\u2717.*over-budget/,
+		],
+	])(
+		"keeps the auxiliary row red when %s",
+		async (_, auxDiags, elapsed, expected) => {
+			let calls = 0;
+			const range = {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 0 },
+			};
+			const { row } = await run(
+				[confirmed([]), confirmed(DIRTY), confirmed(auxDiags)],
+				{
+					fx: { ...fx, auxiliaryServerIds: ["typos"] },
+					budgetKnownRed: { "other-server|auxiliary:typos": entry as never },
+					elapsed,
+					onTouch: (wireTap, _sink, file) => {
+						if (calls++ !== 4) return;
+						publisher("typos")(wireTap, pathToUri(realpathOrResolve(file)), [
+							HINT,
+						]);
+						for (let i = 0; i < 2; i++)
+							wireTap(
+								{ serverId: "typos", root: "/r" },
+								{
+									type: "send-notification",
+									message: {
+										method: "textDocument/didChange",
+										params: {
+											textDocument: { uri: pathToUri(realpathOrResolve(file)) },
+											contentChanges: [
+												elapsed ? { text: "a" } : { range, text: "a" },
+											],
+										},
+									},
+								},
+							);
+					},
+				},
+			);
+			expect(row("auxiliary:typos")).toMatch(expected);
+		},
+	);
+
+	// Recurrence: #6493 verify R3. A server that never sends its finding read as
+	// the known #6499 loss because it had also been sent the text twice.
+	it.each([
+		["nothing was published", []],
+		["only an empty publish arrived", [[4, "typos", "", []]]],
+		["another server published", [[4, "other", "", [HINT]]]],
+		["the publish named another file", [[4, "typos", ".other", [HINT]]]],
+		["the publish came before the judged touch", [[3, "typos", "", [HINT]]]],
+	] as Array<[string, Array<[number, string, string, unknown[]]>]>)(
+		"keeps a repeated send red when %s",
+		async (_, publishes) => {
+			let calls = 0;
+			const { row } = await run(
+				[confirmed([]), confirmed(DIRTY), confirmed([])],
+				{
+					fx: { ...fx, auxiliaryServerIds: ["typos"] },
+					budgetKnownRed: { "other-server|auxiliary:typos": entry as never },
+					onTouch: (wireTap, _sink, file) => {
+						const uri = pathToUri(realpathOrResolve(file));
+						for (const [call, server, suffix, diagnostics] of publishes)
+							if (call === calls)
+								publisher(server)(wireTap, uri + suffix, diagnostics);
+						if (calls++ !== 4) return;
+						for (let i = 0; i < 2; i++)
+							wireTap(
+								{ serverId: "typos", root: "/r" },
+								{
+									type: "send-notification",
+									message: {
+										method: "textDocument/didOpen",
+										params: { textDocument: { uri, text: "a" } },
+									},
+								},
+							);
+					},
+				},
+			);
+			expect(row("auxiliary:typos")).toMatch(/^\u2717.*lost-path \u2014/);
+		},
+	);
+});
+
+// Recurrence: #6475, a benchmark that ignored a failed build would time a
+// project its server cannot resolve.
+it("requireFixtureSetup throws a failed build and passes a good one", () => {
+	const exit = (code: number) => [
+		process.execPath,
+		"-e",
+		`process.exit(${code})`,
+	];
+	expect(() => requireFixtureSetup(exit(0), os.tmpdir())).not.toThrow();
+	expect(() => requireFixtureSetup(exit(1), os.tmpdir())).toThrow(
+		"setup failed (1)",
+	);
+});
+
+// Recurrence: #6475, a permanent finding on the fixed text read as the silent
+// server the cue and gleam entries admit.
+it("admits a silent server's landing only when it held no finding", () => {
+	for (const key of ["CUE Language Server (cue lsp serve)", "gleam lsp"]) {
+		const judge = (diags?: unknown[]) =>
+			applyBudgetBaseline(
+				classifyLandingUnconfirmed({
+					elapsedMs: 1,
+					ceilingMs: 1,
+					attempts: 1,
+					diags,
+				}),
+				LSP_BUDGET_KNOWN_RED[`${key}|warm-clean`],
+			).state;
+		expect(judge([]), key).toBe("known-defect");
+		expect(judge([{}]), key).toBe("fail");
+		expect(judge(undefined), key).toBe("fail");
+	}
+});
+
+// Recurrence: #6475, a new seeded fixture with no declared finding would pass
+// its handshake on any reply.
+it("declares a finding or noDiagnostics on every seeded fixture", () => {
+	const undeclared = LSP_FIXTURES.filter(
+		(fx) =>
+			!fx.clean &&
+			!fx.expectCleanConfirmation &&
+			!fx.expectNoMessageMatch &&
+			Boolean(fx.finding) === Boolean(fx.noDiagnostics),
+	).map((fx) => fx.lang);
+	expect(undeclared).toEqual([]);
+	assertNonEmptyScan("LSP fixtures", LSP_FIXTURES.length, 50);
+});
+
+// #6475 harness slice: the gate must charge each row the time that row's
+// server took, and say what happened.
+describe("a row is charged its own server's time (#6475)", () => {
+	const fx = {
+		...MARKS_FX,
+		lang: "typos",
+		serverHint: "typos (auxiliary)",
+		finding: { server: "typos", line: 1, message: "x" },
+		auxiliaryServerIds: ["typos"],
+	};
+	const found = confirmed([{ ...DIRTY[0], serverId: "typos" }]);
+	const run = (editTiming: StubOpts["editTiming"]) =>
+		runStubbedBudgets({
+			fx,
+			touches: [found, confirmed([]), confirmed([]), found, found],
+			editTiming,
+			budgetKnownRed: {},
+		});
+
+	// Run 51373132456: fallow's row read 2169 of 1500 ms, opengrep's wait; the
+	// typos warm clean read marksman's quiet window.
+	it("judges the auxiliary and its warm clean on its own arrival", async () => {
+		const { text } = await run({
+			primaryMs: 9_000,
+			wholeMs: 9_100,
+			auxArrivalMs: { typos: 20 },
+		});
+		expect(/auxiliary:typos: .*/.exec(text)?.[0]).toMatch(
+			/auxiliary:typos: in-budget .*in 20ms/,
+		);
+		expect(/warm-clean: .*/.exec(text)?.[0]).toMatch(
+			/clean-in-budget .*in 20ms.*own=typos/,
+		);
+	});
+
+	it("keeps the edit's time when the auxiliary's arrival is unread", async () => {
+		const { text } = await run({ primaryMs: 9_000, wholeMs: 9_100 });
+		expect(/warm-clean: .*/.exec(text)?.[0]).toMatch(/budget-burn.*9000ms/);
+	});
+});
+
+describe("the per-server ceiling times measurement only (#6475)", () => {
+	// Run 51373132456: the go warm-up built gopls for about 55 s of its 90, and
+	// the sweep was recorded as never run.
+	it("does not count the warm-up", async () => {
+		const unseeded = confirmed([]);
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				unseeded,
+				unseeded,
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+			],
+			serverCeilingMs: 3_400,
+			budgetKnownRed: {},
+		});
+		expect(text).toContain("warm-clean: clean-in-budget");
+	}, 20_000);
+
+	// A warm-up that takes `warmUpMs` of wall time: the clock jumps inside the
+	// first touch. Both runs also count one retry settle before the reset.
+	const slowWarmUp = async (warmUpMs: number, serverCeilingMs: number) => {
+		const real = Date.now.bind(Date);
+		let offset = 0;
+		let touched = false;
+		const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+		try {
+			return await runStubbedBudgets({
+				fx: MARKS_FX,
+				touches: [confirmed(DIRTY), confirmed([]), confirmed([])],
+				serverCeilingMs,
+				budgetKnownRed: {},
+				onTouch: () => {
+					if (!touched) offset += warmUpMs;
+					touched = true;
+				},
+			});
+		} finally {
+			spy.mockRestore();
+		}
+	};
+
+	// Recurrence (#6475): the reset could be deleted with every test green.
+	it("does not charge a warm-up's wall time to the cells", async () => {
+		const { text } = await slowWarmUp(29_500, 30_000);
+		expect(text).toContain("warm-clean: clean-in-budget");
+		expect(text).toMatch(/edit: .* warm-up=29\d{3}ms/);
+		expect(text).not.toContain("[warm-up]");
+		expect(text).not.toContain("server-ceiling");
+	}, 20_000);
+
+	// Recurrence (#6475): an unbounded warm-up was invisible.
+	it("fails a warm-up over its bound, by name", async () => {
+		const { text, failures } = await slowWarmUp(31_000, 30_000);
+		expect(text).toMatch(
+			/\[warm-up\].*warm-up: took 31\d{3}ms, over its 30000ms bound/,
+		);
+		expect(failures).toBeGreaterThan(0);
+	}, 20_000);
+
+	// The turn-end row said "never started" after it had collected.
+	it("says a turn-end cell that collected had started", async () => {
+		const real = Date.now.bind(Date);
+		let offset = 0;
+		const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+		try {
+			const { text } = await runStubbedBudgets({
+				fx: { ...MARKS_FX, kit: undefined },
+				touches: Array.from({ length: 12 }, () => confirmed([])),
+				serverCeilingMs: 60_000,
+				budgetKnownRed: {},
+				collectSettledLateAnswers: async () => {
+					offset += 61_000;
+					return undefined;
+				},
+			});
+			expect(/turn-end: .*/.exec(text)?.[0]).toContain("started and did not");
+		} finally {
+			spy.mockRestore();
+		}
+	}, 20_000);
+
+	// Recurrence (#6475): an `unconfirmed` baseline entry kept a row known-red
+	// while the clean file came back with findings.
+	it("fails an unconfirmed entry whose clean file has findings", () => {
+		const judged = classifyWarmClean({
+			elapsedMs: 1_600,
+			budgetMs: 1_500,
+			confirmed: false,
+			diagCount: 3,
+		});
+		const row = applyBudgetBaseline(
+			judged,
+			LSP_BUDGET_KNOWN_RED["haskell-language-server|warm-clean"],
+		);
+		expect([row.state, row.verdict]).toEqual(["fail", "unexpected-findings"]);
+	});
+
+	it("says a sweep cut by the ceiling had started", async () => {
+		// Held past the ceiling, which is what ends the cell; released below.
+		let release = () => {};
+		const held = new Promise((resolve) => {
+			release = () => resolve(undefined);
+		});
+		const { text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, kit: undefined },
+			touches: [confirmed(DIRTY), confirmed(DIRTY)],
+			serverCeilingMs: 4_000,
+			sweepExecute: () => held,
+			budgetKnownRed: {},
+		});
+		release();
+		expect(/sweep: .*/.exec(text)?.[0]).toContain("started and did not finish");
+	}, 20_000);
+
+	it("says a cell past a spent ceiling never started", async () => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [confirmed(DIRTY)],
+			serverCeilingMs: 0,
+			budgetKnownRed: {},
+		});
+		expect(/sweep: .*/.exec(text)?.[0]).toContain("never started");
+	});
+});
+
+// Run 51395285199: the Expert turn-end cell read pending coverage without the
+// wait production gives a late answer at settle.
+describe("the turn-end cell waits as production does (#6475)", () => {
+	const fx = { ...MARKS_FX, serverHint: "expert", kit: undefined };
+	const run = (part: (session: string) => string | undefined) =>
+		runStubbedBudgets({
+			fx,
+			touches: Array.from({ length: 12 }, () => confirmed([])),
+			budgetKnownRed: {},
+			collectSettledLateAnswers: async ({ sessionId }) => part(sessionId),
+		});
+
+	it.each([
+		["its own file", "bad.md:1:1 [r] x", "collected-late"],
+		["another file", "other.md:1:1 [r] x", "neither delivered inline"],
+		["another line", "bad.md:7:1 [r] x", "neither delivered inline"],
+	])("a late answer for %s", async (_, row, expected) => {
+		const { text } = await run(() => `Late diagnostics:\n  ${row}`);
+		expect(/turn-end: .*/.exec(text)?.[0]).toContain(expected);
+	});
+
+	it("names a settle that threw and still judges the cell", async () => {
+		const { text } = await run(() => {
+			throw new Error("probe settle");
+		});
+		expect(/turn-end: .*/.exec(text)?.[0]).toMatch(
+			/neither delivered inline.*settle-failed=probe settle/,
+		);
+	});
+});
+
+// The CUE landing fails only on GitHub, and its log kept no wire message.
+describe("a failed landing keeps its wire messages (#6475)", () => {
+	it("prints the last messages of the judged server, bounded", async () => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				{ diags: DIRTY, confirmation: "unconfirmed" },
+			],
+			landingCeilingMs: 1,
+			budgetKnownRed: {},
+			onTouch: (tap) => {
+				const client = { serverId: "stub", root: "/r" };
+				for (let i = 0; i < 60; i++)
+					tap(client, {
+						type: "receive-notification",
+						message: {
+							method: "window/logMessage",
+							params: { message: `m${i} ${"y".repeat(500)}` },
+						},
+					});
+				tap(client, {
+					type: "receive-notification",
+					message: {
+						method: "textDocument/publishDiagnostics",
+						params: {
+							uri: "file:///elsewhere",
+							diagnostics: Array(7).fill({}),
+						},
+					},
+				});
+			},
+		});
+		const line = text.split("\n").find((l) => l.startsWith("LSP_LANDING_WIRE"));
+		const wire = JSON.parse(line?.slice(line.indexOf("[")) ?? "[]");
+		expect(wire.length).toBe(40);
+		expect(JSON.stringify(wire)).toContain("m59 ");
+		expect(JSON.stringify(wire)).not.toContain('"diagnostics":7');
+		expect(
+			Math.max(...wire.map((w: { text?: string }) => w.text?.length ?? 0)),
+		).toBeLessThanOrEqual(200);
 	});
 });

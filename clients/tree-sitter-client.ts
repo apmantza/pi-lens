@@ -2530,8 +2530,7 @@ export class TreeSitterClient {
 	 * wasm trap), and `complete: false` when it was parsed but a rule was lost to
 	 * a runtime fault or none ran, with the matches that were found kept. Zero
 	 * matches from a complete run are an answer; `[]` from the flat form is not
-	 * one. The dispatch runner reads this form; a caller that only collects
-	 * findings (the project scan) keeps the flat one, and the matches with it.
+	 * one. The dispatch runner and the project scan read this form.
 	 */
 	async runQueriesChecked(
 		queryDefs: TreeSitterQuery[],

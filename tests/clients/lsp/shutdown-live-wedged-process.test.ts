@@ -27,6 +27,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logLatency } from "../../../clients/latency-logger.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { setupTestEnvironment } from "../test-utils.js";
 
 // Keep both budgets short so the wedge is bounded well inside the per-test
 // timeout, same pattern as shutdown-wedged-connection.test.ts. Assigned
@@ -55,8 +56,15 @@ describe("clientShutdown against a real wedged child process (#1620)", () => {
 		  >
 		| undefined;
 
+	// The first case removes a real registry entry, so each case gets its own
+	// registry instead of the one the worker's files share (#3042).
+	const workerHome = process.env.PI_LENS_HOME;
+	let home: ReturnType<typeof setupTestEnvironment>;
+
 	beforeEach(() => {
 		vi.mocked(logLatency).mockReset();
+		home = setupTestEnvironment("pi-lens-4909-wedged-");
+		process.env.PI_LENS_HOME = home.tmpDir;
 	});
 
 	afterEach(async () => {
@@ -68,6 +76,9 @@ describe("clientShutdown against a real wedged child process (#1620)", () => {
 			}
 			client = undefined;
 		}
+		if (workerHome === undefined) delete process.env.PI_LENS_HOME;
+		else process.env.PI_LENS_HOME = workerHome;
+		home.cleanup();
 	});
 
 	it("settles within the shutdown budget, kills the pid, and deregisters it", async () => {
@@ -91,6 +102,15 @@ describe("clientShutdown against a real wedged child process (#1620)", () => {
 		});
 		const pid = proc.pid;
 		expect(typeof pid).toBe("number");
+
+		// #4909: shutdown() may return before the exit is observed and the entry
+		// removed, so the removal itself is awaited, not read after shutdown().
+		const removed = new Promise<unknown[]>((resolve) => {
+			removeSpy.mockImplementation(async (...args) => {
+				await removeLspChild(...args);
+				if (args[0] === pid) resolve(args);
+			});
+		});
 
 		// Pad the (now-paused) stdin pipe past its OS buffer before shutting
 		// down. Unawaited on purpose — these writes never settle once the
@@ -124,7 +144,7 @@ describe("clientShutdown against a real wedged child process (#1620)", () => {
 		// handshake writes must actually have run out its budget.
 		expect(elapsed).toBeGreaterThanOrEqual(280);
 
-		expect(removeSpy).toHaveBeenCalledWith(pid, undefined);
+		expect(await removed).toEqual([pid, undefined]);
 
 		// Same "prove the wedge was real, not a fast failure" concern, from the
 		// teardown's own record: a dead-child EPIPE would show up as
@@ -157,7 +177,6 @@ describe("clientShutdown against a real wedged child process (#1620)", () => {
 		).toBe(false);
 
 		removeSpy.mockRestore();
-		void removeLspChild;
 	}, 15_000);
 
 	// #5699: the child's registry entry now leaves on its observed exit, not at
@@ -180,18 +199,22 @@ describe("clientShutdown against a real wedged child process (#1620)", () => {
 			root: process.cwd(),
 		});
 		const pid = proc.pid;
+		// #4909: same race, so the record is awaited, by pid: an earlier case's
+		// late record must not answer for this one.
+		const recorded = new Promise<Record<string, unknown>>((resolve) => {
+			vi.mocked(logLatency).mockImplementation(({ phase, metadata }) => {
+				if (phase === "lsp_registry_write_failed" && metadata?.pid === pid)
+					resolve(metadata);
+			});
+		});
 		await client.shutdown();
 		client = undefined;
-		removeSpy.mockRestore();
 
-		const failure = vi
-			.mocked(logLatency)
-			.mock.calls.map(([entry]) => entry)
-			.find((entry) => entry?.phase === "lsp_registry_write_failed");
-		expect(failure?.metadata).toMatchObject({
+		expect(await recorded).toMatchObject({
 			op: "remove",
 			pid,
 			error: "Error: registry write refused",
 		});
+		removeSpy.mockRestore();
 	}, 15_000);
 });

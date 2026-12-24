@@ -509,6 +509,41 @@ describe("pi-lens MCP server (stdio smoke)", { retry: 2 }, () => {
 		}
 	}, 60_000);
 
+	it("pilens_project_scan names a runner that checked only part (#5258)", async () => {
+		// #6530 recurrence: the partial run reached this tool as text only, so a
+		// caller that reads the fields saw a complete scan with no findings.
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-mcp-partial-"));
+		const rules = path.join(cwd, "rules", "ast-grep-rules", "rules");
+		fs.mkdirSync(rules, { recursive: true });
+		fs.writeFileSync(
+			path.join(rules, "bad.yml"),
+			"id: probe-bad\nlanguage: TypeScript\nseverity: error\nmessage: probe\nrule:\n  kind: no_such_kind\n",
+		);
+		fs.writeFileSync(path.join(cwd, "a.ts"), "export const v = 1;\n");
+		const isolated = new McpHarness({ cwd });
+		try {
+			await isolated.request(54, "initialize", {
+				protocolVersion: "2025-06-18",
+				capabilities: {},
+				clientInfo: { name: "partial-test", version: "0" },
+			});
+			const response = await isolated.request(55, "tools/call", {
+				name: "pilens_project_scan",
+				arguments: { cwd },
+			});
+			const result = response.result as {
+				isError?: boolean;
+				content: { text: string }[];
+			};
+			expect(result.isError).toBeFalsy();
+			const text = result.content.map((part) => part.text).join("\n");
+			expect(text).toMatch(/"partialRunners": \{\s*"ast-grep-napi": 1\s*\}/);
+		} finally {
+			isolated.dispose();
+			fs.rmSync(cwd, { recursive: true, force: true });
+		}
+	}, 60_000);
+
 	it("pilens_project_scan drops a marked finding and states the count (#1634)", async () => {
 		// #1634 recurrence: this tool rendered the raw cheap scan, so a finding
 		// marked false-positive through lens_diagnostic_mark came back here
@@ -766,9 +801,9 @@ describe("pi-lens MCP result bounds", { retry: 2 }, () => {
 		}
 	}, 45_000);
 
-	// #5417: the pi host passes the flag resolver to the replace tool; the MCP
-	// route did not, so `autofix.enabled=false` never reached an MCP apply.
-	it("refuses an AST replacement apply under autofix.enabled=false and leaves the file alone", async () => {
+	// #6445: autofix.enabled=false turns off pi-lens's automatic fixing, not an
+	// agent-chosen ast_grep_replace apply.
+	it("applies an AST replacement under autofix.enabled=false", async () => {
 		const workspace = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-mcp-noautofix-"),
 		);
@@ -794,9 +829,8 @@ describe("pi-lens MCP result bounds", { retry: 2 }, () => {
 				isError?: boolean;
 				content: { text: string }[];
 			};
-			expect(result.isError).toBe(true);
-			expect(result.content[0].text).toContain("no-autofix");
-			expect(fs.readFileSync(sourcePath, "utf8")).toBe("const a = 1;\n");
+			expect(result.isError).toBeFalsy();
+			expect(fs.readFileSync(sourcePath, "utf8")).toBe("let a = 1;\n");
 		} finally {
 			harness.dispose();
 			fs.rmSync(workspace, { recursive: true, force: true });

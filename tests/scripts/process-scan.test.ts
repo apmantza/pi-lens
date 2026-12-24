@@ -305,6 +305,26 @@ describe("buildProcessQuery (#2443: the one composed platform listing)", () => {
 		expect(posix.args).toEqual(["-eo", "pid=,args="]);
 	});
 
+	const decodedQuery = (script: string): string =>
+		Buffer.from(
+			/FromBase64String\('([A-Za-z0-9+/=]+)'\)/.exec(script)?.[1] ?? "",
+			"base64",
+		).toString("utf8");
+
+	// Recurrence: a filter value was written inside the double-quoted query
+	// string of the PowerShell program, which expands what it holds.
+	it("keeps a string filter value out of the PowerShell program", () => {
+		const value = "/tmp/a$(b) \u201dc `d";
+		const script =
+			withPlatform("win32", () =>
+				buildProcessQuery(["pid"], {
+					filter: { column: "CommandLine", op: "like", values: [value] },
+				}),
+			).args.at(-1) ?? "";
+		expect(script).not.toContain("/tmp/a");
+		expect(decodedQuery(script)).toContain(value);
+	});
+
 	it("escapes WQL string and LIKE values, and rejects a non-pid pid", () => {
 		expect(escapeWqlStringValue("o'brien.exe")).toBe("o''brien.exe");
 		expect(escapeWqlLikeValue("a%b_c'd")).toBe("a[%]b[_]c''d");
@@ -319,7 +339,9 @@ describe("buildProcessQuery (#2443: the one composed platform listing)", () => {
 					excludeSelfPid: true,
 				}),
 			).args.at(-1) ?? "";
-		expect(script).toContain("CommandLine LIKE '%C:\\marker''[%]x%'");
+		expect(decodedQuery(script)).toContain(
+			"CommandLine LIKE '%C:\\marker''[%]x%'",
+		);
 		expect(script).toContain("$_.ProcessId -ne $PID");
 
 		expect(() =>

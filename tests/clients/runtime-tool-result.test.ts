@@ -99,6 +99,7 @@ import {
 	resetVerifiedPathAttributionGuessCount,
 } from "../../clients/path-attribution-telemetry.js";
 import { toPosix } from "../../clients/path-utils.js";
+import * as formatEventsPublish from "../../clients/format-events-publish.js";
 import {
 	createTempFile,
 	removeTempDirSync,
@@ -9398,4 +9399,174 @@ describe("#5551: the in-band pipeline's side-effect writes record as the pipelin
 			}
 		},
 	);
+});
+
+/**
+ * #5551: the steps the classified chain hands to the mutation recorder.
+ *
+ * Recurrence prevented: moving a queue predicate or the pipeline's own-file
+ * rewrite row out of the chain drops one of them and every other suite stays
+ * green: neutering the `isError`, autofix-mode, existence, `no-autoformat`,
+ * `immediate-format`, publish or own-file receipt step in the built chain left
+ * the tool-result suites passing.
+ */
+describe("#5551: the chain's recorder steps", () => {
+	const CLEAN = {
+		output: "",
+		hasBlockers: false,
+		isError: false,
+		fileModified: false,
+		checkedClean: false,
+	};
+	const cleanups: Array<() => void> = [];
+	const published: Array<{ kinds: string[] }> = [];
+
+	beforeEach(() => {
+		clearLastAnalyzedStateCache();
+		published.length = 0;
+		formatEventsPublish.wireFormatEventsBusEmitter((_event, payload) => {
+			published.push(payload as { kinds: string[] });
+		});
+		vi.mocked(runPipeline).mockReset();
+		vi.mocked(runPipeline).mockResolvedValue(CLEAN);
+	});
+
+	afterEach(() => {
+		formatEventsPublish._resetFormatEventsPublishForTests();
+		for (const cleanup of cleanups.splice(0)) cleanup();
+	});
+
+	function fixture() {
+		const env = setupTestEnvironment("pi-lens-5551-phases-");
+		cleanups.push(env.cleanup);
+		const filePath = createTempFile(env.tmpDir, "a.ts", "let a = 1;\n");
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		const cacheManager = new CacheManager(false);
+		const debugLines: string[] = [];
+		const run = async (
+			toolName: "write" | "edit",
+			flags: string[] = [],
+			content = `let a = ${Math.random()};\n`,
+		) => {
+			fs.writeFileSync(filePath, content);
+			await handleToolResult({
+				event: {
+					toolName,
+					input: { path: filePath },
+					content: [{ type: "text", text: "ok" }],
+				},
+				getFlag: (name: string) => flags.includes(name),
+				dbg: (line: string) => debugLines.push(line),
+				runtime,
+				cacheManager,
+				readGuard: runtime.readGuard,
+				biomeClient: {},
+				ruffClient: {},
+				resetLSPService: () => {},
+				agentBehaviorRecord: () => [],
+				formatBehaviorWarnings: () => "",
+			} as never);
+		};
+		const queuedKinds = () =>
+			runtime
+				.consumeDeferredFormatFiles()
+				.flatMap((record) => [...record.kinds])
+				.sort();
+		return {
+			env,
+			filePath,
+			runtime,
+			cacheManager,
+			run,
+			queuedKinds,
+			debugLines,
+		};
+	}
+
+	describe("#5551: the after-analysis queue", () => {
+		it("queues autofix and format for an edit and publishes both kinds once", async () => {
+			const { run, queuedKinds, filePath, debugLines } = fixture();
+			await run("edit");
+			// The move to the recorder once dropped the path from both lines.
+			expect(
+				debugLines.filter((line) => line.includes("queued deferred")),
+			).toEqual([
+				`tool_result: queued deferred autofix for ${filePath}`,
+				`tool_result: queued deferred format for ${filePath}`,
+			]);
+			await run("edit");
+			expect(published.map((p) => p.kinds)).toEqual([["autofix", "format"]]);
+			expect(queuedKinds()).toEqual(["autofix", "format"]);
+		});
+
+		it("queues no autofix for a whole-file write", async () => {
+			const { run, queuedKinds } = fixture();
+			await run("write");
+			expect(queuedKinds()).toEqual(["format"]);
+			expect(published.map((p) => p.kinds)).toEqual([["format"]]);
+		});
+
+		it("queues nothing when the pipeline reports an error", async () => {
+			vi.mocked(runPipeline).mockResolvedValue({ ...CLEAN, isError: true });
+			const { run, queuedKinds } = fixture();
+			await run("edit");
+			expect(queuedKinds()).toEqual([]);
+			expect(published).toEqual([]);
+		});
+
+		it("queues nothing for a file the pipeline removed", async () => {
+			const { run, filePath, queuedKinds } = fixture();
+			vi.mocked(runPipeline).mockImplementation(async () => {
+				fs.rmSync(filePath);
+				return CLEAN;
+			});
+			await run("edit");
+			expect(queuedKinds()).toEqual([]);
+			expect(published).toEqual([]);
+		});
+
+		it("queues and publishes only the autofix under --no-autoformat", async () => {
+			const { run, queuedKinds } = fixture();
+			await run("edit", ["no-autoformat"]);
+			expect(published.map((p) => p.kinds)).toEqual([["autofix"]]);
+			expect(queuedKinds()).toEqual(["autofix"]);
+		});
+
+		it("queues no format for a write under --immediate-format", async () => {
+			const { run, queuedKinds } = fixture();
+			await run("write", ["immediate-format"]);
+			expect(queuedKinds()).toEqual([]);
+			expect(published).toEqual([]);
+		});
+	});
+
+	describe("#5551: the pipeline's rewrite of the dispatched file", () => {
+		it("adds its own autofix change-log row and no second turn range", async () => {
+			const { run, env, filePath, cacheManager } = fixture();
+			vi.mocked(runPipeline).mockResolvedValue({
+				...CLEAN,
+				fileModified: true,
+				changedFiles: [filePath],
+			});
+			await run("write");
+			expect(readChangesSince(env.tmpDir, 0).map((row) => row.source)).toEqual([
+				"agent-write",
+				"autofix",
+			]);
+			const state = cacheManager.readTurnState(env.tmpDir);
+			expect(Object.values(state.files).map((f) => f.modifiedRanges)).toEqual([
+				[{ start: 1, end: 2 }],
+			]);
+		});
+	});
+
+	describe("#5551: the second own-write stamp", () => {
+		it("is skipped under --no-read-guard", async () => {
+			const { run, runtime } = fixture();
+			const stamps = vi.spyOn(runtime.readGuard, "recordWritten");
+			await run("write", ["no-read-guard"]);
+			expect(stamps).toHaveBeenCalledTimes(1);
+		});
+	});
 });

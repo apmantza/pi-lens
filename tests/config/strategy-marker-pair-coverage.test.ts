@@ -50,7 +50,7 @@ export const BEHAVIOUR_MARKERS = [
 	"diagnosticsFence",
 	"emptyFirstPublish",
 	// #4763: opengrep's empty publish before `semgrep/rulesRefreshed`.
-	"emptyUntilRulesRefreshed",
+	"emptyUntilRefreshed",
 	// #6050: fsautocomplete's empty publish before it checks a script.
 	"emptyUntilAnalyzed",
 	// #3548: typos' close-publish marker.
@@ -75,12 +75,17 @@ const PAIR_TESTS: Record<string, PairTest> = {
 		title:
 			"a fence-dropped $shape on the indexing server leaves the hold spent=$spent",
 	},
-	"opengrep:emptyUntilRulesRefreshed+reopenOnResync": {
+	"docker-official:publishesOnClose+reopenOnResync": {
+		file: "tests/clients/lsp/docker-official-reopen-5961.test.ts",
+		title:
+			"keeps the finding when the close-time empty precedes the reopen's answer",
+	},
+	"opengrep:emptyUntilRefreshed+reopenOnResync": {
 		file: "tests/clients/lsp/opengrep-pre-rules-publish-4763.test.ts",
 		title:
 			"PAIR-REOPEN: two opens before the rules load keep #3482's backlog balanced through the notification",
 	},
-	"opengrep:emptyUntilRulesRefreshed+rescansOnSave": {
+	"opengrep:emptyUntilRefreshed+rescansOnSave": {
 		file: "tests/clients/lsp/opengrep-pre-rules-publish-4763.test.ts",
 		title:
 			"PAIR-SAVE: a save inside the rule-load window expects its own rescan publication and stays balanced",

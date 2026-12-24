@@ -68,6 +68,7 @@ import {
 	resolveRunnerPath,
 	toRunnerDisplayPath,
 } from "./dispatch/runner-context.js";
+import { displayedMessage } from "./finding-identity.js";
 import { getKnipIgnorePatterns } from "./file-utils.js";
 import {
 	admitBlockerReplay,
@@ -164,22 +165,32 @@ import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
 import { getLSPService } from "./lsp/capabilities.js";
 import {
+	type DeliveredLateAnswer,
 	type DrainedPairSettlement,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
 	isAuxBacklogPublished,
 	isForeignDrainedPair,
 	isPendingAuxiliaryPastRearmTtl,
+	owesAnswer,
 	pendingAuxiliaryCoverageSize,
+	canKeepDrainedPair,
 	canRearmPendingAuxiliary,
 	settleDrainedPendingPair,
+	type PendingAuxCoverageEntry,
 } from "./lsp/pending-aux-coverage.js";
-import type { LSPDiagnostic } from "./lsp/client.js";
 import {
-	drainLateAnswer,
-	lateAuxAnswerPending,
+	absorbLatePrimaryBlockers,
+	deliveredLateAnswer,
+	judgeLateAnswer,
+	untoldLateFindings,
+	type LateAnswerEntry,
 	recoverLateAnswer,
+	reconcileLatePrimaryAnswer,
+	formatLateAnswerPart,
+	recordLateAnswerGap,
 } from "./late-answer-drain.js";
+import { queueMissingAnswerLine } from "./agent-nudge.js";
 import {
 	findingsResult,
 	hasEntries,
@@ -214,10 +225,7 @@ import {
 	filterFindingsByDisposition,
 } from "./dispatch/finding-policy.js";
 import {
-	absorbLatePrimaryBlockers,
 	judgeDeferredRunnerFindings,
-	latePrimaryAnswerUnsettled,
-	reconcileLatePrimaryAnswer,
 	recordDeferredRunnerBlockers,
 	retireSettledRunnerBlockers,
 	settledRunnerObservation,
@@ -234,6 +242,7 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
+import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
 // see clients/stale-marker.ts's doc comment.
@@ -272,7 +281,6 @@ import type {
 } from "./project-diagnostics/runner-adapters/runner-findings.js";
 
 /** Maximum detailed notify-stall coverage-gap rows emitted in one turn. */
-const LATE_AUX_COVERAGE_GAP_DETAIL_CAP_PER_TURN = 20;
 
 /**
  * #2504 — bounds on the per-turn test-runner fan-out.
@@ -1015,6 +1023,8 @@ const CLEAN_NEIGHBOR: CleanValues<CascadeNeighborResult> = {
 	reason: anyValue,
 	lspTouched: anyValue,
 	durationMs: anyValue,
+	// A stamp, not a finding.
+	checkedAt: anyValue,
 	diagnostics: (value) => value.length === 0,
 	// The "inconclusive" note is the form this exists for.
 	inconclusive: anyValue,
@@ -2415,6 +2425,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		bPath: string,
 		displayPath: string,
 		policy: ReturnType<typeof applyInlineBlockerPolicy> & { body: string },
+		at = blockerParts.length,
 	): void => {
 		// #5784: the gate's sentence for blockers carried without a verdict,
 		// indented so `clients/git-guard.ts` parses it as section body. Built
@@ -2427,7 +2438,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		});
 		const replayPart = `Unresolved from this turn — ${shownPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`;
 		// @delivery-surface: runtime-turn:unresolved-inline-blocker
-		blockerParts.push(replayPart);
+		blockerParts.splice(at, 0, replayPart);
 		// #4617: the replay is about this file, which a no-write turn did not
 		// edit; a late runner's blocking survivor is pending, not resolved.
 		citePart(replayPart, [bPath]);
@@ -2895,7 +2906,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					sectionObservations.push({
 						filePath: n.filePath,
 						diagnostics: n.diagnostics,
-						checkedAt: sectionRun?.checkedAt,
+						checkedAt: n.checkedAt ?? sectionRun?.checkedAt,
 					});
 				}
 				injectedNeighborCount += ownedNeighbors.length;
@@ -6396,13 +6407,26 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * the stale-write row's, never a `rearmed` count (#4168 F2). One subject
 	 * for the store (#4168 F3): the row's count carries how many.
 	 */
+	// #6471 (F6): the rows the pair's own release can retire.
+	const holdsRecordedBlocker =
+		(pair: (typeof drainedPairs)[number]) => (): boolean =>
+			runtime.blockers
+				.getInlineBlockersSnapshot({
+					sessionId: pair.sessionId ?? drainSessionId,
+				})
+				.some(
+					(row) =>
+						pathsEqual(row.filePath, pair.filePath) &&
+						row.diagnostics?.some((d) => d.runnerId === pair.serverId),
+				);
 	const settleLateAux = (
 		pair: (typeof drainedPairs)[number],
-		deliveredBlockerAtMs?: number,
+		delivered?: DeliveredLateAnswer,
 	): DrainedPairSettlement =>
 		settleDrainedPendingPair(pair, {
 			drainSessionId,
-			deliveredBlockerAtMs,
+			delivered,
+			holdsRecordedBlocker: holdsRecordedBlocker(pair),
 			guard: isSecondarySession
 				? undefined
 				: (write) => holdScope.guardedWrite("turn-end:late-aux-rearm", write),
@@ -6415,32 +6439,42 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * keeps the R7-T3 prune, and its resolution notice rides this message
 	 * (Ea6W7).
 	 */
-	const refreshLatePrimaryReplay = (filePath: string): void => {
-		let pruned = false;
-		for (let i = blockerParts.length - 1; i >= 0; i -= 1) {
-			const part = blockerParts[i];
-			if (
-				part !== undefined &&
-				replayedBlockers.get(part)?.filePath === filePath
-			) {
-				blockerParts.splice(i, 1);
-				replayedBlockers.delete(part);
-				cappedBlockerText.delete(part);
-				pruned = true;
-			}
+	const refreshLatePrimaryReplay = (
+		filePath: string,
+		shown = new Set<string>(),
+	): void => {
+		const at = blockerParts.findIndex(
+			(part) => replayedBlockers.get(part)?.filePath === filePath,
+		);
+		const [replaced] = at < 0 ? [] : blockerParts.splice(at, 1);
+		if (replaced !== undefined) {
+			replayedBlockers.delete(replaced);
+			cappedBlockerText.delete(replaced);
 		}
 		const held = runtime.blockers
 			.getInlineBlockersSnapshot({ sessionId })
 			.find((r) => !r.stale && pathsEqual(r.filePath, filePath));
-		const policy = held ? applyInlineBlockerPolicy(held, cwd) : undefined;
+		const rest = held?.diagnostics?.filter(
+			(d) => !shown.has(lateFindingKey(d)),
+		);
+		const policy =
+			held && rest?.length !== 0
+				? applyInlineBlockerPolicy(
+						{ ...held, ...(rest && { diagnostics: rest }) },
+						cwd,
+					)
+				: undefined;
 		if (held && policy?.body !== undefined) {
+			// The new part takes the old one's place: behind the cascade section
+			// the message cap would cut it.
 			pushLiveReplayPart(
 				held.filePath,
 				toRunnerDisplayPath(cwd, held.filePath),
 				{ ...policy, body: policy.body },
+				at < 0 ? undefined : at,
 			);
 		} else if (
-			pruned &&
+			replaced !== undefined &&
 			!runtime.blockers?.getInlineBlockerDiagnostics(filePath)
 		) {
 			prunedReplayPaths.add(filePath);
@@ -6489,6 +6523,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const lateAuxCoverageGapPairs: Array<{
 		filePath: string;
 		serverId: string;
+		role: PendingAuxCoverageEntry["role"];
 		kind: "notify-stall" | "ceiling";
 		unattributed?: boolean;
 	}> = [];
@@ -6506,18 +6541,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		try {
 			const service = getLSPService();
 			for (const [lateAuxPath, pairs] of byFile) {
-				let cached: Map<
-					string,
-					{
-						diags: LSPDiagnostic[];
-						publishedAt?: number;
-						progressActive?: boolean;
-						answerRecoveryOwed?: boolean;
-						unattributed?: boolean;
-						notifyStallDemoted?: boolean;
-						demotedAt?: number;
-					}
-				>;
+				let cached: Map<string, LateAnswerEntry>;
 				try {
 					cached = await service.readCachedDiagnosticsForServers(
 						lateAuxPath,
@@ -6583,29 +6607,23 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 					const cachedEntry = cached.get(pair.serverId);
-					if (cachedEntry === undefined) {
-						// No live client for this server any more — best-effort probe,
-						// drop the pair silently.
+					const lateVerdict = judgeLateAnswer({
+						pair,
+						entry: cachedEntry,
+						cwd,
+						readContent: readLateAuxContent,
+						// #6471: past its re-arm bound the pair leaves with this read.
+						final: !canRearmPendingAuxiliary(pair),
+						recordedBlockers: () =>
+							runtime.blockers.getInlineBlockerDiagnostics(pair.filePath),
+					});
+					if (cachedEntry === undefined || lateVerdict.kind === "gone") {
+						// No live client for this server any more, or none that this
+						// pair was sent to: drop the pair silently.
 						lateAuxClientGone += 1;
 						continue;
 					}
-					if (cachedEntry.notifyStallDemoted && isPrimaryPair) {
-						// Notify-stall teardown/re-promotion is auxiliary lifecycle;
-						// a primary whose client was demoted has no live answer to
-						// probe, so the pair drops as clientGone (counted below).
-						lateAuxClientGone += 1;
-						continue;
-					}
-					if (cachedEntry.notifyStallDemoted) {
-						if (
-							cachedEntry.demotedAt === undefined ||
-							pair.markedAtMs > cachedEntry.demotedAt
-						) {
-							// A pair marked after teardown belongs to the missing
-							// generation, so it follows ordinary clientGone handling.
-							lateAuxClientGone += 1;
-							continue;
-						}
+					if (lateVerdict.kind === "demoted") {
 						// #2356: notify-stall teardown is a transient absence while the
 						// breaker cools down, but only for a pair marked before teardown.
 						lateAuxNotifyStallDemoted += 1;
@@ -6621,6 +6639,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
+								role: pair.role,
 								kind: "notify-stall",
 							});
 						}
@@ -6631,7 +6650,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// send of the latest content through the service's notify seam;
 					// the content-read failure skips the send and the pair stays on
 					// its existing re-arm/expiry path.
-					if (cachedEntry.answerRecoveryOwed === true) {
+					if (lateVerdict.kind === "recover") {
 						const recoveryContent = readLateAuxContent();
 						const recoveryReadStamp = lateAuxContentReadStamp;
 						if (
@@ -6665,23 +6684,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							}
 						}
 					}
-					const rawDiags = cachedEntry.diags;
-					// #3482: a version-less publish after the mark can still be an
-					// OLDER scan's answer when a re-touch re-marked while it was in
-					// flight. Wait until the scanner has published past the backlog
-					// it had at the mark.
-					const backlogPending = !isAuxBacklogPublished(pair);
-					if (backlogPending) lateAuxBacklogPending += 1;
 					if (
-						// #6206: newer than the mark, and than the answer a kept
-						// primary pair already delivered (Ea6Y_).
-						lateAuxAnswerPending(pair, cachedEntry.publishedAt) ||
-						// CR Jh / r3 / r13 Db3: the one predicate the commit-gate
-						// absorb reads too — active progress, the begin window, or
-						// a publish still in the client's quiet window keeps a
-						// primary pair waiting, never clean.
-						(isPrimaryPair && latePrimaryAnswerUnsettled(pair, cachedEntry))
+						lateVerdict.kind === "waiting" ||
+						lateVerdict.kind === "recover"
 					) {
+						// #3482: a publish inside the backlog is counted beside the
+						// verdict that keeps the pair waiting.
+						if (!isAuxBacklogPublished(pair)) lateAuxBacklogPending += 1;
 						// Still scanning (or published nothing yet) — keep waiting
 						// so a scan finishing before the NEXT turn end still
 						// delivers. Two clocks, deliberately decoupled: the
@@ -6696,22 +6705,27 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								filePath: pair.filePath,
 								serverId: pair.serverId,
 							});
+						// #6471: a primary's cache can hold an older publication, or
+						// one still held back, so any drop without a delivery counts.
+						// A primary that leaves by its TTL is as unanswered as one at
+						// the ceiling; an auxiliary's TTL expiry records none.
 						if (
-							settled === "ceiling" &&
-							!isPrimaryPair &&
-							pair.deliveredAnswerAtMs === undefined &&
-							cachedEntry.publishedAt === undefined
+							(settled === "ceiling" ||
+								(isPrimaryPair && settled === "expired")) &&
+							owesAnswer(pair) &&
+							(isPrimaryPair || cachedEntry.publishedAt === undefined)
 						)
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
+								role: pair.role,
 								kind: "ceiling",
 								unattributed: cachedEntry.unattributed,
 							});
 						continue;
 					}
 
-					if (rawDiags.length === 0) {
+					if (lateVerdict.kind === "clean") {
 						if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
 							// CR R7-T3: the absorb ran before the drain, so a clean settle
 							// that landed in between retires the recorded rows through the
@@ -6721,7 +6735,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								runtime,
 								lateAuxPath,
 								pair.serverId,
-								[],
+								{ kept: [], partial: false },
 								pair.markedAtMs,
 								lateAuxContent !== undefined
 									? Buffer.from(lateAuxContent)
@@ -6731,33 +6745,52 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
 						}
 						lateAuxCleanConfirmed += 1;
+						// #6094: the server may still replace an empty answer, so the
+						// pair stays for the finding, watermarked with this one.
+						if (isPrimaryPair)
+							countLateAuxSettlement(
+								settleLateAux(pair, {
+									publishedAtMs: cachedEntry.publishedAt,
+									keys: [],
+								}),
+							);
 						continue;
 					}
-					const answer = drainLateAnswer({
-						pair,
-						diags: rawDiags,
-						cwd,
-						readContent: readLateAuxContent,
-					});
-					lateAuxAuxSuppressed += answer.auxSuppressed;
-					lateAuxStale += answer.stale;
-					lateAuxMissing += answer.missing;
-					if (answer.kind !== "answered") {
-						if (answer.kind === "stale")
-							countLateAuxSettlement(settleLateAux(pair));
+					lateAuxAuxSuppressed += lateVerdict.auxSuppressed;
+					lateAuxStale += lateVerdict.stale;
+					lateAuxMissing += lateVerdict.missing;
+					if (lateVerdict.kind === "stale") {
+						countLateAuxSettlement(settleLateAux(pair));
+						continue;
+					}
+					if (lateVerdict.live === 0) {
+						// #6471: a partial answer concludes nothing, a held pair stays.
+						// #6094: a finished one of a primary may still be replaced.
+						const read =
+							isPrimaryPair && !lateVerdict.partial
+								? deliveredLateAnswer(cachedEntry.publishedAt, lateVerdict)
+								: undefined;
+						if (
+							(lateVerdict.partial || read) &&
+							settleLateAux(pair, read) === "kept"
+						)
+							lateAuxPairsKept += 1;
 						else lateAuxAnswered += 1;
 						continue;
 					}
-					const lateAuxContent = answer.content;
-					const lateAuxKept = answer.kept;
-					const lateAuxSuppressedHere = answer.suppressed;
+					const lateAnswer = lateVerdict;
+					const lateAuxContent = lateAnswer.content;
+					const lateAuxKept = lateAnswer.kept;
+					const lateAuxSuppressedHere = lateAnswer.suppressed;
 					lateAuxDispositionSuppressed += lateAuxSuppressedHere;
 					/**
-					 * #6206 (Ea6Y_): this answer recorded a blocker, so delivering it
-					 * keeps the pair, watermarked with this publication; a later
-					 * clean publish then has a pair to release the gate with.
+					 * #6206 (Ea6Y_), #6471: delivering a primary answer keeps the pair,
+					 * watermarked with this publication, as settle does; a later
+					 * publish then has a pair to tell the rest or release the gate.
 					 */
-					let deliveredBlockerAtMs: number | undefined;
+					const delivered = isPrimaryPair
+						? deliveredLateAnswer(cachedEntry.publishedAt, lateAnswer)
+						: undefined;
 					if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
 						// #6094 r13 (Ez, E8): the same reconcile the commit gate's
 						// absorb calls — record the blocking survivors and retire the
@@ -6769,7 +6802,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							runtime,
 							lateAuxPath,
 							pair.serverId,
-							lateAuxKept,
+							lateAnswer,
 							pair.markedAtMs,
 							lateAuxContent !== undefined
 								? Buffer.from(lateAuxContent)
@@ -6778,53 +6811,36 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						);
 						if (outcome.recorded > 0 || outcome.retired > 0)
 							refreshLatePrimaryReplay(lateAuxPath);
-						if (lateAuxKept.some((f) => f.semantic === "blocking"))
-							deliveredBlockerAtMs = cachedEntry.publishedAt;
 					}
-					if (pair.deliveredAnswerAtMs !== undefined) {
-						// #6206 (6249 F1): this pair's answer was delivered already;
-						// a newer publication only settles it (the reconcile above
-						// retires or keeps the rows). Re-sending the advisory on
-						// every republish of the same answer is what base never did.
-						lateAuxAnswered += 1;
-						if (deliveredBlockerAtMs !== undefined)
-							countLateAuxSettlement(settleLateAux(pair, deliveredBlockerAtMs));
-						continue;
-					}
-					if (lateAuxKept.length === 0) {
-						// Every late finding was suppressed. This is a PUSH surface:
-						// silence after a mark is the mark working, not a clean
+					// CR J3: the replay above delivers blocking survivors; a
+					// primary pair's advisory carries only the rest. #6206 (6249 F1),
+					// #6471: of a kept pair's newer publication, only what is new.
+					const untold = untoldLateFindings(pair, lateAuxKept);
+					const advisoryKept = isPrimaryPair
+						? untold.filter((f) => f.semantic !== "blocking")
+						: untold;
+					if (advisoryKept.length === 0) {
+						// Nothing new, or every finding was suppressed. This is a PUSH
+						// surface: silence after a mark is the mark working, not a clean
 						// verdict, so the count rides the bounded per-turn record below
 						// instead of re-announcing the suppression every single turn.
 						lateAuxAnswered += 1;
+						if (delivered)
+							countLateAuxSettlement(settleLateAux(pair, delivered));
 						continue;
 					}
-					// CR J3: the replay above delivers blocking survivors; a
-					// primary pair's advisory carries only the rest.
-					const advisoryKept = isPrimaryPair
-						? lateAuxKept.filter((f) => f.semantic !== "blocking")
-						: lateAuxKept;
-					if (isPrimaryPair && advisoryKept.length === 0) {
-						lateAuxAnswered += 1;
-						if (deliveredBlockerAtMs !== undefined)
-							countLateAuxSettlement(settleLateAux(pair, deliveredBlockerAtMs));
-						continue;
-					}
-					const lines = advisoryKept.map(
-						(f) =>
-							`  ${displayLateAuxPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`,
-					);
-					lateAuxDelivered += lateAuxKept.length;
+					lateAuxDelivered += untold.length;
 					lateAuxAnswered += 1;
 					// #1616 suppressed-bucket rule: a delivery that still has
 					// something to say states what it dropped, once per delivery.
-					const lateAuxSuppressedNote =
-						lateAuxSuppressedHere > 0
-							? `; suppressed by disposition: ${lateAuxSuppressedHere} finding(s)`
-							: "";
-					const lateAuxPart = isPrimaryPair
-						? `🕐 Late primary diagnostics (${pair.serverId} answered after its clean verdict${lateAuxSuppressedNote}):\n${lines.join("\n")}`
-						: `🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\n${lines.join("\n")}`;
+					const lateAuxPart = formatLateAnswerPart({
+						serverId: pair.serverId,
+						role: pair.role,
+						displayPath: displayLateAuxPath,
+						findings: advisoryKept,
+						suppressed: lateAuxSuppressedHere,
+						carried: lateAnswer.carried,
+					});
 					if (isPrimaryPair) {
 						// @delivery-surface: runtime-turn:late-primary-findings
 						advisoryParts.push(lateAuxPart);
@@ -6840,9 +6856,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// the pair's own TTL and ceiling, with its baseline unmoved, so
 					// the scanner's findings are probed and re-gated next turn. The
 					// hold settles fenced by the session, so it passes no guard.
-					// #6206: a delivered part that carried a blocker's warnings keeps
-					// the pair, as the blocker-only branch above does.
-					const heldBlockerAtMs = deliveredBlockerAtMs;
+					// #6206: a delivered primary part keeps the pair, as the branch
+					// above does.
 					// canHold judges the budget at the cap; onHeld settles at that
 					// same instant, so the two cannot disagree (6249 F3).
 					let holdJudgedAtMs: number | undefined;
@@ -6850,13 +6865,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						part: lateAuxPart,
 						canHold: () => {
 							holdJudgedAtMs = Date.now();
-							return canRearmPendingAuxiliary(pair, holdJudgedAtMs);
+							return canKeepDrainedPair(
+								pair,
+								holdJudgedAtMs,
+								holdsRecordedBlocker(pair),
+							);
 						},
-						...(heldBlockerAtMs !== undefined && {
+						...(delivered && {
 							onDelivered: () => {
 								const settled = settleDrainedPendingPair(pair, {
 									drainSessionId,
-									deliveredBlockerAtMs: heldBlockerAtMs,
+									delivered,
+									holdsRecordedBlocker: holdsRecordedBlocker(pair),
 								});
 								if (settled === "kept") lateAuxHoldKept += 1;
 							},
@@ -6865,6 +6885,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							const settled = settleDrainedPendingPair(pair, {
 								drainSessionId,
 								nowMs: holdJudgedAtMs,
+								holdsRecordedBlocker: holdsRecordedBlocker(pair),
 							});
 							if (settled === "rearmed") lateAuxHoldRearmed += 1;
 						},
@@ -6890,40 +6911,27 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// gap. Re-raise it once when the existing bounded late-pair window closes,
 		// preserving the server/file identity in both the ledger and latency row.
 		for (const pair of lateAuxCoverageGapPairs) {
-			const normalizedPairPath = normalizeMapKey(pair.filePath);
 			const isNotifyStall = pair.kind === "notify-stall";
-			const reason = isNotifyStall
-				? "notify-stall-replacement-unavailable"
-				: pair.unattributed
-					? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
-					: "late-auxiliary-never-published-at-rearm-ceiling";
-			const emitted = emitBounded(
-				"lsp_scanner_coverage_gap",
-				`${pair.serverId}:${normalizedPairPath}`,
-				{
-					filePath: normalizedPairPath,
-					durationMs: 0,
-					metadata: {
-						source: "late-auxiliary",
-						serverIds: [pair.serverId],
-						reason,
-						...(isNotifyStall && { reRaised: true }),
-					},
-				},
-				{
-					ledgerKind: "lsp-scanner-coverage-gap",
-					reason: isNotifyStall
-						? "notify-stall replacement was not available before late-coverage ceiling"
-						: reason,
-					capPerTurn: {
-						limit: LATE_AUX_COVERAGE_GAP_DETAIL_CAP_PER_TURN,
-						turnIndex: runtime.turnIndex,
-					},
-				},
-			);
+			const emitted = recordLateAnswerGap({
+				pair,
+				reason: isNotifyStall
+					? "notify-stall-replacement-unavailable"
+					: pair.role === "primary"
+						? "late-primary-no-settled-answer-at-rearm-ceiling"
+						: pair.unattributed
+							? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
+							: "late-auxiliary-never-published-at-rearm-ceiling",
+				turnIndex: runtime.turnIndex,
+				sessionId: drainSessionId ?? "",
+				reRaised: isNotifyStall,
+			});
 			if (emitted) lateAuxCoverageGapDetailCount += 1;
 			else lateAuxCoverageGapDropCount += 1;
 		}
+		queueMissingAnswerLine(
+			turnScope,
+			lateAuxCoverageGapPairs.map((pair) => pair.serverId),
+		);
 		logLatency({
 			type: "phase",
 			toolName: "turn_end",
@@ -7068,6 +7076,26 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			resolvedParts[0],
 			resolvedBlockerFileList.map((entry) => entry.filePath),
 		);
+
+	// #6094: the replay parts leave out what this message's cascade section
+	// shows too, in full (its line is `displayedMessage`'s cut); the records
+	// keep it. Not when the cap cuts the resolved lines or the blockers: the
+	// cut row could be the only one left.
+	const carried = [...resolvedParts, ...blockerParts].join("\n\n");
+	if (capTurnEndMessage(carried) === carried) {
+		for (const { filePath } of Array.from(replayedBlockers.values())) {
+			const cascade = lastObserver.get(normalizeMapKey(filePath))?.run.result;
+			if (!cascade?.formatted) continue;
+			const shown = new Set(
+				cascade.neighbors
+					.filter((n) => pathsEqual(n.filePath, filePath))
+					.flatMap((n) => n.diagnostics)
+					.filter((d) => displayedMessage(d.message) === d.message)
+					.map(lateFindingKey),
+			);
+			refreshLatePrimaryReplay(filePath, shown);
+		}
+	}
 
 	const asIs = (raw: string): ComposedPart => ({ raw, text: raw });
 	// Stale-secret parts sit between the two tiers and are NOT relabelled — they

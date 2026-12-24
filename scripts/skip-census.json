@@ -3,6 +3,132 @@
 	"comment": "Exact skipped-test census for the lanes whose vitest JSON reports check-skip-census.mjs reads (#6122). The linux lane judges only skipped tests under tests/scripts/** (the #6122 population) and refuses a linux row outside that scope; the win32 lane judges every skipped test the Windows unit cell reports. Every row names a test that skipped in a real report of its lane; another in-scope skip, a stale or out-of-scope row, or a missing/empty report refuses.",
 	"rows": [
 		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > links a payload that is already there and installs nothing",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > refuses a download with another digest and drops the old link",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > keeps no payload of an install that failed half way",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > links nothing for a payload whose version check fails",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > still provides the servers after one that failed",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > reuses a verified download",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > knows a recipe for every id it lists",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > ends an install that hangs at its bound",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > withdraws the first link when the second one fails",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > ocaml: dune finds another compiler",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > ocaml: dune finds no compiler",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > ocaml: dune finds its own compiler",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > ends a link step that hangs at its bound",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > points the elixir-ls launcher at the dependencies it pre-built",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > reinstalls a payload whose install never completed",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/provision-lsp-servers.test.ts",
+			"title": "provision-lsp-servers > installs once and then reuses what completed",
+			"lane": "win32",
+			"reason": "POSIX-only: the recipe installs Linux x64 servers (#6498)"
+		},
+		{
+			"file": "tests/scripts/local-nightly-process.test.ts",
+			"title": "local nightly processes > refuses, and removes nothing, when another run holds the name",
+			"lane": "win32",
+			"reason": "POSIX-only: shell stubs stand in for the container engine (#6498)"
+		},
+		{
+			"file": "tests/scripts/local-nightly-process.test.ts",
+			"title": "local nightly processes > removes the container it started, by its id",
+			"lane": "win32",
+			"reason": "POSIX-only: shell stubs stand in for the container engine (#6498)"
+		},
+		{
+			"file": "tests/scripts/local-nightly-process.test.ts",
+			"title": "local nightly processes > marks a fixture installed only when every row of its first run passed",
+			"lane": "win32",
+			"reason": "POSIX-only: shell stubs stand in for the container engine (#6498)"
+		},
+		{
+			"file": "tests/scripts/local-nightly-process.test.ts",
+			"title": "local nightly processes > pins to CPUs the container is allowed to use",
+			"lane": "win32",
+			"reason": "POSIX-only: shell stubs and Linux process state (#6498)"
+		},
+		{
+			"file": "tests/scripts/local-nightly-process.test.ts",
+			"title": "local nightly processes > passes a child's output on when the recorder cannot write",
+			"lane": "win32",
+			"reason": "POSIX-only: shell stubs and Linux process state (#6498)"
+		},
+		{
 			"file": "tests/scripts/changelog.test.ts",
 			"title": "repo CHANGELOG.md contract > every v3.* git tag has a non-empty CHANGELOG section",
 			"lane": "linux",
@@ -985,150 +1111,6 @@
 			"title": "SubagentStop hook, end to end (#2486) > still reaps the stopped agent's own tree, and its leftover process, on SubagentStop (#3694 F5)",
 			"lane": "win32",
 			"reason": "#3694: Linux /proc and POSIX leftover-process fixtures skip on win32"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > degrades each install failure to a warning and never exits non-zero",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 1: every successful server reports its version and lands on PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 3: a download that unpacks no binary warns once per server",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (elixir): a hanging install warns once with its deadline and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (lean): a hanging install warns once with its deadline and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (ocamllsp): a hanging install warns once with its deadline and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (shuck): a hanging install warns once with its deadline and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (elixir): a failed install warns once, removes the payload and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (lean): a failed install warns once, removes the payload and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (ocamllsp): a failed install warns once, removes the payload and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 2 (shuck): a failed install warns once, removes the payload and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (elixir): a binary whose version check fails warns once with its exit code and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (lean): a binary whose version check fails warns once with its exit code and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (ocamllsp): a binary whose version check fails warns once with its exit code and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (shuck): a binary whose version check fails warns once with its exit code and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (elixir): a failing ln -sf warns once with its exit code and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (lean): a failing ln -sf warns once with its exit code and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (ocamllsp): a failing ln -sf warns once with its exit code and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (shuck): a failing ln -sf warns once with its exit code and stays off PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 5: an opam build failure warns once and leaves ocamllsp unavailable",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 5: an opam timeout warns once instead of failing the step",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "tool-smoke extra LSP provisioning (#6247 r2) > provisioning under bash -e walks the state table (#6247 F1) > state row 4 (ocamllsp): a failing dune version check warns once and removes both links",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "ocaml-lsp dune on PATH precondition (#6247 S7) > warns once and withdraws ocamllsp when ocamllsp is installed but dune is not on PATH",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
-		},
-		{
-			"file": "tests/config/extra-lsp-provisioning.test.ts",
-			"title": "ocaml-lsp dune on PATH precondition (#6247 S7) > resolves dune from PI_LENS_HOME/bin and prints an explicit skip when ocamllsp is absent",
-			"lane": "win32",
-			"reason": "POSIX-only: spawns bash -e provisioning (#6326)"
 		}
 	]
 }

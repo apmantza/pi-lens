@@ -1,0 +1,775 @@
+{
+  "source": {
+    "pull": 6479,
+    "run": 51053068315,
+    "head": "f03e5e7c89af7103d235c8cb24f818b08488edc5",
+    "recorded": "2026-12-22",
+    "commands": [
+      "gh api repos/apmantza/pi-lens/check-runs/157648085956",
+      "gh api repos/apmantza/pi-lens/actions/jobs/157648085956",
+      "gh api 'repos/apmantza/pi-lens/actions/runs/51053068315/attempts/1/jobs?per_page=100' (jobs filtered to Install test* and CI gate)"
+    ],
+    "trimmed": "check_run `app` and `pull_requests` removed"
+  },
+  "check_run": {
+    "id": 157648085956,
+    "name": "Install test (macos-latest)",
+    "node_id": "CR_kwDORt8rec8AAAAktI7jxA",
+    "head_sha": "f03e5e7c89af7103d235c8cb24f818b08488edc5",
+    "external_id": "6f909fd0-7318-5f79-9f82-c28fa491b021",
+    "url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/157648085956",
+    "html_url": "https://github.com/apmantza/pi-lens/actions/runs/51053068315/job/157648085956",
+    "details_url": "https://github.com/apmantza/pi-lens/actions/runs/51053068315/job/157648085956",
+    "status": "in_progress",
+    "conclusion": null,
+    "started_at": "2026-12-22T12:33:06Z",
+    "completed_at": null,
+    "output": {
+      "title": null,
+      "summary": null,
+      "text": null,
+      "annotations_count": 0,
+      "annotations_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/157648085956/annotations"
+    },
+    "check_suite": {
+      "id": 137929910383
+    }
+  },
+  "job": {
+    "id": 157648085956,
+    "run_id": 51053068315,
+    "workflow_name": "CI",
+    "head_branch": "fix/6473-npm-native-core",
+    "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/51053068315",
+    "run_attempt": 2,
+    "node_id": "CR_kwDORt8rec8AAAAktI7jxA",
+    "head_sha": "f03e5e7c89af7103d235c8cb24f818b08488edc5",
+    "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/157648085956",
+    "html_url": "https://github.com/apmantza/pi-lens/actions/runs/51053068315/job/157648085956",
+    "status": "in_progress",
+    "conclusion": null,
+    "created_at": "2026-12-22T12:33:04Z",
+    "started_at": "2026-12-22T12:33:06Z",
+    "completed_at": null,
+    "name": "Install test (macos-latest)",
+    "steps": [
+      {
+        "name": "Set up job",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 1,
+        "started_at": "2026-12-22T12:33:07Z",
+        "completed_at": "2026-12-22T12:33:08Z"
+      },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 2,
+        "started_at": "2026-12-22T12:33:08Z",
+        "completed_at": "2026-12-22T12:33:16Z"
+      },
+      {
+        "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 3,
+        "started_at": "2026-12-22T12:33:16Z",
+        "completed_at": "2026-12-22T12:33:26Z"
+      },
+      {
+        "name": "Classify the changed files",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 4,
+        "started_at": "2026-12-22T12:33:26Z",
+        "completed_at": "2026-12-22T12:33:27Z"
+      },
+      {
+        "name": "No install files changed",
+        "status": "completed",
+        "conclusion": "skipped",
+        "number": 5,
+        "started_at": "2026-12-22T12:33:27Z",
+        "completed_at": "2026-12-22T12:33:27Z"
+      },
+      {
+        "name": "Install dependencies",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 6,
+        "started_at": "2026-12-22T12:33:27Z",
+        "completed_at": "2026-12-22T12:33:44Z"
+      },
+      {
+        "name": "POSIX process snapshot proof (macOS)",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 7,
+        "started_at": "2026-12-22T12:33:44Z",
+        "completed_at": "2026-12-22T12:33:49Z"
+      },
+      {
+        "name": "Upload macOS ps corpus output",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 8,
+        "started_at": "2026-12-22T12:33:49Z",
+        "completed_at": "2026-12-22T12:33:51Z"
+      },
+      {
+        "name": "POSIX case-insensitive anchors (APFS)",
+        "status": "in_progress",
+        "conclusion": null,
+        "number": 9,
+        "started_at": "2026-12-22T12:33:51Z",
+        "completed_at": null
+      },
+      {
+        "name": "APFS anchors evaluated floor",
+        "status": "pending",
+        "conclusion": null,
+        "number": 10,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Rule catalog report (non-blocking)",
+        "status": "pending",
+        "conclusion": null,
+        "number": 11,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Pack tarball",
+        "status": "pending",
+        "conclusion": null,
+        "number": 12,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Verify required files in tarball",
+        "status": "pending",
+        "conclusion": null,
+        "number": 13,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Verify package.json entry points exist in tarball",
+        "status": "pending",
+        "conclusion": null,
+        "number": 14,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Install from tarball (simulates pi install npm:pi-lens)",
+        "status": "pending",
+        "conclusion": null,
+        "number": 15,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Verify bundled core grammars shipped in the tarball",
+        "status": "pending",
+        "conclusion": null,
+        "number": 16,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Load each extension entry point (catches missing files)",
+        "status": "pending",
+        "conclusion": null,
+        "number": 17,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Verify no host-provided package shipped in the tarball (#1926)",
+        "status": "pending",
+        "conclusion": null,
+        "number": 18,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Supply host-provided packages the way pi does (#1926)",
+        "status": "pending",
+        "conclusion": null,
+        "number": 19,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Verify extension entry loads (catches missing node_modules deps)",
+        "status": "pending",
+        "conclusion": null,
+        "number": 20,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Startup not weakened \u2014 entry loads from precompiled dist (#182)",
+        "status": "pending",
+        "conclusion": null,
+        "number": 21,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+        "status": "pending",
+        "conclusion": null,
+        "number": 41,
+        "started_at": null,
+        "completed_at": null
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "status": "pending",
+        "conclusion": null,
+        "number": 42,
+        "started_at": null,
+        "completed_at": null
+      }
+    ],
+    "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/157648085956",
+    "labels": [
+      "macos-latest"
+    ],
+    "runner_id": 1000449030,
+    "runner_name": "GitHub Actions 1000449030",
+    "runner_group_id": 0,
+    "runner_group_name": "GitHub Actions"
+  },
+  "annotations": [],
+  "attempt_1_jobs": {
+    "total_count": 4,
+    "jobs": [
+      {
+        "id": 157631121773,
+        "run_id": 51053068315,
+        "workflow_name": "CI",
+        "head_branch": "fix/6473-npm-native-core",
+        "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/51053068315",
+        "run_attempt": 1,
+        "node_id": "CR_kwDORt8rec8AAAAks4wJbQ",
+        "head_sha": "f03e5e7c89af7103d235c8cb24f818b08488edc5",
+        "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/157631121773",
+        "html_url": "https://github.com/apmantza/pi-lens/actions/runs/51053068315/job/157631121773",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "created_at": "2026-12-22T12:07:54Z",
+        "started_at": "2026-12-22T12:07:54Z",
+        "completed_at": "2026-12-22T12:23:54Z",
+        "name": "Install test (macos-latest)",
+        "steps": [],
+        "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/157631121773",
+        "labels": [
+          "macos-latest"
+        ],
+        "runner_id": 0,
+        "runner_name": "",
+        "runner_group_id": 0,
+        "runner_group_name": ""
+      },
+      {
+        "id": 157631122019,
+        "run_id": 51053068315,
+        "workflow_name": "CI",
+        "head_branch": "fix/6473-npm-native-core",
+        "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/51053068315",
+        "run_attempt": 1,
+        "node_id": "CR_kwDORt8rec8AAAAks4wKYw",
+        "head_sha": "f03e5e7c89af7103d235c8cb24f818b08488edc5",
+        "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/157631122019",
+        "html_url": "https://github.com/apmantza/pi-lens/actions/runs/51053068315/job/157631122019",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-22T12:07:54Z",
+        "started_at": "2026-12-22T12:08:59Z",
+        "completed_at": "2026-12-22T12:10:52Z",
+        "name": "Install test (windows-latest)",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1,
+            "started_at": "2026-12-22T12:09:01Z",
+            "completed_at": "2026-12-22T12:09:02Z"
+          },
+          {
+            "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2,
+            "started_at": "2026-12-22T12:09:02Z",
+            "completed_at": "2026-12-22T12:09:14Z"
+          },
+          {
+            "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3,
+            "started_at": "2026-12-22T12:09:14Z",
+            "completed_at": "2026-12-22T12:09:23Z"
+          },
+          {
+            "name": "Classify the changed files",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 4,
+            "started_at": "2026-12-22T12:09:23Z",
+            "completed_at": "2026-12-22T12:09:27Z"
+          },
+          {
+            "name": "No install files changed",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 5,
+            "started_at": "2026-12-22T12:09:27Z",
+            "completed_at": "2026-12-22T12:09:27Z"
+          },
+          {
+            "name": "Install dependencies",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 6,
+            "started_at": "2026-12-22T12:09:27Z",
+            "completed_at": "2026-12-22T12:09:56Z"
+          },
+          {
+            "name": "POSIX process snapshot proof (macOS)",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 7,
+            "started_at": "2026-12-22T12:09:56Z",
+            "completed_at": "2026-12-22T12:09:56Z"
+          },
+          {
+            "name": "Upload macOS ps corpus output",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 8,
+            "started_at": "2026-12-22T12:09:56Z",
+            "completed_at": "2026-12-22T12:09:56Z"
+          },
+          {
+            "name": "POSIX case-insensitive anchors (APFS)",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 9,
+            "started_at": "2026-12-22T12:09:56Z",
+            "completed_at": "2026-12-22T12:09:56Z"
+          },
+          {
+            "name": "APFS anchors evaluated floor",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 10,
+            "started_at": "2026-12-22T12:09:56Z",
+            "completed_at": "2026-12-22T12:09:56Z"
+          },
+          {
+            "name": "Rule catalog report (non-blocking)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 11,
+            "started_at": "2026-12-22T12:09:56Z",
+            "completed_at": "2026-12-22T12:09:57Z"
+          },
+          {
+            "name": "Pack tarball",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 12,
+            "started_at": "2026-12-22T12:09:57Z",
+            "completed_at": "2026-12-22T12:10:06Z"
+          },
+          {
+            "name": "Verify required files in tarball",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 13,
+            "started_at": "2026-12-22T12:10:06Z",
+            "completed_at": "2026-12-22T12:10:07Z"
+          },
+          {
+            "name": "Verify package.json entry points exist in tarball",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 14,
+            "started_at": "2026-12-22T12:10:07Z",
+            "completed_at": "2026-12-22T12:10:09Z"
+          },
+          {
+            "name": "Install from tarball (simulates pi install npm:pi-lens)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 15,
+            "started_at": "2026-12-22T12:10:09Z",
+            "completed_at": "2026-12-22T12:10:37Z"
+          },
+          {
+            "name": "Verify bundled core grammars shipped in the tarball",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 16,
+            "started_at": "2026-12-22T12:10:37Z",
+            "completed_at": "2026-12-22T12:10:37Z"
+          },
+          {
+            "name": "Load each extension entry point (catches missing files)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 17,
+            "started_at": "2026-12-22T12:10:37Z",
+            "completed_at": "2026-12-22T12:10:38Z"
+          },
+          {
+            "name": "Verify no host-provided package shipped in the tarball (#1926)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 18,
+            "started_at": "2026-12-22T12:10:38Z",
+            "completed_at": "2026-12-22T12:10:39Z"
+          },
+          {
+            "name": "Supply host-provided packages the way pi does (#1926)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 19,
+            "started_at": "2026-12-22T12:10:39Z",
+            "completed_at": "2026-12-22T12:10:47Z"
+          },
+          {
+            "name": "Verify extension entry loads (catches missing node_modules deps)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 20,
+            "started_at": "2026-12-22T12:10:47Z",
+            "completed_at": "2026-12-22T12:10:48Z"
+          },
+          {
+            "name": "Startup not weakened \u2014 entry loads from precompiled dist (#182)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 21,
+            "started_at": "2026-12-22T12:10:48Z",
+            "completed_at": "2026-12-22T12:10:49Z"
+          },
+          {
+            "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 41,
+            "started_at": "2026-12-22T12:10:49Z",
+            "completed_at": "2026-12-22T12:10:49Z"
+          },
+          {
+            "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 42,
+            "started_at": "2026-12-22T12:10:49Z",
+            "completed_at": "2026-12-22T12:10:50Z"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 43,
+            "started_at": "2026-12-22T12:10:50Z",
+            "completed_at": "2026-12-22T12:10:51Z"
+          }
+        ],
+        "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/157631122019",
+        "labels": [
+          "windows-latest"
+        ],
+        "runner_id": 1000448936,
+        "runner_name": "GitHub Actions 1000448936",
+        "runner_group_id": 0,
+        "runner_group_name": "GitHub Actions"
+      },
+      {
+        "id": 157631122324,
+        "run_id": 51053068315,
+        "workflow_name": "CI",
+        "head_branch": "fix/6473-npm-native-core",
+        "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/51053068315",
+        "run_attempt": 1,
+        "node_id": "CR_kwDORt8rec8AAAAks4wLlA",
+        "head_sha": "f03e5e7c89af7103d235c8cb24f818b08488edc5",
+        "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/157631122324",
+        "html_url": "https://github.com/apmantza/pi-lens/actions/runs/51053068315/job/157631122324",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-22T12:07:54Z",
+        "started_at": "2026-12-22T12:13:45Z",
+        "completed_at": "2026-12-22T12:14:22Z",
+        "name": "Install test (ubuntu-latest)",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1,
+            "started_at": "2026-12-22T12:13:46Z",
+            "completed_at": "2026-12-22T12:13:47Z"
+          },
+          {
+            "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2,
+            "started_at": "2026-12-22T12:13:47Z",
+            "completed_at": "2026-12-22T12:13:52Z"
+          },
+          {
+            "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3,
+            "started_at": "2026-12-22T12:13:52Z",
+            "completed_at": "2026-12-22T12:13:56Z"
+          },
+          {
+            "name": "Classify the changed files",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 4,
+            "started_at": "2026-12-22T12:13:56Z",
+            "completed_at": "2026-12-22T12:13:57Z"
+          },
+          {
+            "name": "No install files changed",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 5,
+            "started_at": "2026-12-22T12:13:57Z",
+            "completed_at": "2026-12-22T12:13:57Z"
+          },
+          {
+            "name": "Install dependencies",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 6,
+            "started_at": "2026-12-22T12:13:57Z",
+            "completed_at": "2026-12-22T12:14:07Z"
+          },
+          {
+            "name": "POSIX process snapshot proof (macOS)",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 7,
+            "started_at": "2026-12-22T12:14:07Z",
+            "completed_at": "2026-12-22T12:14:07Z"
+          },
+          {
+            "name": "Upload macOS ps corpus output",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 8,
+            "started_at": "2026-12-22T12:14:07Z",
+            "completed_at": "2026-12-22T12:14:07Z"
+          },
+          {
+            "name": "POSIX case-insensitive anchors (APFS)",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 9,
+            "started_at": "2026-12-22T12:14:07Z",
+            "completed_at": "2026-12-22T12:14:07Z"
+          },
+          {
+            "name": "APFS anchors evaluated floor",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 10,
+            "started_at": "2026-12-22T12:14:07Z",
+            "completed_at": "2026-12-22T12:14:07Z"
+          },
+          {
+            "name": "Rule catalog report (non-blocking)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 11,
+            "started_at": "2026-12-22T12:14:07Z",
+            "completed_at": "2026-12-22T12:14:07Z"
+          },
+          {
+            "name": "Pack tarball",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 12,
+            "started_at": "2026-12-22T12:14:07Z",
+            "completed_at": "2026-12-22T12:14:12Z"
+          },
+          {
+            "name": "Verify required files in tarball",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 13,
+            "started_at": "2026-12-22T12:14:12Z",
+            "completed_at": "2026-12-22T12:14:13Z"
+          },
+          {
+            "name": "Verify package.json entry points exist in tarball",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 14,
+            "started_at": "2026-12-22T12:14:13Z",
+            "completed_at": "2026-12-22T12:14:13Z"
+          },
+          {
+            "name": "Install from tarball (simulates pi install npm:pi-lens)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 15,
+            "started_at": "2026-12-22T12:14:13Z",
+            "completed_at": "2026-12-22T12:14:15Z"
+          },
+          {
+            "name": "Verify bundled core grammars shipped in the tarball",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 16,
+            "started_at": "2026-12-22T12:14:15Z",
+            "completed_at": "2026-12-22T12:14:15Z"
+          },
+          {
+            "name": "Load each extension entry point (catches missing files)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 17,
+            "started_at": "2026-12-22T12:14:15Z",
+            "completed_at": "2026-12-22T12:14:15Z"
+          },
+          {
+            "name": "Verify no host-provided package shipped in the tarball (#1926)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 18,
+            "started_at": "2026-12-22T12:14:15Z",
+            "completed_at": "2026-12-22T12:14:16Z"
+          },
+          {
+            "name": "Supply host-provided packages the way pi does (#1926)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 19,
+            "started_at": "2026-12-22T12:14:16Z",
+            "completed_at": "2026-12-22T12:14:17Z"
+          },
+          {
+            "name": "Verify extension entry loads (catches missing node_modules deps)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 20,
+            "started_at": "2026-12-22T12:14:17Z",
+            "completed_at": "2026-12-22T12:14:17Z"
+          },
+          {
+            "name": "Startup not weakened \u2014 entry loads from precompiled dist (#182)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 21,
+            "started_at": "2026-12-22T12:14:17Z",
+            "completed_at": "2026-12-22T12:14:17Z"
+          },
+          {
+            "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 41,
+            "started_at": "2026-12-22T12:14:17Z",
+            "completed_at": "2026-12-22T12:14:17Z"
+          },
+          {
+            "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 42,
+            "started_at": "2026-12-22T12:14:17Z",
+            "completed_at": "2026-12-22T12:14:17Z"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 43,
+            "started_at": "2026-12-22T12:14:17Z",
+            "completed_at": "2026-12-22T12:14:17Z"
+          }
+        ],
+        "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/157631122324",
+        "labels": [
+          "ubuntu-latest"
+        ],
+        "runner_id": 1000448945,
+        "runner_name": "GitHub Actions 1000448945",
+        "runner_group_id": 0,
+        "runner_group_name": "GitHub Actions"
+      },
+      {
+        "id": 157647700210,
+        "run_id": 51053068315,
+        "workflow_name": "CI",
+        "head_branch": "fix/6473-npm-native-core",
+        "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/51053068315",
+        "run_attempt": 1,
+        "node_id": "CR_kwDORt8rec8AAAAktIkA8g",
+        "head_sha": "f03e5e7c89af7103d235c8cb24f818b08488edc5",
+        "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/157647700210",
+        "html_url": "https://github.com/apmantza/pi-lens/actions/runs/51053068315/job/157647700210",
+        "status": "completed",
+        "conclusion": "failure",
+        "created_at": "2026-12-22T12:32:29Z",
+        "started_at": "2026-12-22T12:32:35Z",
+        "completed_at": "2026-12-22T12:32:39Z",
+        "name": "CI gate",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1,
+            "started_at": "2026-12-22T12:32:36Z",
+            "completed_at": "2026-12-22T12:32:36Z"
+          },
+          {
+            "name": "Require passing checks",
+            "status": "completed",
+            "conclusion": "failure",
+            "number": 2,
+            "started_at": "2026-12-22T12:32:36Z",
+            "completed_at": "2026-12-22T12:32:36Z"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3,
+            "started_at": "2026-12-22T12:32:36Z",
+            "completed_at": "2026-12-22T12:32:36Z"
+          }
+        ],
+        "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/157647700210",
+        "labels": [
+          "ubuntu-latest"
+        ],
+        "runner_id": 1000449027,
+        "runner_name": "GitHub Actions 1000449027",
+        "runner_group_id": 0,
+        "runner_group_name": "GitHub Actions"
+      }
+    ]
+  }
+}

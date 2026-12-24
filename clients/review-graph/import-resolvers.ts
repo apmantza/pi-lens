@@ -29,6 +29,7 @@ import { isUnderDir, normalizeMapKey, walkUpDirs } from "../path-utils.js";
 import {
 	aliasedImportTargets,
 	referencedProjectImportTarget,
+	tsconfigPackageImportOptions,
 } from "./tsconfig-paths.js";
 import { buildModuleGraph, type WorkspaceModule } from "./workspace-modules.js";
 
@@ -312,6 +313,305 @@ export function resolveProjectReferenceImport(
 }
 
 /**
+ * Conditions accepted while resolving a package.json `imports` target. Node
+ * resolves `import` for ESM and `require` for CJS; the static graph resolves
+ * both module kinds through one reader, so both are active, and the target
+ * object's declared key order decides which matching condition wins. TypeScript
+ * adds `types` and the governing tsconfig's `customConditions` (#6444); `browser`
+ * and other non-Node conditions stay inactive unless configured, and `default`
+ * always matches.
+ */
+const PACKAGE_IMPORT_CONDITIONS = new Set([
+	"node",
+	"import",
+	"require",
+	"types",
+	"default",
+]);
+
+/** Bounds that keep a hostile `imports` map from throwing out of graph build. */
+const PACKAGE_IMPORT_MAX_ALIAS_HOPS = 32;
+const PACKAGE_IMPORT_MAX_SPECIFIER_LENGTH = 4096;
+const PACKAGE_IMPORT_MAX_TARGET_DEPTH = 64;
+
+interface PackageImportsScope {
+	packageRoot: string;
+	imports: Record<string, unknown>;
+}
+
+interface PackageImportResolution {
+	cwd: string;
+	importerDir: string;
+	packageRoot: string;
+	imports: Record<string, unknown>;
+	conditions: ReadonlySet<string>;
+	rootDir?: string;
+	outDir?: string;
+}
+
+interface PackageImportState {
+	aliasHops: number;
+}
+
+/**
+ * A resolved package-import target: an existing file's candidate list,
+ * `false` when the branch explicitly ends the search (null, empty array,
+ * invalid target), or `undefined` when the candidate missed and the next
+ * array item or condition may try.
+ */
+type ResolvedPackageImportTarget = string[] | false | undefined;
+
+/**
+ * The nearest package.json scope (#6444): Node resolves `#` specifiers from
+ * the package.json nearest the importing file, never an outer workspace root
+ * once a nearer package.json exists, and never outside `cwd`.
+ */
+function findPackageImportsScope(
+	cwd: string,
+	importerDir: string,
+): PackageImportsScope | undefined {
+	for (const dir of walkUpDirs(importerDir)) {
+		if (!isWithin(cwd, dir)) break;
+		const manifestPath = path.join(dir, "package.json");
+		if (!isFile(manifestPath)) continue;
+		const read = readProjectJson<{ imports?: unknown } | null>(manifestPath);
+		if (read.kind !== "ok" || !read.value) return undefined;
+		const imports = read.value.imports;
+		if (!imports || typeof imports !== "object") return undefined;
+		return {
+			packageRoot: dir,
+			imports: imports as Record<string, unknown>,
+		};
+	}
+	return undefined;
+}
+
+function validPackageImportTarget(target: string): boolean {
+	return target
+		.split(/[\\/]/)
+		.every(
+			(segment) =>
+				segment !== "" &&
+				segment !== "." &&
+				segment !== ".." &&
+				segment.toLowerCase() !== "node_modules",
+		);
+}
+
+function validBarePackageTarget(target: string): boolean {
+	return target
+		.split(/[\\/]/)
+		.every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
+function matchPackageImportsKey(
+	imports: Record<string, unknown>,
+	specifier: string,
+): { key: string; patternMatch: string | null } | undefined {
+	if (Object.prototype.hasOwnProperty.call(imports, specifier)) {
+		return { key: specifier, patternMatch: null };
+	}
+	let best:
+		| {
+				key: string;
+				prefix: string;
+				patternMatch: string;
+		  }
+		| undefined;
+	for (const key of Object.keys(imports)) {
+		const star = key.indexOf("*");
+		if (star === -1) continue;
+		const prefix = key.slice(0, star);
+		const suffix = key.slice(star + 1);
+		if (
+			!specifier.startsWith(prefix) ||
+			!specifier.endsWith(suffix) ||
+			specifier.length < key.length
+		) {
+			continue;
+		}
+		if (
+			!best ||
+			prefix.length > best.prefix.length ||
+			(prefix.length === best.prefix.length && key.length > best.key.length)
+		) {
+			best = {
+				key,
+				prefix,
+				patternMatch: specifier.slice(
+					prefix.length,
+					specifier.length - suffix.length,
+				),
+			};
+		}
+	}
+	return best ? { key: best.key, patternMatch: best.patternMatch } : undefined;
+}
+
+function mapOutDirTargetToRootDir(
+	targetPath: string,
+	resolution: PackageImportResolution,
+): string {
+	const { outDir, rootDir } = resolution;
+	if (!outDir || !rootDir || !isUnderDir(targetPath, outDir)) return targetPath;
+	return path.resolve(rootDir, path.relative(outDir, targetPath));
+}
+
+function resolvePackageImportsTarget(
+	target: unknown,
+	patternMatch: string | null,
+	resolution: PackageImportResolution,
+	state: PackageImportState,
+	depth: number,
+): ResolvedPackageImportTarget {
+	if (depth > PACKAGE_IMPORT_MAX_TARGET_DEPTH) return false;
+	if (target === null) return false;
+	if (typeof target === "string") {
+		if (target.startsWith("./")) {
+			const substituted =
+				patternMatch === null ? target : target.replaceAll("*", patternMatch);
+			if (!validPackageImportTarget(substituted.slice(2))) return false;
+			const literal = path.resolve(resolution.packageRoot, substituted);
+			for (const file of [
+				mapOutDirTargetToRootDir(literal, resolution),
+				literal,
+			]) {
+				const ext = path.extname(file).toLowerCase();
+				const found = firstExistingFile(
+					resolution.cwd,
+					jsTsExtensionCandidates(file, file.replace(JS_TS_EXT_RE, ""), ext),
+				);
+				if (found.length) return found;
+			}
+			return undefined;
+		}
+		if (target.startsWith("#")) {
+			const specifier =
+				patternMatch === null ? target : target.replaceAll("*", patternMatch);
+			const aliased = resolveAliasedImport(
+				resolution.cwd,
+				specifier,
+				resolution.importerDir,
+			);
+			if (aliased.length) return aliased;
+			const referenced = resolveProjectReferenceImport(
+				resolution.cwd,
+				specifier,
+				resolution.importerDir,
+			);
+			if (referenced.length) return referenced;
+			return resolvePackageImportsSpecifier(
+				resolution,
+				specifier,
+				state,
+				depth + 1,
+			);
+		}
+		const bare =
+			patternMatch === null ? target : target.replaceAll("*", patternMatch);
+		if (!validBarePackageTarget(bare)) return false;
+		const hit = resolveWorkspacePackageImport(resolution.cwd, bare);
+		return hit.length ? hit : undefined;
+	}
+	if (Array.isArray(target)) {
+		for (const item of target) {
+			if (item === null) continue;
+			const resolved = resolvePackageImportsTarget(
+				item,
+				patternMatch,
+				resolution,
+				state,
+				depth + 1,
+			);
+			if (resolved === undefined || resolved === false) continue;
+			return resolved;
+		}
+		return false;
+	}
+	if (target && typeof target === "object") {
+		for (const [condition, value] of Object.entries(
+			target as Record<string, unknown>,
+		)) {
+			if (condition !== "default" && !resolution.conditions.has(condition)) {
+				continue;
+			}
+			const resolved = resolvePackageImportsTarget(
+				value,
+				patternMatch,
+				resolution,
+				state,
+				depth + 1,
+			);
+			if (resolved !== undefined) return resolved;
+		}
+		return undefined;
+	}
+	return false;
+}
+
+function resolvePackageImportsSpecifier(
+	resolution: PackageImportResolution,
+	specifier: string,
+	state: PackageImportState,
+	depth: number,
+): ResolvedPackageImportTarget {
+	if (
+		specifier.length <= 1 ||
+		specifier.length > PACKAGE_IMPORT_MAX_SPECIFIER_LENGTH ||
+		state.aliasHops >= PACKAGE_IMPORT_MAX_ALIAS_HOPS
+	) {
+		return false;
+	}
+	const match = matchPackageImportsKey(resolution.imports, specifier);
+	if (!match) return false;
+	state.aliasHops += 1;
+	return resolvePackageImportsTarget(
+		resolution.imports[match.key],
+		match.patternMatch,
+		resolution,
+		state,
+		depth,
+	);
+}
+
+/**
+ * Resolve a package.json `imports` subpath specifier (`#internal`, `#lib/*`,
+ * `#/*`) from the nearest package scope to an in-project file (#6444). The
+ * target is package-root-relative (or a bare workspace package), resolved
+ * through conditions, `*` patterns, `outDir`/`rootDir`, and `#` aliases per the
+ * package imports map, then probed with the same source-twin candidate order
+ * as relative and workspace-subpath imports.
+ */
+export function resolvePackageImports(
+	cwd: string,
+	source: string,
+	importerDir: string,
+): string[] {
+	if (!source.startsWith("#")) return [];
+	const scope = findPackageImportsScope(cwd, importerDir);
+	if (!scope) return [];
+	const options = tsconfigPackageImportOptions(importerDir);
+	const conditions = new Set(PACKAGE_IMPORT_CONDITIONS);
+	for (const condition of options.customConditions) conditions.add(condition);
+	const resolution: PackageImportResolution = {
+		cwd,
+		importerDir,
+		packageRoot: scope.packageRoot,
+		imports: scope.imports,
+		conditions,
+		...(options.rootDir ? { rootDir: options.rootDir } : {}),
+		...(options.outDir ? { outDir: options.outDir } : {}),
+	};
+	const target = resolvePackageImportsSpecifier(
+		resolution,
+		source,
+		{ aliasHops: 0 },
+		0,
+	);
+	return Array.isArray(target) ? target : [];
+}
+
+/**
  * Resolve a bare specifier that names a sibling workspace package (npm/pnpm
  * workspaces, cargo, go.work — detected by `workspace-modules.ts`) to that
  * package's entry file, or a file within it for a subpath import (#775). A
@@ -348,16 +648,14 @@ export function resolveWorkspacePackageImport(
  * both candidate lists.
  */
 function resolveJsTs(cwd: string, filePath: string, source: string): string[] {
+	const importerDir = path.dirname(filePath);
 	if (!source.startsWith(".")) {
-		const aliased = resolveAliasedImport(cwd, source, path.dirname(filePath));
+		const aliased = resolveAliasedImport(cwd, source, importerDir);
 		if (aliased.length) return aliased;
-		const referenced = resolveProjectReferenceImport(
-			cwd,
-			source,
-			path.dirname(filePath),
-		);
-		return referenced.length
-			? referenced
+		const referenced = resolveProjectReferenceImport(cwd, source, importerDir);
+		if (referenced.length) return referenced;
+		return source.startsWith("#")
+			? resolvePackageImports(cwd, source, importerDir)
 			: resolveWorkspacePackageImport(cwd, source);
 	}
 	return firstExistingFile(cwd, jsTsCandidatePaths(filePath, source));

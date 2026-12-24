@@ -271,6 +271,8 @@ jobs:
             --json "$RUNNER_TEMP/hot-path-latency.json"
 
   # The shard aggregates own teardown-race decisions. A failed dependency must not skip this job.
+  # #6483: `install-test-macos` is deliberately absent from `needs`: macOS runner
+  # capacity must not hold a PR. scripts/ci-verdict.mjs judges that leg.
   ci-gate:
     name: CI gate
     if: always()
@@ -1293,6 +1295,16 @@ jobs:
         shell: bash
         run: node scripts/check-skip-census.mjs --lane win32 --report "$RUNNER_TEMP/windows-vitest-results.json" --shard windows-unit
 
+      # #6517: a cold zip-tool install through the real installer. It must run
+      # under pwsh, whose PSModulePath the installer's children inherit. A few
+      # seconds; exit 2 is a failed download, not a failed unpack.
+      - name: Cold zip tool install under PowerShell 7
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/smoke-zip-install.mjs
+
   # Simulates pi's real install path: a `git:` install runs `npm install
   # --omit=dev`, which triggers `prepare` → `build:dist` FROM SOURCE with the
   # dev-only @types/node ABSENT. That's the path that broke with TS2688 (#193)
@@ -1502,15 +1514,16 @@ jobs:
     # run every step: the script
     # reads any non-pull_request event as install=true, and so does an
     # unreadable or empty file list (shape 48, doubt installs).
-    permissions:
+    permissions: &install-test-permissions
       contents: read
       pull-requests: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
 
-    steps:
+    # #6483: the macOS leg below runs these same steps; edit them here only.
+    steps: &install-test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.ref }}
@@ -1743,10 +1756,13 @@ jobs:
           }
           # The published entry is compiled JS (prepare builds dist/); pi loads
           # it directly instead of jiti-transpiling source on startup (#182).
-          tar -tzf "$TARBALL" | grep "package/dist/index.js" || {
-            echo "ERROR: dist/index.js missing from tarball"
-            exit 1
-          }
+          # It is a small file that loads the bundle, core.cjs (#6473).
+          for DIST_FILE in index.js core.cjs; do
+            tar -tzf "$TARBALL" | grep "package/dist/$DIST_FILE" || {
+              echo "ERROR: dist/$DIST_FILE missing from tarball"
+              exit 1
+            }
+          done
           # Skills ship at package root (skills/), and pi.skills is "./skills":
           # pi resolves a non-glob manifest entry against the PACKAGE ROOT
           # (collectFilesFromManifestEntries), so anything with ../ escapes the
@@ -1938,3 +1954,20 @@ jobs:
             exit 1
           }
           echo "Startup loads from dist ✓"
+
+  # #6483: the macOS leg is its own job so `CI gate` neither waits for it nor
+  # fails on it: macOS runner capacity must not hold a PR. It keeps the check
+  # name `Install test (macos-latest)` and runs install-test's steps (the alias
+  # below). scripts/ci-verdict.mjs judges it: red on a runner gates, queued or
+  # no-runner is reported as untested on macOS. A master failure still reds the
+  # run.
+  install-test-macos:
+    name: Install test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions: *install-test-permissions
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    steps: *install-test-steps

@@ -903,8 +903,8 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		// one the late-RUNNER lane needed are now one `applyPushedFindingPolicy`
 		// call, so the gate and the evidence name that call. Same stack, same
 		// identities — only the spelling moved.
-		["drainLateAnswer"],
-		["drainLateAnswer({"],
+		["judgeLateAnswer"],
+		["lateAnswer.kept"],
 	),
 	// #6094: a primary server's late answer rides the SAME drain as its
 	// auxiliary twin (one population in the pending store, one loop), but
@@ -916,8 +916,8 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		RUNTIME_TURN_FILE,
 		"Turn-end late primary LSP findings (collect-later probe of primary " +
 			"client caches whose checking work published after a clean verdict).",
-		["drainLateAnswer"],
-		["drainLateAnswer({"],
+		["judgeLateAnswer"],
+		["lateAnswer.kept"],
 	),
 	"runtime-turn:late-runner-findings": gated(
 		RUNTIME_TURN_FILE,
@@ -1086,7 +1086,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		"clients/widget-state.ts",
 		"TUI footer blocking/error/warning tally.",
 		["reconcileStaleWidgetFiles", "isBlocking"],
-		["isBlocking(diagnostic)", "reconcileStaleWidgetFiles()"],
+		["isBlocking(diagnostic)", "reconcileStaleWidgetFiles(undefined, getFlag)"],
 	),
 	"agent-nudge:context-message": labeled(
 		"clients/agent-nudge.ts",

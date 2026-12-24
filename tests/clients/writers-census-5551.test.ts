@@ -484,8 +484,12 @@ const WRITE_SITES: Record<string, SiteRow> = {
 	"clients/installer/index.ts": {
 		// 80: the duplicate compatibility downloader was removed; payload writes
 		// are owned by clients/installer/download.ts. 80 -> 81 (#5827): the venv
-		// rung removes the pip-less venv it refuses.
-		sites: 81,
+		// rung removes the pip-less venv it refuses. 81 -> 80 (#6517): the two
+		// scratch-folder mkdirs folded into `unpackArchive`. 80 -> 86 (#6509):
+		// the github and maven installs write into a stage directory (create,
+		// publish by rename, remove). 86 -> 87: a read-only folder of a scratch
+		// tree gets its write bit back before the delete.
+		sites: 87,
 		cls: "install",
 		why: "tool installs, their stamps and their locks",
 	},
@@ -547,6 +551,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "state",
 		why: "the session-start log",
 	},
+	"clients/lsp/opengrep-private-root.ts": {
+		sites: 11,
+		cls: "state",
+		why: "the private copies of edited files under the pi-lens data dir, removed after each scan, at exit and by the next start",
+	},
 	"clients/lsp/server-launch.ts": {
 		sites: 2,
 		cls: "install",
@@ -603,9 +612,9 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		why: "the project-diagnostics snapshot and delta report",
 	},
 	"clients/project-snapshot.ts": {
-		sites: 10,
+		sites: 11,
 		cls: "state",
-		why: "the project snapshot and its staging files",
+		why: "the project snapshot, its sequence-index meta and staging files",
 	},
 	"clients/recent-touches.ts": {
 		sites: 2,

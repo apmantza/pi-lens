@@ -1,0 +1,328 @@
+// #6475 slice 3: the one edit a nightly cell measures. It does what production
+// does after a write tool: the file is on disk, the post-write pipeline syncs
+// it (`resyncLspFile`), then the dispatch lsp runner judges it. No wait, scope
+// or save option is restated here; a change to any of them changes the cell.
+//
+// The runner returns findings in the dispatcher's shape and drops the touch's
+// confirmation, so the driver also hands back what the runner's own
+// `touchFile` call was sent and resolved.
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const RUNNER_TOUCH_SOURCE = "dispatch-lsp-runner";
+
+/**
+ * The flags an operator would have set for this cell: an opt-in auxiliary the
+ * fixture names is on, and `primaryOnly` switches the default-on ones off.
+ */
+function flagsFor(profiles, auxiliaryServerIds, primaryOnly) {
+	return (flag) => {
+		for (const profile of profiles) {
+			if (profile.killSwitchFlag === flag) return primaryOnly;
+			if (profile.optInFlag === flag)
+				return !primaryOnly && auxiliaryServerIds.includes(profile.serverId);
+		}
+		return undefined;
+	};
+}
+
+/**
+ * The wait for the auxiliaries' clients before the send, from the row
+ * production logged for the touch labelled `source`; undefined with none.
+ * `wanted` are the auxiliaries that apply to the file: one with no client is
+ * `notReady`, so a server that cannot start is named.
+ */
+export function readinessFromRows(rows, { source, wanted = [] }) {
+	const row = rows.findLast(
+		(r) => r.phase === "auxiliary_readiness" && r.metadata?.source === source,
+	);
+	if (!row) return undefined;
+	const { serverIds = [], coldServerIds = [] } = row.metadata;
+	return {
+		ms: row.durationMs,
+		ready: serverIds,
+		cold: coldServerIds,
+		notReady: wanted.filter((id) => !serverIds.includes(id)),
+	};
+}
+
+/** `readiness` as a report row prints it. */
+export function describeReadiness({ ms, ready, cold, notReady }) {
+	const named = [
+		["", ready],
+		["cold=", cold],
+		["not-ready=", notReady],
+	].flatMap(([label, ids]) =>
+		ids.length > 0 ? [`${label}${ids.join("+")}`] : [],
+	);
+	return `${ms}ms(${named.join(" ")})`;
+}
+
+/**
+ * One edit's `primaryMs`, from the rows production logged for it: the write to
+ * the runner's touch, plus that touch, less its wait for the auxiliaries after
+ * the primary answered. A row set that cannot say gives the reason instead.
+ */
+export function primaryFromRows(rows, { source, offsetMs, profiles }) {
+	const unreadable = (reason) => ({
+		primaryMs: null,
+		auxMs: null,
+		unreadable: reason,
+	});
+	const touches = rows.filter(
+		(row) => row.phase === "lsp_touch_file" && row.metadata?.source === source,
+	);
+	if (touches.length !== 1)
+		return unreadable(`${touches.length} lsp_touch_file rows for ${source}`);
+	const [{ durationMs, metadata }] = touches;
+	if (!Array.isArray(metadata.serverIds))
+		return unreadable(
+			`lsp_touch_file names no answering server (${metadata.failureKind})`,
+		);
+	const waits = rows.filter((row) => row.phase === "lsp_aux_wait_outcome");
+	const awaitsAux =
+		metadata.clientScope === "with-auxiliary" &&
+		metadata.serverIds.some((id) => profiles.some((p) => p.serverId === id));
+	if (waits.length !== (awaitsAux ? 1 : 0))
+		return unreadable(
+			`${waits.length} lsp_aux_wait_outcome rows for a ${metadata.clientScope} touch`,
+		);
+	// The `aggregate` shape is one wait over every server, with no primary in it.
+	if (awaitsAux && waits[0].metadata?.waitShape !== "aux_grace")
+		return unreadable(
+			`lsp_aux_wait_outcome waitShape ${waits[0].metadata?.waitShape} records no primary answer time`,
+		);
+	const auxMs = awaitsAux ? waits[0].durationMs : 0;
+	const primaryMs = Math.round(offsetMs + durationMs - auxMs);
+	// An auxiliary's finding arrives when that server answered, not when the
+	// primary did.
+	const arrivals = (awaitsAux ? (waits[0].metadata.outcomes ?? []) : []).map(
+		(o) => [o.serverId, Math.round(primaryMs + o.elapsedMs)],
+	);
+	return {
+		primaryMs,
+		auxMs,
+		unreadable: null,
+		...(arrivals.length > 0 && {
+			auxArrivalMs: Object.fromEntries(arrivals),
+		}),
+	};
+}
+
+/** The rows the latency log gained for `file` since `mark()`. */
+export function latencyRows(latency) {
+	const size = async () => {
+		await latency.flushLatencyLog();
+		const log = latency.getLatencyLogPath();
+		return fs.existsSync(log) ? fs.statSync(log).size : 0;
+	};
+	return {
+		mark: size,
+		async since(offset, file) {
+			// A rotated log is shorter than the mark, and is read whole.
+			const from = (await size()) >= offset ? offset : 0;
+			const log = latency.getLatencyLogPath();
+			if (!fs.existsSync(log)) return [];
+			const subject = latency.normalizeLoggedPath(file);
+			return fs
+				.readFileSync(log)
+				.subarray(from)
+				.toString("utf8")
+				.split("\n")
+				.flatMap((line) => {
+					try {
+						const row = JSON.parse(line);
+						return row.pid === process.pid && row.filePath === subject
+							? [row]
+							: [];
+					} catch {
+						return [];
+					}
+				});
+		},
+	};
+}
+
+/**
+ * Build `driveEdit(file, content, options)` over the given production entry
+ * points. It resolves `{ touched, options, result, timing }`: the runner's
+ * touch result, the options it was sent with, the runner's verdict, and
+ * `{ wholeMs, primaryMs, auxMs, unreadable }`, both times from the write
+ * (`wholeMs` to the runner's return, `primaryMs` as `primaryFromRows`).
+ * `touched` and `options` are undefined when the runner sent no local touch.
+ *
+ * `traceSource` renames the runner touch's log label, so one touch's
+ * `lsp_touch_file` row can be told from the next one's.
+ */
+export function createEditDriver({
+	lsp,
+	resyncLspFile,
+	createDispatchContext,
+	lspRunner,
+	FactStore,
+	profiles,
+	rows,
+	enabledAuxiliaries = () => [],
+}) {
+	// Every auxiliary an edit with these options waits for.
+	const auxiliariesFor = (
+		file,
+		{ auxiliaryServerIds = [], primaryOnly = false } = {},
+	) =>
+		enabledAuxiliaries(
+			flagsFor(profiles, auxiliaryServerIds, primaryOnly),
+			file,
+		);
+	// A read that fails costs the number it was for, never the edit; said once.
+	let reported = false;
+	const attempt = async (what, read) => {
+		try {
+			return { value: await read() };
+		} catch (error) {
+			const failure = `${what} read failed: ${error?.message ?? error}`;
+			if (!reported) console.error(`[drive-edit] ${failure}`);
+			reported = true;
+			return { failure };
+		}
+	};
+	// An auxiliary's own answer, from the write. Production starts its wait after
+	// the primary decided, so the row alone reads an early answer as the primary's.
+	const ownArrivals = async (file, arrivals, wroteAt) => {
+		// A cached read: acquiring the clients would restart one that died.
+		const answers = await lsp.readCachedDiagnosticsForServers?.(
+			file,
+			new Set(Object.keys(arrivals)),
+		);
+		for (const [id, { publishedAt }] of answers ?? [])
+			if (publishedAt >= wroteAt)
+				arrivals[id] = Math.min(arrivals[id], publishedAt - wroteAt);
+	};
+	async function driveEdit(
+		file,
+		content,
+		{ cwd, auxiliaryServerIds = [], primaryOnly = false, traceSource },
+	) {
+		const getFlag = flagsFor(profiles, auxiliaryServerIds, primaryOnly);
+		const mark = await attempt("latency log", () => rows.mark());
+		const wroteAt = Date.now();
+		const startedAt = performance.now();
+		let touchedAt = startedAt;
+		fs.writeFileSync(file, content);
+		const readStamp = performance.now();
+		const touch = { touched: undefined, options: undefined };
+		const owned = Object.getOwnPropertyDescriptor(lsp, "touchFile");
+		const original = lsp.touchFile;
+		lsp.touchFile = async (filePath, text, options) => {
+			if (options?.source !== RUNNER_TOUCH_SOURCE)
+				return original.call(lsp, filePath, text, options);
+			touchedAt = performance.now();
+			touch.options = traceSource
+				? { ...options, source: traceSource }
+				: options;
+			touch.touched = await original.call(lsp, filePath, text, touch.options);
+			return touch.touched;
+		};
+		try {
+			await resyncLspFile(
+				file,
+				content,
+				true,
+				false,
+				getFlag,
+				() => {},
+				readStamp,
+			);
+			const result = await lspRunner.run(
+				createDispatchContext(file, cwd, { getFlag }, new FactStore(), false),
+			);
+			const wholeMs = Math.round(performance.now() - startedAt);
+			const read = mark.failure
+				? mark
+				: await attempt("latency log", () => rows.since(mark.value, file));
+			const logged = read.value ?? [];
+			const primary = read.failure
+				? { primaryMs: null, auxMs: null, unreadable: read.failure }
+				: primaryFromRows(logged, {
+						source: touch.options?.source,
+						offsetMs: touchedAt - startedAt,
+						profiles,
+					});
+			if (primary.auxArrivalMs)
+				await attempt("auxiliary publication time", () =>
+					ownArrivals(file, primary.auxArrivalMs, wroteAt),
+				);
+			const readiness = readinessFromRows(logged, {
+				source: touch.options?.source,
+				wanted: auxiliariesFor(file, { auxiliaryServerIds, primaryOnly }),
+			});
+			return {
+				...touch,
+				result,
+				timing: { wholeMs, ...primary, ...(readiness && { readiness }) },
+			};
+		} finally {
+			if (owned) Object.defineProperty(lsp, "touchFile", owned);
+			else delete lsp.touchFile;
+		}
+	}
+	driveEdit.auxiliaryIds = new Set(profiles.map((p) => p.serverId));
+	driveEdit.auxiliariesFor = auxiliariesFor;
+	// An unjudged touch that starts those servers, and how long it waited.
+	driveEdit.warmAuxiliaries = async (file, source, wanted, send) => {
+		const mark = await attempt("latency log", () => rows.mark());
+		const value = await send();
+		const read = mark.failure
+			? mark
+			: await attempt("latency log", () => rows.since(mark.value, file));
+		return {
+			value,
+			readiness: readinessFromRows(read.value ?? [], { source, wanted }),
+		};
+	};
+	return driveEdit;
+}
+
+/** The driver over the built production modules (`npm run build:dist`). */
+export async function loadEditDriver(repoRoot, lsp) {
+	const load = (...parts) =>
+		import(pathToFileURL(path.join(repoRoot, "dist", ...parts)).href);
+	const [
+		pipeline,
+		dispatcher,
+		runner,
+		facts,
+		auxiliary,
+		logger,
+		paths,
+		config,
+	] = await Promise.all([
+		load("clients", "pipeline.js"),
+		load("clients", "dispatch", "dispatcher.js"),
+		load("clients", "dispatch", "runners", "lsp.js"),
+		load("clients", "dispatch", "fact-store.js"),
+		load("clients", "dispatch", "auxiliary-lsp.js"),
+		load("clients", "latency-logger.js"),
+		load("clients", "path-utils.js"),
+		load("clients", "lsp", "config.js"),
+	]);
+	return createEditDriver({
+		lsp,
+		resyncLspFile: pipeline.resyncLspFile,
+		createDispatchContext: dispatcher.createDispatchContext,
+		lspRunner: runner.default,
+		FactStore: facts.FactStore,
+		profiles: auxiliary.AUXILIARY_LSP_PROFILES,
+		enabledAuxiliaries: (getFlag, file) => {
+			// The servers the service would ask: a disabled one is left out.
+			const applies = config.getServersForFileWithConfig(file);
+			return auxiliary
+				.enabledAuxiliaryLspServerIds(getFlag, file)
+				.filter((id) => applies.some((server) => server.id === id));
+		},
+		rows: latencyRows({
+			...logger,
+			normalizeLoggedPath: paths.normalizeLoggedPath,
+		}),
+	});
+}

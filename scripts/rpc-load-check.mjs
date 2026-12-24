@@ -45,8 +45,8 @@
  * `startRpcSession` is the one RPC driver: scripts/release-qa.mjs and
  * scripts/compat-smoke-behavioral.mjs start pi through it too.
  *
- * Used by .github/workflows/install-smoke.yml (pi-load: the installed package;
- * host-range-smoke: the packed tarball, plus the failing-worker variant).
+ * scripts/install-cell.mjs (the #6481 install matrix) times pi's starts with
+ * `sampleStarts`.
  *
  * Usage: node scripts/rpc-load-check.mjs [path-to-pi-bin]
  *          [--extension <path-to-pi-lens>] [--fail-worker]
@@ -58,12 +58,13 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isMainModule } from "./lib/is-main-module.mjs";
-import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 import {
 	parseNdjsonEntries,
 	phaseWasLogged,
 } from "./lib/latency-log-phases.mjs";
+import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 
 /**
  * Where the TypeScript language server stands, from the two logs: started
@@ -251,7 +252,7 @@ function writeAgentDir(agentDir, port, linkAmbientPackages) {
 				fs.symlinkSync(
 					path.join(ambient, dir),
 					path.join(agentDir, dir),
-					"dir",
+					"junction",
 				);
 			} catch {
 				// no such ambient dir
@@ -278,9 +279,14 @@ class StageTimeout extends Error {}
  */
 export function startRpcSession(
 	piBin,
-	{ args, cwd, env, shell = false, stderr = "pipe" },
+	{ args, cwd, env, shell = false, stderr = "pipe", nodeArgs = [] },
 ) {
-	const child = spawn(piBin, args, {
+	// A `.js` pi runs under this node: Windows cannot spawn pi's `.cmd` shim
+	// without a shell (#6481).
+	const [command, commandArgs] = piBin.endsWith(".js")
+		? [process.execPath, [...nodeArgs, piBin, ...args]]
+		: [piBin, args];
+	const child = spawn(command, commandArgs, {
 		cwd,
 		env,
 		shell,
@@ -573,6 +579,160 @@ export async function run(piBin, { extension, failWorker }) {
 		`PASS: pi-lens loaded and survived start, warm-up and the first turn${failWorker ? " with the snapshot worker forced to fail" : ""}`,
 	);
 	return { code: 0, installFailed: false };
+}
+
+/** A file this large in pi's loader cache is our core, not the small entry. */
+export const MAX_LOADER_CACHE_FILE_BYTES = 1024 * 1024;
+/** First starts measured; the median is judged, so one busy moment of a runner is not a red. */
+const START_ROUNDS = 3;
+
+/** Size of the largest file in pi's loader cache under `tmp`; 0 when there is none. */
+function largestLoaderCacheFile(tmp) {
+	const dir = path.join(tmp, "jiti");
+	if (!fs.existsSync(dir)) return 0;
+	return Math.max(
+		0,
+		...fs.readdirSync(dir).map((f) => fs.statSync(path.join(dir, f)).size),
+	);
+}
+
+/** The middle value, the higher of the two middle ones for an even count. */
+export const median = (values) =>
+	[...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+
+/** The reasons these measured starts break the budget; empty when they hold. */
+export function startBudgetFailures(rounds, budgetMs) {
+	const failures = [];
+	for (const kind of ["first", "second"]) {
+		const typical = median(rounds.map((r) => r[kind]));
+		if (!(typical <= budgetMs))
+			failures.push(`${kind} start took ${typical} ms, budget ${budgetMs} ms`);
+	}
+	const cached = Math.max(...rounds.map((r) => r.cachedBytes));
+	// A healthy start always caches the small entry: nothing there means this
+	// check is looking in the wrong place and has seen nothing.
+	if (cached === 0)
+		failures.push(
+			"pi's loader cache was not found, so what it transformed is unknown",
+		);
+	else if (!(cached <= MAX_LOADER_CACHE_FILE_BYTES))
+		failures.push(
+			`pi transformed a ${cached}-byte file: the core goes through its loader again (#6473)`,
+		);
+	return failures;
+}
+
+const PEAK_RSS_PRELOAD = fileURLToPath(
+	new URL("./lib/peak-rss.cjs", import.meta.url),
+);
+
+/**
+ * Time from spawning pi to its `get_commands` answer, over `START_ROUNDS`
+ * rounds. Each round takes a fresh home, PI_LENS_HOME, agent dir and temp dir
+ * (where pi's loader and Node keep their caches): the first start is the one a
+ * user gets after an install, the second reuses them. With no `extension`, pi-lens comes from the ambient
+ * agent dir's packages, as an installed user's does; `bare` times pi alone.
+ * `peakKb` is the first start's peak memory, read only for a `.js` pi.
+ */
+export async function sampleStarts(piBin, { extension, bare = false }) {
+	const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-start-"));
+	const args = ["--mode", "rpc", "--no-session"];
+	if (extension) args.push("-e", path.resolve(extension));
+	const rssFile = path.join(scratch, "peak-rss");
+
+	const startOnce = async (round) => {
+		const tmp = path.join(round, "tmp");
+		fs.rmSync(rssFile, { force: true });
+		const began = performance.now();
+		const pi = startRpcSession(piBin, {
+			args,
+			nodeArgs: ["--require", PEAK_RSS_PRELOAD],
+			env: {
+				...process.env,
+				PI_LENS_PEAK_RSS_FILE: rssFile,
+				// With the loader's cache off (JITI_FS_CACHE or JITI_CACHE set to 0),
+				// the cache check would see nothing.
+				JITI_FS_CACHE: "1",
+				PI_CODING_AGENT_DIR: path.join(round, "agent"),
+				...scratchHomeEnv(
+					path.join(round, "home"),
+					path.join(round, "lens-home"),
+				),
+				PI_OFFLINE: "1",
+				PI_SKIP_VERSION_CHECK: "1",
+				TMPDIR: tmp,
+				TEMP: tmp,
+				TMP: tmp,
+			},
+		});
+		const ended = new Promise((resolve) => pi.onExit(resolve));
+		// The failures of this start only: pi's later background messages belong to
+		// the full load check.
+		let startFailures = [];
+		const answered = new Promise((resolve) =>
+			pi.onMessage((m) => {
+				if (m.type !== "response" || m.command !== "get_commands") return;
+				startFailures = [...pi.failures];
+				resolve(performance.now() - began);
+			}),
+		);
+		let timer;
+		const timeout = new Promise((resolve) => {
+			timer = setTimeout(resolve, STAGE_TIMEOUT_MS);
+		});
+		pi.send({ id: "cmds", type: "get_commands" });
+		const ms = await Promise.race([
+			answered,
+			ended.then(() => undefined),
+			timeout,
+		]);
+		clearTimeout(timer);
+		// One more sample of the preload's timer before the kill.
+		await new Promise((r) => setTimeout(r, 150));
+		pi.kill();
+		if (!pi.exited) await ended;
+		const commands = pi.commandsResponse?.data?.commands ?? [];
+		if (
+			ms === undefined ||
+			startFailures.length > 0 ||
+			(!bare && !commands.some((c) => String(c.name).startsWith("lens-")))
+		)
+			throw new Error(
+				`pi did not start cleanly${bare ? "" : " with pi-lens loaded"}: ${pi.failures.join("; ") || pi.stderrTail.join("").slice(-2000) || "no lens-* command"}`,
+			);
+		let peakKb;
+		try {
+			peakKb = Number(fs.readFileSync(rssFile, "utf8")) || undefined;
+		} catch {
+			peakKb = undefined;
+		}
+		return { ms: Math.round(ms), peakKb };
+	};
+
+	try {
+		const rounds = [];
+		for (let i = 0; i < START_ROUNDS; i++) {
+			const round = path.join(scratch, `round-${i}`);
+			for (const dir of ["tmp", "lens-home"])
+				fs.mkdirSync(path.join(round, dir), { recursive: true });
+			writeAgentDir(path.join(round, "agent"), 9, !extension && !bare);
+			const first = await startOnce(round);
+			const second = await startOnce(round);
+			const cachedBytes = largestLoaderCacheFile(path.join(round, "tmp"));
+			rounds.push({
+				first: first.ms,
+				second: second.ms,
+				peakKb: first.peakKb,
+				cachedBytes,
+			});
+			console.log(
+				`start round ${i + 1}${bare ? " (pi alone)" : ""}: first ${first.ms} ms, second ${second.ms} ms, peak ${first.peakKb ? Math.round(first.peakKb / 1024) : "?"} MB, largest loader-cache file ${cachedBytes} bytes`,
+			);
+		}
+		return rounds;
+	} finally {
+		fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+	}
 }
 
 async function main(argv) {

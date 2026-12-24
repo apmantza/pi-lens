@@ -35,6 +35,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	appendProjectChange,
+	getProjectChangeLogPath,
 	type ProjectSequenceIndex,
 	readLatestProjectSequence,
 } from "../../clients/project-changes.js";
@@ -46,6 +47,7 @@ import {
 	getProjectSnapshotLegacyPath,
 	isProjectSnapshotFresh,
 	PROJECT_SNAPSHOT_VERSION,
+	readProjectSnapshotMeta,
 	saveProjectSnapshot,
 	waitForProjectSnapshotPersistsForTests,
 } from "../../clients/project-snapshot.js";
@@ -780,6 +782,29 @@ describe("#1162 — bounded session_start sequence read", () => {
 		}
 	});
 
+	it("does NOT start the background replay for a one-shot print invocation over the large-log budget", async () => {
+		const env = setupTestEnvironment("pi-lens-seq-budget-print-large-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		process.argv = [...prevArgv, "--print"];
+		try {
+			const cwd = makeProject(env);
+			const logPath = getProjectChangeLogPath(cwd);
+			fs.mkdirSync(path.dirname(logPath), { recursive: true });
+			fs.writeFileSync(logPath, "x".repeat(300 * 1024));
+			readLatestProjectSequenceAsyncSpy.mockResolvedValue({
+				projectSeq: 0,
+				fileSeqByPath: new Map(),
+				logEntries: 0,
+			});
+			const runtime = new RuntimeCoordinator();
+			await handleSessionStart(makeDeps(cwd, runtime));
+			expect(runtime.projectSeq).toBe(0);
+			expect(readLatestProjectSequenceAsyncSpy).not.toHaveBeenCalled();
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("does NOT clobber an in-window edit's bumped fileSeq — same-session advancement guard (review follow-up P3, closes #1168 finding 1)", async () => {
 		const env = setupTestEnvironment("pi-lens-seq-budget-advance-");
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
@@ -979,6 +1004,38 @@ describe("#1162 — bounded session_start sequence read", () => {
 			expect(buildProjectSnapshotFromRuntime({ cwd, runtime }).incomplete).toBe(
 				true,
 			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("does not persist folded sequence meta while the runtime view misses logged entries", async () => {
+		const env = setupTestEnvironment("pi-lens-seq-budget-meta-incomplete-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const cwd = makeProject(env);
+			logEntries(cwd, [1, 2, 3, 4, 5]);
+			const before = readLatestProjectSequence(cwd);
+			const slow = deferred<ProjectSequenceIndex>();
+			readLatestProjectSequenceAsyncSpy.mockImplementation(() => slow.promise);
+
+			const runtime = new RuntimeCoordinator();
+			await handleSessionStart(makeDeps(cwd, runtime));
+			logEntries(cwd, [6]);
+			runtime.recordProjectMutation({
+				filePath: path.join(cwd, "index.ts"),
+				source: "agent-write",
+				cwd,
+			});
+			expect(runtime.projectSeq).toBe(7);
+			expect(runtime.viewMissesLoggedEntries).toBe(true);
+
+			slow.resolve(before);
+			await settleDeferredRead();
+
+			expect(runtime.viewMissesLoggedEntries).toBe(true);
+			expect(runtime.projectSeq).toBe(7);
+			expect(readProjectSnapshotMeta(cwd)).toBeNull();
 		} finally {
 			env.cleanup();
 		}

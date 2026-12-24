@@ -1,0 +1,33 @@
+{
+	"schema": 23,
+	"complete": false,
+	"date": "2026-12-22T01:13:36.919Z",
+	"servers": {
+		"typescript": {
+			"status": "measured",
+			"rows": {
+				"INITIALIZE_RAW": {
+					"probe": "initialize-raw",
+					"cell": "yes",
+					"raw": {
+						"serverInfo": null,
+						"textDocumentSync": "incremental",
+						"save": "none",
+						"diagnosticProvider": null,
+						"positionEncoding": null
+					},
+					"verdict": {
+						"declared": {
+							"path": null,
+							"value": "bound by 3.18"
+						},
+						"observed": "incremental",
+						"agreement": "conforms"
+					},
+					"reproduced": null,
+					"nights": 1
+				}
+			}
+		}
+	}
+}

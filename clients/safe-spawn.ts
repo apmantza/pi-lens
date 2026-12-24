@@ -51,8 +51,12 @@ import {
 	judgeLinuxGroup,
 	type OwnerTag,
 	ownProcessStartIfKnown,
+	ownerTagForChildren,
+	ownStartWaitSpent,
+	spendOwnStartWait,
 	windowsExe,
 } from "./process-snapshot.js";
+import { untilAborted, withDeadline } from "./deadline-utils.js";
 import { startSpawnUsageSampler } from "./resource-sampler.js";
 import { isToolInstallDisabled } from "./env-utils.js";
 import { DEFAULT_MAX_OUTPUT_BYTES } from "./spawn-output-cap.js";
@@ -632,6 +636,36 @@ function ownOwnerTag(): OwnerTag | undefined {
 }
 
 /**
+ * #5703: a POSIX child carries this host's tag or none. An inherited
+ * PI_LENS_OWNER may name a dead foreign owner, and the reaper may then kill
+ * the child (#3986). Windows has no tag and keeps its environment.
+ */
+function withOwnerTag(
+	env: NodeJS.ProcessEnv,
+	tag: string | undefined,
+): NodeJS.ProcessEnv {
+	if (process.platform === "win32") return env;
+	const tagged = { ...env };
+	if (tag === undefined) delete tagged[OWNER_TAG_ENV];
+	else tagged[OWNER_TAG_ENV] = tag;
+	return tagged;
+}
+
+/** One record per session, and only for a child that exists. */
+function noteUntaggedChild(
+	pid: number | undefined,
+	tag: string | undefined,
+): void {
+	if (!pid || tag !== undefined || process.platform === "win32") return;
+	recordDegradationOnce({
+		kind: "safe-spawn-owner-tag-unavailable",
+		subject: "owner-tag",
+		reason:
+			"this process's start time was not read in time; the child carries no owner tag",
+	});
+}
+
+/**
  * Whether process group `pid` still runs a process (#5985). A group the
  * kernel still lists may hold only zombies, which run nothing: on Linux its
  * members are read, so a leader that exits beside a helper that is ending
@@ -1078,10 +1112,12 @@ export function getAmbientAbortSignal(): AbortSignal | undefined {
  * Escape a single argument for the Windows command interpreter.
  * The result is embedded in the `/c` command string below, so metacharacters
  * must remain inside a quoted argument rather than becoming command syntax.
+ * "," ";" and "=" end a word there as a space does. Trailing backslashes are
+ * doubled so the program behind a shim does not read the closing quote as text.
  */
 function cmdEscapeArg(arg: string): string {
-	if (!/[\s"&|<>^()]/.test(arg)) return arg;
-	return `"${arg.replace(/"/g, '""')}"`;
+	if (!/[\s"&|<>^(),;=]/.test(arg)) return arg;
+	return `"${arg.replace(/"/g, '""').replace(/\\+$/, "$&$&")}"`;
 }
 
 /**
@@ -1669,6 +1705,21 @@ function isNpxCommand(command: string): boolean {
 	return /^npx(?:\.(?:cmd|exe|bat))?$/i.test(base);
 }
 
+/**
+ * cmd.exe searches the current folder before PATH, and pi-lens starts batch
+ * wrappers with the project as that folder. Windows skips the folder when this
+ * variable exists. By its documentation: not run on a Windows host. Children of the
+ * child inherit it. Returns `env`, changed in place on win32 only.
+ */
+export function restrictWindowsProgramSearch(
+	env: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+	if (process.platform === "win32") {
+		env.NoDefaultCurrentDirectoryInExePath = "1";
+	}
+	return env;
+}
+
 function getSpawnEnvironment(
 	command: string,
 	overrides: NodeJS.ProcessEnv | undefined,
@@ -1679,10 +1730,11 @@ function getSpawnEnvironment(
 	// of that optional write. Ambient does not win (the guarantee is that pi-lens
 	// never takes the lock); a caller override does.
 	const ambient = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
-	const merged =
+	const merged = restrictWindowsProgramSearch(
 		process.platform === "win32"
 			? mergeWindowsEnvironment(ambient, overrides)
-			: { ...ambient, ...overrides };
+			: { ...ambient, ...overrides },
+	);
 	// #5231: a package runner downloads whatever it cannot find, which is an
 	// install the kill switch must stop. The seam holds every spawn's command,
 	// so it is the one place that covers a caller passing no options (the
@@ -1981,17 +2033,21 @@ function ensureUtf8ConsoleCodePageOnce(): void {
 	utf8ConsoleCodePageApplied = true;
 	try {
 		const cmdExe = windowsExe("cmd.exe");
-		spawnSync(cmdExe, ["/d", "/s", "/c", "chcp 65001 >nul 2>&1"], {
-			shell: false,
-			windowsHide: true,
-			// #1980 population sweep: a synchronous spawn with no timeout parks
-			// the event loop for as long as the child takes, and nothing here
-			// bounds that. `chcp` is normally instant, but this runs before the
-			// FIRST real spawn of the process, which is exactly when a cold or
-			// antivirus-throttled cmd.exe is slowest. Matches the 5s bound every
-			// other synchronous child-process site in this repo already carries.
-			timeout: 5000,
-		});
+		spawnSync(
+			cmdExe,
+			["/d", "/s", "/c", `${windowsExe("chcp.com")} 65001 >nul 2>&1`],
+			{
+				shell: false,
+				windowsHide: true,
+				// #1980 population sweep: a synchronous spawn with no timeout parks
+				// the event loop for as long as the child takes, and nothing here
+				// bounds that. `chcp` is normally instant, but this runs before the
+				// FIRST real spawn of the process, which is exactly when a cold or
+				// antivirus-throttled cmd.exe is slowest. Matches the 5s bound every
+				// other synchronous child-process site in this repo already carries.
+				timeout: 5000,
+			},
+		);
 	} catch {
 		// Best-effort: worst case is non-ASCII tool output decoded incorrectly, not a
 		// spawn failure — never let this block the real spawn.
@@ -2001,17 +2057,9 @@ function ensureUtf8ConsoleCodePageOnce(): void {
 /**
  * Test-only seam: clear the one-shot `chcp` memoization.
  *
- * No test observes it today — the memoized work only runs inside a real
- * Windows direct spawn, so exercising it would mean a Windows-only test, and
- * the state it guards is a console code page, not behavior any assertion
- * depends on. This is kept purely so a future Windows-only test (or a second
- * caller of `ensureUtf8ConsoleCodePageOnce`) can reset process-lifetime state
- * without reaching into the module; it was dropped once as unrelated scope
- * creep in an earlier #1199 revision and restored on review. Do not read the
- * export as evidence of existing coverage (#1201).
+ * The Windows-shaped env-plumbing suite resets it to see the helper's command.
  *
- * @public — kept by review (#1201) as this test-only seam; knip cannot see the
- * future Windows-only test that would call it.
+ * @public — a test-only seam (#1201).
  */
 export function resetUtf8ConsoleCodePageStateForTests(): void {
 	utf8ConsoleCodePageApplied = false;
@@ -2044,6 +2092,12 @@ const EXIT_PIPE_IDLE_MAX_WAIT_MS = 2000;
  * the sampler gathered before the cap.
  */
 const SPAWN_SAMPLER_TEARDOWN_GRACE_MS = 5_000;
+
+// #5703: where the start is not yet known (macOS asks `ps`), a spawn waits for
+// it at most this long and at most a quarter of its own budget. The query is
+// shared and keeps running when a wait gives up; no later spawn waits.
+const OWNER_TAG_WAIT_MS = 2_000;
+const OWNER_TAG_READ_MS = 5_000;
 
 // ============================================================================
 // ASYNC VERSION (Recommended - Non-blocking)
@@ -2102,7 +2156,7 @@ export async function safeSpawnAsync(
 		options?.deadlineAt !== undefined && Number.isFinite(options.deadlineAt)
 			? options.deadlineAt - Date.now()
 			: Number.POSITIVE_INFINITY;
-	const timeout = Math.max(0, Math.min(configuredTimeout, deadlineRemaining));
+	let timeout = Math.max(0, Math.min(configuredTimeout, deadlineRemaining));
 	// Fall back to the current turn's ambient signal (set from ctx.signal) so an
 	// Esc/abort mid-turn cancels dispatches that didn't thread a signal of their
 	// own — unless the caller opts out (installs, which must run to completion).
@@ -2127,7 +2181,41 @@ export async function safeSpawnAsync(
 	// once per call, before the child exists, and is not inherited from a
 	// possibly stale PI_LENS_OWNER supplied by a parent host.
 	const owner = process.platform === "win32" ? undefined : ownOwnerTag();
-	const ownerTag = owner === undefined ? undefined : formatOwnerTag(owner);
+	let ownerTag = owner === undefined ? undefined : formatOwnerTag(owner);
+	// #5413: whether the child gets its own budget is judged before the wait
+	// below, which is charged to `timeout`.
+	const ownBudget = timeout === configuredTimeout;
+	// Only here is there an await before the spawn: Linux reads its start
+	// synchronously, Windows has no tag, and a known start answers above.
+	if (
+		ownerTag === undefined &&
+		process.platform !== "win32" &&
+		process.platform !== "linux" &&
+		!ownStartWaitSpent() &&
+		!abortSignal?.aborted &&
+		timeout > 0 &&
+		// A command the chokepoint below will refuse leaves the one wait unspent.
+		admitSpawn(
+			command,
+			options?.cwd,
+			getSpawnEnvironment(command, options?.env, options?.stripNpmConfig),
+		).admitted
+	) {
+		const waitStartedAt = Date.now();
+		ownerTag = await withDeadline(
+			untilAborted(
+				ownerTagForChildren({ timeoutMs: OWNER_TAG_READ_MS }),
+				abortSignal,
+			),
+			{
+				ms: Math.min(OWNER_TAG_WAIT_MS, Math.floor(timeout / 4)),
+				onTimeout: "undefined",
+			},
+		);
+		timeout = Math.max(0, timeout - (Date.now() - waitStartedAt));
+		// An abort is the caller leaving, not the lookup failing.
+		if (ownerTag === undefined && !abortSignal?.aborted) spendOwnStartWait();
+	}
 
 	const result = await new Promise<SpawnResult>((resolve) => {
 		// Check for early abort
@@ -2385,10 +2473,7 @@ export async function safeSpawnAsync(
 			resolve(trustRefusalResult(command, admission.executable));
 			return;
 		}
-		const spawnEnv = {
-			...admission.env,
-			...(ownerTag === undefined ? {} : { [OWNER_TAG_ENV]: ownerTag }),
-		};
+		const spawnEnv = withOwnerTag(admission.env, ownerTag);
 		// The cwd handed to the CHILD process doesn't need OUR validation —
 		// Windows resolves it natively, exactly as it did before #817 ever
 		// touched this file. A drive-relative cwd (`D:work`) without a
@@ -2527,6 +2612,7 @@ export async function safeSpawnAsync(
 		// the group escalation below must still fire after the direct child
 		// dies (#2027: a SIGTERM-hardy grandchild keeps the group alive), so it
 		// cannot re-read `/proc` at kill time.
+		noteUntaggedChild(child.pid, ownerTag);
 		const ownsChildPid = isOwnLiveChild(child.pid, "safe-spawn-register");
 		if (ownsChildPid && (posixProcessGroup || options?.lifetimeCoupled)) {
 			// #2026: POSIX registers unconditionally - detached children no
@@ -3294,11 +3380,7 @@ export async function safeSpawnAsync(
 	// #5413: a child that used up its OWN budget is negative evidence about the
 	// tool, so the next edit does not hand it another one. A budget a deadline
 	// cut short, or one gone before the child started, says nothing about it.
-	if (
-		cooldown &&
-		result.failure === "timeout" &&
-		timeout === configuredTimeout
-	) {
+	if (cooldown && result.failure === "timeout" && ownBudget && timeout > 0) {
 		noteSpawnTimeout({
 			tool: cooldown.tool,
 			command,
@@ -3375,7 +3457,10 @@ export function safeSpawn(
 	);
 	if (!admission.admitted)
 		return trustRefusalResult(command, admission.executable);
-	const spawnEnv = admission.env;
+	// #5703: the synchronous path never waits; it tags from what is known.
+	const owner = process.platform === "win32" ? undefined : ownOwnerTag();
+	const ownerTag = owner === undefined ? undefined : formatOwnerTag(owner);
+	const spawnEnv = withOwnerTag(admission.env, ownerTag);
 	if (process.platform === "win32") {
 		// See the matching comment in safeSpawnAsync: the child's cwd doesn't
 		// need OUR validation (Windows resolves it natively), so an unprovable
@@ -3480,6 +3565,7 @@ export function safeSpawn(
 		shell: false,
 		windowsHide: true,
 	});
+	noteUntaggedChild(result.pid, ownerTag);
 
 	const spawnFailure = result.error
 		? classifySpawnFailureSync(result.error, { command, cwd: options?.cwd })
