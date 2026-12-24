@@ -529,10 +529,11 @@ describe("a row that reads changed (#6536)", () => {
 	])("reads pending to every reader after %s", async (_event, act) => {
 		await act();
 		for (const width of [50, 120]) {
+			// `\b`: a temporary directory name can hold "1E".
 			const frame = renderWidget(width, theme).join("\n");
 			expect(frame).toMatch(/a\.ts.*pending/);
 			expect(frame).toContain("○");
-			expect(frame).not.toMatch(/clean|1E/);
+			expect(frame).not.toMatch(/clean|\b1E\b/);
 		}
 		expect(status()).toBe("");
 		expect(getFileDiagnosticSummaries()).toMatchObject([
@@ -543,7 +544,7 @@ describe("a row that reads changed (#6536)", () => {
 			const { text } = await report({ mode: "all", severity });
 			expect(text).toMatch(/a\.ts.*\(pending\).*1 stale/);
 			expect(text).toContain("sqli");
-			expect(text).not.toMatch(/1E|1 error/);
+			expect(text).not.toMatch(/\b1E\b|1 error/);
 		}
 	});
 
@@ -555,7 +556,7 @@ describe("a row that reads changed (#6536)", () => {
 		});
 		expect(text).toContain("Not checked again by this run: 1 stored finding");
 		expect(text).toMatch(/sqli.*stale/);
-		expect(text).not.toMatch(/1E|1 error/);
+		expect(text).not.toMatch(/\b1E\b|1 error/);
 	});
 
 	it("counts only the live row beside a changed one", async () => {
@@ -570,7 +571,7 @@ describe("a row that reads changed (#6536)", () => {
 		);
 		expect(status()).toMatch(/1W/);
 		expect(status()).not.toContain("1E");
-		expect(renderWidget(50, theme).join("\n")).not.toContain("1E");
+		expect(renderWidget(50, theme).join("\n")).not.toMatch(/\b1E\b/);
 	});
 
 	// Recurrence: a marked row went on as a changed finding, drawn in the widget
