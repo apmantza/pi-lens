@@ -28,6 +28,7 @@ import {
 	StreamMessageReader,
 	StreamMessageWriter,
 } from "vscode-jsonrpc/node";
+import { MTIME_DRIFT_TOLERANCE_MS } from "../../clients/freshness.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { formatCascadeNeighborDiagnostics } from "../../clients/cascade-format.js";
@@ -435,6 +436,17 @@ function simulatedDriver(profile: Profile) {
 					entry?.diags.length === standing.length,
 		);
 
+	/**
+	 * With the time a real write leaves, and later than the last touch by more
+	 * than the freshness gate forgives: a pair marked before it reads stale.
+	 */
+	const write = async (content: string): Promise<void> => {
+		await new Promise((resolve) =>
+			setTimeout(resolve, MTIME_DRIFT_TOLERANCE_MS + 10),
+		);
+		fs.writeFileSync(file, content);
+	};
+
 	/** Aborted: the next settle is cut before its first probe. */
 	let signal: AbortSignal | undefined;
 	/** The settle's own wall time, on the faked clock. */
@@ -458,10 +470,7 @@ function simulatedDriver(profile: Profile) {
 			gap = undefined;
 			// A line per finding a republish may add.
 			const content = `revision ${revision}\n`.repeat(10);
-			fs.writeFileSync(file, content);
-			// Older than the touch, so the freshness gate reads it as this text.
-			const past = new Date(Date.now() - 2_000 + revision);
-			fs.utimesSync(file, past, past);
+			await write(content);
 			cacheManager.addModifiedRange(
 				file,
 				{ start: 1, end: 1 },
@@ -563,9 +572,7 @@ function simulatedDriver(profile: Profile) {
 				sentTo = undefined;
 				answered = false;
 				content = `revision ${revision}\n`.repeat(10);
-				fs.writeFileSync(file, content);
-				const past = new Date(Date.now() - 2_000 + revision);
-				fs.utimesSync(file, past, past);
+				await write(content);
 			}
 			await service.touchFile(file, content, {
 				diagnostics: "document",
@@ -703,9 +710,7 @@ function simulatedDriver(profile: Profile) {
 		syncOnly: async () => {
 			reply = "never";
 			const content = "synced\n".repeat(10);
-			const { atime, mtime } = fs.statSync(file);
-			fs.writeFileSync(file, content);
-			fs.utimesSync(file, atime, mtime);
+			await write(content);
 			await service.touchFile(file, content, {
 				diagnostics: "none",
 				clientScope: "primary",
@@ -713,6 +718,7 @@ function simulatedDriver(profile: Profile) {
 				saved: true,
 			});
 		},
+		deleteFile: () => fs.rmSync(file),
 		/** The server sends an empty set; the client has it and not stored it. */
 		withdrawPending: async () => {
 			const client = (await service.getWarmClientForFile(file))!.client;
@@ -1044,6 +1050,42 @@ const PINNED: Record<string, ReturnType<typeof edit>[]> = {
 		sessionless(true, "late"),
 		publish(),
 		settle(),
+	],
+	// Recurrence (#6528 verify V1): a touch that names no session moved the mark
+	// past an answer the session was never told.
+	"a warning a second touch with no session read first": [
+		edit("warning", "late"),
+		sessionless(true, "late"),
+		publish(),
+		sessionless(false),
+		settle(),
+	],
+	"an error a second touch with no session read first": [
+		edit("error", "late"),
+		sessionless(true, "late"),
+		publish(),
+		sessionless(false),
+		turnEnd(),
+	],
+	"a changed text's own answer, then a second touch with no session": [
+		edit("warning", "late"),
+		sessionless(true, "now"),
+		sessionless(false),
+		turnEnd(),
+	],
+	// The next two, and the one above, were lost when that touch left the mark
+	// older than the file.
+	"a told finding that stands in a changed text, read at turn end": [
+		edit("warning", "late"),
+		publish(),
+		turnEnd(),
+		sessionless(true, "now"),
+		turnEnd(),
+	],
+	"an error only a touch with no session got": [
+		edit("error", "late"),
+		sessionless(true, "now"),
+		turnEnd(),
 	],
 	// The other direction: the same text again tells nothing twice.
 	"a told finding published again after a touch with no session": [
@@ -1623,6 +1665,31 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			const told = await driver.settle();
 			expect(told).toContain("finding-2");
 			expect(told).not.toContain("finding-1");
+		});
+	});
+
+	it("a carried finding of a deleted file is not told", async () => {
+		await withDriver("python", async (driver, ...rest) => {
+			await driver.edit("warning", "late");
+			await driver.publish();
+			await rest[7].syncOnly();
+			expect(peekLatePrimaryPairsToSettle()[0]?.carried).toHaveLength(1);
+			rest[7].deleteFile();
+			expect((await driver.settle()) + (await driver.turnEnd())).not.toContain(
+				"finding-1",
+			);
+		});
+	});
+
+	// Recurrence (#6528 V1): the baseline a touch with no session leaves read as
+	// a delivery, so settle skipped a pair whose answer was still owed.
+	it("settle waits for a pair only a touch with no session read", async () => {
+		await withDriver("python", async (driver, ...rest) => {
+			await driver.edit("none", "late");
+			await driver.sessionless(true, "now");
+			await rest[7].syncOnly();
+			await driver.settle();
+			expect(rest[1]()).toBeGreaterThan(2_000);
 		});
 	});
 

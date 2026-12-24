@@ -167,9 +167,13 @@ export interface PendingAuxCoverageEntry {
 	/**
 	 * #6206 (Ea6Y_): a pair whose answer delivered a finding is kept after the
 	 * settle or drain delivers it, so a later clean publication can release the
-	 * gate. This is the publication time of the answer it delivered: only a
-	 * publication newer than it is a new answer
-	 * ({@link hasNewerLatePublication}). An empty answer sets it too, so the
+	 * gate. Everything published up to this time is settled for this session:
+	 * only a publication newer than it is a new answer
+	 * ({@link hasNewerLatePublication}). A delivery sets it to its answer's
+	 * publication time. A touch with no session that read the answer for a
+	 * changed text sets it to the earlier baseline, because the session was not
+	 * told; so it is no proof of a delivery ({@link hasDeliveredAnswer}).
+	 * An empty answer sets it too, so the
 	 * finding that replaces it is a new answer (#6094). An answer read while its
 	 * check still ran does not: that check owes the rest (#6471). `markedAtMs`
 	 * stays the freshness baseline.
@@ -370,6 +374,15 @@ export function owesAnswer(pair: PendingAuxCoverageEntry): boolean {
 	return pair.toldKeys === undefined && !pair.noAnswerDue;
 }
 
+/**
+ * Was a finished answer of this pair delivered? It is not polled again. Both
+ * fields: a part told while its check runs has no time, and a changed text read
+ * by a touch with no session has a time and nothing told.
+ */
+export function hasDeliveredAnswer(pair: PendingAuxCoverageEntry): boolean {
+	return pair.deliveredAnswerAtMs !== undefined && pair.toldKeys !== undefined;
+}
+
 /** The one eviction at the cap; see the file's "Bounds". */
 function evictOnePair(): void {
 	const pairs = [...pending.values()];
@@ -460,10 +473,10 @@ export function markPendingAuxiliaryCoverage(
 		const held = sessionId ? [] : heldBySessions(filePath, serverId);
 		if (held.length > 0) {
 			for (const [heldKey, pair] of held) {
+				const owedSince = pair.deliveredAnswerAtMs ?? pair.markedAtMs;
 				// What was told before the text changed is not told for this text.
 				const textChanged =
-					textChangedAtMs !== undefined &&
-					textChangedAtMs > (pair.deliveredAnswerAtMs ?? pair.markedAtMs);
+					textChangedAtMs !== undefined && textChangedAtMs > owedSince;
 				// An answer it received changes nothing for them: the server's
 				// publication is still untold there.
 				if (told && !textChanged) continue;
@@ -482,6 +495,9 @@ export function markPendingAuxiliaryCoverage(
 					...rest,
 					...(toldKeys && !textChanged && { toldKeys }),
 					markedAtMs,
+					// The mark passes the changed file's time, and what this touch
+					// read is still untold there (#6528 V1).
+					...(told && { deliveredAnswerAtMs: owedSince }),
 					...(backlog && { backlog }),
 					...(noAnswerDue && { noAnswerDue }),
 				});
@@ -696,7 +712,7 @@ export function carryUntoldFindings(
  */
 export function peekPendingLatePrimaryCoverage(): PendingAuxCoverageEntry[] {
 	return [...pending.values()].filter(
-		(pair) => pair.role === "primary" && pair.deliveredAnswerAtMs === undefined,
+		(pair) => pair.role === "primary" && !hasDeliveredAnswer(pair),
 	);
 }
 

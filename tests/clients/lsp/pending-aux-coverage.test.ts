@@ -26,6 +26,7 @@ import {
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
 	peekLatePrimaryPairsToSettle,
+	peekPendingLatePrimaryCoverage,
 	pendingAuxiliaryCoverageSize,
 	readLateAuxRearmTtlMs,
 	rearmPendingAuxiliaryCoverage,
@@ -112,6 +113,29 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		mark(3000, undefined, ["other"]);
 		mark(1500);
 		expect(peekLatePrimaryPairsToSettle()).toEqual(pairs);
+	});
+
+	// Recurrence (#6528 V1): that touch moved the mark past an answer the session
+	// was not told, or left a baseline that read as a delivery.
+	it("an answer for a changed text, read with no session, stays owed", () => {
+		const mark = (at: number, sessionId?: string, changedAt?: number) =>
+			markPendingLatePrimaryCoverage(
+				"/w/a.ts",
+				["ts"],
+				at,
+				undefined,
+				sessionId,
+				false,
+				sessionId ? undefined : { publishedAtMs: at + 20, keys: ["f"] },
+				changedAt,
+			);
+		mark(1000, "session-x");
+		mark(2000, undefined, 2010);
+		mark(3000, undefined, 2010);
+		const [pair] = peekPendingLatePrimaryCoverage();
+		expect(pair?.markedAtMs).toBe(3000);
+		expect(pair?.toldKeys).toBeUndefined();
+		expect(hasNewerLatePublication(pair!, 2020)).toBe(true);
 	});
 
 	it("the first session that marks a file takes over the pair of no session", () => {
