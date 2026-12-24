@@ -1240,6 +1240,25 @@ function send(msg) {
 	process.stdout.write(encode(msg));
 }
 
+// #6503: sourcekit-lsp answers an empty pull while it prepares the package and
+// says so with `workspace/diagnostic/refresh`. `FAKE_LSP_REFRESH_GATE_MS=N`
+// gates every pull answer empty for N ms after `initialized` and after each
+// Created watched file, then sends the refresh; `never` sends none.
+const REFRESH_GATE = process.env.FAKE_LSP_REFRESH_GATE_MS;
+const REFRESH_GATE_ID = "fake-gate-refresh";
+let pullsGated = false;
+let refreshGateTimer;
+function gatePullsUntilRefresh() {
+	if (REFRESH_GATE === undefined) return;
+	pullsGated = true;
+	clearTimeout(refreshGateTimer);
+	if (REFRESH_GATE === "never") return;
+	refreshGateTimer = setTimeout(() => {
+		pullsGated = false;
+		send({ jsonrpc: "2.0", id: REFRESH_GATE_ID, method: "workspace/diagnostic/refresh" });
+	}, Number.parseInt(REFRESH_GATE, 10));
+}
+
 // #5487: rust-analyzer's cold start. `FAKE_LSP_LOADING_MS=N` models a server that
 // is still loading its workspace for N ms after `initialized`: every pull is
 // answered with an EMPTY authoritative report (whatever the document holds),
@@ -1591,7 +1610,9 @@ function handle(raw) {
 	}
 	// The client's reply to our loading-time refresh request: nothing to answer.
 	if (
-		(data.id === LOADING_REFRESH_ID || data.id === OPEN_REFRESH_ID) &&
+		(data.id === LOADING_REFRESH_ID ||
+			data.id === OPEN_REFRESH_ID ||
+			data.id === REFRESH_GATE_ID) &&
 		data.method === undefined
 	)
 		return;
@@ -1977,6 +1998,7 @@ function handle(raw) {
 
 	// Ignore notifications without id
 	if (data.method === "initialized") {
+		gatePullsUntilRefresh();
 		if (FOLDER_SCAN && PUBLISH_SEQUENCE.includes("refreshed")) {
 			setTimeout(() => {
 				sequenceRefreshed = true;
@@ -2421,6 +2443,9 @@ function handle(raw) {
 	}
 	if (data.method === "workspace/didChangeConfiguration") return;
 	if (data.method === "workspace/didChangeWatchedFiles") {
+		if ((data.params?.changes ?? []).some((change) => change.type === 1)) {
+			gatePullsUntilRefresh();
+		}
 		// #271 smoke: echo each received batch back so an integration test can
 		// assert the client coalesced N file opens into ONE wire frame. Off by
 		// default (the bulk of tests neither send nor care about watched-files).
@@ -2635,6 +2660,10 @@ function handle(raw) {
 				id: data.id,
 				error: { code: -32802, message: "server cancelled the request (retriggerRequest)" },
 			});
+			return;
+		}
+		if (pullsGated) {
+			send({ jsonrpc: "2.0", id: data.id, result: { kind: "full", items: text.includes("fake-lsp-early-finding") ? [{ severity: 1, code: "EARLY1", message: "early", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }] : [] } });
 			return;
 		}
 		const flipped = flipAroundPull();

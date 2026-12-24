@@ -391,6 +391,12 @@
       "spawn:node via tests/clients/lsp/docker-official-reopen-5961.test.ts:57"
     ]
   },
+  "clients/lsp/empty-until-refresh-6503.test.ts": {
+    "reason": "#6503: the order of an empty pull, the server's workspace/diagnostic/refresh request and the next pull comes from the fixture server over stdio; a mocked client would assert its own script.",
+    "routes": [
+      "spawn:node via tests/support/fake-lsp-server.ts:69"
+    ]
+  },
   "clients/lsp/groovy-launch-5123.test.ts": {
     "reason": "starts real `java`, `getconf`, `which` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/lsp/groovy-launch-5123.test.ts:109), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

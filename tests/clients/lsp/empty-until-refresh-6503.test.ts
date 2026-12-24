@@ -1,0 +1,175 @@
+// flake-shape: real-process-spawn — the order of the empty pull and the server's refresh request comes from a real server over stdio
+// flake-shape: elapsed-time-assertion — the hold's bound is wall-clock: a server that never refreshes must stop costing a wait once it has passed
+/**
+ * #6503: `lsp_diagnostics` read "confirmed clean" on a broken Swift file right
+ * after sourcekit-lsp started.
+ *
+ * Recurrence this file prevents: sourcekit-lsp answers `textDocument/diagnostic`
+ * with an empty report while it prepares the package (60 of 60 first calls),
+ * then sends `workspace/diagnostic/refresh`. The same holds after a Created
+ * Swift file (4 of 10). pi-lens read that report as a clean file.
+ *
+ * The real `LSPService` runs over the fixture server
+ * (`FAKE_LSP_REFRESH_GATE_MS`), registered under the `swift` id so it reads
+ * that strategy row.
+ */
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetBoundedTelemetry } from "../../../clients/bounded-telemetry.js";
+import { resetDegradationLedger } from "../../../clients/degradation-ledger.js";
+import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { LSPService } from "../../../clients/lsp/index.js";
+import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { removeTempDirSync } from "../test-utils.js";
+
+const { getServersForFileWithConfig } = vi.hoisted(() => ({
+	getServersForFileWithConfig: vi.fn(),
+}));
+
+const DIRTY = 'let gateSeed: Int = "x"\n';
+const CLEAN = "// fake-lsp-clean\n";
+
+describe("an empty pull before the server's refresh is not a clean file (#6503)", () => {
+	let tmp: string;
+	let service: LSPService;
+
+	beforeEach(() => {
+		_setServersForFileForTests(getServersForFileWithConfig);
+		tmp = fs.realpathSync(
+			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-refresh-6503-")),
+		);
+		fs.writeFileSync(path.join(tmp, "Package.swift"), "// package\n");
+		resetDegradationLedger();
+		resetBoundedTelemetry();
+		service = new LSPService();
+	});
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		await service.shutdown();
+		removeTempDirSync(tmp);
+	});
+
+	function register(gate: string): void {
+		const server = {
+			id: "swift",
+			name: "swift",
+			extensions: [".swift"],
+			idleEviction: "resident",
+			root: async () => tmp,
+			spawn: async () => ({
+				process: await spawnFakeLspServer({
+					cwd: tmp,
+					env: { ...process.env, FAKE_LSP_REFRESH_GATE_MS: gate },
+				}),
+				source: "test",
+			}),
+		};
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".swift") ? [server] : [],
+		);
+	}
+
+	const touch = (name: string, content: string, waitMs?: number) => {
+		const filePath = path.join(tmp, name);
+		fs.writeFileSync(filePath, content);
+		return service.touchFile(filePath, content, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "dispatch",
+			...(waitMs !== undefined && { maxDiagnosticsWaitMs: waitMs }),
+		});
+	};
+	const finding = [expect.objectContaining({ code: "FAKE1001" })];
+
+	it("reports the finding the server gives after its refresh", async () => {
+		register("500");
+		const result = await touch("main.swift", DIRTY);
+
+		expect(result?.diags).toEqual(finding);
+		expect(result?.confirmation).toBe("confirmed");
+	}, 30_000);
+
+	it("confirms a clean file once the refresh arrived, and does not hold it again", async () => {
+		register("500");
+		const cold = await touch("main.swift", CLEAN);
+		expect(cold?.confirmation).toBe("confirmed");
+
+		const warm = await touch("main.swift", CLEAN.concat("// edit\n"), 400);
+		expect(warm?.confirmation).toBe("confirmed");
+	}, 30_000);
+
+	it("settles a finding at once, before any refresh", async () => {
+		register("never");
+		const result = await touch(
+			"main.swift",
+			"// fake-lsp-early-finding\n",
+			5000,
+		);
+
+		expect(result?.diags).toEqual([
+			expect.objectContaining({ code: "EARLY1" }),
+		]);
+		expect(result?.confirmation).toBe("confirmed");
+	}, 30_000);
+
+	it("holds an empty answer again after a new file, until the next refresh", async () => {
+		register("500");
+		await touch("main.swift", CLEAN);
+		const result = await touch("Added.swift", DIRTY);
+
+		expect(result?.diags).toEqual(finding);
+	}, 30_000);
+
+	it("does not hold for a new file of another kind", async () => {
+		register("500");
+		await touch("main.swift", CLEAN);
+		const client = await service.getClientForFile(path.join(tmp, "main.swift"));
+		const note = path.join(tmp, "notes.md");
+		fs.writeFileSync(note, "x\n");
+		client?.client.notify.announceCreated([
+			{ filePath: note, stat: fs.statSync(note) },
+		]);
+
+		const result = await touch("main.swift", CLEAN.concat("// edit\n"), 400);
+		expect(result?.confirmation).toBe("confirmed");
+	}, 30_000);
+
+	it("reads unconfirmed, never clean, when no refresh comes, and stops waiting after the bound", async () => {
+		register("never");
+		const first = await touch("main.swift", CLEAN, 600);
+		expect(first?.inconclusive).toBe(true);
+		expect(first?.inconclusiveReason).toBe("server-loading");
+		expect(first?.confirmation).not.toBe("confirmed");
+
+		// Past the bound: only the clock the hold reads moves.
+		const realNow = Date.now.bind(Date);
+		vi.spyOn(Date, "now").mockImplementation(() => realNow() + 11_000);
+		const startedAt = performance.now();
+		const later = await touch("main.swift", CLEAN.concat("// edit\n"), 8000);
+		expect(later?.confirmation).not.toBe("confirmed");
+		expect(later?.inconclusive).toBe(true);
+		expect(performance.now() - startedAt).toBeLessThan(1000);
+	}, 60_000);
+
+	it("holds again after the server is restarted", async () => {
+		register("500");
+		await touch("main.swift", CLEAN);
+		await service.shutdown();
+		service = new LSPService();
+
+		const result = await touch("main.swift", DIRTY);
+		expect(result?.diags).toEqual(finding);
+	}, 30_000);
+
+	it("does not hold outside a package: a lone file is checked at once", async () => {
+		fs.rmSync(path.join(tmp, "Package.swift"));
+		register("never");
+		const result = await touch("main.swift", CLEAN, 600);
+
+		expect(result?.confirmation).toBe("confirmed");
+	}, 30_000);
+});
