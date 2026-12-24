@@ -2038,6 +2038,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"git tracked/ignored sets, invalidated by their own mtime checks rather than by the session boundary",
 	},
+	"gzip-stage-write.ts": {
+		ownerKey:
+			"process-wide: the stream gate of each live cache worker of this process",
+		reason:
+			"one gate per live worker, dropped with the worker (WeakMap); a session boundary must not forget the gate of a worker that still runs, or stopping it could abort the process (#6448)",
+	},
 	"hard-failure-summary.ts": {
 		ownerKey: "project",
 		reason: "per-root back-off stamps for the heavyweight scan clients",
@@ -2703,6 +2709,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// without that widening this fix would have moved the state OUT of the
 	// sweep's view.
 	"go-client.ts": 1,
+	// #6448: `hostGates`, exempted above.
+	"gzip-stage-write.ts": 1,
 	"hard-failure-summary.ts": 1,
 	"hashline-anchor.ts": 1,
 	// #5699: the provider cell rides getProcessSingleton, so the scan sees no
@@ -2789,7 +2797,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/server-roots.ts": 2,
 	"lsp/servers/typescript.ts": 0,
 	"lsp/service-singleton.ts": 0,
-	"lsp/session-roots.ts": 1,
+	// #4909: 1 -> 0. The registry moved behind `getProcessSingleton`, one per
+	// process like the LSP service that reads it. Registered above, same policy.
+	"lsp/session-roots.ts": 0,
 	"lsp/spawn-history.ts": 1,
 	"lsp/watch-queue.ts": 1,
 	// #6322: per-connection observer WeakMap and bounded pending maps; see

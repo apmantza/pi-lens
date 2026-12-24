@@ -46,6 +46,7 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
+import { createGenerationSource } from "./generation-guard.js";
 import { terminateScannerChild } from "./instance-reaper.js";
 import {
 	__resetProcessSnapshotForTests,
@@ -139,17 +140,20 @@ export function walkDescendantPids(
  * Per-pid CPU-time history shared by the Windows CIM and Linux procfs samplers.
  * CPU% is a rate, so it needs two observations: `cpuMs` = cumulative kernel+user
  * CPU time (ms) and `ts` = the wall clock (`Date.now()`, ms) of that observation.
- * The next sample computes `cpu% = ΔcpuMs / ΔwallMs * 100`. Entries older than
- * `CPU_HISTORY_MAX_AGE_MS` are pruned each tick so the map cannot grow without
- * bound as pids come and go.
+ * The next sample computes `cpu% = ΔcpuMs / ΔwallMs * 100`. `observation`
+ * orders them by when the read was issued (#6156); `ts` cannot, because it ties
+ * and steps backward. Entries older than `CPU_HISTORY_MAX_AGE_MS` are pruned
+ * each tick so the map cannot grow without bound as pids come and go.
  */
 interface CpuHistoryEntry {
 	processIdentity: string;
 	cpuMs: number;
 	ts: number;
-	observation?: number;
+	observation: number;
 	sample?: ProcessUsage;
 }
+/** Issue order of Linux procfs reads; the snapshot path brings its own. */
+const linuxReadOrder = createGenerationSource("resource-sampler-linux-reads");
 const cpuHistory = new Map<string, CpuHistoryEntry>();
 const CPU_HISTORY_MAX_AGE_MS = 60_000;
 const CPU_HISTORY_MAX_ENTRIES = 4_096;
@@ -185,7 +189,7 @@ function recordCpuSample(
 	cpuMs: number,
 	rssBytes: number,
 	now: number,
-	observation?: number,
+	observation: number,
 ): void {
 	const historyKey = `${pid}:${processIdentity}`;
 	// A reused PID must start a fresh rate window. Drop every prior identity
@@ -195,11 +199,20 @@ function recordCpuSample(
 			prior.processIdentity !== processIdentity &&
 			key.startsWith(`${pid}:`)
 		) {
+			// The pid's newer process is already stored: this row is its
+			// predecessor's, read earlier (#6156).
+			if (prior.observation > observation) return;
 			cpuHistory.delete(key);
 		}
 	}
 	const previous = cpuHistory.get(historyKey);
-	if (observation !== undefined && previous?.observation === observation) {
+	// The stored entry already answers for a reused observation, a late row
+	// (#6156), and a same-millisecond read that would otherwise have no rate.
+	if (
+		previous &&
+		(previous.observation >= observation ||
+			(previous.ts === now && cpuMs >= previous.cpuMs))
+	) {
 		seen.add(pid);
 		if (previous.sample) samples.set(pid, previous.sample);
 		return;
@@ -212,28 +225,28 @@ function recordCpuSample(
 			processIdentity,
 			cpuMs,
 			ts: now,
-			...(observation === undefined ? {} : { observation }),
+			observation,
 		});
 		return;
 	}
+	// No predecessor, or no elapsed wall time (a same-millisecond tie or a clock
+	// that stepped back): there is no rate, and 0 would read as idle.
+	const wallMs = prev ? now - prev.ts : 0;
 	let cpuPercent = 0;
-	if (prev) {
-		const wallMs = now - prev.ts;
-		if (wallMs > 0) {
-			cpuPercent = ((cpuMs - prev.cpuMs) / wallMs) * 100;
-			if (!Number.isFinite(cpuPercent) || cpuPercent < 0) cpuPercent = 0;
-		}
+	if (prev && wallMs > 0) {
+		cpuPercent = ((cpuMs - prev.cpuMs) / wallMs) * 100;
+		if (!Number.isFinite(cpuPercent) || cpuPercent < 0) cpuPercent = 0;
 	}
 
 	seen.add(pid);
 	const sample: ProcessUsage = { rssBytes, cpuPercent };
-	if (prev === undefined) sample.cpuBaseline = true;
+	if (wallMs <= 0) sample.cpuBaseline = true;
 	samples.set(pid, sample);
 	cpuHistory.set(historyKey, {
 		processIdentity,
 		cpuMs,
 		ts: now,
-		...(observation === undefined ? {} : { observation }),
+		observation,
 		sample,
 	});
 }
@@ -294,11 +307,14 @@ async function sampleProcessesLinux(
 	if (valid.length === 0) return samples;
 
 	const { clkTck, pageSize } = await getLinuxSystemConstants();
+	// Ordered at issue: a slow sibling holds these rows back, so a later caller
+	// can record the same pid first (#6156).
+	const observation = linuxReadOrder.bump();
 	const reads = await Promise.all(
 		valid.map(async (pid) => {
 			try {
 				const raw = await readFile(`/proc/${pid}/stat`, "utf8");
-				return { pid, raw };
+				return { pid, raw, readAt: Date.now() };
 			} catch (err: unknown) {
 				// none: classified deterministically below alongside parsed stat results.
 				return { pid, err };
@@ -334,7 +350,8 @@ async function sampleProcessesLinux(
 			parsed.startTime,
 			cpuMs,
 			rssBytes,
-			now,
+			entry.readAt,
+			observation,
 		);
 	}
 	pruneCpuHistory(seen, now);
@@ -574,9 +591,10 @@ export interface ProcessTreeCpuSample {
  *
  * Best-effort like every other export here: a failed query loses a data point,
  * it never throws, and it never blocks for longer than the query timeouts plus
- * `windowMs`. The target itself must resolve for `measured` to be true;
- * missing descendants are partial but valid evidence. An unmeasurable target
- * answers `{ busy: false, measured: false }` for the caller to classify.
+ * `windowMs`. The target itself must resolve, with a CPU rate on the second
+ * read, for `measured` to be true; missing or baseline-only descendants are
+ * partial but valid evidence. An unmeasurable target answers
+ * `{ busy: false, measured: false }` for the caller to classify.
  */
 export async function sampleProcessTreeCpuPercent(
 	pid: number | undefined,
@@ -590,6 +608,8 @@ export async function sampleProcessTreeCpuPercent(
 	const readOnce = async (): Promise<{
 		cpuPercent: number;
 		measured: boolean;
+		/** The target's row carries a rate, not just a baseline. */
+		rated?: boolean;
 	} | null> => {
 		try {
 			const usageByPid = runningOnWindows()
@@ -603,7 +623,7 @@ export async function sampleProcessTreeCpuPercent(
 			if (!targetUsage) return { cpuPercent: 0, measured: false };
 			let cpuPercent = 0;
 			for (const usage of usageByPid.values()) cpuPercent += usage.cpuPercent;
-			return { cpuPercent, measured: true };
+			return { cpuPercent, measured: true, rated: !targetUsage.cpuBaseline };
 		} catch {
 			return null;
 		}
@@ -613,25 +633,19 @@ export async function sampleProcessTreeCpuPercent(
 	// rate over `windowMs` and nothing else. Both reads must retain the target;
 	// disappearance or query failure is explicitly unmeasured, never flat.
 	const first = await readOnce();
-	const second = await new Promise<{
-		cpuPercent: number;
-		measured: boolean;
-	} | null>((resolve) => {
-		// Capped at the timer ceiling: Node arms a longer delay as 1 ms (#4907).
-		const timer = setTimeout(() => {
-			void readOnce().then(resolve);
-		}, timerDelay(windowMs));
-		timer.unref?.();
-	});
+	const second = await new Promise<Awaited<ReturnType<typeof readOnce>>>(
+		(resolve) => {
+			// Capped at the timer ceiling: Node arms a longer delay as 1 ms (#4907).
+			const timer = setTimeout(() => {
+				void readOnce().then(resolve);
+			}, timerDelay(windowMs));
+			timer.unref?.();
+		},
+	);
 	if (first === null && second === null) {
 		return { busy: false, measured: false, cpuPercent: null };
 	}
-	if (
-		first === null ||
-		second === null ||
-		!first.measured ||
-		!second.measured
-	) {
+	if (first === null || second === null || !first.measured || !second.rated) {
 		return { busy: false, measured: false, cpuPercent: null };
 	}
 	// #2358 (post-#2382): the verdict is the WINDOW read alone. Whatever the

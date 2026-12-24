@@ -442,8 +442,10 @@ export const LSP_BUDGET_KNOWN_RED = {
 	},
 	// #6475: both servers publish nothing for a clean file, so these rows
 	// stay red until one answers or pi-lens claims it did.
+	// Since #6524 the fix that lands the clean text is confirmed, and the
+	// clean edit after it gets no publication.
 	"groovy-language-server|warm-clean": {
-		verdict: "landing-unconfirmed",
+		verdict: "unconfirmed",
 		issue: "#6175 groovy publishes nothing for a clean file",
 	},
 	"haskell-language-server|warm-clean": {

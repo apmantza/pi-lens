@@ -170,8 +170,22 @@ export const GroovyServer: LSPServerInfo = {
 	executesProjectCode: true,
 	// The server recompiles an open document from disk on pi-lens's own
 	// first-open watched-files notice and publishes an empty set that erases
-	// the error it just published (#5131).
+	// the error it just published (#5131), so it gets no such notice (#6524).
 	echoesOwnNotice: true,
+	deviations: {
+		MIDWRITE_RECOVERY: {
+			rule: "MIDWRITE_RECOVERY",
+			observed:
+				"groovy-language-server compiles the whole project on a change to any file and publishes a version-less empty set for each other file that had an error, fixed or not; a re-send of the file publishes the error again",
+			measuredIn: {
+				probe: "midwrite-recovery",
+				server: "groovy-language-server (local nightly image 378dca63a2ac)",
+				asOf: "2026-12-24",
+				evidence:
+					"#6524: raw LSP driver, two files; jdtls and gopls clear an unsent file only when it is fixed. The nightly midwrite-recovery cell reads one file and cannot see this",
+			},
+		},
+	},
 	extensions: [".groovy", ".gvy", ".gy", ".gsh"],
 	root: serverRoot("groovy"),
 	async spawn(root, options) {

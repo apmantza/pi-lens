@@ -8,10 +8,8 @@
  * Recurrence this file guards: a late answer no reader delivers, or delivers
  * twice (#6094 slice 3, #6430, #6471, #6489).
  */
-import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import * as fc from "fast-check";
 import {
@@ -23,11 +21,6 @@ import {
 	it,
 	vi,
 } from "vitest";
-import {
-	createMessageConnection,
-	StreamMessageReader,
-	StreamMessageWriter,
-} from "vscode-jsonrpc/node";
 import { MTIME_DRIFT_TOLERANCE_MS } from "../../clients/freshness.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
@@ -46,6 +39,7 @@ import {
 } from "../../clients/late-answer-drain.js";
 import { resetOncePerSessionPhases } from "../../clients/latency-logger.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import { GroovyServer } from "../../clients/lsp/servers/jvm.js";
 import { getStrategy } from "../../clients/lsp/wait-policy/strategies.js";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
@@ -72,8 +66,14 @@ import {
 	type Reply,
 	sessionless,
 	settle,
+	siblingClear,
 	turnEnd,
 } from "../support/late-answer-model.js";
+import {
+	onFakedClock,
+	type Peer,
+	simSpawn,
+} from "../support/sim-lsp-server.js";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -86,7 +86,8 @@ const WAIT_MS = "250";
  * unconfirmed. `marksman` publishes only when a file's findings change, so a
  * lapsed wait can read clean (`judgeSilence`). `typescript` also answers
  * tsserver's direct command. `pull` is asked for a clean file and never
- * publishes.
+ * publishes. `groovy` clears a file nobody sent (#6524), and answers a second
+ * send of the same bytes.
  */
 type Profile = string;
 
@@ -94,31 +95,6 @@ const fakeClock = () =>
 	vi.useFakeTimers({
 		toFake: ["Date", "performance", "setTimeout", "clearTimeout"],
 	});
-
-/** File and child process work, and messages on their way: not a timer. */
-const REAL_WORK = /^(FSReq|ProcessWrap|Immediate)/;
-/**
- * Run one step on the faked clock. The clock moves, to the next timer, only
- * when nothing else is left to happen, so a loaded machine uses up no wait.
- */
-async function onFakedClock<T>(step: Promise<T>): Promise<T> {
-	let done = false;
-	const end = step.finally(() => {
-		done = true;
-	});
-	end.catch(() => {});
-	while (!done) {
-		await new Promise((resolve) => setImmediate(resolve));
-		if (done) break;
-		const working = process
-			.getActiveResourcesInfo()
-			.some((name) => REAL_WORK.test(name));
-		if (working) continue;
-		if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
-		else vi.advanceTimersByTime(1);
-	}
-	return end;
-}
 
 /** The same steps, each async one run by {@link onFakedClock}. */
 const clocked = <T extends object>(steps: T): T =>
@@ -133,136 +109,6 @@ const clocked = <T extends object>(steps: T): T =>
 					},
 		]),
 	) as T;
-
-type Peer = ReturnType<typeof createMessageConnection>;
-
-/** What the simulated server does on a request, beyond a changed text. */
-interface PeerRequests {
-	/** The liveness probe of a silence that may read clean. */
-	onProbe?: () => Promise<void>;
-	/** tsserver's direct command; a throw is a failed command. */
-	onCommand?: (sub: string) => Promise<unknown[]>;
-	/** A document pull; with it, the server advertises pull diagnostics. */
-	onPull?: () => Promise<unknown[]>;
-}
-
-/** The only simulated part: a language server process, over two pipes. */
-function simSpawn(
-	onText: (peer: Peer, uri: string, text: string, version: number) => void,
-	{ onProbe, onCommand, onPull }: PeerRequests = {},
-) {
-	const peers: Peer[] = [];
-	const exits: Array<() => void> = [];
-	const spawn = async () => {
-		const toServer = new PassThrough();
-		const toClient = new PassThrough();
-		const peer = createMessageConnection(
-			new StreamMessageReader(toServer),
-			new StreamMessageWriter(toClient),
-		);
-		let exited = false;
-		const exit = () => {
-			if (exited) return;
-			exited = true;
-			child.exitCode = 1;
-			child.emit("exit", 1, null);
-			toClient.end();
-			child.emit("close", 1, null);
-		};
-		const child = Object.assign(new EventEmitter(), {
-			killed: false,
-			exitCode: null as number | null,
-			signalCode: null,
-			pid: 0,
-			kill: () => {
-				exit();
-				return true;
-			},
-			unref: () => {},
-			ref: () => {},
-		});
-		peer.onRequest("initialize", () => ({
-			capabilities: {
-				textDocumentSync: 1,
-				documentSymbolProvider: true,
-				workspaceSymbolProvider: true,
-				...(onCommand && {
-					executeCommandProvider: { commands: ["typescript.tsserverRequest"] },
-				}),
-				...(onPull && {
-					diagnosticProvider: {
-						interFileDependencies: false,
-						workspaceDiagnostics: false,
-					},
-				}),
-			},
-		}));
-		// The probe answers ahead of any diagnostics still owed.
-		peer.onRequest("workspace/symbol", async () => {
-			await onProbe?.();
-			return [];
-		});
-		if (onCommand)
-			peer.onRequest("workspace/executeCommand", async (p: any) => ({
-				success: true,
-				body: await onCommand(p.arguments[0]),
-			}));
-		if (onPull)
-			peer.onRequest("textDocument/diagnostic", async () => ({
-				kind: "full",
-				items: await onPull(),
-			}));
-		peer.onRequest("textDocument/documentSymbol", () => []);
-		peer.onRequest("shutdown", () => null);
-		peer.onNotification("exit", exit);
-		peer.onNotification("textDocument/didOpen", (p: any) => {
-			onText(
-				peer,
-				p.textDocument.uri,
-				p.textDocument.text,
-				p.textDocument.version,
-			);
-		});
-		peer.onNotification("textDocument/didChange", (p: any) => {
-			onText(
-				peer,
-				p.textDocument.uri,
-				p.contentChanges.at(-1).text,
-				p.textDocument.version,
-			);
-		});
-		peer.listen();
-		peers.push(peer);
-		exits.push(exit);
-		return {
-			process: {
-				process: child,
-				stdin: toServer,
-				stdout: toClient,
-				stderr: new PassThrough(),
-				pid: 0,
-				command: "sim",
-				args: [],
-			} as never,
-			source: "direct" as const,
-		};
-	};
-	return {
-		spawn,
-		kill: () => {
-			for (const exit of exits) exit();
-		},
-		/** An open check, from a server that has published nothing. */
-		beginProgress: () =>
-			peers.at(-1)!.sendNotification("$/progress", {
-				token: "check",
-				value: { kind: "begin", title: "check" },
-			}),
-		dispose: () => {
-			for (const peer of peers) peer.dispose();
-		},
-	};
-}
 
 /** Reusable per run: one workspace, one service, one simulated server. */
 function simulatedDriver(profile: Profile) {
@@ -319,14 +165,18 @@ function simulatedDriver(profile: Profile) {
 		if (sub === "projectInfo") throw new Error("No Project.");
 		commands += 1;
 		if (commands > 3) await publishInGap();
-		if (reply !== "command") throw new Error("No Project.");
-		if (pushesFirst) await held?.();
-		standing = current;
-		sentTo = openOn;
-		sentThisEdit = true;
-		answered = true;
+		// Once it published its answer, tsserver gives the same one when asked.
+		const published = answered && (reply === "late" || reply === "now");
+		if (reply !== "command" && !published) throw new Error("No Project.");
+		if (!published) {
+			if (pushesFirst) await held?.();
+			standing = current;
+			sentTo = openOn;
+			sentThisEdit = true;
+			answered = true;
+		}
 		if (sub !== "semanticDiagnosticsSync") return [];
-		return current.map((item, line) => ({
+		return standing.map((item, line) => ({
 			message: item.message,
 			category: item.severity,
 			code: codeOf(item),
@@ -368,7 +218,7 @@ function simulatedDriver(profile: Profile) {
 		if (path.resolve(fileURLToPath(uri)) !== path.resolve(file)) return;
 		sentVersion = sent;
 		// The same bytes again are no new work for a push server.
-		if (text === serverHolds) return;
+		if (text === serverHolds && profile !== "groovy") return;
 		serverHolds = text;
 		openOn = { peer, uri };
 		if (versioned) version = sent;
@@ -397,7 +247,12 @@ function simulatedDriver(profile: Profile) {
 	let rootReads = 0;
 	const server = simSpawn(onText, {
 		onProbe: publishInGap,
-		...(profile === "typescript" && { onCommand }),
+		...(profile === "typescript" && {
+			onCommand: async (sub: string) => ({
+				success: true,
+				body: await onCommand(sub),
+			}),
+		}),
 		...(profile === "pull" && {
 			onPull: async () => {
 				if (reply !== "now") await closed;
@@ -426,6 +281,7 @@ function simulatedDriver(profile: Profile) {
 				return env.tmpDir;
 			},
 			spawn: server.spawn,
+			...(profile === "groovy" && { deviations: GroovyServer.deviations }),
 		},
 	]);
 
@@ -630,6 +486,33 @@ function simulatedDriver(profile: Profile) {
 				clientScope: "primary",
 				source: "cascade",
 			});
+		},
+		async siblingClear() {
+			if (dead || !sentTo || standing.length === 0) return { readClean: false };
+			await sentTo.peer.sendNotification("textDocument/publishDiagnostics", {
+				uri: sentTo.uri,
+				diagnostics: [],
+			});
+			// Answered in order, so the client has the clear before this.
+			await sentTo.peer.sendRequest("workspace/configuration", { items: [] });
+			// Measured: the real server answers a second send of broken bytes.
+			reply = "now";
+			const result = await service.touchFile(
+				file,
+				fs.readFileSync(file, "utf8"),
+				{
+					diagnostics: "document",
+					collectDiagnostics: true,
+					clientScope: "primary",
+					source: "cascade",
+				},
+			);
+			return {
+				readClean:
+					result !== undefined &&
+					!result.inconclusive &&
+					result.diags.length === 0,
+			};
 		},
 		async crash() {
 			if (dead || serverHolds === undefined) return;
@@ -1174,6 +1057,48 @@ describe.each(["python", "marksman", "typescript"])(
 		}, 60_000);
 	},
 );
+
+describe("a server that clears files nobody sent (#6524)", () => {
+	// Recurrence: a sibling's check cleared a broken Groovy file, and its next
+	// check read clean.
+	it("holds the rules over the pinned sequences", async () => {
+		const broken: string[] = [];
+		for (const commands of [
+			[edit("error", "now"), siblingClear(), commit(), turnEnd()],
+			[edit("error", "now"), siblingClear(), siblingClear(), commit()],
+			[edit("error", "late"), publish(), siblingClear(), commit(), turnEnd()],
+			// The clean text went unanswered, so one send stays owed.
+			[edit("none", "never"), edit("error", "now"), siblingClear(), commit()],
+			[edit("error", "now"), siblingClear(), edit("none", "now"), commit()],
+		]) {
+			await withDriver("groovy", async (driver, model) => {
+				for (const command of commands) await command.run(model, driver);
+				await assertDelivered(model, driver);
+			}).catch((error: unknown) => {
+				broken.push(commands.join() + ": " + String(error));
+			});
+		}
+		expect(broken).toEqual([]);
+	}, 60_000);
+
+	it("holds the rules over random sequences", async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.commands([...lateAnswerCommands, fc.constant(siblingClear())], {
+					maxCommands: 8,
+					size: "max",
+				}),
+				async (commands) => {
+					await withDriver("groovy", async (driver, model) => {
+						await fc.asyncModelRun(() => ({ model, real: driver }), commands);
+						await assertDelivered(model, driver);
+					});
+				},
+			),
+			{ seed: 6524, numRuns: 24, endOnFailure: false },
+		);
+	}, 60_000);
+});
 
 describe("every registry primary that misses its wait (#6094)", () => {
 	// Recurrence: the mark was limited to one strategy trait, so only rust's

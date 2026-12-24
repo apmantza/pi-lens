@@ -2,9 +2,72 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { parentPort } from "node:worker_threads";
-import { createGzip } from "node:zlib";
+import { parentPort, Worker, workerData } from "node:worker_threads";
+import { createGzip, type Gzip } from "node:zlib";
 import { stagePathFor } from "./atomic-write-staging.js";
+
+/**
+ * Node aborts the whole process (SIGABRT, "close before init") when a worker
+ * thread is terminated between creating a zlib stream and initialising it
+ * (#6448). The two threads share this gate so the host never stops a worker
+ * inside that step, and a stopped worker never enters it.
+ */
+const GATE_OPEN = 0;
+const GATE_CREATING = 1;
+const GATE_CLOSED = 2;
+/** Creating a stream takes microseconds; past this the worker is stopped anyway. */
+const GATE_WAIT_MS = 1_000;
+const hostGates = new WeakMap<Worker, Int32Array>();
+
+/** Start a persist worker that {@link stopGzipStageWorker} can stop safely. */
+export function startGzipStageWorker(workerPath: string): Worker {
+	const gate = new Int32Array(new SharedArrayBuffer(4));
+	const worker = new Worker(workerPath, { workerData: { zlibGate: gate } });
+	hostGates.set(worker, gate);
+	return worker;
+}
+
+/** Terminate `worker`, but never while it is creating a zlib stream. */
+export function stopGzipStageWorker(worker: Worker): Promise<number> {
+	const gate = hostGates.get(worker);
+	const deadlineAt = Date.now() + GATE_WAIT_MS;
+	while (
+		gate &&
+		Atomics.compareExchange(gate, 0, GATE_OPEN, GATE_CLOSED) ===
+			GATE_CREATING &&
+		Date.now() < deadlineAt
+	) {
+		Atomics.wait(gate, 0, GATE_CREATING, deadlineAt - Date.now());
+	}
+	return worker.terminate();
+}
+
+/** `create()` inside the gate the host passed; no gate on the main thread. */
+export function createZlibUnderGate<Stream>(
+	gate: Int32Array | undefined,
+	create: () => Stream,
+): Stream {
+	if (!gate) return create();
+	if (
+		Atomics.compareExchange(gate, 0, GATE_OPEN, GATE_CREATING) !== GATE_OPEN
+	) {
+		throw new Error("persist worker is stopping");
+	}
+	try {
+		return create();
+	} finally {
+		Atomics.store(gate, 0, GATE_OPEN);
+		Atomics.notify(gate, 0);
+	}
+}
+
+function createStageGzip(): Gzip {
+	const gate = (workerData as { zlibGate?: unknown } | null)?.zlibGate;
+	return createZlibUnderGate(
+		gate instanceof Int32Array ? gate : undefined,
+		createGzip,
+	);
+}
 
 export interface GzipStageWriteMetrics {
 	/** Uncompressed byte length of the serialized JSON. */
@@ -281,7 +344,7 @@ export async function writeGzipStageFile(
 		};
 		await pipeline(
 			Readable.from(chunks()),
-			createGzip(),
+			createStageGzip(),
 			fs.createWriteStream(tmpPath),
 		);
 		await fs.promises.rename(tmpPath, stagePath);

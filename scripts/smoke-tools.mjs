@@ -1713,19 +1713,10 @@ const LSP_FIXTURES = [
 		handshakeJudgesFinding: true,
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				knownRed:
-					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
-			},
-			repeatWriteSilent: {
-				knownRed:
-					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: {
-				knownRed:
-					"the server clears early on pi-lens' own watched notice, so the fix withdraws nothing #6524",
-			},
+			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {

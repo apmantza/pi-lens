@@ -1,6 +1,10 @@
 [
   [{"type":"toolCall","name":"lens_diagnostics","arguments":{"mode":"full","paths":["src/moved.ts"],"refreshRunners":"cached"}}],
+  [{"type":"text","text":"recorded"}],
   [{"type":"toolCall","name":"lens_diagnostics","arguments":{"mode":"full","paths":["src/moved.ts"],"refreshRunners":"cached"}}],
+  [{"type":"text","text":"rechecked"}],
   [{"type":"toolCall","name":"lens_diagnostics","arguments":{"mode":"delta","paths":["src/moved.ts"]}}],
-  [{"type":"toolCall","name":"lens_diagnostics","arguments":{"mode":"all","paths":["src/moved.ts"]}}]
+  [{"type":"text","text":"compared delta"}],
+  [{"type":"toolCall","name":"lens_diagnostics","arguments":{"mode":"all","paths":["src/moved.ts"]}}],
+  [{"type":"text","text":"compared session view"}]
 ]
