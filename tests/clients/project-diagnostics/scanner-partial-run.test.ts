@@ -1,3 +1,4 @@
+// flake-shape: in-process-mock — #5258: how the @ast-grep/napi addon loads and what its parser hands back are the native-addon boundary; no real input makes the shipped addon fail to load or throw.
 /**
  * #5258: the project scan publishes a runner's partial run with a mark.
  *
