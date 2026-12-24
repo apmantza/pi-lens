@@ -1297,6 +1297,8 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			const told = await driver.turnEnd();
 			expect(told.split("finding-1")).toHaveLength(2);
 			expect(told.split("finding-2")).toHaveLength(2);
+			// In its place, ahead of the cascade section.
+			expect(told.indexOf("finding-2")).toBeLessThan(told.indexOf("Cascade"));
 		});
 	});
 

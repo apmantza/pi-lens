@@ -188,6 +188,42 @@ async function edit(
 	return result.cascadePromise;
 }
 
+/** One real turn end; returns what the agent reads. */
+async function turnEnd(
+	runtime: RuntimeCoordinator,
+	cacheManager: CacheManager,
+	sessionId?: string,
+): Promise<string> {
+	await handleTurnEnd({
+		ctxCwd: env.tmpDir,
+		getFlag: () => false,
+		dbg: () => {},
+		runtime,
+		cacheManager,
+		sessionId,
+		knipClient: {
+			ensureAvailable: async () => false,
+			analyze: async () => ({
+				success: true,
+				issues: [],
+				unusedExports: [],
+				unusedFiles: [],
+				unusedDeps: [],
+				unlistedDeps: [],
+				summary: "skipped",
+			}),
+		},
+		deadCodeClients: [],
+		depChecker: { ensureAvailable: async () => false },
+		testRunnerClient: { getTestRunTarget: () => null },
+		resetLSPService: () => {},
+		resetFormatService: () => {},
+	} as never);
+	return (
+		consumeTurnEndFindings(cacheManager, env.tmpDir)?.messages[0]?.content ?? ""
+	);
+}
+
 it("reports the importer error the server published while a slow runner was still going", async () => {
 	const { exporter, control, client, answered } = await setup();
 	let publishedAt = 0;
@@ -256,36 +292,93 @@ it("keeps the importer error pending after an outside write the cascade read", a
 	runtime.appendCascadeRun(run!);
 	const turns: string[] = [];
 	for (let turn = 1; turn <= 3; turn++) {
-		await handleTurnEnd({
-			ctxCwd: env.tmpDir,
-			getFlag: () => false,
-			dbg: () => {},
-			runtime,
-			cacheManager,
-			knipClient: {
-				ensureAvailable: async () => false,
-				analyze: async () => ({
-					success: true,
-					issues: [],
-					unusedExports: [],
-					unusedFiles: [],
-					unusedDeps: [],
-					unlistedDeps: [],
-					summary: "skipped",
-				}),
-			},
-			deadCodeClients: [],
-			depChecker: { ensureAvailable: async () => false },
-			testRunnerClient: { getTestRunTarget: () => null },
-			resetLSPService: () => {},
-			resetFormatService: () => {},
-		} as never);
-		turns.push(
-			consumeTurnEndFindings(cacheManager, env.tmpDir)?.messages[0]?.content ??
-				"",
-		);
+		turns.push(await turnEnd(runtime, cacheManager));
 		runtime.beginTurn();
 	}
 
 	expect(turns[2]).toMatch(/importer\.go: 1 error\(s\) unresolved/);
 });
+
+// Recurrence (#6528 verify): turn end moved a replayed blocker behind the
+// cascade section, and the message cap cut it. The agent no longer saw it.
+it.each(["late answer", "own checks"])(
+	"a replayed blocker stays ahead of a cascade that reaches the cap (%s)",
+	async (origin) => {
+		const { exporter, importer, control, answered } = await setup();
+		const other = path.join(env.tmpDir, "another.go");
+		fs.writeFileSync(other, IMPORTER);
+		await service.touchFile(other, IMPORTER, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "test-6528",
+		});
+		const script = JSON.parse(fs.readFileSync(control, "utf8"));
+		fs.writeFileSync(
+			control,
+			JSON.stringify({
+				...script,
+				importers: [pathToFileURL(other).href, ...script.importers],
+				items: Array.from({ length: 12 }, (_, line) => ({
+					severity: 1,
+					message: `${ERROR} ${line} ${"in assignment ".repeat(6)}`,
+					line,
+				})),
+			}),
+		);
+		const session = "session-6528";
+		const runtime = new RuntimeCoordinator();
+		runtime.setTelemetryIdentity({ sessionId: session });
+		runtime.beginTurn();
+		const cacheManager = new CacheManager(false);
+		if (origin === "late answer") {
+			await service.touchFile(importer, IMPORTER, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+				sessionId: session,
+			});
+		} else {
+			runtime.blockers.recordInlineBlockers(
+				importer,
+				"STOP: OWN CHECK",
+				1,
+				["own-check"],
+				[1],
+				undefined,
+				[
+					{
+						id: "own",
+						tool: "own-check",
+						filePath: importer,
+						line: 1,
+						message: "OWN CHECK",
+						severity: "error",
+						semantic: "blocking",
+					},
+				],
+				undefined,
+				undefined,
+				session,
+			);
+		}
+		cacheManager.addModifiedRange(
+			exporter,
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			session,
+		);
+		const run = await edit(exporter, AFTER, answered);
+		expect(run?.result?.formatted?.length).toBeGreaterThan(1_000);
+		runtime.appendCascadeRun(run!);
+
+		const told = await turnEnd(runtime, cacheManager, session);
+		expect(told).toContain("truncated");
+		expect(told.split("Impact cascade")[0]).toContain(
+			"Unresolved from this turn — importer.go",
+		);
+		if (origin === "own checks") expect(told).toContain("OWN CHECK");
+	},
+);

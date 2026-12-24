@@ -2424,6 +2424,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		bPath: string,
 		displayPath: string,
 		policy: ReturnType<typeof applyInlineBlockerPolicy> & { body: string },
+		at = blockerParts.length,
 	): void => {
 		// #5784: the gate's sentence for blockers carried without a verdict,
 		// indented so `clients/git-guard.ts` parses it as section body. Built
@@ -2436,7 +2437,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		});
 		const replayPart = `Unresolved from this turn — ${shownPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`;
 		// @delivery-surface: runtime-turn:unresolved-inline-blocker
-		blockerParts.push(replayPart);
+		blockerParts.splice(at, 0, replayPart);
 		// #4617: the replay is about this file, which a no-write turn did not
 		// edit; a late runner's blocking survivor is pending, not resolved.
 		citePart(replayPart, [bPath]);
@@ -6437,33 +6438,21 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * keeps the R7-T3 prune, and its resolution notice rides this message
 	 * (Ea6W7).
 	 */
-	const refreshLatePrimaryReplay = (filePath: string): void => {
-		let pruned = false;
-		for (let i = blockerParts.length - 1; i >= 0; i -= 1) {
-			const part = blockerParts[i];
-			if (
-				part !== undefined &&
-				replayedBlockers.get(part)?.filePath === filePath
-			) {
-				blockerParts.splice(i, 1);
-				replayedBlockers.delete(part);
-				cappedBlockerText.delete(part);
-				pruned = true;
-			}
+	const refreshLatePrimaryReplay = (
+		filePath: string,
+		shown = new Set<string>(),
+	): void => {
+		const at = blockerParts.findIndex(
+			(part) => replayedBlockers.get(part)?.filePath === filePath,
+		);
+		const [replaced] = at < 0 ? [] : blockerParts.splice(at, 1);
+		if (replaced !== undefined) {
+			replayedBlockers.delete(replaced);
+			cappedBlockerText.delete(replaced);
 		}
 		const held = runtime.blockers
 			.getInlineBlockersSnapshot({ sessionId })
 			.find((r) => !r.stale && pathsEqual(r.filePath, filePath));
-		// #6094: this message's cascade section may already show some of them. The
-		// record keeps them all; the replay part tells the rest.
-		const cascade = lastObserver.get(normalizeMapKey(filePath))?.run.result;
-		const shown = new Set(
-			cascade?.formatted
-				? cascade.neighbors
-						.filter((n) => pathsEqual(n.filePath, filePath))
-						.flatMap((n) => n.diagnostics.map(lateFindingKey))
-				: [],
-		);
 		const rest = held?.diagnostics?.filter(
 			(d) => !shown.has(lateFindingKey(d)),
 		);
@@ -6475,25 +6464,21 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					)
 				: undefined;
 		if (held && policy?.body !== undefined) {
+			// The new part takes the old one's place: behind the cascade section
+			// the message cap would cut it.
 			pushLiveReplayPart(
 				held.filePath,
 				toRunnerDisplayPath(cwd, held.filePath),
 				{ ...policy, body: policy.body },
+				at < 0 ? undefined : at,
 			);
 		} else if (
-			pruned &&
+			replaced !== undefined &&
 			!runtime.blockers?.getInlineBlockerDiagnostics(filePath)
 		) {
 			prunedReplayPaths.add(filePath);
 		}
 	};
-	// The replay parts were rendered before the cascade section. A copy: a
-	// refresh replaces the part it reads.
-	const replayed = Array.from(replayedBlockers.values(), (r) => r.filePath);
-	for (const filePath of replayed) {
-		if (lastObserver.has(normalizeMapKey(filePath)))
-			refreshLatePrimaryReplay(filePath);
-	}
 	let lateAuxDelivered = 0;
 	let lateAuxStale = 0;
 	let lateAuxMissing = 0;
@@ -6985,6 +6970,25 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				stuckPairs: lateAuxStuckPairs,
 			},
 		});
+	}
+
+	// #6094: the replay parts leave out what this message's cascade section
+	// shows too; the records keep it. Not when the cap cuts the blockers: the
+	// cut row could be the only one left.
+	const blockersText = blockerParts.join("\n\n");
+	if (capTurnEndMessage(blockersText) === blockersText) {
+		for (const { filePath } of Array.from(replayedBlockers.values())) {
+			const cascade = lastObserver.get(normalizeMapKey(filePath))?.run.result;
+			if (!cascade?.formatted) continue;
+			const shown = new Set(
+				cascade.neighbors
+					.filter((n) => pathsEqual(n.filePath, filePath))
+					.flatMap((n) => n.diagnostics.map(lateFindingKey)),
+			);
+			const rows = runtime.blockers.getInlineBlockerDiagnostics(filePath);
+			if (rows?.some((d) => shown.has(lateFindingKey(d))))
+				refreshLatePrimaryReplay(filePath, shown);
+		}
 	}
 
 	// #3218 criterion 2: files whose inline blocker a fresh clean verdict
