@@ -1,0 +1,114 @@
+/**
+ * #5905: which open blockers the next prompt owes, against pi's own session
+ * manager. `tests/index-5905-findings-in-transcript.test.ts` drives the whole
+ * path; these cells hold the states a scripted session reaches rarely.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	lateAnswerBlockers,
+	openBlockerReminder,
+} from "../../clients/open-blockers.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import {
+	type FindingMessage,
+	findingMessage,
+	lateFindingsMessage,
+	readTranscript,
+} from "../../clients/transcript-delivery.js";
+import { setupTestEnvironment } from "./test-utils.js";
+
+const SESSION = "s1";
+let env: ReturnType<typeof setupTestEnvironment>;
+let runtime: RuntimeCoordinator;
+let session: SessionManager;
+
+beforeEach(() => {
+	env = setupTestEnvironment("pi-lens-5905-open-");
+	runtime = new RuntimeCoordinator();
+	runtime.setTelemetryIdentity({ sessionId: SESSION });
+	session = SessionManager.inMemory(env.tmpDir);
+});
+afterEach(() => env.cleanup());
+
+const raise = (name: string, summary: string): void => {
+	const file = path.join(env.tmpDir, name);
+	fs.writeFileSync(file, "debugger;\n");
+	runtime.blockers.recordInlineBlockers(
+		file,
+		summary,
+		runtime.nextWriteIndex(),
+		["eslint"],
+		[1],
+	);
+};
+const reader = () => ({
+	cwd: env.tmpDir,
+	sessionId: SESSION,
+	transcript: readTranscript(session),
+});
+const commit = ({
+	customType,
+	content,
+	display,
+	details,
+}: FindingMessage): void => {
+	session.appendCustomMessageEntry(customType, content, display, details);
+};
+const owed = () =>
+	openBlockerReminder({ runtime, ...reader(), signal: undefined });
+
+describe("#5905: the late answers' entry", () => {
+	it("tells the blockers they added, so the next prompt does not", async () => {
+		// RECURRENCE GUARDED: the blocker ledger does not say which entry told a
+		// blocker. Without the list the user saw it twice in a row.
+		const toldBy = lateAnswerBlockers(runtime, reader());
+		raise("late.ts", "late error");
+		expect((await owed())?.content).toContain("late.ts");
+		commit(lateFindingsMessage("late.ts: late error", toldBy()));
+		expect(await owed()).toBeUndefined();
+	});
+
+	it("does not tell a file whose earlier blocker the agent never saw", async () => {
+		// The late text names the new rows alone; the earlier ones are still owed.
+		raise("both.ts", "early error");
+		const toldBy = lateAnswerBlockers(runtime, reader());
+		raise("both.ts", "early error\nlate error");
+		commit(lateFindingsMessage("both.ts: late error", toldBy()));
+		expect((await owed())?.content).toContain("early error");
+	});
+});
+
+describe("#5905: the reminder under the turn-end cap", () => {
+	it("brings what the cap cut with the next prompt", async () => {
+		// A cut blocker counted as told would never come back.
+		for (const name of ["one.ts", "two.ts", "three.ts"])
+			raise(name, "x".repeat(400));
+		const seen: string[][] = [];
+		for (let prompt = 0; prompt < 3; prompt += 1) {
+			const reminder = await owed();
+			if (!reminder) break;
+			seen.push(reminder.blockers.map(({ file }) => file));
+			commit(
+				findingMessage({ deliveryId: String(prompt), ...reminder }, false),
+			);
+		}
+		expect(seen).toEqual([["one.ts", "two.ts"], ["three.ts"]]);
+	});
+
+	it("tells a blocker again when its text is another one", async () => {
+		raise("a.ts", "first");
+		const first = await owed();
+		commit(
+			findingMessage(
+				{ deliveryId: "d", content: "", blockers: first?.blockers },
+				false,
+			),
+		);
+		expect(await owed()).toBeUndefined();
+		raise("a.ts", "second");
+		expect((await owed())?.content).toContain("second");
+	});
+});
