@@ -760,28 +760,43 @@ describe("the bounds of the look (#4535)", () => {
 		30_000,
 	);
 
-	it("reads unconfirmed when a listed file cannot be statted", async () => {
-		const at = unresolved("unstattable");
+	it("reads unconfirmed when a listed file cannot be statted, naming it once", async () => {
+		const at = project("unstattable", {
+			"main.zed": 'import { OLD } from "./dep";\n',
+			"dep.ts": OLD,
+			"types.d.ts": "declare const T: 1;\n",
+		});
 		await diagnose({ path: at("main.zed") }, at(""));
-		const real = fs.statSync.bind(fs);
+		const statSync = fs.statSync.bind(fs);
+		const stat = fsp.stat.bind(fsp);
+		const failing =
+			(real: (...args: never[]) => unknown) =>
+			(...args: unknown[]) => {
+				// Both of the walk's own checks read a declaration file.
+				if (args[0] === at("types.d.ts"))
+					throw Object.assign(new Error("EIO"), { code: "EIO" });
+				return real(...(args as never[]));
+			};
 		// Host boundary: the file system's answer for one file.
-		const spy = vi.spyOn(fs, "statSync").mockImplementation(((
-			target: string,
-			...rest: never[]
-		) => {
-			if (target === at("dep.ts"))
-				throw Object.assign(new Error("EIO"), { code: "EIO" });
-			return real(target, ...rest);
-		}) as never);
+		const spies = [
+			vi.spyOn(fs, "statSync").mockImplementation(failing(statSync) as never),
+			vi.spyOn(fsp, "stat").mockImplementation(failing(stat) as never),
+		];
 		syncBuiltinESMExports();
+		resetDegradationLedger();
 		try {
 			expect(await diagnose({ path: at("main.zed") }, at(""))).toContain(
 				"or the check failed",
 			);
 		} finally {
-			spy.mockRestore();
+			for (const spy of spies) spy.mockRestore();
 			syncBuiltinESMExports();
 		}
+		expect(
+			getDegradationSummary()
+				.filter((entry) => entry.kind === "lsp-declaration-walk-unreadable")
+				.map((entry) => JSON.stringify(entry.latestReasons)),
+		).toEqual([expect.stringContaining("and 1 unreadable file(s)")]);
 	}, 30_000);
 
 	// Recurrence: a look that does not walk (pi's, on a tool call) runs while the

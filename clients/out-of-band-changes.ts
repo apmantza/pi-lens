@@ -519,7 +519,7 @@ interface DeclarationWalk {
 	/** #4535: the files a live server watches; undefined past the cap. */
 	sources: ClosedFile[] | undefined;
 	/**
-	 * #4535: a folder or file a live server watches could not be read, for a
+	 * #4535: a folder, or a file a live server watches, could not be read for a
 	 * reason other than absence: `sources` may lack a change there.
 	 */
 	sourcesUnreadable: boolean;
@@ -557,18 +557,14 @@ async function walkDeclarations(
 	let sources: ClosedFile[] | undefined = [];
 	let sourcesUnreadable = false;
 	const unreadableFiles: string[] = [];
-	/** The path-map key of a directory under `root`. */
-	const keyOf = (dir: string) => {
-		const below = toPosix(relative(root, dir));
-		return below ? `${rootKey}/${below}` : rootKey;
-	};
 	/**
 	 * #4535: stat the files of `dir` a live server watches. Synchronous per
 	 * directory: a fifth of the cost of one promise per file (measured), with the
 	 * listing's own await between two directories.
 	 */
 	const addSources = (dir: string, entries: readonly Dirent[]) => {
-		const dirKey = keyOf(dir);
+		const below = toPosix(relative(root, dir));
+		const dirKey = below ? `${rootKey}/${below}` : rootKey;
 		const reading = watchers.filter((watcher) =>
 			`${dirKey}/`.startsWith(`${watcher.root}/`),
 		);
@@ -613,12 +609,7 @@ async function walkDeclarations(
 				entries = await fsp.readdir(dir, { withFileTypes: true });
 			} catch (err) {
 				unreadable.push(dir);
-				const dirKey = keyOf(dir);
-				if (
-					!isAbsence(err) &&
-					watchers.some((watcher) => rootsOverlap(watcher.root, dirKey))
-				)
-					sourcesUnreadable = true;
+				if (!isAbsence(err)) sourcesUnreadable = true;
 				continue;
 			}
 			addSources(dir, entries);
