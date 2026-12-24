@@ -68,6 +68,7 @@ import {
 	resolveRunnerPath,
 	toRunnerDisplayPath,
 } from "./dispatch/runner-context.js";
+import { displayedMessage } from "./finding-identity.js";
 import { getKnipIgnorePatterns } from "./file-utils.js";
 import {
 	admitBlockerReplay,
@@ -6972,25 +6973,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		});
 	}
 
-	// #6094: the replay parts leave out what this message's cascade section
-	// shows too; the records keep it. Not when the cap cuts the blockers: the
-	// cut row could be the only one left.
-	const blockersText = blockerParts.join("\n\n");
-	if (capTurnEndMessage(blockersText) === blockersText) {
-		for (const { filePath } of Array.from(replayedBlockers.values())) {
-			const cascade = lastObserver.get(normalizeMapKey(filePath))?.run.result;
-			if (!cascade?.formatted) continue;
-			const shown = new Set(
-				cascade.neighbors
-					.filter((n) => pathsEqual(n.filePath, filePath))
-					.flatMap((n) => n.diagnostics.map(lateFindingKey)),
-			);
-			const rows = runtime.blockers.getInlineBlockerDiagnostics(filePath);
-			if (rows?.some((d) => shown.has(lateFindingKey(d))))
-				refreshLatePrimaryReplay(filePath, shown);
-		}
-	}
-
 	// #3218 criterion 2: files whose inline blocker a fresh clean verdict
 	// retired during the turn. The coordinator's retire seam recorded which
 	// file, how many blockers, and the retiring write; this composer only
@@ -7094,6 +7076,26 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			resolvedParts[0],
 			resolvedBlockerFileList.map((entry) => entry.filePath),
 		);
+
+	// #6094: the replay parts leave out what this message's cascade section
+	// shows too, in full (its line is `displayedMessage`'s cut); the records
+	// keep it. Not when the cap cuts the resolved lines or the blockers: the
+	// cut row could be the only one left.
+	const carried = [...resolvedParts, ...blockerParts].join("\n\n");
+	if (capTurnEndMessage(carried) === carried) {
+		for (const { filePath } of Array.from(replayedBlockers.values())) {
+			const cascade = lastObserver.get(normalizeMapKey(filePath))?.run.result;
+			if (!cascade?.formatted) continue;
+			const shown = new Set(
+				cascade.neighbors
+					.filter((n) => pathsEqual(n.filePath, filePath))
+					.flatMap((n) => n.diagnostics)
+					.filter((d) => displayedMessage(d.message) === d.message)
+					.map(lateFindingKey),
+			);
+			refreshLatePrimaryReplay(filePath, shown);
+		}
+	}
 
 	const asIs = (raw: string): ComposedPart => ({ raw, text: raw });
 	// Stale-secret parts sit between the two tiers and are NOT relabelled — they

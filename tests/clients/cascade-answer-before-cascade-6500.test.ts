@@ -37,6 +37,7 @@ import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import type { RuffClient } from "../../clients/ruff-client.js";
+import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
 import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
 import { installLspService } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
@@ -398,3 +399,92 @@ it.each(["late answer", "own checks"])(
 		if (origin === "own checks") expect(told).toContain("OWN CHECK");
 	},
 );
+
+/** One late primary answer for `importer.go`, which the cascade also reads;
+ * the edit records it as a blocker and the turn end says both. */
+async function lateBlockerTurnEnd(
+	message: string,
+	beforeTurnEnd?: (runtime: RuntimeCoordinator, session: string) => void,
+) {
+	const { exporter, importer, control, client } = await setup();
+	const script = JSON.parse(fs.readFileSync(control, "utf8"));
+	script.items = [{ severity: 1, message, line: 0 }];
+	fs.writeFileSync(control, JSON.stringify(script));
+	const session = "session-6528";
+	const runtime = new RuntimeCoordinator();
+	runtime.setTelemetryIdentity({ sessionId: session });
+	runtime.beginTurn();
+	const cacheManager = new CacheManager(false);
+	await service.touchFile(importer, IMPORTER, {
+		diagnostics: "document",
+		collectDiagnostics: true,
+		clientScope: "primary",
+		source: "dispatch",
+		sessionId: session,
+	});
+	cacheManager.addModifiedRange(
+		exporter,
+		{ start: 1, end: 1 },
+		false,
+		env.tmpDir,
+		session,
+	);
+	const sent = client.getDiagnosticsVersionForPath?.(importer);
+	const run = await edit(exporter, AFTER, async () => {
+		await client.waitForDiagnostics(importer, 10_000, { minVersion: sent });
+		fs.writeFileSync(
+			control,
+			JSON.stringify({ ...script, whenText: undefined }),
+		);
+	});
+	runtime.appendCascadeRun(run!);
+	await absorbLatePrimaryBlockers(runtime, env.tmpDir, session);
+	expect(
+		runtime.blockers.getInlineBlockerDiagnostics(importer)?.length,
+	).toBeGreaterThan(0);
+	beforeTurnEnd?.(runtime, session);
+	return turnEnd(runtime, cacheManager, session);
+}
+
+// Recurrence (#6528 verify N2): the cascade shows a message's first line, cut
+// at 100 characters; a replayed row it left out lost the rest.
+it.each([
+	["a second line", ERROR + "\nProperty createdAt is missing"],
+	["a long line", ERROR + " " + "in assignment ".repeat(8) + "createdAt"],
+])("keeps what the cascade line does not show (%s)", async (_name, message) => {
+	const told = await lateBlockerTurnEnd(message);
+
+	expect(told).toContain("Impact cascade");
+	expect(told).toContain("createdAt");
+});
+
+// Recurrence (#6528 verify N3): the resolved line was added after the check
+// that the blockers fit, and the cap cut the one row left, in the cascade.
+it("keeps the replayed row when the resolved line would push the cascade past the cap", async () => {
+	const limits = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+	const cap = limits.maxChars;
+	limits.maxChars = 420;
+	try {
+		const told = await lateBlockerTurnEnd(ERROR, (runtime, session) => {
+			const gone = path.join(env.tmpDir, "resolved".repeat(20) + ".go");
+			runtime.blockers.recordInlineBlockers(
+				gone,
+				"STOP: GONE",
+				1,
+				["own-check"],
+				[1],
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				session,
+			);
+			runtime.blockers.clearInlineBlockers(gone, 2);
+		});
+
+		expect(told).toContain("Resolved this turn");
+		expect(told).toContain(ERROR);
+	} finally {
+		limits.maxChars = cap;
+	}
+});
