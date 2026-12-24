@@ -190,6 +190,10 @@ function makePushOnlyServer(options: { serverId?: string; filePath: string }) {
 		getSentContent: () =>
 			state.sentContent === undefined ? undefined : { hash: state.sentContent },
 		hasNotifyInFlight: () => false,
+		getPublicationCountsForPath: () => ({
+			sent: state.notifies.length,
+			published: state.version,
+		}),
 		notify: {
 			open: vi.fn(async (_filePath: string, content: string) => {
 				state.notifies.push("open");
