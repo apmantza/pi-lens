@@ -17,7 +17,7 @@ import {
 import {
 	answerBacklogForPath,
 	hasUnwithdrawnPushFinding,
-	noteLatestSendJudged,
+	noteSendJudged,
 	noteSendsRead,
 	rebaselineForRulesRefresh,
 	recordPublicationReceipt,
@@ -417,11 +417,30 @@ describe("#6230 L2 send ledger", () => {
 			[
 				"an older send the touch already judged",
 				async (h) => {
-					noteLatestSendJudged(h.state, KEY);
+					noteSendJudged(h.state, KEY, bytesHash("b0"));
 					await change(h, "b1");
 					await answer(h);
 				},
 				"b1",
+			],
+			[
+				"a touch that judged an older send than the latest",
+				async (h) => {
+					await change(h, "b1");
+					noteSendJudged(h.state, KEY, bytesHash("b0"));
+					await change(h, "b2");
+					await answer(h);
+				},
+				undefined,
+			],
+			[
+				"the same bytes sent again while an older send is out",
+				async (h) => {
+					await change(h, "b1");
+					await change(h, "b1");
+					await answer(h);
+				},
+				undefined,
 			],
 			[
 				"an older send whose version was named",

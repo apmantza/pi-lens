@@ -1121,10 +1121,14 @@ let replayStep = 0;
 function replayTraceFor(uri, version) {
 	// #6417: a step whose first event has `when` plays for every notification
 	// whose document holds that text, so a repeated notification under load
-	// does not consume the next step.
+	// does not consume the next step. In such a trace a document no step names
+	// gets no publication, as from a server silent on a clean file.
 	const text = openDocuments.get(uri) ?? "";
 	const keyed = REPLAY_STEPS.find((s) => s[0]?.when && text.includes(s[0].when));
-	for (const event of keyed ?? REPLAY_STEPS[replayStep++] ?? []) {
+	const inOrder = REPLAY_STEPS.some((s) => s[0]?.when)
+		? undefined
+		: REPLAY_STEPS[replayStep++];
+	for (const event of keyed ?? inOrder ?? []) {
 		const target = { uri: event.uri ?? uri, version: event.version ?? version };
 		// #6417: a server that names no version, as typescript-language-server.
 		if (event.versionless) delete target.version;

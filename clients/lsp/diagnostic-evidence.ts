@@ -852,13 +852,16 @@ export function noteSendsRead(
 	ledgerFor(state, normalizedPath).readThrough = true;
 }
 
-/** #6417: a touch read the server's verdict on the latest send another way (the
- *  tsserver sync command, or a silence that means clean), so no answer to it
- *  or to an earlier send is owed. */
-export function noteLatestSendJudged(
+/** #6417: a touch read the server's verdict on these bytes another way (the
+ *  tsserver sync command, or a silence that means clean), so no answer to them
+ *  or to an earlier send is owed. A newer send of other bytes still is. */
+export function noteSendJudged(
 	state: LSPClientState,
 	normalizedPath: string,
+	contentHash: string,
 ): void {
+	if (state.documentContentHashes.get(normalizedPath)?.hash !== contentHash)
+		return;
 	settleOwedAnswers(ledgerFor(state, normalizedPath));
 }
 

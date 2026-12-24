@@ -2880,6 +2880,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	function serve(
 		steps: { when: string; atMs: number; messages: string[] }[],
 		versionless = false,
+		fakeEnv: Record<string, string> = {},
 	) {
 		const trace = path.join(env.tmpDir, "trace.json");
 		fs.writeFileSync(
@@ -2896,6 +2897,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				process: await fakeLsp(env.tmpDir, {
 					FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
 					FAKE_LSP_REPLAY_TRACE: trace,
+					...fakeEnv,
 				}),
 				source: "test",
 			}),
@@ -3110,23 +3112,33 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
 	}, 30_000);
 
-	it("a server with no version: a silent clean edit before the error does not keep the row", async () => {
-		serve(
-			[
-				{ when: "'x'", atMs: 50, messages: ["ERR-ONE"] },
-				{ when: "= 2", atMs: LATE_MS, messages: [] },
-			],
-			true,
-		);
+	// typescript-language-server publishes nothing for a clean edit after a clean
+	// one; the touch reads that verdict over the tsserver sync command.
+	it("a clean edit judged by the sync command leaves the next answer with one source", async () => {
+		serve([{ when: "'x'", atMs: 50, messages: ["ERR-ONE"] }], true, {
+			FAKE_LSP_TSSERVER_SYNC: "1",
+		});
+		await service.getClientForFile(file);
 		await edit("export const a: number = 1;\n");
-		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15000");
-		expect(await edit(BROKEN)).toContain("ERR-ONE");
-		vi.unstubAllEnvs();
-		await edit(FIXED);
-		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
-		await published();
-		expect(await commitBlocked()).toBe(false);
-	}, 40_000);
+		await edit(BROKEN);
+		let about: unknown;
+		const read = async () => {
+			const cached = await service.readCachedDiagnosticsForServers(
+				file,
+				new Set(["typescript"]),
+			);
+			const entry = cached.get("typescript");
+			if (entry?.diags.length) about = entry.about ?? "unknown";
+		};
+		await until(() => {
+			void read();
+			return about !== undefined;
+		}, 5_000);
+		expect(about).toEqual({
+			hash: createHash("sha256").update(BROKEN).digest("hex"),
+			named: false,
+		});
+	}, 30_000);
 
 	it("one answer for two edits: the row stays, and the next edit drops it", async () => {
 		await errorThenLateAnswer([], true, [
@@ -3206,7 +3218,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		["settle", settle],
 	])("a helper server's late answer, read by %s", (_reader, read) => {
 		const AUX = "ast-grep";
-		async function answered(entry: Record<string, unknown>) {
+		async function answered(entry: Record<string, unknown>, silentReads = 0) {
 			fs.writeFileSync(file, FIXED);
 			const past = new Date(Date.now() - 60_000);
 			fs.utimesSync(file, past, past);
@@ -3246,7 +3258,11 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			);
 			await installLspServiceDouble({
 				readCachedDiagnosticsForServers: async () =>
-					new Map([[AUX, { diags: [], publishedAt: Date.now(), ...entry }]]),
+					silentReads-- > 0
+						? new Map()
+						: new Map([
+								[AUX, { diags: [], publishedAt: Date.now(), ...entry }],
+							]),
 			});
 			// The gate only peeks at a service that is already built.
 			getLSPService();
@@ -3264,8 +3280,19 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 
 		it("drops its fixed error", async () => {
 			expect(await answered({})).toEqual([]);
+			// The gate leaves the pair to turn end, which counts and consumes it.
+			if (read === commitBlocked)
+				expect(pairStore.peekLatePrimaryPairsToSettle(() => true)).toHaveLength(
+					1,
+				);
 			expect(await commitBlocked()).toBe(false);
 		});
+
+		// Turn end reads the server twice: the gate's absorb, then its drain.
+		if (read === turnEnd)
+			it("drops its fixed error when the answer lands between the two reads", async () => {
+				expect(await answered({}, 1)).toEqual([]);
+			});
 
 		it.each([
 			["it did not cover the file", { notCovered: true }],

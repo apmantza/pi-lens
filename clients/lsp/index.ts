@@ -6310,11 +6310,8 @@ export class LSPService {
 					const syncJudged = syncConfirmed && entry === primaryEntries[0];
 					// #6417: a publication for a later send must not read as one that
 					// may be about these bytes, which this touch already judged.
-					if (
-						(syncJudged || silentClean) &&
-						entry.client.getSentContent?.(filePath)?.hash === contentHash
-					)
-						entry.client.noteLatestSendJudged?.(filePath);
+					if (syncJudged || silentClean)
+						entry.client.noteSendJudged?.(filePath, contentHash);
 					if (inline.diags.length > 0 || syncJudged) {
 						// #6094: this touch returns them, so an earlier edit's pair
 						// must not tell them again as late, nor stay owed an answer
