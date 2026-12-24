@@ -333,6 +333,13 @@
   carried save leaves the save owed; a failed standalone save gets one bounded
   retry (`GateSaveRetry`, `MutGateSaveNoRetry`) and a retry that lands for
   other bytes cannot suppress the save the next saved touch owes.
+  A touch the debounce let through asks the client again when its queue entry
+  runs (`heldSendStands`): if another writer sent the same bytes after the
+  touch chose to send, and no file was created since, only a save still owed
+  goes out (#6508). A wait that holds a clean stored answer counts its budget
+  from the last thing its server was told, on any file
+  (`budgetLeftForStoredAnswer`). It never settles because the answer is there:
+  gopls and clangd publish an empty set, then the findings for the same version.
 
 - Every server-produced `WorkspaceEdit` a path applies is bound to the bytes the
   server computed it from. Both rename flows take the request instant before
