@@ -3,6 +3,11 @@ import { stat } from "node:fs/promises";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import {
+	canGoUnasked,
+	type GetFlag,
+	isAuxiliarySwitchedOff,
+} from "./dispatch/auxiliary-lsp.js";
+import {
 	demotePastEofDiagnostics,
 	type LineCountCache,
 } from "./diagnostic-line-freshness.js";
@@ -139,8 +144,9 @@ export interface WidgetDiagnostic {
 	 * from current import mtimes each sweep.
 	 */
 	stale?: boolean;
-	/** Which freshness gate demoted this entry: "past-eof" (#1641) or
-	 * "dependency-drift" (#1631). Each gate heals only its own demotions. */
+	/** Which freshness gate demoted this entry: "past-eof" (#1641),
+	 * "dependency-drift" (#1631), or "changed" (#6536: the file changed and no
+	 * check asked its server again). Each gate heals only its own demotions. */
 	staleReason?: string;
 	/**
 	 * #2275: how many turn ends have re-served this diagnostic while
@@ -1041,6 +1047,9 @@ export function exportWidgetState(): PersistedWidgetState {
  * drift demotion is scoped to the session that observed the drift; restoring it
  * verbatim would let a real blocking finding resume as permanently non-blocking
  * (#1348 precedent — see `WIDGET_STATE_VERSION`'s doc comment).
+ *
+ * #6536: a `"changed"` demotion comes from the file, not from the session, so
+ * it is restored; without it the row resumes as a current blocker.
  */
 function migrateEntryStamps(
 	entries: WidgetDiagnostic[] | undefined,
@@ -1067,8 +1076,11 @@ function migrateEntryStamps(
 			staleReason: _staleReason,
 			...rest
 		} = d;
+		const restored = d.staleReason === "changed" ? asChanged(rest) : rest;
 		const stamped =
-			rest.observedAt == null ? { ...rest, observedAt: recordTouchedAt } : rest;
+			restored.observedAt == null
+				? { ...restored, observedAt: recordTouchedAt }
+				: restored;
 		// #5967 round 3: a row from a snapshot without the marker lost its raw
 		// text; one that carries `rawMessage` anyway kept it.
 		return flattened && stamped.rawMessage === undefined
@@ -1393,6 +1405,8 @@ export function recordDiagnostics(
 	// produced `diagnostics` was unchecked (`recordedUnchecked(verdict)`).
 	// Omitted by a scan that answers for the file (a workspace LSP reconcile).
 	unchecked?: { reason: string; inapplicable?: true },
+	// #6536: servers this scan did not ask; their stored rows stand as observed.
+	keepServerIds?: ReadonlySet<string>,
 ): boolean {
 	// Drop a write that's superseded by a later same-turn edit to this file
 	// whose pipeline finished first (same race class as #555). No cache write,
@@ -1429,14 +1443,44 @@ export function recordDiagnostics(
 		if (owed === undefined) delete rec.deferredCoverageOwed;
 		else rec.deferredCoverageOwed = owed;
 	}
+	// A marked row is not a finding to keep: `retainSuppressedRows` owns it.
+	let unasked = rec.allDiagnostics.filter(
+		(d) =>
+			d.disposition === undefined &&
+			d.serverId !== undefined &&
+			keepServerIds?.has(d.serverId),
+	);
+	if (unasked.length > 0) {
+		// Each kept row is judged by its own read: this write moves `touchedAt`.
+		// A missing or unreadable path is the stale sweep's to judge.
+		const facts = statFindingPath(filePath);
+		if (facts.state === "present") {
+			const { mtimeMs } = facts;
+			unasked = unasked.map((d) =>
+				freshnessFromMtime({
+					mtimeMs,
+					referenceMs: d.observedAt ?? rec.touchedAt,
+				}).verdict === "stale"
+					? asChanged(d)
+					: d,
+			);
+		}
+	}
 	commitDiagnostics(
 		rec,
 		filePath,
-		normalizeDiagnostics(filePath, diagnostics, observedTs),
+		[...normalizeDiagnostics(filePath, diagnostics, observedTs), ...unasked],
 		observedTs,
 		key,
 	);
 	return true;
+}
+
+/** #6536: a row that no check asked about, in a file changed since its read. */
+function asChanged(d: WidgetDiagnostic): WidgetDiagnostic {
+	return d.staleReason === "changed"
+		? d
+		: { ...d, stale: true, staleReason: "changed" };
 }
 
 /** The raw diagnostic shape callers hand the store (a dispatch `Diagnostic` fits). */
@@ -1751,6 +1795,18 @@ export function classifyDiagnosticTier(
 	return undefined;
 }
 
+/**
+ * A row that describes content the file no longer has: its line is past the end
+ * (#1641), or the file changed and nothing asked its server again (#6536). It
+ * keeps its severity for display, is in no tally, and its file reads pending
+ * ({@link isPendingAnalysis}). A dependency-drift demotion (#1631 criterion 3)
+ * is different: the finding is still real evidence about this content, only its
+ * BLOCKING authority is revoked until re-confirmed, so it stays in the tally.
+ */
+function isOutOfDate(d: WidgetDiagnostic): boolean {
+	return d.stale === true && d.staleReason !== "dependency-drift";
+}
+
 /** Recompute the {blocking, errors, warnings} tally for a diagnostic set.
  * `hint`/`info` tier findings are tallied separately — see
  * {@link classifyDiagnosticTier} and {@link countAdvisories} — and never
@@ -1766,17 +1822,7 @@ function countDiagnostics(diags: WidgetDiagnostic[]): {
 	for (const diagnostic of diags) {
 		if (diagnostic.disposition) continue;
 		if (isBlocking(diagnostic)) blocking++;
-		// A past-EOF stale entry keeps its severity for display purposes but is
-		// excluded from the error/warning tallies alongside blocking — its cited
-		// coordinate is no longer trustworthy, same reasoning as `isBlocking`.
-		// A dependency-drift demotion (#1631 criterion 3) is different: the
-		// finding itself is still real evidence, only its BLOCKING authority is
-		// revoked until re-confirmed, so it stays in the error/warning tally.
-		if (
-			diagnostic.stale &&
-			(diagnostic.staleReason ?? "past-eof") === "past-eof"
-		)
-			continue;
+		if (isOutOfDate(diagnostic)) continue;
 		const tier = classifyDiagnosticTier(diagnostic);
 		if (tier === "error") errors++;
 		else if (tier === "warning") warnings++;
@@ -1788,7 +1834,7 @@ function countDiagnostics(diags: WidgetDiagnostic[]): {
 	return { blocking, errors, warnings };
 }
 
-/** Count `hint`/`info` tier findings using the same past-EOF exclusion as
+/** Count `hint`/`info` tier findings using the same exclusion as
  * {@link countDiagnostics} (#2414). Kept as a standalone accessor rather than
  * a new `FileRecord.diagnosticCounts` field — the footer never renders this
  * number, only `getFileDiagnosticSummaries` (mode=all) needs it, to keep a
@@ -1796,11 +1842,7 @@ function countDiagnostics(diags: WidgetDiagnostic[]): {
 function countAdvisories(diags: WidgetDiagnostic[]): number {
 	let advisories = 0;
 	for (const diagnostic of diags) {
-		if (
-			diagnostic.stale &&
-			(diagnostic.staleReason ?? "past-eof") === "past-eof"
-		)
-			continue;
+		if (isOutOfDate(diagnostic)) continue;
 		if (classifyDiagnosticTier(diagnostic) === "advisory") advisories++;
 	}
 	return advisories;
@@ -2175,13 +2217,21 @@ export function reconcileScanDiagnostics(
 	writeIndex?: number,
 	observedAt?: number,
 	incomplete = false,
+	keepServerIds?: ReadonlySet<string>,
 ): boolean {
 	if (!confirmed) return false;
 	if (incomplete) {
 		addIncompleteScanRows(filePath, diagnostics, writeIndex, observedAt);
 		return false;
 	}
-	return recordDiagnostics(filePath, diagnostics, writeIndex, observedAt);
+	return recordDiagnostics(
+		filePath,
+		diagnostics,
+		writeIndex,
+		observedAt,
+		undefined,
+		keepServerIds,
+	);
 }
 
 /**
@@ -2304,6 +2354,9 @@ export function reconcileCorrelatedScanDiagnostics(
  */
 export async function reconcileStaleWidgetFiles(
 	onStaleFile?: (filePath: string) => void,
+	// #6536: the host's flags, to tell a server that may still be asked (its
+	// changed row reads stale) from a switched-off one (its row is shed).
+	getFlag?: GetFlag,
 ): Promise<number> {
 	const entries = [...files.entries()];
 	const verdicts = await Promise.all(
@@ -2379,12 +2432,23 @@ export async function reconcileStaleWidgetFiles(
 			)
 				? readAnchorSpans(rec.filePath)
 				: undefined;
-			const survivors = rec.allDiagnostics.filter((d) =>
-				d.anchorSpan !== undefined && spans !== undefined
-					? spans.has(d.anchorSpan)
-					: !mtimeStale(d),
-			);
-			if (survivors.length === rec.allDiagnostics.length) {
+			const survivors = rec.allDiagnostics.flatMap((d) => {
+				const current =
+					d.anchorSpan !== undefined && spans !== undefined
+						? spans.has(d.anchorSpan)
+						: !mtimeStale(d);
+				if (current) return [d];
+				return d.disposition === undefined &&
+					d.serverId !== undefined &&
+					canGoUnasked(d.serverId) &&
+					!isAuxiliarySwitchedOff(d.serverId, getFlag, rec.filePath)
+					? [asChanged(d)]
+					: [];
+			});
+			if (
+				survivors.length === rec.allDiagnostics.length &&
+				survivors.every((d, i) => d === rec.allDiagnostics[i])
+			) {
 				return { mapKey, action: "keep" as const }; // nothing stale
 			}
 			// Every entry stale leaves no survivor; some stale leaves the fresher ones.
@@ -2720,11 +2784,11 @@ export function retireWidgetDependencyDriftBlockers(filePath: string): boolean {
  */
 let staleReconcileTimer: ReturnType<typeof setTimeout> | null = null;
 export const STALE_RECONCILE_DEBOUNCE_MS = 1500;
-export function scheduleStaleReconcile(): void {
+export function scheduleStaleReconcile(getFlag?: GetFlag): void {
 	if (staleReconcileTimer !== null) return;
 	staleReconcileTimer = setTimeout(() => {
 		staleReconcileTimer = null;
-		void reconcileStaleWidgetFiles().catch(() => {});
+		void reconcileStaleWidgetFiles(undefined, getFlag).catch(() => {});
 	}, STALE_RECONCILE_DEBOUNCE_MS);
 	// Don't keep the process alive solely for this background sweep.
 	staleReconcileTimer?.unref?.();
@@ -2801,7 +2865,7 @@ export function getFileDiagnosticSummaries(): FileDiagnosticSummary[] {
 			errors: rec.diagnosticCounts.errors,
 			warnings: rec.diagnosticCounts.warnings,
 			advisories: countAdvisories(live),
-			hasFinalSnapshot: rec.hasFinalDiagnosticsSnapshot,
+			hasFinalSnapshot: !isPendingAnalysis(rec),
 			...(rec.uncheckedReason !== undefined && {
 				uncheckedReason: rec.uncheckedReason,
 			}),
@@ -3577,6 +3641,8 @@ function formatFileTokenHorizontal(
 		countsStyled = " " + eColor(`${errors}E`);
 	} else if (warnings > 0) {
 		countsStyled = " " + yellow(`${warnings}W`);
+	} else if (isPendingAnalysis(rec)) {
+		countsStyled = " " + dim("pending");
 	}
 
 	const fixedWidth = visibleWidth(dotChar) + 1 + visibleWidth(countsStyled);
@@ -3651,9 +3717,10 @@ function shouldRenderFile(rec: FileRecord): boolean {
 // record that holds some draws them, and the store's idle eviction keeps them
 // as it keeps a final snapshot's. Two records are unfinished and hold findings:
 // a changed file the stale sweep kept (#4625), and a file whose earlier
-// findings wait for the snapshot of its next run.
+// findings wait for the snapshot of its next run. An out-of-date row is in no
+// tally but is drawn too, as `○ … [stale]` under a pending file (#6536).
 function holdsDrawableFindings(rec: FileRecord): boolean {
-	return classifyFileTier(rec) !== "clean";
+	return classifyFileTier(rec) !== "clean" || holdsOutOfDateRow(rec);
 }
 
 function hasLiveDiagnostic(rec: FileRecord): boolean {
@@ -3678,9 +3745,17 @@ function isUncheckedClean(rec: FileRecord): boolean {
 
 // A record without a final snapshot is unfinished evidence whether or not a
 // runner reported: a stale record the reconcile retained (#4620) carries no
-// runner, and the footer must still withhold `✓ clean` for it.
+// runner, and the footer must still withhold `✓ clean` for it. So must a final
+// snapshot that did not ask every server and left a row out of date (#6536).
+// THE one answer to "was this content checked": every reader asks it here.
 function isPendingAnalysis(rec: FileRecord): boolean {
-	return !rec.hasFinalDiagnosticsSnapshot;
+	return !rec.hasFinalDiagnosticsSnapshot || holdsOutOfDateRow(rec);
+}
+
+function holdsOutOfDateRow(rec: FileRecord): boolean {
+	return rec.allDiagnostics.some(
+		(d) => d.disposition === undefined && isOutOfDate(d),
+	);
 }
 
 function capStoredDiagnostics(
