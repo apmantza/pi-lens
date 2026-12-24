@@ -36,10 +36,10 @@ const scratch = (lane: ReturnType<typeof makeLane>) => {
 	return fs.existsSync(dir) ? fs.readdirSync(dir) : [];
 };
 
-describe("lane-check verdict table (#4047 round 2)", () => {
+describe.concurrent("lane-check verdict table (#4047 round 2)", () => {
 	it(
 		"rebuilds a missing dist dependency before governance suites (#4239)",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: {
 					...BASE_FILES,
@@ -48,7 +48,7 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 				},
 				head: { "tests/config/added.test.ts": GREEN },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(0);
 			expect(run.record.verdict).toBe("clean");
 			expect(run.out).toContain(
@@ -68,12 +68,12 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it(
 		"all green: clean, exit 0, the summary names the real branch",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				head: { "tests/config/added.test.ts": GREEN },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(0);
 			expect(run.record.verdict).toBe("clean");
 			expect(run.record.failedFiles).toEqual([]);
@@ -104,14 +104,14 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 	// compared different ranges on a fork checkout.
 	it(
 		"resolves its base through the hook's resolveBaseRef (#4724)",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				head: { "tests/config/added.test.ts": GREEN },
 			});
 			// An upstream that has commits origin/master lacks.
 			git(lane.root, "update-ref", "refs/remotes/upstream/master", "HEAD");
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.record.base).toBe("upstream/master");
 		},
 		TIMEOUT,
@@ -121,12 +121,12 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 	// red-on-base would have called CAUSED-BY-CHANGE.
 	it(
 		"red only on HEAD with the base reachable: red-caused, exit 1, one red-on-base run for a file red in both sets",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				head: { "tests/config/bad.test.ts": RED },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(1);
 			expect(run.record.verdict).toBe("red-caused");
 			expect(run.record.failedFiles).toEqual([
@@ -147,14 +147,14 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it(
 		"a file with a base-red test and a change-broken sibling is red-caused (the worst test wins)",
-		() => {
+		async () => {
 			const two = (second: string) =>
 				`import { expect, it } from "vitest";\nit("old red", () => {\n\texpect(1).toBe(2);\n});\nit("sibling", () => {\n\texpect(1).toBe(${second});\n});\n`;
 			const lane = makeLane({
 				base: { ...BASE_FILES, "tests/config/mixed.test.ts": two("1") },
 				head: { "tests/config/mixed.test.ts": two("2") },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(1);
 			expect(run.record.failedFiles).toEqual([
 				{ file: "tests/config/mixed.test.ts", verdict: "CAUSED-BY-CHANGE" },
@@ -168,12 +168,12 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it(
 		"red only on HEAD in a lane that refuses git worktree add: red-caused, exit 1, from the archive base tree",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				head: { "tests/config/bad.test.ts": RED },
 			});
-			const run = runLane(lane, { GUARDED_LANE: "1" });
+			const run = await runLane(lane, { GUARDED_LANE: "1" });
 			expect(run.out).toContain("plegma-guard: git worktree add is refused");
 			expect(run.status).toBe(1);
 			expect(run.record.verdict).toBe("red-caused");
@@ -189,12 +189,12 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it(
 		"red on the base too: clean, exit 0, listed as RED-ON-BASE",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: { ...BASE_FILES, "tests/config/old-red.test.ts": RED },
 				head: { "tests/config/added.test.ts": GREEN },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(0);
 			expect(run.record.verdict).toBe("clean");
 			expect(run.record.failedFiles).toEqual([
@@ -207,7 +207,7 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it(
 		"build failure: unproven, exit 3, and no test step runs",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				head: {
@@ -215,7 +215,7 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 					"tests/config/added.test.ts": GREEN,
 				},
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(3);
 			expect(run.record.verdict).toBe("unproven");
 			expect(run.record.checks.build).toBe(1);
@@ -233,7 +233,7 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it(
 		"dist build failure: unproven, exit 3, and no test step runs",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: {
 					...BASE_FILES,
@@ -245,7 +245,7 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 					"tests/config/added.test.ts": GREEN,
 				},
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(3);
 			expect(run.record.verdict).toBe("unproven");
 			expect(run.record.checks.build).toBe(0);

@@ -22,15 +22,15 @@ import {
 
 useLaneCleanups();
 
-describe("lane-check verdict table (#4047 round 2)", () => {
+describe.concurrent("lane-check verdict table (#4047 round 2)", () => {
 	it(
 		"a failed secondary check (oxfmt) is unproven, exit 3, with every test green",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				head: { "clients/unformatted.ts": "export   const   x=1\n" },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(3);
 			expect(run.record.verdict).toBe("unproven");
 			expect(run.record.failedFiles).toEqual([]);
@@ -49,12 +49,12 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 	// boundaries job after a lane:check that never ran the cruise.
 	it(
 		"a failed dependency-boundary check is unproven, exit 3, with every test green",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				head: { "package.json": packageJson(0, 0, 1) },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(3);
 			expect(run.record.checks.depcruise).toBe(1);
 			expect(run.record.findings).toContainEqual({
@@ -67,12 +67,12 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it(
 		"an unformatted untracked file is checked too: unproven, exit 3",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				untracked: { "clients/unformatted.ts": "export   const   x=1\n" },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(3);
 			expect(run.record.checks.format).not.toBe(0);
 		},
@@ -83,7 +83,7 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 	// transcript, which then reads as a failed run with no named file.
 	it(
 		"a green run whose transcript is over 1 MiB is still clean",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				head: {
@@ -91,7 +91,7 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 						'import { it } from "vitest";\nit("noisy", () => {\n\tprocess.stdout.write("x".repeat(1_500_000));\n});\n',
 				},
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.out.length).toBeGreaterThan(1_048_576);
 			expect(run.status).toBe(0);
 			expect(run.record.verdict).toBe("clean");
@@ -106,7 +106,7 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 	// unproven, because the matches past the cap did not run.
 	it(
 		"a capped selection is unproven, never clean, and says what ran",
-		() => {
+		async () => {
 			const many: Files = {};
 			for (let i = 0; i < 26; i += 1)
 				many[`tests/clients/many-${i}.test.ts`] = FOO_TEST;
@@ -114,7 +114,7 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 				base: { ...BASE_FILES, ...many },
 				head: { "clients/foo.ts": "export const value = 1; // touched\n" },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(3);
 			expect(run.record.verdict).toBe("unproven");
 			expect(run.record.checks.targeted).toEqual({
@@ -145,9 +145,9 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 	// the body lint and the lane could still read clean.
 	it(
 		"--body with no path is a usage error: exit 2, and no step runs",
-		() => {
+		async () => {
 			const lane = makeLane({ base: BASE_FILES });
-			const run = runLane(lane, {}, ["--body"]);
+			const run = await runLane(lane, {}, ["--body"]);
 			expect(run.status).toBe(2);
 			expect(run.out).toContain("lane-check: --body needs a file path");
 			expect(run.record).toBeUndefined();
@@ -169,9 +169,9 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 		[["--bodyx", "body.md"], "lane-check: unknown argument --bodyx"],
 	])(
 		"a bad body argument %j is a usage error: exit 2, and no step runs",
-		(args, message) => {
+		async (args, message) => {
 			const lane = makeLane({ base: BASE_FILES });
-			const run = runLane(lane, {}, args);
+			const run = await runLane(lane, {}, args);
 			expect(run.status).toBe(2);
 			expect(run.out).toContain(message);
 			expect(run.record).toBeUndefined();
@@ -182,12 +182,12 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it.each(["--body", "--body="])(
 		"%s <path> is accepted in both spellings and the body lint runs",
-		(flag) => {
+		async (flag) => {
 			const lane = makeLane({ base: BASE_FILES });
 			const body = path.join(lane.tmp, "body.md");
 			fs.writeFileSync(body, "## Why\n\nx\n");
 			const args = flag === "--body" ? [flag, body] : [`${flag}${body}`];
-			const run = runLane(lane, {}, args);
+			const run = await runLane(lane, {}, args);
 			// The fixture body is not a valid PR body: the lint ran and failed.
 			expect(run.record.checks.body).not.toBeNull();
 			expect(run.record.checks.body).not.toBe(0);
@@ -198,12 +198,12 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it(
 		"a tracked root handoff file is red-caused, exit 1",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				head: { "PR_BODY.md": "body\n" },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(1);
 			expect(run.record.verdict).toBe("red-caused");
 			expect(run.record.findings).toEqual([

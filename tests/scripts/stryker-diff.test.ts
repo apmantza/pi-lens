@@ -10,7 +10,7 @@
 // is the real Stryker's own behaviour (run 37650871948), so only the real
 // Stryker binary over a throwaway fixture reproduces it.
 import { describe, expect, it } from "vitest";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	existsSync,
@@ -72,6 +72,7 @@ import {
 	UNKNOWN_TEST_SECONDS,
 } from "../../scripts/lib/stryker-diff.mjs";
 import { stripSource } from "../support/sweep-kit.js";
+import { spawnResult } from "../support/spawn-result.js";
 import {
 	buildLineIndex,
 	createTracer,
@@ -135,12 +136,14 @@ function fixtureGit(cwd: string, args: string[]) {
 }
 
 /** One real run of the driver against a fixture repo: this file's only spawn of it. */
-function runDriver(cwd: string, args: string[], timeout: number) {
-	return execFileSync(process.execPath, [driverPath, ...args], {
+async function runDriver(cwd: string, args: string[], timeout: number) {
+	const result = await spawnResult(process.execPath, [driverPath, ...args], {
 		cwd,
-		encoding: "utf8",
 		timeout,
 	});
+	if (result.status !== 0)
+		throw new Error(`driver exited ${result.status}: ${result.stderr}`);
+	return result.stdout;
 }
 
 /** A real driver run that is allowed to exit non-zero (the partial path). */
@@ -150,27 +153,28 @@ function runDriverResult(
 	timeout: number,
 	env?: NodeJS.ProcessEnv,
 ) {
-	return spawnSync(process.execPath, [driverPath, ...args], {
+	return spawnResult(process.execPath, [driverPath, ...args], {
 		cwd,
-		encoding: "utf8",
 		timeout,
 		...(env ? { env } : {}),
 	});
 }
 
 /** A real driver run with an explicit environment (the lock/#3853 arms). */
-function runDriverWithEnv(
+async function runDriverWithEnv(
 	cwd: string,
 	args: string[],
 	timeout: number,
 	env: NodeJS.ProcessEnv,
 ) {
-	return execFileSync(process.execPath, [driverPath, ...args], {
+	const result = await spawnResult(process.execPath, [driverPath, ...args], {
 		cwd,
-		encoding: "utf8",
 		timeout,
 		env,
 	});
+	if (result.status !== 0)
+		throw new Error(`driver exited ${result.status}: ${result.stderr}`);
+	return result.stdout;
 }
 
 /**
@@ -666,7 +670,7 @@ const BROKEN = "tests/scripts/broken.test.ts";
  * and passes alone. With `regression` it fails every run, as a test the PR
  * broke does. `own` commits it, which makes it one of the PR's own tests.
  */
-function runFailingDryRun(
+async function runFailingDryRun(
 	control: Record<string, unknown>,
 	{
 		own = false,
@@ -688,7 +692,11 @@ function runFailingDryRun(
 			join(fixture.root, ".fake-stryker", "control.json"),
 			JSON.stringify(control),
 		);
-		const result = runDriverResult(fixture.root, ["--base", "main"], 120_000);
+		const result = await runDriverResult(
+			fixture.root,
+			["--base", "main"],
+			120_000,
+		);
 		const calls = fakeStrykerInvocations(fixture.root);
 		return {
 			result,
@@ -710,7 +718,7 @@ function runFailingDryRun(
 	}
 }
 
-describe("driver early-exit paths, spawned for real (#3592 round 2 F1)", () => {
+describe.concurrent("driver early-exit paths, spawned for real (#3592 round 2 F1)", () => {
 	// Recurrence this guards: `baseMeta` (called from four early-exit paths --
 	// no changed mutation source, no covering test, a source-map build
 	// failure, no mutation range) read a `let costEstimate` that was declared
@@ -725,7 +733,7 @@ describe("driver early-exit paths, spawned for real (#3592 round 2 F1)", () => {
 	// two statements in the real module differs. This spawns the actual
 	// script against a real, throwaway git repo -- no relative import,
 	// mock, or source-text substitute reproduces a temporal-dead-zone crash.
-	it("exits 0 with a zero-mutant report when no changed line falls under a mutated glob, instead of crashing on costEstimate's TDZ", () => {
+	it("exits 0 with a zero-mutant report when no changed line falls under a mutated glob, instead of crashing on costEstimate's TDZ", async () => {
 		const fixtureRepo = strykerFixtureDir("stryker-diff-fixture-");
 		try {
 			// One commit, no files under scripts/**/*.mjs, clients/**/*.ts,
@@ -738,7 +746,7 @@ describe("driver early-exit paths, spawned for real (#3592 round 2 F1)", () => {
 			fixtureGit(fixtureRepo, ["add", "README.md"]);
 			fixtureGit(fixtureRepo, ["commit", "-qm", "fixture"]);
 
-			const result = runDriver(fixtureRepo, ["--base", "HEAD"], 30_000);
+			const result = await runDriver(fixtureRepo, ["--base", "HEAD"], 30_000);
 
 			expect(result).toContain("no mutants evaluated");
 			expect(result).not.toContain("ReferenceError");
@@ -775,7 +783,7 @@ describe("driver early-exit paths, spawned for real (#3592 round 2 F1)", () => {
 // over the cap behind a marker that advanced. Real spawn against a throwaway
 // repo: the flag is read in the driver's own top-level flow.
 describe.skipIf(underStryker)("--runtime-only (#4005)", () => {
-	const reasonFor = (extraArgs: string[]) => {
+	const reasonFor = async (extraArgs: string[]) => {
 		const fixtureRepo = strykerFixtureDir("stryker-diff-fixture-");
 		try {
 			writeFileSync(join(fixtureRepo, "README.md"), "fixture\n");
@@ -789,7 +797,7 @@ describe.skipIf(underStryker)("--runtime-only (#4005)", () => {
 			);
 			fixtureGit(fixtureRepo, ["add", "scripts/only.mjs"]);
 			fixtureGit(fixtureRepo, ["commit", "-qm", "scripts only"]);
-			runDriver(fixtureRepo, ["--base", "HEAD~1", ...extraArgs], 30_000);
+			await runDriver(fixtureRepo, ["--base", "HEAD~1", ...extraArgs], 30_000);
 			return JSON.parse(
 				readFileSync(
 					join(fixtureRepo, "reports", "mutation", "mutation.json"),
@@ -801,8 +809,8 @@ describe.skipIf(underStryker)("--runtime-only (#4005)", () => {
 		}
 	};
 
-	it("drops a changed script from the mutation population", () => {
-		expect(reasonFor(["--runtime-only"])).toContain(
+	it("drops a changed script from the mutation population", async () => {
+		expect(await reasonFor(["--runtime-only"])).toContain(
 			"no PR-changed lines fall under clients/**/*.ts",
 		);
 	});
@@ -810,7 +818,7 @@ describe.skipIf(underStryker)("--runtime-only (#4005)", () => {
 	// Recurrence (#4005): the queue is read from an issue body a maintainer can
 	// edit; the driver must take the valid existing runtime entries, in order,
 	// and nothing else, before the cap.
-	it("mutates queued files first and drops every invalid or vanished queue entry", () => {
+	it("mutates queued files first and drops every invalid or vanished queue entry", async () => {
 		const fixtureRepo = strykerFixtureDir("stryker-diff-fixture-");
 		try {
 			mkdirSync(join(fixtureRepo, "clients"));
@@ -835,7 +843,7 @@ describe.skipIf(underStryker)("--runtime-only (#4005)", () => {
 					"clients/q2.ts",
 				].join("\n"),
 			);
-			runDriver(
+			await runDriver(
 				fixtureRepo,
 				["--base", "HEAD~1", "--runtime-only", "--pending-file", pending],
 				30_000,
@@ -856,7 +864,7 @@ describe.skipIf(underStryker)("--runtime-only (#4005)", () => {
 	// overloaded night. The driver must read a queued file against the base
 	// its own entry carries (the sha reaches git), take a well-formed entry
 	// whose base git knows, and refuse a malformed base suffix outright.
-	it("reads each queued file against its own entry's base", () => {
+	it("reads each queued file against its own entry's base", async () => {
 		const fixtureRepo = strykerFixtureDir("stryker-diff-fixture-");
 		try {
 			mkdirSync(join(fixtureRepo, "clients"));
@@ -877,7 +885,7 @@ describe.skipIf(underStryker)("--runtime-only (#4005)", () => {
 				pending,
 				[`clients/q1.ts@${first}`, "clients/q2.ts@--output"].join("\n"),
 			);
-			runDriver(
+			await runDriver(
 				fixtureRepo,
 				["--base", "HEAD~1", "--runtime-only", "--pending-file", pending],
 				30_000,
@@ -891,7 +899,7 @@ describe.skipIf(underStryker)("--runtime-only (#4005)", () => {
 				).piLensMutationDiff.filesSelected,
 			).toEqual(["clients/q1.ts"]);
 			writeFileSync(pending, `clients/q1.ts@${unknown}\n`);
-			const result = runDriverResult(
+			const result = await runDriverResult(
 				fixtureRepo,
 				["--base", "HEAD~1", "--runtime-only", "--pending-file", pending],
 				30_000,
@@ -905,8 +913,8 @@ describe.skipIf(underStryker)("--runtime-only (#4005)", () => {
 		}
 	});
 
-	it("still takes the script without the flag (the PR-time behaviour)", () => {
-		expect(reasonFor([])).toContain(
+	it("still takes the script without the flag (the PR-time behaviour)", async () => {
+		expect(await reasonFor([])).toContain(
 			"no changed mutation source has a covering test",
 		);
 	});
@@ -1097,7 +1105,7 @@ describe("instrumentation detection (#3810)", () => {
 	});
 });
 
-describe("driver selection stage, spawned for real (#3810)", () => {
+describe.concurrent("driver selection stage, spawned for real (#3810)", () => {
 	// Recurrence this guards: a selector that hands vitest an EMPTY file list
 	// (every probe succeeded, none executes a changed line) runs the WHOLE
 	// suite as the mutation command, and a driver that wires the probe, the
@@ -1107,7 +1115,7 @@ describe("driver selection stage, spawned for real (#3810)", () => {
 	// never calls the changed function: the real tsc build, the real vitest
 	// coverage probe (one process, v8, source-mapped), the real selector, and
 	// the file cap reading the real `git diff -w`.
-	it("probes real coverage, keeps no test when none executes a changed line, and reports a zero-mutant run instead of running the suite", () => {
+	it("probes real coverage, keeps no test when none executes a changed line, and reports a zero-mutant run instead of running the suite", async () => {
 		const fixtureRepo = strykerFixtureDir("stryker-diff-fixture-");
 		try {
 			mkdirSync(join(fixtureRepo, "scripts"));
@@ -1200,7 +1208,7 @@ describe("driver selection stage, spawned for real (#3810)", () => {
 			);
 			git(["commit", "-qam", "change the function nobody calls"]);
 
-			const output = runDriver(
+			const output = await runDriver(
 				fixtureRepo,
 				["--base", "main", "--max-files", "1"],
 				120_000,
@@ -1254,8 +1262,8 @@ describe("driver selection stage, spawned for real (#3810)", () => {
 	}, 150_000);
 });
 
-describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
-	it("narrows a sampled source command and fingerprints the source it does not mutate", () => {
+describe.concurrent("driver Stryker stage, spawned for real (#3856 F3)", () => {
+	it("narrows a sampled source command and fingerprints the source it does not mutate", async () => {
 		// #3973: real Git/build/Vitest coverage are required to witness the
 		// post-sampling command; only the external Stryker cost/result is controlled.
 		const fixture = buildDriverFixture({
@@ -1280,7 +1288,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				join(fixture.root, ".fake-stryker", "control.json"),
 				JSON.stringify({ defaultDensity: 1 }),
 			);
-			const first = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const first = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(first).toContain("1 of 2 measured tests retained");
 			expect(first).not.toContain("source scoping found no kept tests");
 			const calls = fakeStrykerInvocations(fixture.root);
@@ -1311,7 +1319,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				other,
 				readFileSync(other, "utf8") + "\nexport const dependency = 1;\n",
 			);
-			const next = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const next = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(next).toContain("incremental cache cold-inputs-changed");
 			const finalAttempt = fakeStrykerInvocations(fixture.root)
 				.filter((call) => !call.dryRun)
@@ -1323,7 +1331,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				join(fixture.root, kept),
 				`import { expect, it } from "vitest";\nimport { changed } from "${scriptActive ? "../../scripts/thing.mjs" : "../../clients/thing.js"}";\nit("loads without calling the changed body", () => expect(typeof changed).toBe("function"));\n`,
 			);
-			const empty = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const empty = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(empty).toContain(
 				"source scoping found no kept tests; retaining the measured nonempty population",
 			);
@@ -1347,7 +1355,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// the same number of mutants; 3 of 172 ranges held 55 against an allowance of
 	// ~24, the budget expired after 48 of 1197 mutants, and the job exited 1.
 	// Fixture: 13 ranges, the 2 densest rank first.
-	it("holds a sampled run to the mutant allowance when range density is uneven (#4171)", () => {
+	it("holds a sampled run to the mutant allowance when range density is uneven (#4171)", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: false,
@@ -1386,7 +1394,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				join(fixture.root, ".fake-stryker", "control.json"),
 				JSON.stringify({ density }),
 			);
-			const output = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const output = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			const calls = fakeStrykerInvocations(fixture.root);
 			const measured = calls.find((call) => call.dryRun);
 			expect([...measured.patterns].sort()).toEqual([...ranges].sort());
@@ -1414,7 +1422,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// Recurrence this guards (#4171): the resample retry after a zero-mutant sample
 	// kept `keepRangeCount` untried ranges with no mutant bound, so it could
 	// overshoot the allowance the first sample was held to.
-	it("holds the resample retry to the mutant allowance too (#4171)", () => {
+	it("holds the resample retry to the mutant allowance too (#4171)", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: false,
@@ -1462,7 +1470,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				join(fixture.root, ".fake-stryker", "control.json"),
 				JSON.stringify({ density }),
 			);
-			const output = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const output = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			const realRuns = fakeStrykerInvocations(fixture.root).filter(
 				(call) => !call.dryRun,
 			);
@@ -1481,7 +1489,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// alone held more mutants than the allowance and the driver launched it. With
 	// no range that fits, the first sample must launch nothing and report the
 	// zero-mutant outcome.
-	it("launches nothing when no sampled range fits the allowance (#4171)", () => {
+	it("launches nothing when no sampled range fits the allowance (#4171)", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: false,
@@ -1503,7 +1511,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				join(fixture.root, ".fake-stryker", "control.json"),
 				JSON.stringify({ defaultDensity: 12 }),
 			);
-			const output = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const output = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(output).toContain("no range fits the allowance of 10");
 			expect(output).toContain("no mutants evaluated");
 			expect(
@@ -1526,7 +1534,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// report left out filesNoSourceMap and filesNoMutableLines, so a consumer of
 	// the report read the compiled-skip file as unevaluated and re-queued it on
 	// every run where the sampler found no range that fits.
-	it("carries the compiled-skip lists into the no-launch report (#4171)", () => {
+	it("carries the compiled-skip lists into the no-launch report (#4171)", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: false,
@@ -1547,7 +1555,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				join(fixture.root, ".fake-stryker", "control.json"),
 				JSON.stringify({ defaultDensity: 12 }),
 			);
-			const output = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const output = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(output).toContain("no range fits the allowance of 10");
 			expect(
 				fakeStrykerInvocations(fixture.root).filter((call) => !call.dryRun),
@@ -1570,7 +1578,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// retry after a zero-mutant sample drew one untried range that held more than
 	// the allowance and launched it. With no untried range that fits, the retry
 	// must not launch.
-	it("does not retry when no untried range fits the allowance (#4171)", () => {
+	it("does not retry when no untried range fits the allowance (#4171)", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: false,
@@ -1605,7 +1613,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				join(fixture.root, ".fake-stryker", "control.json"),
 				JSON.stringify({ density }),
 			);
-			const output = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const output = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			const realRuns = fakeStrykerInvocations(fixture.root).filter(
 				(call) => !call.dryRun,
 			);
@@ -1624,7 +1632,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// `timeout:1 -> error=ETIMEDOUT` against `timeout:0 -> ` a 20 s child that
 	// ran to completion. The fake Stryker hangs its dry run, so only a real kill
 	// bound ends this driver run instead of the harness timeout.
-	it("kills a Stryker child a spent budget would leave unbounded (#4989 F1)", () => {
+	it("kills a Stryker child a spent budget would leave unbounded (#4989 F1)", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: false,
@@ -1636,12 +1644,12 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				JSON.stringify({ dryRunHangMs: 20_000 }),
 			);
 			// A 0-minute budget is spent before the first Stryker child.
-			const result = runDriverResult(
+			const result = await runDriverResult(
 				fixture.root,
 				["--base", "main", "--budget-minutes", "0"],
 				10_000,
 			);
-			expect(result.error).toBeUndefined();
+			expect(result.signal).toBeNull();
 			expect(result.status).toBe(1);
 			expect(`${result.stdout}${result.stderr}`).toContain(
 				"the 0-minute mutation budget expired before Stryker produced a result",
@@ -1656,7 +1664,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// passes and another full run the budget could not pay for. The fake Stryker
 	// spends the first real run's wall clock, so the budget that reaches the
 	// retry is below the fixed run overhead.
-	it("spends no retry when the remaining budget affords no mutant (#4989)", () => {
+	it("spends no retry when the remaining budget affords no mutant (#4989)", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: false,
@@ -1720,7 +1728,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 					"",
 				].join("\n"),
 			);
-			const result = runDriverResult(
+			const result = await runDriverResult(
 				fixture.root,
 				["--base", "main", "--budget-minutes", "5.5"],
 				120_000,
@@ -1729,7 +1737,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 					NODE_OPTIONS: `--import ${pathToFileURL(preload).href}`,
 				},
 			);
-			expect(result.error).toBeUndefined();
+			expect(result.signal).toBeNull();
 			const calls = fakeStrykerInvocations(fixture.root);
 			const firstReal = calls.findIndex((call) => !call.dryRun);
 			expect(firstReal).toBeGreaterThan(0);
@@ -1750,7 +1758,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// fake external Stryker at the driver's real spawn target and runs the real
 	// driver cold, then warm, then with a changed fingerprinted input -- real
 	// git, real tsc build, real vitest coverage probes, real cache files.
-	it("runs the real Stryker stage cold, warm, and on a changed fingerprint input", () => {
+	it("runs the real Stryker stage cold, warm, and on a changed fingerprint input", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: true,
@@ -1772,7 +1780,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				unknown: 0,
 			};
 
-			const cold = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const cold = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(cold).toContain(
 				"mutation diff: related 3 → covering 2 → kept 2\n",
 			);
@@ -1854,7 +1862,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 			);
 
 			// The artifacts the cold run wrote make the second run reusable.
-			const warm = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const warm = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(warm).toContain("incremental cache warm\n");
 			const warmReport = JSON.parse(
 				readFileSync(
@@ -1894,7 +1902,11 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				compiledTest,
 				`${readFileSync(compiledTest, "utf8")}// changed after the warm run\n`,
 			);
-			const changed = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const changed = await runDriver(
+				fixture.root,
+				["--base", "main"],
+				120_000,
+			);
 			expect(changed).toContain(
 				"incremental cache cold-inputs-changed (tests/clients/thing.test.ts, tests/scripts/own.test.ts)\n",
 			);
@@ -1920,7 +1932,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		}
 	}, 300_000);
 
-	it("treats a restored incremental file with no fingerprint as cold and clears it before the run", () => {
+	it("treats a restored incremental file with no fingerprint as cold and clears it before the run", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: true,
@@ -1930,7 +1942,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				join(fixture.root, ".stryker", "incremental.json"),
 				JSON.stringify({ schemaVersion: "1.0", files: {}, thresholds: {} }),
 			);
-			const output = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const output = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(output).toContain("incremental cache cold-no-cache\n");
 			const invocations = fakeStrykerInvocations(fixture.root);
 			expect(invocations).toHaveLength(2);
@@ -1944,7 +1956,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		}
 	}, 150_000);
 
-	it("prints the selection note for a probe with no coverage answer", () => {
+	it("prints the selection note for a probe with no coverage answer", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: true,
@@ -1961,7 +1973,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				recursive: true,
 				force: true,
 			});
-			const output = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const output = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(output).toContain(
 				"mutation diff: no coverage answer for: tests/scripts/broken.test.ts\n",
 			);
@@ -1983,8 +1995,8 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// Recurrence (#6062, jobs 149298800573 and 149323914532): the dry run failed
 	// on tests the diff does not reach (idle-eviction tests that import dist/),
 	// and the whole run read `tool failure` with no mutant measured.
-	it("drops a failing test the diff does not reach, names it in the report, and measures the rest (#6062)", () => {
-		const run = runFailingDryRun({ dryRunFailsOn: [BROKEN] });
+	it("drops a failing test the diff does not reach, names it in the report, and measures the rest (#6062)", async () => {
+		const run = await runFailingDryRun({ dryRunFailsOn: [BROKEN] });
 		expect(run.result.status).toBe(0);
 		expect(run.output).toContain(`${BROKEN} passes alone on this tree`);
 		expect(run.output).toContain(
@@ -2025,8 +2037,8 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		],
 	])(
 		"keeps %s that fails the dry run, and reports the failure (#6062)",
-		(_name, { own, failing }) => {
-			const run = runFailingDryRun({ dryRunFailsOn: [failing] }, { own });
+		async (_name, { own, failing }) => {
+			const run = await runFailingDryRun({ dryRunFailsOn: [failing] }, { own });
 			expect(run.result.status).toBe(1);
 			expect(run.output).toContain("mutation diff: dry run failed");
 			expect(run.output).not.toContain("dropping");
@@ -2040,8 +2052,8 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// unanswered, and a test the PR breaks fails its own probe, so a real
 	// regression was dropped and the run closed `exit 0 (not clean)`. A test is
 	// dropped only when it also passes alone on the tree.
-	it("keeps a failing test whose probe went unanswered and that fails alone: a regression is not dropped (#6062)", () => {
-		const run = runFailingDryRun(
+	it("keeps a failing test whose probe went unanswered and that fails alone: a regression is not dropped (#6062)", async () => {
+		const run = await runFailingDryRun(
 			{ dryRunFailsOn: [BROKEN] },
 			{ regression: true },
 		);
@@ -2059,8 +2071,8 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 
 	// One retry, then the failure it has: the run that still fails names the test
 	// it dropped, so the report never hides a drop behind the failure.
-	it("retries once: a dry run that still fails is reported with the drop recorded (#6062)", () => {
-		const run = runFailingDryRun({
+	it("retries once: a dry run that still fails is reported with the drop recorded (#6062)", async () => {
+		const run = await runFailingDryRun({
 			dryRunFailsOn: [BROKEN, "tests/scripts/thing.test.ts"],
 		});
 		expect(run.result.status).toBe(1);
@@ -2081,7 +2093,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// covers Y (scripts/thing.mjs) with no probe answer and is dropped after
 	// passing alone; the sample must land on Y. It is deterministic in the head
 	// sha, so empty commits walk it until it does.
-	it("never hands the real run an empty test list when the dropped test was the only one for the sampled source (#6062)", () => {
+	it("never hands the real run an empty test list when the dropped test was the only one for the sampled source (#6062)", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: true,
@@ -2113,7 +2125,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				rmSync(join(fixture.root, ".fake-stryker", "invocations.jsonl"), {
 					force: true,
 				});
-				const result = runDriverResult(
+				const result = await runDriverResult(
 					fixture.root,
 					["--base", "main"],
 					120_000,
@@ -2157,8 +2169,8 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		["an exit that is not Stryker's failed-run status", { dryRunFailsExit: 2 }],
 	])(
 		"drops nothing after %s that also names a failing test (#6062)",
-		(_name, extra) => {
-			const run = runFailingDryRun({ dryRunFailsOn: [BROKEN], ...extra });
+		async (_name, extra) => {
+			const run = await runFailingDryRun({ dryRunFailsOn: [BROKEN], ...extra });
 			expect(run.result.status).toBe(1);
 			expect(run.dryRuns).toHaveLength(1);
 			expect(run.output).not.toContain("dropping");
@@ -2172,7 +2184,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// test files and the initial test run outlasted Stryker's bound. The kept
 	// tests are now fitted into an estimated-seconds cap from the time each
 	// coverage probe measured, through the real probes, selector and run loop.
-	const fitsTheRuntimeCap = (own: boolean) => {
+	const fitsTheRuntimeCap = async (own: boolean) => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: true,
@@ -2193,7 +2205,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 				slow('import { changed } from "../../clients/thing.js";', "changed()"),
 			);
 			if (own) fixture.git(["commit", "-qam", "make both tests slow"]);
-			const output = runDriver(
+			const output = await runDriver(
 				fixture.root,
 				["--base", "main", "--max-dry-run-seconds", "3"],
 				120_000,
@@ -2229,14 +2241,14 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 			fixture.cleanup();
 		}
 	};
-	it("fits the kept tests into the runtime cap from the seconds the real probes measured, for related tests", () => {
-		fitsTheRuntimeCap(false);
+	it("fits the kept tests into the runtime cap from the seconds the real probes measured, for related tests", async () => {
+		await fitsTheRuntimeCap(false);
 	}, 150_000);
 	// Committed, so they are the PR's own tests: exempt from the count cap and
 	// from the zero-coverage drop, and re-added to the pool of the run loop's
 	// second selection, which must apply the cap again.
-	it("fits the kept tests into the runtime cap from the seconds the real probes measured, for the PR's own tests", () => {
-		fitsTheRuntimeCap(true);
+	it("fits the kept tests into the runtime cap from the seconds the real probes measured, for the PR's own tests", async () => {
+		await fitsTheRuntimeCap(true);
 	}, 150_000);
 
 	// Recurrence (R2 of #4108, run 37650871948): Stryker's in-place mode wrote
@@ -2307,10 +2319,10 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 	// NaN is false, so the runtime cap would have silently stopped binding.
 	it.each(["abc", "0", "-5"])(
 		"refuses --max-dry-run-seconds %s before touching the repo",
-		(value) => {
+		async (value) => {
 			const cwd = mkdtempSync(join(tmpdir(), "pi-lens-stryker-flag-"));
 			try {
-				const result = runDriverResult(
+				const result = await runDriverResult(
 					cwd,
 					["--max-dry-run-seconds", value],
 					30_000,
@@ -2334,7 +2346,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		["the real run", { realRunFails: "timeout" }],
 	])(
 		"records a named dry-run timeout when %s outlasts Stryker's bound",
-		(_where, control) => {
+		async (_where, control) => {
 			const fixture = buildDriverFixture({
 				covering: true,
 				includeCompiled: true,
@@ -2345,7 +2357,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 					join(fixture.root, ".fake-stryker", "control.json"),
 					JSON.stringify(control),
 				);
-				const result = runDriverResult(
+				const result = await runDriverResult(
 					fixture.root,
 					["--base", "main"],
 					120_000,
@@ -2388,7 +2400,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		],
 	])(
 		"leaves a failed initial test run that did not time out unnamed (%s)",
-		(_where, control) => {
+		async (_where, control) => {
 			const fixture = buildDriverFixture({
 				covering: true,
 				includeCompiled: true,
@@ -2399,7 +2411,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 					join(fixture.root, ".fake-stryker", "control.json"),
 					JSON.stringify(control),
 				);
-				const result = runDriverResult(
+				const result = await runDriverResult(
 					fixture.root,
 					["--base", "main"],
 					120_000,
@@ -2426,7 +2438,7 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 		150_000,
 	);
 
-	it("reports a partial run when the Stryker child fails after writing an incremental report", () => {
+	it("reports a partial run when the Stryker child fails after writing an incremental report", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: true,
@@ -2441,7 +2453,11 @@ describe("driver Stryker stage, spawned for real (#3856 F3)", () => {
 					writeIncremental: true,
 				}),
 			);
-			const result = runDriverResult(fixture.root, ["--base", "main"], 120_000);
+			const result = await runDriverResult(
+				fixture.root,
+				["--base", "main"],
+				120_000,
+			);
 			expect(result.status).toBe(1);
 			const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
 			expect(output).toContain("partial report");
@@ -2553,7 +2569,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 		}
 	}, 120_000);
 
-	it("hands the nested-driver bypass to the Stryker child (F3 arm)", () => {
+	it("hands the nested-driver bypass to the Stryker child (F3 arm)", async () => {
 		// The slot above already covers the vitest pools the Stryker child forks,
 		// and the driver's own test file spawns the driver again; without this the
 		// nested driver would wait on its parent. The Stryker child records the
@@ -2569,7 +2585,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 		try {
 			const env: NodeJS.ProcessEnv = { ...process.env, PI_LENS_HOME: home };
 			delete env.PI_LENS_TEST_NO_LOCK;
-			runDriverWithEnv(fixture.root, ["--base", "main"], 120_000, env);
+			await runDriverWithEnv(fixture.root, ["--base", "main"], 120_000, env);
 			const invocations = fakeStrykerInvocations(fixture.root);
 			expect(invocations[0].noLock).toBe("1");
 		} finally {
@@ -2579,7 +2595,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 		}
 	}, 150_000);
 
-	it("keeps an aborted probe out of coverage mode when the budget signal fires (F3 arm)", () => {
+	it("keeps an aborted probe out of coverage mode when the budget signal fires (F3 arm)", async () => {
 		// The probe deadline is a share of the remaining budget. A probe that runs
 		// longer than the share aborts, so every candidate becomes `unknown` and
 		// the driver falls back to the import graph. A deadline four times larger
@@ -2593,7 +2609,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 				join(fixture.root, "tests", "scripts", "thing.test.ts"),
 				'import { expect, it } from "vitest";\nimport { changed } from "../../scripts/thing.mjs";\nit("sleeps past the probe share", async () => {\n\tawait new Promise((resolve) => setTimeout(resolve, 4000));\n\texpect(changed()).toBe(2);\n});\n',
 			);
-			runDriver(
+			await runDriver(
 				fixture.root,
 				["--base", "main", "--budget-minutes", "0.2"],
 				120_000,
@@ -2614,7 +2630,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 		}
 	}, 150_000);
 
-	it("treats a successful probe with no coverage report as zero, not a crash (F3 arm)", () => {
+	it("treats a successful probe with no coverage report as zero, not a crash (F3 arm)", async () => {
 		// A probe that exits 0 without writing a report is `0` covered lines, and
 		// its scratch directory is removed even though vitest never made it. A
 		// `force: false` removal throws on that absent directory, and a
@@ -2626,7 +2642,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 			fakeVitest: true,
 		});
 		try {
-			const absent = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const absent = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(absent).toContain("mutation diff: measuring which of");
 			expect(absent).not.toContain("no coverage answer for");
 			mkdirSync(join(fixture.root, ".fake-vitest"), { recursive: true });
@@ -2634,7 +2650,11 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 				join(fixture.root, ".fake-vitest", "control.json"),
 				JSON.stringify({ writeCoverage: true }),
 			);
-			const present = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const present = await runDriver(
+				fixture.root,
+				["--base", "main"],
+				120_000,
+			);
 			expect(present).not.toContain("no coverage answer for");
 		} finally {
 			fixture.cleanup();
@@ -2645,7 +2665,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 	// share, so the pool's tail goes unprobed (194 of 565 in shard 1 of run
 	// 37629970371). The own tests were last in the pool, and they are the tests
 	// the runtime cap most needs timed.
-	it("probes the PR's own tests before the import-related ones", () => {
+	it("probes the PR's own tests before the import-related ones", async () => {
 		const fixture = buildDriverFixture({
 			covering: true,
 			includeCompiled: false,
@@ -2657,7 +2677,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 			const own = join(fixture.root, "tests", "scripts", "thing.test.ts");
 			writeFileSync(own, `${readFileSync(own, "utf8")}// touched by the PR\n`);
 			fixture.git(["commit", "-qam", "touch a test"]);
-			runDriver(fixture.root, ["--base", "main"], 120_000);
+			await runDriver(fixture.root, ["--base", "main"], 120_000);
 			const probed = fakeVitestInvocations(fixture.root).map((invocation) =>
 				invocation.args.find((arg: string) => arg.startsWith("tests/")),
 			);
@@ -2670,7 +2690,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 		}
 	}, 120_000);
 
-	it("skips a compiled source with no emitted output instead of probing a missing js (F3 arm)", () => {
+	it("skips a compiled source with no emitted output instead of probing a missing js (F3 arm)", async () => {
 		// A changed `clients/` source tsc never emits (it is not in the
 		// tsconfig `files`) has no index entry. Its `probeInclude`/`probeRanges`
 		// entry must be skipped, never handed to the probe as a missing `.js`.
@@ -2689,7 +2709,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 				join(fixture.root, ".fake-vitest", "control.json"),
 				JSON.stringify({ writeCoverageFor: ["tests/scripts/thing.test.ts"] }),
 			);
-			const output = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const output = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			const invocations = fakeVitestInvocations(fixture.root);
 			expect(invocations.length).toBeGreaterThan(0);
 			for (const invocation of invocations) {
@@ -2702,7 +2722,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 		}
 	}, 120_000);
 
-	it("reports an unparseable source map and skips the compiled source (F3 arm)", () => {
+	it("reports an unparseable source map and skips the compiled source (F3 arm)", async () => {
 		// The `.js` and `.js.map` exist, so the `existsSync` guard passes and the
 		// JSON read is what fails: the error is logged, the source is recorded as
 		// skipped, and the run continues.
@@ -2712,7 +2732,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 			corruptCompiled: true,
 		});
 		try {
-			const output = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const output = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(output).toContain("unreadable source map for clients/corrupt.ts");
 			const report = JSON.parse(
 				readFileSync(
@@ -2729,7 +2749,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 		}
 	}, 120_000);
 
-	it("mutates a covered file whose only change is whitespace (F3 arm)", () => {
+	it("mutates a covered file whose only change is whitespace (F3 arm)", async () => {
 		// The changed-line ranges the lane mutates are read WITHOUT `-w`; only the
 		// cap's weighting ignores whitespace. A covered whitespace-only file must
 		// still contribute its ranges.
@@ -2739,7 +2759,7 @@ describe("driver stage dispositions, spawned for real (#3856 F3 arm)", () => {
 			whitespaceCovered: true,
 		});
 		try {
-			const output = runDriver(fixture.root, ["--base", "main"], 120_000);
+			const output = await runDriver(fixture.root, ["--base", "main"], 120_000);
 			expect(output).toContain("mutation diff: mutating ");
 			expect(output).toContain("scripts/ws.mjs:");
 		} finally {
