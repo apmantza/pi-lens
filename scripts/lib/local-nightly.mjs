@@ -207,7 +207,13 @@ export function tally(plan, passes) {
 			none,
 			late,
 			// Over the passes whose answer was right and timed (#6475).
-			tookMs: median(outcomes.flatMap((o) => o?.tookMs ?? [])),
+			tookMs: median(
+				outcomes.flatMap((o) =>
+					o?.outcome === "pass" || o?.outcome === "late"
+						? (o.tookMs ?? [])
+						: [],
+				),
+			),
 			notRun: total - passed - known - failed - none - late,
 			detail:
 				outcomes.find((o) => o?.outcome === "fail")?.detail ??
