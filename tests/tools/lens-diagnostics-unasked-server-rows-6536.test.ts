@@ -399,7 +399,8 @@ describe("lens_diagnostics source=lsp keeps what it did not ask (#6536)", () => 
 				{
 					...answered,
 					confirmation: "partial",
-					unconfirmedServerIds: ["opengrep"],
+					// A named server that sent a row has answered for its old ones.
+					unconfirmedServerIds: ["opengrep", "typescript"],
 				},
 			);
 			expect(rowsOfFile()).toContain("no answer yet");
