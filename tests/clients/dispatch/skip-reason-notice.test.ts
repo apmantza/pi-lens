@@ -356,7 +356,7 @@ describe("a missing tool is recorded once per (runner, reason) per session (#525
 		],
 		[
 			"trust-refused",
-			"the project's own binary was refused (pi project trust is not granted)",
+			"it can run the project's own code, and pi has not trusted the project",
 		],
 		["runtime-missing", "a runtime it needs is not installed"],
 	] as const)(

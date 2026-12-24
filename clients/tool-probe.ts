@@ -16,6 +16,7 @@
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { getGlobalPiLensDir } from "./file-utils.js";
+import { getProjectTrustState } from "./project-trust.js";
 import type { SafeSpawnOptions, SpawnResult } from "./safe-spawn.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 
@@ -51,6 +52,21 @@ export function getIsolatedNpxSpawnOptions(): Pick<
 }
 
 /**
+ * What a version probe adds in a project pi has not trusted: it starts in
+ * pi-lens's own tools folder, so a tool that loads the config or plugins of its
+ * working folder even for `--version` (ast-grep 0.45's `customLanguages`) finds
+ * none, and it can say it runs no project code. Empty otherwise: a trusted
+ * probe is the one it always was.
+ */
+export function untrustedProbeOptions(): Pick<
+	SafeSpawnOptions,
+	"cwd" | "stripNpmConfig" | "runsProjectCode"
+> {
+	if (getProjectTrustState() !== "untrusted") return {};
+	return { ...getIsolatedNpxSpawnOptions(), runsProjectCode: false };
+}
+
+/**
  * Run a tool's own presence/version invocation — `<tool> --version`, `cl`,
  * `go version`, `which <pm>`, `Get-Module -ListAvailable …` — and hand back
  * the raw spawn result for the caller's availability policy to classify.
@@ -60,7 +76,10 @@ export function getIsolatedNpxSpawnOptions(): Pick<
  * A probe asks whether a binary exists and what it calls itself. The answer
  * does not depend on the directory the child starts in, so this seam passes
  * NONE — the child inherits the host's directory and nothing it reports is
- * read out of a project. That is why the sweep in
+ * read out of a project. Two starts name pi-lens's own folder instead: any
+ * probe in an untrusted project ({@link untrustedProbeOptions}), and `npx`,
+ * which reads the `.npmrc` of its folder. `npx` can download, so it never says
+ * it runs no project code and an untrusted project refuses it. That is why the sweep in
  * `tests/clients/dispatch/runners/runner-spawn-cwd-sweep.test.ts` admits ONE
  * cwd-less spawn here instead of the 23 it admitted before: every one of those
  * sites re-decided the same thing in its own words, and 23 sentences a
@@ -91,5 +110,11 @@ export async function probeToolAsync(
 	// `cwd: undefined` is a strictness spike the `tests/config` ratchet counts).
 	const { cwd: _strippedCwd, ...rest } = (options ?? {}) as SafeSpawnOptions;
 	// #5413: a probe never arms the runner spawn-timeout cooldown (#1467).
-	return safeSpawnAsync(command, [...args], { ...rest, cooldown: false });
+	return safeSpawnAsync(command, [...args], {
+		...rest,
+		...(command === "npx"
+			? getIsolatedNpxSpawnOptions()
+			: untrustedProbeOptions()),
+		cooldown: false,
+	});
 }

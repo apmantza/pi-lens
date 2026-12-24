@@ -40,6 +40,11 @@ export interface SpawnCooldownIdentity {
 	subject: string;
 	/** Which lane paid the budget ("lint", "autofix"). */
 	phase: string;
+	/**
+	 * Set by the spawn seam when it refused to start this runner's tool, so the
+	 * dispatcher reports the runner as not run whatever the runner made of it.
+	 */
+	startRefused?: boolean;
 }
 
 /**
