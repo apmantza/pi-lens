@@ -100,12 +100,12 @@ import {
 import {
 	primaryServerId,
 	resolveLspCwdForFile,
-	isServerDisabled,
 } from "../clients/lsp/config.js";
 import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import type { LSPWorkspaceUnconfirmedReason } from "../clients/lsp/capabilities.js";
 import { getFullScanWallClockMs } from "../clients/lsp/workspace-sweep-hold.js";
 import { WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS } from "../clients/lsp/workspace-sweep.js";
+import { unaskedServerIds } from "../clients/lsp/grouping.js";
 import { demoteInferredProjectSweepResults } from "../clients/lsp/inferred-project.js";
 import {
 	hashDiagnosticContent,
@@ -174,7 +174,6 @@ import {
 	auxiliaryNotRunSentences,
 	auxiliaryServersNotRun,
 	findAuxiliaryProfileForSource,
-	isOptInAuxiliaryServerId,
 	retagAuxiliaryDiagnostics,
 } from "../clients/dispatch/auxiliary-lsp.js";
 import { detectFileRole } from "../clients/file-role.js";
@@ -890,13 +889,14 @@ export function createLensDiagnosticsTool(
 				mode === "full"
 					? (d, file) =>
 							d.serverId !== undefined &&
-							unaskedSweepServerIds(
+							unaskedServerIds(
 								file,
 								getFlag &&
 									auxiliaryServersNotRun(
 										(name, path) => getFlag(name, path, cwd),
 										file,
 									),
+								WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS,
 							).has(d.serverId)
 					: undefined,
 			);
@@ -1012,26 +1012,6 @@ export function createLensDiagnosticsTool(
 			return formatDeltaMode(cacheManager, cwd, severity, pathsScope, ctx.host);
 		},
 	};
-}
-
-/**
- * #6536: the servers that may hold stored rows for `filePath` and that the
- * mode=full sweep does not ask: the enabled opt-in ones in `excluded`
- * (`auxiliaryServersNotRun`) and the sweep's own exclusions. A server the
- * operator turned off is not one, so the sweep's answer still retires its rows.
- */
-function unaskedSweepServerIds(
-	filePath: string,
-	excluded: ReadonlySet<string> | undefined,
-): ReadonlySet<string> {
-	return new Set(
-		[
-			...[...(excluded ?? [])].filter(isOptInAuxiliaryServerId),
-			...[...WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS].filter(
-				(id) => !excluded?.has(id),
-			),
-		].filter((id) => !isServerDisabled(id, filePath)),
-	);
 }
 
 // ── delta mode ────────────────────────────────────────────────────────────────
@@ -3021,9 +3001,10 @@ async function formatFullMode(
 	// discipline).
 	const policyMap = loadProjectRulePolicy(cwd);
 	const unaskedFor = (filePath: string): ReadonlySet<string> =>
-		unaskedSweepServerIds(
+		unaskedServerIds(
 			filePath,
 			options.excludeServerIdsForFile?.(filePath) ?? options.excludeServerIds,
+			WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS,
 		);
 	// #571: reconcile this scan's fresh, CONFIRMED per-file results into the
 	// footer cache. A footer write is never allowed to fail the tool call, so

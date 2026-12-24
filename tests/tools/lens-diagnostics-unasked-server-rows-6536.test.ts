@@ -229,3 +229,139 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 		},
 	);
 });
+
+describe("lens_diagnostics source=lsp keeps what it did not ask (#6536)", () => {
+	let tmp: string;
+	let file: string;
+
+	beforeEach(() => {
+		clearWidgetState();
+		tmp = fs.realpathSync(setupTestEnvironment("pi-lens-6536-lsp-").tmpDir);
+		file = path.join(tmp, "a.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		fs.writeFileSync(path.join(tmp, "b.ts"), "export const other = 1;\n");
+		fs.writeFileSync(path.join(tmp, "package.json"), "{}\n");
+	});
+
+	afterEach(() => {
+		clearWidgetState();
+		removeTempDirSync(tmp);
+	});
+
+	// The primary publishes one finding, so its answer is proven without the
+	// TypeScript sync request.
+	const answered = {
+		diags: [
+			{
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+				severity: 2,
+				message: "still wrong",
+				source: "ts",
+				serverId: "typescript",
+			},
+		],
+		confirmation: "confirmed",
+		primaryAnswered: true,
+	};
+
+	async function probe(
+		args: Record<string, unknown>,
+		flags: Record<string, boolean> = {},
+		touch: Record<string, unknown> = answered,
+	) {
+		const service = makeLspServiceDouble({
+			touchFile: vi.fn(async () => touch) as never,
+		});
+		const lens = createLensDiagnosticsTool(
+			{ readCache: vi.fn(() => undefined) } as never,
+			() => tmp,
+			() => service as never,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			(name) => flags[name],
+		);
+		await lens.execute(
+			"1",
+			{ source: "lsp", ...args },
+			new AbortController().signal,
+			null as never,
+			{ cwd: tmp } as never,
+		);
+	}
+	const rowsOfFile = () =>
+		(
+			getFileDiagnosticSummaries().find((s) => s.filePath.endsWith("a.ts"))
+				?.diagnostics ?? []
+		).map((d) => d.message);
+
+	const routes: Array<[string, () => Record<string, unknown>]> = [
+		["single file", () => ({ path: file })],
+		["batch", () => ({ paths: [file, path.join(tmp, "b.ts")] })],
+		["directory", () => ({ path: tmp })],
+	];
+
+	describe.each(routes)("%s", (_route, args) => {
+		it("keeps an enabled opt-in server's row and drops an asked server's", async () => {
+			recordDiagnostics(file, [
+				row("fallow", "unused export"),
+				row("typescript", "fixed since"),
+				row("opengrep", "fixed too"),
+			]);
+			await probe(args(), { "lens-fallow": true });
+			expect(rowsOfFile()).toEqual(["still wrong", "unused export"]);
+			// The second call may replay the cached result.
+			await probe(args(), { "lens-fallow": true });
+			expect(rowsOfFile()).toEqual(["still wrong", "unused export"]);
+		});
+
+		it("keeps every helper's row under serverScope=primary", async () => {
+			recordDiagnostics(file, [
+				row("opengrep", "tainted input"),
+				row("ast-grep", "bad shape"),
+				row("typescript", "fixed since"),
+			]);
+			await probe({ ...args(), serverScope: "primary" });
+			expect(rowsOfFile()).toEqual([
+				"still wrong",
+				"tainted input",
+				"bad shape",
+			]);
+		});
+
+		it("retires a switched-off server's row under serverScope=primary", async () => {
+			recordDiagnostics(file, [
+				row("opengrep", "switched off"),
+				row("fallow", "never on"),
+			]);
+			await probe(
+				{ ...args(), serverScope: "primary" },
+				{ "no-opengrep": true },
+			);
+			expect(rowsOfFile()).toEqual(["still wrong"]);
+		});
+
+		it("keeps the row of an asked server that did not answer", async () => {
+			recordDiagnostics(file, [
+				row("opengrep", "no answer yet"),
+				row("typescript", "fixed since"),
+			]);
+			await probe(
+				args(),
+				{},
+				{
+					...answered,
+					confirmation: "partial",
+					unconfirmedServerIds: ["opengrep"],
+				},
+			);
+			expect(rowsOfFile()).toContain("no answer yet");
+			expect(rowsOfFile()).not.toContain("fixed since");
+		});
+	});
+});
