@@ -37,8 +37,10 @@ import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { REAL_CHILD_SPEED, startFastClock } from "../../support/fast-clock.js";
 
+let stopFastClock: () => void;
 beforeEach(() => {
-	onTestFinished(startFastClock(REAL_CHILD_SPEED));
+	stopFastClock = startFastClock(REAL_CHILD_SPEED);
+	onTestFinished(stopFastClock);
 });
 
 const { getServersForFileWithConfig } = vi.hoisted(() => ({
@@ -262,6 +264,7 @@ describe("an empty pull before the server's refresh is not a clean file (#6503)"
 	}, 60_000);
 
 	it("reads unconfirmed, never clean, when no refresh comes, and stops waiting after the bound", async () => {
+		stopFastClock();
 		register("never");
 		const first = await touch("main.swift", CLEAN, 600);
 		expect(first?.inconclusive).toBe(true);

@@ -329,8 +329,10 @@ describe("turn end keeps the pair while the check may add findings (#6471)", () 
 // Recurrence (#6489 F1): settle told a running check's first warnings, marked the
 // pair delivered, and the warnings the same check published next were dropped.
 describe("each reader tells what the pair has not told yet (#6471)", () => {
+	let stopFastClock: () => void;
 	beforeEach(() => {
-		onTestFinished(startFastClock());
+		stopFastClock = startFastClock();
+		onTestFinished(stopFastClock);
 	});
 
 	const warn = (code: string) => ({ ...diag(code), severity: 2 as const });
@@ -469,6 +471,8 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 	it.each(Object.entries(SEQUENCES))(
 		"%s",
 		async (_name, steps) => {
+			// `waits` bounds elapsed time, so these sequences run on the real clock.
+			if (steps.some((step) => step.waits !== undefined)) stopFastClock();
 			const args = fixture();
 			let entry: Record<string, unknown> = {};
 			let landing: (() => void) | undefined;

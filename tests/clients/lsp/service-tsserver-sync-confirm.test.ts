@@ -4958,8 +4958,10 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			'Raised at Scan_helpers.scan_file.get_diagnostics.(fun) in file "src/osemgrep/language_server/scan_helpers/Scan_helpers.ml", lines 231-250, characters 6-79\nRe-raised at Scan_helpers.scan_file.(fun) in file "src/osemgrep/language_server/scan_helpers/Scan_helpers.ml", lines 261-262, characters 6-53\n',
 	};
 
+	let stopFastClock: () => void;
 	beforeEach(() => {
-		onTestFinished(startFastClock());
+		stopFastClock = startFastClock();
+		onTestFinished(stopFastClock);
 	});
 
 	beforeEach(async () => {
@@ -5300,6 +5302,11 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// one after it, whose predecessor answered while the lost send stays
 	// counted.
 	it("a send never answered stops binding once older than the re-arm TTL", async () => {
+		stopFastClock();
+		vi.useFakeTimers({ toFake: ["Date"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
 		const OTHER = "eval(y);\n";
 		const third = await touches(
 			"with-auxiliary",
@@ -5334,6 +5341,11 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// touch owes nothing. Overwriting the count leaves one owed, and touch 4
 	// reads its own answer as unattributable.
 	it("each quiet gap presumes its own lost sends", async () => {
+		stopFastClock();
+		vi.useFakeTimers({ toFake: ["Date"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
 		const { auxRows, last } = await touches(
 			"with-auxiliary",
 			[DIRTY, "eval(y);\n", "eval(z);\n", CLEAN],
@@ -5361,6 +5373,11 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// no credit behind. Touch 3 is then cut, and its late clean answer lands in
 	// touch 4, whose bytes are dirty: still owed, so not touch 4's answer.
 	it("a presumed-lost send that answers late leaves no credit", async () => {
+		stopFastClock();
+		vi.useFakeTimers({ toFake: ["Date"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
 		const { auxRows, last } = await touches(
 			"with-auxiliary",
 			[DIRTY, "const y = 1;\n", CLEAN, "eval(w);\n"],
@@ -5388,6 +5405,11 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	});
 
 	it("a send owed for less than the re-arm TTL is still owed", async () => {
+		stopFastClock();
+		vi.useFakeTimers({ toFake: ["Date"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
 		const { auxMessages, lastAuxRow } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN],
@@ -5397,7 +5419,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			() => false,
 			{
 				beforeTouch: (touch) => {
-					if (touch === 2) vi.setSystemTime(Date.now() + 5 * 60_000 - 10_000);
+					if (touch === 2) vi.setSystemTime(Date.now() + 5 * 60_000 - 1);
 				},
 			},
 		);
@@ -5431,6 +5453,12 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	it.each(["before", "after"] as const)(
 		"after a reported lost send, a touch every 20 s takes its own findings (report %s touch 2's send)",
 		async (when) => {
+			stopFastClock();
+			// The faked clock still runs, so waitFor's deadline passes.
+			vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+			onTestFinished(() => {
+				vi.useRealTimers();
+			});
 			const contents = [
 				DIRTY,
 				CLEAN,

@@ -443,6 +443,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// once (no budget is spent waiting for a manifest nobody is fixing), with the
 	// server's message.
 	it("reports a failed workspace load as inconclusive with the server's message, at once", async () => {
+		stopFastClock();
 		writeDurableLatencyRows();
 		// The flat env cap is the touch budget (a strategy row's 1500 ms would
 		// end the wait first and hide whether a failed load is waited on).
@@ -599,6 +600,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// or a server that then goes silent holds the touch for loading time plus a
 	// whole budget.
 	it("spends no more than the touch budget when the server goes silent after loading", async () => {
+		stopFastClock();
 		const filePath = register({
 			FAKE_LSP_LOADING_MS: "900",
 			FAKE_LSP_LOADING_IGNORE_PULL_AFTER: "1",
@@ -819,6 +821,8 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		it.each([false, true])(
 			"judges the refreshed pull after an empty push (answered %s, #6114)",
 			async (answered) => {
+				// The latency and sync-block bounds below need the real clock.
+				if (answered) stopFastClock();
 				const trace = path.join(tmp, "refresh-empty.log");
 				const file = register({
 					FAKE_LSP_TRACE_FILE: trace,

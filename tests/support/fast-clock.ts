@@ -4,8 +4,12 @@ import { withEnv } from "./with-env.js";
 /** The clock speed for a test that talks to a real child process. */
 export const REAL_CHILD_SPEED = 4;
 
-/** The most real time one clock step covers. */
-const MAX_STEP_MS = 3;
+/**
+ * The most real time one clock step covers. It is above the 15.6 ms timer step
+ * of a Windows host: under that step a lower cap runs this clock slower than a
+ * child's, which `childClock` does not cap.
+ */
+const MAX_STEP_MS = 20;
 
 /** `NODE_OPTIONS` that run a Node child's `setTimeout` and `Date.now` at `speed`. */
 export const childClock = (speed = REAL_CHILD_SPEED): string =>
