@@ -106,6 +106,13 @@ describe("#6524 a clear for a file nobody sent is no clean answer", () => {
 			(group) => group.kind === "lsp-unsent-clear-held",
 		)?.count;
 
+	const sends = (name: string) =>
+		fs
+			.readFileSync(trace, "utf8")
+			.split("\n")
+			.filter((line) => /didOpen|didChange /.test(line) && line.endsWith(name))
+			.length;
+
 	/** The watched-files changes the server received, as "<file> <type>". */
 	const watched = () =>
 		fs
@@ -122,6 +129,10 @@ describe("#6524 a clear for a file nobody sent is no clean answer", () => {
 		await check("B.groovy", "class B { int n }\n");
 		expect(await check("A.groovy", BROKEN)).toEqual(ERROR);
 		expect(held()).toBe(2);
+		// The second send settled what the clear left open: no send per check.
+		const sent = sends("A.groovy");
+		expect(await check("A.groovy", BROKEN)).toEqual(ERROR);
+		expect(sends("A.groovy")).toBe(sent);
 	}, 30_000);
 
 	it("keeps the error when both files are checked at once", async () => {
