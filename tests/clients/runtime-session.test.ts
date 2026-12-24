@@ -42,6 +42,7 @@ import {
 import { waitFor as waitForCondition } from "./interleaving-kit.js";
 import { drainRegisteredBackgroundWritesForTests } from "../support/background-write-drains.js";
 import { dataDir444 } from "../support/data-dir-4-4-4.js";
+import { withEnv } from "../support/with-env.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 
 // `handleSessionStart` queues project-snapshot body writes that can recreate a
@@ -949,8 +950,7 @@ describe("fixture-loaded startup precedence", () => {
 		["is read by a subagent session", "worklog.jsonl", true],
 	] as const) {
 		it(`says nothing when the old folder ${label}`, async () => {
-			const previous = process.env.PI_SUBAGENT_CHILD;
-			if (subagent) process.env.PI_SUBAGENT_CHILD = "1";
+			if (subagent) vi.stubEnv("PI_SUBAGENT_CHILD", "1");
 			_resetSubagentModeForTests();
 			const result = await runSessionStart("quick", (tmpDir) => {
 				const old = path.join(tmpDir, ".pi-lens");
@@ -964,8 +964,7 @@ describe("fixture-loaded startup precedence", () => {
 					),
 				).toHaveLength(0);
 			} finally {
-				if (previous === undefined) delete process.env.PI_SUBAGENT_CHILD;
-				else process.env.PI_SUBAGENT_CHILD = previous;
+				vi.unstubAllEnvs();
 				_resetSubagentModeForTests();
 				await result.env.cleanup();
 			}
@@ -973,11 +972,11 @@ describe("fixture-loaded startup precedence", () => {
 	}
 
 	it("says nothing at the home folder, whose .pi-lens is pi-lens's own", async () => {
-		const previous = process.env.PI_LENS_HOME;
+		let restore = () => {};
 		const result = await runSessionStart("quick", (tmpDir) => {
 			const machine = path.join(tmpDir, ".pi-lens");
 			fs.mkdirSync(path.join(machine, "cache"), { recursive: true });
-			process.env.PI_LENS_HOME = machine;
+			restore = withEnv({ PI_LENS_HOME: machine });
 		});
 		try {
 			expect(
@@ -989,7 +988,7 @@ describe("fixture-loaded startup precedence", () => {
 				path.join(result.env.tmpDir, ".pi-lens", "projects"),
 			);
 		} finally {
-			process.env.PI_LENS_HOME = previous;
+			restore();
 			await result.env.cleanup();
 		}
 	});

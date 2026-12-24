@@ -441,12 +441,6 @@ export type DegradationKind =
 	 */
 	| "data_dir_migrated"
 	/**
-	 * `legacy-data-dir-ignored`: #6568: the project's own `.pi-lens` folder
-	 * holds data from an earlier version, which is no longer read. Recorded
-	 * once per project, with the one notice the user gets.
-	 */
-	| "legacy-data-dir-ignored"
-	/**
 	 * `dead-code-baseline-write-failed`: A late dead-code scan's baseline write threw (a full or read-only disk, a
 	 * cache path taken by a file). The scan's findings are still delivered; only
 	 * the on-disk baseline is lost. Subject is the client id (review of #4663).
@@ -1099,6 +1093,12 @@ export type DegradationKind =
 	 * session (`recordDegradationOnce`); subject is `absorb:<display path>`.
 	 */
 	| "late-primary-probe-failed"
+	/**
+	 * `legacy-data-dir-ignored`: #6568: the project's own `.pi-lens` folder
+	 * holds data from an earlier version, which is no longer read. Recorded
+	 * once per project, with the one notice the user gets.
+	 */
+	| "legacy-data-dir-ignored"
 	| "lens-diagnostics-analysis-root-rejected"
 	/** `log-sink-option-conflict`: Cross-graph rotation options disagreed; the first writer retained ownership. */
 	| "log-sink-option-conflict"

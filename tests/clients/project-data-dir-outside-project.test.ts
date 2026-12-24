@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
 	_resetProjectDataDirMemoForTests,
@@ -16,6 +16,7 @@ describe("project data lives outside the project (#6568)", () => {
 	const cleanups: Array<() => Promise<void> | void> = [];
 	afterEach(async () => {
 		for (const cleanup of cleanups.splice(0)) await cleanup();
+		vi.unstubAllEnvs();
 		_resetProjectDataDirMemoForTests();
 	});
 
@@ -61,12 +62,7 @@ describe("project data lives outside the project (#6568)", () => {
 		const root = project();
 		seedOldRecord(root);
 		const base = path.join(project(), "data");
-		const previous = process.env.PILENS_DATA_DIR;
-		process.env.PILENS_DATA_DIR = base;
-		cleanups.push(() => {
-			if (previous === undefined) delete process.env.PILENS_DATA_DIR;
-			else process.env.PILENS_DATA_DIR = previous;
-		});
+		vi.stubEnv("PILENS_DATA_DIR", base);
 
 		expect(path.dirname(getProjectDataDir(root))).toBe(base);
 	});
@@ -74,12 +70,7 @@ describe("project data lives outside the project (#6568)", () => {
 	it("claims no notice when PILENS_DATA_DIR already kept data elsewhere", () => {
 		const root = project();
 		seedOldRecord(root);
-		const previous = process.env.PILENS_DATA_DIR;
-		process.env.PILENS_DATA_DIR = path.join(project(), "data");
-		cleanups.push(() => {
-			if (previous === undefined) delete process.env.PILENS_DATA_DIR;
-			else process.env.PILENS_DATA_DIR = previous;
-		});
+		vi.stubEnv("PILENS_DATA_DIR", path.join(project(), "data"));
 
 		expect(claimLegacyDataNotice(root)).toBe(false);
 	});

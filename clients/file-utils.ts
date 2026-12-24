@@ -140,7 +140,8 @@ const OLD_DATA_NAMES = [
  * used (#6568): true for the first caller only, across sessions. False when
  * the folder holds no data, is pi-lens's own machine directory (a project at
  * the home folder), or `PILENS_DATA_DIR` already kept data elsewhere. A marker
- * that cannot be written claims anyway: telling twice beats never telling.
+ * that cannot be written claims anyway, and two sessions starting at once may
+ * both claim: telling twice beats never telling.
  * Never reads, copies or deletes anything in the old folder.
  */
 export function claimLegacyDataNotice(cwd: string): boolean {
@@ -153,19 +154,9 @@ export function claimLegacyDataNotice(cwd: string): boolean {
 		return false;
 	}
 	const marker = path.join(getProjectDataDir(cwd), OLD_DATA_NOTICE_MARKER);
-	try {
-		fs.mkdirSync(path.dirname(marker), { recursive: true });
-	} catch {
-		// none: no marker can be written, so the user hears it again next start.
-		return true;
-	}
-	try {
-		fs.writeFileSync(marker, "", { flag: "wx" });
-	} catch (cause) {
-		// none: EEXIST is the already-told answer; any other refusal claims,
-		// so the user still hears it.
-		return (cause as NodeJS.ErrnoException).code !== "EEXIST";
-	}
+	if (fs.existsSync(marker)) return false;
+	// A marker that cannot be written only means the user hears it again.
+	markAdopted(marker);
 	return true;
 }
 
