@@ -3974,7 +3974,7 @@ export function report(
 		counts[Object.hasOwn(counts, r.state) ? r.state : "fail"]++;
 	// The known-defect clause trails the line `tool-smoke-drift.mjs` parses, and
 	// appears only when a row has that state (#1712).
-	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (the server reports none, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, not a pass)` : ""}`;
+	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (nothing to judge, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, not a pass)` : ""}`;
 	const skippedOnly =
 		counts.pass === 0 &&
 		counts.fail === 0 &&
@@ -6289,6 +6289,8 @@ export async function runLspBudgets({
 	let ensureTool = deps?.ensureTool;
 	let getInstallAttempt = deps?.getInstallAttempt;
 	let drainPending = deps?.drainPendingAuxiliaryCoverage;
+	// A double that names no opt-in server exempts none.
+	let isOptInServer = deps?.isOptInAuxiliaryServerId ?? (() => false);
 	let backlogPublished = deps?.isAuxBacklogPublished;
 	let classifyDeps = deps?.classifyDeps ?? {
 		toolsById: new Map(),
@@ -6357,6 +6359,11 @@ export async function runLspBudgets({
 					"lsp",
 					"pending-aux-coverage.js",
 				),
+			).href
+		));
+		({ isOptInAuxiliaryServerId: isOptInServer } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "dispatch", "auxiliary-lsp.js"),
 			).href
 		));
 		budgets = await loadProductionBudgets();
@@ -7127,8 +7134,10 @@ export async function runLspBudgets({
 					const last = { timing, touched, diags };
 					if (settled(touched, diags) || wallMs >= cellCeilingMs)
 						return { ...last, wallMs };
+					const settleFrom = budgetNow();
 					await countedSleep(AUX_RETRY_SETTLE_MS);
-					wallMs += AUX_RETRY_SETTLE_MS;
+					// The elapsed settle; a sleep double returns early.
+					wallMs += Math.max(AUX_RETRY_SETTLE_MS, budgetNow() - settleFrom);
 					if (wallMs >= cellCeilingMs) return { ...last, wallMs };
 				}
 			};
@@ -7342,7 +7351,18 @@ export async function runLspBudgets({
 				}
 				if (sweepTimedOut) pushCeiling("sweep", true);
 			}
-			if (!sweepTimedOut) {
+			// #6475: the sweep never asks an opt-in server, so its finding is not
+			// the sweep's to return (#6537 may show one stored by the edit cell).
+			const unasked = fx.finding?.server;
+			if (!sweepTimedOut && unasked && isOptInServer(unasked)) {
+				rows.push({
+					lang: fx.lang,
+					runner: `${fx.serverHint} [sweep]`,
+					state: "no-diagnostics",
+					detail: `sweep: exempt — ${unasked} is opt-in and mode=full does not ask it`,
+					diags: 0,
+				});
+			} else if (!sweepTimedOut) {
 				const sDetails = sweep.value?.details ?? {};
 				const sweepText = String(sweep.value?.content?.[0]?.text ?? "");
 				const sweepFound = sweepTextHasFinding(sweepText, fx, {
