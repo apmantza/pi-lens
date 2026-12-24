@@ -1,5 +1,4 @@
 import "./clients/console-guard-install.js";
-import { publishAgentDeletes } from "./clients/agent-delete.js";
 import { BoundedSet } from "./clients/bounded-cache.js";
 import {
 	bounded,
@@ -1451,15 +1450,17 @@ function activateExtension(
 		isPathIgnoredByProject: (filePath: string) =>
 			isPathIgnoredByProject(filePath, runtime.projectRoot, false),
 		// #6541: the bridge's delete is the agent's, as `rm` is.
-		publishDelete: (filePath: string, lsp: boolean) =>
-			publishAgentDeletes({
+		publishDelete: async (filePath: string, lsp: boolean) => {
+			const { publishAgentDeletes } = await import("./clients/agent-delete.js");
+			await publishAgentDeletes({
 				root: runtime.projectRoot,
 				gone: [filePath],
 				source: "bridge-delete",
 				runtime,
 				readGuard: runtime.readGuard,
 				lsp,
-			}),
+			});
+		},
 		nodeFs: { existsSync: nodeFs.existsSync, statSync: nodeFs.statSync },
 	};
 
