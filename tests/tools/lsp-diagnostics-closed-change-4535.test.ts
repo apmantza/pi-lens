@@ -273,6 +273,25 @@ describe("a closed file another program changed (#4535)", () => {
 		expect(eventsFor(at("dep.ts"), mark)).toEqual(["3"]);
 	}, 30_000);
 
+	// Recurrence: #6540 review F14. A move keeps the old mtime, and the record
+	// was dropped with the Deleted, so the returning file read as an old first
+	// sighting and nothing announced it.
+	it("announces a module moved away and back with its old mtime", async () => {
+		const at = unresolved("moved-back");
+		const ask = () => diagnose({ path: at("main.zed") }, at(""));
+		await ask();
+		await ask();
+
+		const mark = traceLines(at("")).length;
+		fs.renameSync(at("dep.ts"), at("dep.away"));
+		expect(await ask()).toContain("Cannot find module './dep'");
+		fs.renameSync(at("dep.away"), at("dep.ts"));
+
+		expect(await ask()).toContain(CLEAN);
+		await ask();
+		expect(eventsFor(at("dep.ts"), mark)).toEqual(["3", "2"]);
+	}, 30_000);
+
 	// A file the walk skips is not one that is gone.
 	it("sends no deletion for an import inside a folder the walk skips", async () => {
 		const at = project("skipped", {
@@ -1084,6 +1103,19 @@ describe("a file its server holds open that is gone (#4535)", () => {
 		},
 		30_000,
 	);
+
+	// Recurrence: #6540 review F14, the open document.
+	it("announces an open file moved away and back with its old mtime", async () => {
+		const { at, ask, events, closes } = await held("gone-moved");
+		fs.renameSync(at("dep.ts"), at("dep.away"));
+		expect(await ask()).toContain(MISSING);
+		fs.renameSync(at("dep.away"), at("dep.ts"));
+
+		expect(await ask()).toContain(CLEAN);
+		await ask();
+		expect(events()).toEqual(["3", "2"]);
+		expect(closes()).toBe(1);
+	}, 30_000);
 
 	// Not readable is not gone.
 	it("gets nothing when its folder is sealed", async (ctx) => {

@@ -906,6 +906,12 @@ export interface ClosedFile {
 	mtimeMs: number;
 }
 
+/**
+ * The record of a path this service saw go. No stat equals it, so the path is
+ * announced when it returns, however old its mtime: a move keeps it (#4535).
+ */
+const GONE_STAMP: ContentStamp = { size: -1, mtimeMs: 0 };
+
 /** A live primary client that asked to be told of closed files' changes. */
 export interface ClosedFileWatcher {
 	client: LSPClientInfo;
@@ -2664,8 +2670,9 @@ export class LSPService {
 	/**
 	 * #4532 gap 13: an event sent for `filePath` brought its live servers' view
 	 * up to date, so its {@link unheldStamps} record moves to the stat now (the
-	 * bytes hash is kept when the stat is the one already recorded), or goes
-	 * with the file (a Deleted event, or a path that cannot be statted). Without this, a sender that announces after it notifies
+	 * bytes hash is kept when the stat is the one already recorded), becomes
+	 * {@link GONE_STAMP} for a path that is gone, or is dropped for one that
+	 * cannot be statted. Without this, a sender that announces after it notifies
 	 * (#4742's head-move phase) had each path sent twice.
 	 */
 	private noteUnheldSent(filePath: string): void {
@@ -2676,10 +2683,11 @@ export class LSPService {
 		} catch {
 			// none: an unstattable path drops its record, and its next sighting
 			// takes the first-sighting rule, which errs toward sending.
-			stat = undefined;
+			this.unheldStamps.delete(key);
+			return;
 		}
 		if (stat === undefined) {
-			this.unheldStamps.delete(key);
+			this.unheldStamps.set(key, GONE_STAMP);
 			return;
 		}
 		const seen = this.unheldStamps.get(key);
@@ -3008,9 +3016,11 @@ export class LSPService {
 		);
 		for (const key of this.unheldStamps.keys()) {
 			if (!key.startsWith(`${root}/`) || present.has(key)) continue;
+			// Told once already.
+			if (this.unheldStamps.get(key) === GONE_STAMP) continue;
 			const file = { filePath: key, key, size: 0, mtimeMs: 0 };
 			if (readClosed(file).length === 0 || !isGone(key)) continue;
-			this.unheldStamps.delete(key);
+			this.unheldStamps.set(key, GONE_STAMP);
 			changes.push({ file, type: FILE_DELETED, born: false });
 		}
 		if (changes.length === 0 || this.checkDestroyed()) return 0;
