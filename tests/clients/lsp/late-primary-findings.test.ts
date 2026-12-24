@@ -3492,8 +3492,14 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			expect(await lateCleanLandsInTheNextWait(600)).toContain("ERR-TWO");
 		}, 40_000);
 
-		/** The verdict on `BROKEN` with `FIXED` sent `afterMs` behind it. */
-		async function overlapping(afterMs: number, syncAtMs: number) {
+		/** The verdict on `BROKEN` with `FIXED` sent `afterMs` behind it. The
+		 *  touch of `BROKEN` goes on `sendTakesMs` after its text went out, as
+		 *  when another server's send is slow. */
+		async function overlapping(
+			afterMs: number,
+			syncAtMs: number,
+			sendTakesMs = 0,
+		) {
 			serve(
 				[
 					{
@@ -3506,7 +3512,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				],
 				true,
 			);
-			await service.getClientForFile(file);
+			const notify = (await service.getClientForFile(file))!.client.notify;
 			fakeClock();
 			const touch = (content: string) =>
 				service.touchFile(file, content, {
@@ -3517,10 +3523,18 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				});
 			// Its first check, so neither touch below is a cold one.
 			await clocked(touch("export const a: number = 2; // warm\n"));
+			const open = notify.open;
+			vi.spyOn(notify, "open").mockImplementation(async (...args) => {
+				const sent = await open(...args);
+				if (sendTakesMs && args[1] === BROKEN)
+					await new Promise((r) => setTimeout(r, sendTakesMs));
+				return sent;
+			});
 			const broken = touch(BROKEN);
-			const fixed = new Promise((r) => setTimeout(r, afterMs)).then(() =>
-				touch(FIXED),
-			);
+			const fixed =
+				afterMs === 0
+					? touch(FIXED)
+					: new Promise((r) => setTimeout(r, afterMs)).then(() => touch(FIXED));
 			const [first] = await clocked(Promise.all([broken, fixed]));
 			return first?.inconclusive === true
 				? "unconfirmed"
@@ -3529,6 +3543,10 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 
 		it("the ask beside the wait takes no answer about a text sent with it", async () => {
 			expect(await overlapping(0, 50)).toBe("unconfirmed");
+		}, 40_000);
+
+		it("the ask beside the wait takes no answer about a text sent before it", async () => {
+			expect(await overlapping(100, 50, 300)).toBe("unconfirmed");
 		}, 40_000);
 
 		it("the ask at the end of the wait takes no answer about a later text", async () => {

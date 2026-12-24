@@ -89,27 +89,29 @@ the counterexample.
 
 | Config | Expect | Verdict | Distinct states | s |
 |---|---|---|---|---|
-| `VersionedBaseline` | pass | pass | 3798 | 2.1 |
-| `VersionedSkipped` | pass | pass | 3872 | 2.5 |
-| `VersionedSeedSkipped` | pass | pass | 2744 | 2.5 |
-| `VersionedPreserve` | pass | pass | 3640 | 2.2 |
-| `VersionlessBaseline` | pass (after #3484: fenced, reply-first) | pass | 2948 | 1.2 |
-| `VersionlessSkipped` | pass (after #3484: fenced, reply-first) | pass | 2948 | 1.2 |
-| `VersionlessSeedSkipped` | pass (after #3484: fenced, reply-first) | pass | 2660 | 1.2 |
-| `UnfencedVersionless` | violated FreshResult (residual: unmarked servers) | violated FreshResult | 794 | 1.2 |
+| `VersionedBaseline` | pass | pass | 4118 | 2.1 |
+| `VersionedSkipped` | pass | pass | 4192 | 2.5 |
+| `VersionedSeedSkipped` | pass | pass | 2874 | 2.5 |
+| `VersionedPreserve` | pass | pass | 4930 | 2.2 |
+| `VersionlessBaseline` | pass (after #3484: fenced, reply-first) | pass | 2702 | 1.2 |
+| `VersionlessSkipped` | pass (after #3484: fenced, reply-first) | pass | 2702 | 1.2 |
+| `VersionlessSeedSkipped` | pass (after #3484: fenced, reply-first) | pass | 2414 | 1.2 |
+| `UnfencedVersionless` | violated FreshResult (residual: unmarked servers) | violated FreshResult | 768 | 1.2 |
 | `MutFencePublishFirst` | violated NoFreshDropped | violated NoFreshDropped | 43 | 1.1 |
-| `PreserveTimeoutRead` | violated FreshRead | violated FreshRead | 1252 | 2.1 |
+| `PreserveTimeoutRead` | violated FreshRead | violated FreshRead | 1600 | 2.1 |
 | `MutantNoGuards` | violated FreshResult | violated FreshResult | 794 | 1.7 |
 | `MutantNoSuperseded` | violated FreshResult | violated FreshResult | 3861 | 2.2 |
-| `MutantPreserveNoVersionStale` | violated FreshResult | violated FreshResult | 861 | 2.1 |
-| `FenceSkipped` | pass | pass | 2948 | 1.3 |
-| `FenceBaseline` | pass | pass | 2660 | 1.3 |
-| `FenceAsyncServer` | violated FreshResult | violated FreshResult | 2861 | 1.2 |
+| `MutantPreserveNoVersionStale` | violated FreshResult | violated FreshResult | 1091 | 2.1 |
+| `FenceSkipped` | pass | pass | 2702 | 1.3 |
+| `FenceBaseline` | pass | pass | 2414 | 1.3 |
+| `FenceAsyncServer` | violated FreshResult | violated FreshResult | 2811 | 1.2 |
 | `FenceNoClear` | pass (after #6230 arrival pairing) | pass | 5518 | 1.3 |
-| `FenceLate` | violated FreshResult | violated FreshResult | 1104 | 1.2 |
-| `BacklogBurst` | violated FreshClean (arrival pairing) | violated FreshClean | 140 | |
-| `BacklogFencedCoalesce` | pass (#6230) | pass | 330 | |
-| `BacklogCoalesceSettles` | violated NeverSettledClean (witness) | violated NeverSettledClean | 231 | |
+| `FenceLate` | violated FreshResult | violated FreshResult | 1009 | 1.2 |
+| `BacklogBurst` | violated FreshFinding (arrival pairing) | violated FreshFinding | 141 | |
+| `BacklogBurstClean` | pass (#6549) | pass | 329 | |
+| `MutOvertakenCounts` | violated FreshClean (mutation) | violated FreshClean | 140 | |
+| `BacklogFencedCoalesce` | pass (#6230) | pass | 355 | |
+| `BacklogCoalesceSettles` | violated NeverSettledClean (witness) | violated NeverSettledClean | 254 | |
 | `MutBacklogOff` | violated FreshClean | violated FreshClean | 188 | |
 | `MutBacklogFindingSettles` | violated FreshFinding | violated FreshFinding | 214 | |
 | `BurstOutOfOrder` | violated FreshFinding (residual class) | violated FreshFinding | 38 | 0.8 |
@@ -275,9 +277,11 @@ the client keeps a per-path send ledger (`sendLedgers`,
 send ordinal current when it arrives (`recordPublicationReceipt`), and the
 stored answer reads current only while that ordinal equals the latest send
 (`readStoredAnswer`, rule `PUBLISH_VERSION`); a later send makes the stored
-answer unattributed. Only the declared `ambiguous`/`lapsed` marks (out-of-order
-or republishing servers, not modelled here) keep a fresh receipt
-unattributed. An unattributed finding is listed (I1) but settles no wait, and
+answer unattributed. Since #6549 an empty answer that arrives while an older
+send may still be owed one (`overtaken`) is unattributed too, until the receipts
+have caught up with the sends; `ans` mirrors the ledger's `answered`. The
+declared `ambiguous`/`lapsed` marks (out-of-order or republishing servers, not
+modelled here) also keep a fresh receipt unattributed. An unattributed finding is listed (I1) but settles no wait, and
 an empty answer that does not stand disarms the quiet window (the code's
 timer re-checks `answerStored`). `Backlog = TRUE` models that: `sentC` and
 `pair` mirror the send ordinal and the stored receipt's paired send.
@@ -292,10 +296,11 @@ timer re-checks `answerStored`). `Backlog = TRUE` models that: `sentC` and
   each content it reads once, in order (taplo and docker-langserver were
   measured so); with `Coalesce` it may read the next content first and
   answer both once (yaml-language-server 2.0.0, intelephense).
-- `BacklogBurst` (unfenced, in order) violates `FreshClean` under the
-  arrival-ordinal rule: an answer to the earlier edit arriving after the
-  touch send pairs to the touch's send and settles it. `MutBacklogOff` (no
-  binding, as before #6230) violates it too.
+- `BacklogBurstClean` (unfenced, in order) passes `FreshClean`: the earlier
+  edit's empty answer arriving after the touch send settles nothing (#6549).
+  `MutOvertakenCounts` (before #6549) and `MutBacklogOff` (before #6230)
+  violate it. `BacklogBurst` violates `FreshFinding`: the earlier edit's
+  finding pairs to the touch send and settles it (findings stand, I1).
 - `BacklogFencedCoalesce` (fenced, coalescing) passes; `BacklogCoalesceSettles`
   shows its pass is not vacuous: an empty answer does settle there. The
   fence drops the pre-reply publishes, so only the coalesced touch-content
@@ -311,11 +316,11 @@ timer re-checks `answerStored`). `Backlog = TRUE` models that: `sentC` and
 - Residual, still `UnfencedVersionless`: a server that may publish again for
   content it already answered (`OncePerRead = FALSE`) defeats the binding.
   The model's other configs keep that server, so their verdicts are
-  unchanged. An unfenced server's one answer to a burst pairs to the touch
-  send (`tests/clients/lsp/server-status-readiness-5487.test.ts`, "pairs one
-  answer to a burst from a server with no fence to the touch's send"). The
-  in-order lapse (`owedLapsesAfterMs`) is a timing rule and is not
-  modelled.
+  unchanged. An unfenced server's one empty answer to a burst settles nothing
+  (`tests/clients/lsp/server-status-readiness-5487.test.ts`, "does not take one
+  empty answer to a burst from a server with no fence"). The in-order lapse
+  (`owedLapsesAfterMs`) and the quiet spell that writes off an owed answer
+  (`owedAnswerQuietMs`, #6549) are timing rules and are not modelled.
 
 
 Not modelled:

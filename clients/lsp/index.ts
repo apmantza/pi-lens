@@ -5552,11 +5552,11 @@ export class LSPService {
 							// primary's whenever the sync answers, and the push decides only
 							// after the sync failed. The request is sent after this touch's
 							// didChange on the one ordered channel, and the seam refuses the
-							// answer once another text was sent (#6549). A publish carries no version, and tsserver's
-							// publish for an earlier edit can land after this touch's
-							// didChange (the sync answered that edit and cancelled its wait,
-							// so nothing consumed it): it settled this push wait as the
-							// answer, a dirty edit read clean and a clean edit read the old
+							// answer once another text was sent (#6549). A publish carries
+							// no version, and tsserver's publish for an earlier edit can
+							// land after this touch's didChange (the sync answered that
+							// edit and cancelled its wait, so nothing consumed it): it
+							// settled this push wait as the answer, a dirty edit read clean and a clean edit read the old
 							// error. So the push no longer wins a race.
 							//
 							// #6175: so the request goes out at once, right behind the

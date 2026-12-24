@@ -181,6 +181,24 @@ describe("#6230 L2 send ledger", () => {
 			expect(await empty()).toBe("clean");
 		});
 
+		it("a finding counts at once, whichever send it answers", async () => {
+			const { state, publish } = await oneOwed();
+			await send(state, "b2");
+			const range = {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 1 },
+			};
+			publish({
+				uri: URI,
+				diagnostics: [{ severity: 1, message: "E", range }],
+			});
+			await vi.advanceTimersByTimeAsync(QUIET_MS);
+			expect(readStoredAnswer(state, KEY)).toMatchObject({
+				kind: "finding",
+				pushBinding: "current",
+			});
+		});
+
 		// Measured: taplo publishes three empty sets for each clean change, so
 		// their count says nothing about which change the last one answers.
 		it("from a server that says one answer several times is one after a quiet spell", async () => {
@@ -197,6 +215,8 @@ describe("#6230 L2 send ledger", () => {
 			const startedAt = Date.now();
 			const settledAt = wait.then(() => Date.now() - startedAt);
 			expect(await empty()).toBe("unconfirmed");
+			// Waiting makes it count, so nobody has to send the file again.
+			expect(answerBacklogForPath(state, KEY).recoveryOwed).toBe(false);
 			await vi.advanceTimersByTimeAsync(5_000);
 			expect(await wait).toBe("answered");
 			expect(await settledAt).toBeLessThan(2_000);

@@ -167,7 +167,10 @@ function makeClient(overrides: Record<string, unknown> = {}) {
 		getDiagnostics: vi.fn(() => []),
 		getAllDiagnostics: () => new Map(),
 		...overrides,
-	} as Record<string, any> & { notify: { open: Mock } };
+	} as Record<string, unknown> & {
+		notify: { open: Mock };
+		waitForDiagnostics: Mock;
+	};
 	return client;
 }
 
