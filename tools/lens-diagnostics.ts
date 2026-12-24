@@ -2810,6 +2810,16 @@ async function formatFullMode(
 		pathsScope && !pathsScope.hasDirectoryEntries
 			? pathsScope.existingEntries
 			: undefined;
+	// #6547: bring the servers up to date with what other programs changed, and
+	// learn whether the project is still the one the stored answers describe.
+	// Before the scans below start: their CPU work would delay the sweep's first
+	// request while this look waits for the disk.
+	const { diskStamp } = await lookBeforeAnswer(
+		cwd,
+		pathsScope?.existingEntries ?? [cwd],
+		lspService,
+		signal,
+	);
 	// #613: the heavyweight-analyzer fresh-fetch (below) used to be `await`ed
 	// AFTER this Promise.all had already fully resolved — sequentially eating
 	// into the SAME wall-clock ceiling (`FULL_SCAN_WALL_CLOCK_MS`) the LSP sweep
@@ -2867,16 +2877,8 @@ async function formatFullMode(
 				return ids;
 			}
 		: undefined;
-	// #6547: bring the servers up to date with what other programs changed, and
-	// learn whether the project is still the one the stored answers describe.
-	const lspSweep = async () => {
-		const { diskStamp } = await lookBeforeAnswer(
-			cwd,
-			pathsScope?.existingEntries ?? [cwd],
-			lspService,
-			signal,
-		);
-		return runWorkspaceDiagnostics.call(lspService, cwd, {
+	const [rawLspResults, projectScan, extracted] = await Promise.all([
+		runWorkspaceDiagnostics.call(lspService, cwd, {
 			maxFiles: options.maxLspFiles,
 			signal,
 			onProgress: options.onProgress,
@@ -2887,10 +2889,7 @@ async function formatFullMode(
 			...(excludeServerIdsForFile
 				? { excludeServerIdsForFile }
 				: { excludeServerIds: options.excludeServerIds }),
-		});
-	};
-	const [rawLspResults, projectScan, extracted] = await Promise.all([
-		lspSweep(),
+		}),
 		getProjectDiagnosticsSnapshotForFullMode(cwd, {
 			...options,
 			files: explicitFiles,
