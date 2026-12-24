@@ -88,6 +88,9 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 	// there is no source population to floor.
 	"tests/clients/lsp/opengrep-private-root.test.ts":
 		"private-folder behaviour cases; its readdir checks what one run wrote and left, not a source population sweep",
+	// #6550: the readdir lists the marks that one git command left behind.
+	"tests/clients/untrusted-git-programs.test.ts":
+		"behaviour table over git commands; its readdir reads one scratch folder of marks, not a source population sweep",
 	"tests/scripts/clean-signal.test.ts":
 		"single-row lookups of two real LSP fixtures by language (prisma, typescript), no population walk; the empty checks are the probe's own silence assertions",
 	// #5411: an outcome table over four report-scanning clients. Its readdir

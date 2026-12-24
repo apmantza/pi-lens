@@ -126,6 +126,7 @@ import {
 } from "./project-diagnostics/cache.js";
 import { deadCodeIssueToProjectDiagnostic } from "./project-diagnostics/runner-adapters/dead-code.js";
 import { trivyFindingToProjectDiagnostic } from "./project-diagnostics/runner-adapters/trivy.js";
+import { projectCodeAdmission } from "./project-code-admission.js";
 import { knipIssuesToProjectDiagnostics } from "./project-diagnostics/runner-adapters/knip.js";
 import type { ProjectDiagnostic } from "./project-diagnostics/types.js";
 import { hasAmbientPythonEnvironment } from "./python-ambient-environment.js";
@@ -3722,6 +3723,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// its own project; the session root would walk it as a nested copy of the
 	// whole tree (live: +300 issues per worktree, a 7 s scan past a 3 s budget).
 	const knipScan = resolveKnipScanRoots(cwd, files);
+	const admission = projectCodeAdmission(cwd);
 	for (const root of knipScan.overCap) {
 		incrementDegradationCount({
 			kind: "turn-end-knip-root-skipped",
@@ -4004,7 +4006,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				? null
 				: (knipClient.recentHardFailure?.(scanRoot) ?? null);
 			let metadata: KnipTurnMeta;
-			if (previousFailedHard || abandonedFailure !== null) {
+			const refusal = await admission.refusal("knip", scanRoot);
+			if (refusal) {
+				metadata = { skipped: true, reason: refusal };
+			} else if (previousFailedHard || abandonedFailure !== null) {
 				const reason = previousFailedHard
 					? prevKnip.data.summary
 					: (abandonedFailure ?? "");
@@ -4133,6 +4138,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		deadCodeMeta.reason = "startup_scan_in_flight";
 	} else if (deadCodeClients.length === 0) {
 		deadCodeMeta.reason = "no_clients";
+	} else if (await admission.refusal("dead-code", cwd)) {
+		deadCodeMeta.skipped = true;
+		deadCodeMeta.reason = "project_not_trusted";
 	} else {
 		// The modified-file set costs a resolveRunnerPath per file, and that walks
 		// every ancestor to the filesystem root on a miss. Build it lazily, only
@@ -4776,6 +4784,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// `turnEnd.madge.enabled=true` for those who want the per-edit circular note.
 	if (
 		getFlag("lens-turn-end-madge") &&
+		!(await admission.refusal("madge", cwd)) &&
 		(await bounded(depChecker.ensureAvailable(), {
 			ms: HOOK_WALL_BUDGET_MS.turn_end,
 			signal: madgeAvailabilitySignal,
@@ -4961,6 +4970,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		let foreignDeferred = 0;
 		let redispatchedDeferred = 0;
 		let retiredThisTurn = 0;
+		// A test run is project code. A target in a refused root is left out before
+		// the cap, so it takes no place from one that may run.
+		let untrustedTargets = 0;
 		for (const carried of carriedDeferred) {
 			const testFile = path.resolve(cwd, carried.testFile);
 			const carriedKey = normalizeMapKey(testFile);
@@ -5012,6 +5024,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			) {
 				resolvedDeferralKeys.add(carriedKey);
 				deadDeferred++;
+				continue;
+			}
+			// Not settled: it did not run, so its row waits for a turn that may run
+			// it. Settling goes by path and would also remove a row that another
+			// batch queues while this turn's batch runs.
+			if (await admission.refusal("tests", carriedRoot)) {
+				seen.add(carriedKey);
+				untrustedTargets++;
 				continue;
 			}
 			if (targets.length >= TEST_RUNNER_MAX_TARGETS) {
@@ -5141,6 +5161,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					);
 					continue;
 				}
+				if (await admission.refusal("tests", testRoot)) {
+					untrustedTargets++;
+					continue;
+				}
 				if (targets.length >= TEST_RUNNER_MAX_TARGETS) {
 					overCapTargets++;
 					continue;
@@ -5218,6 +5242,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						missing: missingTargetFiles,
 						overCap: overCapTargets,
 						retired: retiredSkips,
+						...(untrustedTargets > 0 && { untrusted: untrustedTargets }),
 						roots: roots.slice(0, TURN_END_SELECTION_ROOT_ROWS),
 						rootsOmitted: Math.max(
 							0,

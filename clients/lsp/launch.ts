@@ -343,7 +343,12 @@ async function readWindowsRegistryPathAsync(): Promise<string> {
 			"-Command",
 			"[System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')",
 		],
-		{ timeout: 3000, ignoreAmbientSignal: true, input: "" },
+		{
+			timeout: 3000,
+			ignoreAmbientSignal: true,
+			input: "",
+			runsProjectCode: false,
+		},
 	);
 	if (result.error || result.status !== 0) return "";
 	return result.stdout.trim();

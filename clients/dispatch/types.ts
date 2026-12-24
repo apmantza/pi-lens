@@ -557,7 +557,8 @@ export interface RunnerDefinition {
  * (its availability probe timed out or could not finish, so it is not reported
  * missing), `probe-rejected` (a binary it runs, the tool or a runtime it needs,
  * was found and rejected its version probe),
- * `trust-refused` (the project's own binary was refused by pi project trust)
+ * `trust-refused` (it is the project's own binary, or it can run the
+ * project's code, and pi has not trusted the project)
  * and `runtime-missing` (a runtime it needs, such as Java, is absent).
  * `outside-project-root` (#6105) is the language server's: the touch declined a
  * file outside every registered session root and asked no server
@@ -652,7 +653,7 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	// tool itself, so the phrase does not say the tool was found.
 	"probe-rejected": "a binary it runs was found but rejected its version probe",
 	"trust-refused":
-		"the project's own binary was refused (pi project trust is not granted)",
+		"it can run the project's own code, and pi has not trusted the project",
 	"runtime-missing": "a runtime it needs is not installed",
 	"outside-project-root":
 		"the file is outside this session's project and no language server was asked",
