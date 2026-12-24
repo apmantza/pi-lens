@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
 	_resetProjectDataDirMemoForTests,
+	claimLegacyDataNotice,
 	getGlobalPiLensDir,
 	getProjectDataDir,
 } from "../../clients/file-utils.js";
@@ -68,5 +69,30 @@ describe("project data lives outside the project (#6568)", () => {
 		});
 
 		expect(path.dirname(getProjectDataDir(root))).toBe(base);
+	});
+
+	it("claims no notice when PILENS_DATA_DIR already kept data elsewhere", () => {
+		const root = project();
+		seedOldRecord(root);
+		const previous = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(project(), "data");
+		cleanups.push(() => {
+			if (previous === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previous;
+		});
+
+		expect(claimLegacyDataNotice(root)).toBe(false);
+	});
+
+	it("still claims the notice when the told-marker cannot be written", () => {
+		const root = project();
+		seedOldRecord(root);
+		const dir = getProjectDataDir(root);
+		// A file where the data directory belongs: no marker can be created.
+		fs.mkdirSync(path.dirname(dir), { recursive: true });
+		fs.writeFileSync(dir, "");
+		cleanups.push(() => fs.rmSync(dir, { force: true }));
+
+		expect(claimLegacyDataNotice(root)).toBe(true);
 	});
 });

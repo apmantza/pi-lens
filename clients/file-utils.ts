@@ -155,6 +155,11 @@ export function claimLegacyDataNotice(cwd: string): boolean {
 	const marker = path.join(getProjectDataDir(cwd), OLD_DATA_NOTICE_MARKER);
 	try {
 		fs.mkdirSync(path.dirname(marker), { recursive: true });
+	} catch {
+		// none: no marker can be written, so the user hears it again next start.
+		return true;
+	}
+	try {
 		fs.writeFileSync(marker, "", { flag: "wx" });
 	} catch (cause) {
 		// none: EEXIST is the already-told answer; any other refusal claims,
