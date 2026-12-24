@@ -1242,25 +1242,37 @@ function send(msg) {
 
 // #6503: sourcekit-lsp answers an empty pull while it prepares the package and
 // says so with `workspace/diagnostic/refresh`. `FAKE_LSP_REFRESH_GATE_MS=N`
-// gates every pull after `initialized`, and the pulls of each Created file, and
-// sends the refresh N ms after the first gated pull was answered, so a slow
-// client cannot miss the gate; `never` sends none. A Created file whose name
-// starts `Outside` is in no target: it stays gated and draws no refresh.
+// gates every pull after `initialized`, and the pulls of each file first opened
+// or Created since, and sends the refresh N ms after the first gated pull was
+// answered, so a slow client cannot miss the gate; `never` sends none. A new
+// file draws its refresh, and is ungated by one, only once its Created arrived.
+// One whose name starts `Outside` is in no target: it stays gated and draws no
+// refresh. Text with `fake-lsp-foreign-refresh` sends one at the file's open,
+// as if about another file.
 const REFRESH_GATE = process.env.FAKE_LSP_REFRESH_GATE_MS;
 const REFRESH_GATE_ID = "fake-gate-refresh";
 let startGated = false;
-const gatedCreations = new Set();
+/** Gated file -> has its Created arrived, was an empty pull answered. */
+const gatedFiles = new Map();
+const openedUnderGate = new Set();
 let refreshGateTimer;
 const isOutsideTarget = (uri) => uri.split("/").pop().startsWith("Outside");
-function answeredGatedPull(uri) {
-	if (REFRESH_GATE === "never" || isOutsideTarget(uri)) return;
+const sendGateRefresh = () =>
+	send({ jsonrpc: "2.0", id: REFRESH_GATE_ID, method: "workspace/diagnostic/refresh" });
+function gateFile(uri, change) {
+	const gate = { created: false, answered: false, ...gatedFiles.get(uri), ...change };
+	gatedFiles.set(uri, gate);
+	const drawsRefresh = gate.created && gate.answered && !isOutsideTarget(uri);
+	if (REFRESH_GATE !== "never" && drawsRefresh) scheduleGateRefresh();
+}
+function scheduleGateRefresh() {
 	refreshGateTimer ??= setTimeout(() => {
 		refreshGateTimer = undefined;
 		startGated = false;
-		for (const gated of gatedCreations) {
-			if (!isOutsideTarget(gated)) gatedCreations.delete(gated);
+		for (const [uri, { created }] of gatedFiles) {
+			if (created && !isOutsideTarget(uri)) gatedFiles.delete(uri);
 		}
-		send({ jsonrpc: "2.0", id: REFRESH_GATE_ID, method: "workspace/diagnostic/refresh" });
+		sendGateRefresh();
 	}, Number.parseInt(REFRESH_GATE, 10));
 }
 
@@ -2110,6 +2122,12 @@ function handle(raw) {
 		return;
 	}
 	if (data.method === "textDocument/didOpen") {
+		const opened = data.params.textDocument;
+		if (REFRESH_GATE !== undefined && !startGated && !openedUnderGate.has(opened.uri)) {
+			gateFile(opened.uri, {});
+			if (opened.text.includes("fake-lsp-foreign-refresh")) sendGateRefresh();
+		}
+		openedUnderGate.add(opened.uri);
 		if (process.env.FAKE_LSP_DID_CREATE_REQUIRED === "1") {
 			const uri = data.params?.textDocument?.uri;
 			send({
@@ -2450,7 +2468,7 @@ function handle(raw) {
 	if (data.method === "workspace/didChangeWatchedFiles") {
 		for (const change of data.params?.changes ?? []) {
 			if (REFRESH_GATE !== undefined && change.type === 1) {
-				gatedCreations.add(change.uri);
+				gateFile(change.uri, { created: true });
 			}
 		}
 		// #271 smoke: echo each received batch back so an integration test can
@@ -2669,8 +2687,10 @@ function handle(raw) {
 			});
 			return;
 		}
-		if (startGated || gatedCreations.has(data.params.textDocument.uri)) {
-			answeredGatedPull(data.params.textDocument.uri);
+		const pulled = data.params.textDocument.uri;
+		if (startGated || gatedFiles.has(pulled)) {
+			if (gatedFiles.has(pulled)) gateFile(pulled, { answered: true });
+			else if (REFRESH_GATE !== "never" && !isOutsideTarget(pulled)) scheduleGateRefresh();
 			send({ jsonrpc: "2.0", id: data.id, result: { kind: "full", items: text.includes("fake-lsp-early-finding") ? [{ severity: 1, code: "EARLY1", message: "early", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }] : [] } });
 			return;
 		}

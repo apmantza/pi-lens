@@ -19,7 +19,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetBoundedTelemetry } from "../../../clients/bounded-telemetry.js";
-import { resetDegradationLedger } from "../../../clients/degradation-ledger.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -124,6 +127,43 @@ describe("an empty pull before the server's refresh is not a clean file (#6503)"
 		expect(result?.diags).toEqual(finding);
 	}, 30_000);
 
+	/** The turn-end path (`clients/actionable-warnings.ts`): open, then read. */
+	const openAndRead = async (name: string, content: string) => {
+		const filePath = path.join(tmp, name);
+		fs.writeFileSync(filePath, content);
+		await service.openFile(filePath, content);
+		return service.getDiagnostics(filePath);
+	};
+
+	it("holds a new file from its open, before the watch batch names it", async () => {
+		register("500");
+		await touch("main.swift", CLEAN);
+
+		// Recurrence: the empty pull came back before the 100 ms batch that
+		// armed the hold, and was read as a clean file.
+		expect(await openAndRead("Added.swift", DIRTY)).toEqual(finding);
+	}, 30_000);
+
+	it("keeps holding a new file when a refresh about another file lands first", async () => {
+		register("500");
+		await touch("main.swift", CLEAN);
+
+		// The refresh leaves at the open, before the batch that names the file.
+		const content = DIRTY.concat("// fake-lsp-foreign-refresh\n");
+		expect(await openAndRead("Added.swift", content)).toEqual(finding);
+	}, 30_000);
+
+	it("waits for a file created after the start-up hold ran out", async () => {
+		register("300");
+		// No target, so no refresh ever ends the start-up hold.
+		await touch("Outside.swift", CLEAN, 600);
+		const realNow = Date.now.bind(Date);
+		vi.spyOn(Date, "now").mockImplementation(() => realNow() + 11_000);
+
+		const result = await touch("Added.swift", DIRTY, 5000);
+		expect(result?.diags).toEqual(finding);
+	}, 30_000);
+
 	const clientOf = async () =>
 		(await service.getClientForFile(path.join(tmp, "main.swift")))?.client;
 	const announce = async (names: string[]) => {
@@ -151,7 +191,25 @@ describe("an empty pull before the server's refresh is not a clean file (#6503)"
 		expect(other?.confirmation).toBe("confirmed");
 	}, 30_000);
 
-	it("holds at most 256 created files of its language, oldest let go", async () => {
+	it("ends the wait of a new file when the file is deleted", async () => {
+		register("200");
+		await touch("main.swift", CLEAN);
+		const gated = () =>
+			getDegradationSummary()
+				.filter((row) => row.kind === "lsp-server-loading-gated")
+				.reduce((sum, row) => sum + row.count, 0);
+		const before = gated();
+		const held = touch("Outside.swift", CLEAN, 8000);
+		// Refused once at receipt and once more as the wait starts.
+		await vi.waitFor(() => expect(gated()).toBeGreaterThan(before + 1), 5000);
+
+		const filePath = path.join(tmp, "Outside.swift");
+		fs.rmSync(filePath);
+		await service.notifyExternalFileChange(filePath, 3);
+		expect((await held)?.inconclusiveReason).toBeUndefined();
+	}, 30_000);
+
+	it("holds the whole server once more than 256 created files wait", async () => {
 		register("200");
 		await touch("main.swift", CLEAN);
 		await touch("Outside.swift", CLEAN, 600);
@@ -174,9 +232,19 @@ describe("an empty pull before the server's refresh is not a clean file (#6503)"
 		);
 		await announce(["Outside255.swift"]);
 		expect(await verdict()).not.toBe("confirmed");
+		const other = async (n: number) =>
+			(await touch("main.swift", CLEAN.concat("// m" + n + "\n"), 400))
+				?.confirmation;
+		expect(await other(1)).toBe("confirmed");
 
+		// The oldest entry goes, and no file reads clean for it.
 		await announce(["Outside256.swift"]);
-		expect(await verdict()).toBe("confirmed");
+		expect(await verdict()).not.toBe("confirmed");
+		expect(await other(2)).not.toBe("confirmed");
+
+		// The next refresh ends the fallback.
+		expect((await touch("Added.swift", DIRTY))?.diags).toEqual(finding);
+		expect(await other(3)).toBe("confirmed");
 	}, 60_000);
 
 	it("reads unconfirmed, never clean, when no refresh comes, and stops waiting after the bound", async () => {

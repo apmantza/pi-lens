@@ -440,8 +440,10 @@ first night characterize-lsp did not measure the server, kept until it does.
   or the new file. The hold after a new file covers that file alone: a file
   outside every target draws no refresh, so it can stay unconfirmed, while the
   other files of the package read as before (measured with the file in the
-  package root and in an undeclared `Tests/` folder). Measured in the same
-  package: a new `README.md` or `.json`
+  package root and in an undeclared `Tests/` folder). The hold starts when
+  pi-lens queues the file's Created event and ends if the file is deleted. Past
+  256 such files the hold covers the whole server until the next refresh.
+  Measured in the same package: a new `README.md` or `.json`
   draws no refresh. A lone `.swift` file answers its error at once and sends
   none. A clean lone file and a `buildServer.json` root are not held and not
   measured.

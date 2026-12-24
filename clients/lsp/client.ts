@@ -1748,8 +1748,8 @@ export interface LSPClientState {
 	 *  Absent reads the conformant rules. */
 	answerRules?: AnswerRules;
 	/** #6503: set while the server owes a `workspace/diagnostic/refresh`
-	 *  (`emptyUntilRefreshed`) for its start, to when it started. No file's
-	 *  empty pull is an answer until the refresh. */
+	 *  (`emptyUntilRefreshed`) for its start, or for a created file dropped at
+	 *  the cap, to when that was. No file's empty pull is an answer until then. */
 	refreshOwedSince?: number | undefined;
 	/** #6503: the files created since, each to when: only that file's empty
 	 *  pull is unanswered until the refresh. */
@@ -4156,6 +4156,9 @@ export function setupIncomingHandlers(
 		) {
 			state.refreshOwedSince = undefined;
 			state.createdAwaitingRefresh?.clear();
+			// A Created still queued: this refresh cannot be about it. Sent now,
+			// it is held again.
+			state.watchQueue.flushIfCreated();
 			state.diagnosticEmitter.emit(SERVER_STATUS_CHANGED);
 		}
 		// #1669 review F1: clear every on-disk sweep cache this process has
@@ -5479,20 +5482,24 @@ function waitForQuiescence(
  *  the start of the debt. The slowest first refresh measured was 3.6 s. */
 const REFRESH_HOLD_MS = 10_000;
 
-/** #6503: the most created files held at once; past it the oldest is let go. */
+/** #6503: the most created files held one by one; past it the whole server is
+ *  held until the next refresh. */
 const MAX_CREATED_AWAITING_REFRESH = 256;
 
-/** #6503: since when `filePath`'s empty pull has waited on a refresh. */
+/** #6503: since when `filePath`'s empty pull has waited on a refresh: the later
+ *  of the server's own debt and the file's, so an old one costs no new wait. */
 function refreshDebtSince(
 	state: LSPClientState,
 	filePath: string | undefined,
 ): number | undefined {
-	return (
-		state.refreshOwedSince ??
-		(filePath === undefined
+	const server = state.refreshOwedSince;
+	const created =
+		filePath === undefined
 			? undefined
-			: state.createdAwaitingRefresh?.get(normalizeMapKey(filePath)))
-	);
+			: state.createdAwaitingRefresh?.get(normalizeMapKey(filePath));
+	return server !== undefined && created !== undefined
+		? Math.max(server, created)
+		: (server ?? created);
 }
 
 /** {@link pullDiagnosticsWhenReady}: no settled answer before the deadline. */
@@ -5541,7 +5548,8 @@ function holdsForRefresh(state: LSPClientState): boolean {
 }
 
 /** #6503: the server prepares each new file of its language before an empty
- *  pull of it counts; a deleted one is forgotten. */
+ *  pull of it counts. Called when a change is queued, ahead of the file's open,
+ *  and again when the batch leaves; a deleted file's wait ends. */
 function noteCreationsAwaitingRefresh(
 	state: LSPClientState,
 	changes: ReadonlyArray<{ uri: string; type: number }>,
@@ -5549,16 +5557,25 @@ function noteCreationsAwaitingRefresh(
 	const suffix = getStrategy(state.serverId, state.launchVariant)
 		.emptyUntilRefreshed?.createdSuffix;
 	if (suffix === undefined || !holdsForRefresh(state)) return;
+	let forgotten = false;
 	for (const { uri, type } of changes) {
 		const path = normalizeMapKey(uriToPath(uri));
-		if (type === FILE_DELETED) state.createdAwaitingRefresh?.delete(path);
+		if (type === FILE_DELETED)
+			forgotten = state.createdAwaitingRefresh?.delete(path) || forgotten;
 		else if (type === FILE_CREATED && uri.endsWith(suffix)) {
 			state.createdAwaitingRefresh ??= new BoundedFifoMap(
 				MAX_CREATED_AWAITING_REFRESH,
 			);
-			state.createdAwaitingRefresh.set(path, Date.now());
+			const evicted = state.createdAwaitingRefresh.set(path, Date.now());
+			for (const [, since] of evicted) {
+				state.refreshOwedSince = Math.max(
+					since,
+					state.refreshOwedSince ?? since,
+				);
+			}
 		}
 	}
+	if (forgotten) state.diagnosticEmitter.emit(SERVER_STATUS_CHANGED);
 }
 
 /** #6094: bounded active-token set (shape 9: tokens are the growing axis). */
@@ -6434,6 +6451,7 @@ function enqueueWatchedChange(
 		refreshProjectForCreations(state);
 		return;
 	}
+	noteCreationsAwaitingRefresh(state, [{ uri, type }]);
 	state.watchQueue.enqueue(uri, type, own);
 }
 
