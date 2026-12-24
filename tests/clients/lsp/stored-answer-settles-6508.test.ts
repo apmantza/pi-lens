@@ -72,7 +72,7 @@ afterAll(() => {
 	delete process.env.PI_LENS_LSP_TOUCH_DEBOUNCE_MS;
 });
 
-async function arm() {
+async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 	const root = env.tmpDir;
 	const server = {
 		id: "stub-6508",
@@ -80,6 +80,7 @@ async function arm() {
 		extensions: [".stub"],
 		root: async () => root,
 		spawn: async () => undefined,
+		...traits,
 	} as unknown as LSPServerInfo;
 	_setServersForFileForTests(() => [server]);
 	const file = path.join(root, "a.stub");
@@ -277,12 +278,16 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 	it("waits again after another file is sent", async () => {
 		const server = await arm();
 		await server.sync(server.other, "b: 1\n", false);
+		// Its first open announces it, which would make the ask re-send.
+		await advance(1000);
 		await server.sync(server.file, CLEAN);
 		await server.publish([], 0);
 		await advance(5000);
 		await server.sync(server.other, "b: 2\n", false);
+		await advance(500);
 
-		await expectSettlesAfter(server.ask(), BUDGET_MS);
+		await expectSettlesAfter(server.ask(), BUDGET_MS - 500);
+		expect(server.received).not.toContain("didChange a.stub");
 	});
 
 	// Recurrence: as above, for a file changed outside the editor.
@@ -325,6 +330,29 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		}
 
 		await expectSettlesAfter(server.ask(), BUDGET_MS);
+		release();
+	});
+
+	// Recurrence: as above, for another file's text the server has not read.
+	it("waits in full while another file's send is stuck", async () => {
+		const server = await arm();
+		await server.sync(server.other, "b: 1\n", false);
+		// Its first open announces it, which would make the ask re-send.
+		await advance(1000);
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+		await advance(5000);
+		let release = () => {};
+		vi.spyOn(server.client.connection, "sendNotification").mockReturnValueOnce(
+			new Promise<void>((resolve) => {
+				release = resolve;
+			}),
+		);
+		void server.client.notify.change(server.other, "b: 2\n");
+		await advance(5000);
+
+		await expectSettlesAfter(server.ask(), BUDGET_MS);
+		expect(server.received).not.toContain("didChange a.stub");
 		release();
 	});
 
@@ -478,15 +506,22 @@ describe("#6508 two writers with the same text send it once", () => {
 		expect(sends(server.received, "didChange")).toHaveLength(2);
 	});
 
-	// Recurrence #4320: the touch chose to send because a file was created; the
-	// same text sent before that choice does not answer it.
-	it("sends again when only an older send carried the text", async () => {
-		const server = await openedClean();
-		await server.sync(server.file, NEXT);
-		await advance(1000);
-		noteWorkspaceFileCreated("stub-6508", env.tmpDir, [server.other]);
-		await advance(10);
-		await touchOvertakenBy(server, async () => {});
-		expect(sends(server.received, "didChange")).toHaveLength(1);
+	// Recurrence: an explicit recheck of unchanged text (`resendUnchanged`)
+	// exists to make the server look again; the send it repeats is older.
+	it("sends unchanged text again when a recheck asks for it", async () => {
+		const server = await arm({ resendRecheck: "rechecks" });
+		await server.sync(server.file, CLEAN);
+		await advance(5000);
+		server.received.length = 0;
+		const touch = service.touchFile(server.file, CLEAN, {
+			diagnostics: "document",
+			clientScope: "primary",
+			resendUnchanged: true,
+		});
+		await advance(0);
+		await advance(BUDGET_MS);
+		await touch;
+		await server.drained();
+		expect(sends(server.received)).toEqual(["didChange a.stub"]);
 	});
 });
