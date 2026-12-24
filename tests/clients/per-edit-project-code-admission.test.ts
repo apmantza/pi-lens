@@ -38,6 +38,7 @@ import {
 	type FormatterInfo,
 } from "../../clients/formatters.js";
 import { FormatService } from "../../clients/format-service.js";
+import { goClient } from "../../clients/go-client.js";
 import { runFormatPhase, runPipeline } from "../../clients/pipeline.js";
 import { analyzeFile } from "../../clients/mcp/analyze.js";
 import {
@@ -131,6 +132,9 @@ beforeEach(() => {
 		fs.writeFileSync(path.join(bin, name), stub, { mode: 0o755 });
 	vi.stubEnv("PATH", [bin, "/usr/bin", "/bin"].join(path.delimiter));
 	vi.stubEnv("PI_LENS_DISABLE_TOOL_INSTALL", "1");
+	// pi-lens looks for go in /usr/bin before PATH, and a CI runner has a real
+	// one there: its cold `go vet` ran in place of the stub and hit the time cap.
+	vi.spyOn(goClient, "findGoPathAsync").mockResolvedValue(path.join(bin, "go"));
 	resetSession();
 });
 
